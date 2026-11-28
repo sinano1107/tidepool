@@ -1,6 +1,6 @@
 # agent が名指した subagent 定義は、保護ブランチから盤面が許す鍵だけで組み直して worker に届ける —— 門の1周は `/implement` で回る
 
-**Status 追記: 決定1 の「Interview の受験者には何も届かない」は改める —— 受験者には出題元の workspace の保護ブランチから読んで届ける(#4047 を畳んだ)。射程の境界の「定義の本文が読ませる file」は、workspace が宣言する指示の path として閉じる([ADR 0448](0448-text-that-reaches-a-worker-unconditionally-comes-only-from-the-protected-branch-and-instruction-files-are-human-only-paths.md) 決定4・7、2026-11-28、issue #4046)。**
+**Status 追記: 決定1 の「Interview の受験者には何も届かない」は改める —— 受験者の subagent 定義は出題の head から読む(#4047)。射程の境界の「定義の本文が読ませる file」は、workspace が宣言する指示の path として閉じる。読む時点(tip か、木が分かれた時点か)は #4038 に戻した([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定2・8、2026-11-29、issue #4046)。**
 
 **Status 追記: 門の1周は subagent 定義を使わない —— 盤面の worker は `/implement` を使わず、実装専門の agent が装備した skill で書く([ADR 0447](0447-a-board-worker-does-not-run-implement-a-specialist-agent-implements-with-an-equipped-skill-and-review-perspectives-live-in-the-reviewers-definition.md)、2026-11-28、issue #4034)。この ADR の決定は、subagent 定義を worker に届けるときのものとして残り、門の後に回る(#4038)。冒頭の「門の1周は `/implement` で回る」の前提は ADR 0447 で置き換わった。**
 

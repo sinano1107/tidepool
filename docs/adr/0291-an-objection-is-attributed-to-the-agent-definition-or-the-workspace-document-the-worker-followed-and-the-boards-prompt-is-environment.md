@@ -1,5 +1,7 @@
 # 異議は従った agent 定義と workspace の文書にも帰責され、盤面の protocol 文は `environment`、どちらも worker 側には何も立てない
 
+**Status 追記: 決定3 の「修理子が同じ workspace でその文書を直せる」は、指示の file(AGENTS.md・CLAUDE.md・skill など)については、修理子が指示の保守役でなければ承認 question を経る([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定3・4、2026-11-29、issue #4046)。**
+
 **Status 追記: 決定の「registry workspace に registry-edit の work タスクを立て」の registry workspace は、registry の repo の clone(registry clone とは別の checkout)を workspace にしたものと読む —— registry clone は workspace にならない([ADR 0377](0377-the-registry-clone-is-not-a-workspace-it-is-a-fixed-point-no-workspace-may-overlap-and-the-registry-floor-is-keyed-by-repository-identity.md) 決定1・2、2026-11-15、issue #3178)。**
 
 **Status 追記: 決定2 の当時版の束(再構成)は ADR 0314 決定1・3 で spawn 時に記録した prompt の部分(definition / authority / roster)の text になり、決定4 の「protocol 文は judge の入力に足さない」は ADR 0314 決定4 で反転した** —— 記録が版の刻印になり、盤面の文(doctrine / protocol / Interview の規律)も judge の入力に入る。持ち主が盤面で `environment` であることは変わらない(2026-10-26 の grilling、issue #2603)。

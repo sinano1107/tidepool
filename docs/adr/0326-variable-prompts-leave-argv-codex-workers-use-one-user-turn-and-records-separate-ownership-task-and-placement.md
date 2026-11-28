@@ -1,5 +1,7 @@
 # 伸びる prompt は argv の外へ出し、Codex worker は1つの user turn にまとめ、記録は持ち主・task・配置を区別する
 
+**Status 追記: Codex の user turn の盤面の文の後に、checkout の root の `AGENTS.md` / `AGENTS.override.md` が持ち主の印つきで載る —— 記録した prompt に入るので、判事はそれを逐語で読める([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定6、2026-11-29、issue #4046)。**
+
 **Status 追記: 決定3 の「`--ignore-rules` と既存の封じ込めを保つ」の `--ignore-rules` が閉じるのは user / project の rules だけ** —— system 層のrules は封じ込め能力の config 層の行が folder の存在で止める(0.163.0 の実測、issue #3042、ADR 0358 決定4 の Status 追記、2026-11-09)。
 
 **Status 追記: 決定4 の記憶の出所の維持は、帰責の読み口を prompt 記録へ移す決定ではない** —— prompt 記録は注入した文面を逐語で持ち、帰責の `memory_read` は従来どおり注入・pull の event と不変の entry 本文から読む(ADR 0314 の退けた形、2026-10-29 の再確認、issue #2692)。

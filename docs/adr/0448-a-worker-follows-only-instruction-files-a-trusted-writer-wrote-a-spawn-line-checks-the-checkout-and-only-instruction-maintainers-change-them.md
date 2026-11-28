@@ -1,0 +1,76 @@
+# worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
+
+2026-11-28〜29 の grilling(issue #4046、#4038 / ADR 0446 の派生)で決定。Claude の worker は `--setting-sources project` で起動し、task の
+checkout の CLAUDE.md と skill を CLI がそのまま読む。checkout は、再実行なら自分の `task/<id>` の tip、子なら決着していない祖先の work
+branch にある。前の worker が commit した文が、後続の worker に正当な指示の顔で届く(code の読み。表は #4046 のコメント)。
+
+読み込み元を checkout から切り離す形(全 worker を盤面が組む user 層で起動する)は、サブディレクトリの CLAUDE.md や rules を整えた repo で
+全 spawn の判断を普段より悪くする。なので CLI の読み方は変えず、checkout にある指示の file が信頼できる書き手の版であることを spawn の前に
+確かめる。ADR 0362 決定3 はこれらを「tidepool 自身の task が正当に編集する review の主題」としたが、盤面の worker が編集した記録は無く、
+ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらにも当たる。
+
+## 決定
+
+1. **spawn の線: checkout の指示の file は、その spawn にとって信頼できる書き手の版でなければならない。**
+   - 誰にとっても信頼できるのは、木が分かれた時点の保護ブランチの版(task の tip と保護ブランチの tip の merge-base)・人間名義の
+     commit・人間が承認した blob。指示の保守役(決定3)の spawn では、指示の保守役の task が書いた変更も入る。
+   - 書き手は git の author 欄でなく、盤面の記録(どの task のブランチで、どの門を通ったか)から引く。
+   - 再実行も同じで、自分の前の session が書いた変更も、書き手が信頼できなければ止まる。
+   - 線は床で、CLI に読ませる前に掛ける。読む位置を checkout と同じ時点にするので、コードと指示の時点は食い違わない。
+2. **指示の file の集合は1つで、完了の門と spawn の線が同じものを数える。**
+   - 深さを問わない basename `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`AGENTS.override.md`、`.claude/skills/**`・`.agents/skills/**`・
+     `.codex/skills/**`・`.claude/rules/**`・`.claude/commands/**`、信頼できる CLAUDE.md が `@import` する file(盤面が辿って数える)、
+     workspace が宣言する指示の path、そのどれかの tree でない entry。
+   - workspace の指示の path の列から外すのは危険な値の門を通る(`human_merge_paths` と同じ)。
+   - この集合は ADR 0362 の人間しか書けない形に入り、指示の保守役でない worker には Edit を deny する。
+   - CLI の版を上げるたびに、project 層が読む file の種類に増減が無いかを確かめる —— 列挙から漏れた種類は線をすり抜ける。
+3. **指示の file を変えてよいのは、registry の agent 定義が宣言する指示の保守役だけである。**
+   - 宣言は危険な値の門を通る。Merge ダイヤルは問わない —— `external` でも merge には人の手か持ち主の選んだ自動化が要る。
+   - 保守役の門が通した entry は、それ以後書き換えられていない限り、祖先のどの門も通す。人間名義の commit と承認済みの blob も同じ。
+   - 指示の file の形に触れる PR は、ダイヤルに依らず merge question に倒れる(issue の3つ目の問いへの答え —— 判定は path)。
+   - 例外は `.claude/agents/**` と settings には及ばない(ADR 0446 決定3 のまま)。
+4. **線・門・分解に当たったら、拒まず承認 question に変える(ADR 0002 の形)。**
+   - 当たるのは、spawn の線、保守役でない agent への decompose で系譜に信頼できない変更があるとき、保守役でない worker の完了の門。
+   - question は path・書いた task・commit・差分を名指す。approve はその blob を承認済みにし、同じ blob で止まった兄弟も通る。
+   - reject は、spawn なら分解の判断ごと abandon し、立て直す親には盤面が割り当て直せる保守役を名前で列挙する(空ならそう書く)。
+     完了なら worker が「その path を戻せ」を受けて再開する。decompose なら子を作らない。止める単位は task で、worker は判断しない。
+5. **レビュアーと RCA は線に掛けず、作業ツリーの信頼できない指示の file を、spawn の前に木が分かれた時点の版に置き換える。**
+   - 置き換えた path だけを、変更後の版は diff で読めると1文で知らせ、0件なら文を入れない。起動は常に project 層。
+   - read-only でも盤面には書く —— RCA は承認の要らない Knowledge を書き、レビューの判定は学習のラベルになる。
+   - 書き込める付帯子(work と記憶の修理子)は線に掛かる。
+6. **Codex には、盤面が checkout の root の `AGENTS.md` / `AGENTS.override.md`(線の後)を、ADR 0326 の user turn の盤面の文の後に
+   持ち主の印を付けて置く。** project の trust が無いと Codex は読まず、trust は `-c` で渡せない。skill は今の `@workspace` のまま。
+7. **skill は agent 定義の2つの列で扱う。**
+   - 解錠の列: `disable-model-invocation` の skill を、frontmatter を外した写しとして盤面所有の置き場から呼べるように届ける。checkout
+     には書かない。名前が保護ブランチに無ければ何も届けず記録する。
+   - 注入の列: 本文を spawn 時に盤面が prompt に入れる。必ず読むものは注入する(ADR 0180)。無ければ (agent, workspace) の組を止める。
+   - 2つの列は重ねず、どちらの名前も `skills` に入っていなければならない。#132 の「装備は作らない」は注入の列について覆る —— 痛みが
+     無いという理由は ADR 0447 の実装専門の agent で崩れた。
+   - 定義本文は skill を `{{skill:<名前>}}` で書き、盤面が spawn 時にその Provider で呼べる名前に展開する。`skills` に無い名前は
+     registry の書き込み(WebUI・管理 MCP)と読み込みで拒む。
+8. **Interview の面接室の木(root・監査・受験者)は、この仕組みの外に置く。** 面接室は着地せず、受験者は記憶を書かない。root が組み
+   監査が判定した出題の head が受験者の環境のすべてで(ADR 0276 決定2)、受験者はそれをそのまま読む。subagent 定義も出題の head から
+   読む(#4047)。受験者の注入の列の skill が head に無ければ、その受験者を止めて人間に知らせる。
+
+## 退けた形
+
+- **全 worker を、盤面が保護ブランチから組む user 層で起動する** —— 特例は消えるが、サブディレクトリの CLAUDE.md と rules が全 spawn に
+  届かず、それらを整えた repo の判断を毎回悪くする。
+- **ADR 0362 決定3 のまま review の主題に残す / 人間が merge する path に足すだけ** —— 着地の前に子と再実行が読み、着地すれば正本になる。
+- **保守役の変更なら名指されていない子にも読ませる** —— 人間がまだ見ていない文を、別の agent が指示として読む。
+- **例外を authority に結ぶ** —— authority は task ごとの決裁権で、「指示文を書く職能」は agent の性質である。
+- **レビュアーと RCA をその場面だけ user 層で起動する** —— 起動の形が2つになり、サブディレクトリの CLAUDE.md も届かない。置き換えと
+  1文で同じ守りが得られる。
+- **レビュアーと RCA に未承認の版をそのまま読ませる** —— Knowledge の書き込みが人間の merge を経ずに後続の全 worker へ届く。
+- **指示の file だけを先に保護ブランチへ着地させる** —— 系譜の途中を部分的に着地させる機構が要り、人間が見る差分は承認と同じ。
+- **受験者の指示の file を、root が読む workspace の保護ブランチの版に置き換える** —— 監査が判定した環境を盤面が書き換える。
+- **解錠した skill を作業ブランチに書く / 本文を registry の定義に写す** —— 前者は差分に混ざり、後者は vendored skill の写しがずれる。
+
+## 派生
+
+- Status 追記: ADR 0291、ADR 0326、ADR 0335、ADR 0362 決定2・3、ADR 0446 決定1・射程の境界、ADR 0447 決定2。
+- subagent 定義を読む時点を木が分かれた時点に揃えるかは #4038 に渡す(ADR 0446 決定6 の止め方と一緒に決める)。
+- issue の実測2(plumbing)は置かない —— 線と門は tree の差分で判じ、結果で直し方が変わらない。
+- 解錠の届け方(`--plugin-dir`)と、保守役が各形を実際に書けるか(ADR 0038 の追記: `acceptEdits` と `.claude/`)は受け入れで実測する
+  (binary の読みは #4046 のコメント)。
+- 実装は `/to-spec` → `/to-tickets`。
