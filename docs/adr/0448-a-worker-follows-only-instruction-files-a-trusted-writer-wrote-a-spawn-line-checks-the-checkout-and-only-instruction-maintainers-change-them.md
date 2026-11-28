@@ -24,11 +24,13 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
      `.codex/skills/**`・`.claude/rules/**`・`.claude/commands/**`、信頼できる CLAUDE.md が `@import` する file(盤面が辿って数える)、
      workspace が宣言する指示の path、そのどれかの tree でない entry。
    - workspace の指示の path の列から外すのは危険な値の門を通る(`human_merge_paths` と同じ)。
-   - この集合は ADR 0362 の人間しか書けない形に入り、指示の保守役でない worker には Edit を deny する。
+   - この集合は ADR 0362 の人間しか書けない形に入り、指示の保守役でない Claude の worker には Edit を deny する(早めに知らせる面で、床は
+     決定4 の門)。Codex には path ごとの書き込みの許可が無く、apply_patch の書式を盤面が解けば版ごとに追う写しになるので、門だけに任せる。
    - CLI の版を上げるたびに、project 層が読む file の種類に増減が無いかを確かめる —— 列挙から漏れた種類は線をすり抜ける。
 3. **指示の file を変えてよいのは、registry の agent 定義が宣言する指示の保守役だけである。**
    - 宣言は危険な値の門を通る。Merge ダイヤルは問わない —— `external` でも merge には人の手か持ち主の選んだ自動化が要る。
-   - 保守役の門が通した entry は、それ以後書き換えられていない限り、祖先のどの門も通す。人間名義の commit と承認済みの blob も同じ。
+   - 保守役の門が通した entry は、それ以後書き換えられていない限り、祖先のどの門と purely-local の取り込み(ADR 0371 決定5)も通す。
+     人間名義の commit と承認済みの blob も同じ。
    - 指示の file の形に触れる PR は、ダイヤルに依らず merge question に倒れる(issue の3つ目の問いへの答え —— 判定は path)。
    - 例外は `.claude/agents/**` と settings には及ばない(ADR 0446 決定3 のまま)。
 4. **線・門・分解に当たったら、拒まず承認 question に変える(ADR 0002 の形)。**
