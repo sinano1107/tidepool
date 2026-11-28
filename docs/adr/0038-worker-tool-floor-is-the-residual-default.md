@@ -1,5 +1,7 @@
 # worker のツール層の床は permission モードが持つ: `auto` は permission に背いていない — 残余の既定が「はい」だっただけ
 
+**Status 追記: 決定2 の `--setting-sources project` は `user` に替わる —— user 層を退けた理由(人間の user tier が床に触る)は config dir が盤面の持ち物になって無くなり(ADR 0354)、project 層は worker が commit した CLAUDE.md と skill を後続の worker に届ける。user 層の中身は盤面が保護ブランチから session ごとに組む([ADR 0448](0448-text-that-reaches-a-worker-unconditionally-comes-only-from-the-protected-branch-and-instruction-files-are-human-only-paths.md) 決定1・2、2026-11-28、issue #4046)。**
+
 **Status 追記: 「失うもの」で絞った `@host` = CLI 同梱 は ADR 0335 で実装も正の集合になり、決定4「`src/sandbox.ts` は無変更」は反転** —— `skillReadPaths` は消える(user / plugin の名前は許可に入らず、workspace の entry は workspace の下で既に読める)。`名前:*` / `plugin:skill` の2形が本 ADR 以降 inert のままだった件は派生 issue で扱う(issue #2779)。
 
 issue #151 のグリリング(2026-08-03)で決定。ADR 0033 のサンドボックスが**届かない層** — ハーネス内 in-process のツール(Read / Write / Edit / Glob / Grep …) — に床を建てる決定であり、ADR 0035 が review について狭く述べたことの一般化である。

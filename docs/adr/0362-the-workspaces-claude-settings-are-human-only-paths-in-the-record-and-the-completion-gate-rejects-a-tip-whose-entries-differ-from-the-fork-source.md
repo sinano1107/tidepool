@@ -1,5 +1,7 @@
 # workspace の Claude settings は記録の中で人間しか書けない path であり、完了の門は fork 元と entry が違う tip を harness に依らず拒む
 
+**Status 追記: 決定3 の人間しか書けない形に指示の file(深さを問わない `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`、`.claude/skills/**`・`.agents/skills/**`)と workspace が宣言する指示の path が加わり、「tidepool 自身の task が正当に編集する review の主題」は退く。例外は registry の agent 定義が名指す agent で、その変更はダイヤルに依らず merge question に倒れる。決定2 の「spawn 時の停止は足さない」は宣言された指示の path について改める —— 祖先の commit は親の門より先に子に届く([ADR 0448](0448-text-that-reaches-a-worker-unconditionally-comes-only-from-the-protected-branch-and-instruction-files-are-human-only-paths.md) 決定4・5、2026-11-28、issue #4046)。**
+
 **Status 追記: 決定3 の人間しか書けない path に `.claude/agents/**` と `.codex/agents/**` が加わり、軸に「盤面が worker に届ける」が並ぶ** —— agent が名指した subagent 定義は盤面自身が保護ブランチから後続の worker に届けるので、「人間の model が選んだときに効く repo 内容」の前提が崩れた。worker は subagent 定義を直せない。skills・CLAUDE.md は review の主題のまま([ADR 0446](0446-a-subagent-definition-the-agent-names-reaches-the-worker-rebuilt-from-the-keys-the-board-allows.md) 決定3、2026-11-28、issue #4038)。
 
 **Status 追記: 「origin に書ける者が人間であるという前提」は、worker の内容を origin と同じ repo に push しないことで保たれる —— 同じ repo の PR の CI は head の定義と code を repo の資格情報で走らせた(実測は #3482 のコメント)。worker の内容は出元 repo へ push し、`.github/workflows/**` は人間しか書けない path に足さない。代わりに、人間が merge する path に当たる PR は無人で着地しない。射程の境界の「review と merge ダイヤルの仕事」は、CI が着地の前に走ることを含めていなかった([ADR 0395](0395-worker-content-reaches-github-only-through-a-fork-and-a-pr-touching-human-merge-paths-never-lands-unattended.md) 決定1・4、2026-11-21、issue #3482)。**

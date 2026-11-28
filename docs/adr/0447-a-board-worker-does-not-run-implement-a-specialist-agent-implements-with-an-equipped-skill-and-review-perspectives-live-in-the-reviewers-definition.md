@@ -1,5 +1,7 @@
 # 盤面の worker は `/implement` を使わない —— 実装は専門の agent が装備した skill で書き、レビューの観点は reviewer の定義が持つ
 
+**Status 追記: 決定2 の第1案(agent 定義が装備を宣言し、盤面が本文を注入する)は「解錠」に置き換わる —— agent 定義が `disable-model-invocation` の skill を名指し、盤面は保護ブランチの本文からその frontmatter を外して model が呼べる skill として届ける。起動時の注入はしない([ADR 0448](0448-text-that-reaches-a-worker-unconditionally-comes-only-from-the-protected-branch-and-instruction-files-are-human-only-paths.md) 決定6、2026-11-28、issue #4046)。**
+
 2026-11-28 の grilling(issue #4038 から #4034 へ)で決定。#1879 の見直しでは、門の1周を「worker が `/implement` で tidepool 自身の
 issue を実装する」形で回すと決め、そのために checkout の subagent 定義 `ponytail-implementer` を worker に届ける形を ADR 0446 で
 決めた。
