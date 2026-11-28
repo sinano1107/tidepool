@@ -22,7 +22,7 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
 2. **指示の file の集合は1つで、完了の門と spawn の線が同じものを数える。**
    - 深さを問わない basename `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`AGENTS.override.md`、`.claude/skills/**`・`.agents/skills/**`・
      `.codex/skills/**`・`.claude/rules/**`・`.claude/commands/**`、信頼できる CLAUDE.md が `@import` する file(盤面が辿って数える)、
-     workspace が宣言する指示の path、そのどれかの tree でない entry。
+     workspace が宣言する指示の path(registry の workspace の entry ごとの欄で、その workspace だけに効く)、そのどれかの tree でない entry。
    - workspace の指示の path の列から外すのは危険な値の門を通る(`human_merge_paths` と同じ)。
    - この集合は ADR 0362 の人間しか書けない形に入り、指示の保守役でない Claude の worker には Edit を deny する(早めに知らせる面で、床は
      決定4 の門)。Codex には path ごとの書き込みの許可が無く、apply_patch の書式を盤面が解けば版ごとに追う写しになるので、門だけに任せる。
@@ -33,11 +33,20 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
      人間名義の commit と承認済みの blob も同じ。
    - 指示の file の形に触れる PR は、ダイヤルに依らず merge question に倒れる(issue の3つ目の問いへの答え —— 判定は path)。
    - 例外は `.claude/agents/**` と settings には及ばない(ADR 0446 決定3 のまま)。
-4. **線・門・分解に当たったら、拒まず承認 question に変える(ADR 0002 の形)。**
-   - 当たるのは、spawn の線、保守役でない agent への decompose で系譜に信頼できない変更があるとき、保守役でない worker の完了の門。
-   - question は path・書いた task・commit・差分を名指す。approve はその blob を承認済みにし、同じ blob で止まった兄弟も通る。
-   - reject は、spawn なら分解の判断ごと abandon し、立て直す親には盤面が割り当て直せる保守役を名前で列挙する(空ならそう書く)。
-     完了なら worker が「その path を戻せ」を受けて再開する。decompose なら子を作らない。止める単位は task で、worker は判断しない。
+4. **線・門・分解に当たったら、拒まず承認 question に変える(ADR 0002 の形)。** 通すか戻すかを決めるのは人間で、戻す作業は盤面がする。
+   - 当たるのは、①保守役でない worker の完了の門(その task 自身の差分)、②再実行の spawn の線(自分の前の session の変更)、③子の
+     spawn の線(祖先の変更)、④保守役でない agent への decompose で系譜に信頼できない変更があるとき。
+   - 答えは approve・戻して進める・作り直させる。approve は (path, blob) を承認済みにし、同じ workspace で同じ (path, blob) に当たる
+     止まりをすべて通す。戻して進める(①②)は、盤面がその path を分かれた時点の版に戻す commit を盤面の名義で書き、完了を通す/spawn
+     する。作り直させるは、①②では戻す commit を書いて worker を再開させ、③では分解の判断ごと abandon して親を計画に戻し、④では
+     子を作らず親を計画に戻す。③④には「戻して進める」は無い(戻すものが無い)。
+   - 作り直させるときの文は盤面が組む —— 書いてはいけない path と理由、その path を変えずに目的を果たすこと、どうしても要るなら
+     escalate してよいこと、③④では割り当て直せる保守役の名前(`assignable_to` の外の保守役は、割り当てると承認 question になると
+     添える)。人間は答えに任意の comment を添えられ、盤面の文の後に逐語で渡る。
+   - question は path・書いた task・commit・差分を名指し、中身が同じで path だけが変わった指示の file は移動として示す。移動を含む
+     question には「戻して進める」を出さない —— 中途半端な状態を作るだけだからである。移動も自動では通さない —— サブディレクトリの
+     CLAUDE.md は効く範囲が、skill は効くかどうかが、場所で変わる。
+   - 止める単位は task。worker は判断しない。
 5. **レビュアーと RCA は線に掛けず、作業ツリーの信頼できない指示の file を、spawn の前に木が分かれた時点の版に置き換える。**
    - 置き換えた path だけを、変更後の版は diff で読めると1文で知らせ、0件なら文を入れない。起動は常に project 層。
    - read-only でも盤面には書く —— RCA は承認の要らない Knowledge を書き、レビューの判定は学習のラベルになる。
@@ -46,8 +55,8 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
    持ち主の印を付けて置く。** project の trust が無いと Codex は読まず、trust は `-c` で渡せない。skill は今の `@workspace` のまま。
 7. **skill は agent 定義の2つの列で扱う。**
    - 解錠の列: `disable-model-invocation` の skill を、frontmatter を外した写しとして盤面所有の置き場から呼べるように届ける。checkout
-     には書かない。名前が保護ブランチに無ければ何も届けず記録する。
-   - 注入の列: 本文を spawn 時に盤面が prompt に入れる。必ず読むものは注入する(ADR 0180)。無ければ (agent, workspace) の組を止める。
+     には書かない。名前が checkout に無ければ何も届けず記録する。
+   - 注入の列: 本文を spawn 時に盤面が prompt に入れる。必ず読むものは注入する(ADR 0180)。無ければ (agent, workspace) の組を止める —— 組の単位で止める機構は新しく作る(その組の pickup を止め、組ごとに question を1つ立て、fetch して検査し直して解く)。
    - 2つの列は重ねず、どちらの名前も `skills` に入っていなければならない。#132 の「装備は作らない」は注入の列について覆る —— 痛みが
      無いという理由は ADR 0447 の実装専門の agent で崩れた。
    - 定義本文は skill を `{{skill:<名前>}}` で書き、盤面が spawn 時にその Provider で呼べる名前に展開する。`skills` に無い名前は
@@ -72,7 +81,7 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
 
 ## 派生
 
-- Status 追記: ADR 0291、ADR 0326、ADR 0335、ADR 0362 決定2・3、ADR 0446 決定1・射程の境界、ADR 0447 決定2。
+- Status 追記: ADR 0291、ADR 0326、ADR 0335、ADR 0362 決定2・3、ADR 0371 決定5、ADR 0446 決定1・3・射程の境界、ADR 0447 決定2。
 - subagent 定義を読む時点を木が分かれた時点に揃えるかは #4038 に渡す(ADR 0446 決定6 の止め方と一緒に決める)。
 - tree の外を指す link と `@import` の先は tree の差分に現れず、線で確かめられない。#4051 が持つ(この grilling の途中で決めた「外を指す
   link は届けない」は、読み込み元を差し替える形が前提だった)。
