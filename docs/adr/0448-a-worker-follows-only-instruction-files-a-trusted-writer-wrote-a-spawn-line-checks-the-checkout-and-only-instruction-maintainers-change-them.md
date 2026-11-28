@@ -17,6 +17,8 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
    - 書き手は git の author 欄でなく、盤面の記録(どの task のブランチで、どの門を通ったか)から引く。
    - 再実行も同じで、自分の前の session が書いた変更も、書き手が信頼できなければ止まる。
    - 線は床で、CLI に読ませる前に掛ける。読む位置を checkout と同じ時点にするので、コードと指示の時点は食い違わない。
+   - 線が信頼した版(merge-base の sha と、通した承認)を spawn の記録に残す —— 後から何に従ったかを辿るため。
+   - 書き手が信頼できない変更は、後続の worker に指示として届かず、checkout の file として残るだけである(issue の2つ目の問い)。
 2. **指示の file の集合は1つで、完了の門と spawn の線が同じものを数える。**
    - 深さを問わない basename `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`AGENTS.override.md`、`.claude/skills/**`・`.agents/skills/**`・
      `.codex/skills/**`・`.claude/rules/**`・`.claude/commands/**`、信頼できる CLAUDE.md が `@import` する file(盤面が辿って数える)、
@@ -70,6 +72,8 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
 
 - Status 追記: ADR 0291、ADR 0326、ADR 0335、ADR 0362 決定2・3、ADR 0446 決定1・射程の境界、ADR 0447 決定2。
 - subagent 定義を読む時点を木が分かれた時点に揃えるかは #4038 に渡す(ADR 0446 決定6 の止め方と一緒に決める)。
+- tree の外を指す link と `@import` の先は tree の差分に現れず、線で確かめられない。#4051 が持つ(この grilling の途中で決めた「外を指す
+  link は届けない」は、読み込み元を差し替える形が前提だった)。
 - issue の実測2(plumbing)は置かない —— 線と門は tree の差分で判じ、結果で直し方が変わらない。
 - 解錠の届け方(`--plugin-dir`)と、保守役が各形を実際に書けるか(ADR 0038 の追記: `acceptEdits` と `.claude/`)は受け入れで実測する
   (binary の読みは #4046 のコメント)。
