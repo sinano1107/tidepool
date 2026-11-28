@@ -13,7 +13,8 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
 
 1. **spawn の線: checkout の指示の file は、その spawn にとって信頼できる書き手の版でなければならない。**
    - 誰にとっても信頼できるのは、木が分かれた時点の保護ブランチの版(task の tip と保護ブランチの tip の merge-base)・人間名義の
-     commit・人間が承認した blob。指示の保守役(決定3)の spawn では、指示の保守役の task が書いた変更も入る。
+     commit・人間が承認した blob・盤面が戻す commit(戻す先は信頼できる版)。指示の保守役(決定3)の spawn では、指示の保守役の task が
+     書いた変更も入る。
    - 書き手は git の author 欄でなく、盤面の記録(どの task のブランチで、どの門を通ったか)から引く。
    - 再実行も同じで、自分の前の session が書いた変更も、書き手が信頼できなければ止まる。
    - 線は床で、CLI に読ませる前に掛ける。読む位置を checkout と同じ時点にするので、コードと指示の時点は食い違わない。
@@ -21,7 +22,8 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
    - 書き手が信頼できない変更は、後続の worker に指示として届かず、checkout の file として残るだけである(issue の2つ目の問い)。
 2. **指示の file の集合は1つで、完了の門と spawn の線が同じものを数える。**
    - 深さを問わない basename `CLAUDE.md`・`CLAUDE.local.md`・`AGENTS.md`・`AGENTS.override.md`、`.claude/skills/**`・`.agents/skills/**`・
-     `.codex/skills/**`・`.claude/rules/**`・`.claude/commands/**`、信頼できる CLAUDE.md が `@import` する file(盤面が辿って数える)、
+     `.codex/skills/**`・`.claude/rules/**`・`.claude/commands/**`、checkout にあるどの版の CLAUDE.md が `@import` する file でも(盤面が辿って数える —— 未承認の CLAUDE.md が足した取り込みの先も
+     同じ question に出すため)、
      workspace が宣言する指示の path(registry の workspace の entry ごとの欄で、その workspace だけに効く)、そのどれかの tree でない entry。
    - workspace の指示の path の列から外すのは危険な値の門を通る(`human_merge_paths` と同じ)。
    - この集合は ADR 0362 の人間しか書けない形に入り、指示の保守役でない Claude の worker には Edit を deny する(早めに知らせる面で、床は
@@ -40,18 +42,20 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
      止まりをすべて通す。戻して進める(①②)は、盤面がその path を直前の信頼できる版(系譜の中で最後に信頼できる書き手が書いた版、無ければ分かれた時点の
      保護ブランチの版)に戻す commit を盤面の名義で書き、完了を通す/spawn
      する。作り直させるは、①②では戻す commit を書いて worker を再開させ、③では分解の判断ごと abandon して親を計画に戻し、④では
-     子を作らず親を計画に戻す。③④には「戻して進める」は無い(戻すものが無い)。
+     子を作らず親を計画に戻す。③④には「戻して進める」は無い(戻す対象がその task のブランチに無い)。
    - 作り直させるときの文は盤面が組む —— 書いてはいけない path と理由、その path を変えずに目的を果たすこと、どうしても要るなら
      escalate してよいこと、③④では割り当て直せる保守役の名前(`assignable_to` の外の保守役は、割り当てると承認 question になると
      添える)。人間は答えに任意の comment を添えられ、盤面の文の後に逐語で渡る。
    - question は path・書いた task・commit・差分を名指し、中身が同じで path だけが変わった指示の file は移動として示す。移動を含む
      question には「戻して進める」を出さない —— 中途半端な状態を作るだけだからである。移動も自動では通さない —— サブディレクトリの
      CLAUDE.md は効く範囲が、skill は効くかどうかが、場所で変わる。
-   - 止める単位は task。worker は判断しない。①では tip を `task/<id>` に書き、task を承認待ちで止め、session と slot を解放する ——
+   - 止める単位は task。worker は判断しない。①は未 commit の検査の後に掛け、worker には今の成功の応答を返す。①では tip を `task/<id>` に書き、task を承認待ちで止め、session と slot を解放する ——
      worker への応答は今のままで、worker は待たない。
-5. **review type の task(完了時レビューと RCA を含む)は線に掛けず、作業ツリーの信頼できない指示の file を、spawn の前に直前の
+5. **review type の task(完了時レビューと RCA を含む。出題の監査は面接室の木として決定8 に従う)は線に掛けず、作業ツリーの信頼できない指示の file を、spawn の前に直前の
    信頼できる版に置き換える。**
    - 置き換えた path だけを、変更後の版は diff で読めると1文で知らせ、0件なら文を入れない。起動は常に project 層。
+   - 置き換えは解放の前に盤面が元に戻す —— review の解放の退避が置き換えた版を commit すれば、review のブランチが独自の commit を持つ
+     (ADR 0053)。
    - read-only でも盤面には書く —— RCA は承認の要らない Knowledge を書き、レビューの判定は学習のラベルになる。
    - 書き込める付帯子(work と記憶の修理子)は線に掛かる。
 6. **Codex には、盤面が checkout の root の `AGENTS.md` / `AGENTS.override.md`(線の後)を、ADR 0326 の user turn の盤面の文の後に
