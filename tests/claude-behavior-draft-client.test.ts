@@ -1,11 +1,6 @@
 import { expect, it } from "vitest";
 import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
-import {
-  BEHAVIOR_DRAFT_INPUT_FIELDS,
-  type BehaviorDraftInput,
-  STOP_BEHAVIOR_DRAFT_INPUT_FIELDS,
-  type StopBehaviorDraftInput,
-} from "../src/retrospective.js";
+import { type BehaviorDraftInput, behaviorDraftInputFields, type StopBehaviorDraftInput, stopBehaviorDraftInputFields } from "../src/retrospective.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
 
 const input: BehaviorDraftInput = {
@@ -25,6 +20,14 @@ const input: BehaviorDraftInput = {
 
 const stopInput: StopBehaviorDraftInput = { human_stop: { reason: "r" }, decision_log: [], memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null, actions: null, index: null };
 
+/** 省略可能な欄まで値を持つ入力 —— 入力の型の欄ごとの record の文がすべて出る(ADR 0432 決定4)。 */
+const rcaFindings: NonNullable<BehaviorDraftInput["rca_findings"]> = [
+  { review: "self", task_id: "r1", actor: "deckhand", entries: [{ id: 10, line: "no_act: entries 7 — guessed the flag name" }] },
+  { review: "auditor", task_id: "r2", entries: [{ id: 11, line: "no_act: entries 7 — no naming rule for flags" }] },
+];
+const fullInput: BehaviorDraftInput = { ...input, human_stop: { reason: "r" }, written: [], rca_findings: rcaFindings };
+const fullStopInput: StopBehaviorDraftInput = { ...stopInput, rca_findings: rcaFindings };
+
 const draft = { path: "cli/flags", title: "Spell out flags", text: "Name dry-run flags --dry-run.", addressee: "all" };
 
 it("draft は表の行の model / effort をピン留めし、空のツール面・1ターン・advisor 無しの Board call で JSON の起草を返す", async () => {
@@ -36,7 +39,7 @@ it("draft は表の行の model / effort をピン留めし、空のツール面
     }),
   });
 
-  await expect(client.draft(input, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", draft);
+  await expect(client.draft({ ...input, written: [] }, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", draft);
 
   const { args, env, input: prompt } = calls[0]!;
   const argLine = args.join(" ");
@@ -139,7 +142,7 @@ it("停止からの起草の prompt は理由を人間の証言として描き�
     skills: null,
     skills_followed: null,
     actions: { calls: [{ index: 0, tool: "Bash", args: "rm -rf ../other", failed: false }], decisions: [{ id: 7, position: 1, line: "chose plan B" }] },
-    rca_findings: [{ review: "auditor", task_id: "r", actor: null, entries: [{ id: 10, line: "stop 9 → no guard on rm" }] }],
+    rca_findings: [{ review: "auditor", task_id: "r", entries: [{ id: 10, line: "stop 9 → no guard on rm" }] }],
     index: "- workspace/ — where agents may write",
   };
 
@@ -169,10 +172,12 @@ it("停止と異議の起草の prompt は task を spawn で渡した文面と�
   await client.draftFromStop(stopInput, setting);
 
   for (const prompt of prompts) {
-    expect(prompt).toContain(
-      "task (the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context); null when not recorded)",
-    );
+    expect(prompt).toContain("task (the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context)");
   }
+  // ADR 0432 決定4: null の読み方は task が null の入力にだけ出る
+  expect(prompts[1]).toContain(
+    "task (the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context); null when not recorded)",
+  );
   expect(prompts[0]).toContain('"task": "Purpose: rename the flag"');
   expect(prompts[1]).toContain('"task": null');
 });
@@ -187,13 +192,15 @@ it("停止と異議の起草の prompt は { id, line } の行の id と rca_fin
   });
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
 
-  await client.draft(input, setting);
-  await client.draftFromStop(stopInput, setting);
+  await client.draft({ ...fullInput, actor: "human" }, setting);
+  await client.draftFromStop(fullStopInput, setting);
 
   for (const prompt of prompts) {
     expect(prompt).toContain("Decision-log lines come as { id, line } rows whose id is the board's entry id: a line naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row.");
     expect(prompt).toContain("review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker");
-    expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account (actor is null)");
+    expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account; entries are");
+    // auditor の所見は actor を持たない(#3937)
+    expect(prompt).not.toContain("(actor is null)");
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry (human when a human wrote it; such an entry has no self review).");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
@@ -201,8 +208,8 @@ it("停止と異議の起草の prompt は { id, line } の行の id と rca_fin
 });
 
 it.each([
-  ["draft", BEHAVIOR_DRAFT_INPUT_FIELDS],
-  ["draftFromStop", STOP_BEHAVIOR_DRAFT_INPUT_FIELDS],
+  ["draft", behaviorDraftInputFields(fullInput)],
+  ["draftFromStop", stopBehaviorDraftInputFields(fullStopInput)],
 ] as const)("%s: prompt は入力の型の欄ごとに record の文を含む(ADR 0324 決定1)", async (method, record) => {
   const prompts: string[] = [];
   const client = new ClaudeBehaviorDraftClient({
@@ -213,7 +220,7 @@ it.each([
   });
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
 
-  await (method === "draft" ? client.draft(input, setting) : client.draftFromStop(stopInput, setting));
+  await (method === "draft" ? client.draft(fullInput, setting) : client.draftFromStop(fullStopInput, setting));
 
   for (const sentence of Object.values(record)) expect(prompts[0]).toContain(sentence);
 });

@@ -2,10 +2,12 @@ import { expect, it } from "vitest";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
 import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
 import {
-  ATTRIBUTION_INPUT_FIELDS,
   type AttributionInput,
-  STOP_ATTRIBUTION_INPUT_FIELDS,
+  attributionInputFields,
+  type BehaviorDraftInput,
   type StopAttributionInput,
+  type StopBehaviorDraftInput,
+  stopAttributionInputFields,
 } from "../src/retrospective.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
 
@@ -36,6 +38,22 @@ const stopInput: StopAttributionInput = {
   skills_followed: null,
   actions: null,
 };
+
+/** 省略可能な欄まで値を持つ入力 —— 入力の型の欄ごとの record の文がすべて出る(ADR 0432 決定4)。 */
+const rcaFindings: NonNullable<AttributionInput["rca_findings"]> = [
+  { review: "self", task_id: "r1", actor: "deckhand", entries: [{ id: 10, line: "no_act: entries 7 — misread the plan" }] },
+  { review: "auditor", task_id: "r2", entries: [{ id: 11, line: "no_act: entries 7 — plan A was not written down" }] },
+];
+/** Claude と Codex の行、位置と本文の null を1つずつ持つ従った skill —— 行の文が全部出る。 */
+const fullSkills = {
+  skills: { workspace: [], host: ["a"] },
+  skills_followed: [
+    { name: "a", position: null, tool: "Skill", args: "a", text: null },
+    { name: "a", position: 2, tool: "command_execution", args: "cat .agents/skills/a/SKILL.md", text: "x" },
+  ],
+} satisfies Partial<AttributionInput>;
+const fullInput: AttributionInput = { ...input, ...fullSkills, human_stop: { reason: "r" }, written: [], rca_findings: rcaFindings };
+const fullStopInput: StopAttributionInput = { ...stopInput, ...fullSkills, rca_findings: rcaFindings };
 
 it("judge は表の行の model / effort をピン留めし、空のツール面・1ターン・advisor 無しの Board call で JSON 判定を返す", async () => {
   const calls: { args: string[]; env: NodeJS.ProcessEnv; input?: string }[] = [];
@@ -175,11 +193,14 @@ it("prompt は agent_definition と workspace_document を説明し、組み込�
     },
   });
 
+  // ADR 0432 決定4: 値に依る文はその値を持つ入力にだけ出る —— 組み込みで Authority も Roster も無い当時版と、当時版の無い入力の2つで言う
+  const builtin: AttributionInput = { ...input, agent_definition: { registry_commit: "c", builtin: true, body: "b", authority: null, roster: null } };
+  await client.judge(builtin, { provider: "anthropic", model: "fable", effort: "high" });
   await client.judge(input, { provider: "anthropic", model: "fable", effort: "high" });
 
   const prompt = prompts[0]!;
   // ADR 0324 決定3: roster / Authority は agent_definition の入れ子の文で定義し、authority.source は3値とも書く
-  expect(prompt).toContain(`agent_definition is when ${ATTRIBUTION_INPUT_FIELDS.agent_definition} was itself wrong`);
+  expect(prompt).toContain(`agent_definition is when ${attributionInputFields(builtin).agent_definition} was itself wrong`);
   expect(prompt).toContain("the worker's agent definition as it stood then (agent_definition: its body, authority and roster as given at its spawn — ");
   expect(prompt).toContain(
     "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
@@ -193,7 +214,7 @@ it("prompt は agent_definition と workspace_document を説明し、組み込�
   expect(prompt).toContain(
     "when agent_definition.builtin is true the body is board code, and when agent_definition.authority.source is reviewer or repair rather than profile, that Authority is board code: that is environment",
   );
-  expect(prompt).toContain("never answer agent_definition when agent_definition is null");
+  expect(prompts[1]).toContain("never answer agent_definition when agent_definition is null");
   expect(prompt).toContain("workspace_document is when a document placed in the task's workspace (AGENTS.md, a README) was itself wrong");
   expect(prompt).toContain("only when the decision log cites that document");
   expect(prompt).toContain(
@@ -268,10 +289,15 @@ it("停止と異議の帰責の prompt は task を spawn で渡した文面と�
   for (const prompt of prompts) {
     expect(prompt).toContain(
       "task is the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context); judge " +
-        "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; " +
-        "task is null when the session's record could not be read: judge from the rest; environment is",
+        "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; ",
     );
   }
+  // ADR 0432 決定4: null の読み方は task が null の入力にだけ出る
+  expect(prompts[1]).toContain(
+    "task is the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context); judge " +
+      "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; " +
+      "task is null when the session's record could not be read: judge from the rest; environment is",
+  );
   expect(prompts[0]).toContain(JSON.stringify(task));
   expect(prompts[1]).toContain('"task": null');
 });
@@ -288,22 +314,27 @@ it("停止と異議の帰責の prompt は、skills_followed の skill に文面
 
   await client.judge(input, setting);
   await client.judgeStop(stopInput, setting);
+  // ADR 0432 決定4: 行の本文と位置の null の文は、その null を持つ行がある入力にだけ出る
+  await client.judge({ ...input, ...fullSkills }, setting);
+  await client.judgeStop({ ...stopInput, ...fullSkills }, setting);
 
-  for (const prompt of prompts) {
+  for (const prompt of prompts.slice(0, 2)) {
     expect(prompt).toContain(
       "following a skill in skills_followed as written is environment when its name is in skills.host and workspace_document when it is in skills.workspace, " +
         "while misreading the skill's text is capability; skills and skills_followed are null when the session's record could not be read: judge from the rest",
     );
+  }
+  for (const prompt of prompts.slice(2)) {
     // 本文が null になる2つ目の理由(固定版 2.1.286 の実測: subagent の呼び出しの本文は親の session の記録に届かない)
     expect(prompt).toContain("or when a subagent invoked the skill — that text never reaches the session's record");
   }
   // 位置不明の読み方は異議の判事の prompt が持ち、欄の文は null の意味だけを言う(ADR 0324 決定2)
-  expect(prompts[0]).toContain("When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the decision log yourself.");
-  expect(ATTRIBUTION_INPUT_FIELDS.skills_followed).not.toContain("yourself");
+  expect(prompts[2]).toContain("When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the decision log yourself.");
+  expect(attributionInputFields(fullInput).skills_followed).not.toContain("yourself");
 });
 
 /** 停止と異議の判事・Behavior の起草(異議と停止)の4つの prompt。 */
-async function skillPrompts(): Promise<string[]> {
+async function skillPrompts(objection: AttributionInput = input, stop: StopAttributionInput = stopInput): Promise<string[]> {
   const prompts: string[] = [];
   const exec = (result: unknown) => async (_command: string, _args: string[], _env: NodeJS.ProcessEnv, input?: string) => {
     prompts.push(input!);
@@ -312,15 +343,16 @@ async function skillPrompts(): Promise<string[]> {
   const judge = new ClaudeAttributionClient({ exec: exec(judgment) });
   const drafter = new ClaudeBehaviorDraftClient({ exec: exec({ path: "p", title: "t", text: "x", addressee: "all" }) });
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
-  await judge.judge(input, setting);
-  await judge.judgeStop(stopInput, setting);
-  await drafter.draft({ ...input, index: null }, setting);
-  await drafter.draftFromStop({ ...stopInput, index: null }, setting);
+  await judge.judge(objection, setting);
+  await judge.judgeStop(stop, setting);
+  await drafter.draft({ ...objection, index: null }, setting);
+  await drafter.draftFromStop({ ...stop, index: null }, setting);
   return prompts;
 }
 
 it("停止と異議の判事・Behavior の起草の prompt は、従った skill の行の出所の行動(tool / args)を説明し、届いた文が skill の文面とは限らないと言う(ADR 0340 決定1・2)", async () => {
-  const prompts = await skillPrompts();
+  // ADR 0432 決定4: Claude の行と Codex の行の文は、その行を持つ入力に出る
+  const prompts = await skillPrompts({ ...input, ...fullSkills }, { ...stopInput, ...fullSkills });
 
   expect(prompts).toHaveLength(4);
   for (const prompt of prompts) {
@@ -353,7 +385,7 @@ it("帰責の prompt の skill の節は、capability を文面の読み違え�
 });
 
 it("skill の欄の文は盤面の語(harness・transcript)を定義なしに使わない(ADR 0324 決定3)", () => {
-  for (const sentence of [ATTRIBUTION_INPUT_FIELDS.skills, ATTRIBUTION_INPUT_FIELDS.skills_followed, STOP_ATTRIBUTION_INPUT_FIELDS.skills_followed]) {
+  for (const sentence of [attributionInputFields(fullInput).skills, attributionInputFields(fullInput).skills_followed, stopAttributionInputFields(fullStopInput).skills_followed]) {
     expect(sentence).not.toMatch(/harness|transcript/);
   }
 });
@@ -368,13 +400,15 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
   });
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
 
-  await client.judge(input, setting);
-  await client.judgeStop(stopInput, setting);
+  await client.judge({ ...fullInput, actor: "human" }, setting);
+  await client.judgeStop(fullStopInput, setting);
 
   for (const prompt of prompts) {
     expect(prompt).toContain("Decision-log lines come as { id, line } rows whose id is the board's entry id: a line naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row.");
     expect(prompt).toContain("review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker");
-    expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account (actor is null)");
+    expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account; entries are");
+    // auditor の所見は actor を持たない(#3937)
+    expect(prompt).not.toContain("(actor is null)");
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry (human when a human wrote it; such an entry has no self review).");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
@@ -382,8 +416,8 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
 });
 
 it.each([
-  ["judge", ATTRIBUTION_INPUT_FIELDS],
-  ["judgeStop", STOP_ATTRIBUTION_INPUT_FIELDS],
+  ["judge", attributionInputFields(fullInput)],
+  ["judgeStop", stopAttributionInputFields(fullStopInput)],
 ] as const)("%s: prompt は入力の型の欄ごとに record の文を含む(ADR 0324 決定1)", async (method, record) => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
@@ -394,7 +428,142 @@ it.each([
   });
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
 
-  await (method === "judge" ? client.judge(input, setting) : client.judgeStop(stopInput, setting));
+  await (method === "judge" ? client.judge(fullInput, setting) : client.judgeStop(fullStopInput, setting));
 
   for (const sentence of Object.values(record)) expect(prompts[0]).toContain(sentence);
+});
+
+type Variant = Partial<AttributionInput & StopAttributionInput & { index: string | null }>;
+type PromptName = "judge" | "judgeStop" | "draft" | "draftFromStop";
+
+/** 4本の prompt の文(末尾の JSON の入力を除く —— 入力の値の文字列に釘が当たらないように)。異議と停止の入力に同じ値を重ねる。 */
+async function proses(variant: Variant): Promise<Record<PromptName, string>> {
+  const prompts: string[] = [];
+  const exec = (result: unknown) => async (_command: string, _args: string[], _env: NodeJS.ProcessEnv, input?: string) => {
+    prompts.push(input!.slice(0, input!.indexOf("\n\nInput:")));
+    return boardCallStream({ ...CLI_ENVELOPE_USAGE, result: JSON.stringify(result) });
+  };
+  const judge = new ClaudeAttributionClient({ exec: exec(judgment) });
+  const drafter = new ClaudeBehaviorDraftClient({ exec: exec({ path: "p", title: "t", text: "x", addressee: "all" }) });
+  const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
+  await judge.judge({ ...input, ...variant } as AttributionInput, setting);
+  await judge.judgeStop({ ...stopInput, ...variant } as StopAttributionInput, setting);
+  await drafter.draft({ ...input, index: "- a/ — b", ...variant } as BehaviorDraftInput, setting);
+  await drafter.draftFromStop({ ...stopInput, index: "- a/ — b", ...variant } as StopBehaviorDraftInput, setting);
+  const [judgeProse, judgeStopProse, draftProse, draftFromStopProse] = prompts as [string, string, string, string];
+  return { judge: judgeProse, judgeStop: judgeStopProse, draft: draftProse, draftFromStop: draftFromStopProse };
+}
+
+const OBJECTION: PromptName[] = ["judge", "draft"];
+const STOP: PromptName[] = ["judgeStop", "draftFromStop"];
+const JUDGES: PromptName[] = ["judge", "judgeStop"];
+const DRAFTS: PromptName[] = ["draft", "draftFromStop"];
+const ALL: PromptName[] = ["judge", "judgeStop", "draft", "draftFromStop"];
+
+const definition = (patch: Partial<NonNullable<AttributionInput["agent_definition"]>>): Variant => ({
+  agent_definition: { registry_commit: "c", builtin: false, body: "b", authority: { source: "profile", profile: "p", text: "a" }, roster: "r", ...patch },
+});
+const followed = (...rows: Array<Partial<NonNullable<AttributionInput["skills_followed"]>[number]>>): Variant => ({
+  skills: { workspace: [], host: ["a"] },
+  skills_followed: rows.map((row) => ({ name: "a", position: 2, tool: "Skill", args: "a", text: "x", ...row })),
+});
+const skillRow = { tool: "Skill", args: "a" };
+const commandRow = { tool: "command_execution", args: "cat .agents/skills/a/SKILL.md" };
+const actions = (position: number | null): Variant => ({ actions: { calls: [], decisions: [{ id: 7, position, line: "chose plan B" }] } });
+
+// ADR 0432 決定4: 一部の入力にしか要らない説明は、入力がその値を持つときだけ出る —— 値を持つ入力と持たない入力の対で言う
+it.each<[string, string, Variant, Variant, PromptName[]]>([
+  ["written", "When the input carries written, the objected entry is a memory write the worker applied directly", { written: [] }, {}, OBJECTION],
+  ["human_stop", "When present, human_stop is the human's account of why they stopped the session", { human_stop: { reason: "r" } }, {}, OBJECTION],
+  ["rca_findings", "When the input carries rca_findings, ", { rca_findings: rcaFindings }, {}, ALL],
+  ["rca_findings", "rca_findings holds one object per root-cause review", { rca_findings: rcaFindings }, {}, ALL],
+  ["auditor の所見", "auditor when it was assigned not to that worker but to the board's reviewer role — an outside account", { rca_findings: rcaFindings }, { rca_findings: [rcaFindings[0]!] }, ALL],
+  ["self の所見", "self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker", { rca_findings: rcaFindings }, { rca_findings: [rcaFindings[1]!] }, ALL],
+  ["人間の actor", " (human when a human wrote it; such an entry has no self review)", { actor: "human" }, { actor: "deckhand" }, OBJECTION],
+  ["task の null", "task is null when the session's record could not be read: judge from the rest; ", { task: null }, { task: "t" }, JUDGES],
+  ["task の null", "excluding board-authored context); null when not recorded)", { task: null }, { task: "t" }, DRAFTS],
+  ["agent_definition の null", "; never answer agent_definition when agent_definition is null", { agent_definition: null }, definition({}), JUDGES],
+  ["agent_definition の null", "authority.text (the section as the worker was given it)) (null when not recorded)", { agent_definition: null }, definition({}), DRAFTS],
+  ...(
+    [
+      ["builtin", definition({ builtin: true })],
+      ["authority.source reviewer", definition({ authority: { source: "reviewer", text: "a" } })],
+      ["authority.source repair", definition({ authority: { source: "repair", text: "a" } })],
+    ] as const
+  ).map(
+    ([name, held]) =>
+      [
+        `${name} の board code`,
+        "; but when agent_definition.builtin is true the body is board code, and when agent_definition.authority.source is reviewer " +
+          "or repair rather than profile, that Authority is board code: that is environment; ",
+        held,
+        definition({}),
+        JUDGES,
+      ] as [string, string, Variant, Variant, PromptName[]],
+  ),
+  [
+    "authority の null",
+    "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
+    definition({ authority: null }),
+    definition({}),
+    ALL,
+  ],
+  [
+    "roster の null",
+    "roster (the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate; null when the worker was given none)",
+    definition({ roster: null }),
+    definition({}),
+    ALL,
+  ],
+  ["authority.profile", "authority.profile (the registry authority profile's name, only when source is profile)", definition({}), definition({ authority: { source: "reviewer", text: "a" } }), ALL],
+  ["skills の null", "; skills and skills_followed are null when the session's record could not be read: judge from the rest", { skills: null, skills_followed: null }, followed(), JUDGES],
+  ["skills の null", " (both null when not recorded)", { skills: null, skills_followed: null }, followed(), DRAFTS],
+  [
+    "skills_followed の position の null",
+    "When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the decision log yourself.",
+    followed({ position: null }),
+    followed({}),
+    ["judge"],
+  ],
+  [
+    "skills_followed の position の null",
+    "its index among the session's tool calls; null when the objected entry could not be placed among them, and the list then holds every skill the session used",
+    followed({ position: null }),
+    followed({}),
+    OBJECTION,
+  ],
+  // Harness ごとの文は行の tool の値で選ぶ —— Skill だけの入力に Codex の文は出ず、逆も同じ
+  ...["Skill when the worker's CLI supplied the skill", "the skill's name for Skill", "what its CLI supplied (a short notice when the skill was already loaded)"].map(
+    (sentence) => ["Skill の行", sentence, followed(skillRow), followed(commandRow), ALL] as [string, string, Variant, Variant, PromptName[]],
+  ),
+  ...[
+    "command_execution when the worker ran a command naming the skill's file",
+    "the command for command_execution",
+    "the output of the worker's own command — the whole skill, a part, or a transformation of it",
+  ].map((sentence) => ["command_execution の行", sentence, followed(commandRow), followed(skillRow), ALL] as [string, string, Variant, Variant, PromptName[]]),
+  [
+    "skills_followed の text の null",
+    "; null when the session's record could not be read, or when a subagent invoked the skill — that text never reaches the session's record",
+    followed({ text: null }),
+    followed({}),
+    ALL,
+  ],
+  ["memory_read の空", "; never answer memory when memory_read is empty", { memory_read: [] }, { memory_read: [{ id: 3, kind: "behavior", title: "t", text: "x" }] }, JUDGES],
+  ["actions の null", " actions is null when the session's action sequence could not be read: judge from the rest.", { actions: null }, actions(0), ["judgeStop"]],
+  ["actions の null", "; actions is null when the sequence could not be read", { actions: null }, actions(0), ["draftFromStop"]],
+  ["actions.decisions の position の null", "position (the number of calls before it; null = not placed)", actions(null), actions(0), STOP],
+  ["index", "; place it under an existing branch of the index when one fits", { index: "- a/ — b" }, { index: null }, DRAFTS],
+  ["index の null", " (null when it could see none)", { index: null }, { index: "- a/ — b" }, DRAFTS],
+])("%s の説明は、入力がその値を持つときだけ prompt に出る(ADR 0432 決定4、#3937)", async (_name, sentence, withValue, without, names) => {
+  const [held, unheld] = [await proses(withValue), await proses(without)];
+  for (const name of names) {
+    expect(held[name]).toContain(sentence);
+    expect(unheld[name]).not.toContain(sentence);
+  }
+});
+
+it("一番上の actor の定義の文は、actor が人間でない入力にも出る(ADR 0432 決定4、#3937)", async () => {
+  const prompts = await proses({ actor: "deckhand" });
+
+  for (const name of OBJECTION) expect(prompts[name]).toContain("The top-level actor is who wrote the objected entry.");
 });

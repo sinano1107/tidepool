@@ -77,25 +77,21 @@ interface SkillScopes {
 }
 
 /** RCA 子1つの所見(ADR 0322 決定5 / 追記): 判事は `review` と `actor` で出所と当事者を引く。self の actor は登録時の assignee
- *  (材料 session の worker)、auditor は null。 */
-export interface RcaFinding {
-  review: "self" | "auditor";
-  task_id: string;
-  actor: string | null;
-  entries: LogRow[];
-}
+ *  (材料 session の worker)で、auditor の所見は actor を持たない(ADR 0432 決定4、#3937)。 */
+export type RcaFinding = { review: "self"; task_id: string; actor: string; entries: LogRow[] } | { review: "auditor"; task_id: string; entries: LogRow[] };
 
-/** RCA の所見の欄(ADR 0324 決定1・4)。`actor` の文は `review` の文の中に置く —— self と auditor で値の意味が分かれるので、
- *  `RCA_FINDINGS_RULE` の文のまま切り出す。 */
-const RCA_ACTOR = "actor names that worker";
+/** RCA の所見の欄(ADR 0324 決定1・4)。`review` の文は値ごとに `RCA_REVIEWS` が持ち、`actor` の文は self の文の中に置く —— actor を
+ *  持つのは self の所見だけなので、`RCA_FINDINGS_RULE` の文のまま切り出す。 */
 const RCA_FINDING_FIELDS = {
-  review:
-    "review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, " +
-    `and ${RCA_ACTOR} — or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account (actor is null)`,
   task_id: "task_id is the review's own task id",
-  actor: RCA_ACTOR,
+  actor: "actor names that worker",
   entries: "entries are the review's decision log and completion report",
-} satisfies Record<keyof RcaFinding, string>;
+} satisfies Record<Exclude<keyof Extract<RcaFinding, { review: "self" }>, "review">, string>;
+
+const RCA_REVIEWS = {
+  self: `self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and ${RCA_FINDING_FIELDS.actor}`,
+  auditor: "auditor when it was assigned not to that worker but to the board's reviewer role — an outside account",
+} satisfies Record<RcaFinding["review"], string>;
 
 /** 異議の帰責と起草の prompt が `human_stop` に添える文(ADR 0308 決定1): 「要らなくなった」類の理由は異議の cause に使わない。
  *  理由 question の選択肢の文言ではなく類で書く —— 選択肢は消える(ADR 0310 決定7)。 */
@@ -118,12 +114,15 @@ export const LOG_ROW_RULE =
  *  (GLOSSARY.md「Review」)、`actor` は self の当事者。読み手は盤面の語(Auditor・独立レビュー)を渡されないので、盤面が持つ事実
  *  —— 誰に割り当てたか —— で書く(Auditor の解決先が executor 自身でも割り当ては役割のまま)。どちらをどう重く読むかは書かない
  *  —— 決めた ADR が無い(#2675 / ADR 0324 決定4)。文は欄ごとに `RCA_FINDING_FIELDS` から組む。 */
-export const RCA_FINDINGS_RULE = `rca_findings holds one object per root-cause review: ${RCA_FINDING_FIELDS.review}; ${RCA_FINDING_FIELDS.entries}.`;
+export const RCA_FINDINGS_RULE = (input: ExplainedInput) => {
+  const x = explain(input, { self_review: RCA_REVIEWS.self, auditor_review: RCA_REVIEWS.auditor });
+  return `rca_findings holds one object per root-cause review: ${listed("review is ", [x.self_review, x.auditor_review], " — or ", "; ")}${RCA_FINDING_FIELDS.entries}.`;
+};
 
 /** 異議の帰責と起草の prompt が一番上の `actor` に添える文(ADR 0322 追記): 人間の書いた行に self は立たない
  *  (`src/triage.ts` の RCA の登録)。異議群に self が2本並ぶかは #2676。 */
-export const OBJECTION_ACTOR_RULE =
-  "The top-level actor is who wrote the objected entry (human when a human wrote it; such an entry has no self review).";
+export const OBJECTION_ACTOR_RULE = (input: AttributionInput) =>
+  `The top-level actor is who wrote the objected entry${explain(input, { human_actor: " (human when a human wrote it; such an entry has no self review)" }).human_actor}.`;
 
 /** 停止の帰責の Board call に渡す入力(ADR 0310 決定2): 異議の入力の兄弟で、entry と steering を持たない。`human_stop` は人間の証言
  *  (history と同じ読み口)、`decision_log` は止められた session の窓の判断ログ全体(切れ目無し)、`memory_read` / `agent_definition` / `board_text` / `task` は
@@ -145,10 +144,54 @@ export interface StopAttributionInput {
   rca_findings?: RcaFinding[];
 }
 
-/** 入れ子の record を「欄(説明)」の列に描く —— 親の欄の文が子の欄の文を挿す形。 */
-const fieldList = (fields: Record<string, string>, prefix = "") =>
+/** 4本の prompt が説明する入力(起草は INDEX を足す)。 */
+type ExplainedInput = (AttributionInput | StopAttributionInput) & { index?: string | null };
+
+/** ADR 0432 決定4: 一部の入力にしか要らない説明は、入力がその値を持つときだけ出す。どの値で出すかはこの表1か所に置き、欄の record も
+ *  4本の prompt も `explain` で引く。 */
+const HOLDS = {
+  written: (i) => "written" in i && i.written !== undefined,
+  human_stop: (i) => i.human_stop !== undefined,
+  rca_findings: (i) => i.rca_findings !== undefined,
+  self_review: (i) => i.rca_findings?.some((r) => r.review === "self") ?? false,
+  auditor_review: (i) => i.rca_findings?.some((r) => r.review === "auditor") ?? false,
+  human_actor: (i) => "actor" in i && i.actor === HUMAN_ACTOR_ID,
+  memory_empty: (i) => i.memory_read.length === 0,
+  task_null: (i) => i.task === null,
+  agent_definition_null: (i) => i.agent_definition === null,
+  board_code: (i) => i.agent_definition?.builtin === true || ["reviewer", "repair"].includes(i.agent_definition?.authority?.source ?? ""),
+  authority_null: (i) => i.agent_definition?.authority === null,
+  roster_null: (i) => i.agent_definition?.roster === null,
+  profile: (i) => i.agent_definition?.authority?.source === "profile",
+  // skills と skills_followed は同じ記録から組むので、null も揃う(`skillFields`)
+  skills_null: (i) => i.skills === null || i.skills_followed === null,
+  skill_position_null: (i) => i.skills_followed?.some((s) => s.position === null) ?? false,
+  // ADR 0340 決定2: Harness は入力に足さず、行の出所の tool の値で選ぶ
+  skill_tool: (i) => i.skills_followed?.some((s) => s.tool === "Skill") ?? false,
+  command_tool: (i) => i.skills_followed?.some((s) => s.tool === "command_execution") ?? false,
+  skill_text_null: (i) => i.skills_followed?.some((s) => s.text === null) ?? false,
+  actions_null: (i) => "actions" in i && i.actions === null,
+  decision_position_null: (i) => "actions" in i && (i.actions?.decisions.some((d) => d.position === null) ?? false),
+  index: (i) => typeof i.index === "string",
+  index_null: (i) => i.index === null,
+} satisfies Record<string, (input: ExplainedInput) => boolean>;
+
+/** 条件ごとの文のうち、入力が条件を満たすものはそのまま、満たさないものは空文字にして返す。文は前の文との区切りを自分で持つ。 */
+export const explain = <K extends keyof typeof HOLDS>(input: ExplainedInput, sentences: Record<K, string>) =>
+  Object.fromEntries(Object.entries<string>(sentences).map(([k, s]) => [k, HOLDS[k as K](input) ? s : ""])) as Record<K, string>;
+
+/** 出た文だけを `sep` で繋いで前後を添える —— 1つも出なければ前後ごと出さない。 */
+const listed = (head: string, sentences: string[], sep: string, tail = "") => {
+  const held = sentences.filter(Boolean);
+  return held.length === 0 ? "" : `${head}${held.join(sep)}${tail}`;
+};
+
+/** 入れ子の record を「欄(説明)」の列に描く —— 親の欄の文が子の欄の文を挿す形。`notes` は欄の説明の後ろに足す値に依る文で、
+ *  空の文の欄は描かない。 */
+const fieldList = (fields: Record<string, string>, prefix = "", notes: Record<string, string> = {}) =>
   Object.entries(fields)
-    .map(([key, sentence]) => `${prefix}${key} (${sentence})`)
+    .filter(([, sentence]) => sentence !== "")
+    .map(([key, sentence]) => `${prefix}${key} (${sentence}${notes[key] ?? ""})`)
     .join(", ");
 
 /** Board call の読み手(帰責の判事・Behavior の起草)に渡す欄の説明は、入力の型の欄に鍵で結んでここに1か所(ADR 0324 決定1)。
@@ -166,11 +209,19 @@ const AGENT_DEFINITION_FIELDS = {
     "the commit it was read at of the registry — the git repository, separate from the board, that holds agent definitions and authority profiles",
   builtin: "true when the board built the definition in rather than reading it from the registry",
   body: "the definition's own text",
-  authority:
-    "the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none",
-  roster:
-    "the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate; null when the worker was given none",
+  authority: "the Authority section: what the worker may decide and do on its own and what it must escalate instead",
+  roster: "the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate",
 } satisfies Record<keyof AgentDefinitionThen, string>;
+
+/** 当時版の欄の説明。null の意味は欄が null のときだけ、`authority.profile` は source が profile のときだけ出す(ADR 0432 決定4)。 */
+const agentDefinition = (input: ExplainedInput) => {
+  const nulls = explain(input, { authority_null: "; null when the worker was given none", roster_null: "; null when the worker was given none" });
+  const authority = { ...AUTHORITY_FIELDS, profile: explain(input, { profile: AUTHORITY_FIELDS.profile }).profile };
+  return (
+    "the worker's agent definition as it stood then (agent_definition: its body, authority and roster as given at its spawn — " +
+    `${fieldList(AGENT_DEFINITION_FIELDS, "", { authority: nulls.authority_null, roster: nulls.roster_null })}, ${fieldList(authority, "authority.")})`
+  );
+};
 
 const MEMORY_ENTRY_FIELDS = {
   id: "the memory entry's id: memory entry 3 names id 3",
@@ -189,14 +240,17 @@ const ACTION_CALL_FIELDS = {
 
 const ACTION_DECISION_FIELDS = {
   id: "the line's entry id",
-  position: "the number of calls before it; null = not placed",
+  position: "the number of calls before it",
   line: "the line's text",
 } satisfies Record<keyof Actions["decisions"][number], string>;
 
-const ACTIONS_FIELDS = {
-  calls: `the session's tool calls in order: ${fieldList(ACTION_CALL_FIELDS)}`,
-  decisions: `places each decision-log line (by its id) at its position in that sequence: ${fieldList(ACTION_DECISION_FIELDS)}`,
-} satisfies Record<keyof Actions, string>;
+const actionsFields = (input: ExplainedInput) =>
+  ({
+    calls: `the session's tool calls in order: ${fieldList(ACTION_CALL_FIELDS)}`,
+    decisions:
+      "places each decision-log line (by its id) at its position in that sequence: " +
+      fieldList(ACTION_DECISION_FIELDS, "", { position: explain(input, { decision_position_null: "; null = not placed" }).decision_position_null }),
+  }) satisfies Record<keyof Actions, string>;
 
 /** skill の欄の文(ADR 0325 決定2・3)。harness / transcript の語は読み手に定義が無いので、worker が走った CLI と session の記録で言う
  *  (ADR 0324 決定3)。`position` は異議と停止で読み方が違うので、読み手ごとの record が文を渡す。 */
@@ -205,42 +259,53 @@ const SKILL_SCOPE_FIELDS = {
   host: "those that came with the CLI the worker ran in, not with the checkout",
 } satisfies Record<keyof SkillScopes, string>;
 
-const followedSkill = (position: string) =>
-  `each with ${fieldList({
+/** Claude の行(tool が Skill)と Codex の行(command_execution)の文は、入力にその行があるときだけ出す(ADR 0432 決定4)。 */
+const followedSkill = (input: ExplainedInput, position: string) => {
+  const tool = explain(input, {
+    skill_tool: "Skill when the worker's CLI supplied the skill",
+    command_tool: "command_execution when the worker ran a command naming the skill's file",
+  });
+  const args = explain(input, { skill_tool: "the skill's name for Skill", command_tool: "the command for command_execution" });
+  const text = explain(input, {
+    skill_tool: "what its CLI supplied (a short notice when the skill was already loaded)",
+    command_tool: "the output of the worker's own command — the whole skill, a part, or a transformation of it",
+    // 2.1.286 の実測: subagent の呼び出しの本文は親の session の stream に出ない
+    skill_text_null:
+      "; null when the session's record could not be read, or when a subagent invoked the skill — that text never reaches the session's record",
+  });
+  return `each with ${fieldList({
     name: "the skill's name",
     position,
     // ADR 0340 決定2: 出所の行動は行動列と同じ欄名で、Harness 専用の欄は置かない
-    tool: "the tool of the call it came from: Skill when the worker's CLI supplied the skill, command_execution when the worker ran a command naming the skill's file",
-    args: "that call's extracted argument: the skill's name for Skill, the command for command_execution",
-    // 2.1.286 の実測: subagent の呼び出しの本文は親の session の stream に出ない
+    tool: `the tool of the call it came from${listed(": ", [tool.skill_tool, tool.command_tool], ", ")}`,
+    args: `that call's extracted argument${listed(": ", [args.skill_tool, args.command_tool], ", ")}`,
+    // ADR 0340 決定1・3: 届いた文と言い、skill の文面との一致は主張しない —— 帰責の規則は足さない
     text:
-      // ADR 0340 決定1・3: 届いた文と言い、skill の文面との一致は主張しない —— 帰責の規則は足さない
-      "the text that reached the worker in that call: what its CLI supplied (a short notice when the skill was already loaded), or the " +
-      "output of the worker's own command — the whole skill, a part, or a transformation of it — so not necessarily the skill's own text; " +
-      "null when the session's record could not " +
-      "be read, or when a subagent invoked the skill — that text never reaches the session's record",
+      "the text that reached the worker in that call" +
+      listed(": ", [text.skill_tool, text.command_tool], ", or ", " — so not necessarily the skill's own text") +
+      text.skill_text_null,
   } satisfies Record<keyof FollowedSkill, string>)}`;
+};
 
-/** 異議と停止の入力が同じ文で持つ欄。spread した欄は親の `satisfies` の余剰検査に掛からないので、ここで両方の型の欄に結ぶ。 */
-const SHARED_FIELDS = {
-  agent_definition:
-    "the worker's agent definition as it stood then (agent_definition: its body, authority and roster as given at its spawn — " +
-    `${fieldList(AGENT_DEFINITION_FIELDS)}, ${fieldList(AUTHORITY_FIELDS, "authority.")})`,
+/** 異議と停止の入力が同じ文で持つ欄。spread した欄は親の `satisfies` の余剰検査に掛からないので、ここで両方の型の欄に結ぶ。
+ *  欄の record は入力ごとに組む —— 値に依る説明は入力が持つときだけ出す(ADR 0432 決定4)。 */
+const sharedFields = (input: ExplainedInput) => ({
+  agent_definition: agentDefinition(input),
   board_text:
     "the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given " +
     "(such as Interview discipline), as given at its spawn)",
   task: "the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context)",
   skills: `the skills the worker could see and was permitted to invoke, by who owns them (skills: ${fieldList(SKILL_SCOPE_FIELDS, "skills.")})`,
-  rca_findings: `${RCA_FINDINGS_RULE} In each, ${RCA_FINDING_FIELDS.task_id}.`,
-} satisfies Partial<Record<keyof AttributionInput & keyof StopAttributionInput, string>>;
+  rca_findings: `${RCA_FINDINGS_RULE(input)} In each, ${RCA_FINDING_FIELDS.task_id}.`,
+} satisfies Partial<Record<keyof AttributionInput & keyof StopAttributionInput, string>>);
 
 const memoryRead = (before: string) => `the memory entries the worker read before ${before} (memory_read), each with ${fieldList(MEMORY_ENTRY_FIELDS)}`;
 
-export const ATTRIBUTION_INPUT_FIELDS = {
-  ...SHARED_FIELDS,
+export const attributionInputFields = (input: AttributionInput) => ({
+  ...sharedFields(input),
   entry_id: "entry_id is the objected entry's id, the same as entry.id.",
   entry: "the objected entry (entry)",
-  actor: OBJECTION_ACTOR_RULE,
+  actor: OBJECTION_ACTOR_RULE(input),
   steering: "the steering comments the human left on it (steering)",
   decision_log: `decision_log is the task's decision log as it stood at the time. ${LOG_ROW_RULE}`,
   memory_read: memoryRead("the decision"),
@@ -249,19 +314,22 @@ export const ATTRIBUTION_INPUT_FIELDS = {
   skills_followed:
     "the skills the worker used before the objected entry, or in the whole session when the entry is its completion report (skills_followed), " +
     followedSkill(
-      "its index among the session's tool calls; null when the objected entry could not be placed among them, and the list then holds " +
-        "every skill the session used",
+      input,
+      "its index among the session's tool calls" +
+        explain(input, {
+          skill_position_null: "; null when the objected entry could not be placed among them, and the list then holds every skill the session used",
+        }).skill_position_null,
     ),
-} satisfies Record<keyof AttributionInput, string>;
+} satisfies Record<keyof AttributionInput, string>);
 
-export const STOP_ATTRIBUTION_INPUT_FIELDS = {
-  ...SHARED_FIELDS,
+export const stopAttributionInputFields = (input: StopAttributionInput) => ({
+  ...sharedFields(input),
   human_stop: "human_stop.reason is the human's testimony of why",
   decision_log: `decision_log is the session's whole decision log. ${LOG_ROW_RULE}`,
   memory_read: memoryRead("the stop"),
-  actions: `its action sequence (actions): actions.calls lists ${ACTIONS_FIELDS.calls}; actions.decisions ${ACTIONS_FIELDS.decisions}`,
-  skills_followed: `the skills the worker used in the session (skills_followed), ${followedSkill("its index in actions.calls")}`,
-} satisfies Record<keyof StopAttributionInput, string>;
+  actions: `its action sequence (actions): actions.calls lists ${actionsFields(input).calls}; actions.decisions ${actionsFields(input).decisions}`,
+  skills_followed: `the skills the worker used in the session (skills_followed), ${followedSkill(input, "its index in actions.calls")}`,
+} satisfies Record<keyof StopAttributionInput, string>);
 
 /** 帰責の構造化出力 —— 保存する値は `cause` と、`memory` のときだけ誤った entry の id 列(ADR 0115 決定1 / ADR 0166 決定3)。
  *  evidence は散文。client の出力は門(`gate`)を通してから event に載る。 */
@@ -305,9 +373,12 @@ export interface StopBehaviorDraftInput extends StopAttributionInput {
  *  来ないが、prompt が branch を使うのは「既存の branch の下に置け」の1か所で、index が無ければ乗る判断も無い。視界は spawn 注入と
  *  同じ worker のもの(scope は learnedScope —— 主題つき task なら盤面全体、ADR 0279 決定1 —— と worker の addressee)で、null は
  *  その視界に approved のエントリが無いこと。store が空とも workspace とも違うので文は worker の視界で言う。 */
-const INDEX_FIELD = "The index is the memory branches the worker could see, with their definitions (null when it could see none).";
-export const BEHAVIOR_DRAFT_INPUT_FIELDS = { ...ATTRIBUTION_INPUT_FIELDS, index: INDEX_FIELD } satisfies Record<keyof BehaviorDraftInput, string>;
-export const STOP_BEHAVIOR_DRAFT_INPUT_FIELDS = { ...STOP_ATTRIBUTION_INPUT_FIELDS, index: INDEX_FIELD } satisfies Record<keyof StopBehaviorDraftInput, string>;
+const indexField = (input: ExplainedInput) =>
+  `The index is the memory branches the worker could see, with their definitions${explain(input, { index_null: " (null when it could see none)" }).index_null}.`;
+export const behaviorDraftInputFields = (input: BehaviorDraftInput) =>
+  ({ ...attributionInputFields(input), index: indexField(input) }) satisfies Record<keyof BehaviorDraftInput, string>;
+export const stopBehaviorDraftInputFields = (input: StopBehaviorDraftInput) =>
+  ({ ...stopAttributionInputFields(input), index: indexField(input) }) satisfies Record<keyof StopBehaviorDraftInput, string>;
 
 /** 起草の構造化出力。宛先 `worker` / `all` は `preference` のときだけ読まれる。 */
 export interface BehaviorDraft {
@@ -521,12 +592,10 @@ const rcaChildren = (db: Db, objectedId: string, bundle: number) => {
 };
 
 /** 第2回の判事と起草が読む RCA 子1つの所見(要素はここでだけ組む、ADR 0322 追記)。 */
-const rcaFinding = (db: Db, review: Task): RcaFinding => ({
-  review: review.assignee === null ? "auditor" : "self",
-  task_id: review.id,
-  actor: review.assignee,
-  entries: decisionLogRows(db, review.id),
-});
+const rcaFinding = (db: Db, review: Task): RcaFinding => {
+  const entries = decisionLogRows(db, review.id);
+  return review.assignee === null ? { review: "auditor", task_id: review.id, entries } : { review: "self", task_id: review.id, actor: review.assignee, entries };
+};
 
 const settledAll = (tasks: Task[]) => tasks.every((r) => isSettled(r.status));
 

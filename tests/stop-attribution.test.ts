@@ -672,7 +672,7 @@ it.each([
   ];
   const findings = [
     { review: "self", task_id: self.id, actor: "deckhand", entries: entries("ignored the workspace boundary") },
-    { review: "auditor", task_id: auditor.id, actor: null, entries: entries("no guard on rm") },
+    { review: "auditor", task_id: auditor.id, entries: entries("no guard on rm") },
   ];
   expect(b.stopInputs()).toEqual([initialInput, { ...initialInput, rca_findings: findings }]);
   expect(b.judged()).toEqual([
