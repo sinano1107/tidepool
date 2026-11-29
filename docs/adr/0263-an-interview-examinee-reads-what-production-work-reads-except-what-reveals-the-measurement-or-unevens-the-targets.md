@@ -1,5 +1,7 @@
 # 受験者は本番の work と同じ面を読み、伏せる・揃えるのは「測られていると知らせるもの」と「対象どうしの条件をそろえないもの」だけにする
 
+**Status 追記: 伏せるものに1行足す —— 受験者には盤面の GitHub の verb を出さない。受験者の workspace は実環境の名前で、宛先が本物の repo に解決され、面接室の匿名化が崩れるため。宛先を面接室の写しに差し替えれば本番と同じ面に戻せる([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
+
 **Status 追記: 決定5 の「決着した pin の子のブランチの ref を外す」は [ADR 0276](0276-an-interview-examinee-solves-in-its-own-checkout-fetched-from-the-posed-head-and-a-settled-examinees-checkout-stays-as-the-record.md) で要らなくなった(2026-10-19)—— 受験者は出題の head から fetch した自分の checkout で解き、兄弟の checkout は床の外にある。決定6 の「出題が記録した head から分岐する」はそのまま(分岐の形が fetch になる)。**
 
 **Status 追記: 追記5 の「workspace を解決できなければ出題を拒む」は [ADR 0363](0363-drift-is-observed-by-the-pickup-gate-before-running-and-by-teardown-after-and-the-completion-gate-rejects-an-unresolvable-name.md) 決定1〜3 の Status 追記で置き換わった(2026-11-10、issue #3120)—— `pose_probe` は実環境の名前を解かずに出題の head を面接室へ書く。**

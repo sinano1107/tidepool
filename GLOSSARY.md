@@ -243,11 +243,23 @@ workspace が宣言する、**worker session のサンドボックスから外�
 
 ## 代理 MCP(Proxied server)
 
-盤面が自分の名前・資格情報・接続で盤面の外の MCP サーバ(GitHub、母屋の道具、第三者の API)に繋ぎ、**agent 定義が tool 名で付与した tool だけ**を worker session の面に出し、呼び出しを task と spawn に帰属して記録するもの(2026-10-29 の grilling、issue #2695 / ADR 0327)。worker が盤面の外のサーバと母屋の道具に届く**唯一の形** — worker は上流にも母屋にも直接繋がず、資格情報は盤面にしか無い(GitHub 身元 参照)。Worker MCP と並んで spawn 時に宣言され、封じ込め能力の MCP 軸の期待集合に入る(Tool allowlist 参照)。
+盤面が自分の名前・資格情報・接続で盤面の外の MCP サーバ(母屋の道具、第三者の API)に繋ぎ、**agent 定義が tool 名で付与した tool だけ**を worker session の面に出し、呼び出しを task と spawn に帰属して記録するもの(2026-10-29 の grilling、issue #2695 / ADR 0327)。worker が盤面の外のサーバと母屋の道具に届く**唯一の形** — worker は上流にも母屋にも直接繋がず、資格情報は盤面にしか無い(GitHub 身元 参照)。GitHub は代理の対象ではなく、盤面の GitHub の verb が運ぶ(GitHub verb 参照、2026-11-29 の grilling、issue #4045 / ADR 0450)。Worker MCP と並んで spawn 時に宣言され、封じ込め能力の MCP 軸の期待集合に入る(Tool allowlist 参照)。
 
-付与は Skill allowlist と同じく agent の宣言で、単位は server × tool 名、`*` は無い — 上流が tool を増やしても面に出ない(Tool allowlist の「閉じたまま入ってくる」と同じ向き)。サーバ定義(名前・運営者・tool とその分類・単一 tenant か)は registry、名前 → URL と資格情報は盤面設定。tool の分類は人間が書く3値 `read` / `external_write` / `workspace_or_host_write` で、既定は最も強い値 — review 系の面に出るのは前2つだけ(Review の書き込み床を母屋の保存 tool で迂回させない)。任意コード実行型の tool は危険な値で、付与に明示の確認が要る(Review command allowlist と同じ門)。サーバは既定で**単一 tenant**(同時に1 task にしか渡さない)。GitHub の代理だけは wrapper を持ち、書き込みの本文に帰属の段落(agent と task)を足し、着地と repo 内容の書き込みの tool はコードの定数で拒む — 着地の所有は盤面のまま(Merge ダイヤル参照)。届かない上流は資源の故障で、未設定は pickup の除外(question 無し)、失効は確認型 question(資格情報 参照、ADR 0116 の線)。
+付与は Skill allowlist と同じく agent の宣言(やりたいこと)で、効くのは authority profile の外向きの上限との交わりだけ(外向きの上限 参照)。単位は server × tool 名、`*` は無い — 上流が tool を増やしても面に出ない(Tool allowlist の「閉じたまま入ってくる」と同じ向き)。サーバ定義(名前・運営者・tool とその分類・単一 tenant か)は registry、名前 → URL と資格情報は盤面設定。tool の分類は人間が書く3値 `read` / `external_write` / `workspace_or_host_write` で、既定は最も強い値 — review 系の面に出るのは前2つだけ(Review の書き込み床を母屋の保存 tool で迂回させない)。任意コード実行型の tool は危険な値で、付与に明示の確認が要る(Review command allowlist と同じ門)。サーバは既定で**単一 tenant**(同時に1 task にしか渡さない)。届かない上流は資源の故障で、未設定は pickup の除外(question 無し)、失効は確認型 question(資格情報 参照、ADR 0116 の線)。
 
 _Avoid_: バイパス、ブリッジ(worker が直接届く形を連想させる)、外部 MCP(上流を指す語で、盤面が面に出す代理と区別する)
+
+## GitHub verb(GitHub の verb)
+
+worker が GitHub の issue を一覧・閲覧・起票・コメントする、盤面の verb の組。形は `gh issue` の subcommand を写し、盤面が自分の GitHub 身元で執行する(2026-11-29 の grilling、issue #4045 / ADR 0450)。宛先は task の workspace の宣言 `repo` に固定され、それが無い workspace では面に出ない。書き込みは呼ばれた時点で出て、本文に帰属の段落が付き、task の記録に残る —— task 詳細と後の session に、その task が書いた issue とコメントの一覧が出る。どの verb が面に出るかは、agent 定義の要求と外向きの上限の交わりで決まる。
+
+_Avoid_: GitHub wrapper(上流の MCP を代理する、退けた形の語)
+
+## 外向きの上限(Outward ceiling)
+
+authority profile の必須の欄で、agent が盤面の外へ及ぼしてよい tool の分類 `read` / `external_write` / `workspace_or_host_write` のどこまでかを言う(2026-11-29 の grilling、issue #4045 / ADR 0450)。agent 定義が書くのはやりたいこと(代理 MCP の tool・GitHub の verb)で、外向きの上限はできることであり、上限が勝つ。役も同じ欄に上限を掛け、効く値はその交わり —— review は全部、Interview の root と受験者・記憶と routing の修理子は空、組み込み agent も空。
+
+_Avoid_: 権限(authority profile 全体を指す語)
 
 ## Host relay(母屋の中継)
 
@@ -657,7 +669,7 @@ _Avoid_: 実験(docs/experiments の名)、trial
 
 ## Issue-backed task(issue 参照タスク)
 
-内容を盤面に持たず、GitHub issue への参照(issue の repo + issue 番号)だけを持つ work タスク。issue が source of truth であり、内容(title / purpose / completion_criteria)は使用の瞬間 — spawn と UI 表示 — に issue から展開される(live 参照。UI は便宜ビューで、正準の読み取りは spawn と登録ゲート)。「issue」とはタイトル + 本文 + 全コメントのスレッド全体を指す — 登録後に人間がコメントで追記した方針は spawn 時にそのまま worker へ届く。spawn の後に付いた追記・編集はその session には届かない —— 文面は spawn で消費され、worker が `get_current_task` で読み直しても spawn で展開した文面が返る(2026-10-28 の grilling、issue #2662 / ADR 0320)。子が `get_current_task` で読む親の文面(`parent`)も同じ —— 子自身の pickup で展開して session 中は変わらず、親の issue が閉じられていても文面は載り(番号と状態を文面の隣に持つ)、無ければ文面だけ空にして、どちらも子は止めない。材料の session を持つ RCA 子だけは別で、その session の worker が spawn で受け取った文面を記録から読む —— 帰責の判事と同じ記録に照らすため(2026-10-28 の grilling、issue #2663 / ADR 0321)。RCA 子は材料の id の列(`material`)を文面の隣に構造で持ち、purpose の引用から id を読み取らない。帰責の判事は worker と同じ行の形(id つき)で判断ログと RCA の所見を読み、所見は self / auditor の出所つき(issue #2672 / ADR 0322)。
+内容を盤面に持たず、GitHub issue への参照(issue の repo + issue 番号)だけを持つ work タスク。issue が source of truth であり、内容(title / purpose / completion_criteria)は使用の瞬間 — spawn と UI 表示 — に issue から展開される(live 参照。UI は便宜ビューで、正準の読み取りは spawn と登録ゲート)。「issue」とはタイトル + 本文 + 全コメントのスレッド全体を指す — 登録後に人間がコメントで追記した方針は spawn 時にそのまま worker へ届く。本文とコメントには書き手の見出しが付き、worker が GitHub の verb で書いた文(task と agent)・人間が盤面の扉から書いた文・それ以外の盤面の文・GitHub の login を、盤面の記録で分ける —— worker の文も除かずに届く(2026-11-29 の grilling、issue #4045 / ADR 0450)。spawn の後に付いた追記・編集はその session には届かない —— 文面は spawn で消費され、worker が `get_current_task` で読み直しても spawn で展開した文面が返る(2026-10-28 の grilling、issue #2662 / ADR 0320)。子が `get_current_task` で読む親の文面(`parent`)も同じ —— 子自身の pickup で展開して session 中は変わらず、親の issue が閉じられていても文面は載り(番号と状態を文面の隣に持つ)、無ければ文面だけ空にして、どちらも子は止めない。材料の session を持つ RCA 子だけは別で、その session の worker が spawn で受け取った文面を記録から読む —— 帰責の判事と同じ記録に照らすため(2026-10-28 の grilling、issue #2663 / ADR 0321)。RCA 子は材料の id の列(`material`)を文面の隣に構造で持ち、purpose の引用から id を読み取らない。帰責の判事は worker と同じ行の形(id つき)で判断ログと RCA の所見を読み、所見は self / auditor の出所つき(issue #2672 / ADR 0322)。
 
 workspace は issue の repo を指すので登録時に必須。木の固定された workspace と一致して子に置くときは、子の場所はその木から導く(ADR 0384 決定2)。既定を差し替えても同じ repo の issue を指し続ける。ただし名前は削除の扉 → 登録し直しで別の repo を指しうるので、**内容の同一性**は名前ではなく、登録の扉が issue を読んだ repo の記録が担う。issue はその記録が今の宣言と一致するときだけ読む —— 食い違えば(記録が無いときも)読まず、表示は記録の repo と番号を見せ、子には親の issue が読めない状態として渡して子は止めない(2026-11-27 の grilling、issue #3885 / ADR 0430)。登録の門は人間のみ・type は work のみ(エージェントが issue を参照したければ、読んで自分の言葉で decompose するのが既存の道 — 分解の約束が decision log に残る)。
 
@@ -671,7 +683,7 @@ UI の live 展開には鮮度があり、**issue_live_state**(live / stale / un
 
 ## GitHub identity(GitHub 身元)
 
-盤面が GitHub に触れるときの単一の名義。単一の GitHub App `tidepool-board`(名義は `tidepool-board[bot]`)であり、盤面が執行する操作は読み取り・書き込み・merge を問わずこの名義で行われる —— 唯一の例外は出元 repo からの PR の作成で、盤面にログインした人間の user token で開き、PR の作者はその人間になる(private の宣言の repo では両方の repo を読める installation token が作れないため。作成の後の操作と merge はこの名義のまま —— 2026-11-21 の grilling、issue #3569 / ADR 0396)(ADR 0024 の「身元は盤面の設定から注入される」seam はそのまま、注入物が machine user の PAT から App の installation token に変わった — 2026-08-21 の grilling、issue #392 / ADR 0093)。App は1つで、秘密鍵は起案者の仲介サービスにだけある。各盤面は人間が device flow でログインした user token を持ち、仲介に repo を名指しして**その repo だけに効く** installation token を受け取る — 仲介が出すのは、その人間自身が push を持つ repo の token に限られる(到達範囲は「その人が書ける範囲」を超えない)。**GitHub 上の名義は執行者を表し、盤面が決裁を持つ merge については判断の帰属は盤面の記録が正典**(2026-08-14 の grilling、issue #235 / ADR 0079 で狭めた — 旧文は無条件だったが、merge ダイヤル `external` の PR では判断も記録も GitHub の面に住み、それは漏れではなく宣言どおりの姿である。Merge ダイヤル参照)— 誰が merge を承認したかは question 回答と decision log が運び、GitHub のスレッドは「盤面が執行した」という事実を映す。人間の名義は、人間が GitHub 上で直接行った行為と、盤面が開いた PR の作者にのみ現れる。worker はいかなる GitHub credential も持たない — PR 昇格・issue 展開・merge はすべて盤面の執行であり、worker が GitHub に届くのは代理 MCP(Proxied server 参照)の GitHub wrapper 越しだけで、着地と repo 内容の書き込みの tool はコードの定数で拒まれる(ADR 0327)。
+盤面が GitHub に触れるときの単一の名義。単一の GitHub App `tidepool-board`(名義は `tidepool-board[bot]`)であり、盤面が執行する操作は読み取り・書き込み・merge を問わずこの名義で行われる —— 唯一の例外は出元 repo からの PR の作成で、盤面にログインした人間の user token で開き、PR の作者はその人間になる(private の宣言の repo では両方の repo を読める installation token が作れないため。作成の後の操作と merge はこの名義のまま —— 2026-11-21 の grilling、issue #3569 / ADR 0396)(ADR 0024 の「身元は盤面の設定から注入される」seam はそのまま、注入物が machine user の PAT から App の installation token に変わった — 2026-08-21 の grilling、issue #392 / ADR 0093)。App は1つで、秘密鍵は起案者の仲介サービスにだけある。各盤面は人間が device flow でログインした user token を持ち、仲介に repo を名指しして**その repo だけに効く** installation token を受け取る — 仲介が出すのは、その人間自身が push を持つ repo の token に限られる(到達範囲は「その人が書ける範囲」を超えない)。**GitHub 上の名義は執行者を表し、盤面が決裁を持つ merge については判断の帰属は盤面の記録が正典**(2026-08-14 の grilling、issue #235 / ADR 0079 で狭めた — 旧文は無条件だったが、merge ダイヤル `external` の PR では判断も記録も GitHub の面に住み、それは漏れではなく宣言どおりの姿である。Merge ダイヤル参照)— 誰が merge を承認したかは question 回答と decision log が運び、GitHub のスレッドは「盤面が執行した」という事実を映す。人間の名義は、人間が GitHub 上で直接行った行為と、盤面が開いた PR の作者にのみ現れる。worker はいかなる GitHub credential も持たない — PR 昇格・issue 展開・merge はすべて盤面の執行であり、worker が GitHub に届くのは盤面の GitHub の verb 越しだけで、着地と repo 内容の書き込みは verb に無い(GitHub verb 参照、ADR 0450)。
 
 **この名義への到達権限を付与するのは常に人間であり、盤面は自分で付与しない**(2026-08-12 の grilling、issue #213 / ADR 0067)。付与の形は **App を repo に install すること**で、install できるのは repo の admin だけである(ADR 0093 — 旧・collaborator 招待の受諾は撤回。盤面が自分でアクセスを付与できる設計は、到達範囲を「人間のリポジトリを再構成できる範囲」へ広げ、身元を境界にしたこの節の線と衝突する)。問われるのは「見えるか」ではなく**「書けるか」**である — この線は仲介の門に移り、install 済みの repo でも、ログインした人間自身が push を持たなければ盤面は token を得ない。盤面が修復として人間に示すのは install のリンク1本で、盤面自身が受諾・承認する操作は無い。**盤面は GitHub 上にリポジトリを作らない**(2026-08-12 の grilling、issue #212 / ADR 0066)— 名義が執行者を表すことと、その名義が**所有者**にもなることは別である。盤面が作った repo は盤面の GitHub 身元の持ち物になり、資格情報を失った瞬間に失われるのはユーザー自身の成果物になる。リポジトリを用意するのは常に人間であり、盤面が触れるのは既にあるリポジトリだけである(Workspace の `publish` 参照)。アカウントが表すのは盤面そのものであって既定エージェントではない(Default agent 参照 — ポインタを差し替えても GitHub 名義は変わらない)。
 

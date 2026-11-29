@@ -1,5 +1,7 @@
 # review の権限はエージェントではなくタスク型に由来する: 強制床はコードに置く
 
+**Status 追記: 「タスク型が profile を上書きする」は「役が欄ごとに上限を掛け、効く値は profile との交わり」に言い直す —— 既存の欄の結果は変わらず、散文の `guidance` だけは今どおり役の文に差し替える([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
+
 **Status 追記: reviewer profile の `allowed_workspaces: []` は欄ごと消える —— 子は workspace を持たず、別の workspace への分解は権限の内外を問わず承認 question を経て根になるので、レビューの出力を人間の承認に通す経路は変わらない ([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定1・3 と帰結、2026-11-20、issue #1796)。**
 
 **Status 追記: 次の追記の「registry clone の origin と同じ repo を origin に持つ workspace」は「宣言 `repo` が同じ repo の workspace」に替わる。子登録の承認は登録時点の同意で、後から保護が付いても遡らない —— registry の中身を守る不変条件は、着地の時点で保護を読み直す merge の門が持つ([ADR 0381](0381-the-registry-floor-is-judged-from-the-declared-repo-the-same-value-the-network-destination-comes-from-never-the-checkouts-origin.md) 決定1・6、2026-11-16、issue #3279)。**
