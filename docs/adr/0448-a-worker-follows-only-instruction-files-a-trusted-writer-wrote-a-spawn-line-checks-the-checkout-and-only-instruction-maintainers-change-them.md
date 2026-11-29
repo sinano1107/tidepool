@@ -96,3 +96,9 @@ ADR 0446 決定3 が足した軸「後続の worker に届く」はこれらに�
 - 解錠の届け方(`--plugin-dir`)と、保守役が各形を実際に書けるか(ADR 0038 の追記: `acceptEdits` と `.claude/`)は受け入れで実測する
   (binary の読みは #4046 のコメント)。
 - 実装は `/to-spec` → `/to-tickets`。
+
+## 追記(2026-11-29 の grilling、issue #4049 / ADR 0449)
+
+決定の「read-only でも盤面には書く —— RCA は承認の要らない Knowledge を書き」は、ADR 0449 決定1 で AI の Knowledge が candidate で始まり、
+承認前は書き手の親の部分木にだけ届く形に改まった。それでも RCA を線に掛ける判断は変えない —— 部分木の中にはすぐ届き、レビューの判定は
+学習のラベルになる。
