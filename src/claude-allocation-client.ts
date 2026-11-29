@@ -27,29 +27,52 @@ const ALLOCATION_CAUSES = CAUSES.filter((cause) => !["memory", "agent_definition
  *  review has already said whether the deliverable is acceptable; this call
  *  says whether the compute spent on it was the right amount, and why a miss
  *  happened — so an environment failure is never read as a weak model.
- *  ADR 0317 決定6: explain null for each observation field and its contents.
+ *  ADR 0432 決定4: a sentence explaining a value the input may not hold (a null, a Harness caveat) is emitted only when
+ *  the input holds it — explaining an absent value reads to the judge as if it were there. A definition is emitted
+ *  whenever its field is present. Codex has no output_observations, so its presence tells the Harness apart.
  *  ADR 0416 決定1・2: refusals cover the main thread only. */
 function buildPrompt(input: AllocationReviewInput): string {
+  const observations = input.output_observations;
+  const claude = observations !== undefined;
+  const notes = [
+    claude &&
+      "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps), " +
+        "main-thread responses stopped by the provider's safeguards (refusals), and the advisor's consultations and failed calls (advisor).",
+    observations === null &&
+      'A null output_observations means none of these were observed for this session — never "none happened". Do not read it as evidence either way.',
+    observations && "Each element of output_observations.model_swaps represents one model substitution by the CLI during the session.",
+    observations?.model_swaps.some((swap) => Object.values(swap).includes(null)) &&
+      "A null from, to, scope, or category in an output_observations.model_swaps element means the CLI did not report a recognized value for that field.",
+    observations &&
+      "Each element of output_observations.refusals represents one observed main-thread response stopped by the provider's safeguards. " +
+        "The list excludes subagent refusals.",
+    observations?.refusals.includes(null) &&
+      "A null element of output_observations.refusals records a refusal whose classification was not received.",
+    observations && observations.advisor === null &&
+      "A null output_observations.advisor means neither a consultation nor a failed call was observed in the main thread. " +
+        "Consultations made only by subagents still leave it null.",
+    observations?.advisor?.usage === null &&
+      "A null output_observations.advisor.usage means the advisor's share of the consumption could not be measured — never zero cost. " +
+        "Do not read it as evidence either way.",
+    input.actions === null &&
+      'A null actions means the action counts were not observed — never zero, never "did nothing". Do not read it as evidence either way.',
+    input.usage === null
+      ? "A null usage means no consumption report was observed: the session filed none, or its output could not be read afterward. " +
+        "It is never zero cost; do not read it as evidence either way."
+      : "The token counts in usage cover the worker's main thread only, and leave out context compaction.",
+    input.usage !== null &&
+      (claude
+        ? "usage.models and usage.estimated_cost_usd include subagents, the advisor and compaction."
+        : "Neither subagent nor compaction consumption is observed anywhere for this session, so the counts in usage can be lower " +
+          "than what it actually used — do not read a small count as evidence the session was cheap."),
+  ].filter((note) => typeof note === "string");
   return (
     "You are the allocation reviewer of a work-tracking board. A worker session ran a task under " +
     "a fixed execution setting (provider / model / effort / advisor), and a separate read-only " +
     "review has already judged the deliverable — its verdict and findings are final and not yours " +
     `to re-litigate. ${TIER_QUALITY_FLOOR}; tier is the one this session ran at, and setting.source.tier identifies who set that floor. ` +
     "Judge only whether the execution setting was appropriate for this task's " +
-    "outcome, and what caused any shortfall. A null usage (the session filed no consumption report), " +
-    "actions (the action counts were not observed), model_swaps, refusals, or advisor.usage (the advisor's share of the " +
-    "consumption could not be measured) means that value was not observed — never zero, never \"did nothing\", " +
-    "never zero cost. Do not read it as evidence either way. " +
-    "Each element of refusals represents one observed main-thread response stopped by the provider's safeguards. " +
-    "The list excludes subagent refusals. A null element records a refusal whose classification was not received. " +
-    "Each element of model_swaps represents one model substitution by the CLI during the session. " +
-    "A null from, to, scope, or category means the CLI did not report a recognized value for that field. " +
-    "For Claude, a null advisor means neither a consultation nor a failed call was observed in the main thread. " +
-    "Consultations made only by subagents still leave advisor null. " +
-    "The token counts in usage cover the worker's main thread only, and leave out context compaction. " +
-    "For Claude, usage.models and usage.estimated_cost_usd include subagents, the advisor and compaction; " +
-    "for Codex, neither subagent nor compaction consumption is observed anywhere, so its counts can be lower " +
-    "than what the session actually used — do not read a small Codex count as evidence the session was cheap. " +
+    `outcome, and what caused any shortfall. ${notes.join(" ")} ` +
     "Respond with ONLY a single JSON object (no markdown " +
     "fences, no prose) with these fields: " +
     `"allocation" (one of ${ALLOCATIONS.join(" / ")} — overpowered means a cheaper setting would ` +

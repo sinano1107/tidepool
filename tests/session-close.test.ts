@@ -153,35 +153,45 @@ it("古い投影器の版の Episode を持つ session は選ばない", async (
   expect(episodeOf(b.db, b.spawns[0]!)).toBeUndefined();
 });
 
-it("transcript の無い session は stream 由来の欄を欠測にして閉じ、2度目の起動では閉じ直さず記録もしない(ADR 0316 決定2)", async () => {
+it.each(["claude-code", "codex"] as const)("%s: transcript の無い session は読めなかった印を持つ欠測の exit で閉じ、2度目の起動では閉じ直さず記録もしない(ADR 0316 決定2 / ADR 0432 決定1)", async (harness) => {
   const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
   onTestFinished(() => { silenced.mockRestore(); });
   const b = await board();
-  const lost = spawnOnAnotherTask(b.db);
+  const lost = spawnOnAnotherTask(b.db, harness);
   const lostExits = () => listEvents(b.db, getEvent(b.db, lost)!.task_id!).filter((e) => e.kind === "worker_exited");
 
   b.close();
   b.close();
 
   expect(lostExits().map((e) => e.payload)).toEqual([
-    expect.objectContaining({ exit_observed: false, worker_spawned_event_id: lost, usage: null, reported_error: null, last_message: null }),
+    expect.objectContaining({ exit_observed: false, stream_read: false, worker_spawned_event_id: lost, usage: null, reported_error: null, last_message: null }),
   ]);
   expect(silenced).not.toHaveBeenCalled();
   expect(episodeOf(b.db, b.spawns[0]!)).toBeDefined();
   expect(episodeOf(b.db, lost)).toBeUndefined();
 });
 
-it("transcript はあるが読めない session は欄を欠測の exit で閉じ、投げた投影は閉じ切らなかった session の question を1枚立てる(ADR 0344 決定2)", async () => {
+it.each(["claude-code", "codex"] as const)("%s: transcript はあるが読めない session は読めなかった印を持つ欠測の exit で閉じ、投げた投影は閉じ切らなかった session の question を1枚立てる(ADR 0344 決定2 / ADR 0432 決定1)", async (harness) => {
   const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
   onTestFinished(() => { silenced.mockRestore(); });
   const b = await board(0);
-  const spawned = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  const spawned = appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, harness } });
   mkdirSync(join(b.logDir, `${b.task.id}.${spawned}.stream.jsonl`));
 
   b.close();
 
-  expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ exit_observed: false, usage: null, reported_error: null, last_message: null })]);
+  expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ exit_observed: false, stream_read: false, usage: null, reported_error: null, last_message: null })]);
   expect(questions(b.db)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]);
+});
+
+it.each(["claude-code", "codex"] as const)("%s: 空の transcript は読めたうちに入り、復旧の exit は読めなかった印を持たない(ADR 0432 決定1)", async (harness) => {
+  const b = await board(0);
+  spawnWith(b, harness, "");
+
+  b.close();
+
+  expect(b.exits()).toHaveLength(1);
+  expect(b.exits()[0]?.payload).not.toHaveProperty("stream_read");
 });
 
 /** Claude の stream-json: init・差し替え・advisor の相談・拒否・最後の発話・CLI の報告した失敗・result 行。 */
@@ -414,9 +424,9 @@ function spawnWith(b: Awaited<ReturnType<typeof board>>, harness: Extract<EventP
 }
 
 /** 別の task に transcript の無い spawn を1つ刻む。 */
-function spawnOnAnotherTask(db: Db): number {
+function spawnOnAnotherTask(db: Db, harness: Extract<EventPayload, { kind: "worker_spawned" }>["harness"] = WORKER_SPAWNED.harness): number {
   const task = pickupTask(db, registerTask(db, { type: "work", title: "other", purpose: "other", completion_criteria: "works" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
-  return appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  return appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, harness } });
 }
 
 it("boot recovery folds a live projection failure into the same open session question", async () => {

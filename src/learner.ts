@@ -47,7 +47,9 @@ export interface LearnerEpisode {
  *  受理より強い: 受理された task に capability の異議が残っていれば負である。
  *  配分評価は reviewer ごとに1件(ADR 0111 決定2)なので session に複数並びうる ——
  *  1つでも負なら負。main が差し替えられた session(`swapped`)は受理・却下の事実より先に `excluded` ——
- *  仕事をしたのは表に無い model で、どちらでも pin の行の実績にすると比較が歪む(ADR 0215 決定4)。 */
+ *  仕事をしたのは表に無い model で、どちらでも pin の行の実績にすると比較が歪む(ADR 0215 決定4)。復旧が transcript を
+ *  読めなかった Claude の session も `swapped` に数える —— 差し替えの有無が分からず、数えて誤ると別の model の結果が cell に混ざるが、
+ *  除いて誤っても1件を捨てるだけ。Codex は差し替えを観測しないので印で変えない(ADR 0432 決定3)。 */
 export function episodeOutcome(facts: {
   accepted: boolean;
   causes: readonly Cause[];
@@ -264,7 +266,9 @@ export function loadEpisodes(db: Db): RoutingEpisode[] {
         accepted: task.accepted === 1 && !hasNextSpawn,
         causes,
         allocations,
-        swapped: exited?.payload.kind === "worker_exited" && exited.payload.model_swaps.some(swapsMain),
+        swapped:
+          exited?.payload.kind === "worker_exited" &&
+          (exited.payload.model_swaps.some(swapsMain) || (spawned.payload.harness !== "codex" && exited.payload.stream_read === false)),
       }),
       cost_usd: usage?.estimated_cost_usd ?? null,
       // 観測していない exit の時刻は復旧した起動の時刻で、session の終わりではない(ADR 0315 決定2)

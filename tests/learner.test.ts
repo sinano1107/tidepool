@@ -812,6 +812,22 @@ it.each([
 });
 
 it.each([
+  ["claude-code", "excluded"],
+  ["codex", "accepted"],
+] as const)("%s: 復旧が transcript を読めなかった session が受理されたら %s —— Claude は差し替えの有無が分からず、Codex は元から差し替えを観測しない(ADR 0432 決定3、loadEpisodes)", (harness, outcome) => {
+  const b = bareBoard();
+  const task = pickupTask(b.db, queueWork(b, "unread"), WORKER, b.clock.now())!;
+  const spawnedId = recordSpawn(b, task.id, { harness });
+  appendEvent(b.db, {
+    taskId: task.id, actorId: WORKER, origin: "board", at: b.clock.now(),
+    payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: false, advisor: null, model_swaps: [], refusals: [], usage: null, exit_observed: false, stream_read: false },
+  });
+  accept(b, task.id);
+
+  expect(loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe(outcome);
+});
+
+it.each([
   [undefined, HOUR],
   [false, null],
 ] as const)("exit_observed %s の session の所要時間は %s —— 観測していない exit の時刻は起動時刻(ADR 0315 決定2、loadEpisodes)", (exit_observed, duration) => {
