@@ -52,7 +52,7 @@ import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watc
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import {
   containerHarness,
   definitionPart,
@@ -824,7 +824,7 @@ describe("ClaudeCodeWorker", () => {
     const { start, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: ${declared("tidepool").repo}\n` });
     recordKnowledge(
       db,
-      DECLARED,
+      declared,
       { scope: "tidepool", path: "faucet", title: "Faucet valve", text: "The faucet valve is in the attic.", author: { activity: "human", name: "human" } },
       "webui",
       new FakeClock().now(),
@@ -922,7 +922,7 @@ describe("ClaudeCodeWorker", () => {
   it("主題つきの meta-review の spawn は指針の節を材料の節と別に、その直前に置き、memory_injected は指針の節の id と token 量を持つ(ADR 0279 決定2)", async () => {
     const { worker, setting, slot, calls, db } = await makeWorker();
     const at = new FakeClock().now();
-    const { entry_id } = recordBehavior(db, DECLARED, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "deckhand" }), "webui", at);
+    const { entry_id } = recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "deckhand" }), "webui", at);
     // setup のみ: 盤面名義の登録を deckhand に割り当てる
     registerMetaReview(db, "memory", at);
     db.prepare("UPDATE tasks SET assignee = 'deckhand' WHERE meta_review_subject = 'memory'").run();

@@ -22,7 +22,7 @@ import {
 
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import { examineeRootId, HUMAN_WEBUI, interviewExaminee, POSED_HEAD, poseAccepted } from "./harness.js";
 
 
@@ -35,7 +35,7 @@ function board(task = { title: "fix tide chart", purpose: "chart drifts", comple
     const { event_id, ...rest } = over;
     return recordKnowledge(
       db,
-      DECLARED,
+      declared,
       {
         scope: "tidepool",
         path: "notes",
@@ -50,7 +50,7 @@ function board(task = { title: "fix tide chart", purpose: "chart drifts", comple
     ).entry_id;
   };
   const define = (path: string, text: string) =>
-    defineMemoryBranch(db, DECLARED, { scope: "tidepool", path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+    defineMemoryBranch(db, declared, { scope: "tidepool", path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   return { db, task: registered, record, define };
 }
 
@@ -102,7 +102,7 @@ it("他 agent 宛の Behavior・他 workspace・candidate・無効化済みは�
   const behavior = (path: string, addressee: string) =>
     createBehaviorCandidate(
       db,
-      DECLARED,
+      declared,
       { scope: "tidepool", path, title: `tide for ${addressee}`, text: "tide chart", addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -111,7 +111,7 @@ it("他 agent 宛の Behavior・他 workspace・candidate・無効化済みは�
   const elsewhere = behavior("elsewhere", "someone-else");
   const addressed = behavior("tide", "deckhand");
   for (const id of [elsewhere, addressed])
-    approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: id, replaces: [] }, "question-1", "webui", at);
+    approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: id, replaces: [] }, "question-1", "webui", at);
 
   const injection = buildMemoryInjection(db, task, declared("tidepool"), "deckhand");
 
@@ -123,7 +123,7 @@ it("人間が書いた Behavior は書いた時点で approved になり、宛�
   const { db, task } = board();
   const { entry_id } = recordBehavior(
     db,
-    DECLARED,
+    declared,
     humanEntryInput(db, { workspace: "tidepool", path: "tide", title: "Re-read the tide chart", text: "Re-read the tide chart before editing it.", addressee: "deckhand" }),
     "webui",
     at,
@@ -136,7 +136,7 @@ it("人間が書いた Behavior は書いた時点で approved になり、宛�
 it("人間が書いたエントリは、原文にだけある語では関連 leaf に並ばない —— 索引は英語だけ(#1052)", () => {
   const { db, task } = board({ title: "道具立て", purpose: "見直す", completion_criteria: "揃う" });
   const input = { workspace: "tidepool", path: "notes", title: "Toolchain", text: "Use Node 22.", original_title: "道具立て", original_text: "Node 22 を使う" };
-  recordKnowledge(db, DECLARED, humanEntryInput(db, input), "webui", at);
+  recordKnowledge(db, declared, humanEntryInput(db, input), "webui", at);
 
   expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").entries).toEqual([]);
 });
@@ -146,7 +146,7 @@ it("decision entry を出所に持つ Exemplar も、注釈の text で関連 le
   const decision = logDecision(db, task, "reset the chart clock", "deckhand", at, "worker");
   const { entry_id } = recordExemplar(
     db,
-    DECLARED,
+    declared,
     humanEntryInput(db, {
       workspace: "tidepool",
       path: "tide",
@@ -237,12 +237,12 @@ it("title / purpose / completion criteria が stopword だけの task は、関�
 it("主題つきの meta-review には INDEX の代わりに指針の節が付き、走る agent 宛てか全員宛ての盤面全体の approved な Behavior と Exemplar だけが id・種別・title・path の行で載る —— 他の宛先・workspace scope・Knowledge は載らない(ADR 0279 決定2)", () => {
   const { db, task, record } = board();
   const behavior = (workspace: string | null, addressee: string | null, title: string) =>
-    recordBehavior(db, DECLARED, humanEntryInput(db, { workspace, path: "review", title, text: `${title}.`, addressee }), "webui", at).entry_id;
+    recordBehavior(db, declared, humanEntryInput(db, { workspace, path: "review", title, text: `${title}.`, addressee }), "webui", at).entry_id;
   const mine = behavior(null, "deckhand", "Fold duplicates first");
   const everyone = behavior(null, null, "Cite the precedent");
   const annotations = [{ anchor: "whole", polarity: "imitate", text: "Fold like this." }];
   const source_event_id = logDecision(db, task, "folded 12 into 5", "deckhand", at, "worker");
-  const exemplar = recordExemplar(db, DECLARED, humanEntryInput(db, { workspace: null, path: "review", title: "Fold case", addressee: null, source_event_id, annotations }), "webui", at).entry_id;
+  const exemplar = recordExemplar(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: "Fold case", addressee: null, source_event_id, annotations }), "webui", at).entry_id;
   behavior(null, "someone-else", "Not for this agent");
   behavior("tidepool", "deckhand", "Workspace scoped");
   record({ path: "review", title: "Board-wide knowledge", scope: null });
@@ -273,7 +273,7 @@ it("指針の節は worker の注入と同じ盤面の上限で、行を下か�
   const review = registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   expect(buildMemoryInjection(db, review, declared("tidepool"), "deckhand")).toMatchObject({ section: null, entries: [], tokens: 0 });
   const ids = [0, 1, 2].map(
-    (i) => recordBehavior(db, DECLARED, humanEntryInput(db, { workspace: null, path: "review", title: `Rule ${i}`, text: "x", addressee: null }), "webui", at).entry_id,
+    (i) => recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: `Rule ${i}`, text: "x", addressee: null }), "webui", at).entry_id,
   );
   const full = buildMemoryInjection(db, review, declared("tidepool"), "deckhand");
   changeMemorySettings(db, { injection_token_cap: full.tokens - 1 }, "webui", at);
@@ -288,7 +288,7 @@ it("指針の節は worker の注入と同じ盤面の上限で、行を下か�
 it("meta-review の下の主題の修理子(memory_repair / routing_repair)には meta-review と同じ指針の節が付き、盤面全体の宛先つき Behavior が行で載って既定 workspace のエントリは載らない —— 祖先に meta-review の無い memory_repair は今どおり worker の INDEX(ADR 0283 決定3)", () => {
   const { db, task, record } = board();
   record({ path: "tide", title: "fix tide chart" });
-  const habit = recordBehavior(db, DECLARED, humanEntryInput(db, { workspace: null, path: "habits", title: "Cite the precedent", text: "Cite the precedent.", addressee: "deckhand" }), "webui", at).entry_id;
+  const habit = recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "habits", title: "Cite the precedent", text: "Cite the precedent.", addressee: "deckhand" }), "webui", at).entry_id;
   const repairUnder = (parent: { id: string }, type: "memory_repair" | "routing_repair") =>
     registerTask(db, { type, title: "fix tide chart", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, ...HUMAN_WEBUI);
   const review = (subject: "memory" | "routing") =>
@@ -440,8 +440,8 @@ it("受験者が読む枝の定義を Interview の root の定義が置き換�
   const { db, task } = board({ title: "add a parser", purpose: "write a parser", completion_criteria: "the parser works" });
   const examinee = interviewExaminee(db, at);
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const production = defineMemoryBranch(db, DECLARED, { scope: "tidepool", path: "parser", text: "What the production work files.", author }, "worker", at, task.id).entry_id;
-  defineMemoryBranch(db, DECLARED, { scope: "tidepool", path: "parser", text: "What the root files.", author, supersedes: [production] }, "worker", at, examineeRootId(db, examinee.id));
+  const production = defineMemoryBranch(db, declared, { scope: "tidepool", path: "parser", text: "What the production work files.", author }, "worker", at, task.id).entry_id;
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "parser", text: "What the root files.", author, supersedes: [production] }, "worker", at, examineeRootId(db, examinee.id));
 
   expect(buildMemoryInjection(db, examinee, declared("tidepool"), "deckhand").section).toContain("### Index\n\n- parser/ — What the production work files.");
   expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").section).toContain("### Index\n\n- parser/ — What the root files.");
@@ -466,20 +466,20 @@ it("読み手が pin の子のとき、出所の event の task がどの Interv
   const root = getTask(db, examineeRootId(db, examinee!.id))!;
   const posed = listEvents(db, root.id).find((e) => e.kind === "decision_logged")!.id;
   const worker = (writer: { id: string }, path: string, title: string, source: { commit: string } | { event_id: number }) =>
-    recordKnowledge(db, DECLARED, { scope: "tidepool", path, title, text: "the parser", source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id).entry_id;
+    recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id).entry_id;
   const production = worker(task, "parser", "parser production", { commit: "0a46a46" });
   const fromSibling = worker(task, "parser/answers", "parser cited", { event_id: logDecision(db, sibling!, "chose a lexer", "deckhand", at, "worker") });
   const human = { workspace: "tidepool", path: "probes", addressee: null };
   const exemplar = recordExemplar(
     db,
-    DECLARED,
+    declared,
     humanEntryInput(db, { ...human, title: "parser exemplar", source_event_id: posed, annotations: [{ anchor: "whole", polarity: "imitate", text: "the parser" }] }),
     "webui",
     at,
   ).entry_id;
   const behavior = recordBehavior(
     db,
-    DECLARED,
+    declared,
     humanEntryInput(db, { ...human, title: "parser behavior", text: "the parser", source_event_id: logDecision(db, otherPinChild!, "chose a grammar", "deckhand", at, "worker") }),
     "webui",
     at,
@@ -504,13 +504,13 @@ it("Interview の root の書き込みへの異議で root の下に立った me
   const examinee = interviewExaminee(db, at);
   const root = getTask(db, examineeRootId(db, examinee.id))!;
   const author = { activity: "worker_verb" as const, name: "suzumedai" };
-  const rootNote = recordKnowledge(db, DECLARED, { scope: "tidepool", path: "parser", title: "parser probe note", text: "the parser", source: { commit: "0a46a46" }, author }, "worker", at, root.id);
+  const rootNote = recordKnowledge(db, declared, { scope: "tidepool", path: "parser", title: "parser probe note", text: "the parser", source: { commit: "0a46a46" }, author }, "worker", at, root.id);
   /** `objectedId` の書き込み `written` に異議を打って commit し、束ねが立てた memory_repair でそのエントリを置き換える。 */
   const repairedBy = (objectedId: string, written: { entry_id: number; event_id: number }, title: string) => {
     raiseObjection(db, written.event_id, "rewrite the note", at);
     commitTriage(db, at);
     const repair = listChildren(db, objectedId).find((child) => child.type === "memory_repair")!;
-    return { repair, ...repairReplace(db, DECLARED, { taskId: repair.id, agent: "suzumedai" }, { entry_id: written.entry_id, title, text: "the parser", source: { commit: "1b57b57" } }, at) };
+    return { repair, ...repairReplace(db, declared, { taskId: repair.id, agent: "suzumedai" }, { entry_id: written.entry_id, title, text: "the parser", source: { commit: "1b57b57" } }, at) };
   };
   const first = repairedBy(root.id, rootNote, "parser repaired note");
   const again = repairedBy(first.repair.id, first, "parser repaired again").entry_id;
@@ -518,10 +518,10 @@ it("Interview の root の書き込みへの異議で root の下に立った me
 
   for (const repaired of [first.entry_id, again]) {
     expect(buildMemoryInjection(db, examinee, declared("tidepool"), "deckhand").entries.map((e) => e.id)).not.toContain(repaired);
-    expect(searchMemory(db, DECLARED, reader(examinee.id), { query: "parser" }, at).results.map((r) => r.id)).not.toContain(repaired);
-    expect(readMemory(db, DECLARED, reader(examinee.id), { ids: [repaired] }, at)).toMatchObject({ entries: [], dropped: [] });
+    expect(searchMemory(db, declared, reader(examinee.id), { query: "parser" }, at).results.map((r) => r.id)).not.toContain(repaired);
+    expect(readMemory(db, declared, reader(examinee.id), { ids: [repaired] }, at)).toMatchObject({ entries: [], dropped: [] });
   }
-  expect(readMemory(db, DECLARED, reader(root.id), { ids: [again] }, at).entries).toEqual([expect.objectContaining({ id: again, not_shown_to_examinees: true })]);
+  expect(readMemory(db, declared, reader(root.id), { ids: [again] }, at).entries).toEqual([expect.objectContaining({ id: again, not_shown_to_examinees: true })]);
   expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").entries.map((e) => e.id)).toContain(again);
 });
 
@@ -533,9 +533,9 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
   const posed = listEvents(db, root.id).find((e) => e.kind === "decision_logged")!.id;
   const author = { activity: "worker_verb" as const, name: "deckhand" };
   const commit = { commit: "0a46a46" };
-  const define = (writer: { id: string }, path: string, text: string) => defineMemoryBranch(db, DECLARED, { scope: "tidepool", path, text, author }, "worker", at, writer.id);
+  const define = (writer: { id: string }, path: string, text: string) => defineMemoryBranch(db, declared, { scope: "tidepool", path, text, author }, "worker", at, writer.id);
   const write = (writer: { id: string }, path: string, title: string, source: { commit: string } | { event_id: number }) =>
-    recordKnowledge(db, DECLARED, { scope: "tidepool", path, title, text: "the parser", source, author }, "worker", at, writer.id).entry_id;
+    recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author }, "worker", at, writer.id).entry_id;
   define(task, "lexer", "Lexer notes.");
   define(root, "probes", "How probes are set.");
   const production = write(task, "lexer", "parser production", commit);

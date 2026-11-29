@@ -1,3 +1,4 @@
+import { cp } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
@@ -6,6 +7,7 @@ import {
   browseMemory,
   buildMemoryInjection,
   createBehaviorCandidate,
+  currentDeclarations,
   type Declaration,
   type Declarations,
   defineMemoryBranch,
@@ -15,6 +17,8 @@ import {
   listMemoryEntries,
   type MemoryEntryFields,
   moveMemory,
+  moveMemoryBranch,
+  moveMemoryByMetaReview,
   OneTreeError,
   proposeMemoryChange,
   readMemory,
@@ -27,7 +31,9 @@ import {
 } from "../src/memory.js";
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
-import { HUMAN_WEBUI } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace } from "./harness.js";
+import { openBoard, registeredReef, reRegister } from "./landing-fixture.js";
+import { tempDir } from "./temp-dir.js";
 
 /** 記録と視界(ADR 0435 決定1、GLOSSARY.md「視界」)の domain 層: workspace のエントリは書いた時点の宣言の repo を伴い、読み手の今の宣言と
  *  食い違えば注入・search・browse・read にも書き込みの門にも無い。比べるのは repo 対 repo(ADR 0378 決定4)で、git は読まない。 */
@@ -138,22 +144,98 @@ it("盤面全体の記録は比べず、宛先の振る舞いも今のまま —
   expect(injected(repoLess, "tako")).toEqual([knowledge]);
 });
 
-it("記録は書いた後に書き換わらない —— 同じ scope の置き換え・移動・復元は前の記録を継ぎ、別の workspace への移動は人間が名指した行き先の今の宣言で付く", () => {
+it("置き換えは別の登録の記録を対象に取らず、新しいエントリは今の宣言で記録を付ける —— 同じ scope の移動・復元は前の記録のまま、別の workspace への移動は人間が名指した行き先の今の宣言", () => {
   const { db, note } = board();
   const reef: Declaration = { name: "reef", path: "/workspaces/reef", repo: "sinano/reef" };
   const now: Declarations = (name) => (name === "charts" ? reRepoed : name === "reef" ? reef : undefined);
   const record = (id: number) => listMemoryEntries(db, {}).find((e) => e.id === id)!.declared_repo;
+  const supersede = (target: number) =>
+    recordKnowledge(db, now, { ...humanEntryInput(db, { workspace: "charts", path: "tide", title: "Tide chart source", text: "The chart reads tides.json." }), supersedes: [target] }, "webui", at).entry_id;
   // 旧い登録のために書いた記録 —— 今の charts の宣言とは食い違う
   const old = note(registered(first));
 
-  const edited = recordKnowledge(db, now, { ...humanEntryInput(db, { workspace: "charts", path: "tide", title: "Tide chart source", text: "The chart reads tides.json." }), supersedes: [old] }, "webui", at).entry_id;
-  const moved = moveMemory(db, now, { entry_id: edited, scope: "charts", path: "tide/source", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
+  expect(() => supersede(old)).toThrow(`memory entry ${old} was written for a repo workspace charts no longer declares`);
+  const edited = supersede(note(now));
+  const moved = moveMemory(db, now, { entry_id: old, scope: "charts", path: "tide/source", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: moved, reason: "environment" }, "human", "webui", at);
   const restored = restoreMemoryEntry(db, now, { entry_id: moved, restorer: HUMAN_AUTHOR }, "webui", at).entry_id;
   const carried = moveMemory(db, now, { entry_id: restored, scope: "reef", path: "tide", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
 
-  expect([edited, moved, restored, carried].map(record)).toEqual(["sinano/charts", "sinano/charts", "sinano/charts", "sinano/reef"]);
+  expect([edited, moved, restored, carried].map(record)).toEqual(["sinano/charts-next", "sinano/charts", "sinano/charts", "sinano/reef"]);
 });
+
+it("meta-review は別の登録の記録を動かさない —— 盤面全体へ広げる移動も、同じ scope の中の移動も拒む", () => {
+  const { db, note, injected } = board();
+  const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  const old = note(registered(first));
+  const move = (scope: string | null) => () =>
+    moveMemoryByMetaReview(db, registered(reRepoed), { entry_id: old, scope, path: "tide/old", mover: { activity: "meta_review", name: "auditor" } }, "worker", at, review.id);
+
+  expect(move(null)).toThrow(`memory entry ${old} was written for a repo workspace charts no longer declares: a meta-review does not move it`);
+  expect(move("charts")).toThrow("a meta-review does not move it");
+  expect(injected(reRepoed)).toEqual([]);
+});
+
+it("枝ごとの移動は、登録のある名前で記録が食い違う行を残し、今の登録の行だけを運ぶ", () => {
+  const { db, note } = board();
+  const old = note(registered(first));
+  const current = note(registered(reRepoed));
+
+  const { moved } = moveMemoryBranch(db, registered(reRepoed), { scope: "charts", path: "tide", to_scope: "charts", to_path: "tides", mover: HUMAN_AUTHOR }, "webui", at);
+
+  expect(moved.map((m) => m.entry_id)).toEqual([current]);
+  expect(listMemoryEntries(db, {}).find((e) => e.id === old)).toMatchObject({ path: "tide", invalidation_reason: null });
+});
+
+it("今の宣言の無い名前(削除した workspace)の Definition は、書き込みの門が今までどおり数える —— その枝の下に盤面全体のエントリは置けない", () => {
+  const { db } = board();
+  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts.", author: worker }, "worker", at);
+  const deleted: Declarations = () => undefined;
+
+  expect(() => recordKnowledge(db, deleted, { scope: null, path: "tide/x", title: "t", text: "x", source: { commit: "0a46a46" }, author: worker }, "worker", at)).toThrow(OneTreeError);
+});
+
+it("別の登録の記録の Definition を復元しても、同じ記録の下に生きた Definition は1つ", () => {
+  const { db } = board();
+  const define = (text: string) => defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text, author: worker }, "worker", at).entry_id;
+  const dropped = define("Tide charts.");
+  invalidateMemoryEntry(db, { entry_id: dropped, reason: "environment" }, "human", "webui", at);
+  const live = define("Tide charts, again.");
+
+  // 別の repo で登録し直した後: どちらの Definition も今の視界の外だが、同じ記録の線の上にある
+  expect(() => restoreMemoryEntry(db, registered(reRepoed), { entry_id: dropped, restorer: HUMAN_AUTHOR }, "webui", at)).toThrow(
+    `branch tide is already defined in that scope by entry ${live}`,
+  );
+});
+
+it(
+  "削除の扉 → 登録の扉で別の repo に登録し直すと、registry から引く今の宣言で旧い記録は注入に出ない —— checkout の path だけを移した登録し直しでは出続ける",
+  async () => {
+    const { db } = await openBoard();
+    const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
+    const { workspace: old } = await makeRemoteBackedWorkspace("reef-old");
+    const reef = await registeredReef(old);
+    const id = recordKnowledge(
+      db,
+      currentDeclarations({ resolveWorkspace: reef.resolve }),
+      { scope: "reef", path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", source: { commit: "0a46a46" }, author: worker },
+      "worker",
+      at,
+    ).entry_id;
+    const injected = () => buildMemoryInjection(db, task, reef.resolve("reef"), "deckhand").entries.map((e) => e.id);
+
+    // 同じ origin の checkout を別の path に置いて登録し直す
+    const relocatedPath = await tempDir("tidepool-reef-relocated-");
+    await cp(old.path, relocatedPath, { recursive: true });
+    await reRegister(db, reef, { name: "reef", path: relocatedPath, repo: old.repo });
+    expect(injected()).toEqual([id]);
+
+    const { workspace: moved } = await makeRemoteBackedWorkspace("reef-new");
+    await reRegister(db, reef, moved);
+    expect(injected()).toEqual([]);
+  },
+  GIT_FIXTURE_TEST_TIMEOUT,
+);
 
 it("candidate の記録は作成の時点のもので、修正値つきの承認が作るエントリも candidate の記録を継ぐ", () => {
   const { db } = board();

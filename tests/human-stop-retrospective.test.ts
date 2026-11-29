@@ -6,7 +6,7 @@ import { attributeObjections, completeRca, refireRetrospectiveCalls } from "../s
 import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { HUMAN_WEBUI, QUIET_EXIT, rcaFindings, WORKER_SPAWNED } from "./harness.js";
 
@@ -97,16 +97,16 @@ it.each(["deleting unrelated files", undefined, null])("memory cases from attrib
   b.client.scriptJudgment(b.entry, { cause: "preference", evidence: "human preference" });
   commitTriage(b.db, at, [], await attributeObjections(b.db, b.deps, b.session.id, () => at));
   const attributed = listEvents(b.db, b.task.id).find((e) => e.kind === "objection_attributed")!;
-  const candidate = createBehaviorCandidate(b.db, DECLARED, {
+  const candidate = createBehaviorCandidate(b.db, declared, {
     scope: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand",
     source: { event_id: attributed.id }, author: { activity: "rca", name: "auditor" },
   }, "board", at).entry_id;
-  approveMemoryProposal(b.db, DECLARED, { kind: "memory", op: "approve", candidate_id: candidate, replaces: [] }, "approval", "webui", at);
-  const direct = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, {
+  approveMemoryProposal(b.db, declared, { kind: "memory", op: "approve", candidate_id: candidate, replaces: [] }, "approval", "webui", at);
+  const direct = recordBehavior(b.db, declared, humanEntryInput(b.db, {
     workspace: null, path: "build", title: "Direct case", text: "Keep the fixtures.", addressee: "deckhand", source_event_id: b.entry,
   }), "webui", at).entry_id;
 
-  const cases = readMemory(b.db, DECLARED, { taskId: b.task.id, scope: null, agent: "deckhand" }, { ids: [candidate, direct] }, at).entries.map((e) => e.case);
+  const cases = readMemory(b.db, declared, { taskId: b.task.id, scope: null, agent: "deckhand" }, { ids: [candidate, direct] }, at).entries.map((e) => e.case);
 
   expect(cases[0]).toEqual({
     decision: "deleted the fixtures", steering: ["keep the fixtures"], handoff: null, result: null,

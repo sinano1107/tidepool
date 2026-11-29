@@ -40,7 +40,7 @@ import { finishTask, getTask, getTextAuthor, type HandoffDoc, humanStopReason, i
 import { boardCallRow } from "./throttle.js";
 import { TranscriptStore } from "./transcript-store.js";
 import { entryObjections, type LogRow, listObjectedEntries, logRow, objectionsById, RCA_CAUSES, registerRcaReview, requireLogEntry } from "./triage.js";
-import { buildWorkspaceResolver, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
+import { type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** Board call に渡す入力(ADR 0115 決定2): 異議されたエントリ本文・その steering 列・
  *  当時の decision log(異議されたタスクの decision_logged と完了エントリ)。agent
@@ -1003,13 +1003,13 @@ async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution
         // INDEX は撃つ時点のもの(ADR 0164 決定4)。関連 leaf は spawn 時の view で引き、ここでは訳さない(ADR 0175 決定6)
         const query = latestEventOfTask(db, taskId, "memory_injected")?.payload.query;
         // INDEX は workspace の今の宣言の視界で組む(ADR 0435 決定1)。宣言の無い名前の視界は盤面全体だけ
-        return { fire, index: memoryIndex(db, task, scope === null ? null : (boardDeclarations(deps)(scope) ?? null), worker, query).section };
+        return { fire, index: memoryIndex(db, task, scope === null ? null : (currentDeclarations(deps)(scope) ?? null), worker, query).section };
       },
       judge: (client, { fire, index }, setting) => fire(client, index, setting),
       record: ({ addressee, ...fields }) => {
         createBehaviorCandidate(
           db,
-          boardDeclarations(deps),
+          currentDeclarations(deps),
           {
             ...fields,
             scope,
@@ -1046,7 +1046,6 @@ function decidedSkip<T>(predicate: () => T): T | undefined {
 
 /** 起草の盤面: 既定の workspace と registry —— 記憶の書き込みはその今の宣言で記録を付ける(ADR 0435 決定1)。 */
 type DraftBoard = { workspace?: WorkspaceConfig; resolveWorkspace?: WorkspaceResolver };
-const boardDeclarations = (board: DraftBoard) => currentDeclarations(buildWorkspaceResolver(board.resolveWorkspace, board.workspace));
 
 /** 行から学んだ記憶の置き場(起草と propose_from_material が共有): 行の主題を持つ task(meta-review とその系譜)の行は盤面全体(null)、
  *  他は task の workspace(memoryScope —— 解決できなければ投げる)。meta-review は workspace を持たない仕事で、子はそれを継ぐ(ADR 0279 決定1 / ADR 0283 決定1)。 */
@@ -1134,8 +1133,8 @@ export function proposeFromMaterial(
   return db.transaction(() => {
     const written =
       target.kind === "knowledge"
-        ? recordKnowledge(db, boardDeclarations(board), entryInput, "worker", now, reviewId)
-        : createBehaviorCandidate(db, boardDeclarations(board), { ...entryInput, addressee: target.addressee }, "worker", now);
+        ? recordKnowledge(db, currentDeclarations(board), entryInput, "worker", now, reviewId)
+        : createBehaviorCandidate(db, currentDeclarations(board), { ...entryInput, addressee: target.addressee }, "worker", now);
     // 記憶の id は店の作成 event の id(Knowledge の event_id は書き込みの行の id)
     const payload = { kind: "proposed_from_material" as const, material_id, memory_event_id: written.entry_id };
     appendEvent(db, { taskId: reviewId, actorId: author, origin: "worker", payload, at: now });

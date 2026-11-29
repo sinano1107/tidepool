@@ -99,7 +99,6 @@ import {
   announceHeadRepo,
   assertRememberedHeadRepo,
   boardRefWriter,
-  buildWorkspaceResolver,
   commitRoomCopy,
   holdsBaseline,
   openInterviewRoom,
@@ -116,7 +115,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import type { WorkspaceAdmin } from "../src/workspace-create.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import {
   FakeAttributionClient,
   FakeBehaviorDraftClient,
@@ -505,7 +504,10 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     github,
     push,
     db,
-    declarations: currentDeclarations(buildWorkspaceResolver(options.resolveWorkspace, options.workspace)),
+    // 読むたびに組む —— 名前ごとの解決は1回の操作の間だけ持つ(registry は後から変わりうる)
+    get declarations() {
+      return currentDeclarations(options);
+    },
     dir,
     stopServer,
     stop: () => (removing ??= stopServer().then(() => rm(dir, { recursive: true, force: true }))),
@@ -1865,7 +1867,7 @@ export function judgedMemoryReview(db: Db, at: Date, stock: () => void, act: (re
  *  同じ review の書き込みの行(エントリの移動)、both は両方を同じ commit で —— 両方の行を運ぶ修理子になる(ADR 0281)。修理子は executor の名前を写す。 */
 export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", executor = "fugu" }: { rows?: "judgment" | "write" | "both"; executor?: string } = {}): Task {
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const note = (title: string, path: string) => recordKnowledge(db, DECLARED, { scope: null, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author }, "worker", at).entry_id;
+  const note = (title: string, path: string) => recordKnowledge(db, declared, { scope: null, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author }, "worker", at).entry_id;
   const moving = note("Moving note", "misc");
   let judged = 0;
   let moved: number | undefined;
@@ -1874,7 +1876,7 @@ export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", execut
     at,
     () => (judged = note("Squash", "build")),
     (review) => {
-      if (rows !== "judgment") moved = moveMemoryByMetaReview(db, DECLARED, { entry_id: moving, scope: null, path: "misc/old", mover: { activity: "meta_review", name: executor } }, "worker", at, review.id).event_id;
+      if (rows !== "judgment") moved = moveMemoryByMetaReview(db, declared, { entry_id: moving, scope: null, path: "misc/old", mover: { activity: "meta_review", name: executor } }, "worker", at, review.id).event_id;
     },
     executor,
   );

@@ -13,7 +13,7 @@ import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires
 import { cancelTaskDirectly, completeTask, listChildren, logDecision, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { commitTriage, raiseObjection, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import { BOARD_CALL_USAGE, definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, healthyUsageText, noRetrospectiveCalls, recordPrompt, usagePanelText } from "./fakes.js";
 import {
   api,
@@ -1444,8 +1444,8 @@ function memoryBoard() {
       payload: WORKER_SPAWNED,
     });
   const knowledge = (title: string) =>
-    recordKnowledge(db, DECLARED, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
-  const read = (id: number) => readMemory(db, DECLARED, reader, { ids: [id] }, at);
+    recordKnowledge(db, declared, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const read = (id: number) => readMemory(db, declared, reader, { ids: [id] }, at);
   const decide = (line: string) => logDecision(db, task, line, "deckhand", at, "worker");
   const objectTo = (entryId: number) => {
     const session = startTriage(db, at);
@@ -1465,7 +1465,7 @@ it("帰責の入力の読んだ記憶は、異議された decision と同じ wo
   b.read(previous);
   b.spawn();
   b.read(mine);
-  expect(searchMemory(b.db, DECLARED, b.reader, { query: "Searched" }, at).results.map((r) => r.id)).toEqual([searched]);
+  expect(searchMemory(b.db, declared, b.reader, { query: "Searched" }, at).results.map((r) => r.id)).toEqual([searched]);
   const decision = b.decide("squashed the branch");
   b.read(later);
   const client = new FakeAttributionClient();
@@ -1479,7 +1479,7 @@ it("帰責の入力の読んだ記憶は、異議された decision と同じ wo
 
 it.each(["memory", "routing"] as const)("主題 %s の meta-review の帰責の入力の読んだ記憶は、その session の指針の節に載っていて read_memory_entries で読んだ entry —— 材料の節に載って読んだ entry は入らない(ADR 0279 決定2 / #1927)", async (subject) => {
   const b = memoryBoard();
-  const guidance = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
+  const guidance = recordBehavior(b.db, declared, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
   const material = b.knowledge("Material note");
   const review = registerTask(b.db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: subject }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(b.db, { taskId: review.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
@@ -1510,7 +1510,7 @@ it.each([
   ["routing", "routing_repair"],
 ] as const)("主題 %s の meta-review の下の %s の帰責の入力の読んだ記憶は、spawn の注入(worker と同じく既定 workspace を渡す)の指針の節に載っていて read_memory_entries で読んだ entry(ADR 0283 決定3 / ADR 0279 決定2)", async (subject, type) => {
   const b = memoryBoard();
-  const guidance = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
+  const guidance = recordBehavior(b.db, declared, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
   const review = registerTask(b.db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: subject }, at, ...HUMAN_WEBUI);
   const repair = registerTask(b.db, { type, title: `${subject} repair`, purpose: "undo it", completion_criteria: "c", parent_id: review.id }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(b.db, { taskId: repair.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
@@ -1774,8 +1774,8 @@ it.each(["capability", "environment", "uncertain"] as const)("第2回: %s に空
 async function draftOnMetaReviewRow(draftPath: string, onRepair = false) {
   const db = openDb(":memory:");
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  defineMemoryBranch(db, DECLARED, { scope: null, path: "review", text: "How meta-reviews judge.", author }, "worker", at);
-  defineMemoryBranch(db, DECLARED, { scope: "charts", path: "charts-only", text: "Charts workspace notes.", author }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: null, path: "review", text: "How meta-reviews judge.", author }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: "charts", path: "charts-only", text: "Charts workspace notes.", author }, "worker", at);
   const registered = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   const parent = onRepair ? registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: registered.id }, at, ...HUMAN_WEBUI) : registered;
   const review = pickupTask(db, parent, "deckhand", at)!;
@@ -1995,7 +1995,7 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
     const decision = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const wrote = recordKnowledge(
       db,
-      DECLARED,
+      declared,
       { scope: "charts", path: "build", title: "Skip fixtures", text: "Fixtures are optional.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       at,
@@ -2143,7 +2143,7 @@ const injectMemory = (b: ReturnType<typeof memoryBoard>, spawned: number, ids: n
   });
 
 const defineBranch = (b: ReturnType<typeof memoryBoard>, path: string, text: string) =>
-  defineMemoryBranch(b.db, DECLARED, { scope: null, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  defineMemoryBranch(b.db, declared, { scope: null, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
 
 it.each(["claude-code", "codex"] as const)("%s: 帰責の当時版とboard_textは持ち主付き部分から読み、記憶の節は混ぜない(ADR 0314 / 0326)", async (harness) => {
   const b = await definitionBoard({ harness });

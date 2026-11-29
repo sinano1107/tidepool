@@ -11,7 +11,7 @@ import {
   REVIEWER_AUTHORITY_PROFILE,
 } from "../src/registry.js";
 import { listQueue, nextSlotTask, registerTask, resolveTaskAgent } from "../src/tasks.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import { HUMAN_WEBUI } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 
@@ -203,7 +203,7 @@ it("suzumedai 宛ての Behavior は Interview の root の注入に載る —�
   );
   const { entry_id } = recordBehavior(
     db,
-    DECLARED,
+    declared,
     humanEntryInput(db, { workspace: "tidepool", path: "probes", title: "Pin the rubric", text: "Write the rubric before any answer.", addressee: "suzumedai" }),
     "webui",
     new Date(0),

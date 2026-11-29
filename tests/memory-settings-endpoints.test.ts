@@ -540,7 +540,7 @@ it("人間の移動(エントリ1件・枝ごと)は両方の面で registry に
 
 it("宛先の agent が消えた孤立は復元できるが、同じ宛先のままの編集は両方の面で拒まれ、生きた宛先への付け替えは通る(ADR 0173 決定3)", async () => {
   const agents = new Set(["deckhand", "anemone"]);
-  t = await bootTidepool(registryOf(agents, new Set(["tidepool"])));
+  t = await bootTidepool(registryOf(agents, new Set(["tidepool"]), undefined, { declareRepos: true }));
   const behavior = { workspace: "tidepool", path: "habits", title: "t", text: "x", addressee: "deckhand" };
   const old = (await api(t.baseUrl, "POST", "/api/settings/memory/behaviors", behavior)).json.entry_id;
   await api(t.baseUrl, "POST", `/api/settings/memory/entries/${old}/invalidate`, { reason: "capability" });

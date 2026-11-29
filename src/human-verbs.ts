@@ -2018,8 +2018,7 @@ export async function submitAnswer(
       }
       if (proposal?.kind === "memory") {
         if (answers[0] === "approve") {
-          const declarations = currentDeclarations(buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
-          approveMemoryProposal(deps.db, declarations, proposal, task.id, origin, now(), amended as MemoryAmendment | undefined);
+          approveMemoryProposal(deps.db, currentDeclarations(deps), proposal, task.id, origin, now(), amended as MemoryAmendment | undefined);
         }
         else if (answers[0] === "reject") rejectMemoryProposal(deps.db, proposal, task.id, origin, now());
       } else if (proposal?.kind === "routing" && answers[0] === "approve") {

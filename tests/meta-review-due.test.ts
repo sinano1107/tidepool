@@ -17,7 +17,7 @@ import {
 } from "../src/memory.js";
 import { type MetaReviewSubject, registerDueMetaReviews, registerMetaReview } from "../src/meta-review.js";
 import { getTask, listBoard, listChildren, logDecision, registerTask } from "../src/tasks.js";
-import { DECLARED } from "./declared.js";
+import { declared } from "./declared.js";
 import { answerQuestionViaWebui, auditorRcaOn, failureQuestion, HUMAN_WEBUI, writerTask } from "./harness.js";
 
 
@@ -62,23 +62,23 @@ it("settings タブ / 管理MCP からの人間の行の直接編集は材料で
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const behavior = (db: Db, title: string) =>
-  createBehaviorCandidate(db, DECLARED, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: deckhand }, "worker", at)
+  createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: deckhand }, "worker", at)
     .entry_id;
 const knowledge = (db: Db, title: string) =>
-  recordKnowledge(db, DECLARED, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+  recordKnowledge(db, declared, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
 
 it("memory の提案 question への回答(置換つき approve の superseded・invalidate の approve・reject)だけでは、次の memory meta-review を登録しない", () => {
   const db = openDb(":memory:");
   const old = behavior(db, "old wording");
-  const version = approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: old, replaces: [] }, "question-0", "webui", at);
+  const version = approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: old, replaces: [] }, "question-0", "webui", at);
   const target = behavior(db, "retired habit");
-  const targetVersion = approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: target, replaces: [] }, "question-1", "webui", at);
+  const targetVersion = approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: target, replaces: [] }, "question-1", "webui", at);
   const merged = behavior(db, "merged wording");
   const rejected = behavior(db, "rejected wording");
   previousReview(db, "memory");
 
-  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "consolidate", candidate_id: merged, replaces: [{ id: old, version }] }, "question-2", "webui", at);
-  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "invalidate", target: { id: target, version: targetVersion }, reason: "environment", replaces: [] }, "question-3", "webui", at);
+  approveMemoryProposal(db, declared, { kind: "memory", op: "consolidate", candidate_id: merged, replaces: [{ id: old, version }] }, "question-2", "webui", at);
+  approveMemoryProposal(db, declared, { kind: "memory", op: "invalidate", target: { id: target, version: targetVersion }, reason: "environment", replaces: [] }, "question-3", "webui", at);
   rejectMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: rejected, replaces: [] }, "question-4", "webui", at);
   registerDueMetaReviews(db, afterPeriod);
 
@@ -93,12 +93,12 @@ it("memory meta-review の直接書き込み(define・fold・move・invalidate)�
   const b = knowledge(db, "b");
   const moved = knowledge(db, "moved");
   const invalidated = knowledge(db, "invalidated");
-  const definition = defineMemoryBranch(db, DECLARED, { scope: null, path: "build", text: "How it builds.", author: deckhand }, "worker", at).entry_id;
+  const definition = defineMemoryBranch(db, declared, { scope: null, path: "build", text: "How it builds.", author: deckhand }, "worker", at).entry_id;
   previousReview(db, "memory");
 
-  defineMemoryByMetaReview(db, DECLARED, { scope: null, path: "build", text: "How the board builds.", supersedes: [definition], author: metaReview }, "worker", at, writerTask(db));
-  foldMemory(db, DECLARED, task.id, { scope: null, path: "build", title: "Folded", text: "Folded.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
-  moveMemoryByMetaReview(db, DECLARED, { entry_id: moved, scope: null, path: "toolchain", mover: metaReview }, "worker", at, writerTask(db));
+  defineMemoryByMetaReview(db, declared, { scope: null, path: "build", text: "How the board builds.", supersedes: [definition], author: metaReview }, "worker", at, writerTask(db));
+  foldMemory(db, declared, task.id, { scope: null, path: "build", title: "Folded", text: "Folded.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  moveMemoryByMetaReview(db, declared, { entry_id: moved, scope: null, path: "toolchain", mover: metaReview }, "worker", at, writerTask(db));
   invalidateMemoryByMetaReview(db, { entry_id: invalidated, reason: "environment" }, "auditor", "worker", at, writerTask(db));
   registerDueMetaReviews(db, afterPeriod);
 

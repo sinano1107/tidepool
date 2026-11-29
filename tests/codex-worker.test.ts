@@ -29,7 +29,7 @@ import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watc
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import {
   answerSkillsFromDisk,
   answerSkillsList,
@@ -223,7 +223,7 @@ function writeRepairTask(db: ReturnType<typeof openDb>) {
   const at = new Date("2026-08-24T00:00:00.000Z");
   const objected = task(db, "wrote a note");
   const author = { activity: "worker_verb" as const, name: "codex-agent" };
-  const { event_id } = recordKnowledge(db, DECLARED, { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
+  const { event_id } = recordKnowledge(db, declared, { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
   raiseObjection(db, event_id, "undo it", at);
   commitTriage(db, at);
   // 束ねが立てた memory_repair(assignee は異議された task の列 codex-agent を写す)
@@ -1485,7 +1485,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     recordKnowledge(
       f.db,
-      DECLARED,
+      declared,
       { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
       "webui",
       new Date("2026-08-24T00:00:00.000Z"),
@@ -1554,7 +1554,7 @@ describe("CodexWorker (ADR 0098)", () => {
   it("主題つきの meta-review の spawn は指針の節を材料の節と別に、その直前に置き、memory_injected は指針の節の id と token 量を持つ(Claude と同じ —— ADR 0279 決定2)", async () => {
     const f = await fixture();
     const at = new Date("2026-08-24T00:00:00.000Z");
-    const { entry_id } = recordBehavior(f.db, DECLARED, humanEntryInput(f.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "codex-agent" }), "webui", at);
+    const { entry_id } = recordBehavior(f.db, declared, humanEntryInput(f.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "codex-agent" }), "webui", at);
     // setup のみ: 盤面名義で登録し、codex-agent に割り当てる
     registerMetaReview(f.db, "memory", at);
     f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject = 'memory'").run();
@@ -1711,7 +1711,7 @@ describe("CodexWorker (ADR 0098)", () => {
     });
     recordKnowledge(
       f.db,
-      DECLARED,
+      declared,
       { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
       "webui",
       at,

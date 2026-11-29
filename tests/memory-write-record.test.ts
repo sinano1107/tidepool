@@ -27,7 +27,7 @@ import { listEpisodes, projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, proposeFromMaterial } from "../src/retrospective.js";
 import { getTask, listBoard, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { listLog, raiseObjection, startTriage } from "../src/triage.js";
-import { DECLARED, DECLARING_BOARD } from "./declared.js";
+import { DECLARING_BOARD, declared } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls } from "./fakes.js";
 import { attributedObjection, bundledObjection, HUMAN_WEBUI, markPickedUp, settleReview, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -43,7 +43,7 @@ function board() {
   const task = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task =>
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: extra.parent_id ? undefined : "charts", ...extra }, at, ...HUMAN_WEBUI);
   const knowledge = (title: string, scope: string | null = "charts") =>
-    recordKnowledge(db, DECLARED, { scope, path: "build/tests", title, text: `${title}.`, source: { commit: "0a46a46" }, author: worker }, "worker", at).entry_id;
+    recordKnowledge(db, declared, { scope, path: "build/tests", title, text: `${title}.`, source: { commit: "0a46a46" }, author: worker }, "worker", at).entry_id;
   const rows = () => listLog(db).filter((e) => e.payload.kind === "memory_written");
   return { db, task, knowledge, rows };
 }
@@ -54,7 +54,7 @@ it("worker の record_knowledge は書き手の task に書き込みの記録を
 
   const written = recordKnowledge(
     db,
-    DECLARED,
+    declared,
     { scope: "charts", path: "build/tests", title: "Tests need Node 22", text: "npm test fails on Node 24.", source: { commit: "0a46a46" }, author: worker },
     "worker",
     at,
@@ -76,11 +76,11 @@ it("worker の define_memory_branch・RCA の Knowledge・meta-review の define
   const worked = task("worked");
   const reviewed = task("memory meta-review", { type: "review", meta_review_subject: "memory" });
 
-  defineMemoryBranch(db, DECLARED, { scope: "charts", path: "build", text: "How the charts build.", author: worker }, "worker", at, worked.id);
-  defineMemoryByMetaReview(db, DECLARED, { scope: null, path: "toolchain", text: "Toolchains every workspace shares.", author: metaReview }, "worker", at, reviewed.id);
-  moveMemoryByMetaReview(db, DECLARED, { entry_id: knowledge("Moved one"), scope: "charts", path: "build/moved", mover: metaReview }, "worker", at, reviewed.id);
+  defineMemoryBranch(db, declared, { scope: "charts", path: "build", text: "How the charts build.", author: worker }, "worker", at, worked.id);
+  defineMemoryByMetaReview(db, declared, { scope: null, path: "toolchain", text: "Toolchains every workspace shares.", author: metaReview }, "worker", at, reviewed.id);
+  moveMemoryByMetaReview(db, declared, { entry_id: knowledge("Moved one"), scope: "charts", path: "build/moved", mover: metaReview }, "worker", at, reviewed.id);
   knowledge("Under the branch");
-  moveMemoryBranchByMetaReview(db, DECLARED, { scope: "charts", path: "build/tests", to_scope: "charts", to_path: "build/checks", mover: metaReview }, "worker", at, reviewed.id);
+  moveMemoryBranchByMetaReview(db, declared, { scope: "charts", path: "build/tests", to_scope: "charts", to_path: "build/checks", mover: metaReview }, "worker", at, reviewed.id);
   invalidateMemoryByMetaReview(db, { entry_id: knowledge("Dropped one"), reason: "environment" }, "auditor", "worker", at, reviewed.id);
 
   // RCA の Knowledge(missing_information の異議を材料にした review 子が as knowledge で書く)
@@ -115,7 +115,7 @@ it("畳み1回は判断1回なので、作成と N 件の無効化が1行の記�
   const decision = logDecision(db, reviewed, "the two notes say the same", "auditor", at, "worker");
   const [a, b] = [knowledge("Tests need Node 22"), knowledge("Node 24 breaks the tests")];
 
-  const { entry_id } = foldMemory(db, DECLARED, reviewed.id, { scope: "charts", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  const { entry_id } = foldMemory(db, declared, reviewed.id, { scope: "charts", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
 
   expect(rows().map((r) => r.payload)).toEqual([
     {
@@ -129,13 +129,13 @@ it("畳み1回は判断1回なので、作成と N 件の無効化が1行の記�
 
 it("人間の面からの書き込み・移動・無効化・復元と、提案 question の承認・candidate の作成は記録を書かない", () => {
   const { db, knowledge, rows } = board();
-  const human = recordKnowledge(db, DECLARED, { scope: "charts", path: "notes", title: "Fridays", text: "Deploys are safe any day.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
-  defineMemoryBranch(db, DECLARED, { scope: "charts", path: "notes", text: "Deploy notes.", author: HUMAN_AUTHOR }, "webui", at);
-  moveMemory(db, DECLARED, { entry_id: knowledge("Moved by a human"), scope: "charts", path: "elsewhere", mover: HUMAN_AUTHOR }, "webui", at);
+  const human = recordKnowledge(db, declared, { scope: "charts", path: "notes", title: "Fridays", text: "Deploys are safe any day.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  defineMemoryBranch(db, declared, { scope: "charts", path: "notes", text: "Deploy notes.", author: HUMAN_AUTHOR }, "webui", at);
+  moveMemory(db, declared, { entry_id: knowledge("Moved by a human"), scope: "charts", path: "elsewhere", mover: HUMAN_AUTHOR }, "webui", at);
   invalidateMemoryEntry(db, { entry_id: human, reason: "environment" }, "human", "webui", at);
-  restoreMemoryEntry(db, DECLARED, { entry_id: human, restorer: HUMAN_AUTHOR }, "webui", at);
-  const candidate = createBehaviorCandidate(db, DECLARED, { scope: "charts", path: "habits", title: "Small commits", text: "Commit small.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
-  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: candidate, replaces: [] }, "question-1", "webui", at);
+  restoreMemoryEntry(db, declared, { entry_id: human, restorer: HUMAN_AUTHOR }, "webui", at);
+  const candidate = createBehaviorCandidate(db, declared, { scope: "charts", path: "habits", title: "Small commits", text: "Commit small.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
+  approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: candidate, replaces: [] }, "question-1", "webui", at);
 
   expect(rows()).toEqual([]);
 });
@@ -147,8 +147,8 @@ it("書き込みの行に異議でき、帰責の入力は行の文・書いた�
   const reviewed = task("memory meta-review", { type: "review", meta_review_subject: "memory" });
   const [read, dropped] = [knowledge("Squash before merge"), knowledge("Rebase before merge")];
   appendEvent(db, { taskId: writer.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
-  readMemory(db, DECLARED, { taskId: writer.id, scope: "charts", agent: "deckhand" }, { ids: [read] }, at);
-  const wrote = recordKnowledge(db, DECLARED, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer.id);
+  readMemory(db, declared, { taskId: writer.id, scope: "charts", agent: "deckhand" }, { ids: [read] }, at);
+  const wrote = recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer.id);
   const drop = invalidateMemoryByMetaReview(db, { entry_id: dropped, reason: "capability" }, "auditor", "worker", at, reviewed.id);
   const session = startTriage(db, at);
   raiseObjection(db, wrote.event_id, "the note is wrong", at);
@@ -194,8 +194,8 @@ it("書き込みの記録は tool 結果の event id で Episode の memory_writ
   const writer = task("index the tide charts");
   const read = knowledge("Squash before merge");
   const spawned = appendEvent(db, { taskId: writer.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
-  const pull = readMemory(db, DECLARED, { taskId: writer.id, scope: "charts", agent: "deckhand" }, { ids: [read] }, at).event_id;
-  const wrote = recordKnowledge(db, DECLARED, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer.id);
+  const pull = readMemory(db, declared, { taskId: writer.id, scope: "charts", agent: "deckhand" }, { ids: [read] }, at).event_id;
+  const wrote = recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer.id);
   const transcriptPath = join(await tempDir("tidepool-write-record-"), `${writer.id}.${spawned}.stream.jsonl`);
   writeFileSync(transcriptPath, [...toolCall(1, "mcp__tidepool__read_memory", pull), ...toolCall(2, "mcp__tidepool__record_knowledge", wrote.event_id)].join("\n"));
   projectAndPersist(db, { workerSpawnedEventId: spawned, transcriptPath });
@@ -225,7 +225,7 @@ it("meta-review の畳みへの異議は、次の meta-review の材料の異議
   const [a, b] = [knowledge("Tests need Node 22"), knowledge("Node 24 breaks the tests")];
   const spawned = appendEvent(db, { taskId: first.id, actorId: "auditor", origin: "board", at, payload: WORKER_SPAWNED });
   const decision = logDecision(db, first, "the two notes say the same", "auditor", at, "worker");
-  const fold = foldMemory(db, DECLARED, first.id, { scope: "charts", path: "build", title: "Node 22 only", text: "Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  const fold = foldMemory(db, declared, first.id, { scope: "charts", path: "build", title: "Node 22 only", text: "Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
   const transcriptPath = join(await tempDir("tidepool-write-record-"), `${first.id}.${spawned}.stream.jsonl`);
   writeFileSync(transcriptPath, [...toolCall(1, "mcp__tidepool__log_decision", decision), ...toolCall(2, "mcp__tidepool__fold_memory", fold.event_id)].join("\n"));
   projectAndPersist(db, { workerSpawnedEventId: spawned, transcriptPath });

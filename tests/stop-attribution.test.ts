@@ -16,7 +16,7 @@ import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, l
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { DECLARED, declared } from "./declared.js";
+import { declared } from "./declared.js";
 import { definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -50,7 +50,7 @@ function fixture({ task = work, spawn = {}, worker = "deckhand" }: { task?: (db:
 
 it("a stop with a reason is judged once by the sweep after its session closes, from the session window, its reads and no actions", async () => {
   const b = fixture();
-  const memory = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
+  const memory = recordBehavior(b.db, declared, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
   appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [memory], watermark: 0 } });
   recordHumanStop(b.db, b.task.id, "deleting unrelated files", at, "webui");
 
@@ -473,7 +473,7 @@ it.each([
   { cause: "memory" as const, registered: 0 },
 ])("a $cause stop judgment registers $registered RCAs", async ({ cause, registered }) => {
   const b = fixture();
-  const memory = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
+  const memory = recordBehavior(b.db, declared, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
   appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [memory], watermark: 0 } });
   b.client.scriptStopJudgment({ cause, evidence: "e", ...(cause === "memory" && { wrong_memory_entries: [memory] }) });
 
@@ -783,8 +783,8 @@ it("after the second round the stop is read by its second judgment: the history'
   expect({ before: outcomeBefore, after: outcome() }).toEqual({ before: "excluded", after: "rejected" });
   expect(materialEvents(b.db, META_REVIEW_SUBJECTS.memory.material, { after: initial!.id }).map((e) => e.id)).toContain(second!.id);
   const [candidate] = listMemoryEntries(b.db, {});
-  approveMemoryProposal(b.db, DECLARED, { kind: "memory", op: "approve", candidate_id: candidate!.id, replaces: [] }, "approval", "webui", at);
-  expect(readMemory(b.db, DECLARED, { taskId: b.task.id, scope: "charts", agent: "deckhand" }, { ids: [candidate!.id] }, at).entries[0]?.case).toEqual({
+  approveMemoryProposal(b.db, declared, { kind: "memory", op: "approve", candidate_id: candidate!.id, replaces: [] }, "approval", "webui", at);
+  expect(readMemory(b.db, declared, { taskId: b.task.id, scope: "charts", agent: "deckhand" }, { ids: [candidate!.id] }, at).entries[0]?.case).toEqual({
     decisions: ["deleted the fixtures"], handoff: null, result: null, human_stop: { reason: "deleting unrelated files" },
   });
   expect(b.judged().map((j) => j.cause)).toEqual(["uncertain", "capability"]);
