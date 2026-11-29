@@ -1,5 +1,7 @@
 # worker は盤面の GitHub の verb で issue を読み・起票する —— 届く範囲は、agent 定義の要求・authority の外向きの上限・役の上限の交わり
 
+**Status 追記: 決定6 の「worker のコメントは除かない」は ADR 0451 決定3・4 で改訂 —— worker の verb が書いたコメントは信頼できない書き手の文として purpose から省き、省いたことを URL と書き手の種別で1行告げる。書き手の見出しは残る(2026-11-29、issue #4074)。**
+
 2026-11-29 の grilling(issue #4045)で決定。#4045 は「門の1周で worker が `/implement` の起票・PR・CI 待ちの段で止まる」疑いだったが、
 ADR 0447 決定1 で worker は `/implement` を使わず、PR と CI は盤面の仕事(ADR 0395)なので、残ったのは maintainer の方向「worker に
 起票させたい」だけだった。worker の session の中で見つけたことは transcript・handoff・PR にしか残らず、人間はどれも細かく読まない
