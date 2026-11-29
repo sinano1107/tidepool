@@ -1,5 +1,7 @@
 # 盤面の worker は `/implement` を使わない —— 実装は専門の agent が装備した skill で書き、レビューの観点は reviewer の定義が持つ
 
+**Status 追記: 派生の「`/implement` がレビュー以外に持つ仕事」のうち、run で見つけたことの起票は #4034 でなく #4045 が持つ —— worker は盤面の GitHub の verb で起票する([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md)、2026-11-29)。**
+
 **Status 追記: 決定2 の第1案(装備)は、agent 定義の2つの列に置き換わる —— 解錠の列(`disable-model-invocation` の skill を、盤面所有の置き場から呼べる写しとして届ける)と注入の列(本文を spawn 時に盤面が prompt に入れる)。定義本文は skill を `{{skill:<名前>}}` で書き、盤面が Provider ごとの名前に展開する([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定7、2026-11-29、issue #4046)。**
 
 2026-11-28 の grilling(issue #4038 から #4034 へ)で決定。#1879 の見直しでは、門の1周を「worker が `/implement` で tidepool 自身の
