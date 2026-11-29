@@ -102,6 +102,7 @@ import {
   type InterviewProposal,
   interviewRoomPath,
   isRca,
+  issueRepoOf,
   latestChild,
   latestPosedProbe,
   logDecision,
@@ -541,16 +542,20 @@ export async function registerThroughHumanDoor(
     }
     assertAssigneeCanTake(deps, input.assignee, input.type);
     assertReviewersKnown(deps.agentRegistered, input.review_by);
+    let issueRepo: string | undefined;
     if (input.github_issue_number !== undefined && input.workspace) {
       assertNoUnsettledIssueRef(deps.db, input.workspace, input.github_issue_number);
       const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
       if (deps.github && resolve) {
+        const workspace = resolve(input.workspace);
+        // ADR 0430 決定1: the record is the repo this read goes to, taken here —— never re-resolved after the awaits below
+        issueRepo = issueRepoOf(workspace);
+        if (issueRepo === undefined) {
+          return { ok: false, failure: { kind: "issue_unavailable", error: `workspace ${input.workspace} declares no repo to read issue #${input.github_issue_number} from` } };
+        }
         let issue;
         try {
-          issue = await deps.github.getIssue({
-            workspace: resolve(input.workspace),
-            number: input.github_issue_number,
-          });
+          issue = await deps.github.getIssue({ workspace, number: input.github_issue_number, issueRepo });
         } catch (err) {
           if (err instanceof IssueGoneError) throw new DomainError(err.message);
           return {
@@ -592,7 +597,7 @@ export async function registerThroughHumanDoor(
         }
       }
     }
-    const task = registerAsHuman(deps, input, now(), origin);
+    const task = registerAsHuman(deps, { ...input, issue_repo: issueRepo }, now(), origin);
     deps.pollNow();
     const parent = issueBacked && task.parent_id ? getTask(deps.db, task.parent_id) : undefined;
     const warning = parent && notTakenInWarningOf(deps, parent);

@@ -73,6 +73,7 @@ import {
   landingHeadRepo,
   networkDestination,
   RemoteLacksObjectError,
+  recordedForm,
   remoteTrackingRef,
   workspaceNetworkDestination,
 } from "./github-auth.js";
@@ -3690,13 +3691,6 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
       return current;
     }),
   };
-}
-
-/** A declaration's `field` in the form the record keeps and compares (ADR 0378 決定4), null when it is not declared (for `repo`,
- *  purely-local). */
-function recordedForm(declaration: Pick<WorkspaceConfig, "path" | "repo" | "head_repo">, field: "repo" | "head_repo" = "repo"): string | null {
-  const value = declaration[field];
-  return value === undefined ? null : comparedRepo(networkDestination(value, declaration.path));
 }
 
 /** ADR 0399 決定1: pickup records the declared repo where the task branch is made, after fetch reached the declaration.

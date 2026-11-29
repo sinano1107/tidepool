@@ -466,7 +466,7 @@ it("AI 下書きの3用途は、表の行で撃った Board call が断られる
     // client の db は盤面と別にしてある —— 立った Quarantine で行が外れず、3用途がそれぞれ同じ行で断られる配線を通る
     // (盤面と同じ db なら2つ目以降は撃つ前に「すべて Quarantine 中」で撃てなかったになる、ADR 0202 決定4)
     draftClient: new ClaudeDraftClient({ db: openDb(":memory:"), exec: refusingExec(REFUSED_404) }),
-    workspace: { name: "tidepool", path: "/workspaces/tidepool" },
+    workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
   });
   t.github.scriptIssue(189, { title: "issue", body: "body", comments: [] });
   const human = await registerWork(t, "mount the sensor", undefined, "human");

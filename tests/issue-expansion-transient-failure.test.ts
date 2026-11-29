@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { IssueGoneError } from "../src/github.js";
+import { IssueGoneError, IssueRepoMismatchError } from "../src/github.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { registerTask } from "../src/tasks.js";
 import { UnknownWorkspaceError } from "../src/workspace.js";
@@ -10,7 +10,7 @@ import {
   HOUR,
   HUMAN_WEBUI,
   humanDecomposeTaskViaWebui,
-  makeWorkspace,
+  makeIssueWorkspace,
   nextPoll,
   questions,
   queueWork,
@@ -33,13 +33,14 @@ beforeEach(() => {
 
 const MINUTE = 60 * 1000;
 
-const issueBacked = (number: number) =>
-  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number }, t.clock.now(), ...HUMAN_WEBUI);
+const issueBacked = (number: number, issue_repo: string) =>
+  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
 
 it("自分の issue の展開が一時的に失敗しても、同じ poll で後ろの通常 task を拾い、2つ目の gh は撃たず、poll は成功に数える", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const failing = issueBacked(49);
-  issueBacked(50);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const failing = issueBacked(49, issue_repo);
+  issueBacked(50, issue_repo);
   const ordinary = queueWork(t, "ordinary");
   registerQuarantine(t.db, "pollFailure", null, "an earlier poll threw", t.clock.now());
   t.github.scriptIssueFailure(new Error("GitHub is down"));
@@ -56,15 +57,15 @@ it("自分の issue の展開が一時的に失敗しても、同じ poll で後
 });
 
 it("issue-backed の親の文面の読みで投げても、同じ poll で後ろの通常 task を拾い、後ろの issue-backed task の gh は撃たない", async () => {
-  const workspace = await makeWorkspace("tidepool");
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
-  const parent = issueBacked(49);
+  const parent = issueBacked(49, issue_repo);
   seedTaskBranch(t.db, workspace, parent.id);
   const [child] = humanDecomposeTaskViaWebui(t.db, parent, {
     reason: "split off the implementation",
     children: [{ title: "implement", purpose: "implement the plan", completion_criteria: "implemented" }],
   }, t.clock.now());
-  issueBacked(50);
+  issueBacked(50, issue_repo);
   const ordinary = queueWork(t, "ordinary");
   t.github.scriptIssueFailure(new Error("GitHub is down"));
 
@@ -76,7 +77,7 @@ it("issue-backed の親の文面の読みで投げても、同じ poll で後ろ
 });
 
 it("registry drift で門が止めた head はその head だけを外し、同じ poll で次の head を拾う", async () => {
-  const workspace = await makeWorkspace("tidepool");
+  const { workspace } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({
     workspace,
     resolveWorkspace: (name) => {
@@ -95,14 +96,15 @@ it("registry drift で門が止めた head はその head だけを外し、同�
 
 it("Registry availability の検査は、門が head を外して次へ進んでも poll で1回だけ走る", async () => {
   let checks = 0;
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({
-    workspace: await makeWorkspace("tidepool"),
+    workspace,
     registryAvailability: async () => {
       checks++;
       return { available: true };
     },
   });
-  issueBacked(49);
+  issueBacked(49, issue_repo);
   const ordinary = queueWork(t, "ordinary");
   t.github.scriptIssueFailure(new Error("GitHub is down"));
 
@@ -114,8 +116,9 @@ it("Registry availability の検査は、門が head を外して次へ進んで
 
 /** 成功を挟まず失敗を3回: 1時間の tick、9分後、さらに1分後(最初から10分)。 */
 async function failThreeTimesOverTenMinutes() {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const task = issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const task = issueBacked(49, issue_repo);
   t.github.scriptIssueFailure(new Error("down 1"));
   await t.clock.advance(HOUR);
   const firstAt = t.clock.now().toISOString();
@@ -173,6 +176,21 @@ it("読み直しが IssueGoneError なら API が答えた証拠として受理�
   expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
 });
 
+// ADR 0430 決定2: 読み直す参照が今の宣言の下で読まれないなら、その参照では GitHub が答えるかを確かめられない
+it("読み直す参照が今の宣言の下では読まれないなら、その旨と別の展開が通れば決着することを言って拒む", async () => {
+  await failThreeTimesOverTenMinutes();
+  const question = await servedQuarantineQuestion(t, "issueExpansion", null);
+  t.github.scriptIssueFailure(new IssueRepoMismatchError(49, "acme/old", "acme/elsewhere", "tidepool"));
+
+  const refused = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired by hand"] });
+
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toBe(
+    "the board cannot confirm it reads GitHub issues again: the last failed reference, issue #49, is no longer read under its workspace's current declaration — this question settles once another issue expansion succeeds",
+  );
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("todo");
+});
+
 it("展開が1つ通れば question は回答なしで決着し、queue の lastIssueExpansionFailure は消える", async () => {
   const { task } = await failThreeTimesOverTenMinutes();
   const question = await servedQuarantineQuestion(t, "issueExpansion", null);
@@ -187,15 +205,16 @@ it("展開が1つ通れば question は回答なしで決着し、queue の last
 });
 
 it("IssueGoneError は連続を戻す —— その後の失敗から10分未満なら question は立たない", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
   t.github.scriptIssueFailure(new Error("GitHub is down"));
   await t.clock.advance(HOUR);
   t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, "not_found"));
   await t.clock.advance(5 * MINUTE);
   await nextPoll(t);
 
-  issueBacked(50);
+  issueBacked(50, issue_repo);
   t.github.scriptIssueFailure(new Error("GitHub is down again"));
   await t.clock.advance(6 * MINUTE);
   await nextPoll(t);
@@ -205,8 +224,9 @@ it("IssueGoneError は連続を戻す —— その後の失敗から10分未満
 });
 
 it("連続が開いている間、queue は GitHub を読む task を skipped に見せる", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const failing = issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const failing = issueBacked(49, issue_repo);
   const ordinary = queueWork(t, "ordinary");
   const waiting = queueWork(t, "waiting behind the slot");
   t.github.scriptIssueFailure(new Error("GitHub is down"));
@@ -219,8 +239,9 @@ it("連続が開いている間、queue は GitHub を読む task を skipped �
 });
 
 it("連続が開いている間、GitHub を読む task は Pickable head ではない —— 下の行の ↑ を飲まない(ADR 0328 決定7 / GLOSSARY.md「Pickable head」)", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
   t.github.scriptIssueFailure(new Error("GitHub is down"));
   await t.clock.advance(HOUR);
   expect(t.worker.started).toEqual([]);

@@ -231,6 +231,13 @@ export function comparedRepo(destination: Pick<ReturnType<typeof networkDestinat
   return destination.key ?? destination.url;
 }
 
+/** A declaration's `field` in the form the record keeps and compares (ADR 0378 決定4), null when it is not declared (for `repo`,
+ *  purely-local). */
+export function recordedForm(declaration: Pick<WorkspaceConfig, "path" | "repo" | "head_repo">, field: "repo" | "head_repo" = "repo"): string | null {
+  const value = declaration[field];
+  return value === undefined ? null : comparedRepo(networkDestination(value, declaration.path));
+}
+
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */
 export function workspaceNetworkDestination(workspace: WorkspaceConfig & { namedPlace?: WorkspaceConfig }) {
   return declaredDestination(workspace, "repo");

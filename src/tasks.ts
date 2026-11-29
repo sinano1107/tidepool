@@ -8,7 +8,8 @@ import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
 import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
-import type { GitHubClient, Issue, IssueRef } from "./github.js";
+import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
+import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -309,7 +310,7 @@ export type ProposalAmendment = RoutingRowChange | { to: Tier } | AddTierAmendme
 
 export type PendingChildSpec = (
   | (TaskContent & { issue_ref?: never })
-  | { issue_ref: { number: number; workspace: string }; title?: never; purpose?: never; completion_criteria?: never }
+  | { issue_ref: { number: number; workspace: string; repo?: string }; title?: never; purpose?: never; completion_criteria?: never }
 ) & {
   review_by?: string[];
   review_tier?: string;
@@ -449,6 +450,8 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   assignee_not_copied?: { name: string; reason: string };
   /** Board-internal only (ADR 0273 決定3・4): the posed event an Interview's audit review audits. */
   audited_probe?: number;
+  /** Board-internal only (ADR 0430 決定1): the repo the registration door read the issue from, as compared (ADR 0378 決定4). */
+  issue_repo?: string;
   review_by?: string[];
   review_tier?: string;
   type: TaskType;
@@ -1395,6 +1398,21 @@ export function deriveTaskContentFromIssue(issue: Issue): TaskContent {
   };
 }
 
+/** ADR 0430 決定1: the repo a registration read of an issue under `workspace` records —— undefined for a purely-local declaration,
+ *  which reaches no GitHub and so records nothing. */
+export function issueRepoOf(workspace: Pick<WorkspaceConfig, "path" | "repo">): string | undefined {
+  return recordedForm(workspace) ?? undefined;
+}
+
+/** ADR 0430 決定2: the one by-number read of a task's issue —— the ref to read, or the refusal when there is no record or it disagrees
+ *  with `workspace`'s declaration (ADR 0378 決定4). Nothing is read on a refusal, and never from the recorded repo (ADR 0378 決定1). The
+ *  ref carries the record, which the GitHub client compares again where it spawns, with the declaration `checkRememberedRepo` rechecks. */
+export function taskIssueRef(db: Db, taskId: string, number: number, workspace: WorkspaceConfig): IssueReadRef | IssueRepoMismatchError {
+  const recorded = (db.prepare("SELECT issue_repo FROM tasks WHERE id = ?").pluck().get(taskId) as string | null | undefined) ?? null;
+  const refusal = issueRepoRefusal(number, recorded, recordedForm(workspace), workspace.name);
+  return refusal ?? { workspace, number, issueRepo: recorded! };
+}
+
 /** A task's content, resolved on demand (issue #49, ADR 0016's live 参照):
  *  an ordinary task's content is already known and resolves at once; an
  *  issue-backed task's expand() awaits a live GitHub fetch instead. Callers
@@ -1423,7 +1441,7 @@ export class TaskContentSource {
     return new TaskContentSource(() => Promise.resolve(content));
   }
 
-  static liveIssue(github: GitHubClient, ref: IssueRef): TaskContentSource {
+  static liveIssue(github: GitHubClient, ref: IssueReadRef): TaskContentSource {
     return new TaskContentSource(async () => deriveTaskContentFromIssue(await github.getIssue(ref)));
   }
 
@@ -1443,9 +1461,11 @@ export class TaskContentSource {
  *  unavailable keeps a seam-less board working; ADR 0016's failure taxonomy
  *  is layered on by the callers that need it — the scheduler's pickup gate
  *  (temporary → cycle skip, IssueGoneError → failure question) and the UI's
- *  stale/unavailable cache (issue-view.ts). */
+ *  stale/unavailable cache (issue-view.ts). An issue the board does not read (ADR 0430 決定2, `taskIssueRef`) also falls back to the
+ *  placeholder —— the scheduler's pickup gate and the display read through `taskIssueRef` themselves, since they report it. */
 export function contentSourceFor(
-  task: Pick<Task, "title" | "purpose" | "completion_criteria" | "github_issue_number">,
+  db: Db,
+  task: Pick<Task, "id" | "title" | "purpose" | "completion_criteria" | "github_issue_number">,
   github: GitHubClient | undefined,
   resolveWorkspace: () => WorkspaceConfig | undefined,
 ): TaskContentSource {
@@ -1457,7 +1477,8 @@ export function contentSourceFor(
   if (task.github_issue_number == null || !github) return stored;
   const workspace = resolveWorkspace();
   if (workspace === undefined) return stored;
-  return TaskContentSource.liveIssue(github, { workspace, number: task.github_issue_number });
+  const ref = taskIssueRef(db, task.id, task.github_issue_number, workspace);
+  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(github, ref);
 }
 
 /** A review field that would do nothing in the task's post-change state is refused (ADR 0111 追記8): the
@@ -1644,7 +1665,7 @@ export function registerTask(
       } else if (raisesParentRisk(input, issueParent)) {
         const { risk_flag, assignee, review_flag, review_by, review_tier, tier, priority } = input;
         return registerChildApproval(db, issueParent, {
-          issue_ref: { number: input.github_issue_number!, workspace: issueWorkspace! },
+          issue_ref: { number: input.github_issue_number!, workspace: issueWorkspace!, ...(input.issue_repo !== undefined && { repo: input.issue_repo }) },
           based_on_decision: decision, risk_flag, assignee, review_flag, review_by, review_tier, tier, priority,
         }, [CHILD_RISK_APPROVAL_REASON], actorId, now, origin);
       } else {
@@ -1680,6 +1701,8 @@ export function registerTask(
       question_proposal: task.question_proposal && JSON.stringify(task.question_proposal),
       question_pr_merge_missing_branches: task.question_pr_merge_missing_branches && JSON.stringify(task.question_pr_merge_missing_branches),
     });
+    // ADR 0430 決定1: written once, in the row's own transaction —— nothing writes it again
+    if (input.issue_repo !== undefined) db.prepare("UPDATE tasks SET issue_repo = ? WHERE id = ?").run(input.issue_repo, task.id);
     if (input.type === "interview") {
       db.prepare("INSERT INTO interviews (task_id, hypothesis, measured_work, evidence_task_ids) VALUES (?, ?, ?, ?)").run(
         task.id, input.hypothesis, input.measured_work ?? null, JSON.stringify(input.evidence_task_ids ?? []),
@@ -2726,7 +2749,7 @@ export function answerQuestion(
                 ? { parent_id: parent.id, based_on_decision: issue_ref ? decision! : based_on_decision }
                 // ADR 0111 決定1: agent roots get a completion review, including older pending placements with a child flag.
                 : { workspace, review_flag: undefined, origin_task_id: parent.id, origin_decision: decision! }),
-              ...(issue_ref && { workspace: issue_ref.workspace, github_issue_number: issue_ref.number }),
+              ...(issue_ref && { workspace: issue_ref.workspace, github_issue_number: issue_ref.number, issue_repo: issue_ref.repo }),
             },
             now,
             HUMAN_ACTOR_ID,

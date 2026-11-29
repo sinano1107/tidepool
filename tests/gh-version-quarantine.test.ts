@@ -11,8 +11,8 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  makeIssueWorkspace,
   makeLandingWorkspace,
-  makeWorkspace,
   mcpClient,
   nextPoll,
   questions,
@@ -38,15 +38,16 @@ const MINUTE = 60 * 1000;
 const OLD_GH = "gh version 2.46.0 (Ubuntu 2.46.0-4)";
 const MISMATCH = `gh version mismatch: the board runs only gh ${GH_CLI_VERSION} (pinned in gh-cli-version) and found gh 2.46.0`;
 
-const issueBacked = (number: number) =>
-  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number }, t.clock.now(), ...HUMAN_WEBUI);
+const issueBacked = (number: number, issue_repo: string) =>
+  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
 const ghVersionQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind === "ghVersion");
 const otherQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind !== "ghVersion" && q.status === "todo");
 
 // 読めない版も同じ型付きの失敗であることは domain 層(tests/github-client.test.ts)が釘を打つ —— ここは不一致の1形だけ
 it("宣言と違う版を答える gh では gh 本体を撃たず「gh の版」の question を1枚だけ立て、10分を越えて繰り返しても1枚のまま issueExpansion も立てない", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
   t.github.scriptGhVersion(OLD_GH);
 
   await t.clock.advance(HOUR);
@@ -66,8 +67,9 @@ it("宣言と違う版を答える gh では gh 本体を撃たず「gh の版�
 });
 
 it("版が不一致の間、GitHub を読む task は pickup されず、通常の task は pickup される", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
   const ordinary = queueWork(t, "ordinary");
   t.github.scriptGhVersion(OLD_GH);
 
@@ -77,8 +79,9 @@ it("版が不一致の間、GitHub を読む task は pickup されず、通常�
 });
 
 it("question は門を持たない —— 開いている間に版が戻れば、回答なしで次の poll の gh が通り question が決着する", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const task = issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const task = issueBacked(49, issue_repo);
   t.github.scriptIssue(49, { title: "restored", body: "b", comments: [] });
   t.github.scriptGhVersion(OLD_GH);
   await t.clock.advance(HOUR);
@@ -94,8 +97,9 @@ it("question は門を持たない —— 開いている間に版が戻れば�
 });
 
 it("回答は gh --version の読み直しで確かめる —— 不一致のままなら版の不一致を名指して拒み、一致すれば受理する", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  issueBacked(49);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  issueBacked(49, issue_repo);
   t.github.scriptGhVersion(OLD_GH);
   await t.clock.advance(HOUR);
   const [question] = await ghVersionQuestions();
@@ -253,7 +257,7 @@ it("CI を読んだ後の merge で版がずれれば、merge の回答の拒否
 });
 
 it("版が不一致の間、issue の取り込み・issue への comment・WebUI の open issue 一覧の読みは版の不一致を名指して拒まれる", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
   t.github.scriptGhVersion(OLD_GH);
 

@@ -30,6 +30,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  makeIssueWorkspace,
   makeLandingWorkspace,
   makeWorkspace,
   managementMcpClient,
@@ -146,8 +147,11 @@ async function context(taskId: string) {
 }
 
 /** 分解元を置く workspace `origin-a` と根を置く `root-b` の盤面(既定は origin-a)。 */
+// ADR 0430 決定2: 分解元の issue は記録の repo を宣言する workspace でだけ読む
+let originRepo: string | undefined;
 async function twoWorkspaces() {
-  const a = await makeWorkspace("origin-a");
+  const { workspace: a, issue_repo } = await makeIssueWorkspace("origin-a");
+  originRepo = issue_repo;
   const b = await makeWorkspace("root-b");
   t = await bootTidepool({ workspace: a, resolveWorkspace: defaultingTo(a, b) });
   return t;
@@ -156,7 +160,7 @@ async function twoWorkspaces() {
 it("issue つきの計画の work から置いた根は、自分の pickup で分解元の issue を展開して凍結し、get_current_task の parent に分解元を受ける(ADR 0321 / ADR 0384 決定4)", async () => {
   const t = await twoWorkspaces();
   t.github.scriptIssue(49, { title: "plan at pickup", body: "the plan", comments: [] });
-  const originTask = registerTask(t.db, { type: "work", workspace: "origin-a", github_issue_number: 49, assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
+  const originTask = registerTask(t.db, { type: "work", workspace: "origin-a", github_issue_number: 49, assignee: HUMAN_ACTOR_ID, issue_repo: originRepo }, t.clock.now(), ...HUMAN_WEBUI);
   const root = placeInAnotherWorkspace(t.db, originTask, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((task) => task.id)).toEqual([root.id]);

@@ -264,7 +264,7 @@ it("人間の登録 door は issue-backed task の生存を確認してから登
       db,
       pollNow: () => {},
       github,
-      workspace: { name: "tidepool", path: "/workspaces/tidepool" },
+      workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
     },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => NOW,
@@ -294,7 +294,7 @@ it("人間の登録 door は外部検査後の時刻で task を登録する", a
       db,
       pollNow: () => {},
       github,
-      workspace: { name: "tidepool", path: "/workspaces/tidepool" },
+      workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
     },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => currentNow,
@@ -317,7 +317,7 @@ it("人間の登録 door は一時的な issue 取得失敗を retryable な Gat
       db,
       pollNow: () => {},
       github,
-      workspace: { name: "tidepool", path: "/workspaces/tidepool" },
+      workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
     },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => NOW,
@@ -352,7 +352,7 @@ it("人間の登録 door は LLM 検査の不合格をサジェスト付き Gate
       pollNow: () => {},
       github,
       draftClient,
-      workspace: { name: "tidepool", path: "/workspaces/tidepool" },
+      workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
     },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => NOW,
@@ -388,7 +388,7 @@ it("人間の登録 door は envelope の完全な LLM 診断をログに残し�
       pollNow: () => {},
       github,
       draftClient,
-      workspace: { name: "tidepool", path: "/workspaces/tidepool" },
+      workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" },
     },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => NOW,
@@ -415,7 +415,7 @@ it("人間の登録 door は exec が投げた完全な LLM 診断もログに�
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
   const result = await registerThroughHumanDoor(
-    { db, pollNow: () => {}, github, draftClient, workspace: { name: "tidepool", path: "/workspaces/tidepool" } },
+    { db, pollNow: () => {}, github, draftClient, workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" } },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => NOW,
     "webui",
@@ -434,7 +434,7 @@ async function registerIssueThroughDoor(draftClient: FakeDraftClient) {
   const github = new FakeGitHubClient();
   github.scriptIssue(189, { title: "issue", body: "body", comments: [] });
   return registerThroughHumanDoor(
-    { db, pollNow: () => {}, github, draftClient, workspace: { name: "tidepool", path: "/workspaces/tidepool" } },
+    { db, pollNow: () => {}, github, draftClient, workspace: { name: "tidepool", path: "/workspaces/tidepool", repo: "acme/tidepool" } },
     { type: "work", github_issue_number: 189, workspace: "tidepool" },
     () => NOW,
     "webui",

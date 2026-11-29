@@ -3,7 +3,7 @@ import { executionSettingsFor } from "../src/execution-setting.js";
 import { IssueGoneError } from "../src/github.js";
 import { registerTask } from "../src/tasks.js";
 import { awaitWindow, healthyOpenai } from "./fakes.js";
-import { api, bootTidepool, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeWorkspace, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, makeWorkspace, queueWork, type Tidepool } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -54,8 +54,9 @@ it.each([
   ["assignee を human に付け替えた", (id: string) => api(t.baseUrl, "PATCH", `/api/tasks/${id}`, { assignee: "human" })],
   ["直接 cancel した", (id: string) => api(t.baseUrl, "POST", `/api/tasks/${id}/cancel`, {})],
 ])("issue 本文の取得中に %s task は走らず、slot は次の task に空いたままになる(issue #972)", async (_, mutate) => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const head = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49 }, t.clock.now(), ...HUMAN_WEBUI);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const head = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
   t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
   let release!: () => void;
   t.github.scriptIssueGate(new Promise((r) => (release = r)));
@@ -79,15 +80,16 @@ it.each([
 // 付け替えられた head は旧 agent の設定で走らせず、次の poll が新しい agent で選び直す
 it("issue 本文の取得中に assignee を別の agent へ付け替えた task は、次の poll で新しい agent の実行設定で走る(issue #973)", async () => {
   const providers: Record<string, string> = { "claude-agent": "anthropic", "codex-agent": "openai" };
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({
-    workspace: await makeWorkspace("tidepool"),
+    workspace,
     openaiUsage: healthyOpenai,
     taskExecutionCandidates: (task) =>
       executionSettingsFor(t.db, { provider: [{ name: providers[task.assignee!]!, advisor: false }] }, task),
   });
   const head = registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49, assignee: "claude-agent" },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, assignee: "claude-agent", issue_repo },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -116,8 +118,9 @@ it.each([
   ["直接 cancel した", (id: string) => api(t.baseUrl, "POST", `/api/tasks/${id}/cancel`, {}), "cancelled"],
   ["assignee を human に付け替えた", (id: string) => api(t.baseUrl, "PATCH", `/api/tasks/${id}`, { assignee: "human" }), "todo"],
 ])("issue 本文の取得中に %s task には、issue が消えていても failure question が立たない(issue #973)", async (_, mutate, status) => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const head = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49 }, t.clock.now(), ...HUMAN_WEBUI);
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
+  t = await bootTidepool({ workspace });
+  const head = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
   t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
   let release!: () => void;
   t.github.scriptIssueGate(new Promise((r) => (release = r)));

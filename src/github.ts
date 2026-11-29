@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DomainError } from "./domain-error.js";
 import { assertGhVersion, GH_CLI_VERSION, GhVersionError } from "./gh-cli-version.js";
-import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
+import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -43,6 +43,12 @@ export interface PrRef extends RepoRef {
  *  same shape as PrRef, one per resource. */
 export interface IssueRef extends RepoRef {
   number: number;
+}
+
+/** ADR 0430 決定2: a by-number issue read carries the repo it may read from —— the task's record, or for the registration door
+ *  the repo it is about to record. The read is refused unless the destination is that repo (`IssueRepoMismatchError`). */
+export interface IssueReadRef extends IssueRef {
+  issueRepo: string;
 }
 
 /** Which workspace checkout to run `gh` from — listIssues' only input (issue
@@ -159,6 +165,34 @@ export class IssueGoneError extends Error {
   }
 }
 
+/** ADR 0430 決定2: the issue was not read —— the task has no record of the repo its issue was read from (`recorded` null), or the
+ *  current declaration names another repo (`declared`, null for purely-local). Not a GitHub answer, so neither 一時的 nor gone. */
+export class IssueRepoMismatchError extends Error {
+  constructor(
+    readonly number: number,
+    readonly recorded: string | null,
+    readonly declared: string | null,
+    workspace: string,
+  ) {
+    super(
+      `issue #${number} is not read: ${recorded === null ? "the board has no record of the repo it was read from" : `it was read from ${recorded}`}, ` +
+        `but workspace ${workspace} now ${declared === null ? "declares no repo" : `declares ${declared}`}`,
+    );
+    this.name = "IssueRepoMismatchError";
+  }
+
+  /** ADR 0430 決定4: the reference as a human opens it on GitHub —— the recorded repo and the number. */
+  get reference(): string {
+    return `${this.recorded ?? ""}#${this.number}`;
+  }
+}
+
+/** ADR 0430 決定2: the one comparison of an issue's record with a declaration, both in ADR 0378 決定4's form —— the refusal, or undefined
+ *  when the record names the declared repo. */
+export function issueRepoRefusal(number: number, recorded: string | null, declared: string | null, workspace: string): IssueRepoMismatchError | undefined {
+  return recorded !== null && recorded === declared ? undefined : new IssueRepoMismatchError(number, recorded, declared, workspace);
+}
+
 /** The GitHub-facing seam (issue #19): promoting a task branch's work to a PR
  *  is never entrusted to the worker, only to tidepool itself — this is what
  *  it calls through. An external API is a system boundary (mocking.md):
@@ -201,9 +235,9 @@ export interface GitHubClient {
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
    *  Throws when it cannot be read. */
   findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null>;
-  getIssue(ref: IssueRef): Promise<Issue>;
+  getIssue(ref: IssueReadRef): Promise<Issue>;
   /** 親の briefing は closed でも読む(ADR 0321 決定5)。not_found と一時失敗は getIssue と同じ。 */
-  getIssueWithState(ref: IssueRef): Promise<Issue & { state: "open" | "closed" }>;
+  getIssueWithState(ref: IssueReadRef): Promise<Issue & { state: "open" | "closed" }>;
   /** Lists the repository's open issues (issue #67) — the issue-number
    *  picker's data source. No paging/search-term filter/cache: `--limit 100`,
    *  gh's default (newest-first) order, one call per workspace selection. */
@@ -377,14 +411,14 @@ export class GhCliClient implements GitHubClient {
 
   /** 宣言の repo への `-R` を取る `gh`(`gh pr`・`gh issue`)はここを通る。merge だけは `prepareMerge` が `prepareGh` を直に使い、撃つのを
    *  呼び手の同期区間まで遅らせる。 */
-  private async gh(workspace: WorkspaceConfig, args: string[]): Promise<string> {
-    return (await this.prepareGh(workspace, args))();
+  private async gh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef): Promise<string> {
+    return (await this.prepareGh(workspace, args, issue))();
   }
 
   /** 宣言の repo の token を温め(ADR 0378 決定1)、版を読み、`args` の後ろに残りの引数と `-R` を足して撃つ関数を返す。 */
-  private async prepareGh(workspace: WorkspaceConfig, args: string[]): Promise<(...rest: string[]) => Promise<string>> {
+  private async prepareGh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef): Promise<(...rest: string[]) => Promise<string>> {
     const repo = await this.warmDeclaredRepo(workspace, `gh ${args[0]} ${args[1]}`);
-    const fire = await this.prepareSpawn(repo, workspace);
+    const fire = await this.prepareSpawn(repo, workspace, issue);
     return (...rest) => fire([...args, ...rest, "-R", repo]);
   }
 
@@ -402,17 +436,22 @@ export class GhCliClient implements GitHubClient {
 
   /** Every gh call goes through here and then `spawn`: ADR 0402 決定2's version gate sits in this one place, read first; it
    *  awaits, so it sits before the spawn's synchronous section. */
-  private async prepareSpawn(repo: string, workspace?: WorkspaceConfig): Promise<(args: string[]) => Promise<string>> {
+  private async prepareSpawn(repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef): Promise<(args: string[]) => Promise<string>> {
     await assertGhVersion(this.readGhVersion, this.ghVersion);
-    return (args) => this.spawn(args, repo, workspace);
+    return (args) => this.spawn(args, repo, workspace, issue);
   }
 
   /** ADR 0330 決定1・4 / ADR 0399 決定3: recheck the destination in the same synchronous section as spawning `gh` — nothing
    *  here awaits before the spawn. `gh` を非同期の子として撃つ —— 待つ間も盤面の実行の糸は止まらない(決定1)。上限はこの1箇所で効く
    *  (決定4)。上限超過は untyped の一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は
    *  `stderr` を持ったまま投げ直す(not-found の判定が読む)。 */
-  private spawn(args: string[], repo: string, workspace?: WorkspaceConfig): Promise<string> {
-    if (workspace && workspaceNetworkDestination(workspace)?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
+  private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef): Promise<string> {
+    const destination = workspace && workspaceNetworkDestination(workspace);
+    // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
+    // token's await is the issue's own refusal, not a changed destination
+    const refusal = issue && issueRepoRefusal(issue.number, issue.issueRepo, destination ? comparedRepo(destination) : null, issue.workspace.name);
+    if (refusal) throw refusal;
+    if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
     return execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs }).then(
       ({ stdout }) => stdout,
@@ -559,16 +598,16 @@ export class GhCliClient implements GitHubClient {
     return prs.find((p) => p.state === "OPEN") ?? prs.find((p) => p.state === "MERGED") ?? prs[0] ?? null;
   }
 
-  async getIssue(ref: IssueRef): Promise<Issue> {
+  async getIssue(ref: IssueReadRef): Promise<Issue> {
     const { state, ...issue } = await this.getIssueWithState(ref);
     if (state === "closed") throw new IssueGoneError(ref, "closed");
     return issue;
   }
 
-  async getIssueWithState(ref: IssueRef): Promise<Issue & { state: "open" | "closed" }> {
+  async getIssueWithState(ref: IssueReadRef): Promise<Issue & { state: "open" | "closed" }> {
     let output: string;
     try {
-      output = await this.gh(ref.workspace, ["issue", "view", String(ref.number), "--json", "title,body,comments,state"]);
+      output = await this.gh(ref.workspace, ["issue", "view", String(ref.number), "--json", "title,body,comments,state"], ref);
     } catch (err) {
       // gh's not-found failure ("GraphQL: Could not resolve to an issue or
       // pull request …") is the only permanent one at this surface — every
