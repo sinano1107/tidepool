@@ -238,6 +238,20 @@ export function recordedForm(declaration: Pick<WorkspaceConfig, "path" | "repo" 
   return value === undefined ? null : comparedRepo(networkDestination(value, declaration.path));
 }
 
+/** ADR 0378 決定4 / ADR 0430 決定2 / ADR 0435 決定1: the one comparison of a record with a declared repo, both in `recordedForm` ——
+ *  no record, or no declared repo, never matches. */
+export function recordMatches(recorded: string | null, declared: string | null): boolean {
+  return recorded !== null && recorded === declared;
+}
+
+/** ADR 0435 決定1: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
+ *  record it is. */
+export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">): (recorded: string | null) => boolean {
+  const declared = recordedForm(declaration);
+  // ADR 0435 決定2: with no repo on either side the record's commit is compared with the checkout's history (#3954); until then no match
+  return (recorded) => recordMatches(recorded, declared);
+}
+
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */
 export function workspaceNetworkDestination(workspace: WorkspaceConfig & { namedPlace?: WorkspaceConfig }) {
   return declaredDestination(workspace, "repo");

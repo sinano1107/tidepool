@@ -50,6 +50,7 @@ import { IssueContentCache, type Live } from "./issue-view.js";
 import { blockingRootOf, type Landing, landingState, mergedPrRootIdsWithUnfinishedLandingInWorkspace, prRootIdsWithUnpushedContentInWorkspace, taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace, taskIdsBeingLandedInWorkspace } from "./landing.js";
 import {
   changeMemorySettings,
+  currentDeclarations,
   defineMemoryBranch,
   foldMemoryEntries,
   HUMAN_AUTHOR,
@@ -774,6 +775,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const humanWorkDeps = { db, pollNow, agentRegistered, workspace, resolveWorkspace, github: github ?? undefined, githubAuth, workspacesDir, boardState, defaultAgentName, auditorName, interviewerName };
   // registry で名前を引く人間の扉(task の編集・記憶の書き込みと一覧)が共有する束
   const memoryRefDeps = { db, agentRegistered, workspace, resolveWorkspace };
+  // ADR 0435 決定1: 記憶の書き込みと門が読む今の宣言
+  const declarations = currentDeclarations(buildWorkspaceResolver(resolveWorkspace, workspace));
   const router = Router();
   router.use(json());
   // one cache per router = per process (the API is booted once per board)
@@ -1930,10 +1933,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return { id } satisfies WireContract["POST /api/settings/meta-review/first"];
     }),
   );
-  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
-  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, declarations, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, declarations, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, declarations, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, declarations, gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
   // ADR 0153 決定3: Exemplar の anchor を選ぶための case 描画。読むだけだが検査と DomainError の写し方は書き込みと同じ
   router.get(
     "/settings/memory/cases/:event_id",
@@ -1954,14 +1957,14 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     "/settings/memory/entries/:entry_id/move",
     validatedWrite(memoryMoveSchema.extend({ entry_id: z.coerce.number().int().positive() }), ({ entry_id, workspace, path }) => {
       assertMemoryReferencesKnown(memoryRefDeps, { workspace });
-      return moveMemory(db, { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "webui", clock.now());
+      return moveMemory(db, declarations, { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "webui", clock.now());
     }),
   );
   // ADR 0163: 無効化済みのエントリの本文の側を同じ置き場に写す復元。復元した者(human)は作成 event の activity に載る
   router.post(
     "/settings/memory/entries/:entry_id/restore",
     validatedWrite(z.object({ entry_id: z.coerce.number().int().positive() }), ({ entry_id }) =>
-      restoreMemoryEntry(db, { entry_id, restorer: HUMAN_AUTHOR }, "webui", clock.now()),
+      restoreMemoryEntry(db, declarations, { entry_id, restorer: HUMAN_AUTHOR }, "webui", clock.now()),
     ),
   );
   // ADR 0164 決定5 / ADR 0172 決定3: 撃ち直しを打ち切った振り返り Board call(起草・第2回の帰責・配分評価)。
@@ -1987,7 +1990,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     // 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)
     validatedWrite(memoryBranchMoveSchema, ({ workspace, path, to_workspace, to_path, merge }) => {
       assertMemoryReferencesKnown(memoryRefDeps, { workspace: to_workspace });
-      return moveMemoryBranch(db, { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "webui", clock.now());
+      return moveMemoryBranch(db, declarations, { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "webui", clock.now());
     }),
   );
 

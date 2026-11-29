@@ -21,6 +21,7 @@ import {
   rejectMemoryProposal,
 } from "../src/memory.js";
 import { getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
+import { DECLARED } from "./declared.js";
 import { bundledObjection, HUMAN_WEBUI, writerTask } from "./harness.js";
 
 
@@ -36,6 +37,7 @@ function board() {
   const knowledge = (title: string, scope: string | null = "tidepool") =>
     recordKnowledge(
       db,
+      DECLARED,
       { scope, path: "build/tests", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       at,
@@ -45,9 +47,9 @@ function board() {
 
 const entry = (db: ReturnType<typeof openDb>, id: number) => listMemoryEntries(db, {}).find((e) => e.id === id);
 const knowledgeEntry = (db: ReturnType<typeof openDb>, scope: string | null = null) =>
-  recordKnowledge(db, { scope, path: "habits", title: "k", text: "k.", source: { commit: "0a46a46" }, author: metaReview }, "worker", at).entry_id;
+  recordKnowledge(db, DECLARED, { scope, path: "habits", title: "k", text: "k.", source: { commit: "0a46a46" }, author: metaReview }, "worker", at).entry_id;
 const definitionEntry = (db: ReturnType<typeof openDb>) =>
-  defineMemoryByMetaReview(db, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
 const decisionOfAnotherTask = (db: ReturnType<typeof openDb>) =>
   logDecision(db, registerTask(db, { type: "work", title: "o", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "someone else's reasoning", "deckhand", at, "worker");
 
@@ -58,6 +60,7 @@ it("fold_memory は新しい Knowledge を decision(推論)を出所に作り、
 
   const { entry_id } = foldMemory(
     db,
+    DECLARED,
     task.id,
     { scope: null, path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview },
     "worker",
@@ -84,16 +87,17 @@ it("fold_memory の replaces に畳めないものが1つでもあれば domain 
   const kept = knowledge("kept");
   const dead = knowledge("dead");
   invalidateMemoryEntry(db, { entry_id: dead, reason: "environment" }, "human", "webui", at);
-  const definition = defineMemoryByMetaReview(db, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  const definition = defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
   const candidate = createBehaviorCandidate(
     db,
+    DECLARED,
     { scope: null, path: "habits", title: "Small commits", text: "Commit small.", addressee: null, source: { event_id: decision }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,
   ).entry_id;
   const before = listMemoryEntries(db, {});
   const fold = (replaces: number[], based_on_decision = decision) => () =>
-    foldMemory(db, task.id, { scope: "tidepool", path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision, author: metaReview }, "worker", at);
+    foldMemory(db, DECLARED, task.id, { scope: "tidepool", path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision, author: metaReview }, "worker", at);
 
   for (const replaces of [[kept, dead], [kept, definition], [kept, candidate], [kept, 999], []]) {
     expect(fold(replaces)).toThrow(DomainError);
@@ -110,6 +114,7 @@ it("meta-review の move_memory は4種別の approved / candidate を同じ sco
   const candidateExemplar = consolidate([drafted("Keep it split", { event_id: attributed("kept the two commits apart") })], { kind: "exemplar", annotations }).candidate_id;
   const human = recordKnowledge(
     db,
+    DECLARED,
     { scope: "tidepool", path: "notes", title: "Deploy on Fridays is fine", text: "Deploys are safe any day.", original: { title: "金曜デプロイ可", text: "何曜でも安全", language: "Japanese" }, author: { activity: "human", name: "human" } },
     "webui",
     at,
@@ -124,7 +129,7 @@ it("meta-review の move_memory は4種別の approved / candidate を同じ sco
     ["knowledge", "approved"],
   ]);
 
-  const copies = olds.map((old) => moveMemoryByMetaReview(db, { entry_id: old.id, scope: old.scope, path: "moved/here", mover: metaReview }, "worker", at, writerTask(db)).entry_id);
+  const copies = olds.map((old) => moveMemoryByMetaReview(db, DECLARED, { entry_id: old.id, scope: old.scope, path: "moved/here", mover: metaReview }, "worker", at, writerTask(db)).entry_id);
 
   olds.forEach((old, i) => {
     const copy = copies[i]!;
@@ -141,7 +146,7 @@ it("meta-review の move_memory は Knowledge・Definition・candidate を works
     [replaced("Two commits per migration"), "habits"],
   ];
 
-  const widened = moves.map(([entry_id, path]) => moveMemoryByMetaReview(db, { entry_id, scope: null, path, mover: metaReview }, "worker", at, writerTask(db)).entry_id);
+  const widened = moves.map(([entry_id, path]) => moveMemoryByMetaReview(db, DECLARED, { entry_id, scope: null, path, mover: metaReview }, "worker", at, writerTask(db)).entry_id);
 
   expect(widened.map((id) => entry(db, id))).toMatchObject([
     { kind: "knowledge", state: "approved", scope: null, path: "toolchain/node", author: metaReview },
@@ -156,10 +161,10 @@ function rescoping() {
   const { db, attributed, drafted, consolidate } = fixture;
   const workspaceExemplar = () => {
     const proposal = consolidate([drafted("Split it", { event_id: attributed("split it into two commits") })], { kind: "exemplar", annotations, scope: "tidepool" });
-    approveMemoryProposal(db, proposal, "question-workspace-exemplar", "webui", at);
+    approveMemoryProposal(db, DECLARED, proposal, "question-workspace-exemplar", "webui", at);
     return proposal.candidate_id;
   };
-  const move = (entry_id: number, scope: string | null) => () => moveMemoryByMetaReview(db, { entry_id, scope, path: "moved", mover: metaReview }, "worker", at, writerTask(db));
+  const move = (entry_id: number, scope: string | null) => () => moveMemoryByMetaReview(db, DECLARED, { entry_id, scope, path: "moved", mover: metaReview }, "worker", at, writerTask(db));
   return { ...fixture, workspaceExemplar, move };
 }
 type Rescoping = ReturnType<typeof rescoping>;
@@ -195,7 +200,7 @@ it.each([
     "open な提案 question の invalidate の target を盤面全体へ",
     (f: Rescoping) => {
       const target = f.approvedReplaced("Pin npm");
-      proposeMemoryChange(f.db, f.task.id, { op: "invalidate", target_id: target, reason: "environment", rationale: "r" }, "auditor", at);
+      proposeMemoryChange(f.db, DECLARED, f.task.id, { op: "invalidate", target_id: target, reason: "environment", rationale: "r" }, "auditor", at);
       return [target, null];
     },
     pinned,
@@ -212,14 +217,14 @@ it.each([
 });
 
 const moveBranch = (db: ReturnType<typeof openDb>, scope: string | null, to_scope: string | null, to_path = "habits", merge?: boolean) =>
-  moveMemoryBranchByMetaReview(db, { scope, path: "habits", to_scope, to_path, merge, mover: metaReview }, "worker", at, writerTask(db));
+  moveMemoryBranchByMetaReview(db, DECLARED, { scope, path: "habits", to_scope, to_path, merge, mover: metaReview }, "worker", at, writerTask(db));
 const liveUnder = (db: ReturnType<typeof openDb>, scope: string | null, path: string) =>
   listMemoryEntries(db, {}).filter((e) => e.scope === scope && e.invalidation_reason === null && (e.path === path || e.path.startsWith(`${path}/`)));
 
 it("meta-review の move_memory_branch は同じ scope の中で枝を改名し、4種別(approved / candidate、open な提案が名指すものも)を配下ごと移して旧 id → 複製の id を返す(ADR 0176 決定1)", () => {
   const f = rescoping();
   const ids = [
-    defineMemoryByMetaReview(f.db, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db)).entry_id,
+    defineMemoryByMetaReview(f.db, DECLARED, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db)).entry_id,
     f.approvedReplaced("Pin npm"),
     f.workspaceExemplar(),
     f.consolidate([f.replaced("Pin pnpm")], { scope: "tidepool", text: "Pin pnpm." }).candidate_id,
@@ -239,7 +244,7 @@ it("meta-review の move_memory_branch は同じ scope の中で枝を改名し�
 
 it("meta-review の move_memory_branch は approved の Behavior / Exemplar も名指されたエントリも無い workspace の枝を盤面全体へ広げる(ADR 0176 決定2)", () => {
   const f = rescoping();
-  defineMemoryByMetaReview(f.db, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
+  defineMemoryByMetaReview(f.db, DECLARED, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
   knowledgeEntry(f.db, "tidepool");
   f.replaced("Rebase before push");
   const under = liveUnder(f.db, "tidepool", "habits");
@@ -265,7 +270,7 @@ it("meta-review の move_memory_branch の盤面全体 → 盤面全体の移動
 
 it("meta-review の move_memory_branch は scope が変わるとき、配下に approved の Behavior / Exemplar か open な提案が名指すエントリが1件でもあれば全体を domain error で拒んでそのすべてを名指し、行き先が別 workspace・狭める向きも拒む —— どれも何も変わらない(ADR 0176 決定2・5)", () => {
   const f = rescoping();
-  defineMemoryByMetaReview(f.db, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
+  defineMemoryByMetaReview(f.db, DECLARED, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
   knowledgeEntry(f.db, "tidepool");
   const approved = f.approvedReplaced("Pin npm");
   const exemplar = f.workspaceExemplar();
@@ -285,11 +290,11 @@ it("meta-review の move_memory_branch は scope が変わるとき、配下に 
 it("meta-review の move_memory_branch は NFD の path でも NFC で記録した配下に scope の門を掛けるので、approved の Behavior を含む枝を盤面全体へ広げられない(#1191)", () => {
   const f = approvedPair();
   const proposal = f.consolidate([f.replaced("Pin npm")], { scope: "tidepool", path: "ガイド".normalize("NFC"), title: "Pin npm", text: "Pin npm." });
-  approveMemoryProposal(f.db, proposal, "question-guide", "webui", at);
+  approveMemoryProposal(f.db, DECLARED, proposal, "question-guide", "webui", at);
   const before = listMemoryEntries(f.db, {});
 
   expect(() =>
-    moveMemoryBranchByMetaReview(f.db, { scope: "tidepool", path: "ガイド".normalize("NFD"), to_scope: null, to_path: "ガイド", mover: metaReview }, "worker", at, writerTask(f.db)),
+    moveMemoryBranchByMetaReview(f.db, DECLARED, { scope: "tidepool", path: "ガイド".normalize("NFD"), to_scope: null, to_path: "ガイド", mover: metaReview }, "worker", at, writerTask(f.db)),
   ).toThrow(`memory entry ${proposal.candidate_id} (an approved behavior)`);
   expect(listMemoryEntries(f.db, {})).toEqual(before);
 });
@@ -299,9 +304,9 @@ it.each([
   ["盤面全体へ広げる向きで", null],
 ] as const)("meta-review の move_memory_branch の merge は%s、移される定義を行き先の定義へ meta_review の印で畳み、残りを移す(ADR 0177 決定7)", (_, to_scope) => {
   const { db } = board();
-  const old = defineMemoryByMetaReview(db, { scope: "tidepool", path: "habits", text: "How we work.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  const old = defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "habits", text: "How we work.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
   const fact = knowledgeEntry(db, "tidepool");
-  const kept = defineMemoryByMetaReview(db, { scope: to_scope, path: "practices", text: "How we practise.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  const kept = defineMemoryByMetaReview(db, DECLARED, { scope: to_scope, path: "practices", text: "How we practise.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
 
   const { moved, folded } = moveBranch(db, "tidepool", to_scope, "practices", true);
 
@@ -313,9 +318,9 @@ it.each([
 
 it("meta-review の move_memory_branch の merge も、scope の門に掛かる行(approved の Behavior)が配下にあれば全体を domain error で拒み何も変わらない(ADR 0177 決定7 / ADR 0176 決定2)", () => {
   const f = rescoping();
-  defineMemoryByMetaReview(f.db, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
+  defineMemoryByMetaReview(f.db, DECLARED, { scope: "tidepool", path: "habits/workflow", text: "How we work.", author: metaReview }, "worker", at, writerTask(f.db));
   const approved = f.approvedReplaced("Pin npm");
-  defineMemoryByMetaReview(f.db, { scope: null, path: "practices/workflow", text: "How we practise.", author: metaReview }, "worker", at, writerTask(f.db));
+  defineMemoryByMetaReview(f.db, DECLARED, { scope: null, path: "practices/workflow", text: "How we practise.", author: metaReview }, "worker", at, writerTask(f.db));
   const before = listMemoryEntries(f.db, {});
 
   expect(() => moveBranch(f.db, "tidepool", null, "practices", true)).toThrow(`memory entry ${approved} (an approved behavior)`);
@@ -340,17 +345,18 @@ it("meta-review の無効化は candidate・Knowledge・Definition に効き、a
   const { db, decision, knowledge } = board();
   const fact = knowledge("stale fact");
   const successor = knowledge("fresh fact", null);
-  const definition = defineMemoryByMetaReview(db, { scope: "tidepool", path: "deploy", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  const definition = defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "deploy", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
   const behavior = (title: string) =>
     createBehaviorCandidate(
       db,
+      DECLARED,
       { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { event_id: decision }, author: { activity: "rca", name: "auditor" } },
       "worker",
       at,
     ).entry_id;
   const candidate = behavior("Small commits");
   const approved = behavior("Rebase before push");
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: approved, replaces: [] }, "question-1", "webui", at);
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: approved, replaces: [] }, "question-1", "webui", at);
   const invalidate = (entry_id: number, reason: InvalidationReason, successor_id?: number) =>
     invalidateMemoryByMetaReview(db, { entry_id, reason, successor_id }, "auditor", "worker", at, writerTask(db));
 
@@ -376,6 +382,7 @@ it("meta-review の無効化の rejected は candidate(Behavior / Exemplar)だ�
   const exemplar = consolidate([drafted("Two commits", { event_id: attributed("kept two commits") })], { kind: "exemplar", annotations: [annotations[1]] }).candidate_id;
   const fact = recordKnowledge(
     db,
+    DECLARED,
     { scope: "tidepool", path: "build", title: "Node 22", text: "Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     at,
@@ -412,13 +419,13 @@ it("meta-review の無効化は approved の Exemplar をどの理由でも doma
 it("invalidate の提案は approved の Exemplar も target に取り、見出しを kind で出し分け、approve で target を理由コードのまま後継なしで無効化する(ADR 0160 決定2)", () => {
   const { db, task, exemplar, behavior } = approvedPair();
   const invalidate = (target_id: number) =>
-    getTask(db, proposeMemoryChange(db, task.id, { op: "invalidate", target_id, reason: "environment", rationale: "The CI no longer squashes." }, "auditor", at).question_id)!;
+    getTask(db, proposeMemoryChange(db, DECLARED, task.id, { op: "invalidate", target_id, reason: "environment", rationale: "The CI no longer squashes." }, "auditor", at).question_id)!;
 
   const question = invalidate(exemplar);
   expect(question.question_items![0]!.detail).toContain(`Invalidate approved exemplar #${exemplar} (reason: environment).`);
   expect(invalidate(behavior).question_items![0]!.detail).toContain(`Invalidate approved behavior #${behavior} (reason: environment).`);
 
-  approveMemoryProposal(db, question.question_proposal as MemoryProposal, question.id, "webui", at);
+  approveMemoryProposal(db, DECLARED, question.question_proposal as MemoryProposal, question.id, "webui", at);
   expect(entry(db, exemplar)).toMatchObject({ invalidation_reason: "environment", successor_id: null });
 });
 
@@ -439,6 +446,7 @@ function drafts() {
   const drafted = (title: string, source: { event_id: number } | { commit: string }) =>
     createBehaviorCandidate(
       db,
+      DECLARED,
       { scope: "tidepool", path: "habits/migrations", title, text: `${title}.`, addressee: null, source, author: { activity: "rca", name: "auditor" } },
       "worker",
       at,
@@ -448,6 +456,7 @@ function drafts() {
       db,
       proposeMemoryChange(
         db,
+        DECLARED,
         task.id,
         {
           op: "consolidate",
@@ -528,7 +537,7 @@ it("Exemplar の consolidate は approve で candidate を approved にして re
   ]);
 
   const approved = consolidate(replaces, { kind: "exemplar", annotations });
-  approveMemoryProposal(db, approved, "question-2", "webui", at);
+  approveMemoryProposal(db, DECLARED, approved, "question-2", "webui", at);
   expect(listMemoryEntries(db, { state: "approved" }).map((e) => [e.id, e.kind])).toEqual([[approved.candidate_id, "exemplar"]]);
   expect(replaces.map((id) => entry(db, id))).toMatchObject([
     { invalidation_reason: "superseded", successor_id: approved.candidate_id },
@@ -540,7 +549,7 @@ it("memory の提案 question は approve / reject / defer の3択で推奨は a
   const { db, task, drafted } = drafts();
   const candidate_id = drafted("Split migrations", { commit: "0a46a46" });
 
-  const question = getTask(db, proposeMemoryChange(db, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id)!;
+  const question = getTask(db, proposeMemoryChange(db, DECLARED, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id)!;
 
   expect(question.question_items).toMatchObject([{ options: ["approve", "reject", "defer"], recommendation: "approve" }]);
   expect(question.question_items![0]!.detail).toMatch(
@@ -552,6 +561,7 @@ it("出所を添えずに人間が書いた Behavior だけを replaces に取�
   const { db, decision, consolidate } = drafts();
   const human = recordBehavior(
     db,
+    DECLARED,
     { ...humanEntryInput(db, { workspace: "tidepool", path: "habits", title: "Pin Node", text: "Pin Node 22." }), addressee: null },
     "webui",
     at,
@@ -565,7 +575,7 @@ it("kind を省いた consolidate は Behavior candidate を作り、replaces(Ex
   const { db, decision, attributed, drafted, consolidate } = drafts();
   const source = attributed("split the migration into two commits");
   const exemplar = consolidate([drafted("Split migrations", { event_id: source })], { kind: "exemplar", annotations });
-  approveMemoryProposal(db, exemplar, "question-1", "webui", at);
+  approveMemoryProposal(db, DECLARED, exemplar, "question-1", "webui", at);
   const behavior = { text: "Keep schema and data changes in separate commits." };
 
   const inherited = consolidate([exemplar.candidate_id], behavior).candidate_id;
@@ -583,15 +593,15 @@ function approvedPair() {
   const fixture = drafts();
   const { db, task, attributed, drafted, consolidate } = fixture;
   const exemplar = consolidate([drafted("Split migrations", { event_id: attributed("split the migration into two commits") })], { kind: "exemplar", annotations });
-  approveMemoryProposal(db, exemplar, "question-1", "webui", at);
+  approveMemoryProposal(db, DECLARED, exemplar, "question-1", "webui", at);
   const behavior = consolidate([drafted("Pin Node", { commit: "0a46a46" })], { text: "Pin Node 22." });
-  approveMemoryProposal(db, behavior, "question-2", "webui", at);
-  const propose = (input: Omit<Parameters<typeof proposeMemoryChange>[2], "op" | "rationale">) =>
-    getTask(db, proposeMemoryChange(db, task.id, { op: "consolidate", rationale: "The same case as the kept one.", ...input }, "auditor", at).question_id)!;
+  approveMemoryProposal(db, DECLARED, behavior, "question-2", "webui", at);
+  const propose = (input: Omit<Parameters<typeof proposeMemoryChange>[3], "op" | "rationale">) =>
+    getTask(db, proposeMemoryChange(db, DECLARED, task.id, { op: "consolidate", rationale: "The same case as the kept one.", ...input }, "auditor", at).question_id)!;
   const replaced = (title: string) => drafted(title, { commit: "0a46a46" });
   const approvedReplaced = (title: string) => {
     const proposal = consolidate([replaced(title)], { scope: "tidepool", title, text: `${title}.` });
-    approveMemoryProposal(db, proposal, `question-${title}`, "webui", at);
+    approveMemoryProposal(db, DECLARED, proposal, `question-${title}`, "webui", at);
     return proposal.candidate_id;
   };
   return { ...fixture, exemplar: exemplar.candidate_id, behavior: behavior.candidate_id, propose, replaced, approvedReplaced };
@@ -666,10 +676,10 @@ it("既存の後継の consolidate は approve で replaces を後継つき supe
 
   const question = propose({ successor_id: successor, replaces });
   const proposal = question.question_proposal as MemoryProposal;
-  expect(() => approveMemoryProposal(db, proposal, question.id, "webui", at, { title: "Split it" })).toThrow(DomainError);
+  expect(() => approveMemoryProposal(db, DECLARED, proposal, question.id, "webui", at, { title: "Split it" })).toThrow(DomainError);
   expect(listMemoryEntries(db, {})).toEqual(before);
 
-  approveMemoryProposal(db, proposal, question.id, "webui", at);
+  approveMemoryProposal(db, DECLARED, proposal, question.id, "webui", at);
   expect([...kept, ...replaces, successor].map((id) => entry(db, id))).toMatchObject([
     { state: "approved", invalidation_reason: null },
     { invalidation_reason: "superseded", successor_id: successor, invalidated_by: { question_id: question.id } },
@@ -691,7 +701,7 @@ it("既存の後継は pin に入り、提案の open 中に無効化される�
     expect(getTask(db, question.id)).toMatchObject({ status: "done", question_answer: null });
     expect(listEvents(db, question.id).at(-1)).toMatchObject({ kind: "memory_proposal_stale", payload: { entry_id: successor, observed_event_id: observed } });
   }
-  expect(() => approveMemoryProposal(db, first.question_proposal as MemoryProposal, first.id, "webui", at)).toThrow(/stale/);
+  expect(() => approveMemoryProposal(db, DECLARED, first.question_proposal as MemoryProposal, first.id, "webui", at)).toThrow(/stale/);
   expect(entry(db, replaces[0]!)).toMatchObject({ invalidation_reason: null });
 });
 
@@ -757,7 +767,7 @@ it("既存 candidate の consolidate は初回の統合と同じく、approve �
     return [candidate_id, kept, behavior].map((id) => entry(db, id));
   };
 
-  const [approved, ...superseded] = settle((db, proposal, questionId) => approveMemoryProposal(db, proposal, questionId, "webui", at));
+  const [approved, ...superseded] = settle((db, proposal, questionId) => approveMemoryProposal(db, DECLARED, proposal, questionId, "webui", at));
   expect(approved).toMatchObject({ state: "approved", invalidation_reason: null });
   expect(superseded).toMatchObject(superseded.map(() => ({ invalidation_reason: "superseded", successor_id: approved!.id })));
 
@@ -778,7 +788,7 @@ it("既存 candidate の consolidate の修正値つき approve は人間名義�
   const { db, candidate_id, kept, propose } = staleConsolidation();
   const question = propose({ candidate_id, replaces: [kept] });
 
-  const amended = approveMemoryProposal(db, question.question_proposal as MemoryProposal, question.id, "webui", at, { text: "Keep schema and data changes apart." });
+  const amended = approveMemoryProposal(db, DECLARED, question.question_proposal as MemoryProposal, question.id, "webui", at, { text: "Keep schema and data changes apart." });
 
   expect(entry(db, amended)).toMatchObject({ kind: "behavior", state: "approved", text: "Keep schema and data changes apart." });
   expect([candidate_id, kept].map((id) => entry(db, id))).toMatchObject([
@@ -805,7 +815,7 @@ it("approve は Exemplar candidate を受けて見出しに kind を出し、前
   const question = approveQuestion();
   expect(question.question_items![0]!.detail).toContain(`Approve exemplar candidate #${candidate_id} as worded.`);
 
-  approveMemoryProposal(db, question.question_proposal as MemoryProposal, question.id, "webui", at);
+  approveMemoryProposal(db, DECLARED, question.question_proposal as MemoryProposal, question.id, "webui", at);
   expect([candidate_id, kept].map((id) => entry(db, id))).toMatchObject([
     { kind: "exemplar", state: "approved", invalidation_reason: null },
     { state: "candidate", invalidation_reason: null },
@@ -816,7 +826,7 @@ it("approve の Exemplar candidate は修正値つきでも承認でき、前に
   const { db, candidate_id, kept, approveQuestion } = staleExemplarConsolidation();
   const question = approveQuestion();
 
-  const amended = approveMemoryProposal(db, question.question_proposal as MemoryProposal, question.id, "webui", at, { title: "Split the migration in two" });
+  const amended = approveMemoryProposal(db, DECLARED, question.question_proposal as MemoryProposal, question.id, "webui", at, { title: "Split the migration in two" });
 
   expect([amended, candidate_id, kept].map((id) => entry(db, id))).toMatchObject([
     { kind: "exemplar", state: "approved", title: "Split the migration in two" },
@@ -828,7 +838,7 @@ it("approve の Exemplar candidate は修正値つきでも承認でき、前に
 it.each([
   ["出所の違う candidate", (f: Fixture) => f.drafted("Pin Node", { event_id: f.attributed("pinned Node 22") })],
   ["出所の違う approved の Exemplar", (f: Fixture) => f.exemplar],
-  ["出所を添えずに人間が書いた Behavior", (f: Fixture) => recordBehavior(f.db, { ...humanEntryInput(f.db, { workspace: "tidepool", path: "habits", title: "Pin", text: "Pin." }), addressee: null }, "webui", at).entry_id],
+  ["出所を添えずに人間が書いた Behavior", (f: Fixture) => recordBehavior(f.db, DECLARED, { ...humanEntryInput(f.db, { workspace: "tidepool", path: "habits", title: "Pin", text: "Pin." }), addressee: null }, "webui", at).entry_id],
 ] as const)("consolidate の candidate_id が Exemplar のとき replaces に%sを含めると、candidate の出所を共有しないので domain error(ADR 0174 決定1)", (_, makeBad) => {
   const fixture = staleExemplarConsolidation();
   const { db, candidate_id, kept, propose } = fixture;
@@ -841,7 +851,7 @@ it.each([
 });
 
 /** fold_memory の既にある後継(ADR 0161 決定2)。 */
-const foldInto = (f: Fixture) => (input: Omit<Parameters<typeof foldMemory>[2], "author">) => foldMemory(f.db, f.task.id, { ...input, author: metaReview }, "worker", at);
+const foldInto = (f: Fixture) => (input: Omit<Parameters<typeof foldMemory>[3], "author">) => foldMemory(f.db, DECLARED, f.task.id, { ...input, author: metaReview }, "worker", at);
 
 it("fold_memory の successor_id は replaces を既にある approved の後継つき superseded(meta_review の印)にし、新しい entry を作らない —— Knowledge → Knowledge、candidate の Behavior / Exemplar → approved の Behavior / Exemplar(ADR 0161 決定2)", () => {
   const fixture = approvedPair();
@@ -894,15 +904,16 @@ function covering() {
   const candidateFor = (addressee: string | null) =>
     createBehaviorCandidate(
       db,
+      DECLARED,
       { scope: "tidepool", path: "habits", title: "c", text: "c.", addressee, source: { event_id: decision }, author: { activity: "rca", name: "auditor" } },
       "worker",
       at,
     ).entry_id;
   const approvedFor = (addressee: string | null) =>
-    recordBehavior(db, { ...humanEntryInput(db, { workspace: "tidepool", path: "habits", title: "b", text: "b." }), addressee }, "webui", at).entry_id;
-  const into = (replaces: number[], successor_id: number) => () => foldMemory(db, task.id, { replaces, successor_id, author: metaReview }, "worker", at);
+    recordBehavior(db, DECLARED, { ...humanEntryInput(db, { workspace: "tidepool", path: "habits", title: "b", text: "b." }), addressee }, "webui", at).entry_id;
+  const into = (replaces: number[], successor_id: number) => () => foldMemory(db, DECLARED, task.id, { replaces, successor_id, author: metaReview }, "worker", at);
   const intoNew = (replaces: number[], scope: string | null) => () =>
-    foldMemory(db, task.id, { scope, path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision: decision, author: metaReview }, "worker", at);
+    foldMemory(db, DECLARED, task.id, { scope, path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision: decision, author: metaReview }, "worker", at);
   return { db, knowledgeIn, candidateFor, approvedFor, into, intoNew };
 }
 type Covering = ReturnType<typeof covering>;
@@ -936,7 +947,7 @@ it.each([
 });
 
 const defineByMetaReview = (db: ReturnType<typeof openDb>, scope: string | null, path: string, supersedes?: number[]) =>
-  defineMemoryByMetaReview(db, { scope, path, text: `What ${path} holds.`, supersedes, author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  defineMemoryByMetaReview(db, DECLARED, { scope, path, text: `What ${path} holds.`, supersedes, author: metaReview }, "worker", at, writerTask(db)).entry_id;
 
 it.each([
   ["同じ scope・同じ path の定義を(改訂、ADR 0161 決定2)", "tidepool", "tidepool"],
@@ -966,7 +977,7 @@ it("人間の面の定義の書き込みは、盤面全体の定義を workspace
   const { db } = board();
   const old = defineByMetaReview(db, null, "build");
 
-  const { entry_id } = defineMemoryBranch(db, humanEntryInput(db, { workspace: "tidepool", path: "build", text: "How tidepool builds.", supersedes: [old] }), "webui", at);
+  const { entry_id } = defineMemoryBranch(db, DECLARED, humanEntryInput(db, { workspace: "tidepool", path: "build", text: "How tidepool builds.", supersedes: [old] }), "webui", at);
 
   expect(entry(db, old)).toMatchObject({ invalidation_reason: "superseded", successor_id: entry_id });
 });
@@ -974,9 +985,9 @@ it("人間の面の定義の書き込みは、盤面全体の定義を workspace
 /** 提案の時点の拒否(issue #1034 / ADR 0107 決定3)。server boundary(tests/memory-proposal-question.test.ts)は tool error への
  *  写像だけを言う。各テストは欠陥だけを抜いた同じ呼び出しが通ることを対照に持つ —— 別の理由の domain error で緑にならないように。 */
 type Drafts = ReturnType<typeof drafts>;
-const approve = (f: Fixture) => (candidate_id: number) => proposeMemoryChange(f.db, f.task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
+const approve = (f: Fixture) => (candidate_id: number) => proposeMemoryChange(f.db, DECLARED, f.task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
 const invalidate = (f: Fixture) => (target_id: number) =>
-  proposeMemoryChange(f.db, f.task.id, { op: "invalidate", target_id, reason: "environment", rationale: "r" }, "auditor", at);
+  proposeMemoryChange(f.db, DECLARED, f.task.id, { op: "invalidate", target_id, reason: "environment", rationale: "r" }, "auditor", at);
 const replacing = (f: Drafts) => (id: number) => f.consolidate([id], { text: "One rule." });
 
 it.each([
@@ -1008,6 +1019,7 @@ it("consolidate の based_on_decision が decision_logged でない event か別
   const propose = (based_on_decision: number) =>
     proposeMemoryChange(
       db,
+      DECLARED,
       task.id,
       { op: "consolidate", text: { scope: null, path: "habits", title: "One rule", text: "One rule.", addressee: null }, replaces, based_on_decision, rationale: "r" },
       "auditor",
@@ -1095,8 +1107,8 @@ it("op approve に consolidate の欄(replaces)を渡すと、黙って捨てず
   const { db, task, drafted } = drafts();
   const candidate_id = drafted("A", { commit: "0a46a46" });
 
-  expect(() => proposeMemoryChange(db, task.id, { op: "approve", candidate_id, replaces: [999999], rationale: "r" }, "auditor", at)).toThrow(DomainError);
-  expect(proposeMemoryChange(db, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at)).toMatchObject({ question_id: expect.any(String) });
+  expect(() => proposeMemoryChange(db, DECLARED, task.id, { op: "approve", candidate_id, replaces: [999999], rationale: "r" }, "auditor", at)).toThrow(DomainError);
+  expect(proposeMemoryChange(db, DECLARED, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at)).toMatchObject({ question_id: expect.any(String) });
 });
 
 it("op consolidate に invalidate の欄(target_id)を渡すと、candidate_id は両方の op の欄でも、今の op に無い欄として domain error で断る(ADR 0174 決定1)", () => {

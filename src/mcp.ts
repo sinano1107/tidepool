@@ -18,6 +18,7 @@ import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown
 import {
   browseMemory,
   completeMemoryReview,
+  currentDeclarations,
   defineMemoryBranch,
   defineMemoryByMetaReview,
   foldMemory,
@@ -1285,6 +1286,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         runVerb(deps, attributedTaskId, (task) =>
           recordKnowledge(
             deps.db,
+            declarationsOf(deps),
             {
               ...input,
               scope: memoryScope(deps, task),
@@ -1385,6 +1387,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         runVerb(deps, attributedTaskId, (task) =>
           defineMemoryBranch(
             deps.db,
+            declarationsOf(deps),
             {
               scope: memoryScope(deps, task),
               path: input.prefix,
@@ -1415,7 +1418,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         nextDescription("browse_memory", "children and entries"),
       inputSchema: { prefix: z.string().optional(), next },
     },
-    async (input) => runVerb(deps, attributedTaskId, (task) => browseMemory(deps.db, reader(task), input, deps.clock.now())),
+    async (input) => runVerb(deps, attributedTaskId, (task) => browseMemory(deps.db, declarationsOf(deps), reader(task), input, deps.clock.now())),
   );
 
   if (!withheld.includes("search_memory")) server.registerTool(
@@ -1429,7 +1432,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         nextDescription("search_memory", "results"),
       inputSchema: { query: requiredTextSchema.optional(), next },
     },
-    async (input) => runVerb(deps, attributedTaskId, (task) => searchMemory(deps.db, reader(task), input, deps.clock.now())),
+    async (input) => runVerb(deps, attributedTaskId, (task) => searchMemory(deps.db, declarationsOf(deps), reader(task), input, deps.clock.now())),
   );
 
   if (!withheld.includes("read_memory")) server.registerTool(
@@ -1449,7 +1452,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         nextDescription("read_memory", "entries", "`dropped` comes"),
       inputSchema: { ids: z.array(z.number().int()).min(1).optional(), next },
     },
-    async (input) => runVerb(deps, attributedTaskId, (task) => readMemory(deps.db, reader(task), input, deps.clock.now())),
+    async (input) => runVerb(deps, attributedTaskId, (task) => readMemory(deps.db, declarationsOf(deps), reader(task), input, deps.clock.now())),
   );
 
   return server;
@@ -1496,7 +1499,7 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         `Refused while its successor is live: drop the successor first when the write created it. ${scope}`,
       inputSchema: { entry_id: z.number().int() },
     },
-    async (input) => run((repairer, now) => repairRestore(deps.db, repairer, input, now)),
+    async (input) => run((repairer, now) => repairRestore(deps.db, declarationsOf(deps), repairer, input, now)),
   );
 
   server.registerTool(
@@ -1508,7 +1511,7 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         "under path later stay. Returns how many entries were moved back.",
       inputSchema: { scope: requiredTextSchema.nullable(), path: requiredTextSchema },
     },
-    async (input) => run((repairer, now) => repairMoveBranchBack(deps.db, repairer, input, now)),
+    async (input) => run((repairer, now) => repairMoveBranchBack(deps.db, declarationsOf(deps), repairer, input, now)),
   );
 
   server.registerTool(
@@ -1527,9 +1530,12 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         source: z.object({ event_id: z.number().int().optional(), commit: z.string().optional() }).optional(),
       },
     },
-    async (input) => run((repairer, now) => repairReplace(deps.db, repairer, input, now)),
+    async (input) => run((repairer, now) => repairReplace(deps.db, declarationsOf(deps), repairer, input, now)),
   );
 }
+
+/** 記憶の書き込みと門・pull の視界が読む今の宣言(ADR 0435 決定1): task の workspace と同じ resolver から引く。 */
+const declarationsOf = (deps: McpDeps) => currentDeclarations(buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
 
 /** 直接適用の scope(ADR 0122 決定1): null = 盤面全体は常に可、workspace 名は registry と照合する。registry の無い盤面
  *  では照合できないので名前を拒む(buildWorkspaceResolver の固定 workspace への fallback はどの名前も通すので使わない)。 */
@@ -1860,6 +1866,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       run((reader, now) =>
         defineMemoryByMetaReview(
           deps.db,
+          declarationsOf(deps),
           {
             scope: registeredScope(deps, input.scope),
             path: input.path,
@@ -1895,7 +1902,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       },
     },
     async (input) =>
-      run((reader, now) => foldMemory(deps.db, reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
+      run((reader, now) => foldMemory(deps.db, declarationsOf(deps), reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
   );
 
   registerMemoryMoves(server, deps, run, side);
@@ -1955,6 +1962,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         assertMemoryReferencesKnown(deps, { addressee: input.text?.addressee });
         return proposeMemoryChange(
           deps.db,
+          declarationsOf(deps),
           reader.taskId,
           { ...input, text: input.text && { ...input.text, scope: registeredScope(deps, input.text.scope) } },
           reader.agent,
@@ -1982,7 +1990,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
       inputSchema: { entry_id: z.number().int(), scope, path: requiredTextSchema },
     },
     async (input) =>
-      run((reader, now) => moveMemoryByMetaReview(deps.db, { ...input, scope: registeredScope(deps, input.scope), mover: author(reader) }, "worker", now, reader.taskId)),
+      run((reader, now) => moveMemoryByMetaReview(deps.db, declarationsOf(deps), { ...input, scope: registeredScope(deps, input.scope), mover: author(reader) }, "worker", now, reader.taskId)),
   );
 
   server.registerTool(
@@ -2003,7 +2011,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
     // 照合は行き先の scope だけ —— 移動元は行を引くだけ(人間の面の枝ごとの移動と同じ、ADR 0173 決定2)
     async (input) =>
       run((reader, now) => {
-        const { moved, folded, event_id } = moveMemoryBranchByMetaReview(deps.db, { ...input, to_scope: registeredScope(deps, input.to_scope), mover: author(reader) }, "worker", now, reader.taskId);
+        const { moved, folded, event_id } = moveMemoryBranchByMetaReview(deps.db, declarationsOf(deps), { ...input, to_scope: registeredScope(deps, input.to_scope), mover: author(reader) }, "worker", now, reader.taskId);
         return { moved: moved.length, folded: folded.length, to_scope: input.to_scope, to_path: input.to_path, event_id };
       }),
   );

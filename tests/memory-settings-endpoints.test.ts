@@ -3,11 +3,13 @@ import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { defineMemoryBranch, previewCase, recordKnowledge } from "../src/memory.js";
 import { logDecision, registerTask } from "../src/tasks.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { api, bootTidepool, HUMAN_WEBUI, managementMcpClient, registryOf, type Tidepool } from "./harness.js";
+import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, managementMcpClient, registryOf, type Tidepool } from "./harness.js";
 import { makeRegistryAgentCheck } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
+/** repo を宣言する workspace `tidepool` の盤面 —— 門が数えるのは今の宣言と記録が一致する Definition(ADR 0435 決定1)。 */
+const tidepoolBoard = async () => bootTidepool({ workspace: (await makeRemoteBackedWorkspace("tidepool")).workspace });
 
 /** 人間の面の一覧を2つとも読む(GET /api/settings/memory/entries と管理MCP の list_memory_entries)。 */
 async function listFromBothSurfaces(tp: Tidepool, query: Record<string, string>) {
@@ -64,6 +66,7 @@ function agentKnowledge(tp: Tidepool, title: string) {
   registerTask(tp.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, tp.clock.now(), ...HUMAN_WEBUI);
   return recordKnowledge(
     tp.db,
+    tp.declarations,
     { scope: "tidepool", path: "build/tests", title, text: `${title}.`, source: { event_id: 1 }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     tp.clock.now(),
@@ -365,10 +368,10 @@ it("エントリ1件と枝ごとの移動(POST /api/settings/memory/entries/:id/
   ]);
 });
 
-it("枝ごとの移動の merge は POST /api/settings/memory/branches/move と管理MCP の move_memory_branch から domain に届き、folded を返す(ADR 0177 決定8)", async () => {
-  t = await bootTidepool();
+it("枝ごとの移動の merge は POST /api/settings/memory/branches/move と管理MCP の move_memory_branch から domain に届き、folded を返す(ADR 0177 決定8)", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
+  t = await tidepoolBoard();
   const define = (path: string) =>
-    defineMemoryBranch(t.db, { scope: "tidepool", path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", t.clock.now()).entry_id;
+    defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", t.clock.now()).entry_id;
   const [build, , toolchain] = ["build", "ci", "toolchain"].map(define);
 
   const http = await api(t.baseUrl, "POST", "/api/settings/memory/branches/move", { workspace: "tidepool", path: "build", to_workspace: "tidepool", to_path: "toolchain", merge: true });
@@ -504,7 +507,7 @@ it("registry の無い盤面では、直書き4つはどの宛先・workspace �
 
 it("人間の移動(エントリ1件・枝ごと)は両方の面で registry に無い行き先の workspace を名前つきで拒み、移動元の workspace が消えた枝は生きた行き先へ移せる(ADR 0173 決定2)", async () => {
   const workspaces = new Set(["tidepool", "reef"]);
-  t = await bootTidepool(registryOf(new Set(), workspaces));
+  t = await bootTidepool(registryOf(new Set(), workspaces, undefined, { declareRepos: true }));
   const entry = agentKnowledge(t, "One");
   const client = await managementMcpClient(t.baseUrl);
   const call = toolCaller(client);
@@ -567,18 +570,18 @@ it("組み込みの auditor は registry の合成エントリとして宛先に
   }
 });
 
-it("盤面全体のエントリを置く人間の口(書き込み4種別・1件の移動・枝ごとの移動・復元)は、門の拒否を 409 と今の英語の error と名指した組で返し、ほかの DomainError は 400 のまま(ADR 0221)", async () => {
-  t = await bootTidepool();
+it("盤面全体のエントリを置く人間の口(書き込み4種別・1件の移動・枝ごとの移動・復元)は、門の拒否を 409 と今の英語の error と名指した組で返し、ほかの DomainError は 400 のまま(ADR 0221)", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
+  t = await tidepoolBoard();
   const task = registerTask(t.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   const decision = logDecision(t.db, task, "split the migration", "deckhand", t.clock.now(), "worker");
   const worker = { activity: "worker_verb" as const, name: "deckhand" };
   const leaf = (scope: string | null, path: string) =>
-    recordKnowledge(t.db, { scope, path, title: "t", text: "x", source: { event_id: decision }, author: worker }, "worker", t.clock.now()).entry_id;
+    recordKnowledge(t.db, t.declarations, { scope, path, title: "t", text: "x", source: { event_id: decision }, author: worker }, "worker", t.clock.now()).entry_id;
   const invalidated = leaf(null, "build/g");
   await api(t.baseUrl, "POST", `/api/settings/memory/entries/${invalidated}/invalidate`, { reason: "capability" });
   const moving = leaf("tidepool", "notes/one");
   const carried = leaf("tidepool", "drafts/x");
-  const build = defineMemoryBranch(t.db, { scope: "tidepool", path: "build", text: "How tidepool builds.", author: worker }, "worker", t.clock.now()).entry_id;
+  const build = defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path: "build", text: "How tidepool builds.", author: worker }, "worker", t.clock.now()).entry_id;
 
   const placing: Array<[string, unknown, { id: number | null; kind: string; path: string }]> = [
     ["/api/settings/memory/knowledge", { workspace: null, path: "build/a", title: "t", text: "x" }, { id: null, kind: "knowledge", path: "build/a" }],

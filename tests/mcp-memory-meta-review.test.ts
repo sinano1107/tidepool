@@ -11,7 +11,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
-  makeWorkspace,
+  makeRemoteBackedWorkspace,
   managementMcpClient,
   mcpClient,
   memoryEntries,
@@ -40,7 +40,7 @@ const META_REVIEW_MEMORY: string[] = [...MEMORY_META_REVIEW_VERBS];
 
 /** registry に sandbox だけがある盤面と、slot に入った memory meta-review(材料の Knowledge を1件書いて poll させる)。 */
 async function boardWithMetaReview(agentRegistered?: (name: string) => boolean) {
-  const sandbox = await makeWorkspace("sandbox");
+  const { workspace: sandbox } = await makeRemoteBackedWorkspace("sandbox");
   t = await bootTidepool({
     workspace: sandbox,
     agentRegistered,
@@ -48,6 +48,7 @@ async function boardWithMetaReview(agentRegistered?: (name: string) => boolean) 
   });
   const material = recordKnowledge(
     t.db,
+    t.declarations,
     { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),
@@ -328,6 +329,7 @@ it("fold_memory の successor_id は既にある後継に畳んで無効化の e
   const { client, call, material } = await boardWithMetaReview();
   const kept = recordKnowledge(
     t.db,
+    t.declarations,
     { scope: "sandbox", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),
@@ -350,7 +352,7 @@ it("define_memory の supersedes は list で、同じ path の複数の Definit
   try {
     const build = await call("define_memory", { scope: "sandbox", path: "build", definition: "How sandbox builds." });
     // setup のみ: registry に無い workspace の定義(門は registry を見ない)
-    const other = defineMemoryBranch(t.db, { scope: "lagoon", path: "build", text: "How lagoon builds.", author: { activity: "human", name: "human" } }, "webui", t.clock.now()).entry_id;
+    const other = defineMemoryBranch(t.db, t.declarations, { scope: "lagoon", path: "build", text: "How lagoon builds.", author: { activity: "human", name: "human" } }, "webui", t.clock.now()).entry_id;
 
     const combined = await call("define_memory", {
       scope: null,
@@ -394,6 +396,7 @@ it("read_memory_entries と件数で切っていた読み口は続き(next)だ�
     (_, i) =>
       createBehaviorCandidate(
         t.db,
+        t.declarations,
         { scope: null, path: "habits", title: `tide ${i} ${"y".repeat(2_000)}`, text: "z".repeat(2_000), addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
         "worker",
         t.clock.now(),
@@ -401,7 +404,7 @@ it("read_memory_entries と件数で切っていた読み口は続き(next)だ�
   );
   const proposed: string[] = [];
   for (const candidate_id of candidates) {
-    const { question_id } = proposeMemoryChange(t.db, review.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
+    const { question_id } = proposeMemoryChange(t.db, t.declarations, review.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
     expect((await api(t.baseUrl, "POST", `/api/tasks/${question_id}/answer`, { answers: ["reject"], comment: "c".repeat(2_000) })).status).toBe(200);
     proposed.push(question_id);
   }
@@ -427,7 +430,7 @@ it("read_memory_entries と件数で切っていた読み口は続き(next)だ�
 it("list_memory_branches は予算を超える木を続き(next)で返し、各応答は予算内で床に落ちず(床の目印が付けば本文が JSON でなくなり readFollowingNext が落ちる)、next を追うと全枝が届く(写像。詰め方・memory_pulled はドメイン層、ADR 0195)", async () => {
   const { client } = await boardWithMetaReview();
   const paths = Array.from({ length: 60 }, (_, i) => `tide/b${String(i).padStart(2, "0")}`);
-  for (const path of paths) defineMemoryBranch(t.db, { scope: null, path, text: "y".repeat(1_000), author: { activity: "human", name: "human" } }, "webui", t.clock.now());
+  for (const path of paths) defineMemoryBranch(t.db, t.declarations, { scope: null, path, text: "y".repeat(1_000), author: { activity: "human", name: "human" } }, "webui", t.clock.now());
   try {
     const responses = await readFollowingNext(client, "list_memory_branches");
 
@@ -443,8 +446,8 @@ it("list_memory_entries は scope の名前 / null(盤面全体)/ 省略(すべ�
   const { client, call, material } = await boardWithMetaReview();
   const now = t.clock.now();
   const human = { activity: "human" as const, name: "human" };
-  const boardWide = defineMemoryBranch(t.db, { scope: null, path: "deploy", text: "How every workspace deploys.", author: human }, "webui", now).entry_id;
-  const sandboxDefinition = defineMemoryBranch(t.db, { scope: "sandbox", path: "build", text: "How sandbox builds.", author: human }, "webui", now).entry_id;
+  const boardWide = defineMemoryBranch(t.db, t.declarations, { scope: null, path: "deploy", text: "How every workspace deploys.", author: human }, "webui", now).entry_id;
+  const sandboxDefinition = defineMemoryBranch(t.db, t.declarations, { scope: "sandbox", path: "build", text: "How sandbox builds.", author: human }, "webui", now).entry_id;
   try {
     const ids = async (args: Record<string, unknown>) => (await call("list_memory_entries", args)).body.entries.map((e: any) => e.id);
     expect(await ids({})).toEqual([material, boardWide, sandboxDefinition]);
@@ -472,7 +475,7 @@ it("consolidate の新 candidate の宛先が registry に無ければ名前つ�
     const { event_id: decision } = (await call("log_decision", { line: "one rule is enough" })).body;
     // 1回ごとに置換対象の candidate を新しく作る —— open な提案 question が名指す entry は次の提案に使えない
     const consolidate = (addressee: string | null) => {
-      const replaced = createBehaviorCandidate(t.db, { ...candidate, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", t.clock.now()).entry_id;
+      const replaced = createBehaviorCandidate(t.db, t.declarations, { ...candidate, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", t.clock.now()).entry_id;
       return call("propose_memory_change", { op: "consolidate", text: { ...candidate, addressee }, replaces: [replaced], based_on_decision: decision, rationale: "Same rule." });
     };
 

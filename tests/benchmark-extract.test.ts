@@ -13,6 +13,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, registerTask, retryInterviewRoot, settleQuestionAsObserved, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
+import { DECLARED } from "./declared.js";
 import {
   answerQuestionViaWebui,
   auditorRcaOn,
@@ -436,7 +437,7 @@ it("transcript が無い session は verb 列が null で、行は落とさな�
 });
 
 const note = (db: Db, title: string) =>
-  recordKnowledge(db, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT).entry_id;
+  recordKnowledge(db, DECLARED, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT).entry_id;
 
 it("harness の helper で組んだ盤面(task・判断ログ・meta-review の完了・shadow 行・Interview)から、課題の列と走行の節が出る", () => {
   const db = openDb(":memory:");
@@ -464,6 +465,7 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
       const behavior = (title: string) =>
         createBehaviorCandidate(
           db,
+          DECLARED,
           { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
           "worker",
           AT,
@@ -473,10 +475,10 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
     },
     (review) => {
       invalidateMemoryByMetaReview(db, { entry_id: retired, reason: "environment" }, "fugu", "worker", AT, review.id);
-      proposeMemoryChange(db, review.id, { op: "approve", candidate_id: candidate, rationale: "it keeps migrations reviewable" }, "fugu", AT);
-      const { question_id } = proposeMemoryChange(db, review.id, { op: "approve", candidate_id: staleCandidate, rationale: "r" }, "fugu", AT);
+      proposeMemoryChange(db, DECLARED, review.id, { op: "approve", candidate_id: candidate, rationale: "it keeps migrations reviewable" }, "fugu", AT);
+      const { question_id } = proposeMemoryChange(db, DECLARED, review.id, { op: "approve", candidate_id: staleCandidate, rationale: "r" }, "fugu", AT);
       stale = question_id;
-      defineMemoryByMetaReview(db, { scope: null, path: "build", text: "Build notes.", author: { activity: "meta_review", name: "fugu" } }, "worker", AT, review.id);
+      defineMemoryByMetaReview(db, DECLARED, { scope: null, path: "build", text: "Build notes.", author: { activity: "meta_review", name: "fugu" } }, "worker", AT, review.id);
     },
   );
   // routing meta-review: 窓に shadow 行1つと opus の session 2つ
@@ -715,7 +717,7 @@ it("仕事の課題の行は種類 work を持ち、費用から RCA と記憶�
   // 判断の行への異議(capability)で work の修理子と RCA(self・auditor)が立つ
   auditorRcaOn(db, getTask(db, work.id)!, AT, "deckhand");
   // 記憶の書き込みの行への異議で memory_repair が立つ
-  const written = recordKnowledge(db, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT, work.id);
+  const written = recordKnowledge(db, DECLARED, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT, work.id);
   raiseObjection(db, written.event_id, "undo it", AT);
   commitTriage(db, AT);
   session(db, childTitled(db, work.id, "repair:").id, "deckhand", "claude-code", 2);
@@ -737,7 +739,7 @@ it("課題の行は記録から導く agent の動きの列を持つ: 分けた�
   decomposeTaskViaWorker(db, first, { reason: "one more", children: [{ title: "a1", purpose: "p", completion_criteria: "c" }] }, "deckhand", AT);
   // 判断の行への異議(work の修理子と RCA)と、記憶の書き込みの行への異議(memory_repair)
   auditorRcaOn(db, getTask(db, root.id)!, AT, "deckhand");
-  const written = recordKnowledge(db, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT, root.id);
+  const written = recordKnowledge(db, DECLARED, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT, root.id);
   raiseObjection(db, written.event_id, "undo it", AT);
   commitTriage(db, AT);
   // failure question: 1つは retry、1つは abandon

@@ -16,6 +16,7 @@ import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, l
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { DECLARED, declared } from "./declared.js";
 import { definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -49,7 +50,7 @@ function fixture({ task = work, spawn = {}, worker = "deckhand" }: { task?: (db:
 
 it("a stop with a reason is judged once by the sweep after its session closes, from the session window, its reads and no actions", async () => {
   const b = fixture();
-  const memory = recordBehavior(b.db, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
+  const memory = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
   appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [memory], watermark: 0 } });
   recordHumanStop(b.db, b.task.id, "deleting unrelated files", at, "webui");
 
@@ -472,7 +473,7 @@ it.each([
   { cause: "memory" as const, registered: 0 },
 ])("a $cause stop judgment registers $registered RCAs", async ({ cause, registered }) => {
   const b = fixture();
-  const memory = recordBehavior(b.db, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
+  const memory = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand" }), "webui", at).entry_id;
   appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_pulled", verb: "read_memory", input: {}, returned_ids: [memory], watermark: 0 } });
   b.client.scriptStopJudgment({ cause, evidence: "e", ...(cause === "memory" && { wrong_memory_entries: [memory] }) });
 
@@ -488,7 +489,7 @@ it("a session the human ran gets only the auditor RCA", async () => {
   const stop = await stoppedAndJudged(b);
 
   expect(rcas(b).map(({ task }) => task.title)).toEqual(["rca (auditor): parser"]);
-  expect(() => proposeFromMaterial(b.db, rcas(b)[0]!.task.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: { name: "charts" } }, "auditor", at)).toThrow(
+  expect(() => proposeFromMaterial(b.db, rcas(b)[0]!.task.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "auditor", at)).toThrow(
     `stop ${stop} stopped a session a human ran`,
   );
 });
@@ -551,7 +552,7 @@ it("a stop RCA proposes from its stop: a Behavior candidate from the latest stop
   const self = rcas(b)[0]!.task;
   const latest = appendEvent(b.db, { taskId: b.task.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "stop_attributed", stop_event_id: stop, cause: "capability", evidence: "later", wrong_memory_entries: null, round: "initial" } });
   const draft = { path: "workspace/scope", title: "Stay inside the workspace", text: "Never delete outside the workspace." };
-  const propose = (entry_id: number) => proposeFromMaterial(b.db, self.id, { ...draft, material_id: entry_id }, { workspace: { name: "charts" } }, "deckhand", at);
+  const propose = (entry_id: number) => proposeFromMaterial(b.db, self.id, { ...draft, material_id: entry_id }, { workspace: declared("charts") }, "deckhand", at);
 
   expect(() => propose(b.entry)).toThrow(`id ${b.entry} is not the stop this review was opened on`);
   const { memory_entry_id } = propose(stop);
@@ -571,7 +572,7 @@ it("an RCA opened on objections refuses a stop's id", async () => {
   const stop = await stoppedAndJudged(b);
   const objectionSelf = rcas(b)[0]!.task;
 
-  expect(() => proposeFromMaterial(b.db, objectionSelf.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: { name: "charts" } }, "deckhand", at)).toThrow(
+  expect(() => proposeFromMaterial(b.db, objectionSelf.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "deckhand", at)).toThrow(
     `entry ${stop} is not a decision-log entry of your parent task`,
   );
 });
@@ -580,7 +581,7 @@ it("an RCA opened on objections refuses a stop's id", async () => {
 function withDrafter(b: ReturnType<typeof fixture>, extra: Partial<RetrospectiveCallDeps> = {}) {
   const drafter = new FakeBehaviorDraftClient();
   drafter.scriptStopDraft({ path: "workspace/scope", title: "Stay inside the workspace", text: "Never delete outside the workspace.", addressee: "worker" });
-  return { drafter, deps: { ...b.deps, behaviorDraftClient: drafter, workspace: { name: "charts" }, ...extra } };
+  return { drafter, deps: { ...b.deps, behaviorDraftClient: drafter, workspace: declared("charts"), ...extra } };
 }
 
 it.each([
@@ -782,8 +783,8 @@ it("after the second round the stop is read by its second judgment: the history'
   expect({ before: outcomeBefore, after: outcome() }).toEqual({ before: "excluded", after: "rejected" });
   expect(materialEvents(b.db, META_REVIEW_SUBJECTS.memory.material, { after: initial!.id }).map((e) => e.id)).toContain(second!.id);
   const [candidate] = listMemoryEntries(b.db, {});
-  approveMemoryProposal(b.db, { kind: "memory", op: "approve", candidate_id: candidate!.id, replaces: [] }, "approval", "webui", at);
-  expect(readMemory(b.db, { taskId: b.task.id, scope: "charts", agent: "deckhand" }, { ids: [candidate!.id] }, at).entries[0]?.case).toEqual({
+  approveMemoryProposal(b.db, DECLARED, { kind: "memory", op: "approve", candidate_id: candidate!.id, replaces: [] }, "approval", "webui", at);
+  expect(readMemory(b.db, DECLARED, { taskId: b.task.id, scope: "charts", agent: "deckhand" }, { ids: [candidate!.id] }, at).entries[0]?.case).toEqual({
     decisions: ["deleted the fixtures"], handoff: null, result: null, human_stop: { reason: "deleting unrelated files" },
   });
   expect(b.judged().map((j) => j.cause)).toEqual(["uncertain", "capability"]);

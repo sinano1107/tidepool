@@ -13,6 +13,7 @@ import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires
 import { cancelTaskDirectly, completeTask, listChildren, logDecision, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { commitTriage, raiseObjection, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
+import { DECLARED, declared } from "./declared.js";
 import { BOARD_CALL_USAGE, definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, healthyUsageText, noRetrospectiveCalls, recordPrompt, usagePanelText } from "./fakes.js";
 import {
   api,
@@ -24,11 +25,13 @@ import {
   completeViaMcp,
   FULL_HANDOFF,
   followedRows,
+  GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
   haltedRefires,
   KEEP_FIXTURES,
   loggedEntry,
+  makeRemoteBackedWorkspace,
   managementMcpClient,
   mcpClient,
   memoryEntries,
@@ -549,7 +552,9 @@ it.each([
 ] as const)(
   "初回の帰責が preference のエントリは commit が促す次の poll で Board call が起草し、author board・出所 = 帰責 event・scope = task の workspace・宛先 = Board call の %s の candidate が載る",
   async (addressee, expected) => {
-    const s = await objectedForDraft("naming", { initial: { cause: "preference", evidence: "taste" } });
+    // 起草の INDEX に charts の定義が載るのは、charts が repo を宣言するとき(ADR 0435 決定1)
+    const { workspace: boardWorkspace } = await makeRemoteBackedWorkspace("charts");
+    const s = await objectedForDraft("naming", { initial: { cause: "preference", evidence: "taste" }, boardWorkspace });
     t = s.t;
     await api(t.baseUrl, "POST", "/api/settings/memory/definitions", { workspace: "charts", path: "testing", text: "how tests are run" });
     s.behaviorDraftClient.scriptDraft(s.entry.id, { path: "testing/fixtures", title: "Keep fixtures", text: "Always keep the fixtures.", addressee });
@@ -589,6 +594,7 @@ it.each([
       },
     ]);
   },
+  GIT_FIXTURE_TEST_TIMEOUT,
 );
 
 it.each([
@@ -598,7 +604,7 @@ it.each([
   const s = await objectedForDraft("naming", { initial: { cause: "preference", evidence: "taste" } });
   t = s.t;
   const ladder = rememberedNote(t, "Attic ladder");
-  recordMemoryInjection(t.db, s.task.id, t.worker.id, 0, buildMemoryInjection(t.db, s.task, "charts", t.worker.id, query), t.clock.now());
+  recordMemoryInjection(t.db, s.task.id, t.worker.id, 0, buildMemoryInjection(t.db, s.task, declared("charts"), t.worker.id, query), t.clock.now());
   s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
 
   await commit(t, s.task.id, "naming");
@@ -1438,8 +1444,8 @@ function memoryBoard() {
       payload: WORKER_SPAWNED,
     });
   const knowledge = (title: string) =>
-    recordKnowledge(db, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
-  const read = (id: number) => readMemory(db, reader, { ids: [id] }, at);
+    recordKnowledge(db, DECLARED, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const read = (id: number) => readMemory(db, DECLARED, reader, { ids: [id] }, at);
   const decide = (line: string) => logDecision(db, task, line, "deckhand", at, "worker");
   const objectTo = (entryId: number) => {
     const session = startTriage(db, at);
@@ -1459,7 +1465,7 @@ it("帰責の入力の読んだ記憶は、異議された decision と同じ wo
   b.read(previous);
   b.spawn();
   b.read(mine);
-  expect(searchMemory(b.db, b.reader, { query: "Searched" }, at).results.map((r) => r.id)).toEqual([searched]);
+  expect(searchMemory(b.db, DECLARED, b.reader, { query: "Searched" }, at).results.map((r) => r.id)).toEqual([searched]);
   const decision = b.decide("squashed the branch");
   b.read(later);
   const client = new FakeAttributionClient();
@@ -1473,7 +1479,7 @@ it("帰責の入力の読んだ記憶は、異議された decision と同じ wo
 
 it.each(["memory", "routing"] as const)("主題 %s の meta-review の帰責の入力の読んだ記憶は、その session の指針の節に載っていて read_memory_entries で読んだ entry —— 材料の節に載って読んだ entry は入らない(ADR 0279 決定2 / #1927)", async (subject) => {
   const b = memoryBoard();
-  const guidance = recordBehavior(b.db, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
+  const guidance = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
   const material = b.knowledge("Material note");
   const review = registerTask(b.db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: subject }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(b.db, { taskId: review.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
@@ -1504,11 +1510,11 @@ it.each([
   ["routing", "routing_repair"],
 ] as const)("主題 %s の meta-review の下の %s の帰責の入力の読んだ記憶は、spawn の注入(worker と同じく既定 workspace を渡す)の指針の節に載っていて read_memory_entries で読んだ entry(ADR 0283 決定3 / ADR 0279 決定2)", async (subject, type) => {
   const b = memoryBoard();
-  const guidance = recordBehavior(b.db, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
+  const guidance = recordBehavior(b.db, DECLARED, humanEntryInput(b.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "Fold duplicates first.", addressee: "deckhand" }), "webui", at).entry_id;
   const review = registerTask(b.db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: subject }, at, ...HUMAN_WEBUI);
   const repair = registerTask(b.db, { type, title: `${subject} repair`, purpose: "undo it", completion_criteria: "c", parent_id: review.id }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(b.db, { taskId: repair.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
-  recordMemoryInjection(b.db, repair.id, "deckhand", spawned, buildMemoryInjection(b.db, repair, "charts", "deckhand"), at);
+  recordMemoryInjection(b.db, repair.id, "deckhand", spawned, buildMemoryInjection(b.db, repair, declared("charts"), "deckhand"), at);
   readMemoryEntries(b.db, { taskId: repair.id, agent: "deckhand" }, { ids: [guidance] }, at);
   const decision = logDecision(b.db, repair, "kept the note", "deckhand", at, "worker");
   const client = new FakeAttributionClient();
@@ -1588,7 +1594,7 @@ it("帰責の第2回の答えが schema に合わなくても attribution の行
 });
 
 /** 初回の帰責が preference で確定した異議に、起草の Board call を撃つ(`draft` は起草 client の答え)。 */
-async function draftAfterPreference(draft: Parameters<FakeBehaviorDraftClient["scriptDraft"]>[1], workspace: () => RetrospectiveCallDeps["workspace"] = () => ({ name: "charts" })) {
+async function draftAfterPreference(draft: Parameters<FakeBehaviorDraftClient["scriptDraft"]>[1], workspace: () => RetrospectiveCallDeps["workspace"] = () => declared("charts")) {
   const b = objectedAfterReading();
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "preference", evidence: "taste" });
@@ -1614,6 +1620,13 @@ it("Behavior candidate の起草は、撃った行の Provider / model / effort 
   expect(listBoardCalls(b.db)).toEqual([ATTRIBUTION_ROW, { ...ATTRIBUTION_ROW, use: "behavior_draft" }]);
 });
 
+it("Board call の起草は task の workspace の今の宣言で candidate の記録を付ける(ADR 0435 決定1)", async () => {
+  const current = { name: "charts", path: "/workspaces/charts", repo: "sinano/charts-next" };
+  const b = await draftAfterPreference({ path: "review", title: "Squash", text: "Squash before merge.", addressee: "worker" }, () => current);
+
+  expect(listMemoryEntries(b.db, { state: "candidate" }).map((e) => e.declared_repo)).toEqual(["sinano/charts-next"]);
+});
+
 it("起草の答えが schema に合わなくても behavior_draft の行は残り、失敗は今どおり memory_draft_failed に残る(ADR 0299 決定3)", async () => {
   const b = await draftAfterPreference(schemaMismatch());
 
@@ -1634,7 +1647,7 @@ async function draftAfterTaskAmbiguity(danglingBasedOn?: number) {
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "task_ambiguity", evidence: "the second RCA decided it" });
   const drafter = new FakeBehaviorDraftClient();
-  refireRetrospectiveCalls(b.db, { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } }, () => at);
+  refireRetrospectiveCalls(b.db, { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") }, () => at);
   await new Promise((resolve) => setImmediate(resolve));
   expect(attributed(b.db, b.task.id).map((p) => p.cause)).toEqual(["task_ambiguity"]);
   expect(drafter.calls).toEqual([]);
@@ -1734,7 +1747,7 @@ it.each<[string, (ids: { read: number; unread: number }) => number[], Partial<Ga
   const rca = listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("));
   for (const r of rca) settleReview(b.db, r, "auditor", at);
 
-  refireRetrospectiveCalls(b.db, { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } }, () => at);
+  refireRetrospectiveCalls(b.db, { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") }, () => at);
   // sweep は fire-and-forget: fake の返答が着地するまで回す
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -1761,8 +1774,8 @@ it.each(["capability", "environment", "uncertain"] as const)("第2回: %s に空
 async function draftOnMetaReviewRow(draftPath: string, onRepair = false) {
   const db = openDb(":memory:");
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  defineMemoryBranch(db, { scope: null, path: "review", text: "How meta-reviews judge.", author }, "worker", at);
-  defineMemoryBranch(db, { scope: "charts", path: "charts-only", text: "Charts workspace notes.", author }, "worker", at);
+  defineMemoryBranch(db, DECLARED, { scope: null, path: "review", text: "How meta-reviews judge.", author }, "worker", at);
+  defineMemoryBranch(db, DECLARED, { scope: "charts", path: "charts-only", text: "Charts workspace notes.", author }, "worker", at);
   const registered = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   const parent = onRepair ? registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: registered.id }, at, ...HUMAN_WEBUI) : registered;
   const review = pickupTask(db, parent, "deckhand", at)!;
@@ -1773,7 +1786,7 @@ async function draftOnMetaReviewRow(draftPath: string, onRepair = false) {
   client.scriptJudgment(entry, { cause: "preference", evidence: "taste" });
   const drafter = new FakeBehaviorDraftClient();
   drafter.scriptDraft(entry, { path: draftPath, title: "Fold near-duplicates", text: "Fold near-duplicate candidates.", addressee: "worker" });
-  const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } };
+  const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
   commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
   refireRetrospectiveCalls(db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
@@ -1865,7 +1878,7 @@ it.each([
     const objection = raiseObjection(db, entry, "keep the fixtures", at);
     const client = new FakeAttributionClient();
     const drafter = new FakeBehaviorDraftClient();
-    const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } };
+    const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
     commitTriage(db, at, [], initial ? await attributeObjections(db, deps, session.id, () => at) : new Map());
     logDecision(db, task, "decided after the commit", "deckhand", at, "worker");
     completeTask(db, task, { ...FULL_HANDOFF, outcome: "done as specified" }, "deckhand", at, "worker");
@@ -1918,7 +1931,7 @@ it.each([
     raiseObjection(db, entry, "keep the fixtures", at);
     const client = new FakeAttributionClient();
     const drafter = new FakeBehaviorDraftClient();
-    const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } };
+    const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
     let release!: () => void;
     client.scriptJudgment(entry, new Promise((resolve) => (release = () => resolve({ cause, evidence: "taste" }))));
     const attributing = attributeObjections(db, deps, session.id, () => at);
@@ -1982,6 +1995,7 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
     const decision = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const wrote = recordKnowledge(
       db,
+      DECLARED,
       { scope: "charts", path: "build", title: "Skip fixtures", text: "Fixtures are optional.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       at,
@@ -2129,7 +2143,7 @@ const injectMemory = (b: ReturnType<typeof memoryBoard>, spawned: number, ids: n
   });
 
 const defineBranch = (b: ReturnType<typeof memoryBoard>, path: string, text: string) =>
-  defineMemoryBranch(b.db, { scope: null, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  defineMemoryBranch(b.db, DECLARED, { scope: null, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
 
 it.each(["claude-code", "codex"] as const)("%s: 帰責の当時版とboard_textは持ち主付き部分から読み、記憶の節は混ぜない(ADR 0314 / 0326)", async (harness) => {
   const b = await definitionBoard({ harness });
@@ -2258,7 +2272,7 @@ it("agent_definition / workspace_document だけの異議群の commit では修
   client.scriptJudgment(b.decision, { cause: "agent_definition", evidence: "the body said to keep v1" });
   client.scriptJudgment(second, { cause: "workspace_document", evidence: "the decision log cites README's deploy steps" });
   const drafter = new FakeBehaviorDraftClient();
-  const deps = { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } };
+  const deps = { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
 
   commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.sessionId, () => at));
   refireRetrospectiveCalls(b.db, deps, () => at);
@@ -2424,7 +2438,7 @@ it("異議の帰責からの起草の入力の transcript が ENOENT 以外で�
   b.unreadable();
   const drafter = new FakeBehaviorDraftClient();
 
-  await sweepHours(b.db, { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } });
+  await sweepHours(b.db, { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") });
 
   expect(drafter.calls).toEqual([]);
   expect(listEvents(b.db, b.task.id).filter((e) => e.kind === "memory_draft_failed").map((e) => e.payload)).toEqual(
@@ -2462,7 +2476,7 @@ it("第2回の帰責と Behavior candidate の起草の入力も、初回と同�
   b.transcript([skillsInit(["deploy"]), ...skillCall(1, "deploy", "Run make deploy."), ...toolCall(2, "mcp__tidepool__log_decision", b.decision)]);
   const client = new FakeAttributionClient();
   const drafter = new FakeBehaviorDraftClient();
-  const deps = { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: { name: "charts" } };
+  const deps = { ...b.deps, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
   commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.objectTo(b.decision), () => at));
   client.scriptJudgment(b.decision, { cause: "capability", evidence: "misread the deploy skill" });
   for (const r of listChildren(b.db, b.task.id).filter((c) => c.title.startsWith("rca ("))) settleReview(b.db, r, "auditor", at);

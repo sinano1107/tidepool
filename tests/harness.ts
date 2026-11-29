@@ -37,7 +37,7 @@ import type { GitHubClient } from "../src/github.js";
 import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
-import { buildMetaReviewMaterial, completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
+import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, type Declarations, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
@@ -99,6 +99,7 @@ import {
   announceHeadRepo,
   assertRememberedHeadRepo,
   boardRefWriter,
+  buildWorkspaceResolver,
   commitRoomCopy,
   holdsBaseline,
   openInterviewRoom,
@@ -115,6 +116,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import type { WorkspaceAdmin } from "../src/workspace-create.js";
+import { DECLARED, declared } from "./declared.js";
 import {
   FakeAttributionClient,
   FakeBehaviorDraftClient,
@@ -230,6 +232,8 @@ export interface Tidepool {
   push: FakePushClient;
   /** Shared setup connection; assertions still go through public read surfaces. */
   db: Db;
+  /** 盤面の今の宣言(ADR 0435 決定1)—— handler と同じ resolver から引く。盤面に記憶を置く setup はこれで記録を付ける。 */
+  declarations: Declarations;
   dir: string;
   /** Shut down the process only, keeping the SQLite file — for restart tests. */
   stopServer: () => Promise<void>;
@@ -501,6 +505,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     github,
     push,
     db,
+    declarations: currentDeclarations(buildWorkspaceResolver(options.resolveWorkspace, options.workspace)),
     dir,
     stopServer,
     stop: () => (removing ??= stopServer().then(() => rm(dir, { recursive: true, force: true }))),
@@ -1481,6 +1486,7 @@ export async function loggedEntry(t: Tidepool, taskId: string, line: string): Pr
 export function rememberedNote(t: Tidepool, title: string, taskId?: string): number {
   return recordKnowledge(
     t.db,
+    t.declarations,
     { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),
@@ -1859,7 +1865,7 @@ export function judgedMemoryReview(db: Db, at: Date, stock: () => void, act: (re
  *  同じ review の書き込みの行(エントリの移動)、both は両方を同じ commit で —— 両方の行を運ぶ修理子になる(ADR 0281)。修理子は executor の名前を写す。 */
 export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", executor = "fugu" }: { rows?: "judgment" | "write" | "both"; executor?: string } = {}): Task {
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const note = (title: string, path: string) => recordKnowledge(db, { scope: null, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author }, "worker", at).entry_id;
+  const note = (title: string, path: string) => recordKnowledge(db, DECLARED, { scope: null, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author }, "worker", at).entry_id;
   const moving = note("Moving note", "misc");
   let judged = 0;
   let moved: number | undefined;
@@ -1868,7 +1874,7 @@ export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", execut
     at,
     () => (judged = note("Squash", "build")),
     (review) => {
-      if (rows !== "judgment") moved = moveMemoryByMetaReview(db, { entry_id: moving, scope: null, path: "misc/old", mover: { activity: "meta_review", name: executor } }, "worker", at, review.id).event_id;
+      if (rows !== "judgment") moved = moveMemoryByMetaReview(db, DECLARED, { entry_id: moving, scope: null, path: "misc/old", mover: { activity: "meta_review", name: executor } }, "worker", at, review.id).event_id;
     },
     executor,
   );
@@ -2218,13 +2224,20 @@ export function exitToWatchdog(
 }
 
 /** agent 名と workspace 名の集合を registry として注入する boot の欄(集合を後から減らすと削除を模せる)。null の workspace は盤面の既定。 */
-export function registryOf(agents: Set<string>, workspaces: Set<string>, path = "/workspaces/known"): Pick<BootOptions, "agentRegistered" | "workspace" | "resolveWorkspace"> {
+export function registryOf(
+  agents: Set<string>,
+  workspaces: Set<string>,
+  path = "/workspaces/known",
+  /** どの名前にも `declared` の repo を宣言する(ADR 0435 決定1 —— workspace の記憶は宣言の repo の記録で効く)。pickup の無い盤面だけ —— 準備が repo を読む。 */
+  { declareRepos = false } = {},
+): Pick<BootOptions, "agentRegistered" | "workspace" | "resolveWorkspace"> {
+  const config = (name: string): WorkspaceConfig => ({ name, path, ...(declareRepos && { repo: declared(name).repo }) });
   return {
     agentRegistered: (name) => agents.has(name),
     // 既定の workspace は resolver と同じ出所から渡す —— 本番の合成(`workspaceConfig` / `workspaceResolver`)と同じ形
-    workspace: { name: "tidepool", path },
+    workspace: config("tidepool"),
     resolveWorkspace: (name) => {
-      if (name === null || name === "tidepool" || workspaces.has(name)) return { name: name ?? "tidepool", path };
+      if (name === null || name === "tidepool" || workspaces.has(name)) return config(name ?? "tidepool");
       throw new UnknownWorkspaceError(name);
     },
   };
@@ -2255,6 +2268,8 @@ export function driftable(workspace: WorkspaceConfig, ...others: WorkspaceConfig
 export async function objectedForDraft(
   title: string,
   opts: Pick<BootOptions, "allocationClient" | "agentRegistered"> & {
+    /** 盤面の workspace(既定は無し)。起草の INDEX に workspace の記憶を見るテストは repo を宣言する workspace を渡す(ADR 0435 決定1)。 */
+    boardWorkspace?: WorkspaceConfig;
     initial?: { cause: Cause; evidence: string };
     registrant?: string;
     /** task を `decomposedBy` の分解判断に乗る子にする(decomposedChild)。workspace が要る。 */
@@ -2265,7 +2280,7 @@ export async function objectedForDraft(
 ) {
   const attributionClient = new FakeAttributionClient();
   const behaviorDraftClient = new FakeBehaviorDraftClient();
-  const t = await bootTidepool({ attributionClient, behaviorDraftClient, allocationClient: opts.allocationClient, agentRegistered: opts.agentRegistered });
+  const t = await bootTidepool({ attributionClient, behaviorDraftClient, allocationClient: opts.allocationClient, agentRegistered: opts.agentRegistered, workspace: opts.boardWorkspace });
   const workspace = opts.workspace === null ? undefined : (opts.workspace ?? "charts");
   const task = opts.decomposedBy
     ? decomposedChild(t.db, registerTask(t.db, { type: "work", title: `parent of ${title}`, purpose: "p", completion_criteria: "c", workspace }, t.clock.now(), ...HUMAN_WEBUI), title, opts.decomposedBy, t.clock.now())

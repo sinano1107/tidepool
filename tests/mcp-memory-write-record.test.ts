@@ -17,7 +17,7 @@ import {
   HUMAN_WEBUI,
   judgmentRepairTask,
   loggedEntry,
-  makeWorkspace,
+  makeRemoteBackedWorkspace,
   managementMcpClient,
   mcpClient,
   object,
@@ -66,10 +66,11 @@ it("record_knowledge と define_memory_branch の tool 結果の event_id は書
 });
 
 it("meta-review の define_memory / fold_memory / move_memory / move_memory_branch / invalidate_memory の tool 結果の event_id は、呼び出しごとの書き込みの記録", async () => {
-  const sandbox = await makeWorkspace("sandbox");
+  const { workspace: sandbox } = await makeRemoteBackedWorkspace("sandbox");
   t = await bootTidepool({ workspace: sandbox, resolveWorkspace: defaultingTo(sandbox) });
   const material = recordKnowledge(
     t.db,
+    t.declarations,
     { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),
@@ -168,7 +169,7 @@ it("memory_repair の tools/list の記憶の verb は memoryRepairVerbs の集�
   t = await bootTidepool();
   const at = t.clock.now();
   const objected = registerTask(t.db, { type: "work", title: "index the tide charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
-  const wrote = recordKnowledge(t.db, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, objected.id);
+  const wrote = recordKnowledge(t.db, t.declarations, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, objected.id);
   raiseObjection(t.db, wrote.event_id, "undo it", at);
   commitTriage(t.db, at);
   const repairs = [
@@ -199,7 +200,7 @@ it("meta-review の下の RCA の worker MCP は read_memory_entries を出し�
   const at = t.clock.now();
   const repair = judgmentRepairTask(t.db, at);
   const rca = listChildren(t.db, repair.parent_id!).find((child) => child.title.startsWith("rca (auditor)"))!;
-  const entry = recordKnowledge(t.db, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const entry = recordKnowledge(t.db, t.declarations, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   await runNow(t, rca.id);
   const client = await mcpClient(t.mcpBaseUrl, rca.id);
   try {

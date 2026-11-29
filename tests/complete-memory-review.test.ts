@@ -19,6 +19,7 @@ import {
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { completeTask, escalateTask, getTask, listChildren, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { DECLARED } from "./declared.js";
 import { decomposeTaskViaWorker, FULL_HANDOFF, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment } from "./harness.js";
 
 /** memory meta-review は complete_memory_review で終わる(ADR 0278 決定1〜5 の memory、issue #2283)。 */
@@ -36,9 +37,9 @@ function register(db: Db, subject: MetaReviewSubject, done = false): Task {
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const knowledge = (db: Db, path: string, scope: string | null = "tidepool") =>
-  recordKnowledge(db, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+  recordKnowledge(db, DECLARED, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
 const candidate = (db: Db, title: string) =>
-  createBehaviorCandidate(db, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
+  createBehaviorCandidate(db, DECLARED, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
 
 /** 材料を注入した memory meta-review を登録する(setup): 完了の verb は注入の記録から項目を読む。 */
 function injectedReview(db: Db) {
@@ -111,9 +112,9 @@ it("注入された項目をそのまま left_as_is で渡しても、この ses
   const moved = knowledge(db, "drafts/x");
   const { review, injected } = injectedReview(db);
   invalidateMemoryByMetaReview(db, { entry_id: retired!, reason: "rejected" }, "auditor", "worker", at, review.id);
-  proposeMemoryChange(db, review.id, { op: "approve", candidate_id: proposed!, rationale: "r" }, "auditor", at);
-  moveMemoryByMetaReview(db, { entry_id: moved, scope: "tidepool", path: "notes/x", mover: metaReview }, "worker", at, review.id);
-  defineMemoryByMetaReview(db, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, review.id);
+  proposeMemoryChange(db, DECLARED, review.id, { op: "approve", candidate_id: proposed!, rationale: "r" }, "auditor", at);
+  moveMemoryByMetaReview(db, DECLARED, { entry_id: moved, scope: "tidepool", path: "notes/x", mover: metaReview }, "worker", at, review.id);
+  defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, review.id);
 
   const done = completeMemoryReview(db, review, { judgments: injected }, "auditor", at, "worker");
 
@@ -198,7 +199,7 @@ it("材料を組んでから記録するまでの間に人間が引退させた�
 
 it("窓で異議された前の判断の行が名指すエントリと枝は項目で、値も行為も無ければ unjudged で拒まれ、left_as_is を渡せば完了する(ADR 0279 決定5)", () => {
   const db = openDb(":memory:");
-  defineMemoryByMetaReview(db, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, register(db, "memory", true).id);
+  defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, register(db, "memory", true).id);
   const kept = knowledge(db, "notes");
   const previous = register(db, "memory", true);
   objectedJudgment(db, previous.id, { kind: "memory", memory_entry: kept, value: "left_as_is" }, at);
@@ -211,7 +212,7 @@ it("窓で異議された前の判断の行が名指すエントリと枝は項�
 
 it("この review 自身が注入の後に書いたエントリへの値は注入した一覧に無いので名指して拒まれ、何も記録しない", () => {
   const { db, written, review } = cycle();
-  const defined = defineMemoryByMetaReview(db, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, review.id).entry_id;
+  const defined = defineMemoryByMetaReview(db, DECLARED, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, review.id).entry_id;
   const before = listEvents(db, review.id).length;
 
   expect(() => completeMemoryReview(db, review, { judgments: [{ memory_entry: written }, { memory_entry: defined }] }, "auditor", at, "worker")).toThrow(
@@ -249,7 +250,7 @@ it("祖先の枝の移動は枝の項目を覆わず、その枝は unjudged で
   const stays = knowledge(db, "tools");
   const leaves = knowledge(db, "tools/node");
   const { review } = injectedReview(db);
-  moveMemoryByMetaReview(db, { entry_id: leaves, scope: "tidepool", path: "misc", mover: metaReview }, "worker", at, review.id);
+  moveMemoryByMetaReview(db, DECLARED, { entry_id: leaves, scope: "tidepool", path: "misc", mover: metaReview }, "worker", at, review.id);
 
   expect(() => completeMemoryReview(db, review, { judgments: [{ memory_entry: stays }] }, "auditor", at, "worker")).toThrow("unjudged: branch tools in scope tidepool —");
 });
@@ -259,7 +260,7 @@ it("scope だけを変える移動(workspace → 盤面全体)は移動先の (p
   register(db, "memory", true);
   const stored = [knowledge(db, "notes", null), knowledge(db, "notes")].map((memory_entry) => ({ memory_entry }));
   const { review, injected } = injectedReview(db);
-  moveMemoryBranchByMetaReview(db, { scope: "tidepool", path: "notes", to_scope: null, to_path: "notes", mover: metaReview }, "worker", at, review.id);
+  moveMemoryBranchByMetaReview(db, DECLARED, { scope: "tidepool", path: "notes", to_scope: null, to_path: "notes", mover: metaReview }, "worker", at, review.id);
 
   expect(injected).toEqual([...stored, { branch: "notes", scope: null }]);
   expect(completeMemoryReview(db, review, { judgments: stored }, "auditor", at, "worker").status).toBe("done");
@@ -276,7 +277,7 @@ function twoScopeCycle() {
 
 it("別の workspace に書いた定義はその workspace の枝の項目だけを覆い、残った scope の枝は path と scope を名指して unjudged で拒まれる —— 同じ scope の定義か盤面全体の定義なら覆われる(ADR 0282 決定4)", () => {
   const { db, review, injected, stored } = twoScopeCycle();
-  defineMemoryByMetaReview(db, { scope: "docks", path: "tides", text: "Tides.", author: metaReview }, "worker", at, review.id);
+  defineMemoryByMetaReview(db, DECLARED, { scope: "docks", path: "tides", text: "Tides.", author: metaReview }, "worker", at, review.id);
 
   expect(injected).toEqual([
     ...stored,
@@ -284,17 +285,17 @@ it("別の workspace に書いた定義はその workspace の枝の項目だけ
     { branch: "tides", scope: "docks" },
   ]);
   expect(() => completeMemoryReview(db, review, { judgments: stored }, "auditor", at, "worker")).toThrow(/^unjudged: branch tides in scope charts —/);
-  defineMemoryByMetaReview(db, { scope: "charts", path: "tides", text: "Tides.", author: metaReview }, "worker", at, review.id);
+  defineMemoryByMetaReview(db, DECLARED, { scope: "charts", path: "tides", text: "Tides.", author: metaReview }, "worker", at, review.id);
   expect(completeMemoryReview(db, review, { judgments: stored }, "auditor", at, "worker").status).toBe("done");
 
   const wide = twoScopeCycle();
-  defineMemoryByMetaReview(wide.db, { scope: null, path: "tides", text: "Tides.", author: metaReview }, "worker", at, wide.review.id);
+  defineMemoryByMetaReview(wide.db, DECLARED, { scope: null, path: "tides", text: "Tides.", author: metaReview }, "worker", at, wide.review.id);
   expect(completeMemoryReview(wide.db, wide.review, { judgments: wide.stored }, "auditor", at, "worker").status).toBe("done");
 });
 
 it("workspace の枝の改名はその workspace の項目だけを覆い、同じ path の別 workspace の項目は unjudged で拒まれる(ADR 0282 決定4)", () => {
   const { db, review, stored } = twoScopeCycle();
-  moveMemoryBranchByMetaReview(db, { scope: "docks", path: "tides", to_scope: "docks", to_path: "sea", mover: metaReview }, "worker", at, review.id);
+  moveMemoryBranchByMetaReview(db, DECLARED, { scope: "docks", path: "tides", to_scope: "docks", to_path: "sea", mover: metaReview }, "worker", at, review.id);
 
   expect(() => completeMemoryReview(db, review, { judgments: [stored[0]!] }, "auditor", at, "worker")).toThrow(/^unjudged: branch tides in scope charts —/);
   expect(completeMemoryReview(db, review, { judgments: [stored[0]!, { branch: "tides", scope: "charts" }] }, "auditor", at, "worker").status).toBe("done");
@@ -306,7 +307,7 @@ it("盤面全体の枝の改名が連れて行った workspace の行はその w
   const carried = knowledge(db, "tides", "charts");
   const { review, injected } = injectedReview(db);
   knowledge(db, "tides/x", null);
-  moveMemoryBranchByMetaReview(db, { scope: null, path: "tides", to_scope: null, to_path: "sea", mover: metaReview }, "worker", at, review.id);
+  moveMemoryBranchByMetaReview(db, DECLARED, { scope: null, path: "tides", to_scope: null, to_path: "sea", mover: metaReview }, "worker", at, review.id);
   knowledge(db, "tides", "charts");
 
   expect(injected).toEqual([{ memory_entry: carried }, { branch: "tides", scope: "charts" }]);
@@ -340,6 +341,7 @@ function candidateOnlyCycle() {
   invalidateMemoryEntry(db, { entry_id: retired, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
   const drafted = createBehaviorCandidate(
     db,
+    DECLARED,
     { scope: "charts", path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,
@@ -359,7 +361,7 @@ it("candidate だけが残る異議された枝の再掲は、値も行為も無
   });
 
   const defined = candidateOnlyCycle();
-  defineMemoryByMetaReview(defined.db, { scope: "charts", path: "tides", text: "Tides.", author: metaReview }, "worker", at, defined.review.id);
+  defineMemoryByMetaReview(defined.db, DECLARED, { scope: "charts", path: "tides", text: "Tides.", author: metaReview }, "worker", at, defined.review.id);
   expect(completeMemoryReview(defined.db, defined.review, { judgments: defined.stored }, "auditor", at, "worker").status).toBe("done");
 });
 
@@ -371,7 +373,7 @@ it("再掲の (path, workspace) と構造の (path, 盤面全体) が並んで�
   const deep = knowledge(db, "tides/deep", null);
   const { review, injected } = injectedReview(db);
   const rest = [{ memory_entry: deep }, { branch: "tides/deep", scope: null }, { branch: "tides/low", scope: "charts" }];
-  defineMemoryByMetaReview(db, { scope: null, path: "tides", text: "Tides.", author: metaReview }, "worker", at, review.id);
+  defineMemoryByMetaReview(db, DECLARED, { scope: null, path: "tides", text: "Tides.", author: metaReview }, "worker", at, review.id);
 
   expect(injected).toEqual([{ memory_entry: deep }, { branch: "tides", scope: null }, { branch: "tides", scope: "charts" }, ...rest.slice(1)]);
   expect(completeMemoryReview(db, review, { judgments: rest }, "auditor", at, "worker").status).toBe("done");

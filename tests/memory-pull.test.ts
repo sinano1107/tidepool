@@ -26,13 +26,14 @@ import { projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { DECLARED, declared } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const at = new Date("2026-09-14T00:00:00.000Z");
 const approve = (db: ReturnType<typeof openDb>, candidate_id: number) =>
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id, replaces: [] }, "question-1", "webui", at);
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id, replaces: [] }, "question-1", "webui", at);
 
 function board() {
   const db = openDb(":memory:");
@@ -41,6 +42,7 @@ function board() {
   const record = (over: { path?: string; title?: string; text?: string; scope?: string | null }) =>
     recordKnowledge(
       db,
+      DECLARED,
       {
         scope: "tidepool",
         path: "notes",
@@ -54,7 +56,7 @@ function board() {
       at,
     ).entry_id;
   const define = (path: string, text: string, scope: string | null = "tidepool") =>
-    defineMemoryBranch(db, { scope, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+    defineMemoryBranch(db, DECLARED, { scope, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   return { db, task, reader, record, define };
 }
 
@@ -70,27 +72,27 @@ it.each([
   record({ title: "derived", text: "盤面の記録から派生した索引である" });
   record({ title: "tasks", text: "tasks テーブルへの直接 SQL は src/tasks.ts に残す" });
   record({ title: "landing", text: "The landing runs after merge-back (ADR 0109)" });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual([title]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual([title]);
 });
 
 it("長音符 ー を含むカタカナ語も、それ単独の query で当たる", () => {
   const { db, reader, record } = board();
   record({ title: "boundary", text: "サーバ境界で応答形を言う" });
-  expect(searchMemory(db, reader, { query: "サーバ" }, at).results.map((r) => r.title)).toEqual(["boundary"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "サーバ" }, at).results.map((r) => r.title)).toEqual(["boundary"]);
 });
 
 const toolchain = { workspace: "tidepool", path: "notes", title: "Toolchain", text: "Use Node 22.", original_title: "道具立て", original_text: "Node 22 を使う" };
 
 it("人間が書いた原文にだけある語では当たらない —— 索引は英語の text / title / path だけ(#1052)", () => {
   const { db, reader } = board();
-  recordKnowledge(db, humanEntryInput(db, toolchain), "webui", at);
-  expect(searchMemory(db, reader, { query: "道具" }, at).results).toEqual([]);
+  recordKnowledge(db, DECLARED, humanEntryInput(db, toolchain), "webui", at);
+  expect(searchMemory(db, DECLARED, reader, { query: "道具" }, at).results).toEqual([]);
 });
 
 it.each(["Toolchain", "Use Node"])("人間が書いたエントリも英語の title / text の語 %j では当たる", (query) => {
   const { db, reader } = board();
-  recordKnowledge(db, humanEntryInput(db, toolchain), "webui", at);
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["Toolchain"]);
+  recordKnowledge(db, DECLARED, humanEntryInput(db, toolchain), "webui", at);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["Toolchain"]);
 });
 
 it.each([
@@ -111,20 +113,20 @@ it.each([
   const { db, reader, record } = board();
   record({ title: "hit", text });
   record({ title: "other", text: "Unrelated note." });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["hit"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["hit"]);
 });
 
 it("CJK に空白なしで接した識別子は独立の語として AND で当たるので、識別子と CJK の連なりの両方を含む leaf にだけ当たる(#1178)", () => {
   const { db, reader, record } = board();
   record({ title: "both", text: "設定の注入は memory.ts で組む" });
   record({ title: "identifier only", text: "memory.ts を読む" });
-  expect(searchMemory(db, reader, { query: "memory.tsの注入" }, at).results.map((r) => r.title)).toEqual(["both"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "memory.tsの注入" }, at).results.map((r) => r.title)).toEqual(["both"]);
 });
 
 it("CJK の連なりの内側は bigram の隣接を保つので、query 東京都 は text「京都と東京」の leaf に当たらない(#1178)", () => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: "京都と東京" });
-  expect(searchMemory(db, reader, { query: "東京都" }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query: "東京都" }, at).results).toEqual([]);
 });
 
 it.each([
@@ -137,14 +139,14 @@ it.each([
 ])("CJK の連なりは文字・数字だけで作り、句読点・記号は連なりを切って bigram に入らないので、text %j の leaf は query %j で当たる(#1180)", (text, query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it("読点で切れた query は切れ目ごとの phrase の AND なので、両方の句を含む leaf にだけ当たる(#1180)", () => {
   const { db, reader, record } = board();
   record({ title: "both", text: "テストを通すために設定を直す" });
   record({ title: "one phrase only", text: "設定を直す" });
-  expect(searchMemory(db, reader, { query: "設定を直す、テストを通す" }, at).results.map((r) => r.title)).toEqual(["both"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "設定を直す、テストを通す" }, at).results.map((r) => r.title)).toEqual(["both"]);
 });
 
 it.each([
@@ -153,7 +155,7 @@ it.each([
 ])("句読点に接した字は1文字語として索引に入らないので、text %j の leaf は query %j で当たらない(#1180)", (text, query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results).toEqual([]);
 });
 
 it.each([
@@ -164,14 +166,14 @@ it.each([
 ])("語中の . - _ は連なりでも結合文字の隣でも残るので、text %j の leaf は query %j では当たらない", (text, query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results).toEqual([]);
 });
 
 it.each(["a\u030Db", "a-b", "a\u030D-b"])("結合文字 Mn も語中の - も語に入って1語になるので、text %j の leaf は同じ query で当たり、query b では当たらない(#1200)", (text) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query: text }, at).results.map((r) => r.title)).toEqual(["leaf"]);
-  expect(searchMemory(db, reader, { query: "b" }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query: text }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "b" }, at).results).toEqual([]);
 });
 
 it.each([
@@ -182,26 +184,26 @@ it.each([
 ])("結合文字 M は Mc も直前の字と同じ語に入るので、text %j の leaf は query %j で当たり、断片や . を落とした query %j では当たらない(#1205)", (text, whole, fragments) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query: whole }, at).results.map((r) => r.title)).toEqual(["leaf"]);
-  for (const query of fragments) expect(searchMemory(db, reader, { query }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query: whole }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  for (const query of fragments) expect(searchMemory(db, DECLARED, reader, { query }, at).results).toEqual([]);
 });
 
 it.each(["한〮abc note", "一\u{16FF0}abc note"])("CJK の連なりに続く Mc も索引と query で同じ語に入るので、text %j の leaf は自身の text で当たる(#1205)", (text) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query: text }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query: text }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it.each(["\u{E000}", "\u0301"])("私用領域 Co だけ・結合文字 M だけの語も索引では1語の token なので query から消えず、text に %j を含む leaf はその語だけの query で当たる(#1723)", (word) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: `see ${word} here` });
-  expect(searchMemory(db, reader, { query: word }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query: word }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it("NFC で合成されない結合文字 M が付いた stopword も stopword として落ちる —— remove_diacritics で索引では stopword と同じ語に当たる(#1723)", () => {
   const { db, reader, record } = board();
   record({ title: "Settings tab is the admin surface", text: "Admin settings live in one tab." });
-  expect(searchMemory(db, reader, { query: "it\u0301 settings" }, at).results.map((r) => r.title)).toEqual([
+  expect(searchMemory(db, DECLARED, reader, { query: "it\u0301 settings" }, at).results.map((r) => r.title)).toEqual([
     "Settings tab is the admin surface",
   ]);
 });
@@ -214,7 +216,7 @@ it.each([
 ] as const)("索引と query は NFC に揃えてから語に割るので、text「ガイドを読む」(%s)の leaf は query ガイド(%s)で当たる(#1189)", (textForm, queryForm) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: "ガイドを読む".normalize(textForm) });
-  expect(searchMemory(db, reader, { query: "ガイド".normalize(queryForm) }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "ガイド".normalize(queryForm) }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it.each([
@@ -227,13 +229,13 @@ it.each([
 ])("半濁点・重なる付加記号・ハングル・互換漢字も NFC に揃うので、text %j の leaf は query %j で当たる(#1189)", (text, query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it("NFD のラテン文字も NFC に揃えてから割るので、語の途中で割れず、text「Việt Nam note」(NFD)の leaf は query Vie で当たらない(#1189)", () => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: "Việt Nam note".normalize("NFD") });
-  expect(searchMemory(db, reader, { query: "Vie" }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query: "Vie" }, at).results).toEqual([]);
 });
 
 it.each([
@@ -243,13 +245,13 @@ it.each([
 ])("tokenizer は remove_diacritics 2 で重なる付加記号も畳むので、text「%s」の leaf は query %s で当たる(#1193)", (text, query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it("NFC で合成形の無い並びは索引と query で同じに割れるので、text あ + U+3099 + いう の leaf は query あ + U+3099 + い で当たる(#1189)", () => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: "\u3042\u3099\u3044\u3046" });
-  expect(searchMemory(db, reader, { query: "\u3042\u3099\u3044" }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "\u3042\u3099\u3044" }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it("NFD の title / path を持つ leaf は NFC の query で当たり、title / text と memory_pulled の query は入力の形のまま、path は NFC で返る(#1189 / #1191)", () => {
@@ -262,11 +264,11 @@ it("NFD の title / path を持つ leaf は NFC の query で当たり、title /
   const both = record({ path, title, text });
   const query = "ガイド".normalize("NFD");
 
-  const search = searchMemory(db, reader, { query: "ガイド".normalize("NFC") }, at);
+  const search = searchMemory(db, DECLARED, reader, { query: "ガイド".normalize("NFC") }, at);
   expect(search.results.map((r) => r.id).sort()).toEqual([byTitle, byPath, both].sort());
   expect(search.results.find((r) => r.id === both)).toMatchObject({ title, path: path.normalize("NFC") });
-  expect(readMemory(db, reader, { ids: [both] }, at).entries[0]).toMatchObject({ title, path: path.normalize("NFC"), text });
-  const pulled = searchMemory(db, reader, { query }, at);
+  expect(readMemory(db, DECLARED, reader, { ids: [both] }, at).entries[0]).toMatchObject({ title, path: path.normalize("NFC"), text });
+  const pulled = searchMemory(db, DECLARED, reader, { query }, at);
   expect(getEvent(db, pulled.event_id)?.payload).toMatchObject({ kind: "memory_pulled", input: { query } });
 });
 
@@ -274,14 +276,14 @@ it.each(["NFC", "NFD"])("NFC で記録した ガイド/読み方 は、%s の pr
   const { db, reader, record } = board();
   record({ path: "ガイド/読み方".normalize("NFC"), title: "t" });
 
-  expect(browseMemory(db, reader, { prefix: "ガイド".normalize(form) }, at).children).toEqual([{ name: "ガイド/読み方".normalize("NFC"), definition: null }]);
-  expect(browseMemory(db, reader, { prefix: ` ${"ガイド".normalize(form)} ` }, at).children).toEqual([{ name: "ガイド/読み方".normalize("NFC"), definition: null }]);
+  expect(browseMemory(db, DECLARED, reader, { prefix: "ガイド".normalize(form) }, at).children).toEqual([{ name: "ガイド/読み方".normalize("NFC"), definition: null }]);
+  expect(browseMemory(db, DECLARED, reader, { prefix: ` ${"ガイド".normalize(form)} ` }, at).children).toEqual([{ name: "ガイド/読み方".normalize("NFC"), definition: null }]);
 });
 
 it.each(["ガイド/", "ガイド/ 読み方"])("browse の prefix も path と同じ検査を通るので、形の崩れた prefix %j は空の子でなく拒否になる(#1191)", (prefix) => {
   const { db, reader } = board();
 
-  expect(() => browseMemory(db, reader, { prefix }, at)).toThrow(/path must be/);
+  expect(() => browseMemory(db, DECLARED, reader, { prefix }, at)).toThrow(/path must be/);
 });
 
 it("NFC と NFD の ガイド/読み方 を1件ずつ記録すると、最上位の browse が返す ガイド の枝は NFC の1つ(#1191)", () => {
@@ -289,7 +291,7 @@ it("NFC と NFD の ガイド/読み方 を1件ずつ記録すると、最上位
   record({ path: "ガイド/読み方".normalize("NFC"), title: "t" });
   record({ path: "ガイド/読み方".normalize("NFD"), title: "t" });
 
-  expect(browseMemory(db, reader, {}, at).children).toEqual([{ name: "ガイド".normalize("NFC"), definition: null }]);
+  expect(browseMemory(db, DECLARED, reader, {}, at).children).toEqual([{ name: "ガイド".normalize("NFC"), definition: null }]);
 });
 
 it("path は NFC にだけ揃え全角・半角は畳まないので、ｶﾞｲﾄﾞ と ガイド は別の枝のまま(#1191)", () => {
@@ -297,7 +299,7 @@ it("path は NFC にだけ揃え全角・半角は畳まないので、ｶﾞｲ
   record({ path: "ｶﾞｲﾄﾞ/読み方", title: "t" });
   record({ path: "ガイド/読み方".normalize("NFC"), title: "t" });
 
-  expect(browseMemory(db, reader, {}, at).children.map((c) => c.name)).toEqual(["ガイド".normalize("NFC"), "ｶﾞｲﾄﾞ"]);
+  expect(browseMemory(db, DECLARED, reader, {}, at).children.map((c) => c.name)).toEqual(["ガイド".normalize("NFC"), "ｶﾞｲﾄﾞ"]);
 });
 
 it("NFC の ガイド に生きた定義があるとき、NFD の ガイド への定義は supersedes なしでは既に定義があるとして断られる(#1191)", () => {
@@ -314,13 +316,14 @@ it("NFD の path で枝ごと移すと NFC で記録した配下も含めて枝�
 
   const { moved } = moveMemoryBranch(
     db,
+    DECLARED,
     { scope: "tidepool", path: "ガイド".normalize("NFD"), to_scope: "tidepool", to_path: "資料/ガイド".normalize("NFD"), mover: human },
     "webui",
     at,
   );
 
   expect(moved.map(({ entry_id }) => entry_id)).toEqual([definition, leaf]);
-  expect(readMemory(db, reader, { ids: moved.map(({ successor_id }) => successor_id) }, at).entries.map((e) => e.path)).toEqual([
+  expect(readMemory(db, DECLARED, reader, { ids: moved.map(({ successor_id }) => successor_id) }, at).entries.map((e) => e.path)).toEqual([
     "資料/ガイド".normalize("NFC"),
     "資料/ガイド/読み方".normalize("NFC"),
   ]);
@@ -331,10 +334,10 @@ it("エントリ1件の移動に NFD の path を渡すと NFC で保存され�
   const leaf = record({ path: "notes", title: "t" });
   const definition = define("ガイド".normalize("NFC"), "How to read the guide.");
 
-  const movedLeaf = moveMemory(db, { entry_id: leaf, scope: "tidepool", path: "ガイド/読み方".normalize("NFD"), mover: human }, "webui", at).entry_id;
-  const movedDefinition = moveMemory(db, { entry_id: definition, scope: null, path: "ガイド".normalize("NFD"), mover: human }, "webui", at).entry_id;
+  const movedLeaf = moveMemory(db, DECLARED, { entry_id: leaf, scope: "tidepool", path: "ガイド/読み方".normalize("NFD"), mover: human }, "webui", at).entry_id;
+  const movedDefinition = moveMemory(db, DECLARED, { entry_id: definition, scope: null, path: "ガイド".normalize("NFD"), mover: human }, "webui", at).entry_id;
 
-  expect(readMemory(db, reader, { ids: [movedLeaf, movedDefinition] }, at).entries.map((e) => e.path)).toEqual(["ガイド/読み方".normalize("NFC"), "ガイド".normalize("NFC")]);
+  expect(readMemory(db, DECLARED, reader, { ids: [movedLeaf, movedDefinition] }, at).entries.map((e) => e.path)).toEqual(["ガイド/読み方".normalize("NFC"), "ガイド".normalize("NFC")]);
 });
 
 it.each([
@@ -348,19 +351,19 @@ it.each([
 ])("索引と query は全角・半角形の字を NFKC で畳んでから語に割るので、text %j の leaf は query %j で当たる(#1192)", (text, query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it.each(["かﾞいど", "がいど"])("孤立した ﾞ が畳みで開く結合文字は、畳みの後の NFC で前の字と合成されるので、text「かﾞいどを読む」の leaf は query %j で当たる(#1192)", (query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: "かﾞいどを読む" });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it.each(["done", "wait"])("畳むのは全角・半角形の字だけで … は開かないので、text「wait…done here」の leaf は query %j で当たる(#1192)", (query) => {
   const { db, reader, record } = board();
   record({ title: "leaf", text: "wait…done here" });
-  expect(searchMemory(db, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
+  expect(searchMemory(db, DECLARED, reader, { query }, at).results.map((r) => r.title)).toEqual(["leaf"]);
 });
 
 it("全角・半角形を畳むのは FTS の中だけなので、leaf の text は書いた形のまま返る(#1192)", () => {
@@ -368,18 +371,18 @@ it("全角・半角形を畳むのは FTS の中だけなので、leaf の text 
   const text = "ｶﾞｲﾄﾞと ｔｉｄｅｐｏｏｌ ０１２０";
   const id = record({ title: "leaf", text });
 
-  expect(searchMemory(db, reader, { query: "ガイド tidepool 0120" }, at).results.map((r) => r.id)).toEqual([id]);
-  expect(readMemory(db, reader, { ids: [id] }, at).entries[0]).toMatchObject({ text });
+  expect(searchMemory(db, DECLARED, reader, { query: "ガイド tidepool 0120" }, at).results.map((r) => r.id)).toEqual([id]);
+  expect(readMemory(db, DECLARED, reader, { ids: [id] }, at).entries[0]).toMatchObject({ text });
 });
 
 it("search は英語の stopword を query から落として AND で当て、stopword と記号だけの query は memory_pulled を残さず DomainError になる", () => {
   const { db, reader, record } = board();
   record({ title: "Settings tab is the admin surface", text: "Admin settings live in one tab." });
   record({ title: "Deploy to the Pi", text: "Run deploy-pi on the Pi." });
-  const before = searchMemory(db, reader, { query: "settings" }, at).event_id;
+  const before = searchMemory(db, DECLARED, reader, { query: "settings" }, at).event_id;
 
-  expect(() => searchMemory(db, reader, { query: "The, —" }, at)).toThrow(DomainError);
-  const hit = searchMemory(db, reader, { query: "the settings tab" }, at);
+  expect(() => searchMemory(db, DECLARED, reader, { query: "The, —" }, at)).toThrow(DomainError);
+  const hit = searchMemory(db, DECLARED, reader, { query: "the settings tab" }, at);
   expect(hit.results.map((r) => r.title)).toEqual(["Settings tab is the admin surface"]);
   expect(hit.event_id).toBe(before + 1);
 });
@@ -393,7 +396,7 @@ it("INDEX は prefix 直下の子だけ —— sub-prefix の名前と定義(未
   record({ path: "build/lint", title: "Lint is biome" });
   record({ path: "deploy", title: "Deploy to the Pi" });
 
-  expect(browseMemory(db, reader, {}, at)).toEqual({
+  expect(browseMemory(db, DECLARED, reader, {}, at)).toEqual({
     children: [
       { name: "build", definition: null },
       { name: "deploy", definition: null },
@@ -401,7 +404,7 @@ it("INDEX は prefix 直下の子だけ —— sub-prefix の名前と定義(未
     entries: [],
     event_id: expect.any(Number),
   });
-  expect(browseMemory(db, reader, { prefix: "build" }, at)).toEqual({
+  expect(browseMemory(db, DECLARED, reader, { prefix: "build" }, at)).toEqual({
     children: [
       { name: "build/lint", definition: null },
       { name: "build/tests", definition: "How the test suite runs." },
@@ -416,15 +419,15 @@ it("定義だけの枝も子として出て、定義は親の子一覧でもそ�
   define("runbooks", "Step-by-step procedures for operating the board.");
   define("runbooks/deploy", "How a release reaches the Pi.");
 
-  expect(browseMemory(db, reader, {}, at)).toMatchObject({
+  expect(browseMemory(db, DECLARED, reader, {}, at)).toMatchObject({
     children: [{ name: "runbooks", definition: "Step-by-step procedures for operating the board." }],
     entries: [],
   });
-  expect(browseMemory(db, reader, { prefix: "runbooks" }, at)).toMatchObject({
+  expect(browseMemory(db, DECLARED, reader, { prefix: "runbooks" }, at)).toMatchObject({
     children: [{ name: "runbooks/deploy", definition: "How a release reaches the Pi." }],
     entries: [],
   });
-  expect(browseMemory(db, reader, { prefix: "runbooks/deploy" }, at)).toMatchObject({ children: [], entries: [] });
+  expect(browseMemory(db, DECLARED, reader, { prefix: "runbooks/deploy" }, at)).toMatchObject({ children: [], entries: [] });
 });
 
 it("INDEX は盤面全体と workspace を重ねた1本の木 —— 盤面全体の定義は定義を持たない workspace の枝も定義し、どの scope にも定義の無い path の盤面全体の leaf の枝はどの workspace でも未定義と出る(ADR 0178 決定1・4)", () => {
@@ -433,7 +436,7 @@ it("INDEX は盤面全体と workspace を重ねた1本の木 —— 盤面全�
   record({ scope: null, path: "build", title: "Build uses tsc" });
 
   for (const scope of ["tidepool", "charts"]) {
-    expect(browseMemory(db, { ...reader, scope }, {}, at)).toMatchObject({
+    expect(browseMemory(db, DECLARED, { ...reader, scope }, {}, at)).toMatchObject({
       children: [
         { name: "build", definition: null },
         { name: "deploy", definition: "Board-wide deploy conventions." },
@@ -448,7 +451,7 @@ it("search は Definition を workspace・盤面全体のどちらも当てず�
   define("deploy", "Board-wide deploy of tides.", null);
   const leaf = record({ path: "build", title: "tides leaf", text: "tides" });
 
-  const search = searchMemory(db, reader, { query: "tides" }, at);
+  const search = searchMemory(db, DECLARED, reader, { query: "tides" }, at);
 
   expect(search.results.map((r) => r.id)).toEqual([leaf]);
   expect(getEvent(db, search.event_id)?.payload).toMatchObject({ hits: [{ id: leaf, dropped: null }] });
@@ -459,14 +462,14 @@ it("read は見える Definition の本文を workspace・盤面全体のどち�
   const own = define("build", "How this workspace is built.");
   const boardWide = define("deploy", "Board-wide deploy conventions.", null);
 
-  expect(readMemory(db, reader, { ids: [own, boardWide] }, at).entries.map((e) => e.text)).toEqual(["How this workspace is built.", "Board-wide deploy conventions."]);
+  expect(readMemory(db, DECLARED, reader, { ids: [own, boardWide] }, at).entries.map((e) => e.text)).toEqual(["How this workspace is built.", "Board-wide deploy conventions."]);
 });
 
 it("scope null の読み手も盤面全体の Definition の read は本文を返す", () => {
   const { db, reader, define } = board();
   const boardWide = define("deploy", "Board-wide deploy conventions.", null);
 
-  expect(readMemory(db, { ...reader, scope: null }, { ids: [boardWide] }, at).entries.map((e) => e.text)).toEqual(["Board-wide deploy conventions."]);
+  expect(readMemory(db, DECLARED, { ...reader, scope: null }, { ids: [boardWide] }, at).entries.map((e) => e.text)).toEqual(["Board-wide deploy conventions."]);
 });
 
 it("read は本文・path・出所の参照と、参照の型から導いた出所の種別(commit / event = fact、decision = inference)を返す", () => {
@@ -475,6 +478,7 @@ it("read は本文・path・出所の参照と、参照の型から導いた出�
   const decision = logDecision(db, task, "chose tsc over esbuild", "deckhand", at, "worker");
   const inference = recordKnowledge(
     db,
+    DECLARED,
     {
       scope: null,
       path: "build",
@@ -487,7 +491,7 @@ it("read は本文・path・出所の参照と、参照の型から導いた出�
     at,
   ).entry_id;
 
-  expect(readMemory(db, reader, { ids: [inference, fact] }, at)).toMatchObject({
+  expect(readMemory(db, DECLARED, reader, { ids: [inference, fact] }, at)).toMatchObject({
     entries: [
       { id: fact, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "fact", source: { kind: "commit", ref: "0a46a46" } },
       { id: inference, title: "esbuild was slower", path: "build", text: "esbuild was judged slower here.", source_kind: "inference", source: { kind: "decision", ref: decision } },
@@ -505,6 +509,7 @@ it("無効化済み・candidate・宛先外・他 workspace のエントリは I
   const behavior = (addressee: string) =>
     createBehaviorCandidate(
       db,
+      DECLARED,
       { scope: "tidepool", path: "tide", title: `tide for ${addressee}`, text: "tide chart", addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -517,9 +522,9 @@ it("無効化済み・candidate・宛先外・他 workspace のエントリは I
   const all = [shown, boardWide, other, invalidated, candidate, elsewhere, addressed];
   const expected = [shown, boardWide, addressed];
 
-  expect(browseMemory(db, reader, { prefix: "tide" }, at).entries.map((e) => e.id)).toEqual(expected);
-  expect(searchMemory(db, reader, { query: "tide" }, at).results.map((e) => e.id).sort()).toEqual(expected);
-  expect(readMemory(db, reader, { ids: all }, at).entries.map((e) => e.id)).toEqual(expected);
+  expect(browseMemory(db, DECLARED, reader, { prefix: "tide" }, at).entries.map((e) => e.id)).toEqual(expected);
+  expect(searchMemory(db, DECLARED, reader, { query: "tide" }, at).results.map((e) => e.id).sort()).toEqual(expected);
+  expect(readMemory(db, DECLARED, reader, { ids: all }, at).entries.map((e) => e.id)).toEqual(expected);
 });
 
 const INTERVIEW = { type: "interview" as const, title: "interview", hypothesis: "the targets write the parser", tier: "standard" };
@@ -538,6 +543,7 @@ function examineeBoard() {
   const write = (writer: { id: string }, title: string, path = "tide") =>
     recordKnowledge(
       db,
+      DECLARED,
       { scope: "tidepool", path, title, text: `tide ${title}`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       at,
@@ -552,18 +558,18 @@ it("読み手が pin の子のとき、どの Interview の root が書いたエ
   const otherRoot = { id: examineeRootId(db, otherPinChild.id) };
   const production = write(task, "production");
   const rootEntry = write(root, "root", "tide/probes");
-  const moved = moveMemory(db, { entry_id: write(otherRoot, "moved"), scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const moved = moveMemory(db, DECLARED, { entry_id: write(otherRoot, "moved"), scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
   const ids = [production, rootEntry, moved];
 
-  const search = searchMemory(db, examinee, { query: "tide" }, at);
+  const search = searchMemory(db, DECLARED, examinee, { query: "tide" }, at);
 
   expect(search.results.map((r) => r.id)).toEqual([production]);
   expect((getEvent(db, search.event_id)!.payload as { hits: Array<{ id: number }> }).hits.map((c) => c.id)).toEqual([production]);
-  expect(browseMemory(db, examinee, { prefix: "tide" }, at)).toMatchObject({ children: [], entries: [{ id: production }] });
-  expect(readMemory(db, examinee, { ids }, at)).toMatchObject({ entries: [{ id: production }], dropped: [] });
+  expect(browseMemory(db, DECLARED, examinee, { prefix: "tide" }, at)).toMatchObject({ children: [], entries: [{ id: production }] });
+  expect(readMemory(db, DECLARED, examinee, { ids }, at)).toMatchObject({ entries: [{ id: production }], dropped: [] });
   for (const seer of [reader, { ...reader, taskId: root.id }]) {
-    expect(searchMemory(db, seer, { query: "tide" }, at).results.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
-    expect(readMemory(db, seer, { ids }, at).entries.map((e) => e.id)).toEqual(ids);
+    expect(searchMemory(db, DECLARED, seer, { query: "tide" }, at).results.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
+    expect(readMemory(db, DECLARED, seer, { ids }, at).entries.map((e) => e.id)).toEqual(ids);
   }
 });
 
@@ -571,10 +577,11 @@ it("読み手が pin の子のとき、自分の event を出所に他の書き�
   const { db, task, reader, examinee } = examineeBoard();
   const posed = listEvents(db, examineeRootId(db, examinee.taskId)).find((e) => e.kind === "decision_logged")!.id;
   const knowledge = (title: string, source: { event_id: number } | { commit: string }, writer: { id: string }) =>
-    recordKnowledge(db, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id)
+    recordKnowledge(db, DECLARED, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id)
       .entry_id;
   const onOwnDecision = recordBehavior(
     db,
+    DECLARED,
     humanEntryInput(db, {
       workspace: "tidepool",
       path: "tide",
@@ -589,25 +596,25 @@ it("読み手が pin の子のとき、自分の event を出所に他の書き�
   const digitsCommit = knowledge("commit", { commit: String(posed).padStart(7, "0") }, task);
   const ids = [onOwnDecision, digitsCommit];
 
-  expect(readMemory(db, examinee, { ids }, at)).toMatchObject({ entries: [{ id: digitsCommit }], dropped: [] });
-  expect(readMemory(db, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onOwnDecision, digitsCommit]);
+  expect(readMemory(db, DECLARED, examinee, { ids }, at)).toMatchObject({ entries: [{ id: digitsCommit }], dropped: [] });
+  expect(readMemory(db, DECLARED, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onOwnDecision, digitsCommit]);
 });
 
 it("読み手の視界に無い後継による無効化はその読み手には起きていない —— 本番の task の定義と Knowledge を Interview の root が置き換えても、受験者には置き換えられた定義が INDEX に生きて出て、read は鎖をそこで止めて本文を返し、search は root の後継で置き換えられた Knowledge を落とさない(ADR 0264 決定4)", () => {
   const { db, task, examinee } = examineeBoard();
   const root = examineeRootId(db, examinee.taskId);
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
+  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, DECLARED, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
   const own = define(task.id, "What the production work files.");
   const knowledge = (writer: string, title: string, supersedes?: number[]) =>
-    recordKnowledge(db, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source: { commit: "0a46a46" }, author, supersedes }, "worker", at, writer).entry_id;
+    recordKnowledge(db, DECLARED, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source: { commit: "0a46a46" }, author, supersedes }, "worker", at, writer).entry_id;
   const ownFact = knowledge(task.id, "own");
   define(root, "What the root files.", [own]);
   knowledge(root, "root", [ownFact]);
 
-  expect(browseMemory(db, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
-  expect(readMemory(db, examinee, { ids: [own, ownFact] }, at)).toMatchObject({ entries: [{ id: own, text: "What the production work files." }, { id: ownFact }], dropped: [] });
-  const search = searchMemory(db, examinee, { query: "tide" }, at);
+  expect(browseMemory(db, DECLARED, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
+  expect(readMemory(db, DECLARED, examinee, { ids: [own, ownFact] }, at)).toMatchObject({ entries: [{ id: own, text: "What the production work files." }, { id: ownFact }], dropped: [] });
+  const search = searchMemory(db, DECLARED, examinee, { query: "tide" }, at);
   expect(search.results.map((r) => r.id)).toEqual([ownFact]);
   expect(getEvent(db, search.event_id)!.payload).toMatchObject({ hits: [{ id: ownFact, dropped: null }] });
 });
@@ -615,23 +622,23 @@ it("読み手の視界に無い後継による無効化はその読み手には�
 it("読み手の視界に無い後継がその後に落とされても、その読み手には置き換えられた定義の無効化が起きていないまま —— 生きて INDEX に出て read が本文を返す(ADR 0264 決定4)", () => {
   const { db, task, examinee } = examineeBoard();
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
+  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, DECLARED, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
   const own = define(task.id, "What the production work files.");
   invalidateMemoryEntry(db, { entry_id: define(examineeRootId(db, examinee.taskId), "What the root files.", [own]), reason: "environment" }, "human", "webui", at);
 
-  expect(browseMemory(db, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
-  expect(readMemory(db, examinee, { ids: [own] }, at)).toMatchObject({ entries: [{ id: own }], dropped: [] });
+  expect(browseMemory(db, DECLARED, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
+  expect(readMemory(db, DECLARED, examinee, { ids: [own] }, at)).toMatchObject({ entries: [{ id: own }], dropped: [] });
 });
 
 it("読み手の視界に無い後継の先で視界にある後継に置き換えられた行は、read の dropped が視界に無い後継を飛ばして視界にある後継を指す(ADR 0264 決定4)", () => {
   const { db, task, examinee } = examineeBoard();
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
+  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, DECLARED, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
   const own = define(task.id, "What the production work files.");
   const root = define(examineeRootId(db, examinee.taskId), "What the root files.", [own]);
   const production = define(task.id, "What this workspace files.", [root]);
 
-  expect(readMemory(db, examinee, { ids: [own] }, at)).toMatchObject({ entries: [], dropped: [{ id: own, reason: "superseded", successor: production }] });
+  expect(readMemory(db, DECLARED, examinee, { ids: [own] }, at)).toMatchObject({ entries: [], dropped: [{ id: own, reason: "superseded", successor: production }] });
 });
 
 it("読み手が pin の子のとき、出所が帰責(objection_attributed)のエントリは帰責 event の task でなくその entry_id の判断ログの行の task で判定し、meta-review が畳んだ後継は追わない(ADR 0264 決定3)", () => {
@@ -643,6 +650,7 @@ it("読み手が pin の子のとき、出所が帰責(objection_attributed)の�
     const event_id = appendEvent(db, { taskId: eventTask.id, actorId: "board", origin: "board", payload, at });
     const candidate = createBehaviorCandidate(
       db,
+      DECLARED,
       { scope: "tidepool", path: "tide", title: "tide call", text: "tide call", addressee: null, source: { event_id }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -656,6 +664,7 @@ it("読み手が pin の子のとき、出所が帰責(objection_attributed)の�
   const folded = write({ id: root }, "folded");
   const successor = foldMemory(
     db,
+    DECLARED,
     metaReview.id,
     {
       scope: "tidepool",
@@ -671,9 +680,9 @@ it("読み手が pin の子のとき、出所が帰責(objection_attributed)の�
   ).entry_id;
   const ids = [onRootDecision, onProductionDecision, folded, successor];
 
-  expect(readMemory(db, examinee, { ids }, at)).toMatchObject({ entries: [{ id: onProductionDecision }, { id: successor }], dropped: [] });
-  expect(searchMemory(db, examinee, { query: "tide" }, at).results.map((r) => r.id)).toEqual([onProductionDecision, successor]);
-  expect(readMemory(db, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onRootDecision, onProductionDecision, successor]);
+  expect(readMemory(db, DECLARED, examinee, { ids }, at)).toMatchObject({ entries: [{ id: onProductionDecision }, { id: successor }], dropped: [] });
+  expect(searchMemory(db, DECLARED, examinee, { query: "tide" }, at).results.map((r) => r.id)).toEqual([onProductionDecision, successor]);
+  expect(readMemory(db, DECLARED, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onRootDecision, onProductionDecision, successor]);
 });
 
 it("読み手が Interview の root のとき、browse・search・read の応答はエントリごとに not_shown_to_examinees を持ち、受験者の視界に無いもの(root の書き込みとその移動の複製・Interview の木を出所にするもの)で true —— 本番の worker と pin の子の応答には欄が無い(ADR 0264 決定6)", () => {
@@ -682,21 +691,22 @@ it("読み手が Interview の root のとき、browse・search・read の応答
   const posed = listEvents(db, root.taskId).find((e) => e.kind === "decision_logged")!.id;
   const production = write(task, "production");
   const rootNote = write({ id: root.taskId }, "root");
-  const moved = moveMemory(db, { entry_id: write({ id: root.taskId }, "moved", "elsewhere"), scope: "tidepool", path: "tide", mover: human }, "webui", at).entry_id;
+  const moved = moveMemory(db, DECLARED, { entry_id: write({ id: root.taskId }, "moved", "elsewhere"), scope: "tidepool", path: "tide", mover: human }, "webui", at).entry_id;
   const cited = recordKnowledge(
     db,
+    DECLARED,
     { scope: "tidepool", path: "tide", title: "cited", text: "tide cited", source: { event_id: posed }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     at,
     task.id,
   ).entry_id;
-  defineMemoryBranch(db, { scope: "tidepool", path: "tide/probes", text: "How probes are set.", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, root.taskId);
+  defineMemoryBranch(db, DECLARED, { scope: "tidepool", path: "tide/probes", text: "How probes are set.", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, root.taskId);
   const ids = [production, rootNote, moved, cited];
   const marked = ids.map((id) => ({ id, not_shown_to_examinees: id !== production }));
   const pulls = (seer: typeof reader) => [
-    browseMemory(db, seer, { prefix: "tide" }, at),
-    searchMemory(db, seer, { query: "tide" }, at),
-    readMemory(db, seer, { ids }, at),
+    browseMemory(db, DECLARED, seer, { prefix: "tide" }, at),
+    searchMemory(db, DECLARED, seer, { query: "tide" }, at),
+    readMemory(db, DECLARED, seer, { ids }, at),
   ] as const;
 
   const [browse, search, read] = pulls(root);
@@ -725,6 +735,7 @@ async function projectedBoard() {
 const approvedBehavior = (db: ReturnType<typeof openDb>, title: string, source?: { event_id: number }) => {
   const id = createBehaviorCandidate(
     db,
+    DECLARED,
     { scope: "sandbox", path: "notes", title, text: "Keep notes short.", addressee: null, source, author: { activity: source ? "rca" : "human", name: "auditor" } },
     "board",
     at,
@@ -737,6 +748,7 @@ const approvedBehavior = (db: ReturnType<typeof openDb>, title: string, source?:
 const citedBehavior = (db: ReturnType<typeof openDb>, title: string, source_event_id: number) =>
   recordBehavior(
     db,
+    DECLARED,
     humanEntryInput(db, { workspace: "sandbox", path: "notes", title, text: "Keep notes short.", addressee: null, source_event_id }),
     "webui",
     at,
@@ -762,7 +774,7 @@ it("RCA が起草した Behavior の read は、帰責 event から辿った異�
   // 完了 entry は decision マーカーを持たないので、その完了を記録した session から handoff / result を引く
   const completion = approvedBehavior(db, "Report the outcome", { event_id: 9 });
 
-  expect(readMemory(db, reader, { ids: [id, completion] }, at).entries.map((e) => e.case)).toEqual([
+  expect(readMemory(db, DECLARED, reader, { ids: [id, completion] }, at).entries.map((e) => e.case)).toEqual([
     {
       decision: "kept the note to three bullets",
       steering: ["three bullets is too few", "cover the tide cycle too"],
@@ -801,13 +813,13 @@ async function objectedInTwoCommittedSessions() {
 it("2つ目の session の帰責を出所に持つ Behavior の case の steering は、その session の異議だけで、同じ帰責の AttributionInput.steering と一致する", async () => {
   const { db, reader } = await objectedInTwoCommittedSessions();
   const behaviorDraftClient = new FakeBehaviorDraftClient();
-  refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, behaviorDraftClient, workspace: { name: "sandbox" } }, () => at);
+  refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, behaviorDraftClient, workspace: declared("sandbox") }, () => at);
   // sweep は fire-and-forget: fake の返答が着地するまで回す
   await new Promise((resolve) => setImmediate(resolve));
   const preference = listEvents(db, FIXTURE_TASK).find((e) => e.payload.kind === "objection_attributed" && e.payload.cause === "preference");
   const id = approvedBehavior(db, "Cover the topic", { event_id: preference!.id });
 
-  const steering = (readMemory(db, reader, { ids: [id] }, at).entries[0]?.case as { steering: string[] } | undefined)?.steering;
+  const steering = (readMemory(db, DECLARED, reader, { ids: [id] }, at).entries[0]?.case as { steering: string[] } | undefined)?.steering;
   expect(steering).toEqual(["cover the tide cycle too"]);
   expect(behaviorDraftClient.calls.map((c) => c.input.steering)).toEqual([steering]);
 });
@@ -816,7 +828,7 @@ it("decision entry を直接出所に持つ Behavior の case の steering は�
   const { db, reader } = await objectedInTwoSessions();
   const id = citedBehavior(db, "Cover the topic", 6);
 
-  expect(readMemory(db, reader, { ids: [id] }, at).entries[0]?.case).toMatchObject({
+  expect(readMemory(db, DECLARED, reader, { ids: [id] }, at).entries[0]?.case).toMatchObject({
     steering: ["three bullets is too few", "cover the tide cycle too"],
   });
 });
@@ -825,7 +837,7 @@ it("worker_spawned を出所に持つ Behavior の case は、その session の
   const { db, reader } = await projectedBoard();
   const id = approvedBehavior(db, "Session", { event_id: FIXTURE_SPAWNED_EVENT_ID });
 
-  expect(readMemory(db, reader, { ids: [id] }, at).entries[0]?.case).toEqual({
+  expect(readMemory(db, DECLARED, reader, { ids: [id] }, at).entries[0]?.case).toEqual({
     decisions: ["kept the note to three bullets", "kept the note to three bullets", "subagent reported notes.md word count as 62"],
     handoff: "## Outcome\nCreated notes.md.",
     result: FIXTURE_RESULT,
@@ -842,7 +854,7 @@ it("停止の帰責を出所に持つ Behavior の case は、止められた se
   const attributed = append({ kind: "stop_attributed", stop_event_id: stop, cause: "preference", evidence: "e", wrong_memory_entries: null, round: "initial" });
   const id = approvedBehavior(db, "Stay in the workspace", { event_id: attributed });
 
-  expect(readMemory(db, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids: [id] }, at).entries[0]?.case).toEqual({
+  expect(readMemory(db, DECLARED, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids: [id] }, at).entries[0]?.case).toEqual({
     decisions: ["cleaned the parent directory"],
     handoff: null,
     result: null,
@@ -855,12 +867,13 @@ it("人間が書いた Behavior(出所 = 自身の作成 event)と Knowledge の
   const human = approvedBehavior(db, "Human");
   const knowledge = recordKnowledge(
     db,
+    DECLARED,
     { scope: "sandbox", path: "notes", title: "k", text: "x", source: { event_id: 6 }, author: { activity: "worker_verb", name: "tako" } },
     "worker",
     at,
   ).entry_id;
 
-  expect(readMemory(db, reader, { ids: [human, knowledge] }, at).entries.map((e) => e.case)).toEqual([null, null]);
+  expect(readMemory(db, DECLARED, reader, { ids: [human, knowledge] }, at).entries.map((e) => e.case)).toEqual([null, null]);
 });
 
 it("episode 行の無い session の decision / 完了 entry の case も、events から その session の handoff と result を持つ", () => {
@@ -868,7 +881,7 @@ it("episode 行の無い session の decision / 完了 entry の case も、even
   const decision = citedBehavior(db, "Unprojected", 6);
   const completion = approvedBehavior(db, "Unprojected completion", { event_id: 9 });
 
-  expect(readMemory(db, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids: [decision, completion] }, at).entries.map((e) => e.case)).toEqual([
+  expect(readMemory(db, DECLARED, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids: [decision, completion] }, at).entries.map((e) => e.case)).toEqual([
     { decision: "kept the note to three bullets", steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT },
     { decision: `completion report: ${FIXTURE_RESULT}`, steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT },
   ]);
@@ -885,7 +898,7 @@ it("episode 行の無い同じ task の複数 session は、それぞれの窓�
   const retried = append({ kind: "decision_logged", line: "retried with a shorter note" });
   const ids = [FIXTURE_SPAWNED_EVENT_ID, silent, open, retried].map((ref) => citedBehavior(db, `Session ${ref}`, ref));
 
-  expect(readMemory(db, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at).entries.map((e) => e.case)).toEqual([
+  expect(readMemory(db, DECLARED, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at).entries.map((e) => e.case)).toEqual([
     {
       decisions: ["kept the note to three bullets", "kept the note to three bullets", "subagent reported notes.md word count as 62"],
       handoff: "## Outcome\nCreated notes.md.",
@@ -898,7 +911,7 @@ it("episode 行の無い同じ task の複数 session は、それぞれの窓�
 });
 
 const fixtureExemplar = (db: ReturnType<typeof openDb>, source_event_id: number, annotations: unknown[]) =>
-  recordExemplar(db, humanEntryInput(db, { workspace: "sandbox", path: "notes", title: `Case ${source_event_id}`, addressee: null, source_event_id, annotations }), "webui", at).entry_id;
+  recordExemplar(db, DECLARED, humanEntryInput(db, { workspace: "sandbox", path: "notes", title: `Case ${source_event_id}`, addressee: null, source_event_id, annotations }), "webui", at).entry_id;
 
 it("Exemplar の read は annotations(原文を除く)と、出所の decision entry / session から描いた case を返す(ADR 0153 決定3)", () => {
   const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
@@ -906,7 +919,7 @@ it("Exemplar の read は annotations(原文を除く)と、出所の decision e
   const fromSession = [{ anchor: { field: "handoff", quote: "Created notes.md" }, polarity: "imitate", text: "State the outcome first in the handoff." }];
   const ids = [fixtureExemplar(db, 6, [{ ...avoid, original: "3点では薄い" }]), fixtureExemplar(db, FIXTURE_SPAWNED_EVENT_ID, fromSession)];
 
-  const { entries } = readMemory(db, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at);
+  const { entries } = readMemory(db, DECLARED, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at);
   // 原文は worker に渡らない(ADR 0015)
   expect(entries[0]?.annotations).toEqual([avoid]);
   expect(entries).toMatchObject([
@@ -927,7 +940,7 @@ it("Exemplar の read は annotations(原文を除く)と、出所の decision e
 it("search_memory は Exemplar に注釈の text で当たる", () => {
   const db = seedFixtureBoard();
   const id = fixtureExemplar(db, 6, [{ anchor: "whole", polarity: "avoid", text: "Cover the tide cycle before the bullets." }]);
-  expect(searchMemory(db, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { query: "tide cycle" }, at).results.map((e) => e.id)).toEqual([id]);
+  expect(searchMemory(db, DECLARED, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { query: "tide cycle" }, at).results.map((e) => e.id)).toEqual([id]);
 });
 
 it("case preview は事例に選べる event id(decision entry / session)の描画を返し、他の event は domain error", () => {
@@ -941,9 +954,9 @@ it("pull は1回ごとに task 帰属の memory_pulled を残す —— verb・�
   const { db, task, reader, record } = board();
   const first = record({ path: "build", title: "Build uses tsc" });
   const second = record({ path: "build/tests", title: "Tests need Node 22" });
-  const browse = browseMemory(db, reader, { prefix: "build" }, at);
+  const browse = browseMemory(db, DECLARED, reader, { prefix: "build" }, at);
   // pull 自身は店を変えないので watermark を動かさない
-  const read = readMemory(db, reader, { ids: [second, 999] }, at);
+  const read = readMemory(db, DECLARED, reader, { ids: [second, 999] }, at);
 
   expect(getEvent(db, browse.event_id)).toMatchObject({
     task_id: task.id,
@@ -967,10 +980,10 @@ it("read は移された(path_moved)id を移動先の本文で返して request
   const { db, reader, record } = board();
   const once = record({ title: "moved once", text: "Once." });
   const twice = record({ title: "moved twice", text: "Twice." });
-  const copy = moveMemory(db, { entry_id: once, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
-  const tail = moveMemory(db, { entry_id: moveMemory(db, { entry_id: twice, scope: null, path: "a", mover: human }, "webui", at).entry_id, scope: "tidepool", path: "b", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: once, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: moveMemory(db, DECLARED, { entry_id: twice, scope: null, path: "a", mover: human }, "webui", at).entry_id, scope: "tidepool", path: "b", mover: human }, "webui", at).entry_id;
 
-  const read = readMemory(db, reader, { ids: [once, twice] }, at);
+  const read = readMemory(db, DECLARED, reader, { ids: [once, twice] }, at);
 
   expect(read.entries.map(({ id, text, requested_id }) => ({ id, text, requested_id }))).toEqual([
     { id: copy, text: "Once.", requested_id: once },
@@ -984,9 +997,9 @@ it("後継なしで無効化(capability)したあと人間が復元した id の
   const { db, reader, record } = board();
   const old = record({ title: "was wrong", text: "Restored." });
   invalidateMemoryEntry(db, { entry_id: old, reason: "capability" }, "human", "webui", at);
-  const copy = restoreMemoryEntry(db, { entry_id: old, restorer: human }, "webui", at).entry_id;
+  const copy = restoreMemoryEntry(db, DECLARED, { entry_id: old, restorer: human }, "webui", at).entry_id;
 
-  const read = readMemory(db, reader, { ids: [old] }, at);
+  const read = readMemory(db, DECLARED, reader, { ids: [old] }, at);
 
   expect(read.entries).toMatchObject([{ id: copy, requested_id: old, text: "Restored." }]);
   expect(read.dropped).toEqual([]);
@@ -995,26 +1008,26 @@ it("後継なしで無効化(capability)したあと人間が復元した id の
 it("複数の旧 id が同じ末尾に着くと entry は1件で、requested_id は最初に求めた id", () => {
   const { db, reader, record } = board();
   const first = record({ title: "moved twice", text: "Twice." });
-  const middle = moveMemory(db, { entry_id: first, scope: null, path: "a", mover: human }, "webui", at).entry_id;
-  const tail = moveMemory(db, { entry_id: middle, scope: "tidepool", path: "b", mover: human }, "webui", at).entry_id;
+  const middle = moveMemory(db, DECLARED, { entry_id: first, scope: null, path: "a", mover: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: middle, scope: "tidepool", path: "b", mover: human }, "webui", at).entry_id;
 
-  expect(readMemory(db, reader, { ids: [middle, first] }, at).entries.map(({ id, requested_id }) => ({ id, requested_id }))).toEqual([{ id: tail, requested_id: middle }]);
+  expect(readMemory(db, DECLARED, reader, { ids: [middle, first] }, at).entries.map(({ id, requested_id }) => ({ id, requested_id }))).toEqual([{ id: tail, requested_id: middle }]);
 });
 
 it("移動 → 復元 → 移動の鎖も末尾までたどり、復元の複製が畳まれていれば dropped に末尾の理由と後継を載せる", () => {
   const { db, reader, record } = board();
   const moved = record({ title: "moved then restored", text: "Chain." });
-  const wrong = moveMemory(db, { entry_id: moved, scope: "tidepool", path: "a", mover: human }, "webui", at).entry_id;
+  const wrong = moveMemory(db, DECLARED, { entry_id: moved, scope: "tidepool", path: "a", mover: human }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: wrong, reason: "capability" }, "human", "webui", at);
-  const restored = restoreMemoryEntry(db, { entry_id: wrong, restorer: human }, "webui", at).entry_id;
-  const tail = moveMemory(db, { entry_id: restored, scope: null, path: "b", mover: human }, "webui", at).entry_id;
+  const restored = restoreMemoryEntry(db, DECLARED, { entry_id: wrong, restorer: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: restored, scope: null, path: "b", mover: human }, "webui", at).entry_id;
   const folded = record({ title: "restored then folded", text: "Folded." });
   invalidateMemoryEntry(db, { entry_id: folded, reason: "environment" }, "human", "webui", at);
-  const copy = restoreMemoryEntry(db, { entry_id: folded, restorer: human }, "webui", at).entry_id;
+  const copy = restoreMemoryEntry(db, DECLARED, { entry_id: folded, restorer: human }, "webui", at).entry_id;
   const successor = record({ title: "successor", text: "New." });
   invalidateMemoryEntry(db, { entry_id: copy, reason: "superseded", successor_id: successor }, "human", "webui", at);
 
-  expect(readMemory(db, reader, { ids: [moved, folded] }, at)).toMatchObject({
+  expect(readMemory(db, DECLARED, reader, { ids: [moved, folded] }, at)).toMatchObject({
     entries: [{ id: tail, requested_id: moved, text: "Chain." }],
     dropped: [{ id: folded, reason: "superseded", successor }],
   });
@@ -1026,7 +1039,7 @@ it("superseded の id は本文を返さず、dropped に理由と見える後�
   const successor = record({ title: "new", text: "New." });
   invalidateMemoryEntry(db, { entry_id: old, reason: "superseded", successor_id: successor }, "human", "webui", at);
 
-  const read = readMemory(db, reader, { ids: [old] }, at);
+  const read = readMemory(db, DECLARED, reader, { ids: [old] }, at);
 
   expect(read.entries).toEqual([]);
   expect(read.dropped).toEqual([{ id: old, reason: "superseded", successor }]);
@@ -1038,24 +1051,24 @@ it.each(["capability", "environment", "requirement_change"] as const)("理由コ
   const old = record({ title: "stale", text: "Stale." });
   invalidateMemoryEntry(db, { entry_id: old, reason }, "human", "webui", at);
 
-  expect(readMemory(db, reader, { ids: [old] }, at)).toMatchObject({ entries: [], dropped: [{ id: old, reason, successor: null }] });
+  expect(readMemory(db, DECLARED, reader, { ids: [old] }, at)).toMatchObject({ entries: [], dropped: [{ id: old, reason, successor: null }] });
 });
 
 it("後継が読み手に見えない scope へ移された id は、本文を返さず dropped に path_moved・successor null で載る", () => {
   const { db, reader, record } = board();
   const old = record({ title: "moved away", text: "Away." });
-  moveMemory(db, { entry_id: old, scope: "sandbox", path: "notes", mover: human }, "webui", at);
+  moveMemory(db, DECLARED, { entry_id: old, scope: "sandbox", path: "notes", mover: human }, "webui", at);
 
-  expect(readMemory(db, reader, { ids: [old] }, at)).toMatchObject({ entries: [], dropped: [{ id: old, reason: "path_moved", successor: null }] });
+  expect(readMemory(db, DECLARED, reader, { ids: [old] }, at)).toMatchObject({ entries: [], dropped: [{ id: old, reason: "path_moved", successor: null }] });
 });
 
 it("盤面全体の Definition を移した後にその旧 path を workspace が定義しても、旧 id の read は移動先を requested_id つきで返す", () => {
   const { db, reader, define } = board();
   const old = define("build", "Board-wide build conventions.", null);
-  const copy = moveMemoryBranch(db, { scope: null, path: "build", to_scope: null, to_path: "staging", mover: human }, "webui", at).moved[0]!.successor_id;
+  const copy = moveMemoryBranch(db, DECLARED, { scope: null, path: "build", to_scope: null, to_path: "staging", mover: human }, "webui", at).moved[0]!.successor_id;
   define("build", "How this workspace is built.");
 
-  expect(readMemory(db, reader, { ids: [old] }, at)).toMatchObject({ entries: [{ id: copy, requested_id: old }], dropped: [] });
+  expect(readMemory(db, DECLARED, reader, { ids: [old] }, at)).toMatchObject({ entries: [{ id: copy, requested_id: old }], dropped: [] });
 });
 
 it("scope・宛先・candidate で見えない無効化済みの id と存在しない id は、結果の dropped にも event にも載らない", () => {
@@ -1065,6 +1078,7 @@ it("scope・宛先・candidate で見えない無効化済みの id と存在し
   const behavior = (addressee: string) =>
     createBehaviorCandidate(
       db,
+      DECLARED,
       { scope: "tidepool", path: "notes", title: `for ${addressee}`, text: "x", addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -1075,7 +1089,7 @@ it("scope・宛先・candidate で見えない無効化済みの id と存在し
   const candidate = behavior("deckhand");
   invalidateMemoryEntry(db, { entry_id: candidate, reason: "rejected" }, "human", "webui", at);
 
-  const read = readMemory(db, reader, { ids: [other, elsewhere, candidate, 999] }, at);
+  const read = readMemory(db, DECLARED, reader, { ids: [other, elsewhere, candidate, 999] }, at);
 
   expect(read).toMatchObject({ entries: [], dropped: [] });
   expect(getEvent(db, read.event_id)?.payload).toMatchObject({ dropped: [] });
@@ -1087,9 +1101,9 @@ it.each([
 ])("旧 id と移動先の id を同時に求めると(%s)、entry は移動先の1件で requested_id は付かない", (_, order) => {
   const { db, reader, record } = board();
   const old = record({ title: "both", text: "Both." });
-  const copy = moveMemory(db, { entry_id: old, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: old, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
 
-  const { entries, dropped } = readMemory(db, reader, { ids: order(old, copy) }, at);
+  const { entries, dropped } = readMemory(db, DECLARED, reader, { ids: order(old, copy) }, at);
 
   expect(entries.map(({ id, requested_id }) => ({ id, requested_id }))).toEqual([{ id: copy, requested_id: undefined }]);
   expect(dropped).toEqual([]);
@@ -1101,6 +1115,7 @@ it("search の memory_pulled は FTS の順位どおりの候補と、返さな�
   invalidateMemoryEntry(db, { entry_id: invalidated, reason: "capability" }, "human", "webui", at);
   const elsewhere = createBehaviorCandidate(
     db,
+    DECLARED,
     { scope: "tidepool", path: "notes", title: "tide for someone else", text: "tide tide tide", addressee: "someone-else", source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "board",
     at,
@@ -1109,7 +1124,7 @@ it("search の memory_pulled は FTS の順位どおりの候補と、返さな�
   // 長い title で 21 件が応答予算(40,000 バイト)を超える
   const pages = Array.from({ length: 21 }, (_, i) => record({ title: `tide ${i} ${"y".repeat(2_000)}`, text: `tide and ${"filler ".repeat(i + 1)}` }));
 
-  const search = searchMemory(db, reader, { query: "tide" }, at);
+  const search = searchMemory(db, DECLARED, reader, { query: "tide" }, at);
   const shown = pages.slice(0, search.results.length);
 
   expect(search.results.length).toBeLessThan(21);
@@ -1128,7 +1143,7 @@ it("search の memory_pulled は FTS の順位どおりの候補と、返さな�
       ...pages.slice(shown.length).map((id) => ({ id, dropped: "response_budget" })),
     ],
   });
-  const rest = searchMemory(db, reader, { next: search.next }, at);
+  const rest = searchMemory(db, DECLARED, reader, { next: search.next }, at);
   expect(rest.results.map((r) => r.id)).toEqual(pages.slice(shown.length));
   expect(rest).not.toHaveProperty("next");
   // 続きの呼び出しも1回の pull: input は最初の呼び出しの引数、returned_ids はその応答で返した id
@@ -1154,12 +1169,12 @@ it("browse の children と entries も応答予算で切られ、続き(next)�
   }
   const leaves = Array.from({ length: 25 }, (_, i) => record({ path: "wide", title: `leaf ${i} ${"y".repeat(2_000)}` }));
 
-  const first = browseMemory(db, reader, { prefix: "wide" }, at);
+  const first = browseMemory(db, DECLARED, reader, { prefix: "wide" }, at);
   expect(first.remaining).toBe(names.length + leaves.length - first.children.length - first.entries.length);
   expect(first.children.map((c) => c.name)).toEqual(names.slice(0, first.children.length));
 
   const responses = [first];
-  while (responses.at(-1)!.next) responses.push(browseMemory(db, reader, { next: responses.at(-1)!.next }, at));
+  while (responses.at(-1)!.next) responses.push(browseMemory(db, DECLARED, reader, { next: responses.at(-1)!.next }, at));
   expect(responses.flatMap((r) => r.children.map((c) => c.name))).toEqual(names);
   expect(responses.flatMap((r) => r.entries.map((e) => e.id))).toEqual(leaves);
   for (const r of responses) expect(getEvent(db, r.event_id)?.payload).toMatchObject({ input: { prefix: "wide" }, returned_ids: r.entries.map((e) => e.id) });
@@ -1172,8 +1187,8 @@ it("read_memory は予算を超える量を予算分ずつ id 順に返し、nex
   invalidateMemoryEntry(db, { entry_id: gone, reason: "capability" }, "human", "webui", at);
   const input = { ids: [gone, ...[...ids].reverse()] };
 
-  const responses = [readMemory(db, reader, input, at)];
-  while (responses.at(-1)!.next) responses.push(readMemory(db, reader, { next: responses.at(-1)!.next }, at));
+  const responses = [readMemory(db, DECLARED, reader, input, at)];
+  while (responses.at(-1)!.next) responses.push(readMemory(db, DECLARED, reader, { next: responses.at(-1)!.next }, at));
 
   expect(responses.length).toBeGreaterThan(1);
   expect(responses.flatMap((r) => r.entries.map((e) => e.id))).toEqual(ids);
@@ -1184,8 +1199,8 @@ it("read_memory は予算を超える量を予算分ずつ id 順に返し、nex
 
 /** 読取面の export で見た店の姿(版つきの approved 集合、INDEX、search の順位と候補)。 */
 function storeView(db: ReturnType<typeof openDb>, reader: { taskId: string; scope: string | null; agent: string }) {
-  const { event_id: _b, ...index } = browseMemory(db, reader, { prefix: "build" }, at);
-  const { event_id: search, ...results } = searchMemory(db, reader, { query: "派生 tsc" }, at);
+  const { event_id: _b, ...index } = browseMemory(db, DECLARED, reader, { prefix: "build" }, at);
+  const { event_id: search, ...results } = searchMemory(db, DECLARED, reader, { query: "派生 tsc" }, at);
   const { watermark: _w, ...candidates } = getEvent(db, search)!.payload as object as { watermark: number };
   return { approved: approvedMemoryEntries(db), index, results, candidates };
 }
@@ -1213,7 +1228,7 @@ it("rebuild はエントリ表と FTS を events から作り直し、無効化�
 
 it("原文 original の列を持つ旧い FTS の店は、open 後の照合が作り直して event を残し、以後は原文の語で当たらない(#1052)", () => {
   const { db, reader } = board();
-  const { entry_id } = recordKnowledge(db, humanEntryInput(db, toolchain), "webui", at);
+  const { entry_id } = recordKnowledge(db, DECLARED, humanEntryInput(db, toolchain), "webui", at);
 
   // setup のみ: original 列を索引していた版(cjk-bigram-5)の店を模す
   db.exec(`DROP TABLE memory_fts; CREATE VIRTUAL TABLE memory_fts USING fts5(text, title, path, original, tokenize = "unicode61 tokenchars '_-.'")`);
@@ -1222,8 +1237,8 @@ it("原文 original の列を持つ旧い FTS の店は、open 後の照合が�
   const eventId = ensureMemoryIndex(db, at);
 
   expect(getEvent(db, eventId!)).toMatchObject({ payload: { kind: "memory_index_rebuilt", preprocess_version: "cjk-bigram-10" } });
-  expect(searchMemory(db, reader, { query: "道具" }, at).results).toEqual([]);
-  expect(searchMemory(db, reader, { query: "Toolchain" }, at).results.map((r) => r.title)).toEqual(["Toolchain"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "道具" }, at).results).toEqual([]);
+  expect(searchMemory(db, DECLARED, reader, { query: "Toolchain" }, at).results.map((r) => r.title)).toEqual(["Toolchain"]);
 });
 
 it("店に刻まれた tokenizer id が今の版と違えば、open 後の照合が rebuild を走らせ event を残す —— 一致していれば何もしない", () => {
@@ -1237,7 +1252,7 @@ it("店に刻まれた tokenizer id が今の版と違えば、open 後の照合
   const eventId = ensureMemoryIndex(db, at);
 
   expect(getEvent(db, eventId!)).toMatchObject({ task_id: null, actor_id: "tidepool", origin: "board", payload: { kind: "memory_index_rebuilt" } });
-  expect(searchMemory(db, reader, { query: "派生" }, at).results.map((r) => r.title)).toEqual(["tsc"]);
+  expect(searchMemory(db, DECLARED, reader, { query: "派生" }, at).results.map((r) => r.title)).toEqual(["tsc"]);
   expect(ensureMemoryIndex(db, at)).toBeNull();
 });
 

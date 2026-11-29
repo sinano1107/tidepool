@@ -15,6 +15,7 @@ import {
   startFirstMetaReview,
 } from "../src/meta-review.js";
 import { listBoard, registerTask, type Task } from "../src/tasks.js";
+import { DECLARED } from "./declared.js";
 import { answerQuestionViaWebui, api, bootTidepool, failureQuestion, HUMAN_WEBUI, managementMcpClient, settleReview, type Tidepool, writerTask } from "./harness.js";
 
 /** 主題の初回の meta-review(ADR 0300)のドメイン層: 初回は周期では立たず、人間が扉で起こす。以後は周期。 */
@@ -30,7 +31,7 @@ function editRow(db: Db, now: Date, origin: "webui" | "mcp", questionId?: string
 /** 主題の材料を1つ(memory は worker の Knowledge、routing は人間の行の編集)。 */
 function material(db: Db, subject: MetaReviewSubject, now = at) {
   if (subject === "memory") {
-    recordKnowledge(db, { scope: null, path: "build", title: "Use Node 22", text: "Use Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", now);
+    recordKnowledge(db, DECLARED, { scope: null, path: "build", title: "Use Node 22", text: "Use Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", now);
   } else {
     editRow(db, now, "mcp");
   }
@@ -65,9 +66,9 @@ it.each(["memory", "routing"] as const)("扉で起こした初回の %s meta-rev
 
 it("扉で起こした初回の窓は盤面の始まりから自身の登録までで、窓と材料の節の読み口がそのまま読む", () => {
   const db = openDb(":memory:");
-  const before = recordKnowledge(db, { scope: null, path: "build", title: "Before", text: "Before.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const before = recordKnowledge(db, DECLARED, { scope: null, path: "build", title: "Before", text: "Before.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   const first = startFirstMetaReview(db, "memory", "webui", at);
-  recordKnowledge(db, { scope: null, path: "build", title: "After", text: "After.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
+  recordKnowledge(db, DECLARED, { scope: null, path: "build", title: "After", text: "After.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
   const [registered] = registrations(db, "memory");
 
   expect(metaReviewWindow(db, first.id)).toEqual({ after: 0, upTo: registered!.payload.material_watermark });
@@ -79,8 +80,8 @@ it("材料の件数は材料の event の読みと同じ集合を数える —�
   const db = openDb(":memory:");
   const metaReview = { activity: "meta_review" as const, name: "fugu" };
   material(db, "memory");
-  const stale = recordKnowledge(db, { scope: null, path: "build", title: "Old", text: "Old.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
-  defineMemoryByMetaReview(db, { scope: null, path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db));
+  const stale = recordKnowledge(db, DECLARED, { scope: null, path: "build", title: "Old", text: "Old.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  defineMemoryByMetaReview(db, DECLARED, { scope: null, path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db));
   invalidateMemoryByMetaReview(db, { entry_id: stale, reason: "environment" }, "fugu", "worker", at, writerTask(db));
   material(db, "routing");
   editRow(db, at, "webui", "question-1");
@@ -125,7 +126,7 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const knowledgeOn = (tp: Tidepool) =>
-  recordKnowledge(tp.db, { scope: null, path: "build", title: "Use Node 22", text: "Use Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", tp.clock.now());
+  recordKnowledge(tp.db, tp.declarations, { scope: null, path: "build", title: "Use Node 22", text: "Use Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", tp.clock.now());
 
 it("WebUI の面: GET が主題ごとの初回の状態を返し、扉の POST で盤面名義の meta-review が立ち(人間は編集できない)、登録の経路は webui —— 門に当たれば 400 で門を名指す", async () => {
   t = await bootTidepool();

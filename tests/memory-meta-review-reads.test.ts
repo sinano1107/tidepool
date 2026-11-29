@@ -30,6 +30,7 @@ import {
 } from "../src/memory.js";
 import { entriesReadBefore, entriesSeenBefore, projectEpisode } from "../src/precedent.js";
 import { getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
+import { DECLARED } from "./declared.js";
 import { answerQuestionViaWebui, attributedObjection, bundledObjection, episodeOfDecision, HUMAN_WEBUI, toolCall, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
@@ -45,6 +46,7 @@ function board() {
   const behavior = (fields: { title: string; scope?: string | null; addressee?: string | null; source?: number; path?: string }) =>
     createBehaviorCandidate(
       db,
+      DECLARED,
       {
         scope: fields.scope ?? null,
         path: fields.path ?? "habits",
@@ -58,8 +60,8 @@ function board() {
       at,
     ).entry_id;
   const knowledge = (scope: string | null, path: string) =>
-    recordKnowledge(db, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
-  const define = (scope: string | null, path: string) => defineMemoryBranch(db, { scope, path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+    recordKnowledge(db, DECLARED, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const define = (scope: string | null, path: string) => defineMemoryBranch(db, DECLARED, { scope, path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   return { db, task, decision, reader, behavior, knowledge, define };
 }
 
@@ -76,7 +78,7 @@ it("list_memory_candidates は candidate を cause・author・出所つきで返
   const stale = behavior({ title: "Long notes" });
   const replaced = behavior({ title: "Medium notes" });
   const successor = behavior({ title: "Notes are medium" });
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: successor, replaces: [] }, "question-1", "webui", at);
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: successor, replaces: [] }, "question-1", "webui", at);
   invalidateMemoryEntry(db, { entry_id: stale, reason: "requirement_change" }, "human", "webui", at);
   invalidateMemoryEntry(db, { entry_id: replaced, reason: "superseded", successor_id: successor }, "human", "webui", at);
 
@@ -114,8 +116,8 @@ it("list_memory_candidates の無効化済みは、修正つきで承認され�
   const { db, reader, behavior } = board();
   const amended = behavior({ title: "Short notes", addressee: "deckhand" });
   const plain = behavior({ title: "Long notes" });
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: amended, replaces: [] }, "question-1", "webui", at, { text: "Keep notes to one line." });
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: plain, replaces: [] }, "question-2", "webui", at);
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: amended, replaces: [] }, "question-1", "webui", at, { text: "Keep notes to one line." });
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: plain, replaces: [] }, "question-2", "webui", at);
 
   const { entries } = pullMemoryList(db, reader, "list_memory_candidates", { include_invalidated: true }, at);
   expect(entries).toEqual([
@@ -140,7 +142,7 @@ it("list_memory_candidates は kind で絞れる —— exemplar なら Exemplar
   const drafted = behavior({ title: "Short notes", source: attributed });
   const annotations = [{ anchor: "whole", polarity: "imitate", text: "Keep it this short." }];
   const text = { scope: null, path: "habits", title: "Short notes", addressee: null, kind: "exemplar" as const, annotations };
-  const { question_id } = proposeMemoryChange(db, task.id, { op: "consolidate", text, replaces: [drafted], based_on_decision: decision, rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, DECLARED, task.id, { op: "consolidate", text, replaces: [drafted], based_on_decision: decision, rationale: "r" }, "auditor", at);
   const exemplar = (getTask(db, question_id)!.question_proposal as { candidate_id: number }).candidate_id;
 
   const ids = (kind: "behavior" | "exemplar") => pullMemoryList(db, reader, "list_memory_candidates", { kind }, at).entries.map((e) => e.id);
@@ -151,12 +153,12 @@ it("list_memory_candidates は kind で絞れる —— exemplar なら Exemplar
 /** 提案 question を立て、回答(question_answered)と適用を人間の扉と同じ順で書く。 */
 function proposals() {
   const { db, task, decision, reader, behavior, knowledge } = board();
-  const propose = (input: Parameters<typeof proposeMemoryChange>[2]) => proposeMemoryChange(db, task.id, input, "auditor", at).question_id;
+  const propose = (input: Parameters<typeof proposeMemoryChange>[3]) => proposeMemoryChange(db, DECLARED, task.id, input, "auditor", at).question_id;
   const answer = (questionId: string, option: "approve" | "reject", rest: { comment?: string; amendment?: MemoryAmendment } = {}) => {
     const question = getTask(db, questionId)!;
     answerQuestionViaWebui(db, question, [option], at, { comment: rest.comment, amendment: rest.amendment });
     const proposal = question.question_proposal as MemoryProposal;
-    if (option === "approve") approveMemoryProposal(db, proposal, questionId, "webui", at, rest.amendment);
+    if (option === "approve") approveMemoryProposal(db, DECLARED, proposal, questionId, "webui", at, rest.amendment);
     else rejectMemoryProposal(db, proposal, questionId, "webui", at);
   };
   return { db, task, decision, reader, behavior, knowledge, propose, answer };
@@ -174,7 +176,7 @@ it("list_memory_proposals は過去の memory 提案を approve・修正つき a
   const kept = propose({ op: "invalidate", target_id: approved!, reason: "environment", rationale: "r" });
   answer(kept, "reject", { comment: "The CI still squashes." });
   // 既にある後継の consolidate の replaces は approved だけ(ADR 0161 決定5)—— question を立てずに承認して提案の一覧に足さない
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id: replaced!, replaces: [] }, "question-replaced", "webui", at);
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id: replaced!, replaces: [] }, "question-replaced", "webui", at);
   const merged = propose({ op: "consolidate", successor_id: approved!, replaces: [replaced!], rationale: "r" });
   answer(merged, "approve");
   const settled = propose({ op: "approve", candidate_id: stale!, rationale: "r" });
@@ -198,7 +200,7 @@ it("list_memory_proposals は pin した entry が移された提案の行に本
   const { db, reader, behavior, propose } = proposals();
   const moved = behavior({ title: "Short notes" });
   const deferred = propose({ op: "approve", candidate_id: moved, rationale: "r" });
-  const copy = moveMemory(db, { entry_id: moved, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: moved, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
   answerQuestionViaWebui(db, getTask(db, deferred)!, ["defer"], at, { comment: "Not yet." });
 
   const pulled = pullMemoryProposals(db, reader, {}, at);
@@ -214,7 +216,7 @@ it("list_memory_proposals は移された replaces も relocated に載せるが
   const { db, reader, behavior, propose } = proposals();
   const [kept, replaced] = ["Short notes", "Brief notes"].map((title) => behavior({ title }));
   const deferred = propose({ op: "consolidate", candidate_id: kept!, replaces: [replaced!], rationale: "r" });
-  const copy = moveMemory(db, { entry_id: replaced!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: replaced!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
   answerQuestionViaWebui(db, getTask(db, deferred)!, ["defer"], at, { comment: "Not yet." });
 
   const pulled = pullMemoryProposals(db, reader, {}, at);
@@ -228,10 +230,10 @@ it("却下で落ちた candidate を人間が復元すると、list_memory_propo
   const [rejected, dropped] = ["Loud notes", "Old notes"].map((title) => behavior({ title }));
   const refused = propose({ op: "approve", candidate_id: rejected!, rationale: "r" });
   answer(refused, "reject", { comment: "Notes are not about volume." });
-  const copy = restoreMemoryEntry(db, { entry_id: rejected!, restorer: human }, "webui", at).entry_id;
+  const copy = restoreMemoryEntry(db, DECLARED, { entry_id: rejected!, restorer: human }, "webui", at).entry_id;
   const deferred = propose({ op: "approve", candidate_id: dropped!, rationale: "r" });
   answerQuestionViaWebui(db, getTask(db, deferred)!, ["defer"], at, { comment: "Not yet." });
-  const tail = moveMemory(db, { entry_id: dropped!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: dropped!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: tail, reason: "environment" }, "human", "webui", at);
 
   const pulled = pullMemoryProposals(db, reader, {}, at);
@@ -247,10 +249,10 @@ it("却下で落ちた candidate を人間が復元すると、list_memory_propo
 it("propose_memory_change に移された id・落ちた後に復元された id を渡すと、拒否は本文の今の居場所の id を名指し、そこも落ちていればその理由を添える(ADR 0222 決定5)", () => {
   const { db, behavior, propose } = proposals();
   const [moved, restored, dropped] = ["Short notes", "Loud notes", "Old notes"].map((title) => behavior({ title }));
-  const copy = moveMemory(db, { entry_id: moved!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: moved!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: restored!, reason: "rejected" }, "human", "webui", at);
-  const restoredCopy = restoreMemoryEntry(db, { entry_id: restored!, restorer: human }, "webui", at).entry_id;
-  const tail = moveMemory(db, { entry_id: dropped!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const restoredCopy = restoreMemoryEntry(db, DECLARED, { entry_id: restored!, restorer: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: dropped!, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: tail, reason: "environment" }, "human", "webui", at);
   const approving = (candidate_id: number) => () => propose({ op: "approve", candidate_id, rationale: "r" });
 
@@ -279,12 +281,13 @@ it("無効化済みのエントリは書き手の印 invalidated_by を持つ �
 function humanOriginals({ db, decision }: ReturnType<typeof board>) {
   const behavior = recordBehavior(
     db,
+    DECLARED,
     humanEntryInput(db, { workspace: "tidepool", path: "habits", title: "Pin Node", text: "Pin Node 22.", addressee: "deckhand", original_title: "Node を固定", original_text: "Node 22 に固定する" }),
     "webui",
     at,
   ).entry_id;
   const annotations = [{ anchor: { field: "decision", quote: "short" }, polarity: "imitate", text: "Keep the note short.", original: "メモは短く" }];
-  const exemplar = recordExemplar(db, humanEntryInput(db, { workspace: null, path: "habits", title: "Short note", addressee: null, source_event_id: decision, annotations }), "webui", at).entry_id;
+  const exemplar = recordExemplar(db, DECLARED, humanEntryInput(db, { workspace: null, path: "habits", title: "Short note", addressee: null, source_event_id: decision, annotations }), "webui", at).entry_id;
   return { behavior, exemplar };
 }
 
@@ -343,7 +346,7 @@ it("read_memory_entries と list_memory_proposals も応答予算で切り、nex
   const { db, task, reader, behavior } = board();
   const ids = Array.from({ length: 20 }, (_, i) => behavior({ title: `tide ${i} ${"y".repeat(2_000)}` }));
   const proposed = ids.map((candidate_id) => {
-    const { question_id } = proposeMemoryChange(db, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
+    const { question_id } = proposeMemoryChange(db, DECLARED, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
     answerQuestionViaWebui(db, getTask(db, question_id)!, ["reject"], at, { comment: "c".repeat(2_000) });
     return question_id;
   });
@@ -393,7 +396,7 @@ it("枝の一覧は approved・未無効化のエントリ(宛先つきも)の p
   knowledge(null, "a/b");
   behavior({ title: "Short notes", scope: "tidepool", path: "pending" });
   invalidateMemoryEntry(db, { entry_id: knowledge("tidepool", "gone"), reason: "environment" }, "human", "webui", at);
-  recordBehavior(db, humanEntryInput(db, { workspace: "charts", path: "addressed", title: "Pin Node", text: "Pin Node 22.", addressee: "deckhand" }), "webui", at);
+  recordBehavior(db, DECLARED, humanEntryInput(db, { workspace: "charts", path: "addressed", title: "Pin Node", text: "Pin Node 22.", addressee: "deckhand" }), "webui", at);
 
   expect(withScopeSets(listMemoryBranches(db))).toEqual([
     { path: "a", definitions: [], scopes: new Set(["tidepool", "charts", null]) },
@@ -425,7 +428,7 @@ it("枝の一覧の行はその path の Definition をすべて並べ(同じ pa
 it("meta-review の枝の一覧は memory_pulled を残して返した id = 行の Definition の id とし、Definition の原文 original を運ばない(#1209)", () => {
   const { db, reader, knowledge, define } = board();
   knowledge("tidepool", "build/tests");
-  const human = defineMemoryBranch(db, humanEntryInput(db, { workspace: "tidepool", path: "tools", text: "Tools.", original_text: "道具" }), "webui", at).entry_id;
+  const human = defineMemoryBranch(db, DECLARED, humanEntryInput(db, { workspace: "tidepool", path: "tools", text: "Tools.", original_text: "道具" }), "webui", at).entry_id;
   const whole = define(null, "docs");
 
   const pulled = pullMemoryBranches(db, reader, {}, at);
@@ -444,7 +447,7 @@ it("meta-review の枝の一覧も応答予算で切り、next を追うと木�
   expect(one).not.toHaveProperty("remaining");
   expect(getEvent(db, one.event_id)!.payload).toMatchObject({ returned_ids: [small] });
 
-  const ids = Array.from({ length: 60 }, (_, i) => defineMemoryBranch(db, { scope: null, path: `tide/b${String(i).padStart(2, "0")}`, text: "y".repeat(1_000), author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id);
+  const ids = Array.from({ length: 60 }, (_, i) => defineMemoryBranch(db, DECLARED, { scope: null, path: `tide/b${String(i).padStart(2, "0")}`, text: "y".repeat(1_000), author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id);
   const responses = [pullMemoryBranches(db, reader, {}, at)];
   while (responses.at(-1)!.next) responses.push(pullMemoryBranches(db, reader, { next: responses.at(-1)!.next }, at));
 
@@ -539,7 +542,7 @@ it("主題の無い読み手(Interview の root)の list_precedents は両主題
 });
 
 const approve = (db: ReturnType<typeof openDb>, candidate_id: number) =>
-  approveMemoryProposal(db, { kind: "memory", op: "approve", candidate_id, replaces: [] }, "question-1", "webui", at);
+  approveMemoryProposal(db, DECLARED, { kind: "memory", op: "approve", candidate_id, replaces: [] }, "question-1", "webui", at);
 
 /** setup のみ: board の decision への異議の帰責 event(RCA 起草の出所)。 */
 const attribution = ({ db, task, decision }: Pick<ReturnType<typeof board>, "db" | "task" | "decision">, comment?: string) =>
@@ -563,6 +566,7 @@ it("read_memory_entries は別の workspace のエントリ・別の agent 宛�
   const candidate = behavior({ title: "Still a candidate" });
   const cited = recordKnowledge(
     db,
+    DECLARED,
     { scope: null, path: "habits", title: "Short notes", text: "Notes are short.", source: { event_id: attributed }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     at,
@@ -583,7 +587,7 @@ it("read_memory_entries の approved の Behavior と Exemplar の case は、�
   approve(db, drafted);
   const { exemplar } = humanOriginals(b);
 
-  const worker = readMemory(db, { taskId: task.id, scope: null, agent: "auditor" }, { ids: [drafted, exemplar] }, at).entries.map((e) => e.case);
+  const worker = readMemory(db, DECLARED, { taskId: task.id, scope: null, agent: "auditor" }, { ids: [drafted, exemplar] }, at).entries.map((e) => e.case);
   expect(worker).toEqual([expect.objectContaining({ decision: "kept the note short" }), expect.objectContaining({ decision: "kept the note short" })]);
   expect(readMemoryEntries(db, reader, { ids: [drafted, exemplar] }, at).entries.map((e) => e.case)).toEqual(worker);
 });
@@ -593,7 +597,7 @@ it("出所が帰責 event の Behavior candidate(worker の read_memory では�
   const { db, task, reader, behavior } = b;
   const candidate = behavior({ title: "Short notes", source: attribution(b, "say why it is short") });
 
-  expect(readMemory(db, { taskId: task.id, scope: null, agent: "auditor" }, { ids: [candidate] }, at).entries).toEqual([]);
+  expect(readMemory(db, DECLARED, { taskId: task.id, scope: null, agent: "auditor" }, { ids: [candidate] }, at).entries).toEqual([]);
   expect(readMemoryEntries(db, reader, { ids: [candidate] }, at).entries[0]!.case).toMatchObject({ decision: "kept the note short", steering: ["say why it is short"] });
 });
 
@@ -601,9 +605,9 @@ it("read_memory_entries は path_moved の id に鎖の末尾の行を requested
   const { db, reader, knowledge } = board();
   const once = knowledge("tidepool", "notes");
   const twice = knowledge("tidepool", "tools");
-  const copy = moveMemory(db, { entry_id: once, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
-  const middle = moveMemory(db, { entry_id: twice, scope: "tidepool", path: "a", mover: human }, "webui", at).entry_id;
-  const tail = moveMemory(db, { entry_id: middle, scope: null, path: "b", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: once, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const middle = moveMemory(db, DECLARED, { entry_id: twice, scope: "tidepool", path: "a", mover: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: middle, scope: null, path: "b", mover: human }, "webui", at).entry_id;
 
   const read = readMemoryEntries(db, reader, { ids: [once, twice] }, at);
 
@@ -620,9 +624,9 @@ it("read_memory_entries は理由コードで無効化したあと復元した i
   const { db, reader, knowledge } = board();
   const old = knowledge("tidepool", "notes");
   invalidateMemoryEntry(db, { entry_id: old, reason: "capability" }, "human", "webui", at);
-  const copy = restoreMemoryEntry(db, { entry_id: old, restorer: human }, "webui", at).entry_id;
+  const copy = restoreMemoryEntry(db, DECLARED, { entry_id: old, restorer: human }, "webui", at).entry_id;
   const moved = knowledge("tidepool", "tools");
-  const tail = moveMemory(db, { entry_id: moved, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: moved, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: tail, reason: "environment" }, "human", "webui", at);
 
   expect(readMemoryEntries(db, reader, { ids: [old, moved] }, at).entries).toMatchObject([
@@ -651,7 +655,7 @@ it("read_memory_entries は superseded と理由コードで無効化された i
 it("read_memory_entries に旧 id とそれが着く先の id を同時に求めると、行は1件で requested_id は付かない", () => {
   const { db, reader, knowledge } = board();
   const old = knowledge("tidepool", "notes");
-  const tail = moveMemory(db, { entry_id: old, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
+  const tail = moveMemory(db, DECLARED, { entry_id: old, scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
 
   expect(readMemoryEntries(db, reader, { ids: [old, tail] }, at).entries.map(({ id, requested_id }) => ({ id, requested_id }))).toEqual([{ id: tail, requested_id: undefined }]);
 });
@@ -779,7 +783,7 @@ it("search_memory_entries は後継なしで落とされたエントリ(capabili
   const successor = knowledge("tidepool", "tide/kept");
   invalidateMemoryEntry(db, { entry_id: replaced, reason: "superseded", successor_id: successor }, "human", "webui", at);
   const moved = knowledge("tidepool", "tide/moved");
-  const copy = moveMemory(db, { entry_id: moved, scope: null, path: "tide/copied", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: moved, scope: null, path: "tide/copied", mover: human }, "webui", at).entry_id;
 
   const { results } = searchMemoryEntries(db, reader, { query: "tide" }, at);
 
@@ -795,7 +799,7 @@ it("search_memory_entries は後継なしで落とされたエントリ(capabili
 
 /** setup のみ: title と text を指定した Knowledge。 */
 const fact = (db: ReturnType<typeof openDb>, scope: string | null, title: string, text: string) =>
-  recordKnowledge(db, { scope, path: "build", title, text, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  recordKnowledge(db, DECLARED, { scope, path: "build", title, text, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
 
 it("言い換えのエントリの like は元のエントリを返す —— 同じ語の組を worker の search_memory(AND)で引くと元のエントリには当たらない(#1226 の実測)", () => {
   const { db, task, reader } = board();
@@ -803,7 +807,7 @@ it("言い換えのエントリの like は元のエントリを返す —— �
   const paraphrase = fact(db, "tidepool", "Node version for the test suite", "The test suite must run under Node 22.");
   const terms = "Node version for the test suite\nThe test suite must run under Node 22.";
 
-  expect(searchMemory(db, { taskId: task.id, scope: "tidepool", agent: "deckhand" }, { query: terms }, at).results.map((r) => r.id)).not.toContain(original);
+  expect(searchMemory(db, DECLARED, { taskId: task.id, scope: "tidepool", agent: "deckhand" }, { query: terms }, at).results.map((r) => r.id)).not.toContain(original);
   expect(searchMemoryEntries(db, reader, { like: paraphrase }, at).results.map((r) => r.id)).toEqual([original]);
 });
 
@@ -811,10 +815,10 @@ it("like の結果にそのエントリ自身も、本文が同じ鎖(path_moved
   const { db, reader } = board();
   const other = fact(db, "tidepool", "Tide tables", "Tide tables come from the harbor office.");
   const moved = fact(db, "tidepool", "Tide charts", "Tide charts come from the harbor office.");
-  const copy = moveMemory(db, { entry_id: moved, scope: null, path: "charts", mover: human }, "webui", at).entry_id;
+  const copy = moveMemory(db, DECLARED, { entry_id: moved, scope: null, path: "charts", mover: human }, "webui", at).entry_id;
   const dropped = fact(db, "tidepool", "Tide clocks", "Tide clocks come from the harbor office.");
   invalidateMemoryEntry(db, { entry_id: dropped, reason: "capability" }, "human", "webui", at);
-  const restored = restoreMemoryEntry(db, { entry_id: dropped, restorer: human }, "webui", at).entry_id;
+  const restored = restoreMemoryEntry(db, DECLARED, { entry_id: dropped, restorer: human }, "webui", at).entry_id;
   const ids = (like: number) => searchMemoryEntries(db, reader, { like }, at).results.map((r) => r.id);
 
   expect(new Set(ids(moved))).toEqual(new Set([other, dropped, restored]));

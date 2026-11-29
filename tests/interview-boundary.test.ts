@@ -77,6 +77,8 @@ const pose = async (rootId: string) => (await poseThroughAudit(t, rootId, POSE))
 
 /** 既定 agent(scripted worker の id)を anthropic の advisor つき entry 1つで持つ盤面。上限は fable、学習器は既定で昇格済み。 */
 let workspacePath: string;
+/** boot の既定の workspace —— adapter が注入に渡す宣言(ADR 0435 決定1)。 */
+let bootedWorkspace: WorkspaceConfig;
 /** 既定 agent の定義。テストが entry を差し替えて、登録の後に走れなくなった盤面を作れる。 */
 let definition: { provider: Array<{ name: string; advisor: boolean }>; tier: undefined };
 async function boot({
@@ -88,6 +90,7 @@ async function boot({
 }: { promoted?: boolean; watchdog?: WatchdogConfig; workspace?: WorkspaceConfig; resolveWorkspace?: BootOptions["resolveWorkspace"]; workspaceAdmin?: BootOptions["workspaceAdmin"] } = {}): Promise<Tidepool> {
   workspace ??= await makeWorkspace("reef");
   workspacePath = workspace.path;
+  bootedWorkspace = workspace;
   definition = { provider: [{ name: "anthropic", advisor: true }], tier: undefined };
   const board: Tidepool = await bootTidepool({
     workspace,
@@ -1525,7 +1528,8 @@ async function answerReaderQuestion(reader: string, answers: string[], comment?:
  *  `production` は同じ盤面に Register API で登録した本番の親なし work の tools/list。 */
 async function lastExaminee() {
   // 時限は見ない watchdog: 報告なき exit を failure question にする口だけを使う(ADR 0145)
-  t = await boot({ watchdog: { timeLimits: {}, grace: HOUR } });
+  // reef は repo を宣言する —— 宣言の無い workspace の記憶はどの読み手にも出ないので、記憶の目印が出ないことの照合が空になる(ADR 0435 決定1)
+  t = await boot({ watchdog: { timeLimits: {}, grace: HOUR }, workspace: (await makeRemoteBackedWorkspace("reef")).workspace });
   const root = (
     await api(t.baseUrl, "POST", "/api/tasks", {
       type: "interview",
@@ -1595,8 +1599,8 @@ async function lastExaminee() {
     ];
     const spawn = t.worker.started.map((task) => task.id).lastIndexOf(reader);
     const spawned = t.worker.started[spawn]!;
-    expect(spawned.workspace).not.toBeNull();
-    const injection = buildMemoryInjection(t.db, spawned, spawned.workspace, t.worker.id, t.worker.startedQueries[spawn]).section;
+    expect(spawned.workspace).toBe(bootedWorkspace.name);
+    const injection = buildMemoryInjection(t.db, spawned, bootedWorkspace, t.worker.id, t.worker.startedQueries[spawn]).section;
     const work = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
     const productionClient = await mcpClient(t.mcpBaseUrl, work.id);
     let production: Awaited<ReturnType<typeof productionClient.listTools>>["tools"];
