@@ -41,7 +41,7 @@ function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resol
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
   });
   onTestFinished(() => scheduler.stop());
-  return { scheduler, worker };
+  return { scheduler, worker, slot };
 }
 
 const openQuestions = (db: Db, task: Task) => listChildren(db, task.id).filter(({ type, status }) => type === "question" && status === "todo");
@@ -373,6 +373,33 @@ it.each(["entrance", "origin read"] as const)("分解元の issue が別の work
   // the origin's issue read stops it before pickupTask, not the preparation's floor
   expect(pickups()).toBe(pickedBefore);
   expectRepoFailure(db, task, old.repo!, moved.repo!, worker);
+});
+
+// ADR 0430 決定2・3 / #3885 の実測(#3922): 分解元の issue の workspace だけを別の repo へ宣言し直しても、再 pickup は新しい repo の
+// 同じ番号を読まず、分解元の issue を「読めない」で渡して走る
+it("分解元の issue の workspace だけを別の repo へ宣言し直すと、根の再 pickup は分解元の issue を読まずに unreadable で渡して走る", async () => {
+  const { db, clock } = await openBoard();
+  const { workspace: old } = await makeRemoteBackedWorkspace("cross-lagoon-moved-old");
+  const { workspace: lagoon } = await makeRemoteBackedWorkspace("cross-lagoon-moved-lagoon");
+  const { workspace: elsewhere } = await makeRemoteBackedWorkspace("cross-lagoon-moved-elsewhere");
+  const reef = await registeredReef(old);
+  setWorkspaceEntry(reef.registryDir, "lagoon", "path", lagoon.path);
+  setWorkspaceEntry(reef.registryDir, "lagoon", "repo", lagoon.repo!);
+  const origin = registerTask(db, { type: "work", workspace: "lagoon", github_issue_number: 49, assignee: HUMAN_ACTOR_ID, issue_repo: issueRepoOf(lagoon) }, clock.now(), ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 50, parent_id: origin.id, decompose_reason: "the reef side of the work", issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
+  await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
+  setWorkspaceEntry(reef.registryDir, "lagoon", "repo", elsewhere.repo!);
+  const github = new FakeGitHubClient();
+  github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "not the origin's work", comments: [] });
+  github.scriptIssue(50, { title: "own issue", body: "the reef work", comments: [] });
+  const { scheduler, worker, slot } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, { github });
+
+  await scheduler.rerunPoll();
+
+  expect(worker.started.map(({ id }) => id)).toEqual([task.id]);
+  expect(github.issueFetches).toEqual([{ path: old.path, number: 50 }]);
+  expect(slot.parentBriefing?.issue).toEqual({ number: 49, state: "unreadable", repo: issueRepoOf(lagoon) });
+  expect(openQuestions(db, task)).toEqual([]);
 });
 
 it.each(["broken", "intact"] as const)("root 配下の監査 review は比べられ、読む面接室が %s なら、壊れた面接室の止まりが食い違いより先に立つ (ADR 0419 決定1、#3922)", async (roomIs) => {

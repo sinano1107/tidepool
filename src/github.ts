@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DomainError } from "./domain-error.js";
 import { assertGhVersion, GH_CLI_VERSION, GhVersionError } from "./gh-cli-version.js";
-import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
+import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -440,9 +440,13 @@ export class GhCliClient implements GitHubClient {
    *  (決定4)。上限超過は untyped の一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は
    *  `stderr` を持ったまま投げ直す(not-found の判定が読む)。 */
   private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef): Promise<string> {
-    if (workspace && workspaceNetworkDestination(workspace)?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
-    // ADR 0430 決定2: the recorded repo is compared here too, so a re-registration before or during the token's await is refused
-    if (issue && issue.issueRepo !== repo) throw new IssueRepoMismatchError(issue.number, issue.issueRepo, repo, issue.workspace.name);
+    const destination = workspace && workspaceNetworkDestination(workspace);
+    // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
+    // token's await is the issue's own refusal, not a changed destination
+    if (issue && destination?.key !== issue.issueRepo) {
+      throw new IssueRepoMismatchError(issue.number, issue.issueRepo, destination ? comparedRepo(destination) : null, issue.workspace.name);
+    }
+    if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
     return execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs }).then(
       ({ stdout }) => stdout,

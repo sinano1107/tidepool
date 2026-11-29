@@ -532,7 +532,7 @@ it("token を待つ間に名前が別の repo で登録し直されると、記�
     return issuedToken("installation-token");
   });
 
-  await expect(ghClient(auth).getIssue(ref)).rejects.toThrow();
+  await expect(ghClient(auth).getIssue(ref)).rejects.toBeInstanceOf(IssueRepoMismatchError);
   await expect(readFile(logPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
 

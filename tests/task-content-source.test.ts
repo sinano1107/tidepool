@@ -91,3 +91,16 @@ it("contentSourceFor は issue参照タスクでも workspace が解決できな
     completion_criteria: "#49",
   });
 });
+
+// ADR 0430 決定2: 記録の repo が今の宣言と食い違えば読まない —— PR の title の読みはプレースホルダーに落ちる
+it("contentSourceFor は issue参照タスクの記録が今の宣言と食い違えば GitHub を読まずプレースホルダーに落ちる", async () => {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/old" }, new Date(0), ...HUMAN_WEBUI);
+  const github = new FakeGitHubClient();
+  github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "b", comments: [] });
+
+  const source = contentSourceFor(db, task, github, () => ({ name: "tidepool", path: "/repo", repo: "acme/tidepool" }));
+
+  await expect(source.expand()).resolves.toEqual({ title: "#49", purpose: "#49", completion_criteria: "#49" });
+  expect(github.issueFetches).toEqual([]);
+});
