@@ -48,7 +48,7 @@ import type {
   RepoSlug,
 } from "../src/github.js";
 import { IssueGoneError } from "../src/github.js";
-import { comparedRepo, HEAD_REPO_REMOTE, landingHeadRepo, leaseCheckedPushArgs, networkDestination, remoteTrackingRef, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
+import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
@@ -570,15 +570,17 @@ export class FakeGitHubClient implements GitHubClient {
     return { url: `https://github.com/example/repo/pull/${number}`, number };
   }
 
-  /** 実際に出元 repo へ push し、写しを書く。盤面が書き込みを基準に畳んだかを測る(ADR 0243 / ADR 0395 決定1)。 */
+  /** 実際に出元 repo へ push し、本物と同じ記録(ADR 0422 決定2)を書く。盤面が書き込みを基準に畳んだかを測る(ADR 0243 / ADR 0395 決定1)。 */
   async preparePush({ workspace, branch, expected }: PreparePushInput): Promise<(sha: string) => void> {
     return (sha) => {
       const cwd = workspace.path;
-      // 本物と同じ lease と祖先の確かめを通る(ADR 0376 Status 追記、#3605)—— 写しを持てば、テストは写しを検査する。撃たなかった push は数えない
-      const args = leaseCheckedPushArgs(cwd, landingHeadRepo(workspace).url, [[branch, sha, expected]]);
+      const head = landingHeadRepo(workspace);
+      const record = headRepoRecordRef(headRepoId(workspace, head), branch);
+      // 本物と同じ lease と祖先の確かめを通る(ADR 0376 Status 追記、#3605)—— 記録を持てば、テストは記録を検査する。撃たなかった push は数えない
+      const args = leaseCheckedPushArgs(cwd, head.url, [[branch, sha, expected]]);
       this.pushes.push({ branch, path: workspace.path });
       execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
-      execFileSync("git", ["update-ref", remoteTrackingRef(branch, HEAD_REPO_REMOTE), sha], { cwd });
+      execFileSync("git", ["update-ref", record, sha], { cwd });
       // 失敗は転送の**後**に起こす: remote-tracking ref が動いた状態で失敗が報告される形 —— 畳みが失敗の
       // 報告ではなく ref の読み返しで決まること(ADR 0243 決定2)を測る
       if (this.pushFailure) throw this.pushFailure;
@@ -836,19 +838,23 @@ export class FakeGitHubClient implements GitHubClient {
   repoAccessCalls = 0;
   private unreachable = new Map<string, string>();
 
-  private parents = new Map<string, string | null>();
+  private parents = new Map<string, { id: string; parent: string | null }>();
+  private nextRepositoryId = 1000;
 
-  /** fork の親(ADR 0395 決定2)。置いていない repo は読めない —— 既定は「読めなければ拒む」の側。 */
-  scriptRepositoryParent(fullName: string, parent: string | null): void {
-    this.parents.set(fullName.toLowerCase(), parent);
+  /** fork の親(ADR 0395 決定2)と repo id(ADR 0422 決定4)。置いていない repo は読めない —— 既定は「読めなければ拒む」の側。`id` を
+   *  省くと、置き直しでも同じ名前の repo は同じ id(改名・作り直しのテストだけが id を名指す)。 */
+  scriptRepositoryParent(fullName: string, parent: string | null, id?: string): void {
+    const key = fullName.toLowerCase();
+    this.parents.set(key, { id: id ?? this.parents.get(key)?.id ?? String(this.nextRepositoryId++), parent });
   }
 
-  async repositoryParent(ref: RepoSlug): Promise<RepoSlug | null> {
+  async repositoryParent(ref: RepoSlug): Promise<{ id: string; parent: RepoSlug | null }> {
     await this.ghGate();
     const key = `${ref.owner}/${ref.name}`.toLowerCase();
-    if (!this.parents.has(key)) throw new Error(`gh: Not Found (HTTP 404) for repos/${key}`);
-    const [owner, name] = this.parents.get(key)?.split("/") ?? [];
-    return owner && name ? { owner, name } : null;
+    const scripted = this.parents.get(key);
+    if (!scripted) throw new Error(`gh: Not Found (HTTP 404) for repos/${key}`);
+    const [owner, name] = scripted.parent?.split("/") ?? [];
+    return { id: scripted.id, parent: owner && name ? { owner, name } : null };
   }
 
   /** 既定は public(読む設定が無く、何も送らない)—— 着地の各テストは置かずに今どおり着地する。 */

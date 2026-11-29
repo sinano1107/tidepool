@@ -163,7 +163,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     onTestFinished(() => { db.close(); });
     git(workspace.path, "remote", "add", "head-repo", HEAD);
     const declared = { ...workspace, head_repo: "acme/fork" };
-    // 扉の書き方: 予告してから checkout と registry を書き、扉が畳む(ADR 0391 決定1・3、ADR 0415 決定1)
+    // 扉の書き方: 予告してから checkout と registry を書き、扉が畳む(ADR 0391 決定1・3)
     announceAndFinishHeadRepo(db, workspace, "acme/fork");
     expect(workspaceNetworkDestination(withRememberedRepoCheck(db, declared, () => NOW))?.url).toBe(workspace.repo);
     const calls = await shimGit();

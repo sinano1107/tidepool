@@ -391,7 +391,9 @@ function initializeDb(db: Db): void {
       ref_snapshot    TEXT,
       remembered_repo TEXT,
       -- ADR 0395 決定2: 扉が書いた出元 repo。NULL は「覚えていない」で、宣言があれば Quarantine(覚えた repo と違い学ばない)
-      remembered_head_repo TEXT
+      remembered_head_repo TEXT,
+      -- ADR 0422 決定4: 扉が GitHub から読んだその fork の repo id。remembered_head_repo と同じ形(1値、予告中は [前, 次])
+      remembered_head_repo_id TEXT
     );
 
     -- ADR 0356 決定3: the board's read policy is pinned before workers can edit it.

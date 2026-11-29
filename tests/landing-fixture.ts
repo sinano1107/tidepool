@@ -33,7 +33,6 @@ import {
   announceHeadRepo,
   assertRememberedHeadRepo,
   dropWorkspaceState,
-  finishHeadRepoChange,
   protectedBranch,
   recordDeclaredRepo,
   recordHeadRepo,
@@ -52,8 +51,10 @@ import {
   checkoutTaskBranch,
   commitWork,
   FULL_HANDOFF,
+  fixtureHeadRepoId,
   git,
   HUMAN_WEBUI,
+  headRepoRecord,
   makeLandingWorkspace,
   makeWorkspace,
   prepareAtPickup,
@@ -102,20 +103,10 @@ export function recordPushedHeadRepo(db: Db, taskId: string, workspace: Pick<Wor
 }
 
 /** PR #`prNumber` の実在する head を作る: 今のタスクブランチの先端を出元 repo へ push し、GitHub に今の宣言の `branch` を base とする
- *  その PR を置いて sha を返す。この後にブランチへ載る commit が、盤面のまだ push していない内容になる。写しは書かない —— 記録済みの PR の最後に push した値は記録から読む
- *  (ADR 0376 決定3)。git の版によっては URL への push でも写しが動くので、push の前の写しへ戻す(CI の git 2.56 で、
- *  写しの無い前提のテストが落ちた)。 */
+ *  その PR を置いて sha を返す。この後にブランチへ載る commit が、盤面のまだ push していない内容になる。記録は書かない —— 記録済みの PR の
+ *  最後に push した値は events の記録から読む(ADR 0376 決定3)。git の push は `refs/remotes/` の外の記録(ADR 0422)を動かさない。 */
 export function pushPrHead(github: FakeGitHubClient, workspace: WorkspaceConfig, taskId: string, prNumber: number): string {
-  const copy = `refs/remotes/head-repo/task/${taskId}`;
-  let before: string | null = null;
-  try {
-    before = git(workspace.path, "rev-parse", "--verify", "--quiet", copy);
-  } catch {
-    // 写しが無い
-  }
   git(workspace.path, "push", workspace.head_repo!, `task/${taskId}`);
-  if (before === null) git(workspace.path, "update-ref", "-d", copy);
-  else git(workspace.path, "update-ref", copy, before);
   github.scriptPullRequestOnBranch(`task/${taskId}`, prNumber, undefined, protectedBranch(workspace));
   return git(workspace.path, "rev-parse", `task/${taskId}`);
 }
@@ -291,7 +282,7 @@ export const textD2 = (workspace: WorkspaceConfig, target: string, pushed: strin
   `fetch them from there into your clone, and never push from there), or delete head repo ${workspace.head_repo}'s ${target} and the board re-creates it` +
   `${foundPr === undefined ? "" : ` — deleting it closes PR #${foundPr}`}. Then answer \`retry\`.`;
 
-/** ADR 0376: 出元 repo に `task/<root>` が載っている根 —— 盤面の push だけが載り、写しはその値。`pr` が無ければ PR も event も無い(push の後に
+/** ADR 0376: 出元 repo に `task/<root>` が載っている根 —— 盤面の push だけが載り、記録はその値。`pr` が無ければ PR も event も無い(push の後に
  *  PR の作成が落ちた根の形。publish の push が残す形は、下でその扉を実際に通す)。`found` は GitHub にだけ PR #1 がある(作成の後・記録の前に落ちた盤面)。`recorded` は
  *  PR #1 を記録した後に、盤面の経路で根のブランチへ届いた未 push の修理を持つ。名前の場所は保護ブランチに休む。`openFailure` なら別の失敗で
  *  昇格失敗 question が開いている。 */
@@ -331,6 +322,8 @@ export async function pushedRoot(
   git(workspace.path, "checkout", "main");
   finish(db, clock, work);
   const pushed = git(workspace.path, "rev-parse", target);
+  // 盤面の push が書く記録(ADR 0422 決定2)—— 手で撃つ push は書かない
+  git(workspace.path, "update-ref", headRepoRecord(workspace, target), pushed);
   if (pr) github.scriptPullRequestOnBranch(target);
   if (pr === "recorded") {
     recordPushedHeadRepo(db, work.id, workspace);
@@ -351,7 +344,7 @@ export async function pushedRoot(
   /** 何も運ばれていない: local のタスクブランチも、最後に push した値の写しも動かず、取り込みも push も PR の作成も無い。 */
   const expectNothingCarried = () => {
     expect(git(workspace.path, "rev-parse", target)).toBe(local);
-    expect(git(workspace.path, "rev-parse", `refs/remotes/head-repo/${target}`)).toBe(pushed);
+    expect(git(workspace.path, "rev-parse", headRepoRecord(workspace, target))).toBe(pushed);
     expect(listEventsOfKinds(db, ["workbench_taken_in"])).toEqual([]);
     expect(github.pushes).toEqual([]);
     expect(github.requests).toEqual([]);
@@ -560,6 +553,8 @@ export async function openPushedPr(name: string, merge: MergeDial) {
   const work = getTask(db, id)!;
   commitWork(workspace.path, "feature.txt", "ready\n");
   git(workspace.path, "push", "-u", "head-repo", `task/${work.id}`);
+  // 盤面の push が書く記録(ADR 0422 決定2)—— 手で撃つ push は書かない
+  git(workspace.path, "update-ref", headRepoRecord(workspace, `task/${work.id}`), git(workspace.path, "rev-parse", "HEAD"));
   github.scriptPullRequestOnBranch(`task/${work.id}`);
   recordPushedHeadRepo(db, work.id, workspace);
   recordPrOpened(db, work, 1, git(workspace.path, "rev-parse", "HEAD"), clock.now(), { merge }, undefined);
@@ -870,8 +865,7 @@ export async function reDeclareOutsideDoor(
 /** `reef` に出元 repo を足す。設定の扉(updateWorkspace)は GitHub の owner/name しか受けず fixture の local path を通せないので、扉が書く
  *  もの —— 覚えた値の予告・registry の宣言・畳み・覚えた値の確かめ —— を扉の順で置く(checkout の remote は fixture が置いた)。 */
 export function giveHeadRepo(db: Db, reef: RegisteredReef, headRepo: string): void {
-  announceHeadRepo(db, reef.resolve("reef"), headRepo);
+  announceHeadRepo(db, reef.resolve("reef"), { repo: headRepo, id: fixtureHeadRepoId(headRepo) });
   setWorkspaceEntry(reef.registryDir, "reef", "head_repo", headRepo);
-  finishHeadRepoChange(db, reef.resolve("reef"));
   assertRememberedHeadRepo(db, reef.resolve("reef"), new Date());
 }

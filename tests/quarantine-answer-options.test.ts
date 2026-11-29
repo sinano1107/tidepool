@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { latestEventOfTask, listEventsOfKinds } from "../src/events.js";
-import { GitHubAuth, HEAD_REPO_REMOTE } from "../src/github-auth.js";
+import { GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import { type QuarantineCheckDeps, quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { discardUncommitted } from "../src/pickup-predicates.js";
 import { repositoryLabel } from "../src/repo-access.js";
@@ -13,7 +13,7 @@ import { markTeardown } from "../src/teardown.js";
 import { assertRememberedHeadRepo, boardRefWriter, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { announceAndFinishHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, shimGit } from "./harness.js";
+import { announceAndFinishHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, shimGit } from "./harness.js";
 import { fetchHeldAtToken } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -967,6 +967,36 @@ it.each([
     expect(await answered).toBe("accepted");
     expect(lostEvents(db)).toEqual(outcome === "lost" ? [expect.objectContaining({ lost: [{ ref, sha: lost }] })] : []);
     expect(git(ws.path, "for-each-ref", "--format=%(objectname)", ref)).toBe(outcome === "lost" ? "" : lost);
+  }
+  db.close();
+});
+
+// ADR 0422 決定2・3: 盤面が出元 repo へ最後に push した値の記録は fork ごとに残る。戻す処理は、宣言中の fork の記録の行を今どおり出元 repo → origin
+// の順に、宣言中でない fork の記録の行を origin から取る —— 盤面はその fork の名前を覚えず聞けないので、取れなければ無いと答えられても「分からない」
+it.each([
+  ["宣言中の fork の記録の行は、出元 repo から取る", "declared", "restore the baseline", "restored"],
+  ["宣言中でない fork の記録の行は、出元 repo に聞かず origin から取る", "other-on-origin", "restore the baseline", "restored"],
+  ["宣言中でない fork の記録の行は、origin が `not our ref` と答えても失われたと数えず拒む", "other-lacking", GIVE_UP, "refused"],
+] as const)("remote-backed: %s", async (_, row, text, outcome) => {
+  const { ws, db, task, question } = await quarantinedWorkspace(`lost-record-${row}`, true);
+  const ref = row === "declared" ? headRepoRecord(ws, `task/${task.id}`) : headRepoRecordRef("9999", `task/${task.id}`);
+  const lost = loseRef(db, ws, ref, undefined, row === "declared" ? ws.head_repo : row === "other-on-origin" ? ws.repo : undefined);
+  const [refsBefore, comparisonBefore] = [refsOf(ws), await nextComparison(db, ws)];
+  // 宣言中でない fork の行で出元 repo に聞けば、取れずに落ちる
+  if (row !== "declared") renameSync(ws.head_repo!, `${ws.head_repo}.aside`);
+
+  const answered = refusal(answer(db, ws, text));
+
+  if (outcome === "refused") {
+    expect(await answered).toMatch(
+      new RegExp(`^fetching ${lost} from origin failed \\(.+\\); the board pushed it to a head repo the workspace no longer declares, which it cannot ask, so whether it is lost is unknown\\. Nothing was written; answer again once origin has it, or declare that head repo again\\.$`, "s"),
+    );
+    renameSync(`${ws.head_repo}.aside`, ws.head_repo!);
+    await expectNothingWritten(db, ws, question, refsBefore, comparisonBefore);
+  } else {
+    expect(await answered).toBe("accepted");
+    expect(lostEvents(db)).toEqual([]);
+    expect(git(ws.path, "for-each-ref", "--format=%(objectname)", ref)).toBe(lost);
   }
   db.close();
 });

@@ -38,6 +38,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
+  headRepoRecord,
   leaveBaseline,
   makeLandingWorkspace,
   makeWorkspace,
@@ -643,7 +644,7 @@ it("PR も 出元 repo のタスクブランチも無い根を収束は「読め
   git(workspace.path, "checkout", "main");
   finish(db, clock, work);
   const tip = git(workspace.path, "rev-parse", target);
-  const copy = () => git(workspace.path, "for-each-ref", "--format=%(objectname)", `refs/remotes/head-repo/${target}`);
+  const copy = () => git(workspace.path, "for-each-ref", "--format=%(objectname)", headRepoRecord(workspace, target));
   // push が撃たれる時点 = head の読みの後 —— そこで写しを読む
   const copyWhenPushing: string[] = [];
   const prepare = github.preparePush.bind(github);

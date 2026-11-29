@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
 import { GhCliClient, IssueGoneError, IssueRepoMismatchError } from "../src/github.js";
-import { GitHubAuth } from "../src/github-auth.js";
+import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
 import { recordDeclaredRepo, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
 import {
@@ -196,7 +196,7 @@ it("user token は PR の作成の要求にだけ載り、gh と git の子の e
   const client = ghClient(await makeAuth(), { apiUrl: api.url });
   const workspace = workspaceAt(repoPath);
 
-  (await client.preparePush({ workspace: { ...workspaceAt(repoPath), head_repo: remotePath }, branch: "task/abc", expected: "" }))(git(repoPath, "rev-parse", "task/abc"));
+  (await client.preparePush({ workspace: forkAt(repoPath, remotePath), branch: "task/abc", expected: "" }))(git(repoPath, "rev-parse", "task/abc"));
   expect(await client.findPullRequestByHead({ workspace, branch: "task/abc" })).toBeNull();
   const { number } = await client.createPullRequest(createInput(workspace));
   expect((await client.readPullRequest({ workspace, number })).state).toBe("OPEN");
@@ -692,12 +692,17 @@ it("tokenRefusal は持っている token を答えにせず、扉のたびに�
   expect(await client.tokenRefusal(ref)).toContain("repo_unreachable");
 });
 
+/** 出元 repo `remotePath` を宣言し、行き先の検査が repo id 42 を覚えている checkout(ADR 0422 決定4)。 */
+function forkAt(repoPath: string, remotePath: string): WorkspaceConfig {
+  return { ...workspaceAt(repoPath), head_repo: remotePath, checkRememberedRepo: (place) => ({ ...place, head_repo_id: "42" }) };
+}
+
 it("preparePush が返す push はタスクブランチを出元 repo へ push する(PR 作成と切り離した1操作)", async () => {
   repoPath = await tempDir("tidepool-repo-");
   remotePath = await tempDir("tidepool-remote-");
   repoOnTaskBranch(repoPath, remotePath, "repair.txt", "repair merged back into task/abc");
 
-  (await ghClient(await makeAuth()).preparePush({ workspace: { ...workspaceAt(repoPath), head_repo: remotePath }, branch: "task/abc", expected: "" }))(git(repoPath, "rev-parse", "task/abc"));
+  (await ghClient(await makeAuth()).preparePush({ workspace: forkAt(repoPath, remotePath), branch: "task/abc", expected: "" }))(git(repoPath, "rev-parse", "task/abc"));
 
   expect(git(remotePath, "rev-parse", "task/abc")).toBe(git(repoPath, "rev-parse", "task/abc"));
 });
@@ -710,31 +715,36 @@ it("preparePush の push は渡された sha を押して写しに書き、予�
   const announced = git(repoPath, "rev-parse", "task/abc");
   git(repoPath, "commit", "--allow-empty", "-m", "after the announcement");
 
-  (await ghClient(await makeAuth()).preparePush({ workspace: { ...workspaceAt(repoPath), head_repo: remotePath }, branch: "task/abc", expected: "" }))(announced);
+  (await ghClient(await makeAuth()).preparePush({ workspace: forkAt(repoPath, remotePath), branch: "task/abc", expected: "" }))(announced);
 
-  expect({ pushed: git(remotePath, "rev-parse", "task/abc"), copy: git(repoPath, "rev-parse", "refs/remotes/head-repo/task/abc") }).toEqual({
+  expect({ pushed: git(remotePath, "rev-parse", "task/abc"), copy: git(repoPath, "rev-parse", headRepoRecordRef("42", "task/abc")) }).toEqual({
     pushed: announced,
     copy: announced,
   });
 });
 
-// ADR 0052 Status 追記(#2827): 盤面所有の repo からの push は checkout の写しを動かさない —— 写しは push の成功を見て盤面が書く
-it("preparePush の push は成功したときだけ、写し refs/remotes/head-repo/<branch> を push した sha へ書く", async () => {
+// ADR 0052 Status 追記(#2827): 盤面所有の repo からの push は checkout の写しを動かさない —— 写しは push の成功を見て盤面が書く。
+// ADR 0422 決定2・4: 出元 repo の記録は refs/remotes/ の外に、届いた fork の repo id の下に置く(記録の綴りを固定するのはこのテストだけ)
+it("preparePush の push は成功したときだけ、記録 refs/head-repo-pushed/<fork の repo id>/<branch> を push した sha へ書く", async () => {
   repoPath = await tempDir("tidepool-repo-");
   remotePath = await tempDir("tidepool-remote-");
   repoOnTaskBranch(repoPath, remotePath, "repair.txt", "repair merged back into task/abc");
   const sha = git(repoPath, "rev-parse", "task/abc");
-  const push = await ghClient(await makeAuth()).preparePush({ workspace: { ...workspaceAt(repoPath), head_repo: remotePath }, branch: "task/abc", expected: "" });
+  const push = await ghClient(await makeAuth()).preparePush({ workspace: forkAt(repoPath, remotePath), branch: "task/abc", expected: "" });
   const hook = join(remotePath, "hooks", "pre-receive");
   writeFileSync(hook, "#!/bin/sh\nexit 1\n");
   chmodSync(hook, 0o755);
 
   expect(() => push(sha)).toThrow();
-  const rejectedCopy = git(repoPath, "for-each-ref", "refs/remotes/head-repo/task/abc");
+  const rejectedCopy = git(repoPath, "for-each-ref", "refs/head-repo-pushed/");
   writeFileSync(hook, "#!/bin/sh\nexit 0\n");
   push(sha);
 
-  expect({ rejectedCopy, copy: git(repoPath, "rev-parse", "refs/remotes/head-repo/task/abc") }).toEqual({ rejectedCopy: "", copy: sha });
+  expect({ rejectedCopy, copy: git(repoPath, "for-each-ref", "--format=%(refname) %(objectname)", "refs/") }).toEqual({
+    rejectedCopy: "",
+    copy: expect.stringContaining(`refs/head-repo-pushed/42/task/abc ${sha}`),
+  });
+  expect(git(repoPath, "for-each-ref", "refs/remotes/head-repo/")).toBe("");
 });
 
 // ADR 0376 Status 追記(#3605): preparePush の push は判断した head を lease に載せる —— 出元 repo のブランチがそこから動いていれば、
@@ -749,11 +759,11 @@ it.each([
   const base = git(repoPath, "rev-parse", "main");
   git(repoPath, "push", remotePath, "main:refs/heads/task/abc");
   const tip = git(repoPath, "rev-parse", "task/abc");
-  const push = await ghClient(await makeAuth()).preparePush({ workspace: { ...workspaceAt(repoPath), head_repo: remotePath }, branch: "task/abc", expected: expectedFor(tip) });
+  const push = await ghClient(await makeAuth()).preparePush({ workspace: forkAt(repoPath, remotePath), branch: "task/abc", expected: expectedFor(tip) });
 
   expect(() => push(tip)).toThrow(/`git push` failed/);
 
-  expect({ remote: git(remotePath, "rev-parse", "task/abc"), copy: git(repoPath, "for-each-ref", "refs/remotes/head-repo/task/abc") }).toEqual({ remote: base, copy: "" });
+  expect({ remote: git(remotePath, "rev-parse", "task/abc"), copy: git(repoPath, "for-each-ref", headRepoRecordRef("42", "task/abc")) }).toEqual({ remote: base, copy: "" });
 });
 
 // ADR 0378 決定1: gh には宣言から解いた GitHub repo が要る。
@@ -814,8 +824,8 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];
 
-// ADR 0395 決定2 / #3558: fork の親は出元 repo 自身の token で読む —— base の token は private の fork を見られない
-it("repositoryParent は出元 repo の token で gh api を撃ち、親を owner/name に、fork でなければ null にする", async () => {
+// ADR 0395 決定2 / #3558: fork の親は出元 repo 自身の token で読む —— base の token は private の fork を見られない。ADR 0422 決定4: 同じ読みで repo id も読む
+it("repositoryParent は出元 repo の token で gh api を撃ち、repo id と、親を owner/name に、fork でなければ null にする", async () => {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   const parentPath = join(dir, "parent");
@@ -830,14 +840,18 @@ it("repositoryParent は出元 repo の token で gh api を撃ち、親を owne
   brokers.push(broker);
   const client = ghClient(new GitHubAuth(tokenFile, broker.url));
 
-  writeFileSync(parentPath, "Acme/Lagoon\n");
-  expect(await client.repositoryParent({ owner: "acme", name: "fork" })).toEqual({ owner: "acme", name: "lagoon" });
-  writeFileSync(parentPath, "");
-  expect(await client.repositoryParent({ owner: "acme", name: "plain" })).toBeNull();
+  writeFileSync(parentPath, "123\nAcme/Lagoon\n");
+  expect(await client.repositoryParent({ owner: "acme", name: "fork" })).toEqual({ id: "123", parent: { owner: "acme", name: "lagoon" } });
+  writeFileSync(parentPath, "456\n");
+  expect(await client.repositoryParent({ owner: "acme", name: "plain" })).toEqual({ id: "456", parent: null });
+  // id は記録の ref の名前に入る —— GitHub の10進の id でなければ読めなかったとして投げる(扉はそれを拒む)
+  writeFileSync(parentPath, "../x\nAcme/Lagoon\n");
+  await expect(client.repositoryParent({ owner: "acme", name: "odd" })).rejects.toThrow("`gh api repos/acme/odd` returned no repository id");
 
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual([
-    "token-for-acme/fork api repos/acme/fork --jq .parent.full_name // empty",
-    "token-for-acme/plain api repos/acme/plain --jq .parent.full_name // empty",
+    "token-for-acme/fork api repos/acme/fork --jq .id, .parent.full_name // empty",
+    "token-for-acme/plain api repos/acme/plain --jq .id, .parent.full_name // empty",
+    "token-for-acme/odd api repos/acme/odd --jq .id, .parent.full_name // empty",
   ]);
 });
 

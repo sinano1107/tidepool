@@ -6,7 +6,7 @@ import { BOARD_ACTOR_ID, } from "../src/actor-id.js";
 import { type Db, } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents, } from "../src/events.js";
 import { GhCliClient } from "../src/github.js";
-import { GitHubAuth } from "../src/github-auth.js";
+import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import {
   createLanding,
   registerLocalMergeQuestion,
@@ -45,6 +45,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
+  headRepoRecord,
   leaveBaseline,
   makeLandingWorkspace,
   makeWorkspace,
@@ -503,7 +504,7 @@ it("またいだセッションが偽造した remote ref は、purely-local の
   checkoutTaskBranch(db, workspace, task.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
   finish(db, clock, task);
-  const remoteTaskRef = `refs/remotes/head-repo/task/${task.id}`;
+  const remoteTaskRef = `refs/remotes/origin/task/${task.id}`;
 
   await straddle(
     db,
@@ -872,7 +873,7 @@ async function openPrWhosePushFailsAfterTransfer(name: string) {
       reason: "promotion_failed",
       error: "push rejected",
     });
-  return { workspace, db, clock, github, task, pushFailed, remoteTaskRef: `refs/remotes/head-repo/task/${task.id}` };
+  return { workspace, db, clock, github, task, pushFailed, remoteTaskRef: headRepoRecord(workspace, `task/${task.id}`) };
 }
 
 // ADR 0243 決定2: 畳みは ref を読み返した2択なので、失敗の報告のされ方に依らず、転送が済んでいれば押した値に畳む
@@ -922,7 +923,7 @@ it("push の後・畳みの前に worker が写しを偽造すれば、偽造は
 it("出元 repo が返らない push は何秒の無音で切れたかを書いて投げ、基準は予告の前の値に畳まれる", async () => {
   const { workspace } = await makeLandingWorkspace("landing-push-hangs");
   const { db, clock } = await openBoard();
-  const ref = "refs/remotes/head-repo/task/pushed";
+  const ref = headRepoRecordRef("1", "task/pushed");
   git(workspace.path, "branch", "task/pushed");
   const pushed = git(workspace.path, "rev-parse", "task/pushed");
   const elsewhere = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "elsewhere");
@@ -932,7 +933,8 @@ it("出元 repo が返らない push は何秒の無音で切れたかを書い�
   const client = new GhCliClient(new GitHubAuth(join(workspace.path, "no-token")), { timeoutMs: 1000 });
 
   await straddle(db, clock, workspace, async () => {
-    const push = await client.preparePush({ workspace: { ...workspace, head_repo: remote }, branch: "task/pushed", expected: "" });
+    // 行き先の検査が覚えた repo id 1 の fork(ADR 0422 決定4)
+    const push = await client.preparePush({ workspace: { ...workspace, head_repo: remote, checkRememberedRepo: (place) => ({ ...place, head_repo_id: "1" }) }, branch: "task/pushed", expected: "" });
     expect(() => boardRefWriter(db, workspace)(ref, pushed, () => push(pushed))).toThrow(/^`git push` stalled: no bytes for 1 s/);
     process.kill(Number(readFileSync(hookPid, "utf8")), "SIGKILL");
     // 畳みの後に写しが3つ目の値へ動く —— 予告の行が2値のまま残っていれば `was: |<押した値>` が載る
@@ -953,7 +955,7 @@ it.each<[string, boolean, (path: string, ref: string, announced: string, elsewhe
 ])("予告だけを残して盤面が落ち、ref が%s解放は quarantine=%s", async (_, quarantined, move) => {
   const { workspace } = await makeLandingWorkspace("landing-crash-after-announce");
   const { db, clock } = await openBoard();
-  const ref = "refs/remotes/head-repo/task/pushed-by-the-board";
+  const ref = headRepoRecord(workspace, "task/pushed-by-the-board");
   const announced = git(workspace.path, "rev-parse", "HEAD");
   const elsewhere = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "elsewhere");
   const running = landingWork(db, clock);
@@ -981,7 +983,7 @@ it("書き込みが投げた後に畳みも落ちれば、口は書き込みの�
     throw new Error("push rejected");
   };
 
-  expect(() => writeBoardRefs(db, workspace, [["refs/remotes/head-repo/task/x", git(workspace.path, "rev-parse", "HEAD")]], write)).toThrow(
+  expect(() => writeBoardRefs(db, workspace, [[headRepoRecord(workspace, "task/x"), git(workspace.path, "rev-parse", "HEAD")]], write)).toThrow(
     "push rejected",
   );
 });
@@ -1066,7 +1068,7 @@ it("GitHub に同じ head の開いた PR がある根の着地は PR を作ら�
   expect(mergeQuestions(db).map(({ pr }) => pr)).toEqual([existing]);
   // 作ったときと同じく、タスクブランチの今の内容を押してから記録する —— 落ちた後に帰った修理も PR に載る
   expect(github.pushes.map(({ branch }) => branch)).toEqual([`task/${work.id}`]);
-  expect(git(workspace.path, "rev-parse", `head-repo/task/${work.id}`)).toBe(git(workspace.path, "rev-parse", "HEAD"));
+  expect(git(workspace.path, "rev-parse", headRepoRecord(workspace, `task/${work.id}`))).toBe(git(workspace.path, "rev-parse", "HEAD"));
   expect(forkHead(workspace, work.id)).toBe(git(workspace.path, "rev-parse", "HEAD"));
 });
 

@@ -228,17 +228,21 @@ warn_runners_at() {
   fi
 }
 
-# 盤面は送れたタスクブランチだけを refs/remotes/head-repo/task/* に写し(issue #3563)、写しのあるタスクブランチは送り直さない
-# (ADR 0395 Status 追記, #3605)。写しが tip と違っても送り済み。checkout は読むだけ
-# shortcut: a task branch made after the declaration has no copy — a root's until convergence pushes it, a child's never
+# 盤面は送れたタスクブランチだけを、その fork の GitHub の repo id の下の記録 refs/head-repo-pushed/<id>/task/* に書き(issue #3563、
+# ADR 0422)、宣言中の fork に記録のあるタスクブランチは送り直さない(ADR 0395 Status 追記, #3605)。記録が tip と違っても送り済み。
+# id は自分の gh で読む(盤面の API に欄は無い)。checkout は読むだけ。記録の綴りは盤面の headRepoRecordRef の唯一の写し
+# shortcut: a task branch made after the declaration has no record — a root's until convergence pushes it, a child's never
 # (convergence pushes only roots) — so a re-run on a board in use asks to declare again (which sends only the task branches
-# without a copy); compare with the head repo's own refs if that prompt gets in the way.
+# without a record); compare with the head repo's own refs if that prompt gets in the way.
 all_task_branches_sent() {
   [[ -n "$CHECKOUT" ]] || return 1
-  local branch
+  local id branch
+  id="$(gh api "repos/$FORK" --jq .id 2> /dev/null)" || return 1
+  # the id goes into a ref name: only GitHub's decimal id
+  [[ "$id" =~ ^[1-9][0-9]*$ ]] || return 1
   while read -r branch; do
     [[ -z "$branch" ]] && continue
-    git -C "$CHECKOUT" rev-parse -q --verify "refs/remotes/head-repo/$branch" > /dev/null || return 1
+    git -C "$CHECKOUT" rev-parse -q --verify "refs/head-repo-pushed/$id/$branch" > /dev/null || return 1
   done <<< "$(git -C "$CHECKOUT" for-each-ref --format='%(refname:lstrip=2)' refs/heads/task/)"
 }
 

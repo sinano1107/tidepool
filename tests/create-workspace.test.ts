@@ -965,7 +965,7 @@ describe("createWorkspace: 削除の途中で残った行の上には登録し�
   it("撮りを持たない行(出元 repo を覚えただけ)が残る名前も断られる", async () => {
     const registryDir = await makeMainRegistry();
     const deps = await makeDeps(registryDir);
-    announceHeadRepo(deps.db, await makeWorkspace("reef"), "octo/reef-fork");
+    announceHeadRepo(deps.db, await makeWorkspace("reef"), { repo: "octo/reef-fork", id: "1" });
 
     await expect(createWorkspace({ mode: "create", name: "reef" }, deps)).rejects.toThrow(LeftoverWorkspaceStateError);
     expect(existsSync(join(deps.workspacesBaseDir, "reef"))).toBe(false);

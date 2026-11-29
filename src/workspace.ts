@@ -68,13 +68,17 @@ import {
   comparedRepo,
   type GitHubAuth,
   type GitRemote,
+  HEAD_REPO_RECORDS,
   HEAD_REPO_REMOTE,
+  headRepoId,
+  headRepoRecordRef,
   isRelativeLocalPath,
   landingHeadRepo,
   networkDestination,
   RemoteLacksObjectError,
   recordedForm,
   remoteTrackingRef,
+  workspaceHeadRepoDestination,
   workspaceNetworkDestination,
 } from "./github-auth.js";
 import {
@@ -197,7 +201,7 @@ export interface WorkspaceConfig {
   /** ADR 0395 決定2: the declared PR head repo (a fork of `repo`). */
   head_repo?: string;
   /** ADR 0378 決定7・8: board operations recheck the live declaration before using its destination. */
-  checkRememberedRepo?: (place: WorkspaceConfig) => Pick<WorkspaceConfig, "path" | "repo" | "head_repo">;
+  checkRememberedRepo?: (place: WorkspaceConfig) => Pick<WorkspaceConfig, "path" | "repo" | "head_repo"> & { head_repo_id?: string };
   /** ADR 0399 決定3: a destination read also checks the declared repo and the head repo recorded for the task it carries against the
    *  rechecked declaration —— only destination reads, never the pickup predicate that rechecks the remembered repo. */
   checkDeclaredRepo?: (current: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo">) => void;
@@ -3572,90 +3576,60 @@ export function assertRememberedRepo(db: Db, workspace: WorkspaceConfig, now: Da
   throw mismatch;
 }
 
-function readRememberedHeadRepo(db: Db, name: string): (string | null)[] {
-  const saved = db.prepare("SELECT remembered_head_repo FROM workspace_state WHERE name = ?").pluck().get(name) as string | null | undefined;
-  return saved == null ? [null] : rememberedValues(saved);
+/** A remembered head repo and its GitHub repository id (ADR 0422 決定4). */
+type RememberedHeadRepo = { repo: string | null; id: string | null };
+
+/** `remembered_head_repo_id` mirrors `remembered_head_repo`'s shape: one value, or `[before, next]` while the door's change is
+ *  announced (ADR 0391 決定1) —— so a check folding after a dead door keeps the "next" id. */
+function readRememberedHeadRepo(db: Db, name: string): RememberedHeadRepo[] {
+  const row = db.prepare("SELECT remembered_head_repo AS repo, remembered_head_repo_id AS id FROM workspace_state WHERE name = ?").get(name) as
+    | { repo: string | null; id: string | null }
+    | undefined;
+  const repos = row?.repo == null ? [null] : rememberedValues(row.repo);
+  const ids = row?.id == null ? [] : rememberedValues(row.id);
+  return repos.map((repo, index) => ({ repo, id: ids[index] ?? null }));
 }
 
-function writeRememberedHeadRepo(db: Db, name: string, value: string | null): void {
+function writeRememberedHeadRepo(db: Db, name: string, values: RememberedHeadRepo[]): void {
+  const encode = (field: (string | null)[]) => (field.length === 1 ? (field[0] === null ? null : JSON.stringify(field[0])) : JSON.stringify(field));
   db.prepare(
-    `INSERT INTO workspace_state (name, remembered_head_repo) VALUES (?, ?)
-     ON CONFLICT(name) DO UPDATE SET remembered_head_repo = excluded.remembered_head_repo`,
-  ).run(name, value);
+    `INSERT INTO workspace_state (name, remembered_head_repo, remembered_head_repo_id) VALUES (?, ?, ?)
+     ON CONFLICT(name) DO UPDATE SET remembered_head_repo = excluded.remembered_head_repo, remembered_head_repo_id = excluded.remembered_head_repo_id`,
+  ).run(name, encode(values.map(({ repo }) => repo)), encode(values.map(({ id }) => id)));
 }
 
-/** Which remembered head repo the declaration agrees with, or -1. */
-function agreedHeadRepo(values: (string | null)[], declared: string | undefined): number {
-  return values.findIndex((value) => value === null ? declared === undefined : declared !== undefined && sameRepository(value, declared));
+/** Which remembered head repo the declaration agrees with, or -1. The last match: a fork recreated under the same name is "next"
+ *  (ADR 0422 決定4). */
+function agreedHeadRepo(values: RememberedHeadRepo[], declared: string | undefined): number {
+  const agrees = ({ repo }: RememberedHeadRepo) => repo === null ? declared === undefined : declared !== undefined && sameRepository(repo, declared);
+  for (let index = values.length - 1; index >= 0; index--) if (agrees(values[index]!)) return index;
+  return -1;
 }
 
-/** ADR 0391 決定1 の形を出元 repo に: the update door announces `[before, next]` before it touches the checkout or the registry,
- *  so a door that dies midway leaves a row the check folds back by itself, or stops the workspace on forward (ADR 0415 決定2).
- *  `before` is the remembered value the current declaration agrees with, else the remembered one — a declaration edited outside the
- *  door never becomes `before`. The row is made when the workspace has none yet. */
-export function announceHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefined): void {
+/** ADR 0391 決定1 の形を出元 repo に: the update door announces `[before, next]` — each with its repository id — before it touches the
+ *  checkout or the registry, so a door that dies midway leaves a row the check folds by itself (ADR 0422 決定5). `before` is the
+ *  remembered value the current declaration agrees with, else the remembered one — a declaration edited outside the door never
+ *  becomes `before`. The row is made when the workspace has none yet. */
+export function announceHeadRepo(db: Db, workspace: WorkspaceConfig, next: { repo: string; id: string } | undefined): void {
   const values = readRememberedHeadRepo(db, workspace.name);
-  const before = values[agreedHeadRepo(values, workspace.head_repo)] ?? values[0] ?? null;
-  writeRememberedHeadRepo(db, workspace.name, JSON.stringify([before, next ?? null]));
-}
-
-/** Folds the row to the one remembered value `value`. */
-function keepRememberedHeadRepo(db: Db, name: string, value: string | null): void {
-  writeRememberedHeadRepo(db, name, value === null ? null : JSON.stringify(value));
-}
-
-/** ADR 0415 決定2: the check met a head repo change the door did not finish, and has already stopped the workspace. */
-export class UnfinishedHeadRepoChangeError extends WorkspaceRepoMismatchError {}
-
-/** ADR 0415 決定1・3: the fold that may delete copies — only the update door and the workspace Quarantine's acceptance call it. On an
- *  unfinished change whose remote agrees with the declaration, it deletes the copies and keeps the "next" value, and returns the
- *  value before the change and how many copies it deleted; undefined when there was nothing to finish. */
-export function finishHeadRepoChange(db: Db, workspace: WorkspaceConfig): { previous: string | null; deleted: number } | undefined {
-  const { name, head_repo: declared } = workspace;
-  const values = readRememberedHeadRepo(db, name);
-  const agreed = agreedHeadRepo(values, declared);
-  // ADR 0415 決定1: the declaration agrees with "next" and not with "before" (agreedHeadRepo returns the first match)
-  if (agreed <= 0) return undefined;
-  assertHeadRemoteMatchesDeclaration(workspace);
-  // ADR 0376 決定3 / ADR 0395 決定2: copies belong to the old fork until this change is committed.
-  const prefix = remoteTrackingRef("", HEAD_REPO_REMOTE);
-  const refs = [...new Set([
-    ...git(workspace.path, "for-each-ref", "--format=%(refname)", prefix).split("\n").filter(Boolean),
-    ...[...refValues(storedRefs(db, name)).keys()].filter((ref) => ref.startsWith(prefix)),
-  ])];
-  if (refs.length > 0) writeBoardRefs(db, workspace, refs.map((ref) => [ref, ""]), () => {
-    for (const ref of refs) git(workspace.path, "update-ref", "--no-deref", "-d", ref);
-  });
-  keepRememberedHeadRepo(db, name, values[agreed]!);
-  return { previous: values[0] ?? null, deleted: refs.length };
+  const before = values[agreedHeadRepo(values, workspace.head_repo)] ?? values[0]!;
+  writeRememberedHeadRepo(db, workspace.name, [before, next ?? { repo: null, id: null }]);
 }
 
 /** ADR 0395 決定2: the declared head repo must be the one the door remembered — compared on every destination decision and in the
  *  pickup predicate like the remembered repo (ADR 0378 決定6〜8). #3560: nothing remembered never learns — a head repo added outside
- *  the door is a workspace stop, with or without a baseline. The exits name the door's removal, which this check does not gate. */
-export function assertRememberedHeadRepo(db: Db, workspace: WorkspaceConfig, now: Date): void {
+ *  the door is a workspace stop, with or without a baseline. The exits name the door's removal, which this check does not gate.
+ *  Returns the remembered repository id of the agreed value (null for no head repo, or none remembered). */
+export function assertRememberedHeadRepo(db: Db, workspace: WorkspaceConfig, now: Date): string | null {
   const { name, head_repo: declared } = workspace;
   const values = readRememberedHeadRepo(db, name);
   const agreed = agreedHeadRepo(values, declared);
-  if (agreed > 0) {
-    // ADR 0415 決定2: an unfinished change (as in finishHeadRepoChange). A reader neither folds nor touches a ref — it stops the
-    // workspace once; an answer or the door finishes the change
-    const previous = values[0];
-    const reason = declared === undefined
-      ? `workspace ${name}'s removal of head repo ${repositoryLabel(previous!)} is not finished. Answer, and the board deletes the checkout's copies from it and finishes the removal; or set the head repo again in the workspace settings.`
-      : previous === null
-        ? `workspace ${name}'s change of head repo to ${repositoryLabel(declared)} is not finished. Answer, and the board finishes the change; or clear the head repo in the workspace settings.`
-        : `workspace ${name}'s change of head repo to ${repositoryLabel(declared)} is not finished. Answer, and the board deletes the checkout's copies from the previous head repo and finishes the change; or put the head repo back or clear it in the workspace settings.`;
-    // Workspace Quarantine adds its own punctuation after the reason.
-    quarantineWorkspace(db, name, reason.slice(0, -1), now);
-    throw new UnfinishedHeadRepoChangeError(reason);
-  }
   if (agreed >= 0) {
-    // ADR 0391 決定3 / ADR 0415 決定1: a fold that only writes the row needs no human, once the checkout's head repo remote agrees too
-    if (values.length > 1 && remoteAgrees(assertHeadRemoteMatchesDeclaration, workspace)) keepRememberedHeadRepo(db, name, values[agreed]!);
-    return;
+    // ADR 0391 決定3 / ADR 0422 決定5: the fold only writes the row and needs no human, once the checkout's head repo remote agrees too
+    if (values.length > 1 && remoteAgrees(assertHeadRemoteMatchesDeclaration, workspace)) writeRememberedHeadRepo(db, name, [values[agreed]!]);
+    return values[agreed]!.id;
   }
-  const remembered = values[0] ?? null;
+  const remembered = values[0]!.repo;
   const reason = remembered === null
     ? `workspace ${name} declares head repo ${repositoryLabel(declared!)}, but the board never recorded one for it. Clear the head repo in the workspace settings, or remove \`head_repo:\` by hand, and answer; then set it there to use it.`
     : declared === undefined
@@ -3665,6 +3639,19 @@ export function assertRememberedHeadRepo(db: Db, workspace: WorkspaceConfig, now
   // Workspace Quarantine adds its own punctuation after the reason.
   quarantineWorkspace(db, name, reason.slice(0, -1), now);
   throw mismatch;
+}
+
+/** ADR 0422 決定2: a declared head repo whose repository id the board does not remember is not pushed to —— "no id" never reads as
+ *  "never sent". One workspace stop, like a head repo edited outside the door (ADR 0395 決定2, #3560), never a root's question
+ *  (ADR 0403 決定4). The door is the exit: it reads the id again, and does not run this check before it. */
+function assertRememberedHeadRepoId(db: Db, workspace: WorkspaceConfig, now: Date): string | undefined {
+  const id = assertRememberedHeadRepo(db, workspace, now);
+  if (workspace.head_repo === undefined) return undefined;
+  if (id !== null) return id;
+  const reason = `workspace ${workspace.name}'s head repo ${repositoryLabel(workspace.head_repo)} has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings, and answer.`;
+  // Workspace Quarantine adds its own punctuation after the reason.
+  quarantineWorkspace(db, workspace.name, reason.slice(0, -1), now);
+  throw new WorkspaceRepoMismatchError(reason);
 }
 
 export function withRememberedRepoCheck<T extends WorkspaceConfig>(
@@ -3679,7 +3666,7 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
       // ADR 0066 決定5 / ADR 0378 決定7: a token lookup can span publish's synchronous update, so check the current declaration.
       const current = resolveCurrent?.(place.name) ?? place;
       assertRememberedRepo(db, current, now());
-      assertRememberedHeadRepo(db, current, now());
+      const headRepoId = assertRememberedHeadRepoId(db, current, now());
       if (current.path !== place.path) {
         // ADR 0399 決定3・5: 登録し直しで repo も変わった根には、一般の path の拒否より両方の repo を名指す。
         place.checkDeclaredRepo?.(current);
@@ -3688,7 +3675,7 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
       // ADR 0378 決定3: an earlier pickup predicate only checked the declaration it was given.
       if (current.repo !== place.repo) assertRemoteDeclarationMatchesClone(current);
       if (current.head_repo !== place.head_repo) assertHeadRemoteMatchesDeclaration(current);
-      return current;
+      return headRepoId === undefined ? current : { ...current, head_repo_id: headRepoId };
     }),
   };
 }
@@ -4057,15 +4044,19 @@ function readRestore(db: Db, workspace: WorkspaceConfig) {
 }
 
 /** ADR 0380 決定4 / ADR 0395 決定1・3 / ADR 0409 決定3: 手元に無い戻す先の sha を取りに行き、相手が `not our ref` と答えた sha(lacking)の集合を返す
- *  (purely-local では undefined)。タスクブランチの sha は出元 repo から、取れなければ答えを問わず origin から取り、両方が無いと答えたときだけ集合に入る。
- *  ほかの sha は origin から取る。それ以外の失敗はすべて「分からない」として何も書かずに拒む(text T2)。 */
+ *  (purely-local では undefined)。タスクブランチと宣言中の fork の記録の sha は出元 repo から、取れなければ答えを問わず origin から取り、両方が無いと
+ *  答えたときだけ集合に入る。ほかの sha は origin から取る。宣言中でない fork の記録の sha は origin からだけ取り、取れなければ無いと答えられても
+ *  「分からない」—— 盤面はその fork の名前を覚えず、聞けない(ADR 0422)。それ以外の失敗はすべて「分からない」として何も書かずに拒む(text T2)。 */
 export async function fetchLostTargets(db: Db, place: WorkspaceConfig, auth: GitHubAuth | undefined): Promise<ReadonlySet<string> | undefined> {
   if (!isRemoteBacked(place)) return undefined;
   // ADR 0409 決定4: token を待つ前に全部を読み、分からなければその場で拒む —— この読みは早く拒むためだけで、失われたかはまだ決めない
   const { missing } = readRestore(db, place);
   const protectedName = protectedBranch(place);
+  const declaredId = workspaceHeadRepoDestination(place)?.id;
+  const declaredRecords = declaredId === undefined ? undefined : headRepoRecordRef(declaredId, "");
   const taskRef = (ref: string) => ref !== `refs/heads/${protectedName}` && ref !== remoteTrackingRef(protectedName) &&
-    (ref.startsWith("refs/heads/task/") || ref.startsWith(remoteTrackingRef("task/")) || ref.startsWith(remoteTrackingRef("", HEAD_REPO_REMOTE)));
+    (ref.startsWith("refs/heads/task/") || ref.startsWith(remoteTrackingRef("task/")) || (declaredRecords !== undefined && ref.startsWith(declaredRecords)));
+  const otherForks = new Set(missing.filter(([ref]) => ref.startsWith(HEAD_REPO_RECORDS) && !taskRef(ref)).map(([, sha]) => sha));
   // 記憶した repo の食い違い(ADR 0378 決定6〜8: 食い違いは workspace の停止)は届かなさにも取れなさにも包まない
   const passThrough = (err: unknown) => err instanceof WorkspaceRepoMismatchError || err instanceof RemoteRepositoryMismatchError;
   const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -4118,6 +4109,12 @@ export async function fetchLostTargets(db: Db, place: WorkspaceConfig, auth: Git
         const fromOrigin = fetchFrom("origin", sha);
         if (fromOrigin === undefined) continue;
         if (!saysLacking(fromOrigin, sha)) throw notSaidLackingError("origin", sha, fromOrigin);
+      }
+      if (!headRepo && otherForks.has(sha)) {
+        throw new Error(
+          `fetching ${sha} from origin failed (${reason(failure)}); the board pushed it to a head repo the workspace no longer declares, which it cannot ask, so whether it is lost is unknown. ` +
+            "Nothing was written; answer again once origin has it, or declare that head repo again.",
+        );
       }
       if (!saysLacking(failure, sha)) throw notSaidLackingError(remote, sha, failure);
       lacking.add(sha);
@@ -4998,14 +4995,14 @@ export function outsidePushRefusal(
         `${tipCondition(target, `${headBranch ?? "the PR's observed head"} (\`${merge}\`)`)} Then answer \`merge\` ${again}: the board takes your merge in and pushes it, and CI runs on the result.`;
 }
 
-/** ADR 0376 決定6: PR の記録が無い根の巻き戻し —— 出元 repo の head が、盤面が最後に push した値の真の祖先。値は写し
- *  `refs/remotes/head-repo/task/<root>` から、盤面自身が push の成功を見て書いた値として読む(決定3 / ADR 0395 決定1・3)。
+/** ADR 0376 決定6: PR の記録が無い根の巻き戻し —— 出元 repo の head が、盤面が最後に push した値の真の祖先。値は宣言中の fork の記録
+ *  (`headRepoRecordRef`)から、盤面自身が push の成功を見て書いた値として読む(決定3 / ADR 0395 決定1・3 / ADR 0422 決定2)。
  *  そのとき盤面は push せず、作業台も開かず、出元 repo への操作2つ(落とされた commit を push し直す / ブランチを消す)を言う
- *  (spec #3273 text D2。`foundPr` は記録の無い見つけた PR)。ADR 0376 決定2: 写しが読めなければ止めない。写しと分かれた head は巻き戻しでは
+ *  (spec #3273 text D2。`foundPr` は記録の無い見つけた PR)。ADR 0376 決定2: 記録が無ければ止めない。記録と分かれた head は巻き戻しでは
  *  なく、盤面の知らない commit として `outsideCommitsStop` が受ける。巻き戻しでなければ undefined。 */
 export function rewindStop(workspace: WorkspaceConfig, taskId: string, head: string, foundPr?: number): PromotionStopError | undefined {
   const branch = taskBranch(taskId);
-  const lastPushed = readRef(workspace, remoteTrackingRef(branch, HEAD_REPO_REMOTE));
+  const lastPushed = readRef(workspace, headRepoRecordRef(headRepoId(workspace), branch));
   if (lastPushed === "" || lastPushed === head || !isAncestor(workspace, head, lastPushed)) return undefined;
   const target = `head repo ${repositoryLabel(workspace.head_repo!)}'s ${branch}`;
   return new PromotionStopError(
