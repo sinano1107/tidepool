@@ -411,7 +411,7 @@ it("既にある後継への畳みは Definition を別 path の Definition へ�
   const elsewhere = defineMemoryBranch(db, declared, { ...definition, path: "toolchain" }, "worker", at).entry_id;
   const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts" }, "worker", at).entry_id;
   const before = listMemoryEntries(db, {});
-  const fold = (successor_id: number) => () => foldMemoryEntries(db, { replaces: [old], successor_id, author: human }, "webui", at);
+  const fold = (successor_id: number) => () => foldMemoryEntries(db, declared, { replaces: [old], successor_id, author: human }, "webui", at);
 
   expect(fold(elsewhere)).toThrow(/move_memory_branch/);
   expect(listMemoryEntries(db, {})).toEqual(before);
@@ -1940,7 +1940,7 @@ it("既にある後継への人間の畳みは approved も candidate も replac
   const rule = recordBehavior(db, declared, { ...humanEntryInput(db, humanKnowledge), addressee: null }, "webui", at).entry_id;
   const [pending, other] = [candidate(db, "Pending"), candidate(db, "Other")];
   const fact = record(db, "fact");
-  const fold = (replaces: number[], successor_id = successor) => () => foldMemoryEntries(db, { replaces, successor_id, author: human }, "webui", at);
+  const fold = (replaces: number[], successor_id = successor) => () => foldMemoryEntries(db, declared, { replaces, successor_id, author: human }, "webui", at);
   const before = listMemoryEntries(db, {});
 
   expect(fold([pending, fact])).toThrow(`knowledge entry ${fact} cannot be superseded by exemplar entry ${successor}`);
@@ -1961,7 +1961,7 @@ it("一覧の replaced_ids は後継の行に superseded で置き換えた id �
   const [a, b, c] = ["a", "b", "c"].map((title) => record(db, title)) as [number, number, number];
   const written = recordKnowledge(db, declared, { ...humanEntryInput(db, humanKnowledge), supersedes: [a, b] }, "webui", at).entry_id;
   const moved = moveMemory(db, declared, { entry_id: c, scope: null, path: "moved", mover: human }, "webui", at).entry_id;
-  foldMemoryEntries(db, { replaces: [moved], successor_id: written, author: human }, "webui", at);
+  foldMemoryEntries(db, declared, { replaces: [moved], successor_id: written, author: human }, "webui", at);
 
   expect(listMemoryEntries(db, {}).map((e) => [e.id, e.replaced_ids])).toEqual([
     [a, []],
@@ -1976,7 +1976,7 @@ it("一覧の replaced_ids は後継の行に superseded で置き換えた id �
 it("watermark 再生と rebuild は4種別の supersedes と既にある後継への畳みの結果を表と同じに戻す", () => {
   const { db, writes, pending } = folds();
   const successors = writes.map(([, replaced, write]) => write([...replaced]));
-  foldMemoryEntries(db, { replaces: [pending], successor_id: successors[2]!, author: human }, "webui", at);
+  foldMemoryEntries(db, declared, { replaces: [pending], successor_id: successors[2]!, author: human }, "webui", at);
   const current = approvedMemoryEntries(db);
   const listed = listMemoryEntries(db, {});
 

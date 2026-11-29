@@ -953,7 +953,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "already covers retires pointing at it. To replace entries with one you write now, pass them as supersedes on the write.",
       inputSchema: memoryFoldSchema.shape,
     },
-    async (input) => domainResult(() => foldMemoryEntries(deps.db, { ...input, author: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
+    async (input) => domainResult(() => foldMemoryEntries(deps.db, currentDeclarations(deps), { ...input, author: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
   );
   server.registerTool(
     "invalidate_memory_entry",

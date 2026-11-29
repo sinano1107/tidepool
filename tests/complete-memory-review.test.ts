@@ -157,7 +157,7 @@ it("注入の後に人間が引退させた candidate への left_as_is は受�
 
 it.each([
   ["人間が無効化した", (db: Db, entry: number) => invalidateMemoryEntry(db, { entry_id: entry, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at)],
-  ["他の worker が畳んだ", (db: Db, entry: number) => foldMemoryEntries(db, { replaces: [entry], successor_id: knowledge(db, "notes"), author: deckhand }, "worker", at)],
+  ["他の worker が畳んだ", (db: Db, entry: number) => foldMemoryEntries(db, declared, { replaces: [entry], successor_id: knowledge(db, "notes"), author: deckhand }, "worker", at)],
 ] as const)("注入の後に%s店の変更のエントリは行為済みで、注入した一覧どおりの完了は done になり、その行は書かれない", (_, act) => {
   const { db, written, review, injected } = cycle();
   act(db, written);

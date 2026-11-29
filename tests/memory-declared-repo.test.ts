@@ -11,6 +11,8 @@ import {
   type Declaration,
   type Declarations,
   defineMemoryBranch,
+  foldMemory,
+  foldMemoryEntries,
   HUMAN_AUTHOR,
   humanEntryInput,
   invalidateMemoryEntry,
@@ -162,6 +164,23 @@ it("置き換えは別の登録の記録を対象に取らず、新しいエン�
   const carried = moveMemory(db, now, { entry_id: restored, scope: "reef", path: "tide", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
 
   expect([edited, moved, restored, carried].map(record)).toEqual(["sinano/charts-next", "sinano/charts", "sinano/charts", "sinano/reef"]);
+});
+
+it("畳みは別の登録の記録を対象に取らない —— 人間の fold も meta-review の fold_memory も、食い違うエントリを今の宣言で付く後継へ畳めない", () => {
+  const { db, note } = board();
+  const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  const now = registered(reRepoed);
+  const old = note(registered(first));
+  const current = note(now);
+  const refusal = `memory entry ${old} was written for a repo workspace charts no longer declares`;
+
+  expect(() => foldMemoryEntries(db, now, { replaces: [old], successor_id: current, author: HUMAN_AUTHOR }, "webui", at)).toThrow(refusal);
+  const based_on_decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
+  const metaReview = { activity: "meta_review" as const, name: "auditor" };
+  expect(() =>
+    foldMemory(db, now, review.id, { scope: "charts", path: "tide", title: "Tide charts", text: "The chart reads tides.csv.", based_on_decision, replaces: [old], author: metaReview }, "worker", at),
+  ).toThrow(refusal);
+  expect(listMemoryEntries(db, {}).find((e) => e.id === old)).toMatchObject({ invalidation_reason: null });
 });
 
 it("meta-review は別の登録の記録を動かさない —— 盤面全体へ広げる移動も、同じ scope の中の移動も拒む", () => {

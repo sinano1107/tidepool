@@ -1949,7 +1949,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     })),
   );
   // ADR 0162 決定1: 既にある後継への畳み。畳んだ者(human)は無効化 event の activity に載る
-  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, (input) => foldMemoryEntries(db, { ...input, author: HUMAN_AUTHOR }, "webui", clock.now())));
+  router.post("/settings/memory/fold", validatedWrite(memoryFoldSchema, (input) => foldMemoryEntries(db, currentDeclarations(memoryRefDeps), { ...input, author: HUMAN_AUTHOR }, "webui", clock.now())));
   // ADR 0162 決定4: 盤面が本文を写す移動。移した者(human)は event の activity に載り、書き手は旧を継ぐ
   router.post(
     "/settings/memory/entries/:entry_id/move",

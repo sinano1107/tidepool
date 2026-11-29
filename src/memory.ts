@@ -324,7 +324,7 @@ function writeSuperseding(
       return rowToEntry(row);
     });
     const id = write(replaced);
-    if (supersedes) foldMemoryEntries(db, { replaces: supersedes, successor_id: id, author }, origin, at);
+    if (supersedes) foldMemoryEntries(db, declarations, { replaces: supersedes, successor_id: id, author }, origin, at);
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
   })();
@@ -521,7 +521,7 @@ export function defineMemoryBranch(
         at,
       );
       const unseen = rows.filter((row) => hidden.has(row.id) && row.invalidation_reason === null).map((row) => row.id);
-      if (unseen.length > 0) foldMemoryEntries(db, { replaces: unseen, successor_id: id, author: fields.author }, origin, at);
+      if (unseen.length > 0) foldMemoryEntries(db, declarations, { replaces: unseen, successor_id: id, author: fields.author }, origin, at);
       return id;
     }),
   );
@@ -549,6 +549,7 @@ export function defineMemoryByMetaReview(
  *  meta-review は foldMemory の門を通して呼ぶ。返り値の event_ids は replaces の memory_entry_invalidated。 */
 export function foldMemoryEntries(
   db: Db,
+  declarations: Declarations,
   input: { replaces: number[]; successor_id: number; author: Actor },
   origin: EventOrigin,
   at: Date,
@@ -557,7 +558,10 @@ export function foldMemoryEntries(
   if (replaces.length === 0) throw new DomainError("a fold needs at least one entry to replace");
   return db.transaction(() => {
     const successor = requireEntry(db, successor_id);
+    const sight = declaredSight(declarations);
     for (const row of replaces.map((id) => requireEntry(db, id))) {
+      // ADR 0435 決定1: 畳みも置き換えと同じく、別の登録の記録を今の登録の後継へ運ばない
+      requireSupersedable(sight, row);
       if (row.kind === "definition" && successor.kind === "definition" && row.path !== successor.path) {
         throw new DomainError(
           `definition ${row.id} at ${row.path} cannot be replaced by a definition at ${successor.path}: a definition is replaced only at its own path — merge branches with move_memory_branch and merge: true`,
@@ -617,7 +621,7 @@ export function foldMemory(
       successor = recordKnowledge(db, declarations, { scope, path, title, text, author, source: { event_id: requireDecision(db, based_on_decision, metaReviewId) } }, origin, at).entry_id;
     }
     requireCovers(db, metaReviewId, requireEntry(db, successor), replaced);
-    return foldMemoryEntries(db, { replaces, successor_id: successor, author }, origin, at);
+    return foldMemoryEntries(db, declarations, { replaces, successor_id: successor, author }, origin, at);
   });
 }
 
