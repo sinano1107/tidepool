@@ -873,7 +873,7 @@ async function openPrWhosePushFailsAfterTransfer(name: string) {
       reason: "promotion_failed",
       error: "push rejected",
     });
-  return { workspace, db, clock, github, task, pushFailed, remoteTaskRef: headRepoRecord(workspace, `task/${task.id}`) };
+  return { workspace, db, clock, github, task, pushFailed, record: headRepoRecord(workspace, `task/${task.id}`) };
 }
 
 // ADR 0243 決定2: 畳みは ref を読み返した2択なので、失敗の報告のされ方に依らず、転送が済んでいれば押した値に畳む
@@ -892,30 +892,30 @@ it("転送の後に失敗と報告された open PR branch の push は failure 
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
 });
 
-// 押した値の1値に畳む —— 2値の行のまま残れば、予告の前の値(写しが無い)へ戻った写しを解放が通してしまう
-it("転送の後に失敗と報告された push の後で写しが予告の前へ戻れば、またいだセッションは quarantine に落ち、基準の行は押した値の1値で名指しされる", async () => {
-  const { workspace, db, clock, task, pushFailed, remoteTaskRef } = await openPrWhosePushFailsAfterTransfer("landing-push-failure-reverted");
+// 押した値の1値に畳む —— 2値の行のまま残れば、予告の前の値(記録が無い)へ戻った記録を解放が通してしまう
+it("転送の後に失敗と報告された push の後で記録が予告の前へ戻れば、またいだセッションは quarantine に落ち、基準の行は押した値の1値で名指しされる", async () => {
+  const { workspace, db, clock, task, pushFailed, record } = await openPrWhosePushFailsAfterTransfer("landing-push-failure-reverted");
 
   await straddle(db, clock, workspace, async () => {
     await pushFailed();
-    git(workspace.path, "update-ref", "-d", remoteTaskRef);
+    git(workspace.path, "update-ref", "-d", record);
   });
 
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain(
-    `was: ${git(workspace.path, "rev-parse", `task/${task.id}`)} ${remoteTaskRef}`,
+    `was: ${git(workspace.path, "rev-parse", `task/${task.id}`)} ${record}`,
   );
 });
 
 // ADR 0243 決定2: 予告の窓で worker が偽造した値は基準に入らない —— 通るのは盤面が書こうとした値そのものだけ
-it("push の後・畳みの前に worker が写しを偽造すれば、偽造は基準に入らず、またいだセッションは quarantine に落ちる", async () => {
-  const { workspace, db, clock, github, pushFailed, remoteTaskRef } = await openPrWhosePushFailsAfterTransfer("landing-push-forged");
-  afterEachPush(github, () => git(workspace.path, "update-ref", remoteTaskRef, "HEAD"));
+it("push の後・畳みの前に worker が記録を偽造すれば、偽造は基準に入らず、またいだセッションは quarantine に落ちる", async () => {
+  const { workspace, db, clock, github, pushFailed, record } = await openPrWhosePushFailsAfterTransfer("landing-push-forged");
+  afterEachPush(github, () => git(workspace.path, "update-ref", record, "HEAD"));
 
   await straddle(db, clock, workspace, pushFailed);
 
   const purpose = quarantineQuestion(db, "workspace", workspace.name)?.purpose;
-  expect(purpose).toContain(`now: ${git(workspace.path, "rev-parse", remoteTaskRef)} ${remoteTaskRef}`);
-  // 予告の前の値(写しが無い)に畳まれている —— 2値のまま残っていれば `was: |<押した値>` が載る
+  expect(purpose).toContain(`now: ${git(workspace.path, "rev-parse", record)} ${record}`);
+  // 予告の前の値(記録が無い)に畳まれている —— 2値のまま残っていれば `was: |<押した値>` が載る
   expect(purpose).not.toContain("was:");
 });
 

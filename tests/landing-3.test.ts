@@ -1488,8 +1488,8 @@ it("盤面自身が push した head は手元にあるので、origin に届か
   expect(github.merged.map((pr) => pr.number)).toEqual([1]);
 });
 
-// ADR 0242 決定2: 収束は盤面が最後に push した head と比べる —— 写しは読まない
-it("写しが無くても、盤面が最後に push した head に内容が全部載っていれば、収束は push せず up_to_date を返す", async () => {
+// ADR 0242 決定2: 収束は盤面が最後に push した head と比べる —— 出元 repo の記録は読まない
+it("記録が無くても、盤面が最後に push した head に内容が全部載っていれば、収束は push せず up_to_date を返す", async () => {
   const { workspace, db, clock, github, work, landing } = await openPushedPr("left-behind-converge-no-copy", "escalate");
   finish(db, clock, work);
   git(workspace.path, "update-ref", "-d", headRepoRecord(workspace, `task/${work.id}`));
@@ -1499,7 +1499,7 @@ it("写しが無くても、盤面が最後に push した head に内容が全�
 });
 
 // ADR 0370 決定1: push の後の読み直しの前に比べる —— push の間に動いた ref は積み残しと読まない
-it("push の直後に写しが消えれば、積み残しでなく動いた ref として止まり、失敗 question を立てない", async () => {
+it("push の直後に記録が消えれば、積み残しでなく動いた ref として止まり、失敗 question を立てない", async () => {
   const { workspace, db, clock, github, work, landing } = await openPushedPr("left-behind-after-push-no-copy", "escalate");
   commitWork(workspace.path, "repair.txt", "fixed\n");
   finish(db, clock, work);

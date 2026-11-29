@@ -272,12 +272,15 @@ export function landingHeadRepo(workspace: WorkspaceConfig) {
   return destination;
 }
 
+/** ADR 0422 決定2: the refusal for a declared head repo whose repository id the board does not remember, without its last punctuation. */
+export function noRememberedHeadRepoId(name: string, headRepo: string): string {
+  return `workspace ${name}'s head repo ${repositoryLabel(headRepo)} has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings`;
+}
+
 /** ADR 0422 決定2: the declared fork's repository id the destination check remembered. Without it the board cannot read what it
  *  pushed there, so it does not push there (fail-closed). */
 export function headRepoId(workspace: WorkspaceConfig, destination: { source: string; id?: string } = landingHeadRepo(workspace)): string {
-  if (destination.id === undefined) {
-    throw new Error(`workspace ${workspace.name}'s head repo ${repositoryLabel(destination.source)} has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings.`);
-  }
+  if (destination.id === undefined) throw new Error(`${noRememberedHeadRepoId(workspace.name, destination.source)}.`);
   return destination.id;
 }
 
@@ -297,8 +300,8 @@ export function remoteTrackingRef(branch: string): string {
   return `refs/remotes/origin/${branch}`;
 }
 
-/** The root of the board's records of what it last pushed to head repos (ADR 0422 決定2・3): outside `refs/remotes/`, which a
- *  checkout's `git fetch head-repo` overwrites and `git remote remove` drops. A checkout ref, so it outlives the deletion door. */
+/** The root of the board's records of what it last pushed to head repos. ADR 0422 決定3: a checkout ref, so it outlives the deletion
+ *  door. Outside `refs/remotes/` (spec #3897), which a checkout's `git fetch head-repo` overwrites and `git remote remove` drops. */
 export const HEAD_REPO_RECORDS = "refs/head-repo-pushed/";
 
 /** The **spelling** of the record of what the board last pushed to `branch` on the fork with GitHub repository id `id` (ADR 0422
@@ -395,8 +398,8 @@ export function authedFetch(auth: GitHubAuth | undefined, source: GitSource, tim
   inBoardRepo(auth, source, timeoutMs, "fetch", (call, url) => {
     const checkout = call.where;
     // ADR 0339 帰結: 空の盤面 repo は have を言えないので、checkout の写しの sha を交渉の tip に渡す
-    // ADR 0422: any fork's record is a commit the checkout has, so the head repo's tips are all of them
-    const tips = git(checkout, "for-each-ref", "--format=%(objectname)", remote === "origin" ? remoteTrackingRef("") : HEAD_REPO_RECORDS).split("\n").filter(Boolean);
+    // every fork's record is a commit the checkout has, so the head repo's tips are all of them; forks share shas
+    const tips = [...new Set(git(checkout, "for-each-ref", "--format=%(objectname)", remote === "origin" ? remoteTrackingRef("") : HEAD_REPO_RECORDS).split("\n").filter(Boolean))];
     runAuthedGit(call, ["fetch", "--quiet", ...tips.map((tip) => `--negotiation-tip=${tip}`), "--", url, `${want}:refs/board/fetched`]);
     // ADR 0339 決定5: hop2 は網に出ない —— checkout の insteadOf が盤面 repo の path を書き換えても local の転送しか通らず(`git` の床)、submodule も辿らない
     // ADR 0356 決定5: the named checkout disables auto-GC explicitly. The network runner already disables it under ADR 0339 決定1.

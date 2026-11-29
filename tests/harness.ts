@@ -1320,14 +1320,15 @@ export async function makeLandingWorkspace(name: string) {
 /** Seed only workspaces opened with the fixture for an already configured fork. */
 export function rememberFixtureHeadRepos(db: Db): void {
   for (const workspace of landingWorkspaces) {
-    announceAndFinishHeadRepo(db, workspace, workspace.head_repo);
+    announceAndFoldHeadRepo(db, workspace, workspace.head_repo);
     assertRememberedHeadRepo(db, workspace, new Date(0));
   }
 }
 
-/** fixture の出元 repo の GitHub repo id(ADR 0422 決定4)—— 扉は GitHub から読むが、fixture の fork は手元の path なので名前から決める。 */
+/** fixture の出元 repo の GitHub repo id(ADR 0422 決定4)—— 扉は GitHub から読むが、fixture の fork は手元の path なので名前から決める。
+ *  本物の読みが受ける形(1 から始まる10進)にする。 */
 export function fixtureHeadRepoId(headRepo: string): string {
-  return createHash("sha1").update(headRepo).digest("hex").slice(0, 12);
+  return String(Number.parseInt(createHash("sha1").update(headRepo).digest("hex").slice(0, 12), 16) + 1);
 }
 
 /** 盤面が `workspace` の宣言中の fixture の fork の `branch` へ最後に push した値の記録の ref。 */
@@ -1336,7 +1337,7 @@ export function headRepoRecord(workspace: Pick<WorkspaceConfig, "head_repo">, br
 }
 
 /** 出元 repo の扉の順で覚えた値を書く: id つきで予告してから、検査が畳む(ADR 0391 決定1・3、ADR 0422 決定5)。`workspace` は変更の前の宣言でよい。 */
-export function announceAndFinishHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefined): void {
+export function announceAndFoldHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefined): void {
   announceHeadRepo(db, workspace, next === undefined ? undefined : { repo: next, id: fixtureHeadRepoId(next) });
   assertRememberedHeadRepo(db, { ...workspace, head_repo: next }, new Date(0));
 }

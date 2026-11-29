@@ -644,14 +644,14 @@ it("PR も 出元 repo のタスクブランチも無い根を収束は「読め
   git(workspace.path, "checkout", "main");
   finish(db, clock, work);
   const tip = git(workspace.path, "rev-parse", target);
-  const copy = () => git(workspace.path, "for-each-ref", "--format=%(objectname)", headRepoRecord(workspace, target));
-  // push が撃たれる時点 = head の読みの後 —— そこで写しを読む
-  const copyWhenPushing: string[] = [];
+  const record = () => git(workspace.path, "for-each-ref", "--format=%(objectname)", headRepoRecord(workspace, target));
+  // push が撃たれる時点 = head の読みの後 —— そこで記録を読む
+  const recordWhenPushing: string[] = [];
   const prepare = github.preparePush.bind(github);
   github.preparePush = async (input) => {
     const push = await prepare(input);
     return (sha) => {
-      copyWhenPushing.push(copy());
+      recordWhenPushing.push(record());
       push(sha);
     };
   };
@@ -659,9 +659,9 @@ it("PR も 出元 repo のタスクブランチも無い根を収束は「読め
 
   await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "landed", form: "pull_request_opened", prNumber: 1 });
 
-  expect(copyWhenPushing).toEqual([""]);
+  expect(recordWhenPushing).toEqual([""]);
   expect(forkHead(workspace, work.id)).toBe(tip);
-  expect(copy()).toBe(tip);
+  expect(record()).toBe(tip);
   expect(github.requests).toEqual([expect.objectContaining({ branch: target, base: "main" })]);
 });
 

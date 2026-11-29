@@ -849,21 +849,22 @@ export class FakeGitHubClient implements GitHubClient {
   repoAccessCalls = 0;
   private unreachable = new Map<string, string>();
 
-  private parents = new Map<string, { id: string; parent: string | null }>();
+  private parents = new Map<string, { id: string | Error; parent: string | null }>();
   private nextRepositoryId = 1000;
 
   /** fork の親(ADR 0395 決定2)と repo id(ADR 0422 決定4)。置いていない repo は読めない —— 既定は「読めなければ拒む」の側。`id` を
-   *  省くと、置き直しでも同じ名前の repo は同じ id(改名・作り直しのテストだけが id を名指す)。 */
-  scriptRepositoryParent(fullName: string, parent: string | null, id?: string): void {
+   *  省くと、置き直しでも同じ名前の repo は同じ id(改名・作り直しのテストだけが id を名指す)。Error は読めなかった答え。 */
+  scriptRepositoryIdAndParent(fullName: string, parent: string | null, id?: string | Error): void {
     const key = fullName.toLowerCase();
     this.parents.set(key, { id: id ?? this.parents.get(key)?.id ?? String(this.nextRepositoryId++), parent });
   }
 
-  async repositoryParent(ref: RepoSlug): Promise<{ id: string; parent: RepoSlug | null }> {
+  async repositoryIdAndParent(ref: RepoSlug): Promise<{ id: string; parent: RepoSlug | null }> {
     await this.ghGate();
     const key = `${ref.owner}/${ref.name}`.toLowerCase();
     const scripted = this.parents.get(key);
     if (!scripted) throw new Error(`gh: Not Found (HTTP 404) for repos/${key}`);
+    if (scripted.id instanceof Error) throw scripted.id;
     const [owner, name] = scripted.parent?.split("/") ?? [];
     return { id: scripted.id, parent: owner && name ? { owner, name } : null };
   }

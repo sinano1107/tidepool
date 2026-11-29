@@ -717,14 +717,14 @@ it("preparePush の push は渡された sha を押して写しに書き、予�
 
   (await ghClient(await makeAuth()).preparePush({ workspace: forkAt(repoPath, remotePath), branch: "task/abc", expected: "" }))(announced);
 
-  expect({ pushed: git(remotePath, "rev-parse", "task/abc"), copy: git(repoPath, "rev-parse", headRepoRecordRef("42", "task/abc")) }).toEqual({
+  expect({ pushed: git(remotePath, "rev-parse", "task/abc"), record: git(repoPath, "rev-parse", headRepoRecordRef("42", "task/abc")) }).toEqual({
     pushed: announced,
-    copy: announced,
+    record: announced,
   });
 });
 
 // ADR 0052 Status 追記(#2827): 盤面所有の repo からの push は checkout の写しを動かさない —— 写しは push の成功を見て盤面が書く。
-// ADR 0422 決定2・4: 出元 repo の記録は refs/remotes/ の外に、届いた fork の repo id の下に置く(記録の綴りを固定するのはこのテストだけ)
+// ADR 0422 決定4: 出元 repo の記録は届いた fork の repo id の下に置き、refs/remotes/ の外に置く(spec #3897)。記録の綴りを固定するのはこのテストだけ
 it("preparePush の push は成功したときだけ、記録 refs/head-repo-pushed/<fork の repo id>/<branch> を push した sha へ書く", async () => {
   repoPath = await tempDir("tidepool-repo-");
   remotePath = await tempDir("tidepool-remote-");
@@ -736,13 +736,13 @@ it("preparePush の push は成功したときだけ、記録 refs/head-repo-pus
   chmodSync(hook, 0o755);
 
   expect(() => push(sha)).toThrow();
-  const rejectedCopy = git(repoPath, "for-each-ref", "refs/head-repo-pushed/");
+  const recordAfterRejection = git(repoPath, "for-each-ref", "refs/head-repo-pushed/");
   writeFileSync(hook, "#!/bin/sh\nexit 0\n");
   push(sha);
 
-  expect({ rejectedCopy, copy: git(repoPath, "for-each-ref", "--format=%(refname) %(objectname)", "refs/") }).toEqual({
-    rejectedCopy: "",
-    copy: expect.stringContaining(`refs/head-repo-pushed/42/task/abc ${sha}`),
+  expect({ recordAfterRejection, refs: git(repoPath, "for-each-ref", "--format=%(refname) %(objectname)", "refs/") }).toEqual({
+    recordAfterRejection: "",
+    refs: expect.stringContaining(`refs/head-repo-pushed/42/task/abc ${sha}`),
   });
   expect(git(repoPath, "for-each-ref", "refs/remotes/head-repo/")).toBe("");
 });
@@ -763,7 +763,7 @@ it.each([
 
   expect(() => push(tip)).toThrow(/`git push` failed/);
 
-  expect({ remote: git(remotePath, "rev-parse", "task/abc"), copy: git(repoPath, "for-each-ref", headRepoRecordRef("42", "task/abc")) }).toEqual({ remote: base, copy: "" });
+  expect({ remote: git(remotePath, "rev-parse", "task/abc"), record: git(repoPath, "for-each-ref", headRepoRecordRef("42", "task/abc")) }).toEqual({ remote: base, record: "" });
 });
 
 // ADR 0378 決定1: gh には宣言から解いた GitHub repo が要る。
@@ -820,12 +820,12 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49, issueRepo: "acme/widget" })],
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49 }, "body")],
-  ["repositoryParent", (c) => c.repositoryParent({ owner: "acme", name: "fork" })],
+  ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];
 
 // ADR 0395 決定2 / #3558: fork の親は出元 repo 自身の token で読む —— base の token は private の fork を見られない。ADR 0422 決定4: 同じ読みで repo id も読む
-it("repositoryParent は出元 repo の token で gh api を撃ち、repo id と、親を owner/name に、fork でなければ null にする", async () => {
+it("repositoryIdAndParent は出元 repo の token で gh api を撃ち、repo id と、親を owner/name に、fork でなければ null にする", async () => {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   const parentPath = join(dir, "parent");
@@ -841,12 +841,12 @@ it("repositoryParent は出元 repo の token で gh api を撃ち、repo id と
   const client = ghClient(new GitHubAuth(tokenFile, broker.url));
 
   writeFileSync(parentPath, "123\nAcme/Lagoon\n");
-  expect(await client.repositoryParent({ owner: "acme", name: "fork" })).toEqual({ id: "123", parent: { owner: "acme", name: "lagoon" } });
+  expect(await client.repositoryIdAndParent({ owner: "acme", name: "fork" })).toEqual({ id: "123", parent: { owner: "acme", name: "lagoon" } });
   writeFileSync(parentPath, "456\n");
-  expect(await client.repositoryParent({ owner: "acme", name: "plain" })).toEqual({ id: "456", parent: null });
+  expect(await client.repositoryIdAndParent({ owner: "acme", name: "plain" })).toEqual({ id: "456", parent: null });
   // id は記録の ref の名前に入る —— GitHub の10進の id でなければ読めなかったとして投げる(扉はそれを拒む)
   writeFileSync(parentPath, "../x\nAcme/Lagoon\n");
-  await expect(client.repositoryParent({ owner: "acme", name: "odd" })).rejects.toThrow("`gh api repos/acme/odd` returned no repository id");
+  await expect(client.repositoryIdAndParent({ owner: "acme", name: "odd" })).rejects.toThrow("`gh api repos/acme/odd` returned no repository id");
 
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual([
     "token-for-acme/fork api repos/acme/fork --jq .id, .parent.full_name // empty",

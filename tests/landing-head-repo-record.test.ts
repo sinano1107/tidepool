@@ -62,7 +62,7 @@ async function lagoonWithDoneRoot(merge?: MergeDial) {
         await chmod(hook, 0o755);
       }
       await shimGit({ route: [`https://github.com/${fullName}.git`, forks[fullName]] });
-      github.scriptRepositoryParent(fullName, "acme/lagoon");
+      github.scriptRepositoryIdAndParent(fullName, "acme/lagoon");
     }
     await updateWorkspace({ name: "lagoon", head_repo: fullName, confirm: true }, { ...admin, db, github, githubAuth, clock }).catch((error: Error) => {
       if (!(rejecting && error instanceof HeadRepoTaskBranchesNotSentError)) throw error;
@@ -295,7 +295,7 @@ async function lagoonWithPurelyLocalDoneRoot() {
   await chmod(tokenFile, 0o600);
   const githubAuth = new GitHubAuth(tokenFile, broker.url);
   const github = new FakeGitHubClient();
-  github.scriptRepositoryParent("acme/fork", "acme/lagoon");
+  github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
   const admin = { registry: { dir: registryDir, mode: "purely-local" as const }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
   const doors = { ...admin, db, github, githubAuth, clock };
   const resolve = (name?: string | null) => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), name ?? "lagoon", null, admin.workspacesBaseDir);

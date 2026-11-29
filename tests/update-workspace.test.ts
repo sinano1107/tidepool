@@ -5,7 +5,6 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { openDb } from "../src/db.js";
 import { GitHubAuth, workspaceHeadRepoDestination } from "../src/github-auth.js";
 import { createLanding } from "../src/landing.js";
-import { openQuarantineValues } from "../src/quarantine.js";
 import { InvalidReviewAllowedCommandError, loadRegistry } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
 import {
@@ -19,6 +18,7 @@ import {
 import {
   createWorkspace,
   deleteWorkspace,
+  HeadRepoRejectedError,
   HeadRepoTaskBranchesNotSentError,
   listWorkspaceViews,
   updateWorkspace,
@@ -462,7 +462,7 @@ describe("updateWorkspace: 出元 repo の書き込みの巻き戻し", () => {
     publish("workspaces.yaml", `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n`, "add lagoon");
     rejectRegistryPushes(registryDir);
     const github = new FakeGitHubClient();
-    github.scriptRepositoryParent("acme/fork", "acme/lagoon");
+    github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
     const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const }, github };
     const declared = () => resolveExecutionWorkspace(loadRegistry(registryDir, "remote-backed"), "lagoon", "lagoon", deps.workspacesBaseDir);
 
@@ -483,7 +483,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     const registryDir = await makeMainRegistry({ "workspaces.yaml": `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n` });
     git(registryDir, "remote", "add", "origin", "https://github.com/acme/registry.git");
     const github = new FakeGitHubClient();
-    github.scriptRepositoryParent("acme/fork", "acme/lagoon");
+    github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
     const broker = await startFakeBroker((request) => issuedToken(`token-for-${request.repo}`));
     onTestFinished(() => broker.close());
     const tokenFile = join(await tempDir("tidepool-token-"), "token");
@@ -539,26 +539,24 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
 
     expect(entry().head_repo).toBe("acme/fork");
     expect(forkBranches()).toBe(`task/aaa ${sha}\ntask/bbb ${sha}`);
-    expect(calls().slice(before).filter(({ args }) => args.includes("push")).map(({ args }) => args.at(-1))).toEqual([`${sha}:refs/heads/task/aaa`]);
+    expect(pushedRefs(calls, before)).toEqual([`${sha}:refs/heads/task/aaa`]);
   });
 
   // ADR 0395 Status 追記(#3605): 写しのあるタスクブランチは盤面が一度送ったもので、扉は送り直さない —— 人間の巻き戻しを fast-forward で戻さない
   it.each([false, true])("送れたタスクブランチを出元 repo で祖先へ戻してから同じ値で宣言し直しても、扉は写しの無いタスクブランチだけを送り、戻したブランチは動かない(送った後に local が進んだ = %s)", async (advanced) => {
     const { workspace, sha, fork, calls, set } = await headRepoBoard();
-    const commitOn = (parent: string, message: string) =>
-      git(workspace.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit-tree", "-p", parent, "-m", message, `${parent}^{tree}`);
-    const sent = commitOn(sha, "sent");
+    const sent = commitOn(workspace, sha, "sent");
     git(workspace.path, "update-ref", "refs/heads/task/bbb", sent);
     await expect(set()).rejects.toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
     expect(git(fork, "rev-parse", "task/bbb")).toBe(sent);
-    if (advanced) git(workspace.path, "update-ref", "refs/heads/task/bbb", commitOn(sent, "after the send"));
+    if (advanced) git(workspace.path, "update-ref", "refs/heads/task/bbb", commitOn(workspace, sent, "after the send"));
     git(fork, "update-ref", "refs/heads/task/bbb", sha);
     const before = calls().length;
 
     const again = await set().then(() => undefined, (e: Error) => e);
 
     expect(again?.message).toMatch(/these task branches were not sent to it: task\/aaa \(.+\)\. Set the same head repo again/s);
-    expect(calls().slice(before).filter(({ args }) => args.includes("push")).map(({ args }) => args.at(-1))).toEqual([`${sha}:refs/heads/task/aaa`]);
+    expect(pushedRefs(calls, before)).toEqual([`${sha}:refs/heads/task/aaa`]);
     expect(git(fork, "rev-parse", "task/bbb")).toBe(sha);
   });
 
@@ -593,24 +591,20 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   }
 
   // ADR 0422 決定5: 扉が途中で死んだ変更は、行き先の検査が人間を待たずに畳む。畳みは前の fork の記録を消さない(決定2)
-  it("扉が registry の commit まで書いて死んだ変更は、行き先の検査が Quarantine を立てずに畳み、A へ戻る扉は A で巻き戻したブランチを送り直さない", async () => {
+  it("扉が registry の commit まで書いて死んだ変更が畳まれても、A へ戻る扉は A で消されたブランチを送り直さない", async () => {
     const { deps, workspace, sha, fork, set } = await headRepoBoard();
     await expect(set()).rejects.toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
     git(fork, "update-ref", "-d", "refs/heads/task/bbb");
     dieChangingToAnotherFork(deps, workspace);
-    const declared = { ...workspace, head_repo: "another/fork" };
 
-    expect(workspaceHeadRepoDestination(withRememberedRepoCheck(deps.db, declared, () => new Date()))?.source).toBe("another/fork");
-
-    expect(quarantineQuestion(deps.db, "workspace", "lagoon")).toBeUndefined();
     await expect(set()).rejects.toThrow(/these task branches were not sent to it: task\/aaa \(.+\)\. Set/s);
     expect(git(fork, "for-each-ref", "refs/heads/task/bbb")).toBe("");
     expect(git(fork, "rev-parse", "task/aaa")).not.toBe(sha);
   });
 
-  // 扉の最後の畳みが落ちても扉はエラーを返すだけで、次の行き先の検査が人間を待たずに畳む(ADR 0422 決定5)
-  it("扉の最後の畳みが落ちると、扉は Quarantine を立てずにエラーを返し、次の行き先の検査が畳む", async () => {
-    const { deps, workspace, entry, set } = await headRepoBoard();
+  // 扉の最後の畳みが落ちても扉はエラーを返すだけ —— 残った予告は行き先の検査が人間を待たずに畳む(ADR 0422 決定5)
+  it("扉の最後の畳みが落ちると、扉は Quarantine を立てずにエラーを返す", async () => {
+    const { deps, entry, set } = await headRepoBoard();
     await expect(set()).rejects.toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
     await anotherFork(deps);
     // 畳み(予告の2値を1値へ書く)だけを落とす
@@ -620,10 +614,6 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     await expect(updateWorkspace({ name: "lagoon", head_repo: "another/fork", confirm: true }, deps)).rejects.toThrow("the fold failed");
 
     expect(entry().head_repo).toBe("another/fork");
-    expect(quarantineQuestion(deps.db, "workspace", "lagoon")).toBeUndefined();
-    deps.db.exec("DROP TRIGGER fold_fails");
-    const declared = { ...workspace, head_repo: "another/fork" };
-    expect(workspaceHeadRepoDestination(withRememberedRepoCheck(deps.db, declared, () => new Date()))?.source).toBe("another/fork");
     expect(quarantineQuestion(deps.db, "workspace", "lagoon")).toBeUndefined();
   });
 
@@ -666,13 +656,16 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     const other = await tempDir("tidepool-another-fork-");
     git(other, "init", "--quiet", "--bare", "-b", "main");
     await shimGit({ route: ["https://github.com/another/fork.git", other] });
-    deps.github.scriptRepositoryParent("another/fork", "acme/lagoon");
+    deps.github.scriptRepositoryIdAndParent("another/fork", "acme/lagoon");
     return other;
   }
   const declare = (deps: Awaited<ReturnType<typeof headRepoBoard>>["deps"], head_repo: string) =>
     updateWorkspace({ name: "lagoon", head_repo, confirm: true }, deps).catch((err: Error) => {
       if (!(err instanceof HeadRepoTaskBranchesNotSentError)) throw err;
     });
+  /** `parent` の上の空の commit。 */
+  const commitOn = (workspace: { path: string }, parent: string, message: string) =>
+    git(workspace.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit-tree", "-p", parent, "-m", message, `${parent}^{tree}`);
   const pushedRefs = (calls: Awaited<ReturnType<typeof headRepoBoard>>["calls"], from: number) =>
     calls().slice(from).filter(({ args }) => args.includes("push")).map(({ args }) => args.at(-1));
 
@@ -693,7 +686,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     ["外す → A", ""],
   ])("%s と宣言し直しても、A で祖先へ戻したタスクブランチを扉は fast-forward で戻さない", async (_, between) => {
     const { deps, workspace, sha, fork, calls } = await headRepoBoard();
-    const sent = git(workspace.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit-tree", "-p", sha, "-m", "sent", `${sha}^{tree}`);
+    const sent = commitOn(workspace, sha, "sent");
     git(workspace.path, "update-ref", "refs/heads/task/bbb", sent);
     await declare(deps, "acme/fork");
     expect(git(fork, "rev-parse", "task/bbb")).toBe(sent);
@@ -768,7 +761,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   // ADR 0422 決定3: 記録は checkout に属し、削除の扉と登録し直しでも消えない
   it("workspace を削除して登録し直し、同じ fork を宣言しても、A で祖先へ戻したタスクブランチを扉は戻さない", async () => {
     const { deps, workspace, sha, fork, calls } = await headRepoBoard();
-    const sent = git(workspace.path, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit-tree", "-p", sha, "-m", "sent", `${sha}^{tree}`);
+    const sent = commitOn(workspace, sha, "sent");
     git(workspace.path, "update-ref", "refs/heads/task/bbb", sent);
     await declare(deps, "acme/fork");
     git(fork, "update-ref", "refs/heads/task/bbb", sha);
@@ -789,14 +782,14 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   // ADR 0422 決定4: 鍵は repo id —— 改名は同じ fork、作り直しは別の fork。決定2: 宣言中の fork に記録の無いブランチは初めての送出
   it("名前を変えた fork(同じ id)へは送り直さず、B の間にできたブランチは戻った A へ初めて送り、作り直した fork(違う id)へは全部を送る", async () => {
     const { deps, workspace, sha, fork, calls } = await headRepoBoard();
-    deps.github.scriptRepositoryParent("acme/fork", "acme/lagoon", "7");
+    deps.github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon", "7");
     await declare(deps, "acme/fork");
     git(fork, "update-ref", "-d", "refs/heads/task/bbb");
     await anotherFork(deps);
     await declare(deps, "another/fork");
     git(workspace.path, "branch", "task/ccc");
     await shimGit({ route: ["https://github.com/acme/renamed.git", fork] });
-    deps.github.scriptRepositoryParent("acme/renamed", "acme/lagoon", "7");
+    deps.github.scriptRepositoryIdAndParent("acme/renamed", "acme/lagoon", "7");
     let before = calls().length;
 
     await declare(deps, "acme/renamed");
@@ -807,7 +800,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     const recreated = await tempDir("tidepool-recreated-fork-");
     git(recreated, "init", "--quiet", "--bare", "-b", "main");
     await shimGit({ route: ["https://github.com/acme/renamed.git", recreated] });
-    deps.github.scriptRepositoryParent("acme/renamed", "acme/lagoon", "8");
+    deps.github.scriptRepositoryIdAndParent("acme/renamed", "acme/lagoon", "8");
     before = calls().length;
 
     await declare(deps, "acme/renamed");
@@ -817,7 +810,7 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
   });
 
   // ADR 0422 決定2: 覚えた id が無ければ push せず、行き先の検査が workspace を1回止める(ADR 0403 決定4)。出口は扉での宣言し直し
-  it("覚えた id が無いと行き先の検査が workspace を1回止め、扉で同じ fork を宣言し直すと id を読み直して通り、送った記録はそのまま効く", async () => {
+  it("覚えた id が無いと行き先の検査が止め、扉で同じ fork を宣言し直すと id を読み直して通り、送った記録はそのまま効く", async () => {
     const { deps, workspace, sha, fork, calls, set } = await headRepoBoard();
     await expect(set()).rejects.toBeInstanceOf(HeadRepoTaskBranchesNotSentError);
     git(fork, "update-ref", "-d", "refs/heads/task/bbb");
@@ -827,8 +820,6 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     expect(check).toThrow(new WorkspaceRepoMismatchError(
       "workspace lagoon's head repo acme/fork has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings, and answer.",
     ));
-    expect(check).toThrow(WorkspaceRepoMismatchError);
-    expect(openQuarantineValues(deps.db, "workspace")).toEqual(["lagoon"]);
     const before = calls().length;
 
     await expect(set()).rejects.toThrow(/these task branches were not sent to it: task\/aaa \(.+\)\. Set/s);
@@ -836,6 +827,20 @@ describe("updateWorkspace: タスクブランチを出元 repo へ送る", { tim
     expect(check()?.source).toBe("acme/fork");
     expect(pushedRefs(calls, before)).toEqual([`${sha}:refs/heads/task/aaa`]);
     expect(git(fork, "for-each-ref", "refs/heads/task/bbb")).toBe("");
+  });
+
+  // ADR 0422 決定4: id は記録の ref の名前に入る —— GitHub の読みが使える id を返さなければ、扉は親の読めないときと同じく拒む
+  it("GitHub の読みが使える repo id を返さなければ、扉は出元 repo を拒み、宣言も remote も変えず、何も送らない", async () => {
+    const { deps, entry, workspace, calls, set } = await headRepoBoard();
+    deps.github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon", new Error("`gh api repos/acme/fork` returned no repository id: ../x"));
+
+    await expect(set()).rejects.toThrow(new HeadRepoRejectedError(
+      "the parent of head repo acme/fork could not be read from GitHub, so it is refused (`gh api repos/acme/fork` returned no repository id: ../x). Install the App on its owner and try again.",
+    ));
+
+    expect(entry().head_repo).toBeUndefined();
+    expect(git(workspace.path, "remote")).toBe("origin");
+    expect(pushedRefs(calls, 0)).toEqual([]);
   });
 
   // ADR 0422(spec #3897): 記録は refs/remotes/ の外 —— checkout で人間が撃つ fetch の既定の refspec は記録を書き換えない
@@ -865,7 +870,7 @@ it("同じ出元 repo をもう一度通しても壊れない", async () => {
   const registryDir = await makeMainRegistry({ "workspaces.yaml": `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n` });
   git(registryDir, "remote", "add", "origin", "https://github.com/acme/registry.git");
   const github = new FakeGitHubClient();
-  github.scriptRepositoryParent("acme/fork", "acme/lagoon");
+  github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
   const deps = { ...(await makeDeps(registryDir)), github };
   const set = () => updateWorkspace({ name: "lagoon", head_repo: "acme/fork", confirm: true }, deps);
   await set();

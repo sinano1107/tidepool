@@ -17,7 +17,7 @@ import { announcePublishedRepo, assertRememberedRepo, boardRefWriter, pickupGate
 import { createWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { announceAndFinishHeadRepo, commitWork, dropBoardBeforeFold, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
+import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -164,7 +164,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     git(workspace.path, "remote", "add", "head-repo", HEAD);
     const declared = { ...workspace, head_repo: "acme/fork" };
     // 扉の書き方: 予告してから checkout と registry を書き、扉が畳む(ADR 0391 決定1・3)
-    announceAndFinishHeadRepo(db, workspace, "acme/fork");
+    announceAndFoldHeadRepo(db, workspace, "acme/fork");
     expect(workspaceNetworkDestination(withRememberedRepoCheck(db, declared, () => NOW))?.url).toBe(workspace.repo);
     const calls = await shimGit();
     const reason = `workspace ${workspace.name} was given head repo acme/fork, ${tail}`;
@@ -182,7 +182,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     onTestFinished(() => { db.close(); });
     const declared = { ...workspace, head_repo: "acme/fork" };
     git(workspace.path, "remote", "add", "head-repo", "git@GitHub.com:Acme/FORK");
-    announceAndFinishHeadRepo(db, workspace, "acme/fork");
+    announceAndFoldHeadRepo(db, workspace, "acme/fork");
     const task = registerTask(db, { type: "work", title: "next pickup", purpose: "p", completion_criteria: "c", workspace: workspace.name }, NOW, ...HUMAN_WEBUI);
     const base = await tempDir("tidepool-destination-checkouts-");
     await expect(pickupGate(db, declared, task, base, () => NOW)).resolves.toBeDefined();
@@ -208,7 +208,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     const db = openDb(":memory:");
     onTestFinished(() => { db.close(); });
     git(workspace.path, "remote", "add", "head-repo", HEAD);
-    announceAndFinishHeadRepo(db, workspace, "acme/fork");
+    announceAndFoldHeadRepo(db, workspace, "acme/fork");
     const declared = withRememberedRepoCheck(db, { ...workspace, head_repo: "acme/fork" }, () => NOW);
     const taskCheckout = { ...declared, path: await tempDir("tidepool-head-task-checkout-"), namedPlace: declared };
     const destinations = (place: typeof declared) => [workspaceNetworkDestination(place), workspaceHeadRepoDestination(place)].map((destination) => destination?.url);
@@ -225,7 +225,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     const db = openDb(":memory:");
     onTestFinished(() => { db.close(); });
     git(workspace.path, "remote", "add", "head-repo", HEAD);
-    announceAndFinishHeadRepo(db, workspace, "acme/fork");
+    announceAndFoldHeadRepo(db, workspace, "acme/fork");
     const declared = { ...workspace, head_repo: "acme/fork" };
     const task = registerTask(db, { type: "work", title: "next pickup", purpose: "p", completion_criteria: "c", workspace: workspace.name }, NOW, ...HUMAN_WEBUI);
 
@@ -243,7 +243,7 @@ describe("覚えた出元 repo(ADR 0395 決定2)", () => {
     git(workspace.path, "remote", "add", "head-repo", "https://github.com/acme/fork.git");
     const db = openDb(":memory:");
     onTestFinished(() => { db.close(); });
-    announceAndFinishHeadRepo(db, workspace, "acme/fork");
+    announceAndFoldHeadRepo(db, workspace, "acme/fork");
     git(workspace.path, "remote", "set-url", "head-repo", "https://github.com/acme/elsewhere.git");
     const task = registerTask(db, { type: "work", title: "next pickup", purpose: "p", completion_criteria: "c", workspace: workspace.name }, NOW, ...HUMAN_WEBUI);
     const clock = new FakeClock();
@@ -528,7 +528,7 @@ it("teardown uses the declared repository and landing uses its fork after origin
   await shimGit({ route: ["https://github.com/reef-org/fork.git", fork] });
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });
-  announceAndFinishHeadRepo(db, declared.workspace, workspace.head_repo);
+  announceAndFoldHeadRepo(db, declared.workspace, workspace.head_repo);
   const clock = new FakeClock();
   const slot = new Slot();
   const registered = registerTask(db, { type: "work", title: "work to land", purpose: "p", completion_criteria: "c", workspace: workspace.name }, clock.now(), ...HUMAN_WEBUI);

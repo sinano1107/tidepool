@@ -69,6 +69,7 @@ import {
   assertRememberedRepo,
   dropWorkspaceState,
   entryCheckoutPath,
+  type HeadRepoIdentity,
   holdsBaseline,
   holdsWorkspaceState,
   humanContentWorkbenchLeft,
@@ -363,7 +364,7 @@ export class HeadRepoRejectedError extends Error {
 
 /** The head repo's parent and repository id (ADR 0422 決定4), read from GitHub with the head repo's own token (#3558). Unreadable →
  *  refused. */
-async function readHeadRepoParent(value: string, github: GitHubClient | undefined): Promise<{ head: RepoSlug; parent: RepoSlug | null; id: string }> {
+async function readHeadRepoIdAndParent(value: string, github: GitHubClient | undefined): Promise<{ head: RepoSlug; parent: RepoSlug | null; id: string }> {
   const head = parseGitHubRepo(value);
   if (!head) throw new HeadRepoRejectedError(`head repo ${repositoryLabel(value)} must be a GitHub repository written as owner/name.`);
   const label = githubKey(head);
@@ -371,7 +372,7 @@ async function readHeadRepoParent(value: string, github: GitHubClient | undefine
     new HeadRepoRejectedError(`the parent of head repo ${label} could not be read from GitHub, so it is refused (${why}). Install the App on its owner and try again.`);
   if (!github) throw unreadable("the board has no GitHub identity");
   try {
-    return { head, ...(await github.repositoryParent(head)) };
+    return { head, ...(await github.repositoryIdAndParent(head)) };
   } catch (err) {
     // ADR 0402 決定3: 版の不一致は App の不足ではない —— 名指して拒む
     if (err instanceof GhVersionError) throw new HeadRepoRejectedError(err.message);
@@ -413,7 +414,7 @@ function pointHeadRemote(path: string, url: string | undefined): void {
  *  check folds by itself without a human (ADR 0422 決定5): back, once the remote is put back as its mismatch text says, or on, after the
  *  registry commit. A failed fold here only fails the door. The fold writes the row only: what the board pushed to each fork stays
  *  (ADR 0422 決定2・3). */
-function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: { repo: string; id: string } | undefined, now: () => Date, commit: () => void): void {
+function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: HeadRepoIdentity | undefined, now: () => Date, commit: () => void): void {
   const { name, path } = workspace;
   // setting does not pass over a head repo edited outside the door (ADR 0373 決定13 の線); removal moves to the closed side and is
   // the exit the check's texts name, so it is not gated (#3560)
@@ -496,7 +497,7 @@ export interface UpdateWorkspaceDeps extends WorkspaceAdminDeps {
 export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateWorkspaceDeps): Promise<void> {
   await refreshRegistryForWrite(deps.registry, deps.githubAuth);
   // the one GitHub read comes before the registry read, so nothing awaits between that read and the commit (ADR 0066 決定5 の線)
-  const head = input.head_repo ? await readHeadRepoParent(input.head_repo, deps.github) : undefined;
+  const head = input.head_repo ? await readHeadRepoIdAndParent(input.head_repo, deps.github) : undefined;
   // ADR 0395 決定6 / #3564: the task-branch send is a push to the head repo like landing's, so it asks the same refusal. Read here,
   // before the registry read, on the parent: assertHeadRepoFits refuses a parent other than the declared repo. `path` is gh's cwd only
   const withheld = head?.parent && deps.github
@@ -566,12 +567,12 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   else delete next.head_repo;
   const now = () => (deps.clock ?? new SystemClock()).now();
   const workspace = { name: input.name, path, repo: entry.repo, head_repo: entry.head_repo };
-  writeHeadRepo(deps.db, workspace, head && { repo: githubKey(head.head), id: head.id }, now, commit);
+  writeHeadRepo(deps.db, workspace, head && { repo: next.head_repo!, id: head.id }, now, commit);
   if (next.head_repo === undefined) return;
   if (withheld) throw new HeadRepoTaskBranchesNotSentError(input.name, next.head_repo, `no task branch was sent to it: ${withheld}`);
   // the send names its records under the id the door just read and folded (ADR 0422 決定2・4)
-  const sent = { ...workspace, head_repo: next.head_repo };
-  sendTaskBranches(deps.db, { ...sent, checkRememberedRepo: () => ({ ...sent, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth);
+  const nextWorkspace = { ...workspace, head_repo: next.head_repo };
+  sendTaskBranches(deps.db, { ...nextWorkspace, checkRememberedRepo: () => ({ ...nextWorkspace, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth);
 }
 
 /** 出元 repo へ送れなかったタスクブランチ。issue #3563: 宣言は残っていて、同じ値をもう一度通せば送り直す —— API は 502 に `saved` を付ける。 */

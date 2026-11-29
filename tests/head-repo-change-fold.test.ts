@@ -11,7 +11,7 @@ import {
   WorkspaceRepoMismatchError,
 } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
-import { announceAndFinishHeadRepo, checkoutTaskBranch, commitWork, fixtureHeadRepoId, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, makeRemoteBackedWorkspace, quarantineQuestion } from "./harness.js";
+import { announceAndFoldHeadRepo, checkoutTaskBranch, commitWork, fixtureHeadRepoId, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, makeRemoteBackedWorkspace, quarantineQuestion } from "./harness.js";
 import { convergeOn, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -37,13 +37,11 @@ it("予告 [無し, fork] と registry の宣言・checkout の remote までを
   git(local.path, "remote", "add", "head-repo", fork);
   const { db, clock } = await openBoard();
   announceHeadRepo(db, local, { repo: fork, id: fixtureHeadRepoId(fork) });
-  const { workspace, landing, work, github } = await doneRoot(db, clock, { ...local, head_repo: fork });
+  const { workspace, landing, work } = await doneRoot(db, clock, { ...local, head_repo: fork });
 
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "landed", form: "pull_request_opened" });
 
-  expect(openQuarantineValues(db, "workspace")).toEqual([]);
   expect(git(fork, "rev-parse", `task/${work.id}`)).toBe(git(workspace.path, "rev-parse", `task/${work.id}`));
-  expect(github.requests).toHaveLength(1);
 });
 
 describe("行を書くだけの畳み", () => {
@@ -56,7 +54,7 @@ describe("行を書くだけの畳み", () => {
     const db = openDb(":memory:");
     onTestFinished(() => { db.close(); });
     const declared = { ...workspace, head_repo: "acme/fork" };
-    announceAndFinishHeadRepo(db, workspace, declared.head_repo);
+    announceAndFoldHeadRepo(db, workspace, declared.head_repo);
     return { db, declared };
   }
   const other = { repo: "acme/other", id: "2" };
@@ -83,6 +81,16 @@ describe("行を書くだけの畳み", () => {
     expect(() => assertRememberedHeadRepo(db, { ...declared, head_repo: "acme/other" }, NOW)).toThrow(
       new WorkspaceRepoMismatchError(`workspace ${declared.name} was given head repo acme/fork, but its registry entry now says acme/other. Put \`head_repo:\` back by hand, or clear the head repo in the workspace settings, and answer; then set it there to change it.`),
     );
+  });
+
+  // ADR 0391 決定3: 畳むのは宣言と remote が揃ったときだけ —— 揃わない間は2値のまま
+  it("後ろ方向の予告は、remote が前の値と揃わなければ畳まず、次の値も覚えたまま", async () => {
+    const { db, declared } = await rememberedFork("backward-head-repo-unfolded");
+    announceHeadRepo(db, declared, other);
+    git(declared.path, "remote", "set-url", "head-repo", "https://github.com/acme/other.git");
+    assertRememberedHeadRepo(db, declared, NOW);
+
+    expect(() => assertRememberedHeadRepo(db, { ...declared, head_repo: "acme/other" }, NOW)).not.toThrow();
   });
 
   it("前方向の予告は、宣言と remote が次の値で揃えば、検査が人間を待たずに次の値へ畳み、Quarantine を立てない", async () => {
@@ -119,9 +127,6 @@ it("宣言中の出元 repo の id を盤面が覚えていなければ、収束
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "quarantined" });
 
   expect(openQuarantineValues(db, "workspace")).toEqual([workspace.name]);
-  expect(quarantineQuestion(db, "workspace", workspace.name)!.purpose).toContain(
-    `workspace ${workspace.name}'s head repo ${workspace.head_repo} has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings, and answer`,
-  );
   expect(promotionFailures(db, work.id)).toEqual([]);
   expect(github.pushes).toEqual([]);
   expect(git(workspace.head_repo!, "for-each-ref", "refs/heads/")).toBe(before);

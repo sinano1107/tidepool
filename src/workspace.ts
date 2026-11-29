@@ -75,6 +75,7 @@ import {
   isRelativeLocalPath,
   landingHeadRepo,
   networkDestination,
+  noRememberedHeadRepoId,
   RemoteLacksObjectError,
   recordedForm,
   remoteTrackingRef,
@@ -3545,6 +3546,13 @@ function remoteAgrees(assertMatches: (workspace: WorkspaceConfig) => void, works
 
 export class WorkspaceRepoMismatchError extends DomainError {}
 
+/** A disagreement with what the board remembered is a workspace stop (ADR 0378 決定6〜8): quarantine the workspace, then throw. */
+function stopOnRememberedRepo(db: Db, name: string, reason: string, now: Date): never {
+  // Workspace Quarantine adds its own punctuation after the reason.
+  quarantineWorkspace(db, name, reason.slice(0, -1), now);
+  throw new WorkspaceRepoMismatchError(reason);
+}
+
 /** ADR 0378 決定6〜8: a disagreement is a workspace stop even when the caller ignores a failed network read. */
 export function assertRememberedRepo(db: Db, workspace: WorkspaceConfig, now: Date): void {
   const { name, path, repo } = workspace;
@@ -3570,13 +3578,13 @@ export function assertRememberedRepo(db: Db, workspace: WorkspaceConfig, now: Da
     : repo === undefined
       ? `workspace ${name} was registered for repo ${repositoryLabel(remembered)}, but its registry entry no longer declares one. Put \`repo:\` back and answer.`
       : `workspace ${name} was registered for repo ${repositoryLabel(remembered)}, but its registry entry now says ${repositoryLabel(repo)}. Put \`repo:\` back and answer. To move the workspace to another repository, delete it afterwards and register it again.`;
-  const mismatch = new WorkspaceRepoMismatchError(reason);
-  // Workspace Quarantine adds its own punctuation after the reason.
-  quarantineWorkspace(db, name, reason.slice(0, -1), now);
-  throw mismatch;
+  stopOnRememberedRepo(db, name, reason, now);
 }
 
-/** A remembered head repo and its GitHub repository id (ADR 0422 決定4). */
+/** A head repo and its GitHub repository id (ADR 0422 決定4), as the door read them. */
+export type HeadRepoIdentity = { repo: string; id: string };
+
+/** A remembered head repo and its repository id; null for no head repo, or an id not remembered. */
 type RememberedHeadRepo = { repo: string | null; id: string | null };
 
 /** `remembered_head_repo_id` mirrors `remembered_head_repo`'s shape: one value, or `[before, next]` while the door's change is
@@ -3610,7 +3618,7 @@ function agreedHeadRepo(values: RememberedHeadRepo[], declared: string | undefin
  *  checkout or the registry, so a door that dies midway leaves a row the check folds by itself (ADR 0422 決定5). `before` is the
  *  remembered value the current declaration agrees with, else the remembered one — a declaration edited outside the door never
  *  becomes `before`. The row is made when the workspace has none yet. */
-export function announceHeadRepo(db: Db, workspace: WorkspaceConfig, next: { repo: string; id: string } | undefined): void {
+export function announceHeadRepo(db: Db, workspace: WorkspaceConfig, next: HeadRepoIdentity | undefined): void {
   const values = readRememberedHeadRepo(db, workspace.name);
   const before = values[agreedHeadRepo(values, workspace.head_repo)] ?? values[0]!;
   writeRememberedHeadRepo(db, workspace.name, [before, next ?? { repo: null, id: null }]);
@@ -3635,10 +3643,7 @@ export function assertRememberedHeadRepo(db: Db, workspace: WorkspaceConfig, now
     : declared === undefined
       ? `workspace ${name} was given head repo ${repositoryLabel(remembered)}, but its registry entry no longer declares one. Put \`head_repo:\` back by hand and answer; then clear it in the workspace settings to drop it.`
       : `workspace ${name} was given head repo ${repositoryLabel(remembered)}, but its registry entry now says ${repositoryLabel(declared)}. Put \`head_repo:\` back by hand, or clear the head repo in the workspace settings, and answer; then set it there to change it.`;
-  const mismatch = new WorkspaceRepoMismatchError(reason);
-  // Workspace Quarantine adds its own punctuation after the reason.
-  quarantineWorkspace(db, name, reason.slice(0, -1), now);
-  throw mismatch;
+  stopOnRememberedRepo(db, name, reason, now);
 }
 
 /** ADR 0422 決定2: a declared head repo whose repository id the board does not remember is not pushed to —— "no id" never reads as
@@ -3648,10 +3653,7 @@ function assertRememberedHeadRepoId(db: Db, workspace: WorkspaceConfig, now: Dat
   const id = assertRememberedHeadRepo(db, workspace, now);
   if (workspace.head_repo === undefined) return undefined;
   if (id !== null) return id;
-  const reason = `workspace ${workspace.name}'s head repo ${repositoryLabel(workspace.head_repo)} has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings, and answer.`;
-  // Workspace Quarantine adds its own punctuation after the reason.
-  quarantineWorkspace(db, workspace.name, reason.slice(0, -1), now);
-  throw new WorkspaceRepoMismatchError(reason);
+  stopOnRememberedRepo(db, workspace.name, `${noRememberedHeadRepoId(workspace.name, workspace.head_repo)}, and answer.`, now);
 }
 
 export function withRememberedRepoCheck<T extends WorkspaceConfig>(
@@ -3666,7 +3668,7 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
       // ADR 0066 決定5 / ADR 0378 決定7: a token lookup can span publish's synchronous update, so check the current declaration.
       const current = resolveCurrent?.(place.name) ?? place;
       assertRememberedRepo(db, current, now());
-      const headRepoId = assertRememberedHeadRepoId(db, current, now());
+      const rememberedId = assertRememberedHeadRepoId(db, current, now());
       if (current.path !== place.path) {
         // ADR 0399 決定3・5: 登録し直しで repo も変わった根には、一般の path の拒否より両方の repo を名指す。
         place.checkDeclaredRepo?.(current);
@@ -3675,7 +3677,7 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
       // ADR 0378 決定3: an earlier pickup predicate only checked the declaration it was given.
       if (current.repo !== place.repo) assertRemoteDeclarationMatchesClone(current);
       if (current.head_repo !== place.head_repo) assertHeadRemoteMatchesDeclaration(current);
-      return headRepoId === undefined ? current : { ...current, head_repo_id: headRepoId };
+      return rememberedId === undefined ? current : { ...current, head_repo_id: rememberedId };
     }),
   };
 }
@@ -4056,7 +4058,11 @@ export async function fetchLostTargets(db: Db, place: WorkspaceConfig, auth: Git
   const declaredRecords = declaredId === undefined ? undefined : headRepoRecordRef(declaredId, "");
   const taskRef = (ref: string) => ref !== `refs/heads/${protectedName}` && ref !== remoteTrackingRef(protectedName) &&
     (ref.startsWith("refs/heads/task/") || ref.startsWith(remoteTrackingRef("task/")) || (declaredRecords !== undefined && ref.startsWith(declaredRecords)));
-  const otherForks = new Set(missing.filter(([ref]) => ref.startsWith(HEAD_REPO_RECORDS) && !taskRef(ref)).map(([, sha]) => sha));
+  // 宣言中でない fork の記録の行の sha も、タスクブランチか宣言中の fork の記録の行が欲しがるなら、そちらと同じく出元 repo → origin の順に取る
+  const headRepoWanted = new Set(missing.filter(([ref]) => taskRef(ref)).map(([, sha]) => sha));
+  const otherFork = ([ref, sha]: readonly [string, string]) => ref.startsWith(HEAD_REPO_RECORDS) && !taskRef(ref) && !headRepoWanted.has(sha);
+  const fromHeadRepo = ([ref, sha]: readonly [string, string]) => taskRef(ref) || (ref.startsWith(HEAD_REPO_RECORDS) && headRepoWanted.has(sha));
+  const otherForks = new Set(missing.filter(otherFork).map(([, sha]) => sha));
   // 記憶した repo の食い違い(ADR 0378 決定6〜8: 食い違いは workspace の停止)は届かなさにも取れなさにも包まない
   const passThrough = (err: unknown) => err instanceof WorkspaceRepoMismatchError || err instanceof RemoteRepositoryMismatchError;
   const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -4096,7 +4102,7 @@ export async function fetchLostTargets(db: Db, place: WorkspaceConfig, auth: Git
   for (const remote of ["origin", HEAD_REPO_REMOTE] as const) {
     const headRepo = remote === HEAD_REPO_REMOTE;
     // ADR 0409 決定4 の読み (2): 前の段で届いた sha(origin から取った同じ sha、根の head が運んできた子の tip)は取り直さず、そのための token も待たない
-    const wanted = [...new Set(missing.filter(([ref]) => taskRef(ref) === headRepo).map(([, sha]) => sha))].filter((sha) => !knownPresence(place, sha));
+    const wanted = [...new Set(missing.filter((row) => fromHeadRepo(row) === headRepo).map(([, sha]) => sha))].filter((sha) => !knownPresence(place, sha));
     if (wanted.length === 0) continue;
     await warm(remote, wanted);
     for (const sha of wanted) {
