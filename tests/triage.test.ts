@@ -2,13 +2,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
+import { submitAnswer } from "../src/human-verbs.js";
+import { registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, repairReplace } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { completeRca, type GatedJudgment } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { attributeObjections, completeRca, type GatedJudgment } from "../src/retrospective.js";
+import { cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
+import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
   api,
@@ -31,6 +34,7 @@ import {
   rcaFindings,
   registerWork,
   seedFixtureBoard,
+  settleReview,
   type Tidepool,
   WORKER_SPAWNED,
 } from "./harness.js";
@@ -707,48 +711,6 @@ it("two objected entries written by the same worker fold into one self RCA revie
   expect(selfReviews[0].purpose).toContain("bring the fixtures back");
 });
 
-it("an objection against a human-completed task's log entry generates no self RCA review (GLOSSARY.md's Review: 最終監査者に自分を監査させる輪は作らない)", async () => {
-  t = await bootTidepool();
-  const humanTask = (
-    await api(t.baseUrl, "POST", "/api/tasks", {
-      type: "work",
-      title: "approve the vendor invoice",
-      purpose: "p",
-      completion_criteria: "c",
-      assignee: "human",
-    })
-  ).json;
-  await api(t.baseUrl, "POST", `/api/tasks/${humanTask.id}/complete`, {});
-  const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  const humanEntry = log.entries.find(
-    (e: any) => e.kind === "task_completed" && e.task_id === humanTask.id,
-  );
-  expect(humanEntry.actor_id).toBe("human");
-
-  await api(t.baseUrl, "POST", "/api/triage/start");
-  await api(t.baseUrl, "POST", "/api/triage/objection", {
-    entry_id: humanEntry.id,
-    comment: "this shouldn't have been approved without a second signature",
-  });
-  await api(t.baseUrl, "POST", "/api/triage/close");
-
-  const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
-  const selfReview = board.find(
-    (x: any) =>
-      x.type === "review" && x.parent_id === humanTask.id && x.title.startsWith("rca (self):"),
-  );
-  expect(selfReview).toBeUndefined();
-  // the independent auditor RCA still fires — it never depends on who wrote
-  // the objected entry (GLOSSARY.md's Review: 独立レビュー)
-  const auditorReview = board.find(
-    (x: any) =>
-      x.type === "review" && x.parent_id === humanTask.id && x.title.startsWith("rca (auditor):"),
-  );
-  expect(auditorReview).toBeDefined();
-  // the repair task still lands — objections still act, only self RCA is skipped
-  expect(board.some((x: any) => x.title === "repair: approve the vendor invoice")).toBe(true);
-});
-
 it("commit also generates an independent auditor RCA review as a child of the objected task, alongside the self RCA (issue #15, layer 2)", async () => {
   t = await bootTidepool();
   const a = await registerWork(t, "work A");
@@ -948,41 +910,37 @@ it("pickup 前の work の人間 decompose への異議は修理子の宛先を�
   expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
 });
 
-it.each([
-  ["commit", (db: Db, at: Date) => commitTriage(db, at, [], new Map(), { agentRegistered: () => true, resolvesToBuiltIn: () => false })],
-  ["timeout", (db: Db, at: Date) => closeStaleTriage(db, new Date(at.getTime() + TRIAGE_TIMEOUT), { agentRegistered: () => true, resolvesToBuiltIn: () => false })],
-] as const)("%s で閉じても question の人間の判断への異議から立つ修理子の宛先は human で、slot に出ない(ADR 0237 / #2377)", (_, close) => {
+it.each(["commit", "close-only", "timeout"] as const)("%s で閉じても人間の回答への異議は人間宛ての修理子だけを立てる(ADR 0437 決定2 / ADR 0237)", async (close) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
-  const question = registerTask(
-    db,
-    {
-      type: "question",
-      title: "retry?",
-      purpose: "p",
-      completion_criteria: "c",
-      workspace: "sandbox",
-      question: [{ title: "retry?", options: ["retry", "abandon promotion"], recommendation: "retry" }],
-    },
-    at,
-    BOARD_ACTOR_ID,
-    "board",
-  );
-  answerQuestionViaWebui(db, question, ["abandon promotion"], at);
-  const entry = logDecision(db, getTask(db, question.id)!, "abandon promotion", HUMAN_ACTOR_ID, at, "webui");
-  startTriage(db, at);
-  raiseObjection(db, entry, "retry it", at);
+  const work = registerTask(db, { type: "work", title: "ship the charts", purpose: "p", completion_criteria: "c", workspace: "sandbox" }, at, ...HUMAN_WEBUI);
+  const done = completeTask(db, work, FULL_HANDOFF, "deckhand", at, "worker");
+  for (const review of listChildren(db, done.id)) settleReview(db, review, "auditor", at);
+  registerPrPromotionFailureQuestion(db, done, "token expired", at);
+  const question = getTask(db, openPrPromotionQuestionIds(db, done.id)[0]!)!;
+  await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding }, question, ["abandon promotion"], undefined, () => at, "webui");
+  const [entry] = taskDecisionLog(db, question.id);
+  const session = startTriage(db, at);
+  raiseObjection(db, entry!.id, "retry it", at);
+  const client = new FakeAttributionClient();
+  const assigneeDeps = { agentRegistered: () => true, resolvesToBuiltIn: () => false };
 
-  close(db, at);
+  if (close === "commit") {
+    const judgments = await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at);
+    expect(commitTriage(db, at, [], judgments, assigneeDeps).outcome).toBe("closed_now");
+  } else if (close === "close-only") {
+    expect(closeTriageSessionOnly(db, at, "commit", assigneeDeps).outcome).toBe("closed_now");
+  } else {
+    expect(closeStaleTriage(db, new Date(at.getTime() + TRIAGE_TIMEOUT), assigneeDeps)).toBe(true);
+  }
 
   const children = listChildren(db, question.id);
-  const repair = children.find((child) => child.type === "work")!;
-  expect(repair.assignee).toBe(HUMAN_ACTOR_ID);
-  expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
-  const rca = children.find((child) => child.type === "review")!;
-  expect(rca.title).toBe("rca (auditor): retry?");
-  // RCA は正当に slot の先頭に来るので候補から外し、残りに修理子が無いことを見る
-  expect(nextSlotTask(db, "sandbox", "deckhand", "fugu", undefined, [rca.id])).toBeUndefined();
+  expect(children.map(({ type, assignee }) => ({ type, assignee }))).toEqual([{ type: "work", assignee: HUMAN_ACTOR_ID }]);
+  const [repair] = children;
+  expect(listEvents(db, repair!.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
+  expect(nextSlotTask(db, "sandbox", "deckhand", "fugu")).toBeUndefined();
+  expect(client.calls).toEqual([]);
+  expect(listEvents(db, question.id).filter((e) => e.kind === "objection_attributed" || e.kind === "objection_attribution_failed")).toEqual([]);
 });
 
 it("ルートの question の人間の判断の行は帰り先がある —— 異議は human 宛ての work の修理子を立て、流し読みの no_work_repair は false(ADR 0237 決定3 / #2377 / ADR 0301 決定1)", () => {

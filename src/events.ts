@@ -895,6 +895,9 @@ export interface EventRow {
   created_at: string;
 }
 
+/** ADR 0437 決定1: worker の MCP が書いた行は、名前や session の窓でなく出所で読む。 */
+export const isWorkerEvent = <T extends Pick<EventRow, "origin">>(event: T): event is T & { origin: "worker" } => event.origin === "worker";
+
 /** The single typed write function: every state change is appended through
  *  here. Returns the event id so entries can be referenced (e.g. a decomposed
  *  child pointing at the decision it rests on). */
@@ -950,9 +953,10 @@ export type Attribution = { id: number } & Extract<EventPayload, { kind: "object
 /** 異議群(ADR 0170 決定1): 1つの entry に対し、束ねられた(session が閉じた)同じ session で打たれた異議の集合。名前は
  *  最初の異議 event の id(`objection_event_ids` の先頭)で、異議群の順は名前の順(session の順と一致する)。open session の
  *  異議はまだ異議群ではない。帰責は `objection_event_ids` の先頭で自分の異議群を名指し、同じ異議群では後の event(after_rca)が
- *  有効 —— `attribution` が無い異議群は未帰責。 */
+ *  有効。`attribution` が無い異議群は未帰責か帰責の対象外(ADR 0437 決定2)。 */
 export interface ObjectionBundle {
   entry_id: number;
+  entry: Pick<DecisionLogEntry, "origin">;
   task_id: string;
   objection_event_ids: number[];
   attribution?: Attribution;
@@ -973,15 +977,16 @@ export function objectionBundles(db: Db, entryIds?: number[], upTo = Number.MAX_
   const bySession = new Map<string, ObjectionBundle>();
   for (const o of db
     .prepare(
-      `SELECT o.id, o.task_id, json_extract(o.payload, '$.entry_id') AS entry_id, s.id AS session_id
+      `SELECT o.id, o.task_id, entry.id AS entry_id, entry.origin AS entry_origin, s.id AS session_id
          FROM events o JOIN triage_sessions s ON s.id = json_extract(o.payload, '$.session_id')
+         JOIN events entry ON entry.id = json_extract(o.payload, '$.entry_id')
         WHERE o.kind = 'objection_raised' AND s.committed_at IS NOT NULL AND o.id <= ? ${only("o.payload")} ORDER BY o.id`,
     )
-    .all(...params) as Array<{ id: number; task_id: string; entry_id: number; session_id: number }>) {
+    .all(...params) as Array<{ id: number; task_id: string; entry_id: number; entry_origin: EventOrigin; session_id: number }>) {
     const key = `${o.entry_id}:${o.session_id}`;
     const bundle = bySession.get(key);
     if (bundle) bundle.objection_event_ids.push(o.id);
-    else bySession.set(key, { entry_id: o.entry_id, task_id: o.task_id, objection_event_ids: [o.id] });
+    else bySession.set(key, { entry_id: o.entry_id, entry: { origin: o.entry_origin }, task_id: o.task_id, objection_event_ids: [o.id] });
   }
   const byName = new Map([...bySession.values()].map((b) => [`${b.entry_id}:${bundleName(b)}`, b]));
   for (const e of db

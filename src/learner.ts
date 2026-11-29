@@ -1,7 +1,7 @@
 import type { Allocation } from "./allocation-review.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
-import { type EventPayload, type EventRow, listEventsOfKinds, objectionBundles, SESSION_WINDOW_KINDS, sessionWindow, stopJudgments, swapsMain } from "./events.js";
+import { type EventPayload, type EventRow, isWorkerEvent, listEventsOfKinds, objectionBundles, SESSION_WINDOW_KINDS, sessionWindow, stopJudgments, swapsMain } from "./events.js";
 import { type ExecutionSetting, matchesRowKey } from "./execution-setting.js";
 import type { Provider } from "./provider.js";
 import { acceptedSql, type Task, workSideTypeSql } from "./tasks.js";
@@ -228,7 +228,9 @@ export function loadEpisodes(db: Db): RoutingEpisode[] {
   const events = listEventsOfKinds(db, [...SESSION_WINDOW_KINDS, "allocation_reviewed"]).filter((e) => workIds.has(e.task_id));
   // 異議群ごとの有効な判定(同じ異議群では後の event が有効)をすべて —— 前の異議群の capability を後の異議群の
   // preference で消さない(ADR 0170 決定3)
-  const attributions = [...objectionBundles(db).values()].flat().flatMap((b) => (b.attribution ? [{ ...b.attribution, task_id: b.task_id }] : []));
+  const objectionCauses = [...objectionBundles(db).values()].flat().flatMap(({ entry, entry_id, task_id, attribution }) =>
+    attribution && isWorkerEvent(entry) ? [{ id: entry_id, task_id, cause: attribution.cause }] : [],
+  );
   // 停止の帰責は停止ごとに後の判定が有効(ADR 0310 決定4)。窓には停止 event で入る —— 判定は session が閉じた後に書かれる
   const stopCauses = [...stopJudgments(listEventsOfKinds(db, ["stop_attributed"])).values()].map((e) => ({ id: e.payload.stop_event_id, task_id: e.task_id, cause: e.payload.cause }));
   const spawns = events.filter((e): e is Spawned => e.payload.kind === "worker_spawned");
@@ -236,7 +238,7 @@ export function loadEpisodes(db: Db): RoutingEpisode[] {
     const task = tasks.find((t) => t.id === spawned.task_id)!;
     const { exited, hasNextSpawn, inSession } = sessionWindow(events, spawned);
     // 異議群のタスク(= entry のタスク)で窓に入れる
-    const causes = [...attributions.map((a) => ({ id: a.entry_id, task_id: a.task_id, cause: a.cause })), ...stopCauses].filter(inSession).map((a) => a.cause);
+    const causes = [...objectionCauses, ...stopCauses].filter(inSession).map((a) => a.cause);
     const allocations: { allocation: Allocation; cause: Cause }[] = [];
     for (const e of events) {
       if (e.task_id !== spawned.task_id) continue;

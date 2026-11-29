@@ -147,6 +147,7 @@ it("書き込みの行に異議でき、帰責の入力は行の文・書いた�
   appendEvent(db, { taskId: writer.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   readMemory(db, { taskId: writer.id, scope: "charts", agent: "deckhand" }, { ids: [read] }, at);
   const wrote = recordKnowledge(db, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer.id);
+  appendEvent(db, { taskId: reviewed.id, actorId: "auditor", origin: "board", at, payload: WORKER_SPAWNED });
   const drop = invalidateMemoryByMetaReview(db, { entry_id: dropped, reason: "capability" }, "auditor", "worker", at, reviewed.id);
   const session = startTriage(db, at);
   raiseObjection(db, wrote.event_id, "the note is wrong", at);

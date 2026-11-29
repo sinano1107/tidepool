@@ -24,7 +24,7 @@ const attribute = (db: Db, taskId: string, entry_id: number, cause: Cause, entri
   return appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "objection_attributed", entry_id, objection_event_ids: [objection], cause, evidence: "e", wrong_memory_entries: entries, round: "initial" }, at });
 };
 /** 異議されたエントリに cause を帰責する。親は deckhand が一度 pickup した形にする —— RCA 子(人間名義の登録)が付ける(ADR 0292 決定2)。
- *  pickup は人間に起きないので、エントリの書き手が人間でも pickup の名義は deckhand。 */
+ *  pickup は deckhand の名義。 */
 const objected = (db: Db, parent: Task, cause: Cause, worker = "deckhand"): number => {
   const workspace = derivedWorkspace(db, parent);
   if (workspace !== null) fillEmptyWorkspace(db, parent.id, workspace);
@@ -56,7 +56,9 @@ it("学習に向かない cause・異議済みで未帰責のエントリ・宛�
   // 異議されたが初回の帰責が無い(撃てなかった / 失敗した)エントリは uncertain と同じに読む(ADR 0168 決定3)
   const objectedUnattributed = logDecision(db, mixed, "decided before the Board call failed", "deckhand", at, "worker");
   bundledObjection(db, mixed.id, objectedUnattributed, at, "keep the fixtures");
-  const byHuman = objected(db, mixed, "capability", HUMAN_ACTOR_ID);
+  const byHuman = logDecision(db, mixed, "human amended the plan", HUMAN_ACTOR_ID, at, "webui");
+  const boardNotice = logDecision(db, mixed, "PR closed outside the board", BOARD_ACTOR_ID, at, "board");
+  for (const entry of [byHuman, boardNotice]) attribute(db, mixed.id, entry, "capability");
   const notDecision = attribute(db, mixed.id, capability, "capability");
   const otherEntry = objected(db, task(db, "work", "other"), "capability");
   const delegated = task(db, "work", "delegated", "tako");
@@ -89,7 +91,8 @@ it("学習に向かない cause・異議済みで未帰責のエントリ・宛�
     [self, { material_id: 999_999 }, "entry 999999 is not a decision-log entry of your parent task"],
     [task(db, "work", "repair: mixed", HUMAN_ACTOR_ID, mixed.id).id, { material_id: capability }, "propose_from_material is only for a review of an objected or stopped task"],
     [task(db, "review", "loose review").id, { material_id: capability }, "propose_from_material is only for a review of an objected or stopped task"],
-    [self, { material_id: byHuman }, `entry ${byHuman} was written by a human`],
+    [self, { material_id: boardNotice }, `entry ${boardNotice} was not written by a worker session`],
+    [self, { material_id: byHuman }, `entry ${byHuman} was not written by a worker session`],
     [rca(db, "rca (auditor): delegated", delegated).id, { material_id: delegatedEntry, as: "behavior", based_on_decision: decision }, decisionRule],
     // 盤面(tidepool)の登録は agent の登録ではない
     [rca(db, "rca (auditor): by the board", byBoard).id, { material_id: byBoardEntry }, notAgent],

@@ -90,6 +90,16 @@ it("「ある decision までの行動」はマーカー位置での読み出し
   ]);
 });
 
+it("session の窓の中に盤面の判断があっても、Precedent の decision マーカーにはならない(ADR 0437 決定1)", () => {
+  const events = fixtureEvents().map((event): EventRow => event.id === 6
+    ? { ...event, actor_id: "tidepool", origin: "board", payload: { kind: "decision_logged", line: "PR closed outside the board" } }
+    : event);
+
+  const episode = project({ events, transcriptLines: [] });
+
+  expect(episode.markers.map((marker) => marker.eventId)).toEqual([7, 8]);
+});
+
 it("構造マーカー(advisor 相談・commit)は行動列内の位置に並び、advisor は行動行にはならない(ADR 0083 追記 2 決定5)", () => {
   const episode = project();
 

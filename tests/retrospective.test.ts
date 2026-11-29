@@ -1,22 +1,25 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
 import type { Cause } from "../src/cause.js";
 import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
+import { completeThroughHumanDoor } from "../src/human-verbs.js";
+import { announceBlockingRoot } from "../src/landing.js";
 import { buildMemoryInjection, defineMemoryBranch, humanEntryInput, listMemoryEntries, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeTask, listChildren, logDecision, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, listChildren, logDecision, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { commitTriage, raiseObjection, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
+import { commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
 import { BOARD_CALL_USAGE, definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, healthyUsageText, noRetrospectiveCalls, recordPrompt, usagePanelText } from "./fakes.js";
 import {
   api,
   bootTidepool,
+  bundledObjection,
   children,
   commit,
   completeByKindViaMcp,
@@ -36,6 +39,7 @@ import {
   object,
   objectedForDraft,
   propose,
+  QUIET_EXIT,
   questions,
   RCA_ROOT_CAUSE,
   rcaFindings,
@@ -715,15 +719,77 @@ it.each([
   expect(await memoryEntries(t)).toEqual([]);
 });
 
-it("人間が書いたエントリは preference でも起草しない", async () => {
-  const s = await objectedForDraft("by hand", { human: true, initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
+it("人間担当の work の完了への異議は修理子だけを立て、帰責の対象外(ADR 0437 決定2)", async () => {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { type: "work", title: "approve the invoice", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, at, ...HUMAN_WEBUI);
+  await completeThroughHumanDoor({ db, pollNow: () => {} }, task.id, {}, () => at, "webui");
+  const [entry] = taskDecisionLog(db, task.id);
+  const session = startTriage(db, at);
+  raiseObjection(db, entry!.id, "require a second signature", at);
+  const client = new FakeAttributionClient();
+  const drafter = new FakeBehaviorDraftClient();
+  const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter };
 
-  await commit(t, s.task.id, "by hand");
+  commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+  refireRetrospectiveCalls(db, deps, () => at);
+  await new Promise((resolve) => setImmediate(resolve));
 
-  expect((await attributions(t, s.task.id)).map((e: any) => e.payload.cause)).toEqual(["preference"]);
-  expect(s.behaviorDraftClient.calls).toEqual([]);
-  expect(await memoryEntries(t)).toEqual([]);
+  expect(listChildren(db, task.id).map(({ type, title, assignee }) => ({ type, title, assignee }))).toEqual([
+    { type: "work", title: "repair: approve the invoice", assignee: HUMAN_ACTOR_ID },
+  ]);
+  expect(client.calls).toEqual([]);
+  expect(drafter.calls).toEqual([]);
+  expect(listHaltedRefires(db)).toEqual([]);
+  expect(listEvents(db, task.id).filter((e) => e.kind === "objection_attributed" || e.kind === "objection_attribution_failed")).toEqual([]);
+  expect(listLog(db).find((e) => e.id === entry!.id)).toMatchObject({ cause: null, objections: [{ session_id: session.id, comment: "require a second signature" }] });
+});
+
+it("盤面の行に以前の RCA 子や帰責があっても第2回と起草の対象外(ADR 0437 決定2)", async () => {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { type: "work", title: "publish charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
+  const unjudged = logDecision(db, task, "closed outside the board", BOARD_ACTOR_ID, at, "board");
+  const judged = logDecision(db, task, "landing ended", BOARD_ACTOR_ID, at, "board");
+  // 旧規則が残した異議群を用意し、掃引自体の対象を確かめる。
+  const material = bundledObjection(db, task.id, unjudged, at);
+  registerRcaReview(db, task.id, { title: "old auditor RCA", purpose: "p", opened_on_event_ids: [material] }, at);
+  settleReview(db, listChildren(db, task.id)[0]!, "auditor", at);
+  const objection = bundledObjection(db, task.id, judged, at);
+  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "objection_attributed", entry_id: judged, objection_event_ids: [objection], cause: "preference", evidence: "taste", wrong_memory_entries: null, round: "initial" } });
+  const client = new FakeAttributionClient();
+  const drafter = new FakeBehaviorDraftClient();
+
+  refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, workspace: { name: "charts" }, attributionClient: client, behaviorDraftClient: drafter }, () => at);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  expect(client.calls.map(({ input }) => input.entry_id)).toEqual([]);
+  expect(drafter.calls.map(({ input }) => input.entry_id)).toEqual([]);
+});
+
+it("着地の根への告知は worker が走行中でも流し読みに spawn が付かず、異議は修理子だけを立てる(ADR 0437)", async () => {
+  const db = openDb(":memory:");
+  const work = registerTask(db, { type: "work", title: "publish charts", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
+  const spawned = appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  const root = completeTask(db, work, FULL_HANDOFF, "deckhand", at, "worker");
+  recordPrOpened(db, root, 42, "f".repeat(40), at, undefined, false);
+  registerTask(db, { type: "work", title: "pending follow-up", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
+  db.transaction(() => {
+    appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "pr_close_observed", pr_number: 42 } });
+    announceBlockingRoot(db, root.id, at);
+  })();
+  const notice = taskDecisionLog(db, root.id).find((e) => e.payload.kind === "decision_logged")!;
+  const priorChildren = new Set(listChildren(db, root.id).map((child) => child.id));
+  const session = startTriage(db, at);
+  raiseObjection(db, notice.id, "explain how to reopen it", at);
+  const client = new FakeAttributionClient();
+
+  commitTriage(db, at, [], await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at));
+
+  expect(listLog(db).filter((e) => e.task_id === root.id).map((e) => [e.kind, e.worker_spawned_event_id])).toEqual([
+    ["task_completed", spawned],
+    ["decision_logged", null],
+  ]);
+  expect(listChildren(db, root.id).filter((child) => !priorChildren.has(child.id)).map((child) => child.title)).toEqual(["repair: publish charts"]);
+  expect(client.calls).toEqual([]);
 });
 
 it("commit が促す poll の起草の Board call が失敗すると memory_draft_failed を残し、初回の帰責の event と commit の応答はそのまま", async () => {
@@ -1448,6 +1514,21 @@ function memoryBoard() {
   };
   return { db, task, reader, spawn, knowledge, read, decide, objectTo };
 }
+
+it("worker の出所でも exit 後の行には前の session を借りず、記録なしで帰責を問う(#3978)", async () => {
+  const b = memoryBoard();
+  const spawned = b.spawn();
+  b.read(b.knowledge("Keep the fixtures"));
+  appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "board", at, payload: { kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, advisor: null, model_swaps: [], refusals: [], usage: null, output_closed: true } });
+  const entry = b.decide("dropped the fixtures after exit");
+  const client = new FakeAttributionClient();
+
+  await attributeObjections(b.db, { ...noRetrospectiveCalls, attributionClient: client }, b.objectTo(entry), () => at);
+
+  expect(client.calls.map(({ input }) => input)).toMatchObject([{
+    entry_id: entry, actor: "deckhand", memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null,
+  }]);
+});
 
 it("帰責の入力の読んだ記憶は、異議された decision と同じ worker session でそれより前に read_memory が返した entry だけ —— 前の session・他の verb・decision より後の pull は入らない", async () => {
   const b = memoryBoard();
