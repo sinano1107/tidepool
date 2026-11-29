@@ -1,5 +1,7 @@
 # task type の override は authority の散文と roster にも及ぶ
 
+**Status 追記: 「task type の override」は「役が欄ごとに上限を掛け、散文と roster は役の文に差し替える」に言い直された。散文と roster の扱いは変わらない([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
+
 **Status 追記: 同じ線は `memory_repair` にも及ぶ(ADR 0272 追記3)** —— Authority 節は type の定数、Roster 節は無し(合法な委譲先が無い)。registry の profile の散文は memory_repair にも現れない(2026-10-19 の triage、issue #2217)。
 
 issue #218 のグリリングで決定。ADR 0013 の「read-only は review という**行為**の性質であって行為者の性質ではない」という override は、MCP verb 層(`attributedAuthority`)と CLI ツール層(`reviewToolDenials` / `spawnTools`)には届いていたが、**system prompt の組み立てには届いていなかった** — `claude-worker.ts` の `## Authority` は `resolveExecutionAgent` が agent 名から引いた registry の profile をそのまま注入し、`task.type` を一切見ていなかった。

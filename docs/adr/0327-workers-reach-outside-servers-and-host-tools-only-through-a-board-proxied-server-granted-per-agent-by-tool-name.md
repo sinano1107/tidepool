@@ -1,6 +1,6 @@
 # worker が盤面の外のサーバと母屋の道具に届く形は、盤面が代理する MCP だけ —— 付与は agent が tool 名で持ち、母屋の道具は列挙された tool として見せる
 
-**Status 追記: GitHub は代理 MCP の対象から外れ、盤面の GitHub の verb になる —— 決定1 の「唯一の形」は GitHub 以外のサーバについての決定になり、決定5 の GitHub wrapper は置き換わる。決定3 の付与は agent 定義の要求のまま、authority profile の外向きの上限と、人間が盤面設定で決める役の上限との交わりで効く([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定1・4、2026-11-29、issue #4045)。**
+**Status 追記: GitHub は代理 MCP の対象から外れ、盤面の GitHub の verb になる —— 決定1 の「唯一の形」は GitHub 以外のサーバについての決定になり、決定5 の GitHub wrapper は置き換わる。決定3 の付与は agent 定義の要求のまま、review の最大 `external_write` はコードの定数として残り、authority profile の外向きの上限と、人間が盤面設定で決める役の上限との交わりで効く([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定1・4・5、2026-11-29、issue #4045)。**
 
 **Status 追記: 決定5 の task と spawn への帰属は、spawn ごとの合札で読む([ADR 0439](0439-a-worker-mcp-call-is-the-workers-only-with-its-spawns-tally-and-the-tally-never-reaches-the-workers-tools.md) 決定7、2026-11-27、issue #3978)。**
 
