@@ -551,8 +551,13 @@ export type EventPayload =
       // and signal are then unknown (null) and so is the duration: this
       // record's time is the recovering boot's, not the session's end. The
       // stream-derived fields (usage, model_swaps, refusals, advisor, reported_error, last_message) are filled
-      // when the transcript has them (ADR 0316 決定2).
+      // when the transcript has them (ADR 0316 決定2), and `stream_read` marks a transcript that could not be read.
       exit_observed?: false;
+      // ADR 0432 決定1: the recovery could not read this session's transcript (missing or unreadable), so the
+      // stream-derived fields hold no observation — `[]` / null here are not "none happened". Written only by
+      // that recovery, for either Harness; absent means the board read the stream. An empty or truncated
+      // transcript was read: what it holds is the session's record.
+      stream_read?: false;
       /** issue #33 判断6: what the advisor **actually did** this session, as
        *  against worker_spawned.advisor's "what the board asked for". null
        *  means neither a consultation nor a failed call was observed at all

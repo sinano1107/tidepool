@@ -112,14 +112,19 @@ function closeSpawned(db: Db, events: EventRow[], spawned: EventRow, opts: Recor
 }
 
 /** live の adapter と同じ読み手に transcript の行を食わせる(ADR 0316 決定1)。読み手は投影器と同じく `worker_spawned.harness` で選ぶ。
- *  末尾の改行の無い行も1行として読む(live の flush と同じ)。無い・読めない transcript は欄を欠測にする —— 閉じる事実は変わらない(決定2)。 */
+ *  末尾の改行の無い行も1行として読む(live の flush と同じ)。無い・読めない transcript は欄を欠測にし(決定2)、`stream_read: false` の印を付ける(ADR 0432 決定1)—— 閉じる事実は変わらない(決定2)。 */
 function streamExitFields(harness: Harness, path: string) {
-  let lines: string[];
+  let text: string;
   try {
-    lines = readFileSync(path, "utf8").split("\n");
+    text = readFileSync(path, "utf8");
   } catch {
-    lines = [];
+    // ADR 0432 決定1: 欠測を印で残す —— 配列の欄は `[]` のままで、印が無ければ「読んで無かった」と区別できない
+    return { ...observedExitFields(harness, []), stream_read: false as const };
   }
+  return observedExitFields(harness, text.split("\n"));
+}
+
+function observedExitFields(harness: Harness, lines: readonly string[]) {
   if (harness === "codex") {
     const observed = codexStreamObservation();
     for (const line of lines) observeCodexLine(observed, parseJsonl(line));

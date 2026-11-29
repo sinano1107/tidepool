@@ -66,7 +66,7 @@ it("配分評価の入力は verdict・findings・実行設定と出所・走っ
     },
     tier: "standard",
     usage,
-    ...observations,
+    output_observations: observations,
     actions: { advisor_consultations: 2, compactions: 1, commits: 1 },
   });
 });
@@ -81,10 +81,23 @@ it("usage と Precedent の episode が無い(投影前の)session は null で�
       exited: undefined,
       markers: null,
     }),
-  ).toMatchObject({ verdict: null, findings: null, tier: "economy", usage: null, actions: null, model_swaps: null, refusals: null, advisor: null });
+  ).toMatchObject({ verdict: null, findings: null, tier: "economy", usage: null, actions: null, output_observations: null });
 });
 
-it("Claude の session は exit に差し替えと拒否が無ければ空の観測を渡す(ADR 0317 決定5)", () => {
+it("復旧が transcript を読めなかった Claude の session は、exit に値があっても出力の観測をまとめて null にする(ADR 0432 決定2)", () => {
+  expect(
+    buildAllocationReviewInput({
+      verdict: null,
+      findings: null,
+      tier: "economy",
+      spawned,
+      exited: { ...recordedExit, usage: null, ...observations, exit_observed: false, stream_read: false },
+      markers: null,
+    }),
+  ).toMatchObject({ output_observations: null });
+});
+
+it("Claude の session は exit に差し替えと拒否が無ければ空の観測を渡す(ADR 0432 決定2)", () => {
   expect(
     buildAllocationReviewInput({
       verdict: null,
@@ -100,25 +113,21 @@ it("Claude の session は exit に差し替えと拒否が無ければ空の観
       },
       markers: null,
     }),
-  ).toMatchObject({ model_swaps: [], refusals: [] });
+  ).toMatchObject({ output_observations: { model_swaps: [], refusals: [], advisor: null } });
 });
 
-it("Codex の session は Episode や exit に値があっても行動列・差し替え・拒否が観測なし(null)(ADR 0083 追記10 / ADR 0317 決定5)", () => {
-  expect(
-    buildAllocationReviewInput({
-      verdict: null,
-      findings: null,
-      tier: "economy",
-      spawned: { ...spawned, harness: "codex", provider: "openai", model: "gpt-6.2-sol", advisor: null },
-      exited: {
-        ...recordedExit,
-        usage,
-        ...observations,
-        advisor: null,
-      },
-      markers: ["decision", "memory"],
-    }),
-  ).toMatchObject({ actions: null, model_swaps: null, refusals: null });
+it("Codex の session は Episode や exit に値があっても、出力の観測と行動列の欄を入力に持たない(ADR 0432 決定2・4)", () => {
+  const input = buildAllocationReviewInput({
+    verdict: null,
+    findings: null,
+    tier: "economy",
+    spawned: { ...spawned, harness: "codex", provider: "openai", model: "gpt-6.2-sol", advisor: null },
+    exited: { ...recordedExit, usage, ...observations, advisor: null },
+    markers: ["decision", "memory"],
+  });
+
+  expect(input).not.toHaveProperty("output_observations");
+  expect(input).not.toHaveProperty("actions");
 });
 
 /** Recorded subject session and review completion for the allocation-input domain seam. */
