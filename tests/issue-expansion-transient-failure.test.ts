@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { IssueGoneError } from "../src/github.js";
 import { registerQuarantine } from "../src/quarantine.js";
 import { registerTask } from "../src/tasks.js";
-import { UnknownWorkspaceError } from "../src/workspace.js";
+import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -10,7 +10,7 @@ import {
   HOUR,
   HUMAN_WEBUI,
   humanDecomposeTaskViaWebui,
-  makeWorkspace,
+  makeIssueWorkspace,
   nextPoll,
   questions,
   queueWork,
@@ -33,8 +33,15 @@ beforeEach(() => {
 
 const MINUTE = 60 * 1000;
 
+// ADR 0430 決定2: issue は記録の repo を宣言する workspace でだけ読む —— 宣言のある checkout と、登録の扉が書く記録
+let issueRepo: string | undefined;
+async function makeWorkspace(name: string): Promise<WorkspaceConfig> {
+  const made = await makeIssueWorkspace(name);
+  issueRepo = made.issue_repo;
+  return made.workspace;
+}
 const issueBacked = (number: number) =>
-  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number }, t.clock.now(), ...HUMAN_WEBUI);
+  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
 
 it("自分の issue の展開が一時的に失敗しても、同じ poll で後ろの通常 task を拾い、2つ目の gh は撃たず、poll は成功に数える", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });

@@ -1,18 +1,20 @@
-import type { GitHubClient } from "./github.js";
-import { type BoardTask, contentSourceFor, type TaskContent } from "./tasks.js";
-import type { WorkspaceConfig } from "./workspace.js";
+import type { Db } from "./db.js";
+import { type GitHubClient, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
+import { type BoardTask, type TaskContent, TaskContentSource, taskIssueRef } from "./tasks.js";
+import { UnknownWorkspaceError, type WorkspaceConfig } from "./workspace.js";
 
 /** How fresh an issue-backed task's displayed content is (issue #49 §6):
  *  `live` — fetched within the cache TTL. `stale` — a refresh failed, the
  *  last successful fetch is shown. `unavailable` — no fetch has ever
  *  succeeded, the "#N" placeholder is all there is. Ordinary tasks never
- *  carry this field. */
-export type IssueLiveState = "live" | "stale" | "unavailable";
+ *  carry this field. `unreadable` — the board does not read it: the repo recorded at registration is not the one the workspace now
+ *  declares, or there is no record (ADR 0430 決定2・4); `issue_reference` names the recorded repo and number. */
+export type IssueLiveState = "live" | "stale" | "unavailable" | "unreadable";
 
 /** A row of any board read口, live-expanded. Generic in the row so a read口
  *  with fields of its own (`listYourTasks`'s `blocking`) keeps them — `present`
  *  spreads the task it was handed, so this is what it actually returns. */
-export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState };
+export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState; issue_reference?: string };
 
 export type LiveBoardTask = Live<BoardTask>;
 
@@ -21,7 +23,7 @@ export type LiveBoardTask = Live<BoardTask>;
  *  issue-backed row would otherwise hit GitHub on each poll. The UI is a
  *  convenience view (the canonical reads are spawn and the registration
  *  gate), so content up to a TTL old is fine. The fetch itself still goes
- *  through contentSourceFor — this class only decides *when* to fetch, never
+ *  through taskIssueRef — this class only decides *when* to fetch, never
  *  *what* a task's content source is. */
 const TTL_MS = 30_000;
 
@@ -33,6 +35,8 @@ export class IssueContentCache {
   // promise instead of each hitting GitHub
   private readonly inFlight = new Map<string, Promise<TaskContent>>();
 
+  constructor(private readonly db: Db) {}
+
   async present<T extends BoardTask>(
     task: T,
     github: GitHubClient | undefined,
@@ -42,6 +46,18 @@ export class IssueContentCache {
     if (task.github_issue_number == null) return task;
     const workspace = resolveWorkspace();
     if (workspace === undefined || !github) return { ...task, issue_live_state: "unavailable" };
+    let ref: IssueReadRef;
+    try {
+      // before the cache: a task whose record does not match must not be served another task's entry
+      ref = taskIssueRef(this.db, task.id, task.github_issue_number, workspace, () => {
+        const current = resolveWorkspace();
+        if (!current) throw new UnknownWorkspaceError(workspace.name);
+        return current;
+      });
+    } catch (err) {
+      if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
+      throw err;
+    }
     const key = JSON.stringify([workspace.path, workspace.repo, task.github_issue_number]);
     const cached = this.entries.get(key);
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) {
@@ -50,13 +66,15 @@ export class IssueContentCache {
     try {
       let fetch = this.inFlight.get(key);
       if (!fetch) {
-        fetch = contentSourceFor(task, github, () => workspace).expand();
+        fetch = TaskContentSource.liveIssue(github, ref).expand();
         this.inFlight.set(key, fetch);
       }
       const content = await fetch;
       this.entries.set(key, { content, fetchedAt: now().getTime() });
       return { ...task, ...content, issue_live_state: "live" };
-    } catch {
+    } catch (err) {
+      // a re-registration in the read's await (ADR 0430 決定2) is not staleness
+      if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
       // a failed refresh keeps the entry's fetchedAt, so every later poll
       // retries GitHub until one succeeds and flips the row back to live
       if (cached) return { ...task, ...cached.content, issue_live_state: "stale" };
@@ -67,4 +85,8 @@ export class IssueContentCache {
       this.inFlight.delete(key);
     }
   }
+}
+
+function unreadable<T extends BoardTask>(task: T, err: IssueRepoMismatchError): Live<T> {
+  return { ...task, issue_live_state: "unreadable", issue_reference: err.reference };
 }

@@ -92,7 +92,9 @@ export interface QueueTask {
   status: "todo" | "in_progress" | "done" | "cancelled" | "blocked" | "held" | "skipped";
   assignee: string | null;
   risk_flag: number;
-  issue_live_state?: "live" | "stale" | "unavailable";
+  issue_live_state?: "live" | "stale" | "unavailable" | "unreadable";
+  /** `unreadable` の行だけ: 盤面が読まなかった issue の参照 —— 登録で読んだ repo と番号(`owner/name#N`、記録が無ければ `#N`)(ADR 0430 決定4)。 */
+  issue_reference?: string;
   /** この行を skipped にしている根と PR と塞ぎの種類 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か、人間が着地を終えた根(ADR 0399 決定6)。
    *  キューの行と task 詳細(保存された status が todo の task)が持つ(ADR 0413 決定3)。 */
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
@@ -301,7 +303,7 @@ export interface WireContract {
     /** 受験者だけ: 自分の checkout のホスト上の在り処(まだ開いていなければ null)(ADR 0276 決定4)。 */
     examinee_checkout?: string | null;
   };
-  "GET /api/your-tasks": Array<Pick<QueueTask, "id" | "title" | "issue_live_state"> & { blocking: string | null }>;
+  "GET /api/your-tasks": Array<Pick<QueueTask, "id" | "title" | "issue_live_state" | "issue_reference"> & { blocking: string | null }>;
   "GET /api/pause": {
     halts: BoardHalt[];
     /** `GET /api/queue` の同名の欄と同じ(ADR 0347 決定3)。 */

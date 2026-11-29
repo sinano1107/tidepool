@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import { registerTask } from "../src/tasks.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
 import {
   addTaskChange,
   api,
@@ -11,8 +12,8 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  makeIssueWorkspace,
   makeLandingWorkspace,
-  makeWorkspace,
   mcpClient,
   nextPoll,
   questions,
@@ -38,8 +39,15 @@ const MINUTE = 60 * 1000;
 const OLD_GH = "gh version 2.46.0 (Ubuntu 2.46.0-4)";
 const MISMATCH = `gh version mismatch: the board runs only gh ${GH_CLI_VERSION} (pinned in gh-cli-version) and found gh 2.46.0`;
 
+// ADR 0430 決定2: issue は記録の repo を宣言する workspace でだけ読む —— 宣言のある checkout と、登録の扉が書く記録
+let issueRepo: string | undefined;
+async function makeWorkspace(name: string): Promise<WorkspaceConfig> {
+  const made = await makeIssueWorkspace(name);
+  issueRepo = made.issue_repo;
+  return made.workspace;
+}
 const issueBacked = (number: number) =>
-  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number }, t.clock.now(), ...HUMAN_WEBUI);
+  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
 const ghVersionQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind === "ghVersion");
 const otherQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind !== "ghVersion" && q.status === "todo");
 
@@ -253,7 +261,7 @@ it("CI を読んだ後の merge で版がずれれば、merge の回答の拒否
 });
 
 it("版が不一致の間、issue の取り込み・issue への comment・WebUI の open issue 一覧の読みは版の不一致を名指して拒まれる", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
   t.github.scriptGhVersion(OLD_GH);
 

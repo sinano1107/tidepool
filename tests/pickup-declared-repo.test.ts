@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Db } from "../src/db.js";
 import { listEvents } from "../src/events.js";
-import { GhCliClient, type GitHubClient, type IssueRef } from "../src/github.js";
+import { GhCliClient, type GitHubClient, type IssueReadRef } from "../src/github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { checkoutPickupPredicates } from "../src/pickup-predicates.js";
@@ -13,7 +13,7 @@ import { questionKindOf } from "../src/question-kind.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { getTask, listChildren, pickupTask, poseProbe, registerFailureQuestion, registerTask, type Task } from "../src/tasks.js";
+import { getTask, issueRepoOf, listChildren, pickupTask, poseProbe, registerFailureQuestion, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, pickupRepoCheck, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { awaitWindow, FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
@@ -134,7 +134,7 @@ it("token を待つ間に扉で別の repo へ登録し直しても、その rep
 });
 
 class DestinationCheckingGitHub extends FakeGitHubClient {
-  override async getIssueWithState(ref: IssueRef) {
+  override async getIssueWithState(ref: IssueReadRef) {
     workspaceNetworkDestination(ref.workspace);
     return super.getIssueWithState(ref);
   }
@@ -145,7 +145,7 @@ it.each(["own", "parent"] as const)("再 pickup の repo の食い違いは %s i
   const { workspace: old } = await makeRemoteBackedWorkspace("issue-pickup-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("issue-pickup-moved");
   const reef = await registeredReef(old);
-  const issueTask = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, ...(source === "parent" && { assignee: HUMAN_ACTOR_ID }) }, clock.now(), ...HUMAN_WEBUI);
+  const issueTask = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old), ...(source === "parent" && { assignee: HUMAN_ACTOR_ID }) }, clock.now(), ...HUMAN_WEBUI);
   const task = source === "own" ? issueTask : registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: issueTask.id }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   await reRegisterBeforeRequeue(db, reef, moved, source === "own" ? [task] : [issueTask, task]);
@@ -169,7 +169,7 @@ it("issue の token を待つ間に別の repo へ登録し直すと、gh を撃
   await shimGit({ route: [repo, old.repo!] });
   git(old.path, "remote", "set-url", "origin", repo);
   const reef = await registeredReef({ ...old, repo });
-  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49 }, clock.now(), ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: "acme/reef" }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const bin = await tempDir("tidepool-pickup-gh-");
   const log = join(bin, "calls");
@@ -198,7 +198,7 @@ it("登録し直した後に旧い repo の closed が届いても、issue の�
   const { workspace: old } = await makeRemoteBackedWorkspace("issue-reply-old");
   const { workspace: moved } = await makeRemoteBackedWorkspace("issue-reply-moved");
   const reef = await registeredReef(old);
-  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49 }, clock.now(), ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const github = new DestinationCheckingGitHub();
   const window = awaitWindow();
@@ -228,7 +228,7 @@ async function movedInPlace(name: string, { issue = false, between = (_checkouts
   const { workspace: old, publish: publishOld } = await makeRemoteBackedWorkspace(`${name}-old`);
   const { workspace: moved, publish: publishMoved } = await makeRemoteBackedWorkspace(`${name}-moved`);
   const reef = await registeredReef(old);
-  const task = issue ? registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49 }, clock.now(), ...HUMAN_WEBUI) : landingWork(db, clock, "reef");
+  const task = issue ? registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI) : landingWork(db, clock, "reef");
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   await reRegisterBeforeRequeue(db, reef, { ...old, repo: moved.repo }, [task], () => {
     between({ old, moved, publishOld, publishMoved });
@@ -262,7 +262,7 @@ it("issue を読む await の間に path だけを手で書き換えても、準
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeRemoteBackedWorkspace("path-edit");
   const reef = await registeredReef(old);
-  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49 }, clock.now(), ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const copy = `${old.path}-copy`;
   const github = new DestinationCheckingGitHub();
@@ -326,7 +326,7 @@ class OriginHeldGitHub extends DestinationCheckingGitHub {
   constructor(private readonly holdOrigin?: () => Promise<void>) {
     super();
   }
-  override async getIssueWithState(ref: IssueRef) {
+  override async getIssueWithState(ref: IssueReadRef) {
     const issue = await super.getIssueWithState(ref);
     if (ref.number === 49) await this.holdOrigin?.();
     return issue;
@@ -344,8 +344,8 @@ it.each(["entrance", "origin read"] as const)("分解元の issue が別の work
   const reef = await registeredReef(old);
   setWorkspaceEntry(reef.registryDir, "lagoon", "path", lagoon.path);
   setWorkspaceEntry(reef.registryDir, "lagoon", "repo", lagoon.repo!);
-  const origin = registerTask(db, { type: "work", workspace: "lagoon", github_issue_number: 49, assignee: HUMAN_ACTOR_ID }, clock.now(), ...HUMAN_WEBUI);
-  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 50, parent_id: origin.id, decompose_reason: "the reef side of the work" }, clock.now(), ...HUMAN_WEBUI);
+  const origin = registerTask(db, { type: "work", workspace: "lagoon", github_issue_number: 49, assignee: HUMAN_ACTOR_ID, issue_repo: issueRepoOf(lagoon) }, clock.now(), ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 50, parent_id: origin.id, decompose_reason: "the reef side of the work", issue_repo: issueRepoOf(old) }, clock.now(), ...HUMAN_WEBUI);
   expect(task).toMatchObject({ parent_id: null, origin_task_id: origin.id, workspace: "reef" });
   await commitThroughTaskCheckout(db, clock, reef.resolve("reef"), task, "work.txt", "from the first pickup\n");
   const window = awaitWindow();

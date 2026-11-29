@@ -4253,6 +4253,7 @@ function markFront(id) {
 function liveTitle(t) {
   if (t.issue_live_state === "stale") return `${t.title} (out of sync)`;
   if (t.issue_live_state === "unavailable") return `${t.title} (unavailable)`;
+  if (t.issue_live_state === "unreadable") return `${t.issue_reference ?? t.title} (not read)`;
   return t.title;
 }
 function toQuestionCardShape(q, icons) {

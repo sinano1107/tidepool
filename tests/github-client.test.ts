@@ -4,9 +4,9 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { GhCliClient, IssueGoneError } from "../src/github.js";
+import { GhCliClient, IssueGoneError, IssueRepoMismatchError } from "../src/github.js";
 import { GitHubAuth } from "../src/github-auth.js";
-import { registerTask } from "../src/tasks.js";
+import { registerTask, taskIssueRef } from "../src/tasks.js";
 import { recordDeclaredRepo, type WorkspaceConfig, withDeclaredRepoCheck } from "../src/workspace.js";
 import {
   type BrokerAnswer,
@@ -431,7 +431,7 @@ it("getIssue は title / body / 全コメントを返す", async () => {
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
-  const issue = await ghClient(await makeAuth()).getIssue({ workspace: await githubCheckout(), number: 49 });
+  const issue = await ghClient(await makeAuth()).getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
 
   expect(issue).toEqual({
     title: "ログイン画面のバグ",
@@ -453,7 +453,7 @@ it("getIssue は close 済み issue に対して IssueGoneError(closed) を投�
   process.env.PATH = `${dir}:${originalPath}`;
 
   const err = await ghClient(await makeAuth())
-    .getIssue({ workspace: await githubCheckout(), number: 49 })
+    .getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })
     .then(() => null)
     .catch((e: unknown) => e);
   expect(err).toBeInstanceOf(IssueGoneError);
@@ -467,7 +467,7 @@ it("getIssueWithState は closed の親の title / body / 全コメントと状�
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
-  expect(await ghClient(await makeAuth()).getIssueWithState({ workspace: await githubCheckout(), number: 49 })).toEqual({
+  expect(await ghClient(await makeAuth()).getIssueWithState({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toEqual({
     title: "closed parent", body: "original request", comments: ["final comment"], state: "closed",
   });
 });
@@ -491,7 +491,7 @@ it("getIssue は存在しない issue に対して IssueGoneError(not_found) を
   process.env.PATH = `${dir}:${originalPath}`;
 
   const notFound = await ghClient(await makeAuth())
-    .getIssue({ workspace: await githubCheckout(), number: 9999 })
+    .getIssue({ workspace: await githubCheckout(), number: 9999, issueRepo: "acme/widget" })
     .then(() => null)
     .catch((e: unknown) => e);
   expect(notFound).toBeInstanceOf(IssueGoneError);
@@ -500,11 +500,40 @@ it("getIssue は存在しない issue に対して IssueGoneError(not_found) を
   // ネットワーク断など、それ以外の失敗は分類せずそのまま伝播する(一時的失敗)
   writeFileSync(join(dir, "gh"), `#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n`);
   const outage = await ghClient(await makeAuth())
-    .getIssue({ workspace: await githubCheckout(), number: 49 })
+    .getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })
     .then(() => null)
     .catch((e: unknown) => e);
   expect(outage).not.toBeInstanceOf(IssueGoneError);
   expect(outage).toBeInstanceOf(Error);
+});
+
+// ADR 0430 決定2: issue の読みは、運ぶ記録の repo が宛先でなければ gh を撃たない —— 旧い repo から読み直しもしない
+it("getIssue は、運ぶ記録の repo が宛先と違えば gh を撃たずに IssueRepoMismatchError で拒む", async () => {
+  const logPath = join(await tempDir("tidepool-gh-log-"), "invocations");
+  originalPath = process.env.PATH;
+  process.env.PATH = `${await fakeGh(logPath)}:${originalPath}`;
+
+  await expect(ghClient(await makeAuth()).getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/old" })).rejects.toBeInstanceOf(IssueRepoMismatchError);
+  await expect(readFile(logPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+// ADR 0430 決定2 / ADR 0378 決定7: 記録との比較は token の await を越えて gh を撃つ同期区間でも効く —— 再確認を持たない場所でも、
+// 比較の口が今の登録を引き直す
+it("token を待つ間に名前が別の repo で登録し直されると、記録と比べた issue の読みは gh を撃たずに拒む", async () => {
+  const logPath = join(await tempDir("tidepool-gh-log-"), "invocations");
+  originalPath = process.env.PATH;
+  process.env.PATH = `${await fakeGh(logPath)}:${originalPath}`;
+  const db = openDb(":memory:");
+  const registry = { current: await githubCheckout() };
+  const task = registerTask(db, { type: "work", workspace: "widget", github_issue_number: 49, issue_repo: "acme/widget" }, new Date(0), ...HUMAN_WEBUI);
+  const ref = taskIssueRef(db, task.id, 49, registry.current, () => registry.current);
+  const auth = await makeAuth(() => {
+    registry.current = { ...registry.current, repo: "https://github.com/acme/elsewhere.git" };
+    return issuedToken("installation-token");
+  });
+
+  await expect(ghClient(auth).getIssue(ref)).rejects.toThrow();
+  await expect(readFile(logPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
 
 it("listIssues は gh issue list --state open --limit 100 --json number,title を呼び、結果を返す(issue #67)", async () => {
@@ -773,7 +802,7 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["prepareMerge", (c, workspace) => c.prepareMerge({ workspace, number: 7 }).then((merge) => merge("abc123"))],
   ["getPullRequestState", (c, workspace) => c.getPullRequestState({ workspace, number: 7 })],
   ["findPullRequestByHead", (c, workspace) => c.findPullRequestByHead({ workspace, branch: "task/abc" })],
-  ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49 })],
+  ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49, issueRepo: "acme/widget" })],
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49 }, "body")],
   ["repositoryParent", (c) => c.repositoryParent({ owner: "acme", name: "fork" })],

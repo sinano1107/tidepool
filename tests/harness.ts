@@ -70,6 +70,7 @@ import {
   interviewRoomPath,
   interviewRootIdOf,
   isRca,
+  issueRepoOf,
   listBoard,
   listChildren,
   listExaminees,
@@ -1251,6 +1252,13 @@ export async function shimGit(
 export async function fixGitDates(): Promise<void> {
   const date = "@1767225600 +0000";
   await shimGit({ env: { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } });
+}
+
+/** issue を読む盤面の checkout(ADR 0430 決定2: issue は記録の repo を今も宣言する workspace でだけ読む)—— remote 正本つきの
+ *  checkout と、そこで issue を読んだ登録の扉が書く記録(`issue_repo`)。 */
+export async function makeIssueWorkspace(name: string): Promise<{ workspace: WorkspaceConfig; issue_repo: string }> {
+  const { workspace } = await makeRemoteBackedWorkspace(name);
+  return { workspace, issue_repo: issueRepoOf(workspace)! };
 }
 
 /** `makeWorkspace` の remote 正本つきの姿(ADR 0052 / issue #211): bare な origin を

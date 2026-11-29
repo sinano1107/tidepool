@@ -21,6 +21,7 @@ import {
   git,
   HOUR,
   HUMAN_WEBUI,
+  makeIssueWorkspace,
   makeWorkspace,
   mcpClient,
   prepareAtPickup,
@@ -578,11 +579,11 @@ it("escalate は dirty でも拒否されず、WIP コミットの subject に�
 // issue-backed の stored title は `#N` プレースホルダのまま —— 退避は同期の機械処理で
 // GitHub を叩かないので、subject は素の形に落ちる
 it("issue参照タスクの WIP コミット subject はプレースホルダを載せず素の形になる", async () => {
-  const ws = await makeWorkspace("sandbox");
+  const { workspace: ws, issue_repo } = await makeIssueWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
   const task = registerTask(
     t.db,
-    { type: "work", workspace: ws.name, github_issue_number: 240 },
+    { type: "work", workspace: ws.name, github_issue_number: 240, issue_repo },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );

@@ -60,7 +60,7 @@ it("分解理由を書かないドラフト依頼は decomposeReason が undefin
 
 it("issue-backed な親への子ドラフトには「#N」プレースホルダーでなく live な issue 内容が渡る(issue-backed 親も特別扱いしない)", async () => {
   const draftClient = new FakeDraftClient();
-  t = await bootTidepool({ draftClient, workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ draftClient, workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(49, {
     title: "login screen bug",
     body: "steps to reproduce",
@@ -84,6 +84,22 @@ it("issue-backed な親への子ドラフトには「#N」プレースホルダ�
   expect(draftClient.contexts[0]?.parentPurpose).toBe("steps to reproduce");
 });
 
+// ADR 0430 決定2・4: 名前が別の repo で登録し直された後、分解の文脈は新しい repo の同じ番号を読まず、記録の repo と番号を渡す
+it("記録の repo と今の宣言が食い違う issue-backed な親への子ドラフトには、親の issue を読まず記録の参照が渡る", async () => {
+  const draftClient = new FakeDraftClient();
+  const registry = { current: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } };
+  t = await bootTidepool({ draftClient, workspace: registry.current, resolveWorkspace: () => registry.current });
+  t.github.scriptIssue(49, { title: "login screen bug", body: "steps to reproduce", comments: [] });
+  const parent = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 49, workspace: "tidepool" })).json;
+  registry.current = { ...registry.current, repo: "acme/elsewhere" };
+  const fetched = t.github.issueFetches.length;
+
+  await api(t.baseUrl, "POST", "/api/tasks/draft", { dump: "fix the login bug", parent_id: parent.id });
+
+  expect(draftClient.contexts[0]?.parentTitle).toBe("acme/tidepool#49");
+  expect(t.github.issueFetches.length).toBe(fetched);
+});
+
 it("存在しない parent_id へのドラフト依頼は 404", async () => {
   const draftClient = new FakeDraftClient();
   t = await bootTidepool({ draftClient });
@@ -98,7 +114,7 @@ it("存在しない parent_id へのドラフト依頼は 404", async () => {
 it("reads the fixed tree's GitHub issue when drafting under an unpicked issue-backed child", async () => {
   const draftClient = new FakeDraftClient();
   const home = { name: "home", path: "/fake/home" };
-  const project = { name: "project", path: "/fake/project" };
+  const project = { name: "project", path: "/fake/project", repo: "acme/project" };
   t = await bootTidepool({ draftClient, workspace: home, resolveWorkspace: defaultingTo(home, project) });
   const root = await api(t.baseUrl, "POST", "/api/tasks", {
     type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "human", workspace: project.name,

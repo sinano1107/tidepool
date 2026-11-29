@@ -18,7 +18,7 @@ it("TaskContentSource.liveIssue は GitHub から取得した issue を導出し
     body: "再現手順: ...",
     comments: ["追加情報です"],
   });
-  const source = TaskContentSource.liveIssue(github, { workspace: { name: "tidepool", path: "/repo" }, number: 49 });
+  const source = TaskContentSource.liveIssue(github, { workspace: { name: "tidepool", path: "/repo" }, number: 49, issueRepo: "acme/tidepool" });
 
   await expect(source.expand()).resolves.toEqual({
     title: "ログイン画面のバグ",
@@ -37,7 +37,7 @@ it("contentSourceFor は通常タスクなら保存済み内容を即座に解�
   );
   let resolved = false;
 
-  const source = contentSourceFor(task, new FakeGitHubClient(), () => {
+  const source = contentSourceFor(db, task, new FakeGitHubClient(), () => {
     resolved = true;
     return { name: "tidepool", path: "/repo" };
   });
@@ -54,7 +54,7 @@ it("contentSourceFor は issue参照タスクなら GitHub から解決した内
   const db = openDb(":memory:");
   const task = registerTask(
     db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     new Date(0),
     ...HUMAN_WEBUI,
   );
@@ -65,7 +65,7 @@ it("contentSourceFor は issue参照タスクなら GitHub から解決した内
     comments: [],
   });
 
-  const source = contentSourceFor(task, github, () => ({ name: "tidepool", path: "/repo" }));
+  const source = contentSourceFor(db, task, github, () => ({ name: "tidepool", path: "/repo", repo: "acme/tidepool" }));
 
   await expect(source.expand()).resolves.toEqual({
     title: "ログイン画面のバグ",
@@ -78,12 +78,12 @@ it("contentSourceFor は issue参照タスクでも workspace が解決できな
   const db = openDb(":memory:");
   const task = registerTask(
     db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     new Date(0),
     ...HUMAN_WEBUI,
   );
 
-  const source = contentSourceFor(task, new FakeGitHubClient(), () => undefined);
+  const source = contentSourceFor(db, task, new FakeGitHubClient(), () => undefined);
 
   await expect(source.expand()).resolves.toEqual({
     title: "#49",

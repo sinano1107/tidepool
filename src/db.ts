@@ -268,9 +268,13 @@ function initializeDb(db: Db): void {
       -- ADR 0305: independent root asking why this task was stopped.
       question_stop_reason_task_id TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
-      -- number of the live reference, or null for an ordinary task. Its workspace
-      -- names the repo, derived from the fixed tree for a child (ADR 0384 決定2).
+      -- number of the live reference, or null for an ordinary task. The number
+      -- alone does not name the issue: a workspace name can be re-registered to
+      -- another repo (ADR 0430), so the repo half is issue_repo.
       github_issue_number INTEGER,
+      -- ADR 0430 決定1: the repo the registration door read this task's issue from, as compared (ADR 0378 決定4),
+      -- written once at registration and never overwritten. NULL is no record —— the issue is never read (決定2).
+      issue_repo          TEXT,
       -- the task's execution request (ADR 0110 決定2, GLOSSARY.md「要求」): the
       -- required quality tier and the priority that orders that tier's candidates (ADR 0114),
       -- either null for "unstated". Null is the *absence* of a request, and

@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { registerTask } from "../src/tasks.js";
+import { issueRepoOf, registerTask } from "../src/tasks.js";
 import {
   api,
   bootTidepool,
@@ -38,7 +38,7 @@ async function completeIssueBackedTask(handoff: Record<string, string> = fullHan
 
   const task = registerTask(
     t.db,
-    { type: "work", workspace: ws.name, github_issue_number: 49 },
+    { type: "work", workspace: ws.name, github_issue_number: 49, issue_repo: issueRepoOf(ws) },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );

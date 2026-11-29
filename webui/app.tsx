@@ -218,10 +218,12 @@ function markFront(id: string) {
 // An issue-backed task's title, live-expanded server-side (issue #49, ADR
 // 0016's UI use-moment), carries issue_live_state: suffix the title so
 // cached-but-old (stale) and never-fetched (unavailable) are visible at a
-// glance. Ordinary tasks have no issue_live_state and pass through as-is.
-function liveTitle(t: Pick<import('../src/wire-contract').QueueTask, 'title' | 'issue_live_state'>) {
+// glance; an issue the board does not read (unreadable, ADR 0430) shows its
+// recorded repo and number instead. Ordinary tasks have no issue_live_state and pass through as-is.
+function liveTitle(t: Pick<import('../src/wire-contract').QueueTask, 'title' | 'issue_live_state' | 'issue_reference'>) {
   if (t.issue_live_state === 'stale') return `${t.title} (out of sync)`;
   if (t.issue_live_state === 'unavailable') return `${t.title} (unavailable)`;
+  if (t.issue_live_state === 'unreadable') return `${t.issue_reference ?? t.title} (not read)`;
   return t.title;
 }
 

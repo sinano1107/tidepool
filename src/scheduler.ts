@@ -24,7 +24,7 @@ import {
   windowMatchesSetting,
 } from "./execution-setting.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { type GitHubClient, IssueGoneError, type IssueRef } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { blockingRootOf } from "./landing.js";
@@ -78,6 +78,8 @@ import {
   stopForRepoDisagreement,
   type Task,
   type TaskContent,
+  TaskContentSource,
+  taskIssueRef,
   unrowedExaminees,
   unrowedTarget,
 } from "./tasks.js";
@@ -312,7 +314,7 @@ export interface Scheduler {
 /** task の性質の門の答え(ADR 0328 決定6): 通す / この head を外す / GitHub が読めなかった —— 外す・計測・log は heads ループが行う。
  *  drift と Gone は門が記録する。task の repo の食い違いは入口の読みが記録し、`repo` は入口の後の await で読んだ食い違いの中断だけ ——
  *  loop がそれを入口と同じ止まり(`stopForRepoDisagreement`)にする(ADR 0419 決定1・2)。 */
-type GateVerdict<T> = { pass: T } | { skip: "head" } | { skip: "gitHub"; ref: IssueRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
+type GateVerdict<T> = { pass: T } | { skip: "head" } | { skip: "gitHub"; ref: IssueReadRef; error: unknown } | { skip: "repo"; error: DeclaredRepoMismatchError };
 /** 門を通った head が spawn へ運ぶもの。 */
 type TaskGated = { content: Partial<TaskContent>; parentBriefing: ParentBriefing | undefined; entered: EnteredPlace | undefined };
 
@@ -485,9 +487,9 @@ export function startScheduler(deps: {
   };
   /** 成功を挟まず続く issue 展開の一時的失敗(ADR 0328 決定3)。poll の計測(`streak`)とは別の1本 —— 1本にすると片方の回復が
    *  もう片方を消す(決定4)。`ref` は受理の検査が読み直す、最後に失敗した参照。 */
-  let issueStreak: { first: IssueExpansionFailure; latest: IssueExpansionFailure; count: number; ref: IssueRef } | undefined;
+  let issueStreak: { first: IssueExpansionFailure; latest: IssueExpansionFailure; count: number; ref: IssueReadRef } | undefined;
   /** GitHub が読めなかった(呼び手が GitHub を読む task をこの poll から外す)。最初の失敗から10分以上なら question を1枚。 */
-  const issueExpansionFailed = (taskId: string, ref: IssueRef, err: unknown) => {
+  const issueExpansionFailed = (taskId: string, ref: IssueReadRef, err: unknown) => {
     console.error(`[scheduler] issue expansion failed for ${taskId}; tasks that read GitHub sit out this poll:`, err);
     const now = clock.now();
     const latest = { at: now.toISOString(), message: err instanceof Error ? err.message : String(err), taskId };
@@ -590,6 +592,17 @@ export function startScheduler(deps: {
         issueWorkspace.checkDeclaredRepo?.(current);
       },
     };
+  }
+
+  /** ADR 0430 決定2: the ref `taskIssueRef` compared, or its refusal —— the same refusal the GitHub client gives where it spawns, so
+   *  each port handles both alike. A refusal is no GitHub answer: it neither settles nor extends the expansion streak. */
+  function issueRefOrRefusal(task: Task, number: number, place: WorkspaceConfig, resolve: WorkspaceResolver): IssueReadRef | IssueRepoMismatchError {
+    try {
+      return taskIssueRef(db, task.id, number, place, resolve);
+    } catch (err) {
+      if (err instanceof IssueRepoMismatchError) return err;
+      throw err;
+    }
   }
 
   /** ADR 0067 決定2: pickup の門と準備が落ちた瞬間の修復案内つき quarantine(人間担当の work の扉と共有)。 */
@@ -774,24 +787,48 @@ export function startScheduler(deps: {
     if (head.github_issue_number == null || !github) return { pass: {} };
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     // resolver が無ければ GitHub は読まれず保存済みの文面が返る —— 答えた会計に数えない
-    if (!resolve) return { pass: await contentSourceFor(head, github, () => undefined).expand() };
+    if (!resolve) return { pass: await contentSourceFor(db, head, github, () => undefined).expand() };
     // board-driven async workspace use: registry drift quarantines the name
     // (ADR 0009) and the loop re-reads the stops before the next head
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, head), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
     if (!checked) return { skip: "head" };
-    const ref = { workspace: checked, number: head.github_issue_number };
-    const read = await readGitHub(contentSourceFor(head, github, () => ref.workspace).expand(), checked);
+    const ref = issueRefOrRefusal(head, head.github_issue_number, checked, resolve);
+    if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
+    const read = await readGitHub(TaskContentSource.liveIssue(github, ref).expand(), checked);
     if ("value" in read) return { pass: read.value };
     const err = read.error;
+    if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
     if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref, error: err };
     // 確定的失敗 (ADR 0016): the reference is dead for good, not this
-    // cycle's weather — the same watchdog-shaped retry/abandon question
-    // as registerFailureQuestion, minus the teardown (nothing was acquired
-    // yet). The unanswered question holds the task out of nextSlotTask,
-    // so the gate never re-fires for it until a human answers.
-    // 取得の await の間に人間の扉が head を書き換えた(cancel・付け替え)なら何も記録せず、次の poll に
-    // 任せる —— 確かめと記録は同じ transaction で(issue #973)
+    // cycle's weather
+    return issueFailureQuestion(
+      head,
+      `the GitHub issue this task references is gone ` +
+        `(${err.reason === "closed" ? "already closed" : "not found"}) — ` +
+        `its content cannot be expanded for spawn.\n\n` +
+        `"retry" re-reads the issue and restarts this task from the queue head — ` +
+        `pick it after reopening or restoring the issue. `,
+      `issue reference is gone: ${head.title}`,
+    );
+  }
+
+  /** ADR 0430 決定2 / #3885 の spec 決定2: the own issue is not read (expected unreachable —— registration and pickup run under the
+   *  same registration). It is ADR 0016's 確定的失敗, the same question as a gone issue. */
+  function unreadOwnIssue(head: Task, err: IssueRepoMismatchError): GateVerdict<never> {
+    return issueFailureQuestion(
+      head,
+      `${err.message} — the board does not read it, so its content cannot be expanded for spawn.\n\n` +
+        `"retry" restarts this task from the queue head, and reads the issue only if the workspace declares that repo again. `,
+      `issue reference is not read: ${head.title}`,
+    );
+  }
+
+  /** The same watchdog-shaped retry/abandon question as registerFailureQuestion, minus the teardown (nothing was acquired yet). The
+   *  unanswered question holds the task out of nextSlotTask, so the gate never re-fires for it until a human answers.
+   *  取得の await の間に人間の扉が head を書き換えた(cancel・付け替え)なら何も記録せず、次の poll に任せる —— 確かめと記録は同じ
+   *  transaction で(issue #973) */
+  function issueFailureQuestion(head: Task, context: string, title: string): GateVerdict<never> {
     db.transaction(() => {
       const row = getTask(db, head.id);
       if (row?.status !== "todo" || row.assignee !== head.assignee) return;
@@ -799,20 +836,8 @@ export function startScheduler(deps: {
         db,
         head,
         {
-          context:
-            `the GitHub issue this task references is gone ` +
-            `(${err.reason === "closed" ? "already closed" : "not found"}) — ` +
-            `its content cannot be expanded for spawn.\n\n` +
-            `"retry" re-reads the issue and restarts this task from the queue head — ` +
-            `pick it after reopening or restoring the issue. ` +
-            abandonConsequence(db, head),
-          questions: [
-            {
-              title: `issue reference is gone: ${head.title}`,
-              options: ["retry", "abandon"],
-              recommendation: "retry",
-            },
-          ],
+          context: context + abandonConsequence(db, head),
+          questions: [{ title, options: ["retry", "abandon"], recommendation: "retry" }],
           question_kind: { kind: "failure", cancel_option: "abandon" },
         },
         BOARD_ACTOR_ID,
@@ -873,10 +898,14 @@ export function startScheduler(deps: {
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, parent), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
     if (!checked) return { skip: "head" };
-    const ref = { workspace: checked, number: parent.github_issue_number };
+    const ref = issueRefOrRefusal(parent, parent.github_issue_number, checked, resolve);
+    // ADR 0430 決定3: a parent issue the board does not read reaches the child in not_found's shape, and the child is not stopped
+    const unread = (err: IssueRepoMismatchError) => ({ pass: { ...briefing, issue: { number: err.number, state: "unreadable" as const, repo: err.recorded } } });
+    if (ref instanceof IssueRepoMismatchError) return unread(ref);
     const read = await readGitHub(github.getIssueWithState(ref), checked);
     if ("error" in read) {
       const err = read.error;
+      if (err instanceof IssueRepoMismatchError) return unread(err);
       if (err instanceof IssueGoneError && err.reason === "not_found") return { pass: { ...briefing, issue: { number: ref.number, state: "not_found" } } };
       return { skip: "gitHub", ref, error: err };
     }

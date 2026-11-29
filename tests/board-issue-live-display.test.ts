@@ -6,11 +6,11 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し issue_live_state: 'live' を付ける(issue #49 設計点6)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const issueBacked = registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -42,11 +42,11 @@ it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し 
 });
 
 it("issue内容は短TTL(30秒)のプロセス内キャッシュから返り、TTL経過後にだけGitHubへ再取得しにいく(issue #49 設計点6)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const task = registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -69,11 +69,11 @@ it("issue内容は短TTL(30秒)のプロセス内キャッシュから返り、T
 });
 
 it("TTL切れ後の再取得に失敗したら、最後に成功した内容を issue_live_state: 'stale' で返す(issue #49 設計点6)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const task = registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -97,11 +97,11 @@ it("TTL切れ後の再取得に失敗したら、最後に成功した内容を 
 });
 
 it("一度も取得に成功していなければ '#N' プレースホルダーのまま issue_live_state: 'unavailable' を返す(issue #49 設計点6)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const task = registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -117,7 +117,7 @@ it("一度も取得に成功していなければ '#N' プレースホルダー�
 });
 
 it("workspace が解決できない(registry drift)issue参照タスクは unavailable になり、閲覧は quarantine を起こさない(issue #49 設計点6)", async () => {
-  const tidepool = { name: "tidepool", path: "/fake/path" };
+  const tidepool = { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" };
   t = await bootTidepool({
     workspace: tidepool,
     resolveWorkspace: defaultingTo(tidepool),
@@ -126,7 +126,7 @@ it("workspace が解決できない(registry drift)issue参照タスクは unava
   // 登録時には存在した workspace 名が registry から消えた状況(drift)
   const task = registerTask(
     t.db,
-    { type: "work", workspace: "ghost", github_issue_number: 49 },
+    { type: "work", workspace: "ghost", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -146,11 +146,11 @@ it("workspace が解決できない(registry drift)issue参照タスクは unava
 });
 
 it("GET /api/queue と GET /api/tasks/:id もissue参照タスクをlive展開する(issue #49 設計点6)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const task = registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -169,11 +169,11 @@ it("GET /api/queue と GET /api/tasks/:id もissue参照タスクをlive展開�
 });
 
 it("同一issueへの並行リクエストはフェッチを共有し、GitHubへ二重に問い合わせない(issue #49 設計点6)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   registerTask(
     t.db,
-    { type: "work", workspace: "tidepool", github_issue_number: 49 },
+    { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/tidepool" },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );
@@ -197,7 +197,7 @@ it("同一issueへの並行リクエストはフェッチを共有し、GitHub�
 
 it("lists and opens an unpicked issue-backed child in its tree's repository", async () => {
   const home = { name: "home", path: "/fake/home" };
-  const project = { name: "project", path: "/fake/project" };
+  const project = { name: "project", path: "/fake/project", repo: "acme/project" };
   t = await bootTidepool({ workspace: home, resolveWorkspace: defaultingTo(home, project) });
   const root = await api(t.baseUrl, "POST", "/api/tasks", {
     type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "human", workspace: project.name,

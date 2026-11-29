@@ -777,7 +777,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const router = Router();
   router.use(json());
   // one cache per router = per process (the API is booted once per board)
-  const issueContent = new IssueContentCache();
+  const issueContent = new IssueContentCache(db);
   /** 「この行は全 entry が除外されているか」。scheduler の poll が同じ式を、同じ
    *  poll で観測し直した除外集合に対して当てる(ADR 0110 決定3)。 */
   const entriesAllExcluded = () => entryExclusionPredicate(db, taskExecutionCandidates, workspace?.name);
@@ -1360,7 +1360,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         // Decompose point 6), same short-TTL cache/resolver GET routes use
         const live = await presentLiveIssue(presentTask(db, parent, defaultAgentName, auditorName, interviewerName));
         context = {
-          parentTitle: live.title,
+          // ADR 0430 決定4: an issue the board does not read is named by its recorded repo and number
+          parentTitle: live.issue_reference ?? live.title,
           parentPurpose: live.purpose,
           parentCompletionCriteria: live.completion_criteria,
           siblingTitles: listChildren(db, parent.id).map((c) => c.title),

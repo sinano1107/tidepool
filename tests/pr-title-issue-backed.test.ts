@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { registerTask } from "../src/tasks.js";
+import { issueRepoOf, registerTask } from "../src/tasks.js";
 import {
   bootTidepool,
   checkoutOf,
@@ -35,7 +35,7 @@ it("issue参照タスクの complete_task 成立後、PR の title は GitHub �
 
   const task = registerTask(
     t.db,
-    { type: "work", workspace: ws.name, github_issue_number: 49 },
+    { type: "work", workspace: ws.name, github_issue_number: 49, issue_repo: issueRepoOf(ws) },
     t.clock.now(),
     ...HUMAN_WEBUI,
   );

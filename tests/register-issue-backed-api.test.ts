@@ -7,7 +7,7 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 it("POST /api/tasks は issue参照タスク(work + workspace + issue番号)を受け付ける(issue #49 設計点4)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(49, { title: "ログイン画面のバグ", body: "b", comments: [] });
 
   const res = await api(t.baseUrl, "POST", "/api/tasks", {
@@ -23,7 +23,7 @@ it("POST /api/tasks は issue参照タスク(work + workspace + issue番号)を�
 });
 
 it("issue参照の登録門は type work のみで、内容フィールドとの同居も拒否する(issue #49 設計点8)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
 
   const review = await api(t.baseUrl, "POST", "/api/tasks", {
@@ -49,7 +49,7 @@ it("issue参照の登録門は type work のみで、内容フィールドとの
 });
 
 it("登録ゲート: 閉じた/存在しない issue は 400 で弾き、一時的失敗は 502 で登録を失敗させる(issue #49 設計点4)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   // 確定的失敗: 登録の段階で fail-fast(ADR 0009 の人間の同期リクエスト)
   t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, "closed"));
@@ -77,7 +77,7 @@ it("登録ゲート: 閉じた/存在しない issue は 400 で弾き、一時�
 
 it("登録ゲート: LLM検査の不合格は 422 で missing と suggested_comment を返し、合格すれば 201(issue #49 設計点4)", async () => {
   const draftClient = new FakeDraftClient();
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" }, draftClient });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" }, draftClient });
   t.github.scriptIssue(49, { title: "曖昧なメモ", body: "なんとかする", comments: [] });
 
   const body = { type: "work", github_issue_number: 49, workspace: "tidepool" };
@@ -111,7 +111,7 @@ it("登録ゲート: LLM検査の不合格は 422 で missing と suggested_comm
 
 it("登録ゲート: 重複は GitHub fetch / LLM inspection より前に 400 で弾かれる(issue #104)", async () => {
   const draftClient = new FakeDraftClient();
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" }, draftClient });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" }, draftClient });
   t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
   draftClient.scriptInspection({ ok: true });
 
@@ -127,7 +127,7 @@ it("登録ゲート: 重複は GitHub fetch / LLM inspection より前に 400 �
 });
 
 it("POST /api/issue-comments は人間が承認したサジェストを issue へ追記する(issue #49 設計点4)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const res = await api(t.baseUrl, "POST", "/api/issue-comments", {
     workspace: "tidepool",

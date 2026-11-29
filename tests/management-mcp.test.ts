@@ -1052,7 +1052,7 @@ it("complete_task は human assignee の task だけを mcp origin で完了す�
 });
 
 it("add_issue_comment は解決した workspace の GitHub issue にコメントを追記する(issue #192)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   const client = await managementMcpClient(t.baseUrl);
   try {
     const result: any = await client.callTool({
@@ -1083,7 +1083,7 @@ it("register_task は LLM 登録ゲートの suggested_comment を tool error �
     missing: "completion criteria are absent",
     suggested_comment: "## Completion criteria\n- the tide charts are searchable",
   });
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" }, draftClient });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" }, draftClient });
   t.github.scriptIssue(192, { title: "vague tide work", body: "improve it", comments: [] });
   const client = await managementMcpClient(t.baseUrl);
   try {
@@ -1126,7 +1126,7 @@ it("cancel_task は open failure question を迂回できない(issue #192)", as
 });
 
 it("register_task は同じ issue reference の未決着二重登録を拒否する(issue #192)", async () => {
-  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path" } });
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.github.scriptIssue(192, { title: "tide task", body: "do it", comments: [] });
   const client = await managementMcpClient(t.baseUrl);
   const input = { type: "work", workspace: "tidepool", github_issue_number: 192 };
