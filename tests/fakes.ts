@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { expect, vi } from "vitest";
@@ -579,7 +580,17 @@ export class FakeGitHubClient implements GitHubClient {
       // 本物と同じ lease と祖先の確かめを通る(ADR 0376 Status 追記、#3605)—— 記録を持てば、テストは記録を検査する。撃たなかった push は数えない
       const args = leaseCheckedPushArgs(cwd, head.url, [[branch, sha, expected]]);
       this.pushes.push({ branch, path: workspace.path });
-      execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      // 本物と同じく checkout の外の repo から撃つ —— checkout から撃つと、git の版によっては remote と同じ URL への push が
+      // checkout の remote-tracking ref を書き、盤面が予告していない ref の動きになる(CI の git 2.56)
+      const from = mkdtempSync(join(tmpdir(), "tidepool-fake-push-"));
+      try {
+        execFileSync("git", ["init", "--quiet", "--bare", from]);
+        const objects = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-path", "objects"], { cwd }).toString().trim();
+        writeFileSync(join(from, "objects", "info", "alternates"), `${objects}\n`);
+        execFileSync("git", [`--git-dir=${from}`, ...args], { cwd: from, stdio: ["ignore", "pipe", "pipe"] });
+      } finally {
+        rmSync(from, { recursive: true, force: true });
+      }
       execFileSync("git", ["update-ref", record, sha], { cwd });
       // 失敗は転送の**後**に起こす: remote-tracking ref が動いた状態で失敗が報告される形 —— 畳みが失敗の
       // 報告ではなく ref の読み返しで決まること(ADR 0243 決定2)を測る

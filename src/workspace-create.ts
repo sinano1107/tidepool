@@ -82,7 +82,6 @@ import {
   type WorkspaceConfig,
   type WorkspaceRegistryProtection,
   type WorkspacesBaseDirSource,
-  withRememberedRepoCheck,
   workspaceDeletionMessage,
   workspaceProtectionReader,
   writeBoardRefs,
@@ -570,8 +569,9 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   writeHeadRepo(deps.db, workspace, head && { repo: githubKey(head.head), id: head.id }, now, commit);
   if (next.head_repo === undefined) return;
   if (withheld) throw new HeadRepoTaskBranchesNotSentError(input.name, next.head_repo, `no task branch was sent to it: ${withheld}`);
-  // the send reads the fork's id the door just folded, through the destination check every push uses
-  sendTaskBranches(deps.db, withRememberedRepoCheck(deps.db, { ...workspace, head_repo: next.head_repo }, now), next.head_repo, deps.githubAuth);
+  // the send names its records under the id the door just read and folded (ADR 0422 決定2・4)
+  const sent = { ...workspace, head_repo: next.head_repo };
+  sendTaskBranches(deps.db, { ...sent, checkRememberedRepo: () => ({ ...sent, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth);
 }
 
 /** 出元 repo へ送れなかったタスクブランチ。issue #3563: 宣言は残っていて、同じ値をもう一度通せば送り直す —— API は 502 に `saved` を付ける。 */

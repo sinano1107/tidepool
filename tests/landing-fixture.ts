@@ -104,9 +104,10 @@ export function recordPushedHeadRepo(db: Db, taskId: string, workspace: Pick<Wor
 
 /** PR #`prNumber` の実在する head を作る: 今のタスクブランチの先端を出元 repo へ push し、GitHub に今の宣言の `branch` を base とする
  *  その PR を置いて sha を返す。この後にブランチへ載る commit が、盤面のまだ push していない内容になる。記録は書かない —— 記録済みの PR の
- *  最後に push した値は events の記録から読む(ADR 0376 決定3)。git の push は `refs/remotes/` の外の記録(ADR 0422)を動かさない。 */
+ *  最後に push した値は events の記録から読む(ADR 0376 決定3)。 */
 export function pushPrHead(github: FakeGitHubClient, workspace: WorkspaceConfig, taskId: string, prNumber: number): string {
-  git(workspace.path, "push", workspace.head_repo!, `task/${taskId}`);
+  // 出元 repo の側から取る —— checkout から撃つ push は、git の版によっては checkout の remote-tracking ref を書く(CI の git 2.56)
+  git(workspace.head_repo!, "fetch", "--quiet", workspace.path, `task/${taskId}:task/${taskId}`);
   github.scriptPullRequestOnBranch(`task/${taskId}`, prNumber, undefined, protectedBranch(workspace));
   return git(workspace.path, "rev-parse", `task/${taskId}`);
 }
