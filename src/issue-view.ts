@@ -1,7 +1,7 @@
 import type { Db } from "./db.js";
-import { type GitHubClient, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
+import { type GitHubClient, IssueRepoMismatchError } from "./github.js";
 import { type BoardTask, type TaskContent, TaskContentSource, taskIssueRef } from "./tasks.js";
-import { UnknownWorkspaceError, type WorkspaceConfig } from "./workspace.js";
+import type { WorkspaceConfig } from "./workspace.js";
 
 /** How fresh an issue-backed task's displayed content is (issue #49 §6):
  *  `live` — fetched within the cache TTL. `stale` — a refresh failed, the
@@ -46,18 +46,9 @@ export class IssueContentCache {
     if (task.github_issue_number == null) return task;
     const workspace = resolveWorkspace();
     if (workspace === undefined || !github) return { ...task, issue_live_state: "unavailable" };
-    let ref: IssueReadRef;
-    try {
-      // before the cache: a task whose record does not match must not be served another task's entry
-      ref = taskIssueRef(this.db, task.id, task.github_issue_number, workspace, () => {
-        const current = resolveWorkspace();
-        if (!current) throw new UnknownWorkspaceError(workspace.name);
-        return current;
-      });
-    } catch (err) {
-      if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
-      throw err;
-    }
+    // ADR 0430 決定2: compared before the cache —— a task whose record does not match must not be served another task's entry
+    const ref = taskIssueRef(this.db, task.id, task.github_issue_number, workspace);
+    if (ref instanceof IssueRepoMismatchError) return unreadable(task, ref);
     const key = JSON.stringify([workspace.path, workspace.repo, task.github_issue_number]);
     const cached = this.entries.get(key);
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) {

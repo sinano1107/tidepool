@@ -3,7 +3,7 @@ import { openDb } from "../src/db.js";
 import { IssueRepoMismatchError } from "../src/github.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import { IssueContentCache } from "../src/issue-view.js";
-import { getTask, listBoard, registerTask } from "../src/tasks.js";
+import { getTask, listBoard, registerTask, taskIssueRef } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
@@ -58,16 +58,32 @@ it("GitHub client が読みの中で記録との食い違いを拒めば、前�
   expect(await cache.present(row, github, () => OLD, later)).toMatchObject({ issue_live_state: "unreadable", issue_reference: "acme/old#49" });
 });
 
-// ADR 0430 決定2: 記録が無ければ読まない(移行は書かない)
-it("記録の無い issue つきの task は issue を読まず、番号だけの参照を返す", async () => {
+// ADR 0430 決定2: 記録が無ければ読まない(移行は書かない)—— 宣言が記録と同じ形を持っていても拒み、参照は番号だけ
+it("記録の無い issue つきの task の読みは、今の宣言にかかわらず拒まれ、参照は番号だけになる", () => {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 49 }, NOW, ...HUMAN_WEBUI);
+
+  const refusal = taskIssueRef(db, task.id, 49, OLD);
+
+  expect(refusal).toBeInstanceOf(IssueRepoMismatchError);
+  expect(refusal).toMatchObject({ recorded: null, declared: "acme/old", reference: "#49" });
+});
+
+// ADR 0430 決定1: 登録の扉の読みが記録との食い違いで拒まれれば、issue は読めなかった —— 登録しない
+it("登録の扉の getIssue が IssueRepoMismatchError で拒まれれば、issue_unavailable で返し task を登録しない", async () => {
+  const db = openDb(":memory:");
   const github = scripted();
+  github.scriptIssueFailure(new IssueRepoMismatchError(49, "acme/old", "acme/new", "tidepool"));
 
-  const shown = await new IssueContentCache(db).present(listBoard(db).find(({ id }) => id === task.id)!, github, () => OLD, () => NOW);
+  const result = await registerThroughHumanDoor(
+    { db, pollNow: () => {}, github, resolveWorkspace: () => OLD },
+    { type: "work", github_issue_number: 49, workspace: "tidepool" },
+    () => NOW,
+    "webui",
+  );
 
-  expect(shown).toMatchObject({ issue_live_state: "unreadable", issue_reference: "#49" });
-  expect(github.issueFetches).toEqual([]);
+  expect(result).toMatchObject({ ok: false, failure: { kind: "issue_unavailable" } });
+  expect(listBoard(db)).toEqual([]);
 });
 
 // ADR 0430 決定1: 記録は読んだ時点の repo —— 読みから書き込みまでの await の間に名前が登録し直されても引き直さない

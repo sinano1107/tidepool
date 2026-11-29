@@ -595,14 +595,12 @@ export function startScheduler(deps: {
   }
 
   /** ADR 0430 決定2: the ref `taskIssueRef` compared, or its refusal —— the same refusal the GitHub client gives where it spawns, so
-   *  each port handles both alike. A refusal is no GitHub answer: it neither settles nor extends the expansion streak. */
-  function issueRefOrRefusal(task: Task, number: number, place: WorkspaceConfig, resolve: WorkspaceResolver): IssueReadRef | IssueRepoMismatchError {
-    try {
-      return taskIssueRef(db, task.id, number, place, resolve);
-    } catch (err) {
-      if (err instanceof IssueRepoMismatchError) return err;
-      throw err;
-    }
+   *  each port handles both alike. A refusal is no GitHub answer: it neither settles nor extends the expansion streak.
+   *  ADR 0378 決定6・8: the remembered repo is checked first, so a hand-edited `repo:` stays the workspace's stop (it throws
+   *  `WorkspaceRepoMismatchError` after the Quarantine) and never becomes each issue task's refusal. */
+  function issueRefOrRefusal(task: Task, number: number, place: WorkspaceConfig): IssueReadRef | IssueRepoMismatchError {
+    place.checkRememberedRepo?.(place);
+    return taskIssueRef(db, task.id, number, place);
   }
 
   /** ADR 0067 決定2: pickup の門と準備が落ちた瞬間の修復案内つき quarantine(人間担当の work の扉と共有)。 */
@@ -793,7 +791,7 @@ export function startScheduler(deps: {
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, head), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
     if (!checked) return { skip: "head" };
-    const ref = issueRefOrRefusal(head, head.github_issue_number, checked, resolve);
+    const ref = issueRefOrRefusal(head, head.github_issue_number, checked);
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
     const read = await readGitHub(TaskContentSource.liveIssue(github, ref).expand(), checked);
     if ("value" in read) return { pass: read.value };
@@ -810,17 +808,23 @@ export function startScheduler(deps: {
         `"retry" re-reads the issue and restarts this task from the queue head — ` +
         `pick it after reopening or restoring the issue. `,
       `issue reference is gone: ${head.title}`,
+      "retry",
     );
   }
 
-  /** ADR 0430 決定2 / #3885 の spec 決定2: the own issue is not read (expected unreachable —— registration and pickup run under the
-   *  same registration). It is ADR 0016's 確定的失敗, the same question as a gone issue. */
+  /** ADR 0430 決定2 / #3885 の spec 決定2: the own issue is not read —— a task with no record (registered without a GitHub read, or before
+   *  the record existed), or a re-registration in the read's await; a hand-edited `repo:` stops the workspace first
+   *  (`issueRefOrRefusal`). It takes ADR 0016's failure-question shape. Without a record retry can never read it: the record is written
+   *  only at registration. */
   function unreadOwnIssue(head: Task, err: IssueRepoMismatchError): GateVerdict<never> {
+    const exit = err.recorded === null
+      ? `"retry" cannot make it readable: the board records an issue's repo only when the issue is registered, so abandon this task and register the issue again as a new task. `
+      : `"retry" restarts this task from the queue head, and reads the issue only if the workspace declares ${err.recorded} again. `;
     return issueFailureQuestion(
       head,
-      `${err.message} — the board does not read it, so its content cannot be expanded for spawn.\n\n` +
-        `"retry" restarts this task from the queue head, and reads the issue only if the workspace declares that repo again. `,
+      `${err.message} — the board does not read it, so its content cannot be expanded for spawn.\n\n${exit}`,
       `issue reference is not read: ${head.title}`,
+      err.recorded === null ? "abandon" : "retry",
     );
   }
 
@@ -828,7 +832,7 @@ export function startScheduler(deps: {
    *  unanswered question holds the task out of nextSlotTask, so the gate never re-fires for it until a human answers.
    *  取得の await の間に人間の扉が head を書き換えた(cancel・付け替え)なら何も記録せず、次の poll に任せる —— 確かめと記録は同じ
    *  transaction で(issue #973) */
-  function issueFailureQuestion(head: Task, context: string, title: string): GateVerdict<never> {
+  function issueFailureQuestion(head: Task, context: string, title: string, recommendation: "retry" | "abandon"): GateVerdict<never> {
     db.transaction(() => {
       const row = getTask(db, head.id);
       if (row?.status !== "todo" || row.assignee !== head.assignee) return;
@@ -837,7 +841,7 @@ export function startScheduler(deps: {
         head,
         {
           context: context + abandonConsequence(db, head),
-          questions: [{ title, options: ["retry", "abandon"], recommendation: "retry" }],
+          questions: [{ title, options: ["retry", "abandon"], recommendation }],
           question_kind: { kind: "failure", cancel_option: "abandon" },
         },
         BOARD_ACTOR_ID,
@@ -898,7 +902,7 @@ export function startScheduler(deps: {
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, parent), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
     if (!checked) return { skip: "head" };
-    const ref = issueRefOrRefusal(parent, parent.github_issue_number, checked, resolve);
+    const ref = issueRefOrRefusal(parent, parent.github_issue_number, checked);
     // ADR 0430 決定3: a parent issue the board does not read reaches the child in not_found's shape, and the child is not stopped
     const unread = (err: IssueRepoMismatchError) => ({ pass: { ...briefing, issue: { number: err.number, state: "unreadable" as const, repo: err.recorded } } });
     if (ref instanceof IssueRepoMismatchError) return unread(ref);
@@ -1299,6 +1303,10 @@ export function startScheduler(deps: {
       // 計測は memory なので再起動で消える —— 読み直す参照が無ければ検証できない。question は展開が1つ通れば観測で決着する
       if (!ref || !github) throw new Error("no failed issue read is known since the board last started — this question settles once an issue expansion succeeds");
       const read = await readGitHub(github.getIssueWithState(ref));
+      // ADR 0430 決定2: a reference the declaration no longer reads cannot show whether GitHub answers
+      if ("error" in read && read.error instanceof IssueRepoMismatchError) {
+        throw new Error(`the last failed reference, issue #${ref.number}, is no longer read under its workspace's current declaration — this question settles once another issue expansion succeeds`);
+      }
       if ("error" in read && !(read.error instanceof IssueGoneError)) throw read.error;
     },
   };

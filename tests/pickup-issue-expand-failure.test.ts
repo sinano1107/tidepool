@@ -77,21 +77,3 @@ it("issue参照の確定的失敗(not found / close 済み)では retry/abandon 
   expect(again.filter((x: any) => x.type === "question").length).toBe(1);
   expect(t.worker.started).toEqual([]);
 });
-
-// ADR 0430 決定2 / #3885: 自分の issue の記録が今の宣言と食い違う(届かない見込み)なら読まず、ADR 0016 の確定的失敗の question に落とす
-it("自分の issue の記録が今の宣言と食い違えば、issue を読まずに retry/abandon の failure question を立て、記録の repo と今の宣言を名指す", async () => {
-  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
-  t = await bootTidepool({ workspace });
-  const task = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/old" }, t.clock.now(), ...HUMAN_WEBUI);
-  t.github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "b", comments: [] });
-
-  await t.clock.advance(HOUR);
-
-  expect(t.worker.started).toEqual([]);
-  expect(t.github.issueFetches).toEqual([]);
-  const [question, ...others] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((x: any) => x.type === "question");
-  expect(others).toEqual([]);
-  expect(question).toMatchObject({ parent_id: task.id, question_items: [{ options: ["retry", "abandon"] }] });
-  expect(question.purpose).toContain("it was read from acme/old");
-  expect(question.purpose).toContain(`now declares ${issue_repo}`);
-});

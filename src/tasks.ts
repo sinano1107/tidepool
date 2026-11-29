@@ -8,7 +8,7 @@ import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
 import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
-import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
+import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import type { MemoryAmendment } from "./memory.js";
@@ -1404,22 +1404,13 @@ export function issueRepoOf(workspace: Pick<WorkspaceConfig, "path" | "repo">): 
   return recordedForm(workspace) ?? undefined;
 }
 
-/** ADR 0430 決定2: the one by-number read of a task's issue. Its record is compared with `workspace`'s declaration (ADR 0378 決定4);
- *  no record or a disagreement throws `IssueRepoMismatchError` —— nothing is read, and never from the recorded repo (ADR 0378 決定1).
- *  The ref carries the record, which the GitHub client compares again where it spawns; `resolveCurrent` gives a workspace without a
- *  recheck the current entry there, so a re-registration in the token's await is refused too. */
-export function taskIssueRef(
-  db: Db,
-  taskId: string,
-  number: number,
-  workspace: WorkspaceConfig,
-  resolveCurrent?: (name: string) => WorkspaceConfig,
-): IssueReadRef {
+/** ADR 0430 決定2: the one by-number read of a task's issue —— the ref to read, or the refusal when there is no record or it disagrees
+ *  with `workspace`'s declaration (ADR 0378 決定4). Nothing is read on a refusal, and never from the recorded repo (ADR 0378 決定1). The
+ *  ref carries the record, which the GitHub client compares again where it spawns, with the declaration `checkRememberedRepo` rechecks. */
+export function taskIssueRef(db: Db, taskId: string, number: number, workspace: WorkspaceConfig): IssueReadRef | IssueRepoMismatchError {
   const recorded = (db.prepare("SELECT issue_repo FROM tasks WHERE id = ?").pluck().get(taskId) as string | null | undefined) ?? null;
-  const declared = recordedForm(workspace);
-  if (recorded === null || recorded !== declared) throw new IssueRepoMismatchError(number, recorded, declared, workspace.name);
-  const live = workspace.checkRememberedRepo ?? (resolveCurrent && ((place: WorkspaceConfig) => resolveCurrent(place.name)));
-  return { workspace: live ? { ...workspace, checkRememberedRepo: live } : workspace, number, issueRepo: recorded };
+  const refusal = issueRepoRefusal(number, recorded, recordedForm(workspace), workspace.name);
+  return refusal ?? { workspace, number, issueRepo: recorded! };
 }
 
 /** A task's content, resolved on demand (issue #49, ADR 0016's live 参照):
@@ -1486,12 +1477,8 @@ export function contentSourceFor(
   if (task.github_issue_number == null || !github) return stored;
   const workspace = resolveWorkspace();
   if (workspace === undefined) return stored;
-  try {
-    return TaskContentSource.liveIssue(github, taskIssueRef(db, task.id, task.github_issue_number, workspace));
-  } catch (err) {
-    if (err instanceof IssueRepoMismatchError) return stored;
-    throw err;
-  }
+  const ref = taskIssueRef(db, task.id, task.github_issue_number, workspace);
+  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(github, ref);
 }
 
 /** A review field that would do nothing in the task's post-change state is refused (ADR 0111 追記8): the
@@ -1714,7 +1701,7 @@ export function registerTask(
       question_proposal: task.question_proposal && JSON.stringify(task.question_proposal),
       question_pr_merge_missing_branches: task.question_pr_merge_missing_branches && JSON.stringify(task.question_pr_merge_missing_branches),
     });
-    // ADR 0430 決定1: written once, with the row
+    // ADR 0430 決定1: written once, in the row's own transaction —— nothing writes it again
     if (input.issue_repo !== undefined) db.prepare("UPDATE tasks SET issue_repo = ? WHERE id = ?").run(input.issue_repo, task.id);
     if (input.type === "interview") {
       db.prepare("INSERT INTO interviews (task_id, hypothesis, measured_work, evidence_task_ids) VALUES (?, ?, ?, ?)").run(

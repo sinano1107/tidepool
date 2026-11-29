@@ -7,7 +7,7 @@ import { GhVersionError } from "../src/gh-cli-version.js";
 import { GhCliClient, IssueGoneError, IssueRepoMismatchError } from "../src/github.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
-import { recordDeclaredRepo, type WorkspaceConfig, withDeclaredRepoCheck } from "../src/workspace.js";
+import { recordDeclaredRepo, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
 import {
   type BrokerAnswer,
   type FakeBroker,
@@ -517,18 +517,23 @@ it("getIssue は、運ぶ記録の repo が宛先と違えば gh を撃たずに
   await expect(readFile(logPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-// ADR 0430 決定2 / ADR 0378 決定7: 記録との比較は token の await を越えて gh を撃つ同期区間でも効く —— 再確認を持たない場所でも、
-// 比較の口が今の登録を引き直す
-it("token を待つ間に名前が別の repo で登録し直されると、記録と比べた issue の読みは gh を撃たずに拒む", async () => {
+// ADR 0430 決定2 / ADR 0378 決定7: 記録との比較は token の await を越えて gh を撃つ同期区間でも効く —— 宣言は production の resolver と
+// 同じく `withRememberedRepoCheck` が引き直す。同じ checkout の origin を向け直した登録し直しは、宣言の検査を通って記録で拒まれる
+it("token を待つ間に名前が同じ checkout のまま別の repo で登録し直されると、記録と比べた issue の読みは gh を撃たずに拒む", async () => {
   const logPath = join(await tempDir("tidepool-gh-log-"), "invocations");
   originalPath = process.env.PATH;
   process.env.PATH = `${await fakeGh(logPath)}:${originalPath}`;
   const db = openDb(":memory:");
-  const registry = { current: await githubCheckout() };
+  const { head_repo: _noFork, ...checkout } = await githubCheckout();
+  const registry: { current: WorkspaceConfig } = { current: checkout };
+  const workspace = withRememberedRepoCheck(db, registry.current, () => new Date(0), () => registry.current);
   const task = registerTask(db, { type: "work", workspace: "widget", github_issue_number: 49, issue_repo: "acme/widget" }, new Date(0), ...HUMAN_WEBUI);
-  const ref = taskIssueRef(db, task.id, 49, registry.current, () => registry.current);
+  const ref = taskIssueRef(db, task.id, 49, workspace);
+  if (ref instanceof IssueRepoMismatchError) throw ref;
   const auth = await makeAuth(() => {
-    registry.current = { ...registry.current, repo: "https://github.com/acme/elsewhere.git" };
+    const elsewhere = "https://github.com/acme/elsewhere.git";
+    git(registry.current.path, "remote", "set-url", "origin", elsewhere);
+    registry.current = { ...registry.current, repo: elsewhere };
     return issuedToken("installation-token");
   });
 

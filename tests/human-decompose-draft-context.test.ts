@@ -92,12 +92,10 @@ it("記録の repo と今の宣言が食い違う issue-backed な親への子�
   t.github.scriptIssue(49, { title: "login screen bug", body: "steps to reproduce", comments: [] });
   const parent = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 49, workspace: "tidepool" })).json;
   registry.current = { ...registry.current, repo: "acme/elsewhere" };
-  const fetched = t.github.issueFetches.length;
 
   await api(t.baseUrl, "POST", "/api/tasks/draft", { dump: "fix the login bug", parent_id: parent.id });
 
   expect(draftClient.contexts[0]?.parentTitle).toBe("acme/tidepool#49");
-  expect(t.github.issueFetches.length).toBe(fetched);
 });
 
 it("存在しない parent_id へのドラフト依頼は 404", async () => {

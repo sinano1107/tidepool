@@ -13,15 +13,7 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-// ADR 0430 決定2: issue は記録の repo を宣言する workspace でだけ読む —— 宣言のある checkout と、登録の扉が書く記録
-let issueRepo: string | undefined;
-async function makeWorkspace(name: string): Promise<WorkspaceConfig> {
-  const made = await makeIssueWorkspace(name);
-  issueRepo = made.issue_repo;
-  return made.workspace;
-}
-
-function issueParentChild(workspace: WorkspaceConfig, issue_repo = issueRepo) {
+function issueParentChild(workspace: WorkspaceConfig, issue_repo: string) {
   const parent = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
   seedTaskBranch(t.db, workspace, parent.id);
   const [child] = humanDecomposeTaskViaWebui(t.db, parent, {
@@ -60,10 +52,10 @@ function rca(parent: Task, materials: number[]) {
 }
 
 it("work 子の parent は pickup 時の issue の3欄と open 状態を保持し、編集・close 後も読める(ADR 0321)", async () => {
-  const workspace = await makeWorkspace("tidepool");
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
   t.github.scriptIssue(49, { title: "parent at pickup", body: "original plan", comments: ["pickup comment"] });
-  const { parent, child } = issueParentChild(workspace);
+  const { parent, child } = issueParentChild(workspace, issue_repo);
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((task) => task.id)).toContain(child.id);
   t.github.scriptIssue(49, { title: "edited parent", body: "different plan", comments: ["later comment"] });
@@ -78,11 +70,11 @@ it("work 子の parent は pickup 時の issue の3欄と open 状態を保持�
 });
 
 it.each(["closed", "not_found"] as const)("pickup 時の親の issue が %s でも子は走り、状態を返し failure question を立てない(ADR 0321)", async (state) => {
-  const workspace = await makeWorkspace("tidepool");
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
   t.github.scriptIssue(49, { title: "closed parent", body: "preserved plan", comments: ["final comment"], state: "closed" });
   if (state === "not_found") t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, state));
-  const { parent, child } = issueParentChild(workspace);
+  const { parent, child } = issueParentChild(workspace, issue_repo);
   await t.clock.advance(HOUR);
 
   const briefing = (await context(child.id)).parent;
@@ -99,27 +91,21 @@ it.each(["closed", "not_found"] as const)("pickup 時の親の issue が %s で�
   expect(board.filter((task: any) => task.type === "question")).toEqual([]);
 });
 
-// ADR 0430 決定3: 記録の repo が今の宣言と食い違う親の issue は読まず、not_found と同じ形で「読めない」を子に渡し、子は止めない
-it("親の issue の記録が今の宣言と食い違えば、子は親の issue を読まずに走り、parent.issue に unreadable と記録の repo を受ける", async () => {
-  const workspace = await makeWorkspace("tidepool");
+// ADR 0430 決定3: 読まなかった親の issue は get_current_task の parent.issue に載る —— 読まないこと自体は scheduler の層
+// (tests/pickup-declared-repo.test.ts)が言う
+it("親の issue を読まなかった子の get_current_task は、parent.issue に unreadable と記録の repo を返す", async () => {
+  const { workspace } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
-  t.github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "not this plan", comments: [] });
   const { child } = issueParentChild(workspace, "acme/old");
   await t.clock.advance(HOUR);
 
-  expect(t.worker.started.map((task) => task.id)).toEqual([child.id]);
-  expect(t.github.issueFetches).toEqual([]);
-  const briefing = (await context(child.id)).parent;
-  expect(briefing.issue).toEqual({ number: 49, state: "unreadable", repo: "acme/old" });
-  for (const field of ["title", "purpose", "completion_criteria"]) expect(briefing).not.toHaveProperty(field);
-  const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
-  expect(board.filter((task: any) => task.type === "question")).toEqual([]);
+  expect((await context(child.id)).parent.issue).toEqual({ number: 49, state: "unreadable", repo: "acme/old" });
 });
 
 it("親の issue の一時失敗は子の pickup を cycle skip し、10分未満なら question 無しで次の poll に再試行する(ADR 0321 / ADR 0328)", async () => {
-  const workspace = await makeWorkspace("tidepool");
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
-  const { child } = issueParentChild(workspace);
+  const { child } = issueParentChild(workspace, issue_repo);
   t.github.scriptIssueFailure(new Error("GitHub is down"));
   await t.clock.advance(HOUR);
   // 最初の失敗から10分未満の2回目の失敗も question を立てない(ADR 0328 決定3)
@@ -137,11 +123,11 @@ it("親の issue の一時失敗は子の pickup を cycle skip し、10分未�
 });
 
 it("停止の RCA 子は親の issue を再読せず、判事と同じ記録の user を parent.briefing_as_spawned で読む(ADR 0321)", async () => {
-  const workspace = await makeWorkspace("tidepool");
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   const attributionClient = new FakeAttributionClient();
   attributionClient.scriptStopJudgment({ cause: "capability", evidence: "ignored the request" });
   t = await bootTidepool({ workspace, attributionClient });
-  const parent = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
+  const parent = registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo }, t.clock.now(), ...HUMAN_WEBUI);
   git(workspace.path, "branch", `task/${parent.id}`);
   pickupTask(t.db, parent, "fake-worker", t.clock.now());
   const spawned = appendEvent(t.db, { taskId: parent.id, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });

@@ -187,6 +187,12 @@ export class IssueRepoMismatchError extends Error {
   }
 }
 
+/** ADR 0430 決定2: the one comparison of an issue's record with a declaration, both in ADR 0378 決定4's form —— the refusal, or undefined
+ *  when the record names the declared repo. */
+export function issueRepoRefusal(number: number, recorded: string | null, declared: string | null, workspace: string): IssueRepoMismatchError | undefined {
+  return recorded !== null && recorded === declared ? undefined : new IssueRepoMismatchError(number, recorded, declared, workspace);
+}
+
 /** The GitHub-facing seam (issue #19): promoting a task branch's work to a PR
  *  is never entrusted to the worker, only to tidepool itself — this is what
  *  it calls through. An external API is a system boundary (mocking.md):
@@ -443,9 +449,8 @@ export class GhCliClient implements GitHubClient {
     const destination = workspace && workspaceNetworkDestination(workspace);
     // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
     // token's await is the issue's own refusal, not a changed destination
-    if (issue && destination?.key !== issue.issueRepo) {
-      throw new IssueRepoMismatchError(issue.number, issue.issueRepo, destination ? comparedRepo(destination) : null, issue.workspace.name);
-    }
+    const refusal = issue && issueRepoRefusal(issue.number, issue.issueRepo, destination ? comparedRepo(destination) : null, issue.workspace.name);
+    if (refusal) throw refusal;
     if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
     return execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs }).then(

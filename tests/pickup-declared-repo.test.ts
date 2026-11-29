@@ -17,7 +17,7 @@ import { getTask, issueRepoOf, listChildren, pickupTask, poseProbe, registerFail
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { commitRoomCopy, DeclaredRepoMismatchError, declaredRepoDisagreement, fireBeforeOpenPredicates, firePickupPredicates, holdsBaseline, openInterviewRoom, PickupGateError, pickupEntrance, pickupGate, pickupRepoCheck, releaseWorkspace, type WorkspaceConfig, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { awaitWindow, FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, MATCHING_GH, makeRemoteBackedWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit } from "./harness.js";
 import { commitThroughTaskCheckout, fetchHeldAtToken, landingWork, openBoard, type RegisteredReef, reDeclareOutsideDoor, registeredReef, reRegister } from "./landing-fixture.js";
 import { setWorkspaceEntry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -375,6 +375,58 @@ it.each(["entrance", "origin read"] as const)("分解元の issue が別の work
   expectRepoFailure(db, task, old.repo!, moved.repo!, worker);
 });
 
+// ADR 0378 決定6・8: `repo:` の手編集は workspace の止まり —— issue の記録との比較(ADR 0430 決定2)より先に、名前の門が Quarantine で止める
+it.each(["own", "parent"] as const)("`repo:` を手で書き換えた workspace では、%s issue の読みが記録と比べる前に workspace の Quarantine を1つ立て、task の question は立てない", async (source) => {
+  const { db, clock } = await openBoard();
+  const { workspace: old } = await makeRemoteBackedWorkspace(`hand-edit-${source}`);
+  const { workspace: elsewhere } = await makeRemoteBackedWorkspace(`hand-edit-${source}-elsewhere`);
+  const reef = await registeredReef(old);
+  await leaveBaseline(db, reef.resolve("reef"));
+  const issueTask = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: issueRepoOf(old), ...(source === "parent" && { assignee: HUMAN_ACTOR_ID }) }, clock.now(), ...HUMAN_WEBUI);
+  const task = source === "own" ? issueTask : registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: issueTask.id }, clock.now(), ...HUMAN_WEBUI);
+  setWorkspaceEntry(reef.registryDir, "reef", "repo", elsewhere.repo!);
+  // production の resolver の形(src/server-options.ts): 引いた entry は覚えた repo と比べる口を持つ
+  const resolve = (name: string | null) => withRememberedRepoCheck(db, reef.resolve(name), () => clock.now(), reef.resolve);
+  const github = new FakeGitHubClient();
+  github.scriptIssue(49, { title: "the issue", body: "the work", comments: [] });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const { scheduler, worker } = schedulerOn(db, clock, resolve("reef"), resolve, reef.admin.workspacesBaseDir, { github });
+
+  await scheduler.rerunPoll();
+
+  expect(quarantineQuestion(db, "workspace", "reef")).toBeDefined();
+  expect([...openQuestions(db, issueTask), ...openQuestions(db, task)]).toEqual([]);
+  expect(github.issueFetches).toEqual([]);
+  expect(worker.started).toEqual([]);
+});
+
+// ADR 0430 決定2: 自分の issue を読まない pickup は ADR 0016 の failure question の形で止まる。記録があれば両方の repo を名指して retry を
+// 勧め、記録が無ければ retry では読めるようにならない(記録は登録でしか書かれない)ので abandon と登録し直しを勧める
+it.each([
+  { record: "acme/old", recommendation: "retry", says: ["it was read from acme/old", "now declares"] },
+  { record: undefined, recommendation: "abandon", says: ["no record of the repo", "register the issue again as a new task"] },
+])("自分の issue の記録が今の宣言と食い違う(記録 $record)pickup は issue を読まず failure question を1つ立て、$recommendation を勧める", async ({ record, recommendation, says }) => {
+  const { db, clock } = await openBoard();
+  const { workspace: old } = await makeRemoteBackedWorkspace(`unread-own-${recommendation}`);
+  const reef = await registeredReef(old);
+  const task = registerTask(db, { type: "work", workspace: "reef", github_issue_number: 49, issue_repo: record }, clock.now(), ...HUMAN_WEBUI);
+  const github = new FakeGitHubClient();
+  github.scriptIssue(49, { title: "the new repo's unrelated issue", body: "b", comments: [] });
+  const { scheduler, worker } = schedulerOn(db, clock, reef.resolve("reef"), reef.resolve, reef.admin.workspacesBaseDir, { github });
+
+  await scheduler.rerunPoll();
+
+  expect(worker.started).toEqual([]);
+  expect(github.issueFetches).toEqual([]);
+  const [question, ...others] = openQuestions(db, task);
+  expect(others).toEqual([]);
+  expect(questionKindOf(question!)).toMatchObject({ kind: "failure", cancel_option: "abandon" });
+  expect(question!.question_items?.[0]).toMatchObject({ options: ["retry", "abandon"], recommendation });
+  for (const text of says) expect(question!.purpose).toContain(text);
+  if (record) expect(question!.purpose).toContain(issueRepoOf(old)!);
+  expect(scheduler.lastIssueExpansionFailure()).toBeUndefined();
+});
+
 // ADR 0430 決定2・3 / #3885 の実測(#3922): 分解元の issue の workspace だけを別の repo へ宣言し直しても、再 pickup は新しい repo の
 // 同じ番号を読まず、分解元の issue を「読めない」で渡して走る
 it("分解元の issue の workspace だけを別の repo へ宣言し直すと、根の再 pickup は分解元の issue を読まずに unreadable で渡して走る", async () => {
@@ -399,7 +451,8 @@ it("分解元の issue の workspace だけを別の repo へ宣言し直すと�
   expect(worker.started.map(({ id }) => id)).toEqual([task.id]);
   expect(github.issueFetches).toEqual([{ path: old.path, number: 50 }]);
   expect(slot.parentBriefing?.issue).toEqual({ number: 49, state: "unreadable", repo: issueRepoOf(lagoon) });
-  expect(openQuestions(db, task)).toEqual([]);
+  for (const field of ["title", "purpose", "completion_criteria"]) expect(slot.parentBriefing).not.toHaveProperty(field);
+  expect([...openQuestions(db, origin), ...openQuestions(db, task)]).toEqual([]);
 });
 
 it.each(["broken", "intact"] as const)("root 配下の監査 review は比べられ、読む面接室が %s なら、壊れた面接室の止まりが食い違いより先に立つ (ADR 0419 決定1、#3922)", async (roomIs) => {
