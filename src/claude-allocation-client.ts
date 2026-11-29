@@ -41,7 +41,7 @@ function buildPrompt(input: AllocationReviewInput): string {
     observations === null &&
       'A null output_observations means none of these were observed for this session — never "none happened". Do not read it as evidence either way.',
     observations && "Each element of output_observations.model_swaps represents one model substitution by the CLI during the session.",
-    observations?.model_swaps.some((swap) => Object.values(swap).includes(null)) &&
+    observations?.model_swaps.some((swap) => [swap.from, swap.to, swap.scope, swap.category].includes(null)) &&
       "A null from, to, scope, or category in an output_observations.model_swaps element means the CLI did not report a recognized value for that field.",
     observations &&
       "Each element of output_observations.refusals represents one observed main-thread response stopped by the provider's safeguards. " +
@@ -56,13 +56,15 @@ function buildPrompt(input: AllocationReviewInput): string {
         "Do not read it as evidence either way.",
     input.actions === null &&
       'A null actions means the action counts were not observed — never zero, never "did nothing". Do not read it as evidence either way.',
+    // ADR 0297 決定1・2: 上位の token 欄は親 thread の通常の推論だけで compaction を含まない。Claude の models / cost は subagent・
+    // advisor・compaction を含み、Codex は subagent と compaction の消費を観測しない
     input.usage === null
       ? "A null usage means no consumption report was observed: the session filed none, or its output could not be read afterward. " +
         "It is never zero cost; do not read it as evidence either way."
       : "The token counts in usage cover the worker's main thread only, and leave out context compaction.",
     input.usage !== null &&
       (claude
-        ? "usage.models and usage.estimated_cost_usd include subagents, the advisor and compaction."
+        ? `${input.usage.models === undefined ? "usage.estimated_cost_usd includes" : "usage.models and usage.estimated_cost_usd include"} subagents, the advisor and compaction.`
         : "Neither subagent nor compaction consumption is observed anywhere for this session, so the counts in usage can be lower " +
           "than what it actually used — do not read a small count as evidence the session was cheap."),
   ].filter((note) => typeof note === "string");

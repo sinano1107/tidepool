@@ -67,6 +67,10 @@ const observed: AllocationReviewInput = {
   actions: { advisor_consultations: 1, compactions: 0, commits: 2 },
 };
 const observations = observed.output_observations!;
+const withModels: AllocationReviewInput = {
+  ...observed,
+  usage: { ...observed.usage!, models: { opus: { input_tokens: 100, output_tokens: 20, cache_read_tokens: 0, cache_creation_tokens: 0, estimated_cost_usd: 1.5 } } },
+};
 /** Codex の入力: 出力の観測と行動列の欄が無い(ADR 0432 決定4)。 */
 const { output_observations: _observations, actions: _actions, ...codexBase } = observed;
 const codex: AllocationReviewInput = { ...codexBase, setting: { ...observed.setting, provider: "openai", model: "gpt-6.2-sol" } };
@@ -94,7 +98,7 @@ it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: Allocatio
   {
     sentence: 'A null output_observations means none of these were observed for this session — never "none happened". Do not read it as evidence either way.',
     holding: [input],
-    lacking: [observed],
+    lacking: [observed, codex],
   },
   {
     sentence: "Each element of output_observations.model_swaps represents one model substitution by the CLI during the session.",
@@ -134,7 +138,7 @@ it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: Allocatio
   {
     sentence: 'A null actions means the action counts were not observed — never zero, never "did nothing". Do not read it as evidence either way.',
     holding: [input],
-    lacking: [observed],
+    lacking: [observed, codex],
   },
   {
     sentence:
@@ -148,11 +152,16 @@ it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: Allocatio
     holding: [observed, codex],
     lacking: [input],
   },
-  // Claude の models / cost は subagent・advisor・compaction を含む(ADR 0297 決定1)
+  // Claude の models / cost は subagent・advisor・compaction を含む(ADR 0297 決定1)。models は省略可能な欄で、あるときだけ名指す
   {
     sentence: "usage.models and usage.estimated_cost_usd include subagents, the advisor and compaction.",
+    holding: [withModels],
+    lacking: [observed, codex, input],
+  },
+  {
+    sentence: "usage.estimated_cost_usd includes subagents, the advisor and compaction.",
     holding: [observed],
-    lacking: [codex, input],
+    lacking: [withModels, codex, input],
   },
   // Codex の subagent と compaction の消費は観測されない(ADR 0297 決定2)
   {
