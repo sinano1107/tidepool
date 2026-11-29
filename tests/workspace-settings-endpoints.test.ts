@@ -219,10 +219,10 @@ describe("出元 repo の宣言(ADR 0395 決定2)", () => {
     git(registryDir, "remote", "add", "origin", "https://github.com/acme/registry.git");
     const registry = { dir: registryDir, mode: "purely-local" as const };
     const github = new FakeGitHubClient();
-    github.scriptRepositoryParent("acme/fork", "acme/lagoon");
-    github.scriptRepositoryParent("acme/registry", null);
-    github.scriptRepositoryParent("acme/lagoon", null);
-    github.scriptRepositoryParent("acme/stranger", "acme/elsewhere");
+    github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
+    github.scriptRepositoryIdAndParent("acme/registry", null);
+    github.scriptRepositoryIdAndParent("acme/lagoon", null);
+    github.scriptRepositoryIdAndParent("acme/stranger", "acme/elsewhere");
     t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, github, registry, workspacesBaseDir: t.dir }) } });
     const entry = () => loadRegistry(registryDir, "purely-local").workspaces.lagoon!;
     // 扉の外の手編集(registry-edit の PR の merge と同じ形)

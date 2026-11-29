@@ -250,14 +250,14 @@ export function workspaceHeadRepoDestination(workspace: WorkspaceConfig & { name
 }
 
 /** The destination `field` of the rechecked declaration (ADR 0378 決定7). Compare the task's record even when the current
- *  declaration is purely-local (ADR 0399 決定3). */
+ *  declaration is purely-local (ADR 0399 決定3). The head repo's carries the repository id the check remembered (ADR 0422 決定4). */
 function declaredDestination(workspace: WorkspaceConfig & { namedPlace?: WorkspaceConfig }, field: "repo" | "head_repo") {
   const place = workspace.namedPlace ?? workspace;
-  const declaration = place.checkRememberedRepo?.(place) ?? place;
+  const declaration: ReturnType<NonNullable<WorkspaceConfig["checkRememberedRepo"]>> = place.checkRememberedRepo?.(place) ?? place;
   place.checkDeclaredRepo?.({ ...declaration, name: place.name });
   const value = declaration[field];
   if (value === undefined) return undefined;
-  return networkDestination(value, declaration.path);
+  return { ...networkDestination(value, declaration.path), id: field === "head_repo" ? declaration.head_repo_id : undefined };
 }
 
 /** ADR 0395 決定1・2: a landing uses the same fork from observation through push and PR creation. */
@@ -272,6 +272,18 @@ export function landingHeadRepo(workspace: WorkspaceConfig) {
   return destination;
 }
 
+/** ADR 0422 決定2: the refusal for a declared head repo whose repository id the board does not remember, without its last punctuation. */
+export function noRememberedHeadRepoId(name: string, headRepo: string): string {
+  return `workspace ${name}'s head repo ${repositoryLabel(headRepo)} has no repository id the board remembers, so the board does not push to it. Set the head repo again in the workspace settings`;
+}
+
+/** ADR 0422 決定2: the declared fork's repository id the destination check remembered. Without it the board cannot read what it
+ *  pushed there, so it does not push there (fail-closed). */
+export function headRepoId(workspace: WorkspaceConfig, destination: { source: string; id?: string } = landingHeadRepo(workspace)): string {
+  if (destination.id === undefined) throw new Error(`${noRememberedHeadRepoId(workspace.name, destination.source)}.`);
+  return destination.id;
+}
+
 /** A workspace declaration or the path of the board's registry checkout (ADR 0378 決定1・2). */
 export type GitSource = WorkspaceConfig | string;
 
@@ -281,12 +293,21 @@ export function sourceCheckout(source: GitSource): string {
 }
 
 /** リモート側のブランチを指す remote-tracking ref(写し)の**綴り**。ADR 0052 のもとで「リモートの正本を読む」は registry の役
- *  (`registryRef` の下)と workspace の役(`protectedBranchRef`)の2箇所に現れる。出元 repo へ送ったタスクブランチの写しは
- *  `remote` に head repo の remote を渡した `refs/remotes/head-repo/task/*`(ADR 0395 決定1)。書くのは push の後の `authedPush` と
+ *  (`registryRef` の下)と workspace の役(`protectedBranchRef`)の2箇所に現れる。書くのは push の後の `authedPush` と
  *  `fetchBranchCopy` —— 綴りそのものは1つでなければならない(2つ持つと、片方だけを直したときに黙ってずれる)。どちらの ref を
- *  読むかの判断は各役の宣言が持ち、ここは綴りだけを持つ。 */
-export function remoteTrackingRef(branch: string, remote: GitRemote = "origin"): string {
-  return `refs/remotes/${remote}/${branch}`;
+ *  読むかの判断は各役の宣言が持ち、ここは綴りだけを持つ。出元 repo の側は `headRepoRecordRef`。 */
+export function remoteTrackingRef(branch: string): string {
+  return `refs/remotes/origin/${branch}`;
+}
+
+/** The root of the board's records of what it last pushed to head repos. ADR 0422 決定3: a checkout ref, so it outlives the deletion
+ *  door. Outside `refs/remotes/` (spec #3897), which a checkout's `git fetch head-repo` overwrites and `git remote remove` drops. */
+export const HEAD_REPO_RECORDS = "refs/head-repo-pushed/";
+
+/** The **spelling** of the record of what the board last pushed to `branch` on the fork with GitHub repository id `id` (ADR 0422
+ *  決定2・4). One source, like `remoteTrackingRef`; `scripts/head-repo-setup.sh` holds the only other copy. */
+export function headRepoRecordRef(id: string, branch: string): string {
+  return `${HEAD_REPO_RECORDS}${id}/${branch}`;
 }
 
 /** The checkout's remote for the PR head repo (ADR 0395 決定2). */
@@ -323,6 +344,9 @@ export const GIT_NETWORK_TIMEOUT_MS = 30_000;
  *  reads in the error, the stall bound, and the origin value the URL was built from. */
 type AuthedCall = { env: NodeJS.ProcessEnv; boardRepo: string | undefined; where: string; timeoutMs: number; origin: string; remote?: GitRemote };
 
+/** A call from a checkout, and the checkout ref recording what the board last pushed to `branch` at the destination it reached. */
+type CheckoutCall = AuthedCall & { boardRepo: string; record: (branch: string) => string };
+
 /** ADR 0339 決定5: a network call from a checkout never runs inside it. One disposable board-owned repo per call
  *  (`--git-dir`, never env) borrows the checkout's objects read-only through `objects/info/alternates`, and is
  *  removed at the end, success or failure. The caller warms the repo-scoped token before the call. */
@@ -331,14 +355,15 @@ function inBoardRepo<T>(
   source: GitSource,
   timeoutMs: number,
   verb: string,
-  run: (call: AuthedCall & { boardRepo: string }, url: string) => T,
+  run: (call: CheckoutCall, url: string) => T,
   remote: GitRemote = "origin",
 ): T {
   const checkout = sourceCheckout(source);
-  // a registry checkout (a string source) has no head repo: it reaches no destination rather than origin under head-repo copies
-  const destination = typeof source !== "string"
-    ? remote === "origin" ? workspaceNetworkDestination(source) : landingHeadRepo(source)
-    : remote === "origin" ? networkDestination(checkoutOrigin(source, verb), source) : undefined;
+  // a registry checkout (a string source) has no head repo: it reaches no destination rather than origin under head-repo records
+  const head = typeof source !== "string" && remote === HEAD_REPO_REMOTE ? landingHeadRepo(source) : undefined;
+  const destination = head ?? (typeof source !== "string"
+    ? remote === "origin" ? workspaceNetworkDestination(source) : undefined
+    : remote === "origin" ? networkDestination(checkoutOrigin(source, verb), source) : undefined);
   if (destination === undefined) throw new Error(`\`git ${verb}\` has no declared repo to reach (in ${checkout})`);
   const env = auth ? auth.env(destination.key) : githubChildEnv();
   const boardRepo = mkdtempSync(join(env.HOME!, "repo-"));
@@ -348,7 +373,9 @@ function inBoardRepo<T>(
     // ADR 0339 退けた形: GIT_OBJECT_DIRECTORY で借りると、ref を持たない盤面 repo の gc が checkout の objects を全部消す
     const objects = git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "objects");
     writeFileSync(join(boardRepo, "objects", "info", "alternates"), `${objects}\n`);
-    return run({ env, boardRepo, where: checkout, timeoutMs, origin: destination.source, remote }, destination.url);
+    // ADR 0422 決定2: the record is the reached fork's, named from the same read as the destination
+    const record = head ? (branch: string) => headRepoRecordRef(headRepoId(source as WorkspaceConfig, head), branch) : remoteTrackingRef;
+    return run({ env, boardRepo, where: checkout, timeoutMs, origin: destination.source, remote, record }, destination.url);
   } finally {
     rmSync(boardRepo, { recursive: true, force: true });
   }
@@ -371,7 +398,8 @@ export function authedFetch(auth: GitHubAuth | undefined, source: GitSource, tim
   inBoardRepo(auth, source, timeoutMs, "fetch", (call, url) => {
     const checkout = call.where;
     // ADR 0339 帰結: 空の盤面 repo は have を言えないので、checkout の写しの sha を交渉の tip に渡す
-    const tips = git(checkout, "for-each-ref", "--format=%(objectname)", remoteTrackingRef("", remote)).split("\n").filter(Boolean);
+    // every fork's record is a commit the checkout has, so the head repo's tips are all of them; forks share shas
+    const tips = [...new Set(git(checkout, "for-each-ref", "--format=%(objectname)", remote === "origin" ? remoteTrackingRef("") : HEAD_REPO_RECORDS).split("\n").filter(Boolean))];
     runAuthedGit(call, ["fetch", "--quiet", ...tips.map((tip) => `--negotiation-tip=${tip}`), "--", url, `${want}:refs/board/fetched`]);
     // ADR 0339 決定5: hop2 は網に出ない —— checkout の insteadOf が盤面 repo の path を書き換えても local の転送しか通らず(`git` の床)、submodule も辿らない
     // ADR 0356 決定5: the named checkout disables auto-GC explicitly. The network runner already disables it under ADR 0339 決定1.
@@ -399,7 +427,8 @@ export function leaseCheckedPushArgs(checkout: string, url: string, branches: Re
 }
 
 /** Pushes each `[branch, sha]` to `remote`'s declared repo — atomically when there is more than one, leased where it carries an
- *  expected head (`leaseCheckedPushArgs`) — and, once the push succeeded, writes each copy `refs/remotes/<remote>/<branch>` to its sha.
+ *  expected head (`leaseCheckedPushArgs`) — and, once the push succeeded, writes each copy to its sha: origin's remote-tracking ref,
+ *  or the head repo's record under the reached fork's id (ADR 0422 決定2).
  *  ADR 0052 Status 追記(#2827): a push from the board repo does not move the checkout's copies, so the board writes them, inside
  *  the caller's ADR 0243 口. The sha is the caller's — the value it announced — never re-read here. */
 export function authedPush(
@@ -410,8 +439,13 @@ export function authedPush(
   remote: GitRemote = "origin",
 ): void {
   const checkout = sourceCheckout(source);
-  inBoardRepo(auth, source, timeoutMs, "push", (call, url) => runAuthedGit(call, leaseCheckedPushArgs(checkout, url, branches)), remote);
-  for (const [branch, sha] of branches) git(checkout, "update-ref", remoteTrackingRef(branch, remote), sha);
+  const records = inBoardRepo(auth, source, timeoutMs, "push", (call, url) => {
+    // named before the push: a push whose record cannot be named is not fired (ADR 0422 決定2)
+    const named = branches.map(([branch]) => call.record(branch));
+    runAuthedGit(call, leaseCheckedPushArgs(checkout, url, branches));
+    return named;
+  }, remote);
+  branches.forEach(([, sha], index) => git(checkout, "update-ref", records[index]!, sha));
 }
 
 /** ADR 0339 決定5: `clone` runs from the board-owned HOME, so no checkout's config — not even a parent of

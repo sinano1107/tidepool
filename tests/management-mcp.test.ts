@@ -131,7 +131,7 @@ it("update_workspace の出元 repo の差し替えは危険な値として WebU
     "workspaces.yaml": `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n`,
   });
   const github = new FakeGitHubClient();
-  github.scriptRepositoryParent("acme/fork", "acme/lagoon");
+  github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
   const registry = { dir: registryDir, mode: "purely-local" as const };
   t = await bootTidepool({ workspaceAdmin: { update: (input) => updateWorkspace(input, { db: t.db, github, registry, workspacesBaseDir: t.dir }) } });
   const client = await managementMcpClient(t.baseUrl);

@@ -15,7 +15,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, quarantineWorkspace, RefsMovedError, recordDeclaredRepo, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, decomposeTaskViaWorker, dropBoardBeforeFold, FULL_HANDOFF, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, settleReviews, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, decomposeTaskViaWorker, dropBoardBeforeFold, FULL_HANDOFF, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, settleReviews, WORKER_SPAWNED } from "./harness.js";
 import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -1734,7 +1734,7 @@ it("失われた PR の根の下の子孫は、開いた PR の根に外され�
 /** 人間が `task/<id>` を消し、届かなくなった commit を gc で失わせる。`alsoOnFork` なら push 済みの出元 repo のブランチとその写しも消す —— 取り戻せない。 */
 function loseByHand(c: RemoteBoard, task: Task, alsoOnFork = false): void {
   const ref = `refs/heads/task/${task.id}`;
-  if (alsoOnFork) git(c.workspace.path, "update-ref", "-d", `refs/remotes/head-repo/task/${task.id}`);
+  if (alsoOnFork) git(c.workspace.path, "update-ref", "-d", headRepoRecord(c.workspace, `task/${task.id}`));
   for (const repo of alsoOnFork ? [c.workspace.path, c.workspace.head_repo!] : [c.workspace.path]) {
     git(repo, "update-ref", "-d", ref);
     git(repo, "reflog", "expire", "--expire=now", "--all");

@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,7 +34,7 @@ import { appendEvent, type EventPayload, type EventRow, getEvent, type Judgment,
 import { applyExecutionSettingsChange, type ExecutionSetting, matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type { GitHubClient } from "../src/github.js";
-import { type GitHubAuth, HEAD_REPO_REMOTE } from "../src/github-auth.js";
+import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
 import { buildMetaReviewMaterial, completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
@@ -99,7 +100,6 @@ import {
   assertRememberedHeadRepo,
   boardRefWriter,
   commitRoomCopy,
-  finishHeadRepoChange,
   holdsBaseline,
   openInterviewRoom,
   prepareWorkspaceAtPickup,
@@ -1320,15 +1320,26 @@ export async function makeLandingWorkspace(name: string) {
 /** Seed only workspaces opened with the fixture for an already configured fork. */
 export function rememberFixtureHeadRepos(db: Db): void {
   for (const workspace of landingWorkspaces) {
-    announceAndFinishHeadRepo(db, workspace, workspace.head_repo);
+    announceAndFoldHeadRepo(db, workspace, workspace.head_repo);
     assertRememberedHeadRepo(db, workspace, new Date(0));
   }
 }
 
-/** 出元 repo の扉の順で覚えた値を書く: 予告してから畳む(ADR 0391 決定1、ADR 0415 決定1)。`workspace` は変更の前の宣言でよい。 */
-export function announceAndFinishHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefined): void {
-  announceHeadRepo(db, workspace, next);
-  finishHeadRepoChange(db, { ...workspace, head_repo: next });
+/** fixture の出元 repo の GitHub repo id(ADR 0422 決定4)—— 扉は GitHub から読むが、fixture の fork は手元の path なので名前から決める。
+ *  本物の読みが受ける形(1 から始まる10進)にする。 */
+export function fixtureHeadRepoId(headRepo: string): string {
+  return String(Number.parseInt(createHash("sha1").update(headRepo).digest("hex").slice(0, 12), 16) + 1);
+}
+
+/** 盤面が `workspace` の宣言中の fixture の fork の `branch` へ最後に push した値の記録の ref。 */
+export function headRepoRecord(workspace: Pick<WorkspaceConfig, "head_repo">, branch: string): string {
+  return headRepoRecordRef(fixtureHeadRepoId(workspace.head_repo!), branch);
+}
+
+/** 出元 repo の扉の順で覚えた値を書く: id つきで予告してから、検査が畳む(ADR 0391 決定1・3、ADR 0422 決定5)。`workspace` は変更の前の宣言でよい。 */
+export function announceAndFoldHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefined): void {
+  announceHeadRepo(db, workspace, next === undefined ? undefined : { repo: next, id: fixtureHeadRepoId(next) });
+  assertRememberedHeadRepo(db, { ...workspace, head_repo: next }, new Date(0));
 }
 
 let remoteTemplate: ReturnType<typeof buildRemoteTemplate> | undefined;

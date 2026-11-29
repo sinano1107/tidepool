@@ -96,6 +96,7 @@ case "$*" in
   "api repos/acme/widget/contents/.github/workflows/"*"?ref=$S_BRANCH -H"*)
     f="${2##*/}"; f="${f%%\?*}"; printf '%s\n' "$(eval "echo \"\$WF_${f%%.*}\"")" ;;
   "api repos/acme/widget/actions/runners --jq .total_count") runners "$S_REPO_RUNNERS" ;;
+  "api repos/"*" --jq .id") echo "$FORK_ID" ;;
   "api orgs/acme/actions/runners --jq .total_count") runners "$S_ORG_RUNNERS" ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
 esac
@@ -164,18 +165,20 @@ reset_case() {
   ORG_RUNNERS=0
   DECLARED=""
   CHECKOUT=""
+  FORK_ID="77"
+  RECORD_ID="77"
   PATCH_ANSWERS="409 200"
 }
 
-# A board checkout whose task branches are (or are not) copied under refs/remotes/head-repo/ —
-# the copies the board writes only for task branches it sent to the head repo.
+# A board checkout whose task branches do (or do not) have the board's record under fork $RECORD_ID —
+# the records the board writes only for task branches it sent to that fork (ADR 0422).
 make_checkout() {
   CHECKOUT="$CASE_DIR/checkout"
   git init -q -b main "$CHECKOUT"
   git -C "$CHECKOUT" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m init
   git -C "$CHECKOUT" branch task/abc
-  if [[ "$1" != unsent ]]; then git -C "$CHECKOUT" update-ref refs/remotes/head-repo/task/abc task/abc; fi
-  # advanced: the task branch moved on after the board sent it, so its copy is no longer its tip
+  if [[ "$1" != unsent ]]; then git -C "$CHECKOUT" update-ref "refs/head-repo-pushed/$RECORD_ID/task/abc" task/abc; fi
+  # advanced: the task branch moved on after the board sent it, so its record is no longer its tip
   if [[ "$1" == advanced ]]; then
     git -C "$CHECKOUT" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m more
     git -C "$CHECKOUT" branch -f task/abc main
@@ -193,7 +196,7 @@ run_setup() {
     S_OWNER_TYPE="$OWNER_TYPE" OWNER_APPEARS="$OWNER_APPEARS" EXISTING_FORK="$EXISTING_FORK" \
     FORK_CREATED="$FORK_CREATED" FORK_ERROR="$FORK_ERROR" ACTIONS_ENABLED="$ACTIONS_ENABLED" \
     FORK_PR_SETTINGS="$FORK_PR_SETTINGS" SETTINGS_FIXED_AFTER_WAIT="$SETTINGS_FIXED_AFTER_WAIT" \
-    WORKFLOWS="$WORKFLOWS" S_BRANCH="${BRANCH:-main}" S_REPO_RUNNERS="$REPO_RUNNERS" S_ORG_RUNNERS="$ORG_RUNNERS" WF_target="on: pull_request_target" WF_after="on:
+    WORKFLOWS="$WORKFLOWS" FORK_ID="$FORK_ID" S_BRANCH="${BRANCH:-main}" S_REPO_RUNNERS="$REPO_RUNNERS" S_ORG_RUNNERS="$ORG_RUNNERS" WF_target="on: pull_request_target" WF_after="on:
   workflow_run:" WF_runner="runs-on: self-hosted" WF_plain="on: pull_request" \
     WORKSPACES_JSON="$workspaces" PATCH_ANSWERS="$PATCH_ANSWERS" ${TOKEN_ENV} \
     bash -c "set -euo pipefail; source \"\$SCRIPT_DIR/head-repo-setup.sh\"; main $ARGS" 2>&1) && rc=0 || rc=$?
@@ -267,7 +270,7 @@ assert_not_contains "re-run: does not wait for the organization" "organizations/
 assert_not_contains "re-run: does not ask anything" "Press Enter" "$output"
 assert_contains "re-run: reports the head repo as declared" "every task branch has been sent to it" "$output"
 
-# A task branch that moved on after the board sent it still has a copy: the board does not send it again (ADR 0395
+# A task branch that moved on after the board sent it still has a record: the board does not send it again (ADR 0395
 # Status 追記, #3605), so the re-run does not declare again.
 reset_case
 EXISTING_FORK="reef/widget"
@@ -278,6 +281,24 @@ run_setup
 assert_eq "re-run, advanced branch: exits 0" "0" "$rc"
 assert_not_contains "re-run, advanced branch: does not declare again" "curl PATCH" "$log"
 assert_contains "re-run, advanced branch: reports the head repo as declared" "every task branch has been sent to it" "$output"
+
+# The records are per fork id (ADR 0422 決定4): a record under another fork's id — a fork used before, or one recreated
+# under the same name — is not "sent" to the declared fork, and an id the helper cannot read is not either.
+for variant in "other-fork:55:77" "unreadable-id:77:"; do
+  reset_case
+  EXISTING_FORK="reef/widget"
+  DECLARED="reef/widget"
+  ACTIONS_ENABLED="false"
+  RECORD_ID="$(cut -d: -f2 <<< "$variant")"
+  FORK_ID="$(cut -d: -f3 <<< "$variant")"
+  make_checkout sent
+  INPUT='y\n'
+  run_setup
+  name="re-run, $(cut -d: -f1 <<< "$variant")"
+  assert_eq "$name: exits 0" "0" "$rc"
+  assert_contains "$name: reads the declared fork's id with its own gh" "gh api repos/reef/widget --jq .id" "$log"
+  assert_contains "$name: declares the same value again" '{"head_repo":"reef/widget","confirm":true}' "$log"
+done
 
 # --- resume after an interruption -------------------------------------------
 
@@ -291,8 +312,8 @@ assert_not_contains "resume after fork: does not fork again" "-X POST" "$log"
 assert_contains "resume after fork: disables Actions" "gh api -X PUT repos/reef/widget/actions/permissions" "$log"
 assert_contains "resume after fork: declares" '{"head_repo":"reef/widget","confirm":true}' "$log"
 
-# Stopped at a 502: the declaration is saved, but a task branch was not sent — the copy is missing, so the
-# re-run declares the same value again (the board sends only the task branches without a copy, ADR 0395 Status 追記).
+# Stopped at a 502: the declaration is saved, but a task branch was not sent — the record is missing, so the
+# re-run declares the same value again (the board sends only the task branches without a record, ADR 0395 Status 追記).
 reset_case
 EXISTING_FORK="reef/widget"
 DECLARED="reef/widget"

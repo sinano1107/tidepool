@@ -16,6 +16,8 @@ import {
   type GitHubAuth,
   githubKey,
   HEAD_REPO_REMOTE,
+  headRepoId,
+  headRepoRecordRef,
   isRelativeLocalPath,
   networkDestination,
   originValue,
@@ -67,7 +69,7 @@ import {
   assertRememberedRepo,
   dropWorkspaceState,
   entryCheckoutPath,
-  finishHeadRepoChange,
+  type HeadRepoIdentity,
   holdsBaseline,
   holdsWorkspaceState,
   humanContentWorkbenchLeft,
@@ -360,8 +362,9 @@ export class HeadRepoRejectedError extends Error {
   }
 }
 
-/** The head repo's parent, read from GitHub with the head repo's own token (#3558). Unreadable → refused. */
-async function readHeadRepoParent(value: string, github: GitHubClient | undefined): Promise<{ head: RepoSlug; parent: RepoSlug | null }> {
+/** The head repo's parent and repository id (ADR 0422 決定4), read from GitHub with the head repo's own token (#3558). Unreadable →
+ *  refused. */
+async function readHeadRepoIdAndParent(value: string, github: GitHubClient | undefined): Promise<{ head: RepoSlug; parent: RepoSlug | null; id: string }> {
   const head = parseGitHubRepo(value);
   if (!head) throw new HeadRepoRejectedError(`head repo ${repositoryLabel(value)} must be a GitHub repository written as owner/name.`);
   const label = githubKey(head);
@@ -369,7 +372,7 @@ async function readHeadRepoParent(value: string, github: GitHubClient | undefine
     new HeadRepoRejectedError(`the parent of head repo ${label} could not be read from GitHub, so it is refused (${why}). Install the App on its owner and try again.`);
   if (!github) throw unreadable("the board has no GitHub identity");
   try {
-    return { head, parent: await github.repositoryParent(head) };
+    return { head, ...(await github.repositoryIdAndParent(head)) };
   } catch (err) {
     // ADR 0402 決定3: 版の不一致は App の不足ではない —— 名指して拒む
     if (err instanceof GhVersionError) throw new HeadRepoRejectedError(err.message);
@@ -406,29 +409,24 @@ function pointHeadRemote(path: string, url: string | undefined): void {
   }
 }
 
-/** ADR 0395 決定2 with ADR 0391 決定1〜3's order: announce `[before, next]`, then the remote and the registry commit with no await in
- *  between; the door folds the row once the declaration and the remote agree (ADR 0415 決定1). A death midway leaves a row the check
- *  folds back by itself (before the registry commit, once the remote is put back as its mismatch text says) or stops the workspace on
- *  (after it, ADR 0415 決定2). A failed fold here only fails the door: the next destination read stops the workspace (ADR 0415 決定4). */
-function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefined, now: () => Date, commit: () => void): void {
+/** ADR 0395 決定2 with ADR 0391 決定1〜3's order: announce `[before, next]` with their repository ids, then the remote and the registry
+ *  commit with no await in between; the door folds the row once the declaration and the remote agree. A death midway leaves a row the
+ *  check folds by itself without a human (ADR 0422 決定5): back, once the remote is put back as its mismatch text says, or on, after the
+ *  registry commit. A failed fold here only fails the door. The fold writes the row only: what the board pushed to each fork stays
+ *  (ADR 0422 決定2・3). */
+function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: HeadRepoIdentity | undefined, now: () => Date, commit: () => void): void {
   const { name, path } = workspace;
-  const foldThenCheck = (declaration: WorkspaceConfig) => {
-    finishHeadRepoChange(db, declaration);
-    assertRememberedHeadRepo(db, declaration, now());
-  };
-  // ADR 0415 決定1: removal folds first too — its announcement forgets the old fork, so a rollback would keep that fork's copies
-  finishHeadRepoChange(db, workspace);
   // setting does not pass over a head repo edited outside the door (ADR 0373 決定13 の線); removal moves to the closed side and is
   // the exit the check's texts name, so it is not gated (#3560)
   if (next !== undefined) assertRememberedHeadRepo(db, workspace, now());
   const before = readCheckoutRemote(path, "first", HEAD_REPO_REMOTE) ?? undefined;
   announceHeadRepo(db, workspace, next);
   try {
-    pointHeadRemote(path, next === undefined ? undefined : networkDestination(next, path).url);
+    pointHeadRemote(path, next === undefined ? undefined : networkDestination(next.repo, path).url);
     commit();
   } catch (err) {
     const failures: unknown[] = [];
-    for (const step of [() => pointHeadRemote(path, before), () => foldThenCheck(workspace)]) {
+    for (const step of [() => pointHeadRemote(path, before), () => assertRememberedHeadRepo(db, workspace, now())]) {
       try {
         step();
       } catch (failure) {
@@ -441,7 +439,7 @@ function writeHeadRepo(db: Db, workspace: WorkspaceConfig, next: string | undefi
     }
     throw err;
   }
-  foldThenCheck({ ...workspace, head_repo: next });
+  assertRememberedHeadRepo(db, { ...workspace, head_repo: next?.repo }, now());
 }
 
 /** A payload carrying dangerous values arrived without `confirm` (issue #57,
@@ -499,7 +497,7 @@ export interface UpdateWorkspaceDeps extends WorkspaceAdminDeps {
 export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateWorkspaceDeps): Promise<void> {
   await refreshRegistryForWrite(deps.registry, deps.githubAuth);
   // the one GitHub read comes before the registry read, so nothing awaits between that read and the commit (ADR 0066 決定5 の線)
-  const head = input.head_repo ? await readHeadRepoParent(input.head_repo, deps.github) : undefined;
+  const head = input.head_repo ? await readHeadRepoIdAndParent(input.head_repo, deps.github) : undefined;
   // ADR 0395 決定6 / #3564: the task-branch send is a push to the head repo like landing's, so it asks the same refusal. Read here,
   // before the registry read, on the parent: assertHeadRepoFits refuses a parent other than the declared repo. `path` is gh's cwd only
   const withheld = head?.parent && deps.github
@@ -569,10 +567,12 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   else delete next.head_repo;
   const now = () => (deps.clock ?? new SystemClock()).now();
   const workspace = { name: input.name, path, repo: entry.repo, head_repo: entry.head_repo };
-  writeHeadRepo(deps.db, workspace, next.head_repo, now, commit);
+  writeHeadRepo(deps.db, workspace, head && { repo: next.head_repo!, id: head.id }, now, commit);
   if (next.head_repo === undefined) return;
   if (withheld) throw new HeadRepoTaskBranchesNotSentError(input.name, next.head_repo, `no task branch was sent to it: ${withheld}`);
-  sendTaskBranches(deps.db, { ...workspace, head_repo: next.head_repo }, next.head_repo, deps.githubAuth);
+  // the send names its records under the id the door just read and folded (ADR 0422 決定2・4)
+  const nextWorkspace = { ...workspace, head_repo: next.head_repo };
+  sendTaskBranches(deps.db, { ...nextWorkspace, checkRememberedRepo: () => ({ ...nextWorkspace, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth);
 }
 
 /** 出元 repo へ送れなかったタスクブランチ。issue #3563: 宣言は残っていて、同じ値をもう一度通せば送り直す —— API は 502 に `saved` を付ける。 */
@@ -584,15 +584,18 @@ export class HeadRepoTaskBranchesNotSentError extends Error {
 }
 
 /** ADR 0395 決定3: 出元 repo が宣言されたとき `task/*` を出元 repo へ送る。1本ずつ送る —— 分岐したタスクブランチが1本あっても、
- *  他のタスクブランチの送り直しを毎回塞がないよう atomic にしない。写しは送れたタスクブランチの `refs/remotes/head-repo/task/*` だけで、
- *  巻き戻しは出元 repo の写しを読む(ADR 0376 決定3)。issue #3563: 失敗しても宣言は残る。ADR 0395 Status 追記(#3605): 送るのは写しの
- *  まだ無いタスクブランチだけ —— 写しのあるものは盤面が一度送ったもので、その後の push は収束が持つ。扉は出元 repo の head を読まないので、
- *  送り直すと人間が祖先へ戻したブランチを fast-forward で元へ戻す。同じ値をもう一度通す撃ち直しは、送れなかったものだけを送る。 */
+ *  他のタスクブランチの送り直しを毎回塞がないよう atomic にしない。記録は送れたタスクブランチの、宣言中の fork の id の記録だけで、
+ *  巻き戻しはそれを読む(ADR 0376 決定3)。issue #3563: 失敗しても宣言は残る。ADR 0395 Status 追記(#3605) / ADR 0422 決定1・2: 送るのは
+ *  宣言中の fork に記録のまだ無いタスクブランチだけ —— 記録のあるものは盤面がその fork へ一度送ったもので、その後の push は収束が持つ。
+ *  前に使った fork へ戻る扉も、外した後に置き直す扉も同じ。扉は出元 repo の head を読まないので、送り直すと人間が祖先へ戻したブランチを
+ *  fast-forward で元へ戻す。同じ値をもう一度通す撃ち直しは、送れなかったものだけを送る。 */
 function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, auth: GitHubAuth | undefined): void {
-  const sent = new Set(git(workspace.path, "for-each-ref", "--format=%(refname:lstrip=3)", remoteTrackingRef("task/", HEAD_REPO_REMOTE)).split("\n"));
+  const id = headRepoId(workspace);
+  const records = headRepoRecordRef(id, "");
+  const sent = new Set(git(workspace.path, "for-each-ref", "--format=%(refname)", records).split("\n").map((ref) => ref.slice(records.length)));
   const branches = [...refValues(git(workspace.path, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/task/"))]
     .filter(([branch]) => !sent.has(branch));
-  const writes = branches.map(([branch, sha]) => [remoteTrackingRef(branch, HEAD_REPO_REMOTE), sha] as const);
+  const writes = branches.map(([branch, sha]) => [headRepoRecordRef(id, branch), sha] as const);
   const failures: string[] = [];
   writeBoardRefs(db, workspace, writes, () => {
     // shortcut: N synchronous pushes — an unreachable fork holds the board for up to N stall bounds (ADR 0334), upgrade if task branches pile up

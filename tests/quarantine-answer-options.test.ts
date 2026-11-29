@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { latestEventOfTask, listEventsOfKinds } from "../src/events.js";
-import { GitHubAuth, HEAD_REPO_REMOTE } from "../src/github-auth.js";
+import { GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import { type QuarantineCheckDeps, quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { discardUncommitted } from "../src/pickup-predicates.js";
 import { repositoryLabel } from "../src/repo-access.js";
@@ -13,7 +13,7 @@ import { markTeardown } from "../src/teardown.js";
 import { assertRememberedHeadRepo, boardRefWriter, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { announceAndFinishHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, shimGit } from "./harness.js";
+import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, shimGit } from "./harness.js";
 import { fetchHeldAtToken } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -639,6 +639,15 @@ function loseRef(db: Db, ws: WorkspaceConfig, ref: string, movedTo?: string, kep
   return lost;
 }
 
+/** `loseRef` の、同じ失われた sha を `refs` の全部に書く形。 */
+function loseShared(db: Db, ws: WorkspaceConfig, refs: string[], keptOn: string): string {
+  const lost = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "shared by several refs");
+  for (const ref of refs) boardWrites(db, ws, ref, lost);
+  git(keptOn, "fetch", "--quiet", ws.path, `${lost}:refs/heads/kept-${lost}`);
+  dropAndPrune(ws, ...refs);
+  return lost;
+}
+
 /** origin だけが `refs/heads/other` を別の commit で持つ —— commit は origin の中で作り、checkout には入れない。 */
 function originHoldsOther(ws: WorkspaceConfig) {
   git(ws.repo!, "update-ref", "refs/heads/other", git(ws.repo!, "commit-tree", "main^{tree}", "-p", "main", "-m", "origin's own other head"));
@@ -971,6 +980,40 @@ it.each([
   db.close();
 });
 
+// ADR 0422 決定2・3: 盤面が出元 repo へ最後に push した値の記録は fork ごとに残る。戻す処理は、宣言中の fork の記録の行を今どおり出元 repo → origin
+// の順に、宣言中でない fork の記録の行を origin から取る —— 盤面はその fork の名前を覚えず聞けないので、取れなければ無いと答えられても「分からない」
+it.each([
+  ["宣言中の fork の記録の行は、出元 repo から取る", "declared", "restore the baseline", "restored"],
+  ["宣言中でない fork の記録の行は、出元 repo に聞かず origin から取る", "other-on-origin", "restore the baseline", "restored"],
+  ["宣言中でない fork の記録の行は、origin が `not our ref` と答えても失われたと数えず拒む", "other-lacking", GIVE_UP, "refused"],
+  // A → B の後: 同じ sha を宣言中の fork の記録も欲しがるなら、origin だけの「分からない」でなく出元 repo から取る
+  ["宣言中の fork の記録と同じ sha の、宣言中でない fork の記録の行は、出元 repo から取る", "shared", "restore the baseline", "restored"],
+] as const)("remote-backed: %s", async (_, row, text, outcome) => {
+  const { ws, db, task, question } = await quarantinedWorkspace(`lost-record-${row}`, true);
+  const declared = headRepoRecord(ws, `task/${task.id}`);
+  const ref = row === "declared" ? declared : headRepoRecordRef("9999", `task/${task.id}`);
+  const lost = row === "shared" ? loseShared(db, ws, [declared, ref], ws.head_repo!) : loseRef(db, ws, ref, undefined, row === "declared" ? ws.head_repo : row === "other-on-origin" ? ws.repo : undefined);
+  const [refsBefore, comparisonBefore] = [refsOf(ws), await nextComparison(db, ws)];
+  // 宣言中でない fork の行だけなら、出元 repo に聞けば取れずに落ちる
+  if (row === "other-on-origin" || row === "other-lacking") renameSync(ws.head_repo!, `${ws.head_repo}.aside`);
+
+  const answered = refusal(answer(db, ws, text));
+
+  if (outcome === "refused") {
+    expect(await answered).toMatch(
+      new RegExp(`^fetching ${lost} from origin failed \\(.+\\); the board pushed it to a head repo the workspace no longer declares, which it cannot ask, so whether it is lost is unknown\\. Nothing was written; answer again once origin has it, or declare that head repo again\\.$`, "s"),
+    );
+    renameSync(`${ws.head_repo}.aside`, ws.head_repo!);
+    await expectNothingWritten(db, ws, question, refsBefore, comparisonBefore);
+  } else {
+    expect(await answered).toBe("accepted");
+    expect(lostEvents(db)).toEqual([]);
+    expect(git(ws.path, "for-each-ref", "--format=%(objectname)", ref)).toBe(lost);
+    if (row === "shared") expect(git(ws.path, "for-each-ref", "--format=%(objectname)", declared)).toBe(lost);
+  }
+  db.close();
+});
+
 it("remote-backed: 出元 repo で取れなかったタスクブランチの sha は origin の token を温めてから origin に聞き、token が取れなければ B4c で拒む(ADR 0409 決定3、text B4c)", async () => {
   const { workspace } = await makeRemoteBackedWorkspace("lost-task-origin-token");
   const fork = await tempDir("tidepool-lost-task-origin-token-fork-");
@@ -982,7 +1025,7 @@ it("remote-backed: 出元 repo で取れなかったタスクブランチの sha
   await shimGit({ route: [ws.repo, workspace.repo!] });
   await shimGit({ route: [ws.head_repo, fork] });
   const { db, task, question } = await quarantined(ws, (db) => {
-    announceAndFinishHeadRepo(db, ws, ws.head_repo);
+    announceAndFoldHeadRepo(db, ws, ws.head_repo);
     assertRememberedHeadRepo(db, ws, NOW);
   });
   const lost = loseRef(db, ws, `refs/heads/task/${task.id}`);

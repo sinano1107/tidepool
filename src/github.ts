@@ -260,9 +260,9 @@ export interface GitHubClient {
    *
    *  The board's only repo-access probe, fired on failure paths alone. */
   tokenRefusal(ref: RepoSlug): Promise<string | null>;
-  /** The repository `ref` was forked from, or null when it is no fork (ADR 0395 決定2). Read with `ref`'s own token: a token for
-   *  the base cannot see a private fork (#3558). Throws when it cannot be read. */
-  repositoryParent(ref: RepoSlug): Promise<RepoSlug | null>;
+  /** `ref`'s GitHub repository id (ADR 0422 決定4) and the repository it was forked from, null when it is no fork (ADR 0395 決定2).
+   *  Read with `ref`'s own token: a token for the base cannot see a private fork (#3558). Throws when it cannot be read. */
+  repositoryIdAndParent(ref: RepoSlug): Promise<{ id: string; parent: RepoSlug | null }>;
   /** The declared repo's fork pull request workflow settings that send credentials to a fork PR's workflows and are on; empty
    *  when none is on or the repo is public (which has no such setting and sends none). ADR 0395 決定6 and its 2026-11-22 Status
    *  line (#3564): read with the declared repo's installation token, which the App's Administration: read lets read them.
@@ -429,7 +429,7 @@ export class GhCliClient implements GitHubClient {
     return repo;
   }
 
-  /** `-R` を取らない `gh api`(`repositoryParent`・`forkPrCredentialSettings`・`findPullRequestByHead`)はここを直に使う。 */
+  /** `-R` を取らない `gh api`(`repositoryIdAndParent`・`forkPrCredentialSettings`・`findPullRequestByHead`)はここを直に使う。 */
   private async run(args: string[], repo: string, workspace?: WorkspaceConfig): Promise<string> {
     return (await this.prepareSpawn(repo, workspace))(args);
   }
@@ -465,12 +465,15 @@ export class GhCliClient implements GitHubClient {
     );
   }
 
-  async repositoryParent(ref: RepoSlug): Promise<RepoSlug | null> {
+  async repositoryIdAndParent(ref: RepoSlug): Promise<{ id: string; parent: RepoSlug | null }> {
     const repo = githubKey(ref);
     await this.auth.ensureToken(repo);
     // `gh api` takes no `-R`; the path names the repository
-    const parent = (await this.run(["api", `repos/${repo}`, "--jq", ".parent.full_name // empty"], repo)).trim();
-    return parent === "" ? null : (parseGitHubRepo(parent) ?? null);
+    const text = await this.run(["api", `repos/${repo}`, "--jq", ".id, .parent.full_name // empty"], repo);
+    const [id = "", parent = ""] = text.trim().split("\n");
+    // the id goes into a ref name (headRepoRecordRef): only GitHub's decimal id
+    if (!/^[1-9][0-9]*$/.test(id)) throw new Error(`\`gh api repos/${repo}\` returned no repository id: ${excerpt(text) || "empty output"}`);
+    return { id, parent: parent === "" ? null : (parseGitHubRepo(parent) ?? null) };
   }
 
   async forkPrCredentialSettings({ workspace }: RepoRef): Promise<ForkPrCredentialSetting[]> {

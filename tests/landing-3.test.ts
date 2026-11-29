@@ -55,6 +55,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
+  headRepoRecord,
   leaveBaseline,
   makeLandingWorkspace,
   makeWorkspace,
@@ -1415,7 +1416,8 @@ it("外の push が落とした内容をブランチに戻して push すれば�
   const pr = await openPushedPr("left-behind-dropped-outside-restored", "auto_if_ci_green");
   await dropRepairOutsideBoard(pr);
   await pr.landing.tick("auto_merge");
-  git(pr.workspace.path, "push", "--force", "head-repo", `task/${pr.work.id}`);
+  // 出元 repo の側から取る —— checkout から撃つ push は checkout の remote-tracking ref を動かし、基準の比較が止める
+  git(pr.workspace.head_repo!, "fetch", "--quiet", "--force", pr.workspace.path, `task/${pr.work.id}:task/${pr.work.id}`);
 
   await expect(answerMergeQuestion(pr)).resolves.toMatchObject({ status: "done" });
 
@@ -1486,24 +1488,25 @@ it("盤面自身が push した head は手元にあるので、origin に届か
   expect(github.merged.map((pr) => pr.number)).toEqual([1]);
 });
 
-// ADR 0242 決定2: 収束は盤面が最後に push した head と比べる —— 写しは読まない
-it("写しが無くても、盤面が最後に push した head に内容が全部載っていれば、収束は push せず up_to_date を返す", async () => {
+// ADR 0242 決定2: 収束は盤面が最後に push した head と比べる —— 出元 repo の記録は読まない
+it("記録が無くても、盤面が最後に push した head に内容が全部載っていれば、収束は push せず up_to_date を返す", async () => {
   const { workspace, db, clock, github, work, landing } = await openPushedPr("left-behind-converge-no-copy", "escalate");
   finish(db, clock, work);
-  git(workspace.path, "update-ref", "-d", `refs/remotes/head-repo/task/${work.id}`);
+  git(workspace.path, "update-ref", "-d", headRepoRecord(workspace, `task/${work.id}`));
 
   await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "up_to_date", prNumber: 1 });
   expect(github.pushes).toEqual([]);
 });
 
 // ADR 0370 決定1: push の後の読み直しの前に比べる —— push の間に動いた ref は積み残しと読まない
-it("push の直後に写しが消えれば、積み残しでなく動いた ref として止まり、失敗 question を立てない", async () => {
+it("push の直後に記録が消えれば、積み残しでなく動いた ref として止まり、失敗 question を立てない", async () => {
   const { workspace, db, clock, github, work, landing } = await openPushedPr("left-behind-after-push-no-copy", "escalate");
   commitWork(workspace.path, "repair.txt", "fixed\n");
   finish(db, clock, work);
-  afterEachPush(github, () => git(workspace.path, "update-ref", "-d", `refs/remotes/head-repo/task/${work.id}`));
+  const record = headRepoRecord(workspace, `task/${work.id}`);
+  afterEachPush(github, () => git(workspace.path, "update-ref", "-d", record));
 
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "quarantined", error: expect.stringContaining(`refs/remotes/head-repo/task/${work.id}`) });
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "quarantined", error: expect.stringContaining(record) });
   expect(promotionFailures(db, work.id)).toEqual([]);
 });
 
@@ -1606,7 +1609,7 @@ it("PR を開いた後に積み残しが残れば landed を返さず、内容�
   await answerPromotion(db, clock, landing, workspace, failures[0]!, "retry");
 
   expect(getTask(db, failures[0]!.id)?.status).toBe("done");
-  expect(git(workspace.path, "show", `refs/remotes/head-repo/task/${work.id}:repair.txt`)).toBe("fixed");
+  expect(git(workspace.head_repo!, "show", `task/${work.id}:repair.txt`)).toBe("fixed");
   expect(git(workspace.path, "ls-remote", "head-repo", `refs/heads/task/${work.id}`).split("\t")[0]).toBe(git(workspace.path, "rev-parse", `task/${work.id}`));
   expect(git(workspace.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
 });
@@ -1712,7 +1715,7 @@ it("積み残しの retry が撃ち直す merge back が同じ帰り先へ2つ c
   expect(listEventsOfKinds(db, ["workbench_taken_in"])).toHaveLength(2);
   expect(github.pushes).toHaveLength(2);
   for (const source of [first, second]) {
-    expect(git(workspace.path, "merge-base", "--is-ancestor", source, `refs/remotes/head-repo/${target}`)).toBe("");
+    expect(git(workspace.head_repo!, "merge-base", "--is-ancestor", git(workspace.path, "rev-parse", source), target)).toBe("");
   }
   expect(git(workspace.path, "ls-remote", "head-repo", `refs/heads/${target}`).split("\t")[0]).toBe(git(workspace.path, "rev-parse", target));
 });

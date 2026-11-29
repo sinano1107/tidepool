@@ -300,7 +300,7 @@ it("the CI tick asks about a human merge path added by a repair after the PR was
   commitWork(checkoutOf(t.db, repair.id), "CODEOWNERS", "* @maintainer\n");
   await completeViaMcp(t, repair.id);
   await api(t.baseUrl, "POST", `/api/tasks/${review.id}/complete`, {});
-  expect(git(workspace.path, "show", `refs/remotes/head-repo/task/${root.id}:CODEOWNERS`)).toBe("* @maintainer");
+  expect(git(workspace.head_repo!, "show", `task/${root.id}:CODEOWNERS`)).toBe("* @maintainer");
   expect(await questions(t)).toEqual([]);
 
   t.github.scriptCiStatus("success");
@@ -324,7 +324,7 @@ it("the CI tick asks when the diff of the pushed PR head cannot be read", async 
   expect(await questions(t)).toEqual([]);
 
   // Leave the PR head commit readable and green, but remove its tree from the board's cache.
-  const tree = git(workspace.path, "rev-parse", `refs/remotes/head-repo/task/${task.id}^{tree}`);
+  const tree = git(workspace.head_repo!, "rev-parse", `task/${task.id}^{tree}`);
   const object = join(workspace.path, ".git", "objects", tree.slice(0, 2), tree.slice(2));
   renameSync(object, join(workspace.path, ".git", "missing-pr-tree"));
   t.github.scriptCiStatus("success");

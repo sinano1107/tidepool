@@ -9,7 +9,7 @@ import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type Ta
 import { GhVersionError } from "./gh-cli-version.js";
 import { git, isAncestor } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead } from "./github.js";
-import { type GitHubAuth, HEAD_REPO_REMOTE, landingHeadRepo, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
+import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { declaredProtectedBranchRef, isRemoteBacked, namePickupPredicates, resolvedCommit } from "./pickup-predicates.js";
@@ -1947,7 +1947,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // ADR 0399 決定3 / ADR 0378 決定7: 行き先は比較と同じ同期区間で読み、await を挟まずに push する
           const declaredRepo = workspaceNetworkDestination(workspace);
           const headRepo = landingHeadRepo(workspace);
-          boardRefWriter(deps.db, workspace)(remoteTrackingRef(taskBranch(task.id), HEAD_REPO_REMOTE), sha, () => {
+          boardRefWriter(deps.db, workspace)(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
             if (declaredRepo) recordPublishedDeclaredRepo(deps.db, task.id, declaredRepo);
             pushBranch(sha);
             // ADR 0399 決定1(Status 追記): 記録は push が届いた後 —— 届かなかった push の出元 repo で根を止めない
