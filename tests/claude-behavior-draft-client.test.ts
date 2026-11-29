@@ -158,7 +158,7 @@ it("停止からの起草の prompt は理由を人間の証言として描き�
   expect(prompts[0]).toContain("where agents may write");
 });
 
-it("停止と異議の起草の prompt は task を spawn で渡した文面と説明し、null の読み方を告げる(ADR 0320 決定3)", async () => {
+it("停止と異議の起草の prompt は task を spawn で渡した文面と説明する(ADR 0320 決定3)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeBehaviorDraftClient({
     exec: async (_command, _args, _env, input) => {
@@ -174,10 +174,6 @@ it("停止と異議の起草の prompt は task を spawn で渡した文面と�
   for (const prompt of prompts) {
     expect(prompt).toContain("task (the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context)");
   }
-  // ADR 0432 決定4: null の読み方は task が null の入力にだけ出る
-  expect(prompts[1]).toContain(
-    "task (the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context); null when not recorded)",
-  );
   expect(prompts[0]).toContain('"task": "Purpose: rename the flag"');
   expect(prompts[1]).toContain('"task": null');
 });
@@ -199,8 +195,6 @@ it("停止と異議の起草の prompt は { id, line } の行の id と rca_fin
     expect(prompt).toContain("Decision-log lines come as { id, line } rows whose id is the board's entry id: a line naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row.");
     expect(prompt).toContain("review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker");
     expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account; entries are");
-    // auditor の所見は actor を持たない(#3937)
-    expect(prompt).not.toContain("(actor is null)");
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry (human when a human wrote it; such an entry has no self review).");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");

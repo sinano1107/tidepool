@@ -1,5 +1,7 @@
 # 盤面が散文で名指す id は同じ応答の構造欄が持ち、history の行は自分の event id を名乗る
 
+**Status 追記: 追記の `rca_findings` の要素のうち `actor` を持つのは self だけで、auditor の要素は欄を持たない([ADR 0432](0432-recovery-that-could-not-read-a-transcript-marks-the-exit-and-a-board-call-input-drops-what-cannot-be-observed-and-explains-only-what-it-holds.md) 決定4、2026-11-30、issue #3937)** —— auditor の actor は常に null で値を持たず、判事の prompt に「actor is null」の説明を要らせていた。
+
 **Status 追記: 判事の入力の `actor` で人間の行を見分けさせる前提は失われた(ADR 0437 決定2)** —— worker 以外の行は判事に届かない。
 
 2026-10-28 の triage → grilling(issue #2672、#2663 の再確認で出た族の根)で決定。盤面が worker と判事に出す散文 —— RCA の purpose

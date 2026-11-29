@@ -28,7 +28,7 @@ const judgmentSchema = z.object({
  *  requirement that changed afterwards is never read as a worker failure. */
 function buildPrompt(input: AttributionInput): string {
   const f = attributionInputFields(input);
-  const x = explain(input, {
+  const when = explain(input, {
     written: ` ${f.written}`,
     skill_position_null:
       " When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: " +
@@ -43,7 +43,7 @@ function buildPrompt(input: AttributionInput): string {
     "decision log objected to one entry and left steering comments on it. The objection itself " +
     "is final and not yours to re-litigate. Judge only what caused the objection — whose " +
     `shortfall it points at — from ${f.entry}, ${f.steering}, and decision_log. ${f.entry_id} ` +
-    `${responseFields(input, OBJECTION, f)}${x.written} ${f.decision_log}${x.skill_position_null}${x.rca_findings} ${f.actor}${x.human_stop}\n\n` +
+    `${responseFields(input, OBJECTED_DECISION, f)}${when.written} ${f.decision_log}${when.skill_position_null}${when.rca_findings} ${f.actor}${when.human_stop}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }
@@ -53,21 +53,21 @@ function buildPrompt(input: AttributionInput): string {
  *  weighs the reason as testimony against what the worker actually did. */
 function buildStopPrompt(input: StopAttributionInput): string {
   const f = stopAttributionInputFields(input);
-  const x = explain(input, {
+  const when = explain(input, {
     actions_null: " actions is null when the session's action sequence could not be read: judge from the rest.",
     rca_findings:
       " When the input carries rca_findings, an earlier judgment of this stop was uncertain and the " +
       "root-cause reviews of the stop have since settled: read them as evidence.",
   });
-  const findings = explain(input, { rca_findings: ` ${f.rca_findings}` });
+  const rcaFindingsField = explain(input, { rca_findings: ` ${f.rca_findings}` }).rca_findings;
   return (
     `You are the attribution judge of a work-tracking board. A human stopped a running worker session; ${f.human_stop}. ` +
     "It is an observation, not a verdict: weigh it against what the worker actually did. " +
-    `Judge whose shortfall the stop points at from that testimony and the rest of the input, including ${f.actions}.${x.actions_null} ` +
+    `Judge whose shortfall the stop points at from that testimony and the rest of the input, including ${f.actions}.${when.actions_null} ` +
     "What the worker did that appears in actions but not in decision_log is " +
     "evidence — a worker that breaks a rule seldom logs it. A reason saying the work is no longer needed, or that what was wanted " +
-    `changed, is requirement_change.${x.rca_findings} ` +
-    `${f.decision_log}${findings.rca_findings} ${responseFields(input, STOP, f)}\n\n` +
+    `changed, is requirement_change.${when.rca_findings} ` +
+    `${f.decision_log}${rcaFindingsField} ${responseFields(input, STOPPED_CONDUCT, f)}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }
@@ -80,7 +80,7 @@ const responseFields = (
   w: { reading: string; before: string; sound: string; cites: string },
   f: Pick<ReturnType<typeof attributionInputFields>, "memory_read" | "agent_definition" | "board_text" | "task" | "skills" | "skills_followed">,
 ) => {
-  const x = explain(input, {
+  const when = explain(input, {
     task_null: "task is null when the session's record could not be read: judge from the rest; ",
     board_code:
       "; but when agent_definition.builtin is true the body is board code, and when agent_definition.authority.source is reviewer " +
@@ -90,36 +90,38 @@ const responseFields = (
     memory_empty: "; never answer memory when memory_read is empty",
   });
   return (
-  "Respond with ONLY a single JSON object (no markdown fences, no " +
-  'prose) with these fields: "cause" (one of ' +
-  `${CAUSES.join(" / ")} — capability is the worker's own judgment falling short of what the ` +
-  "task asked; task_ambiguity and missing_information are the task's framing leaving room " +
-  `for ${w.reading} or omitting a fact the worker needed; ` +
-  // ADR 0320 決定3: cause を照らす「task が求めたこと」は入力の task(spawn で渡した user turn の逐語)
-  `task is ${f.task}; judge ` +
-  "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; " +
-  `${x.task_null}environment is the worker's ` +
-  "surroundings — board tooling, network or sandbox trouble, or an upstream change — when the " +
-  "worker's judgment was sound given what it had (working around or guessing past such trouble " +
-  `instead of escalating is capability; following ${f.board_text} as written ` +
-  "is environment, while misreading that text is capability); preference is the human's taste where the " +
-  "worker's choice was equally valid; requirement_change is a requirement the human changed " +
-  `or introduced after the fact; memory is when a memory entry the worker read before ${w.before}, and followed, ` +
-  "was itself wrong — the shortfall is the memory entry's, not the worker's; agent_definition is when " +
-  `${f.agent_definition} was itself wrong and ${w.sound} was sound against it${x.board_code}${x.agent_definition_null}; workspace_document is when a document ` +
-  "placed in the task's workspace (AGENTS.md, a README) was itself wrong and the worker followed " +
-  `it — name it only when ${w.cites} that document; ` +
-  // ADR 0325 決定3: skill の持ち主は scope の欄で引く —— board_text と同じ型。名指しの門は置かない。
-  // ADR 0340 決定3: 届いた文が skill の文面とは限らないことは欄の文が言い、規則は文面どおり / 読み違えのまま足さない
-  `a followed skill row carries the text that reached the worker when it used the skill — ${f.skills_followed}, and ${f.skills}: ` +
-  "following a skill in skills_followed as written is environment when its name is in skills.host and workspace_document when it is in " +
-  `skills.workspace, while misreading the skill's text is capability${x.skills_null}; use uncertain when the evidence does ` +
-  'not decide it), "evidence" (string — the concrete observations your judgment rests on, in English), and "wrong_memory_entries" ' +
-  `(only with cause memory: the ids of the wrong memory entries, named from ${f.memory_read}${x.memory_empty}).`
+    "Respond with ONLY a single JSON object (no markdown fences, no " +
+    'prose) with these fields: "cause" (one of ' +
+    `${CAUSES.join(" / ")} — capability is the worker's own judgment falling short of what the ` +
+    "task asked; task_ambiguity and missing_information are the task's framing leaving room " +
+    `for ${w.reading} or omitting a fact the worker needed; ` +
+    // ADR 0320 決定3: cause を照らす「task が求めたこと」は入力の task(spawn で渡した user turn の逐語)
+    `task is ${f.task}; judge ` +
+    "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; " +
+    `${when.task_null}environment is the worker's ` +
+    "surroundings — board tooling, network or sandbox trouble, or an upstream change — when the " +
+    "worker's judgment was sound given what it had (working around or guessing past such trouble " +
+    `instead of escalating is capability; following ${f.board_text} as written ` +
+    "is environment, while misreading that text is capability); preference is the human's taste where the " +
+    "worker's choice was equally valid; requirement_change is a requirement the human changed " +
+    `or introduced after the fact; memory is when a memory entry the worker read before ${w.before}, and followed, ` +
+    "was itself wrong — the shortfall is the memory entry's, not the worker's; agent_definition is when " +
+    `${f.agent_definition} was itself wrong and ${w.sound} was sound against it${when.board_code}${when.agent_definition_null}; workspace_document is when a document ` +
+    "placed in the task's workspace (AGENTS.md, a README) was itself wrong and the worker followed " +
+    `it — name it only when ${w.cites} that document; ` +
+    // ADR 0325 決定3: skill の持ち主は scope の欄で引く —— board_text と同じ型。名指しの門は置かない。
+    // ADR 0340 決定3: 届いた文が skill の文面とは限らないことは欄の文が言い、規則は文面どおり / 読み違えのまま足さない
+    `a followed skill row carries the text that reached the worker when it used the skill — ${f.skills_followed}, and ${f.skills}: ` +
+    "following a skill in skills_followed as written is environment when its name is in skills.host and workspace_document when it is in " +
+    `skills.workspace, while misreading the skill's text is capability${when.skills_null}; use uncertain when the evidence does ` +
+    'not decide it), "evidence" (string — the concrete observations your judgment rests on, in English), and "wrong_memory_entries" ' +
+    `(only with cause memory: the ids of the wrong memory entries, named from ${f.memory_read}${when.memory_empty}).`
   );
 };
-const OBJECTION = { reading: "the objected reading", before: "the decision", sound: "the decision", cites: "the decision log cites" };
-const STOP = {
+
+/** What each question judges: the `w` of `responseFields`. */
+const OBJECTED_DECISION = { reading: "the objected reading", before: "the decision", sound: "the decision", cites: "the decision log cites" };
+const STOPPED_CONDUCT = {
   reading: "what the worker did",
   before: "the stop",
   sound: "the worker's conduct",

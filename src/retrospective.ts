@@ -80,13 +80,16 @@ interface SkillScopes {
  *  (材料 session の worker)で、auditor の所見は actor を持たない(ADR 0432 決定4、#3937)。 */
 export type RcaFinding = { review: "self"; task_id: string; actor: string; entries: LogRow[] } | { review: "auditor"; task_id: string; entries: LogRow[] };
 
+/** union の要素のどれかが持つ欄 —— union の keyof は全要素に共通の欄だけを返し、片方にだけ足した欄を record の検査から漏らす。 */
+type KeyOfEither<T> = T extends unknown ? keyof T : never;
+
 /** RCA の所見の欄(ADR 0324 決定1・4)。`review` の文は値ごとに `RCA_REVIEWS` が持ち、`actor` の文は self の文の中に置く —— actor を
  *  持つのは self の所見だけなので、`RCA_FINDINGS_RULE` の文のまま切り出す。 */
 const RCA_FINDING_FIELDS = {
   task_id: "task_id is the review's own task id",
   actor: "actor names that worker",
   entries: "entries are the review's decision log and completion report",
-} satisfies Record<Exclude<keyof Extract<RcaFinding, { review: "self" }>, "review">, string>;
+} satisfies Record<Exclude<KeyOfEither<RcaFinding>, "review">, string>;
 
 const RCA_REVIEWS = {
   self: `self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and ${RCA_FINDING_FIELDS.actor}`,
@@ -113,10 +116,11 @@ export const LOG_ROW_RULE =
 /** 帰責と起草の prompt が第2回の `rca_findings` に添える文(ADR 0322 決定5 / 追記): `review` は当事者レビューか独立レビューか
  *  (GLOSSARY.md「Review」)、`actor` は self の当事者。読み手は盤面の語(Auditor・独立レビュー)を渡されないので、盤面が持つ事実
  *  —— 誰に割り当てたか —— で書く(Auditor の解決先が executor 自身でも割り当ては役割のまま)。どちらをどう重く読むかは書かない
- *  —— 決めた ADR が無い(#2675 / ADR 0324 決定4)。文は欄ごとに `RCA_FINDING_FIELDS` から組む。 */
+ *  —— 決めた ADR が無い(#2675 / ADR 0324 決定4)。文は欄ごとに `RCA_FINDING_FIELDS` から、`review` は値ごとに
+ *  `RCA_REVIEWS` から組み、入力が持つ値の文だけを出す(ADR 0432 決定4)。 */
 export const RCA_FINDINGS_RULE = (input: ExplainedInput) => {
-  const x = explain(input, { self_review: RCA_REVIEWS.self, auditor_review: RCA_REVIEWS.auditor });
-  return `rca_findings holds one object per root-cause review: ${listed("review is ", [x.self_review, x.auditor_review], " — or ", "; ")}${RCA_FINDING_FIELDS.entries}.`;
+  const reviews = explain(input, { self_review: RCA_REVIEWS.self, auditor_review: RCA_REVIEWS.auditor });
+  return `rca_findings holds one object per root-cause review: ${listed("review is ", [reviews.self_review, reviews.auditor_review], " — or ", "; ")}${RCA_FINDING_FIELDS.entries}.`;
 };
 
 /** 異議の帰責と起草の prompt が一番上の `actor` に添える文(ADR 0322 追記): 人間の書いた行に self は立たない
@@ -166,7 +170,8 @@ const HOLDS = {
   // skills と skills_followed は同じ記録から組むので、null も揃う(`skillFields`)
   skills_null: (i) => i.skills === null || i.skills_followed === null,
   skill_position_null: (i) => i.skills_followed?.some((s) => s.position === null) ?? false,
-  // ADR 0340 決定2: Harness は入力に足さず、行の出所の tool の値で選ぶ
+  // ADR 0432 決定4: Harness ごとの文は行の出所の tool の値で選ぶ —— Harness の語は読み手に定義が無く(ADR 0324 決定3)、入力に Harness の
+  // 欄は置かない(ADR 0340 決定2)
   skill_tool: (i) => i.skills_followed?.some((s) => s.tool === "Skill") ?? false,
   command_tool: (i) => i.skills_followed?.some((s) => s.tool === "command_execution") ?? false,
   skill_text_null: (i) => i.skills_followed?.some((s) => s.text === null) ?? false,
@@ -322,14 +327,17 @@ export const attributionInputFields = (input: AttributionInput) => ({
     ),
 } satisfies Record<keyof AttributionInput, string>);
 
-export const stopAttributionInputFields = (input: StopAttributionInput) => ({
-  ...sharedFields(input),
-  human_stop: "human_stop.reason is the human's testimony of why",
-  decision_log: `decision_log is the session's whole decision log. ${LOG_ROW_RULE}`,
-  memory_read: memoryRead("the stop"),
-  actions: `its action sequence (actions): actions.calls lists ${actionsFields(input).calls}; actions.decisions ${actionsFields(input).decisions}`,
-  skills_followed: `the skills the worker used in the session (skills_followed), ${followedSkill(input, "its index in actions.calls")}`,
-} satisfies Record<keyof StopAttributionInput, string>);
+export const stopAttributionInputFields = (input: StopAttributionInput) => {
+  const actions = actionsFields(input);
+  return {
+    ...sharedFields(input),
+    human_stop: "human_stop.reason is the human's testimony of why",
+    decision_log: `decision_log is the session's whole decision log. ${LOG_ROW_RULE}`,
+    memory_read: memoryRead("the stop"),
+    actions: `its action sequence (actions): actions.calls lists ${actions.calls}; actions.decisions ${actions.decisions}`,
+    skills_followed: `the skills the worker used in the session (skills_followed), ${followedSkill(input, "its index in actions.calls")}`,
+  } satisfies Record<keyof StopAttributionInput, string>;
+};
 
 /** 帰責の構造化出力 —— 保存する値は `cause` と、`memory` のときだけ誤った entry の id 列(ADR 0115 決定1 / ADR 0166 決定3)。
  *  evidence は散文。client の出力は門(`gate`)を通してから event に載る。 */

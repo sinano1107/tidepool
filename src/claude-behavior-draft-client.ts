@@ -27,19 +27,19 @@ const spawnTextFields = (
   input: BehaviorDraftInput | StopBehaviorDraftInput,
   f: Pick<ReturnType<typeof behaviorDraftInputFields>, "agent_definition" | "board_text" | "task" | "skills" | "skills_followed">,
 ) => {
-  const x = explain(input, {
+  const when = explain(input, {
     agent_definition_null: " (null when not recorded)",
     task_null: "; null when not recorded",
     skills_null: " (both null when not recorded)",
   });
-  return `${f.agent_definition}${x.agent_definition_null}, ${f.board_text}, task (${f.task}${x.task_null}), ${f.skills_followed} and ${f.skills}${x.skills_null}`;
+  return `${f.agent_definition}${when.agent_definition_null}, ${f.board_text}, task (${f.task}${when.task_null}), ${f.skills_followed} and ${f.skills}${when.skills_null}`;
 };
 
 /** The question the board asks once an objection's cause says an agent should
  *  learn from it (ADR 0120 決定1(b)(c)): word one standing rule a human can approve. */
 function buildPrompt(input: BehaviorDraftInput): string {
   const f = behaviorDraftInputFields(input);
-  const x = explain(input, {
+  const when = explain(input, {
     written: ` ${f.written}`,
     rca_findings: ` When the input carries rca_findings, the task's root-cause reviews have settled: draft from what they found. ${f.rca_findings}`,
     human_stop: ` ${f.human_stop}`,
@@ -49,8 +49,8 @@ function buildPrompt(input: BehaviorDraftInput): string {
     "decision log and left steering comments; the objection's cause says an agent should behave " +
     "differently from now on. Draft ONE behavior rule — a standing instruction a human will approve " +
     `later — from ${f.entry}, ${f.steering}, ${f.memory_read}, ${spawnTextFields(input, f)}, and ` +
-    `decision_log. ${f.entry_id}${x.written} ${f.decision_log}${x.rca_findings} ${f.actor} ${responseFields(input, "the worker who wrote the entry", f.index)}` +
-    `${x.human_stop}\n\n` +
+    `decision_log. ${f.entry_id}${when.written} ${f.decision_log}${when.rca_findings} ${f.actor} ${responseFields(input, "the worker who wrote the entry", f.index)}` +
+    `${when.human_stop}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }
@@ -59,17 +59,17 @@ function buildPrompt(input: BehaviorDraftInput): string {
  *  the same one rule, drafted from the human's testimony weighed against what the session did. */
 function buildStopPrompt(input: StopBehaviorDraftInput): string {
   const f = stopBehaviorDraftInputFields(input);
-  const x = explain(input, {
+  const when = explain(input, {
     actions_null: "; actions is null when the sequence could not be read",
     rca_findings: " When the input carries rca_findings, the root-cause reviews of the stop have settled: draft from what they found.",
   });
-  const findings = explain(input, { rca_findings: ` ${f.rca_findings}` });
+  const rcaFindingsField = explain(input, { rca_findings: ` ${f.rca_findings}` }).rca_findings;
   return (
     `You draft agent memory for a work-tracking board. A human stopped a running worker session; ${f.human_stop}, ` +
     "and the stop's attribution says an agent should behave differently from now on. Draft ONE " +
     "behavior rule — a standing instruction a human will approve later — from that testimony weighed against what the worker " +
-    `actually did: decision_log, ${f.memory_read}, ${spawnTextFields(input, f)}, and ${f.actions}${x.actions_null}.${x.rca_findings} ` +
-    `${f.decision_log}${findings.rca_findings} ${responseFields(input, "the worker who ran the session", f.index)}\n\n` +
+    `actually did: decision_log, ${f.memory_read}, ${spawnTextFields(input, f)}, and ${f.actions}${when.actions_null}.${when.rca_findings} ` +
+    `${f.decision_log}${rcaFindingsField} ${responseFields(input, "the worker who ran the session", f.index)}\n\n` +
     `Input:\n${JSON.stringify(input, null, 2)}`
   );
 }

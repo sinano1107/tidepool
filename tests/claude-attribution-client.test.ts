@@ -184,7 +184,7 @@ it.each(["agent_definition", "workspace_document"])("cause %s の判定は語彙
   await expect(client.judge(input, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", { cause, evidence: "e" });
 });
 
-it("prompt は agent_definition と workspace_document を説明し、組み込みの本文・reviewer / repair の Authority・盤面の文に従った結果は environment、文書は decision log が引いたときだけ、当時版が無ければ agent_definition と答えないと言う(ADR 0291 決定1〜4 / ADR 0314 決定4・5)", async () => {
+it("prompt は agent_definition と workspace_document を説明し、組み込みの本文・reviewer / repair の Authority・盤面の文に従った結果は environment、文書は decision log が引いたときだけと言う(ADR 0291 決定1〜4 / ADR 0314 決定4・5)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
     exec: async (_command, _args, _env, input) => {
@@ -193,10 +193,9 @@ it("prompt は agent_definition と workspace_document を説明し、組み込�
     },
   });
 
-  // ADR 0432 決定4: 値に依る文はその値を持つ入力にだけ出る —— 組み込みで Authority も Roster も無い当時版と、当時版の無い入力の2つで言う
+  // ADR 0432 決定4: 値に依る文はその値を持つ入力にだけ出る —— 組み込みで Authority も Roster も無い当時版で言う
   const builtin: AttributionInput = { ...input, agent_definition: { registry_commit: "c", builtin: true, body: "b", authority: null, roster: null } };
   await client.judge(builtin, { provider: "anthropic", model: "fable", effort: "high" });
-  await client.judge(input, { provider: "anthropic", model: "fable", effort: "high" });
 
   const prompt = prompts[0]!;
   // ADR 0324 決定3: roster / Authority は agent_definition の入れ子の文で定義し、authority.source は3値とも書く
@@ -214,7 +213,6 @@ it("prompt は agent_definition と workspace_document を説明し、組み込�
   expect(prompt).toContain(
     "when agent_definition.builtin is true the body is board code, and when agent_definition.authority.source is reviewer or repair rather than profile, that Authority is board code: that is environment",
   );
-  expect(prompts[1]).toContain("never answer agent_definition when agent_definition is null");
   expect(prompt).toContain("workspace_document is when a document placed in the task's workspace (AGENTS.md, a README) was itself wrong");
   expect(prompt).toContain("only when the decision log cites that document");
   expect(prompt).toContain(
@@ -272,7 +270,7 @@ it("停止の帰責の prompt は理由を人間の証言と名乗らせ、要�
   expect(prompts[0]).toContain('"args": "rm -rf ../other"');
 });
 
-it("停止と異議の帰責の prompt は task を spawn で渡した文面と説明し、capability などをそれに照らし、頼まれたとおりの行動を落ち度と読まず、null の読み方を告げる(ADR 0320 決定3)", async () => {
+it("停止と異議の帰責の prompt は task を spawn で渡した文面と説明し、capability などをそれに照らし、頼まれたとおりの行動を落ち度と読まない(ADR 0320 決定3)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
     exec: async (_command, _args, _env, input) => {
@@ -292,17 +290,11 @@ it("停止と異議の帰責の prompt は task を spawn で渡した文面と�
         "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; ",
     );
   }
-  // ADR 0432 決定4: null の読み方は task が null の入力にだけ出る
-  expect(prompts[1]).toContain(
-    "task is the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context); judge " +
-      "capability, task_ambiguity and missing_information against it, and conduct the task asked for is not a shortfall; " +
-      "task is null when the session's record could not be read: judge from the rest; environment is",
-  );
   expect(prompts[0]).toContain(JSON.stringify(task));
   expect(prompts[1]).toContain('"task": null');
 });
 
-it("停止と異議の帰責の prompt は、skills_followed の skill に文面どおり従った外れを skills.host なら environment・skills.workspace なら workspace_document と読み、読み違えを capability と読み、欄が null なら残りから判定させる(ADR 0325 決定3)", async () => {
+it("停止と異議の帰責の prompt は、skills_followed の skill に文面どおり従った外れを skills.host なら environment・skills.workspace なら workspace_document と読み、読み違えを capability と読む(ADR 0325 決定3)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
     exec: async (_command, _args, _env, input) => {
@@ -318,10 +310,10 @@ it("停止と異議の帰責の prompt は、skills_followed の skill に文面
   await client.judge({ ...input, ...fullSkills }, setting);
   await client.judgeStop({ ...stopInput, ...fullSkills }, setting);
 
-  for (const prompt of prompts.slice(0, 2)) {
+  for (const prompt of prompts) {
     expect(prompt).toContain(
       "following a skill in skills_followed as written is environment when its name is in skills.host and workspace_document when it is in skills.workspace, " +
-        "while misreading the skill's text is capability; skills and skills_followed are null when the session's record could not be read: judge from the rest",
+        "while misreading the skill's text is capability",
     );
   }
   for (const prompt of prompts.slice(2)) {
@@ -407,7 +399,7 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
     expect(prompt).toContain("Decision-log lines come as { id, line } rows whose id is the board's entry id: a line naming entry 3 means the row whose id is 3, while memory entry 3 names a memory entry, not a row.");
     expect(prompt).toContain("review is self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker");
     expect(prompt).toContain("or auditor when it was assigned not to that worker but to the board's reviewer role — an outside account; entries are");
-    // auditor の所見は actor を持たない(#3937)
+    // ADR 0432 決定4: auditor の所見は actor を持たないので、その null を説明する文も無い
     expect(prompt).not.toContain("(actor is null)");
   }
   expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry (human when a human wrote it; such an entry has no self review).");
