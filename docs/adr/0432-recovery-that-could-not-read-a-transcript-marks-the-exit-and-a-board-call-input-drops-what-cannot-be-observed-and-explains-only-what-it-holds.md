@@ -36,6 +36,7 @@ session を「欠測のまま閉じる」(ADR 0316 決定2)が、`model_swaps` /
 ## 帰結
 
 - ADR 0316 決定2・ADR 0317 決定5・6・ADR 0215 決定4・ADR 0083(Codex の行動列は null)に Status 追記。
+- ADR 0322 追記(auditor の所見の `actor` は null)に Status 追記 —— 決定4 で auditor の所見は actor を持たない(#3937)。
 - 印を書いた後で transcript が読めるようになっても(権限を直した受理の閉じ直しで投影される)、`worker_exited` は append-only で書き直さない。
   judge は観測なし、学習器は除外のままで、どちらも安全な側に倒れる。
 - 振り返りの4本の prompt への適用は #3937。洗い出しで出た別の欠陥は #3934(落ちた位置によっては走っていない session に exit が書かれる)・

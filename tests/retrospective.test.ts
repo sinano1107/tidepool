@@ -64,8 +64,8 @@ const RCA_OUTCOME = `completion report: ${FULL_HANDOFF.outcome}`;
 const noAct = (entry: number, rootCause = RCA_ROOT_CAUSE) => `no_act: entries ${entry} — ${rootCause}`;
 /** 判事の入力の行(ADR 0322 決定5): 文を釘付けし、id は行の形だけを見る。 */
 const rows = (...lines: string[]) => lines.map((line) => ({ id: expect.any(Number), line }));
-/** 第2回の rca_findings の RCA 子1つ(self は assignee の actor を持つ)。 */
-const finding = (review: "self" | "auditor", ...lines: string[]) => ({ review, task_id: expect.any(String), actor: review === "self" ? expect.any(String) : null, entries: rows(...lines) });
+/** 第2回の rca_findings の RCA 子1つ(self だけが assignee の actor を持つ)。 */
+const finding = (review: "self" | "auditor", ...lines: string[]) => ({ review, task_id: expect.any(String), ...(review === "self" && { actor: expect.any(String) }), entries: rows(...lines) });
 
 async function objectedWork(t: Tidepool, title: string, lines: string[]) {
   const task = await registerWork(t, title);
@@ -1805,7 +1805,7 @@ it("盤面全体で起草した candidate が一木の門に当たると、例�
 
 // 異議群を覆う RCA 子(ADR 0171 / issue #1124)—— ドメイン層
 
-it("2人の actor の行が同じ session で異議されると、第2回の rca_findings は RCA ごとに1要素で、self は RCA の assignee を actor に、auditor は null を持つ(ADR 0322 決定5 / 追記)", async () => {
+it("2人の actor の行が同じ session で異議されると、第2回の rca_findings は RCA ごとに1要素で、self は RCA の assignee を actor に持ち、auditor は actor を持たない(ADR 0322 決定5 / 追記、#3937)", async () => {
   const db = openDb(":memory:");
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -1832,7 +1832,7 @@ it("2人の actor の行が同じ session で異議されると、第2回の rca
         "deckhand",
         [
           { review: "self", task_id: deckhandsRca!.task_id, actor: "deckhand", entries: deckhandsRca!.rows },
-          { review: "auditor", task_id: auditor!.task_id, actor: null, entries: auditor!.rows },
+          { review: "auditor", task_id: auditor!.task_id, entries: auditor!.rows },
         ],
       ],
       [
@@ -1840,11 +1840,13 @@ it("2人の actor の行が同じ session で異議されると、第2回の rca
         "bosun",
         [
           { review: "self", task_id: bosunsRca!.task_id, actor: "bosun", entries: bosunsRca!.rows },
-          { review: "auditor", task_id: auditor!.task_id, actor: null, entries: auditor!.rows },
+          { review: "auditor", task_id: auditor!.task_id, entries: auditor!.rows },
         ],
       ],
     ]);
     expect(client.calls[0]!.input.rca_findings![0]!.entries.map((e) => e.line)).toEqual([noAct(deckhands, "finding from deckhand"), RCA_OUTCOME]);
+    // toEqual は undefined の欄を無視するので、欄そのものが無いことを別に言う
+    expect(client.calls[0]!.input.rca_findings![1]).not.toHaveProperty("actor");
   } finally {
     db.close();
   }
