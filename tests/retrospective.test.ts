@@ -763,6 +763,7 @@ it("盤面の行に以前の RCA 子や帰責があっても第2回と起草の�
 
   expect(client.calls.map(({ input }) => input.entry_id)).toEqual([]);
   expect(drafter.calls.map(({ input }) => input.entry_id)).toEqual([]);
+  expect(listEvents(db, task.id).filter((e) => e.kind === "objection_attribution_failed" || e.kind === "memory_draft_failed")).toEqual([]);
 });
 
 it("着地の根への告知は worker が走行中でも流し読みに spawn が付かず、異議は修理子だけを立てる(ADR 0437)", async () => {

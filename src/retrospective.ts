@@ -124,6 +124,9 @@ export const RCA_FINDINGS_RULE = (input: ExplainedInput) => {
   return `rca_findings holds one object per root-cause review: ${listed("review is ", [reviews.self_review, reviews.auditor_review], " — or ", "; ")}${RCA_FINDING_FIELDS.entries}.`;
 };
 
+/** ADR 0324 決定1: 欄の説明の名前は引用のため残す。 */
+const OBJECTION_ACTOR_RULE = "The top-level actor is who wrote the objected entry.";
+
 /** 停止の帰責の Board call に渡す入力(ADR 0310 決定2): 異議の入力の兄弟で、entry と steering を持たない。`human_stop` は人間の証言
  *  (history と同じ読み口)、`decision_log` は止められた session の窓の判断ログ全体(切れ目無し)、`memory_read` / `agent_definition` / `board_text` / `task` は
  *  異議と同じ数え方(停止より前の pull)。`actions` は Episode の行動列と判断の行の位置の印で、Episode が無い・読めない session は null。
@@ -305,7 +308,7 @@ export const attributionInputFields = (input: AttributionInput) => ({
   ...sharedFields(input),
   entry_id: "entry_id is the objected entry's id, the same as entry.id.",
   entry: "the objected entry (entry)",
-  actor: "The top-level actor is who wrote the objected entry.",
+  actor: OBJECTION_ACTOR_RULE,
   steering: "the steering comments the human left on it (steering)",
   decision_log: `decision_log is the task's decision log as it stood at the time. ${LOG_ROW_RULE}`,
   memory_read: memoryRead("the decision"),
