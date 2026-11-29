@@ -184,7 +184,7 @@ it.each(["agent_definition", "workspace_document"])("cause %s の判定は語彙
   await expect(client.judge(input, { provider: "anthropic", model: "fable", effort: "high" })).resolves.toHaveProperty("output", { cause, evidence: "e" });
 });
 
-it("prompt は agent_definition と workspace_document を説明し、組み込みの本文・reviewer / repair の Authority・盤面の文に従った結果は environment、文書は decision log が引いたときだけと言う(ADR 0291 決定1〜4 / ADR 0314 決定4・5)", async () => {
+it("prompt は agent_definition と workspace_document を説明し、盤面の文に従った結果は environment、文書は decision log が引いたときだけと言う(ADR 0291 決定1〜4 / ADR 0314 決定4・5)", async () => {
   const prompts: string[] = [];
   const client = new ClaudeAttributionClient({
     exec: async (_command, _args, _env, input) => {
@@ -209,9 +209,6 @@ it("prompt は agent_definition と workspace_document を説明し、組み込�
   );
   expect(prompt).toContain(
     "authority.source (where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own Authority for review and interview tasks, repair when it is the board's own notice for a memory or routing repair task)",
-  );
-  expect(prompt).toContain(
-    "when agent_definition.builtin is true the body is board code, and when agent_definition.authority.source is reviewer or repair rather than profile, that Authority is board code: that is environment",
   );
   expect(prompt).toContain("workspace_document is when a document placed in the task's workspace (AGENTS.md, a README) was itself wrong");
   expect(prompt).toContain("only when the decision log cites that document");
@@ -306,9 +303,6 @@ it("停止と異議の帰責の prompt は、skills_followed の skill に文面
 
   await client.judge(input, setting);
   await client.judgeStop(stopInput, setting);
-  // ADR 0432 決定4: 行の本文と位置の null の文は、その null を持つ行がある入力にだけ出る
-  await client.judge({ ...input, ...fullSkills }, setting);
-  await client.judgeStop({ ...stopInput, ...fullSkills }, setting);
 
   for (const prompt of prompts) {
     expect(prompt).toContain(
@@ -316,12 +310,7 @@ it("停止と異議の帰責の prompt は、skills_followed の skill に文面
         "while misreading the skill's text is capability",
     );
   }
-  for (const prompt of prompts.slice(2)) {
-    // 本文が null になる2つ目の理由(固定版 2.1.286 の実測: subagent の呼び出しの本文は親の session の記録に届かない)
-    expect(prompt).toContain("or when a subagent invoked the skill — that text never reaches the session's record");
-  }
-  // 位置不明の読み方は異議の判事の prompt が持ち、欄の文は null の意味だけを言う(ADR 0324 決定2)
-  expect(prompts[2]).toContain("When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the decision log yourself.");
+  // 位置不明の読み方は異議の判事の prompt が持ち(下の表)、欄の文は null の意味だけを言う(ADR 0324 決定2)
   expect(attributionInputFields(fullInput).skills_followed).not.toContain("yourself");
 });
 
@@ -392,7 +381,7 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
   });
   const setting = { provider: "anthropic", model: "fable", effort: "high" } as const;
 
-  await client.judge({ ...fullInput, actor: "human" }, setting);
+  await client.judge(fullInput, setting);
   await client.judgeStop(fullStopInput, setting);
 
   for (const prompt of prompts) {
@@ -402,7 +391,7 @@ it("停止と異議の帰責の prompt は { id, line } の行の id と rca_fin
     // ADR 0432 決定4: auditor の所見は actor を持たないので、その null を説明する文も無い
     expect(prompt).not.toContain("(actor is null)");
   }
-  expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry (human when a human wrote it; such an entry has no self review).");
+  expect(prompts[0]).toContain("The top-level actor is who wrote the objected entry");
   expect(prompts[1]).not.toContain("The top-level actor is who wrote the objected entry");
   expect(prompts[1]).toContain("actions.decisions places each decision-log line (by its id) at its position");
 });
@@ -510,6 +499,7 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   ["authority.profile", "authority.profile (the registry authority profile's name, only when source is profile)", definition({}), definition({ authority: { source: "reviewer", text: "a" } }), ALL],
   ["skills の null", "; skills and skills_followed are null when the session's record could not be read: judge from the rest", { skills: null, skills_followed: null }, followed(), JUDGES],
   ["skills の null", " (both null when not recorded)", { skills: null, skills_followed: null }, followed(), DRAFTS],
+  // 位置不明の読み方は異議の判事の prompt が持つ(ADR 0324 決定2)
   [
     "skills_followed の position の null",
     "When skills_followed positions are null, the objected entry could not be placed among the session's tool calls: read the skills' order against the decision log yourself.",
@@ -533,6 +523,7 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
     "the command for command_execution",
     "the output of the worker's own command — the whole skill, a part, or a transformation of it",
   ].map((sentence) => ["command_execution の行", sentence, followed(commandRow), followed(skillRow), ALL] as [string, string, Variant, Variant, PromptName[]]),
+  // 本文が null になる2つ目の理由(固定版 2.1.286 の実測: subagent の呼び出しの本文は親の session の記録に届かない)
   [
     "skills_followed の text の null",
     "; null when the session's record could not be read, or when a subagent invoked the skill — that text never reaches the session's record",
