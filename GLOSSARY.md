@@ -257,7 +257,7 @@ _Avoid_: GitHub wrapper(上流の MCP を代理する、退けた形の語)
 
 ## 外向きの上限(Outward ceiling)
 
-authority profile の必須の欄で、agent が盤面の外へ及ぼしてよい tool の分類 `read` / `external_write` / `workspace_or_host_write` のどこまでかを言う(2026-11-29 の grilling、issue #4045 / ADR 0450)。agent 定義が書くのはやりたいこと(代理 MCP の tool・GitHub の verb)で、外向きの上限はできることであり、上限が勝つ。役も同じ欄に上限を掛け、効く値はその交わり —— review は全部、Interview の root と受験者・記憶と routing の修理子は空、組み込み agent も空。
+authority profile の必須の欄で、agent が盤面の外へ及ぼしてよい tool の分類 `read` / `external_write` / `workspace_or_host_write` のどこまでかを言う(2026-11-29 の grilling、issue #4045 / ADR 0450)。agent 定義が書くのはやりたいこと(代理 MCP の tool・GitHub の verb)で、外向きの上限はできることであり、上限が勝つ。役も上限を掛け、効く値はその交わり —— GitHub の verb では review が `external_write` まで、Interview の root と受験者・記憶と routing の修理子・組み込み agent は空。代理 MCP の役の上限は人間が盤面設定で決め、既定は review が `external_write`、Interview と修理子が `read`。
 
 _Avoid_: 権限(authority profile 全体を指す語)
 
