@@ -18,7 +18,7 @@ import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { closeTriageSessionOnly, commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import {
   BOARD_CALL_USAGE,
@@ -58,6 +58,7 @@ import {
   nextPoll,
   object,
   objectedForDraft,
+  pickedInterviewRoot,
   propose,
   QUIET_EXIT,
   questions,
@@ -818,7 +819,7 @@ async function draftable(
       : registerTask(db, work, now, ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, DRAFT_WORKER, now)!;
   // pickup が書く記録(ADR 0399 決定1)
-  recordDeclaredRepo(db, task.id, declared("charts"));
+  stampTaskRecord(db, task.id, declared("charts"));
   // 配分評価は worker session に付く —— その盤面だけ session を置く
   if (opts.allocationClient) appendEvent(db, { taskId: task.id, actorId: DRAFT_WORKER, origin: "board", at: now, payload: WORKER_SPAWNED });
   const entry = logDecision(db, task, "skipped the fixtures", DRAFT_WORKER, now, "worker");
@@ -1160,6 +1161,32 @@ it("配分評価が撃って3回失敗すると、打ち切りの一覧に起草
     },
   ]);
 });
+
+it(
+  "Interview の root の行への preference の異議は、pickup が root に書いた実環境の宣言の記録で、実環境の workspace に起草する(ADR 0435 決定1)",
+  async () => {
+    const db = openDb(":memory:");
+    onTestFinished(() => {
+      db.close();
+    });
+    const { workspace, root } = await pickedInterviewRoot(db, "charts", at);
+    const entry = logDecision(db, getTask(db, root.id)!, "measured the parser on two targets", "interviewer", at, "worker");
+    const session = startTriage(db, at);
+    raiseObjection(db, entry, "measure three targets", at);
+    const attributionClient = new FakeAttributionClient();
+    attributionClient.scriptJudgment(entry, PREFERENCE);
+    const behaviorDraftClient = new FakeBehaviorDraftClient();
+    behaviorDraftClient.scriptDraft(entry, KEEP_FIXTURES);
+    const deps = { ...noRetrospectiveCalls, attributionClient, behaviorDraftClient, workspace };
+
+    commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+    refireRetrospectiveCalls(db, deps, () => at);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(listMemoryEntries(db, { kind: "behavior" })).toEqual([expect.objectContaining({ state: "candidate", scope: "charts" })]);
+  },
+  GIT_FIXTURE_TEST_TIMEOUT,
+);
 
 it("起草の失敗から1時間未満の pickup 契機では撃たない", async () => {
   const s = await draftable({ initial: PREFERENCE });
@@ -1698,7 +1725,7 @@ function memoryBoard(declaration: Declaration = declared("charts")) {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が盤面の今の宣言と一致する task からだけ(ADR 0435 決定1)
-  recordDeclaredRepo(db, task.id, declaration);
+  stampTaskRecord(db, task.id, declaration);
   const reader = { taskId: task.id, scope: null, agent: "deckhand" };
   const spawn = () =>
     appendEvent(db, {
@@ -2175,7 +2202,7 @@ it.each([
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const task = pickupTask(db, registered, "deckhand", at)!;
-    recordDeclaredRepo(db, task.id, declared("charts"));
+    stampTaskRecord(db, task.id, declared("charts"));
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const session = startTriage(db, at);
     const objection = raiseObjection(db, entry, "keep the fixtures", at);
@@ -2229,7 +2256,7 @@ it.each([
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const task = pickupTask(db, registered, "deckhand", at)!;
-    recordDeclaredRepo(db, task.id, declared("charts"));
+    stampTaskRecord(db, task.id, declared("charts"));
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const session = startTriage(db, at);
     raiseObjection(db, entry, "keep the fixtures", at);

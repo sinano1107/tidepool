@@ -12,7 +12,7 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { type Tier, tierIdOf } from "../src/tier.js";
-import { recordDeclaredRepo, recordTaskCheckoutTip, releaseWorkspace, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { bundledObjection, executionSetting, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, settleReview, tempDirSync, WORKER_SPAWNED } from "./harness.js";
@@ -615,7 +615,7 @@ it("列が空の修理子の段の中の選択は、最も近い固定済みの�
   const b = scheduledBoard({ candidates: () => [opus, sol], workspace: await makeWorkspace("reef") });
   const parent = pickupTask(b.db, registerTask(b.db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c", workspace: "reef" }, b.clock.now(), ...HUMAN_WEBUI), WORKER, b.clock.now())!;
   // pickup が書く記録(ADR 0399 決定1)—— 学習器の workspace 段は記録が今の宣言と一致する session だけを数える(ADR 0435 決定1)
-  recordDeclaredRepo(b.db, parent.id, b.workspace!);
+  stampTaskRecord(b.db, parent.id, b.workspace!);
   recordSpawn(b, parent.id, { ...cellOf(opus), tier_id: opus.tier_id });
   accept(b, parent.id);
   const repair = registerTask(b.db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: parent.id }, b.clock.now(), ...HUMAN_WEBUI);

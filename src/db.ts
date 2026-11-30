@@ -200,7 +200,8 @@ function initializeDb(db: Db): void {
       -- SQL NULL is no record (a disagreement), JSON null a purely-local record, a JSON string the repo as compared (ADR 0378 決定4).
       declared_repo       TEXT,
       -- ADR 0435 決定2: with a purely-local declared_repo (JSON null), the protected-branch commit the task stood on when it was recorded;
-      -- NULL otherwise, or when git could not answer (which matches nothing).
+      -- NULL otherwise, or when git could not answer (which matches nothing). It stays when recordPublishedDeclaredRepo later replaces
+      -- the purely-local record with the published repo —— the repo is compared from then on.
       declared_commit     TEXT,
       -- ADR 0399 決定1: the head repo this root first pushed task/<id> to (or found its PR on), as compared (ADR 0378 決定4), written once after that push.
       -- NULL is no record —— a disagreement only for a root with a recorded PR under a declared repo (決定3, Status 追記).

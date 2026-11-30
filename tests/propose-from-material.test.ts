@@ -9,7 +9,7 @@ import { listMemoryEntries } from "../src/memory.js";
 import { proposeFromMaterial } from "../src/retrospective.js";
 import { derivedWorkspace, fillEmptyWorkspace, listChildren, logDecision, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { DECLARING_BOARD, declared } from "./declared.js";
 import { bundledObjection, decomposedChild, markPickedUp } from "./harness.js";
 
@@ -32,8 +32,6 @@ const objected = (db: Db, parent: Task, cause: Cause, worker = "deckhand"): numb
   const workspace = derivedWorkspace(db, parent);
   if (workspace !== null) fillEmptyWorkspace(db, parent.id, workspace);
   markPickedUp(db, parent.id, at);
-  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が今の宣言と一致する task からだけ(ADR 0435 決定1)
-  if (workspace !== null) recordDeclaredRepo(db, parent.id, declared(workspace));
   const entry = logDecision(db, parent, `decided as ${cause}`, worker, at, "worker");
   attribute(db, parent.id, entry, cause);
   return entry;
@@ -131,7 +129,7 @@ it("RCA の起草は親の workspace の今の宣言(registry が引く値)で�
   const db = openDb(":memory:");
   const mixed = task(db, "work", "mixed", "tako");
   const current = { name: "charts", path: "/workspaces/charts", repo: "sinano/charts-next" };
-  recordDeclaredRepo(db, mixed.id, current);
+  stampTaskRecord(db, mixed.id, current);
   const entry = objected(db, mixed, "capability");
   const self = registerTask(db, { type: "review", title: "rca (self): mixed", purpose: "p", completion_criteria: "c", parent_id: mixed.id, opened_on_event_ids: material(db, mixed.id) }, at, HUMAN_ACTOR_ID, "webui").id;
 
@@ -246,7 +244,7 @@ it("人間の分解の子の task_ambiguity は、文面の書き手が人間な
 it("RCA reviewer は自分の RCA が覆う異議群の判定から起草する —— 後の session が同じ entry を異議して未帰責でも前の判定から起草し、後の異議群にしか無い entry は材料にないとして拒む(ADR 0171 決定3)", () => {
   const db = openDb(":memory:");
   const parent = task(db, "work", "reobjected");
-  recordDeclaredRepo(db, parent.id, declared("charts"));
+  stampTaskRecord(db, parent.id, declared("charts"));
   const x = logDecision(db, parent, "picked X", "deckhand", at, "worker");
   const y = logDecision(db, parent, "picked Y", "deckhand", at, "worker");
   startTriage(db, at);
@@ -278,7 +276,6 @@ it("premise_breached の宣言への異議エントリからも提案できる",
   const child = task(db, "work", "A", HUMAN_ACTOR_ID, parent.id);
   fillEmptyWorkspace(db, child.id, "charts");
   markPickedUp(db, child.id, at);
-  recordDeclaredRepo(db, child.id, declared("charts"));
   const entry = appendEvent(db, {
     taskId: child.id,
     actorId: "deckhand",

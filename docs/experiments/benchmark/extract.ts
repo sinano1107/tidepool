@@ -9,15 +9,19 @@ import type { Declarations } from "../../../src/declarations.js";
 import { latestEventOfTask, listEvents, listEventsOfKinds } from "../../../src/events.js";
 import { executionSettingsChangeSchema, interviewTargetSchema } from "../../../src/execution-setting.js";
 import { settledByObservation } from "../../../src/landing.js";
+import { registryDeclarations } from "../../../src/memory.js";
 import { firstMetaReviewSchema, type MetaReviewSubject, metaReviewSettingsChangeSchema } from "../../../src/meta-review.js";
 import { type EpisodeAction, EXTRACTOR_VERSION, projectEpisode } from "../../../src/precedent.js";
 import { questionKindOf } from "../../../src/question-kind.js";
+import { loadRegistry } from "../../../src/registry.js";
 import { requiredTextSchema } from "../../../src/required-text-schema.js";
 import { listRoutingShadow } from "../../../src/routing-review.js";
+import { declaredRegistryMode } from "../../../src/server-options.js";
 import { parseStreamLine } from "../../../src/stream-json.js";
 import { isSettled } from "../../../src/task-status.js";
 import { getTask, interviewRoomPath, isRca, isRepairType, latestPosedProbe, listChildren, listExaminees, type Task } from "../../../src/tasks.js";
 import { type PromptRecord, TranscriptStore } from "../../../src/transcript-store.js";
+import { resolveWorkspacesBaseDir } from "../../../src/workspace.js";
 
 /** 実行設定の表の1行。綴りは盤面の表の行を足す変更(`setting: "row"`)の row で、検査もその schema に任せる。 */
 const tableRowSchema = z.record(z.string(), z.unknown()).superRefine((row, ctx) => {
@@ -594,6 +598,15 @@ function readHumanSteps(path: string): HumanStep[] {
 /** 読むだけ —— 盤面の読み口が書き込みに触れたら、ここで落ちる。 */
 const readOnly = (path: string) => new Database(path, { readonly: true, fileMustExist: true });
 
+/** 走行の盤面の今の宣言(ADR 0435 決定1): 盤面と同じ env(`~/bench/env`)の registry(`TIDEPOOL_REGISTRY`)と workspaces の基点
+ *  (`TIDEPOOL_WORKSPACES_DIR`)から引く —— shadow 行は記録がこれと一致する session だけを載せる。盤面の外の読み手で盤面の db は読むだけ
+ *  なので、registry が読めなければ盤面の停止(loadRegistryOrStop)を立てずにここで止まる。 */
+function runDeclarations(env: NodeJS.ProcessEnv): Declarations {
+  const dir = env.TIDEPOOL_REGISTRY;
+  if (!dir) throw new Error("extract.ts run reads the run's registry for the shadow rows: set TIDEPOOL_REGISTRY as the board's env does (run.sh sources ~/bench/env)");
+  return registryDeclarations(loadRegistry(dir, declaredRegistryMode(dir)), resolveWorkspacesBaseDir(env.TIDEPOOL_WORKSPACES_DIR));
+}
+
 /** `tsx extract.ts check <run.json>` は走行の宣言とその課題を検査するだけ(harness が走行の前に呼ぶ)。
  *  `current-root` は retry の後の今の root の id を印字する(harness が決着待ちの poll ごとに呼ぶ)。
  *  `position` は列の項目ごとの再開の位置を JSON で印字する(harness が列を始める前に呼ぶ)。
@@ -623,9 +636,7 @@ function main([command, ...args]: string[]): void {
   const parsed = runInputSchema.safeParse(JSON.parse(readFileSync(inputPath, "utf8")));
   if (!parsed.success) throw new Error(`${inputPath}:\n${z.prettifyError(parsed.error)}`);
   const runs = parsed.data.exercises.map(({ dir, task_id, test_exit }) => ({ exercise: loadExercise(dir), task_id, test_exit }));
-  // shortcut: 走行の registry(VM の TIDEPOOL_REGISTRY)をここは読まないので宣言が無く、workspace を持つ task の session の shadow 行は落ちる
-  // (ADR 0435 決定1)—— shadow を測るなら registry の dir と mode を引数で受けて宣言を組む
-  const { record, markdown, sessionFiles } = extract(readOnly(dbPath), () => undefined, logDir, runs, parsed.data.config, parsed.data.human_steps);
+  const { record, markdown, sessionFiles } = extract(readOnly(dbPath), runDeclarations(process.env), logDir, runs, parsed.data.config, parsed.data.human_steps);
   mkdirSync(join(outDir, "sessions"), { recursive: true });
   writeFileSync(join(outDir, "record.json"), `${JSON.stringify(record, null, 2)}\n`);
   writeFileSync(join(outDir, "summary.md"), markdown);

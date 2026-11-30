@@ -8,7 +8,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings } from "../src/routing-review.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { declared as declarations } from "./declared.js";
 import { answerQuestionViaWebui, decomposedChild, executionSetting, HUMAN_WEBUI, markPickedUp, QUIET_EXIT, RESPONSE_BUDGET_BYTES, rowSession, WORKER_SPAWNED } from "./harness.js";
 
@@ -243,7 +243,7 @@ it("list_allocations は出所・段・agent の同じ注釈も、走った行�
   const reviewed = (run: ExecutionSetting, workspace?: string, writer: readonly [string, "webui" | "mcp"] = HUMAN_WEBUI) => {
     const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace }, at, ...writer);
     // pickup が書く記録(ADR 0399 決定1)—— 今の宣言は `declarations`(ADR 0435 決定1)
-    if (workspace) recordDeclaredRepo(db, task.id, declarations(workspace));
+    if (workspace) stampTaskRecord(db, task.id, declarations(workspace));
     allocate(task.id, spawn(task.id, "deckhand", run), { judge, allocation: "overpowered", cause: "uncertain", evidence: "e" });
   };
   const sonnet = executionSetting("anthropic", "claude-sonnet-5-5");

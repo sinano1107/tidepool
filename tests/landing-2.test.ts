@@ -27,7 +27,7 @@ import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import {
   quarantineWorkspace,
-  recordDeclaredRepo,
+  stampTaskRecord,
   workspaceProtectionReader,
 } from "../src/workspace.js";
 import { afterCiRead, awaitWindow, FakeGitHubClient, UNRESOLVABLE_AGENT, unusedLanding } from "./fakes.js";
@@ -639,7 +639,7 @@ it("PR も 出元 repo のタスクブランチも無い根を収束は「読め
   const work = landingWork(db, clock);
   const target = `task/${work.id}`;
   git(workspace.path, "checkout", "-b", target);
-  recordDeclaredRepo(db, work.id, workspace);
+  stampTaskRecord(db, work.id, workspace);
   commitWork(workspace.path, "feature.txt", "ready\n");
   git(workspace.path, "checkout", "main");
   finish(db, clock, work);
@@ -799,7 +799,7 @@ it("収束が出元 repo のタスクブランチを「無い」と読んだ後�
   const work = landingWork(db, clock);
   const target = `task/${work.id}`;
   git(workspace.path, "checkout", "-b", target);
-  recordDeclaredRepo(db, work.id, workspace);
+  stampTaskRecord(db, work.id, workspace);
   commitWork(workspace.path, "feature.txt", "ready\n");
   git(workspace.path, "checkout", "main");
   finish(db, clock, work);

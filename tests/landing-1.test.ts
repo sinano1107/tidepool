@@ -28,10 +28,10 @@ import { markTeardown } from "../src/teardown.js";
 import {
   boardRefWriter,
   quarantineWorkspace,
-  recordDeclaredRepo,
   recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
+  stampTaskRecord,
   UnknownWorkspaceError,
   writeBoardRefs,
 } from "../src/workspace.js";
@@ -300,7 +300,7 @@ it("保護ブランチへ運ぶ内容が無い work はその事実を返して�
     ...HUMAN_WEBUI,
   );
   git(workspace.path, "branch", `task/${task.id}`);
-  recordDeclaredRepo(db, task.id, workspace);
+  stampTaskRecord(db, task.id, workspace);
   finish(db, clock, task);
   registerPrPromotionFailureQuestion(db, task, "first failed attempt", clock.now());
   registerPrPromotionFailureQuestion(db, task, "second failed attempt", clock.now());
@@ -332,7 +332,7 @@ async function purelyLocalRoot(name: string, pr?: number) {
   const { db, clock } = await openBoard();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: null });
   const task = registerTask(db, { type: "work", title: "inspect", purpose: "inspect the current state", completion_criteria: "the result is reported" }, clock.now(), ...HUMAN_WEBUI);
-  recordDeclaredRepo(db, task.id, workspace);
+  stampTaskRecord(db, task.id, workspace);
   if (pr !== undefined) recordPrOpenedOutsideConvergence(db, task, pr, clock.now(), { authority: { merge: "escalate" }, workspace });
   return { workspace, db, clock, landing, task };
 }
@@ -1712,7 +1712,7 @@ it("external の根の PR が開いている間、根のブランチへ帰る子
   git(workspace.path, "merge", "--no-edit", `task/${child.id}`);
   const nested = attachUnsettledChild(db, clock, child.id);
   git(workspace.path, "branch", `task/${nested.id}`, `task/${child.id}`);
-  recordDeclaredRepo(db, nested.id, workspace);
+  stampTaskRecord(db, nested.id, workspace);
   finish(db, clock, nested);
   finish(db, clock, child);
   // 読めば壊れていると分かる checkout でも、PR の開いた根の子孫の lineage は読まれない(記録で外れる)
@@ -1888,7 +1888,7 @@ it("運ぶ内容の無い根の nothing_to_land と、門で待った根の land
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: null });
   const empty = landingWork(db, clock);
   git(workspace.path, "branch", `task/${empty.id}`);
-  recordDeclaredRepo(db, empty.id, workspace);
+  stampTaskRecord(db, empty.id, workspace);
   finish(db, clock, empty);
   const waiting = landingWork(db, clock);
   checkoutTaskBranch(db, workspace, waiting.id);
@@ -2081,7 +2081,7 @@ it.each([true, false])("基準の行を持つ workspace で lineage が読めな
   const child = attachUnsettledChild(db, clock, parent.id);
   git(workspace.path, "branch", `task/${child.id}`);
   // 出元 repo の記録を持つ子 —— 記録の比較(ADR 0399 決定3)を通って lineage の失敗に届く
-  recordDeclaredRepo(db, child.id, workspace);
+  stampTaskRecord(db, child.id, workspace);
   finish(db, clock, child);
   finish(db, clock, parent);
   // 基準の行が無ければ、この名前の Quarantine の間は最初の撮りを待つ(ADR 0373 決定13 追記)
@@ -2113,7 +2113,7 @@ it.each([false, true])("lineage が読めない根は、自身の門が閉じて
   const child = attachUnsettledChild(db, clock, parent.id);
   git(workspace.path, "branch", `task/${child.id}`);
   // 出元 repo の記録を持つ子 —— 記録の比較(ADR 0399 決定3)を通って lineage の失敗に届く
-  recordDeclaredRepo(db, child.id, workspace);
+  stampTaskRecord(db, child.id, workspace);
   finish(db, clock, child);
   finish(db, clock, parent);
   // 門は lineage が読めない根そのものに閉じる —— 門はその根の分解ツリーを数えるので、親の門を閉じてもこの根の門は閉じない

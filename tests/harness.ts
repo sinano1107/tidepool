@@ -105,12 +105,12 @@ import {
   openInterviewRoom,
   prepareWorkspaceAtPickup,
   type RunPlace,
-  recordDeclaredRepo,
   recordedInterviewRoom,
   recordTaskCheckoutTip,
   releaseWorkspace,
   resolveExecutionWorkspace,
   resolveWorkspacesBaseDir,
+  stampTaskRecord,
   taskRunPlace,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -1017,7 +1017,7 @@ export function seedTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: strin
   const sha = git(workspace.path, "rev-parse", `task/${taskId}`);
   fillEmptyWorkspace(db, taskId, workspace.name);
   recordTaskBranchCreated(db, taskId, sha, workspace.name);
-  recordDeclaredRepo(db, taskId, workspace);
+  stampTaskRecord(db, taskId, workspace);
 }
 
 /** setup のみ: 名前の場所に、保護ブランチ `main` の上に1 commit(`other.txt`)を持つ task `taskId` のブランチを置き、その sha を返す —— 盤面が
@@ -1590,8 +1590,11 @@ export async function unhandledRejectionsDuring(body: () => Promise<unknown>): P
 }
 
 /** setup のみ: task を一度 pickup された形にする(列も status も動かさない)—— 人間名義の review 子が付ける(ADR 0292 決定2)。返り値は
- *  `task_picked_up` の id(shadow 行が乗る event、ADR 0319 決定1)。 */
+ *  `task_picked_up` の id(shadow 行が乗る event、ADR 0319 決定1)。workspace の列があれば、pickup と同じく task の記録を書く(`declared` の宣言で)。 */
 export function markPickedUp(db: Db, taskId: string, at: Date, actorId = "deckhand"): number {
+  // pickup が書く記録(ADR 0399 決定1)—— テストの盤面の今の宣言は `declared`(ADR 0435 決定1)
+  const workspace = getTask(db, taskId)?.workspace;
+  if (workspace) stampTaskRecord(db, taskId, declared(workspace));
   return appendEvent(db, { taskId, actorId, origin: "board", at, payload: { kind: "task_picked_up" } });
 }
 
@@ -1942,7 +1945,6 @@ export const NO_RECORD: TrackRecord = { board: { accepted: 0, rejected: 0 }, wor
 export function routedOpusSessions(db: Db, at: Date): number[] {
   deckhandOnTier(db, at);
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier: "standard", workspace: "reef" }, at, ...HUMAN_WEBUI).id;
-  recordDeclaredRepo(db, work, declared("reef"));
   recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: executionSetting("anthropic", OPUS_ROW.model), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
   const spawn = (tier: "agent" | "task") =>
     appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, advisor: null, tier_id: tierIdOf(db, "standard"), source: { tier, provider: "rank" } } });
@@ -1965,7 +1967,6 @@ export function divergedSession(
 ): number {
   const { learner = false, tier = "standard", workspace = "reef", learnerModel = "claude-sonnet-5-5", learnerRecord = NO_RECORD, tableRecord = NO_RECORD } = options;
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: workspace ?? undefined }, at, ...HUMAN_WEBUI).id;
-  if (workspace !== null) recordDeclaredRepo(db, work, declared(workspace));
   const tier_id = tierIdOf(db, tier);
   const table = executionSetting("anthropic", OPUS_ROW.model, { tier_id, source: { tier: "task", provider: "rank" } });
   const chosen = executionSetting("anthropic", learnerModel, { tier_id, source: { tier: "task", provider: learner ? "learner" : "rank" } });
@@ -1988,7 +1989,7 @@ export function rowSession(db: Db, row: { provider: string; model: string; effor
   const tier = readExecutionSettings(db).table.find((r) => matchesRowKey(r, row))!.tier;
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: workspace ?? undefined }, at, ...HUMAN_WEBUI).id;
   // pickup が記録する宣言の repo(ADR 0399 決定1)—— 読み手は `declared` を今の宣言にする(ADR 0435 決定1)
-  if (workspace !== null) recordDeclaredRepo(db, work, declared(workspace));
+  if (workspace !== null) stampTaskRecord(db, work, declared(workspace));
   return appendEvent(db, {
     taskId: work,
     actorId: agent,

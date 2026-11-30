@@ -8,7 +8,7 @@ import { proposeRoutingChange } from "../src/routing-review.js";
 import { fillEmptyWorkspace, getTask, listBoard, listChildren, registerTask } from "../src/tasks.js";
 import { readTiers, tierIdOf } from "../src/tier.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { DECKHAND_AGENT, deckhandOnTier, decomposedChild, examineeRootId, HUMAN_WEBUI, interviewExaminee, judgedRoutingReview, OPUS_ROW, routedOpusSessions, rowSession, WORKER_SPAWNED } from "./harness.js";
 
@@ -42,7 +42,7 @@ function session(
 function spawnOn(db: Db, taskId: string, { row = OPUS_ROW, tier = "standard", agent = "deckhand", source = "task" }: { row?: RowKey; tier?: string; agent?: string; source?: "task" | "agent" | "board" } = {}): number {
   // pickup が記録する宣言の repo(ADR 0399 決定1)—— 提案の今の宣言は `declared`(ADR 0435 決定1)
   const workspace = getTask(db, taskId)!.workspace;
-  if (workspace !== null) recordDeclaredRepo(db, taskId, declared(workspace));
+  if (workspace !== null) stampTaskRecord(db, taskId, declared(workspace));
   return appendEvent(db, {
     taskId,
     actorId: agent,

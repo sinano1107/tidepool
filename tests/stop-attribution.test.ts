@@ -16,7 +16,7 @@ import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, l
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
@@ -32,7 +32,7 @@ function fixture({ task = work, spawn = {}, worker = "deckhand" }: { task?: (db:
   onTestFinished(() => { db.close(); });
   const picked = pickupTask(db, task(db), "deckhand", at)!;
   // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が盤面の今の宣言と一致する task からだけ(ADR 0435 決定1)
-  recordDeclaredRepo(db, picked.id, declared("charts"));
+  stampTaskRecord(db, picked.id, declared("charts"));
   const spawned = appendEvent(db, { taskId: picked.id, actorId: worker, origin: "board", at, payload: { ...WORKER_SPAWNED, ...spawn } });
   const entry = logDecision(db, picked, "deleted the fixtures", "deckhand", at, "worker");
   const client = new FakeAttributionClient();

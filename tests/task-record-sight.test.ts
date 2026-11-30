@@ -10,7 +10,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { listAllocations, listRoutingShadow, proposeRoutingChange } from "../src/routing-review.js";
 import { completeTask, getTask, listBoard, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import {
   commitWork,
@@ -66,7 +66,7 @@ function accept(db: Db, taskId: string): void {
 /** `charts` で受理された session を1つ —— `declaration` は pickup が記録した宣言(無ければ記録の無い行)。 */
 function acceptedSession(db: Db, declaration?: Declaration): number {
   const task = pickupTask(db, queued(db), WORKER, at, { workspace: "charts" })!;
-  if (declaration) recordDeclaredRepo(db, task.id, declaration);
+  if (declaration) stampTaskRecord(db, task.id, declaration);
   const spawned = spawn(db, task.id);
   accept(db, task.id);
   return spawned;
@@ -138,7 +138,7 @@ it.each(["work", "memory_repair"] as const)("%s の task の pickup は、repo �
 function routedSession(db: Db, declaration: Declaration, workspace = "charts"): number {
   const tier = readExecutionSettings(db).table.find((r) => matchesRowKey(r, OPUS_ROW))!.tier;
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace }, at, ...HUMAN_WEBUI).id;
-  recordDeclaredRepo(db, task, declaration);
+  stampTaskRecord(db, task, declaration);
   const run = executionSetting("anthropic", OPUS_ROW.model, { tier_id: tierIdOf(db, tier) });
   recordShadow(db, task, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: run, basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, task, at));
   const spawned = appendEvent(db, { taskId: task, actorId: WORKER, origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, advisor: null, tier_id: tierIdOf(db, tier), source: { tier: "task", provider: "rank" } } });

@@ -446,7 +446,7 @@ function injectedMaterialOrReclaim(deps: McpDeps, task: Task, subject: MetaRevie
 }
 
 /** ADR 0424 決定1・2: 記録と比べる今の宣言(ADR 0435 決定1)—— 名前を解く読みが registry を読めずに落ちたら worker に直せない失敗で、回収する。
- *  知らない名前は宣言が無いだけ(視界の外)。 */
+ *  知らない名前は宣言が無いだけで、その名前の記録は一致しない(ADR 0435 決定1)。 */
 function declarationsOrReclaim(deps: McpDeps, task: Task, verb: string): Declarations {
   const declared = currentDeclarations(deps);
   return (name) => {
@@ -1085,8 +1085,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         },
       },
       completing(
+        // 記録の transaction の中で宣言を読む —— registry の読みの失敗は巻き戻した後に reclaimAs が回収する(ADR 0424 決定2)
         (db, task, input: Parameters<typeof completeRoutingReview>[2], actorId, now, origin, agents: AgentView[] | undefined) =>
-          completeRoutingReview(db, task, input, actorId, now, origin, routingPrecedents(db, task.id), declarationsOrReclaim(deps, task, "complete_routing_review"), agents),
+          completeRoutingReview(db, task, input, actorId, now, origin, routingPrecedents(db, task.id), currentDeclarations(deps), agents),
         (task) => {
           injectedMaterialOrReclaim(deps, task, "routing", "complete_routing_review");
           return registryReadOrReclaim(deps, task, "complete_routing_review")?.();

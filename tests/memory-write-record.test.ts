@@ -27,7 +27,6 @@ import { listEpisodes, projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, proposeFromMaterial } from "../src/retrospective.js";
 import { getTask, listBoard, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { listLog, raiseObjection, startTriage } from "../src/triage.js";
-import { recordDeclaredRepo } from "../src/workspace.js";
 import { DECLARING_BOARD, declared } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls } from "./fakes.js";
 import { attributedObjection, bundledObjection, HUMAN_WEBUI, markPickedUp, settleReview, toolCall, WORKER_SPAWNED } from "./harness.js";
@@ -96,8 +95,6 @@ it("worker の define_memory_branch・RCA の Knowledge・meta-review の define
     at,
   });
   markPickedUp(db, objected.id, at);
-  // pickup が書く記録(ADR 0399 決定1)—— RCA の起草は記録が今の宣言と一致する親からだけ(ADR 0435 決定1)
-  recordDeclaredRepo(db, objected.id, declared("charts"));
   const rca = task("rca (auditor): objected", { type: "review", parent_id: objected.id, opened_on_event_ids: [objection] });
   const reasoning = logDecision(db, rca, "the fixture rule was never written down", "auditor", at, "worker");
   proposeFromMaterial(db, rca.id, { material_id: entry, path: "testing", title: "Fixtures", text: "Keep the fixtures.", as: "knowledge", based_on_decision: reasoning }, DECLARING_BOARD, "auditor", at);

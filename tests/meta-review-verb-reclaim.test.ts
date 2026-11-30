@@ -13,6 +13,7 @@ import {
   injectMemoryMaterial,
   injectRoutingMaterial,
   makeWorkspace,
+  routedOpusSessions,
   routingJudgmentRepairTask,
   routingMaterialViaWebui,
   sessionId,
@@ -115,14 +116,24 @@ it("材料を注入した memory meta-review の complete_memory_review は、�
 async function routingReviewInSlot() {
   const sandbox = await makeWorkspace("sandbox");
   const registry = fakeRegistry();
-  t = await bootTidepool({ workspace: sandbox, resolveWorkspace: defaultingTo(sandbox), agentAdmin: registry.agentAdmin });
+  // `workspaces.unreadable` は名前を解く registry の読み(記録と比べる今の宣言、ADR 0435 決定1)だけを落とす —— pickup の既定の解決(null)は通る
+  const workspaces = { unreadable: false };
+  const resolve = defaultingTo(sandbox);
+  t = await bootTidepool({
+    workspace: sandbox,
+    resolveWorkspace: (name) => {
+      if (workspaces.unreadable && name !== null) throw new Error("registry clone is broken");
+      return resolve(name);
+    },
+    agentAdmin: registry.agentAdmin,
+  });
   await routingMaterialViaWebui(t);
   await startFirstMetaReviewViaWebui(t, "routing");
   await t.clock.advance(HOUR);
   const review = ((await api(t.baseUrl, "GET", "/api/tasks")).json as any[]).find((task) => task.meta_review_subject === "routing");
   const session = String(sessionId(t.db, review.id));
   t.containers.hold(review.id);
-  return { review, session, workspace: sandbox.name, registry };
+  return { review, session, workspace: sandbox.name, registry, workspaces };
 }
 
 it("材料の注入が記録されていない routing meta-review の complete_routing_review は拒まず、その失敗の文を載せた failure question を登録して session を回収し、何も記録しない(ADR 0424 決定2)", async () => {
@@ -145,6 +156,22 @@ it("complete_routing_review の中の registry の読みが落ちると、protoc
 
   await expectReclaimed(t, {
     verb: "complete_routing_review", taskId: review.id, session, res, fragment: "registry clone is broken", quarantined: workspace,
+    nothingRecorded: nothingCompleted(review.id),
+  });
+});
+
+it("list_allocations が記録と比べる今の宣言を引く registry の読みが落ちると、protocol error でなく、その失敗の文を載せた failure question を登録して session を回収する(ADR 0424 決定2 / ADR 0435 決定1)", async () => {
+  const { review, session, workspace, workspaces } = await routingReviewInSlot();
+  // workspace reef の task の配分評価つき session —— 読み口はその名前の今の宣言を引く
+  routedOpusSessions(t.db, t.clock.now());
+  workspaces.unreadable = true;
+
+  const res = await callAsTask(t, review.id, "list_allocations", {});
+  // 後始末は名前を解き直すので、registry を戻してから回収の終わりを待つ
+  workspaces.unreadable = false;
+
+  await expectReclaimed(t, {
+    verb: "list_allocations", taskId: review.id, session, res, fragment: "registry clone is broken", quarantined: workspace,
     nothingRecorded: nothingCompleted(review.id),
   });
 });

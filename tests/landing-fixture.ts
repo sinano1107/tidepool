@@ -34,12 +34,12 @@ import {
   assertRememberedHeadRepo,
   dropWorkspaceState,
   protectedBranch,
-  recordDeclaredRepo,
   recordHeadRepo,
   recordTaskCheckoutTip,
   refreshProtectedBranch,
   releaseWorkspace,
   resolveExecutionWorkspace,
+  stampTaskRecord,
   taskRunPlaceForBoard,
   type WorkspaceConfig,
   type WorkspaceResolver,
@@ -92,7 +92,7 @@ export function recordPrOpenedOutsideConvergence(
   now: Date,
   { authority, isProtected, head = fakeHead(prNumber), workspace = { name: "home", path: "." } }: { authority?: Parameters<typeof recordPrOpened>[5]; isProtected?: boolean; head?: string; workspace?: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo"> } = {},
 ): void {
-  recordDeclaredRepo(db, task.id, workspace);
+  stampTaskRecord(db, task.id, workspace);
   recordPushedHeadRepo(db, task.id, workspace);
   recordPrOpened(db, task, prNumber, head, now, authority, isProtected);
 }
@@ -317,7 +317,7 @@ export async function pushedRoot(
   const work = landingWork(db, clock);
   const target = `task/${work.id}`;
   git(workspace.path, "checkout", "-b", target);
-  recordDeclaredRepo(db, work.id, workspace);
+  stampTaskRecord(db, work.id, workspace);
   for (let n = 1; n <= commits; n++) commitWork(workspace.path, `feature-${n}.txt`, "ready\n");
   git(workspace.path, "push", "head-repo", target);
   git(workspace.path, "checkout", "main");

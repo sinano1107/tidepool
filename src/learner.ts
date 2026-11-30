@@ -1,7 +1,7 @@
 import type { Allocation } from "./allocation-review.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
-import { type Declarations, declaredSight, taskRecord } from "./declarations.js";
+import { type Declarations, declaredSight, taskRecordOf } from "./declarations.js";
 import { type EventPayload, type EventRow, isWorkerEvent, listEventsOfKinds, objectionBundles, SESSION_WINDOW_KINDS, sessionWindow, stopJudgments, swapsMain } from "./events.js";
 import { type ExecutionSetting, matchesRowKey } from "./execution-setting.js";
 import type { Provider } from "./provider.js";
@@ -35,7 +35,7 @@ export interface LearnerEpisode {
   interview: boolean;
   tier_id: TierId;
   workspace: string | null;
-  /** task の記録が workspace の今の宣言と一致するか(ADR 0435 決定1、GLOSSARY.md「視界」)。workspace の無い task は比べず true。 */
+  /** task の記録が workspace の今の宣言と一致するか(ADR 0435 決定1)。workspace の無い task は比べず true。読んだときに初めて比べる。 */
   in_sight: boolean;
   outcome: "accepted" | "rejected" | "excluded";
   cost_usd: number | null;
@@ -224,13 +224,18 @@ export function loadEpisodes(db: Db, declarations: Declarations): RoutingEpisode
   const { inSight } = declaredSight(declarations);
   const tasks = db
     .prepare(
-      `SELECT id, workspace, declared_repo, declared_commit, ${acceptedSql("tasks.id")} AS accepted, interview_target_id IS NOT NULL AS interview
+      `SELECT id, workspace, ${acceptedSql("tasks.id")} AS accepted, interview_target_id IS NOT NULL AS interview
        FROM tasks
         WHERE ${workSideTypeSql("tasks")} AND EXISTS (SELECT 1 FROM events WHERE task_id = tasks.id AND kind = 'worker_spawned')`,
     )
-    .all() as Array<Pick<Task, "id" | "workspace"> & { declared_repo: string | null; declared_commit: string | null; accepted: number; interview: number }>;
-  // 記録は task ごとに1度だけ比べる(行は落とさず印を付ける —— 読み手ごとに絞る、ADR 0435 決定1)
-  const sight = new Map(tasks.map((t) => [t.id, inSight(taskRecord(t.workspace, t))]));
+    .all() as Array<Pick<Task, "id" | "workspace"> & { accepted: number; interview: number }>;
+  // 記録は task ごとに、印が読まれたときに1度だけ比べる —— 行は落とさず印を付け、読み手ごとに絞る(ADR 0435 決定1)。workspace の段は選んだ
+  // workspace の episode しか読まないので、比べる口(保護ブランチの履歴の読み)もその名前の分しか組まれない
+  const sight = new Map<string, boolean>();
+  const inSightOf = (task: Pick<Task, "id" | "workspace">) => {
+    if (!sight.has(task.id)) sight.set(task.id, inSight(taskRecordOf(db, task.id, task.workspace)));
+    return sight.get(task.id)!;
+  };
   // work 側の task だけに絞る(spawn を持つ work 側の task —— session の窓も配分の評価も spawn のタスクの event しか見ない)
   const workIds = new Set<string | null>(tasks.map((t) => t.id));
   const events = listEventsOfKinds(db, [...SESSION_WINDOW_KINDS, "allocation_reviewed"]).filter((e) => workIds.has(e.task_id));
@@ -271,7 +276,9 @@ export function loadEpisodes(db: Db, declarations: Declarations): RoutingEpisode
       interview: task.interview === 1,
       tier_id: spawned.payload.tier_id,
       workspace: task.workspace,
-      in_sight: sight.get(task.id)!,
+      get in_sight() {
+        return inSightOf(task);
+      },
       // 受験者には完了時レビューが無いので受理されない —— 採点は観測ではなく種(loadSeeds、ADR 0273 決定7)
       outcome: episodeOutcome({
         accepted: task.accepted === 1 && !hasNextSpawn,

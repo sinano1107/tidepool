@@ -7,7 +7,7 @@ import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, 
 import { type Declaration, type Declarations, type DeclaredSight, declaredSight, type Recorded, standingCommit } from "./declarations.js";
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
+import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
 import { recordedForm } from "./github-auth.js";
 import { landingAnnotation, settledByObservation } from "./landing.js";
 import {
@@ -36,6 +36,7 @@ import { protectedBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { displayedEntries, entriesReadBefore, entriesSeenBefore, episodesOfMarkers, mergedPr } from "./precedent.js";
 import { roomRcaChoice } from "./quarantine.js";
+import type { Registry } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
@@ -43,7 +44,7 @@ import { type RegistryAgent, routingMaterial } from "./routing-review.js";
 import { approvalAnnotation, derivedWorkspace, getTask, type HandoffDoc, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, type QuestionProposal, questionBlocking, questionCancelDiscards, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
-import { buildWorkspaceResolver, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
+import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** 無効化の理由コード(spec #586 A)。自由記述は持たない。置換と path の付け替えは後継 id
  *  必須、cause.ts の語彙の3つ(間違っていた / 陳腐化)と、人間が提案 question を reject した `rejected`(issue #620)。 */
@@ -96,6 +97,12 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
   };
 }
 
+/** The current declarations of a loaded `registry` (ADR 0435 決定1), each name resolved where the board places its checkouts —— for a reader
+ *  that holds the registry itself (a worker's spawn, the benchmark's extractor) rather than the board's resolver. */
+export function registryDeclarations(registry: Registry, workspacesDir: string): Declarations {
+  return currentDeclarations({ resolveWorkspace: (name) => resolveExecutionWorkspace(registry, name ?? "", name, workspacesDir) });
+}
+
 /** A declaration's fields only —— a spawn's workspace may carry the board's recheck hooks (ADR 0378 決定7 / ADR 0399 決定3), which raise
  *  Quarantine and which a memory read must not fire. */
 const declarationOf = ({ name, path, repo, branch }: Declaration): Declaration => ({ name, path, repo, branch });
@@ -121,10 +128,11 @@ function stampedRecord(db: Db, declarations: Declarations, scope: string | null,
   return { declared_repo, declared_commit: declaration && declared_repo === null ? writtenAt(db, declaration, writer) : null };
 }
 
-/** ADR 0435 決定2: a write under a repo-less `declaration` records the commit it stands on (standingCommit); a protected branch that does
- *  not resolve refuses the write. */
+/** ADR 0435 決定2: a write under a repo-less `declaration` records the commit it stands on (standingCommit) —— from the fork 元 of the
+ *  writer's task branch when that branch was cut in this workspace. A protected branch that does not resolve refuses the write. */
 function writtenAt(db: Db, declaration: Declaration, writer: string | undefined): string | null {
-  const commit = standingCommit(db, declaration, writer);
+  const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
+  const commit = standingCommit(declaration, fork?.workspace === declaration.name ? fork.sha : undefined);
   if (commit === undefined) {
     throw new DomainError(
       `workspace ${declaration.name}'s protected branch ${protectedBranch(declaration)} does not resolve to a commit in ${declaration.path}, so a memory entry written there could not be matched to its checkout: fix the checkout or the workspace's branch, then write again`,

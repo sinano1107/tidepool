@@ -6,7 +6,7 @@ import { BOARD_TEXT_PARTS, type RecordedDefinition, recordedDefinition } from ".
 import type { Cause } from "./cause.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
 import type { Db } from "./db.js";
-import { declaredSight, taskRecord } from "./declarations.js";
+import { declaredSight, taskRecordOf } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import {
   type Attribution,
@@ -1142,8 +1142,7 @@ const learnedScope = (db: Db, board: DraftBoard, task: Task): string | null =>
 /** 行から学んだ記憶をその置き場に書けるか(ADR 0435 決定1、起草と propose_from_material が共有): 盤面全体は比べず、workspace の置き場は
  *  task の記録が今の宣言と一致するときだけ —— 記録の無い task も、git が答えられない比べ方も書かない側。 */
 function learnsInScope(db: Db, board: DraftBoard, taskId: string, scope: string | null): boolean {
-  const row = db.prepare("SELECT declared_repo, declared_commit FROM tasks WHERE id = ?").get(taskId) as { declared_repo: string | null; declared_commit: string | null };
-  return declaredSight(currentDeclarations(board)).inSight(taskRecord(scope, row));
+  return declaredSight(currentDeclarations(board)).inSight(taskRecordOf(db, taskId, scope));
 }
 
 /** 初回の帰責の判定が読んだ decision log の切れ目(この event id より前、#1572)。 */
@@ -1218,7 +1217,7 @@ export function proposeFromMaterial(
   const scope = learnedScope(db, board, getTask(db, task.parent_id)!);
   if (!learnsInScope(db, board, task.parent_id, scope)) {
     throw new DomainError(
-      `task ${task.parent_id} ran under an earlier registration of workspace ${scope} (its record does not match the workspace's current declaration): what it teaches is not written into the current registration's memory`,
+      `task ${task.parent_id} ran under an earlier registration of workspace ${scope} (its record does not match the workspace's current declaration), so nothing it teaches is written into the current registration's memory: complete this review without proposing from it —— carrying a task's lessons to another repo is a human's hand-over, not a review's`,
     );
   }
   const entryInput = {

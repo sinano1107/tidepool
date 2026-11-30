@@ -7,7 +7,7 @@ import { GhVersionError } from "../src/gh-cli-version.js";
 import { GhCliClient, IssueGoneError, IssueRepoMismatchError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
-import { recordDeclaredRepo, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
+import { stampTaskRecord, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
 import {
   type BrokerAnswer,
   type FakeBroker,
@@ -235,7 +235,7 @@ it("PR を作る根の記録の repo が今の宣言と食い違えば、PR の�
   const db = openDb(":memory:");
   const root = registerTask(db, { type: "work", title: "ship", purpose: "why", completion_criteria: "done" }, new Date(), ...HUMAN_WEBUI);
   const workspace = await githubCheckout();
-  recordDeclaredRepo(db, root.id, { ...workspace, repo: "https://github.com/acme/old-widget.git" });
+  stampTaskRecord(db, root.id, { ...workspace, repo: "https://github.com/acme/old-widget.git" });
 
   await expect(ghClient(await makeAuth(), { apiUrl: api.url }).createPullRequest(createInput(withDeclaredRepoCheck(db, workspace, root.id))))
     .rejects.toThrow(/recorded repo acme\/old-widget for it, but workspace widget now declares repo acme\/widget,/);

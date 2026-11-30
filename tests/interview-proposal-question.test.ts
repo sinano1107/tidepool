@@ -5,7 +5,7 @@ import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execu
 import { registerMetaReview } from "../src/meta-review.js";
 import { registerTask, sessionRealEnvironmentCheckout } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
-import { recordDeclaredRepo, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
+import { stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -78,7 +78,7 @@ async function boardWithRoutingReview() {
 function session(workspace: string, cell = OPUS) {
   const task = registerTask(t.db, { type: "work", ...CHILD, workspace }, t.clock.now(), ...HUMAN_WEBUI);
   // pickup が書く記録(ADR 0399 決定1)—— 根拠の母集団は記録が盤面の今の宣言と一致する session だけ(ADR 0435 決定1)
-  recordDeclaredRepo(t.db, task.id, spaces.get(workspace)!);
+  stampTaskRecord(t.db, task.id, spaces.get(workspace)!);
   const eventId = appendEvent(t.db, {
     taskId: task.id,
     actorId: "fake-worker",
