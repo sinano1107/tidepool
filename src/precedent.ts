@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
-import { currentAttributions, type EventPayload, type EventRow, getEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
+import { currentAttributions, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
 import { rootPrOutcome } from "./landing.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { parseStreamLine, readAdvisorOutcome, readInitField, readInitVersion } from "./stream-json.js";
@@ -492,7 +492,7 @@ function boundMarkers(
 ): EpisodeMarker[] {
   const eventKind = ({ decision: "decision_logged", memory: "memory_pulled", memory_write: "memory_written" } as const)[kind];
   return events
-    .filter((e) => e.kind === eventKind && inSession(e))
+    .filter((e) => e.kind === eventKind && isWorkerEvent(e) && inSession(e))
     .map((e) => {
       const hit = boundAt.get(e.id);
       return {
@@ -548,7 +548,7 @@ const WRITE_TOOL = new RegExp(
 
 /** 投影器の版(ADR 0083 追記 2 決定7)。読み方を変えたらここを上げる — 派生表は
  *  記録から何度でも作り直せるので、古い版の Episode を消す必要はない。 */
-export const EXTRACTOR_VERSION = "9";
+export const EXTRACTOR_VERSION = "10";
 
 /** 投影待ちの session(issue #2570): transcript を開いた時点から、その投影が決着する(行を書いた・書かなかった・throw した)まで立つ印。
  *  停止の帰責の門はこの間開かない。開いた書き込みストリームはこのプロセスにしか無いので in-memory —— 再起動で消えてよい。

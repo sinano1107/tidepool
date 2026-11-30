@@ -20,6 +20,7 @@ import {
   type EventRowOf,
   getEvent,
   isDecisionLogEntry,
+  isWorkerEvent,
   latestEventOfTask,
   listEvents,
   listEventsOfKinds,
@@ -124,10 +125,8 @@ export const RCA_FINDINGS_RULE = (input: ExplainedInput) => {
   return `rca_findings holds one object per root-cause review: ${listed("review is ", [reviews.self_review, reviews.auditor_review], " — or ", "; ")}${RCA_FINDING_FIELDS.entries}.`;
 };
 
-/** 異議の帰責と起草の prompt が一番上の `actor` に添える文(ADR 0322 追記): 人間の書いた行に self は立たない
- *  (`src/triage.ts` の RCA の登録)。異議群に self が2本並ぶかは #2676。 */
-export const OBJECTION_ACTOR_RULE = (input: AttributionInput) =>
-  `The top-level actor is who wrote the objected entry${explain(input, { human_actor: " (human when a human wrote it; such an entry has no self review)" }).human_actor}.`;
+/** ADR 0324 決定1: 欄の説明の名前は引用のため残す。 */
+const OBJECTION_ACTOR_RULE = "The top-level actor is who wrote the objected entry.";
 
 /** 停止の帰責の Board call に渡す入力(ADR 0310 決定2): 異議の入力の兄弟で、entry と steering を持たない。`human_stop` は人間の証言
  *  (history と同じ読み口)、`decision_log` は止められた session の窓の判断ログ全体(切れ目無し)、`memory_read` / `agent_definition` / `board_text` / `task` は
@@ -160,7 +159,6 @@ const HOLDS = {
   rca_findings: (i) => i.rca_findings !== undefined,
   self_review: (i) => i.rca_findings?.some((r) => r.review === "self") ?? false,
   auditor_review: (i) => i.rca_findings?.some((r) => r.review === "auditor") ?? false,
-  human_actor: (i) => "actor" in i && i.actor === HUMAN_ACTOR_ID,
   memory_empty: (i) => i.memory_read.length === 0,
   task_null: (i) => i.task === null,
   agent_definition_null: (i) => i.agent_definition === null,
@@ -311,7 +309,7 @@ export const attributionInputFields = (input: AttributionInput) => ({
   ...sharedFields(input),
   entry_id: "entry_id is the objected entry's id, the same as entry.id.",
   entry: "the objected entry (entry)",
-  actor: OBJECTION_ACTOR_RULE(input),
+  actor: OBJECTION_ACTOR_RULE,
   steering: "the steering comments the human left on it (steering)",
   decision_log: `decision_log is the task's decision log as it stood at the time. ${LOG_ROW_RULE}`,
   memory_read: memoryRead("the decision"),
@@ -557,7 +555,7 @@ export async function attributeObjections(
   sessionId: number,
   now: () => Date,
 ): Promise<Map<number, InitialJudgment>> {
-  const objected = listObjectedEntries(db, sessionId);
+  const objected = listObjectedEntries(db, sessionId).filter((pair): pair is typeof pair & { entry: WorkerLogEntry } => isWorkerEvent(pair.entry));
   const judgments = new Map<number, InitialJudgment>();
   if (objected.length === 0) return judgments;
   const call = boardCallSetting(db, deps.attributionClient, deps.containers);
@@ -572,9 +570,8 @@ export async function attributeObjections(
             actor: o.entry.actor_id,
             steering: o.comments,
             decision_log: decisionLogRows(db, o.entry.task_id),
-            ...sessionReads(db, deps.recordDir, o.entry),
+            ...objectionSessionFields(db, deps.recordDir, o.entry),
             ...writtenBodies(db, o.entry),
-            ...sessionHumanStop(db, o.entry),
           } satisfies AttributionInput,
           through: taskDecisionLog(db, o.entry.task_id).at(-1)!.id,
         }),
@@ -621,15 +618,17 @@ type SecondRoundSource = Pick<Attribution, "entry_id" | "objection_event_ids">;
 const bundleRegistered = (db: Db, objectedId: string, bundle: number) =>
   db.prepare(`SELECT MIN(e.id) ${COVERING_CHILD}`).pluck().get({ objectedId, bundle }) as number;
 
-/** 異議群ごとの帰責の状態(ADR 0168 決定3 / ADR 0170 決定1)。第2回を待つ(`awaiting`)のは、帰責が初回の `uncertain` の
+/** worker の行への異議群ごとの帰責の状態(ADR 0437 決定2 / ADR 0168 決定3 / ADR 0170 決定1)。第2回を待つ(`awaiting`)のは、帰責が初回の `uncertain` の
  *  異議群と未帰責の異議群 —— 後者の出所はその異議群。それ以外は確定
  *  (`confirmed`、同じ異議群では after_rca が有効)。前の異議群の状態は後の異議群があっても落とさない。 */
 // shortcut: poll の sweep のたびに全帰責と全異議を読む。帰責が数万に育ったら結果の不在を SQL 1本に寄せる
 function attributionStates(db: Db): Array<{ task_id: string } & ({ awaiting: SecondRoundSource } | { confirmed: Attribution })> {
-  return [...objectionBundles(db).values()].flat().map(({ task_id, entry_id, objection_event_ids, attribution }) => {
-    if (!attribution) return { task_id, awaiting: { entry_id, objection_event_ids } };
-    return attribution.round === "initial" && attribution.cause === "uncertain" ? { task_id, awaiting: attribution } : { task_id, confirmed: attribution };
-  });
+  return [...objectionBundles(db).values()].flat()
+    .filter(({ entry }) => isWorkerEvent(entry))
+    .map(({ task_id, entry_id, objection_event_ids, attribution }) => {
+      if (!attribution) return { task_id, awaiting: { entry_id, objection_event_ids } };
+      return attribution.round === "initial" && attribution.cause === "uncertain" ? { task_id, awaiting: attribution } : { task_id, confirmed: attribution };
+    });
 }
 
 /** 帰責の第2回を1異議群ぶん撃つ: RCA の findings を証拠にした判断(`uncertain` も判断として)を
@@ -925,32 +924,38 @@ export function markHaltedRefire(db: Db, kind: "refire_retried" | "refire_dismis
 /** 帰責の入力を異議群から組む: 異議エントリ本文・steering 列・`before`(event id)より前の decision log。 */
 function objectionInput(db: Db, recordDir: string | undefined, attribution: SecondRoundSource, before: number): AttributionInput {
   const entry = requireLogEntry(db, attribution.entry_id);
+  if (!isWorkerEvent(entry)) throw new DomainError(`entry ${entry.id} was not written by a worker session`);
   return {
     entry_id: entry.id,
     entry: logRow(entry),
     actor: entry.actor_id,
     steering: objectionsById(db, entry.id, attribution.objection_event_ids).map((o) => o.comment),
     decision_log: decisionLogRows(db, entry.task_id, before),
-    ...sessionReads(db, recordDir, entry),
+    ...objectionSessionFields(db, recordDir, entry),
     ...writtenBodies(db, entry),
-    ...sessionHumanStop(db, entry),
   };
 }
 
-/** 人間の証言は decision log の切れ目で切らず、異議された entry と同じ session から生で読む(ADR 0308)。 */
-function sessionHumanStop(db: Db, entry: DecisionLogEntry): Pick<AttributionInput, "human_stop"> {
-  const stopped = sessionOf(listEvents(db, entry.task_id), entry)?.stopped;
-  return stopped ? { human_stop: { reason: humanStopReason(db, stopped.payload) } } : {};
-}
+type WorkerLogEntry = DecisionLogEntry & { origin: "worker" };
 
-/** 異議された entry を含む worker session が読んだもの(`readsIn`)。entry が session の窓の外なら何も読んでいない。 */
-function sessionReads(db: Db, recordDir: string | undefined, entry: DecisionLogEntry): Pick<AttributionInput, "memory_read" | "agent_definition" | "board_text" | "task" | "skills" | "skills_followed"> {
+/** ADR 0437 決定1: worker の行だけが session を引く。窓に入らない行(#3978)は session の記録を読めない形にする。 */
+function objectionSessionFields(db: Db, recordDir: string | undefined, entry: WorkerLogEntry): ReturnType<typeof sessionReads> & Pick<AttributionInput, "human_stop"> {
   const events = listEvents(db, entry.task_id);
   const session = sessionOf(events, entry);
   if (!session) return { memory_read: [], agent_definition: null, board_text: [], task: null, skills: null, skills_followed: null };
+  const { stopped } = session;
+  return {
+    ...sessionReads(db, recordDir, entry, { events, ...session }),
+    // 人間の証言は decision log の切れ目で切らず、生で読む(ADR 0308 決定1)。
+    ...(stopped && { human_stop: { reason: humanStopReason(db, stopped.payload) } }),
+  };
+}
+
+/** 異議された entry までに session が読んだもの。 */
+function sessionReads(db: Db, recordDir: string | undefined, entry: WorkerLogEntry, session: Session): Pick<AttributionInput, "memory_read" | "agent_definition" | "board_text" | "task" | "skills" | "skills_followed"> {
   // 走行中の session もその時点の transcript から投影する(ADR 0325 決定5)
-  const projected = projectSession(recordDir, events, session.spawned);
-  return { ...readsIn(db, recordDir, entry, { events, ...session }), ...skillFields(session.spawned, projected?.episode ?? null, projected?.lines ?? null, entry) };
+  const projected = projectSession(recordDir, session.events, session.spawned);
+  return { ...readsIn(db, recordDir, entry, session), ...skillFields(session.spawned, projected?.episode ?? null, projected?.lines ?? null, entry) };
 }
 
 /** 帰責の judge に渡す当時版(ADR 0291 決定2 / ADR 0314 決定3): spawn で記録した prompt の部分の text。`builtin` /
@@ -1027,10 +1032,12 @@ async function draftBehaviorCandidate(db: Db, deps: RetrospectiveCallDeps, attri
 /** 停止の帰責から起草する(ADR 0310 決定4): 学ぶのは止められた session の worker、入力は停止の判事と同じ欄(第2回なら RCA の所見つき)、失敗 event は停止を `stop_event_id` で指す。 */
 async function draftStopBehaviorCandidate(db: Db, deps: RetrospectiveCallDeps, target: StopTarget, judgment: EventRowOf<"stop_attributed">, now: () => Date): Promise<void> {
   const { cause, round } = judgment.payload;
+  const worker = target.session.spawned.actor_id;
+  if (worker === HUMAN_ACTOR_ID) return;
   await draftCandidate(db, deps, {
     attribution: { id: judgment.id, cause, round },
     taskId: target.task_id,
-    worker: target.session.spawned.actor_id,
+    worker,
     material: { stop_event_id: target.stop.id },
     prepare: () => {
       const input = stopInput(db, deps.recordDir, target, round);
@@ -1050,7 +1057,7 @@ type DraftSource = {
 
 /** 帰責が起草に向く出所から Board call で Behavior candidate を起草する(ADR 0120 決定1(b)(c) / issue #617、停止は ADR 0310 決定4):
  *  初回は `preference` だけ、第2回は学習向きの cause すべて(入力に RCA の findings を足す)。
- *  人間の書いた行・人間の session・起草 client の無い盤面・宛先の agent がいない起草(文面の書き手が人間か盤面の
+ *  起草 client の無い盤面・宛先の agent がいない起草(文面の書き手が人間か盤面の
  *  `task_ambiguity` / `missing_information`、ADR 0164 決定2)・workspace の無い task は何もしない。主題つきの task の行は scope null
  *  (盤面全体)に起草し、INDEX もその視界で組む(ADR 0279 決定1)。宛先は cause から導出し
  *  (ADR 0115 決定4)、Board call の `addressee` は `preference` だけが読む。撃てなかったら何も書かず、
@@ -1059,7 +1066,7 @@ type DraftSource = {
 async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution, taskId, worker, material, prepare }: DraftSource, now: () => Date): Promise<void> {
   const { cause, round } = attribution;
   const drafts = round === "initial" ? cause === "preference" : LEARNING_CAUSES.includes(cause);
-  if (!deps.behaviorDraftClient || !drafts || worker === HUMAN_ACTOR_ID) return;
+  if (!deps.behaviorDraftClient || !drafts) return;
   // preference の宛先は Board call が選ぶ。他の cause は導出し、文面の書き手が agent でなければ起草しない
   const derived = cause === "preference" ? null : decidedSkip(() => learningTarget(cause, worker, getTextAuthor(db, taskId), cause === "missing_information" ? "behavior" : undefined));
   if (derived === undefined) return;
@@ -1139,9 +1146,6 @@ function decisionLogRows(db: Db, taskId: string, before = Number.POSITIVE_INFINI
     .filter((e) => e.id < before)
     .map(logRow);
 }
-
-/** 人間が書いたエントリか —— 宛先となる agent を持たない(self RCA も立たない)。 */
-const isHumanEntry = (entry: { actor_id: string }) => entry.actor_id === HUMAN_ACTOR_ID;
 
 const LEARNING_CAUSES: readonly Cause[] = ["capability", "preference", "task_ambiguity", "missing_information"];
 
@@ -1236,7 +1240,7 @@ function learnedFrom(db: Db, review: Task, material_id: number): { worker: strin
     throw new DomainError(`entry ${material_id} is not a decision-log entry of your parent task`);
   }
   if (entryObjections(db, [material_id]).length === 0) throw new DomainError(`entry ${material_id} carries no objection`);
-  if (isHumanEntry(entry)) throw new DomainError(`entry ${material_id} was written by a human`);
+  if (!isWorkerEvent(entry)) throw new DomainError(`entry ${material_id} was not written by a worker session`);
   const opened = latestEventOfTask(db, review.id, "task_registered")!.payload.opened_on_event_ids ?? [];
   const bundle = objectionBundles(db, [material_id]).get(material_id)?.find((b) => opened.includes(bundleName(b)));
   if (!bundle) throw new DomainError(`entry ${material_id} is not in this review's material`);

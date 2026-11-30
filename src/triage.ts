@@ -14,6 +14,7 @@ import {
   getEvent,
   HUMAN_FACING_KINDS,
   isDecisionLogEntry,
+  isWorkerEvent,
   latestEventOfTask,
   listEventsOfKinds,
   parseEventRow,
@@ -317,8 +318,7 @@ export function registerRcaReview(
  *  subject task's (memory / routing meta-review) decision rows have no work
  *  repair either: the work type lacks the subject's verbs (ADR 0279 決定3・4), and a
  *  row naming no object (the completion row, a free-text log_decision row) gets no repair at all. The
- *  subject repairs stand whatever the parent's state. Attribution and the RCAs
- *  below stand by cause either way, never split by group.
+ *  subject repairs stand whatever the parent's state.
  *  ADR 0372 決定1: 修理子の workspace は空のまま登録し、祖先から導く。
  *
  *  Before anything is registered, every objected entry the Board call judged
@@ -326,7 +326,8 @@ export function registerRcaReview(
  *  決定1〜2). An entry without one — close-only / timeout closes never ask, and
  *  the commit path's call can be unavailable or fail — gets no event at all:
  *  the record holds judgments only (ADR 0168 決定2). The set of causes then
- *  decides what stands beside the repair (0115 決定3): only the entries whose
+ *  decides what stands beside the repair (ADR 0115 決定3): only worker entries
+ *  (ADR 0437 決定2) whose
  *  cause needs an RCA (`RCA_CAUSES`) or that carry no judgment (read as
  *  `uncertain`, ADR 0168 決定3) feed the two RCA reviews below, and a task
  *  with none of them gets only the repairs that stand above. The second attribution round picks
@@ -340,13 +341,10 @@ export function registerRcaReview(
  *    (GLOSSARY.md's Review — 当事者レビュー: "why did I make that call" only
  *    the worker who actually wrote the entry can answer). `assignee` is
  *    baked to that worker's id as a historical fact, not a live pointer
- *    (GLOSSARY.md's Review: "確定値であり、ポインタへの参照ではない") — a
- *    human-written entry never spawns one (the final auditor cannot audit
- *    itself).
+ *    (GLOSSARY.md's Review: "確定値であり、ポインタへの参照ではない").
  *  - **auditor**, exactly one per objected task with an RCA-needing entry,
- *    regardless of who wrote it — its distance from the original judgment is
- *    the value (GLOSSARY.md's Review: 独立レビュー), so it fires even when
- *    every entry was human-written. `assignee` is left unset, a live
+ *    whose distance from the original judgment is its value (GLOSSARY.md's
+ *    Review: 独立レビュー). `assignee` is left unset, a live
  *    reference to the board's Auditor pointer resolved fresh at pickup, not
  *    a value baked here at commit time — and, unlike an unset work
  *    assignee, pickup leaves it unset too (ADR 0233 決定3). This relies on the
@@ -372,6 +370,8 @@ function bundleObjections(
     if (!objected) continue;
     const rcaPairs: ObjectionPair[] = [];
     for (const pair of pairs) {
+      // ADR 0437 決定2: 帰責の対象外の行は RCA の門で未帰責として扱わない。
+      if (!isWorkerEvent(pair.entry)) continue;
       const judgment = judgments.get(pair.entry.id);
       if (!judgment || RCA_CAUSES.includes(judgment.cause)) rcaPairs.push(pair);
       if (!judgment) continue;
@@ -433,7 +433,7 @@ function bundleObjections(
     const memoryRows = pairs.filter((pair) => pair.entry.kind === "memory_written" || judgesMemory(pair));
     const routingRows = pairs.filter((pair) => judges(pair, "routing"));
     const decisionRows = pairs.filter((pair) => isDecisionRow(pair.entry));
-    // 判断の行の work の修理子は異議された task の子 —— その子に帰り先が無ければ立てない(ADR 0301 決定3)。帰責と RCA は立つ
+    // 判断の行の work の修理子は異議された task の子 —— その子に帰り先が無ければ立てない(ADR 0301 決定3)。
     if (decisionRows.length > 0 && whyNoReturnDestination(db, taskId) === undefined) {
       registerRepair("work", "repair", "decisions", decisionRows);
     }
@@ -445,7 +445,6 @@ function bundleObjections(
     if (rcaPairs.length === 0) continue;
     const byActor = new Map<string, ObjectionPair[]>();
     for (const pair of rcaPairs) {
-      if (pair.entry.actor_id === HUMAN_ACTOR_ID) continue;
       byActor.set(pair.entry.actor_id, [...(byActor.get(pair.entry.actor_id) ?? []), pair]);
     }
     for (const [actorId, actorPairs] of byActor) {
@@ -622,7 +621,7 @@ export function triagePreview(
 /** Apply the steering held by one session and record who closed it.
  *  Callers own the transaction so Commit can include scratchpad dispositions.
  *  `judgments` is what the Board call answered per objected entry (gathered
- *  before this transaction); an entry without one is bundled unattributed. */
+ *  before this transaction); a worker entry without one is bundled unattributed. */
 function closeTriageSession(
   db: Db,
   open: TriageSession,
@@ -648,8 +647,8 @@ function closeTriageSession(
 
 /** Close a live session without performing the rest of the Triage terminal —
  *  the close-only door and the timeout watchdog. Neither asks the Board call
- *  (spec #563): their objections are bundled unattributed — no attribution
- *  event — and the RCAs stand as before (ADR 0168 決定2). */
+ *  (spec #563): objections to worker entries are bundled unattributed and get
+ *  RCAs (ADR 0168 決定2). Other entries get only the applicable repair (ADR 0437 決定2). */
 export function closeTriageSessionOnly(
   db: Db,
   now: Date,
@@ -786,7 +785,7 @@ export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
       cause: attribution?.cause ?? null,
       wrong_memory_entries: attribution?.wrong_memory_entries ?? null,
       evidence: attribution?.evidence ?? null,
-      worker_spawned_event_id: sessionSpawnOf(sessionEvents, entry)?.id ?? null,
+      worker_spawned_event_id: isWorkerEvent(entry) ? sessionSpawnOf(sessionEvents, entry)?.id ?? null : null,
     };
   });
 }

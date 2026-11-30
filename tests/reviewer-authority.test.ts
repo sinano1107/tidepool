@@ -6,8 +6,8 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, type TaskScopedPayload } from "../src/events.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { assigneeNeedsApproval, editTask, getTask, humanDecomposeTask, listChildren, pickupTask, type RegisterTaskInput, registerTask, returnToQueue, reviewedTaskExecutor } from "../src/tasks.js";
-import { commitTriage, raiseObjection } from "../src/triage.js";
-import { api, bootTidepool, FULL_HANDOFF, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { registerRcaReview } from "../src/triage.js";
+import { api, bootTidepool, bundledObjection, FULL_HANDOFF, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -271,13 +271,13 @@ it("assignee の無い被レビュータスクの Executor は、最後の picku
   expect(reviewedTaskExecutor(db, review)).toBe("worker-b");
 });
 
-/** #2374 の経路: 一度も pickup されていない親への人間の decompose → 異議 → commit が親の下に立てる auditor RCA と、
- *  その spawn(adapter と同じく `worker_spawned` を刻む)の id。 */
+/** #2374 の盤面: 一度も pickup されていない親への auditor RCA と、その spawn の id。
+ *  ADR 0437 決定2 以降、commit は人間の decompose への異議から RCA を立てないので、既にある RCA を setup で置く。 */
 function auditorRcaUnderUnexecutedParent(db: Db, at: Date) {
   const parent = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   humanDecomposeTask(db, parent, { reason: "split the work", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] }, at, "webui");
-  raiseObjection(db, listEvents(db, parent.id).find((event) => event.kind === "decision_logged")!.id, "redo it", at);
-  commitTriage(db, at, [], new Map(), { agentRegistered: () => false, resolvesToBuiltIn: () => true });
+  const objection = bundledObjection(db, parent.id, listEvents(db, parent.id).find((event) => event.kind === "decision_logged")!.id, at);
+  registerRcaReview(db, parent.id, { title: "rca (auditor): t", purpose: "review the decision", opened_on_event_ids: [objection] }, at);
   const rca = listChildren(db, parent.id).find((child) => child.title.startsWith("rca (auditor)"))!;
   const spawned = appendEvent(db, { taskId: rca.id, actorId: "fugu", origin: "board", at, payload: WORKER_SPAWNED });
   return { parent: getTask(db, parent.id)!, rca, spawned };

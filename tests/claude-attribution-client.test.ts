@@ -460,7 +460,6 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   ["rca_findings", "rca_findings holds one object per root-cause review", { rca_findings: rcaFindings }, {}, ALL],
   ["auditor の所見", "auditor when it was assigned not to that worker but to the board's reviewer role — an outside account", { rca_findings: rcaFindings }, { rca_findings: [rcaFindings[0]!] }, ALL],
   ["self の所見", "self when the review was assigned to the worker who made the decisions under review — its own account of why it decided, and actor names that worker", { rca_findings: rcaFindings }, { rca_findings: [rcaFindings[1]!] }, ALL],
-  ["人間の actor", " (human when a human wrote it; such an entry has no self review)", { actor: "human" }, { actor: "deckhand" }, OBJECTION],
   ["task の null", "task is null when the session's record could not be read: judge from the rest; ", { task: null }, { task: "t" }, JUDGES],
   ["task の null", "excluding board-authored context); null when not recorded)", { task: null }, { task: "t" }, DRAFTS],
   ["agent_definition の null", "; never answer agent_definition when agent_definition is null", { agent_definition: null }, definition({}), JUDGES],

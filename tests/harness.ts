@@ -2265,7 +2265,7 @@ export function driftable(workspace: WorkspaceConfig, ...others: WorkspaceConfig
 }
 
 /** 起草 client つきの盤面で、work(既定 workspace charts)に1行 log → 完了 → 異議まで進める(commit は呼び手)。
- *  `registrant` を渡すと agent が登録した task(decompose と同じ登録者の形)、`human` は人間が担当して人間の扉で完了。
+ *  `registrant` を渡すと agent が登録した task(decompose と同じ登録者の形)。
  *  `allocationClient` を渡すと work に worker session を置き、統合点レビューの完了で配分評価が撃たれる。 */
 export async function objectedForDraft(
   title: string,
@@ -2277,7 +2277,6 @@ export async function objectedForDraft(
     /** task を `decomposedBy` の分解判断に乗る子にする(decomposedChild)。workspace が要る。 */
     decomposedBy?: string;
     workspace?: string | null;
-    human?: true;
   } = {},
 ) {
   const attributionClient = new FakeAttributionClient();
@@ -2288,17 +2287,11 @@ export async function objectedForDraft(
     ? decomposedChild(t.db, registerTask(t.db, { type: "work", title: `parent of ${title}`, purpose: "p", completion_criteria: "c", workspace }, t.clock.now(), ...HUMAN_WEBUI), title, opts.decomposedBy, t.clock.now())
     : opts.registrant
       ? registerTask(t.db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace }, t.clock.now(), opts.registrant, "worker")
-      : await registerWork(t, title, workspace, opts.human && "human");
-  let entry: any;
-  if (opts.human) {
-    await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, { handoff: FULL_HANDOFF });
-    entry = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json.find((e: any) => e.kind === "task_completed");
-  } else {
-    await t.clock.advance(HOURLY);
-    if (opts.allocationClient) appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
-    entry = await loggedEntry(t, task.id, "skipped the fixtures");
-    await completeViaMcp(t, task.id);
-  }
+      : await registerWork(t, title, workspace);
+  await t.clock.advance(HOURLY);
+  if (opts.allocationClient) appendEvent(t.db, { taskId: task.id, actorId: t.worker.id, origin: "board", at: t.clock.now(), payload: WORKER_SPAWNED });
+  const entry = await loggedEntry(t, task.id, "skipped the fixtures");
+  await completeViaMcp(t, task.id);
   await completeIntegrationReviews(t, task.id);
   if (opts.initial) attributionClient.scriptJudgment(entry.id, opts.initial);
   await api(t.baseUrl, "POST", "/api/triage/start");

@@ -674,6 +674,17 @@ it("別タスクの entry への帰責は、id 窓が重なっても開いたま
   expect(outcomeOf(a.spawnedId)).not.toBe("rejected");
 });
 
+it("session の窓の中に盤面の行への帰責があっても、worker の episode の cause にはならない(ADR 0437 決定1、loadEpisodes)", () => {
+  const b = bareBoard();
+  const { task, spawnedId } = spawnedWork(b, "ship the charts");
+  const notice = logDecision(b.db, task, "PR closed outside the board", "tidepool", b.clock.now(), "board");
+  // 旧規則で書かれた帰責を読んでも、盤面の行は worker の負の信号に数えない。
+  attribute(b, task.id, notice, "capability");
+  accept(b, task.id);
+
+  expect(loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe("accepted");
+});
+
 it("受理された work task の episode は、後から別の work task が spawn しても accepted のまま —— 次の spawn はタスクの照合で決まる(loadEpisodes)", () => {
   const b = bareBoard();
   const a = spawnedWork(b, "a");

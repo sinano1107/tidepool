@@ -2203,8 +2203,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (parsed.data.close_only) {
         result = closeTriageSessionOnly(db, clock.now(), "commit", { agentRegistered, resolvesToBuiltIn });
       } else {
-        // ADR 0115 決定2: the commit asks the Board call for every objected
-        // entry's attribution first (in parallel, outside any transaction —
+        // ADR 0115 決定2 / ADR 0437 決定2: the commit asks the Board call for
+        // every objected worker entry first (in parallel, outside any transaction —
         // the same await the draft endpoint does), then enters the one
         // transaction that bundles and registers with the judgments in hand
         const open = activeTriageSession(db);
