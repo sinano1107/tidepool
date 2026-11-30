@@ -12,6 +12,9 @@ const template = parse(readFileSync(join(ROOT, "lima/tidepool.yaml"), "utf8")) a
 
 const guide = readFileSync(join(ROOT, "docs/mac-first-boot.md"), "utf8");
 
+/** ADR 0436 決定1 で廃した置き場ごとの env。 */
+const REMOVED_KEYS = /TIDEPOOL_(DB|WORKER_LOGS|CODEX_HOME|API_TOKEN_FILE|REGISTRY)\b/;
+
 describe("Lima テンプレート", () => {
   it("既定テンプレートを継承する(image / CPU / mount の写しを持たない)", () => {
     const base = Array.isArray(template.base) ? template.base : [template.base];
@@ -40,6 +43,13 @@ describe("Lima テンプレート", () => {
     const install = user.indexOf('sudo "$HOME/tidepool/scripts/install-gh.sh"');
     expect(install).toBeGreaterThan(user.indexOf("git clone"));
   });
+
+  // ADR 0436 決定1: 盤面が書く置き場は家を指す env 1つから導く。廃した置き場ごとの env を書かない
+  it("盤面の env に家を書き、廃した置き場ごとの env を書かない", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user).toContain('export TIDEPOOL_HOME="$HOME/.tidepool/board"');
+    expect(user).not.toMatch(REMOVED_KEYS);
+  });
 });
 
 describe("Mac の初回起動手順書", () => {
@@ -53,7 +63,21 @@ describe("Mac の初回起動手順書", () => {
       "更新の一行",
       "limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'",
     ],
+    // ADR 0436 決定3: seed 済みの registry に家の印を置き直す(作り直した VM は家の識別子が変わる)
+    [
+      "registry の印を置き直す一行",
+      "limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- --registry'",
+    ],
+    // ADR 0436 決定1: Codex home は家の中。auth.json をコピーせず家ごとにログインし直す
+    [
+      "家の Codex にログインする一行",
+      `limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && mkdir -p "$TIDEPOOL_HOME/codex" && CODEX_HOME="$TIDEPOOL_HOME/codex" codex login --device-auth'`,
+    ],
   ])("%s を書いている", (_name, line) => {
     expect(guide).toContain(line);
+  });
+
+  it("廃した置き場ごとの env を使わない", () => {
+    expect(guide).not.toMatch(REMOVED_KEYS);
   });
 });

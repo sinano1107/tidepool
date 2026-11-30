@@ -161,7 +161,7 @@ MODE="${1:-local}"
 if [[ "$MODE" == "pi" ]]; then
   echo "[canary] running on the Pi via ssh…"
   # /opt/tidepool has node_modules and is what the emitter needs; the board's data
-  # directory is TIDEPOOL_DB's (references/first-time-setup.md).
+  # directory is the board home, TIDEPOOL_HOME (references/first-time-setup.md).
   exec ssh "$PI" 'bash -s -- local /opt/tidepool /opt/tidepool/data' < "$0"
 fi
 if [[ "$MODE" != "local" ]]; then

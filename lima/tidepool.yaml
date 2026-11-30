@@ -51,9 +51,11 @@ provision:
       fi
       grep -q '.local/bin' "$HOME/.bashrc" || echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$HOME/.bashrc"
       # The board's state belongs on the VM's own disk, never on the read-only
-      # mount of the Mac home (ADR 0090 決定3). Written once; the owner may edit
-      # it afterwards, so a later boot leaves it alone.
+      # mount of the Mac home (ADR 0090 決定3): one board home, from which the
+      # board derives every place it writes (ADR 0436 決定1). The installer
+      # creates the home. Written once; the owner may edit it afterwards, so a
+      # later boot leaves it alone.
       mkdir -p "$HOME/.tidepool"
       if [ ! -f "$HOME/.tidepool/env" ]; then
-        printf 'export TIDEPOOL_REGISTRY="$HOME/tidepool-registry"\nexport TIDEPOOL_DB="$HOME/.tidepool/board.sqlite"\nexport TIDEPOOL_WORKER_LOGS="$HOME/.tidepool/worker-logs"\n' > "$HOME/.tidepool/env"
+        printf 'export TIDEPOOL_HOME="$HOME/.tidepool/board"\n' > "$HOME/.tidepool/env"
       fi

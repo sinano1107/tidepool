@@ -40,7 +40,7 @@ const containers = new ProcessContainers(containerRuntimeFor(process.platform));
 const w = new ClaudeCodeWorker({ db: openDb(":memory:"), clock, containers,
   boardCall: createBoardCalls({ containers, clock, reclaimTimeout: RECLAIM_TIMEOUT,
     onReclaimTimeout: (reason) => console.error(reason) }).call,
-  registry: { dir: "/mnt/ssd/tidepool-registry", mode: "remote" },
+  registry: { dir: "/opt/tidepool/data/registry", mode: "remote" },
   agent: "tako", workspace: "sandbox", workspacesDir: "/mnt/workspaces",
   mcpUrl: "http://127.0.0.1:4590/mcp", logDir: mkdtempSync(join(tmpdir(),"cu-")) });
 const raw = await w.checkUsage();

@@ -45,7 +45,25 @@ Both are the **VM's own** logins. Whatever you are logged into on the Mac is not
 VM, and these are what the board's worker sessions and the board's own calls run on.
 
 Everything after them is automatic: the checkout is trusted in Claude Code, your git identity is
-taken from your GitHub account, and a private `tidepool-registry` repository is created and seeded.
+taken from your GitHub account, the board home is created at `~/.tidepool/board` in the VM, and a
+private `tidepool-registry` repository is created, cloned into the board home and seeded. The board
+home holds everything the board writes; `~/.tidepool/env` points the board at it with
+`TIDEPOOL_HOME`.
+
+### A registry that was already seeded
+
+The seed marks the registry as this board home's. A registry seeded before — by an earlier VM you
+have since rebuilt, which had a different board home — carries another home's mark or none, and
+the board stops on it with the registry unreadable. The installer then says so and prints this
+line; run it from the Mac:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- --registry'
+```
+
+It pushes the mark to a new branch of `tidepool-registry`. Merge that branch into `main` on GitHub
+before you start the board: the board reads only `main`. If it says there is nothing to do, the
+registry is already this home's. Only re-mark a registry that no other board still uses.
 
 ## Start the board
 
@@ -85,7 +103,7 @@ If the board stops picking up with `the registry clone's origin/HEAD does not po
 point it back from the Mac and then answer the question the board raised:
 
 ```bash
-limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && git -C "$TIDEPOOL_REGISTRY" remote set-head origin main'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && git -C "$TIDEPOOL_HOME/registry" remote set-head origin main'
 ```
 
 With git 2.53, a `git fetch origin` you run in the registry clone yourself creates a missing
@@ -131,12 +149,11 @@ Expect `active`.
 
 ```bash
 limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && \
-  test -n "$TIDEPOOL_REGISTRY" && \
-  test -n "$TIDEPOOL_DB" && \
-  test -n "$TIDEPOOL_WORKER_LOGS" && \
-  echo "required Tidepool environment is set"'
+  test -n "$TIDEPOOL_HOME" && \
+  test -d "$TIDEPOOL_HOME/registry/.git" && \
+  echo "the board home and its registry clone are in place"'
 ```
-Expect `required Tidepool environment is set`.
+Expect `the board home and its registry clone are in place`.
 
 ## Create a trial workspace
 
@@ -185,6 +202,20 @@ limactl shell tidepool -- bash -lc 'claude auth login'
 ```
 
 and answer that question.
+
+## Logging Codex in
+
+Only for agents that run on Codex. With the pinned `codex` installed in the VM (step 2 of
+[Raising the pinned Codex CLI version](codex-cli-version-bump.md)), log the board home's Codex in
+from the Mac:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && mkdir -p "$TIDEPOOL_HOME/codex" && CODEX_HOME="$TIDEPOOL_HOME/codex" codex login --device-auth'
+```
+
+Each board home has its own Codex login. After rebuilding the VM, log in again this way. Never
+copy `auth.json` from an old home: its refresh token works only once, so two copies kill each
+other's login.
 
 ## Stage two: a repository of your own
 
@@ -477,7 +508,7 @@ remote stays configured after the task is done — remove it with `git remote re
 
 ## Let workers edit the registry
 
-The registry clone at `$TIDEPOOL_REGISTRY` is not a workspace, and registering it is refused. To let
+The registry clone in the board home (`$TIDEPOOL_HOME/registry`) is not a workspace, and registering it is refused. To let
 workers edit the registry, add a workspace with **clone a repository** and the registry repository's
 clone URL: the board clones it to another path. Its changes always wait for your merge; you do not
 need to turn on protection for it. Like any repository, it lands task branches only from a head

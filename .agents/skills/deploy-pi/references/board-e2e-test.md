@@ -16,7 +16,7 @@ Ground rules that keep this safe and cheap:
   iteration count, never `while true`.
 - **The task runs in `registry-edits`, a separate clone of the `tidepool-registry`
   repository** registered in the settings tab with "clone a repository". The
-  registry clone itself (`/mnt/ssd/tidepool-registry`) is not a workspace — a
+  registry clone itself (`/opt/tidepool/data/registry`) is not a workspace — a
   task naming it is quarantined. Because `registry-edits` declares the
   registry's repository, it is protected without a flag, which is what makes
   the flow deterministic: the PR always escalates to a merge question instead

@@ -103,7 +103,7 @@ case "$sub" in
     case "$cmd" in
       "cat > ~/bench/env") cat > "$CASE_DIR/stdin.env" ;;
       *"cat >> workspaces.yaml"*) cat > "$CASE_DIR/stdin.workspaces.yaml" ;;
-      *"rm -rf ~/bench && mkdir -p ~/bench/exercises"*) rm -rf "$CASE_DIR/bench" && mkdir -p "$CASE_DIR/bench/exercises" ;;
+      *"find ~/bench ~/bench/home"*"mkdir -p ~/bench/exercises"*) rm -rf "$CASE_DIR/bench" && mkdir -p "$CASE_DIR/bench/exercises" ;;
       "cat > ~/bench/state.json") cat > "$CASE_DIR/bench/state.json" ;;
       "test -f ~/bench/state.json") [ -f "$CASE_DIR/bench/state.json" ] || exit 1 ;;
       "cat ~/bench/state.json") cat "$CASE_DIR/bench/state.json" ;;
@@ -113,7 +113,7 @@ case "$sub" in
       *"git -C ~/tidepool rev-parse HEAD") echo tidepoolsha ;;
       *"claude-cli-version"*) printf '{"claude":"2.1.289","codex":"0.147.0"}' ;;
       *"remote set-url origin"*"git rev-parse HEAD") echo givensha ;;
-      "test -s ~/.tidepool/codex/auth.json") exit $((1 - CODEX_LOGGED_IN)) ;;
+      "test -s ~/bench/home/codex/auth.json") exit $((1 - CODEX_LOGGED_IN)) ;;
       *"npm run -s token") printf '\n  token: TKN\n  hash stored in: /home/x/bench/api-token\n' ;;
       *"current-root"*)
         id="${cmd##* }"; root="$(at_call "$CASE_DIR/state/root/$id" "$id" "$id")"
@@ -276,7 +276,7 @@ steps() {
     -e 's/^vm\([^)]*\) cat ~\/bench\/state.json/read-state/' \
     -e 's/^vm\([^)]*\) .*npm run -s token/token/' \
     -e 's/^vm\([^)]*\) loginctl enable-linger.*/linger/' \
-    -e 's/^vm\([^)]*\) test -s ~\/.tidepool\/codex.*/codex-login/' \
+    -e 's/^vm\([^)]*\) test -s ~\/bench\/home\/codex.*/codex-login/' \
     -e 's/^vm\([^)]*\) systemd-run .*/board-start/' \
     -e 's/^curl GET [^ ]* \/pause.*/board-ready/' \
     -e 's/^curl POST [^ ]* \/settings\/display-language.*/display-language/' \
@@ -381,9 +381,14 @@ check "new run: every API call goes to the benchmark board's port, not the gate 
   "$(sed -nE 's/^curl [A-Z]+ ([^ ]*) .*/\1/p' <<< "$log" | sort -u)"
 check "new run: nothing runs on the Mac that belongs in the VM (git, npm, node) and nothing is timed out" "" \
   "$(grep -E '^(git|npm|node|npx|brew|timeout) ' <<< "$log" || true)"
-check "new run: the board's state lives under ~/bench, on a port other than the gate board's" "export TIDEPOOL_REGISTRY=\$HOME/bench/registry TIDEPOOL_DB=\$HOME/bench/board.sqlite TIDEPOOL_WORKER_LOGS=\$HOME/bench/worker-logs
-export TIDEPOOL_WORKSPACES_DIR=\$HOME/bench/workspaces TIDEPOOL_API_TOKEN_FILE=\$HOME/bench/api-token
+check "new run: the board's state lives under ~/bench, on a port other than the gate board's" "export TIDEPOOL_HOME=\$HOME/bench/home TIDEPOOL_WORKSPACES_DIR=\$HOME/bench/workspaces
 export PORT=4700 MCP_PORT=4701 PATH=\$HOME/.local/bin:\$PATH" "$(cat "$CASE_DIR/stdin.env")"
+# ADR 0436 決定5・1: the board refuses to start without its home, and reads the registry clone at the home's fixed path
+check "new run: the board home is created, then the registry is cloned into it" "1" \
+  "$(grep -c 'npm run -s create-home .*git clone -q ~/bench/registry.git "$TIDEPOOL_HOME/registry"' <<< "$log")"
+# ADR 0436 決定3・4: a registry marked for another home, or for none, stops the board
+check "new run: the registry's workspaces commit carries this run's board home mark" "1" \
+  "$(grep 'Benchmark workspaces' <<< "$log" | grep -c writeRegistryMark)"
 check "new run: one registry workspace per exercise that names one" "bws:
   review_allowed_commands:
     - \"node --test\"" "$(cat "$CASE_DIR/stdin.workspaces.yaml")"
