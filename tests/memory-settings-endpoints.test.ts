@@ -420,7 +420,7 @@ it("管理MCP の restore_memory_entry は無効化済みのエントリを doma
 it("宛先の agent や scope の workspace が registry から消えると、両方の人間の面の一覧はその行にだけ孤立の印(addressee / scope / both)を付け、無効化済みの行にも付ける(ADR 0173 決定5)", async () => {
   const agents = new Set(["deckhand", "anemone"]);
   const workspaces = new Set(["tidepool", "reef"]);
-  t = await bootTidepool(registryOf(agents, workspaces));
+  t = await bootTidepool(registryOf(agents, workspaces, undefined, { declareRepos: true }));
   const behavior = async (workspace: string | null, addressee: string | null) =>
     (await api(t.baseUrl, "POST", "/api/settings/memory/behaviors", { workspace, path: "habits", title: "t", text: "x", addressee })).json.entry_id;
   const gone = await behavior("tidepool", "deckhand");
@@ -480,7 +480,7 @@ function directWriter(tp: Tidepool) {
 }
 
 it("直書き4つは両方の人間の面で registry に無い宛先・workspace を名前つきで拒み、null と registry にある名前は通す(ADR 0173 決定1)", async () => {
-  t = await bootTidepool(registryOf(new Set(["deckhand"]), new Set(["tidepool"])));
+  t = await bootTidepool(registryOf(new Set(["deckhand"]), new Set(["tidepool"]), undefined, { declareRepos: true }));
   const write = directWriter(t);
 
   for (const kind of ["behavior", "exemplar"] as const) {

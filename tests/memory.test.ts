@@ -79,6 +79,7 @@ it("Knowledge は書いた瞬間に approved で載り、エントリ全欄を�
     author: { activity: "worker_verb", name: "deckhand" },
     version: event_id,
     declared_repo: "fixture/tidepool",
+    declared_commit: null,
   };
   expect(approvedMemoryEntries(db)).toEqual([expected]);
   const { id: _id, version: _version, ...fields } = expected;
@@ -272,6 +273,7 @@ it("Behavior は宛先つきの candidate として作られ、承認される�
       source: { kind: "decision", ref: decision },
       author: { activity: "rca", name: "auditor" },
       declared_repo: null,
+      declared_commit: null,
     },
   });
   expect(entry_id).toBe(event_id);
@@ -318,6 +320,7 @@ it("枝の定義は種別 definition の approved エントリで、title = text
       author: { activity: "worker_verb", name: "deckhand" },
       version: event_id,
       declared_repo: "fixture/tidepool",
+      declared_commit: null,
     },
   ]);
   expect(getEvent(db, event_id)).toMatchObject({ kind: "memory_entry_created", payload: { entry: { kind: "definition" } } });
@@ -699,6 +702,7 @@ it("人間が書く Exemplar は書いた時点で approved・書き手 human・
       author: human,
       version: id,
       declared_repo: "fixture/tidepool",
+      declared_commit: null,
     },
   ]);
   expect(getEvent(db, id)).toMatchObject({ payload: { kind: "memory_entry_created", entry: { kind: "exemplar", annotations: current[0]!.annotations } } });
@@ -2339,7 +2343,7 @@ it("watermark 再生と rebuild は記録済みの event を写すだけで門�
   const { db } = board();
   // setup のみ: どの export でも作れない並びを event で直に置く
   const created = (entry: Parameters<typeof recordKnowledge>[2] & { kind: "knowledge" | "definition" }) =>
-    appendEvent(db, { taskId: null, actorId: "deckhand", origin: "worker", payload: { kind: "memory_entry_created", entry: { ...entry, state: "approved", original: null, addressee: null, source: null, declared_repo: null } }, at });
+    appendEvent(db, { taskId: null, actorId: "deckhand", origin: "worker", payload: { kind: "memory_entry_created", entry: { ...entry, state: "approved", original: null, addressee: null, source: null, declared_repo: null, declared_commit: null } }, at });
   const leaf = created({ ...knowledge, scope: null, path: "build/x", kind: "knowledge" });
   const defined = created({ ...definition, title: definition.text, kind: "definition" });
 

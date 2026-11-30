@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { GitOutOfSpaceError, GitToolError, git, gitAnswers, isAncestor, networkGit, readOriginConfig } from "./git.js";
+import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, isAncestor, networkGit, readOriginConfig, resolvedCommit } from "./git.js";
 import type { RepoSlug } from "./github.js";
 import { parseGitHubRepo, repositoryLabel, sameRepository } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -244,12 +244,34 @@ export function recordMatches(recorded: string | null, declared: string | null):
   return recorded !== null && recorded === declared;
 }
 
-/** ADR 0435 決定1: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
- *  record it is. */
-export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">): (recorded: string | null) => boolean {
+/** ADR 0435 決定1・2: a record —— the repo the declaration it was written under declared (`recordedForm`), or, under a repo-less
+ *  declaration, the protected-branch commit it was written at. Neither is no record. */
+export type WrittenRecord = { repo: string | null; commit: string | null };
+
+/** ADR 0435 決定1・2: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
+ *  record it is. Both repos → compared as repos; otherwise the record's commit must be in the history of `protectedRef` in the
+ *  declaration's checkout, read once per matcher without history overrides (ADR 0369 決定7). The answer is true, false (differs, or no
+ *  record), or undefined when git cannot answer —— the ref does not resolve or its history cannot be read —— so a gate can stay
+ *  closed while a reader leaves the record out.
+ *  shortcut: the whole history goes into one Set (git's 64 MiB output cap, about a million commits) —— read only the commits on records
+ *  if a checkout outgrows it. */
+export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (record: WrittenRecord) => boolean | undefined {
   const declared = recordedForm(declaration);
-  // ADR 0435 決定2: with no repo on either side the record's commit is compared with the checkout's history (#3954); until then no match
-  return (recorded) => recordMatches(recorded, declared);
+  let history: Set<string> | null | undefined;
+  const readHistory = () => {
+    try {
+      const tip = resolvedCommit(declaration, protectedRef, gitWithoutHistoryOverrides);
+      return tip === undefined ? null : new Set(gitWithoutHistoryOverrides(declaration.path, "rev-list", tip).split("\n"));
+    } catch {
+      return null;
+    }
+  };
+  return ({ repo, commit }) => {
+    if (repo !== null && declared !== null) return recordMatches(repo, declared);
+    if (commit === null) return false;
+    if (history === undefined) history = readHistory();
+    return history?.has(commit);
+  };
 }
 
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */
