@@ -103,7 +103,11 @@ case "$sub" in
     case "$cmd" in
       "cat > ~/bench/env") cat > "$CASE_DIR/stdin.env" ;;
       *"cat >> workspaces.yaml"*) cat > "$CASE_DIR/stdin.workspaces.yaml" ;;
-      *"rm -rf ~/bench && mkdir -p ~/bench/exercises"*) rm -rf "$CASE_DIR/bench" && mkdir -p "$CASE_DIR/bench/exercises" ;;
+      # The reset's own mkdir/find, after the systemctl calls, with ~/bench rewritten into the case dir — so what it spares shows
+      *"find ~/bench ~/bench/home"*"mkdir -p ~/bench/exercises"*)
+        real="mkdir -p ${cmd#*mkdir -p }"; real="${real//\~\/bench/$CASE_DIR/bench}"
+        [[ "$real" != *"~"* ]] || { echo "reset stub: unrewritten ~ in [$real]" >&2; exit 99; }
+        bash -c "$real" ;;
       "cat > ~/bench/state.json") cat > "$CASE_DIR/bench/state.json" ;;
       "test -f ~/bench/state.json") [ -f "$CASE_DIR/bench/state.json" ] || exit 1 ;;
       "cat ~/bench/state.json") cat "$CASE_DIR/bench/state.json" ;;
@@ -113,7 +117,7 @@ case "$sub" in
       *"git -C ~/tidepool rev-parse HEAD") echo tidepoolsha ;;
       *"claude-cli-version"*) printf '{"claude":"2.1.289","codex":"0.147.0"}' ;;
       *"remote set-url origin"*"git rev-parse HEAD") echo givensha ;;
-      "test -s ~/.tidepool/codex/auth.json") exit $((1 - CODEX_LOGGED_IN)) ;;
+      "test -s ~/bench/home/codex/auth.json") exit $((1 - CODEX_LOGGED_IN)) ;;
       *"npm run -s token") printf '\n  token: TKN\n  hash stored in: /home/x/bench/api-token\n' ;;
       *"current-root"*)
         id="${cmd##* }"; root="$(at_call "$CASE_DIR/state/root/$id" "$id" "$id")"
@@ -276,7 +280,7 @@ steps() {
     -e 's/^vm\([^)]*\) cat ~\/bench\/state.json/read-state/' \
     -e 's/^vm\([^)]*\) .*npm run -s token/token/' \
     -e 's/^vm\([^)]*\) loginctl enable-linger.*/linger/' \
-    -e 's/^vm\([^)]*\) test -s ~\/.tidepool\/codex.*/codex-login/' \
+    -e 's/^vm\([^)]*\) test -s ~\/bench\/home\/codex.*/codex-login/' \
     -e 's/^vm\([^)]*\) systemd-run .*/board-start/' \
     -e 's/^curl GET [^ ]* \/pause.*/board-ready/' \
     -e 's/^curl POST [^ ]* \/settings\/display-language.*/display-language/' \
@@ -381,9 +385,14 @@ check "new run: every API call goes to the benchmark board's port, not the gate 
   "$(sed -nE 's/^curl [A-Z]+ ([^ ]*) .*/\1/p' <<< "$log" | sort -u)"
 check "new run: nothing runs on the Mac that belongs in the VM (git, npm, node) and nothing is timed out" "" \
   "$(grep -E '^(git|npm|node|npx|brew|timeout) ' <<< "$log" || true)"
-check "new run: the board's state lives under ~/bench, on a port other than the gate board's" "export TIDEPOOL_REGISTRY=\$HOME/bench/registry TIDEPOOL_DB=\$HOME/bench/board.sqlite TIDEPOOL_WORKER_LOGS=\$HOME/bench/worker-logs
-export TIDEPOOL_WORKSPACES_DIR=\$HOME/bench/workspaces TIDEPOOL_API_TOKEN_FILE=\$HOME/bench/api-token
+check "new run: the board's state lives under ~/bench, on a port other than the gate board's" "export TIDEPOOL_HOME=\$HOME/bench/home TIDEPOOL_WORKSPACES_DIR=\$HOME/bench/workspaces
 export PORT=4700 MCP_PORT=4701 PATH=\$HOME/.local/bin:\$PATH" "$(cat "$CASE_DIR/stdin.env")"
+# ADR 0436 決定5・1: the board refuses to start without its home, and reads the registry clone at the home's fixed path
+check "new run: the board home is created, then the registry is cloned into it" "1" \
+  "$(grep -c 'npm run -s create-home .*git clone -q ~/bench/registry.git "$TIDEPOOL_HOME/registry"' <<< "$log")"
+# ADR 0436 決定3・4: a registry marked for another home, or for none, stops the board
+check "new run: the registry's workspaces commit carries this run's board home mark" "1" \
+  "$(grep 'Benchmark workspaces' <<< "$log" | grep -c writeRegistryMark)"
 check "new run: one registry workspace per exercise that names one" "bws:
   review_allowed_commands:
     - \"node --test\"" "$(cat "$CASE_DIR/stdin.workspaces.yaml")"
@@ -534,6 +543,16 @@ CODEX_LOGGED_IN=0
 sed -i '' 's/"provider": "anthropic"/"provider": "openai"/' "$EXERCISES/a-interview/exercise.json"
 run_harness
 check "Interview targets openai without a Codex login: stops before the reset" "1 codex-login" "$((rc != 0)) $(steps | tail -1)"
+
+# The reset wipes the last run but keeps the board home's Codex login (ADR 0298 決定2: logins are once per VM).
+reset_case
+mkdir -p "$CASE_DIR/bench/home/codex" "$CASE_DIR/bench/results-old"
+echo login > "$CASE_DIR/bench/home/codex/auth.json"
+touch "$CASE_DIR/bench/home/board.sqlite" "$CASE_DIR/bench/home/home-id" "$CASE_DIR/bench/state.json"
+run_harness
+check "reset: keeps the home's Codex login" "login" "$(cat "$CASE_DIR/bench/home/codex/auth.json" 2> /dev/null)"
+check "reset: removes the last run's board home state and run files" "" \
+  "$(ls -d "$CASE_DIR/bench/home/board.sqlite" "$CASE_DIR/bench/home/home-id" "$CASE_DIR/bench/results-old" 2> /dev/null)"
 
 # A given registry is recorded by the commit of its ref, not by the commit the harness adds on top.
 reset_case

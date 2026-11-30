@@ -42,11 +42,12 @@ fi
 
 # ADR 0082 決定5: the keys whose absence makes the board behave differently in
 # silence — an unset TIDEPOOL_WORKSPACES_DIR sends clone/create checkouts to the
-# SD card's default, an unset TIDEPOOL_DB opens a second board. The template in
+# SD card's default, an unset TIDEPOOL_HOME opens the default board home, a
+# second board (ADR 0436 決定5). The template in
 # references/first-time-setup.md drifted from the real file for months because
 # nothing compared them; this is that comparison. The list is static here on
 # purpose: it is a deployment expectation, not something the board declares.
-for key in TIDEPOOL_WORKSPACES_DIR TIDEPOOL_PUBLIC_ORIGINS TIDEPOOL_GITHUB_TOKEN_FILE TIDEPOOL_REGISTRY TIDEPOOL_DB TIDEPOOL_WORKER_LOGS; do
+for key in TIDEPOOL_WORKSPACES_DIR TIDEPOOL_PUBLIC_ORIGINS TIDEPOOL_GITHUB_TOKEN_FILE TIDEPOOL_HOME; do
   if ssh "$PI" "sudo grep -qE '^${key}=.' /etc/default/tidepool"; then
     log "env: $key set"
   else

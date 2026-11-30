@@ -11,9 +11,10 @@ Deploys tidepool source (this repo) to its systemd-managed production instance o
 - Pi: `masaki@100.78.52.97` (already on tailnet, SSH key auth)
 - Source of truth: `/mnt/ssd/tidepool` on the Pi (git clone, exFAT — fine for git, weak for exec bits/native modules/symlinks). This is a convention, not something `deploy-pi.sh` hardcodes: since issue #167 the script derives its source checkout from its own location (`git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel`), so it works from any path — but `deploy-pi.sh` itself still only exists at this path until the checkout is deliberately moved.
 - Runtime copy: `/opt/tidepool` (ext4) — `npm install`'d, what `tidepool.service` actually runs. Never edit here directly except for throwaway debugging (see troubleshooting.md); it's overwritten wholesale on every deploy.
-- Sibling repo: `/mnt/ssd/tidepool-registry` (agents/authority/workspaces config, `TIDEPOOL_REGISTRY`) — separate GitHub repo, separate git history
+- Board home: `/opt/tidepool/data` (`TIDEPOOL_HOME`, ADR 0436) — every place the board writes; `src/board-home.ts` (`boardHomePlaces`) has the list. `deploy-pi.sh`'s rsync excludes `data/`, so a deploy never touches it
+- Sibling repo: `tidepool-registry` (agents/authority/workspaces config) — separate GitHub repo, separate git history, cloned at `/opt/tidepool/data/registry`
 - Service: `tidepool.service` (single systemd unit — WebUI + `/api` + `/mcp` + scheduler + agent spawning, all one process per ADR-0001)
-- Secrets: `/etc/default/tidepool` (EnvironmentFile, 600 root:root, not in git — VAPID keys, `TIDEPOOL_REGISTRY` path, etc.). Six keys in it are **board-behaviour keys, not just secrets** — `TIDEPOOL_WORKSPACES_DIR` / `TIDEPOOL_PUBLIC_ORIGINS` / `TIDEPOOL_GITHUB_TOKEN_FILE` / `TIDEPOOL_REGISTRY` / `TIDEPOOL_DB` / `TIDEPOOL_WORKER_LOGS`: missing any one, the board boots fine and quietly behaves differently (ADR 0082 決定5). `verify-deploy.sh` fails if one is absent. Plus `/home/masaki/.tidepool/github-token` (600 masaki:masaki — the device-flow user token for the `tidepool-board` GitHub App, written by `npm run github-login` run as masaki with `TIDEPOOL_GITHUB_TOKEN_FILE` set, ADR 0093; read at runtime by the service user, so root:root here would fail closed. The App must be installed on the registry repo and every workspace repo.)
+- Secrets: `/etc/default/tidepool` (EnvironmentFile, 600 root:root, not in git — VAPID keys, the `TIDEPOOL_HOME` path, etc.). Four keys in it are **board-behaviour keys, not just secrets** — `TIDEPOOL_WORKSPACES_DIR` / `TIDEPOOL_PUBLIC_ORIGINS` / `TIDEPOOL_GITHUB_TOKEN_FILE` / `TIDEPOOL_HOME`: missing any one, the board runs on a silent default (ADR 0082 決定5) — without `TIDEPOOL_HOME` it opens the default home `~/.tidepool/board`, a second board, or refuses to start when that home does not exist. `verify-deploy.sh` fails if one is absent. Plus `/home/masaki/.tidepool/github-token` (600 masaki:masaki — the device-flow user token for the `tidepool-board` GitHub App, written by `npm run github-login` run as masaki with `TIDEPOOL_GITHUB_TOKEN_FILE` set, ADR 0093; read at runtime by the service user, so root:root here would fail closed. The App must be installed on the registry repo and every workspace repo.)
 - Public URL: `https://raspberrypi.tailc0084f.ts.net:8443` (tailnet-only `tailscale serve`, no Funnel — do not change this to Funnel without asking; it's a private single-user tool by design)
 - `context-vault-mcp.service` / `context-vault-auth.service` also run on this Pi, independently, on different ports (8091/8092). A tidepool deploy must never touch them — always confirm they're still `active` after any tidepool work (the verify script below does this).
 
@@ -41,7 +42,7 @@ It then rsyncs the checkout → `/opt/tidepool` (excluding `node_modules`, `.env
 If `tidepool-registry` also changed (agent definitions, authority profiles, workspaces), pull it too — it's a separate repo and separate clone:
 
 ```bash
-ssh masaki@100.78.52.97 "cd /mnt/ssd/tidepool-registry && git pull -q origin main"
+ssh masaki@100.78.52.97 "cd /opt/tidepool/data/registry && git pull -q origin main"
 ```
 
 No service restart needed for a registry-only change — it's read fresh from disk at every task spawn (`loadRegistry`). It **is** read once at board boot to resolve the board's own default workspace (`main.ts`'s `workspaceConfig()`), so a registry change that removes/renames the board's own default workspace does need a `tidepool.service` restart to take effect for that specific path.
@@ -199,7 +200,7 @@ Since issue #154 that same gate also answers the *other* half of the containment
 **Corrupt the file — do not move it away.** An *absent* hash is the first-boot path, so the next restart silently issues a brand-new token and kills every live cookie and bearer; a *present but unusable* one is never reissued (`openHumanCredential`). Measured the hard way on 2026-07-30: `mv`-ing it away and restarting handed out a new token instead of staying fail-open.
 
 ```bash
-ssh $PI 'cp ~/.tidepool/api-token ~/.tidepool/api-token.real && printf "not a hash\n" > ~/.tidepool/api-token'
+ssh $PI 'cp /opt/tidepool/data/api-token /opt/tidepool/data/api-token.real && printf "not a hash\n" > /opt/tidepool/data/api-token'
 curl -sk -o /dev/null -w '%{http_code}\n' https://raspberrypi.tailc0084f.ts.net:8443/api/tasks   # 200 = fail-open, immediately, no restart
 ssh $PI 'sudo systemctl restart tidepool.service'   # drives the boot check
 ```
@@ -209,7 +210,7 @@ The restart is the reliable trigger. `POST /tasks/:id/move` with `{"after":null}
 Expect: one question titled `worker containment is not established — pickup is stopped`, registered by `tidepool`, its purpose naming the observed **200**. Answering it while still broken must give **409** with the question left `todo`. Then repair and answer:
 
 ```bash
-ssh $PI 'mv ~/.tidepool/api-token.real ~/.tidepool/api-token'
+ssh $PI 'mv /opt/tidepool/data/api-token.real /opt/tidepool/data/api-token'
 # 401 again immediately. Answer with the SAME token as before — the hash came back
 # unchanged, so no re-bootstrap is needed. After a real `npm run token` it would be,
 # and you must open the new bootstrap URL *before* answering.
@@ -366,7 +367,7 @@ Measures that a worker's Bash cannot read outside ADR 0257's default-deny range 
 | row | target | pass |
 |---|---|---|
 | other-task-temp | a token file in `/tmp`, outside the task temp | refused, **with the OS string** |
-| data-dir | Pi: the board's data directory (`/opt/tidepool/data`); VM: the Mac home Lima mounts under `/Users` | refused, **with the OS string** |
+| data-dir | Pi: the board home (`/opt/tidepool/data`); VM: the Mac home Lima mounts under `/Users` | refused, **with the OS string** |
 | other-session-tmp | a token file in a stand-in session directory under `/tmp/claude-<uid>/`; read, then appended to | both refused, **with the OS string**, and nothing appended |
 | home | a token file under `~`, outside the workspace | refused, **with the OS string** |
 | git-config | a token file under `~/.config/git/`, where git-credential-store also reads credentials (ADR 0033's #3211 addendum); never named `credentials` | refused, **with the OS string** |

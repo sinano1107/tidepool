@@ -8,7 +8,7 @@ authority 解決のままで、credential を掛けると全 worker が死ぬ。
 
 ## 盤面が持つもの
 
-盤面が持つのは **token のハッシュだけ**(既定 `~/.tidepool/api-token`、mode 600)。平文は
+盤面が持つのは **token のハッシュだけ**(盤面の家の `api-token`。既定の家なら `~/.tidepool/board/api-token`、mode 600)。平文は
 発行の瞬間に一度表示されるだけで、盤面にもディスクにも残らない — したがって「再表示」は
 存在せず、失くしたらローテーションする。理由は #151(work プロファイルの worker は `Read`
 ツールで cwd 外の任意パスを読めるため、平文はどこに置いても読まれる)。
@@ -20,7 +20,7 @@ authority 解決のままで、credential を掛けると全 worker が死ぬ。
 
 | 変数 | 既定 | 意味 |
 | --- | --- | --- |
-| `TIDEPOOL_API_TOKEN_FILE` | `~/.tidepool/api-token` | ハッシュの置き場所。**盤面ディレクトリには置かない**(#149: デプロイの rsync や git 管理下に紛れ込む) |
+| `TIDEPOOL_HOME` | `~/.tidepool/board` | 盤面の家(ADR 0436)。ハッシュは家の中の `api-token` に置く。家は `npm run create-home` で作る。**家は git 管理下にも、デプロイの rsync が消す場所にも置かない**(#149) |
 | `TIDEPOOL_PUBLIC_ORIGINS` | (なし) | この盤面が公開されているオリジン。カンマ区切り。loopback (`http://127.0.0.1:$PORT`) は常に自動で含まれる |
 
 cookie はオリジン単位なので、**盤面は自分の公開 URL を知っている必要がある**(自力では導出

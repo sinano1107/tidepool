@@ -10,26 +10,29 @@
 set -euo pipefail
 V=$1; BODY=$2; P=${3:-4700}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../../.." && pwd)
-D=${FUGU_AB_DIR:-/tmp/fugu-ab}/$V; rm -rf "$D"; mkdir -p "$D/ws" "$D/logs"
+D=${FUGU_AB_DIR:-/tmp/fugu-ab}/$V; rm -rf "$D"; mkdir -p "$D/ws"
+# 盤面の家(ADR 0436): db・logs・token・registry clone は家の中。本番の既定の家には触れない
+export TIDEPOOL_HOME="$D/home" TIDEPOOL_WORKSPACES_DIR="$D/ws"
+R="$TIDEPOOL_HOME/registry"
+(cd "$ROOT" && npm run -s create-home >/dev/null)
 
-# 1. 空の bare remote を種まき(template から)。変種は種まき後に fugu.md の本文を差し替える。
-git init -q --bare "$D/remote.git"; git clone -q "$D/remote.git" "$D/registry"
-git -C "$D/registry" config user.name exp; git -C "$D/registry" config user.email exp@example.com
-(cd "$ROOT" && TIDEPOOL_REGISTRY="$D/registry" TIDEPOOL_WORKSPACES_DIR="$D/ws" npm run -s init-registry >/dev/null)
-FM=$(awk 'NR==1{print;next} /^---$/{print;exit} {print}' "$D/registry/agents/fugu.md")
-{ echo "$FM"; [ "$BODY" != "empty" ] && cat "$BODY"; } > "$D/registry/agents/fugu.md"
-printf 'sandbox:\n  review_allowed_commands:\n    - "node --test"\n    - "node -e"\n' > "$D/registry/workspaces.yaml"
-git -C "$D/registry" commit -qam "variant $V" && git -C "$D/registry" push -q origin HEAD:main
+# 1. 空の bare remote を種まき(template から。家の所属の印も種が置く)。変種は種まき後に fugu.md の本文を差し替える。
+git init -q --bare "$D/remote.git"; git clone -q "$D/remote.git" "$R"
+git -C "$R" config user.name exp; git -C "$R" config user.email exp@example.com
+(cd "$ROOT" && npm run -s init-registry >/dev/null)
+FM=$(awk 'NR==1{print;next} /^---$/{print;exit} {print}' "$R/agents/fugu.md")
+{ echo "$FM"; [ "$BODY" != "empty" ] && cat "$BODY"; } > "$R/agents/fugu.md"
+printf 'sandbox:\n  review_allowed_commands:\n    - "node --test"\n    - "node -e"\n' > "$R/workspaces.yaml"
+git -C "$R" commit -qam "variant $V" && git -C "$R" push -q origin HEAD:main
 
 # 2. review 対象を workspace に載せる
 cp -r "$HERE/targets/"* "$D/ws/sandbox/"
 git -C "$D/ws/sandbox" add -A; git -C "$D/ws/sandbox" -c user.name=exp -c user.email=exp@example.com commit -qm "Add three modules for review"
 
 # 3. 盤面を起動し、ルート review 3本を登録、spend-down で pace を外す
-export TIDEPOOL_REGISTRY="$D/registry" TIDEPOOL_DB="$D/board.sqlite" TIDEPOOL_WORKER_LOGS="$D/logs" \
-       TIDEPOOL_WORKSPACES_DIR="$D/ws" TIDEPOOL_API_TOKEN_FILE="$D/api-token" PORT=$P MCP_PORT=$((P+1))
+export PORT=$P MCP_PORT=$((P+1))
 T=$(cd "$ROOT" && npm run -s token | awk '/token:/{print $2}')
-(cd "$ROOT" && npm run -s start > "$D/board.out" 2>&1 &) ; sleep 8
+cd "$ROOT"; npx tsx src/main.ts > "$D/board.out" 2>&1 & BOARD=$!; sleep 8
 H=(-H "Authorization: Bearer $T" -H "Content-Type: application/json")
 for i in 0 1 2; do jq ".[$i]" "$HERE/tasks.json" | curl -s "${H[@]}" -d @- "http://127.0.0.1:$P/api/tasks" >/dev/null; done
 poke() { curl -s -o /dev/null "${H[@]}" -d '{"active":true,"window":"session"}' "http://127.0.0.1:$P/api/spend-down"; }
@@ -38,15 +41,15 @@ poke
 # 4. 3本のログが揃うまで待つ。worker 終了は poll を起こさない(hourly tick)ので、slot が空くたびに poke で即 poll させる。
 for _ in $(seq 1 120); do
   sleep 30
-  ip=$(sqlite3 "$D/board.sqlite" "select count(*) from tasks where status='in_progress'")
-  ran=0; for id in $(sqlite3 "$D/board.sqlite" "select id from tasks where type='review' and parent_id is null"); do ls "$D/logs/$id".*.stream.jsonl >/dev/null 2>&1 && ran=$((ran+1)); done
+  ip=$(sqlite3 "$TIDEPOOL_HOME/board.sqlite" "select count(*) from tasks where status='in_progress'")
+  ran=0; for id in $(sqlite3 "$TIDEPOOL_HOME/board.sqlite" "select id from tasks where type='review' and parent_id is null"); do ls "$TIDEPOOL_HOME/worker-logs/$id".*.stream.jsonl >/dev/null 2>&1 && ran=$((ran+1)); done
   [ "$ip" = 0 ] && [ "$ran" = 3 ] && break
   [ "$ip" = 0 ] && poke
 done
-pkill -f "tsx src/main.ts" || true
+kill "$BOARD" || true
 
 # 5. 盤面 verb の呼び出しと費用だけを results/ と同じ形に抽出
-for f in "$D"/logs/*.stream.jsonl; do id=$(basename "$f" | cut -d. -f1)
+for f in "$TIDEPOOL_HOME"/worker-logs/*.stream.jsonl; do id=$(basename "$f" | cut -d. -f1)
   jq -c 'select((.type=="assistant" and (.message.content[]? | select(.type=="tool_use" and (.name|test("tidepool"))))) or .type=="result") | if .type=="result" then {type,total_cost_usd,num_turns,duration_ms} else {type:"tool_use",calls:[.message.content[]|select(.type=="tool_use" and (.name|test("tidepool")))|{name,input}]} end' "$f" > "$D/$V-$id.jsonl"
 done
-echo "done: $D ($ran/3 ran)"; sqlite3 "$D/board.sqlite" "select status,substr(parent_id,1,8),title from tasks"
+echo "done: $D ($ran/3 ran)"; sqlite3 "$TIDEPOOL_HOME/board.sqlite" "select status,substr(parent_id,1,8),title from tasks"

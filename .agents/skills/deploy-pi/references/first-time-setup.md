@@ -9,8 +9,10 @@ Only needed once per Pi (or when bootstrapping a fresh clone after wiping `/mnt/
 Requires `gh` to be installed and authenticated first (step 4) — plain `git clone` over HTTPS will fail with `could not read Username for 'https://github.com'` since there's no credential helper configured yet.
 
 ```bash
-ssh $PI "cd /mnt/ssd && gh repo clone sinano1107/tidepool tidepool && gh repo clone sinano1107/tidepool-registry tidepool-registry && mkdir -p tidepool-workspaces/sandbox"
+ssh $PI "cd /mnt/ssd && gh repo clone sinano1107/tidepool tidepool && mkdir -p tidepool-workspaces/sandbox"
 ```
+
+The registry is cloned into the board home in step 6, not here.
 
 ## 2. `sandbox` workspace must be an actual git repo
 
@@ -22,7 +24,7 @@ ssh $PI "cd /mnt/ssd/tidepool-workspaces/sandbox && git init -q -b main && git c
 
 ## 3. Point `tidepool-registry`'s `workspaces.yaml` at Pi paths
 
-`workspaces.yaml` says explicitly "paths are host-specific — adjust them in each clone (Mac for development, the Pi in production)". Edit `sandbox.path` to `/mnt/ssd/tidepool-workspaces/sandbox`, then commit and push from wherever it's easiest to edit (doesn't have to be on the Pi). The registry clone (`/mnt/ssd/tidepool-registry`) is not a workspace: remove any entry whose path is the registry clone, because the board quarantines it. To let workers edit the registry, clone the registry's repository to another path and register that clone.
+`workspaces.yaml` says explicitly "paths are host-specific — adjust them in each clone (Mac for development, the Pi in production)". Edit `sandbox.path` to `/mnt/ssd/tidepool-workspaces/sandbox`, then commit and push from wherever it's easiest to edit (doesn't have to be on the Pi). The registry clone (`/opt/tidepool/data/registry`, step 6) is not a workspace: remove any entry whose path is the registry clone, because the board quarantines it. To let workers edit the registry, clone the registry's repository to another path and register that clone.
 
 Also check `authority/*.yaml` conforms to the current `authorityProfileSchema` in `src/registry.ts` — see troubleshooting.md's first entry if this is unfamiliar; the schema has changed shape at least once (issue #41) and an out-of-date registry clone will crash the board at boot.
 
@@ -47,7 +49,7 @@ Both need an **interactive browser login** — cannot be done non-interactively 
 
 **After `gh auth login` succeeds, run `gh auth setup-git` too** — without it, `git push`/`pull` over HTTPS still fails even though `gh` itself is authenticated (the credential helper isn't wired into git's config until this runs).
 
-Note the split since issue #50 / ADR 0024: this human `gh auth` only serves the **deploy tooling** (the `git pull` on `/mnt/ssd/tidepool` and `/mnt/ssd/tidepool-registry`). The **board's own** GitHub operations (push / PR / merge / issue / registry push) run as the machine user via `TIDEPOOL_GITHUB_TOKEN_FILE` (step 5) and work with the human logged out.
+Note the split since issue #50 / ADR 0024: this human `gh auth` only serves the **deploy tooling** (the `git pull` on `/mnt/ssd/tidepool` and `/opt/tidepool/data/registry`). The **board's own** GitHub operations (push / PR / merge / issue / registry push) run as the machine user via `TIDEPOOL_GITHUB_TOKEN_FILE` (step 5) and work with the human logged out.
 
 **Also prepare the board's Claude CLI config** (issue #81 / ADR-0028, issue #442, issue #682): the hourly usage throttle scrapes `/usage` from an *interactive* `claude --safe-mode` session run in `/opt/tidepool`, and the interactive TUI blocks the input prompt behind its first-run dialogs — the folder-trust gate ("Is this a project you trust?"), and on a fresh install the onboarding flow (theme, then login method). After the `gh auth login` step above, run the script over ssh — it arrives with the deploy, so no separate copy step is needed:
 
@@ -83,13 +85,11 @@ The unit (`systemd/tidepool.service`) is committed in this repo and installed by
 ssh $PI 'sudo tee /etc/default/tidepool > /dev/null <<EOF
 PORT=4589
 MCP_PORT=4590
-TIDEPOOL_REGISTRY=/mnt/ssd/tidepool-registry
 TIDEPOOL_WORKSPACE=sandbox
 TIDEPOOL_WORKSPACES_DIR=/mnt/workspaces
 TIDEPOOL_AUDITOR=fugu
 TIDEPOOL_INTERVIEWER=suzumedai
-TIDEPOOL_DB=/opt/tidepool/data/board.sqlite
-TIDEPOOL_WORKER_LOGS=/opt/tidepool/worker-logs
+TIDEPOOL_HOME=/opt/tidepool/data
 TIDEPOOL_VAPID_SUBJECT=mailto:<owner-email>
 TIDEPOOL_VAPID_PUBLIC_KEY=<generated>
 TIDEPOOL_VAPID_PRIVATE_KEY=<generated>
@@ -99,13 +99,13 @@ EOF
 sudo chmod 600 /etc/default/tidepool && sudo chown root:root /etc/default/tidepool'
 ```
 
-**`TIDEPOOL_WORKSPACES_DIR` is where `clone`/`create` workspaces land** (ADR 0018 / ADR 0082). Unset, the board silently uses the development default `~/tidepool-workspaces` — on this Pi that is the SD card, not the SSD. `verify-deploy.sh` checks that this and the other five board-behaviour keys are present; `TIDEPOOL_AUDITOR` and `TIDEPOOL_INTERVIEWER` are not among them (unset means the built-ins `fugu` and `suzumedai` — neither pointer ever reads as unset), they are here only to make the pointers visible.
+**`TIDEPOOL_WORKSPACES_DIR` is where `clone`/`create` workspaces land** (ADR 0018 / ADR 0082). Unset, the board silently uses the development default `~/tidepool-workspaces` — on this Pi that is the SD card, not the SSD. `verify-deploy.sh` checks that this and the other three board-behaviour keys are present; `TIDEPOOL_AUDITOR` and `TIDEPOOL_INTERVIEWER` are not among them (unset means the built-ins `fugu` and `suzumedai` — neither pointer ever reads as unset), they are here only to make the pointers visible.
 
 **`TIDEPOOL_PUBLIC_ORIGINS` must be set before the board's first boot** (issue #153 / ADR 0036). Cookies are per-origin, so the board has to know the URLs it is published at — it cannot derive them. First boot issues the token and prints one bootstrap URL per known origin, once; boot without this set and only the loopback URL is printed, and the phone's way in is gone until you rotate (which throws away the token you just issued).
 
 ## 5b. The board's credential (issue #153 / ADR 0036)
 
-The human surface — WebUI, `/api`, and the management MCP mounted there — is guarded by one board secret. There is nothing to create here: the **first boot issues it and prints it to the journal once**, and the board keeps only the hash (`~/.tidepool/api-token`, mode 600). It cannot be shown again.
+The human surface — WebUI, `/api`, and the management MCP mounted there — is guarded by one board secret. There is nothing to create here: the **first boot issues it and prints it to the journal once**, and the board keeps only the hash (`api-token` in the board home, `/opt/tidepool/data/api-token`, mode 600). It cannot be shown again.
 
 ```bash
 ssh $PI 'journalctl -u tidepool.service --no-pager | grep -A6 "a board token was issued"'
@@ -131,6 +131,35 @@ Generate the VAPID pair with `npx --yes web-push generate-vapid-keys` (run once 
 
 ```bash
 ssh $PI "sudo bash /mnt/ssd/tidepool/scripts/deploy-pi.sh"
+```
+
+This first run's own check fails: the board refuses to start without its board home, and never creates one itself (ADR 0436 決定5). Create the home with the deployed checkout, as the service user, and clone the registry into it:
+
+```bash
+ssh $PI 'cd /opt/tidepool && export TIDEPOOL_HOME=/opt/tidepool/data && npm run create-home && gh repo clone sinano1107/tidepool-registry "$TIDEPOOL_HOME/registry"'
+```
+
+The board stops with the registry unreadable until the registry carries this home's belonging mark (ADR 0436 決定3). An empty registry repository gets it from the seed: `cd /opt/tidepool && TIDEPOOL_HOME=/opt/tidepool/data TIDEPOOL_WORKSPACES_DIR=/mnt/workspaces npm run init-registry`. An already seeded one is re-marked: the command pushes the mark to a new branch, which you merge into `main` on GitHub before starting the board. Only re-mark a registry no other board still uses:
+
+```bash
+ssh $PI 'cd /opt/tidepool && TIDEPOOL_HOME=/opt/tidepool/data npm run mark-belonging -- --registry'
+```
+
+A named place (a workspace's checkout) carries a belonging mark too. One marked for another home quarantines its workspace; once you have made sure no other board uses it, re-mark it with the place's path. Only a human re-marks (ADR 0436 決定3・4):
+
+```bash
+ssh $PI 'cd /opt/tidepool && TIDEPOOL_HOME=/opt/tidepool/data npm run mark-belonging -- <path>'
+```
+
+To run Codex workers, log the home's Codex in as the service user. Never copy `auth.json` from another host or home:
+
+```bash
+ssh -t $PI 'mkdir -p /opt/tidepool/data/codex && CODEX_HOME=/opt/tidepool/data/codex codex login --device-auth'
+```
+
+Then start the service:
+
+```bash
 ssh $PI "sudo systemctl daemon-reload && sudo systemctl enable --now tidepool.service"
 ```
 

@@ -131,6 +131,8 @@ case "$sub" in
         printf 'testlogin\t4242\tTest $User\n' ;;
       "gh repo view "*)
         [ "$REGISTRY_REPO_EXISTS" = "1" ] || exit 1 ;;
+      *"test -n \"\$TIDEPOOL_HOME\""*)
+        [ "$HOME_ENV_SET" = "1" ] || exit 1 ;;
       *"test -d"*)
         [ "$REGISTRY_CLONED" = "1" ] || exit 1 ;;
       *"ls-remote --heads origin")
@@ -169,6 +171,7 @@ reset_case() {
   REGISTRY_REPO_EXISTS=0
   REGISTRY_CLONED=0
   REGISTRY_SEEDED=0
+  HOME_ENV_SET=1
   EXTRA_ENV=""
   STDIN_PIPE=0
   PIPE_TRAILER=""
@@ -216,6 +219,7 @@ run_main() {
     REGISTRY_REPO_EXISTS="$REGISTRY_REPO_EXISTS" \
     REGISTRY_CLONED="$REGISTRY_CLONED" \
     REGISTRY_SEEDED="$REGISTRY_SEEDED" \
+    HOME_ENV_SET="$HOME_ENV_SET" \
     SCRIPT_DIR="$SCRIPT_DIR" \
     PIPE_TRAILER="$PIPE_TRAILER" \
     ${EXTRA_ENV} \
@@ -266,12 +270,15 @@ vm(tidepool) gh api user --jq '[.login, .id, (.name // \"\")] | @tsv'
 vm(tidepool) git config --global user.name && git config --global user.email
 vm(tidepool) git config --global user.name Test\\ \\\$User
 vm(tidepool) git config --global user.email 4242+testlogin@users.noreply.github.com
+vm(tidepool) source ~/.tidepool/env && test -n \"\$TIDEPOOL_HOME\"
+vm(tidepool) source ~/.tidepool/env && cd ~/tidepool && npm run create-home
 vm(tidepool) gh repo view testlogin/tidepool-registry
 vm(tidepool) gh repo create testlogin/tidepool-registry --private
-vm(tidepool) source ~/.tidepool/env && test -d \"\$TIDEPOOL_REGISTRY/.git\"
-vm(tidepool) source ~/.tidepool/env && git clone https://github.com/testlogin/tidepool-registry.git \"\$TIDEPOOL_REGISTRY\"
-vm(tidepool) source ~/.tidepool/env && git -C \"\$TIDEPOOL_REGISTRY\" ls-remote --heads origin
+vm(tidepool) source ~/.tidepool/env && test -d \"\$TIDEPOOL_HOME/registry/.git\"
+vm(tidepool) source ~/.tidepool/env && git clone https://github.com/testlogin/tidepool-registry.git \"\$TIDEPOOL_HOME/registry\"
+vm(tidepool) source ~/.tidepool/env && git -C \"\$TIDEPOOL_HOME/registry\" ls-remote --heads origin
 vm(tidepool) source ~/.tidepool/env && cd ~/tidepool && npm run init-registry" "$log"
+assert_not_contains "fresh: the seed places the belonging mark, so no re-marking is asked for" "mark-belonging" "$output"
 assert_contains "fresh: prints the start line" \
   "caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board.sh'" "$output"
 assert_contains "fresh: prints the update line" \
@@ -319,8 +326,9 @@ assert_contains "resume: restarts a stopped VM by name only" "limactl start tide
 
 # --- re-run on a finished setup ---------------------------------------------
 # Usable as a "check my setup" command: nothing that creates or changes state
-# runs. Preparing the Claude CLI config is the deliberate exception — it is
-# idempotent and cheap, so it is not state-checked (#442 / #682).
+# runs. Preparing the Claude CLI config and creating the board home are the
+# deliberate exceptions — both are idempotent and cheap, so they are not
+# state-checked (#442 / #682, ADR 0436 決定5).
 
 reset_case
 LIMA_INSTALLED=1
@@ -339,6 +347,33 @@ for mutating in "brew install" "limactl start" "gh auth login" "claude auth logi
 done
 assert_contains "re-run: still prints the start line" \
   "caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board.sh'" "$output"
+assert_contains "re-run: still makes sure the board home exists" "npm run create-home" "$log"
+# A rebuilt VM has a new board home, and an existing registry carries the old
+# home's mark (or none): the board stops until a human re-marks and merges
+# (ADR 0436 決定3・4). The installer only says how — each run of the mark
+# command would push another branch.
+assert_contains "re-run: an already seeded registry is re-marked by the human" \
+  "limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- --registry'" "$output"
+assert_contains "re-run: names the merge that makes the mark take effect" "merge the branch" "$output"
+
+# --- a VM from before the board home ----------------------------------------
+# Its ~/.tidepool/env predates TIDEPOOL_HOME (the template writes it once), so
+# "$TIDEPOOL_HOME/registry" would be /registry. Boards are rebuilt, not
+# migrated (ADR 0436): stop and say so.
+
+reset_case
+LIMA_INSTALLED=1
+INSTANCE_EXISTS=1
+GH_LOGGED_IN=1
+CLAUDE_LOGGED_IN=1
+GIT_IDENTITY_SET=1
+HOME_ENV_SET=0
+run_install
+assert_eq "old VM env: exits non-zero" "1" "$rc"
+assert_contains "old VM env: names the missing TIDEPOOL_HOME" "TIDEPOOL_HOME" "$output"
+assert_contains "old VM env: says to rebuild the VM" "limactl delete -f tidepool" "$output"
+assert_not_contains "old VM env: creates no home" "create-home" "$log"
+assert_not_contains "old VM env: clones nothing" "git clone" "$log"
 
 # --- instance name and template overrides -----------------------------------
 
@@ -391,8 +426,7 @@ assert_not_contains "piped stdin: stops reading fd 0 once main is done" "LEAKED-
 reset_case
 mkdir -p "$CASE_DIR/tidepool" "$CASE_DIR/.tidepool" "$CASE_DIR/.local/bin" "$STUB_DIR"
 cat > "$CASE_DIR/.tidepool/env" <<'ENV'
-export TIDEPOOL_REGISTRY="$HOME/tidepool-registry"
-export TIDEPOOL_DB="$HOME/.tidepool/board.sqlite"
+export TIDEPOOL_HOME="$HOME/.tidepool/board"
 ENV
 cat > "$STUB_DIR/systemd-run" <<'STUB'
 #!/bin/bash
@@ -405,7 +439,7 @@ STUB
 cat > "$CASE_DIR/.local/bin/npm" <<'STUB'
 #!/bin/bash
 echo "npm $*"
-echo "TIDEPOOL_REGISTRY=$TIDEPOOL_REGISTRY"
+echo "TIDEPOOL_HOME=$TIDEPOOL_HOME"
 echo "cwd=$PWD"
 echo "PATH=$PATH"
 STUB
@@ -417,7 +451,7 @@ assert_contains "vm-board: runs the board as a foreground transient service with
   "systemd-run --user --unit tidepool-board -p Delegate=yes --pty --pipe --wait -G -- bash -lc" "$board_out"
 assert_contains "vm-board: the service starts the board" "npm start" "$board_out"
 assert_contains "vm-board: exports the environment file to the board" \
-  "TIDEPOOL_REGISTRY=$CASE_DIR/tidepool-registry" "$board_out"
+  "TIDEPOOL_HOME=$CASE_DIR/.tidepool/board" "$board_out"
 assert_contains "vm-board: starts from the checkout" "cwd=$CASE_DIR/tidepool" "$board_out"
 assert_contains "vm-board: puts the claude install location on PATH" \
   "PATH=$CASE_DIR/.local/bin:" "$board_out"

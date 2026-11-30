@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import { type BoardCallUse, listBoardCalls } from "../../../src/board-call-usage.js";
+import { resolveBoardPlaces } from "../../../src/board-home.js";
 import { fenced } from "../../../src/board-prose.js";
 import type { Db } from "../../../src/db.js";
 import type { Declarations } from "../../../src/declarations.js";
@@ -21,7 +22,6 @@ import { parseStreamLine } from "../../../src/stream-json.js";
 import { isSettled } from "../../../src/task-status.js";
 import { getTask, interviewRoomPath, isRca, isRepairType, latestPosedProbe, listChildren, listExaminees, type Task } from "../../../src/tasks.js";
 import { type PromptRecord, TranscriptStore } from "../../../src/transcript-store.js";
-import { resolveWorkspacesBaseDir } from "../../../src/workspace.js";
 
 /** 実行設定の表の1行。綴りは盤面の表の行を足す変更(`setting: "row"`)の row で、検査もその schema に任せる。 */
 const tableRowSchema = z.record(z.string(), z.unknown()).superRefine((row, ctx) => {
@@ -598,13 +598,14 @@ function readHumanSteps(path: string): HumanStep[] {
 /** 読むだけ —— 盤面の読み口が書き込みに触れたら、ここで落ちる。 */
 const readOnly = (path: string) => new Database(path, { readonly: true, fileMustExist: true });
 
-/** 走行の盤面の今の宣言(ADR 0435 決定1): 盤面と同じ env(`~/bench/env`)の registry(`TIDEPOOL_REGISTRY`)と workspaces の基点
- *  (`TIDEPOOL_WORKSPACES_DIR`)から引く —— shadow 行は記録がこれと一致する session だけを載せる。盤面の外の読み手で盤面の db は読むだけ
- *  なので、registry が読めなければ盤面の停止(loadRegistryOrStop)を立てずにここで止まる。 */
+/** 走行の盤面の今の宣言(ADR 0435 決定1): 盤面と同じ env(`~/bench/env`)の盤面の家(`TIDEPOOL_HOME`、ADR 0436 決定1)の registry clone と workspaces の基点
+ *  (`TIDEPOOL_WORKSPACES_DIR`)から、盤面と同じ口で引く —— shadow 行は記録がこれと一致する session だけを載せる。盤面の外の読み手で
+ *  盤面の db は読むだけなので、registry が読めなければ盤面の停止(loadRegistryOrStop)を立てずにここで止まる。 */
 function runDeclarations(env: NodeJS.ProcessEnv): Declarations {
-  const dir = env.TIDEPOOL_REGISTRY;
-  if (!dir) throw new Error("extract.ts run reads the run's registry for the shadow rows: set TIDEPOOL_REGISTRY as the board's env does (run.sh sources ~/bench/env)");
-  return registryDeclarations(loadRegistry(dir, declaredRegistryMode(dir)), resolveWorkspacesBaseDir(env.TIDEPOOL_WORKSPACES_DIR));
+  // 既定の家に倒さない —— env を読み忘れた実行が別の盤面の registry を読まないように
+  if (!env.TIDEPOOL_HOME) throw new Error("extract.ts run reads the run's registry for the shadow rows: set TIDEPOOL_HOME as the board's env does (run.sh sources ~/bench/env)");
+  const { registryDir, workspacesDir } = resolveBoardPlaces(env);
+  return registryDeclarations(loadRegistry(registryDir, declaredRegistryMode(registryDir)), workspacesDir);
 }
 
 /** `tsx extract.ts check <run.json>` は走行の宣言とその課題を検査するだけ(harness が走行の前に呼ぶ)。

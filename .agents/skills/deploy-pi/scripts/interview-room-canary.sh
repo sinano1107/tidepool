@@ -68,7 +68,8 @@ MODE="${1:-local}"
 
 if [[ "$MODE" == "pi" ]]; then
   echo "[canary] running on the Pi via ssh…"
-  exec ssh "$PI" 'bash -s -- local /opt/tidepool' < "$0"
+  # The ssh shell never reads /etc/default/tidepool: name the Pi's board home here.
+  exec ssh "$PI" 'TIDEPOOL_HOME=/opt/tidepool/data bash -s -- local /opt/tidepool' < "$0"
 fi
 if [[ "$MODE" != "local" ]]; then
   echo "usage: interview-room-canary.sh [local|pi]" >&2
@@ -272,7 +273,7 @@ if CODEX=$(realpath "$(command -v codex)" 2>/dev/null); then
   log "running the probe under codex sandbox (no model turn)…"
   # A worker's permission profile and proxy line, emitted above, and workerEnv's
   # git and temp settings.
-  CODEX_OUT=$(cd "$ROOM" && CODEX_HOME="${TIDEPOOL_CODEX_HOME:-$HOME/.tidepool/codex}" TMPDIR="$TASK_TEMP" \
+  CODEX_OUT=$(cd "$ROOM" && CODEX_HOME="${TIDEPOOL_HOME:-$HOME/.tidepool/board}/codex" TMPDIR="$TASK_TEMP" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     "$CODEX" sandbox -P tidepool-work -C "$ROOM" "${CODEX_ARGS[@]}" bash interview-room-canary-probe.sh < /dev/null 2>&1)
   echo "$CODEX_OUT"

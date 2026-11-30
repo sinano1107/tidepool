@@ -91,7 +91,7 @@ check_credentials() {
     for name in "${NAMES[@]}"; do jq -c '.interview.targets // [] | .[]' "$EXERCISES/$name/exercise.json"; done
   } | jq -r .provider | sort -u)"
   if grep -qx openai <<< "$providers"; then
-    vm 'test -s ~/.tidepool/codex/auth.json' \
+    vm 'test -s ~/bench/home/codex/auth.json' \
       || fail "the run uses openai: install the pinned codex in the VM and log it in first (README.md, Run)"
   fi
   if grep -qx moonshot <<< "$providers"; then
@@ -102,12 +102,13 @@ check_credentials() {
   vm 'git config --global user.email > /dev/null || { git config --global user.name benchmark && git config --global user.email benchmark@localhost; }'
 }
 
-# Everything a run writes lives under ~/bench, so the reset is one directory. ~/.tidepool keeps the logins.
+# Everything a run writes lives under ~/bench, the board home (~/bench/home) included, so the reset is one directory.
+# It spares the home's Codex login: logins are the human's, once per VM (ADR 0298 決定2), and a copied auth.json
+# would spend its single-use refresh token. Claude's login and the Moonshot key are outside, in ~/.claude and ~/.tidepool.
 reset_state() {
-  vm "systemctl --user stop $UNIT 2> /dev/null; systemctl --user reset-failed $UNIT 2> /dev/null; rm -rf ~/bench && mkdir -p ~/bench/exercises"
+  vm "systemctl --user stop $UNIT 2> /dev/null; systemctl --user reset-failed $UNIT 2> /dev/null; mkdir -p ~/bench/home && find ~/bench ~/bench/home -mindepth 1 -maxdepth 1 ! -path ~/bench/home ! -path ~/bench/home/codex -exec rm -rf {} + && mkdir -p ~/bench/exercises"
   vm 'cat > ~/bench/env' << ENV
-export TIDEPOOL_REGISTRY=\$HOME/bench/registry TIDEPOOL_DB=\$HOME/bench/board.sqlite TIDEPOOL_WORKER_LOGS=\$HOME/bench/worker-logs
-export TIDEPOOL_WORKSPACES_DIR=\$HOME/bench/workspaces TIDEPOOL_API_TOKEN_FILE=\$HOME/bench/api-token
+export TIDEPOOL_HOME=\$HOME/bench/home TIDEPOOL_WORKSPACES_DIR=\$HOME/bench/workspaces
 export PORT=$PORT MCP_PORT=$((PORT + 1)) PATH=\$HOME/.local/bin:\$PATH
 ENV
 }
@@ -156,12 +157,14 @@ restore_state() {
 # The registry's origin is a bare repo in the VM: the template seed, or the given URL#REF. One workspace per exercise, seeded here.
 # The record names the registry as measured, not the seeded commit (whose sha changes every run): the given ref's
 # commit, or the template at the tidepool commit, which the seed follows from.
+# The board home comes first: the board refuses to start without it, and its registry clone is at the home's fixed path
+# (ADR 0436 決定5・1).
 seed_registry() {
   if [[ -z "$REGISTRY" ]]; then
-    vm 'source ~/bench/env && git init -q --bare ~/bench/registry.git && git clone -q ~/bench/registry.git "$TIDEPOOL_REGISTRY" && cd ~/tidepool && npm run -s init-registry > /dev/null'
+    vm 'source ~/bench/env && cd ~/tidepool && npm run -s create-home > /dev/null && git init -q --bare ~/bench/registry.git && git clone -q ~/bench/registry.git "$TIDEPOOL_HOME/registry" && npm run -s init-registry > /dev/null'
     REGISTRY_COMMIT="template@$TIDEPOOL_COMMIT"
   else
-    REGISTRY_COMMIT="$(vm "source ~/bench/env && git init -q --bare ~/bench/registry.git && git clone -q $(printf %q "${REGISTRY%#*}") \"\$TIDEPOOL_REGISTRY\" && cd \"\$TIDEPOOL_REGISTRY\" && git checkout -q $(printf %q "${REGISTRY##*#}") && git remote set-url origin ~/bench/registry.git && git push -q origin HEAD:main && git rev-parse HEAD")"
+    REGISTRY_COMMIT="$(vm "source ~/bench/env && cd ~/tidepool && npm run -s create-home > /dev/null && git init -q --bare ~/bench/registry.git && git clone -q $(printf %q "${REGISTRY%#*}") \"\$TIDEPOOL_HOME/registry\" && cd \"\$TIDEPOOL_HOME/registry\" && git checkout -q $(printf %q "${REGISTRY##*#}") && git remote set-url origin ~/bench/registry.git && git push -q origin HEAD:main && git rev-parse HEAD")"
   fi
   # Each exercise's workspace is a git repo whose initial commit is its seed; main is its protected branch.
   local name ws yaml=""
@@ -171,7 +174,11 @@ seed_registry() {
     vm "source ~/bench/env && w=\"\$TIDEPOOL_WORKSPACES_DIR/$ws\" && git init -q -b main \"\$w\" && cp -a ~/bench/exercises/$name/workspace/. \"\$w\"/ && git -C \"\$w\" add -A && git -C \"\$w\" commit -qm 'Seed $name'"
     yaml+="$ws:"$'\n'"  review_allowed_commands:"$'\n'"    - \"node --test\""$'\n'
   done
-  vm 'source ~/bench/env && cd "$TIDEPOOL_REGISTRY" && cat >> workspaces.yaml && git commit -qam "Benchmark workspaces" && git push -q origin HEAD:main' <<< "$yaml"
+  # The same commit carries this run's board home mark (ADR 0436 決定3・4): a given registry comes with another home's
+  # mark or none, and the board stops on it. The seed's own writer, straight onto main —
+  # not ADR 0436 決定3's seed-or-merge path: the origin is a throwaway local bare repo the harness owns, with no protected branch (ADR 0052 does not apply).
+  local mark='import { writeRegistryMark } from "./src/belonging-mark.ts"; import { requireBoardHome, resolveBoardPlaces } from "./src/board-home.ts"; const { home, registryDir } = resolveBoardPlaces(process.env); console.log(writeRegistryMark(registryDir, requireBoardHome(home)));'
+  vm "source ~/bench/env && cd \"\$TIDEPOOL_HOME/registry\" && cat >> workspaces.yaml && git add \"\$(cd ~/tidepool && node_modules/.bin/tsx -e $(printf %q "$mark"))\" && git commit -qam 'Benchmark workspaces' && git push -q origin HEAD:main" <<< "$yaml"
 }
 
 api() {
@@ -232,7 +239,7 @@ settled() {
 }
 
 # A read of the board's DB at the board's commit, in the VM.
-board_read() { vm "source ~/bench/env && $TSX $1 \"\$TIDEPOOL_DB\" $2"; }
+board_read() { vm "source ~/bench/env && $TSX $1 \"\$TIDEPOOL_HOME/board.sqlite\" $2"; }
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
 # One poll's housekeeping: list the open questions when they change, and re-arm spend-down (a session window's reset
@@ -347,7 +354,7 @@ run_sequence() {
   # The human's answers come in on fd 3; nothing else (a `limactl shell` above all) may read what they type.
   exec 3<&0 < /dev/null
   local position i n item root outcome
-  position="$(vm "source ~/bench/env && $TSX position ~/bench/run.json \"\$TIDEPOOL_DB\" ~/bench/human-steps.jsonl")"
+  position="$(vm "source ~/bench/env && $TSX position ~/bench/run.json \"\$TIDEPOOL_HOME/board.sqlite\" ~/bench/human-steps.jsonl")"
   n="$(jq '.items | length' "$SEQUENCE")"
   for ((i = 0; i < n; i++)); do
     item="$(jq -c ".items[$i]" "$SEQUENCE")"
@@ -392,7 +399,7 @@ extract_record() {
   rm -f "$input"
   OUT="$RESULTS/$(date +%Y-%m-%d)-$LABEL"
   # The VM writes the record under the run's own name, so the directory copied into $RESULTS lands as $OUT (scp and rsync nest it alike)
-  vm "source ~/bench/env && cd ~/bench && $TSX run \"\$TIDEPOOL_DB\" \"\$TIDEPOOL_WORKER_LOGS\" input.json \"results/${OUT##*/}\""
+  vm "source ~/bench/env && cd ~/bench && $TSX run \"\$TIDEPOOL_HOME/board.sqlite\" \"\$TIDEPOOL_HOME/worker-logs\" input.json \"results/${OUT##*/}\""
   # A new run under the same date and label replaces the record, so the last one's session files go with it
   rm -rf "$OUT/sessions"
   mkdir -p "$RESULTS"

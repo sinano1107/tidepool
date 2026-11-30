@@ -45,7 +45,8 @@ If the table rows or an Interview's targets name `openai`, the harness checks th
 anything. Install the pinned codex in `tidepool-bench` first, as in
 [step 2 of the Codex version bump](../../codex-cli-version-bump.md#2-install-the-new-version-in-the-vm), with
 `CODEX_APP_SERVER_VERSION` (`src/codex-app-server.ts`) as the version. Then log it in:
-`limactl shell tidepool-bench -- bash -lc 'CODEX_HOME=~/.tidepool/codex codex login --device-auth'`. If they name
+`limactl shell tidepool-bench -- bash -lc 'mkdir -p ~/bench/home/codex && CODEX_HOME=~/bench/home/codex codex login --device-auth'`.
+That is the Codex home of the benchmark board's home; a reset keeps it. Never copy `auth.json` into it. If they name
 `moonshot`, put the key at `~/.tidepool/moonshot-api-key` in the VM.
 
 During the run the harness prints a URL. Open it on the Mac: it logs you into the benchmark board's WebUI at

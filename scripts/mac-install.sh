@@ -125,6 +125,18 @@ ensure_git_identity() {
   vm "git config --global user.email $USER_ID+$LOGIN@users.noreply.github.com"
 }
 
+# The board refuses to start without its board home, and never creates one
+# itself (ADR 0436 決定5). Idempotent — an existing home keeps its identifier —
+# so it runs on every pass rather than being state-checked.
+# A VM provisioned before the board home has an env file without
+# TIDEPOOL_HOME (the template writes it once), and every path below would land
+# at the root. Boards are rebuilt, not migrated (ADR 0436).
+ensure_home() {
+  vm 'source ~/.tidepool/env && test -n "$TIDEPOOL_HOME"' \
+    || fail "~/.tidepool/env in the VM '$VM' does not set TIDEPOOL_HOME — the VM predates the board home. Rebuild it: limactl delete -f $VM, then run this again."
+  vm 'source ~/.tidepool/env && cd ~/tidepool && npm run create-home'
+}
+
 ensure_registry() {
   if vm "gh repo view $LOGIN/tidepool-registry" > /dev/null 2>&1; then
     log "The registry repository already exists."
@@ -133,14 +145,24 @@ ensure_registry() {
     vm "gh repo create $LOGIN/tidepool-registry --private"
   fi
 
-  if ! vm 'source ~/.tidepool/env && test -d "$TIDEPOOL_REGISTRY/.git"'; then
-    vm "source ~/.tidepool/env && git clone https://github.com/$LOGIN/tidepool-registry.git \"\$TIDEPOOL_REGISTRY\""
+  # The board reads the registry clone at its fixed path in the home (ADR 0436 決定1).
+  if ! vm 'source ~/.tidepool/env && test -d "$TIDEPOOL_HOME/registry/.git"'; then
+    vm "source ~/.tidepool/env && git clone https://github.com/$LOGIN/tidepool-registry.git \"\$TIDEPOOL_HOME/registry\""
   fi
 
   # init-registry refuses a non-empty remote itself (ADR 0089); this check only
   # keeps a re-run from printing that refusal.
-  if [[ -n "$(vm 'source ~/.tidepool/env && git -C "$TIDEPOOL_REGISTRY" ls-remote --heads origin')" ]]; then
-    log "The registry is already seeded."
+  if [[ -n "$(vm 'source ~/.tidepool/env && git -C "$TIDEPOOL_HOME/registry" ls-remote --heads origin')" ]]; then
+    # A rebuilt VM has a new board home, and the registry carries the old
+    # home's belonging mark (or none): the board stops on it until a human
+    # re-marks it and merges (ADR 0436 決定3・4). Only said here — every run of
+    # the mark command would push another branch.
+    log "The registry is already seeded. Make sure it carries this board home's belonging mark:"
+    echo
+    echo "  limactl shell $VM -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- --registry'"
+    echo
+    log "If it pushes a branch, merge the branch into main on GitHub before you start the board —"
+    log "until then the board stops with the registry unreadable. If it says nothing to do, you are set."
   else
     log "Seeding the registry."
     vm 'source ~/.tidepool/env && cd ~/tidepool && npm run init-registry'
@@ -178,6 +200,7 @@ main() {
   prepare_claude_cli
   fetch_github_user
   ensure_git_identity
+  ensure_home
   ensure_registry
   print_next_steps
 }

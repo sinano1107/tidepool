@@ -16,7 +16,7 @@ Ground rules that keep this safe and cheap:
   iteration count, never `while true`.
 - **The task runs in `registry-edits`, a separate clone of the `tidepool-registry`
   repository** registered in the settings tab with "clone a repository". The
-  registry clone itself (`/mnt/ssd/tidepool-registry`) is not a workspace — a
+  registry clone itself (`/opt/tidepool/data/registry`) is not a workspace — a
   task naming it is quarantined. Because `registry-edits` declares the
   registry's repository, it is protected without a flag, which is what makes
   the flow deterministic: the PR always escalates to a merge question instead
@@ -100,7 +100,7 @@ spawn includes an ~2s skill-enumeration ping per ADR 0025) → `done` with a
 `pr_number` (~2 min). If it sticks at `todo`, see troubleshooting.md's pickup
 section (throttle fail-closed is the usual culprit). If it wedges at
 `in_progress` for >10 min, stop polling and read the worker log under
-`/opt/tidepool/worker-logs/` — do not re-trigger.
+`/opt/tidepool/data/worker-logs/` — do not re-trigger.
 
 ## 4. Answer the merge question
 

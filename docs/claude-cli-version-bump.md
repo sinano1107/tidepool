@@ -45,11 +45,13 @@ mismatch between the pinned version and `claude --version`. Keep the board runni
 step.
 
 If the board fails at boot on a database error (e.g. `SqliteError: NOT NULL constraint failed`),
-the database `~/.tidepool/env` points at was written by an older checkout. Don't delete it; start
-this run on a fresh database instead:
+the database in the board home `~/.tidepool/env` points at was written by an older checkout. Don't
+delete it; with the board stopped, move it aside inside the home and start the board again with the
+line above, on a fresh database. The rest of the home — its identifier, the registry clone, the
+Codex login — stays, so the registry's belonging mark still matches:
 
 ```bash
-caffeinate -i -s limactl shell tidepool -- bash -lc 'exec systemd-run --user --unit tidepool-board -p Delegate=yes --pty --pipe --wait -G -- bash -lc "export PATH=\"\$HOME/.local/bin:\$PATH\" && source \"\$HOME/.tidepool/env\" && export TIDEPOOL_DB=\"\$HOME/.tidepool/version-bump-<version>.sqlite\" && cd \"\$HOME/tidepool\" && exec npm start"'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && mkdir "$TIDEPOOL_HOME/before-<version>" && mv "$TIDEPOOL_HOME"/board.sqlite* "$TIDEPOOL_HOME/before-<version>/"'
 ```
 
 ## 4. Run the five canaries
@@ -103,7 +105,7 @@ middle or tail marker is 不合格. 観測なし is not an observation of the ca
 detail and run the canary again:
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME=~/.tidepool/codex npx tsx scripts/reader-cap-canary.ts'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" npx tsx scripts/reader-cap-canary.ts'
 ```
 
 The Codex rows of this canary and of the interview-room canary are read in
