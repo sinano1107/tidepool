@@ -1,0 +1,240 @@
+import { rmSync } from "node:fs";
+import { cp } from "node:fs/promises";
+import { expect, it, vi } from "vitest";
+import { type Db, openDb } from "../src/db.js";
+import {
+  browseMemory,
+  buildMemoryInjection,
+  currentDeclarations,
+  type Declaration,
+  type Declarations,
+  defineMemoryBranch,
+  HUMAN_AUTHOR,
+  humanEntryInput,
+  OneTreeError,
+  rebuildMemoryIndex,
+  recordKnowledge,
+  searchMemory,
+} from "../src/memory.js";
+import { registerTask, type Task } from "../src/tasks.js";
+import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch } from "./harness.js";
+import { deletionReaders, openBoard, type RegisteredReef, registeredReef, reRegister } from "./landing-fixture.js";
+import { tempDir } from "./temp-dir.js";
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+/** repo の無い宣言の記録(ADR 0435 決定2、GLOSSARY.md「視界」)の domain 層: workspace のエントリは書いた時点の保護ブランチの commit を伴い、
+ *  その commit が読み手の今の checkout の保護ブランチの祖先か同じときだけ視界に入る。git は本物の checkout。 */
+const at = new Date("2026-11-30T00:00:00.000Z");
+const registered = (declaration: Declaration): Declarations => (name) => (name === declaration.name ? declaration : undefined);
+
+/** repo を宣言しない `charts` の checkout —— 根の commit だけの checkout は同じ秒に作った別の checkout と同じ sha になるので、仕事を1つ積む。 */
+async function localCharts(): Promise<Declaration> {
+  const { path } = await makeWorkspace("charts");
+  commitWork(path, "tide.csv", `tides of ${path}\n`);
+  return { name: "charts", path };
+}
+
+/** `from` の checkout を別の path に複製した、同じ名前の宣言。 */
+async function copied(from: Declaration): Promise<Declaration> {
+  const path = await tempDir("tidepool-charts-copy-");
+  await cp(from.path, path, { recursive: true });
+  return { name: from.name, path };
+}
+
+/** registry に repo を宣言しない `reef` を登録した盤面 —— 今の宣言は registry から引き(currentDeclarations)、読み手は今の登録で注入を組む。 */
+async function reefBoard() {
+  const { db } = await openBoard();
+  const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
+  const { path } = await makeWorkspace("reef");
+  commitWork(path, "tide.csv", `tides of ${path}\n`);
+  const reef = await registeredReef({ name: "reef", path });
+  const write = (title = "Tide chart source") =>
+    recordKnowledge(db, currentDeclarations({ resolveWorkspace: reef.resolve }), humanEntryInput(db, { workspace: "reef", path: "tide", title, text: `${title}.` }), "webui", at).entry_id;
+  const injected = (reader: Task) => buildMemoryInjection(db, reader, reef.resolve("reef"), "deckhand").entries.map((e) => e.id);
+  return { db, task, reef, write, injected };
+}
+
+/** 削除の扉 → 登録の扉の create モードで `reef` を規約の置き場に作り直す。`between` は2つの扉の間。 */
+async function recreate(db: Db, reef: RegisteredReef, between = () => {}): Promise<void> {
+  await deleteWorkspace({ name: "reef", confirm: true }, { ...reef.admin, db, ...deletionReaders(db, reef.resolve) });
+  between();
+  await createWorkspace({ name: "reef", mode: "create" }, { ...reef.admin, db });
+}
+
+/** task `taskId` の worker の書き込み(書き手の task を渡す verb の形)。 */
+const workerNote = (db: Db, declaration: Declaration, taskId: string) =>
+  recordKnowledge(
+    db,
+    registered(declaration),
+    { scope: declaration.name, path: "tide", title: "Worker tide note", text: "The worker read tides.csv.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
+    "worker",
+    at,
+    taskId,
+  ).entry_id;
+
+function board() {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
+  /** 人間の直書き(task を持たない書き手)。 */
+  const write = (declaration: Declaration, title = "Tide chart source") =>
+    recordKnowledge(db, registered(declaration), humanEntryInput(db, { workspace: "charts", path: "tide", title, text: `${title}: the chart reads tides.csv.` }), "webui", at).entry_id;
+  const injected = (declaration: Declaration) => buildMemoryInjection(db, task, declaration, "deckhand").entries.map((e) => e.id);
+  const reader = { taskId: task.id, scope: "charts", agent: "deckhand" };
+  const found = (declaration: Declaration) => searchMemory(db, registered(declaration), reader, { query: "tide" }, at).results.map((r) => r.id);
+  const browsed = (declaration: Declaration) => browseMemory(db, registered(declaration), reader, { prefix: "tide" }, at).entries.map((e) => e.id);
+  return { db, task, write, injected, found, browsed };
+}
+
+it("repo の無い宣言で書いた記録は、同じ checkout の読み手の視界にある —— 注入・search・browse に出て、rebuild の後も残る", async () => {
+  const { db, write, injected, found, browsed } = board();
+  const charts = await localCharts();
+  const id = write(charts);
+
+  expect([injected(charts), found(charts), browsed(charts)]).toEqual([[id], [id], [id]]);
+  rebuildMemoryIndex(db, "human", "webui", at);
+  expect(injected(charts)).toEqual([id]);
+});
+
+it("保護ブランチが進んだ後も、前に書いた記録は視界に残る(書いた時点の commit は今の保護ブランチの祖先)", async () => {
+  const { write, injected } = board();
+  const charts = await localCharts();
+  const id = write(charts);
+
+  commitWork(charts.path, "more.csv", "more tides\n");
+
+  expect(git(charts.path, "rev-list", "--count", "main")).toBe("3");
+  expect(injected(charts)).toEqual([id]);
+});
+
+it("worker の書き込みは task が分かれた元の commit を、人間の直書きは保護ブランチの先端を記録する —— 分かれた時点の写しには worker の記録だけが効く", async () => {
+  const { db, task, write, injected } = board();
+  const charts = await localCharts();
+  seedTaskBranch(db, charts, task.id);
+  const copy = await copied(charts);
+  commitWork(charts.path, "more.csv", "more tides\n");
+  const worker = workerNote(db, charts, task.id);
+  const human = write(charts);
+
+  expect(injected(charts).sort()).toEqual([worker, human].sort());
+  expect(injected(copy)).toEqual([worker]);
+});
+
+it("祖先の task のブランチから分かれた worker の記録は、系譜が保護ブランチを離れた commit —— 祖先の commit は保護ブランチに無くても記憶は効く", async () => {
+  const { db, task, injected } = board();
+  const charts = await localCharts();
+  const fork = seedOtherTaskBranch(db, charts, task.id);
+  expect(() => git(charts.path, "merge-base", "--is-ancestor", fork, "main")).toThrow();
+  const id = workerNote(db, charts, task.id);
+
+  expect(injected(charts)).toEqual([id]);
+});
+
+it("checkout が持たない fork 元を記録した task の worker は、保護ブランチの先端を記録する", async () => {
+  const { db, task, injected } = board();
+  const charts = await localCharts();
+  recordTaskBranchCreated(db, task.id, "1".repeat(40), "charts");
+  const id = workerNote(db, charts, task.id);
+
+  expect(injected(charts)).toEqual([id]);
+});
+
+it("publish の後も記憶が続く —— repo の無い宣言で書いた記録は、同じ履歴を push して repo を宣言した checkout の保護ブランチにも含まれる", async () => {
+  const { write, injected } = board();
+  const charts = await localCharts();
+  const id = write(charts);
+  const origin = await tempDir("tidepool-charts-origin-");
+  git(origin, "init", "--quiet", "--bare", "-b", "main");
+  git(charts.path, "remote", "add", "origin", origin);
+  git(charts.path, "push", "--quiet", "-u", "origin", "main");
+
+  expect(injected({ ...charts, repo: origin })).toEqual([id]);
+});
+
+it("ローカルのまま path を移した後も記憶が続く —— 削除の扉 → 登録の扉で複製した checkout に登録し直す", async () => {
+  const { db, task, reef, write, injected } = await reefBoard();
+  const id = write();
+  const moved = await copied(reef.resolve("reef"));
+
+  await reRegister(db, reef, { name: "reef", path: moved.path });
+
+  expect(injected(task)).toEqual([id]);
+});
+
+it("旧い checkout が消えた後、同じ名前を create モードで `git init` からの別の project として作り直すと、旧い記憶は効かない", async () => {
+  const { db, task, reef, write, injected } = await reefBoard();
+  write();
+  const old = reef.resolve("reef").path;
+
+  await recreate(db, reef, () => rmSync(old, { recursive: true, force: true }));
+
+  expect(reef.resolve("reef").path).not.toBe(old);
+  expect(git(reef.resolve("reef").path, "rev-list", "--count", "main")).toBe("1");
+  expect(injected(task)).toEqual([]);
+});
+
+it("create モードが置き場に残った旧い checkout を孤児として流用した場合は、記憶が続く", async () => {
+  const { db, task, reef, write, injected } = await reefBoard();
+  await recreate(db, reef);
+  const id = write();
+  const orphan = reef.resolve("reef").path;
+
+  await recreate(db, reef);
+
+  expect(reef.resolve("reef").path).toBe(orphan);
+  expect(injected(task)).toEqual([id]);
+});
+
+it("1つの checkout から複製した2つは、複製の前の記録だけを共有する —— 複製の後に一方で書いた記録は他方に効かない", async () => {
+  const { db, task, reef, write, injected } = await reefBoard();
+  const before = write("Before the copy");
+  const copy = await copied(reef.resolve("reef"));
+  commitWork(reef.resolve("reef").path, "more.csv", "more tides\n");
+  const after = write("After the copy");
+  expect(injected(task).sort()).toEqual([before, after].sort());
+
+  await reRegister(db, reef, { name: "reef", path: copy.path });
+
+  expect(injected(task)).toEqual([before]);
+});
+
+it("保護ブランチの履歴を書き換えると、書き換えで外れた commit の上で書いた記録は効かない —— 書き換えた後に書いた記録は効く", async () => {
+  const { write, injected } = board();
+  const charts = await localCharts();
+  commitWork(charts.path, "more.csv", "more tides\n");
+  const before = write(charts, "Before the rewrite");
+  git(charts.path, "reset", "--quiet", "--hard", "HEAD~1");
+  commitWork(charts.path, "other.csv", "other tides\n");
+  const after = write(charts, "After the rewrite");
+
+  expect(injected(charts)).toEqual([after]);
+  expect(before).toBeLessThan(after);
+});
+
+it("書き込みの門は repo の無い登録中の workspace の Definition を数える —— 1枝1定義の門も一木の門も拒む", async () => {
+  const { db } = board();
+  const charts = await localCharts();
+  const define = (text: string) => defineMemoryBranch(db, registered(charts), { scope: "charts", path: "tide", text, author: HUMAN_AUTHOR }, "webui", at);
+  define("Tide charts.");
+
+  expect(() => define("A second definition.")).toThrow("branch tide is already defined in this scope");
+  expect(() =>
+    recordKnowledge(db, registered(charts), humanEntryInput(db, { workspace: null, path: "tide/x", title: "Whole-board tide", text: "Tides everywhere." }), "webui", at),
+  ).toThrow(OneTreeError);
+});
+
+it("git が答えられない比べ方は一致しない側に倒れ、注入は投げない —— checkout が消えた・保護ブランチが未生・書き手の checkout が無い", async () => {
+  const { write, injected } = board();
+  const charts = await localCharts();
+  const id = write(charts);
+  const gone = await copied(charts);
+  rmSync(gone.path, { recursive: true, force: true });
+
+  expect(injected(gone)).toEqual([]);
+  expect(injected({ ...charts, branch: "trunk" })).toEqual([]);
+  // 消えた checkout の下の書き込みは commit を記録できず、同じ path に checkout が戻っても効かない
+  write(gone, "Written with no checkout");
+  await cp(charts.path, gone.path, { recursive: true });
+  expect(injected(gone)).toEqual([id]);
+});

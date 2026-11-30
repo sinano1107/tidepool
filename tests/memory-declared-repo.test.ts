@@ -38,7 +38,8 @@ import { openBoard, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 /** 記録と視界(ADR 0435 決定1、GLOSSARY.md「視界」)の domain 層: workspace のエントリは書いた時点の宣言の repo を伴い、読み手の今の宣言と
- *  食い違えば注入・search・browse・read にも書き込みの門にも無い。比べるのは repo 対 repo(ADR 0378 決定4)で、git は読まない。 */
+ *  食い違えば注入・search・browse・read にも書き込みの門にも無い。比べるのは repo 対 repo(ADR 0378 決定4)で、git は読まない
+ *  (repo の無い宣言の記録は tests/memory-declared-commit.test.ts)。 */
 const at = new Date("2026-11-30T00:00:00.000Z");
 const worker = { activity: "worker_verb" as const, name: "deckhand" };
 /** 同じ名前の3つの登録: 最初の登録、path だけを移した登録し直し、別の repo での登録し直し。 */
@@ -109,14 +110,6 @@ it("一木の門は食い違う workspace の Definition を数えない —— 
   const id = note(registered(reRepoed), null);
 
   expect(buildMemoryInjection(db, task, reRepoed, "deckhand").entries.map((e) => e.id)).toEqual([id]);
-});
-
-it("repo を宣言しない workspace の記録は、同じ宣言の読み手にも出ない —— repo の無い記録は repo の無い宣言と一致しない(祖先関係の比較は #3954)", () => {
-  const { note, injected } = board();
-  const repoLess: Declaration = { name: "charts", path: "/workspaces/charts" };
-  note(registered(repoLess));
-
-  expect(injected(repoLess)).toEqual([]);
 });
 
 it("記録を持たない今ある行(記録より前の payload を rebuild で戻したもの)は、どの宣言とも食い違う", () => {

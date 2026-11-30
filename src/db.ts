@@ -763,7 +763,9 @@ function initializeDb(db: Db): void {
       -- ADR 0435 決定1: the repo of the declaration a workspace entry was written for (recordedForm), never rewritten but by a carry-over.
       -- NULL is no record —— a whole-board entry (never compared), a row written before the record, or a repo-less declaration —— and
       -- a workspace row without one disagrees with every declaration.
-      declared_repo       TEXT
+      declared_repo       TEXT,
+      -- ADR 0435 決定2: under a repo-less declaration, the protected-branch commit the entry was written at, instead of declared_repo.
+      declared_commit     TEXT
     );
 
     -- Memory の全文索引(spec #586 B)。rowid = エントリ id。CJK bigram の前処理を

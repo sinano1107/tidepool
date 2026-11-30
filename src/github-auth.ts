@@ -244,12 +244,38 @@ export function recordMatches(recorded: string | null, declared: string | null):
   return recorded !== null && recorded === declared;
 }
 
-/** ADR 0435 決定1: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
- *  record it is. */
-export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">): (recorded: string | null) => boolean {
+/** ADR 0435 決定1・2: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
+ *  record it is. A record is the repo it was written for, or with no declared repo then the protected-branch commit it was written
+ *  at. Both repos → compared as repos; otherwise the record's commit must be an ancestor of or equal to `protectedRef` in the
+ *  declaration's checkout. That ref is resolved once and each commit answered once; any git failure (unknown commit, gone checkout,
+ *  unborn branch) is no match. */
+export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (repo: string | null, commit: string | null) => boolean {
   const declared = recordedForm(declaration);
-  // ADR 0435 決定2: with no repo on either side the record's commit is compared with the checkout's history (#3954); until then no match
-  return (recorded) => recordMatches(recorded, declared);
+  let tip: string | null | undefined;
+  const answers = new Map<string, boolean>();
+  const reached = (commit: string) => {
+    if (tip === undefined) {
+      try {
+        tip = git(declaration.path, "rev-parse", "--verify", "--quiet", `${protectedRef}^{commit}`);
+      } catch {
+        tip = null;
+      }
+    }
+    if (tip === null) return false;
+    const head = tip;
+    try {
+      return gitAnswers(() => git(declaration.path, "--no-replace-objects", "merge-base", "--is-ancestor", commit, head));
+    } catch {
+      return false;
+    }
+  };
+  return (repo, commit) => {
+    if (repo !== null && declared !== null) return recordMatches(repo, declared);
+    if (commit === null) return false;
+    let answer = answers.get(commit);
+    if (answer === undefined) answers.set(commit, (answer = reached(commit)));
+    return answer;
+  };
 }
 
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */
