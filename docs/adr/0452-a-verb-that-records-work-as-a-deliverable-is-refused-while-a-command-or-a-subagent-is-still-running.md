@@ -6,7 +6,7 @@
 
 1. **門は、worker の仕事を成果として記録する verb すべてにかける。** `complete_task`、種別固有の完了 verb、`pose_probe` が対象。`escalate`・`decompose`・`redecompose`・`continue_decomposition`・`declare_premise_breach`・`report_broken_probe` は成果を主張しないので、門をかけない。線は verb の列挙ではなく、この性質で引く。
 2. **容器の中で作業の process が走っていれば拒む。** 作業の process とは、Harness の sandbox の下に居る process のこと。CLI の本体と内部の process は数えない。exit の直後の競合は、短く待ってから判定して吸収する。拒否文には、盤面が見た process のコマンドラインと、子が起こしたものかどうかを並べる —— 子の process は親の sandbox から見えないので、名指さなければ worker は直せない。
-3. **verb の時点で走っている subagent が居れば拒む。** 規則は Provider に依らない。数える材料は Harness の hook で、数え方は Harness ごとに決める(Claude は子ごとの最後の event、Codex は子の操作の成立の数から終わりの数を引いたもの。Codex では子の名前と id を結べないため)。数え違いは fail-closed に倒す。
+3. **verb の時点で走っている subagent が居れば拒む。** 規則は Provider に依らない。数える材料は Harness の hook で、数え方は Harness ごとに決める(Claude は子ごとの最後の event、Codex は子の操作の成立の数から終わりの数を引いたもの。Codex では子の名前と id を結べないため)。数え違いは fail-closed に倒す。盤面の知らない子の操作を見た session では、門を閉じたままにする。子の操作の道具名は Codex の subagent の版で変わり、版は model の metadata が決める(ADR 0134 決定2)。知らない名前の再開を数え漏らすと、走っている子を 0 と数えてしまうからである。
 4. **門を開けられない worker の出口は `escalate`。** 拒否文でも名指す。ハングした process や止まった子を待ち続けても、watchdog で落ちるだけだからである。
 5. **門の材料は worker の sandbox から書けない場所に置く。** worker が偽れる材料は門にならない(ADR 0439 と同じ線)。
 6. **拒否は新しい event にしない。** ほかの完了の拒否と同じく、返り値と transcript に残す。
