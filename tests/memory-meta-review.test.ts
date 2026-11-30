@@ -16,6 +16,7 @@ function material(tp: Tidepool, title: string) {
   tp.db.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = ?").run(id);
   recordKnowledge(
     tp.db,
+    tp.declarations,
     { scope: null, path: "build", title, text: `${title}.`, source: { event_id: 1 }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     tp.clock.now(),
@@ -104,6 +105,7 @@ it("同主題の open な提案 question があれば、meta-review が完了し
   expect((await api(t.baseUrl, "POST", "/api/settings/meta-review", { period_days: 1 })).status).toBe(200);
   const candidate = createBehaviorCandidate(
     t.db,
+    t.declarations,
     { scope: null, path: "habits", title: "Split migrations", text: "Split migrations.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     t.clock.now(),

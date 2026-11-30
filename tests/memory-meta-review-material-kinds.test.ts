@@ -8,6 +8,7 @@ import { META_REVIEW_SUBJECTS, type MetaReviewSubject, readMetaReviewStatus, reg
 import { getTask, logDecision, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { declared } from "./declared.js";
 import { bundledObjection, episodeOfDecision, HUMAN_WEBUI, injectMemoryMaterial, injectRoutingMaterial, routingJudgmentRepairTask, WORKER_SPAWNED } from "./harness.js";
 
 /** memory meta-review の材料を kind ごとの1組で読む(ADR 0312)のドメイン層: due と節が同じ述語を読む。 */
@@ -32,7 +33,7 @@ const partOf = (section: string, heading: string) => section.split(`### ${headin
 
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const knowledge = (db: Db, path: string) =>
-  recordKnowledge(db, { scope: "tidepool", path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+  recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
 
 /** setup のみ: workspace reef の work task の session を deckhand が開き、人間が理由つきで止める。 */
 function stoppedSession(db: Db, reason = "deleting unrelated files", registered = registerTask(db, { type: "work", title: "parser", purpose: "parse", completion_criteria: "works", workspace: "reef" }, at, ...HUMAN_WEBUI)) {
@@ -129,7 +130,7 @@ function objectedRowOf(db: Db, kind: "decision_logged" | "task_completed" | "pre
     const based_on_decision = logDecision(db, task, "module M parses", "deckhand", at, "worker");
     return objected(worker({ kind: "premise_breached", line: "module M is broken", based_on_decision }), "module M is broken");
   }
-  const wrote = recordKnowledge(db, { scope: "tidepool", path: "charts", title: "Charts", text: "Charts.", source: { commit: "0a46a46" }, author: deckhand }, "worker", at, task.id);
+  const wrote = recordKnowledge(db, declared, { scope: "tidepool", path: "charts", title: "Charts", text: "Charts.", source: { commit: "0a46a46" }, author: deckhand }, "worker", at, task.id);
   return objected(wrote.event_id, `wrote knowledge #${wrote.entry_id} "Charts" at charts (tidepool)`);
 }
 

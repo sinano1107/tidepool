@@ -32,7 +32,7 @@ import {
   taskDecisionLog,
 } from "./events.js";
 import { type ExecutionSettingRow, readExecutionSettings } from "./execution-setting.js";
-import { createBehaviorCandidate, listMemoryEntries, memoryIndex, memoryScope, recordKnowledge, requireDecision } from "./memory.js";
+import { createBehaviorCandidate, currentDeclarations, listMemoryEntries, memoryIndex, memoryScope, recordKnowledge, requireDecision } from "./memory.js";
 import { type Episode, type FollowedSkill, listEpisodes, projectionPending, projectSession, readPulls, skillsFollowed } from "./precedent.js";
 import type { ProcessContainers } from "./process-container.js";
 import { normalizeText, whyBlank } from "./required-text.js";
@@ -41,6 +41,7 @@ import { finishTask, getTask, getTextAuthor, type HandoffDoc, humanStopReason, i
 import { boardCallRow } from "./throttle.js";
 import { TranscriptStore } from "./transcript-store.js";
 import { entryObjections, type LogRow, listObjectedEntries, logRow, objectionsById, RCA_CAUSES, registerRcaReview, requireLogEntry } from "./triage.js";
+import { type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** Board call に渡す入力(ADR 0115 決定2): 異議されたエントリ本文・その steering 列・
  *  当時の decision log(異議されたタスクの decision_logged と完了エントリ)。agent
@@ -411,7 +412,9 @@ export interface RetrospectiveCallDeps {
   /** Behavior candidate 起草の Board call(ADR 0120 / issue #617)。sweep が帰責の後に撃つ。undefined → 何も起草しない。 */
   behaviorDraftClient: BehaviorDraftClient | undefined;
   /** 起草の scope が null の workspace で継ぐ盤面の既定(issue #617)。 */
-  workspace: { name: string } | undefined;
+  workspace: WorkspaceConfig | undefined;
+  /** 起草の scope の今の宣言を引く registry(ADR 0435 決定1)。undefined → registry の無い盤面で、既定の workspace だけ。 */
+  resolveWorkspace: WorkspaceResolver | undefined;
   /** 容器の前提(ADR 0136 決定7)。不成立なら撃てなかった扱い。undefined → 前提を検査しない盤面。 */
   containers: Pick<ProcessContainers, "preflight"> | undefined;
   /** 起草の宛先の agent が registry にいるか(ADR 0173 決定4)。undefined → registry の無い盤面で、照合せずに起草する。 */
@@ -1083,12 +1086,14 @@ async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution
         const fire = prepare();
         // INDEX は撃つ時点のもの(ADR 0164 決定4)。関連 leaf は spawn 時の view で引き、ここでは訳さない(ADR 0175 決定6)
         const query = latestEventOfTask(db, taskId, "memory_injected")?.payload.query;
-        return { fire, index: memoryIndex(db, task, scope, worker, query).section };
+        // INDEX は workspace の今の宣言の視界で組む(ADR 0435 決定1)。宣言の無い名前の視界は盤面全体だけ
+        return { fire, index: memoryIndex(db, task, scope === null ? null : (currentDeclarations(deps)(scope) ?? null), worker, query).section };
       },
       judge: (client, { fire, index }, setting) => fire(client, index, setting),
       record: ({ addressee, ...fields }) => {
         createBehaviorCandidate(
           db,
+          currentDeclarations(deps),
           {
             ...fields,
             scope,
@@ -1123,9 +1128,12 @@ function decidedSkip<T>(predicate: () => T): T | undefined {
   }
 }
 
+/** 起草の盤面: 既定の workspace と registry —— 記憶の書き込みはその今の宣言で記録を付ける(ADR 0435 決定1)。 */
+type DraftBoard = { workspace?: WorkspaceConfig; resolveWorkspace?: WorkspaceResolver };
+
 /** 行から学んだ記憶の置き場(起草と propose_from_material が共有): 行の主題を持つ task(meta-review とその系譜)の行は盤面全体(null)、
  *  他は task の workspace(memoryScope —— 解決できなければ投げる)。meta-review は workspace を持たない仕事で、子はそれを継ぐ(ADR 0279 決定1 / ADR 0283 決定1)。 */
-const learnedScope = (db: Db, board: { workspace?: { name: string } }, task: Task): string | null =>
+const learnedScope = (db: Db, board: DraftBoard, task: Task): string | null =>
   lineageSubjectOf(db, task.id) === null ? memoryScope(board, task) : null;
 
 /** 初回の帰責の判定が読んだ decision log の切れ目(この event id より前、#1572)。 */
@@ -1182,7 +1190,7 @@ export function proposeFromMaterial(
   db: Db,
   reviewId: string,
   input: { material_id: number; path: string; title: string; text: string; as?: "behavior" | "knowledge"; based_on_decision?: number },
-  board: { workspace?: { name: string } },
+  board: DraftBoard,
   author: string,
   now: Date,
 ): { memory_entry_id: number; event_id: number } {
@@ -1206,8 +1214,8 @@ export function proposeFromMaterial(
   return db.transaction(() => {
     const written =
       target.kind === "knowledge"
-        ? recordKnowledge(db, entryInput, "worker", now, reviewId)
-        : createBehaviorCandidate(db, { ...entryInput, addressee: target.addressee }, "worker", now);
+        ? recordKnowledge(db, currentDeclarations(board), entryInput, "worker", now, reviewId)
+        : createBehaviorCandidate(db, currentDeclarations(board), { ...entryInput, addressee: target.addressee }, "worker", now);
     // 記憶の id は店の作成 event の id(Knowledge の event_id は書き込みの行の id)
     const payload = { kind: "proposed_from_material" as const, material_id, memory_event_id: written.entry_id };
     appendEvent(db, { taskId: reviewId, actorId: author, origin: "worker", payload, at: now });

@@ -759,7 +759,11 @@ function initializeDb(db: Db): void {
       author              TEXT NOT NULL,
       version             INTEGER,
       invalidation_reason TEXT CHECK (invalidation_reason IN ('superseded', 'path_moved', 'capability', 'environment', 'requirement_change', 'rejected')),
-      successor_id        INTEGER REFERENCES memory_entries(id)
+      successor_id        INTEGER REFERENCES memory_entries(id),
+      -- ADR 0435 決定1: the repo of the declaration a workspace entry was written for (recordedForm), never rewritten but by a carry-over.
+      -- NULL is no record —— a whole-board entry (never compared), a row written before the record, or a repo-less declaration —— and
+      -- a workspace row without one disagrees with every declaration.
+      declared_repo       TEXT
     );
 
     -- Memory の全文索引(spec #586 B)。rowid = エントリ id。CJK bigram の前処理を

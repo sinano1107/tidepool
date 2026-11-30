@@ -59,6 +59,7 @@ import {
 } from "./mcp.js";
 import {
   changeMemorySettings,
+  currentDeclarations,
   defineMemoryBranch,
   foldMemoryEntries,
   HUMAN_AUTHOR,
@@ -871,7 +872,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `English canonical wording; original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`,
       inputSchema: humanKnowledgeSchema.shape,
     },
-    async (input) => domainResult(() => recordKnowledge(deps.db, gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => recordKnowledge(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
   );
   server.registerTool(
     "define_memory_branch",
@@ -886,7 +887,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `${supersedesEffect} ${writtenAs}`,
       inputSchema: humanDefinitionSchema.shape,
     },
-    async (input) => domainResult(() => defineMemoryBranch(deps.db, gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => defineMemoryBranch(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
   );
   server.registerTool(
     "record_behavior",
@@ -899,7 +900,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`,
       inputSchema: humanBehaviorSchema.shape,
     },
-    async (input) => domainResult(() => recordBehavior(deps.db, gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => recordBehavior(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
   );
   server.registerTool(
     "preview_case",
@@ -939,7 +940,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.",
       inputSchema: humanExemplarSchema.shape,
     },
-    async (input) => domainResult(() => recordExemplar(deps.db, gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => recordExemplar(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
   );
   server.registerTool(
     "fold_memory_entries",
@@ -952,7 +953,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "already covers retires pointing at it. To replace entries with one you write now, pass them as supersedes on the write.",
       inputSchema: memoryFoldSchema.shape,
     },
-    async (input) => domainResult(() => foldMemoryEntries(deps.db, { ...input, author: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
+    async (input) => domainResult(() => foldMemoryEntries(deps.db, currentDeclarations(deps), { ...input, author: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
   );
   server.registerTool(
     "invalidate_memory_entry",
@@ -983,7 +984,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     async ({ entry_id, workspace, path }) =>
       domainResult(() => {
         assertMemoryReferencesKnown(deps, { workspace });
-        return moveMemory(deps.db, { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "mcp", deps.clock.now());
+        return moveMemory(deps.db, currentDeclarations(deps), { entry_id, scope: workspace, path, mover: HUMAN_AUTHOR }, "mcp", deps.clock.now());
       }),
   );
   server.registerTool(
@@ -1004,7 +1005,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     async ({ workspace, path, to_workspace, to_path, merge }) =>
       domainResult(() => {
         assertMemoryReferencesKnown(deps, { workspace: to_workspace });
-        const { moved, folded } = moveMemoryBranch(deps.db, { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "mcp", deps.clock.now());
+        const { moved, folded } = moveMemoryBranch(deps.db, currentDeclarations(deps), { scope: workspace, path, to_scope: to_workspace, to_path, merge, mover: HUMAN_AUTHOR }, "mcp", deps.clock.now());
         return { moved: moved.length, folded: folded.length, to_workspace, to_path };
       }),
   );
@@ -1019,7 +1020,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "a Definition whose branch already has a live Definition in that workspace.",
       inputSchema: { entry_id: z.number().int().positive() },
     },
-    async ({ entry_id }) => domainResult(() => restoreMemoryEntry(deps.db, { entry_id, restorer: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
+    async ({ entry_id }) => domainResult(() => restoreMemoryEntry(deps.db, currentDeclarations(deps), { entry_id, restorer: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
   );
   server.registerTool(
     "list_halted_refires",

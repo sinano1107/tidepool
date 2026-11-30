@@ -48,6 +48,7 @@ async function memoryReviewInSlot() {
   t = await bootTidepool({ workspace: sandbox, resolveWorkspace: defaultingTo(sandbox) });
   recordKnowledge(
     t.db,
+    t.declarations,
     { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),

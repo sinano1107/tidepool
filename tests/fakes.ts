@@ -126,6 +126,7 @@ export const noRetrospectiveCalls: RetrospectiveCallDeps = {
   attributionClient: undefined,
   behaviorDraftClient: undefined,
   workspace: undefined,
+  resolveWorkspace: undefined,
   containers: undefined,
   agentRegistered: undefined,
   recordDir: undefined,

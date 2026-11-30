@@ -21,6 +21,7 @@ it("付帯子の提案 question は親を持っても blocking が null", async 
   t = await bootTidepool();
   const { entry_id } = createBehaviorCandidate(
     t.db,
+    t.declarations,
     {
       scope: null,
       path: "habits/commits",

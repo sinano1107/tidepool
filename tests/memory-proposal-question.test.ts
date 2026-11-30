@@ -28,6 +28,7 @@ afterEach(() => t?.stop());
 function candidate(tp: Tidepool, title: string, scope: string | null = null, source: { commit: string } | { event_id: number } = { commit: "0a46a46" }): number {
   return createBehaviorCandidate(
     tp.db,
+    tp.declarations,
     {
       scope,
       path: "habits/commits",
@@ -136,7 +137,7 @@ it("pin が古い提案への回答は approve も reject も拒否され何も�
   const { ids, client, propose } = await boardWithMetaReview();
   try {
     const questionId = await propose(ids[0]!);
-    approveMemoryProposal(t.db, (await task(questionId)).question_proposal, "elsewhere", "webui", t.clock.now());
+    approveMemoryProposal(t.db, t.declarations, (await task(questionId)).question_proposal, "elsewhere", "webui", t.clock.now());
     const approved = await entry(ids[0]!);
 
     for (const option of ["approve", "reject"]) expect((await answer(questionId, option, because)).status).toBe(409);
