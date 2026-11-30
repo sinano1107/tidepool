@@ -1,6 +1,7 @@
 import type { BoardComposition } from "../src/server-options.js";
 import { FakeClock, FakeTranslationClient } from "./fakes.js";
 import { TEST_CREDENTIAL } from "./harness.js";
+import { TEST_BOARD_HOME } from "./registry-fixture.js";
 
 /** 盤面1台ぶんの合成の入力(`buildServerOptions` に渡す)。registry は無く、どのパスも存在しない場所を指す。 */
 export function composition(): BoardComposition {
@@ -20,7 +21,7 @@ export function composition(): BoardComposition {
     auditorName: "shako",
     interviewerName: "suzumedai",
     boardState: [],
-    boardHomeId: "test-board-home",
+    boardHomeId: TEST_BOARD_HOME,
     moonshotApiKeyFile: "/nonexistent/moonshot-api-key",
     codexHome: "/nonexistent/codex-home",
     codexExecutable: "/nonexistent/bin/codex",

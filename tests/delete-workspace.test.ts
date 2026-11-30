@@ -38,7 +38,7 @@ import {
   settleRepairNotMergedBack,
   tearDownRepair,
 } from "./landing-fixture.js";
-import { FIXTURE_WORKSPACE, makeRegistry } from "./registry-fixture.js";
+import { FIXTURE_WORKSPACE, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -74,7 +74,7 @@ function expectState(s: Session, kept: boolean): void {
 }
 
 function deletionDeps(db: Db, dir: string, workspacesBaseDir = "/workspaces") {
-  const registry = { dir, mode: "purely-local" as const };
+  const registry = { dir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   const resolveIn = (name: string) => (taskWorkspace: string | null) => resolveExecutionWorkspace(loadRegistry(dir, registry.mode), name, taskWorkspace, workspacesBaseDir);
   return {
     db, registry, workspacesBaseDir,

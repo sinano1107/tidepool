@@ -68,7 +68,7 @@ import {
   syntheticRefusalLine,
 } from "./fakes.js";
 import { failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
-import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry } from "./registry-fixture.js";
+import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -242,7 +242,7 @@ async function makeUsageWorker(pty: PtyFn) {
   const worker = new ClaudeCodeWorker({
     db: openDb(":memory:"),
     clock,
-    registry: { dir: registryDir, mode: "purely-local" },
+    registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "deckhand",
     workspace: "tidepool",
     mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -322,7 +322,7 @@ async function makeWorker(
   const worker = new ClaudeCodeWorker({
     db,
     clock,
-    registry: { dir: registryDir, mode: "purely-local" },
+    registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "deckhand",
     workspace: "tidepool",
     mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -338,7 +338,7 @@ async function makeWorker(
   });
   // scheduler の準備は task の checkout を開いてから spawn する(ADR 0356 決定2)。この unit 盤面では pickup を通さないので、
   // 開いた event だけを workspace の在り処で先に置く —— 既に開いた checkout がある task(実物の準備を通したもの)はそのまま
-  const registry = extraOptions.registry ?? { dir: registryDir, mode: "purely-local" as const };
+  const registry = extraOptions.registry ?? { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   opensCheckoutAtWorkspace(worker, db, { ...registry, workspace: extraOptions.workspace ?? "tidepool", workspacesDir: extraOptions.workspacesDir });
   /** Register a board task and hand it to the worker, as the scheduler would. */
   const start = (
@@ -370,7 +370,7 @@ async function makeWorker(
   const setting = (task: Task) =>
     pickedSetting(
       db,
-      extraOptions.registry ?? { dir: registryDir, mode: "purely-local" },
+      extraOptions.registry ?? { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       task,
       extraOptions.agent,
       extraOptions.auditorName,
@@ -2631,7 +2631,7 @@ describe("ClaudeCodeWorker", () => {
       const worker = new ClaudeCodeWorker({
         db,
         clock: new FakeClock(),
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -2773,7 +2773,7 @@ describe("ClaudeCodeWorker", () => {
         new ClaudeCodeWorker({
           db: openDb(":memory:"),
           clock: new FakeClock(),
-          registry: { dir: registryDir, mode: "purely-local" },
+          registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "deckhand",
           workspace: "no-such-workspace",
           mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -2795,7 +2795,7 @@ describe("ClaudeCodeWorker", () => {
         new ClaudeCodeWorker({
           db: openDb(":memory:"),
           clock: new FakeClock(),
-          registry: { dir: registryDir, mode: "purely-local" },
+          registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "deckhand",
           workspace: "tidepool",
           mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -2820,7 +2820,7 @@ describe("ClaudeCodeWorker", () => {
         new ClaudeCodeWorker({
           db,
           clock: new FakeClock(),
-          registry: { dir: registryDir, mode: "purely-local" },
+          registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "deckhand",
           workspace: "tidepool",
           mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -3770,7 +3770,7 @@ describe("ClaudeCodeWorker", () => {
     const worker = new ClaudeCodeWorker({
       db,
       clock: new FakeClock(),
-      registry: { dir: registryDir, mode: "remote-backed" },
+      registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME },
       agent: "deckhand",
       workspace: "tidepool",
       mcpUrl: "http://127.0.0.1:4589/mcp",

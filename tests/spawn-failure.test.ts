@@ -21,7 +21,7 @@ import {
   type Tidepool,
   unhandledRejectionsDuring,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -211,7 +211,7 @@ it("skill 列挙の容器が空にならず回収 timeout で null に落ちる�
         containers,
         boardCall,
         onSpawnFailed,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",

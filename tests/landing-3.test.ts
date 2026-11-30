@@ -110,7 +110,7 @@ import {
   unreadableRefsRefusal,
   unresolvable,
 } from "./landing-fixture.js";
-import { breakRegistry, makeRegistry } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -1916,7 +1916,7 @@ async function brokenRegistryRead(db: Db, clock: FakeClock): Promise<() => void>
   const dir = await makeRegistry();
   breakRegistry(dir);
   return () => {
-    loadRegistryOrStop(db, { dir, mode: "purely-local" }, clock);
+    loadRegistryOrStop(db, { dir, mode: "purely-local", homeId: TEST_BOARD_HOME }, clock);
   };
 }
 

@@ -18,7 +18,7 @@ import { listBoard, listExaminees, registerTask } from "../src/tasks.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
 import { FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, noRetrospectiveCalls, noSkillPings, recordingSpawn, ScriptedWorker, withHealthyUsage } from "./fakes.js";
 import { api, bootTidepool, callAsTask, completeMetaReviews, FULL_HANDOFF, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, initWithMcpServers, makeWorkspace, POSED_HEAD, poseAccepted, poseThroughAudit, questions, queueWork, registerQuestion, registerWork, routingMaterialViaWebui, startFirstMetaReviewViaWebui, type Tidepool } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 /** 行の拒否(GLOSSARY.md / ADR 0184、issue #1258)。Claude CLI を喋る Provider が spawn 時の行の
@@ -79,7 +79,7 @@ async function bootClaude(options: { provider?: Provider; modelProbes?: Partial<
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",

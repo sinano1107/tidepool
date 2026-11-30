@@ -407,7 +407,7 @@ export interface Registry {
   authority: Record<string, AuthorityProfile>;
   workspaces: Record<string, WorkspaceEntry>;
   /** 読んだ clone と mode。名前が引けないときに削除の扉の commit を探す先(ADR 0401 決定5)。手で組んだ registry には無い。 */
-  source?: RegistrySource;
+  source?: Pick<RegistrySource, "dir" | "mode">;
 }
 
 /** One roster line's worth of an `AgentDefinition` (issue #43 / ADR 0014):
@@ -633,6 +633,8 @@ export type RegistryMode = "remote-backed" | "purely-local";
 export interface RegistrySource {
   dir: string;
   mode: RegistryMode;
+  /** 盤面の家の識別子(ADR 0436 決定3): 盤面は registry を読む前と push の前に、registry の所属の印をこれに照らす。 */
+  homeId: string;
 }
 
 /** 盤面の ref の書き込みを、書く先の workspace の基準への予告と畳みで包む口(ADR 0243 決定4)。新しい値を引数に

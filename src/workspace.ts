@@ -272,7 +272,7 @@ export function workspacesBaseDirSource(configured: string | undefined): Workspa
  *  from the registry — registry drift (issue #26). */
 export class UnknownWorkspaceError extends Error {
   /** `registry`: 名前を引いた registry —— B9 の文が削除の扉の commit を探す先(ADR 0401 決定5)。 */
-  constructor(public readonly workspaceName: string, public readonly registry?: RegistrySource) {
+  constructor(public readonly workspaceName: string, public readonly registry?: Pick<RegistrySource, "dir" | "mode">) {
     super(`unknown workspace: ${workspaceName}`);
   }
 }
@@ -3836,7 +3836,7 @@ export function holdsWorkspaceState(db: Db, name: string): boolean {
 
 /** 名前が registry に無いのに行が残るときの原因と出口(ADR 0401 決定5)。登録の扉の拒否と B9 が共有する。削除の扉の commit を
  *  registry の ref で探し、見つかればその sha を、無ければ(手編集)条件つきで戻す先を言う。`registry` が無い呼び手も条件つき。 */
-export function leftoverStateExit(name: string, registry: RegistrySource | undefined): string {
+export function leftoverStateExit(name: string, registry: Pick<RegistrySource, "dir" | "mode"> | undefined): string {
   const deletion = registry && doorDeletionCommit(name, registry);
   const cause = deletion
     ? `A deletion of "${name}" stopped midway: registry commit ${deletion} removed the entry, but the board kept its state`
@@ -3855,7 +3855,7 @@ export function workspaceDeletionMessage(name: string): string {
 
 /** 名前の top-level の行を最後に変えた commit が削除の扉の commit ならその sha。後の再登録・手編集・revert があれば古い削除を名指さない。
  *  git が読めなければ条件つきの文へ落とす —— B9 の Quarantine を立てる前に投げない。 */
-function doorDeletionCommit(name: string, { dir, mode }: RegistrySource): string | undefined {
+function doorDeletionCommit(name: string, { dir, mode }: Pick<RegistrySource, "dir" | "mode">): string | undefined {
   try {
     // 名前の規則(英数字・`-`・`_`・`.`、registry の読みも課す)で正規表現に効くのは `.` だけ
     const keyLine = `^${name.replaceAll(".", "\\.")}:`;

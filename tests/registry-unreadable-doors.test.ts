@@ -15,7 +15,7 @@ import { createWorkspace, listWorkspaceViews } from "../src/workspace-create.js"
 import { declared } from "./declared.js";
 import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI, quarantineQuestion, WORKER_SPAWNED } from "./harness.js";
-import { breakRegistry, makeRegistry } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 type Door = (deps: { db: ReturnType<typeof openDb>; clock: FakeClock; registry: RegistrySource; workspacesBaseDir: string }) => unknown;
@@ -32,7 +32,7 @@ const doors: Record<string, Door> = {
 };
 
 async function doorDeps(registryDir: string) {
-  return { db: openDb(":memory:"), clock: new FakeClock(), registry: { dir: registryDir, mode: "purely-local" as const }, workspacesBaseDir: await tempDir("tidepool-doors-") };
+  return { db: openDb(":memory:"), clock: new FakeClock(), registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-doors-") };
 }
 
 // ADR 0403 決定5: 管理の扉の registry の読みも読み込みの1点を通る —— 読めなければ止まりを1枚立ててから投げる

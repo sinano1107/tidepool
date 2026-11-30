@@ -18,7 +18,7 @@ import { createWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -491,7 +491,7 @@ it("refuses first pickup when registration observed a rewritten non-GitHub origi
   const origin = "mirror:/repository";
   git(path, "remote", "set-url", "origin", origin);
   git(path, "config", `url.${workspace.repo}.insteadOf`, origin);
-  const registry = { dir: await makeRegistry(), mode: "purely-local" } as const;
+  const registry = { dir: await makeRegistry(), mode: "purely-local", homeId: TEST_BOARD_HOME } as const;
   const base = await tempDir("tidepool-destination-checkouts-");
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });

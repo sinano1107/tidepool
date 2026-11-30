@@ -3,9 +3,14 @@
 import { randomUUID } from "node:crypto";
 import { linkSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { gitWithInput } from "./git.js";
 
 /** 印を置き・付け替える人間のコマンド。食い違いの文が出口として名指す。 */
 const MARK_COMMAND = "npm run mark-belonging";
+const REGISTRY_MARK_COMMAND = `${MARK_COMMAND} -- --registry`;
+
+/** registry の repo の印は commit した file(ADR 0436 決定3)—— 盤面は registry を commit からしか読まない(ADR 0020)。 */
+const REGISTRY_MARK = "tidepool-board-home";
 
 const markPath = (place: string) => join(place, ".git", "tidepool-board-home");
 
@@ -77,4 +82,31 @@ export function markNamedPlace(place: string, homeId: string, report: (previous:
   const previous = readBelongingMark(place);
   if (previous !== undefined) report(previous);
   renameSync(writeMarkDraft(place, homeId), markPath(place));
+}
+
+/** seed・印のコマンド・テストの fixture が registry の working tree に印を書く1つの口。commit は呼び手。返すのは書いた file の相対パス。 */
+export function writeRegistryMark(tree: string, homeId: string): string {
+  writeFileSync(join(tree, REGISTRY_MARK), `${homeId}\n`);
+  return REGISTRY_MARK;
+}
+
+/** registry の `commit` が持つ印の家の識別子。印が無ければ undefined。 */
+export function readRegistryMark(dir: string, commit: string): string | undefined {
+  // `cat-file --batch` は無い file を失敗でなく `<name> missing` で返す —— git の他の失敗と「印が無い」を分ける
+  const out = gitWithInput(`${commit}:${REGISTRY_MARK}\n`, dir, "cat-file", "--batch");
+  if (out.endsWith(" missing")) return undefined;
+  return out.slice(out.indexOf("\n") + 1).trim();
+}
+
+/** 盤面の registry の読みと push の前の照合(ADR 0436 決定3・4): `commit` の印が自分の家でなければ投げる。止め方は呼び手。 */
+export function assertRegistryBelongs(dir: string, commit: string, homeId: string): void {
+  const mark = readRegistryMark(dir, commit);
+  if (mark === homeId) return;
+  const exit = `run \`${REGISTRY_MARK_COMMAND}\` with this board's TIDEPOOL_HOME (with an origin it pushes a branch that a human merges into main)`;
+  throw new Error(
+    mark === undefined
+      ? `the registry at ${commit} carries no belonging mark of a board home. To let this board use it, ${exit}.`
+      : `the registry at ${commit} carries the belonging mark of board home ${mark}, not this board's home ${homeId} — another board uses it. ` +
+          `Only a human re-marks the registry: if this board should use it, make sure the other board no longer does, then ${exit}.`,
+  );
 }

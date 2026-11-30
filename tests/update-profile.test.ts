@@ -4,7 +4,7 @@ import { openDb } from "../src/db.js";
 import { updateProfile } from "../src/profile-create.js";
 import { loadRegistry, UnknownAuthorityProfileError } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
-import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes } from "./registry-fixture.js";
+import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // 管理の扉は読めない registry の止まりを盤面の db に立てる(ADR 0403 決定5)—— ここの registry はどれも読めるので、何も書かれない
 const db = openDb(":memory:");
@@ -34,7 +34,7 @@ describe("updateProfile: 正常系(issue #76 — ファイル全体の書き直�
 
         merge: "escalate",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     const profile = loadRegistry(registryDir, "purely-local").authority.standard;
@@ -67,7 +67,7 @@ describe("updateProfile: checkout の位置に依存しない書き込み(ADR 00
 
         merge: "escalate",
       },
-      { db, registry: { dir: registryDir, mode: "remote-backed" } },
+      { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "remote-backed").authority.standard?.guidance).toBe(
@@ -92,7 +92,7 @@ describe("updateProfile: checkout の位置に依存しない書き込み(ADR 00
 
           merge: "escalate",
         },
-        { db, registry: { dir: registryDir, mode: "remote-backed" } },
+        { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(RegistryPushFailedError);
 
@@ -118,7 +118,7 @@ describe("updateProfile: no-change 編集(issue #76 — updateAgent の porcelai
     };
     const before = git(registryDir, "rev-parse", "HEAD");
 
-    await updateProfile(same, { db, registry: { dir: registryDir, mode: "purely-local" } });
+    await updateProfile(same, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
   });
@@ -138,7 +138,7 @@ describe("updateProfile: no-change 編集(issue #76 — updateAgent の porcelai
 
         merge: "escalate",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -159,7 +159,7 @@ describe("updateProfile: no-change 編集(issue #76 — updateAgent の porcelai
 
         merge: "escalate",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "rev-parse", "HEAD")).not.toBe(before);
@@ -178,7 +178,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
 
     await updateProfile(
       { name: "roamer", guidance: "new guidance" },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     // strict + 全フィールド必須の authorityProfileSchema を通って読み戻せること
@@ -196,7 +196,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
     const registryDir = await makeMainRegistry(AUTO_MERGE_PROFILE);
     const before = git(registryDir, "rev-parse", "HEAD");
 
-    await updateProfile({ name: "roamer" }, { db, registry: { dir: registryDir, mode: "purely-local" } });
+    await updateProfile({ name: "roamer" }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
   });
@@ -206,7 +206,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
 
     await updateProfile(
       { name: "roamer", guidance: "", assignable_to: [] },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").authority.roamer).toEqual({
@@ -224,7 +224,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
 
     await updateProfile(
       { name: "roamer", merge: "auto_if_ci_green", confirmDangerous: true },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -239,7 +239,7 @@ describe("updateProfile: 存在しないプロファイル(issue #76 — 編集�
     await expect(
       updateProfile(
         { name: "ghost", guidance: "g", assignable_to: ["*"], merge: "escalate" },
-        { db, registry: { dir: registryDir, mode: "purely-local" } },
+        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(UnknownAuthorityProfileError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -264,13 +264,13 @@ describe("updateProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
       const before = git(registryDir, "rev-parse", "HEAD");
 
       await expect(
-        updateProfile({ name: "roamer", ...patch }, { db, registry: { dir: registryDir, mode: "purely-local" } }),
+        updateProfile({ name: "roamer", ...patch }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
       ).rejects.toMatchObject({ name: "ProfileConfirmationRequiredError", reasons: [reason] });
       expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
 
       await updateProfile(
         { name: "roamer", ...patch, confirmDangerous: true },
-        { db, registry: { dir: registryDir, mode: "purely-local" } },
+        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       );
       expect(loadRegistry(registryDir, "purely-local").authority.roamer).toMatchObject(patch);
     });
@@ -284,7 +284,7 @@ describe("updateProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
 
     await updateProfile(
       { name: "roamer", guidance: "new guidance" },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").authority.roamer?.guidance).toBe("new guidance");
@@ -296,7 +296,7 @@ describe("updateProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
     await expect(
       updateProfile(
         { name: "ghost", assignable_to: ["*"] },
-        { db, registry: { dir: registryDir, mode: "purely-local" } },
+        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(UnknownAuthorityProfileError);
   });

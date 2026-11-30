@@ -1,3 +1,4 @@
+import { assertRegistryBelongs } from "./belonging-mark.js";
 import { type Clock, SystemClock } from "./clock.js";
 import type { Db } from "./db.js";
 import { openQuarantineQuestion, quarantineUnlessClear, registerQuarantine } from "./quarantine.js";
@@ -52,7 +53,10 @@ export class RegistryUnreadableError extends Error {
  *  呼び手の状態の変化が起きても起きなくても真なので、呼び手の transaction の外に置く(ADR 0405 決定3(a))。 */
 export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<Clock, "now"> = new SystemClock()): Registry {
   try {
-    return loadRegistry(source.dir, source.mode);
+    const registry = loadRegistry(source.dir, source.mode);
+    // ADR 0436 決定3・4: 印は読んだのと同じ commit から読む
+    assertRegistryBelongs(source.dir, registry.commit, source.homeId);
+    return registry;
   } catch (err) {
     const error = new RegistryUnreadableError(err);
     const stop = () => registerQuarantine(db, "registryUnreadable", null, error.reason, clock.now());

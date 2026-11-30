@@ -29,7 +29,7 @@ import { openWorkspaceWorkbench } from "../src/workspace-create.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { commitWork, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, prepareAtPickup, seedTaskBranch, seedZeroPaddedTree, shimGit, WORKER_SPAWNED, withHistoryOnlyBlob, withLooseSub, withPushDuringWrap } from "./harness.js";
 import { completeThroughTaskCheckout, convergeOn } from "./landing-fixture.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // `open_workbench` と `intake` question(ADR 0371 決定6 / ADR 0382 決定4〜6、spec #3273 group A の pin A7・A11・A13〜A15・B12 の intake の分)を
@@ -193,7 +193,7 @@ it.each(["登録されていない名前", "面接室の名前"])("open_workbenc
       ? registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: ws.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, new Date(), ...HUMAN_WEBUI).id
       : "nowhere";
 
-  await expect(openWorkspaceWorkbench({ name }, "webui", { registry: { dir: registryDir, mode: "purely-local" }, workspacesBaseDir: base, db })).rejects.toThrow(UnknownWorkspaceError);
+  await expect(openWorkspaceWorkbench({ name }, "webui", { registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME }, workspacesBaseDir: base, db })).rejects.toThrow(UnknownWorkspaceError);
   expect(openIntakeQuestionId(db, name)).toBeUndefined();
   expect(existsSync(workbenchPath(base, { workspace: name }))).toBe(false);
 });

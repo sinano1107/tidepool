@@ -24,7 +24,7 @@ import {
   type Tidepool,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -415,7 +415,7 @@ it.each([
           containers,
           boardCall,
           clock: new FakeClock(),
-          registry: { dir: registryDir, mode: "purely-local" },
+          registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "tako",
           workspace: "tidepool",
           mcpUrl: "http://127.0.0.1:1/mcp",

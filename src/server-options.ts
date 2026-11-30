@@ -290,7 +290,7 @@ export function buildWorkerOptions(
     // 既定へ落ちるしかなく、盤面側の resolver だけをリモートへ移しても
     // 「人間の merge を通った内容が spawn に効く」は成立しない。
     // 組を書き下す2箇所目(3箇所目にして最後は `buildCodexWorkerOptions`。理由は `registrySource` の doc comment)
-    registry: { dir: board.registryDir, mode: board.registryMode },
+    registry: { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId },
     agent: board.defaultAgentName,
     auditorName: board.auditorName,
     interviewerName: board.interviewerName,
@@ -328,7 +328,7 @@ export function buildCodexWorkerOptions(
     clock: session.clock,
     reclaimTimeout: session.reclaimTimeout,
     containers: session.containers,
-    registry: { dir: board.registryDir, mode: board.registryMode },
+    registry: { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId },
     agent: board.defaultAgentName,
     auditorName: board.auditorName,
     interviewerName: board.interviewerName,
@@ -422,8 +422,9 @@ function agentsUsingHarnessesResolver(
  *  読めなければ `registryUnreadable` を立ててから `RegistryUnreadableError` を投げる(ADR 0403 決定5)。起動時の読みも同じで、
  *  呼び手が騒ぐだけにして起動は拒まない(ADR 0052 決定4)。 */
 function loadBoardRegistry(board: BoardComposition, db: Db) {
-  if (!board.registryDir) throw new Error("no registry configured");
-  return loadRegistryOrStop(db, { dir: board.registryDir, mode: board.registryMode }, board.clock);
+  const source = registrySource(board);
+  if (!source) throw new Error("no registry configured");
+  return loadRegistryOrStop(db, source, board.clock);
 }
 
 /** ADR 0052 決定3 の宣言そのもの: registry clone を指す盤面(運用する盤面は常に家の中の clone を指す、ADR 0436 決定1)は
@@ -451,7 +452,7 @@ export function declaredRegistryMode(registryDir: string | undefined): RegistryM
  *  `registryDir: string` に絞られており、両 adapter の `registry` は任意では
  *  ない口なので、undefined を許す面と噛み合わない。 */
 function registrySource(board: BoardComposition): RegistrySource | undefined {
-  return board.registryDir ? { dir: board.registryDir, mode: board.registryMode } : undefined;
+  return board.registryDir ? { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId } : undefined;
 }
 
 /** ADR 0052 決定2 の**起動時**の refresh 点で、レジストリ可用性の検査を丸ごと撃つ。`buildServerOptions` の先頭で、

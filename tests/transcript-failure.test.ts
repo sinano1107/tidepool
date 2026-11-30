@@ -25,7 +25,7 @@ import {
   sessionId,
   type Tidepool,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 /** ADR 0149(issue #911)。transcript を取れない session は走らせず、走ってから書けなく
@@ -86,7 +86,7 @@ async function bootClaude(registryFiles: Record<string, string> = {}, extra: Par
     (deps) =>
       new ClaudeCodeWorker({
         ...deps,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",
@@ -119,7 +119,7 @@ async function bootCodex() {
         onRecordContainerFailed,
         onWorkerExited,
         transcripts,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "codex-agent",
         workspace: "work",
         workspacesDir: tmpdir(),

@@ -20,7 +20,7 @@ import {
   TEST_CREDENTIAL,
   type Tidepool,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -230,7 +230,7 @@ You are Tako.
       const worker = new ClaudeCodeWorker({
         db,
         clock,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "tako",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",

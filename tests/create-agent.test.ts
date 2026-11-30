@@ -10,7 +10,7 @@ import {
 import { openDb } from "../src/db.js";
 import { InvalidAgentDefinitionError, InvalidAgentNameError, InvalidSkillAllowlistError, loadRegistry, UnknownAuthorityProfileError } from "../src/registry.js";
 import { RegistryFetchFailedError, RegistryPushFailedError } from "../src/registry-write.js";
-import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes } from "./registry-fixture.js";
+import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // 管理の扉は読めない registry の止まりを盤面の db に立てる(ADR 0403 決定5)—— ここの registry はどれも読めるので、何も書かれない
 const db = openDb(":memory:");
@@ -50,7 +50,7 @@ describe("createAgent: 正常系(issue #70)", () => {
         skills: ["@workspace"],
         systemPrompt: "You are Tako, the tidepool board's general work agent.\nBe kind.",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     const agent = loadRegistry(registryDir, "purely-local").agents.tako;
@@ -88,7 +88,7 @@ describe("createAgent: 正常系(issue #70)", () => {
         skills: ["*"],
         systemPrompt: "You are dot.",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(git(registryDir, "show", "main:agents/.md.md")).toContain("You are dot.");
@@ -107,7 +107,7 @@ describe("createAgent: 正常系(issue #70)", () => {
         skills: ["*"],
         systemPrompt: "You are Hermit.",
       },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     // ADR 0052 決定6: 書き込みは使い捨て worktree の中で起こる — registryDir 自身
@@ -146,7 +146,7 @@ describe("createAgent: name 検証(issue #70 — assertValidWorkspaceName と同
       const registryDir = await makeMainRegistry();
       const before = git(registryDir, "rev-parse", "HEAD");
 
-      await expect(createAgent({ ...base, name }, { db, registry: { dir: registryDir, mode: "purely-local" } })).rejects.toThrow(
+      await expect(createAgent({ ...base, name }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } })).rejects.toThrow(
         InvalidAgentNameError,
       );
       expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -158,7 +158,7 @@ describe("createAgent: name 検証(issue #70 — assertValidWorkspaceName と同
     const before = git(registryDir, "rev-parse", "HEAD");
 
     await expect(
-      createAgent({ ...base, name: "deckhand" }, { db, registry: { dir: registryDir, mode: "purely-local" } }),
+      createAgent({ ...base, name: "deckhand" }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(InvalidAgentNameError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     // fixture の deckhand はそのまま
@@ -174,7 +174,7 @@ describe("createAgent: authority 検証(issue #70 — 既存プロファイル�
     await expect(
       createAgent(
         { name: "tako", authority: "no-such-profile", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" },
-        { db, registry: { dir: registryDir, mode: "purely-local" } },
+        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(UnknownAuthorityProfileError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -188,7 +188,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     const { registryDir } = await makeRemoteBackedRegistry();
     git(registryDir, "checkout", "-b", "task/registry-edit-1");
 
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } });
 
     // push がローカルの remote-tracking ref を更新する — 手で fetch しなくても
     // loadRegistry からそのまま見える(push 成功 = 効いた、の定義そのもの)
@@ -208,7 +208,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     rejectRegistryPushes(registryDir);
 
     await expect(
-      createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed" } }),
+      createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(RegistryPushFailedError);
 
     expect(loadRegistry(registryDir, "remote-backed").agents.tako).toBeUndefined();
@@ -220,7 +220,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     git(registryDir, "remote", "set-url", "origin", "/no/such/remote");
 
     await expect(
-      createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed" } }),
+      createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(RegistryFetchFailedError);
 
     expect(loadRegistry(registryDir, "remote-backed").agents.tako).toBeUndefined();
@@ -230,7 +230,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     const registryDir = await makeMainRegistry();
     git(registryDir, "checkout", "-b", "task/registry-edit-1");
 
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(loadRegistry(registryDir, "purely-local").agents.tako).toBeDefined();
     expect(git(registryDir, "rev-parse", "--abbrev-ref", "HEAD")).toBe("task/registry-edit-1");
@@ -240,7 +240,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     const registryDir = await makeMainRegistry();
     // HEAD はデフォルトで main — このまま(task ブランチへ逃がさず)書き込む
 
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(loadRegistry(registryDir, "purely-local").agents.tako).toBeDefined();
     // update-ref はローカル `main` の位置だけを動かし working tree/index を
@@ -256,7 +256,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     // (registry-edit タスクの途中経過や手編集を模す)
     writeFileSync(join(registryDir, "workspaces.yaml"), "tidepool:\n  path: /local/wip/edit\n");
 
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     expect(loadRegistry(registryDir, "purely-local").agents.tako).toBeDefined();
     // ローカルの未コミット編集は消えていない(reset --hard なら失われていた)
@@ -274,7 +274,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     writeFileSync(join(registryDir, "agents", "tako.md"), "untracked local draft, not tako's real body");
 
     // 例外を投げない = ref の着地(書き込みの成立)自体は失敗として報告されない
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     // 盤面が読む内容(committed ref 経由)は正しく更新されている
     expect(loadRegistry(registryDir, "purely-local").agents.tako).toBeDefined();
@@ -295,7 +295,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
       "merge: add agent tako",
     );
 
-    await expect(createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed" } })).rejects.toThrow(
+    await expect(createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } })).rejects.toThrow(
       InvalidAgentNameError,
     );
 
@@ -314,7 +314,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
       "merge: add agent hermit",
     );
 
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } });
 
     // fetch せずに古い base から worktree を切っていたら、この push は
     // non-fast-forward で RegistryPushFailedError になり、ここへ到達しない
@@ -339,7 +339,7 @@ describe("createAgent: checkout の位置に依存しない書き込み(ADR 0052
     rmSync(orphan, { recursive: true, force: true });
     expect(git(registryDir, "worktree", "list").trim().split("\n")).toHaveLength(2);
 
-    await createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed" } });
+    await createAgent(input, { db, registry: { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME } });
 
     expect(loadRegistry(registryDir, "remote-backed").agents.tako).toBeDefined();
     // 冒頭の `git worktree prune` が孤児の管理情報を消しており、自分の使い捨て
@@ -358,7 +358,7 @@ describe("createAgent: icon 検証(ADR 0026 — loadRegistry を壊す書き込�
       await expect(
         createAgent(
           { name: "tako", authority: "standard", provider: "anthropic", description: "d", icon, skills: ["*"], systemPrompt: "p" },
-          { db, registry: { dir: registryDir, mode: "purely-local" } },
+          { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
         ),
       ).rejects.toThrow(InvalidAgentIconError);
       expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -378,7 +378,7 @@ describe("createAgent: skills 検証(ADR 0025 — loadRegistry を壊す許可�
       await expect(
         createAgent(
           { name: "tako", authority: "standard", provider: "anthropic", description: "d", skills, systemPrompt: "p" },
-          { db, registry: { dir: registryDir, mode: "purely-local" } },
+          { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
         ),
       ).rejects.toThrow(InvalidSkillAllowlistError);
       expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -403,7 +403,7 @@ describe("createAgent: provider 検証(ADR 0097 — 必須・列挙・advisor �
     const before = git(registryDir, "rev-parse", "HEAD");
 
     await expect(
-      createAgent({ ...base, provider: "moonshto" }, { db, registry: { dir: registryDir, mode: "purely-local" } }),
+      createAgent({ ...base, provider: "moonshto" }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(InvalidAgentDefinitionError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
     // 不正 provider が書き込まれていれば loadRegistry ごと落ちる — それが起きていない
@@ -417,7 +417,7 @@ describe("createAgent: provider 検証(ADR 0097 — 必須・列挙・advisor �
     await expect(
       createAgent(
         { ...base, provider: "moonshot", advisor: true },
-        { db, registry: { dir: registryDir, mode: "purely-local" } },
+        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toThrow(InvalidAgentDefinitionError);
     expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
@@ -429,7 +429,7 @@ describe("createAgent: provider 検証(ADR 0097 — 必須・列挙・advisor �
 
     await createAgent(
       { ...base, provider: "moonshot" },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").agents.tako!.provider).toEqual([{ name: "moonshot", advisor: false }]);
@@ -442,10 +442,10 @@ describe("listAgentViews: 編集フォーム用の一覧(issue #70)", () => {
     const registryDir = await makeMainRegistry();
     await createAgent(
       { name: "tako", authority: "standard", provider: "anthropic", description: "General agent", icon: "🐙", skills: ["*"], systemPrompt: "You are Tako." },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
-    const views = listAgentViews({ db, registry: { dir: registryDir, mode: "purely-local" } });
+    const views = listAgentViews({ db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
 
     // 組み込みも同じ1つの map から来る(ADR 0117 決定2)—— 一覧はそれを映す
     expect(views.map((v) => v.name).sort()).toEqual(["deckhand", "fugu", "suzumedai", "tako"]);

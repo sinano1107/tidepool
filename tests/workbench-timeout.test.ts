@@ -11,7 +11,7 @@ import { deleteWorkspace } from "../src/workspace-create.js";
 import { stallCarriedVerification } from "./carried-verification-fixture.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeWorkspace, quarantineQuestion } from "./harness.js";
 import { deletionReaders } from "./landing-fixture.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer, boardWithParent, completedChild, conflicted, resolveInWorkbench } from "./workbench-fixture.js";
 
@@ -97,7 +97,7 @@ it("削除の扉が作業台を読む git が上限で止まれば、参照の�
   execFileSync("mkfifo", [fifo]);
   try {
     const failed = await deleteWorkspace({ name: ws.name, confirm: true }, {
-      registry: { dir: registryDir, mode: "purely-local" },
+      registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       workspacesBaseDir: base,
       db,
       ...deletionReaders(db, () => ws),

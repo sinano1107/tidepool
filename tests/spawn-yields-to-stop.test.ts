@@ -49,7 +49,7 @@ import {
   type Tidepool,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 /** issue #1973: slot を取ってから `worker_spawned` を書くまでの窓に届いた停止に、spawn は譲る。 */
@@ -207,7 +207,7 @@ async function bootClaudeHeldInEnumeration(workspace?: WorkspaceConfig) {
       (deps) =>
         new ClaudeCodeWorker({
           ...deps,
-          registry: { dir: registryDir, mode: "purely-local" },
+          registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
           agent: "deckhand",
           workspace: "tidepool",
           mcpUrl: "http://127.0.0.1:1/mcp",
@@ -256,7 +256,7 @@ async function bootCodexHeldAt(holdAt: 1 | 2) {
         onWorkerExited,
         onPickupStopped,
         transcripts,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "codex-agent",
         workspace: "work",
         workspacesDir: tmpdir(),

@@ -13,7 +13,7 @@ import {
 } from "../src/workspace-create.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { api, bootTidepool, git, makeWorkspace, shimGit, type Tidepool } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -217,7 +217,7 @@ describe("出元 repo の宣言(ADR 0395 決定2)", () => {
     const yaml = `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n`;
     const registryDir = await makeRegistry({ "workspaces.yaml": yaml });
     git(registryDir, "remote", "add", "origin", "https://github.com/acme/registry.git");
-    const registry = { dir: registryDir, mode: "purely-local" as const };
+    const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
     const github = new FakeGitHubClient();
     github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
     github.scriptRepositoryIdAndParent("acme/registry", null);
