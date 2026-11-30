@@ -1010,9 +1010,9 @@ export function ownEntry<T>(record: Record<string, T>, key: string): T | undefin
  *  古いまま、どこも赤くならない。ADR 0052 決定3 が推測を却下した理由と同じ形の
  *  フォールバックなので、必須にして tsc に全呼び出しを名指しさせる
  *  (containment.ts の「省略 = 無制限という footgun は作らない」と同じ線)。 */
-export function loadRegistry(dir: string, mode: RegistryMode): Registry {
-  // ref を先に1つの commit へ解決し、以降はその commit だけを読む
-  const commit = git(dir, "rev-parse", registryRef(mode));
+export function loadRegistry(dir: string, mode: RegistryMode, at?: string): Registry {
+  // ref を先に1つの commit へ解決し、以降はその commit だけを読む(`at`: 呼び手が解決済みの commit)
+  const commit = at ?? git(dir, "rev-parse", registryRef(mode));
   const files = readRegistryFiles(dir, commit);
   const agents: Record<string, AgentDefinition> = {};
   const authority: Record<string, AuthorityProfile> = {};

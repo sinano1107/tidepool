@@ -236,7 +236,7 @@ function land(registry: RegistrySource, worktreeDir: string, baseSha: string, au
  *  場合は symbolic-ref か branch 比較で弾かれ、何もしない —— このモジュール
  *  自身が切る使い捨て worktree は clone とは別ディレクトリなので、clone 側の
  *  HEAD をこの関数が detached にすることはない。 */
-export function syncCheckoutIfOnBranch(registryDir: string, branch: string, baseSha: string, newSha: string): void {
+function syncCheckoutIfOnBranch(registryDir: string, branch: string, baseSha: string, newSha: string): void {
   let head: string;
   try {
     head = git(registryDir, "symbolic-ref", "--quiet", "HEAD");

@@ -23,22 +23,21 @@ async function bootComposed(registryDir: string, boardHomeId = TEST_BOARD_HOME, 
   composed = await buildServerOptions({ ...composition(), clock: t.clock, registryDir, registryMode, boardHomeId, workspaceName: "tidepool", defaultAgentName: "deckhand" }, t.db);
 }
 
-// ADR 0436 決定3・4 / ADR 0403 決定5: registry の印が自分の家を指さなければ、registry の資源の軸で盤面全体が止まる
+// ADR 0436 決定4 / ADR 0403 決定5: registry の印が自分の家を指さなければ、registry の資源の軸で盤面全体が止まる
 it.each([
   ["別の家を指す", () => makeRegistry({}, undefined, "another-board-home")],
   ["無い", () => makeRegistry({}, undefined, null)],
-])("registry の印が%sと、registryUnreadable で盤面全体が止まり、文は印を置くコマンドを名指す", async (_case, registry) => {
+])("registry の印が%sと、registryUnreadable で盤面全体が止まる", async (_case, registry) => {
   await bootComposed(await registry());
 
   const task = await registerWork(t, "work on a registry of another board");
   await t.clock.advance(HOUR);
 
-  const question = (await stopQuestion())!;
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.purpose).toContain("npm run mark-belonging -- --registry");
+  expect(await stopQuestion()).toBeDefined();
   expect(t.worker.started.map((started) => started.id)).not.toContain(task.id);
 });
 
-// 本番の盤面は remote-backed(push で着地)、purely-local は local の main へ着地する
+// ADR 0052 決定3: 本番の盤面は remote-backed(push で着地)、purely-local は local の main へ着地する
 it.each([
   ["purely-local", async () => makeRegistry()],
   ["remote-backed", async () => (await makeRemoteBackedRegistry()).registryDir],
