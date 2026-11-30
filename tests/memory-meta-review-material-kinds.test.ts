@@ -439,3 +439,7 @@ it("同じ停止の初回 uncertain と第2回の判定が同じ窓にあれば�
   expect(readMetaReviewStatus(db).memory).toMatchObject({ material_since: 2 });
   expect(memoryMaterialOf(db, register(db, "memory")).parts.stops.map(({ row }) => [row.stop_event_id, row.cause])).toEqual([[stopped.stop, "capability"]]);
 });
+
+it("memory meta-review の purpose は、段の定義の置き場の規則を段が何かの半文と続けて載せる(#3973)", () => {
+  expect(META_REVIEW_SUBJECTS.memory.task.purpose).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
+});

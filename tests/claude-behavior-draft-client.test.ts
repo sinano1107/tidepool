@@ -60,6 +60,7 @@ it("draft は表の行の model / effort をピン留めし、空のツール面
   // 起草の入力に tier は無いので、tier の半文は session を指さない汎用の文(#3935)
   expect(prompt).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
   expect(prompt).not.toContain("this session ran at");
+  expect(prompt!.split("A tier is the quality floor a session runs at. A tier's definition is not a Behavior")).toHaveLength(2);
   // 起草も judge と同じく読んだ記憶と書き込みの本文の欄を説明する(#2621)
   expect(prompt).toContain("the memory entries the worker read before the decision (memory_read)");
   expect(prompt).toContain("When the input carries written, the objected entry is a memory write the worker applied directly");

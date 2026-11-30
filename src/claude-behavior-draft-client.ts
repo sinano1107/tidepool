@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
-import { TIER_DEFINITION_RULE, TIER_QUALITY_FLOOR } from "./meta-review.js";
+import { TIER_DEFINITION_RULE } from "./meta-review.js";
 import {
   type BehaviorDraft,
   type BehaviorDraftClient,
@@ -83,7 +83,7 @@ const responseFields = (input: BehaviorDraftInput | StopBehaviorDraftInput, work
   '"title" (string — a short name for the rule, in English), "text" (string — the rule itself, in English, ' +
   `stated so it stays true wherever it applies), and "addressee" ("worker" when the rule is for ${workerPhrase}, ` +
   '"all" when every agent should follow it). ' +
-  `${TIER_QUALITY_FLOOR}. ${TIER_DEFINITION_RULE} ${index}`;
+  `${TIER_DEFINITION_RULE} ${index}`;
 
 /** The real BehaviorDraftClient (issue #617): a headless one-shot `claude -p`
  *  call through the same runner as the attribution client; model / effort come
