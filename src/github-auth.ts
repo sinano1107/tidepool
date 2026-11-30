@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { GitOutOfSpaceError, GitToolError, git, gitAnswers, isAncestor, networkGit, readOriginConfig } from "./git.js";
+import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, isAncestor, networkGit, readOriginConfig, resolvedCommit } from "./git.js";
 import type { RepoSlug } from "./github.js";
 import { parseGitHubRepo, repositoryLabel, sameRepository } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -244,37 +244,33 @@ export function recordMatches(recorded: string | null, declared: string | null):
   return recorded !== null && recorded === declared;
 }
 
+/** ADR 0435 決定1・2: a record —— the repo the declaration it was written under declared (`recordedForm`), or, under a repo-less
+ *  declaration, the protected-branch commit it was written at. Neither is no record. */
+export type WrittenRecord = { repo: string | null; commit: string | null };
+
 /** ADR 0435 決定1・2: "does this record match `declaration`?", built once per declaration per read and independent of what kind of
- *  record it is. A record is the repo it was written for, or with no declared repo then the protected-branch commit it was written
- *  at. Both repos → compared as repos; otherwise the record's commit must be an ancestor of or equal to `protectedRef` in the
- *  declaration's checkout. That ref is resolved once and each commit answered once; any git failure (unknown commit, gone checkout,
- *  unborn branch) is no match. */
-export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (repo: string | null, commit: string | null) => boolean {
+ *  record it is. Both repos → compared as repos; otherwise the record's commit must be in the history of `protectedRef` in the
+ *  declaration's checkout, read once per matcher without history overrides (ADR 0369 決定7). The answer is true, false (differs, or no
+ *  record), or undefined when git cannot answer —— the ref does not resolve or its history cannot be read —— so a gate can stay
+ *  closed while a reader leaves the record out.
+ *  shortcut: the whole history goes into one Set (git's 64 MiB output cap, about a million commits) —— read only the commits on records
+ *  if a checkout outgrows it. */
+export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (record: WrittenRecord) => boolean | undefined {
   const declared = recordedForm(declaration);
-  let tip: string | null | undefined;
-  const answers = new Map<string, boolean>();
-  const reached = (commit: string) => {
-    if (tip === undefined) {
-      try {
-        tip = git(declaration.path, "rev-parse", "--verify", "--quiet", `${protectedRef}^{commit}`);
-      } catch {
-        tip = null;
-      }
-    }
-    if (tip === null) return false;
-    const head = tip;
+  let history: Set<string> | null | undefined;
+  const readHistory = () => {
     try {
-      return gitAnswers(() => git(declaration.path, "--no-replace-objects", "merge-base", "--is-ancestor", commit, head));
+      const tip = resolvedCommit(declaration, protectedRef, gitWithoutHistoryOverrides);
+      return tip === undefined ? null : new Set(gitWithoutHistoryOverrides(declaration.path, "rev-list", tip).split("\n"));
     } catch {
-      return false;
+      return null;
     }
   };
-  return (repo, commit) => {
+  return ({ repo, commit }) => {
     if (repo !== null && declared !== null) return recordMatches(repo, declared);
     if (commit === null) return false;
-    let answer = answers.get(commit);
-    if (answer === undefined) answers.set(commit, (answer = reached(commit)));
-    return answer;
+    if (history === undefined) history = readHistory();
+    return history?.has(commit);
   };
 }
 

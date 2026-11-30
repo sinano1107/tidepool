@@ -149,7 +149,7 @@ it("置き換えは別の登録の記録を対象に取らず、新しいエン�
   // 旧い登録のために書いた記録 —— 今の charts の宣言とは食い違う
   const old = note(registered(first));
 
-  expect(() => supersede(old)).toThrow(`memory entry ${old} was written for a repo workspace charts no longer declares`);
+  expect(() => supersede(old)).toThrow(`memory entry ${old} was written under an earlier registration of workspace charts (its record does not match the current declaration)`);
   const edited = supersede(note(now));
   const moved = moveMemory(db, now, { entry_id: old, scope: "charts", path: "tide/source", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: moved, reason: "environment" }, "human", "webui", at);
@@ -165,7 +165,7 @@ it("畳みは別の登録の記録を対象に取らない —— 人間の fold
   const now = registered(reRepoed);
   const old = note(registered(first));
   const current = note(now);
-  const refusal = `memory entry ${old} was written for a repo workspace charts no longer declares`;
+  const refusal = `memory entry ${old} was written under an earlier registration of workspace charts (its record does not match the current declaration)`;
 
   expect(() => foldMemoryEntries(db, now, { replaces: [old], successor_id: current, author: HUMAN_AUTHOR }, "webui", at)).toThrow(refusal);
   const based_on_decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
@@ -183,7 +183,7 @@ it("meta-review は別の登録の記録を動かさない —— 盤面全体�
   const move = (scope: string | null) => () =>
     moveMemoryByMetaReview(db, registered(reRepoed), { entry_id: old, scope, path: "tide/old", mover: { activity: "meta_review", name: "auditor" } }, "worker", at, review.id);
 
-  expect(move(null)).toThrow(`memory entry ${old} was written for a repo workspace charts no longer declares: a meta-review does not move it`);
+  expect(move(null)).toThrow(`memory entry ${old} was written under an earlier registration of workspace charts (its record does not match the current declaration): a meta-review does not move it`);
   expect(move("charts")).toThrow("a meta-review does not move it");
   expect(injected(reRepoed)).toEqual([]);
 });

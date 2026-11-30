@@ -7,7 +7,7 @@ import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, 
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
-import { git } from "./git.js";
+import { gitWithoutHistoryOverrides, resolvedCommit } from "./git.js";
 import { recordedForm, recordMatcher } from "./github-auth.js";
 import { landingAnnotation, settledByObservation } from "./landing.js";
 import {
@@ -32,7 +32,7 @@ import {
   repairJudgments,
   rowSubjectSql,
 } from "./meta-review.js";
-import { exactProtectedBranchRef, resolvedCommit } from "./pickup-predicates.js";
+import { exactProtectedBranchRef, protectedBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { displayedEntries, entriesReadBefore, entriesSeenBefore, episodesOfMarkers, mergedPr } from "./precedent.js";
 import { roomRcaChoice } from "./quarantine.js";
@@ -102,7 +102,8 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
   };
 }
 
-/** A declaration's fields only —— a spawn's workspace may carry the board's recheck hooks, which a memory read must not fire. */
+/** A declaration's fields only —— a spawn's workspace may carry the board's recheck hooks (ADR 0378 決定7 / ADR 0399 決定3), which raise
+ *  Quarantine and which a memory read must not fire. */
 const declarationOf = ({ name, path, repo, branch }: Declaration): Declaration => ({ name, path, repo, branch });
 
 /** The declarations a single reader knows: its own workspace's (ADR 0435 決定1 —— spawn injection is given the declaration it ran under). */
@@ -114,21 +115,22 @@ const declaredOnly = (declaration: Declaration | null): Declarations => {
 type Recorded = Pick<EntryRow, "scope" | "declared_repo" | "declared_commit">;
 
 /** 記録を今の宣言で見る2つの述語(ADR 0435 決定1、GLOSSARY.md「視界」)。盤面全体の行は比べず、比べる口は名前ごとに1度だけ組む。
- *  - inSight(読み手の視界): workspace の行は、記録がその名前の今の宣言と一致するときだけ —— 記録の無い行・宣言の無い名前の行は入らない。
- *  - counted(書き込みの門・移動元・置き換えの対象が数える行): 視界の行と、今の宣言の無い名前の行 —— 比べる宣言が無いので名前の線のまま
- *    (ADR 0173 決定2 の孤立の出口)。登録のある名前で記録が食い違う行だけが外れる。 */
+ *  - inSight(読み手の視界): workspace の行は、記録がその名前の今の宣言と一致するときだけ —— 記録の無い行・宣言の無い名前の行・git が
+ *    答えられない行(保護ブランチが引けない、履歴が読めない)は入らない。
+ *  - counted(書き込みの門・移動元・置き換えの対象が数える行): 視界の行、git が答えられない行(門は閉じる側)、今の宣言の無い名前の行 ——
+ *    比べる宣言が無いので名前の線のまま(ADR 0173 決定2 の孤立の出口)。登録のある名前で記録が食い違うと分かった行だけが外れる。 */
 function declaredSight(declarations: Declarations) {
   const matchers = new Map<string, ReturnType<typeof recordMatcher> | null>();
-  const matches = ({ scope, declared_repo, declared_commit }: Recorded, undeclared: boolean) => {
+  const answer = ({ scope, declared_repo, declared_commit }: Recorded, undeclared: boolean) => {
     if (scope === null) return true;
     if (!matchers.has(scope)) {
       const declaration = declarations(scope);
       matchers.set(scope, declaration ? recordMatcher(declaration, exactProtectedBranchRef(declaration)) : null);
     }
     const matcher = matchers.get(scope);
-    return matcher ? matcher(declared_repo, declared_commit) : undeclared;
+    return matcher ? matcher({ repo: declared_repo, commit: declared_commit }) : undeclared;
   };
-  return { inSight: (row: Recorded) => matches(row, false), counted: (row: Recorded) => matches(row, true) };
+  return { inSight: (row: Recorded) => answer(row, false) === true, counted: (row: Recorded) => answer(row, true) !== false };
 }
 
 type DeclaredSight = ReturnType<typeof declaredSight>;
@@ -148,17 +150,27 @@ function stampedRecord(db: Db, declarations: Declarations, scope: string | null,
 }
 
 /** ADR 0435 決定2: the protected-branch commit a write under a repo-less `declaration` stands on —— for a writer whose task branch was cut
- *  in this workspace, where that branch left the protected branch (its fork source may be an ancestor task's tip, so the merge-base with
- *  the protected branch rather than the fork itself); otherwise —— or when the checkout does not hold the fork source (an Interview
- *  root's branch is cut in its room under the workspace's name) —— the protected branch's tip. Git that cannot answer, or a fork with
- *  no common history left on the protected branch, records no commit, which matches nothing. */
+ *  in this workspace, where its lineage left the protected branch: the fork 元 may be an ancestor task's tip (ADR 0053), so the
+ *  merge-base with the protected branch rather than the fork 元 itself. Otherwise the protected branch's tip —— also when the checkout
+ *  does not hold the fork 元 (an Interview root's branch is cut in its room under the workspace's name, ADR 0273 決定8). A protected
+ *  branch that does not resolve refuses the write; a fork 元 with no history left on the protected branch records no commit, which
+ *  matches nothing. */
 function writtenAt(db: Db, declaration: Declaration, writer: string | undefined): string | null {
-  const ref = exactProtectedBranchRef(declaration);
-  const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
+  let tip: string | undefined;
   try {
-    return fork?.workspace === declaration.name && resolvedCommit(declaration, fork.sha) !== undefined
-      ? git(declaration.path, "--no-replace-objects", "merge-base", fork.sha, ref)
-      : git(declaration.path, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`);
+    tip = resolvedCommit(declaration, exactProtectedBranchRef(declaration), gitWithoutHistoryOverrides);
+  } catch {
+    tip = undefined;
+  }
+  if (tip === undefined) {
+    throw new DomainError(
+      `workspace ${declaration.name}'s protected branch ${protectedBranch(declaration)} does not resolve to a commit in ${declaration.path}, so a memory entry written there could not be matched to its checkout: fix the checkout or the workspace's branch, then write again`,
+    );
+  }
+  const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
+  if (fork?.workspace !== declaration.name) return tip;
+  try {
+    return resolvedCommit(declaration, fork.sha, gitWithoutHistoryOverrides) === undefined ? tip : gitWithoutHistoryOverrides(declaration.path, "merge-base", fork.sha, tip);
   } catch {
     return null;
   }
@@ -168,7 +180,7 @@ function writtenAt(db: Db, declaration: Declaration, writer: string | undefined)
  *  from this one —— carrying it over is the human's (ADR 0435 決定3). */
 function requireSupersedable(sight: DeclaredSight, row: EntryRow): void {
   if (!sight.counted(row)) {
-    throw new DomainError(`memory entry ${row.id} was written for a repo workspace ${row.scope} no longer declares: only entries of its current registration are replaced`);
+    throw new DomainError(`memory entry ${row.id} was written under an earlier registration of workspace ${row.scope} (its record does not match the current declaration): only entries of its current registration are replaced`);
   }
 }
 
@@ -287,7 +299,7 @@ function checkedPath(path: string): string {
 const atOrUnder = (path: string, branch: string) => path === branch || path.startsWith(`${branch}/`);
 
 /** memory_entry_created を書く唯一の口(新しい書き込み・移動・復元が共有する): 記録を stampedRecord で付け、event と投影を書く。
- *  `writer` は書き手の task(記録の commit を task が分かれた元から取る)。 */
+ *  `writer` は書き手の task(記録の commit を task の fork 元から取る)。 */
 function placeEntry(
   db: Db,
   declarations: Declarations,
@@ -721,10 +733,14 @@ function moveEntries(
 }
 
 /** 置き場(scope と記録)の path に生きている、同じ記録の線の Definition の id(移動・復元の置き場の門)。置き場が今の宣言で数える行なら
- *  数える行を、そうでなければ(別の登録の記録)同じ記録の行を数える —— どちらでも1つの記録の下に生きた Definition は1つ(ADR 0435 決定1。
+ *  数える行を、そうでなければ(別の登録の記録)同じ線の行 —— 同じ repo の記録、または commit を問わず commit の記録 —— を数える。
+ *  どちらでも1つの線の下に生きた Definition は1つ(ADR 0435 決定1。
  *  記録を跨いで合わせる時の衝突は引き継ぎと移動の `merge`)。 */
 function liveDefinitions(db: Db, sight: DeclaredSight, place: Recorded, path: string): number[] {
-  const sameLine = sight.counted(place) ? sight.counted : (row: Recorded) => row.declared_repo === place.declared_repo && row.declared_commit === place.declared_commit;
+  // commit の記録は、どの commit で書いたかを問わず1つの線 —— 視界の外の commit 同士は今の checkout で比べられない
+  const sameLine = sight.counted(place)
+    ? sight.counted
+    : (row: Recorded) => row.declared_repo === place.declared_repo && (row.declared_commit === null) === (place.declared_commit === null);
   return (
     db.prepare("SELECT * FROM memory_entries WHERE kind = 'definition' AND invalidation_reason IS NULL AND path = ? AND scope IS ?").all(path, place.scope) as EntryRow[]
   ).flatMap((row) => (sameLine(row) ? [row.id] : []));
@@ -892,7 +908,7 @@ export function moveMemoryByMetaReview(
       if (!back) {
         // ADR 0435 決定1: 別の登録の記録は meta-review が動かさない —— 盤面全体へ広げればどの workspace にも届く(移すのは人間の扉、#3958)
         if (!declaredSight(declarations).counted(old)) {
-          throw new DomainError(`memory entry ${old.id} was written for a repo workspace ${old.scope} no longer declares: a meta-review does not move it`);
+          throw new DomainError(`memory entry ${old.id} was written under an earlier registration of workspace ${old.scope} (its record does not match the current declaration): a meta-review does not move it`);
         }
         requireWidening(db, writer, [old], old.scope, input.scope);
       }

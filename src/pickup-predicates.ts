@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
-import { git, readCheckoutRemote } from "./git.js";
+import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
@@ -454,17 +454,6 @@ export function roomForkSource(db: Db, room: WorkspaceConfig, task: Task): strin
   if (resolved !== undefined) return resolved;
   const what = provision?.examinee ? `the protected branch head the probe recorded for ${task.id}` : `the fork source of ${task.id}`;
   throw new Error(`workspace ${room.name}: ${what} (${source}) cannot be resolved in this checkout, so its branch is not forked`);
-}
-
-/** sha がその場所で commit に引ければ sha、引けなければ undefined。 */
-export function resolvedCommit(place: WorkspaceConfig, sha: string): string | undefined {
-  try {
-    return git(place.path, "rev-parse", "--verify", "--quiet", `${sha}^{commit}`);
-  } catch (err) {
-    // 「引けない」は exit 1 だけ —— 他の失敗はそのまま投げる(ADR 0242 決定3、taskBranchExists と同じ)
-    if ((err as { status?: number } | null)?.status !== 1) throw err;
-    return undefined;
-  }
 }
 
 /** The effective URL observed by the registration and publish doors. */

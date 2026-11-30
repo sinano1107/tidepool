@@ -2,6 +2,7 @@ import { rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
+import { DomainError } from "../src/domain-error.js";
 import {
   browseMemory,
   buildMemoryInjection,
@@ -11,14 +12,16 @@ import {
   defineMemoryBranch,
   HUMAN_AUTHOR,
   humanEntryInput,
+  invalidateMemoryEntry,
   OneTreeError,
   rebuildMemoryIndex,
   recordKnowledge,
+  restoreMemoryEntry,
   searchMemory,
 } from "../src/memory.js";
 import { registerTask, type Task } from "../src/tasks.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeShallowWorkspace, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch } from "./harness.js";
 import { deletionReaders, openBoard, type RegisteredReef, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -108,7 +111,7 @@ it("保護ブランチが進んだ後も、前に書いた記録は視界に残�
   expect(injected(charts)).toEqual([id]);
 });
 
-it("worker の書き込みは task が分かれた元の commit を、人間の直書きは保護ブランチの先端を記録する —— 分かれた時点の写しには worker の記録だけが効く", async () => {
+it("worker の書き込みは task の fork 元の commit を、人間の直書きは保護ブランチの先端を記録する —— fork 元の時点の写しには worker の記録だけが効く", async () => {
   const { db, task, write, injected } = board();
   const charts = await localCharts();
   seedTaskBranch(db, charts, task.id);
@@ -121,7 +124,7 @@ it("worker の書き込みは task が分かれた元の commit を、人間の�
   expect(injected(copy)).toEqual([worker]);
 });
 
-it("祖先の task のブランチから分かれた worker の記録は、系譜が保護ブランチを離れた commit —— 祖先の commit は保護ブランチに無くても記憶は効く", async () => {
+it("fork 元が祖先の task のブランチの worker の記録は、系譜が保護ブランチを離れた commit —— fork 元が保護ブランチに無くても記憶は効く", async () => {
   const { db, task, injected } = board();
   const charts = await localCharts();
   const fork = seedOtherTaskBranch(db, charts, task.id);
@@ -162,15 +165,18 @@ it("ローカルのまま path を移した後も記憶が続く —— 削除�
   expect(injected(task)).toEqual([id]);
 });
 
-it("旧い checkout が消えた後、同じ名前を create モードで `git init` からの別の project として作り直すと、旧い記憶は効かない", async () => {
+it("規約の置き場の旧い checkout が消えた後、同じ名前を create モードで同じ path に `git init` からの別の project として作り直すと、旧い記憶は効かない", async () => {
   const { db, task, reef, write, injected } = await reefBoard();
-  write();
+  await recreate(db, reef);
   const old = reef.resolve("reef").path;
+  // create モードの根の commit は同じ秒なら同じ sha になる —— 記録は根より先の commit に書く
+  commitWork(old, "tide.csv", "tides of the old project\n");
+  write();
 
   await recreate(db, reef, () => rmSync(old, { recursive: true, force: true }));
 
-  expect(reef.resolve("reef").path).not.toBe(old);
-  expect(git(reef.resolve("reef").path, "rev-list", "--count", "main")).toBe("1");
+  expect(reef.resolve("reef").path).toBe(old);
+  expect(git(old, "rev-list", "--count", "main")).toBe("1");
   expect(injected(task)).toEqual([]);
 });
 
@@ -224,17 +230,65 @@ it("書き込みの門は repo の無い登録中の workspace の Definition �
   ).toThrow(OneTreeError);
 });
 
-it("git が答えられない比べ方は一致しない側に倒れ、注入は投げない —— checkout が消えた・保護ブランチが未生・書き手の checkout が無い", async () => {
+it("git が答えられない比べ方は視界に入れず、注入は投げない —— checkout が消えた・保護ブランチが未生", async () => {
   const { write, injected } = board();
   const charts = await localCharts();
-  const id = write(charts);
+  write(charts);
   const gone = await copied(charts);
   rmSync(gone.path, { recursive: true, force: true });
 
   expect(injected(gone)).toEqual([]);
   expect(injected({ ...charts, branch: "trunk" })).toEqual([]);
-  // 消えた checkout の下の書き込みは commit を記録できず、同じ path に checkout が戻っても効かない
-  write(gone, "Written with no checkout");
-  await cp(charts.path, gone.path, { recursive: true });
-  expect(injected(gone)).toEqual([id]);
+});
+
+it("git が答えられない宣言の下でも、書き込みの門は repo の無い登録の Definition を数える —— 一木の門も、2つ目の生きた Definition を作る復元も拒む", async () => {
+  const { db } = board();
+  const charts = await localCharts();
+  const define = (text: string) => defineMemoryBranch(db, registered(charts), { scope: "charts", path: "tide", text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const dropped = define("Tide charts.");
+  invalidateMemoryEntry(db, { entry_id: dropped, reason: "environment" }, "human", "webui", at);
+  commitWork(charts.path, "more.csv", "more tides\n");
+  const live = define("Tide charts, again.");
+  const unanswerable = registered({ ...charts, branch: "trunk" });
+
+  expect(() =>
+    recordKnowledge(db, unanswerable, humanEntryInput(db, { workspace: null, path: "tide/x", title: "Whole-board tide", text: "Tides everywhere." }), "webui", at),
+  ).toThrow(OneTreeError);
+  expect(() => restoreMemoryEntry(db, unanswerable, { entry_id: dropped, restorer: HUMAN_AUTHOR }, "webui", at)).toThrow(`branch tide is already defined in that scope by entry ${live}`);
+});
+
+it("視界の外の commit の記録の Definition は、どの commit で書いたかを問わず1つの線 —— 履歴を書き換えた後も、2つ目の生きた Definition を作る復元は拒む", async () => {
+  const { db } = board();
+  const charts = await localCharts();
+  const define = (text: string) => defineMemoryBranch(db, registered(charts), { scope: "charts", path: "tide", text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const dropped = define("Tide charts.");
+  invalidateMemoryEntry(db, { entry_id: dropped, reason: "environment" }, "human", "webui", at);
+  commitWork(charts.path, "more.csv", "more tides\n");
+  const live = define("Tide charts, again.");
+  git(charts.path, "reset", "--quiet", "--hard", "HEAD~2");
+  commitWork(charts.path, "other.csv", "other tides\n");
+
+  expect(() => restoreMemoryEntry(db, registered(charts), { entry_id: dropped, restorer: HUMAN_AUTHOR }, "webui", at)).toThrow(`branch tide is already defined in that scope by entry ${live}`);
+});
+
+it("保護ブランチが引けない repo の無い宣言の下の書き込みは、記録を付けられないので workspace と保護ブランチを名指して拒む", async () => {
+  const { write, injected } = board();
+  const charts = await localCharts();
+  const gone = await copied(charts);
+  rmSync(gone.path, { recursive: true, force: true });
+
+  expect(() => write({ ...charts, branch: "trunk" })).toThrow(DomainError);
+  expect(() => write({ ...charts, branch: "trunk" })).toThrow("workspace charts's protected branch trunk");
+  expect(() => write(gone)).toThrow("workspace charts's protected branch main");
+  expect(injected(charts)).toEqual([]);
+});
+
+it("shallow な checkout でも、書いた時点の commit は今の保護ブランチの履歴で読める", async () => {
+  const { write, injected } = board();
+  const shallow = await makeShallowWorkspace("charts");
+  const charts = { name: "charts", path: shallow.path };
+  const id = write(charts);
+  commitWork(charts.path, "more.csv", "more tides\n");
+
+  expect(injected(charts)).toEqual([id]);
 });

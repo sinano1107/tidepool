@@ -761,8 +761,8 @@ function initializeDb(db: Db): void {
       invalidation_reason TEXT CHECK (invalidation_reason IN ('superseded', 'path_moved', 'capability', 'environment', 'requirement_change', 'rejected')),
       successor_id        INTEGER REFERENCES memory_entries(id),
       -- ADR 0435 決定1: the repo of the declaration a workspace entry was written for (recordedForm), never rewritten but by a carry-over.
-      -- NULL is no record —— a whole-board entry (never compared), a row written before the record, or a repo-less declaration —— and
-      -- a workspace row without one disagrees with every declaration.
+      -- NULL is a whole-board entry (never compared), a row written before the record, or a repo-less declaration's row, which
+      -- carries declared_commit instead. A workspace row with neither has no record and disagrees with every declaration.
       declared_repo       TEXT,
       -- ADR 0435 決定2: under a repo-less declaration, the protected-branch commit the entry was written at, instead of declared_repo.
       declared_commit     TEXT

@@ -44,6 +44,17 @@ export function gitAnswers(ask: () => unknown): boolean {
   }
 }
 
+/** sha(か ref)がその場所で commit に引ければ sha、引けなければ undefined。 */
+export function resolvedCommit(place: { path: string }, sha: string, readGit = git): string | undefined {
+  try {
+    return readGit(place.path, "rev-parse", "--verify", "--quiet", `${sha}^{commit}`);
+  } catch (err) {
+    // 「引けない」は exit 1 だけ —— 他の失敗はそのまま投げる(ADR 0242 決定3、taskBranchExists と同じ)
+    if ((err as { status?: number } | null)?.status !== 1) throw err;
+    return undefined;
+  }
+}
+
 /** `ancestor` が `descendant` に含まれているか = ff で運べるか。 */
 export const isAncestor = (repo: { path: string }, ancestor: string, descendant: string, readGit = git): boolean =>
   gitAnswers(() => readGit(repo.path, "merge-base", "--is-ancestor", ancestor, descendant));
