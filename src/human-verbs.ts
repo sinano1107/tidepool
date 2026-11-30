@@ -625,7 +625,7 @@ export interface SubmitAnswerDeps {
   /** 作業台の基点: local 着地の `merge` が conflict でその task の作業台をここに開き(ADR 0371 決定7 / ADR 0382 決定1)、次の `merge` が
    *  取り込む。Absent → `resolveWorkspacesBaseDir` 自身の既定。 */
   workspacesDir?: string;
-  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3): 着地の回答の最初の撮りが pickup と同じ開く前の項で交差を拒む(ADR 0399 決定7)。 */
+  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3)と家の識別子(ADR 0436 決定3): 着地の回答が pickup と同じ開く前の項で交差と所属の印を見る(ADR 0399 決定7)。 */
   boardState?: BoardState;
   /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する
    *  唯一の門。空の再観測は containment の検査の側にある。Absent → watchdog を

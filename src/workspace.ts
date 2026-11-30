@@ -25,7 +25,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
-import { BelongingMarkMismatchError } from "./belonging-mark.js";
+import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
@@ -2088,6 +2088,8 @@ export async function openHumanContentWorkbench(
   }
   const at = CHECKOUT_LAYOUT.workbench.at(base, workspace, branch);
   if (!holdsBaseline(db, workspace.name)) await captureFirstBaseline(db, workspace, at, { ...board, now });
+  // ADR 0436 決定3・4: 最初の撮りの後も、作業台の `board/*` を名前の場所から引き直す前に印を照らす —— 食い違えば撮りの前と同じ text C1a で拒む
+  else await preparedOrRefused(db, workspace, "open a workbench", { now }, async () => assertWorkspaceBelongingMark(db, workspace, board.boardState?.homeId, now()));
   let question = openIntakeQuestionId(db, workspace.name);
   let opened: { path: string; owner: WorkbenchOwner };
   try {
@@ -2248,7 +2250,7 @@ async function preparedOrRefused(
   }
 }
 
-/** 人間担当の work の扉の準備の材料 —— pickup の準備と同じもの(読む場所は門が組む)に、門の固定点と修復案内の GitHub client。 */
+/** 人間担当の work の扉の準備の材料 —— pickup の準備と同じもの(読む場所は門が組む)に、門の固定点と家の識別子と修復案内の GitHub client。 */
 export type HumanWorkPreparation = Omit<PickupPreparation, "reads" | "live"> & { boardState?: BoardState; github?: GitHubClient };
 
 /** ADR 0374 決定2・6: `start_work` と、タスクブランチを持つ人間担当の work の完了の準備 —— その workspace の Quarantine の間は拒み、
@@ -3460,6 +3462,8 @@ export function compareRefsBeforeLanding(
   board: { resolveRegistered: WorkspaceResolver | undefined; boardState?: BoardState; now: Date },
 ): void {
   if (holdsBaseline(db, workspace.name)) {
+    // ADR 0436 決定3・4: 最初の撮りの後の着地も、名前の場所の git を読み書きする前に印を照らす(撮りの前は上の項が照らす)
+    assertWorkspaceBelongingMark(db, workspace, board.boardState?.homeId, board.now);
     compareAndFoldBaseline(db, workspace, "before landing read them");
     return;
   }
@@ -3559,6 +3563,18 @@ function stopOnRememberedRepo(db: Db, name: string, reason: string, now: Date): 
   // Workspace Quarantine adds its own punctuation after the reason.
   quarantineWorkspace(db, name, reason.slice(0, -1), now);
   throw new WorkspaceRepoMismatchError(reason);
+}
+
+/** ADR 0436 決定3・4: 登録済みの workspace の扉が、最初の撮りの後に名前の場所の git を動かす前の印の照合。別の家の印なら、覚えた repo の
+ *  食い違い(`stopOnRememberedRepo`)と同じくその workspace の Quarantine を立てて投げる。`homeId` の無い盤面は照らさない。 */
+export function assertWorkspaceBelongingMark(db: Db, workspace: Pick<WorkspaceConfig, "name" | "path">, homeId: string | undefined, now: Date): void {
+  if (homeId === undefined) return;
+  try {
+    claimBelongingMark(workspace.path, homeId);
+  } catch (err) {
+    if (err instanceof BelongingMarkMismatchError) quarantineWorkspace(db, workspace.name, err, now);
+    throw err;
+  }
 }
 
 /** ADR 0378 決定6〜8: a disagreement is a workspace stop even when the caller ignores a failed network read. */
@@ -4547,9 +4563,11 @@ export function releaseWorkspace(
   tokenFailure?: unknown,
   /** ADR 0359 決定2・5: 完了の解放は門が掛かる範囲で記録を運び、読めない checkout を観測にする。 */
   completed = false,
+  /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所に運ぶ前に所属の印を照らす。Absent → 照らさない。 */
+  homeId?: string,
 ): void {
   assertTaskCheckout(workspace, task.id);
-  releaseTaskCheckout(db, workspace, task, now, mergeBack, githubAuth, tokenFailure, completed);
+  releaseTaskCheckout(db, workspace, task, now, mergeBack, githubAuth, tokenFailure, completed, homeId);
 }
 
 /** 完了なら帰り先へ merge back し、名前の場所を休止位置へ戻す。 */
@@ -4580,12 +4598,21 @@ function releaseTaskCheckout(
   githubAuth: GitHubAuth | undefined,
   tokenFailure: unknown,
   completed: boolean,
+  homeId: string | undefined,
 ): void {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
   const gated = completed && completionTreeGateApplies(task);
   // 決着より前に消す: 決着の失敗を覆わず、消せなければ何も書かずに投げて後始末の再実行が消し直す
   releaseReadCheckouts(db, task.id);
+  // ADR 0436 決定3・4: 名前の場所へ運ぶ(タスクブランチ・merge back)前に印を照らす —— 別の家の印なら運ばずにその workspace の Quarantine。
+  // 運ぶのは受理の後の積み残しの解放がやり直す(ADR 0369 決定6)
+  try {
+    if (homeId !== undefined) claimBelongingMark(namedPlace.path, homeId);
+  } catch (err) {
+    quarantineWorkspace(db, namedPlace.name, err, now);
+    return;
+  }
   const released = taskCheckoutWasReleased(db, task.id, checkout);
   if (!released) {
     try {

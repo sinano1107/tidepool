@@ -909,7 +909,7 @@ export interface LandingDeps {
   /** 作業台を開く基点(`resolveWorkspacesBaseDir` に渡す値、ADR 0371 決定7)—— 追いつきの conflict と、retry の取り込み。 */
   workspacesDir?: string;
   /** 盤面の状態の在り処 —— 積み残しの retry が受理と同じ前半の項に渡し(ADR 0371 決定10)、基準の行が無い名前の最初の撮りが開く前の
-   *  項で交差を拒む(ADR 0399 決定7)。Absent → 着地の最初の撮りは固定点との交差を見ない。 */
+   *  項で交差を拒み、名前の場所の git を読む前に所属の印を照らす(ADR 0399 決定7 / ADR 0436 決定3)。Absent → 着地は固定点も印も見ない。 */
   boardState?: BoardState;
   /** 走っている pickup の poll が終わると解ける。収束の回はこれを待ってから始まる —— 同じ checkout で pickup の
    *  fetch・checkout と着地の push が重ならない(GLOSSARY.md「収束」)。Absent → pickup を持たない盤面。 */

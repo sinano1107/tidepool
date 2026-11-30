@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parseDocument } from "yaml";
+import { BelongingMarkMismatchError, claimBelongingMark, readBelongingMark } from "../src/belonging-mark.js";
 import { openDb } from "../src/db.js";
 import { NoOwnGitDirError, ShallowRepositoryError } from "../src/pickup-predicates.js";
 import { InvalidWorkspaceNameError, loadRegistry } from "../src/registry.js";
@@ -1077,6 +1078,31 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     });
 
     expect(loadRegistry(registryDir, "purely-local").workspaces.sandbox).toEqual({ path });
+  });
+});
+
+// ADR 0436 決定3・4: 登録の扉は印の無い名前の場所に自分の家の印を置き、別の家の印なら拒む(未登録なので Quarantine は立たない)
+describe("createWorkspace: 名前の場所の所属の印", () => {
+  it("印の無い名前の場所を登録すると、その場所に盤面の家の印が付く", async () => {
+    const registryDir = await makeMainRegistry();
+    const path = await makeLocalOnlyCheckout();
+
+    await createWorkspace({ mode: "register", name: "sandbox", path }, { ...(await makeDeps(registryDir)), boardState: { homeId: "this-board-home" } });
+
+    expect(readBelongingMark(path)).toBe("this-board-home");
+  });
+
+  it("別の家の印を持つ名前の場所の登録は BelongingMarkMismatchError で拒否され、コミットを積まず印も変えない", async () => {
+    const registryDir = await makeMainRegistry();
+    const before = git(registryDir, "rev-parse", "HEAD");
+    const path = await makeLocalOnlyCheckout();
+    claimBelongingMark(path, "another-board-home");
+
+    await expect(
+      createWorkspace({ mode: "register", name: "sandbox", path }, { ...(await makeDeps(registryDir)), boardState: { homeId: "this-board-home" } }),
+    ).rejects.toThrow(BelongingMarkMismatchError);
+    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+    expect(readBelongingMark(path)).toBe("another-board-home");
   });
 });
 

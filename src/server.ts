@@ -563,6 +563,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     slot,
     resolve: buildWorkspaceResolver(options.resolveWorkspace, options.workspace),
     githubAuth: options.githubAuth,
+    boardHomeId: options.boardHomeId,
     pollNow,
   };
   const teardownRecovery = runtimePreflight.available ? resumeUnfinishedTeardown(teardownDeps) : undefined;
@@ -668,6 +669,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
     githubAuth: options.githubAuth,
+    boardHomeId: options.boardHomeId,
     pollNow,
     config: options.watchdog,
     closeLeftOpenSessions,
@@ -836,6 +838,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       resolveWorkspace: options.resolveWorkspace,
       github: options.github,
       githubAuth: options.githubAuth,
+      boardHomeId: options.boardHomeId,
       authority: options.authority,
       resolveAuthority: options.resolveAuthority,
       defaultAgentName: worker.id,

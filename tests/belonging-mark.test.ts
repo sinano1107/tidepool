@@ -1,12 +1,14 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BelongingMarkMismatchError, belongingMarkPath, claimBelongingMark, markNamedPlace, readBelongingMark } from "../src/belonging-mark.js";
+import { BelongingMarkMismatchError, claimBelongingMark, markNamedPlace, readBelongingMark } from "../src/belonging-mark.js";
 import { permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
+import { assertLandingRefs, LandingRefCheckError } from "../src/landing.js";
+import { openQuarantineQuestion } from "../src/quarantine.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { registerTask } from "../src/tasks.js";
-import { runPlaceReadPaths } from "../src/workspace.js";
+import { holdsBaseline, runPlaceReadPaths } from "../src/workspace.js";
 import { HUMAN_WEBUI, initWorkspaceCheckout, makeWorkspace, prepareAtPickup } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -45,9 +47,11 @@ describe("claimBelongingMark: 名前の場所の所属の印を照合する", ()
     })();
 
     expect(err).toBeInstanceOf(BelongingMarkMismatchError);
-    expect(err).toMatchObject({ markHome: "home-a", boardHome: "home-b" });
+    expect(err).toMatchObject({ markHomeId: "home-a", boardHomeId: "home-b" });
+    // 文は両方の家の識別子と、付け替えの出口のコマンドを名指す
     expect((err as Error).message).toContain("home-a");
     expect((err as Error).message).toContain("home-b");
+    expect((err as Error).message).toContain("npm run mark-belonging");
     expect(readBelongingMark(path)).toBe("home-a");
   });
 
@@ -111,7 +115,21 @@ it("Claude と Codex の work worker の sandbox の書ける範囲に、名前�
   expect(codexWritable).toEqual(expect.arrayContaining([place.path, join(place.path, ".git")]));
   const writable = [...claude.sandbox.filesystem.allowWrite, ...codexWritable];
 
-  // 根がその在り処そのものか祖先なら、worker はそこに書ける
-  const mark = belongingMarkPath(named.path);
-  expect(writable.filter((root) => !relative(root, mark).startsWith("..") && !isAbsolute(relative(root, mark)))).toEqual([]);
+  // 印は名前の場所の git dir にある —— その dir の祖先か中にある根なら、worker はそこに書ける
+  const gitDir = join(named.path, ".git");
+  const within = (ancestor: string, path: string) => !relative(ancestor, path).startsWith("..") && !isAbsolute(relative(ancestor, path));
+  expect(writable.filter((root) => within(root, gitDir) || within(gitDir, root))).toEqual([]);
+});
+
+// ADR 0436 決定3・4: 最初の撮りの後の扉も、名前の場所の git を動かす前に印を照らす —— 着地はその workspace の Quarantine で止まる
+it("基準の行を持つ名前の着地の前の比較は、別の家の印の名前の場所をその workspace の Quarantine にして拒む", async () => {
+  const workspace = await makeWorkspace("reef");
+  db = openDb(":memory:");
+  const now = new Date();
+  assertLandingRefs(db, workspace, undefined, undefined, now);
+  expect(holdsBaseline(db, workspace.name)).toBe(true);
+  claimBelongingMark(workspace.path, "another-board-home");
+
+  expect(() => assertLandingRefs(db!, workspace, undefined, { homeId: "this-board-home" }, now)).toThrow(LandingRefCheckError);
+  expect(openQuarantineQuestion(db, "workspace", workspace.name)).toBeDefined();
 });

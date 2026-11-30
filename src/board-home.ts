@@ -64,7 +64,9 @@ export class BoardHomeMissingError extends Error {
   }
 }
 
-function readBoardHomeIdentifier(home: string): string {
+/** 家があり識別子が読めることを確かめ、識別子を返す。無ければ `BoardHomeMissingError` —— 盤面・`npm run token`・registry の初期化・
+ *  印のコマンドが、家を作らずに拒む1つの口。 */
+export function requireBoardHome(home: string): string {
   const at = resolve(home);
   let identifier: string;
   try {
@@ -80,12 +82,6 @@ function readBoardHomeIdentifier(home: string): string {
   return identifier;
 }
 
-/** 家があり識別子が読めることを確かめ、識別子を返す。無ければ `BoardHomeMissingError` —— 盤面・`npm run token`・registry の初期化・
- *  印のコマンドが、家を作らずに拒む1つの口。 */
-export function requireBoardHome(home: string): string {
-  return readBoardHomeIdentifier(home);
-}
-
 /** 家を作るコマンドの本体(ADR 0436 決定5)。識別子を持つ家は作り直さず、その識別子を返す。 */
 export function createBoardHome(home: string): { identifier: string; created: boolean } {
   const at = resolve(home);
@@ -97,7 +93,7 @@ export function createBoardHome(home: string): { identifier: string; created: bo
     return { identifier, created: true };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    return { identifier: readBoardHomeIdentifier(at), created: false };
+    return { identifier: requireBoardHome(at), created: false };
   }
 }
 

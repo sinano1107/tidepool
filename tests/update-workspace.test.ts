@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmod, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { BelongingMarkMismatchError, claimBelongingMark } from "../src/belonging-mark.js";
 import { openDb } from "../src/db.js";
 import { GitHubAuth, workspaceHeadRepoDestination } from "../src/github-auth.js";
 import { createLanding } from "../src/landing.js";
@@ -881,4 +882,22 @@ it("同じ出元 repo をもう一度通しても壊れない", async () => {
   expect(git(registryDir, "rev-parse", "HEAD")).toBe(head);
   expect(loadRegistry(registryDir, "purely-local").workspaces.lagoon?.head_repo).toBe("acme/fork");
   expect(git(checkout.path, "config", "remote.head-repo.url")).toBe("https://github.com/acme/fork.git");
+});
+
+// ADR 0436 決定3・4: 出元 repo の宣言は名前の場所に書く(remote・送った記録の ref)前に印を照らす —— 登録済みなので食い違いはその workspace の Quarantine
+it("別の家の印を持つ名前の場所に出元 repo を宣言すると、その workspace の Quarantine を立てて BelongingMarkMismatchError で拒み、registry を変えない", async () => {
+  const checkout = await makeWorkspace("lagoon");
+  const registryDir = await makeMainRegistry({ "workspaces.yaml": `lagoon:\n  path: ${JSON.stringify(checkout.path)}\n  repo: https://github.com/acme/lagoon.git\n` });
+  git(registryDir, "remote", "add", "origin", "https://github.com/acme/registry.git");
+  const github = new FakeGitHubClient();
+  github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
+  const deps = { ...(await makeDeps(registryDir)), github, boardState: { homeId: "this-board-home" } };
+  claimBelongingMark(checkout.path, "another-board-home");
+  const head = git(registryDir, "rev-parse", "HEAD");
+
+  await expect(updateWorkspace({ name: "lagoon", head_repo: "acme/fork", confirm: true }, deps)).rejects.toThrow(BelongingMarkMismatchError);
+
+  expect(quarantineQuestion(deps.db, "workspace", "lagoon")).toBeDefined();
+  expect(git(registryDir, "rev-parse", "HEAD")).toBe(head);
+  expect(git(checkout.path, "remote")).toBe("");
 });

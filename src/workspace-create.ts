@@ -68,6 +68,7 @@ import {
   announcePublishedRepo,
   assertRememberedHeadRepo,
   assertRememberedRepo,
+  assertWorkspaceBelongingMark,
   dropWorkspaceState,
   entryCheckoutPath,
   type HeadRepoIdentity,
@@ -568,7 +569,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
     return;
   }
   // ADR 0436 決定3・4: タスクブランチの送り出しが名前の場所に書く(送った記録の ref)前の照合
-  if (deps.boardState?.homeId !== undefined) claimBelongingMark(path, deps.boardState.homeId);
+  assertWorkspaceBelongingMark(deps.db, { name: input.name, path }, deps.boardState?.homeId, (deps.clock ?? new SystemClock()).now());
   // the parsed `owner/name`, never the spelling sent: a URL may carry credentials into the registry and the list views
   if (head) next.head_repo = githubKey(head.head);
   else delete next.head_repo;
@@ -791,8 +792,6 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   if (!deps.githubAuth) throw new GitHubIdentityMissingError();
   const existing = originUrl(path);
   if (existing !== undefined) throw new CheckoutHasOriginError(input.name, existing, path);
-  // ADR 0436 決定3・4: 名前の場所に書く(`remote add`・push の写し)前の照合 —— 手編集で registry に入った名前の場所は登録の扉を通らない
-  if (deps.boardState?.homeId !== undefined) claimBelongingMark(path, deps.boardState.homeId);
   // ADR 0406 決定2: 宛先の判定は最初の副作用(到達性の probe・remote add)の手前 —— 後で落ちると `.git/config` に token が残る
   assertNoCredential(input.repo);
   // ADR 0067 決定8: ADR 0066 決定5 が名指しした最頻の人為ミス「repo は作ったが App を
@@ -828,6 +827,9 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   } catch {
     throw new ProtectedBranchMissingError(name, branch, dir);
   }
+  // ADR 0436 決定3・4: 名前の場所に書く(`remote add`・push の写し)直前の照合 —— 手編集で registry に入った名前の場所は登録の扉を通らない。
+  // 拒まれた publish が印を残さないよう、ほかの拒否の後に置く
+  assertWorkspaceBelongingMark(deps.db, declaration, deps.boardState?.homeId, now());
   const branches = [[branch, sha] as const];
   const writes = branches.map(([branch, sha]) => [remoteTrackingRef(branch), sha] as const);
   // ADR 0066 決定5 の Status 追記(#3197): 巻き戻しの戻す先は、書く前に checkout にあった写しの値。基準の行は使わない —— 落ちて
