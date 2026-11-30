@@ -17,6 +17,7 @@ import {
   initWorkspaceCheckout,
   loggedEntry,
   managementMcpClient,
+  mcpClient,
   memoryEntries,
   propose,
   registerWork,
@@ -85,6 +86,21 @@ it("capability の異議エントリに self RCA が propose すると、author 
   const returned = body(result);
   expect(returned).toEqual({ memory_entry_id: expect.any(Number), event_id: expect.any(Number) });
   expect(await memoryEntries(t)).toEqual([expect.objectContaining({ id: returned.memory_entry_id, author: { activity: "rca", name: t.worker.id } })]);
+});
+
+it("propose_from_material の説明は、段の定義の置き場の規則を段が何かの半文と続けて載せる(#3973)", async () => {
+  const attributionClient = new FakeAttributionClient();
+  t = await bootTidepool({ attributionClient, workspace: charts });
+  const [{ kids }]: any[] = await objectedTasks(attributionClient, [{ title: "capable", cause: "capability" }]);
+  const self = kids.find((x: any) => x.title === "rca (self): capable");
+  await runNow(t, self.id);
+  const worker = await mcpClient(t.mcpBaseUrl, self.id);
+  try {
+    const tool = (await worker.listTools()).tools.find((x) => x.name === "propose_from_material")!;
+    expect(tool.description).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
+  } finally {
+    await worker.close();
+  }
 });
 
 it("propose_from_material の拒否は tool error として返る(何を断るかは domain 層 —— tests/propose-from-material.test.ts が言う)", async () => {
