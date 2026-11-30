@@ -6,6 +6,7 @@ import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
+import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
@@ -442,6 +443,19 @@ function injectedMaterialOrReclaim(deps: McpDeps, task: Task, subject: MetaRevie
   } catch (err) {
     reclaimUnfixable(deps, task, verb, err);
   }
+}
+
+/** ADR 0424 決定1・2: 記録と比べる今の宣言(ADR 0435 決定1)—— 名前を解く読みが registry を読めずに落ちたら worker に直せない失敗で、回収する。
+ *  知らない名前は宣言が無いだけ(視界の外)。 */
+function declarationsOrReclaim(deps: McpDeps, task: Task, verb: string): Declarations {
+  const declared = currentDeclarations(deps);
+  return (name) => {
+    try {
+      return declared(name);
+    } catch (err) {
+      reclaimUnfixable(deps, task, verb, err);
+    }
+  };
 }
 
 /** ADR 0424 決定2: registry の読みが落ちるのは worker に直せない —— 読みの失敗を回収に替えた registry の一覧の読み口(registry の無い
@@ -1072,7 +1086,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
       },
       completing(
         (db, task, input: Parameters<typeof completeRoutingReview>[2], actorId, now, origin, agents: AgentView[] | undefined) =>
-          completeRoutingReview(db, task, input, actorId, now, origin, routingPrecedents(db, task.id), agents),
+          completeRoutingReview(db, task, input, actorId, now, origin, routingPrecedents(db, task.id), declarationsOrReclaim(deps, task, "complete_routing_review"), agents),
         (task) => {
           injectedMaterialOrReclaim(deps, task, "routing", "complete_routing_review");
           return registryReadOrReclaim(deps, task, "complete_routing_review")?.();
@@ -1631,7 +1645,7 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
         nextDescription("list_routing_shadow", "rows"),
       inputSchema: { since_watermark, diverged_only: z.boolean().optional(), next },
     },
-    async (input) => run((reader) => listRoutingShadow(deps.db, reader.taskId, input)),
+    async (input) => run((reader) => listRoutingShadow(deps.db, declarationsOrReclaim(deps, getTask(deps.db, reader.taskId)!, "list_routing_shadow"), reader.taskId, input)),
   );
 
   server.registerTool(
@@ -1645,7 +1659,7 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
         nextDescription("list_allocations", "allocations"),
       inputSchema: { since_watermark, next },
     },
-    async (input) => run((reader) => listAllocations(deps.db, reader.taskId, input)),
+    async (input) => run((reader) => listAllocations(deps.db, declarationsOrReclaim(deps, getTask(deps.db, reader.taskId)!, "list_allocations"), reader.taskId, input)),
   );
 }
 
@@ -1748,6 +1762,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
           input,
           reader.agent,
           now,
+          declarationsOrReclaim(deps, task, "propose_routing_change"),
           // ADR 0424 決定1: 読みは op agent_tier が一覧を要る所でだけ —— それより前の入力の拒否は回収に変わらない
           registryReadOrReclaim(deps, task, "propose_routing_change"),
           (name) => {

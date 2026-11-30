@@ -1537,7 +1537,7 @@ describe("CodexWorker (ADR 0098)", () => {
     for (const value of [...reviews, work]) await f.start(value);
 
     for (const [i, review] of reviews.entries()) {
-      const { section } = buildMetaReviewMaterial(f.db, review.id)!;
+      const { section } = buildMetaReviewMaterial(f.db, review.id, declared)!;
       expect(boardText(f.process.calls[i]!.args).endsWith(`\n\n${section}`)).toBe(true);
       const events = listEvents(f.db, review.id);
       const spawned = events.findIndex((e) => e.kind === "worker_spawned");
@@ -1562,7 +1562,7 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(review);
 
     const guidance = buildMemoryInjection(f.db, review, declared("work"), "codex-agent");
-    const { section } = buildMetaReviewMaterial(f.db, review.id)!;
+    const { section } = buildMetaReviewMaterial(f.db, review.id, declared)!;
     expect(boardText(f.process.calls[0]!.args).endsWith(`\n\n${guidance.section}\n\n${section}`)).toBe(true);
     expect(listEvents(f.db, review.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({
       entries: [{ id: entry_id, version: entry_id }],

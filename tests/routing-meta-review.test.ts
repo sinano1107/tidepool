@@ -7,6 +7,7 @@ import { createBehaviorCandidate, proposeMemoryChange } from "../src/memory.js";
 import { WORKER_MEMORY_VERBS } from "../src/meta-review.js";
 import { proposeRoutingChange } from "../src/routing-review.js";
 import { registerTask } from "../src/tasks.js";
+import { declared } from "./declared.js";
 import {
   api,
   bootTidepool,
@@ -185,7 +186,7 @@ it("読み口4本は続き(next)だけを受けて続きの応答を返し、nex
   const now = t.clock.now();
   const evidence = [rowSession(t.db, row!, now)];
   for (let i = 0; i < 20; i++) {
-    const { question_id } = proposeRoutingChange(t.db, review.id, { op: "row", row: row!, change: { effort: "low" }, evidence, rationale: "r" }, "auditor", now);
+    const { question_id } = proposeRoutingChange(t.db, review.id, { op: "row", row: row!, change: { effort: "low" }, evidence, rationale: "r" }, "auditor", now, declared);
     expect((await api(t.baseUrl, "POST", `/api/tasks/${question_id}/answer`, { answers: ["reject"], comment: `${i} ${"潮".repeat(1_000)}` })).status).toBe(200);
     const { id } = registerTask(t.db, { type: "work", title: `w${i}`, purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
     const run = executionSetting("anthropic", `model-${i}-${"m".repeat(2_500)}`);

@@ -6,6 +6,7 @@ import { attributeObjections, completeRca, refireRetrospectiveCalls } from "../s
 import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { recordDeclaredRepo } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { HUMAN_WEBUI, QUIET_EXIT, rcaFindings, WORKER_SPAWNED } from "./harness.js";
@@ -16,6 +17,8 @@ function fixture() {
   onTestFinished(() => { db.close(); });
   const registered = registerTask(db, { type: "work", title: "parser", purpose: "parse", completion_criteria: "works" }, at, ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, "deckhand", at)!;
+  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が盤面の今の宣言と一致する task からだけ(ADR 0435 決定1)
+  recordDeclaredRepo(db, task.id, declared("charts"));
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   const entry = logDecision(db, task, "deleted the fixtures", "deckhand", at, "worker");
   const session = startTriage(db, at);

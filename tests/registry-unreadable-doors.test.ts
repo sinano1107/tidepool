@@ -12,6 +12,7 @@ import { proposeRoutingChange } from "../src/routing-review.js";
 import { registerTask } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import { createWorkspace, listWorkspaceViews } from "../src/workspace-create.js";
+import { declared } from "./declared.js";
 import { FakeClock } from "./fakes.js";
 import { HUMAN_WEBUI, quarantineQuestion, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, makeRegistry } from "./registry-fixture.js";
@@ -87,7 +88,7 @@ it("agent の段の提案が開いたまま registry が読めないと、提案
   });
   const deckhand = { name: "deckhand", provider: "openai" } as AgentView;
   applyExecutionSettingsChange(deps.db, { setting: "agent_tier", agent: "deckhand", tier: "frontier" }, "webui", now, { listAgents: () => [deckhand] });
-  proposeRoutingChange(deps.db, review, { op: "agent_tier", agent: "deckhand", to: "standard", evidence: [evidence], rationale: "r" }, "auditor", now, () => [deckhand]);
+  proposeRoutingChange(deps.db, review, { op: "agent_tier", agent: "deckhand", to: "standard", evidence: [evidence], rationale: "r" }, "auditor", now, declared, () => [deckhand]);
   breakRegistry(registryDir);
 
   settleStaleProposals(deps.db, now, null, () => listAgentViews(deps));

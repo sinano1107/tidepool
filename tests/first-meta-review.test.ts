@@ -72,7 +72,7 @@ it("扉で起こした初回の窓は盤面の始まりから自身の登録ま�
   const [registered] = registrations(db, "memory");
 
   expect(metaReviewWindow(db, first.id)).toEqual({ after: 0, upTo: registered!.payload.material_watermark });
-  const material = buildMetaReviewMaterial(db, first.id);
+  const material = buildMetaReviewMaterial(db, first.id, declared);
   expect(material?.subject === "memory" && material.parts.store_changes.map((row) => row.id)).toEqual([before]);
 });
 

@@ -29,6 +29,7 @@ import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
 import { type Db, openDb } from "../src/db.js";
+import type { Declarations } from "../src/declarations.js";
 import type { DraftClient } from "../src/draft.js";
 import { appendEvent, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting, matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
@@ -37,7 +38,7 @@ import type { GitHubClient } from "../src/github.js";
 import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
-import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, type Declarations, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
+import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
@@ -1821,7 +1822,7 @@ export async function completeIntegrationReviewViaMcp(t: Tidepool, reviewId: str
 /** meta-review の spawn の注入を記録し、材料を返す(setup、ADR 0278 追記4): 記録を書くのは実 adapter の spawn だけで ScriptedWorker は
  *  刻まないので、WORKER_SPAWNED の写しを刻み、その event id で材料の節を記録する。 */
 function injectMaterial(db: Db, reviewId: string, actorId: string, at: Date, agents?: readonly RegistryAgent[]) {
-  const material = buildMetaReviewMaterial(db, reviewId, agents);
+  const material = buildMetaReviewMaterial(db, reviewId, declared, agents);
   if (!material) throw new Error(`${reviewId} is not a meta-review`);
   const spawned = appendEvent(db, { taskId: reviewId, actorId, origin: "board", at, payload: WORKER_SPAWNED });
   recordMetaReviewMaterial(db, reviewId, actorId, spawned, material, at);
@@ -1941,6 +1942,7 @@ export const NO_RECORD: TrackRecord = { board: { accepted: 0, rejected: 0 }, wor
 export function routedOpusSessions(db: Db, at: Date): number[] {
   deckhandOnTier(db, at);
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier: "standard", workspace: "reef" }, at, ...HUMAN_WEBUI).id;
+  recordDeclaredRepo(db, work, declared("reef"));
   recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: executionSetting("anthropic", OPUS_ROW.model), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
   const spawn = (tier: "agent" | "task") =>
     appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, advisor: null, tier_id: tierIdOf(db, "standard"), source: { tier, provider: "rank" } } });
@@ -1954,14 +1956,16 @@ export function routedOpusSessions(db: Db, at: Date): number[] {
 
 /** setup のみ: 段 standard の work task(workspace は既定 reef)の pickup で学習器と表が分かれた shadow 行を書き、その pickup が開いた
  *  session を刻んで worker_spawned の id を返す。昇格前の行(`learner` 無し)は表のセル(OPUS_ROW の model)が走り、昇格後の行は
- *  学習器のセル(既定 sonnet)が出所 learner で走る(ADR 0150 決定3)。実績は既定で空。 */
+ *  学習器のセル(既定 sonnet)が出所 learner で走る(ADR 0150 決定3)。実績は既定で空。`workspace` が null の task は盤面全体の行で、記録を
+ *  宣言と比べない(ADR 0435 決定1)—— 宣言を持たないサーバ境界の盤面の根拠はこれを使う。 */
 export function divergedSession(
   db: Db,
   at: Date,
-  options: { learner?: boolean; tier?: string; workspace?: string; learnerModel?: string; learnerRecord?: TrackRecord; tableRecord?: TrackRecord } = {},
+  options: { learner?: boolean; tier?: string; workspace?: string | null; learnerModel?: string; learnerRecord?: TrackRecord; tableRecord?: TrackRecord } = {},
 ): number {
   const { learner = false, tier = "standard", workspace = "reef", learnerModel = "claude-sonnet-5-5", learnerRecord = NO_RECORD, tableRecord = NO_RECORD } = options;
-  const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace }, at, ...HUMAN_WEBUI).id;
+  const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: workspace ?? undefined }, at, ...HUMAN_WEBUI).id;
+  if (workspace !== null) recordDeclaredRepo(db, work, declared(workspace));
   const tier_id = tierIdOf(db, tier);
   const table = executionSetting("anthropic", OPUS_ROW.model, { tier_id, source: { tier: "task", provider: "rank" } });
   const chosen = executionSetting("anthropic", learnerModel, { tier_id, source: { tier: "task", provider: learner ? "learner" : "rank" } });
@@ -1978,10 +1982,13 @@ export function divergedSession(
 }
 
 /** setup のみ: 表の行 `row` で、その行の今の段で走った本番の work session を1つ刻み、worker_spawned の id を返す —— 行・段を足す・Interview の
- *  提案の根拠の母集団に入る(ADR 0302)。task はその段を要求し人間が登録するので、出所 task なら段の説明の提案の根拠にもなる。 */
-export function rowSession(db: Db, row: { provider: string; model: string; effort: string | null }, at: Date, agent = "deckhand"): number {
+ *  提案の根拠の母集団に入る(ADR 0302)。task はその段を要求し人間が登録するので、出所 task なら段の説明の提案の根拠にもなる。`workspace` は
+ *  divergedSession と同じ。 */
+export function rowSession(db: Db, row: { provider: string; model: string; effort: string | null }, at: Date, agent = "deckhand", workspace: string | null = "reef"): number {
   const tier = readExecutionSettings(db).table.find((r) => matchesRowKey(r, row))!.tier;
-  const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: "reef" }, at, ...HUMAN_WEBUI).id;
+  const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: workspace ?? undefined }, at, ...HUMAN_WEBUI).id;
+  // pickup が記録する宣言の repo(ADR 0399 決定1)—— 読み手は `declared` を今の宣言にする(ADR 0435 決定1)
+  if (workspace !== null) recordDeclaredRepo(db, work, declared(workspace));
   return appendEvent(db, {
     taskId: work,
     actorId: agent,
@@ -2001,7 +2008,7 @@ export function judgedRoutingReview(db: Db, at: Date, stock: () => void = () => 
   registerMetaReview(db, "routing", at);
   const review = listBoard(db).find((task) => task.meta_review_subject === "routing" && task.status === "todo")! as Task;
   const judgments = injectRoutingMaterial(db, review.id, executor, at, [DECKHAND_AGENT]);
-  completeRoutingReview(db, getTask(db, review.id)!, { judgments }, executor, at, "worker", routingPrecedents(db, review.id), [DECKHAND_AGENT]);
+  completeRoutingReview(db, getTask(db, review.id)!, { judgments }, executor, at, "worker", routingPrecedents(db, review.id), declared, [DECKHAND_AGENT]);
   const row = (object: RoutingObject) =>
     listEvents(db, review.id).find(({ payload: p }) => {
       if (p.kind !== "decision_logged" || p.judgment?.kind !== "routing") return false;
@@ -2124,7 +2131,7 @@ export function settleReviews(db: Db, now: Date): void {
 export function settleReview(db: Db, review: Task, actorId: string, now: Date): Task {
   if (isIntegrationReview(db, review.id)) return completeIntegrationReview(db, review, NOTHING_TO_REPAIR, actorId, now, "worker");
   if (review.meta_review_subject === "memory") return completeMemoryReview(db, review, { judgments: injectMemoryMaterial(db, review.id, actorId, now) }, actorId, now, "worker");
-  if (review.meta_review_subject === "routing") return completeRoutingReview(db, review, { judgments: injectRoutingMaterial(db, review.id, actorId, now) }, actorId, now, "worker", routingPrecedents(db, review.id));
+  if (review.meta_review_subject === "routing") return completeRoutingReview(db, review, { judgments: injectRoutingMaterial(db, review.id, actorId, now) }, actorId, now, "worker", routingPrecedents(db, review.id), declared);
   if (isRca(db, review.id)) return completeRca(db, review, rcaFindings(db, review.id), actorId, now, "worker");
   return completeTask(db, review, FULL_HANDOFF, actorId, now, "worker");
 }

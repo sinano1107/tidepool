@@ -1,13 +1,20 @@
-import { afterEach, expect, it } from "vitest";
+import { mkdirSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { Cause } from "../src/cause.js";
 import { registerTask } from "../src/tasks.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
 import { FakeAttributionClient } from "./fakes.js";
 import {
   api,
   bootTidepool,
   completeIntegrationReviews,
   completeViaMcp,
+  GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
+  initWorkspaceCheckout,
   loggedEntry,
   managementMcpClient,
   memoryEntries,
@@ -22,6 +29,18 @@ import {
  *  解決、settings の一覧(HTTP / 管理MCP)の写像、戻り値の tool 結果への写像、拒否の tool error への写像だけ。 */
 let t: Tidepool;
 afterEach(() => t?.stop());
+
+/** 起草は親の task の記録が今の宣言と一致する workspace にだけ書く(ADR 0435 決定1)—— 書けた結果の写像を言う盤面は、記録を書く pickup を
+ *  通る本物の checkout `charts` を宣言する。checkout はこのファイルで1つ。 */
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+let charts: WorkspaceConfig;
+beforeAll(async () => {
+  const root = await mkdtemp(join(tmpdir(), "tidepool-charts-"));
+  const path = join(root, "charts");
+  mkdirSync(path);
+  charts = await initWorkspaceCheckout(path, "charts");
+  return () => rm(root, { recursive: true, force: true });
+});
 
 const body = (result: any) => JSON.parse(result.content[0].text);
 
@@ -55,7 +74,7 @@ async function objectedTasks(attributionClient: FakeAttributionClient, specs: Ob
 
 it("capability の異議エントリに self RCA が propose すると、author = rca + RCA の agent で載り、tool 結果に entry id と event id が載る", async () => {
   const attributionClient = new FakeAttributionClient();
-  t = await bootTidepool({ attributionClient });
+  t = await bootTidepool({ attributionClient, workspace: charts });
   const [{ entry, kids }]: any[] = await objectedTasks(attributionClient, [{ title: "capable", cause: "capability" }]);
   const self = kids.find((x: any) => x.title === "rca (self): capable");
   await runNow(t, self.id);
@@ -78,7 +97,7 @@ it("propose_from_material の拒否は tool error として返る(何を断る�
 
 it("auditor RCA では author = RCA task の agent 名(auditorName の盤面)になり、settings の HTTP 一覧と管理MCP 一覧が同じ行を author の活動と cause つきで返す", async () => {
   const attributionClient = new FakeAttributionClient();
-  t = await bootTidepool({ attributionClient, auditorName: "shako" });
+  t = await bootTidepool({ attributionClient, auditorName: "shako", workspace: charts });
   const [{ entry, kids }]: any[] = await objectedTasks(attributionClient, [{ title: "delegated", cause: "task_ambiguity", registrant: "tako" }]);
   const auditor = kids.find((x: any) => x.title === "rca (auditor): delegated");
   await runNow(t, auditor.id);

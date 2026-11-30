@@ -2,12 +2,14 @@ import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
+import type { Declaration } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, objectionBundles } from "../src/events.js";
 import { listMemoryEntries } from "../src/memory.js";
 import { proposeFromMaterial } from "../src/retrospective.js";
 import { derivedWorkspace, fillEmptyWorkspace, listChildren, logDecision, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { recordDeclaredRepo } from "../src/workspace.js";
 import { DECLARING_BOARD, declared } from "./declared.js";
 import { bundledObjection, decomposedChild, markPickedUp } from "./harness.js";
 
@@ -30,6 +32,8 @@ const objected = (db: Db, parent: Task, cause: Cause, worker = "deckhand"): numb
   const workspace = derivedWorkspace(db, parent);
   if (workspace !== null) fillEmptyWorkspace(db, parent.id, workspace);
   markPickedUp(db, parent.id, at);
+  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が今の宣言と一致する task からだけ(ADR 0435 決定1)
+  if (workspace !== null) recordDeclaredRepo(db, parent.id, declared(workspace));
   const entry = logDecision(db, parent, `decided as ${cause}`, worker, at, "worker");
   attribute(db, parent.id, entry, cause);
   return entry;
@@ -126,13 +130,29 @@ it("capability・preference は agent 登録の task でも entry の worker 宛
 it("RCA の起草は親の workspace の今の宣言(registry が引く値)で記録を付ける(ADR 0435 決定1)", () => {
   const db = openDb(":memory:");
   const mixed = task(db, "work", "mixed", "tako");
+  const current = { name: "charts", path: "/workspaces/charts", repo: "sinano/charts-next" };
+  recordDeclaredRepo(db, mixed.id, current);
   const entry = objected(db, mixed, "capability");
   const self = registerTask(db, { type: "review", title: "rca (self): mixed", purpose: "p", completion_criteria: "c", parent_id: mixed.id, opened_on_event_ids: material(db, mixed.id) }, at, HUMAN_ACTOR_ID, "webui").id;
-  const current = { name: "charts", path: "/workspaces/charts", repo: "sinano/charts-next" };
 
   const { memory_entry_id } = proposeFromMaterial(db, self, { ...draft, material_id: entry }, { resolveWorkspace: () => current }, "auditor", at);
 
   expect(listMemoryEntries(db, {})).toEqual([expect.objectContaining({ id: memory_entry_id, scope: "charts", declared_repo: "sinano/charts-next" })]);
+});
+
+it("RCA は記録が今の宣言と食い違う親(同じ名前を別の repo で登録し直した)から起草できず、登録し直しを名指して拒む —— path だけの登録し直しでは起草できる(ADR 0435 決定1)", () => {
+  const db = openDb(":memory:");
+  const parent = task(db, "work", "mixed");
+  const entry = objected(db, parent, "capability");
+  const self = rca(db, "rca (self): mixed", parent).id;
+    const propose = (current: Declaration) => proposeFromMaterial(db, self, { ...draft, material_id: entry }, { resolveWorkspace: () => current }, "auditor", at);
+
+  expect(() => propose({ ...declared("charts"), repo: "sinano/charts-next" })).toThrow(
+    `task ${parent.id} ran under an earlier registration of workspace charts (its record does not match the workspace's current declaration)`,
+  );
+  expect(listMemoryEntries(db, {})).toEqual([]);
+  const { memory_entry_id } = propose({ ...declared("charts"), path: "/elsewhere/charts" });
+  expect(listMemoryEntries(db, {})).toEqual([expect.objectContaining({ id: memory_entry_id, scope: "charts" })]);
 });
 
 it("主題つきの親(meta-review)の行からの Behavior candidate は、盤面に既定 workspace があっても scope null(盤面全体)で作る(ADR 0279 決定1)", () => {
@@ -148,7 +168,7 @@ it("主題つきの親(meta-review)の行からの Behavior candidate は、盤�
 
 it("meta-review の系譜の行(主題の修理子の行・RCA の行・RCA の子の RCA の行)からの Behavior candidate は、盤面に既定 workspace があっても scope null —— 祖先に meta-review の無い修理子の行からは今どおり task の workspace(ADR 0283 決定1)", () => {
   const db = openDb(":memory:");
-  const board = { workspace: declared("charts") };
+  const board = { workspace: declared("charts"), resolveWorkspace: (name: string | null) => declared(name ?? "charts") };
   const child = (type: TaskType, title: string, parent: Task) =>
     registerTask(db, { type, title, purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, HUMAN_ACTOR_ID, "webui");
   const proposeOn = (objectedTask: Task) => {
@@ -226,6 +246,7 @@ it("人間の分解の子の task_ambiguity は、文面の書き手が人間な
 it("RCA reviewer は自分の RCA が覆う異議群の判定から起草する —— 後の session が同じ entry を異議して未帰責でも前の判定から起草し、後の異議群にしか無い entry は材料にないとして拒む(ADR 0171 決定3)", () => {
   const db = openDb(":memory:");
   const parent = task(db, "work", "reobjected");
+  recordDeclaredRepo(db, parent.id, declared("charts"));
   const x = logDecision(db, parent, "picked X", "deckhand", at, "worker");
   const y = logDecision(db, parent, "picked Y", "deckhand", at, "worker");
   startTriage(db, at);
@@ -257,6 +278,7 @@ it("premise_breached の宣言への異議エントリからも提案できる",
   const child = task(db, "work", "A", HUMAN_ACTOR_ID, parent.id);
   fillEmptyWorkspace(db, child.id, "charts");
   markPickedUp(db, child.id, at);
+  recordDeclaredRepo(db, child.id, declared("charts"));
   const entry = appendEvent(db, {
     taskId: child.id,
     actorId: "deckhand",

@@ -23,7 +23,7 @@ function register(db: Db, subject: MetaReviewSubject, done = false): string {
 }
 
 function memoryMaterialOf(db: Db, taskId: string) {
-  const material = buildMetaReviewMaterial(db, taskId);
+  const material = buildMetaReviewMaterial(db, taskId, declared);
   if (material?.subject !== "memory") throw new Error(`no memory material for ${taskId}`);
   return material;
 }
@@ -352,7 +352,7 @@ it("routing meta-review の行への異議と、その session の停止の帰�
   const branches = items.filter((item) => "branch" in item);
   expect(() => completeMemoryReview(db, getTask(db, memoryReview)!, { judgments: branches }, "fugu", at, "worker")).toThrow(`unjudged: memory entry #${followed}, memory entry #${seen} —`);
 
-  const routingMaterial = buildMetaReviewMaterial(db, register(db, "routing"));
+  const routingMaterial = buildMetaReviewMaterial(db, register(db, "routing"), declared);
   if (routingMaterial?.subject !== "routing") throw new Error("no routing material");
   expect([routingMaterial.parts.precedents.map((p) => p.decision_event_id), routingMaterial.parts.stops.map((s) => s.row.stop_event_id)]).toEqual([[objected.decision], [stopped.stop]]);
   expect(routingMaterial.parts.items).toEqual([{ learner: true }]);
@@ -404,7 +404,7 @@ it.each(["memory", "routing"] as const)(
     expect(readMetaReviewStatus(db)[subject]).toMatchObject({ material_since: 1 });
     const review = register(db, subject);
 
-    const { section } = buildMetaReviewMaterial(db, review)!;
+    const { section } = buildMetaReviewMaterial(db, review, declared)!;
 
     const row = {
       task_id: objected.taskId,

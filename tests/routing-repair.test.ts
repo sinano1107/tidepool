@@ -9,6 +9,7 @@ import { proposeRoutingChange, type RoutingObject, routingMaterial, routingRepai
 import { getTask, listBoard, listChildren, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
+import { declared } from "./declared.js";
 import { unusedLanding } from "./fakes.js";
 import { DECKHAND_AGENT, divergedSession, HUMAN_WEBUI, judgedRoutingReview, OPUS_ROW, routedOpusSessions, routingJudgmentRepairTask } from "./harness.js";
 
@@ -65,29 +66,29 @@ it("routing_repair の verb は、routing の判断の行を運べば routing �
 
 /** op ごとに、提案が写す対象(異議して修理子に運ばせる判断の行)、写さない対象、拒否文が名指す綴り、修理子からの提案(ADR 0278 決定5)。 */
 const proposals: Array<[op: string, covers: (db: Db) => RoutingObject, other: RoutingObject, named: string, propose: (db: Db, repair: Task, evidence: number[]) => unknown]> = [
-  ["row", () => ({ row: OPUS_ROW }), { learner: true }, "anthropic / claude-opus-5-5 at effort high", (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at)],
+  ["row", () => ({ row: OPUS_ROW }), { learner: true }, "anthropic / claude-opus-5-5 at effort high", (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared)],
   [
     "add_tier",
     () => ({ row: OPUS_ROW }),
     { learner: true },
     "anthropic / claude-opus-5-5 at effort high",
-    (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "add_tier", tier: "careful", description: "Careful work.", position: 2, row: OPUS_ROW, evidence, rationale: "r" }, "auditor", at),
+    (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "add_tier", tier: "careful", description: "Careful work.", position: 2, row: OPUS_ROW, evidence, rationale: "r" }, "auditor", at, declared),
   ],
   [
     "agent_tier",
     () => ({ agent: "deckhand" }),
     { learner: true },
     "agent deckhand",
-    (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "agent_tier", agent: "deckhand", to: "economy", evidence: [evidence[0]!], rationale: "r" }, "auditor", at, () => [DECKHAND_AGENT]),
+    (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "agent_tier", agent: "deckhand", to: "economy", evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared, () => [DECKHAND_AGENT]),
   ],
   [
     "tier_description",
     (db) => ({ tier_id: tierIdOf(db, "standard") }),
     { learner: true },
     "tier standard",
-    (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "tier_description", tier: "standard", description: "Work that needs care.", evidence: [evidence[1]!], rationale: "r" }, "auditor", at),
+    (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "tier_description", tier: "standard", description: "Work that needs care.", evidence: [evidence[1]!], rationale: "r" }, "auditor", at, declared),
   ],
-  ["promote", () => ({ learner: true }), { row: OPUS_ROW }, "the learner", (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "promote", evidence: [evidence[0]!], rationale: "r" }, "auditor", at)],
+  ["promote", () => ({ learner: true }), { row: OPUS_ROW }, "the learner", (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "promote", evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared)],
   [
     "demote",
     () => ({ learner: true }),
@@ -96,7 +97,7 @@ const proposals: Array<[op: string, covers: (db: Db) => RoutingObject, other: Ro
     (db, repair) => {
       // 昇格は承認の適用だけが書き、公開の扉は降格しか受けない(executionSettingsChangeSchema の learner_promoted)
       db.prepare("UPDATE execution_defaults SET learner_promoted = 1").run();
-      return proposeRoutingChange(db, repair.id, { op: "demote", evidence: [divergedSession(db, at, { learner: true })], rationale: "r" }, "auditor", at);
+      return proposeRoutingChange(db, repair.id, { op: "demote", evidence: [divergedSession(db, at, { learner: true })], rationale: "r" }, "auditor", at, declared);
     },
   ],
   [
@@ -111,6 +112,7 @@ const proposals: Array<[op: string, covers: (db: Db) => RoutingObject, other: Ro
         { op: "interview", hypothesis: "opus at effort max does the careful work", evidence: [evidence[0]!], tier: "standard", targets: [{ ...OPUS_ROW, effort: "max" }], workspace: "reef", rationale: "r" },
         "auditor",
         at,
+        declared,
       ),
   ],
 ];
@@ -137,7 +139,7 @@ it("修理子の下の提案 question は open な間は次の routing meta-revi
   // RCA の要らない cause —— 開いた RCA の子が登録を止めない
   commitTriage(db, at, [], new Map([[objected, { cause: "preference", evidence: "the human wants frontier", wrong_memory_entries: null }]]));
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!;
-  const { question_id } = proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at);
+  const { question_id } = proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared);
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(repair.id);
   // 次の周期の材料(人間が変えた行)—— 材料が無ければ open な question が無くても登録されず、門の釘にならない
   applyExecutionSettingsChange(db, { setting: "row", row: { provider: "anthropic", tier: "standard", model: "claude-opus-5", effort: "high", price_in: 5, price_out: 25 } }, "mcp", at);
@@ -150,5 +152,5 @@ it("修理子の下の提案 question は open な間は次の routing meta-revi
   await submitAnswer({ db, pollNow() {}, landing: unusedLanding }, getTask(db, question_id)!, ["approve"], undefined, () => at, "webui");
   expect(loadExecutionSettingTable(db).find((r) => matchesRowKey(r, OPUS_ROW))?.tier).toBe("frontier");
   registerDueMetaReviews(db, afterPeriod);
-  expect(routingMaterial(db, metaReviewWindow(db, next()!.id), [], []).parts.proposals).toEqual([expect.objectContaining({ question_id, answer: "approve" })]);
+  expect(routingMaterial(db, declared, metaReviewWindow(db, next()!.id), [], []).parts.proposals).toEqual([expect.objectContaining({ question_id, answer: "approve" })]);
 });

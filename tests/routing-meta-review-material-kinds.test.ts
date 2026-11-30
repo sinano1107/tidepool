@@ -7,6 +7,7 @@ import { buildMetaReviewMaterial, recordMetaReviewMaterial } from "../src/memory
 import { META_REVIEW_SUBJECTS, readMetaReviewStatus, registerDueMetaReviews, registerMetaReview } from "../src/meta-review.js";
 import { completeRoutingReview, listRoutingCells, listRoutingShadow } from "../src/routing-review.js";
 import { completeInterview, completeTask, getTask, registerTask } from "../src/tasks.js";
+import { declared } from "./declared.js";
 import { executionSetting, FULL_HANDOFF, HUMAN_WEBUI, injectRoutingMaterial, markPickedUp, POSED_HEAD, poseAccepted, QUIET_EXIT, WORKER_SPAWNED } from "./harness.js";
 
 /** routing meta-review の材料の kind ごとの1組(ADR 0312 決定1 / ADR 0319 決定3)のドメイン層: どの kind も、部分に現れる event だけを数える。 */
@@ -21,7 +22,7 @@ function register(db: Db, done = false, subject: "routing" | "memory" = "routing
 }
 
 function routingMaterialOf(db: Db, taskId: string) {
-  const material = buildMetaReviewMaterial(db, taskId);
+  const material = buildMetaReviewMaterial(db, taskId, declared);
   if (material?.subject !== "routing") throw new Error(`no routing material for ${taskId}`);
   return material;
 }
@@ -181,7 +182,7 @@ it("pickup が前の窓、exit が次の窓にあれば、前の窓の節に行�
 
   const firstMaterial = routingMaterialOf(db, first);
   expect(firstMaterial.parts.shadow.map((row) => row.task_id)).toEqual([task]);
-  const [row] = listRoutingShadow(db, first, {}).shadow;
+  const [row] = listRoutingShadow(db, declared, first, {}).shadow;
   const { outcome: _, ...sectionRow } = row!;
   expect(partOf(firstMaterial.section, "Diverged shadow rows")).toContain(JSON.stringify(sectionRow));
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(first);
@@ -248,7 +249,7 @@ it("別の段に同じ (provider, model, effort) の行がある対象の受理�
   expect(routingMaterialOf(db, review).parts.cells).toMatchObject([{ seeds: [{ tier: "frontier", event_id: scored }] }]);
   const opusRow = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
   expect(items).toEqual([{ row: opusRow, tier: "standard" }, { learner: true }]);
-  expect(() => completeRoutingReview(db, getTask(db, review)!, { judgments: [{ learner: true }] }, "auditor", at, "worker", [])).toThrow(
+  expect(() => completeRoutingReview(db, getTask(db, review)!, { judgments: [{ learner: true }] }, "auditor", at, "worker", [], declared)).toThrow(
     "unjudged: anthropic / claude-opus-5-5 at effort high —",
   );
 });

@@ -8,6 +8,8 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings } from "../src/routing-review.js";
 import { getTask, registerTask } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
+import { recordDeclaredRepo } from "../src/workspace.js";
+import { declared as declarations } from "./declared.js";
 import { answerQuestionViaWebui, decomposedChild, executionSetting, HUMAN_WEBUI, markPickedUp, QUIET_EXIT, RESPONSE_BUDGET_BYTES, rowSession, WORKER_SPAWNED } from "./harness.js";
 
 /** 主題 routing の meta-review の読み口(issue #917 / spec #916 C)のドメイン層。verb への写像はサーバ境界
@@ -95,7 +97,7 @@ it("shadow 行の session は同じ task の次の pickup を越えない ——
   const second = spawn(task.id, "reef-crab", opus);
   exit(task.id, second, [], 1.25);
 
-  expect(listRoutingShadow(db, "", { since_watermark: 0 }).shadow).toEqual([
+  expect(listRoutingShadow(db, declarations, "", { since_watermark: 0 }).shadow).toEqual([
     expect.objectContaining({
       task_id: task.id,
       worker_spawned_event_id: null,
@@ -124,14 +126,14 @@ it("list_routing_shadow は shadow 行をその pickup が開いた session の 
   const reader = routingReview();
 
   const cell = (s: ExecutionSetting) => ({ provider: s.provider, model: s.model, effort: s.effort, advisor: null });
-  expect(listRoutingShadow(db, reader, {})).toEqual({
+  expect(listRoutingShadow(db, declarations, reader, {})).toEqual({
     shadow: [
       { task_id: diverged.id, recommended: cell(sol), actual: cell(opus), source: opus.source, basis: "prior", recommended_record: none, actual_record: none, candidates: 2, diverged: true, created_at: at.toISOString(), worker_spawned_event_id: null, workspace: null, agent: null, tier: null, writer: "human", outcome: null, cost_usd: null, duration_ms: null },
       { task_id: diverged.id, recommended: cell(sol), actual: cell(opus), source: opus.source, basis: "prior", recommended_record: none, actual_record: none, candidates: 2, diverged: true, created_at: at.toISOString(), worker_spawned_event_id: second, workspace: null, agent: "reef-crab", tier: "economy", writer: "human", outcome: "rejected", cost_usd: 1.25, duration_ms: 0 },
       { task_id: agreed.id, recommended: cell(opus), actual: cell(opus), source: opus.source, basis: "data", recommended_record: none, actual_record: none, candidates: 2, diverged: false, created_at: at.toISOString(), worker_spawned_event_id: expect.any(Number), workspace: null, agent: "deckhand", tier: "economy", writer: "human", outcome: "excluded", cost_usd: null, duration_ms: null },
     ],
   });
-  expect(listRoutingShadow(db, reader, { diverged_only: true }).shadow.map((r) => r.worker_spawned_event_id)).toEqual([null, second]);
+  expect(listRoutingShadow(db, declarations, reader, { diverged_only: true }).shadow.map((r) => r.worker_spawned_event_id)).toEqual([null, second]);
 });
 
 it("shadow 行は session が走った段(消した段なら tier_retired)と文面の書き手を運び、session に辿り着かなかった行の段は null —— 承認で実体化した子の書き手は登録者 human でなく分解した agent(ADR 0306 決定3)", () => {
@@ -144,7 +146,7 @@ it("shadow 行は session が走った段(消した段なら tier_retired)と文
   spawn(child.id, "deckhand", { ...opus, tier_id: tierIdOf(db, "scratch") });
   applyExecutionSettingsChange(db, { setting: "delete_tier", name: "scratch" }, "webui", at);
 
-  expect(listRoutingShadow(db, routingReview(), {}).shadow.map((r) => [r.tier, r.tier_retired, r.writer])).toEqual([
+  expect(listRoutingShadow(db, declarations, routingReview(), {}).shadow.map((r) => [r.tier, r.tier_retired, r.writer])).toEqual([
     [null, undefined, "scout"],
     ["scratch", true, "scout"],
   ]);
@@ -161,7 +163,7 @@ it("shadow 行は書いた時点の両セルの受理数・却下数と除外後
   rejectedSession(opus);
   rejectedSession(sol);
   const later = work("later");
-  const branch = (promoted: boolean) => selectorBranch({ promoted, candidates: [opus, sol], ...observedInTier(loadEpisodes(db), [], opus.tier_id, null) }).shadow;
+  const branch = (promoted: boolean) => selectorBranch({ promoted, candidates: [opus, sol], ...observedInTier(loadEpisodes(db, declarations), [], opus.tier_id, null) }).shadow;
   recordShadow(db, later.id, branch(false), at, markPickedUp(db, later.id, at));
   recordShadow(db, later.id, branch(true), at, markPickedUp(db, later.id, at));
   const reader = routingReview();
@@ -171,12 +173,12 @@ it("shadow 行は書いた時点の両セルの受理数・却下数と除外後
     { recommended: { model: "gpt-5.6-sol" }, actual: { model: "claude-opus-5-5" }, recommended_record: solRecord, actual_record: opusRecord, candidates: 2 },
     { recommended: { model: "claude-opus-5-5" }, actual: { model: "gpt-5.6-sol" }, source: { provider: "learner" }, recommended_record: opusRecord, actual_record: solRecord, candidates: 2 },
   ];
-  expect(listRoutingShadow(db, reader, { since_watermark: 0 }).shadow).toMatchObject(expected);
+  expect(listRoutingShadow(db, declarations, reader, { since_watermark: 0 }).shadow).toMatchObject(expected);
 
   rejectedSession(sol);
   rejectedSession(sol);
 
-  expect(listRoutingShadow(db, reader, { since_watermark: 0 }).shadow).toMatchObject(expected);
+  expect(listRoutingShadow(db, declarations, reader, { since_watermark: 0 }).shadow).toMatchObject(expected);
 });
 
 it("読み口の既定の窓は読み手より前に完了した routing の登録の watermark から —— 読み手自身の登録も memory の登録も窓を動かさない", () => {
@@ -199,14 +201,14 @@ it("読み口の既定の窓は読み手より前に完了した routing の登�
   registerMetaReview(db, "memory", at);
   const reader = routingReview();
 
-  expect(listRoutingShadow(db, reader, {}).shadow.map((r) => r.task_id)).toEqual([after.id]);
-  expect(listAllocations(db, reader, {}).allocations.map((a) => a.allocation)).toEqual(["overpowered"]);
+  expect(listRoutingShadow(db, declarations, reader, {}).shadow.map((r) => r.task_id)).toEqual([after.id]);
+  expect(listAllocations(db, declarations, reader, {}).allocations.map((a) => a.allocation)).toEqual(["overpowered"]);
   expect(listRoutingCells(db, reader, {})).toMatchObject({
     cells: [{ cell: { provider: "anthropic", model: "claude-opus-5-5" } }],
     rows: [{ origin: "mcp", row: { model: "claude-opus-5", effort: "max" } }],
   });
   // since_watermark を渡せば前回より前も読める
-  expect(listRoutingShadow(db, reader, { since_watermark: 0 }).shadow.map((r) => r.task_id)).toEqual([before.id, after.id]);
+  expect(listRoutingShadow(db, declarations, reader, { since_watermark: 0 }).shadow.map((r) => r.task_id)).toEqual([before.id, after.id]);
 });
 
 it("list_allocations は評価された注釈を session の6軸 × allocation × cause で数え、judge の model が worker のセルと同じ件数を添える —— 段はどの出所の注釈にも走った段が付く(ADR 0210 決定5)", () => {
@@ -225,7 +227,7 @@ it("list_allocations は評価された注釈を session の6軸 × allocation �
   allocate(task.id, deckhand, { judge, allocation: "appropriate", cause: "uncertain", evidence: "e" });
 
   const session = { source_tier: "agent", workspace: "none", writer: "human" };
-  expect(listAllocations(db, routingReview(), {})).toEqual({
+  expect(listAllocations(db, declarations, routingReview(), {})).toEqual({
     allocations: [
       { ...session, row: "anthropic / claude-fable-5-1 at effort high", tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 1 },
       { ...session, row: "anthropic / claude-fable-5-1[1m] at effort high", tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 0 },
@@ -240,6 +242,8 @@ it("list_allocations は出所・段・agent の同じ注釈も、走った行�
   const { db, spawn, allocate, routingReview } = board();
   const reviewed = (run: ExecutionSetting, workspace?: string, writer: readonly [string, "webui" | "mcp"] = HUMAN_WEBUI) => {
     const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace }, at, ...writer);
+    // pickup が書く記録(ADR 0399 決定1)—— 今の宣言は `declarations`(ADR 0435 決定1)
+    if (workspace) recordDeclaredRepo(db, task.id, declarations(workspace));
     allocate(task.id, spawn(task.id, "deckhand", run), { judge, allocation: "overpowered", cause: "uncertain", evidence: "e" });
   };
   const sonnet = executionSetting("anthropic", "claude-sonnet-5-5");
@@ -250,7 +254,7 @@ it("list_allocations は出所・段・agent の同じ注釈も、走った行�
   reviewed(opus, undefined, ["scout", "mcp"]);
 
   const group = { source_tier: "agent", row: OPUS, tier: "economy", agent: "deckhand", workspace: "none", writer: "human", allocation: "overpowered", cause: "uncertain", judged_by_same_model: 0 };
-  expect(listAllocations(db, routingReview(), {}).allocations).toEqual([
+  expect(listAllocations(db, declarations, routingReview(), {}).allocations).toEqual([
     { ...group, count: 2 },
     { ...group, row: "anthropic / claude-sonnet-5-5 at effort high", count: 1 },
     { ...group, workspace: "reef", count: 1 },
@@ -276,7 +280,7 @@ it("list_allocations は書き手が人間の task の申告も段ごとに数�
   declared("economy", "economy");
 
   const group = { source_tier: "task", row: OPUS, agent: "deckhand", workspace: "none", writer: "human", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 0 };
-  expect(listAllocations(db, routingReview(), {}).allocations).toEqual([
+  expect(listAllocations(db, declarations, routingReview(), {}).allocations).toEqual([
     { ...group, tier: "scratch", tier_retired: true },
     { ...group, tier: "scratch" },
     { ...group, tier: "economy" },
@@ -307,7 +311,7 @@ it("effort「無い」のセルは shadow 行と list_routing_cells で effort n
   const reader = routingReview();
 
   const cell = { provider: "anthropic", model: haiku.model, effort: null, advisor: null };
-  expect(listRoutingShadow(db, reader, {}).shadow).toEqual([expect.objectContaining({ recommended: cell, actual: cell })]);
+  expect(listRoutingShadow(db, declarations, reader, {}).shadow).toEqual([expect.objectContaining({ recommended: cell, actual: cell })]);
   expect(listRoutingCells(db, reader, {}).cells).toEqual([{ cell, first_observed_event_id: seen, seeds: [] }]);
 });
 
@@ -358,7 +362,7 @@ it("list_routing_cells の種は表の行の有無を問わず載る —— 消�
     ].map(([model, event_id]) => ({ cell: { ...key(model as string), advisor: null }, first_observed_event_id: null, seeds: [{ tier: "economy", kind: "human", event_id }] })),
   );
   const movedRow = executionSetting("anthropic", "claude-haiku-5-7", { effort: "low", tier_id: tierIdOf(db, "standard") });
-  const standard = observedInTier(loadEpisodes(db), loadSeeds(db), movedRow.tier_id, null);
+  const standard = observedInTier(loadEpisodes(db, declarations), loadSeeds(db), movedRow.tier_id, null);
   expect(selectorBranch({ promoted: false, candidates: [movedRow], ...standard }).shadow.actual_record.seed).toBeNull();
 });
 
@@ -392,7 +396,7 @@ it("read_routing_settings は予算を超える量の提案を古い順に予算
   const [row] = loadExecutionSettingTable(db);
   const evidence = [rowSession(db, row!, at)];
   const proposed = Array.from({ length: 20 }, (_, i) => {
-    const { question_id } = proposeRoutingChange(db, review, { op: "row", row: row!, change: { effort: "low" }, evidence, rationale: "r" }, "auditor", at);
+    const { question_id } = proposeRoutingChange(db, review, { op: "row", row: row!, change: { effort: "low" }, evidence, rationale: "r" }, "auditor", at, declarations);
     answerQuestionViaWebui(db, getTask(db, question_id)!, ["reject"], at, { comment: `${i} ${"潮".repeat(1_000)}` });
     return question_id;
   });
@@ -421,8 +425,8 @@ it("list_routing_shadow / list_allocations / list_routing_cells は予算を超�
   const reader = routingReview();
   const window = { since_watermark: 0 };
 
-  const shadows = followNext((input) => listRoutingShadow(db, reader, input), window);
-  const allocations = followNext((input) => listAllocations(db, reader, input), window);
+  const shadows = followNext((input) => listRoutingShadow(db, declarations, reader, input), window);
+  const allocations = followNext((input) => listAllocations(db, declarations, reader, input), window);
   const cells = followNext((input) => listRoutingCells(db, reader, input), window);
 
   for (const responses of [shadows, allocations, cells]) {

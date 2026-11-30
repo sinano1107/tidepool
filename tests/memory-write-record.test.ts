@@ -27,6 +27,7 @@ import { listEpisodes, projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, proposeFromMaterial } from "../src/retrospective.js";
 import { getTask, listBoard, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { listLog, raiseObjection, startTriage } from "../src/triage.js";
+import { recordDeclaredRepo } from "../src/workspace.js";
 import { DECLARING_BOARD, declared } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls } from "./fakes.js";
 import { attributedObjection, bundledObjection, HUMAN_WEBUI, markPickedUp, settleReview, toolCall, WORKER_SPAWNED } from "./harness.js";
@@ -95,6 +96,8 @@ it("worker の define_memory_branch・RCA の Knowledge・meta-review の define
     at,
   });
   markPickedUp(db, objected.id, at);
+  // pickup が書く記録(ADR 0399 決定1)—— RCA の起草は記録が今の宣言と一致する親からだけ(ADR 0435 決定1)
+  recordDeclaredRepo(db, objected.id, declared("charts"));
   const rca = task("rca (auditor): objected", { type: "review", parent_id: objected.id, opened_on_event_ids: [objection] });
   const reasoning = logDecision(db, rca, "the fixture rule was never written down", "auditor", at, "worker");
   proposeFromMaterial(db, rca.id, { material_id: entry, path: "testing", title: "Fixtures", text: "Keep the fixtures.", as: "knowledge", based_on_decision: reasoning }, DECLARING_BOARD, "auditor", at);
@@ -216,7 +219,7 @@ it("書き込みの記録は tool 結果の event id で Episode の memory_writ
     memory_entries_read: [read],
   };
   expect(listPrecedents(db, { taskId: reviewId, agent: "auditor" }, { since_watermark: 0 }, at).precedents).toEqual([expect.objectContaining(objected)]);
-  expect(buildMetaReviewMaterial(db, reviewId)!.parts).toMatchObject({ precedents: [objected] });
+  expect(buildMetaReviewMaterial(db, reviewId, declared)!.parts).toMatchObject({ precedents: [objected] });
 });
 
 it("meta-review の畳みへの異議は、次の meta-review の材料の異議つき判断と list_precedents に載る —— meta-review 自身の産物は店の変更から外れても、異議された書き込みは届く", async () => {
@@ -236,6 +239,6 @@ it("meta-review の畳みへの異議は、次の meta-review の材料の異議
   const next = listBoard(db).find((t) => t.meta_review_subject === "memory" && t.id !== first.id)!;
 
   const objected = { task_id: first.id, decision_event_id: fold.event_id, objections: ["those two were different"] };
-  expect(buildMetaReviewMaterial(db, next.id)!.parts).toMatchObject({ precedents: [objected] });
+  expect(buildMetaReviewMaterial(db, next.id, declared)!.parts).toMatchObject({ precedents: [objected] });
   expect(listPrecedents(db, { taskId: next.id, agent: "auditor" }, {}, at).precedents).toEqual([expect.objectContaining(objected)]);
 });

@@ -29,7 +29,7 @@ import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { blockingRootOf } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
-import { type InjectionQuery, injectionQueryText } from "./memory.js";
+import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
 import { registerDueMetaReviews } from "./meta-review.js";
 import { RemoteRepositoryMismatchError } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
@@ -1085,7 +1085,7 @@ export function startScheduler(deps: {
       let episodes: RoutingEpisode[] | undefined;
       let seeds: Seed[] | undefined;
       const branch = (pool: ExecutionSetting[]) => {
-        episodes ??= loadEpisodes(db);
+        episodes ??= loadEpisodes(db, currentDeclarations({ resolveWorkspace, workspace }));
         seeds ??= loadSeeds(db);
         // 完了タスクは pickup で祖先か既定の名前に焼き込まれる(ADR 0233 / ADR 0372 決定1)ので、未着手の空のタスクも同じ導出で照合する
         return selectorBranch({ promoted, candidates: pool, ...observedInTier(episodes, seeds, pool[0]!.tier_id, selectedWorkspaceName ?? null) });

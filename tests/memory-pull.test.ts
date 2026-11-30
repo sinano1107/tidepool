@@ -26,6 +26,7 @@ import { projectAndPersist } from "../src/precedent.js";
 import { attributeObjections, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import { recordDeclaredRepo } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
@@ -813,6 +814,8 @@ async function objectedInTwoCommittedSessions() {
 it("2つ目の session の帰責を出所に持つ Behavior の case の steering は、その session の異議だけで、同じ帰責の AttributionInput.steering と一致する", async () => {
   const { db, reader } = await objectedInTwoCommittedSessions();
   const behaviorDraftClient = new FakeBehaviorDraftClient();
+  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が今の宣言と一致する task からだけ(ADR 0435 決定1)
+  recordDeclaredRepo(db, FIXTURE_TASK, declared("sandbox"));
   refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, behaviorDraftClient, workspace: declared("sandbox") }, () => at);
   // sweep は fire-and-forget: fake の返答が着地するまで回す
   await new Promise((resolve) => setImmediate(resolve));

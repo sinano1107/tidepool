@@ -25,7 +25,7 @@ async function boardWithRoutingReview() {
     return result.isError ? { error: result.content[0].text } : JSON.parse(result.content[0].text);
   };
   const propose = async (change: Record<string, unknown> = { tier: "frontier" }, row: { provider: string; model: string; effort: string | null } = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }) =>
-    (await call("propose_routing_change", { op: "row", row, change, evidence: [rowSession(t.db, row, t.clock.now())], rationale: "12 of 14 opus episodes were underpowered." })).question_id as string;
+    (await call("propose_routing_change", { op: "row", row, change, evidence: [rowSession(t.db, row, t.clock.now(), "deckhand", null)], rationale: "12 of 14 opus episodes were underpowered." })).question_id as string;
   return { review, client, call, propose };
 }
 
@@ -62,7 +62,7 @@ it("表に無い行の提案と schema 違反の変更は断られ、question �
       [{ provider: "anthropic", model: "haiku", effort: "high" }, { tier: "economy" }],
       [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, { tier: "ultra" }],
     ]) {
-      const evidence = [rowSession(t.db, { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, t.clock.now())];
+      const evidence = [rowSession(t.db, { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, t.clock.now(), "deckhand", null)];
       expect(await call("propose_routing_change", { op: "row", row, change, evidence, rationale: "r" })).toMatchObject({
         error: expect.stringMatching(/has no row for|a row change takes tier/),
       });
@@ -292,7 +292,7 @@ it("同じ行の提案 A の承認は open な提案 B を観測で決着させ�
 
 const learnerPromoted = async () => (await api(t.baseUrl, "GET", "/api/settings/execution")).json.learnerPromoted as boolean;
 /** 昇格の根拠(setup): 昇格前の乖離した shadow 行の session の worker_spawned。 */
-const beforePromotion = () => divergedSession(t.db, t.clock.now());
+const beforePromotion = () => divergedSession(t.db, t.clock.now(), { workspace: null });
 
 it("昇格の提案はフラグが寝ている間だけ立ち、pin にフラグの現在値を焼く —— 立っている間の昇格と寝ている間の降格は断られる", async () => {
   const { review, client, call } = await boardWithRoutingReview();
@@ -329,7 +329,7 @@ it("昇格の reject ではフラグは立たず、降格の approve でフラ�
 
     const promoted = (await call("propose_routing_change", { op: "promote", evidence: [beforePromotion()], rationale: "r" })).question_id;
     expect((await answer(promoted, { answers: ["approve"] })).status).toBe(200);
-    const evidence = divergedSession(t.db, t.clock.now(), { learner: true });
+    const evidence = divergedSession(t.db, t.clock.now(), { learner: true, workspace: null });
     const demoted = (await call("propose_routing_change", { op: "demote", evidence: [evidence], rationale: "the learner misrouted migrations." })).question_id;
     expect((await task(demoted)).question_proposal).toEqual({ kind: "routing", op: "demote", evidence: [evidence], pin: { promoted: true } });
     expect((await answer(demoted, { answers: ["approve"] })).status).toBe(200);

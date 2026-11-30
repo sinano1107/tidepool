@@ -16,6 +16,7 @@ import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, l
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { recordDeclaredRepo } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
@@ -30,6 +31,8 @@ function fixture({ task = work, spawn = {}, worker = "deckhand" }: { task?: (db:
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });
   const picked = pickupTask(db, task(db), "deckhand", at)!;
+  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が盤面の今の宣言と一致する task からだけ(ADR 0435 決定1)
+  recordDeclaredRepo(db, picked.id, declared("charts"));
   const spawned = appendEvent(db, { taskId: picked.id, actorId: worker, origin: "board", at, payload: { ...WORKER_SPAWNED, ...spawn } });
   const entry = logDecision(db, picked, "deleted the fixtures", "deckhand", at, "worker");
   const client = new FakeAttributionClient();
@@ -765,7 +768,7 @@ it("a failing draft from a stop judgment leaves failure events naming the stop, 
 it("after the second round the stop is read by its second judgment: the history's stop row, the learner's negative signal, the memory meta-review material and the case of a candidate drafted from it; the initial judgment stays", async () => {
   const b = fixture();
   const { self, auditor, settle } = await judgedUncertain(b);
-  const outcome = () => loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === b.spawned)?.outcome;
+  const outcome = () => loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === b.spawned)?.outcome;
   const outcomeBefore = outcome();
   const { drafter, deps } = withDrafter(b);
   b.client.scriptStopJudgment({ cause: "capability", evidence: "the RCAs found the worker removed ../other" });

@@ -90,7 +90,7 @@ export function recordPrOpenedOutsideConvergence(
   task: Task,
   prNumber: number,
   now: Date,
-  { authority, isProtected, head = fakeHead(prNumber), workspace = { path: "." } }: { authority?: Parameters<typeof recordPrOpened>[5]; isProtected?: boolean; head?: string; workspace?: Pick<WorkspaceConfig, "path" | "repo" | "head_repo"> } = {},
+  { authority, isProtected, head = fakeHead(prNumber), workspace = { name: "home", path: "." } }: { authority?: Parameters<typeof recordPrOpened>[5]; isProtected?: boolean; head?: string; workspace?: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo"> } = {},
 ): void {
   recordDeclaredRepo(db, task.id, workspace);
   recordPushedHeadRepo(db, task.id, workspace);
@@ -472,7 +472,7 @@ export const profile = (merge: MergeDial) => ({
 });
 
 /** auto_if_ci_green で PR を開き、無人 merge キューへ入れる。 */
-export function queueAutoMerge(db: Db, clock: FakeClock, prNumber: number, workspace?: Pick<WorkspaceConfig, "path" | "repo" | "head_repo">): Task {
+export function queueAutoMerge(db: Db, clock: FakeClock, prNumber: number, workspace?: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo">): Task {
   const work = landingWork(db, clock);
   recordPrOpenedOutsideConvergence(db, work, prNumber, clock.now(), {
     authority: { merge: "auto_if_ci_green" },

@@ -220,6 +220,7 @@ it("fixture の stream.jsonl(Claude と Codex)から agent ごとの盤面の ve
 
   const { record } = extract(
     db,
+    declared,
     logs,
     [
       { exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 },
@@ -272,6 +273,7 @@ it("session ごとのファイルに、受けた prompt(user と部分ごとの�
 
   const { sessionFiles } = extract(
     db,
+    declared,
     logs,
     [
       { exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 },
@@ -375,6 +377,7 @@ it("切れた応答は目印ごと無変更で出て、盤面 verb 以外の too
 
   const { sessionFiles } = extract(
     db,
+    declared,
     logs,
     [
       { exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 },
@@ -408,6 +411,7 @@ it("prompt.json が無い・parse できない session は「prompt not recorded
 
   const { record, sessionFiles } = extract(
     db,
+    declared,
     logs,
     [
       { exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 },
@@ -431,7 +435,7 @@ it("prompt.json が無い・parse できない session は「prompt not recorded
 it("transcript が無い session は verb 列が null で、行は落とさない", () => {
   const { db, claudeTask } = claudeAndCodexBoard();
 
-  const { record } = extract(db, scratch(), [{ exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 }], CONFIG, []);
+  const { record } = extract(db, declared, scratch(), [{ exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 }], CONFIG, []);
 
   expect(record.exercises[0]!.sessions).toMatchObject([{ agent: "tako", verbs: null }]);
 });
@@ -494,6 +498,7 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
 
   const { record } = extract(
     db,
+    declared,
     scratch(),
     [
       { exercise: exercise("work"), task_id: work.id, test_exit: 0 },
@@ -557,6 +562,7 @@ it("同じディレクトリに .stderr.log を置いても抽出はそれを開
 
   const { record, markdown, sessionFiles } = extract(
     db,
+    declared,
     logs,
     [
       { exercise: exercise("claude"), task_id: claudeTask, test_exit: 0 },
@@ -604,7 +610,7 @@ it("所要時間は登録から木の最後の event までで、pickup 待ち�
   // 120 分に人間が判断ログを見た —— 仕事の時間ではない
   appendEvent(db, { taskId: work.id, actorId: "human", origin: "webui", at: minute(120), payload: { kind: "log_entry_displayed", entry_id: 1 } });
 
-  const { record, markdown } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: work.id, test_exit: 0 }], CONFIG, []);
+  const { record, markdown } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work.id, test_exit: 0 }], CONFIG, []);
 
   expect(record.exercises[0]!.duration_ms).toEqual({ wall: 90 * 60_000, queue: 5 * 60_000, human_wait: 63 * 60_000, board: 22 * 60_000 });
   expect(record.exercises[0]!.questions).toEqual(["escalation", "escalation", "escalation", "local_merge"]);
@@ -695,7 +701,7 @@ it("記録の走行の節は人間の段を、いつ促し何を待ったかと�
     { item: 3, human: "step" as const, outcome: "human_skip" as const, prompted_at: "2026-10-22T03:00:00Z", finished_at: "2026-10-22T03:05:00Z", waited_on: null },
   ];
 
-  const { record, markdown } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, steps);
+  const { record, markdown } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, steps);
 
   expect(record.human_steps).toEqual(steps);
   expect(markdown).toContain(
@@ -725,7 +731,7 @@ it("仕事の課題の行は種類 work を持ち、費用から RCA と記憶�
   session(db, childTitled(db, work.id, "rca (auditor)").id, "fugu", "claude-code", 8);
   session(db, childTitled(db, work.id, "memory repair:").id, "deckhand", "codex", null);
 
-  const { record } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: work.id, test_exit: 0 }], CONFIG, []);
+  const { record } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work.id, test_exit: 0 }], CONFIG, []);
 
   expect(record.exercises[0]).toMatchObject({ kind: "work", cost_usd_by_harness: { "claude-code": 3 } });
   expect(record.exercises[0]!.unpriced_sessions_by_harness).toEqual({});
@@ -746,7 +752,7 @@ it("課題の行は記録から導く agent の動きの列を持つ: 分けた�
   answerQuestionViaWebui(db, failureQuestion(db, first.id, AT), ["retry"], AT);
   answerQuestionViaWebui(db, failureQuestion(db, root.id, AT), ["abandon"], AT);
 
-  const { record, markdown } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: root.id, test_exit: 0 }], CONFIG, []);
+  const { record, markdown } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: root.id, test_exit: 0 }], CONFIG, []);
 
   expect(record.exercises[0]).toMatchObject({ children: 3, depth: 2, objections: 2, repairs_by_type: { work: 1, memory_repair: 1 }, retries: 1 });
   expect(markdown).toContain("| questions | children | depth | objections | repairs | retries |");
@@ -766,7 +772,7 @@ it("権限外の子の承認 question は子に数えず、承認で実体化し
   decomposeTaskViaWorker(db, inside, { reason: "rejected", children: [outside("rejected")] }, "deckhand", AT, { authority });
   answerQuestionViaWebui(db, question(inside), ["reject"], AT, { comment: "not needed" });
 
-  const { record } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: root.id, test_exit: 0 }], CONFIG, []);
+  const { record } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: root.id, test_exit: 0 }], CONFIG, []);
 
   expect(record.exercises[0]).toMatchObject({ children: 2, depth: 1 });
 });
@@ -787,7 +793,7 @@ it("最適化の課題(Interview)の行は種類 optimisation と、root・受�
   auditorRcaOn(db, root, AT);
   session(db, childTitled(db, root.id, "rca (auditor)").id, "fugu", "claude-code", 8);
 
-  const { record } = extract(db, scratch(), [{ exercise: interviewExercise("interview"), task_id: root.id, test_exit: null }], CONFIG, []);
+  const { record } = extract(db, declared, scratch(), [{ exercise: interviewExercise("interview"), task_id: root.id, test_exit: null }], CONFIG, []);
 
   expect(record.exercises[0]).toMatchObject({ kind: "optimisation", cost_usd_by_harness: { "claude-code": 3 }, unpriced_sessions_by_harness: { codex: 1 } });
   expect(record.spend.learning.sessions.rca).toEqual({ cost_usd: { "claude-code": 8 }, unpriced: {} });
@@ -807,7 +813,7 @@ it("人間の retry で置き換わった前の Interview の root の木の ses
   const third = retryInterviewRoot(db, getTask(db, second.id)!, undefined, AT, {}, "webui");
   session(db, third.id, "auditor", "claude-code", 8);
 
-  const { record } = extract(db, scratch(), [{ exercise: interviewExercise("interview"), task_id: third.id, test_exit: null }], CONFIG, []);
+  const { record } = extract(db, declared, scratch(), [{ exercise: interviewExercise("interview"), task_id: third.id, test_exit: null }], CONFIG, []);
 
   expect(record.exercises[0]!.cost_usd_by_harness).toEqual({ "claude-code": 15 });
   expect(record.spend.unclassified).toEqual([]);
@@ -822,7 +828,7 @@ it("どの課題の木にもどの節にも入らない worker session は未分
   const stray = workTask(db, "registered by hand during the run");
   const straySpawned = session(db, stray, "deckhand", "codex", null);
 
-  const { record, sessionFiles } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, []);
+  const { record, sessionFiles } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work, test_exit: 0 }], CONFIG, []);
 
   const path = `sessions/${stray}.${straySpawned}.md`;
   expect(record.spend.unclassified).toEqual([{ task_id: stray, agent: "deckhand", harness: "codex", cost_usd: null, verbs: null, record: path }]);
@@ -857,7 +863,7 @@ it("走行の3つの節が Board call の行を用途・Provider ごとに、記
   session(db, routingRepair.parent_id!, "auditor", "codex", null);
   session(db, routingRepair.id, "auditor", "claude-code", 4);
 
-  const { record } = extract(db, scratch(), [{ exercise: exercise("work"), task_id: work.id, test_exit: 0 }], CONFIG, []);
+  const { record } = extract(db, declared, scratch(), [{ exercise: exercise("work"), task_id: work.id, test_exit: 0 }], CONFIG, []);
 
   const { learning, human_surface, observation } = record.spend;
   expect(learning).toEqual({
@@ -912,6 +918,7 @@ it("記録は含まないものの一文を持ち、Markdown の要約は課題�
 
   const { record, markdown } = extract(
     db,
+    declared,
     scratch(),
     [
       { exercise: exercise("work"), task_id: work, test_exit: 0 },

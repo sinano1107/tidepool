@@ -28,6 +28,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
+import { type Declaration, standingCommit } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventOrigin, type IntakeEntry, type KeptValue, latestEventOfTask, type ReadCheckout, type ResourceStop, type TaskCheckoutWriteObservation } from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
@@ -3682,10 +3683,14 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
   };
 }
 
-/** ADR 0399 決定1: pickup records the declared repo where the task branch is made, after fetch reached the declaration.
- *  A lost branch's rebuild (ADR 0392) keeps the recorded value. */
-export function recordDeclaredRepo(db: Db, taskId: string, workspace: Pick<WorkspaceConfig, "path" | "repo">): void {
-  db.prepare("UPDATE tasks SET declared_repo = ? WHERE id = ? AND declared_repo IS NULL").run(JSON.stringify(recordedForm(workspace)), taskId);
+/** ADR 0399 決定1 / ADR 0435 決定2: the one writer of a task's record —— pickup writes it where the task branch is made, after fetch reached
+ *  the declaration: the declared repo, or under a repo-less declaration the protected-branch commit the task stands on (standingCommit;
+ *  null when git cannot answer, which matches nothing —— a pickup is never stopped for it). Written once: a lost branch's rebuild
+ *  (ADR 0392) keeps the recorded value. */
+export function recordDeclaredRepo(db: Db, taskId: string, declaration: Declaration): void {
+  const repo = recordedForm(declaration);
+  const commit = repo === null ? (standingCommit(db, declaration, taskId) ?? null) : null;
+  db.prepare("UPDATE tasks SET declared_repo = ?, declared_commit = ? WHERE id = ? AND declared_repo IS NULL").run(JSON.stringify(repo), commit, taskId);
 }
 
 /** ADR 0399 決定1: the first landing write after publish replaces only a purely-local record (JSON null), once. */
