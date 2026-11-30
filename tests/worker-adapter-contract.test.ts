@@ -7,7 +7,7 @@ import { LoggingWorker } from "../src/server-options.js";
 import { TranscriptStore } from "../src/transcript-store.js";
 import type { WorkerAdapter } from "../src/worker.js";
 import { containerHarness, FakeClock, passthroughContainers, ScriptedWorker } from "./fakes.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 /** 公開 contract の共通テスト(ADR 0099 決定1)。**adapter が持つ終了の語彙は
@@ -50,7 +50,7 @@ workerAdapterContract("ClaudeCodeWorker", async () => {
   return new ClaudeCodeWorker({
     db: openDb(":memory:"),
     clock: new FakeClock(),
-    registry: { dir: registryDir, mode: "purely-local" },
+    registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "deckhand",
     workspace: "tidepool",
     mcpUrl: "http://127.0.0.1:4589/mcp",
@@ -68,7 +68,7 @@ workerAdapterContract("CodexWorker", async () => {
   return new CodexWorker({
     db: openDb(":memory:"),
     clock: new FakeClock(),
-    registry: { dir: registryDir, mode: "purely-local" },
+    registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "deckhand",
     workspace: "tidepool",
     mcpUrl: "http://127.0.0.1:4589/mcp",

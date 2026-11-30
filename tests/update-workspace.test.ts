@@ -29,7 +29,7 @@ import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, makeWorkspace, quarantineQuestion, shimGit } from "./harness.js";
 import { answerPromotion, convergeOn, finish, landingWork, promotionFailures } from "./landing-fixture.js";
-import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes, setWorkspaceEntry } from "./registry-fixture.js";
+import { makeRegistry, makeRemoteBackedRegistry, rejectRegistryPushes, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 function git(cwd: string, ...args: string[]): string {
@@ -49,7 +49,7 @@ async function makeDeps(registryDir: string) {
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });
   return {
-    registry: { dir: registryDir, mode: "purely-local" as const },
+    registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME },
     workspacesBaseDir: await tempDir("tidepool-ws-base-"),
     db,
   };
@@ -311,7 +311,7 @@ describe("updateWorkspace: checkout の位置に依存しない書き込み(ADR 
   it("registry クローンが registry-edit タスクのブランチに居ても、編集がリモート main へ着地する", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
     git(registryDir, "checkout", "-b", "task/registry-edit-1");
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const } };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME } };
 
     await updateWorkspace({ name: "tidepool", notes: "a checkout of the tidepool repository" }, deps);
 
@@ -327,7 +327,7 @@ describe("updateWorkspace: checkout の位置に依存しない書き込み(ADR 
   it("push が失敗すると致命 — リモートに編集が残らない(ADR 0052 決定1)", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
     rejectRegistryPushes(registryDir);
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const } };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME } };
 
     await expect(
       updateWorkspace({ name: "tidepool", notes: "a checkout of the tidepool repository" }, deps),
@@ -464,7 +464,7 @@ describe("updateWorkspace: 出元 repo の書き込みの巻き戻し", () => {
     rejectRegistryPushes(registryDir);
     const github = new FakeGitHubClient();
     github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const }, github };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME }, github };
     const declared = () => resolveExecutionWorkspace(loadRegistry(registryDir, "remote-backed"), "lagoon", "lagoon", deps.workspacesBaseDir);
 
     await expect(updateWorkspace({ name: "lagoon", head_repo: "acme/fork", confirm: true }, deps)).rejects.toThrow(RegistryPushFailedError);

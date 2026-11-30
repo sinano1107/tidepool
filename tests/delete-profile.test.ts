@@ -4,7 +4,7 @@ import { openDb } from "../src/db.js";
 import { deleteProfile } from "../src/profile-create.js";
 import { loadRegistry } from "../src/registry.js";
 import { DeletionConfirmationRequiredError } from "../src/registry-write.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 // 管理の扉は読めない registry の止まりを盤面の db に立てる(ADR 0403 決定5)—— ここの registry はどれも読めるので、何も書かれない
 const db = openDb(":memory:");
@@ -32,7 +32,7 @@ describe("deleteProfile: 正常系(issue #205 / ADR 0087 決定1)", () => {
 
     await deleteProfile(
       { name: "unused", confirm: true },
-      { db, registry: { dir: registryDir, mode: "purely-local" } },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
     expect(loadRegistry(registryDir, "purely-local").authority.unused).toBeUndefined();
@@ -48,7 +48,7 @@ describe("deleteProfile: 確認の門(issue #205 / ADR 0087)", () => {
     const before = git(registryDir, "rev-parse", "HEAD");
 
     await expect(
-      deleteProfile({ name: "unused" }, { db, registry: { dir: registryDir, mode: "purely-local" } }),
+      deleteProfile({ name: "unused" }, { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }),
     ).rejects.toThrow(DeletionConfirmationRequiredError);
 
     expect(loadRegistry(registryDir, "purely-local").authority.unused).toBeDefined();
@@ -63,7 +63,7 @@ describe("deleteProfile: 確認で買えない拒否(ADR 0087 決定2)", () => {
     await expect(
       deleteProfile(
         { name: "standard", confirm: true },
-        { db, registry: { dir: registryDir, mode: "purely-local" } },
+        { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
       ),
     ).rejects.toMatchObject({
       name: "DeletionBlockedError",

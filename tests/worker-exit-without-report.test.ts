@@ -27,7 +27,7 @@ import {
   sessionId,
   type Tidepool,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 /** ADR 0145(issue #805)。最終 verb なしに root が exit した session は、exit の瞬間に
@@ -510,7 +510,7 @@ async function bootClaude() {
     (deps) =>
       new ClaudeCodeWorker({
         ...deps,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:1/mcp",
@@ -540,7 +540,7 @@ async function bootCodex() {
         onSpawnFailed,
         onWorkerExited,
         onSessionCloseStep,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "codex-agent",
         workspace: "work",
         workspacesDir: tmpdir(),

@@ -55,7 +55,7 @@ import {
   type Tidepool,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // Interview の盤面境界(登録 → 出題 → 統合復帰 → 採点完了)。振る舞いは interview.test.ts の domain 層で一度ずつ言い、
@@ -471,7 +471,7 @@ it.each(["directory", "repository"])("出題した根拠の root の面接室の
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     workerAdapter: (deps) => withHealthyUsage(new ClaudeCodeWorker({
       ...deps,
-      registry: { dir: registryDir, mode: "purely-local" },
+      registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       agent: "deckhand",
       workspace: workspace.name,
       workspacesDir: join(dir, "workspaces"),

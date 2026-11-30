@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
+import { writeRegistryMark } from "../src/belonging-mark.js";
 import { type BoardStatePath, boardStatePaths } from "../src/board-state.js";
 import { loadRegistry, ownEntry } from "../src/registry.js";
 import { SKILL_WILDCARD } from "../src/skill-allowlist.js";
@@ -202,6 +203,7 @@ async function populateRegistry(
   dir: string,
   files: Record<string, string>,
   defaults: Record<string, string>,
+  mark: string | null,
 ): Promise<string> {
   const contents: Record<string, string> = {
     ...defaults,
@@ -221,19 +223,25 @@ async function populateRegistry(
   // fixture's default branch must be `main` (git's own default is still
   // `master` on the pinned version).
   git("init", "-b", "main");
+  // seed と同じ口で印を置く(ADR 0436 決定3)
+  if (mark !== null) writeRegistryMark(dir, mark);
   git("add", "-A");
   git("commit", "-m", "registry fixture");
   return dir;
 }
 
+/** 合成した盤面(`composition()`)の家の識別子 —— fixture の registry の既定の所属の印。 */
+export const TEST_BOARD_HOME = "test-board-home";
+
 /** Build a minimal valid registry clone: one agent, one authority profile,
- *  one workspace, committed so it has a HEAD. */
+ *  one workspace, committed so it has a HEAD. `mark` は registry の所属の印の家(null なら印を置かない)。 */
 export async function makeRegistry(
   files: Record<string, string> = {},
   defaults: Record<string, string> = DEFAULT_REGISTRY_FILES,
+  mark: string | null = TEST_BOARD_HOME,
 ): Promise<string> {
   const dir = await tempDir("tidepool-registry-");
-  return populateRegistry(dir, files, defaults);
+  return populateRegistry(dir, files, defaults, mark);
 }
 
 /** `makeRegistry` の既定の registry(agent は deckhand)を合成 root(agentRegisteredChecker)と同じく毎回読み直す
@@ -250,7 +258,7 @@ export async function makeRegistryAgentCheck(): Promise<(name: string) => boolea
  *  `makeRegistry` に remote を足さないのは ADR 0052 が明示した線である —— 純
  *  ローカル盤面は正当な構成なので、14 ファイルが依存する既定の fixture は remote
  *  を持たないまま無傷で通らなければならない。remote が要るテストだけがこれを使う。 */
-export async function makeRemoteBackedRegistry(): Promise<{
+export async function makeRemoteBackedRegistry(mark: string | null = TEST_BOARD_HOME): Promise<{
   registryDir: string;
   /** origin/main へ直接コミットして push する = リモートで merge が起きた状態を作る。
    *  返すのはリモート `main` の新しい commit hash —— 呼び出し側が「ref がそこまで
@@ -258,7 +266,7 @@ export async function makeRemoteBackedRegistry(): Promise<{
    *  まで動かない(そこが測りたい差である)。 */
   publish: (path: string, body: string, message: string) => string;
 }> {
-  const registryDir = await makeRegistry();
+  const registryDir = await makeRegistry({}, DEFAULT_REGISTRY_FILES, mark);
   const remote = await tempDir("tidepool-registry-remote-");
   const publisher = await tempDir("tidepool-registry-publisher-");
   // stderr は piped: push / clone の進捗は成否に関係なく stderr へ出るので、
@@ -292,5 +300,5 @@ export async function makeRemoteBackedRegistry(): Promise<{
  *  throw there for having no test to hook into. */
 export async function makePreviewRegistry(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "tidepool-registry-"));
-  return populateRegistry(dir, PREVIEW_REGISTRY_FILES, {});
+  return populateRegistry(dir, PREVIEW_REGISTRY_FILES, {}, TEST_BOARD_HOME);
 }

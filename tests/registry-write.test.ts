@@ -2,8 +2,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { git } from "../src/git.js";
-import { commitToRegistry } from "../src/registry-write.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { commitToRegistry, RegistryPushFailedError } from "../src/registry-write.js";
+import { makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 describe("commitToRegistry", () => {
   it("returns the base SHA without a commit when nothing changes", async () => {
@@ -13,7 +13,7 @@ describe("commitToRegistry", () => {
     const base = git(dir, "rev-parse", "main");
 
     const landed = commitToRegistry(
-      { dir, mode: "purely-local" },
+      { dir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       undefined,
       () => {},
       "no change",
@@ -30,7 +30,7 @@ describe("commitToRegistry", () => {
     const base = git(dir, "rev-parse", "main");
 
     const landed = commitToRegistry(
-      { dir, mode: "purely-local" },
+      { dir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       undefined,
       (worktree) => writeFileSync(join(worktree, "new-file.txt"), "new content\n"),
       "add new file",
@@ -39,5 +39,24 @@ describe("commitToRegistry", () => {
     expect(landed).not.toBe(base);
     expect(git(dir, "rev-parse", "main")).toBe(landed);
     expect(git(dir, "show", `${landed}:new-file.txt`)).toBe("new content");
+  }, 15_000);
+
+  // ADR 0436 決定3・4: 扉の読みの後に base が動いても(create / clone の await の間)、別の家の registry には着地しない
+  it.each([
+    ["別の家を指す", "another-board-home"],
+    ["無い", null],
+  ] as const)("base の registry の印が%sと、着地せずに拒む —— remote の main も動かない", async (_case, mark) => {
+    const { registryDir } = await makeRemoteBackedRegistry(mark);
+    const base = git(registryDir, "rev-parse", "origin/main");
+
+    expect(() =>
+      commitToRegistry(
+        { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME },
+        undefined,
+        (worktree) => writeFileSync(join(worktree, "new-file.txt"), "new content\n"),
+        "add new file",
+      ),
+    ).toThrow(RegistryPushFailedError);
+    expect(git(registryDir, "ls-remote", "origin", "main").split("\t")[0]).toBe(base);
   }, 15_000);
 });

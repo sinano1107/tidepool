@@ -4,7 +4,7 @@ import { createProfile, listProfileViews } from "../src/profile-create.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { createWorkspace, listWorkspaceViews } from "../src/workspace-create.js";
 import { api, bootTidepool, type Tidepool } from "./harness.js";
-import { breakRegistry, makeRegistry } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -44,7 +44,7 @@ it.each([
   ["agent", { "agents/Bad Name.md": "---\ndescription: d\nversion: \"1\"\nauthority: standard\nprovider: anthropic\nskills: []\n---\nYou are bad.\n" }, "/api/agents", { ...agent, name: "tako" }],
   ["authority profile", { "authority/Bad Name.yaml": "guidance: g\nassignable_to: []\nmerge: external\n" }, "/api/profiles", { ...profile, name: "risky" }],
 ] as const)("registry に不正な %s の名前があると、作成の要求は 503 を返す", async (_kind, files, path, body) => {
-  const registry = { dir: await makeRegistry(files), mode: "purely-local" as const };
+  const registry = { dir: await makeRegistry(files), mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   const workspacesBaseDir = await tempDir("tidepool-unreadable-");
   t = await bootTidepool({
     workspaceAdmin: { create: (input) => createWorkspace(input, { registry, workspacesBaseDir, db: t.db }) },
@@ -59,7 +59,7 @@ it.each([
 it.each(["/api/agents", "/api/workspaces", "/api/profiles"])("registry が読めないと、GET %s は 503 を返す", async (path) => {
   const registryDir = await makeRegistry();
   breakRegistry(registryDir);
-  const registry = { dir: registryDir, mode: "purely-local" as const };
+  const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
   const workspacesBaseDir = await tempDir("tidepool-unreadable-");
   t = await bootTidepool({
     workspaceAdmin: { list: () => listWorkspaceViews({ registry, workspacesBaseDir, db: t.db }, "configured") },

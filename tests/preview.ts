@@ -7,7 +7,7 @@ import { createProfile, listProfileViews, updateProfile } from "../src/profile-c
 import { loadRegistry } from "../src/registry.js";
 import { createWorkspace, listWorkspaceViews, updateWorkspace } from "../src/workspace-create.js";
 import { bootstrapUrl, bootTidepool } from "./harness.js";
-import { makePreviewRegistry } from "./registry-fixture.js";
+import { makePreviewRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 export interface Preview {
   /** A credential bootstrap URL for the local, disposable preview board. */
@@ -37,7 +37,7 @@ export async function bootPreview(): Promise<Preview> {
     // のであって読み取りの正本ではない(bare repo は空で、`origin/main` はまだ
     // 存在しない)。preview board は authoring 用であって検証用ではないので
     // (ADR 0050)、リモート正本という役をそもそも持たない。
-    const registry = { dir: registryDir, mode: "purely-local" as const };
+    const registry = { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME };
     const workspaceDeps = { registry, workspacesBaseDir: workspacesDir };
     const agentDeps = { registry };
     const profileDeps = { registry };

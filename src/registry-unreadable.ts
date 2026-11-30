@@ -1,7 +1,9 @@
+import { assertRegistryBelongs } from "./belonging-mark.js";
 import { type Clock, SystemClock } from "./clock.js";
 import type { Db } from "./db.js";
+import { git } from "./git.js";
 import { openQuarantineQuestion, quarantineUnlessClear, registerQuarantine } from "./quarantine.js";
-import { loadRegistry, type Registry, type RegistryAvailabilityCheck, type RegistrySource } from "./registry.js";
+import { loadRegistry, type Registry, type RegistryAvailabilityCheck, type RegistrySource, registryRef } from "./registry.js";
 
 /** Candidate-time fail-closed gate. The open Confirmation question is the durable
  *  half of this board-wide quarantine: it short-circuits the live check so repair
@@ -37,7 +39,7 @@ export function registryUnreadableOpen(db: Db): boolean {
   }
 }
 
-/** 盤面の registry の読み込み(YAML・schema・git)の失敗の1つの型。文は止まりを名指し、`reason` は読み込みの失敗そのもの。 */
+/** 盤面の registry の読み込み(YAML・schema・git・所属の印)の失敗の1つの型。文は止まりを名指し、`reason` は読み込みの失敗そのもの。 */
 export class RegistryUnreadableError extends Error {
   readonly reason: string;
   constructor(cause: unknown) {
@@ -52,7 +54,10 @@ export class RegistryUnreadableError extends Error {
  *  呼び手の状態の変化が起きても起きなくても真なので、呼び手の transaction の外に置く(ADR 0405 決定3(a))。 */
 export function loadRegistryOrStop(db: Db, source: RegistrySource, clock: Pick<Clock, "now"> = new SystemClock()): Registry {
   try {
-    return loadRegistry(source.dir, source.mode);
+    // ADR 0436 決定3・4: 印を中身より先に照合し、両方を同じ1つの commit から読む —— 別の家の registry は中身が壊れていても印で止まる
+    const commit = git(source.dir, "rev-parse", registryRef(source.mode));
+    assertRegistryBelongs(source.dir, commit, source.homeId);
+    return loadRegistry(source.dir, source.mode, commit);
   } catch (err) {
     const error = new RegistryUnreadableError(err);
     const stop = () => registerQuarantine(db, "registryUnreadable", null, error.reason, clock.now());

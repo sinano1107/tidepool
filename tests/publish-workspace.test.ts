@@ -24,7 +24,7 @@ import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { startGitHttpRemote } from "./git-http-remote.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { deletionReaders } from "./landing-fixture.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.mock("../src/github-auth.js", async (importOriginal) => ({
@@ -97,7 +97,7 @@ async function makeBoard(entries?: string) {
   return {
     registryDir,
     deps: {
-      registry: { dir: registryDir, mode: "purely-local" as const },
+      registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME },
       workspacesBaseDir: await tempDir("tidepool-ws-base-"),
       githubAuth: await makeGitHubAuth(),
       db,
@@ -159,7 +159,7 @@ async function publishInChild(board: Awaited<ReturnType<typeof makeBoard>>, repo
        ${setup}
        console.log("publishing");
        await publishWorkspace({ name: "sandbox", repo: ${JSON.stringify(repo)} }, {
-         registry: { dir: ${JSON.stringify(board.registryDir)}, mode: "purely-local" },
+         registry: { dir: ${JSON.stringify(board.registryDir)}, mode: "purely-local", homeId: ${JSON.stringify(TEST_BOARD_HOME)} },
          workspacesBaseDir: ${JSON.stringify(board.deps.workspacesBaseDir)},
          githubAuth: new GitHubAuth("/nonexistent-token"),
          db,

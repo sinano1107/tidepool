@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { createAgent, deleteAgent, listAgentViews, updateAgent } from "../src/agent-create.js";
 import { loadRegistry, ownEntry, type RegistrySource } from "../src/registry.js";
 import { api, bootTidepool, type Tidepool } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -24,7 +24,7 @@ You are my fugu.
  *  registry の読み込みから出てくるので、stub の agentAdmin では観測できない。 */
 async function bootWithRegistry(files: Record<string, string> = {}): Promise<Tidepool> {
   const dir = await makeRegistry(files);
-  const registry: RegistrySource = { dir, mode: "purely-local" };
+  const registry: RegistrySource = { dir, mode: "purely-local", homeId: TEST_BOARD_HOME };
   const deps = { registry };
   const load = () => loadRegistry(dir, "purely-local");
   return bootTidepool({

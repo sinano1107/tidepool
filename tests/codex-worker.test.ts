@@ -84,7 +84,7 @@ import {
   unhandledRejectionsDuring,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { breakRegistry, makeRegistry } from "./registry-fixture.js";
+import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 const CLI_VERSION = "codex-cli 0.147.0";
@@ -112,7 +112,7 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
     taskExecutionCandidates: (value) => executionSettingsFor(t.db, { provider: [{ name: "openai", advisor: false }] }, value),
     workerAdapter: (deps) => withHealthyUsage(new CodexWorker({
       ...deps,
-      registry: { dir: registryDir, mode: "purely-local" },
+      registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       agent: "codex-agent",
       workspace: workspace.name,
       workspacesDir: tmpdir(),
@@ -414,7 +414,7 @@ You are the Codex worker.`,
   const worker = new CodexWorker({
     db,
     clock,
-    registry: { dir: registry, mode: "purely-local" },
+    registry: { dir: registry, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "codex-agent",
     workspace: "work",
     workspacesDir,

@@ -1,6 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { assertRegistryBelongs } from "./belonging-mark.js";
 import { git, gitStatus } from "./git.js";
 import { authedPush, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth } from "./github-auth.js";
 import { REGISTRY_BRANCH, type RegistrySource, refreshRegistry, registryRef } from "./registry.js";
@@ -170,9 +171,15 @@ export function commitToRegistry(
   git(registry.dir, "worktree", "prune");
   const base = registryRef(registry.mode);
   const baseSha = git(registry.dir, "rev-parse", base);
+  // ADR 0436 決定3・4: 別の家の registry(印が無いものも)には着地しない。扉の読みの後に base が動いても(create / clone の await)ここで止まる
+  try {
+    assertRegistryBelongs(registry.dir, baseSha, registry.homeId);
+  } catch (err) {
+    throw new RegistryPushFailedError(err instanceof Error ? err.message : String(err));
+  }
   const worktreeDir = mkdtempSync(join(tmpdir(), "tidepool-registry-wt-"));
   try {
-    git(registry.dir, "worktree", "add", "--detach", worktreeDir, base);
+    git(registry.dir, "worktree", "add", "--detach", worktreeDir, baseSha);
     write(worktreeDir);
     if (gitStatus(worktreeDir) === "") return baseSha;
     git(worktreeDir, "add", "-A");

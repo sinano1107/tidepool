@@ -62,7 +62,7 @@ import {
   settleReviews,
   squashTaskIntoOrigin,
 } from "./harness.js";
-import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry } from "./registry-fixture.js";
+import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 let opened: Db | undefined;
@@ -794,7 +794,7 @@ export async function registeredReef(old: WorkspaceConfig, { remoteBacked = fals
     git(registryDir, "remote", "add", "origin", origin);
     git(registryDir, "push", "-u", "origin", "main");
   }
-  const admin = { registry: { dir: registryDir, mode }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
+  const admin = { registry: { dir: registryDir, mode, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
   const resolve = (name: string | null) => resolveExecutionWorkspace(loadRegistry(registryDir, mode), name ?? "reef", null, admin.workspacesBaseDir);
   return { registryDir, admin, resolve };
 }

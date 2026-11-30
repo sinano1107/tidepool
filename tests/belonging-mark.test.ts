@@ -1,15 +1,18 @@
-import { mkdirSync, realpathSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { BelongingMarkMismatchError, claimBelongingMark, markNamedPlace, readBelongingMark } from "../src/belonging-mark.js";
+import { assertRegistryBelongs, BelongingMarkMismatchError, claimBelongingMark, markNamedPlace, readBelongingMark, writeRegistryMark } from "../src/belonging-mark.js";
 import { permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { assertLandingRefs, LandingRefCheckError } from "../src/landing.js";
 import { openQuarantineQuestion } from "../src/quarantine.js";
+import { loadRegistryOrStop } from "../src/registry-unreadable.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { registerTask } from "../src/tasks.js";
 import { holdsBaseline, runPlaceReadPaths } from "../src/workspace.js";
 import { HUMAN_WEBUI, initWorkspaceCheckout, makeWorkspace, prepareAtPickup } from "./harness.js";
+import { breakRegistry, makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 let db: Db | undefined;
@@ -94,6 +97,66 @@ describe("markNamedPlace: 印を置く・付け替えるコマンド", () => {
     expect(readBelongingMark(path)).toBeUndefined();
   });
 });
+
+// ADR 0436 決定3・4: registry の印は commit した file で、盤面は読みと push の前に自分の家に照らす
+describe("assertRegistryBelongs: registry の所属の印を照合する", () => {
+  const commitOf = (dir: string) => execFileSync("git", ["rev-parse", "main"], { cwd: dir }).toString().trim();
+  const refusal = (dir: string, homeId: string) => {
+    try {
+      assertRegistryBelongs(dir, commitOf(dir), homeId);
+    } catch (err) {
+      return (err as Error).message;
+    }
+    return undefined;
+  };
+
+  it("自分の家の印なら通る", async () => {
+    const dir = await makeRegistry({}, undefined, "home-a");
+
+    expect(refusal(dir, "home-a")).toBeUndefined();
+  });
+
+  it("別の家の印なら、印の家と自分の家の識別子と、印を置くコマンドを言って拒む", async () => {
+    const message = refusal(await makeRegistry({}, undefined, "home-a"), "home-b");
+
+    expect(message).toContain("belonging mark of board home home-a");
+    expect(message).toContain("this board's home home-b");
+    expect(message).toContain("npm run mark-belonging -- --registry");
+  });
+
+  // 空の file や file でない印は、印が無いのと同じ —— git の見出しや tree を家の識別子と読まない
+  it.each([
+    ["無い", async () => makeRegistry({}, undefined, null)],
+    ["空", async () => commitMark(await makeRegistry({}, undefined, null), (dir) => writeRegistryMark(dir, ""))],
+    ["file でない", async () => commitMark(await makeRegistry({}, undefined, null), (dir) => {
+      const name = writeRegistryMark(dir, "home-a");
+      rmSync(join(dir, name));
+      mkdirSync(join(dir, name));
+      writeFileSync(join(dir, name, "inside"), "home-a\n");
+    })],
+  ])("印が%sと、印が無いと言い、印を置くコマンドを言って拒む", async (_case, registry) => {
+    const message = refusal(await registry(), "home-a");
+
+    expect(message).toContain("carries no belonging mark");
+    expect(message).toContain("npm run mark-belonging -- --registry");
+  });
+
+  // 読みは印を中身より先に照合する —— 別の家の registry は、中身が壊れていても印で止まり出口を名指す
+  it("中身の壊れた別の家の registry は、盤面の読みで印の食い違いとして止まる", async () => {
+    const dir = await makeRegistry({}, undefined, "home-a");
+    breakRegistry(dir);
+
+    expect(() => loadRegistryOrStop(openDb(":memory:"), { dir, mode: "purely-local", homeId: "home-b" })).toThrow("npm run mark-belonging -- --registry");
+  });
+});
+
+/** registry の working tree を `write` で変えて main に commit する。 */
+function commitMark(dir: string, write: (dir: string) => void): string {
+  write(dir);
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "add", "-A"], { cwd: dir });
+  execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-qm", "mark"], { cwd: dir });
+  return dir;
+}
 
 // ADR 0436 決定3: 印は worker の sandbox が書けない場所に置く —— 書く worker(work)は task の checkout と task temp にだけ書ける
 it("Claude と Codex の work worker の sandbox の書ける範囲に、名前の場所の印は入らない", async () => {

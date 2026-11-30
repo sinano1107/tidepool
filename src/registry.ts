@@ -407,7 +407,7 @@ export interface Registry {
   authority: Record<string, AuthorityProfile>;
   workspaces: Record<string, WorkspaceEntry>;
   /** 読んだ clone と mode。名前が引けないときに削除の扉の commit を探す先(ADR 0401 決定5)。手で組んだ registry には無い。 */
-  source?: RegistrySource;
+  source?: Pick<RegistrySource, "dir" | "mode">;
 }
 
 /** One roster line's worth of an `AgentDefinition` (issue #43 / ADR 0014):
@@ -633,6 +633,8 @@ export type RegistryMode = "remote-backed" | "purely-local";
 export interface RegistrySource {
   dir: string;
   mode: RegistryMode;
+  /** 盤面の家の識別子(ADR 0436 決定3): 盤面は registry を読む前と push の前に、registry の所属の印をこれに照らす。 */
+  homeId: string;
 }
 
 /** 盤面の ref の書き込みを、書く先の workspace の基準への予告と畳みで包む口(ADR 0243 決定4)。新しい値を引数に
@@ -1008,9 +1010,9 @@ export function ownEntry<T>(record: Record<string, T>, key: string): T | undefin
  *  古いまま、どこも赤くならない。ADR 0052 決定3 が推測を却下した理由と同じ形の
  *  フォールバックなので、必須にして tsc に全呼び出しを名指しさせる
  *  (containment.ts の「省略 = 無制限という footgun は作らない」と同じ線)。 */
-export function loadRegistry(dir: string, mode: RegistryMode): Registry {
-  // ref を先に1つの commit へ解決し、以降はその commit だけを読む
-  const commit = git(dir, "rev-parse", registryRef(mode));
+export function loadRegistry(dir: string, mode: RegistryMode, at?: string): Registry {
+  // ref を先に1つの commit へ解決し、以降はその commit だけを読む(`at`: 呼び手が解決済みの commit)
+  const commit = at ?? git(dir, "rev-parse", registryRef(mode));
   const files = readRegistryFiles(dir, commit);
   const agents: Record<string, AgentDefinition> = {};
   const authority: Record<string, AuthorityProfile> = {};

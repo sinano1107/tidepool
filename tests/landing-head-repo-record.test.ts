@@ -15,7 +15,7 @@ import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, git, makeRemoteBackedWorkspace, makeWorkspace, shimGit } from "./harness.js";
 import { attachUnsettledChild, boardEvents, commitThroughTaskCheckout, convergeOn, deletionReaders, finish, landingWork, openBoard, profile, promotionFailures, reDeclareOutsideDoor } from "./landing-fixture.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -47,7 +47,7 @@ async function lagoonWithDoneRoot(merge?: MergeDial) {
     const state = await read(ref);
     return state.base ? state : { ...state, base: { branch: "main", sha: git(origin, "rev-parse", "main") } };
   };
-  const admin = { registry: { dir: registryDir, mode: "purely-local" as const }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
+  const admin = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
   const resolve = () => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "lagoon", null, admin.workspacesBaseDir);
   await shimGit({ route: [REPO, origin] });
   const forks: Record<string, string> = {};
@@ -296,7 +296,7 @@ async function lagoonWithPurelyLocalDoneRoot() {
   const githubAuth = new GitHubAuth(tokenFile, broker.url);
   const github = new FakeGitHubClient();
   github.scriptRepositoryIdAndParent("acme/fork", "acme/lagoon");
-  const admin = { registry: { dir: registryDir, mode: "purely-local" as const }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
+  const admin = { registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: await tempDir("tidepool-ws-base-") };
   const doors = { ...admin, db, github, githubAuth, clock };
   const resolve = (name?: string | null) => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), name ?? "lagoon", null, admin.workspacesBaseDir);
   await shimGit({ route: [REPO, origin] });

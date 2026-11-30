@@ -23,7 +23,7 @@ import {
   servedQuarantineQuestion,
   type Tidepool,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -408,7 +408,7 @@ async function publishableBoard(name: string): Promise<{
   git(dest, "init", "--bare", "-b", "main");
   writeFileSync(join(tokenDir, "token"), "ghp_test\n");
   const deps = {
-    registry: { dir: registryDir, mode: "purely-local" as const },
+    registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME },
     workspacesBaseDir,
     githubAuth: new GitHubAuth(join(tokenDir, "token")),
   };

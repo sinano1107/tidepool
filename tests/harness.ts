@@ -131,7 +131,7 @@ import {
   ScriptedWorker,
   withHealthyUsage,
 } from "./fakes.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 export { HOURLY as HOUR } from "../src/scheduler.js";
@@ -535,7 +535,7 @@ export async function bootClaudeOn(
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,
-        registry: { dir: registryDir, mode: "purely-local" },
+        registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
         agent: "deckhand",
         workspace: workspace.name,
         workspacesDir: join(dir, "workspaces"),

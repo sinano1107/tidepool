@@ -25,7 +25,7 @@ import {
   settleReviews,
   type Tidepool,
 } from "./harness.js";
-import { makeRegistry } from "./registry-fixture.js";
+import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -204,7 +204,7 @@ it("DELETE refuses a workspace referenced only through an unsettled task's ances
   t = await bootTidepool({
     workspaceAdmin: {
       delete: (input, refs) => deleteWorkspace(input, {
-        ...refs, db: t.db, registry: { dir, mode: "purely-local" }, workspacesBaseDir: t.dir,
+        ...refs, db: t.db, registry: { dir, mode: "purely-local", homeId: TEST_BOARD_HOME }, workspacesBaseDir: t.dir,
       }),
     },
   });

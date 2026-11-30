@@ -4,7 +4,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { createBoardHome, resolveBoardPlaces } from "../src/board-home.js";
+import { readRegistryMark } from "../src/belonging-mark.js";
+import { createBoardHome, requireBoardHome, resolveBoardPlaces } from "../src/board-home.js";
 import {
   DEFAULT_AGENT_NAME,
   DEFAULT_AUDITOR_NAME,
@@ -35,6 +36,14 @@ async function emptyRegistryClone(): Promise<{ clone: string; origin: string; ro
   git(clone, "config", "user.name", "Registry Owner");
   git(clone, "config", "user.email", "owner@example.com");
   return { clone, origin, root, home };
+}
+
+/** 種の commit の file は `files` と所属の印1つだけで、印はこの盤面の家を指す(ADR 0436 決定3)。印の file の名前は固定しない。 */
+function expectSeed(clone: string, home: string, files: string[]): void {
+  const seeded = git(clone, "ls-tree", "-r", "--name-only", "main").split("\n");
+  expect(seeded.filter((path) => files.includes(path))).toEqual(files);
+  expect(seeded).toHaveLength(files.length + 1);
+  expect(readRegistryMark(clone, git(clone, "rev-parse", "main"))).toBe(requireBoardHome(home));
 }
 
 function cleanEnv(overrides: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -95,11 +104,7 @@ describe("npm run init-registry", () => {
 
     // 種は既定 agent・その profile・workspaces だけ(ADR 0117 決定1): auditor の
     // 2ファイルは組み込みが引き受けるので書かれない
-    expect(git(clone, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual([
-      "agents/tako.md",
-      "authority/standard.yaml",
-      "workspaces.yaml",
-    ]);
+    expectSeed(clone, home, ["agents/tako.md", "authority/standard.yaml", "workspaces.yaml"]);
     const registry = loadRegistry(clone, "remote-backed");
     expect(registry.agents.tako).toEqual({
       name: "tako",
@@ -319,11 +324,7 @@ describe("npm run init-registry", () => {
     );
 
     expect(result.status, result.stderr).toBe(0);
-    expect(git(clone, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual([
-      "agents/ika.md",
-      "authority/standard.yaml",
-      "workspaces.yaml",
-    ]);
+    expectSeed(clone, home, ["agents/ika.md", "authority/standard.yaml", "workspaces.yaml"]);
     const registry = loadRegistry(clone, "remote-backed");
     expect(registry.workspaces).toEqual({ lagoon: {} });
     expect(existsSync(join(workspacesDir, "lagoon", "README.md"))).toBe(false);

@@ -25,7 +25,7 @@ import {
 import { FakeGitHubClient } from "./fakes.js";
 import { startGitHttpRemote, startRecordingHttpRemote } from "./git-http-remote.js";
 import { leaveBaseline, makeWorkspace } from "./harness.js";
-import { commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, registryCloneOverlap, registryFixedPoints, rejectRegistryPushes, setWorkspaceEntry } from "./registry-fixture.js";
+import { commitWorkspaceDeletion, makeRegistry, makeRemoteBackedRegistry, registryCloneOverlap, registryFixedPoints, rejectRegistryPushes, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.mock("../src/github-auth.js", async (importOriginal) => ({
@@ -54,7 +54,7 @@ it("registry の push が無音なら RegistryPushFailedError に中断理由を
   let failure: unknown;
   try {
     commitToRegistry(
-      { dir: registryDir, mode: "remote-backed" },
+      { dir: registryDir, mode: "remote-backed", homeId: TEST_BOARD_HOME },
       undefined,
       (dir) => writeFileSync(join(dir, "notes.txt"), "registry write"),
       "write registry notes",
@@ -69,7 +69,7 @@ it("registry の push が無音なら RegistryPushFailedError に中断理由を
 // ADR 0052 Status 追記(#2827): 盤面所有の repo からの push は registry clone の写しを動かさない —— 写しは push の成功を見て盤面が書く
 it("registry の push が拒まれれば写し origin/main は動かず、通れば着地した commit を指す", async () => {
   const { registryDir } = await makeRemoteBackedRegistry();
-  const registry = { dir: registryDir, mode: "remote-backed" as const };
+  const registry = { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME };
   const remote = git(registryDir, "config", "remote.origin.url");
   const before = git(registryDir, "rev-parse", "refs/remotes/origin/main");
   rejectRegistryPushes(registryDir);
@@ -162,7 +162,7 @@ function placeMatchingOrphan(baseDir: string, name: string, upstream: string, re
 
 async function makeDeps(registryDir: string) {
   return {
-    registry: { dir: registryDir, mode: "purely-local" as const },
+    registry: { dir: registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME },
     workspacesBaseDir: await tempDir("tidepool-ws-base-"),
     github: new FakeGitHubClient(),
     db: openDb(":memory:"),
@@ -680,7 +680,7 @@ describe("createWorkspace: 生きた dev checkout の信号(issue #383)", () => 
         `const { createWorkspace } = await import(${module("../src/workspace-create.ts")});
          const { openDb } = await import(${module("../src/db.ts")});
          await createWorkspace({ mode: "register", name: "sandbox", path: ${JSON.stringify(path)} },
-           { registry: { dir: ${JSON.stringify(registryDir)}, mode: "purely-local" }, workspacesBaseDir: ${JSON.stringify(workspacesBaseDir)}, db: openDb(":memory:") });`,
+           { registry: { dir: ${JSON.stringify(registryDir)}, mode: "purely-local", homeId: ${JSON.stringify(TEST_BOARD_HOME)} }, workspacesBaseDir: ${JSON.stringify(workspacesBaseDir)}, db: openDb(":memory:") });`,
       ],
       { timeout: 5000, encoding: "utf8" },
     );
@@ -1115,7 +1115,7 @@ describe("createWorkspace: checkout の位置に依存しない書き込み(ADR 
   // 動いている形)と clone モードの ADR 0067 probe を差し込む版で引き続き押さえる。
   it("clone モードの repo-access probe の最中に registry クローンのブランチが動いても、着地先は影響を受けない(/code-review TOCTOU 指摘)", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const } };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME } };
     const upstream = await makeUpstream();
     // 規約どおりの場所に前回の孤児を置き、実 clone をネットワークへ出さずに
     // probe の先まで通す(冪等リトライは clone モードの別テストが単独で押さえている)
@@ -1142,7 +1142,7 @@ describe("createWorkspace: checkout の位置に依存しない書き込み(ADR 
   it("registry クローンが registry-edit タスクのブランチに居ても、リモート main へエントリが着地する", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
     git(registryDir, "checkout", "-b", "task/registry-edit-1");
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const } };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME } };
     const path = await makeLocalOnlyCheckout();
 
     await createWorkspace({ mode: "register", name: "sandbox", path }, deps);
@@ -1156,7 +1156,7 @@ describe("createWorkspace: checkout の位置に依存しない書き込み(ADR 
   it("push が失敗すると致命 — リモートにもコミットが残らない", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
     rejectRegistryPushes(registryDir);
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const } };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME } };
     const path = await makeLocalOnlyCheckout();
 
     await expect(
@@ -1168,7 +1168,7 @@ describe("createWorkspace: checkout の位置に依存しない書き込み(ADR 
   it("入口の fetch が失敗すると致命 — コミットを一切積まない", async () => {
     const { registryDir } = await makeRemoteBackedRegistry();
     git(registryDir, "remote", "set-url", "origin", "/no/such/remote");
-    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const } };
+    const deps = { ...(await makeDeps(registryDir)), registry: { dir: registryDir, mode: "remote-backed" as const, homeId: TEST_BOARD_HOME } };
 
     await expect(
       createWorkspace({ mode: "register", name: "sandbox", path: "/tmp/sandbox" }, deps),
