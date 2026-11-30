@@ -178,6 +178,8 @@ export interface McpDeps {
   github?: GitHubClient;
   /** The board's GitHub identity (ADR 0093) for completion-time workspace refresh. */
   githubAuth?: GitHubAuth;
+  /** 盤面の家の識別子(ADR 0436 決定3): 後始末の解放が名前の場所へ運ぶ前に所属の印を照らす。 */
+  boardHomeId?: string;
   /** watchdog の `heldForContainment`(ADR 0099 決定3)。梯子の底で保留されている
    *  session の後始末は、遅れて届いた回収済み観測ではなく確認回答だけが進める。
    *  Absent → watchdog を持たない盤面(梯子そのものが無い)。 */
@@ -488,6 +490,7 @@ function teardownDeps(deps: McpDeps): TeardownDeps {
     slot: deps.slot,
     resolve: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace),
     githubAuth: deps.githubAuth,
+    boardHomeId: deps.boardHomeId,
     heldForContainment: deps.heldForContainment,
     pollNow: deps.pollNow,
   };

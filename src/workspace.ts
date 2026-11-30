@@ -25,7 +25,8 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
-import { BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
+import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
+import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { type Declaration, standingCommit } from "./declarations.js";
@@ -375,14 +376,14 @@ export class PickupGateError extends Error {
  *  読む面接室は記録されたものだけなので、面接室の一覧は記録分岐だけを通る。root 自身の面接室は最後に撃つ —— 未記録なら
  *  作る分岐の `mkdir -p` が走るので、読む場所が落ちた root は自分の面接室を作らずに止まる。一覧の組み立ても撃つのと同じ場所の失敗として、
  *  最初に落ちた場所で `PickupGateError` を投げる(根の記録と宣言の食い違いは素の `DeclaredRepoMismatchError`、ADR 0399 決定5)。 */
-export async function pickupGate(db: Db, workspace: WorkspaceConfig, task: Task, workspacesBaseDir: string, now: () => Date, fixedPoints?: BoardStatePath[], live?: () => boolean) {
+export async function pickupGate(db: Db, workspace: WorkspaceConfig, task: Task, workspacesBaseDir: string, now: () => Date, boardState?: BoardState, live?: () => boolean) {
   workspace = withRememberedRepoCheck(db, workspace, now);
   // ADR 0386 決定4: 面接室の項は解除の門・本文と同じ並び —— 受験者の (task, 面接室) の項だけは場所の項より先
   const room = (rootId: string) => ({
     ...roomPlace(db, rootId, workspacesBaseDir),
-    predicates: () => roomPredicatesInOrder(db, rootId, [task], workspacesBaseDir, fixedPoints),
+    predicates: () => roomPredicatesInOrder(db, rootId, [task], workspacesBaseDir, boardState),
   });
-  const real = { ...workspace, predicates: () => checkoutPickupPredicates(workspace, fixedPoints) };
+  const real = { ...workspace, predicates: () => checkoutPickupPredicates(workspace, boardState) };
   const reads = roomsReadBy(db, task).map((read) => room(read.name));
   const rootId = interviewRootIdOf(db, task);
   const places =
@@ -2079,7 +2080,7 @@ export async function openHumanContentWorkbench(
   base: string,
   caller: Answerer,
   now: () => Date,
-  board: { resolveRegistered: WorkspaceResolver | undefined; fixedPoints?: BoardStatePath[] },
+  board: { resolveRegistered: WorkspaceResolver | undefined; boardState?: BoardState },
 ): Promise<string> {
   const branch = protectedBranch(workspace);
   if (isRemoteBacked(withRememberedRepoCheck(db, workspace, now))) {
@@ -2087,6 +2088,8 @@ export async function openHumanContentWorkbench(
   }
   const at = CHECKOUT_LAYOUT.workbench.at(base, workspace, branch);
   if (!holdsBaseline(db, workspace.name)) await captureFirstBaseline(db, workspace, at, { ...board, now });
+  // ADR 0436 決定3・4: 最初の撮りの後も、作業台の `board/*` を名前の場所から引き直す前に印を照らす —— 食い違えば撮りの前と同じ text C1a で拒む
+  else await preparedOrRefused(db, workspace, "open a workbench", { now }, async () => assertWorkspaceBelongingMark(db, workspace, board.boardState?.homeId, now()));
   let question = openIntakeQuestionId(db, workspace.name);
   let opened: { path: string; owner: WorkbenchOwner };
   try {
@@ -2156,7 +2159,7 @@ async function captureFirstBaseline(
   db: Db,
   workspace: WorkspaceConfig,
   workbench: string,
-  board: { resolveRegistered: WorkspaceResolver | undefined; fixedPoints?: BoardStatePath[]; now: () => Date },
+  board: { resolveRegistered: WorkspaceResolver | undefined; boardState?: BoardState; now: () => Date },
 ): Promise<void> {
   refuseWhileHeld(db, workspace.name, "open a workbench");
   // ADR 0414 決定4: shallow の確かめは撮るより前 —— 拒んだ扉は基準の行を残さない
@@ -2164,7 +2167,7 @@ async function captureFirstBaseline(
   const { now } = board;
   const named = withRememberedRepoCheck(db, workspace, now);
   await preparedOrRefused(db, workspace, "open a workbench", { now }, async () => {
-    fireBeforeOpenPredicates(named, checkoutPickupPredicates(named, board.fixedPoints));
+    fireBeforeOpenPredicates(named, checkoutPickupPredicates(named, board.boardState));
     prepareRefBaseline(db, named, { resolveRegistered: board.resolveRegistered, now });
   });
 }
@@ -2199,7 +2202,8 @@ export async function quarantineWithRepoAccessGuidance(
   if (!live()) return undefined;
   const pickupCause = err instanceof PickupGateError ? err.cause : err;
   // ADR 0377 決定4: keep the fixed-point refusal when a workspace also has repo drift.
-  if (pickupCause instanceof BoardStateOverlapError) return quarantineWorkspace(db, workspace.name, err, now());
+  // ADR 0436 決定4: 別の家の印も、直すのは人間の付け替えで、token の問い合わせは結果を変えない
+  if (pickupCause instanceof BoardStateOverlapError || pickupCause instanceof BelongingMarkMismatchError) return quarantineWorkspace(db, workspace.name, err, now());
   // ADR 0378 決定3・6〜8: a different origin or declared repo is a local repair. A token probe cannot change the result.
   if (pickupCause instanceof RemoteRepositoryMismatchError || pickupCause instanceof WorkspaceRepoMismatchError) {
     return quarantineWorkspace(db, workspace.name, err, now());
@@ -2246,15 +2250,15 @@ async function preparedOrRefused(
   }
 }
 
-/** 人間担当の work の扉の準備の材料 —— pickup の準備と同じもの(読む場所は門が組む)に、門の固定点と修復案内の GitHub client。 */
-export type HumanWorkPreparation = Omit<PickupPreparation, "reads" | "live"> & { fixedPoints?: BoardStatePath[]; github?: GitHubClient };
+/** 人間担当の work の扉の準備の材料 —— pickup の準備と同じもの(読む場所は門が組む)に、門の固定点と家の識別子と修復案内の GitHub client。 */
+export type HumanWorkPreparation = Omit<PickupPreparation, "reads" | "live"> & { boardState?: BoardState; github?: GitHubClient };
 
 /** ADR 0374 決定2・6: `start_work` と、タスクブランチを持つ人間担当の work の完了の準備 —— その workspace の Quarantine の間は拒み、
  *  pickup と同じ門・fetch・基準の比較か最初の撮りを通す。落ちれば pickup と同じ Quarantine を立てて text C1a で拒む。 */
 export async function prepareHumanWork(db: Db, workspace: WorkspaceConfig, task: Task, verb: string, board: HumanWorkPreparation): Promise<void> {
   refuseWhileHeld(db, workspace.name, verb);
   await preparedOrRefused(db, workspace, verb, board, async () => {
-    const reads = await pickupGate(db, workspace, task, board.workspacesBaseDir, board.now, board.fixedPoints);
+    const reads = await pickupGate(db, workspace, task, board.workspacesBaseDir, board.now, board.boardState);
     await preparePickupPlace(db, workspace, task, { ...board, reads });
   });
 }
@@ -3447,7 +3451,7 @@ function prepareRefBaseline(db: Db, workspace: WorkspaceConfig, board: { resolve
 }
 
 /** ADR 0370 決定1: 着地が名前の場所の ref を読む前の比較 —— pickup と同じ比較器で全 ref を基準と比べ、動いていれば `RefsMovedError`。
- *  基準の行が無い名前は、pickup が開く前に掛ける項(固定点 `fixedPoints` との交差を含む)を撃ってから `prepareRefBaseline` で最初の
+ *  基準の行が無い名前は、pickup が開く前に掛ける項(固定点との交差と所属の印を含む)を撃ってから `prepareRefBaseline` で最初の
  *  撮りをする(ADR 0383 決定2 の Status 追記 / ADR 0399 決定7 —— 最初に触れる入口はどれも同じ項を通る。ADR 0373 決定13 の確認は
  *  `prepareRefBaseline` が掛ける)。項は同期で撃ち、撮るまで await を挟まない。落ちた項は `PickupGateError`(覚えた repo の食い違いは
  *  自分で Quarantine を立てる `WorkspaceRepoMismatchError` のまま、根の記録と宣言の食い違いは素の `DeclaredRepoMismatchError`)。
@@ -3455,9 +3459,11 @@ function prepareRefBaseline(db: Db, workspace: WorkspaceConfig, board: { resolve
 export function compareRefsBeforeLanding(
   db: Db,
   workspace: WorkspaceConfig,
-  board: { resolveRegistered: WorkspaceResolver | undefined; fixedPoints?: BoardStatePath[]; now: Date },
+  board: { resolveRegistered: WorkspaceResolver | undefined; boardState?: BoardState; now: Date },
 ): void {
   if (holdsBaseline(db, workspace.name)) {
+    // ADR 0436 決定3・4: 最初の撮りの後の着地も、名前の場所の git を読み書きする前に印を照らす(撮りの前は上の項が照らす)
+    assertWorkspaceBelongingMark(db, workspace, board.boardState?.homeId, board.now);
     compareAndFoldBaseline(db, workspace, "before landing read them");
     return;
   }
@@ -3466,7 +3472,7 @@ export function compareRefsBeforeLanding(
   const now = () => board.now;
   const named = withRememberedRepoCheck(db, workspace, now);
   try {
-    fireBeforeOpenPredicates(named, checkoutPickupPredicates(named, board.fixedPoints));
+    fireBeforeOpenPredicates(named, checkoutPickupPredicates(named, board.boardState));
   } catch (err) {
     // 覚えた repo の項は自分で Quarantine を立てる —— 着地へは今までどおり素の `WorkspaceRepoMismatchError` で返す
     throw err instanceof PickupGateError && err.cause instanceof WorkspaceRepoMismatchError ? err.cause : err;
@@ -3557,6 +3563,18 @@ function stopOnRememberedRepo(db: Db, name: string, reason: string, now: Date): 
   // Workspace Quarantine adds its own punctuation after the reason.
   quarantineWorkspace(db, name, reason.slice(0, -1), now);
   throw new WorkspaceRepoMismatchError(reason);
+}
+
+/** ADR 0436 決定3・4: 登録済みの workspace の扉が、最初の撮りの後に名前の場所の git を動かす前の印の照合。別の家の印なら、覚えた repo の
+ *  食い違い(`stopOnRememberedRepo`)と同じくその workspace の Quarantine を立てて投げる。`homeId` の無い盤面は照らさない。 */
+export function assertWorkspaceBelongingMark(db: Db, workspace: Pick<WorkspaceConfig, "name" | "path">, homeId: string | undefined, now: Date): void {
+  if (homeId === undefined) return;
+  try {
+    claimBelongingMark(workspace.path, homeId);
+  } catch (err) {
+    if (err instanceof BelongingMarkMismatchError) quarantineWorkspace(db, workspace.name, err, now);
+    throw err;
+  }
 }
 
 /** ADR 0378 決定6〜8: a disagreement is a workspace stop even when the caller ignores a failed network read. */
@@ -3769,14 +3787,14 @@ export async function pickupEntrance(
   resolve: (taskWorkspace: string | null) => WorkspaceConfig,
   workspacesBaseDir: string,
   now: () => Date,
-  fixedPoints?: BoardStatePath[],
+  boardState?: BoardState,
 ): Promise<PickupEntrance> {
   const guard = pickupRepoCheck(db, task, now, resolve);
   if (!guard) return { outcome: "not compared" };
   const place = resolveOrQuarantine(db, resolve, derivedWorkspace(db, task), now());
   if (!place) return { outcome: "stopped" };
   // ADR 0419 決定1 / #3922: the gate's places carry no comparison, so a Quarantine's repair guidance cannot turn into the task's stop
-  await pickupGate(db, withRememberedRepoCheck(db, place, now, resolve), task, workspacesBaseDir, now, fixedPoints);
+  await pickupGate(db, withRememberedRepoCheck(db, place, now, resolve), task, workspacesBaseDir, now, boardState);
   const entered = guard(place);
   const disagreement = declaredRepoDisagreement(db, task.id, { ...entered.checkRememberedRepo(entered), name: entered.name });
   if (disagreement === undefined) return { outcome: "compared", entered };
@@ -4545,9 +4563,11 @@ export function releaseWorkspace(
   tokenFailure?: unknown,
   /** ADR 0359 決定2・5: 完了の解放は門が掛かる範囲で記録を運び、読めない checkout を観測にする。 */
   completed = false,
+  /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所に運ぶ前に所属の印を照らす。Absent → 照らさない。 */
+  homeId?: string,
 ): void {
   assertTaskCheckout(workspace, task.id);
-  releaseTaskCheckout(db, workspace, task, now, mergeBack, githubAuth, tokenFailure, completed);
+  releaseTaskCheckout(db, workspace, task, now, mergeBack, githubAuth, tokenFailure, completed, homeId);
 }
 
 /** 完了なら帰り先へ merge back し、名前の場所を休止位置へ戻す。 */
@@ -4578,12 +4598,21 @@ function releaseTaskCheckout(
   githubAuth: GitHubAuth | undefined,
   tokenFailure: unknown,
   completed: boolean,
+  homeId: string | undefined,
 ): void {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
   const gated = completed && completionTreeGateApplies(task);
   // 決着より前に消す: 決着の失敗を覆わず、消せなければ何も書かずに投げて後始末の再実行が消し直す
   releaseReadCheckouts(db, task.id);
+  // ADR 0436 決定3・4: 名前の場所へ運ぶ(タスクブランチ・merge back)前に印を照らす —— 別の家の印なら運ばずにその workspace の Quarantine。
+  // 運ぶのは受理の後の積み残しの解放がやり直す(ADR 0369 決定6)
+  try {
+    if (homeId !== undefined) claimBelongingMark(namedPlace.path, homeId);
+  } catch (err) {
+    quarantineWorkspace(db, namedPlace.name, err, now);
+    return;
+  }
   const released = taskCheckoutWasReleased(db, task.id, checkout);
   if (!released) {
     try {

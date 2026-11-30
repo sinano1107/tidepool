@@ -64,7 +64,9 @@ export class BoardHomeMissingError extends Error {
   }
 }
 
-function readBoardHomeIdentifier(home: string): string {
+/** 家があり識別子が読めることを確かめ、識別子を返す。無ければ `BoardHomeMissingError` —— 盤面・`npm run token`・registry の初期化・
+ *  印のコマンドが、家を作らずに拒む1つの口。 */
+export function requireBoardHome(home: string): string {
   const at = resolve(home);
   let identifier: string;
   try {
@@ -80,11 +82,6 @@ function readBoardHomeIdentifier(home: string): string {
   return identifier;
 }
 
-/** 家があり識別子が読めることを確かめる。無ければ `BoardHomeMissingError` —— 盤面・`npm run token`・registry の初期化が、家を作らずに拒む1つの口。 */
-export function requireBoardHome(home: string): void {
-  readBoardHomeIdentifier(home);
-}
-
 /** 家を作るコマンドの本体(ADR 0436 決定5)。識別子を持つ家は作り直さず、その識別子を返す。 */
 export function createBoardHome(home: string): { identifier: string; created: boolean } {
   const at = resolve(home);
@@ -96,7 +93,7 @@ export function createBoardHome(home: string): { identifier: string; created: bo
     return { identifier, created: true };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    return { identifier: readBoardHomeIdentifier(at), created: false };
+    return { identifier: requireBoardHome(at), created: false };
   }
 }
 
@@ -125,6 +122,8 @@ function takeHomeLock(home: string): () => void {
 
 export interface OpenedBoardHome {
   places: BoardHomePlaces;
+  /** 家の識別子 —— 名前の場所の所属の印に照らす(ADR 0436 決定3)。 */
+  identifier: string;
   /** 盤面の唯一の接続。ADR 0436 の退けた形: `openDb` 自体は lock を掛けない —— db を排他で開くと、走っている盤面の db を
    *  外から読む運用(人間の `sqlite3`、テストの直接の接続)を塞ぐ。 */
   db: Db;
@@ -135,10 +134,10 @@ export interface OpenedBoardHome {
 /** 家を開く1つの口(ADR 0436 決定2・5): 家と識別子を確かめ、最初の書き込み(`openDb` の DDL と seed)より前に lock を取る。 */
 export function openBoardHome(home: string, dbOptions?: Parameters<typeof openDb>[1]): OpenedBoardHome {
   const places = boardHomePlaces(home);
-  requireBoardHome(places.home);
+  const identifier = requireBoardHome(places.home);
   const release = takeHomeLock(places.home);
   try {
-    return { places, db: openDb(places.dbPath, dbOptions), release };
+    return { places, identifier, db: openDb(places.dbPath, dbOptions), release };
   } catch (err) {
     release();
     throw err;

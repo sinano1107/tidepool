@@ -2643,7 +2643,7 @@ it("着地の比較: 行の無い名前の場所が盤面の固定点と重な�
   const { workspace, db, clock, github, work } = await doneRootWithBaseline("landing-compare-first-capture-fixed-point");
   dropWorkspaceState(db, workspace.name);
   announceAndFoldHeadRepo(db, workspace, workspace.head_repo);
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, boardState: overlappingFixedPoint(workspace) });
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, boardState: { fixedPoints: overlappingFixedPoint(workspace) } });
 
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "quarantined", error: expect.stringContaining(`workspace "${workspace.name}"`) });
 
@@ -2660,7 +2660,7 @@ it("基準の行が無い workspace のローカル着地の merge 回答は、�
   const main = git(workspace.path, "rev-parse", "main");
 
   await expect(
-    submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace, boardState: overlappingFixedPoint(workspace) }, question, ["merge"], undefined, () => clock.now(), "webui"),
+    submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace, boardState: { fixedPoints: overlappingFixedPoint(workspace) } }, question, ["merge"], undefined, () => clock.now(), "webui"),
   ).rejects.toThrow(`workspace "${workspace.name}"`);
 
   expect(holdsBaseline(db, workspace.name)).toBe(false);

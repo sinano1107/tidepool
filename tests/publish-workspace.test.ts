@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmod, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BelongingMarkMismatchError, claimBelongingMark, readBelongingMark } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
@@ -701,5 +702,31 @@ describe("publishWorkspace: 3つの拒否(ADR 0066 決定5 / issue #285)", () =>
     expect(git(checkout, "remote", "get-url", "origin")).toBe(
       "https://github.com/sinano1107/out-of-band.git",
     );
+  });
+});
+
+// ADR 0436 決定3・4: publish は名前の場所に書く(`remote add`・push の写し)前に印を照らす —— 登録済みなので食い違いはその workspace の Quarantine
+describe("publishWorkspace: 名前の場所の所属の印", () => {
+  it("別の家の印を持つ名前の場所の publish は、その workspace の Quarantine を立てて BelongingMarkMismatchError で拒み、origin も registry も変えない", async () => {
+    const { registryDir, deps, checkout } = await makeBoard();
+    const dest = await makeDestination();
+    claimBelongingMark(checkout, "another-board-home");
+    const before = git(registryDir, "rev-parse", "HEAD");
+
+    await expect(publishWorkspace({ name: "sandbox", repo: dest }, { ...deps, boardState: { homeId: "this-board-home" } })).rejects.toThrow(BelongingMarkMismatchError);
+
+    expect(quarantineQuestion(deps.db, "workspace", "sandbox")).toBeDefined();
+    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+    expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
+  });
+
+  it("ほかの理由で拒まれた publish は名前の場所に印を残さない", async () => {
+    const { deps, checkout } = await makeBoard();
+
+    await expect(
+      publishWorkspace({ name: "sandbox", repo: "https://x-access-token:ghp_secret@github.com/sinano1107/sandbox.git" }, { ...deps, boardState: { homeId: "this-board-home" } }),
+    ).rejects.toThrow(RepoCredentialError);
+
+    expect(readBelongingMark(checkout)).toBeUndefined();
   });
 });

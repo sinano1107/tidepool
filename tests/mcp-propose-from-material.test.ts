@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Cause } from "../src/cause.js";
 import { registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -31,10 +31,10 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 /** 起草は親の task の記録が今の宣言と一致する workspace にだけ書く(ADR 0435 決定1)—— 書けた結果の写像を言う盤面は、記録を書く pickup を
- *  通る本物の checkout `charts` を宣言する。checkout はこのファイルで1つ。 */
+ *  通る本物の checkout `charts` を宣言する。checkout は test ごとに作る —— 盤面ごとに家が違い、名前の場所には最初に使った家の印が付く(ADR 0436 決定3)。 */
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let charts: WorkspaceConfig;
-beforeAll(async () => {
+beforeEach(async () => {
   const root = await mkdtemp(join(tmpdir(), "tidepool-charts-"));
   const path = join(root, "charts");
   mkdirSync(path);

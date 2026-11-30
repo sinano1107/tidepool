@@ -194,6 +194,8 @@ export interface BoardComposition {
   interviewerName: string;
   /** ADR 0040 / issue #149: 盤面の固定点(状態パスの5点と、ADR 0377 決定3 の registry clone)。 */
   boardState: BoardStatePath[];
+  /** 盤面の家の識別子(ADR 0436 決定3): 登録の扉と pickup が名前の場所の所属の印に照らす。合成 root は家を開いた口から必ず渡す。 */
+  boardHomeId: string;
   /** ADR 0097 決定4 / issue #445: Moonshot Platform キーの置き場(mode 600 の
    *  状態ファイル、平文は盤面の env に載せない)。アダプタが spawn 時にだけ読む。 */
   moonshotApiKeyFile: string;
@@ -729,7 +731,7 @@ function workspaceAdmin(
     clock: board.clock,
     workspacesBaseDir: board.workspacesDir,
     githubAuth: board.githubAuth,
-    boardState: board.boardState,
+    boardState: { fixedPoints: board.boardState, homeId: board.boardHomeId },
   };
   return {
     create: (input) => createWorkspace(input, { ...deps, github }),
@@ -921,6 +923,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // するだけで、起動は拒まない)と、quarantine 解除の検証が撃ち直す先。
     // registryDir が無ければ workspace という概念自体が無いので列挙も無い。
     boardState: { paths: board.boardState, listWorkspaces: () => registeredWorkspaces(board, db) },
+    boardHomeId: board.boardHomeId,
     // ADR 0099 決定2/5: どの容器機構でこのホストの worker を封じるか。選ぶ場所が
     // 合成 root なのは、platform の判定が env の判定と同じ層だから。実測した機構が
     // 無い platform は fail-closed な機構を受け取り、boot 時の前提検査が pickup を

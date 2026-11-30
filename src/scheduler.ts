@@ -1,6 +1,6 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import { boardHalts } from "./board-halt.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState } from "./board-state.js";
 import { type CliAuthCheck, quarantineCliAuthForProvider, recordProbeBoardCall } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import { type CodexAppServerProbe, type CodexAppServerProbeResult, codexProbeStop, whyRowUnlisted } from "./codex-app-server.js";
@@ -401,9 +401,9 @@ export function startScheduler(deps: {
    *  身元を持たない宣言なので fetch は匿名で撃つ(ADR 0339 決定2)—— private な remote なら
    *  そこで失敗し、その workspace の quarantine が人間を呼ぶ。 */
   githubAuth?: GitHubAuth;
-  /** ADR 0377 決定4: 盤面の固定点(ADR 0040 の状態パスと registry clone)。pickup の述語が名前の場所との交差を拒む。
+  /** ADR 0377 決定4: 盤面の固定点(ADR 0040 の状態パスと registry clone)。pickup の述語が名前の場所との交差を拒み、家の識別子で所属の印を照らす(ADR 0436 決定3)。
    *  Absent → 守る固定点を持たない盤面(テスト盤面の既定形)。 */
-  boardState?: BoardStatePath[];
+  boardState?: BoardState;
   /** registry の agent 一覧(ADR 0410 決定4): routing の due 判定の直前に、agent の段の提案の agent が registry に在るかを照合する。Absent → registry の無い盤面。 */
   listAgents?: ListAgents;
   /** 振り返り Board call(帰責・起草・配分評価、ADR 0172): 発火は poll の sweep だけ。 */

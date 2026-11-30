@@ -20,6 +20,7 @@
     "init-registry": "tsx scripts/init-registry.ts",
     "token": "tsx scripts/token.ts",
     "create-home": "tsx scripts/create-home.ts",
+    "mark-belonging": "tsx scripts/mark-belonging.ts",
     "typecheck": "tsc --noEmit && tsc -p webui",
     "lint": "biome check --error-on-warnings",
     "lint:fix": "biome check --write",

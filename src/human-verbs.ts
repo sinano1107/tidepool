@@ -5,7 +5,7 @@ import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState } from "./board-state.js";
 import {
   type CliAuthCheck,
   type ModelProbe,
@@ -625,8 +625,8 @@ export interface SubmitAnswerDeps {
   /** 作業台の基点: local 着地の `merge` が conflict でその task の作業台をここに開き(ADR 0371 決定7 / ADR 0382 決定1)、次の `merge` が
    *  取り込む。Absent → `resolveWorkspacesBaseDir` 自身の既定。 */
   workspacesDir?: string;
-  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3): 着地の回答の最初の撮りが pickup と同じ開く前の項で交差を拒む(ADR 0399 決定7)。 */
-  boardState?: BoardStatePath[];
+  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3)と家の識別子(ADR 0436 決定3): 着地の回答が pickup と同じ開く前の項で交差と所属の印を見る(ADR 0399 決定7)。 */
+  boardState?: BoardState;
   /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する
    *  唯一の門。空の再観測は containment の検査の側にある。Absent → watchdog を
    *  持たない盤面(回収を待っている slot が存在しない)。 */
@@ -661,8 +661,8 @@ export interface QuarantineCheckDeps {
    *  着地待ちに数えられる)、印も着地中も読まない。 */
   landing?: Pick<Landing, "observeAutoMergeOutcomes" | "isMarked" | "landingRootIn">;
   /** 盤面の固定点(ADR 0040 の状態パスと ADR 0377 決定3 の registry clone)。workspace の受理が撃つ pickup の述語が名前の場所との
-   *  交差を拒む。Absent → 守る固定点を持たない盤面で、項は並ぶが何も拒まない。 */
-  boardState?: BoardStatePath[];
+   *  交差を拒み、所属の印を照らす(ADR 0436 決定3)。Absent → 守る固定点も家も持たない盤面で、項は並ぶが何も拒まない。 */
+  boardState?: BoardState;
   /** Whether an agent name is currently registered — one half of the agent
    *  check; absent → only "no unsettled tasks remain" can clear it. */
   agentRegistered?: (name: string) => boolean;
@@ -1298,7 +1298,7 @@ export interface HumanWorkDeps {
   /** 準備の失敗の Quarantine に添える repo アクセスの修復案内(ADR 0067 決定2)。Absent → 案内を訊かない。 */
   github?: GitHubClient;
   workspacesDir?: string;
-  boardState?: BoardStatePath[];
+  boardState?: BoardState;
   defaultAgentName?: string;
   auditorName?: string;
   interviewerName?: string;
@@ -1325,7 +1325,7 @@ function humanWorkPreparation(deps: HumanWorkDeps, now: () => Date): HumanWorkPr
     now,
     resolveRegistered: deps.resolveWorkspace,
     defaultWorkspaceName: deps.workspace?.name,
-    fixedPoints: deps.boardState,
+    boardState: deps.boardState,
   };
 }
 

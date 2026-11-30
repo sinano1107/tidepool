@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "vitest";
+import { BelongingMarkMismatchError } from "../src/belonging-mark.js";
 import { InvalidWorkspaceNameError } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "../src/repo-access.js";
@@ -112,6 +113,22 @@ it("盤面の状態パスと重なる登録(BoardStateOverlapError)は 400 で�
   // 盤面が壊れている(502)のでも未設定(503)のでもない
   expect(res.status).toBe(400);
   expect(res.json.error).toContain("board home (TIDEPOOL_HOME)");
+});
+
+// ADR 0436 決定3: 別の家の印は、人間が付け替えてから出し直せば通る —— 呼び出し側の場所の状態の問題
+it("別の家の印を持つ名前の場所の登録(BelongingMarkMismatchError)は 400 で理由を返す", async () => {
+  t = await bootTidepool({
+    workspaceAdmin: {
+      create: async () => {
+        throw new BelongingMarkMismatchError("/srv/lagoon", "another-board-home", "this-board-home");
+      },
+    },
+  });
+
+  const res = await api(t.baseUrl, "POST", "/api/workspaces", { mode: "register", name: "lagoon", path: "/srv/lagoon" });
+
+  expect(res.status).toBe(400);
+  expect(res.json.error).toContain("another-board-home");
 });
 
 it("削除の途中で残った行の上の登録(LeftoverWorkspaceStateError)は 400 で出口の文を返す(ADR 0401 決定5)", async () => {

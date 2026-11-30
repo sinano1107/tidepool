@@ -414,6 +414,8 @@ export function startWatchdog(deps: {
   /** ADR 0093: 完了済み session の後始末が確認回答で解放されるとき、merge-back の
    *  帰り先を決める fetch がここの token を要る。 */
   githubAuth?: GitHubAuth;
+  /** 盤面の家の識別子(ADR 0436 決定3): 後始末の解放が名前の場所へ運ぶ前に所属の印を照らす。 */
+  boardHomeId?: string;
   pollNow: () => void;
   /** Absent → receive exits and classify them, without time-based watchdog ticks. */
   config?: WatchdogConfig;
@@ -432,6 +434,7 @@ export function startWatchdog(deps: {
     slot,
     resolve,
     githubAuth: deps.githubAuth,
+    boardHomeId: deps.boardHomeId,
     // watchdog が撃つ後始末も、梯子の底で保留中の session を遅れた回収済み観測で解放しない(ADR 0099 決定3)
     heldForContainment,
     pollNow: deps.pollNow,

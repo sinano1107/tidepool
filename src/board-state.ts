@@ -11,6 +11,13 @@ export interface BoardStatePath {
   kind?: "registry-clone";
 }
 
+/** 名前の場所に撃つ盤面の側の材料: 固定点(ADR 0040)と、所属の印に照らす家の識別子(ADR 0436 決定3)。どちらも無い盤面がある ——
+ *  テスト盤面は固定点を持たない(workspaces の基点が家の中にある)。 */
+export interface BoardState {
+  fixedPoints?: BoardStatePath[];
+  homeId?: string;
+}
+
 /** 盤面プロセスが固定で持つ、保護対象の在り処(ADR 0040 / ADR 0436 決定1: 盤面の家1つ、読むだけの credential、走っている
  *  checkout、ADR 0377 決定3 の registry clone)。**workspace 毎に変わる保護対象は存在しない** — 検査は「盤面側の固定リスト ×
  *  workspace パス」の総当たりである。GitHub token は env 未設定なら落ち、「実行 checkout」は cwd と配信元が一致しなければ

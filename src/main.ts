@@ -151,6 +151,7 @@ const server = await startBoardOnHome(opened, async () => startServer(
     auditorName,
     interviewerName,
     boardState,
+    boardHomeId: opened.identifier,
     moonshotApiKeyFile,
     codexHome,
     codexExecutable,

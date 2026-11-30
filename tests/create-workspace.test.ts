@@ -5,6 +5,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parseDocument } from "yaml";
+import { BelongingMarkMismatchError, claimBelongingMark, readBelongingMark } from "../src/belonging-mark.js";
 import { openDb } from "../src/db.js";
 import { NoOwnGitDirError, ShallowRepositoryError } from "../src/pickup-predicates.js";
 import { InvalidWorkspaceNameError, loadRegistry } from "../src/registry.js";
@@ -1012,7 +1013,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     const boardDir = await tempDir("tidepool-board-");
     const deps = {
       ...(await makeDeps(registryDir)),
-      boardState: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }],
+      boardState: { fixedPoints: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }] },
     };
 
     await expect(
@@ -1028,7 +1029,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     const guarded = {
       ...deps,
       // 盤面の家の中に workspace を掘る形 — 逆包含も同じ交差
-      boardState: [{ label: "board home (TIDEPOOL_HOME)", path: deps.workspacesBaseDir }],
+      boardState: { fixedPoints: [{ label: "board home (TIDEPOOL_HOME)", path: deps.workspacesBaseDir }] },
     };
 
     await expect(
@@ -1043,7 +1044,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     const deps = await makeDeps(registryDir);
     const guarded = {
       ...deps,
-      boardState: [{ label: "the board's own checkout (process cwd)", path: deps.workspacesBaseDir }],
+      boardState: { fixedPoints: [{ label: "the board's own checkout (process cwd)", path: deps.workspacesBaseDir }] },
     };
 
     await expect(createWorkspace({ mode: "create", name: "lagoon" }, guarded)).rejects.toThrow(
@@ -1056,7 +1057,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
   it("register モード: registry clone を指す path は spec #3273 text E1 で拒否され、コミットを積まない", async () => {
     const registryDir = await makeMainRegistry();
     const before = git(registryDir, "rev-parse", "HEAD");
-    const deps = { ...(await makeDeps(registryDir)), boardState: registryFixedPoints(registryDir) };
+    const deps = { ...(await makeDeps(registryDir)), boardState: { fixedPoints: registryFixedPoints(registryDir) } };
 
     await expect(createWorkspace({ mode: "register", name: "registry", path: registryDir }, deps)).rejects.toThrow(
       registryCloneOverlap(registryDir, registryDir),
@@ -1073,10 +1074,35 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
 
     await createWorkspace({ mode: "register", name: "sandbox", path }, {
       ...deps,
-      boardState: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }],
+      boardState: { fixedPoints: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }] },
     });
 
     expect(loadRegistry(registryDir, "purely-local").workspaces.sandbox).toEqual({ path });
+  });
+});
+
+// ADR 0436 決定3・4: 登録の扉は印の無い名前の場所に自分の家の印を置き、別の家の印なら拒む(未登録なので Quarantine は立たない)
+describe("createWorkspace: 名前の場所の所属の印", () => {
+  it("印の無い名前の場所を登録すると、その場所に盤面の家の印が付く", async () => {
+    const registryDir = await makeMainRegistry();
+    const path = await makeLocalOnlyCheckout();
+
+    await createWorkspace({ mode: "register", name: "sandbox", path }, { ...(await makeDeps(registryDir)), boardState: { homeId: "this-board-home" } });
+
+    expect(readBelongingMark(path)).toBe("this-board-home");
+  });
+
+  it("別の家の印を持つ名前の場所の登録は BelongingMarkMismatchError で拒否され、コミットを積まず印も変えない", async () => {
+    const registryDir = await makeMainRegistry();
+    const before = git(registryDir, "rev-parse", "HEAD");
+    const path = await makeLocalOnlyCheckout();
+    claimBelongingMark(path, "another-board-home");
+
+    await expect(
+      createWorkspace({ mode: "register", name: "sandbox", path }, { ...(await makeDeps(registryDir)), boardState: { homeId: "this-board-home" } }),
+    ).rejects.toThrow(BelongingMarkMismatchError);
+    expect(git(registryDir, "rev-parse", "HEAD")).toBe(before);
+    expect(readBelongingMark(path)).toBe("another-board-home");
   });
 });
 

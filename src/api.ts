@@ -6,9 +6,10 @@ import {
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
+import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState } from "./board-state.js";
 import { ADVISOR_CEILINGS } from "./claude-model-alias.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
@@ -652,9 +653,9 @@ export interface ApiRouterDeps {
   taskExecutionCandidates: TaskExecutionCandidates;
   /** 作業台の基点 —— 回答の口(`submitAnswer`)へそのまま渡す。 */
   workspacesDir?: string;
-  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3): 人間担当の work の扉の準備が pickup と同じ門で交差を拒み、回答の口(`submitAnswer`)の
-   *  merge の回答の最初の撮りも同じ項で拒む(ADR 0399 決定7)。 */
-  boardState?: BoardStatePath[];
+  /** 盤面の固定点(ADR 0040 / ADR 0377 決定3)と家の識別子(ADR 0436 決定3): 人間担当の work の扉の準備が pickup と同じ門で交差と
+   *  所属の印を見て、回答の口(`submitAnswer`)の merge の回答の最初の撮りも同じ項で見る(ADR 0399 決定7)。 */
+  boardState?: BoardState;
   /** The public half of the board's VAPID keypair (issue #14) — the WebUI
    *  needs this to call `pushManager.subscribe`. Absent → push is not
    *  configured on this board at all. */
@@ -911,15 +912,17 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       // failed to land (ADR 0052 決定1: that means the edit never happened,
       // issue #57 の非致命は撤回)— is an external step failing, 502, and the
       // retry reuses whatever orphan it left behind (issue #57)
-      // 400 の3つ: 名前が使えない(#68)、指した checkout が盤面自身の状態パスと
-      // 重なる(ADR 0040 / issue #149)、register の対象が git リポジトリでない
-      // (ADR 0066 決定7)。どれも出し直せば通り得る呼び出し側の入力の問題であって、
+      // 400 は呼び出し側の入力か場所の状態の問題: 名前が使えない(#68)、指した checkout が盤面自身の状態パスと
+      // 重なる(ADR 0040 / issue #149)、別の家の印を持つ(ADR 0436 決定3)、register の対象が git リポジトリでない
+      // (ADR 0066 決定7)、など。どれも直して出し直せば通り得るのであって、
       // 盤面の故障(502)でも未設定(503)でもない
       // ADR 0067: repo アクセスの不足も同じ族 —— 盤面は壊れておらず、案内の一行を
       // 実行して出し直せば通る。message には既に3要素の案内が載っている
       if (
         err instanceof InvalidWorkspaceNameError ||
         err instanceof BoardStateOverlapError ||
+        // ADR 0436 決定3: 人間が印を付け替えてから出し直せば通る
+        err instanceof BelongingMarkMismatchError ||
         err instanceof RepoAccessMissingError ||
         // ADR 0406: 資格情報を外した URL で出し直せば通る
         err instanceof RepoCredentialError ||
@@ -986,9 +989,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         err instanceof InvalidReviewAllowedCommandError ||
         err instanceof InvalidAllowedDomainError ||
         err instanceof HeadRepoRejectedError ||
-        err instanceof WorkspaceRepoMismatchError
+        err instanceof WorkspaceRepoMismatchError ||
+        err instanceof BelongingMarkMismatchError
       ) {
-        // 400, not 409: no confirmation can buy malformed allowlist grammar
+        // 400, not 409: no confirmation can buy malformed allowlist grammar, a repo mismatch, or another home's belonging mark
         // (ADR 0061 根拠5 / ADR 0072 決定2), a head repo that fails its checks, or one edited outside the door (ADR 0395 決定2).
         sendJson(res.status(400), { error: err.message });
       } else if (err instanceof WorkspaceConfirmationRequiredError) {
@@ -1040,7 +1044,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         err instanceof CheckoutHasOriginError ||
         err instanceof ProtectedBranchMissingError ||
         err instanceof RepoAccessMissingError ||
-        err instanceof RepoCredentialError
+        err instanceof RepoCredentialError ||
+        err instanceof BelongingMarkMismatchError
       ) {
         sendJson(res.status(400), { error: err.message });
       } else if (err instanceof GitHubIdentityMissingError) {

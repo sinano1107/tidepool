@@ -20,6 +20,7 @@ export function composition(): BoardComposition {
     auditorName: "shako",
     interviewerName: "suzumedai",
     boardState: [],
+    boardHomeId: "test-board-home",
     moonshotApiKeyFile: "/nonexistent/moonshot-api-key",
     codexHome: "/nonexistent/codex-home",
     codexExecutable: "/nonexistent/bin/codex",

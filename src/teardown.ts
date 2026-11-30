@@ -32,6 +32,8 @@ export interface TeardownDeps {
    *  ADR 0363 決定1〜3 の Status 追記)。 */
   resolve: ((taskWorkspace: string | null) => WorkspaceConfig) | undefined;
   githubAuth?: GitHubAuth;
+  /** 盤面の家の識別子(ADR 0436 決定3): 解放が名前の場所へ運ぶ前に所属の印を照らす。Absent → 照らさない(家を通らないテスト盤面)。 */
+  boardHomeId?: string;
   /** **この session が梯子の底で保留されているか**(ADR 0099 決定3)。回収 timeout で
    *  Containment quarantine に落ちた session は、確認 question ただ1つを解放の門とする ——
    *  遅れて届いた回収済み観測が、その門を跨いで workspace と slot を解放してはならない。
@@ -398,6 +400,7 @@ async function teardown(
       deps.githubAuth,
       tokenFailure,
       step.completion,
+      deps.boardHomeId,
     );
   }
   // ADR 0112 決定3: 印を消す書き込みで投げて状態遷移だけ残ると、撃ち直しの `ready` が外れて解放せずに受理が通る
