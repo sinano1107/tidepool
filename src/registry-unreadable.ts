@@ -38,7 +38,7 @@ export function registryUnreadableOpen(db: Db): boolean {
   }
 }
 
-/** 盤面の registry の読み込み(YAML・schema・git)の失敗の1つの型。文は止まりを名指し、`reason` は読み込みの失敗そのもの。 */
+/** 盤面の registry の読み込み(YAML・schema・git・所属の印)の失敗の1つの型。文は止まりを名指し、`reason` は読み込みの失敗そのもの。 */
 export class RegistryUnreadableError extends Error {
   readonly reason: string;
   constructor(cause: unknown) {
