@@ -8,6 +8,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { listRoutingCells, listRoutingShadow, proposeRoutingChange, type RoutingObject, readRoutingSettings } from "../src/routing-review.js";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
+import { declared } from "./declared.js";
 import { answerQuestionViaWebui, attributedObjection, deckhandOnTier, divergedSession, episodeOfDecision, executionSetting, HUMAN_WEBUI, markPickedUp, objectedJudgment, QUIET_EXIT, rowSession, WORKER_SPAWNED } from "./harness.js";
 
 /** routing meta-review の材料の節(ADR 0180 追記 #1239)のドメイン層。spawn の prompt に入ることは両 adapter のテストが言う。 */
@@ -26,7 +27,7 @@ const AGENTS = [{ name: "deckhand" }];
 
 /** 主題 routing の材料の節(型を routing の部分に絞る)。 */
 function routingMaterialOf(db: Db, taskId: string, agents: readonly { name: string }[] = AGENTS) {
-  const material = buildMetaReviewMaterial(db, taskId, agents);
+  const material = buildMetaReviewMaterial(db, taskId, declared, agents);
   if (material?.subject !== "routing") throw new Error(`no routing material for ${taskId}`);
   return material;
 }
@@ -150,9 +151,9 @@ it("shadow の部分は窓 `前回 < event_watermark <= 今回`(行が乗る pic
   expect(parts.shadow.map((row) => row.task_id)).toEqual([inside, atUpTo]);
   expect(parts.shadow_rows).toBe(3);
   expect(parts.shadow_rows_multi_candidate).toBe(2);
-  const verbRows = listRoutingShadow(db, review, { diverged_only: true }).shadow;
+  const verbRows = listRoutingShadow(db, declared, review, { diverged_only: true }).shadow;
   expect(verbRows.map((row) => row.task_id)).toEqual([inside, atUpTo, later]);
-  expect(listRoutingShadow(db, review, { diverged_only: true, since_watermark: after }).shadow.map((row) => row.task_id)).toEqual([inside, atUpTo, later]);
+  expect(listRoutingShadow(db, declared, review, { diverged_only: true, since_watermark: after }).shadow.map((row) => row.task_id)).toEqual([inside, atUpTo, later]);
   for (const { outcome: _, ...row } of verbRows.slice(0, 2)) expect(section).toContain(JSON.stringify(row));
   expect(section).not.toContain('"outcome"');
   expect(section).toContain("3 shadow rows were written in this window, 2 of them with two or more candidates");
@@ -214,6 +215,7 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
       { op: "row", row: { provider: "anthropic", model, effort: "high" }, change: { tier: model === "claude-fable-5-1" ? "economy" : "frontier" }, evidence: [rowSession(db, { provider: "anthropic", model, effort: "high" }, at)], rationale: "r" },
       "auditor",
       at,
+      declared,
     ).question_id;
   const answer = (id: string, answers: string[], comment?: string, amendment?: { tier: "economy" }) => answerQuestionViaWebui(db, getTask(db, id)!, answers, at, { comment, amendment });
   const early = propose("claude-sonnet-5-5");
@@ -271,7 +273,7 @@ it("節を組んだ記録は主題 routing と、乖離した shadow 行の id�
   const annotation = allocate(task, spawned, "appropriate");
   applyExecutionSettingsChange(db, { setting: "priority", value: "cost" }, "webui", at);
   const rowEdit = applyExecutionSettingsChange(db, { setting: "row", row: { provider: "anthropic", tier: "economy", model: "claude-haiku-5-5", effort: "low", price_in: 1, price_out: 5 } }, "webui", at)!;
-  const question = proposeRoutingChange(db, previous, { op: "promote", evidence: [evidence], rationale: "r" }, "auditor", at).question_id;
+  const question = proposeRoutingChange(db, previous, { op: "promote", evidence: [evidence], rationale: "r" }, "auditor", at, declared).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "Not yet." });
   const review = register(db);
   const [first, second] = listEventsOfKinds(db, ["meta_review_registered"]).map((e) => e.payload.material_watermark);

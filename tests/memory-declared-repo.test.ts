@@ -1,6 +1,7 @@
 import { cp } from "node:fs/promises";
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
+import type { Declaration, Declarations } from "../src/declarations.js";
 import { appendEvent } from "../src/events.js";
 import {
   approveMemoryProposal,
@@ -8,8 +9,6 @@ import {
   buildMemoryInjection,
   createBehaviorCandidate,
   currentDeclarations,
-  type Declaration,
-  type Declarations,
   defineMemoryBranch,
   foldMemory,
   foldMemoryEntries,

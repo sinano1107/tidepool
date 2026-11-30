@@ -7,6 +7,7 @@ import { recordShadow, type TrackRecord } from "../src/learner.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { proposeRoutingChange } from "../src/routing-review.js";
 import { getTask, listBoard, listChildren, registerTask } from "../src/tasks.js";
+import { declared } from "./declared.js";
 import { divergedSession, executionSetting, HUMAN_WEBUI, markPickedUp, NO_RECORD, routingJudgmentRepairTask, WORKER_SPAWNED } from "./harness.js";
 
 /** 学習器の昇格 / 降格の提案の根拠(ADR 0181 追記 #2438)のドメイン層: 根拠の検査と、盤面が根拠の shadow 行から組む detail。MCP の
@@ -25,7 +26,7 @@ function board() {
   const review = listBoard(db).find((task) => task.meta_review_subject === "routing")!.id;
   // 昇格は承認の適用だけが書き、公開の扉は降格しか受けない(executionSettingsChangeSchema の learner_promoted)
   const promote = () => db.prepare("UPDATE execution_defaults SET learner_promoted = 1").run();
-  const propose = (op: "promote" | "demote", evidence?: number[]) => proposeRoutingChange(db, review, { op, evidence, rationale: "r" }, "auditor", at);
+  const propose = (op: "promote" | "demote", evidence?: number[]) => proposeRoutingChange(db, review, { op, evidence, rationale: "r" }, "auditor", at, declared);
   return { db, review, promote, propose };
 }
 
@@ -161,7 +162,7 @@ it("昇格後の降格の提案は、走った学習器のセルと推薦に回�
 it("routing repair の昇格の提案も同じ根拠の検査を通り、detail を同じく組む", () => {
   const db = openDb(":memory:");
   const repair = routingJudgmentRepairTask(db, at);
-  const propose = (evidence?: number[]) => proposeRoutingChange(db, repair.id, { op: "promote", evidence, rationale: "r" }, "auditor", at);
+  const propose = (evidence?: number[]) => proposeRoutingChange(db, repair.id, { op: "promote", evidence, rationale: "r" }, "auditor", at, declared);
   const afterPromotion = divergedSession(db, at, { learner: true });
 
   expect(() => propose()).toThrow(/op promote names at least one evidence/);

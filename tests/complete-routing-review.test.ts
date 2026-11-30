@@ -8,6 +8,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { completeRoutingReview, proposeRoutingChange } from "../src/routing-review.js";
 import { completeTask, escalateTask, getTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
+import { declared } from "./declared.js";
 import { DECKHAND_AGENT, deckhandOnTier, divergedSession, FULL_HANDOFF, HUMAN_WEBUI, injectRoutingMaterial, judgmentRows, OPUS_ROW, objectedJudgment, QUIET_EXIT, routedOpusSessions, WORKER_SPAWNED } from "./harness.js";
 
 /** routing meta-review は complete_routing_review で終わる(ADR 0278 決定1〜5・追記4・追記5 の routing、issue #2284)。 */
@@ -34,7 +35,7 @@ function cycle() {
 }
 
 const complete = (db: Db, review: Task, judgments: Parameters<typeof completeRoutingReview>[2]["judgments"]) =>
-  completeRoutingReview(db, getTask(db, review.id)!, { judgments }, "auditor", at, "worker", routingPrecedents(db, review.id), [DECKHAND_AGENT]);
+  completeRoutingReview(db, getTask(db, review.id)!, { judgments }, "auditor", at, "worker", routingPrecedents(db, review.id), declared, [DECKHAND_AGENT]);
 
 it("routing meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_routing_review を足す —— 帰り先の無い系譜(ADR 0301 決定3)", () => {
   const { db, review } = cycle();
@@ -90,31 +91,31 @@ it("窓で異議された前の判断の行が名指す行・agent・段は項�
 
 /** 提案の op ごとに、その提案が覆う対象(ADR 0278 決定5)。 */
 const proposals: Array<[op: string, covers: object, propose: (db: Db, review: Task, evidence: number[]) => unknown]> = [
-  ["row", { row: OPUS_ROW }, (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at)],
+  ["row", { row: OPUS_ROW }, (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared)],
   [
     "add_tier",
     { row: OPUS_ROW },
     (db, review, evidence) =>
-      proposeRoutingChange(db, review.id, { op: "add_tier", tier: "careful", description: "Careful work.", position: 2, row: OPUS_ROW, evidence, rationale: "r" }, "auditor", at),
+      proposeRoutingChange(db, review.id, { op: "add_tier", tier: "careful", description: "Careful work.", position: 2, row: OPUS_ROW, evidence, rationale: "r" }, "auditor", at, declared),
   ],
   [
     "agent_tier",
     { agent: "deckhand" },
-    (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "agent_tier", agent: "deckhand", to: "economy", evidence: [evidence[0]!], rationale: "r" }, "auditor", at, () => [DECKHAND_AGENT]),
+    (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "agent_tier", agent: "deckhand", to: "economy", evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared, () => [DECKHAND_AGENT]),
   ],
   [
     "tier_description",
     { tier: "standard" },
-    (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "tier_description", tier: "standard", description: "Work that needs care.", evidence: [evidence[1]!], rationale: "r" }, "auditor", at),
+    (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "tier_description", tier: "standard", description: "Work that needs care.", evidence: [evidence[1]!], rationale: "r" }, "auditor", at, declared),
   ],
-  ["promote", { learner: true }, (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "promote", evidence: [evidence[0]!], rationale: "r" }, "auditor", at)],
+  ["promote", { learner: true }, (db, review, evidence) => proposeRoutingChange(db, review.id, { op: "promote", evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared)],
   [
     "demote",
     { learner: true },
     (db, review) => {
       // 昇格は承認の適用だけが書き、公開の扉は降格しか受けない(executionSettingsChangeSchema の learner_promoted)
       db.prepare("UPDATE execution_defaults SET learner_promoted = 1").run();
-      return proposeRoutingChange(db, review.id, { op: "demote", evidence: [divergedSession(db, at, { learner: true })], rationale: "r" }, "auditor", at);
+      return proposeRoutingChange(db, review.id, { op: "demote", evidence: [divergedSession(db, at, { learner: true })], rationale: "r" }, "auditor", at, declared);
     },
   ],
   [
@@ -127,6 +128,7 @@ const proposals: Array<[op: string, covers: object, propose: (db: Db, review: Ta
         { op: "interview", hypothesis: "opus at effort max does the careful work", evidence: [evidence[0]!], tier: "standard", targets: [{ ...OPUS_ROW, effort: "max" }], workspace: "reef", rationale: "r" },
         "auditor",
         at,
+        declared,
       ),
   ],
 ];

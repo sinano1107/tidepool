@@ -46,7 +46,7 @@ function register(db: Db, subject: MetaReviewSubject, done = false): string {
 
 /** 主題 memory の材料の節(型を memory の部分に絞る)。 */
 function memoryMaterialOf(db: Db, taskId: string) {
-  const material = buildMetaReviewMaterial(db, taskId);
+  const material = buildMetaReviewMaterial(db, taskId, declared);
   if (material?.subject !== "memory") throw new Error(`no memory material for ${taskId}`);
   return material;
 }
@@ -81,8 +81,8 @@ it("材料の節は主題 memory の meta-review に memory の部分で組ま�
     expect(material.section).toContain(line);
   }
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI).id;
-  expect(buildMetaReviewMaterial(db, work)).toBeNull();
-  expect(buildMetaReviewMaterial(db, register(db, "routing"))?.subject).toBe("routing");
+  expect(buildMetaReviewMaterial(db, work, declared)).toBeNull();
+  expect(buildMetaReviewMaterial(db, register(db, "routing"), declared)?.subject).toBe("routing");
 });
 
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };

@@ -2,13 +2,12 @@ import { rmSync } from "node:fs";
 import { cp } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
+import type { Declaration, Declarations } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
 import {
   browseMemory,
   buildMemoryInjection,
   currentDeclarations,
-  type Declaration,
-  type Declarations,
   defineMemoryBranch,
   HUMAN_AUTHOR,
   humanEntryInput,

@@ -185,7 +185,7 @@ it("材料を組んでから記録するまでの間に人間が引退させた�
   register(db, "memory", true);
   const retired = knowledge(db, "notes");
   const review = register(db, "memory");
-  const material = buildMetaReviewMaterial(db, review.id);
+  const material = buildMetaReviewMaterial(db, review.id, declared);
   if (material?.subject !== "memory") throw new Error("no memory material");
   invalidateMemoryEntry(db, { entry_id: retired, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
   recordMetaReviewMaterial(db, review.id, "auditor", 42, material, at);

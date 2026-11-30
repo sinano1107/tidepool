@@ -28,6 +28,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
+import { type Declaration, standingCommit } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventOrigin, type IntakeEntry, type KeptValue, latestEventOfTask, type ReadCheckout, type ResourceStop, type TaskCheckoutWriteObservation } from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
@@ -3155,14 +3156,16 @@ function createTaskBranch(db: Db, workspace: WorkspaceConfig, task: Task, now: D
   } else if (hasTaskBranchInForce(db, task.id)) return;
   // ADR 0273 決定8: 面接室で切る task も列の実環境の名前を残す
   const name = task.workspace ?? workspace.name;
+  // 面接室で走る task(Interview の root と受験者)はここで記録しない: 受験者は面接室にしか届かず着地しないので記録しない(ADR 0399 決定3)、
+  // root は面接室でなく実環境の宣言で準備が記録する(ADR 0435 決定1)。記録の git は transaction の外で読む
+  const stamp = interviewRootIdOf(db, task) === undefined ? taskRecordStamp(workspace, name === workspace.name ? sha : undefined) : undefined;
   db.transaction(() => {
     if (filledFrom !== undefined) fillEmptyWorkspace(db, task.id, name);
     appendEvent(db, {
       taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
       payload: { kind: "task_branch_created", sha, workspace: name, ...(filledFrom !== undefined && { column_filled_from: filledFrom }) },
     });
-    // ADR 0399 決定3: 面接室の受験者は面接室にしか届かず着地しないので記録しない
-    if (interviewRootIdOf(db, task) === undefined) recordDeclaredRepo(db, task.id, workspace);
+    stamp?.(db, task.id);
   })();
 }
 
@@ -3295,6 +3298,9 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
     fix: (forkSource) => fixTaskAndUnstartedAncestors(db, workspace, task, board.defaultWorkspaceName, now, { forkSource }),
     realEnvironment,
   });
+  // ADR 0435 決定1: Interview の root の記録は面接室でなく実環境の宣言 —— root の行から学ぶ起草はその workspace の今の宣言と比べる。
+  // root は着地せず pickup の入口も比べない(ADR 0399 決定3)ので、この記録を読むのは起草だけ
+  if (realEnvironment) stampTaskRecord(db, task.id, realEnvironment);
 }
 
 type PickupPreparation = PickupPrep & {
@@ -3682,10 +3688,22 @@ export function withRememberedRepoCheck<T extends WorkspaceConfig>(
   };
 }
 
-/** ADR 0399 決定1: pickup records the declared repo where the task branch is made, after fetch reached the declaration.
- *  A lost branch's rebuild (ADR 0392) keeps the recorded value. */
-export function recordDeclaredRepo(db: Db, taskId: string, workspace: Pick<WorkspaceConfig, "path" | "repo">): void {
-  db.prepare("UPDATE tasks SET declared_repo = ? WHERE id = ? AND declared_repo IS NULL").run(JSON.stringify(recordedForm(workspace)), taskId);
+/** ADR 0399 決定1 / ADR 0435 決定2: the one writer of a task's record, built from the declaration the pickup reached: the declared repo, or
+ *  under a repo-less declaration the protected-branch commit the task stands on (standingCommit from its fork 元 `fork`; null when git cannot
+ *  answer, which matches nothing —— a pickup is never stopped for it). The git runs here, outside any transaction; the returned stamp only
+ *  writes, so a caller puts it in the transaction of the state change it records. Written once: a lost branch's rebuild (ADR 0392) keeps the
+ *  recorded value. */
+export function taskRecordStamp(declaration: Declaration, fork?: string): (db: Db, taskId: string) => void {
+  const repo = recordedForm(declaration);
+  const commit = repo === null ? (standingCommit(declaration, fork) ?? null) : null;
+  return (db, taskId) => {
+    db.prepare("UPDATE tasks SET declared_repo = ?, declared_commit = ? WHERE id = ? AND declared_repo IS NULL").run(JSON.stringify(repo), commit, taskId);
+  };
+}
+
+/** Stamps a task's record from `declaration` now (taskRecordStamp). */
+export function stampTaskRecord(db: Db, taskId: string, declaration: Declaration, fork?: string): void {
+  taskRecordStamp(declaration, fork)(db, taskId);
 }
 
 /** ADR 0399 決定1: the first landing write after publish replaces only a purely-local record (JSON null), once. */

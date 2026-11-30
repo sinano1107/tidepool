@@ -13,7 +13,7 @@ import { Slot } from "../src/slot.js";
 import { completeTask, countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, quarantineWorkspace, RefsMovedError, recordDeclaredRepo, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, decomposeTaskViaWorker, dropBoardBeforeFold, FULL_HANDOFF, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, settleReviews, WORKER_SPAWNED } from "./harness.js";
 import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
@@ -1497,7 +1497,7 @@ it.each([
   // The task itself already has a branch in force on repeat pickup.
   const main = git(b.ws.path, "rev-parse", "main");
   seedThroughBoard(b, child.id, main);
-  recordDeclaredRepo(b.db, child.id, b.ws);
+  stampTaskRecord(b.db, child.id, b.ws);
   const ref = (member: Task) => `refs/heads/task/${member.id}`;
   const moved = new Map<string, string>();
   afterTaskCopy(b, () => {

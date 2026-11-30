@@ -40,7 +40,7 @@
 			"plugins": ["./no-raw-res-json.grit"]
 		},
 		{
-			"includes": ["**", "!tests/**", "!src/registry-unreadable.ts"],
+			"includes": ["**", "!tests/**", "!src/registry-unreadable.ts", "!docs/experiments/benchmark/extract.ts"],
 			"plugins": ["./no-direct-registry-load.grit", "./no-direct-registry-load-alias.grit", "./no-direct-registry-load-member.grit"]
 		},
 		{

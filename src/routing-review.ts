@@ -1,5 +1,6 @@
 import { type AgentView, agentViewProviders } from "./agent-create.js";
 import type { Db } from "./db.js";
+import { type Declarations, NO_DECLARATIONS } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import { type EventOrigin, type EventPayload, type EventRow, getEvent, listEventsOfKinds } from "./events.js";
 import {
@@ -69,17 +70,19 @@ const since = (db: Db, readerTaskId: string, args: ReadWindow) => args.since_wat
 /** shadow 行を、その pickup が開いた session の outcome と結ぶ。session = 同じ task の、行の watermark より後で次の
  *  task_picked_up より前の最初の worker_spawned(次の pickup が無ければ上限無し、spawn に辿り着かなかった pickup は session 無し)。`diverged` は学習器の推薦と
  *  実際に走ったセルが違う行で、`diverged_only` でそれだけに絞る。 */
-export function listRoutingShadow(db: Db, readerTaskId: string, input: ReadWindow & { diverged_only?: boolean; next?: string }) {
+export function listRoutingShadow(db: Db, declarations: Declarations, readerTaskId: string, input: ReadWindow & { diverged_only?: boolean; next?: string }) {
   const read = readPosition<ReadWindow & { diverged_only?: boolean }>("list_routing_shadow", input);
   // 境目の鍵は learner_shadow の id —— 応答の行には載せないので、同じ位置の元の行から引く
-  const kept = shadowRows(db, { after: since(db, readerTaskId, read.args) }).filter((row) => !read.args.diverged_only || row.diverged);
+  const kept = shadowRows(db, loadEpisodes(db, declarations), { after: since(db, readerTaskId, read.args) }).filter((row) => !read.args.diverged_only || row.diverged);
   const shadow = kept.map(({ id: _, ...row }) => row);
   return packItems(read, "shadow", shadow, {}, { keyOf: (_, i) => kept[i]!.id }) as Packed<{ shadow: typeof shadow }>;
 }
 
 /** list_routing_shadow の行(ページ割り前、learner_shadow の id つき)。行の watermark W はその pickup の `task_picked_up` の id なので、
- *  窓は event と同じ `(after, upTo]`(ADR 0319 決定1)。session はこの窓で切らず、同じ task の次の pickup より前で探す(無ければ上限無し、ADR 0316 決定4 Status 追記)。 */
-function shadowRows(db: Db, { after, upTo = Number.MAX_SAFE_INTEGER }: MetaReviewWindow) {
+ *  窓は event と同じ `(after, upTo]`(ADR 0319 決定1)。session はこの窓で切らず、同じ task の次の pickup より前で探す(無ければ上限無し、ADR 0316 決定4 Status 追記)。
+ *  session の task の記録が workspace の今の宣言と食い違う行は載せない(ADR 0435 決定1)—— session の無い行は残る。`episodes` は1回の読みで
+ *  1度だけ組んだもの(loadEpisodes)。 */
+function shadowRows(db: Db, episodes: readonly RoutingEpisode[], { after, upTo = Number.MAX_SAFE_INTEGER }: MetaReviewWindow) {
   const rows = db
     .prepare(
       "SELECT id, task_id, cell_recommended, cell_actual, source, basis, record_recommended, record_actual, candidates, event_watermark, created_at FROM learner_shadow ORDER BY id",
@@ -97,7 +100,6 @@ function shadowRows(db: Db, { after, upTo = Number.MAX_SAFE_INTEGER }: MetaRevie
     event_watermark: number;
     created_at: string;
   }>;
-  const episodes = loadEpisodes(db);
   const pickups = listEventsOfKinds(db, ["task_picked_up"]);
   return rows.flatMap((row) => {
     if (!inWindow(row.event_watermark, { after, upTo })) return [];
@@ -107,6 +109,7 @@ function shadowRows(db: Db, { after, upTo = Number.MAX_SAFE_INTEGER }: MetaRevie
     const session = episodes.find(
       (e) => e.task_id === row.task_id && e.worker_spawned_event_id > row.event_watermark && e.worker_spawned_event_id < next,
     );
+    if (session && !session.in_sight) return [];
     const ran: { tier: Tier | null; tier_retired?: true } = session ? tierOf(db, session.tier_id) : { tier: null };
     return [
       {
@@ -160,16 +163,17 @@ export function sessionAxes(db: Db, e: RoutingEpisode): Array<readonly [label: S
 
 /** 配分評価の分布: 注釈を worker session の6軸(sessionAxes)× (allocation, cause) で数え、judge の model が worker のセルの model と
  *  同じだった件数を添える(ADR 0150 決定8 / ADR 0306 決定2)。段はどの出所の session にも付き、その session が走った段(ADR 0210 決定5)。 */
-export function listAllocations(db: Db, readerTaskId: string, input: ReadWindow & { next?: string }) {
+export function listAllocations(db: Db, declarations: Declarations, readerTaskId: string, input: ReadWindow & { next?: string }) {
   const read = readPosition<ReadWindow>("list_allocations", input);
-  const { groups, keys } = allocationRows(db, { after: since(db, readerTaskId, read.args) });
+  const { groups, keys } = allocationRows(db, loadEpisodes(db, declarations), { after: since(db, readerTaskId, read.args) });
   // 境目の鍵は数える単位そのもの(6軸・allocation・cause)
   return packItems(read, "allocations", groups, {}, { keyOf: (_, i) => keys[i]! }) as Packed<{ allocations: typeof groups }>;
 }
 
-/** list_allocations の行(ページ割り前)とその鍵と、数えた allocation_reviewed の event id。 */
-function allocationRows(db: Db, window: MetaReviewWindow) {
-  const episodes = new Map(loadEpisodes(db).map((e) => [e.worker_spawned_event_id, e]));
+/** list_allocations の行(ページ割り前)とその鍵と、数えた allocation_reviewed の event id。session の task の記録が workspace の今の宣言と
+ *  食い違う評価は数えない(ADR 0435 決定1)。 */
+function allocationRows(db: Db, sessions: readonly RoutingEpisode[], window: MetaReviewWindow) {
+  const episodes = new Map(sessions.map((e) => [e.worker_spawned_event_id, e]));
   const counted: number[] = [];
   const groups = new Map<
     string,
@@ -177,7 +181,7 @@ function allocationRows(db: Db, window: MetaReviewWindow) {
   >();
   for (const { id, payload: p } of listEventsOfKinds(db, ["allocation_reviewed"], window)) {
     const episode = episodes.get(p.worker_spawned_event_id);
-    if (!episode) continue;
+    if (!episode?.in_sight) continue;
     counted.push(id);
     const axes = sessionAxes(db, episode);
     const key = JSON.stringify([...axes.map(([, value]) => value), p.allocation, p.cause]);
@@ -207,7 +211,8 @@ function allocationRows(db: Db, window: MetaReviewWindow) {
  *  read_routing_settings が読むので含まない(ADR 0151 決定2)。 */
 export function listRoutingCells(db: Db, readerTaskId: string, input: ReadWindow & { next?: string }) {
   const read = readPosition<ReadWindow>("list_routing_cells", input);
-  const { cells, rows } = cellRows(db, { after: since(db, readerTaskId, read.args) });
+  // 初観測は盤面全体で見る(学習器の盤面の段と同じ)—— 記録の印は読まない
+  const { cells, rows } = cellRows(db, loadEpisodes(db, NO_DECLARATIONS), { after: since(db, readerTaskId, read.args) });
   // 人間の行の編集は数件なので封筒として最初の応答に全部載せ、続きはセルだけ。セルの境目の鍵はセルそのもの(cellJson)
   return packItems(read, "cells", cells, { rows }, { keyOf: (c) => cellJson(c.cell) }) as Packed<{ cells: typeof cells }, { rows: typeof rows }>;
 }
@@ -227,9 +232,9 @@ export function readRoutingSettings(db: Db, input: { next?: string }) {
  *  有無も段の生死も問わない —— Interview の対象は表に無いセルが前提(ADR 0199 決定5)で、消した段の種は `tier_retired` を添える
  *  (ADR 0319 決定4)。(セル, 段) の種は窓の上限までの最新(読み口は上限なしで全期間)。本番の session のまだ無い種のセルは
  *  advisor null・初観測 null で載る。 */
-function cellRows(db: Db, window: MetaReviewWindow) {
+function cellRows(db: Db, episodes: readonly RoutingEpisode[], window: MetaReviewWindow) {
   const firstSeen = new Map<string, { cell: Cell; first_observed_event_id: number | null }>();
-  for (const e of loadEpisodes(db)) {
+  for (const e of episodes) {
     if (e.interview || e.worker_exited_event_id === null || (window.upTo !== undefined && e.worker_exited_event_id > window.upTo)) continue;
     const key = cellJson(e.cell);
     const seen = firstSeen.get(key);
@@ -359,6 +364,7 @@ export function completeRoutingReview(
   now: Date,
   origin: EventOrigin,
   precedents: { decision_event_id: number }[],
+  declarations: Declarations,
   agents?: readonly RegistryAgent[],
 ): Task {
   // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
@@ -369,7 +375,7 @@ export function completeRoutingReview(
     itemName("tier_id" in item ? { tier: injectedTiers.get(item.tier_id) ?? tierNameOf(db, item.tier_id) } : item);
   const judged = new Set([...proposedObjects(db, review.id), ...actedSince(db, record.id, injectedTiers.keys())].map(key));
   // 項目は停止の行を読まない(ADR 0312 決定4)
-  const open = routingMaterial(db, metaReviewWindow(db, review.id), precedents, [], agents).parts.items.filter((item) => !judged.has(key(item)));
+  const open = routingMaterial(db, declarations, metaReviewWindow(db, review.id), precedents, [], agents).parts.items.filter((item) => !judged.has(key(item)));
   return completeMetaReview<RoutingJudgmentItem, RoutingJudgmentKey>(
     db,
     review,
@@ -427,14 +433,17 @@ function judgmentItems(
  *  outcome を除く(review が読むのは集計、ADR 0319 決定2)。異議つき判断と停止の帰責の行は memory.ts の行を呼び手が渡す(import の循環を避ける)。 */
 export function routingMaterial<P extends { decision_event_id: number }, S extends { attribution_event_id: number; row: object }>(
   db: Db,
+  declarations: Declarations,
   window: Required<MetaReviewWindow>,
   precedents: P[],
   stops: S[],
   agents?: readonly RegistryAgent[],
 ) {
-  const shadow = shadowRows(db, window);
-  const allocations = allocationRows(db, window);
-  const { cells, rows } = cellRows(db, window);
+  // episode と記録の比べ方は材料の1回の組みで1度だけ(ADR 0435 決定1 —— 保護ブランチの履歴は名前ごとに1度だけ読む)
+  const episodes = loadEpisodes(db, declarations);
+  const shadow = shadowRows(db, episodes, window);
+  const allocations = allocationRows(db, episodes, window);
+  const { cells, rows } = cellRows(db, episodes, window);
   const read = {
     settings: readExecutionSettings(db),
     shadow: shadow.filter((row) => row.diverged),
@@ -510,7 +519,7 @@ function tierStep(db: Db, agent: RegistryAgent): { from: Tier; below: Tier | und
 /** agent の段の提案の門と pin(issue #920 / spec #916 B・C / ADR 0410 決定2・4): 組み込みでない agent を、実際に走る段(既定ティア、無ければ
  *  盤面既定)のちょうど1段下へ。下げ先に agent の entry の行が無ければ下げた agent は skipped になるので断る。根拠はその agent の
  *  worker_spawned で、pin は走る段と、根拠が走った表の行の現在値。 */
-function agentTierProposal(db: Db, agents: readonly AgentView[], input: { agent?: string; to?: Tier; evidence?: number[] }): [AgentTierProposal, string[]] {
+function agentTierProposal(db: Db, episodes: readonly RoutingEpisode[], agents: readonly AgentView[], input: { agent?: string; to?: Tier; evidence?: number[] }): [AgentTierProposal, string[]] {
   const { agent: name, to, evidence } = input;
   if (name === undefined || whyBlank(name) || to === undefined || whyBlank(to) || !evidence?.length) throw new DomainError("op agent_tier names the agent, the target tier (to) and at least one evidence worker_spawned event id");
   const agent = agents.find((a) => a.name === name);
@@ -525,7 +534,7 @@ function agentTierProposal(db: Db, agents: readonly AgentView[], input: { agent?
   const { lines, cited } = sessionEvidence(
     db,
     evidence,
-    productionPopulation(db, { agent: name, "tier source": "agent", tier: agentGeneration(db, name, from) }),
+    productionPopulation(db, episodes, { agent: name, "tier source": "agent", tier: agentGeneration(db, name, from) }),
     `production sessions of ${name} whose tier came from its default tier, in the tier it now runs on, ${from}`,
   );
   const rows = new Map<string, AgentTierProposal["pin"]["rows"][number]>();
@@ -544,6 +553,7 @@ const neighbour = (tier: { id: TierId; description: string } | undefined) => (ti
  *  根拠は移す行の段の行の session。pin は行の全欄と、いまの一覧で位置の隣にいる段。 */
 function addTierProposal(
   db: Db,
+  episodes: readonly RoutingEpisode[],
   input: { tier?: string; description?: string; position?: number; row?: { provider: string; model: string; effort: string | null }; evidence?: number[] },
 ): [RoutingAddTierProposal, string[]] {
   const { tier: name, description, position, row: key, evidence } = input;
@@ -562,7 +572,7 @@ function addTierProposal(
   const { lines } = sessionEvidence(
     db,
     evidence,
-    productionPopulation(db, { tier: rowGeneration(db, table) }, [
+    productionPopulation(db, episodes, { tier: rowGeneration(db, table) }, [
       [(e) => table.some((r) => r.tier === row.tier && matchesRowKey(r, e.cell)), (e) => `ran on ${rowName(e.cell)}, which is not a row of tier ${row.tier}, the tier of ${rowName(row)}`],
     ]),
     `production sessions on the rows of tier ${row.tier} in that tier, over all time`,
@@ -580,7 +590,7 @@ function addTierProposal(
 
 /** 段の説明の提案の門と pin(ADR 0200 決定7): 生きている段の説明を1行の新しい文面へ。根拠は、床を task の申告が決めて
  *  (`source.tier` が task)この段で走った worker_spawned だけで、書き手が人間の task も数える。pin は説明のいまの文面。 */
-function tierDescriptionProposal(db: Db, input: { tier?: string; description?: string; evidence?: number[] }): [TierDescriptionProposal, string[]] {
+function tierDescriptionProposal(db: Db, episodes: readonly RoutingEpisode[], input: { tier?: string; description?: string; evidence?: number[] }): [TierDescriptionProposal, string[]] {
   const { tier, description, evidence } = input;
   if (tier === undefined || whyBlank(tier) || description === undefined || !evidence?.length) {
     throw new DomainError("op tier_description names the tier, its new description and at least one evidence worker_spawned event id");
@@ -594,7 +604,7 @@ function tierDescriptionProposal(db: Db, input: { tier?: string; description?: s
   const { lines } = sessionEvidence(
     db,
     evidence,
-    productionPopulation(db, { "tier source": "task", tier }, [generation]),
+    productionPopulation(db, episodes, { "tier source": "task", tier }, [generation]),
     `production sessions of tasks that requested tier ${tier} (tier source task), ` +
       (changed === undefined ? "over all time (its description never changed)" : `since its description last changed (event ${changed})`),
   );
@@ -628,6 +638,7 @@ export function interviewTitle(targets: readonly InterviewTarget[], tier: Tier):
  *  なる。実環境は登録済みで、根拠の episode のどれかの workspace(学習器が数える層と同じ値)。pin は根拠の行の全欄。 */
 function interviewProposal(
   db: Db,
+  episodes: readonly RoutingEpisode[],
   input: { hypothesis?: string; measured_work?: string; evidence?: number[]; tier?: Tier; targets?: InterviewTarget[]; workspace?: string },
   assertWorkspaceKnown?: (name: string) => void,
 ): [InterviewProposal, string[]] {
@@ -645,6 +656,7 @@ function interviewProposal(
     evidence,
     productionPopulation(
       db,
+      episodes,
       {},
       [[(e) => rowOf(e) !== undefined, (e) => `ran on ${rowName(e.cell)}, which is no longer in the execution-setting table`], rowGeneration(db, table)],
       (cited) => {
@@ -747,15 +759,21 @@ const offAxis: Record<keyof FixedAxes, (e: RoutingEpisode, actual: string, value
  *  などには配分評価も outcome も無い)で、受験者の session は本番でない。述語は `conditions`(値が1つでない軸と時間の世代 —— 先に見る)と
  *  `fixed` の軸ごとの一致で、組の鍵は6軸から `fixed` の軸を落とした残り(ADR 0306 決定4)。 */
 // shortcut: 条件と鍵が episode ごとに段・文面の書き手を引き直す(全 episode × クエリ)。提案が重くなったら段の名前 ↔ id と文面の書き手を1度だけ Map に引く
-function productionPopulation(db: Db, fixed: FixedAxes, conditions: readonly Condition<RoutingEpisode>[] = [], within?: Population<RoutingEpisode>["within"]): Population<RoutingEpisode> {
+function productionPopulation(db: Db, episodes: readonly RoutingEpisode[], fixed: FixedAxes, conditions: readonly Condition<RoutingEpisode>[] = [], within?: Population<RoutingEpisode>["within"]): Population<RoutingEpisode> {
   const axis = (e: RoutingEpisode, label: SessionAxis) => sessionAxes(db, e).find(([l]) => l === label)![1];
   const equals = (Object.entries(fixed) as Array<[keyof FixedAxes, string | Condition<RoutingEpisode>]>).map(([label, value]): Condition<RoutingEpisode> =>
     typeof value === "string" ? [(e) => axis(e, label) === value, (e) => offAxis[label](e, axis(e, label), value)] : value,
   );
   return {
-    sessions: loadEpisodes(db),
+    sessions: episodes,
     absent: (spawned) => `is a session of a task of type ${getTask(db, spawned.task_id!)?.type}; only a work-side task's session has an outcome and allocation reviews`,
-    conditions: [[(e) => !e.interview, () => "is not a worker_spawned event of a production work session: it is an Interview examinee's session"], ...conditions, ...equals],
+    conditions: [
+      [(e) => !e.interview, () => "is not a worker_spawned event of a production work session: it is an Interview examinee's session"],
+      // ADR 0435 決定1: 同じ名前で登録し直した別の repo の session は、今の workspace の証拠にならない
+      [(e) => e.in_sight, (e) => `ran under an earlier registration of workspace ${e.workspace}: its task's record does not match the workspace's current declaration; cite sessions of its current registration instead`],
+      ...conditions,
+      ...equals,
+    ],
     key: (e) => sessionAxes(db, e).filter(([label]) => !(label in fixed)),
     within,
   };
@@ -794,27 +812,27 @@ function sessionEvidence(db: Db, evidence: readonly number[], population: Popula
 }
 
 /** 学習器のフラグの世代(ADR 0307 決定2): フラグが最後に変わった event(無ければ全期間)と、shadow 行がそれ以降に書かれたかの条件。 */
-function learnerGeneration(db: Db): [change: number | undefined, Condition<{ id: number }>] {
+function learnerGeneration(db: Db, episodes: readonly RoutingEpisode[]): [change: number | undefined, Condition<{ id: number }>] {
   const change = listEventsOfKinds(db, ["execution_settings_changed"]).filter(({ payload: p }) => p.setting === "learner_promoted").at(-1)?.id;
-  const since = new Set(shadowRows(db, { after: change ?? 0 }).map((row) => row.id));
+  const since = new Set(shadowRows(db, episodes, { after: change ?? 0 }).map((row) => row.id));
   return [change, [(row) => since.has(row.id), () => `is the session of a shadow row from before the learner flag last changed (event ${change})`]];
 }
 
 /** 学習器の昇格 / 降格の根拠(ADR 0181 追記 #2438): 各 evidence は乖離した shadow 行の session の worker_spawned(行と session の結び方は
  *  list_routing_shadow と同じ shadowRows)で、昇格なら出所が学習器でない行、降格なら出所が学習器の行。 */
-function learnerEvidenceLines(db: Db, op: "promote" | "demote", evidence: number[]): string[] {
+function learnerEvidenceLines(db: Db, episodes: readonly RoutingEpisode[], op: "promote" | "demote", evidence: number[]): string[] {
   type Row = ReturnType<typeof shadowRows>[number];
   // 根拠の向き: 降格は学習器の選択が走った行(昇格後)、昇格はそれ以外(昇格前)
   const learnerRan = op === "demote";
   // セルは列でなく出所で呼ぶ —— 昇格後は列の意味が反転する(ADR 0150 決定3)
   const bySource = <T>(recommended: T, actual: T) => (learnerRan ? { learner: actual, table: recommended } : { learner: recommended, table: actual });
   const cell = (c: Cell) => `${rowName(c)}${c.advisor ? ` with advisor ${c.advisor}` : ""}`;
-  const rows = shadowRows(db, { after: 0 });
-  const [change, generation] = learnerGeneration(db);
+  const rows = shadowRows(db, episodes, { after: 0 });
+  const [change, generation] = learnerGeneration(db, episodes);
   // 引用も引用の外(ADR 0181 追記 決定3)もフラグの世代の同じ向きの行。根拠は meta-review が選ぶので、引用されない組も人間に見せる
   const { cited, outsideLine } = citeFromPopulation<Row>(db, evidence, {
     sessions: rows,
-    absent: () => "is not the session of any shadow row: only a work task's pickup writes one",
+    absent: () => "is not the session of any shadow row: only a work task's pickup writes one, and a session under an earlier registration of its workspace is left out",
     conditions: [
       [(row) => row.diverged, () => "is the session of a shadow row where the learner recommended the cell that ran"],
       [
@@ -879,6 +897,7 @@ export function proposeRoutingChange(
   },
   actorId: string,
   now: Date,
+  declarations: Declarations,
   agents?: () => readonly AgentView[],
   assertWorkspaceKnown?: (name: string) => void,
 ): { question_id: string } {
@@ -908,7 +927,7 @@ export function proposeRoutingChange(
   if (input.op === "agent_tier" && (input.tier !== undefined || input.description !== undefined)) throw new DomainError("op agent_tier takes no tier or description");
   if (input.op === "interview") {
     if (input.row !== undefined || input.change !== undefined || input.description !== undefined) throw new DomainError("op interview takes no row, change or description");
-    const [interview, evidenceLines] = interviewProposal(db, input, assertWorkspaceKnown);
+    const [interview, evidenceLines] = interviewProposal(db, loadEpisodes(db, declarations), input, assertWorkspaceKnown);
     proposal = interview;
     const { tier, targets, workspace, hypothesis, measured_work, pin } = proposalTierNames(db, interview) as InterviewProposal<Tier>;
     title = interviewTitle(targets, tier);
@@ -926,7 +945,7 @@ export function proposeRoutingChange(
       "Approve registers the Interview in your name, with your amendment of the hypothesis, the work to measure, the targets' efforts or the workspace if you give one; reject registers nothing.";
   } else if (input.op === "tier_description") {
     if (input.row !== undefined || input.change !== undefined) throw new DomainError("op tier_description takes no row and no change");
-    const [rewritten, evidenceLines] = tierDescriptionProposal(db, input);
+    const [rewritten, evidenceLines] = tierDescriptionProposal(db, loadEpisodes(db, declarations), input);
     proposal = rewritten;
     const tier = input.tier!;
     title = `Rewrite tier ${tier}'s description`;
@@ -937,7 +956,7 @@ export function proposeRoutingChange(
   } else if (input.op === "agent_tier") {
     if (input.row !== undefined || input.change !== undefined) throw new DomainError("op agent_tier takes no row and no change");
     if (!agents) throw new DomainError("this board has no registry, so its agent has no default tier to lower");
-    const [lowered, evidenceLines] = agentTierProposal(db, agents(), input);
+    const [lowered, evidenceLines] = agentTierProposal(db, loadEpisodes(db, declarations), agents(), input);
     proposal = lowered;
     const { agent, to, pin } = proposalTierNames(db, lowered) as AgentTierProposal<Tier>;
     title = `Lower agent ${agent}'s tier: ${pin.tier} -> ${to}`;
@@ -951,7 +970,7 @@ export function proposeRoutingChange(
       "with your amendment (any lower tier) if you give one; reject leaves the agent as it is.";
   } else if (input.op === "add_tier") {
     if (input.change !== undefined) throw new DomainError("op add_tier takes no change");
-    const [added, evidenceLines] = addTierProposal(db, input);
+    const [added, evidenceLines] = addTierProposal(db, loadEpisodes(db, declarations), input);
     proposal = added;
     const { tier, pin } = proposalTierNames(db, added) as RoutingAddTierProposal<Tier>;
     const place = [pin.below && `above ${pin.below.name}`, pin.above && `below ${pin.above.name}`].filter(Boolean).join(" and ") || "as the only tier";
@@ -982,7 +1001,7 @@ export function proposeRoutingChange(
     const { lines: evidenceLines } = sessionEvidence(
       db,
       evidence,
-      productionPopulation(db, { row: rowName(pin), tier: rowGeneration(db, table) }),
+      productionPopulation(db, loadEpisodes(db, declarations), { row: rowName(pin), tier: rowGeneration(db, table) }),
       `production sessions on ${rowName(pin)} in its current tier ${pin.tier}, over all time`,
     );
     proposal = { kind: "routing", op: "row", row, change: { ...rest, ...(tier !== undefined && { tier: tierIdOf(db, tier) }) }, evidence, pin: { ...pin, tier: tierIdOf(db, pin.tier) } };
@@ -999,7 +1018,7 @@ export function proposeRoutingChange(
     const promote = input.op === "promote";
     if (promote === promoted) throw new DomainError(`the learner is already ${promoted ? "promoted" : "not promoted"}; op ${input.op} only applies while it is ${promoted ? "not promoted" : "promoted"}`);
     if (!input.evidence?.length) throw new DomainError(`op ${input.op} names at least one evidence worker_spawned event id: a session of a diverged shadow row`);
-    const evidenceLines = learnerEvidenceLines(db, input.op, input.evidence);
+    const evidenceLines = learnerEvidenceLines(db, loadEpisodes(db, declarations), input.op, input.evidence);
     proposal = { kind: "routing", op: input.op, evidence: input.evidence, pin: { promoted } };
     title = promote ? "Promote the learner" : "Demote the learner";
     diff = [

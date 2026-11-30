@@ -8,6 +8,8 @@ import { proposeRoutingChange } from "../src/routing-review.js";
 import { fillEmptyWorkspace, getTask, listBoard, listChildren, registerTask } from "../src/tasks.js";
 import { readTiers, tierIdOf } from "../src/tier.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
+import { stampTaskRecord } from "../src/workspace.js";
+import { declared } from "./declared.js";
 import { DECKHAND_AGENT, deckhandOnTier, decomposedChild, examineeRootId, HUMAN_WEBUI, interviewExaminee, judgedRoutingReview, OPUS_ROW, routedOpusSessions, rowSession, WORKER_SPAWNED } from "./harness.js";
 
 /** routing の提案の根拠は op の対象が決める母集団の部分集合で、検査・組・引用の外は盤面が母集団から組む(ADR 0302、issue #2485)の
@@ -22,7 +24,7 @@ function board() {
   registerMetaReview(db, "routing", at);
   const review = listBoard(db).find((task) => task.meta_review_subject === "routing")!.id;
   const propose = (input: Omit<Parameters<typeof proposeRoutingChange>[2], "rationale">) =>
-    proposeRoutingChange(db, review, { rationale: "r", ...input }, "auditor", at, () => [DECKHAND_AGENT]);
+    proposeRoutingChange(db, review, { rationale: "r", ...input }, "auditor", at, declared, () => [DECKHAND_AGENT]);
   return { db, review, propose };
 }
 
@@ -38,6 +40,9 @@ function session(
 }
 
 function spawnOn(db: Db, taskId: string, { row = OPUS_ROW, tier = "standard", agent = "deckhand", source = "task" }: { row?: RowKey; tier?: string; agent?: string; source?: "task" | "agent" | "board" } = {}): number {
+  // pickup が記録する宣言の repo(ADR 0399 決定1)—— 提案の今の宣言は `declared`(ADR 0435 決定1)
+  const workspace = getTask(db, taskId)!.workspace;
+  if (workspace !== null) stampTaskRecord(db, taskId, declared(workspace));
   return appendEvent(db, {
     taskId,
     actorId: agent,
@@ -203,7 +208,7 @@ it("組み込みの agent への段の提案は、走る review / Interview の�
   const { db, review } = board();
   const evidence = session(db, { agent: "fugu", source: "agent" });
   expect(() =>
-    proposeRoutingChange(db, review, { op: "agent_tier", agent: "fugu", to: "economy", evidence: [evidence], rationale: "r" }, "auditor", at, () => [{ ...DECKHAND_AGENT, name: "fugu", builtin: true }]),
+    proposeRoutingChange(db, review, { op: "agent_tier", agent: "fugu", to: "economy", evidence: [evidence], rationale: "r" }, "auditor", at, declared, () => [{ ...DECKHAND_AGENT, name: "fugu", builtin: true }]),
   ).toThrow("agent fugu is built-in: the tier its reviews and Interviews run on is decided by the review tier and the Interview rules, not by an agent default tier");
 });
 
@@ -277,7 +282,7 @@ it("routing repair の行の提案も根拠を要し、同じ母集団の検査�
   commitTriage(db, at);
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!.id;
   const examinee = spawnOn(db, interviewExaminee(db, at).id);
-  const propose = (cited?: number[]) => proposeRoutingChange(db, repair, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: cited, rationale: "r" }, "auditor", at);
+  const propose = (cited?: number[]) => proposeRoutingChange(db, repair, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: cited, rationale: "r" }, "auditor", at, declared);
 
   expect(() => propose()).toThrow(/op row names .* at least one evidence worker_spawned event id/);
   expect(() => propose([examinee])).toThrow(`evidence ${examinee} is not a worker_spawned event of a production work session: it is an Interview examinee's session`);

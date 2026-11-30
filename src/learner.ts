@@ -1,6 +1,7 @@
 import type { Allocation } from "./allocation-review.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
+import { type Declarations, declaredSight, taskRecordOf } from "./declarations.js";
 import { type EventPayload, type EventRow, isWorkerEvent, listEventsOfKinds, objectionBundles, SESSION_WINDOW_KINDS, sessionWindow, stopJudgments, swapsMain } from "./events.js";
 import { type ExecutionSetting, matchesRowKey } from "./execution-setting.js";
 import type { Provider } from "./provider.js";
@@ -34,6 +35,8 @@ export interface LearnerEpisode {
   interview: boolean;
   tier_id: TierId;
   workspace: string | null;
+  /** task の記録が workspace の今の宣言と一致するか(ADR 0435 決定1)。workspace の無い task は比べず true。読んだときに初めて比べる。 */
+  in_sight: boolean;
   outcome: "accepted" | "rejected" | "excluded";
   cost_usd: number | null;
   duration_ms: number | null;
@@ -112,6 +115,8 @@ export interface Seed {
 }
 
 /** 推薦が数える観測(純関数、ADR 0210 決定2): 候補の段で走った本番の episode だけを、盤面の段と workspace の段に集計する。
+ *  workspace の段は task の記録がその workspace の今の宣言と一致する episode だけ(ADR 0435 決定1)—— 同じ名前で登録し直した別の repo の成績で
+ *  routing を決めない。盤面の段は名前を問わない。
  *  行を段の間で移すと移った先では未観測になり、戻せば元の観測がまた数えられる。受験者の episode は観測ではない —— 採点は
  *  事前分布の種になる(ADR 0273 決定7)。種も段をまたがない。種は盤面全体の層に必ず効き重みは1件分なので、workspace の層で
  *  もう1度数えることはない —— どの workspace の pickup にも同じ種が1つ効く。 */
@@ -124,7 +129,7 @@ export function observedInTier(
   const inTier = episodes.filter((e) => e.tier_id === tier && !e.interview);
   return {
     board: aggregateCells(inTier),
-    workspace: aggregateCells(inTier.filter((e) => e.workspace === workspace)),
+    workspace: aggregateCells(inTier.filter((e) => e.workspace === workspace && e.in_sight)),
     seeds: seeds.filter((s) => s.tier_id === tier),
   };
 }
@@ -213,9 +218,10 @@ export interface RoutingEpisode extends LearnerEpisode {
  *  session も含む —— Precedent の投影表は transcript を持つ session しか持たない
  *  ので、events を直に読む)。受理は task の派生なので task の**最後の** session に
  *  だけ付け、前の session は自分の窓の中の負の信号でしか数えない。異議の窓は
- *  Precedent と同じ規則(`sessionWindow`)。 */
+ *  Precedent と同じ規則(`sessionWindow`)。各 episode には task の記録が今の宣言(`declarations`)と一致するかの印(`in_sight`)が付く。 */
 // shortcut: pickup ごとに work 側の task の全 session を読み直す。表が大きくなったら集計を増分で持つ
-export function loadEpisodes(db: Db): RoutingEpisode[] {
+export function loadEpisodes(db: Db, declarations: Declarations): RoutingEpisode[] {
+  const { inSight } = declaredSight(declarations);
   const tasks = db
     .prepare(
       `SELECT id, workspace, ${acceptedSql("tasks.id")} AS accepted, interview_target_id IS NOT NULL AS interview
@@ -223,6 +229,13 @@ export function loadEpisodes(db: Db): RoutingEpisode[] {
         WHERE ${workSideTypeSql("tasks")} AND EXISTS (SELECT 1 FROM events WHERE task_id = tasks.id AND kind = 'worker_spawned')`,
     )
     .all() as Array<Pick<Task, "id" | "workspace"> & { accepted: number; interview: number }>;
+  // 記録は task ごとに、印が読まれたときに1度だけ比べる —— 行は落とさず印を付け、読み手ごとに絞る(ADR 0435 決定1)。workspace の段は選んだ
+  // workspace の episode しか読まないので、比べる口(保護ブランチの履歴の読み)もその名前の分しか組まれない
+  const sight = new Map<string, boolean>();
+  const inSightOf = (task: Pick<Task, "id" | "workspace">) => {
+    if (!sight.has(task.id)) sight.set(task.id, inSight(taskRecordOf(db, task.id, task.workspace)));
+    return sight.get(task.id)!;
+  };
   // work 側の task だけに絞る(spawn を持つ work 側の task —— session の窓も配分の評価も spawn のタスクの event しか見ない)
   const workIds = new Set<string | null>(tasks.map((t) => t.id));
   const events = listEventsOfKinds(db, [...SESSION_WINDOW_KINDS, "allocation_reviewed"]).filter((e) => workIds.has(e.task_id));
@@ -263,6 +276,9 @@ export function loadEpisodes(db: Db): RoutingEpisode[] {
       interview: task.interview === 1,
       tier_id: spawned.payload.tier_id,
       workspace: task.workspace,
+      get in_sight() {
+        return inSightOf(task);
+      },
       // 受験者には完了時レビューが無いので受理されない —— 採点は観測ではなく種(loadSeeds、ADR 0273 決定7)
       outcome: episodeOutcome({
         accepted: task.accepted === 1 && !hasNextSpawn,

@@ -12,7 +12,8 @@ import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeInterview, completeTask, getTask, listBoard, listChildren, logDecision, pickupTask, registerTask } from "../src/tasks.js";
 import { type Tier, tierIdOf } from "../src/tier.js";
-import { recordTaskCheckoutTip, releaseWorkspace, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { bundledObjection, executionSetting, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, settleReview, tempDirSync, WORKER_SPAWNED } from "./harness.js";
 
@@ -26,6 +27,7 @@ function episode(overrides: Partial<LearnerEpisode> = {}): LearnerEpisode {
     interview: false,
     tier_id: 1,
     workspace: "tidepool",
+    in_sight: true,
     outcome: "accepted",
     cost_usd: null,
     duration_ms: null,
@@ -368,7 +370,7 @@ function finish(b: ScheduledBoard, taskId: string) {
 }
 
 const shadowRows = (b: Board) =>
-  listRoutingShadow(b.db, "", { since_watermark: 0 }).shadow.map(({ task_id, recommended, actual, source, basis, candidates }) => ({ task_id, recommended, actual, source, basis, candidates }));
+  listRoutingShadow(b.db, declared, "", { since_watermark: 0 }).shadow.map(({ task_id, recommended, actual, source, basis, candidates }) => ({ task_id, recommended, actual, source, basis, candidates }));
 
 it("work task の pickup ごとに shadow 行が1件記録され、selector の選択は変わらない —— review task では学習器を参照せず行も無い", async () => {
   const b = scheduledBoard({ candidates: () => [opus, sol] });
@@ -400,7 +402,7 @@ it("scheduler が書く shadow 行は、その pickup の task_picked_up の eve
 
   const [pickedUp] = listEventsOfKinds(b.db, ["task_picked_up"]).filter((e) => e.task_id === work.id);
   expect(listEventsOfKinds(b.db, ["meta_review_settings_changed"]).map((e) => e.id)).toEqual([pickedUp!.id + 1]);
-  const since = (watermark: number) => listRoutingShadow(b.db, "", { since_watermark: watermark }).shadow.map((row) => row.task_id);
+  const since = (watermark: number) => listRoutingShadow(b.db, declared, "", { since_watermark: watermark }).shadow.map((row) => row.task_id);
   expect([since(pickedUp!.id - 1), since(pickedUp!.id)]).toEqual([[work.id], []]);
 });
 
@@ -460,7 +462,7 @@ it("workspace 未指定の未着手タスクの実績は、既定 workspace の�
   const later = queueWork(b, "later");
   await b.clock.advance(HOUR);
 
-  const row = listRoutingShadow(b.db, "", { since_watermark: 0 }).shadow.find((r) => r.task_id === later.id);
+  const row = listRoutingShadow(b.db, declared, "", { since_watermark: 0 }).shadow.find((r) => r.task_id === later.id);
   expect(row?.actual_record).toEqual({ board: { accepted: 1, rejected: 0 }, workspace: { accepted: 1, rejected: 0 }, seed: null });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
@@ -610,16 +612,18 @@ it.each(REPAIR_TYPES)("%s の pickup も work と同じく shadow 行を1件残�
 });
 
 it("列が空の修理子の段の中の選択は、最も近い固定済みの祖先の workspace の観測を数える(ADR 0372 決定1)", async () => {
-  const b = scheduledBoard({ candidates: () => [opus, sol] });
+  const b = scheduledBoard({ candidates: () => [opus, sol], workspace: await makeWorkspace("reef") });
   const parent = pickupTask(b.db, registerTask(b.db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c", workspace: "reef" }, b.clock.now(), ...HUMAN_WEBUI), WORKER, b.clock.now())!;
+  // pickup が書く記録(ADR 0399 決定1)—— 学習器の workspace 段は記録が今の宣言と一致する session だけを数える(ADR 0435 決定1)
+  stampTaskRecord(b.db, parent.id, b.workspace!);
   recordSpawn(b, parent.id, { ...cellOf(opus), tier_id: opus.tier_id });
   accept(b, parent.id);
   const repair = registerTask(b.db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: parent.id }, b.clock.now(), ...HUMAN_WEBUI);
   await b.clock.advance(HOUR);
 
-  const [row] = listRoutingShadow(b.db, "", { since_watermark: 0 }).shadow.filter((r) => r.task_id === repair.id);
+  const [row] = listRoutingShadow(b.db, declared, "", { since_watermark: 0 }).shadow.filter((r) => r.task_id === repair.id);
   expect(row?.recommended_record.workspace).toEqual({ accepted: 1, rejected: 0 });
-});
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each(REPAIR_TYPES)("昇格中の %s は work と同じく学習器の選択で走り出所は learner、shadow 行を1件残す(ADR 0272 決定4 の追記 / ADR 0279 決定4)", async (type) => {
   const b = scheduledBoard({ openaiUsage: healthyOpenai, candidates: () => [opus, sol] });
@@ -667,7 +671,7 @@ it("別タスクの entry への帰責は、id 窓が重なっても開いたま
   const later = spawnedWork(b, "b");
   attribute(b, later.task.id, logDecision(b.db, later.task, "took the shortcut", WORKER, b.clock.now(), "worker"), "capability");
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   const outcomeOf = (spawnedId: number) => episodes.find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
   expect(episodes).toHaveLength(2);
   expect(outcomeOf(later.spawnedId)).toBe("rejected");
@@ -682,7 +686,7 @@ it("session の窓の中に盤面の行への帰責があっても、worker の 
   attribute(b, task.id, notice, "capability");
   accept(b, task.id);
 
-  expect(loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe("accepted");
+  expect(loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe("accepted");
 });
 
 it("受理された work task の episode は、後から別の work task が spawn しても accepted のまま —— 次の spawn はタスクの照合で決まる(loadEpisodes)", () => {
@@ -691,7 +695,7 @@ it("受理された work task の episode は、後から別の work task が sp
   accept(b, a.task.id);
   spawnedWork(b, "b");
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   expect(episodes.find((e) => e.worker_spawned_event_id === a.spawnedId)?.outcome).toBe("accepted");
 });
 
@@ -704,7 +708,7 @@ it("行の拒否で落ちた session は、そのタスクが別の行で受理�
   const rerunId = recordSpawn(b, task.id);
   accept(b, task.id);
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   const outcomeOf = (spawnedId: number) => episodes.find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
   expect({ refused: outcomeOf(refusedId), rerun: outcomeOf(rerunId) }).toEqual({ refused: "excluded", rerun: "accepted" });
 });
@@ -718,7 +722,7 @@ it("資源の署名で todo へ戻った0ターンの session は、そのタス
   const rerunId = recordSpawn(b, task.id);
   accept(b, task.id);
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   const outcomeOf = (spawnedId: number) => episodes.find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
   expect({ stopped: outcomeOf(stoppedId), rerun: outcomeOf(rerunId) }).toEqual({ stopped: "excluded", rerun: "accepted" });
 });
@@ -730,7 +734,7 @@ it("process を持たなかった session は、そのタスクが次の session
   const rerunId = recordSpawn(b, task.id);
   accept(b, task.id);
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   const outcomeOf = (spawnedId: number) => episodes.find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
   expect({ neverRan: outcomeOf(neverRanId), rerun: outcomeOf(rerunId) }).toEqual({ neverRan: "excluded", rerun: "accepted" });
 });
@@ -740,7 +744,7 @@ it.each(REPAIR_TYPES)("spawn を持つ %s は episode になり、完了して�
   const repair = pickupTask(b.db, queueMemoryRepair(b, type), WORKER, b.clock.now())!;
   const spawnedId = recordSpawn(b, repair.id);
   complete(b, repair.id);
-  const outcome = () => loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
+  const outcome = () => loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
   expect(outcome()).toBe("excluded");
 
   attribute(b, repair.id, logDecision(b.db, getTask(b.db, repair.id)!, "took the shortcut", WORKER, b.clock.now(), "worker"), "capability");
@@ -763,7 +767,7 @@ it("人間が止めた session は停止の帰責が capability なら rejected�
   const capability = stoppedSession("a", "capability");
   const preference = stoppedSession("b", "preference");
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   const outcomeOf = (spawnedId: number) => episodes.find((e) => e.worker_spawned_event_id === spawnedId)?.outcome;
   expect({ capability: outcomeOf(capability), preference: outcomeOf(preference) }).toEqual({ capability: "rejected", preference: "accepted" });
 });
@@ -775,7 +779,7 @@ it("spawn を持つ review task は episode にならない —— 判定者は�
   const review = listChildren(b.db, task.id).find((r) => r.type === "review")!;
   recordSpawn(b, pickupTask(b.db, review, DEFAULT_AUDITOR_NAME, b.clock.now())!.id);
 
-  expect(loadEpisodes(b.db).map((e) => e.task_id)).toEqual([task.id]);
+  expect(loadEpisodes(b.db, declared).map((e) => e.task_id)).toEqual([task.id]);
 });
 
 // ── 差し替え(issue #1523 / ADR 0215 決定4)────────────────────────────
@@ -797,7 +801,7 @@ it("消費の報告が無く main が替わった session は capability の帰�
       model_swaps: [{ from: "claude-fable-5-1", to: "claude-opus-4-8", scope: "session", category: "cyber" }], refusals: [], advisor: null },
   });
 
-  expect(loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe("excluded");
+  expect(loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe("excluded");
 });
 
 it.each([
@@ -818,7 +822,7 @@ it.each([
   });
   accept(b, task.id);
 
-  const episodes = loadEpisodes(b.db);
+  const episodes = loadEpisodes(b.db, declared);
   expect(episodes.find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe(outcome);
 });
 
@@ -835,7 +839,7 @@ it.each([
   });
   accept(b, task.id);
 
-  expect(loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe(outcome);
+  expect(loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.outcome).toBe(outcome);
 });
 
 it.each([
@@ -847,7 +851,7 @@ it.each([
   const at = new Date(b.clock.now().getTime() + HOUR);
   appendEvent(b.db, { taskId: task.id, actorId: WORKER, origin: "board", at, payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawnedId, output_closed: false, usage: null, ...(exit_observed === undefined ? {} : { exit_observed }) } });
 
-  expect(loadEpisodes(b.db).find((e) => e.worker_spawned_event_id === spawnedId)?.duration_ms).toBe(duration);
+  expect(loadEpisodes(b.db, declared).find((e) => e.worker_spawned_event_id === spawnedId)?.duration_ms).toBe(duration);
 });
 
 // ── 種(issue #2194 / ADR 0273 決定7)──────────────────────────────────

@@ -216,7 +216,7 @@ it("書き込みの記録は tool 結果の event id で Episode の memory_writ
     memory_entries_read: [read],
   };
   expect(listPrecedents(db, { taskId: reviewId, agent: "auditor" }, { since_watermark: 0 }, at).precedents).toEqual([expect.objectContaining(objected)]);
-  expect(buildMetaReviewMaterial(db, reviewId)!.parts).toMatchObject({ precedents: [objected] });
+  expect(buildMetaReviewMaterial(db, reviewId, declared)!.parts).toMatchObject({ precedents: [objected] });
 });
 
 it("meta-review の畳みへの異議は、次の meta-review の材料の異議つき判断と list_precedents に載る —— meta-review 自身の産物は店の変更から外れても、異議された書き込みは届く", async () => {
@@ -236,6 +236,6 @@ it("meta-review の畳みへの異議は、次の meta-review の材料の異議
   const next = listBoard(db).find((t) => t.meta_review_subject === "memory" && t.id !== first.id)!;
 
   const objected = { task_id: first.id, decision_event_id: fold.event_id, objections: ["those two were different"] };
-  expect(buildMetaReviewMaterial(db, next.id)!.parts).toMatchObject({ precedents: [objected] });
+  expect(buildMetaReviewMaterial(db, next.id, declared)!.parts).toMatchObject({ precedents: [objected] });
   expect(listPrecedents(db, { taskId: next.id, agent: "auditor" }, {}, at).precedents).toEqual([expect.objectContaining(objected)]);
 });

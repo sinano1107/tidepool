@@ -904,7 +904,7 @@ describe("ClaudeCodeWorker", () => {
 
     for (const subject of ["memory", "routing"] as const) {
       const review = await spawn(subject);
-      const { section } = buildMetaReviewMaterial(db, review.task.id)!;
+      const { section } = buildMetaReviewMaterial(db, review.task.id, declared)!;
       expect(review.systemPrompt.endsWith(`\n\n${section}`)).toBe(true);
       const events = listEvents(db, review.task.id);
       const spawned = events.findIndex((e) => e.kind === "worker_spawned");
@@ -934,7 +934,7 @@ describe("ClaudeCodeWorker", () => {
 
     const args = calls.at(-1)!.args;
     const guidance = buildMemoryInjection(db, task, declared("work"), "deckhand");
-    const { section } = buildMetaReviewMaterial(db, task.id)!;
+    const { section } = buildMetaReviewMaterial(db, task.id, declared)!;
     expect(systemText(args).endsWith(`\n\n${guidance.section}\n\n${section}`)).toBe(true);
     expect(listEvents(db, task.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({
       entries: [{ id: entry_id, version: entry_id }],

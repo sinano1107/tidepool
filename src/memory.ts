@@ -4,11 +4,11 @@ import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Cause } from "./cause.js";
 import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, MEMORY_PREPROCESS_VERSION } from "./db.js";
+import { type Declaration, type Declarations, type DeclaredSight, declaredSight, type Recorded, standingCommit } from "./declarations.js";
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
-import { gitWithoutHistoryOverrides, resolvedCommit } from "./git.js";
-import { recordedForm, recordMatcher } from "./github-auth.js";
+import { recordedForm } from "./github-auth.js";
 import { landingAnnotation, settledByObservation } from "./landing.js";
 import {
   attributionParts,
@@ -32,10 +32,11 @@ import {
   repairJudgments,
   rowSubjectSql,
 } from "./meta-review.js";
-import { exactProtectedBranchRef, protectedBranch } from "./pickup-predicates.js";
+import { protectedBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { displayedEntries, entriesReadBefore, entriesSeenBefore, episodesOfMarkers, mergedPr } from "./precedent.js";
 import { roomRcaChoice } from "./quarantine.js";
+import type { Registry } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
@@ -43,7 +44,7 @@ import { type RegistryAgent, routingMaterial } from "./routing-review.js";
 import { approvalAnnotation, derivedWorkspace, getTask, type HandoffDoc, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, type QuestionProposal, questionBlocking, questionCancelDiscards, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
-import { buildWorkspaceResolver, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
+import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** 無効化の理由コード(spec #586 A)。自由記述は持たない。置換と path の付け替えは後継 id
  *  必須、cause.ts の語彙の3つ(間違っていた / 陳腐化)と、人間が提案 question を reject した `rejected`(issue #620)。 */
@@ -81,12 +82,6 @@ export interface MemoryEntryFields {
   declared_commit: string | null;
 }
 
-/** ADR 0435 決定1: a workspace's declaration as a record is compared with it. */
-export type Declaration = Pick<WorkspaceConfig, "name" | "path" | "repo" | "branch">;
-/** The board's current declaration of each workspace name —— undefined for a name the registry does not have. Every write and
- *  every gate reads its records against these. */
-export type Declarations = (name: string) => Declaration | undefined;
-
 /** The board's current declarations (ADR 0435 決定1) behind its workspace resolver —— the registry's; a registry-less board's one
  *  workspace, handed to every name; none on a board with neither. The answer is for the name asked, and each name is resolved once
  *  (a resolve reads the registry): build one per operation. */
@@ -102,6 +97,12 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
   };
 }
 
+/** The current declarations of a loaded `registry` (ADR 0435 決定1), each name resolved where the board places its checkouts —— for a reader
+ *  that holds the registry itself (a worker's spawn, the benchmark's extractor) rather than the board's resolver. */
+export function registryDeclarations(registry: Registry, workspacesDir: string): Declarations {
+  return currentDeclarations({ resolveWorkspace: (name) => resolveExecutionWorkspace(registry, name ?? "", name, workspacesDir) });
+}
+
 /** A declaration's fields only —— a spawn's workspace may carry the board's recheck hooks (ADR 0378 決定7 / ADR 0399 決定3), which raise
  *  Quarantine and which a memory read must not fire. */
 const declarationOf = ({ name, path, repo, branch }: Declaration): Declaration => ({ name, path, repo, branch });
@@ -112,28 +113,6 @@ const declaredOnly = (declaration: Declaration | null): Declarations => {
   return (name) => (own?.name === name ? own : undefined);
 };
 
-type Recorded = Pick<EntryRow, "scope" | "declared_repo" | "declared_commit">;
-
-/** 記録を今の宣言で見る2つの述語(ADR 0435 決定1、GLOSSARY.md「視界」)。盤面全体の行は比べず、比べる口は名前ごとに1度だけ組む。
- *  - inSight(読み手の視界): workspace の行は、記録がその名前の今の宣言と一致するときだけ —— 記録の無い行・宣言の無い名前の行・git が
- *    答えられない行(保護ブランチが引けない、履歴が読めない)は入らない。
- *  - counted(書き込みの門・移動元・置き換えの対象が数える行): 視界の行、git が答えられない行(門は閉じる側)、今の宣言の無い名前の行 ——
- *    比べる宣言が無いので名前の線のまま(ADR 0173 決定2 の孤立の出口)。登録のある名前で記録が食い違うと分かった行だけが外れる。 */
-function declaredSight(declarations: Declarations) {
-  const matchers = new Map<string, ReturnType<typeof recordMatcher> | null>();
-  const answer = ({ scope, declared_repo, declared_commit }: Recorded, undeclared: boolean) => {
-    if (scope === null) return true;
-    if (!matchers.has(scope)) {
-      const declaration = declarations(scope);
-      matchers.set(scope, declaration ? recordMatcher(declaration, exactProtectedBranchRef(declaration)) : null);
-    }
-    const matcher = matchers.get(scope);
-    return matcher ? matcher({ repo: declared_repo, commit: declared_commit }) : undeclared;
-  };
-  return { inSight: (row: Recorded) => answer(row, false) === true, counted: (row: Recorded) => answer(row, true) !== false };
-}
-
-type DeclaredSight = ReturnType<typeof declaredSight>;
 type RecordField = Exclude<keyof Recorded, "scope">;
 
 /** 置かれるエントリの記録 —— 記録を決める口はここだけ(ADR 0435 決定1・2)。盤面全体は持たない。`kept` は同じ scope に留まって
@@ -149,31 +128,17 @@ function stampedRecord(db: Db, declarations: Declarations, scope: string | null,
   return { declared_repo, declared_commit: declaration && declared_repo === null ? writtenAt(db, declaration, writer) : null };
 }
 
-/** ADR 0435 決定2: the protected-branch commit a write under a repo-less `declaration` stands on —— for a writer whose task branch was cut
- *  in this workspace, where its lineage left the protected branch: the fork 元 may be an ancestor task's tip (ADR 0053), so the
- *  merge-base with the protected branch rather than the fork 元 itself. Otherwise the protected branch's tip —— also when the checkout
- *  does not hold the fork 元 (an Interview root's branch is cut in its room under the workspace's name, ADR 0273 決定8). A protected
- *  branch that does not resolve refuses the write; a fork 元 with no history left on the protected branch records no commit, which
- *  matches nothing. */
+/** ADR 0435 決定2: a write under a repo-less `declaration` records the commit it stands on (standingCommit) —— from the fork 元 of the
+ *  writer's task branch when that branch was cut in this workspace. A protected branch that does not resolve refuses the write. */
 function writtenAt(db: Db, declaration: Declaration, writer: string | undefined): string | null {
-  let tip: string | undefined;
-  try {
-    tip = resolvedCommit(declaration, exactProtectedBranchRef(declaration), gitWithoutHistoryOverrides);
-  } catch {
-    tip = undefined;
-  }
-  if (tip === undefined) {
+  const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
+  const commit = standingCommit(declaration, fork?.workspace === declaration.name ? fork.sha : undefined);
+  if (commit === undefined) {
     throw new DomainError(
       `workspace ${declaration.name}'s protected branch ${protectedBranch(declaration)} does not resolve to a commit in ${declaration.path}, so a memory entry written there could not be matched to its checkout: fix the checkout or the workspace's branch, then write again`,
     );
   }
-  const fork = writer === undefined ? undefined : latestEventOfTask(db, writer, "task_branch_created")?.payload;
-  if (fork?.workspace !== declaration.name) return tip;
-  try {
-    return resolvedCommit(declaration, fork.sha, gitWithoutHistoryOverrides) === undefined ? tip : gitWithoutHistoryOverrides(declaration.path, "merge-base", fork.sha, tip);
-  } catch {
-    return null;
-  }
+  return commit;
 }
 
 /** The target of a supersede is in the writer's sight (ADR 0435 決定1): a record another registration of its workspace wrote is not replaced
@@ -2940,14 +2905,14 @@ function stopRows(db: Db, window: Required<MetaReviewWindow>, subject: MetaRevie
 }
 
 /** meta-review の材料の節(ADR 0180 決定2・追記 #1239、provider 非依存): 読み手の窓 `(前回, 今回]` の材料を、主題ごとの部分に
- *  それぞれの読み口と同じ行で組む。上限は置かない。meta-review でなければ null。`agents` は registry の agent 一覧(routing の agent の項目を
- *  agent_tier が届くものに絞る)。 */
-export function buildMetaReviewMaterial(db: Db, taskId: string, agents?: readonly RegistryAgent[]) {
+ *  それぞれの読み口と同じ行で組む。上限は置かない。meta-review でなければ null。`declarations` は盤面の今の宣言(routing の材料は記録が
+ *  食い違う session を載せない、ADR 0435 決定1)。`agents` は registry の agent 一覧(routing の agent の項目を agent_tier が届くものに絞る)。 */
+export function buildMetaReviewMaterial(db: Db, taskId: string, declarations: Declarations, agents?: readonly RegistryAgent[]) {
   const subject = metaReviewSubjectOf(db, taskId); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
   if (subject === null) return null;
   return db.transaction(() => {
     const window = metaReviewWindow(db, taskId);
-    const material = subject === "routing" ? routingMaterial(db, window, precedentRows(db, window, "routing"), stopRows(db, window, "routing"), agents) : memoryMaterial(db, window, readerHidden(db, taskId));
+    const material = subject === "routing" ? routingMaterial(db, declarations, window, precedentRows(db, window, "routing"), stopRows(db, window, "routing"), agents) : memoryMaterial(db, window, readerHidden(db, taskId));
     return { ...material, previous_watermark: window.after, material_watermark: window.upTo, tokens: countTokens(material.section) };
   })();
 }

@@ -1,22 +1,38 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
 import type { Cause } from "../src/cause.js";
 import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
 import { type Db, openDb } from "../src/db.js";
+import type { Declaration } from "../src/declarations.js";
+import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
+import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { announceBlockingRoot } from "../src/landing.js";
 import { buildMemoryInjection, defineMemoryBranch, humanEntryInput, listMemoryEntries, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
-import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeTask, listChildren, logDecision, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
+import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
+import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
-import { commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
+import { closeTriageSessionOnly, commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
+import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
-import { BOARD_CALL_USAGE, definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, healthyUsageText, noRetrospectiveCalls, recordPrompt, usagePanelText } from "./fakes.js";
+import {
+  BOARD_CALL_USAGE,
+  definitionPart,
+  FakeAllocationClient,
+  FakeAttributionClient,
+  FakeBehaviorDraftClient,
+  FakeContainerRuntime,
+  fakeContainers,
+  healthyUsageText,
+  noRetrospectiveCalls,
+  recordPrompt,
+  usagePanelText,
+} from "./fakes.js";
 import {
   api,
   bootTidepool,
@@ -26,6 +42,7 @@ import {
   completeByKindViaMcp,
   completeIntegrationReviews,
   completeViaMcp,
+  decomposedChild,
   FULL_HANDOFF,
   followedRows,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -41,13 +58,13 @@ import {
   nextPoll,
   object,
   objectedForDraft,
+  pickedInterviewRoot,
   propose,
   QUIET_EXIT,
   questions,
   RCA_ROOT_CAUSE,
   rcaFindings,
   registerWork,
-  rememberedNote,
   runNow,
   settleRcaByWorker,
   settleReview,
@@ -601,36 +618,7 @@ it.each([
   GIT_FIXTURE_TEST_TIMEOUT,
 );
 
-it.each([
-  ["英語の view があれば、その view で引いた", { view: "Fetch the attic ladder" }, true],
-  ["view が無ければ、原語で引いた", { reason: "throttled" }, false],
-] as const)("起草に渡す注入節は、task の最新の注入の記録から%s節(翻訳は撃たない —— ADR 0175 決定6)", async (_, query, hit) => {
-  const s = await objectedForDraft("naming", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  const ladder = rememberedNote(t, "Attic ladder");
-  recordMemoryInjection(t.db, s.task.id, t.worker.id, 0, buildMemoryInjection(t.db, s.task, declared("charts"), t.worker.id, query), t.clock.now());
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
 
-  await commit(t, s.task.id, "naming");
-
-  expect(s.behaviorDraftClient.calls[0]!.input.index!.includes(`- #${ladder} Attic ladder`)).toBe(hit);
-});
-
-it("盤面設定 judgement_tier を standard にすると、帰責の判定も Behavior candidate の起草も anthropic × standard の行で撃たれる(issue #914)", async () => {
-  const s = await objectedForDraft("tiered-draft", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "judgement_tier", value: "standard" })).status).toBe(200);
-  s.behaviorDraftClient.scriptDraft(s.entry.id, { path: "testing/fixtures", title: "Keep fixtures", text: "Always keep the fixtures.", addressee: "all" });
-
-  await commit(t, s.task.id, "tiered-draft");
-
-  expect(s.attributionClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
-  ]);
-  expect(s.behaviorDraftClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
-  ]);
-});
 
 it("選んだティアの anthropic 行が無ければ、帰責も起草も client を呼ばず帰責の event も書かず、commit から例外は出ない(issue #914)", async () => {
   // preference を scriptJudgment しても、行が無ければ帰責自身の Board call が撃てず判断が無いので
@@ -650,45 +638,6 @@ it("選んだティアの anthropic 行が無ければ、帰責も起草も clie
   expect(await memoryEntries(t)).toEqual([]);
 });
 
-it.each([
-  ["preference", null],
-  ["capability", "worker"],
-  ["task_ambiguity", "planner"],
-  ["missing_information", "planner"],
-] as const)(
-  "第2回で %s に確定すると RCA の findings を入力に Board call が起草し、宛先は cause から導出される(Board call の addressee は preference だけが読む)",
-  async (cause, addressee) => {
-    const s = await objectedForDraft("second", { registrant: "planner" });
-    t = s.t;
-    const { self, auditor } = await commit(t, s.task.id, "second");
-    expect(s.behaviorDraftClient.calls).toEqual([]);
-    s.attributionClient.scriptJudgment(s.entry.id, { cause, evidence: "the RCA decided it" });
-    s.behaviorDraftClient.scriptDraft(s.entry.id, { path: "testing/fixtures", title: "Keep fixtures", text: "Always keep the fixtures.", addressee: "all" });
-      const repair = (await children(t, s.task.id)).find((x: any) => x.title === "repair: second");
-    await lineUpSelfRca(t, self.id, auditor.id);
-    await completeViaMcp(t, repair.id);
-
-    await settleRca(t, self.id, "the criteria named the fixtures", "fixtures were required");
-    await settleRcaByWorker(t, auditor.id);
-    await nextPoll(t);
-
-    const second = (await attributions(t, s.task.id)).find((e: any) => e.payload.round === "after_rca");
-    expect((await memoryEntries(t)).filter((e: any) => e.kind === "behavior")).toEqual([
-      expect.objectContaining({
-        scope: "charts",
-        addressee: addressee === "worker" ? t.worker.id : addressee,
-        source: { kind: "event", ref: second.id },
-        author: { activity: "board", name: "tidepool" },
-      }),
-    ]);
-    expect(s.behaviorDraftClient.calls.map((c) => c.input)).toEqual([
-      expect.objectContaining({
-        entry_id: s.entry.id,
-        rca_findings: [finding("auditor", noAct(s.entry.id), RCA_OUTCOME), finding("self", noAct(s.entry.id, "the criteria named the fixtures"), "completion report: fixtures were required")],
-      }),
-    ]);
-  },
-);
 
 it.each(["requirement_change", "environment"] as const)(
   "第2回で %s に確定した場合は起草しない",
@@ -799,38 +748,6 @@ it("着地の根への告知は worker が走行中でも流し読みに spawn �
   expect(client.calls).toEqual([]);
 });
 
-it("commit が促す poll の起草の Board call が失敗すると memory_draft_failed を残し、初回の帰責の event と commit の応答はそのまま", async () => {
-  const s = await objectedForDraft("flaky draft", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-
-  const { res } = await commit(t, s.task.id, "flaky draft");
-
-  expect(res.json.outcome).toBe("closed_now");
-  expect((await attributions(t, s.task.id)).map((e: any) => [e.actor_id, e.origin, e.payload])).toEqual([
-    [
-      "tidepool",
-      "board",
-      {
-        kind: "objection_attributed",
-        entry_id: s.entry.id,
-        objection_event_ids: [expect.any(Number)],
-        cause: "preference",
-        evidence: "taste",
-        wrong_memory_entries: null,
-        round: "initial",
-      },
-    ],
-  ]);
-  expect((await draftsFailed(t, s.task.id)).map((e: any) => [e.actor_id, e.origin, e.payload])).toEqual([
-    [
-      "tidepool",
-      "board",
-      { kind: "memory_draft_failed", log_entry_id: s.entry.id, round: "initial", attribution_event_id: expect.any(Number), reason: "Board call failed: claude CLI timed out" },
-    ],
-  ]);
-  expect(await memoryEntries(t)).toEqual([]);
-});
 
 /** 第2回の帰責を `cause` に確定させる(RCA 子は2つとも worker の完了で決着)。 */
 async function settleSecondRound(t: Tidepool, s: { attributionClient: FakeAttributionClient; task: any; entry: any }, title: string, cause: Cause) {
@@ -863,21 +780,216 @@ it("人間が登録した task の task_ambiguity は宛先の agent がいな�
   expect(await draftsFailed(t, s.task.id)).toEqual([]);
 });
 
+// 起草と第2回の帰責の撃ち直し(ADR 0164 / issue #1065)
+
+// 起草の domain 層: 起草は task の記録が今の宣言と一致する workspace にだけ書く(ADR 0435 決定1)ので、宣言を持たないサーバ境界の盤面から
+// ここへ移した。commit → poll → 起草の配線は「初回の帰責が preference のエントリは commit が促す次の poll で …」が、commit の応答は
+// 「選んだティアの anthropic 行が無ければ …」が持つ。
+
+const DRAFT_WORKER = "deckhand";
+
+/** charts の work(pickup が今の宣言 `declared("charts")` で記録した)に worker が1行 log → 完了 → 統合レビューの決着 → 異議まで進めた盤面。
+ *  `commit` は triage を閉じて初回の帰責を撃ち、その直後の sweep を撃つ(commit が促す poll)。`tick` は時刻を進めて sweep を撃つ。 */
+async function draftable(
+  opts: { title?: string; initial?: { cause: Cause; evidence: string }; registrant?: string; decomposedBy?: string; agentRegistered?: (name: string) => boolean; allocationClient?: FakeAllocationClient } = {},
+) {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  let now = at;
+  const attributionClient = new FakeAttributionClient();
+  const behaviorDraftClient = new FakeBehaviorDraftClient();
+  const runtime = new FakeContainerRuntime();
+  const deps: RetrospectiveCallDeps = {
+    ...noRetrospectiveCalls,
+    attributionClient,
+    behaviorDraftClient,
+    allocationClient: opts.allocationClient,
+    workspace: declared("charts"),
+    containers: fakeContainers(runtime),
+    agentRegistered: opts.agentRegistered,
+  };
+  const title = opts.title ?? "t";
+  const work = { type: "work" as const, title, purpose: "p", completion_criteria: "c", workspace: "charts" };
+  const registered = opts.decomposedBy
+    ? decomposedChild(db, registerTask(db, { ...work, title: `parent of ${title}` }, now, ...HUMAN_WEBUI), title, opts.decomposedBy, now)
+    : opts.registrant
+      ? registerTask(db, work, now, opts.registrant, "worker")
+      : registerTask(db, work, now, ...HUMAN_WEBUI);
+  const task = pickupTask(db, registered, DRAFT_WORKER, now)!;
+  // pickup が書く記録(ADR 0399 決定1)
+  stampTaskRecord(db, task.id, declared("charts"));
+  // 配分評価は worker session に付く —— その盤面だけ session を置く
+  if (opts.allocationClient) appendEvent(db, { taskId: task.id, actorId: DRAFT_WORKER, origin: "board", at: now, payload: WORKER_SPAWNED });
+  const entry = logDecision(db, task, "skipped the fixtures", DRAFT_WORKER, now, "worker");
+  completeTask(db, getTask(db, task.id)!, FULL_HANDOFF, DRAFT_WORKER, now, "worker");
+  for (const review of listChildren(db, task.id).filter((c) => c.type === "review")) settleReview(db, review, "auditor", now);
+  if (opts.initial) attributionClient.scriptJudgment(entry, opts.initial);
+  const session = startTriage(db, now);
+  const objection = raiseObjection(db, entry, "always keep the fixtures", now);
+  const sweep = async () => {
+    refireRetrospectiveCalls(db, deps, () => now);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const commit = async () => {
+    commitTriage(db, now, [], await attributeObjections(db, deps, session.id, () => now));
+    await sweep();
+  };
+  const tick = async (ms = HOUR) => {
+    now = new Date(now.getTime() + ms);
+    await sweep();
+  };
+  const rca = (who: "self" | "auditor") => listChildren(db, task.id).find((c) => c.title.startsWith(`rca (${who})`))!;
+  /** RCA 子を先頭へ動かして(人間の run now と同じ)complete_rca で決着させる —— 所見は材料を1つに、`outcome` は完了報告。 */
+  const settleRca = (who: "self" | "auditor", rootCause?: string, outcome = FULL_HANDOFF.outcome) => {
+    moveTask(db, rca(who), null, now, HUMAN_ACTOR_ID, "webui");
+    completeRca(db, rca(who), { ...rcaFindings(db, rca(who).id, rootCause), handoff: { outcome } }, who === "self" ? DRAFT_WORKER : "auditor", now, "worker");
+  };
+  /** 第2回の帰責を `cause` に確定させる(RCA 子は2つとも決着)。 */
+  const settleSecondRound = async (cause: Cause) => {
+    await commit();
+    attributionClient.scriptJudgment(entry, { cause, evidence: "decided after the RCA" });
+    settleRca("self");
+    settleRca("auditor");
+    await sweep();
+  };
+  const ofKind = (kind: string) => listEvents(db, task.id).filter((e) => e.kind === kind);
+  return {
+    db,
+    task,
+    entry,
+    objection,
+    deps,
+    runtime,
+    attributionClient,
+    behaviorDraftClient,
+    now: () => now,
+    sweep,
+    commit,
+    tick,
+    settleRca,
+    settleSecondRound,
+    attributions: () => ofKind("objection_attributed"),
+    attributionsFailed: () => ofKind("objection_attribution_failed"),
+    draftsFailed: () => ofKind("memory_draft_failed"),
+    behaviors: () => listMemoryEntries(db, {}).filter((e) => e.kind === "behavior"),
+    questions: () => listBoard(db).filter((q) => q.type === "question"),
+  };
+}
+
+const PREFERENCE = { cause: "preference", evidence: "taste" } as const;
+
+it.each([
+  ["英語の view があれば、その view で引いた", { view: "Fetch the attic ladder" }, true],
+  ["view が無ければ、原語で引いた", { reason: "throttled" }, false],
+] as const)("起草に渡す注入節は、task の最新の注入の記録から%s節(翻訳は撃たない —— ADR 0175 決定6)", async (_, query, hit) => {
+  const s = await draftable({ initial: PREFERENCE });
+  const ladder = recordKnowledge(s.db, declared, { scope: null, path: "build", title: "Attic ladder", text: "Attic ladder.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: DRAFT_WORKER } }, "worker", at).entry_id;
+  recordMemoryInjection(s.db, s.task.id, DRAFT_WORKER, 0, buildMemoryInjection(s.db, getTask(s.db, s.task.id)!, declared("charts"), DRAFT_WORKER, query), s.now());
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+  await s.commit();
+
+  expect(s.behaviorDraftClient.calls[0]!.input.index!.includes(`- #${ladder} Attic ladder`)).toBe(hit);
+});
+
+it("盤面設定 judgement_tier を standard にすると、帰責の判定も Behavior candidate の起草も anthropic × standard の行で撃たれる(issue #914)", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  applyExecutionSettingsChange(s.db, { setting: "judgement_tier", value: "standard" }, "webui", at);
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+  await s.commit();
+
+  expect(s.attributionClient.calls).toEqual([
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
+  ]);
+  expect(s.behaviorDraftClient.calls).toEqual([
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
+  ]);
+});
+
+it.each([
+  ["preference", null],
+  ["capability", "worker"],
+  ["task_ambiguity", "planner"],
+  ["missing_information", "planner"],
+] as const)(
+  "第2回で %s に確定すると RCA の findings を入力に Board call が起草し、宛先は cause から導出される(Board call の addressee は preference だけが読む)",
+  async (cause, addressee) => {
+    const s = await draftable({ registrant: "planner" });
+    await s.commit();
+    expect(s.behaviorDraftClient.calls).toEqual([]);
+    s.attributionClient.scriptJudgment(s.entry, { cause, evidence: "the RCA decided it" });
+    s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+    s.settleRca("self", "the criteria named the fixtures", "fixtures were required");
+    s.settleRca("auditor");
+    await s.sweep();
+
+    const second = s.attributions().find((e) => e.payload.kind === "objection_attributed" && e.payload.round === "after_rca")!;
+    expect(s.behaviors()).toEqual([
+      expect.objectContaining({
+        scope: "charts",
+        addressee: addressee === "worker" ? DRAFT_WORKER : addressee,
+        source: { kind: "event", ref: second.id },
+        author: { activity: "board", name: "tidepool" },
+      }),
+    ]);
+    expect(s.behaviorDraftClient.calls.map((c) => c.input)).toEqual([
+      expect.objectContaining({
+        entry_id: s.entry,
+        rca_findings: [finding("auditor", noAct(s.entry), RCA_OUTCOME), finding("self", noAct(s.entry, "the criteria named the fixtures"), "completion report: fixtures were required")],
+      }),
+    ]);
+  },
+);
+
+it("commit が促す poll の起草の Board call が失敗すると memory_draft_failed を残し、初回の帰責の event はそのまま", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+
+  await s.commit();
+
+  expect(s.attributions().map((e) => [e.actor_id, e.origin, e.payload])).toEqual([
+    [
+      "tidepool",
+      "board",
+      {
+        kind: "objection_attributed",
+        entry_id: s.entry,
+        objection_event_ids: [expect.any(Number)],
+        cause: "preference",
+        evidence: "taste",
+        wrong_memory_entries: null,
+        round: "initial",
+      },
+    ],
+  ]);
+  expect(s.draftsFailed().map((e) => [e.actor_id, e.origin, e.payload])).toEqual([
+    [
+      "tidepool",
+      "board",
+      { kind: "memory_draft_failed", log_entry_id: s.entry, round: "initial", attribution_event_id: expect.any(Number), reason: "Board call failed: claude CLI timed out" },
+    ],
+  ]);
+  expect(listMemoryEntries(s.db, {})).toEqual([]);
+});
+
 it.each([
   ["承認で実体化した子(Registrant は human)は文面の書き手 = 分解した agent 宛てに起草する", "planner", 1],
   ["人間の分解の子は文面の書き手が人間なので起草しない", HUMAN_ACTOR_ID, 0],
 ] as const)("第2回で task_ambiguity に確定したとき、%s(ADR 0197)", async (_, decomposedBy, drafts) => {
-  const s = await objectedForDraft("decomposed", { decomposedBy });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
+  const s = await draftable({ decomposedBy });
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
-  await settleSecondRound(t, s, "decomposed", "task_ambiguity");
-  await t.clock.advance(HOUR);
+  await s.settleSecondRound("task_ambiguity");
+  await s.tick();
 
-  expect((await attributions(t, s.task.id)).map((e: any) => e.payload.cause)).toEqual(["uncertain", "task_ambiguity"]);
+  expect(s.attributions().map((e) => e.payload.kind === "objection_attributed" && e.payload.cause)).toEqual(["uncertain", "task_ambiguity"]);
   expect(s.behaviorDraftClient.calls).toHaveLength(drafts);
-  expect(await draftsFailed(t, s.task.id)).toEqual([]);
-  expect((await behaviors(t)).map((e: any) => e.addressee)).toEqual(drafts ? ["planner"] : []);
+  expect(s.draftsFailed()).toEqual([]);
+  expect(s.behaviors().map((e) => e.addressee)).toEqual(drafts ? ["planner"] : []);
 });
 
 it.each([
@@ -886,69 +998,371 @@ it.each([
   ["preference", true],
   ["capability", true],
 ] as const)("第2回で %s に確定した起草は、entry の worker が registry にいる(%s)ときだけ撃ち、いなければ呼び出しも失敗 event も candidate も残さない(ADR 0173 決定4)", async (cause, registered) => {
-  let gone: string | undefined;
-  const s = await objectedForDraft("learner", { agentRegistered: (name) => name !== gone });
-  t = s.t;
-  if (!registered) gone = t.worker.id;
+  const s = await draftable({ agentRegistered: (name) => registered || name !== DRAFT_WORKER });
   const drafts = registered ? 1 : 0;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
-  await settleSecondRound(t, s, "learner", cause);
-  await t.clock.advance(HOUR);
+  await s.settleSecondRound(cause);
+  await s.tick();
 
-  expect((await attributions(t, s.task.id)).map((e: any) => e.payload.cause)).toEqual(["uncertain", cause]);
+  expect(s.attributions().map((e) => e.payload.kind === "objection_attributed" && e.payload.cause)).toEqual(["uncertain", cause]);
   expect(s.behaviorDraftClient.calls).toHaveLength(drafts);
-  expect(await draftsFailed(t, s.task.id)).toEqual([]);
-  expect(await behaviors(t)).toHaveLength(drafts);
+  expect(s.draftsFailed()).toEqual([]);
+  expect(s.behaviors()).toHaveLength(drafts);
 });
 
-// 起草と第2回の帰責の撃ち直し(ADR 0164 / issue #1065)
-
-const behaviors = async (t: Tidepool) => (await memoryEntries(t)).filter((e: any) => e.kind === "behavior");
-
 it("起草が1回失敗すると帰責 id つきの memory_draft_failed が残り、1時間後の tick で撃ち直して author board・出所 = その帰責の candidate が載る", async () => {
-  const s = await objectedForDraft("retried", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "retried");
-  const [attributionEvent] = await attributions(t, s.task.id);
-  expect((await draftsFailed(t, s.task.id)).map((e: any) => e.payload)).toEqual([
-    { kind: "memory_draft_failed", log_entry_id: s.entry.id, round: "initial", attribution_event_id: attributionEvent.id, reason: "Board call failed: claude CLI timed out" },
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  const [attributionEvent] = s.attributions();
+  expect(s.draftsFailed().map((e) => e.payload)).toEqual([
+    { kind: "memory_draft_failed", log_entry_id: s.entry, round: "initial", attribution_event_id: attributionEvent!.id, reason: "Board call failed: claude CLI timed out" },
   ]);
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
-  await t.clock.advance(HOUR);
+  await s.tick();
 
-  expect(await behaviors(t)).toEqual([
-    expect.objectContaining({ source: { kind: "event", ref: attributionEvent.id }, author: { activity: "board", name: "tidepool" } }),
+  expect(s.behaviors()).toEqual([
+    expect.objectContaining({ source: { kind: "event", ref: attributionEvent!.id }, author: { activity: "board", name: "tidepool" } }),
   ]);
   expect(s.behaviorDraftClient.calls).toHaveLength(2);
 });
 
 it("第2回の帰責の失敗は after_rca を書かず失敗 event を残し、1時間後の tick の撃ち直しで確定し、学習向きなら candidate まで載る", async () => {
-  const s = await objectedForDraft("flaky-rca");
-  t = s.t;
-  const { self, auditor } = await commit(t, s.task.id, "flaky-rca");
-  s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
+  const s = await draftable();
+  await s.commit();
+  s.attributionClient.scriptJudgment(s.entry, new Error("claude CLI timed out"));
 
-  await settleRcaByWorker(t, self.id);
-  await settleRcaByWorker(t, auditor.id);
-  await nextPoll(t);
+  s.settleRca("self");
+  s.settleRca("auditor");
+  await s.sweep();
 
-  expect((await attributions(t, s.task.id)).map((e: any) => e.payload.round)).toEqual(["initial"]);
-  expect((await attributionsFailed(t, s.task.id)).map((e: any) => [e.actor_id, e.origin, e.payload])).toEqual([
-    ["tidepool", "board", { kind: "objection_attribution_failed", entry_id: s.entry.id, objection_event_id: s.objection, round: "after_rca", reason: "Board call failed: claude CLI timed out" }],
+  expect(s.attributions().map((e) => e.payload.kind === "objection_attributed" && e.payload.round)).toEqual(["initial"]);
+  expect(s.attributionsFailed().map((e) => [e.actor_id, e.origin, e.payload])).toEqual([
+    ["tidepool", "board", { kind: "objection_attribution_failed", entry_id: s.entry, objection_event_id: s.objection, round: "after_rca", reason: "Board call failed: claude CLI timed out" }],
   ]);
-  s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
+  s.attributionClient.scriptJudgment(s.entry, { cause: "capability", evidence: "the RCA decided it" });
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
-  await t.clock.advance(HOUR);
+  await s.tick();
 
-  const second = (await attributions(t, s.task.id)).find((e: any) => e.payload.round === "after_rca");
+  const second = s.attributions().find((e) => e.payload.kind === "objection_attributed" && e.payload.round === "after_rca")!;
   expect(second.payload).toMatchObject({ cause: "capability", round: "after_rca" });
-  expect(s.attributionClient.calls.map((c) => c.input.rca_findings)).toEqual([undefined, [finding("auditor", noAct(s.entry.id), RCA_OUTCOME), finding("self", noAct(s.entry.id), RCA_OUTCOME)], [finding("auditor", noAct(s.entry.id), RCA_OUTCOME), finding("self", noAct(s.entry.id), RCA_OUTCOME)]]);
-  expect(await behaviors(t)).toEqual([
-    expect.objectContaining({ addressee: t.worker.id, source: { kind: "event", ref: second.id }, author: { activity: "board", name: "tidepool" } }),
+  expect(s.attributionClient.calls.map((c) => c.input.rca_findings)).toEqual([undefined, [finding("auditor", noAct(s.entry), RCA_OUTCOME), finding("self", noAct(s.entry), RCA_OUTCOME)], [finding("auditor", noAct(s.entry), RCA_OUTCOME), finding("self", noAct(s.entry), RCA_OUTCOME)]]);
+  expect(s.behaviors()).toEqual([
+    expect.objectContaining({ addressee: DRAFT_WORKER, source: { kind: "event", ref: second.id }, author: { activity: "board", name: "tidepool" } }),
+  ]);
+});
+
+it("起草が行の拒否で断られると行の Quarantine が立ち、memory_draft_failed は残らない(ADR 0202)", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, refused());
+
+  await s.commit();
+
+  expect(s.questions().filter((q) => q.title.startsWith("execution-setting row")).map((q) => [q.title, q.purpose.split(". ")[0]])).toEqual([
+    ["execution-setting row anthropic / claude-fable-5-1 cannot run on this board", `The behavior draft Board call for task ${s.task.id} ended with API error 404 for this model id`],
+  ]);
+  expect(s.draftsFailed()).toEqual([]);
+});
+
+it("起草が 401 で終わると Provider 認証の Quarantine が立ち、memory_draft_failed は残らない(ADR 0205)", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new CliAuthError("Invalid API key"));
+
+  await s.commit();
+
+  expect(s.questions().filter((q) => q.title.startsWith("anthropic authentication")).map((q) => [q.title, q.purpose.split(", so ")[0]])).toEqual([
+    [PROVIDER_AUTH_TITLE, `The behavior draft Board call for task ${s.task.id} ended with an authentication failure`],
+  ]);
+  expect(s.draftsFailed()).toEqual([]);
+});
+
+// 撃ち直しの打ち切りと Retry(ADR 0164 決定5 / issue #1066)の domain 層 —— 一覧と Retry / Dismiss の扉の配線は tests/halted-refires-endpoints.test.ts
+
+it("起草が撃って3回失敗すると、打ち切りの一覧に行が出る(2回ではまだ出ない)", async () => {
+  const s = await draftable({ title: "hopeless", initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  await s.tick();
+  expect(listHaltedRefires(s.db)).toEqual([]);
+
+  await s.tick();
+
+  const [attributionEvent] = s.attributions();
+  const [, , last] = s.draftsFailed();
+  expect(listHaltedRefires(s.db)).toEqual([
+    {
+      refire: "draft",
+      target: attributionEvent!.id,
+      entry: { id: s.entry, text: "skipped the fixtures" },
+      task: { id: s.task.id, title: "hopeless" },
+      cause: "preference",
+      round: "initial",
+      last_failure: { reason: "Board call failed: claude CLI timed out", at: last!.created_at },
+    },
+  ]);
+});
+
+it("打ち切りの起草の Retry は次の poll ですぐ撃たれ、失敗はもう3回まで数え直す。Retry で撃った起草が成功すると candidate が載って一覧から消え、以後の Retry / Dismiss は拒まれる", async () => {
+  const s = await draftable({ title: "retried", initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  await s.tick();
+  await s.tick();
+  const [attribution] = s.attributions();
+  const key = { refire: "draft" as const, target: attribution!.id };
+
+  expect(markHaltedRefire(s.db, "refire_retried", key, "webui", s.now())).toEqual(expect.any(Number));
+  expect(listHaltedRefires(s.db)).toEqual([]);
+  await s.sweep();
+  expect(s.behaviorDraftClient.calls).toHaveLength(4);
+  await s.tick();
+  await s.tick();
+  await s.tick();
+  expect(s.behaviorDraftClient.calls).toHaveLength(6);
+  expect(listHaltedRefires(s.db)).toEqual([expect.objectContaining(key)]);
+
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+  markHaltedRefire(s.db, "refire_retried", key, "mcp", s.now());
+  await s.sweep();
+
+  expect(listMemoryEntries(s.db, { kind: "behavior" })).toEqual([expect.objectContaining({ state: "candidate", source: { kind: "event", ref: attribution!.id } })]);
+  expect(listHaltedRefires(s.db)).toEqual([]);
+  expect(listEvents(s.db, s.task.id).filter((e) => e.kind === "refire_retried").map((e) => [e.actor_id, e.origin, e.payload])).toEqual([
+    ["human", "webui", { kind: "refire_retried", ...key }],
+    ["human", "mcp", { kind: "refire_retried", ...key }],
+  ]);
+  // 撃ち直しが成功して candidate のある起草は打ち切りでない
+  for (const kind of ["refire_retried", "refire_dismissed"] as const) expect(() => markHaltedRefire(s.db, kind, key, "webui", s.now())).toThrow(DomainError);
+});
+
+it("配分評価が撃って3回失敗すると、打ち切りの一覧に起草の行と並んで review と被レビュー task の行が出る", async () => {
+  const allocationClient = new FakeAllocationClient();
+  allocationClient.scriptFailure(new Error("claude CLI timed out"));
+  const s = await draftable({ title: "hopeless", initial: PREFERENCE, allocationClient });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  await s.tick();
+  await s.tick();
+
+  const review = listChildren(s.db, s.task.id).find((x) => x.title === "review: hopeless")!;
+  const [completed] = listEvents(s.db, review.id).filter((e) => e.kind === "task_completed");
+  const [, , last] = listEvents(s.db, s.task.id).filter((e) => e.kind === "allocation_review_failed");
+  expect(listHaltedRefires(s.db)).toEqual([
+    expect.objectContaining({ refire: "draft", task: { id: s.task.id, title: "hopeless" } }),
+    {
+      refire: "allocation",
+      target: completed!.id,
+      review: { id: review.id, title: "review: hopeless" },
+      task: { id: s.task.id, title: "hopeless" },
+      last_failure: { reason: "Board call failed: claude CLI timed out", at: last!.created_at },
+    },
+  ]);
+});
+
+it(
+  "Interview の root の行への preference の異議は、pickup が root に書いた実環境の宣言の記録で、実環境の workspace に起草する(ADR 0435 決定1)",
+  async () => {
+    const db = openDb(":memory:");
+    onTestFinished(() => {
+      db.close();
+    });
+    const { workspace, root } = await pickedInterviewRoot(db, "charts", at);
+    const entry = logDecision(db, getTask(db, root.id)!, "measured the parser on two targets", "interviewer", at, "worker");
+    const session = startTriage(db, at);
+    raiseObjection(db, entry, "measure three targets", at);
+    const attributionClient = new FakeAttributionClient();
+    attributionClient.scriptJudgment(entry, PREFERENCE);
+    const behaviorDraftClient = new FakeBehaviorDraftClient();
+    behaviorDraftClient.scriptDraft(entry, KEEP_FIXTURES);
+    const deps = { ...noRetrospectiveCalls, attributionClient, behaviorDraftClient, workspace };
+
+    commitTriage(db, at, [], await attributeObjections(db, deps, session.id, () => at));
+    refireRetrospectiveCalls(db, deps, () => at);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(listMemoryEntries(db, { kind: "behavior" })).toEqual([expect.objectContaining({ state: "candidate", scope: "charts" })]);
+  },
+  GIT_FIXTURE_TEST_TIMEOUT,
+);
+
+it("起草の失敗から1時間未満の pickup 契機では撃たない", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+  await s.tick(HOUR / 2);
+  await s.sweep();
+
+  expect(s.behaviorDraftClient.calls).toHaveLength(1);
+  expect(s.behaviors()).toEqual([]);
+});
+
+it("起草が撃って3回失敗すると、以後の tick では撃たない", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+
+  await s.tick();
+  await s.tick();
+  expect(s.draftsFailed()).toHaveLength(3);
+  await s.tick();
+  await s.tick();
+
+  expect(s.behaviorDraftClient.calls).toHaveLength(3);
+  expect(s.draftsFailed()).toHaveLength(3);
+});
+
+/** Board call の model(fable)の窓を閉じる / 開ける(domain の盤面)。 */
+function reportFableWindowAt(db: Db, now: Date, throttled: boolean) {
+  const resumesAt = new Date(now.getTime() + HOUR);
+  reportProviderUsage(db, {
+    provider: "anthropic",
+    status: "observed",
+    plan: null,
+    cliVersion: null,
+    observedAt: now,
+    windows: [
+      { window: "fable", model: "fable", usedPercent: throttled ? 100 : 10, durationMs: HOUR, resetsAt: resumesAt, throttled, resumesAt: throttled ? resumesAt : null },
+    ],
+  });
+}
+
+it("throttle の間は起草を撃たず、失敗 event も書かず回数にも数えない。窓が開けば撃つ", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  reportFableWindowAt(s.db, s.now(), true);
+
+  await s.tick();
+  await s.tick();
+  await s.tick();
+
+  expect(s.behaviorDraftClient.calls).toHaveLength(1);
+  expect(s.draftsFailed()).toHaveLength(1);
+
+  reportFableWindowAt(s.db, s.now(), false);
+  await s.tick();
+  await s.tick();
+
+  // throttle の3時間は数えていない: 開いてから2回撃って、失敗は計3回
+  expect(s.behaviorDraftClient.calls).toHaveLength(3);
+  expect(s.draftsFailed()).toHaveLength(3);
+});
+
+it("解決しない起草を保留にしたまま poll を2回回しても、起草の呼び出しは1回", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Promise(() => {}));
+  await s.commit();
+
+  await s.tick();
+  await s.tick();
+
+  expect(s.behaviorDraftClient.calls).toHaveLength(1);
+  expect(s.draftsFailed()).toEqual([]);
+});
+
+it("commit 直後の起草が error handling の外で投げても(失敗 event も残らない)、次の tick で拾われて candidate が載る", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const s = await draftable({ initial: PREFERENCE });
+  // 失敗の記録そのものが投げる: 1度目の message の読み取りだけが落ちる
+  let read = false;
+  const unrecordable = Object.defineProperty(new Error(), "message", {
+    get: () => {
+      if (read) return "unrecordable";
+      read = true;
+      throw new Error("the failure could not be recorded");
+    },
+  });
+  s.behaviorDraftClient.scriptDraft(s.entry, unrecordable);
+  await s.commit();
+  expect(s.draftsFailed()).toEqual([]);
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+  await s.tick();
+
+  const [attributionEvent] = s.attributions();
+  expect(s.behaviors()).toEqual([expect.objectContaining({ source: { kind: "event", ref: attributionEvent!.id } })]);
+});
+
+it("前の異議群の起草が失敗した後に同じ entry が再異議されても、後の異議群が第2回を待つ間に次の tick で前の異議群の帰責から起草し直し、candidate の出所は前の帰責", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  const [first] = s.attributions();
+  // 同じ entry への2度目の異議を close-only で束ねる —— 後の異議群は未帰責のまま第2回を待つ
+  startTriage(s.db, s.now());
+  raiseObjection(s.db, s.entry, "and name the fixtures in the report", s.now());
+  closeTriageSessionOnly(s.db, s.now(), "commit");
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+  await s.tick();
+
+  expect(s.behaviorDraftClient.calls).toHaveLength(2);
+  expect(s.behaviors()).toEqual([expect.objectContaining({ source: { kind: "event", ref: first!.id } })]);
+});
+
+it("容器の前提が成り立たない間は起草を撃ち直さず、失敗 event も増えない。前提が戻れば撃って candidate が載る", async () => {
+  const s = await draftable({ initial: PREFERENCE });
+  // 初回の帰責も前提を見る(ADR 0168 追記)ので、帰責は前提が成り立つ間に済ませ、起草は撃ち直しを待たせる
+  s.behaviorDraftClient.scriptDraft(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  s.runtime.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
+
+  await s.tick();
+
+  expect(s.behaviorDraftClient.calls).toHaveLength(1);
+  expect(s.draftsFailed()).toHaveLength(1);
+
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+  s.runtime.scriptPreflight();
+  await s.tick();
+
+  const [attributionEvent] = s.attributions();
+  expect(s.behaviors()).toEqual([expect.objectContaining({ source: { kind: "event", ref: attributionEvent!.id } })]);
+});
+
+it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて決着すると次の poll で第2回が撃たれ、その session の異議を出所に確定し、学習向きなら candidate まで載る", async () => {
+  const s = await draftable();
+  s.attributionClient.scriptJudgment(s.entry, new Error("claude CLI timed out"));
+  await s.commit();
+  expect(s.attributions()).toEqual([]);
+  s.attributionClient.scriptJudgment(s.entry, { cause: "capability", evidence: "the RCA decided it" });
+  s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
+
+  s.settleRca("self", "the criteria named the fixtures", "fixtures were required");
+  s.settleRca("auditor");
+  await s.sweep();
+
+  const [second] = s.attributions();
+  expect(second!.payload).toEqual({
+    kind: "objection_attributed",
+    entry_id: s.entry,
+    objection_event_ids: [s.objection],
+    cause: "capability",
+    evidence: "the RCA decided it",
+    wrong_memory_entries: null,
+    round: "after_rca",
+  });
+  expect(s.attributionClient.calls[1]?.input).toEqual({
+    entry_id: s.entry,
+    entry: { id: s.entry, line: "skipped the fixtures" },
+    actor: DRAFT_WORKER,
+    steering: ["always keep the fixtures"],
+    decision_log: rows("skipped the fixtures", "completion report: done as specified"),
+    memory_read: [],
+    agent_definition: null,
+    board_text: [],
+    task: null,
+    skills: null,
+    skills_followed: null,
+    rca_findings: [finding("auditor", noAct(s.entry), RCA_OUTCOME), finding("self", noAct(s.entry, "the criteria named the fixtures"), "completion report: fixtures were required")],
+  });
+  expect(s.behaviors()).toEqual([
+    expect.objectContaining({ addressee: DRAFT_WORKER, source: { kind: "event", ref: second!.id }, author: { activity: "board", name: "tidepool" } }),
   ]);
 });
 
@@ -994,61 +1408,9 @@ it("第2回の帰責が 401 で終わると Provider 認証の Quarantine が立
   expect(await attributionsFailed(t, s.task.id)).toEqual([]);
 });
 
-it("起草が行の拒否で断られると行の Quarantine が立ち、memory_draft_failed は残らない(ADR 0202)", async () => {
-  const s = await objectedForDraft("refused draft", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, refused());
 
-  await commit(t, s.task.id, "refused draft");
 
-  expect(await rowQuarantines(t)).toEqual([
-    ["execution-setting row anthropic / claude-fable-5-1 cannot run on this board", `The behavior draft Board call for task ${s.task.id} ended with API error 404 for this model id`],
-  ]);
-  expect(await draftsFailed(t, s.task.id)).toEqual([]);
-});
 
-it("起草が 401 で終わると Provider 認証の Quarantine が立ち、memory_draft_failed は残らない(ADR 0205)", async () => {
-  const s = await objectedForDraft("unauthorized draft", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new CliAuthError("Invalid API key"));
-
-  await commit(t, s.task.id, "unauthorized draft");
-
-  expect(await providerAuthQuarantines(t)).toEqual([
-    [PROVIDER_AUTH_TITLE, `The behavior draft Board call for task ${s.task.id} ended with an authentication failure`],
-  ]);
-  expect(await draftsFailed(t, s.task.id)).toEqual([]);
-});
-
-it("起草の失敗から1時間未満の pickup 契機では撃たない", async () => {
-  const s = await objectedForDraft("too soon", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "too soon");
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
-
-  await t.clock.advance(HOUR / 2);
-  await nextPoll(t);
-
-  expect(s.behaviorDraftClient.calls).toHaveLength(1);
-  expect(await behaviors(t)).toEqual([]);
-});
-
-it("起草が撃って3回失敗すると、以後の tick では撃たない", async () => {
-  const s = await objectedForDraft("hopeless", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "hopeless");
-
-  await t.clock.advance(HOUR);
-  await t.clock.advance(HOUR);
-  expect(await draftsFailed(t, s.task.id)).toHaveLength(3);
-  await t.clock.advance(HOUR);
-  await t.clock.advance(HOUR);
-
-  expect(s.behaviorDraftClient.calls).toHaveLength(3);
-  expect(await draftsFailed(t, s.task.id)).toHaveLength(3);
-});
 
 /** Board call の model(fable)の窓を閉じる / 開ける。 */
 function reportFableWindow(t: Tidepool, throttled: boolean) {
@@ -1065,83 +1427,9 @@ function reportFableWindow(t: Tidepool, throttled: boolean) {
   });
 }
 
-it("throttle の間は起草を撃たず、失敗 event も書かず回数にも数えない。窓が開けば撃つ", async () => {
-  const s = await objectedForDraft("throttled draft", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "throttled draft");
-  reportFableWindow(t, true);
 
-  await t.clock.advance(HOUR);
-  await t.clock.advance(HOUR);
-  await t.clock.advance(HOUR);
 
-  expect(s.behaviorDraftClient.calls).toHaveLength(1);
-  expect(await draftsFailed(t, s.task.id)).toHaveLength(1);
 
-  reportFableWindow(t, false);
-  await t.clock.advance(HOUR);
-  await t.clock.advance(HOUR);
-
-  // throttle の3時間は数えていない: 開いてから2回撃って、失敗は計3回
-  expect(s.behaviorDraftClient.calls).toHaveLength(3);
-  expect(await draftsFailed(t, s.task.id)).toHaveLength(3);
-});
-
-it("解決しない起草を保留にしたまま poll を2回回しても、起草の呼び出しは1回", async () => {
-  const s = await objectedForDraft("pending draft", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Promise(() => {}));
-  await commit(t, s.task.id, "pending draft");
-
-  await t.clock.advance(HOUR);
-  await t.clock.advance(HOUR);
-
-  expect(s.behaviorDraftClient.calls).toHaveLength(1);
-  expect(await draftsFailed(t, s.task.id)).toEqual([]);
-});
-
-it("commit 直後の起草が error handling の外で投げても(失敗 event も残らない)、次の tick で拾われて candidate が載る", async () => {
-  const s = await objectedForDraft("escaped", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  // 失敗の記録そのものが投げる: 1度目の message の読み取りだけが落ちる
-  let read = false;
-  const unrecordable = Object.defineProperty(new Error(), "message", {
-    get: () => {
-      if (read) return "unrecordable";
-      read = true;
-      throw new Error("the failure could not be recorded");
-    },
-  });
-  s.behaviorDraftClient.scriptDraft(s.entry.id, unrecordable);
-  const { res } = await commit(t, s.task.id, "escaped");
-  expect(res.json.outcome).toBe("closed_now");
-  expect(await draftsFailed(t, s.task.id)).toEqual([]);
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
-
-  await t.clock.advance(HOUR);
-
-  const [attributionEvent] = await attributions(t, s.task.id);
-  expect(await behaviors(t)).toEqual([expect.objectContaining({ source: { kind: "event", ref: attributionEvent.id } })]);
-});
-
-it("前の異議群の起草が失敗した後に同じ entry が再異議されても、後の異議群が第2回を待つ間に次の tick で前の異議群の帰責から起草し直し、candidate の出所は前の帰責", async () => {
-  const s = await objectedForDraft("superseded", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "superseded");
-  const [first] = await attributions(t, s.task.id);
-  // 同じ entry への2度目の異議を close-only で束ねる —— 後の異議群は未帰責のまま第2回を待つ
-  await api(t.baseUrl, "POST", "/api/triage/start");
-  await object(t, s.entry.id, "and name the fixtures in the report");
-  await api(t.baseUrl, "POST", "/api/triage/close", { close_only: true });
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
-
-  await t.clock.advance(HOUR);
-
-  expect(s.behaviorDraftClient.calls).toHaveLength(2);
-  expect(await behaviors(t)).toEqual([expect.objectContaining({ source: { kind: "event", ref: first.id } })]);
-});
 
 it("第2回の帰責が判断として uncertain を返したら、それが after_rca として残り撃ち直されない", async () => {
   const s = await objectedForDraft("undecidable");
@@ -1188,26 +1476,6 @@ it("throttle の間は第2回の帰責を撃たず、失敗 event も after_rca 
   ]);
 });
 
-it("容器の前提が成り立たない間は起草を撃ち直さず、失敗 event も増えない。前提が戻れば撃って candidate が載る", async () => {
-  const s = await objectedForDraft("no containment", { initial: { cause: "preference", evidence: "taste" } });
-  t = s.t;
-  // 初回の帰責も前提を見る(ADR 0168 追記)ので、帰責は前提が成り立つ間に済ませ、起草は撃ち直しを待たせる
-  s.behaviorDraftClient.scriptDraft(s.entry.id, new Error("claude CLI timed out"));
-  await commit(t, s.task.id, "no containment");
-  t.containers.scriptPreflight("cgroup v2 is not mounted at /sys/fs/cgroup");
-
-  await t.clock.advance(HOUR);
-
-  expect(s.behaviorDraftClient.calls).toHaveLength(1);
-  expect(await draftsFailed(t, s.task.id)).toHaveLength(1);
-
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
-  t.containers.scriptPreflight();
-  await t.clock.advance(HOUR);
-
-  const [attributionEvent] = await attributions(t, s.task.id);
-  expect(await behaviors(t)).toEqual([expect.objectContaining({ source: { kind: "event", ref: attributionEvent.id } })]);
-});
 
 it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 群が決着しても問い直されず、新しい entry だけが問われる", async () => {
   const s = await objectedAndCommitted("settled-rca");
@@ -1236,51 +1504,6 @@ it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 
 
 // 初回の帰責の失敗は未帰責のまま RCA に倒れ、第2回が拾う(ADR 0168 / issue #1082)
 
-it("初回の帰責が失敗した未帰責の entry は、RCA 子がすべて決着すると次の poll で第2回が撃たれ、その session の異議を出所に確定し、学習向きなら candidate まで載る", async () => {
-  const s = await objectedForDraft("unattributed");
-  t = s.t;
-  s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
-  const { self, auditor } = await commit(t, s.task.id, "unattributed");
-  expect(await attributions(t, s.task.id)).toEqual([]);
-  s.attributionClient.scriptJudgment(s.entry.id, { cause: "capability", evidence: "the RCA decided it" });
-  s.behaviorDraftClient.scriptDraft(s.entry.id, KEEP_FIXTURES);
-  const repair = (await children(t, s.task.id)).find((x: any) => x.title === "repair: unattributed");
-  await lineUpSelfRca(t, self.id, auditor.id);
-  await completeViaMcp(t, repair.id);
-  await completeIntegrationReviews(t, repair.id);
-
-  await settleRca(t, self.id, "the criteria named the fixtures", "fixtures were required");
-  await settleRcaByWorker(t, auditor.id);
-  await nextPoll(t);
-
-  const [second] = await attributions(t, s.task.id);
-  expect(second.payload).toEqual({
-    kind: "objection_attributed",
-    entry_id: s.entry.id,
-    objection_event_ids: [s.objection],
-    cause: "capability",
-    evidence: "the RCA decided it",
-    wrong_memory_entries: null,
-    round: "after_rca",
-  });
-  expect(s.attributionClient.calls[1]?.input).toEqual({
-    entry_id: s.entry.id,
-    entry: { id: s.entry.id, line: "skipped the fixtures" },
-    actor: t.worker.id,
-    steering: ["always keep the fixtures"],
-    decision_log: rows("skipped the fixtures", "completion report: done as specified"),
-    memory_read: [],
-    agent_definition: null,
-    board_text: [],
-    task: null,
-    skills: null,
-    skills_followed: null,
-    rca_findings: [finding("auditor", noAct(s.entry.id), RCA_OUTCOME), finding("self", noAct(s.entry.id, "the criteria named the fixtures"), "completion report: fixtures were required")],
-  });
-  expect(await behaviors(t)).toEqual([
-    expect.objectContaining({ addressee: t.worker.id, source: { kind: "event", ref: second.id }, author: { activity: "board", name: "tidepool" } }),
-  ]);
-});
 
 it("open session の未帰責の異議は、同じタスクの RCA 子がすべて決着しても第2回の対象にならない", async () => {
   const s = await objectedForDraft("still open");
@@ -1498,9 +1721,11 @@ const at = new Date("2026-09-28T00:00:00.000Z");
 
 /** worker session を event で開き、記憶を読ませ、decision に異議を打つまでを1つの盤面で組む(harness の worker は
  *  worker_spawned を書かないので、session の開始は setup として event を直接足す)。 */
-function memoryBoard() {
+function memoryBoard(declaration: Declaration = declared("charts")) {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が盤面の今の宣言と一致する task からだけ(ADR 0435 決定1)
+  stampTaskRecord(db, task.id, declaration);
   const reader = { taskId: task.id, scope: null, agent: "deckhand" };
   const spawn = () =>
     appendEvent(db, {
@@ -1607,8 +1832,8 @@ it.each([
 });
 
 /** 同じ session で `read` を読んでから decision を書き、異議を打つ(`unread` は読まずに店にあるだけの entry)。 */
-function objectedAfterReading() {
-  const b = memoryBoard();
+function objectedAfterReading(declaration?: Declaration) {
+  const b = memoryBoard(declaration);
   const read = b.knowledge("Squash before merge");
   const unread = b.knowledge("Rebase before merge");
   b.spawn();
@@ -1676,8 +1901,13 @@ it("帰責の第2回の答えが schema に合わなくても attribution の行
 });
 
 /** 初回の帰責が preference で確定した異議に、起草の Board call を撃つ(`draft` は起草 client の答え)。 */
-async function draftAfterPreference(draft: Parameters<FakeBehaviorDraftClient["scriptDraft"]>[1], workspace: () => RetrospectiveCallDeps["workspace"] = () => declared("charts")) {
-  const b = objectedAfterReading();
+/** `recorded` は task の pickup が記録した宣言(既定は今の宣言)。 */
+async function draftAfterPreference(
+  draft: Parameters<FakeBehaviorDraftClient["scriptDraft"]>[1],
+  workspace: () => RetrospectiveCallDeps["workspace"] = () => declared("charts"),
+  recorded = workspace(),
+) {
+  const b = objectedAfterReading(recorded);
   const client = new FakeAttributionClient();
   client.scriptJudgment(b.decision, { cause: "preference", evidence: "taste" });
   const drafter = new FakeBehaviorDraftClient();
@@ -1707,6 +1937,17 @@ it("Board call の起草は task の workspace の今の宣言で candidate の�
   const b = await draftAfterPreference({ path: "review", title: "Squash", text: "Squash before merge.", addressee: "worker" }, () => current);
 
   expect(listMemoryEntries(b.db, { state: "candidate" }).map((e) => e.declared_repo)).toEqual(["sinano/charts-next"]);
+});
+
+it("Board call は記録が今の宣言と食い違う task(同じ名前を別の repo で登録し直した)から起草せず、失敗も残さない —— path だけの登録し直しでは起草する(ADR 0435 決定1 / ADR 0173 決定4)", async () => {
+  const draft = { path: "review", title: "Squash", text: "Squash before merge.", addressee: "worker" } as const;
+  const old = await draftAfterPreference(draft, () => ({ ...declared("charts"), repo: "sinano/charts-next" }), declared("charts"));
+  const moved = await draftAfterPreference(draft, () => ({ ...declared("charts"), path: "/elsewhere/charts" }), declared("charts"));
+
+  expect(listBoardCalls(old.db)).toEqual([ATTRIBUTION_ROW]);
+  expect(listMemoryEntries(old.db, { state: "candidate" })).toEqual([]);
+  expect(listEvents(old.db, old.task.id).filter((e) => e.payload.kind === "memory_draft_failed")).toEqual([]);
+  expect(listMemoryEntries(moved.db, { state: "candidate" })).toEqual([expect.objectContaining({ scope: "charts", title: "Squash" })]);
 });
 
 it("起草の答えが schema に合わなくても behavior_draft の行は残り、失敗は今どおり memory_draft_failed に残る(ADR 0299 決定3)", async () => {
@@ -1765,9 +2006,13 @@ it("文面の書き手の導出が DomainError 以外で投げると、起草せ
 it("置き場の導出が DomainError 以外で投げると、起草せず失敗 event も残さず、sweep の console に [retrospective] で届く(ADR 0336 決定3)", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
-  const b = await draftAfterPreference({ path: "review", title: "Squash", text: "Squash before merge.", addressee: "worker" }, () => {
-    throw new TypeError("workspace unreadable");
-  });
+  const b = await draftAfterPreference(
+    { path: "review", title: "Squash", text: "Squash before merge.", addressee: "worker" },
+    () => {
+      throw new TypeError("workspace unreadable");
+    },
+    declared("charts"),
+  );
 
   expect(listBoardCalls(b.db)).toEqual([ATTRIBUTION_ROW]);
   expect(listEvents(b.db, b.task.id).filter((e) => e.payload.kind === "memory_draft_failed")).toEqual([]);
@@ -1957,6 +2202,7 @@ it.each([
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const task = pickupTask(db, registered, "deckhand", at)!;
+    stampTaskRecord(db, task.id, declared("charts"));
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const session = startTriage(db, at);
     const objection = raiseObjection(db, entry, "keep the fixtures", at);
@@ -2010,6 +2256,7 @@ it.each([
   try {
     const registered = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
     const task = pickupTask(db, registered, "deckhand", at)!;
+    stampTaskRecord(db, task.id, declared("charts"));
     const entry = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const session = startTriage(db, at);
     raiseObjection(db, entry, "keep the fixtures", at);
