@@ -516,6 +516,14 @@ repo: run [the head repo helper](#prepare-the-head-repo) for that workspace too.
 
 ## When a workspace is quarantined
 
+If the quarantine question says the checkout carries the belonging mark of another board home, a
+board on another home — an earlier VM, a scratch board — used that checkout. Only you re-mark it.
+Make sure no other board still uses it, then, from the Mac, with the checkout's path:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- <path>'
+```
+
 The board records every ref of a workspace's checkout and stops the workspace when one moves
 outside the board. Answering `restore the baseline` puts every moved ref back and keeps each value
 it removes under `refs/keep-around/<sha>`.

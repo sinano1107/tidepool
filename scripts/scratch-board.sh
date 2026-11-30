@@ -66,26 +66,31 @@ mkdir -p "$TIDEPOOL_WORKSPACES_DIR"
 (cd "$SRC" && npx tsx scripts/create-home.ts)
 
 # (1) registry: bare mirror + a clone in the home that pushes into it, so the
-# ref the board reads carries the rewritten host paths and this home's
-# belonging mark — the mirror came with the real home's mark, and a board stops
-# on a registry marked for another home (ADR 0436 決定3・4). The mirror is
-# local, so the mark lands on its main directly, not through a merged branch.
-git clone -q --bare "$REGISTRY_SRC" "$BASE/registry.git"
+# ref the board reads carries the scratch workspaces and this home's belonging
+# mark — the source came with the real home's mark, and a board stops on a
+# registry marked for another home (ADR 0436 決定3・4).
+#
+# The mirror's main is the source's origin/main: a remote-backed board only
+# ever moves its remote-tracking main (fetch and land), never its local main.
+# A source with no origin is purely-local, and its main is the one it reads.
+if git -C "$REGISTRY_SRC" remote get-url origin > /dev/null 2>&1; then
+  SRC_REF=refs/remotes/origin/main
+else
+  SRC_REF=refs/heads/main
+fi
+git -C "$REGISTRY_SRC" rev-parse -q --verify "$SRC_REF" > /dev/null || fail "$REGISTRY_SRC has no $SRC_REF to mirror"
+git init -q --bare --initial-branch=main "$BASE/registry.git"
+git -C "$BASE/registry.git" fetch -q "$REGISTRY_SRC" "+$SRC_REF:refs/heads/main"
 git clone -q "$BASE/registry.git" "$TIDEPOOL_HOME/registry"
-python3 - "$BASE" "$TIDEPOOL_HOME/registry" <<'PY'
-import re, sys
-base = sys.argv[1]
-path = f"{sys.argv[2]}/workspaces.yaml"
-text = open(path, encoding="utf-8").read()
-# every entry's path is host-specific (the file says so itself); point the one
-# workspace a scratch run uses at the base dir and leave the rest alone
-text = re.sub(r"^(\s+)path: .*/sandbox$", rf"\g<1>path: {base}/workspaces/sandbox", text, flags=re.M)
-open(path, "w", encoding="utf-8").write(text)
-PY
+# Only the scratch sandbox: every other entry names a real checkout, which the
+# scratch board's pickup would stamp with the scratch home's mark. No path —
+# the entry lands at <workspaces base>/sandbox, under $BASE.
+printf 'sandbox: {}\n' > "$TIDEPOOL_HOME/registry/workspaces.yaml"
+# Not ADR 0436 決定3's seed-or-merge path: this is a throwaway local mirror the script owns, with no protected branch (ADR 0052 does not apply).
 MARK=$(cd "$SRC" && npx tsx -e 'import { writeRegistryMark } from "./src/belonging-mark.ts"; import { requireBoardHome, resolveBoardPlaces } from "./src/board-home.ts"; const { home, registryDir } = resolveBoardPlaces(process.env); console.log(writeRegistryMark(registryDir, requireBoardHome(home)));')
 git -C "$TIDEPOOL_HOME/registry" add "$MARK"
 git -C "$TIDEPOOL_HOME/registry" -c user.email=scratch@local -c user.name=scratch \
-  commit -qam "chore: point the sandbox workspace at this scratch host and mark it for this scratch home"
+  commit -qam "chore: list only the scratch sandbox workspace and mark the registry for this scratch home"
 git -C "$TIDEPOOL_HOME/registry" push -q origin HEAD:main
 
 # (3) the workspace itself
@@ -101,10 +106,9 @@ export TIDEPOOL_PUBLIC_ORIGINS="http://127.0.0.1:$PORT"
 TOKEN=$(cd "$SRC" && npx tsx scripts/token.ts | grep -o 'token=[A-Za-z0-9_-]*' | head -1 | cut -d= -f2)
 [ -n "$TOKEN" ] || fail "could not mint a board token"
 
-# (2) cwd is this checkout, not $BASE — see the header. tsx itself, not npx,
-# so the recorded pid is the one the stop line signals; tsx relays it to the board.
+# (2) cwd is this checkout, not $BASE — see the header.
 cd "$SRC"
-nohup ./node_modules/.bin/tsx src/main.ts > "$BASE/board.log" 2>&1 &
+nohup npx tsx src/main.ts > "$BASE/board.log" 2>&1 &
 BOARD_PID=$!
 
 for _ in $(seq 1 30); do

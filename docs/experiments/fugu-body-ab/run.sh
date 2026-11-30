@@ -32,8 +32,7 @@ git -C "$D/ws/sandbox" add -A; git -C "$D/ws/sandbox" -c user.name=exp -c user.e
 # 3. 盤面を起動し、ルート review 3本を登録、spend-down で pace を外す
 export PORT=$P MCP_PORT=$((P+1))
 T=$(cd "$ROOT" && npm run -s token | awk '/token:/{print $2}')
-# tsx itself, so the kill below stops this board only, never another one on the host
-cd "$ROOT"; ./node_modules/.bin/tsx src/main.ts > "$D/board.out" 2>&1 & BOARD=$!; sleep 8
+cd "$ROOT"; npx tsx src/main.ts > "$D/board.out" 2>&1 & BOARD=$!; sleep 8
 H=(-H "Authorization: Bearer $T" -H "Content-Type: application/json")
 for i in 0 1 2; do jq ".[$i]" "$HERE/tasks.json" | curl -s "${H[@]}" -d @- "http://127.0.0.1:$P/api/tasks" >/dev/null; done
 poke() { curl -s -o /dev/null "${H[@]}" -d '{"active":true,"window":"session"}' "http://127.0.0.1:$P/api/spend-down"; }

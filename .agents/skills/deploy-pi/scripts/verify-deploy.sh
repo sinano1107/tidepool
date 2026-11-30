@@ -43,7 +43,7 @@ fi
 # ADR 0082 決定5: the keys whose absence makes the board behave differently in
 # silence — an unset TIDEPOOL_WORKSPACES_DIR sends clone/create checkouts to the
 # SD card's default, an unset TIDEPOOL_HOME opens the default board home, a
-# second board (ADR 0436 決定1). The template in
+# second board (ADR 0436 決定5). The template in
 # references/first-time-setup.md drifted from the real file for months because
 # nothing compared them; this is that comparison. The list is static here on
 # purpose: it is a deployment expectation, not something the board declares.

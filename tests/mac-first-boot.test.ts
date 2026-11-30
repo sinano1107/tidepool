@@ -68,6 +68,11 @@ describe("Mac の初回起動手順書", () => {
       "registry の印を置き直す一行",
       "limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- --registry'",
     ],
+    // ADR 0436 決定3・4: 別の家の印で Quarantine になった workspace の名前の場所に印を置き直すのは人間だけ
+    [
+      "名前の場所の印を置き直す一行",
+      "limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && npm run mark-belonging -- <path>'",
+    ],
     // ADR 0436 決定1: Codex home は家の中。auth.json をコピーせず家ごとにログインし直す
     [
       "家の Codex にログインする一行",

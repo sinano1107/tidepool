@@ -598,7 +598,7 @@ function readHumanSteps(path: string): HumanStep[] {
 /** 読むだけ —— 盤面の読み口が書き込みに触れたら、ここで落ちる。 */
 const readOnly = (path: string) => new Database(path, { readonly: true, fileMustExist: true });
 
-/** 走行の盤面の今の宣言(ADR 0435 決定1): 盤面と同じ env(`~/bench/env`)の盤面の家(`TIDEPOOL_HOME`)の registry clone と workspaces の基点
+/** 走行の盤面の今の宣言(ADR 0435 決定1): 盤面と同じ env(`~/bench/env`)の盤面の家(`TIDEPOOL_HOME`、ADR 0436 決定1)の registry clone と workspaces の基点
  *  (`TIDEPOOL_WORKSPACES_DIR`)から、盤面と同じ口で引く —— shadow 行は記録がこれと一致する session だけを載せる。盤面の外の読み手で
  *  盤面の db は読むだけなので、registry が読めなければ盤面の停止(loadRegistryOrStop)を立てずにここで止まる。 */
 function runDeclarations(env: NodeJS.ProcessEnv): Declarations {

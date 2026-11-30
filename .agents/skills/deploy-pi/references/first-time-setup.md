@@ -139,10 +139,16 @@ This first run's own check fails: the board refuses to start without its board h
 ssh $PI 'cd /opt/tidepool && export TIDEPOOL_HOME=/opt/tidepool/data && npm run create-home && gh repo clone sinano1107/tidepool-registry "$TIDEPOOL_HOME/registry"'
 ```
 
-The board stops with the registry unreadable until the registry carries this home's belonging mark (ADR 0436 決定3). An empty registry repository gets it from the seed: `npm run init-registry` with the same `TIDEPOOL_HOME`. An already seeded one is re-marked: the command pushes the mark to a new branch, which you merge into `main` on GitHub before starting the board. Only re-mark a registry no other board still uses:
+The board stops with the registry unreadable until the registry carries this home's belonging mark (ADR 0436 決定3). An empty registry repository gets it from the seed: `cd /opt/tidepool && TIDEPOOL_HOME=/opt/tidepool/data TIDEPOOL_WORKSPACES_DIR=/mnt/workspaces npm run init-registry`. An already seeded one is re-marked: the command pushes the mark to a new branch, which you merge into `main` on GitHub before starting the board. Only re-mark a registry no other board still uses:
 
 ```bash
 ssh $PI 'cd /opt/tidepool && TIDEPOOL_HOME=/opt/tidepool/data npm run mark-belonging -- --registry'
+```
+
+A named place (a workspace's checkout) carries a belonging mark too. One marked for another home quarantines its workspace; once you have made sure no other board uses it, re-mark it with the place's path. Only a human re-marks (ADR 0436 決定3・4):
+
+```bash
+ssh $PI 'cd /opt/tidepool && TIDEPOOL_HOME=/opt/tidepool/data npm run mark-belonging -- <path>'
 ```
 
 To run Codex workers, log the home's Codex in as the service user. Never copy `auth.json` from another host or home:

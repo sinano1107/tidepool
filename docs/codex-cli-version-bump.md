@@ -99,7 +99,7 @@ Read the Codex rows. The deploy-pi skill explains how to read the verdict, in it
 ## 7. Run the conformance test
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME=~/.tidepool/board/codex systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts'
 ```
 
 The test sends real output from the new CLI through the board's own Board calls and read
@@ -170,7 +170,7 @@ Check that Codex still takes a full-budget MCP response whole, once per openai s
 the cause in its detail and run the canary again:
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME=~/.tidepool/board/codex npx tsx scripts/reader-cap-canary.ts'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" npx tsx scripts/reader-cap-canary.ts'
 ```
 
 The canary also prints a Claude Code row. That row belongs to the

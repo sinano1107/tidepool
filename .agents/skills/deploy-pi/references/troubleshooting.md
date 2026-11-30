@@ -35,12 +35,13 @@ import { SystemClock } from "./src/clock.ts"; import { parseUsage } from "./src/
 import { ProcessContainers } from "./src/process-container.ts";
 import { containerRuntimeFor } from "./src/cgroup-container.ts";
 import { createBoardCalls } from "./src/board-call.ts"; import { RECLAIM_TIMEOUT } from "./src/watchdog.ts";
+import { requireBoardHome } from "./src/board-home.ts";
 const clock = new SystemClock();
 const containers = new ProcessContainers(containerRuntimeFor(process.platform));
 const w = new ClaudeCodeWorker({ db: openDb(":memory:"), clock, containers,
   boardCall: createBoardCalls({ containers, clock, reclaimTimeout: RECLAIM_TIMEOUT,
     onReclaimTimeout: (reason) => console.error(reason) }).call,
-  registry: { dir: "/opt/tidepool/data/registry", mode: "remote" },
+  registry: { dir: "/opt/tidepool/data/registry", mode: "remote-backed", homeId: requireBoardHome("/opt/tidepool/data") },
   agent: "tako", workspace: "sandbox", workspacesDir: "/mnt/workspaces",
   mcpUrl: "http://127.0.0.1:4590/mcp", logDir: mkdtempSync(join(tmpdir(),"cu-")) });
 const raw = await w.checkUsage();

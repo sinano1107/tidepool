@@ -103,7 +103,11 @@ case "$sub" in
     case "$cmd" in
       "cat > ~/bench/env") cat > "$CASE_DIR/stdin.env" ;;
       *"cat >> workspaces.yaml"*) cat > "$CASE_DIR/stdin.workspaces.yaml" ;;
-      *"find ~/bench ~/bench/home"*"mkdir -p ~/bench/exercises"*) rm -rf "$CASE_DIR/bench" && mkdir -p "$CASE_DIR/bench/exercises" ;;
+      # The reset's own mkdir/find, after the systemctl calls, with ~/bench rewritten into the case dir — so what it spares shows
+      *"find ~/bench ~/bench/home"*"mkdir -p ~/bench/exercises"*)
+        real="mkdir -p ${cmd#*mkdir -p }"; real="${real//\~\/bench/$CASE_DIR/bench}"
+        [[ "$real" != *"~"* ]] || { echo "reset stub: unrewritten ~ in [$real]" >&2; exit 99; }
+        bash -c "$real" ;;
       "cat > ~/bench/state.json") cat > "$CASE_DIR/bench/state.json" ;;
       "test -f ~/bench/state.json") [ -f "$CASE_DIR/bench/state.json" ] || exit 1 ;;
       "cat ~/bench/state.json") cat "$CASE_DIR/bench/state.json" ;;
@@ -539,6 +543,16 @@ CODEX_LOGGED_IN=0
 sed -i '' 's/"provider": "anthropic"/"provider": "openai"/' "$EXERCISES/a-interview/exercise.json"
 run_harness
 check "Interview targets openai without a Codex login: stops before the reset" "1 codex-login" "$((rc != 0)) $(steps | tail -1)"
+
+# The reset wipes the last run but keeps the board home's Codex login (ADR 0298 決定2: logins are once per VM).
+reset_case
+mkdir -p "$CASE_DIR/bench/home/codex" "$CASE_DIR/bench/results-old"
+echo login > "$CASE_DIR/bench/home/codex/auth.json"
+touch "$CASE_DIR/bench/home/board.sqlite" "$CASE_DIR/bench/home/home-id" "$CASE_DIR/bench/state.json"
+run_harness
+check "reset: keeps the home's Codex login" "login" "$(cat "$CASE_DIR/bench/home/codex/auth.json" 2> /dev/null)"
+check "reset: removes the last run's board home state and run files" "" \
+  "$(ls -d "$CASE_DIR/bench/home/board.sqlite" "$CASE_DIR/bench/home/home-id" "$CASE_DIR/bench/results-old" 2> /dev/null)"
 
 # A given registry is recorded by the commit of its ref, not by the commit the harness adds on top.
 reset_case

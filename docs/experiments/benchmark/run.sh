@@ -175,7 +175,8 @@ seed_registry() {
     yaml+="$ws:"$'\n'"  review_allowed_commands:"$'\n'"    - \"node --test\""$'\n'
   done
   # The same commit carries this run's board home mark (ADR 0436 決定3・4): a given registry comes with another home's
-  # mark or none, and the board stops on it. The seed's own writer; the origin is local, so the mark lands on main directly.
+  # mark or none, and the board stops on it. The seed's own writer, straight onto main —
+  # not ADR 0436 決定3's seed-or-merge path: the origin is a throwaway local bare repo the harness owns, with no protected branch (ADR 0052 does not apply).
   local mark='import { writeRegistryMark } from "./src/belonging-mark.ts"; import { requireBoardHome, resolveBoardPlaces } from "./src/board-home.ts"; const { home, registryDir } = resolveBoardPlaces(process.env); console.log(writeRegistryMark(registryDir, requireBoardHome(home)));'
   vm "source ~/bench/env && cd \"\$TIDEPOOL_HOME/registry\" && cat >> workspaces.yaml && git add \"\$(cd ~/tidepool && node_modules/.bin/tsx -e $(printf %q "$mark"))\" && git commit -qam 'Benchmark workspaces' && git push -q origin HEAD:main" <<< "$yaml"
 }

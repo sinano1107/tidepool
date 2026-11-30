@@ -31,7 +31,7 @@ DATE_TAG=$(date +%Y-%m-%d)
 if [[ -z "${TIDEPOOL_TOKEN:-}" ]]; then
   echo "[smoke-test] TIDEPOOL_TOKEN is not set." >&2
   echo "[smoke-test]   The board keeps only a hash of it, so it cannot be read off the Pi." >&2
-  echo "[smoke-test]   Use the token you already hold, or rotate: ssh $PI 'cd /opt/tidepool && sudo -u masaki npm run token'" >&2
+  echo "[smoke-test]   Use the token you already hold, or rotate: ssh $PI 'cd /opt/tidepool && sudo -u masaki TIDEPOOL_HOME=/opt/tidepool/data npm run token'" >&2
   echo "[smoke-test]   (rotating invalidates every live cookie and the management MCP header —" >&2
   echo "[smoke-test]    see docs/human-surface-credential.md)" >&2
   exit 2

@@ -105,7 +105,7 @@ middle or tail marker is 不合格. 観測なし is not an observation of the ca
 detail and run the canary again:
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME=~/.tidepool/board/codex npx tsx scripts/reader-cap-canary.ts'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" npx tsx scripts/reader-cap-canary.ts'
 ```
 
 The Codex rows of this canary and of the interview-room canary are read in

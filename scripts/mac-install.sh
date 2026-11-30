@@ -128,7 +128,12 @@ ensure_git_identity() {
 # The board refuses to start without its board home, and never creates one
 # itself (ADR 0436 決定5). Idempotent — an existing home keeps its identifier —
 # so it runs on every pass rather than being state-checked.
+# A VM provisioned before the board home has an env file without
+# TIDEPOOL_HOME (the template writes it once), and every path below would land
+# at the root. Boards are rebuilt, not migrated (ADR 0436).
 ensure_home() {
+  vm 'source ~/.tidepool/env && test -n "$TIDEPOOL_HOME"' \
+    || fail "~/.tidepool/env in the VM '$VM' does not set TIDEPOOL_HOME — the VM predates the board home. Rebuild it: limactl delete -f $VM, then run this again."
   vm 'source ~/.tidepool/env && cd ~/tidepool && npm run create-home'
 }
 
