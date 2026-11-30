@@ -2,7 +2,8 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
-import { BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
+import { claimBelongingMark } from "./belonging-mark.js";
+import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import { type Clock, SystemClock } from "./clock.js";
 import type { Db } from "./db.js";
 import type { EventOrigin } from "./events.js";
@@ -143,8 +144,9 @@ export interface WorkspaceAdminDeps {
    *  a workspace that would intersect one of them. Absent → nothing to protect
    *  (a caller outside main.ts, e.g. a test); the pickup-side floor
    *  (the named-place pickup predicate, ADR 0377 決定4) still catches whatever gets registered anyway —
-   *  including the registry-edit PR path, which never passes this gate. */
-  boardState?: BoardStatePath[];
+   *  including the registry-edit PR path, which never passes this gate. `homeId` puts this board's belonging mark on the
+   *  registered place (ADR 0436 決定3); absent, the first pickup puts it. */
+  boardState?: BoardState;
   /** The board's GitHub identity (ADR 0024) for the registry push (ADR 0052
    *  決定1: 失敗は致命 — #210) and clone/repository calls, absent when no
    *  secrets file is configured — clones then run anonymously under the same
@@ -204,7 +206,7 @@ export async function openWorkspaceWorkbench(input: { name: string }, origin: Ev
     resolveExecutionWorkspace(loadRegistryOrStop(deps.db, deps.registry, deps.clock), input.name, name, deps.workspacesBaseDir);
   return openHumanContentWorkbench(deps.db, resolveRegistered(input.name), deps.workspacesBaseDir, { actorId: HUMAN_ACTOR_ID, origin }, () => (deps.clock ?? new SystemClock()).now(), {
     resolveRegistered,
-    fixedPoints: deps.boardState,
+    boardState: deps.boardState,
   });
 }
 
@@ -246,8 +248,8 @@ export async function createWorkspace(input: CreateWorkspaceInput, deps: Workspa
   const path = intendedCheckoutPath(input, deps);
   // ADR 0040: before any external effect — a refused registration must not
   // leave a clone or a GitHub repository behind.
-  if (deps.boardState) {
-    const overlap = boardStateOverlap(path, deps.boardState);
+  if (deps.boardState?.fixedPoints) {
+    const overlap = boardStateOverlap(path, deps.boardState.fixedPoints);
     if (overlap) throw new BoardStateOverlapError(overlap.reason);
   }
   const cloned = input.mode === "clone" && !existsSync(path);
@@ -280,6 +282,9 @@ export async function createWorkspace(input: CreateWorkspaceInput, deps: Workspa
   }
   if (input.notes !== undefined) entry.notes = input.notes;
   if (input.protected) entry.protected = true;
+  // ADR 0436 決定3・4: 既にある場所に撃った git はここまで読むだけ(`--no-optional-locks`)—— 印の照合と付与は最初の書き込みの前で、
+  // 拒まれた登録(上の確認待ちを含む)は人間の checkout に印を残さない
+  if (deps.boardState?.homeId !== undefined) claimBelongingMark(path, deps.boardState.homeId);
   commitWorkspaceEntry(deps, input.name, entry, `add workspace ${input.name} via WebUI`);
   return path;
 }

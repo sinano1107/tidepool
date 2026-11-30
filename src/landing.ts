@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -321,7 +321,7 @@ function workspaceQuarantinedMessage(name: string): string {
 }
 
 /** ADR 0370 決定1: 基準と違う ref は着地を止め、workspace の Quarantine を立てる。最初の撮りを待つ場合は、すでに止めている
- *  Quarantine の question を名指す(ADR 0373 決定13 追記)。最初の撮りの前の開く前の項(`fixedPoints` との交差を含む)に落ちた名前も
+ *  Quarantine の question を名指す(ADR 0373 決定13 追記)。最初の撮りの前の開く前の項(固定点との交差と所属の印を含む)に落ちた名前も
  *  workspace の Quarantine を立てる(ADR 0399 決定7)。git の失敗で ref が読めない checkout も同じく Quarantine を立てる(ADR 0403 決定4)。
  *  ADR 0399 決定3・5: 比べる前に、渡された workspace が持つ確かめで登録を確かめ直す(素の workspace は確かめを持たない)—— 呼び手が
  *  await の後かを覚えなくても、その間の登録し直しを古い宣言で名前の場所を比べた workspace の Quarantine にせず、根の止まりにする。
@@ -330,13 +330,13 @@ export function assertLandingRefs(
   db: Db,
   workspace: WorkspaceConfig,
   resolveRegistered: WorkspaceResolver | undefined,
-  fixedPoints: BoardStatePath[] | undefined,
+  boardState: BoardState | undefined,
   now: Date,
 ): void {
   // ADR 0399 追記(#3699): 下の catch の外 —— 中に置くと、根だけを止める食い違いが workspace の Quarantine になる
   workspaceNetworkDestination(workspace);
   try {
-    compareRefsBeforeLanding(db, workspace, { resolveRegistered, fixedPoints, now });
+    compareRefsBeforeLanding(db, workspace, { resolveRegistered, boardState, now });
   } catch (error) {
     if (error instanceof FirstCaptureRefusedError) {
       const { quarantine, value } = error.stop;
@@ -910,7 +910,7 @@ export interface LandingDeps {
   workspacesDir?: string;
   /** 盤面の状態の在り処 —— 積み残しの retry が受理と同じ前半の項に渡し(ADR 0371 決定10)、基準の行が無い名前の最初の撮りが開く前の
    *  項で交差を拒む(ADR 0399 決定7)。Absent → 着地の最初の撮りは固定点との交差を見ない。 */
-  boardState?: BoardStatePath[];
+  boardState?: BoardState;
   /** 走っている pickup の poll が終わると解ける。収束の回はこれを待ってから始まる —— 同じ checkout で pickup の
    *  fetch・checkout と着地の push が重ならない(GLOSSARY.md「収束」)。Absent → pickup を持たない盤面。 */
   pickupIdle?: () => Promise<void>;

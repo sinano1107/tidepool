@@ -1,7 +1,8 @@
 /** Two-phase place checks shared by pickup, release and prose (ADR 0329 決定10〜14). */
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
+import { claimBelongingMark } from "./belonging-mark.js";
+import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./board-state.js";
 import type { Db } from "./db.js";
 import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
@@ -85,7 +86,7 @@ function declaresWorkspaceRepo(workspace: WorkspaceConfig): boolean {
 export type CheckoutKind = "workspace" | "room" | "unborn room";
 
 /** 実体のある checkout に撃つ述語 —— 実環境の workspace と読む場所、開いた面接室。`scope` は説明の頭に付く場所の名指し。 */
-export function checkoutPickupPredicates(place: WorkspaceConfig, fixedPoints?: BoardStatePath[], kind: CheckoutKind = "workspace", scope = ""): PickupPredicate[] {
+export function checkoutPickupPredicates(place: WorkspaceConfig, boardState?: BoardState, kind: CheckoutKind = "workspace", scope = ""): PickupPredicate[] {
   return [
     // 名前の場所と固定点の交差は最初に見る —— 後の項(`.git` の検査)の文が registry clone の拒否を隠さない。
     // 固定点を持たない呼び手(予告の一覧)にも項は並ぶ
@@ -93,11 +94,19 @@ export function checkoutPickupPredicates(place: WorkspaceConfig, fixedPoints?: B
       phase: "before-open",
       describe: `${scope}it overlaps none of the board's fixed points — the board's own state paths and checkout, and the registry clone.`,
       check: () => {
-        const overlap = fixedPoints && boardStateOverlap(place.path, fixedPoints);
+        const overlap = boardState?.fixedPoints && boardStateOverlap(place.path, boardState.fixedPoints);
         if (overlap) throw new BoardStateOverlapError(overlap.reason);
       },
     },
     { phase: "before-open", describe: `${scope}its \`.git\` is a directory — not a linked worktree or submodule.`, check: () => assertOwnGitDirectory(place.path) },
+    // ADR 0436 決定3・4: 所属の印の照合の1点 —— 名前の場所の git を動かす前。印が無ければ自分の家の印が付く
+    {
+      phase: "before-open",
+      describe: `${scope}its belonging mark names this board's home (a place with no mark gets this board's mark).`,
+      check: () => {
+        if (boardState?.homeId !== undefined) claimBelongingMark(place.path, boardState.homeId);
+      },
+    },
     {
       phase: "before-open",
       describe: `${scope}the declared \`repo:\` agrees with the repository remembered in the baseline, if it has one, and the declared \`head_repo:\` with the head repo recorded by the workspace settings.`,
@@ -152,11 +161,11 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
 
 /** 面接室の述語(ADR 0329 決定4)。出題済みなら、読み手は出題の head を面接室から fetch する(ADR 0361 決定1)ので、記録された面接室で
  *  その head が引けることも項に並び、空の面接室で走らせる出口は予告しない(ADR 0329 決定5)。 */
-export function roomPickupPredicates(db: Db, rootId: string, workspacesBaseDir: string, fixedPoints?: BoardStatePath[]): PickupPredicate[] {
+export function roomPickupPredicates(db: Db, rootId: string, workspacesBaseDir: string, boardState?: BoardState): PickupPredicate[] {
   const head = latestPosedProbe(db, rootId)?.head;
   // ADR 0277 追記 決定2 / ADR 0373 決定11: 出題前の面接室は盤面に空で作り直させる出口も持つ(手の `git init` は選択肢に替わった)
   const goneExits = head ? `restore it there or ${cancelInterview(rootId)}` : `restore it there, ${cancelInterview(rootId)}, or answer \`run with an empty room\` to have the board re-create it empty`;
-  const predicates = recordedRoomPredicates(db, rootId, workspacesBaseDir, fixedPoints, {
+  const predicates = recordedRoomPredicates(db, rootId, workspacesBaseDir, boardState, {
     recorded: (path) => `a git repository exists at the recorded room ${path} — the board does not recreate it: ${goneExits}.`,
     create: "the board can create this interview room's directory under its workspaces base directory (`mkdir -p` succeeds and leaves a directory there).",
   });
@@ -231,9 +240,9 @@ const asOwn = (predicate: PickupPredicate): NamePredicate => ({ ...predicate, ow
 /** 面接室の項の並び(ADR 0386 決定4): その面接室の受験者を含む項 → 面接室そのものの項 → 残りの task の項。pickup の門・解除の門・
  *  Quarantine の本文がこれを読む。(task, 面接室) の項は面接室の repo が無ければ面接室が消えた理由で止まるので、未記録の面接室に
  *  「作る」項(`mkdir -p`)を撃たない(ADR 0329 追記 決定7)。 */
-export function roomPredicatesInOrder(db: Db, rootId: string, tasks: Task[], workspacesBaseDir: string, fixedPoints?: BoardStatePath[]): NamePredicate[] {
+export function roomPredicatesInOrder(db: Db, rootId: string, tasks: Task[], workspacesBaseDir: string, boardState?: BoardState): NamePredicate[] {
   const items = taskRoomPickupPredicates(db, tasks, rootId, workspacesBaseDir);
-  const own = roomPickupPredicates(db, rootId, workspacesBaseDir, fixedPoints).map(asOwn);
+  const own = roomPickupPredicates(db, rootId, workspacesBaseDir, boardState).map(asOwn);
   return [...items.filter((item) => item.examinee), ...own, ...items.filter((item) => !item.examinee)];
 }
 
@@ -326,9 +335,9 @@ function missingObjects(place: WorkspaceConfig, shas: string[]): string[] {
 /** 名前に掛かる項すべて(ADR 0329 決定4 の Status 追記): 名前の場所そのものの項(実環境なら解決した `place`、面接室なら記録から)と、
  *  面接室なら名前を開く未決着の task ごとの (task, 面接室) の項を、面接室の項の並び(ADR 0386 決定4)で。決着した task は開く pickup が
  *  無いので掛からない。 */
-export function namePickupPredicates(db: Db, name: string, place: WorkspaceConfig, workspacesBaseDir: string, fixedPoints?: BoardStatePath[]): NamePredicate[] {
-  if (getTask(db, name)?.type !== "interview") return checkoutPickupPredicates(place, fixedPoints).map(asOwn);
-  return roomPredicatesInOrder(db, name, unsettledOpenersOf(db, name), workspacesBaseDir, fixedPoints);
+export function namePickupPredicates(db: Db, name: string, place: WorkspaceConfig, workspacesBaseDir: string, boardState?: BoardState): NamePredicate[] {
+  if (getTask(db, name)?.type !== "interview") return checkoutPickupPredicates(place, boardState).map(asOwn);
+  return roomPredicatesInOrder(db, name, unsettledOpenersOf(db, name), workspacesBaseDir, boardState);
 }
 
 /** 記録された場所(面接室)の2分岐(ADR 0329 決定1): event があれば repo がある(作り直さない)、無ければ番地を作れる —— 作る前に repo が
@@ -337,7 +346,7 @@ function recordedRoomPredicates(
   db: Db,
   rootId: string,
   workspacesBaseDir: string,
-  fixedPoints: BoardStatePath[] | undefined,
+  boardState: BoardState | undefined,
   text: { recorded: (path: string) => string; create: string },
 ): PickupPredicate[] {
   const recorded = recordedPlace(db, rootId);
@@ -351,14 +360,14 @@ function recordedRoomPredicates(
           if (!placeHasRepository(place.path)) throw new Error(gonePlaceReason(rootId, place.path));
         },
       },
-      ...checkoutPickupPredicates(place, fixedPoints, "room"),
+      ...checkoutPickupPredicates(place, boardState, "room"),
     ];
   }
   return [
     { phase: "before-open", describe: text.create, check: () => void mkdirSync(place.path, { recursive: true }) },
     // 未生の HEAD を通すのは開いた event の無い場所だけ —— 最初の開きが `main` に空コミットを補う。記録された面接室の未生の HEAD は
     // 補わない(手の `git init` の出口は `run with an empty room` に替わった、ADR 0373 決定11)
-    ...checkoutPickupPredicates(place, fixedPoints, "unborn room").map((predicate): PickupPredicate => predicate.phase === "after-open" ? predicate : ({
+    ...checkoutPickupPredicates(place, boardState, "unborn room").map((predicate): PickupPredicate => predicate.phase === "after-open" ? predicate : ({
       ...predicate,
       describe: `${IF_REPOSITORY_PRESENT}${predicate.describe}`,
       check: () => {

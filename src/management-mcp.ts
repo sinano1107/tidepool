@@ -7,8 +7,9 @@ import {
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
+import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { boardHalts } from "./board-halt.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
@@ -190,7 +191,7 @@ export interface ManagementMcpDeps {
   workspacesDir?: string;
   /** 盤面の固定点(ADR 0040 / ADR 0377 決定3): 人間担当の work の扉の準備が pickup と同じ門で交差を拒み、回答の口(`submitAnswer`)の
    *  merge の回答の最初の撮りも同じ項で拒む(ADR 0399 決定7)。 */
-  boardState?: BoardStatePath[];
+  boardState?: BoardState;
   workspaceAdmin?: Partial<WorkspaceAdmin>;
   agentAdmin?: Partial<AgentAdmin>;
   profileAdmin?: Partial<ProfileAdmin>;
@@ -238,6 +239,7 @@ function registryToolError(err: unknown) {
   if (
     err instanceof InvalidWorkspaceNameError ||
     err instanceof BoardStateOverlapError ||
+    err instanceof BelongingMarkMismatchError ||
     err instanceof RepoAccessMissingError ||
     err instanceof RepoCredentialError ||
     err instanceof NotAGitRepositoryError ||

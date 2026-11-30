@@ -1012,7 +1012,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     const boardDir = await tempDir("tidepool-board-");
     const deps = {
       ...(await makeDeps(registryDir)),
-      boardState: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }],
+      boardState: { fixedPoints: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }] },
     };
 
     await expect(
@@ -1028,7 +1028,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     const guarded = {
       ...deps,
       // 盤面の家の中に workspace を掘る形 — 逆包含も同じ交差
-      boardState: [{ label: "board home (TIDEPOOL_HOME)", path: deps.workspacesBaseDir }],
+      boardState: { fixedPoints: [{ label: "board home (TIDEPOOL_HOME)", path: deps.workspacesBaseDir }] },
     };
 
     await expect(
@@ -1043,7 +1043,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
     const deps = await makeDeps(registryDir);
     const guarded = {
       ...deps,
-      boardState: [{ label: "the board's own checkout (process cwd)", path: deps.workspacesBaseDir }],
+      boardState: { fixedPoints: [{ label: "the board's own checkout (process cwd)", path: deps.workspacesBaseDir }] },
     };
 
     await expect(createWorkspace({ mode: "create", name: "lagoon" }, guarded)).rejects.toThrow(
@@ -1056,7 +1056,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
   it("register モード: registry clone を指す path は spec #3273 text E1 で拒否され、コミットを積まない", async () => {
     const registryDir = await makeMainRegistry();
     const before = git(registryDir, "rev-parse", "HEAD");
-    const deps = { ...(await makeDeps(registryDir)), boardState: registryFixedPoints(registryDir) };
+    const deps = { ...(await makeDeps(registryDir)), boardState: { fixedPoints: registryFixedPoints(registryDir) } };
 
     await expect(createWorkspace({ mode: "register", name: "registry", path: registryDir }, deps)).rejects.toThrow(
       registryCloneOverlap(registryDir, registryDir),
@@ -1073,7 +1073,7 @@ describe("createWorkspace: 盤面の状態パスとの重なりは登録の門�
 
     await createWorkspace({ mode: "register", name: "sandbox", path }, {
       ...deps,
-      boardState: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }],
+      boardState: { fixedPoints: [{ label: "board home (TIDEPOOL_HOME)", path: join(boardDir, "board-home") }] },
     });
 
     expect(loadRegistry(registryDir, "purely-local").workspaces.sandbox).toEqual({ path });

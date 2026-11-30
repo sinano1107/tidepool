@@ -6,9 +6,10 @@ import {
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
+import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState } from "./board-state.js";
 import { ADVISOR_CEILINGS } from "./claude-model-alias.js";
 import { quarantineCliAuthFailure } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
@@ -654,7 +655,7 @@ export interface ApiRouterDeps {
   workspacesDir?: string;
   /** 盤面の固定点(ADR 0040 / ADR 0377 決定3): 人間担当の work の扉の準備が pickup と同じ門で交差を拒み、回答の口(`submitAnswer`)の
    *  merge の回答の最初の撮りも同じ項で拒む(ADR 0399 決定7)。 */
-  boardState?: BoardStatePath[];
+  boardState?: BoardState;
   /** The public half of the board's VAPID keypair (issue #14) — the WebUI
    *  needs this to call `pushManager.subscribe`. Absent → push is not
    *  configured on this board at all. */
@@ -920,6 +921,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (
         err instanceof InvalidWorkspaceNameError ||
         err instanceof BoardStateOverlapError ||
+        // ADR 0436 決定3: 人間が印を付け替えてから出し直せば通る
+        err instanceof BelongingMarkMismatchError ||
         err instanceof RepoAccessMissingError ||
         // ADR 0406: 資格情報を外した URL で出し直せば通る
         err instanceof RepoCredentialError ||

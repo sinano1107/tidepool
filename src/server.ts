@@ -8,7 +8,7 @@ import type { AllocationClient } from "./allocation-review.js";
 import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
-import type { BoardStatePath } from "./board-state.js";
+import type { BoardState, BoardStatePath } from "./board-state.js";
 import {
   CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS,
   type CliAuthCheck,
@@ -308,6 +308,9 @@ export interface ServerOptions {
      *  起動は続く(sweepBoardStateOverlap が握る)。 */
     listWorkspaces: () => WorkspaceConfig[];
   };
+  /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所の所属の印に照らす。main.ts と `bootTidepool` は家を開いた口から渡す。
+   *  Absent → 印を照合しない(家を通らずに `startServer` を直に呼ぶテスト盤面)。 */
+  boardHomeId?: string;
   /** 容器機構(ADR 0099 決定2 の唯一の新 seam)。**省略できない** — 既定を持つと、
    *  配線を1本忘れた盤面が黙って弱い回収へ落ちる(ADR 0099 決定5 が禁じている
    *  状態そのもの)。本番の選択は合成 root の `boardContainerRuntimeFor(platform)`。 */
@@ -440,6 +443,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       options.clock.now(),
     );
   }
+  // pickup の述語・登録・解除の検証が名前の場所に撃つ、盤面の側の材料(固定点と家の識別子)
+  const placeBoardState: BoardState = { fixedPoints: options.boardState?.paths, homeId: options.boardHomeId };
   // ADR 0218 決定6: 書いた effort で走らない行は、最初の poll より前に pickup と Board call から外す
   quarantineRowsOffClaudeEffortRules(db, options.clock.now());
   const app = express();
@@ -538,7 +543,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     isProtectedWorkspace: options.isProtectedWorkspace,
     githubAuth: options.githubAuth,
     workspacesDir: options.workspacesDir,
-    boardState: options.boardState?.paths,
+    boardState: placeBoardState,
     // scheduler は後で組まれ、起動完了で解決される(pollNow と同じ遅延束縛)
     pickupIdle: () => startedScheduler?.idle() ?? Promise.resolve(),
   });
@@ -640,7 +645,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     registryAvailability,
     cliAuth: options.cliAuth,
     githubAuth: options.githubAuth,
-    boardState: options.boardState?.paths,
+    boardState: placeBoardState,
     listAgents: agentAdmin?.list,
     retrospectiveCalls,
     translationClient: options.translationClient,
@@ -701,7 +706,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     workspacesDir: options.workspacesDir,
     // ADR 0040: quarantine 解除の検証が撃ち直す先。boot の一斉検査と pickup の
     // 述語と同じ1つの配列(3箇所で別々に組み立てない)
-    boardState: options.boardState?.paths,
+    boardState: placeBoardState,
     quarantineResolvers: options.quarantineResolvers,
   });
   // the auto_if_ci_green poll (issue #11): independent of the scheduler's
@@ -779,7 +784,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       quarantineResolvers: options.quarantineResolvers,
       taskExecutionCandidates: options.taskExecutionCandidates,
       workspacesDir: options.workspacesDir,
-      boardState: options.boardState?.paths,
+      boardState: placeBoardState,
     }),
   );
   app.use(
@@ -806,7 +811,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       quarantineResolvers: options.quarantineResolvers,
       taskExecutionCandidates: options.taskExecutionCandidates,
       workspacesDir: options.workspacesDir,
-      boardState: options.boardState?.paths,
+      boardState: placeBoardState,
       workspaceAdmin,
       agentAdmin,
       profileAdmin,
