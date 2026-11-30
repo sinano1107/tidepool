@@ -106,8 +106,10 @@ it("Claude と Codex の work worker の sandbox の書ける範囲に、名前�
   const claude = buildSandboxSettings({ taskType: "work", workspacePath: place.path, taskTemp, configDir, lib64: false, readPaths: runPlaceReadPaths(place) });
   const codexFilesystem = permissionConfig("work", place.path, taskTemp, "/usr/local/bin/codex", [], runPlaceReadPaths(place)).find((line) => line.includes(".filesystem="))!;
   const codexWritable = [...codexFilesystem.matchAll(/"(\/[^"]*)"="write"/g)].map(([, path]) => path!);
+  expect(claude.sandbox.filesystem.allowWrite).toContain(place.path);
+  // Codex の work は task の checkout 自身の `.git` に書ける —— 名前の場所の `.git` ではない
+  expect(codexWritable).toEqual(expect.arrayContaining([place.path, join(place.path, ".git")]));
   const writable = [...claude.sandbox.filesystem.allowWrite, ...codexWritable];
-  expect(writable).toContain(place.path);
 
   // 根がその在り処そのものか祖先なら、worker はそこに書ける
   const mark = belongingMarkPath(named.path);

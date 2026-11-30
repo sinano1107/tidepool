@@ -989,7 +989,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         err instanceof InvalidReviewAllowedCommandError ||
         err instanceof InvalidAllowedDomainError ||
         err instanceof HeadRepoRejectedError ||
-        err instanceof WorkspaceRepoMismatchError
+        err instanceof WorkspaceRepoMismatchError ||
+        err instanceof BelongingMarkMismatchError
       ) {
         // 400, not 409: no confirmation can buy malformed allowlist grammar
         // (ADR 0061 根拠5 / ADR 0072 決定2), a head repo that fails its checks, or one edited outside the door (ADR 0395 決定2).
@@ -1043,7 +1044,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         err instanceof CheckoutHasOriginError ||
         err instanceof ProtectedBranchMissingError ||
         err instanceof RepoAccessMissingError ||
-        err instanceof RepoCredentialError
+        err instanceof RepoCredentialError ||
+        err instanceof BelongingMarkMismatchError
       ) {
         sendJson(res.status(400), { error: err.message });
       } else if (err instanceof GitHubIdentityMissingError) {

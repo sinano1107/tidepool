@@ -567,6 +567,8 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
     commit();
     return;
   }
+  // ADR 0436 決定3・4: タスクブランチの送り出しが名前の場所に書く(送った記録の ref)前の照合
+  if (deps.boardState?.homeId !== undefined) claimBelongingMark(path, deps.boardState.homeId);
   // the parsed `owner/name`, never the spelling sent: a URL may carry credentials into the registry and the list views
   if (head) next.head_repo = githubKey(head.head);
   else delete next.head_repo;
@@ -789,6 +791,8 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
   if (!deps.githubAuth) throw new GitHubIdentityMissingError();
   const existing = originUrl(path);
   if (existing !== undefined) throw new CheckoutHasOriginError(input.name, existing, path);
+  // ADR 0436 決定3・4: 名前の場所に書く(`remote add`・push の写し)前の照合 —— 手編集で registry に入った名前の場所は登録の扉を通らない
+  if (deps.boardState?.homeId !== undefined) claimBelongingMark(path, deps.boardState.homeId);
   // ADR 0406 決定2: 宛先の判定は最初の副作用(到達性の probe・remote add)の手前 —— 後で落ちると `.git/config` に token が残る
   assertNoCredential(input.repo);
   // ADR 0067 決定8: ADR 0066 決定5 が名指しした最頻の人為ミス「repo は作ったが App を
