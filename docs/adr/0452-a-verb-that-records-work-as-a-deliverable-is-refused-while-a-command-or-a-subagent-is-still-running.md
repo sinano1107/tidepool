@@ -1,0 +1,27 @@
+# 成果を記録する verb は、走っているコマンドか subagent が残る間は拒まれる
+
+2026-11-30 の grilling(issue #4117、族は #4035 / #4041 / #4042)で決定。worker が成果を記録する verb を呼んだ時点で、走っているコマンドや未完の subagent が残っていても、盤面は成果を記録していた。残った作業は session の終わりに黙って殺されるか捨てられるが、記録は完了のまま残る(未完の作業を完了と記録する)。実測では、Codex の yield したコマンドと、子 agent が起こした process は、verb の時点で容器の中に見えた。どちらも model の stream に出ず、親からも見えなかった。未完の子 agent は、Harness の hook で数えられた。実測の表は #4117 のコメントに置く。
+
+## 決定
+
+1. **門は、worker の仕事を成果として記録する verb すべてにかける。** `complete_task`、種別固有の完了 verb、`pose_probe` が対象。`escalate`・`decompose`・`redecompose`・`continue_decomposition`・`declare_premise_breach`・`report_broken_probe` は成果を主張しないので、門をかけない。線は verb の列挙ではなく、この性質で引く。
+2. **容器の中で作業の process が走っていれば拒む。** 作業の process とは、Harness の sandbox の下に居る process のこと。CLI の本体と内部の process は数えない。exit の直後の競合は、短く待ってから判定して吸収する。拒否文には、盤面が見た process のコマンドラインと、子が起こしたものかどうかを並べる —— 子の process は親の sandbox から見えないので、名指さなければ worker は直せない。
+3. **verb の時点で走っている subagent が居れば拒む。** 規則は Provider に依らない。数える材料は Harness の hook で、数え方は Harness ごとに決める(Claude は子ごとの最後の event、Codex は子の操作の成立の数から終わりの数を引いたもの。Codex では子の名前と id を結べないため)。数え違いは fail-closed に倒す。
+4. **門を開けられない worker の出口は `escalate`。** 拒否文でも名指す。ハングした process や止まった子を待ち続けても、watchdog で落ちるだけだからである。
+5. **門の材料は worker の sandbox から書けない場所に置く。** worker が偽れる材料は門にならない(ADR 0439 と同じ線)。
+6. **拒否は新しい event にしない。** ほかの完了の拒否と同じく、返り値と transcript に残す。
+7. **門の前提(sandbox の下に作業が入る形、hook の event の名前と出方)は、CLI の版上げの検査で照らし直す。** 各版1回の測定でしか確かめていないので、版が上がると門が黙って効かなくなりうる。
+
+## 門が見ないもの
+
+- **切り離した処理**(`nohup` / `&`): Claude・Codex とも、そのコマンドの終わりに sandbox ごと死ぬ。verb の時点には残っていない。
+- **Claude の subagent の背景 Bash**: verb の前に、subagent のターンの終わりで死ぬ。`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`(#4035)を残す理由はこれである。
+
+どちらも「complete より前に黙って死ぬ」側で、完了の門では見えない。
+
+## Considered options
+
+- **stream で走っているコマンドと子を数える**(#4041 の第1案): yield したコマンドは見えるが、子が起こした process と子そのものは親の stream に出ない(0.163.0 / 0.172.0 とも、`spawn_agent` の item が出ない)。
+- **protocol の文だけにする**: 床にならない(ADR 0109 決定6 の線)。
+- **subagent を閉じる**: 門の1周が subagent を要する(#4038、ADR 0134)。
+- **Codex の子を `SubagentStart` / `SubagentStop` の対で数える**: 再開では Start が出ず、打ち切りでは Stop が出ない(#4117 の実測)。
