@@ -105,11 +105,12 @@ it("親 task の meta_review_subject が routing の open な提案 question が
   const [first] = await openRoutingReviews(t);
   const candidate = createBehaviorCandidate(
     t.db,
+    t.declarations,
     { scope: null, path: "habits", title: "Split migrations", text: "Split migrations.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     t.clock.now(),
   ).entry_id;
-  const { question_id } = proposeMemoryChange(t.db, first.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", t.clock.now());
+  const { question_id } = proposeMemoryChange(t.db, t.declarations, first.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", t.clock.now());
   expect((await completeRoutingReviewViaMcp(t, first.id)).isError).not.toBe(true);
 
   await routingMaterialViaWebui(t);

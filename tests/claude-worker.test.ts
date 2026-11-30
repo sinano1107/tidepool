@@ -52,6 +52,7 @@ import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watc
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { declared } from "./declared.js";
 import {
   containerHarness,
   definitionPart,
@@ -819,9 +820,11 @@ describe("ClaudeCodeWorker", () => {
   });
 
   it.each(["work", "review"] as const)("見える approved の記憶があれば、%s task でも注入節を system prompt の連結の末尾に置き、worker_spawned の直後に memory_injected を書く(spec #586 C / issue #592)", async (type) => {
-    const { start, calls, db } = await makeWorker();
+    // workspace の記憶は宣言の repo の記録で効く(ADR 0435 決定1)—— registry の tidepool に repo を宣言する
+    const { start, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: ${declared("tidepool").repo}\n` });
     recordKnowledge(
       db,
+      declared,
       { scope: "tidepool", path: "faucet", title: "Faucet valve", text: "The faucet valve is in the attic.", author: { activity: "human", name: "human" } },
       "webui",
       new FakeClock().now(),
@@ -831,7 +834,7 @@ describe("ClaudeCodeWorker", () => {
 
     const args = calls[0]!.args;
     const systemPrompt = systemText(args);
-    const { section } = buildMemoryInjection(db, task, "tidepool", "deckhand");
+    const { section } = buildMemoryInjection(db, task, declared("tidepool"), "deckhand");
     expect(systemPrompt.endsWith(`\n\n${section}`)).toBe(true);
     const events = listEvents(db, task.id);
     const spawned = events.findIndex((e) => e.kind === "worker_spawned");
@@ -919,7 +922,7 @@ describe("ClaudeCodeWorker", () => {
   it("主題つきの meta-review の spawn は指針の節を材料の節と別に、その直前に置き、memory_injected は指針の節の id と token 量を持つ(ADR 0279 決定2)", async () => {
     const { worker, setting, slot, calls, db } = await makeWorker();
     const at = new FakeClock().now();
-    const { entry_id } = recordBehavior(db, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "deckhand" }), "webui", at);
+    const { entry_id } = recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "deckhand" }), "webui", at);
     // setup のみ: 盤面名義の登録を deckhand に割り当てる
     registerMetaReview(db, "memory", at);
     db.prepare("UPDATE tasks SET assignee = 'deckhand' WHERE meta_review_subject = 'memory'").run();
@@ -930,7 +933,7 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
     const args = calls.at(-1)!.args;
-    const guidance = buildMemoryInjection(db, task, "work", "deckhand");
+    const guidance = buildMemoryInjection(db, task, declared("work"), "deckhand");
     const { section } = buildMetaReviewMaterial(db, task.id)!;
     expect(systemText(args).endsWith(`\n\n${guidance.section}\n\n${section}`)).toBe(true);
     expect(listEvents(db, task.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({

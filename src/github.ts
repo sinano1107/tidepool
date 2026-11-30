@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { DomainError } from "./domain-error.js";
 import { assertGhVersion, GH_CLI_VERSION, GhVersionError } from "./gh-cli-version.js";
-import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
+import { authedPush, comparedRepo, GIT_NETWORK_TIMEOUT_MS, type GitHubAuth, githubKey, HEAD_REPO_REMOTE, landingHeadRepo, recordMatches, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -190,7 +190,7 @@ export class IssueRepoMismatchError extends Error {
 /** ADR 0430 決定2: the one comparison of an issue's record with a declaration, both in ADR 0378 決定4's form —— the refusal, or undefined
  *  when the record names the declared repo. */
 export function issueRepoRefusal(number: number, recorded: string | null, declared: string | null, workspace: string): IssueRepoMismatchError | undefined {
-  return recorded !== null && recorded === declared ? undefined : new IssueRepoMismatchError(number, recorded, declared, workspace);
+  return recordMatches(recorded, declared) ? undefined : new IssueRepoMismatchError(number, recorded, declared, workspace);
 }
 
 /** The GitHub-facing seam (issue #19): promoting a task branch's work to a PR

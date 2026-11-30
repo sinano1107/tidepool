@@ -29,6 +29,7 @@ import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watc
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
+import { declared } from "./declared.js";
 import {
   answerSkillsFromDisk,
   answerSkillsList,
@@ -222,7 +223,7 @@ function writeRepairTask(db: ReturnType<typeof openDb>) {
   const at = new Date("2026-08-24T00:00:00.000Z");
   const objected = task(db, "wrote a note");
   const author = { activity: "worker_verb" as const, name: "codex-agent" };
-  const { event_id } = recordKnowledge(db, { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
+  const { event_id } = recordKnowledge(db, declared, { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
   raiseObjection(db, event_id, "undo it", at);
   commitTriage(db, at);
   // 束ねが立てた memory_repair(assignee は異議された task の列 codex-agent を写す)
@@ -359,7 +360,10 @@ async function fixture(
     board,
     exitBoard,
     taskCheckout,
+    repo,
   }: {
+    /** registry が `work` に宣言する repo。workspace の記憶は宣言の repo の記録で効く(ADR 0435 決定1)ので、記憶の注入を見るテストが渡す。 */
+    repo?: string;
     /** 名前の場所と別の task の checkout。無ければ task の checkout は名前の場所に重なる。 */
     taskCheckout?: string;
     /** 盤面の本物の一撃をそのまま繋ぐ(spawn_failed の書き込みを一撃に渡す形)。無ければ `onSpawnFailed` は書き込みの後に呼ぶ観測。 */
@@ -391,7 +395,7 @@ skills: []
 ---
 You are the Codex worker.`,
     "workspaces.yaml": `work:
-  path: ${registeredWorkspace}${allowedDomains}
+  path: ${registeredWorkspace}${repo === undefined ? "" : `\n  repo: ${repo}`}${allowedDomains}
 `,
     ...registryFiles,
   });
@@ -1474,13 +1478,14 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("見える approved の記憶があれば work / review task とも注入節を user turn の盤面部分の末尾に置き(Claude と同じ位置 —— ADR 0157 決定1)、worker_spawned の直後に memory_injected を書く。無ければ節を置かず entries 空で残す(spec #586 C / issue #592)", async () => {
-    const f = await fixture();
+    const f = await fixture(undefined, undefined, undefined, undefined, { repo: declared("work").repo });
     const bare = task(f.db, "codex-no-memory");
     await f.start(bare);
     expect(boardText(f.process.calls[0]!.args)).not.toContain("## Memory");
 
     recordKnowledge(
       f.db,
+      declared,
       { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
       "webui",
       new Date("2026-08-24T00:00:00.000Z"),
@@ -1494,7 +1499,7 @@ describe("CodexWorker (ADR 0098)", () => {
     );
     for (const [i, value] of [work, review].entries()) {
       await f.start(value);
-      const { section } = buildMemoryInjection(f.db, value, "work", "codex-agent");
+      const { section } = buildMemoryInjection(f.db, value, declared("work"), "codex-agent");
       expect(boardText(f.process.calls[i + 1]!.args).endsWith(`\n\n${section}`)).toBe(true);
     }
 
@@ -1549,14 +1554,14 @@ describe("CodexWorker (ADR 0098)", () => {
   it("主題つきの meta-review の spawn は指針の節を材料の節と別に、その直前に置き、memory_injected は指針の節の id と token 量を持つ(Claude と同じ —— ADR 0279 決定2)", async () => {
     const f = await fixture();
     const at = new Date("2026-08-24T00:00:00.000Z");
-    const { entry_id } = recordBehavior(f.db, humanEntryInput(f.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "codex-agent" }), "webui", at);
+    const { entry_id } = recordBehavior(f.db, declared, humanEntryInput(f.db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: "codex-agent" }), "webui", at);
     // setup のみ: 盤面名義で登録し、codex-agent に割り当てる
     registerMetaReview(f.db, "memory", at);
     f.db.prepare("UPDATE tasks SET assignee = 'codex-agent' WHERE meta_review_subject = 'memory'").run();
     const review = getTask(f.db, listBoard(f.db).find((value) => value.meta_review_subject === "memory")!.id)!;
     await f.start(review);
 
-    const guidance = buildMemoryInjection(f.db, review, "work", "codex-agent");
+    const guidance = buildMemoryInjection(f.db, review, declared("work"), "codex-agent");
     const { section } = buildMetaReviewMaterial(f.db, review.id)!;
     expect(boardText(f.process.calls[0]!.args).endsWith(`\n\n${guidance.section}\n\n${section}`)).toBe(true);
     expect(listEvents(f.db, review.id).find((e) => e.kind === "memory_injected")?.payload).toMatchObject({
@@ -1668,7 +1673,7 @@ describe("CodexWorker (ADR 0098)", () => {
   });
 
   it("当事者レビューは当時版の定義を証拠として持ち、節は 定義本文 → authority → roster → doctrine → protocol → 当時版 → Memory の順に並ぶ(ADR 0020 part 4 / ADR 0157 決定1)", async () => {
-    const f = await fixture();
+    const f = await fixture(undefined, undefined, undefined, undefined, { repo: declared("work").repo });
     const git = (...args: string[]) =>
       execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@e", ...args], { cwd: f.registry }).toString().trim();
     const objectedCommit = git("rev-parse", "main");
@@ -1706,6 +1711,7 @@ describe("CodexWorker (ADR 0098)", () => {
     });
     recordKnowledge(
       f.db,
+      declared,
       { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
       "webui",
       at,
@@ -1719,7 +1725,7 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(rca);
 
     const developer = boardText(f.process.calls[0]!.args);
-    const { section } = buildMemoryInjection(f.db, rca, "work", "codex-agent");
+    const { section } = buildMemoryInjection(f.db, rca, declared("work"), "codex-agent");
     const order = [
       "You are the Codex worker, REFINED after the objected call.",
       "## Authority",

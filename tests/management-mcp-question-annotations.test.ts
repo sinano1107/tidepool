@@ -87,6 +87,7 @@ it("pin した entry を移した memory の提案 question は list_board と g
   t = await bootTidepool();
   const candidate = createBehaviorCandidate(
     t.db,
+    t.declarations,
     {
       scope: null,
       path: "habits/commits",

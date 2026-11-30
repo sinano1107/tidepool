@@ -9,6 +9,7 @@ import { completeRca, type GatedJudgment } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
+import { declared } from "./declared.js";
 import {
   answerQuestionViaWebui,
   api,
@@ -1112,7 +1113,7 @@ it.each([
 
 /** 記憶の書き込みの行(Knowledge の note)を `writerTaskId` の task の書き込みとして残す。 */
 const recordNote = (db: Db, at: Date, writerTaskId: string) =>
-  recordKnowledge(db, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writerTaskId);
+  recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writerTaskId);
 const registration = (db: Db, child: Task) => listEvents(db, child.id).find((event) => event.kind === "task_registered")!;
 
 it.each([
@@ -1204,7 +1205,7 @@ it.each([
     // completeMemoryReview が書く、対象を名指す型つきの行(#2283)。routing の型つきの行は #2284 待ち
     registerMetaReview(db, "memory", at);
     db.prepare("UPDATE tasks SET status = 'done' WHERE meta_review_subject = 'memory'").run();
-    recordKnowledge(db, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
+    recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
     registerMetaReview(db, "memory", at);
     review = listBoard(db).find((task) => task.meta_review_subject === "memory" && task.status === "todo")! as Task;
     const items = injectMemoryMaterial(db, review.id, "fugu", at);
@@ -1395,7 +1396,7 @@ it.each([
   ["meta-review の root(列は Auditor 参照)", (db: Db, at: Date) => {
     const reviewed = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
     spawnedAs(db, reviewed, "fugu", at);
-    const moved = moveMemoryByMetaReview(db, { entry_id: recordNote(db, at, reviewed.id).entry_id, scope: "charts", path: "build/squash", mover: { activity: "meta_review", name: "fugu" } }, "worker", at, reviewed.id);
+    const moved = moveMemoryByMetaReview(db, declared, { entry_id: recordNote(db, at, reviewed.id).entry_id, scope: "charts", path: "build/squash", mover: { activity: "meta_review", name: "fugu" } }, "worker", at, reviewed.id);
     return { objected: reviewed, row: moved.event_id };
   }, "fugu"],
   ["人間が registry の agent を名指した Interview の root(最後の worker_spawned が別の名前でも列が勝つ)", (db: Db, at: Date) => {
@@ -1411,7 +1412,7 @@ it.each([
     const first = listChildren(db, task.id).find((child) => child.type === "memory_repair")!;
     expect(first.assignee).toBeNull();
     pickupTask(db, first, "deckhand", at, { assignee: "deckhand" });
-    const replaced = repairReplace(db, { taskId: first.id, agent: "deckhand" }, { entry_id: wrote.entry_id, title: "Rebase", text: "Always rebase.", source: { commit: "1b57b57" } }, at);
+    const replaced = repairReplace(db, declared, { taskId: first.id, agent: "deckhand" }, { entry_id: wrote.entry_id, title: "Rebase", text: "Always rebase.", source: { commit: "1b57b57" } }, at);
     return { objected: getTask(db, first.id)!, row: replaced.event_id };
   }, "deckhand"],
 ] as const)("%sの記憶の行への異議の memory_repair は異議された task を走らせた名前を焼く —— 列が名前なら列、参照なら最後の worker_spawned の名前(ADR 0275 決定2)", (_, setup, expected) => {

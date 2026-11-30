@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { defineMemoryBranch, humanEntryInput, invalidateMemoryEntry, moveMemory, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { logDecision } from "../src/tasks.js";
-import { bootTidepool, HOUR, mcpClient, memoryEntries, readFollowingNext, registerWork, type Tidepool } from "./harness.js";
+import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeRemoteBackedWorkspace, mcpClient, memoryEntries, readFollowingNext, registerWork, type Tidepool } from "./harness.js";
 
 /** worker MCP の pull 3動詞(spec #586 D / issue #591)と枝の定義(#600 E)。フィルタ・順位・event の中身は
  *  ドメイン層(tests/memory-pull.test.ts)が言うので、ここは写像だけ —— 帰属 task の
@@ -10,23 +10,27 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const body = (result: any) => JSON.parse(result.content[0].text);
+/** repo を宣言する workspace `charts` の盤面 —— workspace の記憶は宣言の repo の記録で読める(ADR 0435 決定1)。 */
+const chartsBoard = async () => bootTidepool({ workspace: (await makeRemoteBackedWorkspace("charts")).workspace });
 
-it("browse_memory / search_memory / read_memory は attributed task の workspace で読み、応答形どおりに event id つきで返す", async () => {
-  t = await bootTidepool();
+it("browse_memory / search_memory / read_memory は attributed task の workspace で読み、応答形どおりに event id つきで返す", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
+  t = await chartsBoard();
   const task = await registerWork(t, "index the tide charts", "charts");
   const record = (scope: string, title: string) =>
     recordKnowledge(
       t.db,
+      t.declarations,
       { scope, path: "build/tests", title, text: "npm test fails on Node 24.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       t.clock.now(),
     ).entry_id;
   const id = record("charts", "Tests need Node 22");
-  defineMemoryBranch(t.db, { scope: "charts", path: "build", text: "How charts is built.", author: { activity: "human", name: "human" } }, "webui", t.clock.now());
+  defineMemoryBranch(t.db, t.declarations, { scope: "charts", path: "build", text: "How charts is built.", author: { activity: "human", name: "human" } }, "webui", t.clock.now());
   record("elsewhere", "Not this workspace");
   const decision = logDecision(t.db, task, "kept tests on Node 22", t.worker.id, t.clock.now(), "worker");
   const behavior = recordBehavior(
     t.db,
+    t.declarations,
     humanEntryInput(t.db, { workspace: "charts", path: "build", title: "Pin the runtime", text: "Pin the runtime version.", addressee: null, source_event_id: decision }),
     "webui",
     t.clock.now(),
@@ -70,7 +74,7 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
       event_id: expect.any(Number),
     });
     expect((await call("read_memory", { ids: [behavior] })).entries[0].case).toHaveProperty("decision", "kept tests on Node 22");
-    const copy = moveMemory(t.db, { entry_id: id, scope: "charts", path: "build/node", mover: { activity: "human", name: "human" } }, "webui", t.clock.now()).entry_id;
+    const copy = moveMemory(t.db, t.declarations, { entry_id: id, scope: "charts", path: "build/node", mover: { activity: "human", name: "human" } }, "webui", t.clock.now()).entry_id;
     invalidateMemoryEntry(t.db, { entry_id: behavior, reason: "capability" }, "human", "webui", t.clock.now());
     expect(await call("read_memory", { ids: [id, behavior] })).toMatchObject({
       entries: [{ id: copy, requested_id: id }],
@@ -160,8 +164,8 @@ it("record_knowledge の description は、新しい枝を切るときは先に 
 // 応答予算(ADR 0195 / issue #1390): 詰め方・順序・続きの memory_pulled はドメイン層が言う。ここは続き(next)が tool を通り、
 // 続きの応答が読み手に届くことだけ。
 
-it("browse_memory / search_memory / read_memory は続き(next)だけを受けて続きの応答を返し、next を追うと最初の読みの entry がすべて届く", async () => {
-  t = await bootTidepool();
+it("browse_memory / search_memory / read_memory は続き(next)だけを受けて続きの応答を返し、next を追うと最初の読みの entry がすべて届く", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
+  t = await chartsBoard();
   const task = await registerWork(t, "index the tide charts", "charts");
   // 約2KB の本文の Knowledge が 30 件で、どの読みも予算を超える
   const ids = Array.from(
@@ -169,6 +173,7 @@ it("browse_memory / search_memory / read_memory は続き(next)だけを受け�
     (_, i) =>
       recordKnowledge(
         t.db,
+        t.declarations,
         { scope: "charts", path: "build/tests", title: `Note ${i} ${"y".repeat(2_000)}`, text: `${i} ${"潮".repeat(700)}`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
         "worker",
         t.clock.now(),

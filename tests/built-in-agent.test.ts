@@ -11,6 +11,7 @@ import {
   REVIEWER_AUTHORITY_PROFILE,
 } from "../src/registry.js";
 import { listQueue, nextSlotTask, registerTask, resolveTaskAgent } from "../src/tasks.js";
+import { declared } from "./declared.js";
 import { HUMAN_WEBUI } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 
@@ -202,11 +203,12 @@ it("suzumedai 宛ての Behavior は Interview の root の注入に載る —�
   );
   const { entry_id } = recordBehavior(
     db,
+    declared,
     humanEntryInput(db, { workspace: "tidepool", path: "probes", title: "Pin the rubric", text: "Write the rubric before any answer.", addressee: "suzumedai" }),
     "webui",
     new Date(0),
   );
 
   const agent = resolveTaskAgent(root, "tako", "fugu", DEFAULT_INTERVIEWER_NAME);
-  expect(buildMemoryInjection(db, root, "tidepool", agent).entries).toEqual([{ id: entry_id, version: entry_id }]);
+  expect(buildMemoryInjection(db, root, declared("tidepool"), agent).entries).toEqual([{ id: entry_id, version: entry_id }]);
 });

@@ -602,6 +602,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     attributionClient: options.attributionClient,
     behaviorDraftClient: options.behaviorDraftClient,
     workspace: options.workspace,
+    resolveWorkspace: options.resolveWorkspace,
     containers,
     agentRegistered: options.agentRegistered,
     recordDir: options.transcripts.dir,
