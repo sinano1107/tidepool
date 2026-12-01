@@ -25,6 +25,7 @@ import {
   queueWork,
   registerWork,
   runNow,
+  servedQuarantineQuestion,
   sessionId,
   type Tidepool,
 } from "./harness.js";
@@ -545,13 +546,83 @@ it.each([false, true])("take in refuses an untrusted instruction entry inherited
   expect((await taskOf(question.id)).status).toBe("todo");
 });
 
-it.each(["maintainer", "human", "approved"] as const)("take in accepts the exact instruction entry already recorded as %s", async (trust) => {
+it.each(["human", "approved"] as const)("take in accepts the exact instruction entry already recorded as %s", async (trust) => {
   const { ws, cancelled, question, path } = await cancelledDraft();
   const draft = git(path, "rev-parse", "main:CLAUDE.md");
   recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", version: `100644 ${draft}` }], trust, cancelled.id, t.clock.now());
 
   expect((await answer(question.id, ["take in"])).status).toBe(200);
   expect(showAt(ws, "main", "CLAUDE.md")).toBe("Draft instructions.");
+});
+
+it.each([false, true])("take in requires the maintainer-gated write, even for identical content (copied by another worker = %s)", async (copied) => {
+  const ws = await makeWorkspace("intake-maintainer-provenance");
+  t = await bootTidepool({ workspace: ws, agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] } });
+  const path = "CLAUDE.md";
+  const body = "Maintainer instructions.\n";
+  const other = queueWork(t, "discard the independent draft");
+  checkoutTaskBranch(t.db, ws, other.id);
+  commitOwn(ws.path, path, body, "another worker");
+  git(ws.path, "switch", "main");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${other.id}/cancel`, {})).status).toBe(200);
+
+  const parent = await registerWork(t, "plan the rules", undefined, "human");
+  const maintainer = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work", title: "maintain the rules", purpose: "p", completion_criteria: "c", assignee: "kelp", parent_id: parent.id, decompose_reason: "maintain the instructions",
+  })).json;
+  await t.clock.advance(HOUR);
+  commitOwn(checkoutOf(t.db, maintainer.id), path, body, "instruction maintainer");
+  await callAsTask(t, maintainer.id, "complete_task", { handoff: fullHandoff });
+  expect((await taskOf(maintainer.id)).status).toBe("done");
+  await completeIntegrationReviews(t, maintainer.id);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/cancel`, {})).status).toBe(200);
+
+  const workbench = await protectedWorkbench(ws);
+  const before = git(ws.path, "rev-parse", "main");
+  git(workbench.path, "merge", "--no-ff", `board/task/${copied ? other.id : maintainer.id}`);
+  const taken = await answer(workbench.question.id, ["take in"]);
+
+  if (copied) {
+    expect([taken.status, taken.json.error]).toEqual([409, expect.stringContaining("untrusted instruction")]);
+    expect(git(ws.path, "rev-parse", "main")).toBe(before);
+  } else {
+    expect(taken.status, taken.json.error).toBe(200);
+    expect(showAt(ws, "main", path)).toBe(body.trim());
+  }
+});
+
+it("a merge-back repair in a human parent's own workbench takes in and records the parent's instruction changes", async () => {
+  const ws = await makeWorkspace("human-parent-repairs-instructions");
+  t = await bootTidepool({ workspace: ws });
+  const parent = await registerWork(t, "write the rules", undefined, "human");
+  const opened = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/start-work`, {});
+  expect(opened.status).toBe(200);
+  const path = opened.json.path;
+  const child = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work", title: "write the example", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "write the example alongside the instructions",
+  })).json;
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, child.id);
+  commitWork(path, "example.txt", "from the parent\n");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/take-in`, {})).status).toBe(200);
+  commitWork(checkout, "example.txt", "from the child\n");
+  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  const quarantine = await servedQuarantineQuestion(t, "workspace", ws.name);
+  expect(quarantine.purpose).toContain(path);
+
+  const body = "Instructions written by the parent.\n";
+  commitOwn(path, "CLAUDE.md", body, "human parent");
+  expect(() => git(path, "merge", `board/task/${child.id}`)).toThrow();
+  commitWork(path, "example.txt", "from both\n");
+  const accepted = await answer(quarantine.id, ["repaired by hand"]);
+  expect(accepted.status, accepted.json.error).toBe(200);
+  expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
+
+  const other = await registerWork(t, "copy the rules independently");
+  await runNow(t, other.id);
+  commitOwn(checkoutOf(t.db, other.id), "CLAUDE.md", body, "another task");
+  await callAsTask(t, other.id, "complete_task", { handoff: fullHandoff });
+  expect((await taskOf(other.id)).status).toBe("done");
 });
 
 it.each([false, true])("the instruction version submitted through take in is trusted only on success (published = %s)", async (published) => {

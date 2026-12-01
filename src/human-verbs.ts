@@ -947,11 +947,11 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   // ADR 0373 決定7・10: 比較はほかのどの検査よりも前で、purely-local は先頭の1回。ADR 0379 決定7: 比較・fetch・比べ直し・in-flight の鍵・拒否は
   // harness で分けず、違うのは保護ブランチの tip に当てる検査だけ。ADR 0371 決定6: 取り込んだ後の tree は書く前に判定する —— Claude は取り込みの
   // 検査の中で tree を読み、Codex は Board call を待つので書く前に当てる
-  const acceptContainmentRepair = async (harness: Harness, workspace: string, target: WorkspaceConfig, origin: EventOrigin): Promise<{ notice: string } | undefined> => {
+  const acceptContainmentRepair = async (harness: Harness, workspace: string, target: WorkspaceConfig, origin: EventOrigin, questionId: string | undefined): Promise<{ notice: string } | undefined> => {
     const clock = deps.clock ?? new SystemClock();
     const checked = withRememberedRepoCheck(deps.db, target, () => clock.now());
     const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
-    const intake = { workbenchBase, answerer: { actorId: HUMAN_ACTOR_ID, origin }, now: () => clock.now() };
+    const intake = { workbenchBase, answerer: { actorId: HUMAN_ACTOR_ID, origin }, now: () => clock.now(), humanInstructionSource: questionId };
     // 拒否の文が修理の道をもう言ったか —— 言っていない拒否にだけ text A8e を足す
     let routeSaid = false;
     const withRoute = (refusal: string, route: string) => {
@@ -1033,10 +1033,10 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
       }
     },
     // ADR 0259 決定5: worker の起動と同じ組の検査を撃ち直す。workspace は今の registry で引き直す。ADR 0373 決定8: 検査の間は in-flight の鍵を持つ
-    workspaceContainment: async (value, _answer, origin) => {
+    workspaceContainment: async (value, _answer, origin, questionId) => {
       const { harness, workspace } = parseWorkspaceContainmentValue(value!);
       const target = resolveWorkspaceForAnswer(deps, workspace, "cannot verify repair");
-      return withWorkspaceInFlightKey(deps.db, workspace, () => acceptContainmentRepair(harness, workspace, target, origin));
+      return withWorkspaceInFlightKey(deps.db, workspace, () => acceptContainmentRepair(harness, workspace, target, origin, questionId));
     },
     ...(containment && {
       containment: async () => {
@@ -2011,7 +2011,7 @@ export async function submitAnswer(
         if (dropsRefusedTarget(kind, answers[0])) break;
         const check = deps.quarantineChecks?.[kind.quarantine as QuarantineKind];
         if (!check) throw new DomainError(`this board cannot verify a ${kind.quarantine} repair`);
-        const confirm = await check(kind.value, answers[0], origin);
+        const confirm = await check(kind.value, answers[0], origin, task.id);
         // ADR 0343 決定1: 確認から回答の transaction まで await が無いので、検査の再開までに立った条件を見落とさない
         if (typeof confirm === "function") confirm();
         else if (confirm) ({ notice, withAnswer } = confirm);

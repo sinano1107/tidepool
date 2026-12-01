@@ -84,6 +84,7 @@ import {
   workspaceHeadRepoDestination,
   workspaceNetworkDestination,
 } from "./github-auth.js";
+import type { InstructionVersion } from "./instruction-files.js";
 import { judgeIntakeInstructions, recordInstructionTrust } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
@@ -1738,7 +1739,7 @@ function inspectWorkbenchTip<T>(
   target: string,
   carried: Carried | undefined,
   { approved, otherTasks, humanContent = false, admit, checkedTip, inKey, humanWork, returnValue, beforeWrite }: EntryChecks,
-  use: (read: VerifiedTip, old: string, humanInstructions: Array<{ path: string; version: string | null }>) => T,
+  use: (read: VerifiedTip, old: string, humanInstructions: readonly InstructionVersion[]) => T,
 ): T | undefined {
   const old = approved ?? git(named.path, "rev-parse", "--verify", `refs/heads/${target}`);
   const inputs = [{ branch: target, sha: old, label: target }];
@@ -1791,8 +1792,9 @@ function inspectWorkbenchTip<T>(
       if (!humanContent) refuse(humanOnlyPathChanges(differing), "is written only by a human", humanOnlyPathRoute(db, named));
       refuse(gitlinkChanges(differing), "is a gitlink");
       // ADR 0448 決定8: 面接室の木には指示の file の門を掛けない。
+      // ADR 0382 決定3: 運ばれる側を鍵に持たない子の merge back も、人間担当の work 自身の作業台で受ける。
       const instructions = isRemoteBacked(named) || isInterviewRoomName(db, named.name) ? undefined
-        : withNamed(() => judgeIntakeInstructions(db, named, verified, tip, inputTips, differing, humanContent || humanWork !== undefined));
+        : withNamed(() => judgeIntakeInstructions(db, named, verified, tip, inputTips, differing, humanContent || humanWork !== undefined || inKey === false));
       if (instructions) refuse(instructions.untrusted, "is an untrusted instruction change");
       beforeWrite?.(read);
       return use(read, old, instructions?.human ?? []);
@@ -1826,6 +1828,7 @@ function takeInWorkbench(
   return inspectWorkbenchTip(db, named, place, target, carried, checks, ({ tip, verified, tipRef, own }, old, humanInstructions) => {
     carryIntoNamed(named, subjectOf(place), { source: verified, ref: tipRef, own, tip, description: "the workbench tip" });
     const commit = git(named.path, "commit-tree", `${tip}^{tree}`, "-p", old, "-p", tip, "-m", `Take in ${target} from the workbench`);
+    // ADR 0401 決定1: Git の書き込みが済んでから記録する。間で落ちても、信頼できると誤記しない。
     advanceBranch(db, named, ref, old, commit);
     const record = () => {
       const at = now();
@@ -1834,6 +1837,7 @@ function takeInWorkbench(
       }
       appendEvent(db, { taskId: null, ...answerer, at, payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry } });
     };
+    // ADR 0405 決定1: 取り込みの event と人間名義の版を同じ transaction に刻む。
     if (humanInstructionSource === undefined || humanInstructions.length === 0) record();
     else db.transaction(record)();
     return { tip, commit };
@@ -1979,7 +1983,9 @@ function takeInExistingWorkbench(
 ): { commit: string; kept: string | undefined } | undefined {
   const place = workbenchOnDisk(named, humanWork ? workbenchAt(named, intake.workbenchBase, target) : workbenchAt(named, intake.workbenchBase, target, carried));
   if (place === undefined) return undefined;
-  const taken = repointingOnRefusal(named, place.path, () => takeInWorkbench(db, named, place, target, carried, intake, { ...checks, inKey: !humanWork }), carried);
+  const taken = repointingOnRefusal(named, place.path, () => takeInWorkbench(db, named, place, target, carried, {
+    ...intake, ...(humanWork && { humanInstructionSource: taskIdOfBranch(target) }),
+  }, { ...checks, inKey: !humanWork }), carried);
   if (taken === undefined) return undefined;
   if (humanWork) return { commit: taken.commit, kept: advanceKeptWorkbench(named, place.path, target, taken, carried) };
   return { commit: taken.commit, kept: settleTakenInWorkbench(named, place, target, carried, taken, false) };
@@ -3091,7 +3097,7 @@ export function commitTrustedVersions(
   db: Db,
   named: WorkspaceConfig,
   taskId: string,
-  versions: ReadonlyArray<{ path: string; version: string | null }>,
+  versions: readonly InstructionVersion[],
   message: string,
 ): string | undefined {
   const ref = `refs/heads/${taskBranch(taskId)}`;

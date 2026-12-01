@@ -373,6 +373,32 @@ it.each(["at PR open", "at the CI tick"])("the PR's live base governs %s even if
   expect(t.github.merged).toEqual([]);
 });
 
+it("the CI tick asks when the live base starts importing a guide changed by a queued PR", async () => {
+  const { workspace, publish } = await makeLandingWorkspace("live-instruction-import");
+  t = await bootTidepool({
+    workspace,
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+  });
+  const task = await registerWork(t, "update the guide");
+  commitWork(checkoutOf(t.db, task.id), "guide.md", "How to use the workspace.\n");
+  await completeViaMcp(t, task.id);
+  await completeIntegrationReviews(t, task.id);
+  expect(t.github.requests).toHaveLength(1);
+  expect(await questions(t)).toEqual([]);
+
+  const cachedBase = git(workspace.path, "rev-parse", "refs/remotes/origin/main");
+  publish("CLAUDE.md", "@guide.md\n", "Use the guide as instructions");
+  git(workspace.path, "fetch", "--no-write-fetch-head", "--no-tags", "--refmap=", workspace.repo!, "main");
+  expect(git(workspace.path, "rev-parse", "refs/remotes/origin/main")).toBe(cachedBase);
+  t.github.scriptCiStatus("success");
+  await t.clock.advance(MINUTE);
+
+  expect(await questions(t)).toMatchObject([
+    { status: "todo", question_pending_merge_pr: 1, purpose: expect.stringContaining('This PR changes paths that require a human merge. "guide.md".') },
+  ]);
+  expect(t.github.merged).toEqual([]);
+});
+
 it("a replacement merge question names human merge paths in the outside head it asks about", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
