@@ -65,19 +65,29 @@ export function recordInstructionTrust(db: Db, workspace: string, entries: Reado
   for (const { path, version } of entries) insert.run(workspace, path, version ?? "", kind, source, now.toISOString());
 }
 
-/** ADR 0448 決定1: 人間名義の書き込み(人間担当の task の完了・作業台の取り込み・保護ブランチへの取り込み)が `from` から `to` へ運んだ指示の
- *  file の版を、人間の書いた版として記録する。 */
-function recordHumanInstructionChanges(db: Db, place: Place, from: string, to: string, source: string, now: Date): void {
+/** ADR 0448 決定1: 人間名義の書き込みが `from` から `to` へ運んだ指示の file の版のうち、`humanWrote` が人間の書いた commit とするものを、人間の
+ *  書いた版として記録する。 */
+function recordHumanInstructionChanges(db: Db, place: Place, from: string, to: string, source: string, now: Date, humanWrote: (commit: string) => boolean = () => true): void {
   if (from === to) return;
   const base = boardGit(place.path, "merge-base", from, to);
-  const changed = changedInstructionFiles(place, diffTreeEntries(place.path, from, to, { mergeBase: true }), base, to);
-  recordInstructionTrust(db, place.name, changed.map(({ path }) => ({ path, version: versionAt(place.path, to, path) })), "human", source, now);
+  const written = changedInstructionFiles(place, diffTreeEntries(place.path, from, to, { mergeBase: true }), base, to).filter(({ path }) =>
+    humanWrote(boardGit(place.path, "log", "-1", "--format=%H", `${base}..${to}`, "--", path)),
+  );
+  recordInstructionTrust(db, place.name, written.map(({ path }) => ({ path, version: versionAt(place.path, to, path) })), "human", source, now);
 }
 
-/** 人間担当の task のタスクブランチ(切った sha から今の値まで)が運んだ指示の file を、人間の書いた版として記録する —— 完了と作業台の取り込みの後に。 */
+/** 人間担当の task のタスクブランチ(切った sha から今の値まで)の指示の file のうち、書き手が人間 —— その task 自身か人間担当の子孫 —— の版だけを
+ *  人間の書いた版として記録する(完了と作業台の取り込みの後に)。agent の子孫が merge back・escalate・退避で運んだ版は記録しない。 */
 export function recordHumanTaskInstructions(db: Db, place: Place, taskId: string, now: Date): void {
   const fork = latestEventOfTask(db, taskId, "task_branch_created")?.payload.sha;
-  if (fork) recordHumanInstructionChanges(db, place, fork, boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${taskId}`), taskId, now);
+  if (!fork) return;
+  const task = getTask(db, taskId)!;
+  const writerOf = writerRecords(db, place, task, "", new Set());
+  const humanWrote = (commit: string) => {
+    const writer = writerOf(commit);
+    return writer.kind === "human" || (writer.kind === "task" && writer.id === taskId);
+  };
+  recordHumanInstructionChanges(db, place, fork, boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${taskId}`), taskId, now, humanWrote);
 }
 
 /** 保護ブランチへの人間の取り込み(`take`)が運んだ指示の file を、取り込みの question を出所に人間の書いた版として記録する。 */

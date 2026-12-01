@@ -1177,22 +1177,23 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
 }
 
 /** ADR 0448 決定4: 答えの時点でタスクブランチが question の tip から動いていれば、問うた内容ではないので答えを適用しない —— 今の tip で判定し直し、
- *  信頼できない entry が残れば question を立て直し、残らなければ完了を通して、どちらも今の question を盤面が閉じてから拒む。 */
-function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, named: WorkspaceConfig, stop: InstructionStop, tip: string, maintainers: ReadonlySet<string>, workbenchBase: string, now: () => Date): never {
+ *  信頼できない entry が残れば question を立て直す。残らなければ完了させない —— 動いた tip は完了の門の残り(隠せない settings・人間しか
+ *  書けない path・gitlink)を通っていないので、question を閉じて task を queue へ戻し、次の session の完了の門に掛ける。どちらも今の question を
+ *  盤面が閉じてから拒む。 */
+function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, named: WorkspaceConfig, stop: InstructionStop, tip: string, maintainers: ReadonlySet<string>, now: () => Date): never {
   const { db } = deps;
   const stopped = getTask(db, stop.task_id)!;
   const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, taskForkSource(db, named, stopped, now), tip), () => maintainers);
-  const { replacement, mergeBack } = db.transaction(() => {
-    const replacement = judged.untrusted.length > 0 ? raiseCompletionInstructionStop(db, stopped, named, judged, stop.handoff, now()) : undefined;
-    settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: replacement?.id ?? null }, now());
-    return { replacement, mergeBack: replacement ? undefined : finishStoppedTask(db, named, stop, workbenchBase, now) };
+  const replacement = db.transaction(() => {
+    const raised = judged.untrusted.length > 0 ? raiseCompletionInstructionStop(db, stopped, named, judged, stop.handoff, now()) : undefined;
+    settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: raised?.id ?? null }, now());
+    return raised;
   })();
-  mergeBack?.();
   deps.pollNow();
   throw new DomainError(
     replacement
       ? `the task branch moved to ${tip} after this question was asked, so this answer was not applied; answer question ${replacement.id}, which asks about the current tip.`
-      : `the task branch moved to ${tip} after this question was asked and no longer carries an untrusted instruction file, so the board completed the task without applying this answer.`,
+      : `the task branch moved to ${tip} after this question was asked and no longer carries an untrusted instruction file, so this answer was not applied and the board returned the task to the queue; its next session completes it through the completion checks.`,
   );
 }
 
@@ -2066,7 +2067,7 @@ export async function submitAnswer(
           throw new DomainError(`the registry could not be read to tell instruction maintainers apart: ${err instanceof Error ? err.message : String(err)}`);
         }
         const tip = taskBranchTip(named, stop.task_id);
-        if (tip !== stop.tip) reraiseMovedInstructionStop(deps, task, named, stop, tip, maintainers, workbenchBase, now);
+        if (tip !== stop.tip) reraiseMovedInstructionStop(deps, task, named, stop, tip, maintainers, now);
         if (answers[0] !== "approve") {
           const reverted = lastTrustedVersions(deps.db, named, stop, agentOf(deps.db, stopped), maintainers);
           const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`);
