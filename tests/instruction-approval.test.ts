@@ -577,6 +577,10 @@ it.each([false, true])("the instruction version submitted through take in is tru
   if (published) {
     expect([taken.status, taken.json.error]).toEqual([409, expect.stringContaining("is remote-backed now")]);
     expect(git(ws.path, "rev-parse", "main")).toBe(main);
+    // Restore the declaration under which the worker forked so completion reaches the instruction gate.
+    git(ws.path, "remote", "remove", "origin");
+    current = ws;
+    announcePublishedRepo(t.db, current);
   } else {
     expect(taken.status).toBe(200);
     expect(showAt(ws, "main", "CLAUDE.md")).toBe(body.trim());
@@ -585,7 +589,7 @@ it.each([false, true])("the instruction version submitted through take in is tru
   // The task forked before the human's version reached main, so the completion gate needs the trust record.
   commitOwn(checkout, "CLAUDE.md", body, "worker");
   const completion = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
-  expect(completion.isError ?? false).toBe(false);
+  expect(completion.isError ?? false, completion.content[0].text).toBe(false);
   expect((await taskOf(task.id)).status).toBe(published ? "blocked" : "done");
   if (published) expect((await stopOf(task.id)).purpose).toContain('"CLAUDE.md"');
 });
