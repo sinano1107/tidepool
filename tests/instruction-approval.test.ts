@@ -32,6 +32,14 @@ afterEach(async () => {
   await t?.stop();
 });
 
+/** 別の task と同じ内容を書く commit。`commitWork` の commit は親・tree・message・作者が同じなら同じ秒で同じ commit object になり、盤面は
+ *  それを他の task の commit を持つ tip として拒む(ADR 0417 決定3)—— task ごとに message を変えて、同じ版を独立に書いた形にする。 */
+function commitOwn(checkout: string, path: string, body: string, writer: string): void {
+  writeFileSync(join(checkout, path), body);
+  git(checkout, "add", "--", path);
+  git(checkout, "commit", "-m", `${writer} writes ${path}`);
+}
+
 const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
 const stopOf = async (id: string) => (await questions(t)).find((q: any) => q.parent_id === id && q.status === "todo");
 
@@ -145,12 +153,12 @@ it("approve は同じ workspace の同じ (path, blob) で止まっている別�
   await callAsTask(t, first.id, "complete_task", { handoff: fullHandoff });
   const second = await registerWork(t, "the same rule elsewhere");
   await t.clock.advance(HOUR);
-  commitWork(checkoutOf(t.db, second.id), "CLAUDE.md", "Shared rule.\n");
+  commitOwn(checkoutOf(t.db, second.id), "CLAUDE.md", "Shared rule.\n", "second");
   await callAsTask(t, second.id, "complete_task", { handoff: fullHandoff });
   const third = await registerWork(t, "the approved rule, then more");
   await t.clock.advance(HOUR);
   const thirdCheckout = checkoutOf(t.db, third.id);
-  commitWork(thirdCheckout, "CLAUDE.md", "Shared rule.\n");
+  commitOwn(thirdCheckout, "CLAUDE.md", "Shared rule.\n", "third");
   commitWork(thirdCheckout, "CLAUDE.md", "Shared rule, rewritten.\n");
   await callAsTask(t, third.id, "complete_task", { handoff: fullHandoff });
   const secondStop = await stopOf(second.id);
@@ -459,7 +467,7 @@ it("保守役の門が通した entry は、その保守役の祖先でない ta
   await completeIntegrationReviews(t, maintained.id);
   const unrelated = await registerWork(t, "copy the rules");
   await t.clock.advance(HOUR);
-  commitWork(checkoutOf(t.db, unrelated.id), "CLAUDE.md", "The maintainer's rules.\n");
+  commitOwn(checkoutOf(t.db, unrelated.id), "CLAUDE.md", "The maintainer's rules.\n", "unrelated");
 
   await callAsTask(t, unrelated.id, "complete_task", { handoff: fullHandoff });
 
@@ -490,7 +498,7 @@ it("人間担当の task の完了が人間の版として記録するのは人�
   // 人間の根の完了が立てたもの(完了時レビューなど)を先に済ませる
   await runNow(t, unrelated.id);
   expect(t.worker.started.at(-1)!.id).toBe(unrelated.id);
-  commitWork(checkoutOf(t.db, unrelated.id), "CLAUDE.md", "The maintainer's draft.\n");
+  commitOwn(checkoutOf(t.db, unrelated.id), "CLAUDE.md", "The maintainer's draft.\n", "unrelated");
 
   await callAsTask(t, unrelated.id, "complete_task", { handoff: fullHandoff });
 
