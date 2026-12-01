@@ -1,7 +1,7 @@
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { diffTreeEntries, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, workerRepoGit } from "./git.js";
+import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, workerRepoGit } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   type InstructionEntry,
@@ -103,7 +103,21 @@ export function judgeIntakeInstructions(
   const human: InstructionVersion[] = [];
   if (differing.length === 0) return { untrusted, human };
   // ADR 0423 決定2〜4: 記録済みの tree は名前の場所から読み、候補の tree と候補を含む履歴は検証済みの写しから有界で読む。
-  const trees = [...new Set(inputs)].map((input) => treeAt(named.path, input, boardGit));
+  const readInput = (repo: string, ...args: string[]) => {
+    try {
+      return boardGit(repo, ...args);
+    } catch (cause) {
+      if (!(cause instanceof GitToolError) || cause.status !== 128) throw cause;
+      // ADR 0425 決定1: 同じ入力を検証済みの写しで読めれば検査を続け、名前の場所の損傷はその後の運ぶ段で直す。
+      try {
+        return workbenchGit(verified, ...args);
+      } catch (fallback) {
+        if (fallback instanceof GitToolError && fallback.status === 128) throw cause;
+        throw fallback;
+      }
+    }
+  };
+  const trees = [...new Set(inputs)].map((input) => treeAt(named.path, input, readInput));
   trees.push(treeAt(verified, tip, workbenchGit));
   const entries = instructionFileChanges(differing, { declared: named.instruction_paths, trees });
   if (entries.length === 0) return { untrusted, human };
