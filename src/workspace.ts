@@ -84,6 +84,7 @@ import {
   workspaceHeadRepoDestination,
   workspaceNetworkDestination,
 } from "./github-auth.js";
+import { judgeIntakeInstructions, recordInstructionTrust } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -1702,7 +1703,7 @@ function advanceKeptWorkbench(named: WorkspaceConfig, workbench: string, target:
 }
 
 /** 取り込みの手が受け取る束: 作業台の基点、入口、`workbench_taken_in` に残す回答者と、書く瞬間に読む時刻(#3384: 取り込みの前に await を挟む呼び手がある)。 */
-export type IntakeContext = { workbenchBase: string; entry: IntakeEntry; answerer: Answerer; now: () => Date };
+export type IntakeContext = { workbenchBase: string; entry: IntakeEntry; answerer: Answerer; now: () => Date; humanInstructionSource?: string };
 
 /** 取り込みの event の actor —— 回答者か呼び手(spec #3273 の識別子の表 / pin A5)。 */
 export type Answerer = { actorId: string; origin: EventOrigin };
@@ -1737,7 +1738,7 @@ function inspectWorkbenchTip<T>(
   target: string,
   carried: Carried | undefined,
   { approved, otherTasks, humanContent = false, admit, checkedTip, inKey, humanWork, returnValue, beforeWrite }: EntryChecks,
-  use: (read: VerifiedTip, old: string) => T,
+  use: (read: VerifiedTip, old: string, humanInstructions: Array<{ path: string; version: string | null }>) => T,
 ): T | undefined {
   const old = approved ?? git(named.path, "rev-parse", "--verify", `refs/heads/${target}`);
   const inputs = [{ branch: target, sha: old, label: target }];
@@ -1777,7 +1778,8 @@ function inspectWorkbenchTip<T>(
       // との merge-base でなく入力の tip。運ばれてきただけの変更は人間の書いたものではない
       // ADR 0374 決定6: 人間が merge した帰り先の値も入力の tip —— そこから入った変更を人間の変更に数えない(pin C18)
       const merged = returnValue !== undefined && withNamed(() => isAncestor(copy, returnValue, tip, workerRepoGit)) ? [{ sha: returnValue }] : [];
-      const [first, ...rest] = withNamed(() => [...inputs, ...merged].map(({ sha }) => diffTreeEntries(verified, sha, tip, { workerTree: true })));
+      const inputTips = [...inputs, ...merged].map(({ sha }) => sha);
+      const [first, ...rest] = withNamed(() => inputTips.map((sha) => diffTreeEntries(verified, sha, tip, { workerTree: true })));
       const differing = first!.filter(({ path }) => rest.every((delta) => delta.some((other) => other.path === path)));
       const refuse = (paths: string[], what: string, route = "") => {
         if (paths.length > 0) throw new IntakeRefusedError(`the tip of the workbench at ${at} changes ${paths.map(displayWorktreePath).join(", ")}, which ${what}; take that change out and commit, then ${again}.${route}`);
@@ -1788,8 +1790,12 @@ function inspectWorkbenchTip<T>(
       // ADR 0371 決定5: 人間しか書けない path は purely-local の保護ブランチへ人間自身の内容を入れる入口だけが通す
       if (!humanContent) refuse(humanOnlyPathChanges(differing), "is written only by a human", humanOnlyPathRoute(db, named));
       refuse(gitlinkChanges(differing), "is a gitlink");
+      // ADR 0448 決定8: 面接室の木には指示の file の門を掛けない。
+      const instructions = isRemoteBacked(named) || isInterviewRoomName(db, named.name) ? undefined
+        : withNamed(() => judgeIntakeInstructions(db, named, verified, tip, inputTips, differing, humanContent || humanWork !== undefined));
+      if (instructions) refuse(instructions.untrusted, "is an untrusted instruction change");
       beforeWrite?.(read);
-      return use(read, old);
+      return use(read, old, instructions?.human ?? []);
     });
   } catch (err) {
     // 上限超過の文は worker の tree を名指す —— 人間には作業台の在り処で言う
@@ -1813,15 +1819,23 @@ function takeInWorkbench(
   place: UntrustedCheckout,
   target: string,
   carried: Carried | undefined,
-  { entry, answerer, now }: IntakeContext,
+  { entry, answerer, now, humanInstructionSource }: IntakeContext,
   checks: EntryChecks,
 ): { tip: string; commit: string } | undefined {
   const ref = `refs/heads/${target}`;
-  return inspectWorkbenchTip(db, named, place, target, carried, checks, ({ tip, verified, tipRef, own }, old) => {
+  return inspectWorkbenchTip(db, named, place, target, carried, checks, ({ tip, verified, tipRef, own }, old, humanInstructions) => {
     carryIntoNamed(named, subjectOf(place), { source: verified, ref: tipRef, own, tip, description: "the workbench tip" });
     const commit = git(named.path, "commit-tree", `${tip}^{tree}`, "-p", old, "-p", tip, "-m", `Take in ${target} from the workbench`);
     advanceBranch(db, named, ref, old, commit);
-    appendEvent(db, { taskId: null, ...answerer, at: now(), payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry } });
+    const record = () => {
+      const at = now();
+      if (humanInstructionSource !== undefined && humanInstructions.length > 0) {
+        recordInstructionTrust(db, named.name, humanInstructions, "human", humanInstructionSource, at);
+      }
+      appendEvent(db, { taskId: null, ...answerer, at, payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry } });
+    };
+    if (humanInstructionSource === undefined || humanInstructions.length === 0) record();
+    else db.transaction(record)();
     return { tip, commit };
   });
 }

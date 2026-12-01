@@ -56,7 +56,6 @@ import {
   recordInstructionTrust,
   settledInstructionStops,
   stoppedSessionEnded,
-  withHumanIntakeRecorded,
 } from "./instruction-stop.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
@@ -2032,14 +2031,12 @@ export async function submitAnswer(
           const intakeWorkspace = resolveWorkspaceForAnswer(deps, kind.workspace, "cannot take in");
           notice = await withWorkspaceInFlightKey(deps.db, kind.workspace, () => {
             try {
-              // ADR 0448 決定1: 人間名義の取り込みは信頼できる書き手
-              return withHumanIntakeRecorded(deps.db, intakeWorkspace, task.id, now, () =>
-                takeInHumanContentWorkbench(deps.db, intakeWorkspace, {
-                  workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
-                  answerer: { actorId: HUMAN_ACTOR_ID, origin },
-                  now,
-                }),
-              );
+              return takeInHumanContentWorkbench(deps.db, intakeWorkspace, {
+                workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
+                answerer: { actorId: HUMAN_ACTOR_ID, origin },
+                humanInstructionSource: task.id,
+                now,
+              });
             } catch (err) {
               // local 着地の `merge` と同じ条件(spec #3273 の入口の表)
               refuseProtectedBranchWrite(deps.db, kind.workspace, err, now());
