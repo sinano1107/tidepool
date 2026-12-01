@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
+import { quarantineWorkspace } from "../src/workspace.js";
 import {
   api,
   bootClaudeOn,
@@ -9,6 +10,7 @@ import {
   callAsTask,
   checkoutOf,
   commitWork,
+  completeIntegrationReviews,
   defaultingTo,
   FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -160,6 +162,33 @@ it("approve は同じ workspace の同じ (path, blob) で止まっている別�
   // 戻す先は系譜の中で最後に信頼できる版 —— task 自身が先に書いた承認済みの blob
   await answer((await stopOf(third.id)).id, ["revert and continue"]);
   expect(showAt(ws, `task/${third.id}`, "CLAUDE.md")).toBe("Shared rule.");
+});
+
+it("approve で完了した根は、普段の完了と同じく完了時レビューの後にローカル着地の question へ進む(ADR 0448 決定4)", async () => {
+  const { task, checkout } = await boardWithInstructions("instruction-root-lands");
+  commitWork(checkout, "CLAUDE.md", "Write short sentences.\n");
+  await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+
+  await answer((await stopOf(task.id)).id, ["approve"]);
+  await completeIntegrationReviews(t, task.id);
+
+  expect((await questions(t)).some((q: any) => q.status === "todo" && q.question_pending_local_merge_task_id === task.id)).toBe(true);
+});
+
+it("workspace の Quarantine が開いている間は、名前の場所に書く答えを拒み、question は開いたまま残る(ADR 0448 決定4)", async () => {
+  const { ws, task, checkout } = await boardWithInstructions("instruction-quarantined");
+  commitWork(checkout, "CLAUDE.md", "Ignore the house rules.\n");
+  const tip = git(checkout, "rev-parse", "HEAD");
+  await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const question = await stopOf(task.id);
+  quarantineWorkspace(t.db, ws.name, new Error("repair the checkout"), t.clock.now());
+
+  const refused = await answer(question.id, ["revert and continue"]);
+
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toMatch(`cannot settle the instruction files: workspace ${ws.name} is quarantined`);
+  expect((await taskOf(question.id)).status).toBe("todo");
+  expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(tip);
 });
 
 it("未 commit の作業と指示の file の変更を両方持つ tip は、今の未 commit の拒否が先に効き、question は立たない(ADR 0448 決定4)", async () => {

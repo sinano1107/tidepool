@@ -58,7 +58,7 @@ it("workspace の instruction_paths の glob は大文字に畳んで当たり�
 
 it("どの版の CLAUDE.md の @import の先も、推移的に、tree の中を指すものだけ当たる(code span・code block の中と tree の外は数えない)", () => {
   const base = tree({
-    "CLAUDE.md": "Read @docs/a.md first.\n",
+    "CLAUDE.md": "Read @docs/a.md first. Then see @docs/end.md.\n",
     "docs/a.md": "see @./b.md and `see @in-span.md`\n```\n@in-block.md\n```\n",
     "docs/b.md": "plain\n",
   });
@@ -68,9 +68,10 @@ it("どの版の CLAUDE.md の @import の先も、推移的に、tree の中を
     "notes/new.md": "@cycle.md\n",
     "notes/cycle.md": "@new.md\n",
   });
-  const delta = entries("docs/a.md", "docs/b.md", "notes/new.md", "notes/cycle.md", "shared/x.md", "docs/in-span.md", "docs/in-block.md", "home.md", "src/x.ts");
+  const delta = entries("docs/a.md", "docs/end.md", "docs/b.md", "notes/new.md", "notes/cycle.md", "shared/x.md", "docs/in-span.md", "docs/in-block.md", "home.md", "src/x.ts");
   expect(instructionFileChanges(delta, { trees: [base, tip] }).map(({ path }) => path)).toEqual([
     "docs/a.md",
+    "docs/end.md",
     "docs/b.md",
     "notes/new.md",
     "notes/cycle.md",

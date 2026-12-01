@@ -173,6 +173,7 @@ import {
   redoMergeBacks,
   redoOwedReleases,
   refreshProtectedBranch,
+  refuseWhileHeld,
   removeReleasedTaskCheckoutsOn,
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
@@ -2008,6 +2009,8 @@ export async function submitAnswer(
         const stopped = getTask(deps.db, stop.task_id);
         if (stopped?.status !== "todo") throw new DomainError(`task ${stop.task_id} is no longer waiting for this question`);
         const named = resolveWorkspaceForAnswer(deps, stop.workspace, "cannot settle the instruction files");
+        // 名前の場所の ref を書く回答なので、人間担当の work の扉と同じく Quarantine の間は拒む
+        refuseWhileHeld(deps.db, named.name, "settle the instruction files");
         mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
         if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
         const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);

@@ -52,9 +52,13 @@ function importedPaths(trees: readonly InstructionTree[]): Set<string> {
 
 function importsOf(body: string, from: string): string[] {
   const prose = body.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
-  return [...prose.matchAll(/(?:^|\s)@((?:[^\s\\]|\\ )+)/g)].flatMap(([, raw]) => {
+  // 文末の句読点が付いた綴りは、付いたままと外した形の両方を数える(どちらを CLI が開くかは確かめていない)
+  const targets = [...prose.matchAll(/(?:^|\s)@((?:[^\s\\]|\\ )+)/g)].flatMap(([, raw]) => {
     const target = raw!.replace(/\\ /g, " ");
-    if (target.startsWith("~") || target.startsWith("/")) return [];
+    return [...new Set([target, target.replace(/[.,;:!?)\]]+$/, "")])];
+  });
+  return targets.flatMap((target) => {
+    if (target === "" || target.startsWith("~") || target.startsWith("/")) return [];
     const resolved = posix.normalize(posix.join(posix.dirname(from), target));
     return resolved === ".." || resolved.startsWith("../") ? [] : [resolved];
   });

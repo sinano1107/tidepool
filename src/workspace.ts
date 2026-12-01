@@ -2181,7 +2181,7 @@ const quarantinedRefusal = (verb: string, name: string, question: string) =>
 
 /** その workspace の Quarantine が開いている間は拒む(#3155 の追加要件)。基準の行の無い名前は、基準の行を持つ名前の Quarantine の間も
  *  待つ(ADR 0373 決定13 追記 —— `firstCaptureHold` は自分の Quarantine を先に見る)。text C1a。 */
-function refuseWhileHeld(db: Db, name: string, verb: string): void {
+export function refuseWhileHeld(db: Db, name: string, verb: string): void {
   const own = openQuarantineQuestion(db, "workspace", name);
   const held = holdsBaseline(db, name) ? own && { workspace: name, question: own.id } : firstCaptureHold(db, name);
   if (held) throw quarantinedRefusal(verb, held.workspace, held.question);
