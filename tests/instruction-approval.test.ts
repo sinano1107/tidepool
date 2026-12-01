@@ -2,13 +2,16 @@ import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { quarantineWorkspace } from "../src/workspace.js";
+import { recordInstructionTrust } from "../src/instruction-stop.js";
+import { workbenchPath } from "../src/workbench.js";
+import { announcePublishedRepo, openHumanContentWorkbench, quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootClaudeOn,
   bootTidepool,
   callAsTask,
   checkoutOf,
+  checkoutTaskBranch,
   commitWork,
   completeIntegrationReviews,
   defaultingTo,
@@ -16,14 +19,17 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  HUMAN_WEBUI,
   makeWorkspace,
   questions,
   queueWork,
   registerWork,
   runNow,
+  servedQuarantineQuestion,
   sessionId,
   type Tidepool,
 } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -503,4 +509,158 @@ it("人間担当の task の完了が人間の版として記録するのは人�
   await callAsTask(t, unrelated.id, "complete_task", { handoff: fullHandoff });
 
   expect((await taskOf(unrelated.id)).status).toBe("blocked");
+});
+
+async function protectedWorkbench(ws: WorkspaceConfig) {
+  const base = join(t.dir, "workspaces");
+  await openHumanContentWorkbench(t.db, ws, base, { actorId: HUMAN_WEBUI[0], origin: HUMAN_WEBUI[1] }, () => t.clock.now(), { resolveRegistered: undefined });
+  const question = (await questions(t)).find((q: any) => q.status === "todo" && q.title === `take in commits for main of workspace ${ws.name}`);
+  return { question, path: workbenchPath(base, { workspace: ws.name }) };
+}
+
+async function cancelledDraft() {
+  const ws = await makeWorkspace("intake-instruction-trust");
+  t = await bootTidepool({ workspace: ws });
+  const cancelled = queueWork(t, "cancel the draft", undefined, "kelp");
+  checkoutTaskBranch(t.db, ws, cancelled.id);
+  commitWork(ws.path, "CLAUDE.md", "Draft instructions.\n");
+  git(ws.path, "switch", "main");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${cancelled.id}/cancel`, {})).status).toBe(200);
+  const { question, path } = await protectedWorkbench(ws);
+  git(path, "merge", "--no-ff", `board/task/${cancelled.id}`);
+  return { ws, cancelled, question, path };
+}
+
+it.each([false, true])("take in refuses an untrusted instruction entry inherited from a cancelled task (approval for another mode = %s)", async (differentMode) => {
+  const { ws, cancelled, question, path } = await cancelledDraft();
+  const main = git(ws.path, "rev-parse", "main");
+  if (differentMode) {
+    const draft = git(path, "rev-parse", "main:CLAUDE.md");
+    recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", version: `100755 ${draft}` }], "approved", cancelled.id, t.clock.now());
+  }
+
+  const refused = await answer(question.id, ["take in"]);
+
+  expect([refused.status, refused.json.error]).toEqual([409, expect.stringContaining("untrusted instruction")]);
+  expect(git(ws.path, "rev-parse", "main")).toBe(main);
+  expect((await taskOf(question.id)).status).toBe("todo");
+});
+
+it.each(["human", "approved"] as const)("take in accepts the exact instruction entry already recorded as %s", async (trust) => {
+  const { ws, cancelled, question, path } = await cancelledDraft();
+  const draft = git(path, "rev-parse", "main:CLAUDE.md");
+  recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", version: `100644 ${draft}` }], trust, cancelled.id, t.clock.now());
+
+  expect((await answer(question.id, ["take in"])).status).toBe(200);
+  expect(showAt(ws, "main", "CLAUDE.md")).toBe("Draft instructions.");
+});
+
+it.each([false, true])("take in requires the maintainer-gated write, even for identical content (copied by another worker = %s)", async (copied) => {
+  const ws = await makeWorkspace("intake-maintainer-provenance");
+  t = await bootTidepool({ workspace: ws, agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] } });
+  const path = "CLAUDE.md";
+  const body = "Maintainer instructions.\n";
+  const other = queueWork(t, "discard the independent draft");
+  checkoutTaskBranch(t.db, ws, other.id);
+  commitOwn(ws.path, path, body, "another worker");
+  git(ws.path, "switch", "main");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${other.id}/cancel`, {})).status).toBe(200);
+
+  const parent = await registerWork(t, "plan the rules", undefined, "human");
+  const maintainer = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work", title: "maintain the rules", purpose: "p", completion_criteria: "c", assignee: "kelp", parent_id: parent.id, decompose_reason: "maintain the instructions",
+  })).json;
+  await t.clock.advance(HOUR);
+  commitOwn(checkoutOf(t.db, maintainer.id), path, body, "instruction maintainer");
+  await callAsTask(t, maintainer.id, "complete_task", { handoff: fullHandoff });
+  expect((await taskOf(maintainer.id)).status).toBe("done");
+  await completeIntegrationReviews(t, maintainer.id);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/cancel`, {})).status).toBe(200);
+
+  const workbench = await protectedWorkbench(ws);
+  const before = git(ws.path, "rev-parse", "main");
+  git(workbench.path, "merge", "--no-ff", `board/task/${copied ? other.id : maintainer.id}`);
+  const taken = await answer(workbench.question.id, ["take in"]);
+
+  if (copied) {
+    expect([taken.status, taken.json.error]).toEqual([409, expect.stringContaining("untrusted instruction")]);
+    expect(git(ws.path, "rev-parse", "main")).toBe(before);
+  } else {
+    expect(taken.status, taken.json.error).toBe(200);
+    expect(showAt(ws, "main", path)).toBe(body.trim());
+  }
+});
+
+it("a merge-back repair in a human parent's own workbench takes in and records the parent's instruction changes", async () => {
+  const ws = await makeWorkspace("human-parent-repairs-instructions");
+  t = await bootTidepool({ workspace: ws });
+  const parent = await registerWork(t, "write the rules", undefined, "human");
+  const opened = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/start-work`, {});
+  expect(opened.status).toBe(200);
+  const path = opened.json.path;
+  const child = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work", title: "write the example", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "write the example alongside the instructions",
+  })).json;
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, child.id);
+  commitWork(path, "example.txt", "from the parent\n");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/take-in`, {})).status).toBe(200);
+  commitWork(checkout, "example.txt", "from the child\n");
+  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  const quarantine = await servedQuarantineQuestion(t, "workspace", ws.name);
+  expect(quarantine.purpose).toContain(path);
+
+  const body = "Instructions written by the parent.\n";
+  commitOwn(path, "CLAUDE.md", body, "human parent");
+  expect(() => git(path, "merge", `board/task/${child.id}`)).toThrow();
+  commitWork(path, "example.txt", "from both\n");
+  const accepted = await answer(quarantine.id, ["repaired by hand"]);
+  expect(accepted.status, accepted.json.error).toBe(200);
+  expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
+
+  const other = await registerWork(t, "copy the rules independently");
+  await runNow(t, other.id);
+  commitOwn(checkoutOf(t.db, other.id), "CLAUDE.md", body, "another task");
+  await callAsTask(t, other.id, "complete_task", { handoff: fullHandoff });
+  expect((await taskOf(other.id)).status).toBe("done");
+});
+
+it.each([false, true])("the instruction version submitted through take in is trusted only on success (published = %s)", async (published) => {
+  const ws = await makeWorkspace("intake-human-writer");
+  let current = ws;
+  t = await bootTidepool({ workspace: ws, resolveWorkspace: () => current });
+  const task = await registerWork(t, "update the docs");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  const { question, path } = await protectedWorkbench(ws);
+  const main = git(ws.path, "rev-parse", "main");
+  const body = "Instructions written by the human.\n";
+  commitWork(path, "CLAUDE.md", body);
+  if (published) {
+    const origin = await tempDir("tidepool-intake-published-");
+    git(origin, "clone", "--bare", ws.path, ".");
+    git(ws.path, "remote", "add", "origin", origin);
+    current = { ...ws, repo: origin };
+    announcePublishedRepo(t.db, current);
+  }
+
+  const taken = await answer(question.id, ["take in"]);
+  if (published) {
+    expect([taken.status, taken.json.error]).toEqual([409, expect.stringContaining("is remote-backed now")]);
+    expect(git(ws.path, "rev-parse", "main")).toBe(main);
+    // Restore the declaration under which the worker forked so completion reaches the instruction gate.
+    git(ws.path, "remote", "remove", "origin");
+    current = ws;
+    announcePublishedRepo(t.db, current);
+  } else {
+    expect(taken.status).toBe(200);
+    expect(showAt(ws, "main", "CLAUDE.md")).toBe(body.trim());
+  }
+
+  // The task forked before the human's version reached main, so the completion gate needs the trust record.
+  commitOwn(checkout, "CLAUDE.md", body, "worker");
+  const completion = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  expect(completion.isError ?? false, completion.content[0].text).toBe(false);
+  expect((await taskOf(task.id)).status).toBe(published ? "blocked" : "done");
+  if (published) expect((await stopOf(task.id)).purpose).toContain('"CLAUDE.md"');
 });

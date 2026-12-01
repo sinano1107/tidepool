@@ -12,13 +12,13 @@ import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStat
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
+import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
 import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
-import { treeDeltaEntries } from "./sandbox.js";
 import { unsettledSql } from "./task-status.js";
 import {
   ancestorsSql,
@@ -1218,9 +1218,13 @@ function reviewHumanMergePaths(workspace: WorkspaceConfig, pr: PrDiff | undefine
   if (pr.base.branch !== expected) return { kind: "retargeted", actual: pr.base.branch, expected };
   if (!COMMIT_OID.test(pr.base.sha) || !COMMIT_OID.test(pr.head)) return { kind: "unreadable" };
   try {
-    const delta = treeDeltaEntries(workspace.path, pr.base.sha, pr.head);
-    const paths = humanMergePathChanges(delta, workspace.human_merge_paths ?? []);
-    if (paths.length > 0) return { kind: "matches", paths };
+    const { base, tip, delta } = judgedTip(workspace, pr.base.sha, pr.head);
+    // ADR 0448 決定3: 指示の file に触れる PR は書き手を問わず人間の merge を待つ。
+    const paths = new Set([
+      ...humanMergePathChanges(delta, workspace.human_merge_paths ?? []),
+      ...changedInstructionFiles(workspace, delta, [base, pr.base.sha, tip]).map(({ path }) => path),
+    ]);
+    if (paths.size > 0) return { kind: "matches", paths: [...paths] };
   } catch {
     return { kind: "unreadable" };
   }

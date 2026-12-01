@@ -146,6 +146,26 @@ it("the merge path floor reads a recorded head that is only available from the f
   expect(github.merged).toEqual([]);
 });
 
+it.each(["auto_if_ci_green", "external"] as const)("a PR that changes instruction files follows the human merge path with the %s dial", async (merge) => {
+  const { workspace } = await makeLandingWorkspace("pr-instruction-paths");
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile(merge) });
+  const work = landingWork(db, clock, workspace.name);
+  checkoutTaskBranch(db, workspace, work.id);
+  commitWork(workspace.path, "CLAUDE.md", "@guide.md\n");
+  commitWork(workspace.path, "guide.md", "Project instructions.\n");
+  finish(db, clock, work);
+
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ form: "pull_request_opened", prNumber: 1 });
+  expect(mergeQuestions(db)).toMatchObject(merge === "external" ? [] : [
+    { pr: 1, purpose: expect.stringContaining('This PR changes paths that require a human merge. "CLAUDE.md", "guide.md".') },
+  ]);
+
+  await landing.tick("auto_merge");
+  expect(github.merged).toEqual([]);
+});
+
 it("a repair uses the rewound head returned by the fork identity lookup", async () => {
   const { workspace, work, target, db, landing, github } = await pushedRoot("head-rewound-during-lookup", { pr: "recorded", merge: "auto_if_ci_green" });
   const rewound = git(workspace.head_repo, "rev-parse", "main");

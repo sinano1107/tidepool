@@ -538,7 +538,9 @@ export type QuarantineKind = (typeof QUARANTINES)[number]["kind"];
  *  執行が書き込みより先に commit する検査は確認を返し、回答の書き込みと同じ同期区間で条件を読み直す。
  *  資源を検証する検査は返さない —— 資源を確かめるだけで書き込みより先に commit する執行が無く、読み直す条件が立たない(ADR 0343 決定1)。
  *  `withAnswer` は回答の書き込みと同じ transaction の中で、答えた question の id を受けて撃つ段 —— 投げれば回答ごと巻き戻る(面接室の Quarantine の受理、ADR 0385 決定3・6)。 */
-export type QuarantineChecks = Partial<Record<QuarantineKind, (value: string | null, answer: string | undefined, origin: EventOrigin) => Promise<void | (() => void) | { notice?: string; withAnswer?: (questionId: string) => void }>>>;
+export type QuarantineChecks = Partial<Record<QuarantineKind, (
+  value: string | null, answer: string | undefined, origin: EventOrigin, questionId?: string,
+) => Promise<void | (() => void) | { notice?: string; withAnswer?: (questionId: string) => void }>>>;
 
 /** kind → 値の集合を agent 名の集合へ写す resolver。合成 root が registry から組む。
  *  無い kind の値は誰も止めない。 */

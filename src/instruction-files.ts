@@ -102,6 +102,8 @@ export interface InstructionEntry {
   commit?: { sha: string; author: string };
 }
 
+export type InstructionVersion = Pick<InstructionEntry, "path" | "version">;
+
 /** ADR 0448 決定1・3: その spawn・門にとって信頼できる書き手の版でない entry。誰にとっても信頼できるのは分かれた時点の版・人間名義の
  *  commit・盤面の戻す commit・記録が信頼できるとした (path, version)。指示の保守役の spawn では保守役の task が書いた変更も入る。 */
 export function untrustedInstructionEntries<E extends InstructionEntry>(
@@ -125,7 +127,7 @@ export interface InstructionStop {
   workspace: string;
   tip: string;
   base: string;
-  entries: Array<{ path: string; version: string | null }>;
+  entries: InstructionVersion[];
   moves: Array<{ from: string; to: string }>;
   handoff: Partial<HandoffDoc> | undefined;
 }

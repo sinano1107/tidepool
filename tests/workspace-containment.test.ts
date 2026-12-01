@@ -10,6 +10,7 @@ import { executionSettingsFor } from "../src/execution-setting.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { type CodexWorkspaceCheck, claudeWorkspaceContainment } from "../src/harness-containment.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { judgedTip, judgeOwnInstructionChanges } from "../src/instruction-stop.js";
 import type { Provider } from "../src/provider.js";
 import { registerQuarantine, workspaceContainmentValue } from "../src/quarantine.js";
 import type { Harness } from "../src/registry.js";
@@ -664,6 +665,22 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
   });
 
   describe("purely-local の (claude-code, B) の回答", () => {
+    it("a successful containment repair records the human's instruction version for later completion", async () => {
+      const b = await board("repair-instruction-trust");
+      const before = git(b.ws.path, "rev-parse", "main");
+      b.stop();
+      await b.repairInWorkbench();
+      commitWork(b.workbench(), "CLAUDE.md", "Instructions written during containment repair.\n");
+      const tip = git(b.workbench(), "rev-parse", "main");
+
+      await b.answer();
+
+      const work = registerTask(b.db, { type: "work", title: "use the instructions", purpose: "p", completion_criteria: "c" }, b.clock.now(), ...HUMAN_WEBUI);
+      const checked = judgeOwnInstructionChanges(b.db, b.ws, work, "tako", judgedTip(b.ws, before, tip), () => new Set());
+      expect(checked.hits.map(({ path }) => path)).toContain("CLAUDE.md");
+      expect(checked.untrusted.map(({ path }) => path)).not.toContain("CLAUDE.md");
+    });
+
     it("作業台の直しを検査して取り込み、作業台を残して text C6 を返す —— 人間しか書けない path も通る(pin A7・A19)", async () => {
       const b = await board("repair-intake");
       b.stop();
