@@ -85,3 +85,26 @@ it("workspace の instruction_paths は足すのは門を通らず、外すの�
   expect((await api(t.baseUrl, "PATCH", "/api/workspaces/tidepool", { instruction_paths: [], confirm: true })).status).toBe(200);
   expect(declared()).toBeUndefined();
 });
+
+it("確認つきで instruction_paths を外す編集は、確認の後に足された path を外さない —— 編集が基にした宣言と食い違えば拒む(ADR 0448 決定2)", async () => {
+  const dir = await bootWithRegistry();
+  const declared = () => loadRegistry(dir, "purely-local").workspaces.tidepool?.instruction_paths;
+  await api(t.baseUrl, "PATCH", "/api/workspaces/tidepool", { instruction_paths: ["docs/agents/**"] });
+  const remove = { instruction_paths: [], expected_instruction_paths: ["docs/agents/**"], confirm: true };
+  await api(t.baseUrl, "PATCH", "/api/workspaces/tidepool", { instruction_paths: ["docs/agents/**", "CODING_STANDARDS.md"] });
+
+  const stale = await api(t.baseUrl, "PATCH", "/api/workspaces/tidepool", remove);
+
+  expect(stale.status).toBe(409);
+  expect(stale.json.error).toBe('workspace "tidepool" instruction paths changed. Reload Settings and review your edit.');
+  expect(declared()).toEqual(["docs/agents/**", "CODING_STANDARDS.md"]);
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const viaMcp: any = await client.callTool({ name: "update_workspace", arguments: { name: "tidepool", instruction_paths: ["docs/agents/**", "CODING_STANDARDS.md", "x.md"], expected_instruction_paths: ["docs/agents/**"] } });
+    expect(viaMcp.content[0].text).toBe('workspace "tidepool" instruction paths changed. Reload Settings and review your edit.');
+  } finally {
+    await client.close();
+  }
+  expect((await api(t.baseUrl, "PATCH", "/api/workspaces/tidepool", { ...remove, expected_instruction_paths: ["docs/agents/**", "CODING_STANDARDS.md"] })).status).toBe(200);
+  expect(declared()).toBeUndefined();
+});

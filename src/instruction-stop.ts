@@ -1,7 +1,7 @@
-import { BOARD_ACTOR_ID } from "./actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
-import { listEvents } from "./events.js";
-import { git } from "./git.js";
+import { latestEventOfTask, listEvents } from "./events.js";
+import { diffTreeEntries, git, isAncestor, resolvedCommit, type TreeDeltaEntry } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   type InstructionEntry,
@@ -10,27 +10,26 @@ import {
   instructionFileChanges,
   untrustedInstructionEntries,
 } from "./instruction-files.js";
+import { exactProtectedBranchRef, isRemoteBacked } from "./pickup-predicates.js";
 import { treeDeltaEntries } from "./sandbox.js";
-import { escalateTask, getTask, type Task } from "./tasks.js";
-
-/** 1つの path の版(mode と blob)。null は path が無いこと。 */
-export type InstructionVersion = { mode: string; blob: string } | null;
+import { escalateTask, getTask, type HandoffDoc, subtreeSql, type Task } from "./tasks.js";
 
 type Place = { name: string; path: string; instruction_paths?: string[] };
 
-/** 記録の読みは replace ref を通さない(ADR 0360 決定1)。path は pathspec でなく字義どおり。 */
-const read = (repo: string, ...args: string[]) => git(repo, "--no-replace-objects", "--literal-pathspecs", ...args);
+/** 盤面の記録の読み: replace ref を通さず(ADR 0360 決定1)、path は pathspec でなく字義どおり。 */
+const boardGit = (repo: string, ...args: string[]) => git(repo, "--no-replace-objects", "--literal-pathspecs", ...args);
 
-export function versionAt(repo: string, commit: string, path: string): InstructionVersion {
-  const line = read(repo, "ls-tree", "-z", commit, "--", path).split("\0")[0];
+/** path の版 —— mode と blob(`<mode> <sha>`)。無い path と tree の entry(dir)は null —— 戻すときは消す。 */
+function versionAt(repo: string, commit: string, path: string): string | null {
+  const line = boardGit(repo, "ls-tree", "-z", commit, "--", path).split("\0")[0];
   if (!line) return null;
-  const [mode, , blob] = line.split("\t")[0]!.split(" ");
-  return { mode: mode!, blob: blob! };
+  const [mode, type, sha] = line.split("\t")[0]!.split(" ");
+  return type === "tree" ? null : `${mode} ${sha}`;
 }
 
 function treeAt(repo: string, commit: string): InstructionTree {
   const blobs = new Set<string>();
-  const paths = read(repo, "ls-tree", "-r", "-z", commit)
+  const paths = boardGit(repo, "ls-tree", "-r", "-z", commit)
     .split("\0")
     .filter(Boolean)
     .map((line) => {
@@ -38,89 +37,167 @@ function treeAt(repo: string, commit: string): InstructionTree {
       if (meta!.split(" ")[1] === "blob") blobs.add(path!);
       return path!;
     });
-  return { paths, read: (path) => (blobs.has(path) ? read(repo, "cat-file", "blob", `${commit}:${path}`) : undefined) };
+  return { paths, read: (path) => (blobs.has(path) ? boardGit(repo, "cat-file", "blob", `${commit}:${path}`) : undefined) };
 }
 
-/** ADR 0448 決定1・3: 同じ workspace で (path, blob) が信頼できる記録 —— 人間の approve と、指示の保守役の完了の門が通した entry。 */
-export function instructionTrusted(db: Db, workspace: string): (path: string, blob: string | null) => boolean {
-  const row = db.prepare("SELECT 1 FROM instruction_trust WHERE workspace = ? AND path = ? AND blob = ? LIMIT 1").pluck();
-  return (path, blob) => row.get(workspace, path, blob ?? "") !== undefined;
-}
-
-export function recordInstructionTrust(db: Db, workspace: string, entries: ReadonlyArray<{ path: string; blob: string | null }>, kind: "approved" | "maintainer", taskId: string, now: Date): void {
-  const insert = db.prepare("INSERT OR IGNORE INTO instruction_trust (workspace, path, blob, kind, task_id, at) VALUES (?, ?, ?, ?, ?, ?)");
-  for (const { path, blob } of entries) insert.run(workspace, path, blob ?? "", kind, taskId, now.toISOString());
-}
-
-/** 盤面がその task のブランチに書いた戻す commit(書き手の記録)。 */
-function boardReverts(db: Db, taskId: string): Set<string> {
-  return new Set(listEvents(db, taskId).flatMap((e) => (e.payload.kind === "instruction_reverted" ? [e.payload.commit] : [])));
-}
-
-export type JudgedEntry = InstructionEntry & { commit: string };
-
-/** ①の判定(ADR 0448 決定4): task 自身の差分(fork 元との merge-base から tip まで、ADR 0362 決定2 と同じ)の指示の file の entry と、
- *  そのうち信頼できないもの。書き手は記録から引く —— その task のブランチの commit は task の書いたもので、盤面の戻す commit だけが別。 */
-export function judgeOwnInstructionChanges(db: Db, place: Place, taskId: string, forkSource: string, tip: string, maintainer: boolean): { base: string; hits: JudgedEntry[]; untrusted: JudgedEntry[] } {
-  const base = read(place.path, "merge-base", forkSource, tip);
-  const delta = treeDeltaEntries(place.path, forkSource, tip);
+/** `from`(と `to` の merge-base)から `to` までに変わった指示の file の entry。 */
+function changedInstructionFiles(place: Place, delta: readonly TreeDeltaEntry[], base: string, to: string): TreeDeltaEntry[] {
   // 差分が無ければ `@import` を辿る tree の全読みを撃たない
-  if (delta.length === 0) return { base, hits: [], untrusted: [] };
-  const changed = instructionFileChanges(delta, {
-    declared: place.instruction_paths,
-    trees: [treeAt(place.path, base), treeAt(place.path, tip)],
-  });
-  if (changed.length === 0) return { base, hits: [], untrusted: [] };
-  const reverts = boardReverts(db, taskId);
-  const hits = changed.map(({ path }): JudgedEntry => {
-    const commit = read(place.path, "log", "-1", "--format=%H", `${base}..${tip}`, "--", path);
-    return {
-      path,
-      blob: versionAt(place.path, tip, path)?.blob ?? null,
-      base: versionAt(place.path, base, path)?.blob ?? null,
-      commit,
-      writer: reverts.has(commit) ? { kind: "board_revert" } : { kind: "task", maintainer },
-    };
-  });
-  return { base, hits, untrusted: untrustedInstructionEntries(hits, { maintainerSpawn: maintainer, approved: instructionTrusted(db, place.name) }) };
+  if (delta.length === 0) return [];
+  return instructionFileChanges(delta, { declared: place.instruction_paths, trees: [treeAt(place.path, base), treeAt(place.path, to)] });
 }
 
-/** 中身が同じで path だけ変わった指示の file —— 消えた path の元の blob が、足された path の blob と同じ。 */
-function movesOf(entries: readonly JudgedEntry[]): Array<{ from: string; to: string }> {
-  const added = entries.filter((e) => e.base === null && e.blob !== null);
+/** ADR 0448 決定1・3: `gate` の門にとって (path, version) が信頼できる記録。人間の approve と人間の書き込みは同じ workspace のどこでも、
+ *  指示の保守役の門が通した entry はその保守役の task 自身とその祖先の門だけで効く。 */
+function trustedAt(db: Db, workspace: string, gate: string): (path: string, version: string | null) => boolean {
+  const row = db
+    .prepare(
+      `${subtreeSql("@gate")} SELECT 1 FROM instruction_trust WHERE workspace = @workspace AND path = @path AND version = @version ` +
+        "AND (kind <> 'maintainer' OR source_id IN (SELECT id FROM subtree)) LIMIT 1",
+    )
+    .pluck();
+  return (path, version) => row.get({ gate, workspace, path, version: version ?? "" }) !== undefined;
+}
+
+/** `source` は approve なら答えた question、人間の書き込みならその task か取り込みの question、保守役ならその task。 */
+export function recordInstructionTrust(db: Db, workspace: string, entries: ReadonlyArray<{ path: string; version: string | null }>, kind: "approved" | "maintainer" | "human", source: string, now: Date): void {
+  const insert = db.prepare("INSERT OR IGNORE INTO instruction_trust (workspace, path, version, kind, source_id, at) VALUES (?, ?, ?, ?, ?, ?)");
+  for (const { path, version } of entries) insert.run(workspace, path, version ?? "", kind, source, now.toISOString());
+}
+
+/** ADR 0448 決定1: 人間名義の書き込み(人間担当の task の完了・作業台の取り込み・保護ブランチへの取り込み)が `from` から `to` へ運んだ指示の
+ *  file の版を、人間の書いた版として記録する。 */
+function recordHumanInstructionChanges(db: Db, place: Place, from: string, to: string, source: string, now: Date): void {
+  if (from === to) return;
+  const base = boardGit(place.path, "merge-base", from, to);
+  const changed = changedInstructionFiles(place, diffTreeEntries(place.path, from, to, { mergeBase: true }), base, to);
+  recordInstructionTrust(db, place.name, changed.map(({ path }) => ({ path, version: versionAt(place.path, to, path) })), "human", source, now);
+}
+
+/** 人間担当の task のタスクブランチ(切った sha から今の値まで)が運んだ指示の file を、人間の書いた版として記録する —— 完了と作業台の取り込みの後に。 */
+export function recordHumanTaskInstructions(db: Db, place: Place, taskId: string, now: Date): void {
+  const fork = latestEventOfTask(db, taskId, "task_branch_created")?.payload.sha;
+  if (fork) recordHumanInstructionChanges(db, place, fork, boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${taskId}`), taskId, now);
+}
+
+/** 保護ブランチへの人間の取り込み(`take`)が運んだ指示の file を、取り込みの question を出所に人間の書いた版として記録する。 */
+export function withHumanIntakeRecorded<T>(db: Db, place: Place & Parameters<typeof exactProtectedBranchRef>[0], source: string, now: () => Date, take: () => T): T {
+  // 取り込みは purely-local だけ —— remote-backed は取り込みが自分の文で拒む
+  if (isRemoteBacked(place)) return take();
+  const tipOf = () => boardGit(place.path, "rev-parse", "--verify", exactProtectedBranchRef(place));
+  const before = tipOf();
+  const taken = take();
+  recordHumanInstructionChanges(db, place, before, tipOf(), source, now());
+  return taken;
+}
+
+/** registry の agent 一覧から指示の保守役の名前(ADR 0448 決定3)。 */
+export const maintainerNames = (agents: ReadonlyArray<{ name: string; instructionMaintainer?: true }>): ReadonlySet<string> =>
+  new Set(agents.filter((agent) => agent.instructionMaintainer).map(({ name }) => name));
+
+/** その task を走らせた agent —— 盤面の記録(最後の spawn)から引く。 */
+export const agentOf = (db: Db, task: Task): string => latestEventOfTask(db, task.id, "worker_spawned")?.actor_id ?? task.assignee ?? "";
+
+/** 書き手を引く記録(ADR 0448 決定1): 盤面の戻す commit と、止めた task の子孫のブランチ(分かれた sha から tip まで)。git の author 欄は読まない。 */
+function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maintainers: ReadonlySet<string>) {
+  const reverts = new Set(listEvents(db, stopped.id).flatMap((e) => (e.payload.kind === "instruction_reverted" ? [e.payload.commit] : [])));
+  const depth = (task: Task): number => (task.id === stopped.id || task.parent_id === null ? 0 : 1 + depth(getTask(db, task.parent_id)!));
+  const ids = db.prepare(`${subtreeSql("?")} SELECT id FROM subtree WHERE id <> ?`).pluck().all(stopped.id, stopped.id) as string[];
+  const lineage = ids
+    .map((id) => getTask(db, id)!)
+    .flatMap((task) => {
+      const fork = latestEventOfTask(db, task.id, "task_branch_created")?.payload.sha;
+      const tip = fork && resolvedCommit(place, `refs/heads/task/${task.id}`);
+      return tip ? [{ task, fork, tip, depth: depth(task) }] : [];
+    })
+    .sort((a, b) => b.depth - a.depth);
+  return (commit: string): InstructionEntry["writer"] => {
+    if (reverts.has(commit)) return { kind: "board_revert" };
+    const owner = lineage.find(({ fork, tip }) => isAncestor(place, commit, tip) && !isAncestor(place, commit, fork))?.task;
+    if (owner?.assignee === HUMAN_ACTOR_ID) return { kind: "human" };
+    const id = owner?.id ?? stopped.id;
+    return { kind: "task", id, maintainer: maintainers.has(owner ? agentOf(db, owner) : agent) };
+  };
+}
+
+type JudgedEntry = InstructionEntry & { commit: { sha: string; author: string } };
+
+/** 門が読んだ tip(ADR 0362 決定2 と同じく fork 元との merge-base `base` から `tip` までの `delta`)。 */
+export interface JudgedTip {
+  base: string;
+  tip: string;
+  delta: readonly TreeDeltaEntry[];
+}
+
+/** fork 元から `tip` までの差分を名前の場所の記録で読む(門は記録した tip の検査が読んだものを渡す)。 */
+export function judgedTip(place: Place, forkSource: string, tip: string): JudgedTip {
+  return { base: boardGit(place.path, "merge-base", forkSource, tip), tip, delta: treeDeltaEntries(place.path, forkSource, tip) };
+}
+
+/** ①の判定(ADR 0448 決定4): task 自身の差分の指示の file の entry と、そのうち信頼できないもの。当たりが無ければ registry を読まない
+ *  (`maintainers` は当たりがあるときだけ呼ぶ)。`maintainer` は task を走らせた agent が指示の保守役か。 */
+export function judgeOwnInstructionChanges(
+  db: Db,
+  place: Place,
+  task: Task,
+  agent: string,
+  { base, tip, delta }: JudgedTip,
+  maintainers: () => ReadonlySet<string>,
+): { base: string; tip: string; hits: JudgedEntry[]; untrusted: JudgedEntry[]; maintainer: boolean } {
+  const changed = changedInstructionFiles(place, delta, base, tip);
+  if (changed.length === 0) return { base, tip, hits: [], untrusted: [], maintainer: false };
+  const names = maintainers();
+  const writerOf = writerRecords(db, place, task, agent, names);
+  const hits = changed.map(({ path }): JudgedEntry => {
+    const [sha, author] = boardGit(place.path, "log", "-1", "--format=%H%x00%an <%ae>", `${base}..${tip}`, "--", path).split("\0") as [string, string];
+    return { path, version: versionAt(place.path, tip, path), base: versionAt(place.path, base, path), commit: { sha, author }, writer: writerOf(sha) };
+  });
+  const maintainer = names.has(agent);
+  return { base, tip, hits, maintainer, untrusted: untrustedInstructionEntries(hits, { maintainerSpawn: maintainer, trusted: trustedAt(db, place.name, task.id) }) };
+}
+
+/** 中身が同じで path だけ変わった指示の file —— 消えた path の元の版が、足された path の版と同じ。 */
+function movesOf(entries: readonly JudgedEntry[]): Array<{ from: JudgedEntry; to: JudgedEntry }> {
+  const added = entries.filter((e) => e.base === null && e.version !== null);
   return entries.flatMap((gone) => {
-    const to = gone.blob === null && gone.base !== null ? added.find((e) => e.blob === gone.base) : undefined;
-    return to ? [{ from: gone.path, to: to.path }] : [];
+    const to = gone.version === null && gone.base !== null ? added.find((e) => e.version === gone.base) : undefined;
+    return to ? [{ from: gone, to }] : [];
   });
 }
 
 const DIFF_LIMIT = 20_000;
-const dirOf = (path: string) => (path.includes("/") ? `${path.slice(0, path.lastIndexOf("/"))}/` : "the repository root");
+const dirOf = (path: string) => JSON.stringify(path.includes("/") ? `${path.slice(0, path.lastIndexOf("/"))}/` : "./");
+const byWriter = ({ writer, commit }: JudgedEntry) =>
+  `by ${writer.kind === "task" ? `task ${writer.id}` : writer.kind === "human" ? "a human" : "the board"} in commit ${commit.sha} (git author ${JSON.stringify(commit.author)})`;
 
 /** ①の承認 question を止めた task の下に立て、task を承認待ちで止める(ADR 0448 決定4 / ADR 0002 の形)。呼び手の transaction の中で。 */
 export function raiseCompletionInstructionStop(
   db: Db,
   task: Task,
   place: Place,
-  tip: string,
-  judged: { base: string; untrusted: JudgedEntry[] },
-  handoff: Record<string, string> | undefined,
+  judged: { base: string; tip: string; untrusted: JudgedEntry[] },
+  handoff: Partial<HandoffDoc> | undefined,
   now: Date,
 ): Task {
-  const { base, untrusted } = judged;
+  const { base, tip, untrusted } = judged;
   const moves = movesOf(untrusted);
-  const moved = new Set(moves.flatMap(({ from, to }) => [from, to]));
-  const paths = untrusted.map(({ path }) => path);
+  const moved = new Set(moves.flatMap(({ from, to }) => [from.path, to.path]));
   // shortcut: 差分は文字数で切る —— 切れた question で判断できない例が出たら差分の読み口を足す
-  const diff = read(place.path, "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, tip, "--", ...paths);
+  const diff = boardGit(place.path, "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, tip, "--", ...untrusted.map(({ path }) => path));
   const options = moves.length > 0 ? INSTRUCTION_APPROVAL_OPTIONS.filter((option) => option !== "revert and continue") : [...INSTRUCTION_APPROVAL_OPTIONS];
   const lines = [
-    ...untrusted
-      .filter(({ path }) => !moved.has(path))
-      .map(({ path, blob, commit }) => `- ${path}: ${blob === null ? "deleted" : "changed"} by task ${task.id} in commit ${commit}`),
-    ...moves.map(({ from, to }) => `- moved (content unchanged): ${from} -> ${to}, from ${dirOf(from)} to ${dirOf(to)}, by task ${task.id}`),
+    ...untrusted.filter(({ path }) => !moved.has(path)).map((e) => `- ${JSON.stringify(e.path)}: ${e.version === null ? "deleted" : "changed"} ${byWriter(e)}`),
+    ...moves.map(({ from, to }) => `- moved (content unchanged): ${JSON.stringify(from.path)} -> ${JSON.stringify(to.path)}, from ${dirOf(from.path)} to ${dirOf(to.path)}, ${byWriter(to)}`),
   ];
-  const stop: InstructionStop = { at: "completion", task_id: task.id, workspace: place.name, tip, base, entries: untrusted.map(({ path, blob }) => ({ path, blob })), moves, handoff };
+  const stop: InstructionStop = {
+    task_id: task.id,
+    workspace: place.name,
+    tip,
+    base,
+    entries: untrusted.map(({ path, version }) => ({ path, version })),
+    moves: moves.map(({ from, to }) => ({ from: from.path, to: to.path })),
+    handoff,
+  };
   return escalateTask(
     db,
     task,
@@ -131,7 +208,7 @@ export function raiseCompletionInstructionStop(
         "```diff\n" + (diff.length > DIFF_LIMIT ? `${diff.slice(0, DIFF_LIMIT)}\n… (diff truncated)` : diff) + "\n```\n\n" +
         '"approve" accepts these versions in this workspace and completes the task. ' +
         (moves.length > 0 ? "" : '"revert and continue" makes the board commit the last trusted versions back onto the task branch and completes the task. ') +
-        '"rework" makes the board commit the last trusted versions back and runs the task again in a new session, told to reach its goal without changing these files. ' +
+        '"rework" makes the board commit the last trusted versions back and runs the task again in a new session, told to reach its goal without changing or moving these files. ' +
         "A comment you add is passed to that session word for word.",
       questions: [{ title: `instruction files changed: ${task.title}`, options, recommendation: moves.length > 0 ? "rework" : "revert and continue" }],
       question_kind: { kind: "instruction_approval", stop },
@@ -143,22 +220,18 @@ export function raiseCompletionInstructionStop(
 }
 
 /** ADR 0448 決定4: 戻す先 —— 系譜の中で最後に信頼できる書き手が書いた版(task のブランチの commit を新しい順に)、無ければ分かれた時点の版。 */
-export function lastTrustedVersions(db: Db, place: Place, stop: InstructionStop, tip: string): Array<{ path: string; version: InstructionVersion }> {
-  const trusted = instructionTrusted(db, place.name);
-  const reverts = boardReverts(db, stop.task_id);
+export function lastTrustedVersions(db: Db, place: Place, stop: InstructionStop, agent: string, maintainers: ReadonlySet<string>): Array<{ path: string; version: string | null }> {
+  const stopped = getTask(db, stop.task_id)!;
+  const trusted = trustedAt(db, place.name, stopped.id);
+  const writerOf = writerRecords(db, place, stopped, agent, maintainers);
+  const maintainerSpawn = maintainers.has(agent);
   return stop.entries.map(({ path }) => {
-    const baseVersion = versionAt(place.path, stop.base, path);
-    for (const commit of read(place.path, "log", "--format=%H", `${stop.base}..${tip}`, "--", path).split("\n").filter(Boolean)) {
-      const version = versionAt(place.path, commit, path);
-      const entry: InstructionEntry = {
-        path,
-        blob: version?.blob ?? null,
-        base: baseVersion?.blob ?? null,
-        writer: reverts.has(commit) ? { kind: "board_revert" } : { kind: "task", maintainer: false },
-      };
-      if (untrustedInstructionEntries([entry], { maintainerSpawn: false, approved: trusted }).length === 0) return { path, version };
+    const base = versionAt(place.path, stop.base, path);
+    for (const commit of boardGit(place.path, "log", "--format=%H", `${stop.base}..${stop.tip}`, "--", path).split("\n").filter(Boolean)) {
+      const entry: InstructionEntry = { path, version: versionAt(place.path, commit, path), base, writer: writerOf(commit) };
+      if (untrustedInstructionEntries([entry], { maintainerSpawn, trusted }).length === 0) return { path, version: entry.version };
     }
-    return { path, version: baseVersion };
+    return { path, version: base };
   });
 }
 
@@ -167,18 +240,28 @@ export function instructionReworkText(stop: InstructionStop, comment: string | u
   const paths = [...new Set([...stop.entries.map(({ path }) => path), ...stop.moves.flatMap(({ from, to }) => [from, to])])];
   const text =
     `A human answered "rework" to the board's question about instruction files this task changed. The board committed the last trusted versions ` +
-    `of these paths back onto your task branch:\n${paths.map((path) => `- ${path}`).join("\n")}\n\n` +
-    "These are instruction files: agents read them as instructions, and only an instruction maintainer may change them. Do not change, " +
-    "move or delete them. Reach the task's goal without them; if changing one is truly needed, escalate.";
+    `of these paths back onto your task branch:\n${paths.map((path) => `- ${JSON.stringify(path)}`).join("\n")}\n\n` +
+    "These are instruction files: agents read them as instructions, and only an instruction maintainer may change them. Reach the task's goal " +
+    "without changing, moving or deleting these paths; if changing one is truly needed, escalate.";
   return comment === undefined ? text : `${text}\n\n${comment}`;
 }
 
 /** 同じ workspace の開いた承認 question のうち、今の記録でどの entry も信頼できるもの(approve が一緒に通す止まり)。 */
 export function settledInstructionStops(db: Db, workspace: string): Task[] {
-  const trusted = instructionTrusted(db, workspace);
   const ids = db
     .prepare("SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND json_extract(question_instruction_stop, '$.workspace') = ? ORDER BY rowid")
     .pluck()
     .all(workspace) as string[];
-  return ids.map((id) => getTask(db, id)!).filter((q) => q.question_instruction_stop!.entries.every(({ path, blob }) => trusted(path, blob)));
+  return ids
+    .map((id) => getTask(db, id)!)
+    .filter((q) => {
+      const stop = q.question_instruction_stop!;
+      const trusted = trustedAt(db, workspace, stop.task_id);
+      return stop.entries.every(({ path, version }) => trusted(path, version));
+    });
+}
+
+/** ADR 0448 決定4: 止めた task の後始末(session の解放)が済んでいるか —— 済むまでは tip が動きうる。 */
+export function stoppedSessionEnded(db: Db, taskId: string): boolean {
+  return db.prepare("SELECT teardown_started_at FROM tasks WHERE id = ?").pluck().get(taskId) === null;
 }

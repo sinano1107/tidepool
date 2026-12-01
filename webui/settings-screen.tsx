@@ -212,6 +212,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const [mergePaths, setMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
+  const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? '');
   // issue #3563: setting the same head repo again re-sends the task branches, so a touched non-empty field travels even when unchanged
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
@@ -222,7 +223,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || !sameStrings(cmds, ws.review_allowed_commands ?? [])
     || !sameStrings(domains, ws.allowed_domains ?? [])
     || !sameStrings(mergePaths, originalMergePaths)
-    || !sameStrings(instructionPaths, ws.instruction_paths ?? [])
+    || !sameStrings(instructionPaths, originalInstructionPaths)
     || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => { edit.close(); await onChanged(); });
@@ -233,13 +234,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     setMergePaths(ws.human_merge_paths ?? []);
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
+    setOriginalInstructionPaths(ws.instruction_paths ?? []);
     setHeadRepo(ws.head_repo ?? '');
     setHeadRepoTouched(false);
   });
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'head_repo'>> & { expected_human_merge_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
@@ -247,7 +249,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
       body.human_merge_paths = mergePaths;
       body.expected_human_merge_paths = originalMergePaths;
     }
-    if (!sameStrings(instructionPaths, ws.instruction_paths ?? [])) body.instruction_paths = instructionPaths;
+    if (!sameStrings(instructionPaths, originalInstructionPaths)) {
+      body.instruction_paths = instructionPaths;
+      body.expected_instruction_paths = originalInstructionPaths;
+    }
     // ADR 0395 決定2: sent only when changed or touched — every send asks GitHub and, when non-empty, a confirmation
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => { await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, 'PATCH'); }, 'updated', ws.name);
@@ -310,7 +315,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             placeholder='path glob — e.g. "deploy/**"' />
           <FreeEntryAllowlistInput values={instructionPaths} onChange={setInstructionPaths}
             label="Instruction paths"
-            description="Repository-relative globs for more files agents read as instructions in this workspace. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save)."
+            description="Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save)."
             placeholder='path glob — e.g. "docs/agents/**"' />
           {ws.repo && (
             <Input label="Head repo" value={headRepo} onChange={(e) => { setHeadRepo(e.target.value); setHeadRepoTouched(true); }}

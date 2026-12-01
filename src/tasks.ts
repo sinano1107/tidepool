@@ -2037,8 +2037,8 @@ interface EscalateInput {
   /** 1-4 question items, whichever door escalate enters by. */
   questions: QuestionItem[];
   /** System-internal only — absent from the MCP tool schema and the JSON API: the failure question's and the
-   *  premise breach's cancel option (ADR 0006 / 0121), or a broken-probe report's reason (ADR 0251), meaningful only
-   *  for a single-item bundle. */
+   *  premise breach's cancel option (ADR 0006 / 0121), a broken-probe report's reason (ADR 0251), or the stop an
+   *  instruction approval question stands in for (ADR 0448 決定4), meaningful only for a single-item bundle. */
   question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" | "instruction_approval" }>;
 }
 

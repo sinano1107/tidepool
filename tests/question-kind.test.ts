@@ -29,7 +29,7 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
   instruction_approval: [
     {
       kind: "instruction_approval",
-      stop: { at: "completion", task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", blob: null }], moves: [], handoff: { outcome: "o" } },
+      stop: { task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null }], moves: [], handoff: { outcome: "o" } },
     },
   ],
 };

@@ -16,7 +16,7 @@ import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkC
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { judgeOwnInstructionChanges, raiseCompletionInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseCompletionInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   browseMemory,
   completeMemoryReview,
@@ -342,7 +342,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const { changed, tip, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
+    const { changed, judged } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
     if (changed.length > 0) {
       throw refusalNamingPaths(
         "the task workspace has uncommitted changes — commit them on the task branch first, " +
@@ -353,9 +353,9 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     }
     // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
     if (inInterviewRoomTree(deps.db, task)) return { workspace };
-    const maintainer = registryReadOrReclaim(deps, task, "complete_task")?.().find(({ name }) => name === attributedActorId(deps, task))?.instructionMaintainer === true;
-    const { namedPlace } = workspace;
-    return { workspace, tip, maintainer, instructions: judgeOwnInstructionChanges(deps.db, namedPlace, task.id, forkSource, tip, maintainer) };
+    // ADR 0448 決定3: 保守役の宣言は当たりがあるときだけ registry から読む —— 当たらない完了を registry の読みの失敗で回収しない
+    const maintainers = () => maintainerNames(registryReadOrReclaim(deps, task, "complete_task")?.() ?? []);
+    return { workspace, instructions: judgeOwnInstructionChanges(deps.db, workspace.namedPlace, task, attributedActorId(deps, task), judged, maintainers) };
   } catch (err) {
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
@@ -374,13 +374,11 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
 /** 門が検査した走る場所と、①の判定(ADR 0448 決定4)—— 完了の記録がこれで完了させるか承認 question を立てるかを決める。 */
 interface GatedCompletion {
   workspace: TaskCheckoutPlace;
-  tip?: string;
-  maintainer?: boolean;
   instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
 }
 
 /** 記録した tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): { changed: string[]; tip: string; forkSource: string } => {
+const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): { changed: string[]; judged: JudgedTip } => {
   // ADR 0360 決定4: worker の設定を隠せない tip は、記録した tree で判じて拒む
   const { unhideable } = recordedSettingsDisposition(workspace.namedPlace.path, tip);
   if (unhideable) {
@@ -395,7 +393,8 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   const { namedPlace } = workspace;
   const forkSource = taskForkSource(deps.db, namedPlace, task, () => deps.clock.now());
   // ADR 0424 決定1: fork 元と履歴を共有しない tip は worker が積み直せる —— delta の merge-base が取れずに回収へ落ちる前に、直し方を言って拒む
-  if (!gitAnswers(() => git(namedPlace.path, "--no-replace-objects", "merge-base", forkSource, tip))) {
+  let base = "";
+  if (!gitAnswers(() => (base = git(namedPlace.path, "--no-replace-objects", "merge-base", forkSource, tip)))) {
     throw new DomainError(
       `the task branch tip shares no history with its fork source ${forkSource} — rebase your commits onto it and commit, then call complete_task again`,
     );
@@ -420,7 +419,7 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
       gitlinks,
     );
   }
-  return { changed: changedPaths(), tip, forkSource };
+  return { changed: changedPaths(), judged: { base, tip, delta } };
 };
 
 /** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。`after` は呼び直しの文の後に足す文。 */
@@ -869,16 +868,15 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
           deps,
           attributedTaskId,
           (task) => (actorId, now) => {
-            const { workspace, instructions, tip } = gated ?? {};
+            const { workspace, instructions } = gated ?? {};
             if (workspace && instructions && instructions.untrusted.length > 0) {
-              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には成功の応答を返す
-              const checked = assertCompletable(deps.db, task, handoff);
-              raiseCompletionInstructionStop(deps.db, task, workspace.namedPlace, tip!, instructions, checked as Record<string, string> | undefined, now);
-              return { id: task.id, status: "blocked" };
+              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
+              raiseCompletionInstructionStop(deps.db, task, workspace.namedPlace, instructions, assertCompletable(deps.db, task, handoff), now);
+              return { id: task.id, status: "done" };
             }
             const done = completeTask(deps.db, task, handoff, actorId, now, "worker");
             // ADR 0448 決定3: 保守役の門が通した entry は、書き換えられない限り祖先の門も通す —— 完了と同じ transaction で記録する
-            if (workspace && instructions && gated?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
+            if (workspace && instructions?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
             return { id: done.id, status: done.status };
           },
           (task) => {

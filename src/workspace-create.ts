@@ -327,6 +327,8 @@ export interface UpdateWorkspaceInput {
   expected_human_merge_paths?: string[];
   /** ADR 0448 決定2: additional instruction paths for this workspace. Empty removes the declaration. */
   instruction_paths?: string[];
+  /** Instruction paths the Settings edit was based on. Kept through the confirmation retry. */
+  expected_instruction_paths?: string[];
   /** Consent to every dangerous value in this payload, not to unprotecting
    *  alone (ADR 0061 決定1) — one boolean, the refusal's reason codes say
    *  what it bought. */
@@ -475,14 +477,15 @@ export class WorkspaceConfirmationRequiredError extends Error {
 }
 
 export class WorkspaceMergePathsChangedError extends Error {
-  constructor(name: string) {
-    super(`workspace "${name}" human merge paths changed. Reload Settings and review your edit.`);
+  constructor(name: string, what: "human merge paths" | "instruction paths" = "human merge paths") {
+    super(`workspace "${name}" ${what} changed. Reload Settings and review your edit.`);
   }
 }
 
-function assertMergePathsUnchanged(name: string, expected: readonly string[], declared: unknown): void {
+/** ADR 0395 決定4 / ADR 0448 決定2: a confirmation covers only the declaration the human reviewed. */
+function assertMergePathsUnchanged(name: string, expected: readonly string[], declared: unknown, what?: "human merge paths" | "instruction paths"): void {
   if (!Array.isArray(declared) || declared.length !== expected.length || declared.some((path, index) => path !== expected[index])) {
-    throw new WorkspaceMergePathsChangedError(name);
+    throw new WorkspaceMergePathsChangedError(name, what);
   }
 }
 
@@ -526,6 +529,8 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   const expected = input.human_merge_paths === undefined ? undefined : input.expected_human_merge_paths;
   const declared = entry.human_merge_paths ?? [];
   if (expected !== undefined) assertMergePathsUnchanged(input.name, expected, declared);
+  const expectedInstructionPaths = input.instruction_paths === undefined ? undefined : input.expected_instruction_paths;
+  if (expectedInstructionPaths !== undefined) assertMergePathsUnchanged(input.name, expectedInstructionPaths, entry.instruction_paths ?? [], "instruction paths");
   if (input.protected === false) {
     const path = entryCheckoutPath(entry, input.name, deps.workspacesBaseDir);
     const protection = workspaceProtectionReader(deps.registry.dir)(entry, path);
@@ -575,7 +580,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
     if (input.instruction_paths.length === 0) delete next.instruction_paths;
     else next.instruction_paths = input.instruction_paths;
   }
-  const commit = () => commitWorkspaceEntry(deps, input.name, next, `update workspace ${input.name} via WebUI`, expected);
+  const commit = () => commitWorkspaceEntry(deps, input.name, next, `update workspace ${input.name} via WebUI`, expected, expectedInstructionPaths);
   if (input.head_repo === undefined) {
     commit();
     return;
@@ -1253,6 +1258,7 @@ function commitWorkspaceEntry(
   entry: WorkspaceEntry,
   message: string,
   expectedMergePaths?: readonly string[],
+  expectedInstructionPaths?: readonly string[],
 ): void {
   commitToRegistry(
     deps.registry,
@@ -1260,10 +1266,11 @@ function commitWorkspaceEntry(
     (worktreeDir) => {
       const file = join(worktreeDir, "workspaces.yaml");
       const doc = parseDocument(readFileSync(file, "utf8"));
-      if (expectedMergePaths !== undefined) {
+      if (expectedMergePaths !== undefined || expectedInstructionPaths !== undefined) {
         const current = ownEntry(doc.toJS() as Record<string, WorkspaceEntry>, name);
         if (!current) throw new UnknownWorkspaceError(name);
-        assertMergePathsUnchanged(name, expectedMergePaths, current.human_merge_paths ?? []);
+        if (expectedMergePaths !== undefined) assertMergePathsUnchanged(name, expectedMergePaths, current.human_merge_paths ?? []);
+        if (expectedInstructionPaths !== undefined) assertMergePathsUnchanged(name, expectedInstructionPaths, current.instruction_paths ?? [], "instruction paths");
       }
       doc.set(name, entry);
       writeFileSync(file, doc.toString());

@@ -1570,11 +1570,12 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [mergePaths, setMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
+  const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? "");
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, ws.instruction_paths ?? []) || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -1588,6 +1589,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setMergePaths(ws.human_merge_paths ?? []);
     setOriginalMergePaths(ws.human_merge_paths ?? []);
     setInstructionPaths(ws.instruction_paths ?? []);
+    setOriginalInstructionPaths(ws.instruction_paths ?? []);
     setHeadRepo(ws.head_repo ?? "");
     setHeadRepoTouched(false);
   });
@@ -1600,7 +1602,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       body.human_merge_paths = mergePaths;
       body.expected_human_merge_paths = originalMergePaths;
     }
-    if (!sameStrings(instructionPaths, ws.instruction_paths ?? [])) body.instruction_paths = instructionPaths;
+    if (!sameStrings(instructionPaths, originalInstructionPaths)) {
+      body.instruction_paths = instructionPaths;
+      body.expected_instruction_paths = originalInstructionPaths;
+    }
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => {
       await api(`/api/workspaces/${encodeURIComponent(ws.name)}`, { ...body, ...confirm }, "PATCH");
@@ -1703,7 +1708,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       values: instructionPaths,
       onChange: setInstructionPaths,
       label: "Instruction paths",
-      description: "Repository-relative globs for more files agents read as instructions in this workspace. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save).",
+      description: "Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save).",
       placeholder: 'path glob \u2014 e.g. "docs/agents/**"'
     }
   ), ws.repo && /* @__PURE__ */ React.createElement(

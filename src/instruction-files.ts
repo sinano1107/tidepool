@@ -1,10 +1,23 @@
 import { posix } from "node:path";
 import type { TreeDeltaEntry } from "./git.js";
+import type { HandoffDoc } from "./tasks.js";
 
-/** ADR 0448 決定2: 深さを問わない basename と、skill・rules・commands の dir の下(dir 自身と、その祖先の `.agents` の tree でない
- *  entry を含む —— `diff-tree -r` は tree を行に出さないので、その名前で終わる行は tree でない entry)。大文字に畳んでから照らす
- *  (ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
-const INSTRUCTION_PATH = /(^|\/)((CLAUDE|CLAUDE\.LOCAL|AGENTS|AGENTS\.OVERRIDE)\.MD|\.AGENTS|\.(CLAUDE\/(SKILLS|RULES|COMMANDS)|AGENTS\/SKILLS|CODEX\/SKILLS)(\/.*)?)$/s;
+/** ADR 0448 決定2: 指示の file の集合はこの2つの列で1度だけ綴る —— 判定の正規表現も spawn の Edit の deny もここから作る。 */
+const INSTRUCTION_BASENAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
+const INSTRUCTION_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".claude/rules", ".claude/commands"];
+
+const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** 深さを問わない basename と、dir の下(dir 自身と、その祖先の tree でない entry を含む —— `diff-tree -r` は tree を行に出さないので、
+ *  その名前で終わる行は tree でない entry)。大文字に畳んでから照らす(ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
+const INSTRUCTION_PATH = new RegExp(
+  `(^|/)(${[
+    ...INSTRUCTION_BASENAMES.map(escaped),
+    ...new Set(INSTRUCTION_DIRS.map((dir) => escaped(dir.split("/")[0]!))),
+    ...INSTRUCTION_DIRS.map((dir) => `${escaped(dir)}(/.*)?`),
+  ].join("|")})$`,
+  "s",
+);
 
 /** `@import` を辿り始める file: CLAUDE.md・CLAUDE.local.md と rules。 */
 const IMPORTING_ROOT = /(^|\/)((CLAUDE|CLAUDE\.LOCAL)\.MD|\.CLAUDE\/RULES\/.*)$/s;
@@ -64,9 +77,6 @@ function importsOf(body: string, from: string): string[] {
   });
 }
 
-const INSTRUCTION_BASENAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
-const INSTRUCTION_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".claude/rules", ".claude/commands"];
-
 /** ADR 0448 決定2: 保守役でない Claude の worker の spawn 設定の Edit の deny(早めに知らせる面で、床は完了の門)。`.claude/agents` の deny と
  *  同じ綴り(`//` = 絶対)。root の形と `**` を挟む形を両方置く —— `**` が 0 段に当たるかは確かめていない。大文字の変種は追わない。
  *  shortcut: `@import` の先は名指さない(spawn の時点で辿る読みが要る)—— 門が拾う。早めに知らせる面で漏れが観測されたら足す。 */
@@ -79,25 +89,27 @@ export function instructionFileEditDeny(workspacePath: string, declared: readonl
 }
 
 /** 書き手は盤面の記録から引く(どの task のブランチで、どの門を通ったか)—— git の author 欄からは引かない(ADR 0448 決定1)。 */
-export type InstructionWriter = { kind: "human" } | { kind: "board_revert" } | { kind: "task"; maintainer: boolean };
+type InstructionWriter = { kind: "human" } | { kind: "board_revert" } | { kind: "task"; id?: string; maintainer: boolean };
 
-/** 指示の file の1つの entry の版。`blob` / `base` の null は path が無いこと(削除は (path, 無い) として承認する)。`base` は木が分かれた
- *  時点の保護ブランチの版。 */
+/** 指示の file の1つの entry の版。`version` / `base` は mode と blob(`<mode> <blob>` —— mode だけの変更も版の違い)で、null は path が
+ *  無いこと(削除は (path, 無い) として承認する)。`base` は木が分かれた時点の版。`commit` はその版を書いた git の commit を git が記録した
+ *  とおりに持つ —— 人間に見せるだけで、判定は読まない。 */
 export interface InstructionEntry {
   path: string;
-  blob: string | null;
+  version: string | null;
   base: string | null;
   writer: InstructionWriter;
+  commit?: { sha: string; author: string };
 }
 
-/** ADR 0448 決定1・3: その spawn にとって信頼できる書き手の版でない entry。誰にとっても信頼できるのは分かれた時点の版・人間名義の commit・
- *  盤面の戻す commit・同じ workspace で承認済みの (path, blob)。指示の保守役の spawn では保守役の task が書いた変更も入る。 */
+/** ADR 0448 決定1・3: その spawn・門にとって信頼できる書き手の版でない entry。誰にとっても信頼できるのは分かれた時点の版・人間名義の
+ *  commit・盤面の戻す commit・記録が信頼できるとした (path, version)。指示の保守役の spawn では保守役の task が書いた変更も入る。 */
 export function untrustedInstructionEntries<E extends InstructionEntry>(
   entries: readonly E[],
-  { maintainerSpawn, approved }: { maintainerSpawn: boolean; approved: (path: string, blob: string | null) => boolean },
+  { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (path: string, version: string | null) => boolean },
 ): E[] {
-  return entries.filter(({ path, blob, base, writer }) => {
-    if (blob === base || writer.kind === "human" || writer.kind === "board_revert" || approved(path, blob)) return false;
+  return entries.filter(({ path, version, base, writer }) => {
+    if (version === base || writer.kind === "human" || writer.kind === "board_revert" || trusted(path, version)) return false;
     return !(maintainerSpawn && writer.maintainer);
   });
 }
@@ -106,15 +118,14 @@ export function untrustedInstructionEntries<E extends InstructionEntry>(
 export const INSTRUCTION_APPROVAL_OPTIONS = ["approve", "revert and continue", "rework"] as const;
 
 /** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(fork 元と tip の
- *  merge-base)、`entries` は信頼できない (path, blob)(null は path が無い)、`moves` は中身が同じで path だけ変わったもの。`handoff` は①で
+ *  merge-base)、`entries` は信頼できない (path, version)(null は path が無い)、`moves` は中身が同じで path だけ変わったもの。`handoff` は①で
  *  worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
 export interface InstructionStop {
-  at: "completion";
   task_id: string;
   workspace: string;
   tip: string;
   base: string;
-  entries: Array<{ path: string; blob: string | null }>;
+  entries: Array<{ path: string; version: string | null }>;
   moves: Array<{ from: string; to: string }>;
-  handoff: Record<string, string> | undefined;
+  handoff: Partial<HandoffDoc> | undefined;
 }

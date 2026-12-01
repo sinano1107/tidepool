@@ -221,6 +221,9 @@ export type EventPayload =
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
   // ADR 0448 決定4: 「rework」の答えが次の session に注入させる文(盤面の文 + 人間の comment の逐語)
   | { kind: "instruction_rework_requested"; text: string; question_id: string }
+  // ADR 0448 決定4: 盤面が閉じた承認 question(その question に刻む)—— approved は同じ (path, version) を通した approve の question、
+  // superseded は答えの時点でタスクブランチが動いていたので立て直した question(無ければ判定し直して完了させた)
+  | { kind: "instruction_stop_settled"; reason: "approved" | "superseded"; question_id: string | null }
   // ADR 0121: 子が自分の乗る分解判断の前提の破綻を宣言した(人間向け kind — 判断ログに並び異議が打てる)。
   // line は宣言の理由。resolved はその宣言が閉じた帰結(question = 人間の question に渡した)。
   | { kind: "premise_breached"; line: string; based_on_decision: number }

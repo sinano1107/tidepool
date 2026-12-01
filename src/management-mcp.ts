@@ -155,6 +155,7 @@ import {
   type WorkspaceAdmin,
   WorkspaceAlreadyPublishedError,
   WorkspaceConfirmationRequiredError,
+  WorkspaceMergePathsChangedError,
   WorkspaceRegistryUnprotectError,
 } from "./workspace-create.js";
 
@@ -257,6 +258,7 @@ function registryToolError(err: unknown) {
     err instanceof WorkspaceRegistryUnprotectError ||
     err instanceof WorkspaceAlreadyPublishedError ||
     err instanceof WorkspaceRepoMismatchError ||
+    err instanceof WorkspaceMergePathsChangedError ||
     err instanceof CheckoutHasOriginError ||
     err instanceof ProtectedBranchMissingError ||
     err instanceof InvalidAgentNameError ||
@@ -562,6 +564,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         human_merge_paths: z.array(z.string()).optional(),
         // ADR 0448 決定2: adding an instruction path is safe, removing one needs confirmation in the WebUI.
         instruction_paths: z.array(z.string()).optional(),
+        expected_instruction_paths: z
+          .array(z.string())
+          .optional()
+          .describe("The instruction_paths you read before this edit; the update is refused if they changed since."),
       }),
     },
     async (input) => {

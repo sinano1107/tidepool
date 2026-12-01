@@ -422,7 +422,7 @@ export function boardProse(input: {
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(input.allowedDomains, input.verbs)}`],
-    ["instruction_rework", instructionReworkSection(db, task.id)],
+    ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
     ["meta_review_material", input.material?.section ? `\n\n${input.material.section}` : ""],
@@ -443,11 +443,12 @@ export function boardProse(input: {
   ];
 }
 
-/** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その後の task の session に注入する(history から引かせない)。中断で次の
- *  session に替わっても失わないよう、最後の答えの文を毎回載せる。 */
-function instructionReworkSection(db: Db, taskId: string): string {
+/** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その答えが起こす session —— 答えの後の最初の spawn —— に注入する(history
+ *  から引かせない)。 */
+function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number): string {
   const rework = latestEventOfTask(db, taskId, "instruction_rework_requested");
-  return rework ? `\n\n${rework.payload.text}` : "";
+  const previousSpawn = listEvents(db, taskId).filter((e) => e.kind === "worker_spawned" && e.id < spawnedEventId).at(-1);
+  return rework && rework.id > (previousSpawn?.id ?? 0) ? `\n\n${rework.payload.text}` : "";
 }
 
 /** user turn に残るのは、その task に固有の指示だけ(ADR 0124 決定1)。両 Harness が同じ文で組む —— 記録した prompt の

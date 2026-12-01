@@ -261,7 +261,7 @@ describe("buildSandboxSettings の指示の file の Edit の deny(ADR 0448 決�
     ]);
   });
 
-  it("保守役・面接室の木(指示の file を渡さない)には掛けない", () => {
+  it("指示の file の入力が無ければ指示の file の Edit の deny を置かない", () => {
     expect(denyOf().some((rule) => rule.includes("CLAUDE.md") || rule.includes("skills"))).toBe(false);
   });
 });

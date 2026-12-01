@@ -387,6 +387,7 @@ const updateWorkspaceSchema = z.object({
   human_merge_paths: z.array(z.string()).optional(),
   expected_human_merge_paths: z.array(z.string()).optional(),
   instruction_paths: z.array(z.string()).optional(),
+  expected_instruction_paths: z.array(z.string()).optional(),
   confirm: z.boolean().optional(),
 });
 

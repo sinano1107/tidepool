@@ -3070,13 +3070,14 @@ function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string)
   });
 }
 
-/** ADR 0448 決定4: 盤面の名義で、task のブランチの path を渡された版に戻す commit を書いて ref を進める(null は path を消す)。tree が今の tip と
- *  同じなら書かない —— 答え直しは何もしない。返すのは書いた commit。 */
+/** ADR 0448 決定4: 盤面の名義で、task のブランチの path を渡された版(mode と blob を空白で繋いだもの)に戻す commit を書いて ref を進める
+ *  (null は path を消す)。dir と symlink が入れ替わっていても置き換える(`--replace`)。tree が今の tip と同じなら書かない —— 答え直しは
+ *  何もしない。返すのは書いた commit。 */
 export function commitTrustedVersions(
   db: Db,
   named: WorkspaceConfig,
   taskId: string,
-  versions: ReadonlyArray<{ path: string; version: { mode: string; blob: string } | null }>,
+  versions: ReadonlyArray<{ path: string; version: string | null }>,
   message: string,
 ): string | undefined {
   const ref = `refs/heads/${taskBranch(taskId)}`;
@@ -3084,7 +3085,7 @@ export function commitTrustedVersions(
   const commit = withBoardGit(named.path, (view) => {
     view(["read-tree", tip]);
     for (const { path, version } of versions) {
-      if (version) view(["update-index", "--add", "--cacheinfo", `${version.mode},${version.blob},${path}`]);
+      if (version) view(["update-index", "--add", "--replace", "--cacheinfo", `${version.replace(" ", ",")},${path}`]);
       else view(["update-index", "--force-remove", "--", path]);
     }
     const tree = view(["write-tree"]).trim();
