@@ -217,6 +217,10 @@ export type EventPayload =
   // through task_id
   | { kind: "task_completed"; handoff_present: boolean; result: string | null }
   | { kind: "task_escalated"; question_id: string }
+  // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
+  | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
+  // ADR 0448 決定4: 「rework」の答えが次の session に注入させる文(盤面の文 + 人間の comment の逐語)
+  | { kind: "instruction_rework_requested"; text: string; question_id: string }
   // ADR 0121: 子が自分の乗る分解判断の前提の破綻を宣言した(人間向け kind — 判断ログに並び異議が打てる)。
   // line は宣言の理由。resolved はその宣言が閉じた帰結(question = 人間の question に渡した)。
   | { kind: "premise_breached"; line: string; based_on_decision: number }

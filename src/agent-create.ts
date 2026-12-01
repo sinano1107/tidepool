@@ -51,6 +51,29 @@ export interface CreateAgentInput {
    *  to carry the value through. */
   skills: string[];
   systemPrompt: string;
+  /** 指示の保守役の宣言(ADR 0448 決定3)。省略・false は保守役でない。 */
+  instructionMaintainer?: boolean;
+  /** 危険な値への人間の明示同意(ADR 0061 決定1)—— profile の扉と同じ欄で、ファイルには書かれない。 */
+  confirmDangerous?: boolean;
+}
+
+/** 危険な値を載せた agent の保存が `confirmDangerous` なしで届いた(profile の扉と同じ形 —— API は 409 `confirm_required`、管理MCP は
+ *  WebUI への案内)。 */
+export class AgentConfirmationRequiredError extends Error {
+  constructor(
+    name: string,
+    public readonly reasons: "instruction_maintainer_set"[],
+  ) {
+    super(`agent "${name}" contains dangerous values (${reasons.join(", ")}); human confirmation is required`);
+    this.name = "AgentConfirmationRequiredError";
+  }
+}
+
+/** ADR 0448 決定3: 指示の保守役の宣言を立てる値は危険な値の門を通る。編集フォームは定義を丸ごと出し直すので、立ったままの再送は数えない。 */
+function assertMaintainerConfirmed(input: CreateAgentInput, existing?: AgentDefinition): void {
+  if (input.instructionMaintainer === true && existing?.instructionMaintainer !== true && input.confirmDangerous !== true) {
+    throw new AgentConfirmationRequiredError(input.name, ["instruction_maintainer_set"]);
+  }
 }
 
 /** 組み込み agent に編集の扉は無い(ADR 0117 決定2): 定義は盤面の code にあり、
@@ -114,6 +137,7 @@ export async function createAgent(input: CreateAgentInput, deps: AgentAdminDeps)
   assertValidSkillAllowlist(input.skills);
   const definition = normalizedDefinition(input);
   assertValidAgentDefinition(input.name, definition);
+  assertMaintainerConfirmed(input);
   commitAgentFile(
     deps,
     { ...definition, unknownFields: [], version: "1" },
@@ -151,6 +175,7 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
   // 定義を丸ごと提出するので、黙って直したことにはならない。
   const definition = normalizedDefinition(input);
   assertValidAgentDefinition(input.name, definition);
+  assertMaintainerConfirmed(input, existing);
   if (!sameEffectiveFields(existing, definition)) {
     commitAgentFile(
       deps,
@@ -165,11 +190,12 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
  *  parse と共有する1本(`normalizeProviderEntries`)である。チェックボックスは
  *  書かれた entry にだけ畳む —— 省略の展開は常に advisor なし(ADR 0116 決定1/2)。 */
 function normalizedDefinition(
-  input: CreateAgentInput,
+  { instructionMaintainer, confirmDangerous: _, ...input }: CreateAgentInput,
 ): Omit<AgentDefinition, "version" | "unknownFields"> {
   return {
     ...input,
     provider: normalizeProviderEntries(input.advisor === true ? [{ name: input.provider, advisor: true }] : input.provider),
+    ...(instructionMaintainer === true && { instructionMaintainer: true as const }),
   };
 }
 
@@ -187,6 +213,7 @@ function sameEffectiveFields(
     sameProviderEntries(existing.provider, input.provider) &&
     existing.icon === input.icon &&
     sameSkills(existing.skills, input.skills) &&
+    existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
 }
@@ -388,6 +415,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
     skills: definition.skills,
   };
   if (definition.icon !== undefined) meta.icon = definition.icon;
+  if (definition.instructionMaintainer) meta.instruction_maintainer = true;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、
   // 保存できるのは trim 済みの正規形だけ — 書き込み側も同じ正規形に揃える
   // ことでラウンドトリップと no-change 判定(sameEffectiveFields)が一致する

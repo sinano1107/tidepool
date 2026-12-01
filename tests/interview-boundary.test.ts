@@ -1649,3 +1649,20 @@ it("受験者の詳細と盤面の一覧の行は、その Interview の root �
   // 行の中身(どの受験者がどの root を名指すか)は interview.test.ts の domain 層で言う。ここは詳細の wire に欄が載る写像だけ
   expect((await api(t.baseUrl, "GET", `/api/tasks/${examinee}`)).json.interview_root_id).toBe(root.id);
 });
+
+it("面接室の木は指示の file の仕組みの外 —— root は出題に CLAUDE.md を組め、受験者が CLAUDE.md を変えた完了は承認 question にならず完了する(ADR 0448 決定8)", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  writeFileSync(join(checkoutOf(t.db, root.id), "CLAUDE.md"), "Answer in one file.\n");
+
+  const [examinee] = await pose(root.id);
+  await completeMetaReviews(t);
+
+  expect(t.worker.started.at(-1)!.id).toBe(examinee);
+  const checkout = checkoutOf(t.db, examinee);
+  expect(readFileSync(join(checkout, "CLAUDE.md"), "utf8")).toBe("Answer in one file.\n");
+  commitWork(checkout, "CLAUDE.md", "Answer in two files.\n");
+  expect((await callAsTask(t, examinee, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${examinee}`)).json.status).toBe("done");
+  expect((await questions(t)).filter((q) => q.parent_id === examinee)).toEqual([]);
+});

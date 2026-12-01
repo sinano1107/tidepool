@@ -41,6 +41,7 @@ import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
 import {
   carriesReadOnly,
+  inInterviewRoomTree,
   type PickupStopped,
   resolveTaskAgent,
   type Task,
@@ -2000,6 +2001,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             configDir,
             lib64: existsSync("/lib64"),
             readPaths: runPlaceReadPaths(place),
+            // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない
+            ...(!definition.instructionMaintainer && !inInterviewRoomTree(this.options.db, task) && { instructionFiles: { declared: workspace.instruction_paths ?? [] } }),
           }),
         ),
       );

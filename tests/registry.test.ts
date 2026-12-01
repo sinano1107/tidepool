@@ -239,7 +239,7 @@ describe("loadRegistry", () => {
     expect(check("deckhand")).toThrow(InvalidAgentDefinitionError);
     expect(check("deckhand")).toThrow(
       "agent deckhand: agent.md has keys it does not accept: providers / mcp_servers. Accepted keys: " +
-        "version / authority / description / provider / icon / skills (and name / advisor inside a provider entry)",
+        "version / authority / description / provider / icon / skills / instruction_maintainer (and name / advisor inside a provider entry)",
     );
     expect(check("crab")).toThrow("agent.md has keys it does not accept: provider.advisors.");
   });

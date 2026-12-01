@@ -216,6 +216,8 @@ export interface WorkspaceConfig {
   /** Workspace-scoped sandbox egress domains (ADR 0072). Absent opens none. */
   allowed_domains?: string[];
   human_merge_paths?: string[];
+  /** ADR 0448 決定2: this workspace's declared instruction paths (repository-relative globs). */
+  instruction_paths?: string[];
 }
 
 /** Where a task runs: its task checkout (ADR 0356 決定1) — the spawn view (`taskRunPlace`) or the view the board's gates and
@@ -306,6 +308,7 @@ export function resolveExecutionWorkspace(
     review_allowed_commands: entry.review_allowed_commands,
     allowed_domains: entry.allowed_domains,
     human_merge_paths: entry.human_merge_paths,
+    instruction_paths: entry.instruction_paths,
   };
 }
 
@@ -2779,6 +2782,7 @@ export function listRegisteredWorkspaces(
     review_allowed_commands: entry.review_allowed_commands,
     allowed_domains: entry.allowed_domains,
     human_merge_paths: entry.human_merge_paths,
+    instruction_paths: entry.instruction_paths,
   }));
 }
 
@@ -3064,6 +3068,41 @@ function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string)
       git(workspace.path, "symbolic-ref", "HEAD", ref);
     });
   });
+}
+
+/** ADR 0448 決定4: 盤面の名義で、task のブランチの path を渡された版に戻す commit を書いて ref を進める(null は path を消す)。tree が今の tip と
+ *  同じなら書かない —— 答え直しは何もしない。返すのは書いた commit。 */
+export function commitTrustedVersions(
+  db: Db,
+  named: WorkspaceConfig,
+  taskId: string,
+  versions: ReadonlyArray<{ path: string; version: { mode: string; blob: string } | null }>,
+  message: string,
+): string | undefined {
+  const ref = `refs/heads/${taskBranch(taskId)}`;
+  const tip = git(named.path, "rev-parse", "--verify", ref);
+  const commit = withBoardGit(named.path, (view) => {
+    view(["read-tree", tip]);
+    for (const { path, version } of versions) {
+      if (version) view(["update-index", "--add", "--cacheinfo", `${version.mode},${version.blob},${path}`]);
+      else view(["update-index", "--force-remove", "--", path]);
+    }
+    const tree = view(["write-tree"]).trim();
+    return tree === git(named.path, "rev-parse", `${tip}^{tree}`) ? undefined : view(["commit-tree", tree, "-p", tip, "-m", message]).trim();
+  });
+  if (commit) advanceBranch(db, named, ref, tip, commit);
+  return commit;
+}
+
+/** 回答が `done` にした task(門で止まっていた完了、ADR 0448 決定4)を系譜の帰り先へ merge back する —— 後始末の merge back と同じ手で、
+ *  落ちれば workspace の Quarantine(積み残しは受理がやり直す)。根は帰り先を持たず、着地は収束が運ぶ。 */
+export function mergeBackAnsweredCompletion(db: Db, named: WorkspaceConfig, task: Task, workbenchBase: string, now: Date): void {
+  try {
+    const lineage = lineageTaskBranch(db, named, task, () => now);
+    if (lineage) mergeBackInto(db, named, workbenchBase, lineage, task.id, "release");
+  } catch (err) {
+    quarantineWorkspace(db, named.name, err, now);
+  }
 }
 
 /** ADR 0356 決定5: advancing a checked-out branch and following it are one ref-gate step. */

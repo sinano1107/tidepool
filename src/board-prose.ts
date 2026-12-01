@@ -2,7 +2,7 @@
  *  その Harness に実在する機構の名前だけである。 */
 
 import type { Db } from "./db.js";
-import { type EventRow, listEvents, rcaMaterialAnchors } from "./events.js";
+import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
 import {
@@ -383,7 +383,7 @@ export type PromptPart =
   /** `source` は Authority 節の文の出所(ADR 0314 決定5)—— registry の profile(`profile` に名前)・盤面の reviewer 定数・修理子の通知。 */
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_rework" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -422,6 +422,7 @@ export function boardProse(input: {
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(input.allowedDomains, input.verbs)}`],
+    ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
     ["meta_review_material", input.material?.section ? `\n\n${input.material.section}` : ""],
@@ -440,6 +441,13 @@ export function boardProse(input: {
       : [{ part: "authority" as const, text: authority, source, ...(source === "profile" && { profile: input.profile.name }) }]),
     ...sections.filter(([, text]) => text !== "").map(([part, text]) => ({ part, text })),
   ];
+}
+
+/** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その答えの後の最初の session に注入する(history から引かせない)。 */
+function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number): string {
+  const rework = latestEventOfTask(db, taskId, "instruction_rework_requested");
+  const previousSpawn = listEvents(db, taskId).filter((e) => e.kind === "worker_spawned" && e.id < spawnedEventId).at(-1);
+  return rework && rework.id > (previousSpawn?.id ?? 0) ? `\n\n${rework.payload.text}` : "";
 }
 
 /** user turn に残るのは、その task に固有の指示だけ(ADR 0124 決定1)。両 Harness が同じ文で組む —— 記録した prompt の

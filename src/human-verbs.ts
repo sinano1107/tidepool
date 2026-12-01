@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { z } from "zod";
-import { HUMAN_ACTOR_ID } from "./actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
@@ -43,6 +43,8 @@ import {
   claudeWorkspaceContainment,
   type HarnessContainmentCheck,
 } from "./harness-containment.js";
+import type { InstructionStop } from "./instruction-files.js";
+import { instructionReworkText, lastTrustedVersions, recordInstructionTrust, settledInstructionStops } from "./instruction-stop.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
@@ -95,8 +97,10 @@ import {
   type EditTaskInput,
   END_LANDING_OPTION,
   editTask,
+  finishTask,
   getTask,
   HANDOFF_FIELDS,
+  type HandoffDoc,
   hasTaskBranch,
   humanDecomposeTask,
   type InterviewProposal,
@@ -140,6 +144,7 @@ import {
   checkAcceptanceFirstHalf,
   checkContainmentIntake,
   codexContainmentRepairRoute,
+  commitTrustedVersions,
   compareAcceptanceRefs,
   compareContainmentRefs,
   completeHumanWork,
@@ -155,6 +160,7 @@ import {
   keptValueNotice,
   localLandingCommit,
   lostBranchRefusal,
+  mergeBackAnsweredCompletion,
   mergeTaskToProtected,
   NO_WORKBENCH,
   notTakenInWarning,
@@ -177,6 +183,7 @@ import {
   takeInHumanWork,
   takeWorkspaceInFlightKey,
   taskBranch,
+  taskBranchTip,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
@@ -1135,6 +1142,24 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   };
 }
 
+/** ADR 0448 決定4: approve が同じ workspace の同じ (path, blob) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
+ *  盤面が同じ答えで決着させる。question ごとに1つの transaction で、閉じていた question は飛ばす。 */
+function settleApprovedInstructionStops(deps: SubmitAnswerDeps, named: WorkspaceConfig, workbenchBase: string, now: () => Date, origin: EventOrigin): void {
+  for (const question of settledInstructionStops(deps.db, named.name)) {
+    const stop: InstructionStop = question.question_instruction_stop!;
+    try {
+      deps.db.transaction(() => {
+        answerQuestion(deps.db, question, ["approve"], now(), undefined, undefined, undefined, origin);
+        finishTask(deps.db, getTask(deps.db, stop.task_id)!, stop.handoff as Partial<HandoffDoc> | undefined, BOARD_ACTOR_ID, now(), "board");
+      })();
+    } catch (err) {
+      if (err instanceof QuestionClosedError) continue;
+      throw err;
+    }
+    mergeBackAnsweredCompletion(deps.db, named, getTask(deps.db, stop.task_id)!, workbenchBase, now());
+  }
+}
+
 /** 保護ブランチへ書く回答(local 着地の `merge` と `take in`)の失敗を回答の拒否に写す。
  *  ADR 0103 決定4: 隔離するのは帯域外の書き込みの証拠だけである。コンフリクトも汚れたツリーも git の不調も、書き込みが失敗しただけでは
  *  資源が実行不能だと証明しない —— question は開いたまま残り、人間は直してもう一度答えられる。 */
@@ -1697,6 +1722,9 @@ export async function submitAnswer(
   let notice: string | undefined;
   // 回答の書き込みと同じ transaction で撃つ Quarantine の受理の段(ADR 0385 決定3・6)
   let withAnswer: ((questionId: string) => void) | undefined;
+  // 同じ transaction で、question を閉じた後に撃つ段(閉じる前の完了は未完了の子として拒まれる)と、commit の後に撃つ外への書き込み
+  let afterAnswer: (() => void) | undefined;
+  let afterCommit: (() => void) | undefined;
   // agent の段の提案の approve が回答の transaction で書く registry の一覧(ADR 0410 決定4)
   let approvedAgents: ListAgents | undefined;
   // 着地の回答が根に刻む事実 —— 回答と同じトランザクションで刻む(PR の merge は ADR 0265 決定1、ローカル着地の merge と hold は ADR 0289 決定1・3、
@@ -1974,6 +2002,35 @@ export async function submitAnswer(
           });
         }
         break;
+      case "instruction_approval": {
+        // ADR 0448 決定4: 通すか戻すかは人間、戻す作業は盤面。戻す commit を書いてから回答を記録し、完了は同じ transaction、merge back は commit の後
+        const { stop } = kind;
+        const stopped = getTask(deps.db, stop.task_id);
+        if (stopped?.status !== "todo") throw new DomainError(`task ${stop.task_id} is no longer waiting for this question`);
+        const named = resolveWorkspaceForAnswer(deps, stop.workspace, "cannot settle the instruction files");
+        mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
+        if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
+        const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
+        if (answers[0] !== "approve") {
+          const reverted = lastTrustedVersions(deps.db, named, stop, taskBranchTip(named, stop.task_id));
+          const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`);
+          // 外への書き込みの記録 —— 回答が commit されなくても真で、戻す commit の書き手を盤面と引く記録になる
+          if (commit) appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_reverted", commit, paths: reverted.map(({ path }) => path), question_id: task.id }, at: now() });
+        }
+        withAnswer = (questionId) => {
+          if (answers[0] === "approve") recordInstructionTrust(deps.db, named.name, stop.entries, "approved", questionId, now());
+          if (answers[0] === "rework") {
+            appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_rework_requested", text: instructionReworkText(stop, comment), question_id: questionId }, at: now() });
+          }
+        };
+        if (answers[0] === "rework") break;
+        afterAnswer = () => finishTask(deps.db, getTask(deps.db, stop.task_id)!, stop.handoff as Partial<HandoffDoc> | undefined, BOARD_ACTOR_ID, now(), "board");
+        afterCommit = () => {
+          mergeBackAnsweredCompletion(deps.db, named, getTask(deps.db, stop.task_id)!, workbenchBase, now());
+          if (answers[0] === "approve") settleApprovedInstructionStops(deps, named, workbenchBase, now, origin);
+        };
+        break;
+      }
       case "escalation":
       case "failure":
       case "premise_breach":
@@ -2005,6 +2062,7 @@ export async function submitAnswer(
         origin,
         deps.taskExecutionCandidates && { candidates: deps.taskExecutionCandidates, agentName: deps.defaultAgentName },
       );
+      afterAnswer?.();
       if (rootRecord) {
         appendEvent(deps.db, {
           taskId: rootRecord.root,
@@ -2062,6 +2120,7 @@ export async function submitAnswer(
     // Harness Containment の受理も同じ前提検査を読み直すので、再起動を越えた印の後始末だけは走らせる ——
     // `harnessContainment` を持つ盤面では前提検査の不成立が Harness ごとの question に畳まれ、
     // Containment question が立たない(issue #1937)。待っている回収は解放しない(上の唯一の門)。
+    afterCommit?.();
     if (kind.kind === "quarantine" && kind.quarantine === "containment") deps.reclaim?.acceptReclaimed();
     if (kind.kind === "quarantine" && kind.quarantine === "harnessContainment") deps.reclaim?.resumeTeardown();
     // 受理された回答は常に poll を撃つ —— 何が pickable になったかの判定は poll の1点で行い、契機の側は判定しない

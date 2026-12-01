@@ -71,6 +71,8 @@ export interface AgentDefinition {
    *  an agent crosses many workspaces. Enforcement (the complement deny) lives
    *  in the adapter (ADR 0005). */
   skills: string[];
+  /** 指示の保守役(ADR 0448 決定3): 指示の file を変えてよい agent。省略は保守役でない。立てるのは危険な値の門を通る。 */
+  instructionMaintainer?: true;
   systemPrompt: string;
   /** 組み込み agent の印(ADR 0117 決定2)。`parseAgentFile` は決して立てない ——
    *  立てるのは `loadRegistry` が名前の不在を見て synthesize する1箇所だけで、
@@ -394,6 +396,8 @@ const workspaceEntrySchema = z.object({
   head_repo: z.string().optional(),
   /** ADR 0395 決定4: repository-relative globs adding to the mandatory human merge paths. */
   human_merge_paths: z.array(z.string()).optional(),
+  /** ADR 0448 決定2: repository-relative globs adding to the instruction files, for this workspace only. */
+  instruction_paths: z.array(z.string()).optional(),
 });
 
 /** A workspace entry in `workspaces.yaml`: where tasks run (name → path on
@@ -608,6 +612,7 @@ const agentFrontmatterSchema = z.looseObject({
     })
     .optional(),
   skills: z.array(z.string()),
+  instruction_maintainer: z.boolean().optional(),
 });
 
 /** ADR 0020: the branch the board reads the registry from is a code constant,
@@ -828,6 +833,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     unknownFields: unknownFrontmatterFields(parsed),
     icon: meta.icon,
     skills: meta.skills,
+    ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
     systemPrompt: body.trim(),
   };
 }

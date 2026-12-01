@@ -1,3 +1,4 @@
+import type { InstructionStop } from "./instruction-files.js";
 import type { PendingChildSpec, QuestionProposal, Task, TierRef } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
@@ -35,7 +36,9 @@ export type QuestionKind<T extends TierRef = TierId> =
   /** `open_workbench`(ADR 0371 決定6): workspace はその保護ブランチへ人間の commit を取り込む workspace。Quarantine ではない —— pickup を止めない。 */
   | { kind: "intake"; workspace: string }
   /** cli-auth.ts(ADR 0075): expiry は警告した設定上の期限(epoch)。 */
-  | { kind: "cli_auth_expiry_warning"; expiry: number };
+  | { kind: "cli_auth_expiry_warning"; expiry: number }
+  /** ADR 0448 決定4: 信頼できない指示の file に当たった止まり(①は完了の門)。答えは approve / revert and continue / rework。 */
+  | { kind: "instruction_approval"; stop: InstructionStop };
 
 const COLUMNS = [
   "question_stop_reason_task_id",
@@ -57,6 +60,7 @@ const COLUMNS = [
   "question_quarantine_value",
   "question_intake_workspace",
   "question_cli_auth_expiry",
+  "question_instruction_stop",
 ] as const;
 
 export type QuestionColumns<T extends TierRef = TierId> = Pick<Task, Exclude<(typeof COLUMNS)[number], "question_proposal">> & {
@@ -102,6 +106,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
       return { ...none, question_intake_workspace: kind.workspace };
     case "cli_auth_expiry_warning":
       return { ...none, question_cli_auth_expiry: kind.expiry };
+    case "instruction_approval":
+      return { ...none, question_instruction_stop: kind.stop };
   }
 }
 
@@ -157,6 +163,8 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       return { kind: "intake", workspace: q.question_intake_workspace! };
     case "question_cli_auth_expiry":
       return { kind: "cli_auth_expiry_warning", expiry: q.question_cli_auth_expiry! };
+    case "question_instruction_stop":
+      return { kind: "instruction_approval", stop: q.question_instruction_stop! };
   }
   throw new Error(`question columns fit no question kind: ${filled}`);
 }

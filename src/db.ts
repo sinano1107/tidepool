@@ -271,6 +271,9 @@ function initializeDb(db: Db): void {
       question_cli_auth_expiry INTEGER,
       -- ADR 0305: independent root asking why this task was stopped.
       question_stop_reason_task_id TEXT,
+      -- system-internal only (ADR 0448 決定4): the stop an instruction approval question stands in for (JSON) —— the stopped
+      -- task, the judged tip and the untrusted (path, blob) entries.
+      question_instruction_stop TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number
@@ -714,6 +717,17 @@ function initializeDb(db: Db): void {
       provider TEXT NOT NULL,
       model    TEXT NOT NULL,
       effort   TEXT
+    );
+    -- ADR 0448 決定1・3・4: 指示の file の (path, blob) が信頼できる記録 —— 人間の approve(approved)と、指示の保守役の完了の門が
+    -- 通した entry(maintainer)。blob の '' は path が無いこと(削除の承認)。同じ workspace の中だけで効く。
+    CREATE TABLE IF NOT EXISTS instruction_trust (
+      workspace TEXT NOT NULL,
+      path      TEXT NOT NULL,
+      blob      TEXT NOT NULL,
+      kind      TEXT NOT NULL CHECK (kind IN ('approved', 'maintainer')),
+      task_id   TEXT NOT NULL REFERENCES tasks(id),
+      at        TEXT NOT NULL,
+      PRIMARY KEY (workspace, path, blob, kind)
     );
     -- Interview の登録の欄(ADR 0273 決定9): 仮説(必須)・測る仕事(任意)・根拠の task の id の JSON 配列。root の envelope が構造で読む。
     CREATE TABLE IF NOT EXISTS interviews (

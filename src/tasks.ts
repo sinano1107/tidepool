@@ -11,6 +11,7 @@ import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, Routing
 import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
+import type { InstructionStop } from "./instruction-files.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -190,6 +191,8 @@ export interface Task {
   /** System-internal only (ADR 0075): warned configured-expiry epoch. */
   question_cli_auth_expiry: number | null;
   question_stop_reason_task_id: string | null;
+  /** System-internal only (ADR 0448 決定4): the stop an instruction approval question stands in for. */
+  question_instruction_stop: InstructionStop | null;
   /** Issue-backed task reference (issue #49, ADR 0016): the GitHub issue
    *  number this task is a live reference to, or null for an ordinary task.
    *  `workspace` doubles as the repo half of the reference for such a task. */
@@ -349,8 +352,9 @@ export type PendingChildSpec = (
  *  boundary. */
 export type TaskRow = Omit<
   Task,
-  "question_items" | "question_answer" | "question_pending_child" | "question_proposal" | "question_pr_merge_missing_branches" | "title" | "purpose" | "completion_criteria" | "review_by"
+  "question_items" | "question_answer" | "question_pending_child" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "title" | "purpose" | "completion_criteria" | "review_by"
 > & {
+  question_instruction_stop: string | null;
   tier_id: number | null;
   review_tier_id: number | null;
   review_by: string | null;
@@ -413,6 +417,7 @@ export function rowToTask({ tier_id: _tierId, review_tier_id: _reviewTierId, ...
     question_pending_child: parseJson<PendingChildSpec>(row.question_pending_child),
     question_proposal: parseJson<QuestionProposal>(row.question_proposal),
     question_pr_merge_missing_branches: parseJson<string[]>(row.question_pr_merge_missing_branches),
+    question_instruction_stop: parseJson<InstructionStop>(row.question_instruction_stop),
   };
 }
 
@@ -602,6 +607,11 @@ export function interviewRootIdOf(db: Db, task: Pick<Task, "id" | "type" | "inte
 export function interviewRole(db: Db, task: Pick<Task, "id" | "type" | "interview_target_id">): "root" | "examinee" | undefined {
   if (interviewRootIdOf(db, task) === undefined) return undefined;
   return task.type === "interview" ? "root" : "examinee";
+}
+
+/** 面接室の木(root・出題の監査・受験者)か —— 指示の file の仕組みの外(ADR 0448 決定8)。 */
+export function inInterviewRoomTree(db: Db, task: Pick<Task, "id" | "type" | "interview_target_id">): boolean {
+  return interviewRole(db, task) !== undefined || auditedPosedEventId(db, task.id) !== undefined;
 }
 
 /** 面接室の在り処(ADR 0273 決定1): root の最初の pickup が残した event から引く。まだ開いていなければ undefined。 */
@@ -1678,13 +1688,13 @@ export function registerTask(
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
-         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, github_issue_number, meta_review_subject, interview_target_id, created_at)
+         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @handoff_doc, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
-         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
+         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
       ...task,
       review_by: task.review_by && JSON.stringify(task.review_by),
@@ -1700,6 +1710,7 @@ export function registerTask(
         task.question_pending_child && JSON.stringify(task.question_pending_child),
       question_proposal: task.question_proposal && JSON.stringify(task.question_proposal),
       question_pr_merge_missing_branches: task.question_pr_merge_missing_branches && JSON.stringify(task.question_pr_merge_missing_branches),
+      question_instruction_stop: task.question_instruction_stop && JSON.stringify(task.question_instruction_stop),
     });
     // ADR 0430 決定1: written once, in the row's own transaction —— nothing writes it again
     if (input.issue_repo !== undefined) db.prepare("UPDATE tasks SET issue_repo = ? WHERE id = ?").run(input.issue_repo, task.id);
@@ -2028,7 +2039,7 @@ interface EscalateInput {
   /** System-internal only — absent from the MCP tool schema and the JSON API: the failure question's and the
    *  premise breach's cancel option (ADR 0006 / 0121), or a broken-probe report's reason (ADR 0251), meaningful only
    *  for a single-item bundle. */
-  question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" }>;
+  question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" | "instruction_approval" }>;
 }
 
 /** Escalation: a question child carrying a bundle of 1-4 items, each with
@@ -2540,6 +2551,7 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
     case "stop_reason":
     case "intake":
     case "cli_auth_expiry_warning":
+    case "instruction_approval":
       return false;
   }
 }
@@ -2567,6 +2579,7 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "pr_promotion_retry":
     case "proposal":
     case "intake":
+    case "instruction_approval":
       return true;
     case "escalation":
     case "quarantine":
@@ -2595,6 +2608,7 @@ export function needsComment(question: QuestionColumns<TierRef>): string[] {
     case "stop_reason":
     case "intake":
     case "cli_auth_expiry_warning":
+    case "instruction_approval":
       return [];
   }
 }
@@ -2795,6 +2809,10 @@ export function answerQuestion(
       case "intake":
       case "cli_auth_expiry_warning":
         unblockTarget = blockedParent();
+        break;
+      // ADR 0448 決定4: approve と revert and continue は回答の側が完了させる —— 先頭へ戻すのは作り直させるときだけ
+      case "instruction_approval":
+        if (answer === "rework") unblockTarget = blockedParent();
         break;
       default:
         kind satisfies never;
@@ -4784,6 +4802,7 @@ export function approvalAnnotation(
     case "stop_reason":
     case "intake":
     case "cli_auth_expiry_warning":
+    case "instruction_approval":
       return null;
   }
 }
@@ -4919,6 +4938,7 @@ function toBoardTask(db: Db, { tier_id: _tierId, review_tier_id: _reviewTierId, 
     question_pending_child: parseJson<PendingChildSpec>(row.question_pending_child),
     question_proposal: proposal && proposalTierNames(db, proposal),
     question_pr_merge_missing_branches: parseJson<string[]>(row.question_pr_merge_missing_branches),
+    question_instruction_stop: parseJson<InstructionStop>(row.question_instruction_stop),
   };
 }
 

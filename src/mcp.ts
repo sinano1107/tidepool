@@ -16,6 +16,7 @@ import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkC
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
+import { judgeOwnInstructionChanges, raiseCompletionInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   browseMemory,
   completeMemoryReview,
@@ -65,6 +66,7 @@ import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import {
+  assertCompletable,
   assertPosable,
   assertTargetsRunnable,
   assigneeNeedsApproval,
@@ -83,6 +85,7 @@ import {
   HANDOFF_FIELDS,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
+  inInterviewRoomTree,
   interviewFields,
   interviewTargets,
   isRca,
@@ -329,7 +332,7 @@ export async function runVerb<R>(
  *  (/api・管理MCP)と共有しているからで、拒否は handoff invariant と同じ domain error
  *  —— 拒否ではセッション・slot・ツリーのどれも動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
-function completionGatedPlace(deps: McpDeps, task: Task): TaskCheckoutPlace | undefined {
+function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
   if (!completionTreeGateApplies(task)) return undefined;
   // ADR 0424 決定1・2: worker に直せる失敗(拒否の domain error、読めない task の checkout)だけを拒み、ほかは failure question を登録して
   // 回収する —— 分けるのはこの catch 1つ。資源の停止は登録しない(ADR 0424 決定3 —— 観測者は後始末)
@@ -339,14 +342,20 @@ function completionGatedPlace(deps: McpDeps, task: Task): TaskCheckoutPlace | un
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const paths = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
-    if (paths.length === 0) return workspace;
-    throw refusalNamingPaths(
-      "the task workspace has uncommitted changes — commit them on the task branch first, " +
-        "with a message whose body says what changed and why in a few lines, readable from " +
-        "the git history alone",
-      paths,
-    );
+    const { changed, tip, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
+    if (changed.length > 0) {
+      throw refusalNamingPaths(
+        "the task workspace has uncommitted changes — commit them on the task branch first, " +
+          "with a message whose body says what changed and why in a few lines, readable from " +
+          "the git history alone",
+        changed,
+      );
+    }
+    // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
+    if (inInterviewRoomTree(deps.db, task)) return { workspace };
+    const maintainer = registryReadOrReclaim(deps, task, "complete_task")?.().find(({ name }) => name === attributedActorId(deps, task))?.instructionMaintainer === true;
+    const { namedPlace } = workspace;
+    return { workspace, tip, maintainer, instructions: judgeOwnInstructionChanges(deps.db, namedPlace, task.id, forkSource, tip, maintainer) };
   } catch (err) {
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
@@ -362,8 +371,16 @@ function completionGatedPlace(deps: McpDeps, task: Task): TaskCheckoutPlace | un
   }
 }
 
+/** 門が検査した走る場所と、①の判定(ADR 0448 決定4)—— 完了の記録がこれで完了させるか承認 question を立てるかを決める。 */
+interface GatedCompletion {
+  workspace: TaskCheckoutPlace;
+  tip?: string;
+  maintainer?: boolean;
+  instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
+}
+
 /** 記録した tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): string[] => {
+const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): { changed: string[]; tip: string; forkSource: string } => {
   // ADR 0360 決定4: worker の設定を隠せない tip は、記録した tree で判じて拒む
   const { unhideable } = recordedSettingsDisposition(workspace.namedPlace.path, tip);
   if (unhideable) {
@@ -403,7 +420,7 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
       gitlinks,
     );
   }
-  return changedPaths();
+  return { changed: changedPaths(), tip, forkSource };
 };
 
 /** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。`after` は呼び直しの文の後に足す文。 */
@@ -842,20 +859,35 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
             .optional(),
         },
       },
-      async ({ handoff }) =>
+      async ({ handoff }) => {
+        // 門の判定を記録へ渡す(pose_probe の head と同じ形)
+        let gated: GatedCompletion | undefined;
         // 着地(PR 昇格)は後始末の中、**merge-back の後**に走る(ADR 0109 決定1):
         // 待たずに PR を開くと tree rule / merge-back より先に昇格が走り、昇格は古い
         // remote-tracking ref を読む。response はここで先に返る。
-        runReleasingVerb(
+        return runReleasingVerb(
           deps,
           attributedTaskId,
           (task) => (actorId, now) => {
+            const { workspace, instructions, tip } = gated ?? {};
+            if (workspace && instructions && instructions.untrusted.length > 0) {
+              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には成功の応答を返す
+              const checked = assertCompletable(deps.db, task, handoff);
+              raiseCompletionInstructionStop(deps.db, task, workspace.namedPlace, tip!, instructions, checked as Record<string, string> | undefined, now);
+              return { id: task.id, status: "blocked" };
+            }
             const done = completeTask(deps.db, task, handoff, actorId, now, "worker");
+            // ADR 0448 決定3: 保守役の門が通した entry は、書き換えられない限り祖先の門も通す —— 完了と同じ transaction で記録する
+            if (workspace && instructions && gated?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
             return { id: done.id, status: done.status };
           },
-          (task) => completionGatedPlace(deps, task),
+          (task) => {
+            gated = completionGatedPlace(deps, task);
+            return gated?.workspace;
+          },
           "complete_task",
-        ),
+        );
+      },
     );
   }
 

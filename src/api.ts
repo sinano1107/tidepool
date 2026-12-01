@@ -3,6 +3,7 @@ import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import {
   type AgentAdmin,
+  AgentConfirmationRequiredError,
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
@@ -385,6 +386,7 @@ const updateWorkspaceSchema = z.object({
   head_repo: z.string().optional(),
   human_merge_paths: z.array(z.string()).optional(),
   expected_human_merge_paths: z.array(z.string()).optional(),
+  instruction_paths: z.array(z.string()).optional(),
   confirm: z.boolean().optional(),
 });
 
@@ -418,6 +420,9 @@ const createAgentSchema = z.object({
   // no min(1): ADR 0017's empty-specialty default agent has an empty body,
   // and the empty string is that regular form, not a missing value (issue #75)
   systemPrompt: z.string(),
+  // ADR 0448 決定3: 立てるのは危険な値(確認は confirmDangerous、profile の扉と同じ欄)
+  instructionMaintainer: z.boolean().optional(),
+  confirmDangerous: z.boolean().optional(),
   // strict: 段は盤面の設定の扉だけが書く(ADR 0410 決定3)—— 送られた `tier` を黙って捨てず断る
 }).strict();
 
@@ -1094,7 +1099,9 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       // same posture as /workspaces' create: the human's own synchronous
       // request fails fast on a bad input (400), anything else — including a
       // fetch/push that failed to land — is 502 (ADR 0052 決定1)
-      if (
+      if (err instanceof AgentConfirmationRequiredError) {
+        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["POST /api/agents 409"]);
+      } else if (
         err instanceof InvalidAgentNameError ||
         err instanceof UnknownAuthorityProfileError ||
         err instanceof InvalidAgentIconError ||
@@ -1156,6 +1163,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     } catch (err) {
       if (err instanceof UnknownAgentError) {
         sendJson(res.status(404), { error: err.message });
+      } else if (err instanceof AgentConfirmationRequiredError) {
+        sendJson(res.status(409), { error: err.message, confirm_required: true, dangerous_values: err.reasons } satisfies WireContract["PATCH /api/agents/:name 409"]);
       } else if (err instanceof BuiltInAgentNotEditableError) {
         // 削除の `blocked` と同じ器(ADR 0117 決定2): 確認では買えず、出し直しても
         // 通らない —— が、盤面の自己拒否ではないので 403 ではない

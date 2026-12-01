@@ -607,6 +607,7 @@ export function landingAnnotation(
     case "stop_reason":
     case "intake":
     case "cli_auth_expiry_warning":
+    case "instruction_approval":
       return null;
   }
   return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null };

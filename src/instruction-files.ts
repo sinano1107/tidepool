@@ -1,0 +1,116 @@
+import { posix } from "node:path";
+import type { TreeDeltaEntry } from "./git.js";
+
+/** ADR 0448 決定2: 深さを問わない basename と、skill・rules・commands の dir の下(dir 自身と、その祖先の `.agents` の tree でない
+ *  entry を含む —— `diff-tree -r` は tree を行に出さないので、その名前で終わる行は tree でない entry)。大文字に畳んでから照らす
+ *  (ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
+const INSTRUCTION_PATH = /(^|\/)((CLAUDE|CLAUDE\.LOCAL|AGENTS|AGENTS\.OVERRIDE)\.MD|\.AGENTS|\.(CLAUDE\/(SKILLS|RULES|COMMANDS)|AGENTS\/SKILLS|CODEX\/SKILLS)(\/.*)?)$/s;
+
+/** `@import` を辿り始める file: CLAUDE.md・CLAUDE.local.md と rules。 */
+const IMPORTING_ROOT = /(^|\/)((CLAUDE|CLAUDE\.LOCAL)\.MD|\.CLAUDE\/RULES\/.*)$/s;
+
+/** 盤面が読める1つの版の tree(task の checkout の commit)。`paths` はその tree の blob の path の全部。 */
+export interface InstructionTree {
+  paths: readonly string[];
+  read: (path: string) => string | undefined;
+}
+
+/** ADR 0448 決定2: 指示の file の集合 —— 完了の門・取り込み・spawn の線・置き換えが同じものを数える。`declared` は workspace の
+ *  `instruction_paths`(repo 相対の glob)、`trees` は `@import` を辿る版(どの版の CLAUDE.md の取り込みの先も数える)。 */
+export function instructionFileChanges<E extends TreeDeltaEntry>(
+  delta: readonly E[],
+  { declared = [], trees = [] }: { declared?: readonly string[]; trees?: readonly InstructionTree[] } = {},
+): E[] {
+  const globs = declared.map((glob) => glob.toUpperCase());
+  const imported = importedPaths(trees);
+  return delta.filter(({ path }) => {
+    const folded = path.toUpperCase();
+    // tree でない entry は先の path を読ませるので、glob の先に当たる dir も数える
+    return INSTRUCTION_PATH.test(folded) || imported.has(folded) || globs.some((glob) => posix.matchesGlob(folded, glob) || posix.matchesGlob(`${folded}/X`, glob));
+  });
+}
+
+/** CLAUDE.md の `@import` の先(大文字に畳んだ path)。CLI と同じく取り込んだ file も辿り、その hop の上限は置かず閉路だけを止める。
+ *  code span・code block の中は数えず、home・絶対 path・tree の外を指すものは #4051 が持つので数えない。 */
+function importedPaths(trees: readonly InstructionTree[]): Set<string> {
+  const pending = [...new Set(trees.flatMap(({ paths }) => paths.filter((path) => IMPORTING_ROOT.test(path.toUpperCase()))))];
+  const seen = new Set(pending);
+  const imported = new Set<string>();
+  for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
+    for (const body of trees.map((tree) => tree.read(path!))) {
+      for (const target of body === undefined ? [] : importsOf(body, path)) {
+        imported.add(target.toUpperCase());
+        if (!seen.has(target)) {
+          seen.add(target);
+          pending.push(target);
+        }
+      }
+    }
+  }
+  return imported;
+}
+
+function importsOf(body: string, from: string): string[] {
+  const prose = body.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
+  return [...prose.matchAll(/(?:^|\s)@((?:[^\s\\]|\\ )+)/g)].flatMap(([, raw]) => {
+    const target = raw!.replace(/\\ /g, " ");
+    if (target.startsWith("~") || target.startsWith("/")) return [];
+    const resolved = posix.normalize(posix.join(posix.dirname(from), target));
+    return resolved === ".." || resolved.startsWith("../") ? [] : [resolved];
+  });
+}
+
+const INSTRUCTION_BASENAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
+const INSTRUCTION_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".claude/rules", ".claude/commands"];
+
+/** ADR 0448 決定2: 保守役でない Claude の worker の spawn 設定の Edit の deny(早めに知らせる面で、床は完了の門)。`.claude/agents` の deny と
+ *  同じ綴り(`//` = 絶対)。root の形と `**` を挟む形を両方置く —— `**` が 0 段に当たるかは確かめていない。大文字の変種は追わない。
+ *  shortcut: `@import` の先は名指さない(spawn の時点で辿る読みが要る)—— 門が拾う。早めに知らせる面で漏れが観測されたら足す。 */
+export function instructionFileEditDeny(workspacePath: string, declared: readonly string[]): string[] {
+  return [
+    ...INSTRUCTION_BASENAMES.flatMap((name) => [`Edit(/${workspacePath}/${name})`, `Edit(/${workspacePath}/**/${name})`]),
+    ...INSTRUCTION_DIRS.flatMap((dir) => [`Edit(/${workspacePath}/${dir}/**)`, `Edit(/${workspacePath}/**/${dir}/**)`]),
+    ...declared.map((glob) => `Edit(/${workspacePath}/${glob})`),
+  ];
+}
+
+/** 書き手は盤面の記録から引く(どの task のブランチで、どの門を通ったか)—— git の author 欄からは引かない(ADR 0448 決定1)。 */
+export type InstructionWriter = { kind: "human" } | { kind: "board_revert" } | { kind: "task"; maintainer: boolean };
+
+/** 指示の file の1つの entry の版。`blob` / `base` の null は path が無いこと(削除は (path, 無い) として承認する)。`base` は木が分かれた
+ *  時点の保護ブランチの版。 */
+export interface InstructionEntry {
+  path: string;
+  blob: string | null;
+  base: string | null;
+  writer: InstructionWriter;
+}
+
+/** ADR 0448 決定1・3: その spawn にとって信頼できる書き手の版でない entry。誰にとっても信頼できるのは分かれた時点の版・人間名義の commit・
+ *  盤面の戻す commit・同じ workspace で承認済みの (path, blob)。指示の保守役の spawn では保守役の task が書いた変更も入る。 */
+export function untrustedInstructionEntries<E extends InstructionEntry>(
+  entries: readonly E[],
+  { maintainerSpawn, approved }: { maintainerSpawn: boolean; approved: (path: string, blob: string | null) => boolean },
+): E[] {
+  return entries.filter(({ path, blob, base, writer }) => {
+    if (blob === base || writer.kind === "human" || writer.kind === "board_revert" || approved(path, blob)) return false;
+    return !(maintainerSpawn && writer.maintainer);
+  });
+}
+
+/** 承認 question の答え(ADR 0448 決定4)。移動を含む止まりには `revert and continue` を出さない。 */
+export const INSTRUCTION_APPROVAL_OPTIONS = ["approve", "revert and continue", "rework"] as const;
+
+/** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(fork 元と tip の
+ *  merge-base)、`entries` は信頼できない (path, blob)(null は path が無い)、`moves` は中身が同じで path だけ変わったもの。`handoff` は①で
+ *  worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
+export interface InstructionStop {
+  at: "completion";
+  task_id: string;
+  workspace: string;
+  tip: string;
+  base: string;
+  entries: Array<{ path: string; blob: string | null }>;
+  moves: Array<{ from: string; to: string }>;
+  handoff: Record<string, string> | undefined;
+}

@@ -229,6 +229,43 @@ describe("buildSandboxSettings の interview の root の床(ADR 0273 決定2 / 
   });
 });
 
+describe("buildSandboxSettings の指示の file の Edit の deny(ADR 0448 決定2)", () => {
+  const WS = "/home/pi/work/tidepool";
+  const denyOf = (instructionFiles?: { declared: string[] }) =>
+    buildSandboxSettings({ taskType: "work", workspacePath: WS, ...(instructionFiles && { instructionFiles }), ...HOST }).permissions.deny;
+
+  it("保守役でない worker には、今の .claude/agents の deny と同じ形で、指示の file の集合と instruction_paths への Edit を deny する", () => {
+    const deny = denyOf({ declared: ["CODING_STANDARDS.md", "docs/agents/**"] });
+    expect(deny).toEqual(expect.arrayContaining([`Edit(/${WS}/.claude/agents/**)`]));
+    expect(deny.filter((rule) => !denyOf().includes(rule))).toEqual([
+      `Edit(/${WS}/CLAUDE.md)`,
+      `Edit(/${WS}/**/CLAUDE.md)`,
+      `Edit(/${WS}/CLAUDE.local.md)`,
+      `Edit(/${WS}/**/CLAUDE.local.md)`,
+      `Edit(/${WS}/AGENTS.md)`,
+      `Edit(/${WS}/**/AGENTS.md)`,
+      `Edit(/${WS}/AGENTS.override.md)`,
+      `Edit(/${WS}/**/AGENTS.override.md)`,
+      `Edit(/${WS}/.claude/skills/**)`,
+      `Edit(/${WS}/**/.claude/skills/**)`,
+      `Edit(/${WS}/.agents/skills/**)`,
+      `Edit(/${WS}/**/.agents/skills/**)`,
+      `Edit(/${WS}/.codex/skills/**)`,
+      `Edit(/${WS}/**/.codex/skills/**)`,
+      `Edit(/${WS}/.claude/rules/**)`,
+      `Edit(/${WS}/**/.claude/rules/**)`,
+      `Edit(/${WS}/.claude/commands/**)`,
+      `Edit(/${WS}/**/.claude/commands/**)`,
+      `Edit(/${WS}/CODING_STANDARDS.md)`,
+      `Edit(/${WS}/docs/agents/**)`,
+    ]);
+  });
+
+  it("保守役・面接室の木(指示の file を渡さない)には掛けない", () => {
+    expect(denyOf().some((rule) => rule.includes("CLAUDE.md") || rule.includes("skills"))).toBe(false);
+  });
+});
+
 /** issue #378(ADR 0010 追記 / ADR 0037 改訂): subagent は親の MCP tool を
  *  継承するので、盤面 verb(`mcp__tidepool__*`)を subagent からも呼べてしまう —
  *  decision log は説明責任の面そのもので、親が読まない subagent が書けるのは
