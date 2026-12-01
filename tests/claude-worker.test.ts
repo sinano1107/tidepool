@@ -123,6 +123,7 @@ function makeTask(
     question_quarantine_value: null,
     question_intake_workspace: null,
     question_cli_auth_expiry: null,
+    question_instruction_stop: null,
     question_stop_reason_task_id: null,
     github_issue_number: null,
     meta_review_subject: null,
@@ -1895,6 +1896,23 @@ describe("ClaudeCodeWorker", () => {
     });
   });
 
+  it.each([
+    ["保守役でない agent の spawn 設定には、指示の file と workspace の instruction_paths への Edit の deny が載る", "", true],
+    ["指示の保守役の spawn 設定には載らない", "instruction_maintainer: true\n", false],
+  ])("%s(ADR 0448 決定2・3)", async (_, maintainerLine, denied) => {
+    const { start, calls } = await makeWorker({
+      "agents/deckhand.md": `---\nversion: 0.3.1\nauthority: standard\nprovider: anthropic\ndescription: d\nskills:\n  - "*"\n${maintainerLine}---\nYou are Deckhand.\n`,
+      "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  instruction_paths:\n    - CODING_STANDARDS.md\n`,
+    });
+
+    start("task-instruction-deny");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const { deny } = JSON.parse(readFileSync(calls[0]!.args[calls[0]!.args.indexOf("--settings") + 1]!, "utf8")).permissions;
+    expect(deny.includes(`Edit(/${FIXTURE_WORKSPACE}/**/CLAUDE.md)`)).toBe(denied);
+    expect(deny.includes(`Edit(/${FIXTURE_WORKSPACE}/CODING_STANDARDS.md)`)).toBe(denied);
+  });
+
   it("review タスクは allowWrite が task temp だけの profile で走る — profile は行為の性質(task.type)だけで決まり assignee によらない(ADR 0013)", async () => {
     const { start, calls, logDir } = await makeWorker();
     start("task-sbx-review", null, "deckhand", "review");
@@ -1944,6 +1962,8 @@ describe("ClaudeCodeWorker", () => {
     expect(childSandbox.filesystem.allowRead).not.toContain(real);
     expect(childSandbox.filesystem.allowRead).not.toContain(room);
     expect(childSandbox.network.allowedDomains).toEqual(["registry.npmjs.org"]);
+    // ADR 0448 決定8: 面接室の木には指示の file の Edit の deny を掛けない
+    for (const call of [rootCall, childCall]) expect(JSON.parse(readFileSync(call.args[call.args.indexOf("--settings") + 1]!, "utf8")).permissions.deny.join("\n")).not.toContain("CLAUDE.md");
   });
 
   // 旧: root の面接室の path を読みに開いた(ADR 0273 決定4)。ADR 0361 決定1 の後は盤面が作る読み専用の checkout を開き、面接室は開かない

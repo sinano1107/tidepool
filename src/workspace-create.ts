@@ -325,6 +325,10 @@ export interface UpdateWorkspaceInput {
   human_merge_paths?: string[];
   /** Declaration the Settings edit was based on. Kept through the confirmation retry. */
   expected_human_merge_paths?: string[];
+  /** ADR 0448 決定2: additional instruction paths for this workspace. Empty removes the declaration. */
+  instruction_paths?: string[];
+  /** Instruction paths the Settings edit was based on. Kept through the confirmation retry. */
+  expected_instruction_paths?: string[];
   /** Consent to every dangerous value in this payload, not to unprotecting
    *  alone (ADR 0061 決定1) — one boolean, the refusal's reason codes say
    *  what it bought. */
@@ -339,6 +343,7 @@ export type DangerousWorkspaceValueReason =
   | "review_allowed_commands_set"
   | "allowed_domains_set"
   | "human_merge_paths_removed"
+  | "instruction_paths_removed"
   | "head_repo_set";
 
 /** ADR 0061 決定2: omitted fields are untouched. ADR 0395 決定4: removing
@@ -346,6 +351,7 @@ export type DangerousWorkspaceValueReason =
 function dangerousWorkspaceValues(
   input: UpdateWorkspaceInput,
   declaredMergePaths: readonly string[],
+  declaredInstructionPaths: readonly string[],
 ): DangerousWorkspaceValueReason[] {
   const reasons: DangerousWorkspaceValueReason[] = [];
   if (input.protected === false) reasons.push("unprotect");
@@ -354,6 +360,10 @@ function dangerousWorkspaceValues(
   if (input.human_merge_paths !== undefined) {
     const nextPaths = new Set(input.human_merge_paths);
     if (declaredMergePaths.some((path) => !nextPaths.has(path))) reasons.push("human_merge_paths_removed");
+  }
+  // ADR 0448 決定2: removing an instruction path lets workers change files they follow without a human's approval
+  if (input.instruction_paths !== undefined && declaredInstructionPaths.some((path) => !input.instruction_paths!.includes(path))) {
+    reasons.push("instruction_paths_removed");
   }
   // ADR 0395 決定2: replacing the head repo goes through the gate; removing it moves to the closed side
   if (input.head_repo) reasons.push("head_repo_set");
@@ -467,14 +477,15 @@ export class WorkspaceConfirmationRequiredError extends Error {
 }
 
 export class WorkspaceMergePathsChangedError extends Error {
-  constructor(name: string) {
-    super(`workspace "${name}" human merge paths changed. Reload Settings and review your edit.`);
+  constructor(name: string, what: "human merge paths" | "instruction paths" = "human merge paths") {
+    super(`workspace "${name}" ${what} changed. Reload Settings and review your edit.`);
   }
 }
 
-function assertMergePathsUnchanged(name: string, expected: readonly string[], declared: unknown): void {
+/** ADR 0395 決定4 / ADR 0448 決定2: a confirmation covers only the declaration the human reviewed. */
+function assertMergePathsUnchanged(name: string, expected: readonly string[], declared: unknown, what?: "human merge paths" | "instruction paths"): void {
   if (!Array.isArray(declared) || declared.length !== expected.length || declared.some((path, index) => path !== expected[index])) {
-    throw new WorkspaceMergePathsChangedError(name);
+    throw new WorkspaceMergePathsChangedError(name, what);
   }
 }
 
@@ -518,6 +529,8 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   const expected = input.human_merge_paths === undefined ? undefined : input.expected_human_merge_paths;
   const declared = entry.human_merge_paths ?? [];
   if (expected !== undefined) assertMergePathsUnchanged(input.name, expected, declared);
+  const expectedInstructionPaths = input.instruction_paths === undefined ? undefined : input.expected_instruction_paths;
+  if (expectedInstructionPaths !== undefined) assertMergePathsUnchanged(input.name, expectedInstructionPaths, entry.instruction_paths ?? [], "instruction paths");
   if (input.protected === false) {
     const path = entryCheckoutPath(entry, input.name, deps.workspacesBaseDir);
     const protection = workspaceProtectionReader(deps.registry.dir)(entry, path);
@@ -536,7 +549,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   }
   const path = entryCheckoutPath(entry, input.name, deps.workspacesBaseDir);
   if (head) assertHeadRepoFits(input.name, entry, head, deps.registry.dir, path);
-  const dangerous = dangerousWorkspaceValues(input, declared);
+  const dangerous = dangerousWorkspaceValues(input, declared, entry.instruction_paths ?? []);
   if (dangerous.length > 0 && input.confirm !== true) {
     throw new WorkspaceConfirmationRequiredError(input.name, dangerous);
   }
@@ -563,7 +576,11 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
     if (input.human_merge_paths.length === 0) delete next.human_merge_paths;
     else next.human_merge_paths = input.human_merge_paths;
   }
-  const commit = () => commitWorkspaceEntry(deps, input.name, next, `update workspace ${input.name} via WebUI`, expected);
+  if (input.instruction_paths !== undefined) {
+    if (input.instruction_paths.length === 0) delete next.instruction_paths;
+    else next.instruction_paths = input.instruction_paths;
+  }
+  const commit = () => commitWorkspaceEntry(deps, input.name, next, `update workspace ${input.name} via WebUI`, expected, expectedInstructionPaths);
   if (input.head_repo === undefined) {
     commit();
     return;
@@ -1241,6 +1258,7 @@ function commitWorkspaceEntry(
   entry: WorkspaceEntry,
   message: string,
   expectedMergePaths?: readonly string[],
+  expectedInstructionPaths?: readonly string[],
 ): void {
   commitToRegistry(
     deps.registry,
@@ -1248,10 +1266,11 @@ function commitWorkspaceEntry(
     (worktreeDir) => {
       const file = join(worktreeDir, "workspaces.yaml");
       const doc = parseDocument(readFileSync(file, "utf8"));
-      if (expectedMergePaths !== undefined) {
+      if (expectedMergePaths !== undefined || expectedInstructionPaths !== undefined) {
         const current = ownEntry(doc.toJS() as Record<string, WorkspaceEntry>, name);
         if (!current) throw new UnknownWorkspaceError(name);
-        assertMergePathsUnchanged(name, expectedMergePaths, current.human_merge_paths ?? []);
+        if (expectedMergePaths !== undefined) assertMergePathsUnchanged(name, expectedMergePaths, current.human_merge_paths ?? []);
+        if (expectedInstructionPaths !== undefined) assertMergePathsUnchanged(name, expectedInstructionPaths, current.instruction_paths ?? [], "instruction paths");
       }
       doc.set(name, entry);
       writeFileSync(file, doc.toString());

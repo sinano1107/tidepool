@@ -211,6 +211,8 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
   const [domains, setDomains] = React.useState(ws.allowed_domains ?? []);
   const [mergePaths, setMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
+  const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
+  const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? '');
   // issue #3563: setting the same head repo again re-sends the task branches, so a touched non-empty field travels even when unchanged
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
@@ -221,6 +223,7 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     || !sameStrings(cmds, ws.review_allowed_commands ?? [])
     || !sameStrings(domains, ws.allowed_domains ?? [])
     || !sameStrings(mergePaths, originalMergePaths)
+    || !sameStrings(instructionPaths, originalInstructionPaths)
     || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => { edit.close(); await onChanged(); });
@@ -230,19 +233,25 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
     setDomains(ws.allowed_domains ?? []);
     setMergePaths(ws.human_merge_paths ?? []);
     setOriginalMergePaths(ws.human_merge_paths ?? []);
+    setInstructionPaths(ws.instruction_paths ?? []);
+    setOriginalInstructionPaths(ws.instruction_paths ?? []);
     setHeadRepo(ws.head_repo ?? '');
     setHeadRepoTouched(false);
   });
   // Notes always travels; dangerous fields join only when actually changed —
   // untouched fields stay absent from the partial patch (ADR 0061 決定2).
   const save = () => {
-    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'head_repo'>> & { expected_human_merge_paths?: string[] } = { notes: notes.trim() };
+    const body: Partial<Pick<SettingsWorkspace, 'notes' | 'protected' | 'review_allowed_commands' | 'allowed_domains' | 'human_merge_paths' | 'instruction_paths' | 'head_repo'>> & { expected_human_merge_paths?: string[]; expected_instruction_paths?: string[] } = { notes: notes.trim() };
     if (prot !== !!ws.protected) body.protected = prot;
     if (!sameStrings(cmds, ws.review_allowed_commands ?? [])) body.review_allowed_commands = cmds;
     if (!sameStrings(domains, ws.allowed_domains ?? [])) body.allowed_domains = domains;
     if (!sameStrings(mergePaths, originalMergePaths)) {
       body.human_merge_paths = mergePaths;
       body.expected_human_merge_paths = originalMergePaths;
+    }
+    if (!sameStrings(instructionPaths, originalInstructionPaths)) {
+      body.instruction_paths = instructionPaths;
+      body.expected_instruction_paths = originalInstructionPaths;
     }
     // ADR 0395 決定2: sent only when changed or touched — every send asks GitHub and, when non-empty, a confirmation
     if (sendHeadRepo) body.head_repo = headRepo.trim();
@@ -280,6 +289,8 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             tags={ws.allowed_domains ?? []} unsetLabel="external fetches unavailable" />
           <FieldRow label="human merge paths" kind={(ws.human_merge_paths ?? []).length ? 'tags' : 'unset'}
             tags={ws.human_merge_paths ?? []} unsetLabel="built-in workflow and CODEOWNERS paths only" />
+          <FieldRow label="instruction paths" kind={(ws.instruction_paths ?? []).length ? 'tags' : 'unset'}
+            tags={ws.instruction_paths ?? []} unsetLabel="built-in instruction files only" />
           {ws.repo && (
             <FieldRow label="head repo" kind={ws.head_repo ? 'mono' : 'unset'} value={ws.head_repo ?? ''}
               unsetLabel="no fork declared" />
@@ -302,6 +313,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }: {
             label="Human merge paths"
             description="Repository-relative globs for additional paths that require a human merge. Name any leading dot explicitly. .github/workflows/** and CODEOWNERS in the root, .github and docs always require a human merge."
             placeholder='path glob — e.g. "deploy/**"' />
+          <FreeEntryAllowlistInput values={instructionPaths} onChange={setInstructionPaths}
+            label="Instruction paths"
+            description="Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save)."
+            placeholder='path glob — e.g. "docs/agents/**"' />
           {ws.repo && (
             <Input label="Head repo" value={headRepo} onChange={(e) => { setHeadRepo(e.target.value); setHeadRepoTouched(true); }}
               placeholder="owner/name of the fork task branches go to — empty removes it (confirmed on save if set)" />
@@ -365,6 +380,7 @@ interface AgentDraft {
   provider: string;
   advisor: boolean;
   skills: string[];
+  instructionMaintainer: boolean;
 }
 type AgentDraftValue = AgentDraft[keyof AgentDraft];
 /** Select が受け取る選択肢(サーバが返す value+label)。 */
@@ -381,6 +397,7 @@ function agentDraftOf(agent: SettingsAgent): AgentDraft {
     advisor: agent.advisor,
     // GET /api/agents already returns skills (ADR 0025)
     skills: agent.skills,
+    instructionMaintainer: agent.instructionMaintainer === true,
   };
 }
 
@@ -389,7 +406,7 @@ function agentDraftOf(agent: SettingsAgent): AgentDraft {
 // author sees it and edits it before creating.
 const NEW_AGENT_DRAFT: AgentDraft = {
   icon: '', description: '', systemPrompt: '', authority: '',
-  provider: '', advisor: false, skills: ['@workspace'],
+  provider: '', advisor: false, skills: ['@workspace'], instructionMaintainer: false,
 };
 
 // The API body those fields make. The optional ones drop out when blank, so a
@@ -403,6 +420,7 @@ function agentBody(d: AgentDraft) {
     advisor: d.advisor || undefined,
     skills: d.skills,
     systemPrompt: d.systemPrompt,
+    instructionMaintainer: d.instructionMaintainer || undefined,
   };
 }
 
@@ -416,6 +434,7 @@ function agentDraftDirty(d: AgentDraft, base: AgentDraft) {
     || d.authority !== base.authority
     || d.provider !== base.provider
     || d.advisor !== base.advisor
+    || d.instructionMaintainer !== base.instructionMaintainer
     || !sameStrings(d.skills, base.skills);
 }
 
@@ -473,6 +492,9 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
         )}
       </div>
       <SkillListInput candidates={hostSkills} degraded={hostSkillsDegraded} values={draft.skills} onChange={(v) => set('skills', v)} />
+      {/* ADR 0448 決定3: turning it on is confirmed on save */}
+      <Checkbox label="instruction maintainer — this agent may change the files agents read as instructions (CLAUDE.md, AGENTS.md, skills, rules, commands, the workspace's instruction paths)"
+        checked={draft.instructionMaintainer} onChange={() => set('instructionMaintainer', !draft.instructionMaintainer)} />
     </React.Fragment>
   );
 }
@@ -499,7 +521,7 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
   const open = edit.isOpen(id);
   const [draft, setDraft] = React.useState(() => agentDraftOf(agent));
   const set = (key: keyof AgentDraft, value: AgentDraftValue) => setDraft((d) => ({ ...d, [key]: value }) as AgentDraft);
-  const [busy, setBusy] = React.useState(false);
+  const { busy, save: submit, dialog } = useAgentSave(say, async () => { edit.close(); await onChanged(); }, 'PATCH /api/agents/:name 409');
 
   const dirty = agentDraftDirty(draft, agentDraftOf(agent));
   const ok = !TidepoolRules.whyBlank(draft.description) && !!draft.authority && !!draft.provider;
@@ -507,18 +529,8 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
 
   const startEdit = () => edit.open(id, () => setDraft(agentDraftOf(agent)));
 
-  const save = async () => {
-    setBusy(true);
-    try {
-      await api(`/api/agents/${encodeURIComponent(agent.name)}`, agentBody(draft), 'PATCH');
-      say('success', 'agent updated — committed to the registry', agent.name);
-      edit.close();
-      await onChanged();
-    } catch (err) {
-      say('danger', 'agent update failed', String((err as Error).message || err));
-    }
-    setBusy(false);
-  };
+  const save = () =>
+    submit(async (confirm) => { await api(`/api/agents/${encodeURIComponent(agent.name)}`, { ...agentBody(draft), ...confirm }, 'PATCH'); }, 'updated', agent.name);
 
   return (
     <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -551,6 +563,8 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
           </div>
           <FieldRow label="skills" kind={agent.skills.length ? 'tags' : 'unset'} tags={agent.skills}
             scheme="skills" wildcardHint="every skill" unsetLabel="no skills allowed" />
+          <FieldRow label="instruction maintainer" kind={agent.instructionMaintainer ? 'mono' : 'unset'} value={agent.instructionMaintainer ? 'yes' : ''}
+            unsetLabel="no — its changes to instruction files wait for your approval" />
         </React.Fragment>
       )}
       {open && (
@@ -562,6 +576,7 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
             onSave={save} onCancel={() => edit.close()} />
         </React.Fragment>
       )}
+      {dialog}
     </Card>
   );
 }
@@ -589,6 +604,10 @@ const DANGEROUS_REASON_LABEL: Record<string, string> = {
     'Human merge paths are being removed. Changes matching those paths may become eligible for unattended merge.',
   head_repo_set:
     "The head repo is being set — the fork this workspace's task branches go to and its PRs are opened from.",
+  instruction_paths_removed:
+    'Instruction paths are being removed. Workers may change those files without your approval, and later workers follow them as instructions.',
+  instruction_maintainer_set:
+    'This agent becomes an instruction maintainer — its changes to CLAUDE.md, AGENTS.md, skills and other instruction files pass without your approval.',
 };
 
 // issue #383 の信号コード。DANGEROUS_REASON_LABEL とは別の表である — この族は
@@ -953,7 +972,7 @@ function useDangerousSave(
 }
 
 /** 危険な値の 409 を契約のその扉の行で読む(ADR 0061 決定1)。 */
-function dangerousValuesOf(key: 'PATCH /api/workspaces/:name 409' | 'POST /api/profiles 409' | 'PATCH /api/profiles/:name 409') {
+function dangerousValuesOf(key: 'PATCH /api/workspaces/:name 409' | 'POST /api/profiles 409' | 'PATCH /api/profiles/:name 409' | 'POST /api/agents 409' | 'PATCH /api/agents/:name 409') {
   return (err: unknown) => {
     const detail = apiErrorDetail(err, key);
     return detail?.confirm_required ? { reasons: detail.dangerous_values } : null;
@@ -965,6 +984,16 @@ function useProfileSave(say: AppSay, onDone: () => Promise<void> | void, conflic
     noun: 'profile', confirmKey: 'confirmDangerous',
     dialogTitle: 'Save a profile with broad power?',
     dialogLead: 'This profile grants broad power. Review before saving:',
+    confirmOf: dangerousValuesOf(conflict),
+  });
+}
+
+// The agent twin of useProfileSave: declaring an instruction maintainer is a dangerous value (ADR 0448 決定3).
+function useAgentSave(say: AppSay, onDone: () => Promise<void> | void, conflict: 'POST /api/agents 409' | 'PATCH /api/agents/:name 409') {
+  return useDangerousSave(say, onDone, {
+    noun: 'agent', confirmKey: 'confirmDangerous',
+    dialogTitle: 'Save an agent with broad power?',
+    dialogLead: 'This agent gains broad power. Review before saving:',
     confirmOf: dangerousValuesOf(conflict),
   });
 }
@@ -2857,7 +2886,7 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
   const [name, setName] = React.useState('');
   const [draft, setDraft] = React.useState(() => ({ ...NEW_AGENT_DRAFT }));
   const set = (key: keyof AgentDraft, value: AgentDraftValue) => setDraft((d) => ({ ...d, [key]: value }) as AgentDraft);
-  const [busy, setBusy] = React.useState(false);
+  const { busy, save, dialog } = useAgentSave(say, async () => { edit.close(); await onCreated(); }, 'POST /api/agents 409');
   const nameReason = TidepoolRules.whyInvalidRegistryName(TidepoolRules.normalizeText(name));
   const ok = !nameReason && !TidepoolRules.whyBlank(draft.description) && !!draft.authority && !!draft.provider;
   const dirty = !TidepoolRules.whyBlank(name) || agentDraftDirty(draft, NEW_AGENT_DRAFT);
@@ -2869,23 +2898,13 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
     ...authorityProfiles.map((n) => ({ value: n, label: n })),
   ];
 
-  const submit = async () => {
-    setBusy(true);
-    try {
-      const created = await api('POST /api/agents', { body: { name: TidepoolRules.normalizeText(name), ...agentBody(draft) } });
+  // creation is idempotent server-side, same posture as workspace creation
+  const submit = () =>
+    save(async (confirm) => {
+      const created = await api('POST /api/agents', { body: { name: TidepoolRules.normalizeText(name), ...agentBody(draft), ...confirm } });
       // 静かな shadow は作らない(ADR 0117 決定2): 告げるのは応答で、判定ではない
-      say('success', 'agent added — committed to the registry',
-        created.shadows_built_in
-          ? `${TidepoolRules.normalizeText(name)} — shadows the board's built-in agent of the same name`
-          : TidepoolRules.normalizeText(name));
-      edit.close();
-      await onCreated();
-    } catch (err) {
-      // creation is idempotent server-side, same posture as workspace creation
-      say('danger', 'agent creation failed — safe to retry as-is', String((err as Error).message || err));
-    }
-    setBusy(false);
-  };
+      return created.shadows_built_in ? `${TidepoolRules.normalizeText(name)} — shadows the board's built-in agent of the same name` : undefined;
+    }, 'added', TidepoolRules.normalizeText(name));
 
   return (
     <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -2897,6 +2916,7 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
         hostSkills={hostSkills} hostSkillsDegraded={hostSkillsDegraded} />
       <EditActions ok={ok} busy={busy} saveLabel="Add agent — commits to the registry"
         onSave={submit} onCancel={() => edit.close()} />
+      {dialog}
     </Card>
   );
 }

@@ -416,6 +416,7 @@ export interface WireContract {
       allowed_domains?: string[];
       head_repo?: string;
       human_merge_paths?: string[];
+      instruction_paths?: string[];
     }>;
     /** 値集合の正本は src/workspace.ts の WorkspacesBaseDirSource(ADR 0082 決定1)。 */
     workspacesBaseDir: { path: string; source: "configured" | "default" };
@@ -450,6 +451,8 @@ export interface WireContract {
       tier?: string;
       advisor: boolean;
       skills: string[];
+      /** 指示の保守役(ADR 0448 決定3)。 */
+      instructionMaintainer?: true;
       builtin?: true;
       shadowsBuiltIn?: true;
     }>;
@@ -459,6 +462,9 @@ export interface WireContract {
     providers: readonly Option[];
   };
   "POST /api/agents": { shadows_built_in?: true };
+  /** ADR 0448 決定3: 指示の保守役の宣言を立てる保存(危険な値の確認)。 */
+  "POST /api/agents 409": DangerousValuesConflict;
+  "PATCH /api/agents/:name 409": DangerousValuesConflict;
   "DELETE /api/agents/:name 409": DeletionConflict;
   "GET /api/profiles": {
     profiles: Array<{

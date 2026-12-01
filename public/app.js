@@ -1569,11 +1569,13 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
   const [domains, setDomains] = React.useState(ws.allowed_domains ?? []);
   const [mergePaths, setMergePaths] = React.useState(ws.human_merge_paths ?? []);
   const [originalMergePaths, setOriginalMergePaths] = React.useState(ws.human_merge_paths ?? []);
+  const [instructionPaths, setInstructionPaths] = React.useState(ws.instruction_paths ?? []);
+  const [originalInstructionPaths, setOriginalInstructionPaths] = React.useState(ws.instruction_paths ?? []);
   const [headRepo, setHeadRepo] = React.useState(ws.head_repo ?? "");
   const [headRepoTouched, setHeadRepoTouched] = React.useState(false);
   const sendHeadRepo = headRepo.trim() !== (ws.head_repo ?? "") || headRepoTouched && headRepo.trim() !== "";
   const origin = ws.repo ?? ws.path;
-  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || sendHeadRepo;
+  const dirty = notes.trim() !== (ws.notes ?? "") || prot !== !!ws.protected || !sameStrings(cmds, ws.review_allowed_commands ?? []) || !sameStrings(domains, ws.allowed_domains ?? []) || !sameStrings(mergePaths, originalMergePaths) || !sameStrings(instructionPaths, originalInstructionPaths) || sendHeadRepo;
   useDirtySignal(edit, open, dirty);
   const { busy, save: submit, dialog } = useWorkspaceSave(say, async () => {
     edit.close();
@@ -1586,6 +1588,8 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     setDomains(ws.allowed_domains ?? []);
     setMergePaths(ws.human_merge_paths ?? []);
     setOriginalMergePaths(ws.human_merge_paths ?? []);
+    setInstructionPaths(ws.instruction_paths ?? []);
+    setOriginalInstructionPaths(ws.instruction_paths ?? []);
     setHeadRepo(ws.head_repo ?? "");
     setHeadRepoTouched(false);
   });
@@ -1597,6 +1601,10 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
     if (!sameStrings(mergePaths, originalMergePaths)) {
       body.human_merge_paths = mergePaths;
       body.expected_human_merge_paths = originalMergePaths;
+    }
+    if (!sameStrings(instructionPaths, originalInstructionPaths)) {
+      body.instruction_paths = instructionPaths;
+      body.expected_instruction_paths = originalInstructionPaths;
     }
     if (sendHeadRepo) body.head_repo = headRepo.trim();
     submit(async (confirm) => {
@@ -1644,6 +1652,14 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       tags: ws.human_merge_paths ?? [],
       unsetLabel: "built-in workflow and CODEOWNERS paths only"
     }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "instruction paths",
+      kind: (ws.instruction_paths ?? []).length ? "tags" : "unset",
+      tags: ws.instruction_paths ?? [],
+      unsetLabel: "built-in instruction files only"
+    }
   ), ws.repo && /* @__PURE__ */ React.createElement(
     FieldRow,
     {
@@ -1685,6 +1701,15 @@ function WorkspaceRecord({ ws, baseDir, say, onChanged, edit }) {
       label: "Human merge paths",
       description: "Repository-relative globs for additional paths that require a human merge. Name any leading dot explicitly. .github/workflows/** and CODEOWNERS in the root, .github and docs always require a human merge.",
       placeholder: 'path glob \u2014 e.g. "deploy/**"'
+    }
+  ), /* @__PURE__ */ React.createElement(
+    FreeEntryAllowlistInput,
+    {
+      values: instructionPaths,
+      onChange: setInstructionPaths,
+      label: "Instruction paths",
+      description: "Repository-relative globs for more files agents read as instructions in this workspace. Name any leading dot explicitly. Only an instruction maintainer may change them; another worker's change waits for your approval. CLAUDE.md, AGENTS.md and the skill, rules and command folders always count (removing a path is confirmed on save).",
+      placeholder: 'path glob \u2014 e.g. "docs/agents/**"'
     }
   ), ws.repo && /* @__PURE__ */ React.createElement(
     Input,
@@ -1752,7 +1777,8 @@ function agentDraftOf(agent) {
     provider: agent.provider,
     advisor: agent.advisor,
     // GET /api/agents already returns skills (ADR 0025)
-    skills: agent.skills
+    skills: agent.skills,
+    instructionMaintainer: agent.instructionMaintainer === true
   };
 }
 const NEW_AGENT_DRAFT = {
@@ -1762,7 +1788,8 @@ const NEW_AGENT_DRAFT = {
   authority: "",
   provider: "",
   advisor: false,
-  skills: ["@workspace"]
+  skills: ["@workspace"],
+  instructionMaintainer: false
 };
 function agentBody(d) {
   return {
@@ -1772,11 +1799,12 @@ function agentBody(d) {
     icon: d.icon.trim() || void 0,
     advisor: d.advisor || void 0,
     skills: d.skills,
-    systemPrompt: d.systemPrompt
+    systemPrompt: d.systemPrompt,
+    instructionMaintainer: d.instructionMaintainer || void 0
   };
 }
 function agentDraftDirty(d, base) {
-  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || !sameStrings(d.skills, base.skills);
+  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.skills, base.skills);
 }
 const PROVIDER_PLACEHOLDER = { value: "", label: "choose one \u2014 provider is required" };
 function tierOptions(tiers, blank = "board default") {
@@ -1808,7 +1836,14 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
       checked: draft.advisor,
       onChange: () => set("advisor", !draft.advisor)
     }
-  ), executionSettingsFailed ? /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "board advisor ceiling unavailable") : advisorCeiling && /* @__PURE__ */ React.createElement("p", { "data-testid": "agent-advisor-ceiling", style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, advisorCeiling === "off" ? "board advisor ceiling: off \u2014 the advisor is not used on this board" : `board advisor ceiling: ${advisorCeiling} \u2014 the advisor is at most ${advisorCeiling === "fable_then_opus" ? "fable, opus while the Fable window is throttled" : advisorCeiling}; a main model above it runs without one`)), /* @__PURE__ */ React.createElement(SkillListInput, { candidates: hostSkills, degraded: hostSkillsDegraded, values: draft.skills, onChange: (v) => set("skills", v) }));
+  ), executionSettingsFailed ? /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "board advisor ceiling unavailable") : advisorCeiling && /* @__PURE__ */ React.createElement("p", { "data-testid": "agent-advisor-ceiling", style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, advisorCeiling === "off" ? "board advisor ceiling: off \u2014 the advisor is not used on this board" : `board advisor ceiling: ${advisorCeiling} \u2014 the advisor is at most ${advisorCeiling === "fable_then_opus" ? "fable, opus while the Fable window is throttled" : advisorCeiling}; a main model above it runs without one`)), /* @__PURE__ */ React.createElement(SkillListInput, { candidates: hostSkills, degraded: hostSkillsDegraded, values: draft.skills, onChange: (v) => set("skills", v) }), /* @__PURE__ */ React.createElement(
+    Checkbox,
+    {
+      label: "instruction maintainer \u2014 this agent may change the files agents read as instructions (CLAUDE.md, AGENTS.md, skills, rules, commands, the workspace's instruction paths)",
+      checked: draft.instructionMaintainer,
+      onChange: () => set("instructionMaintainer", !draft.instructionMaintainer)
+    }
+  ));
 }
 function AgentRecord({ agent, authorityProfiles, providerOptions, executionSettingsFailed, advisorCeiling, hostSkills, hostSkillsDegraded, say, onChanged, edit }) {
   const { Card, FieldRow } = window.TidepoolDesignSystem_8a0ead;
@@ -1817,23 +1852,17 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
   const open = edit.isOpen(id);
   const [draft, setDraft] = React.useState(() => agentDraftOf(agent));
   const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
-  const [busy, setBusy] = React.useState(false);
+  const { busy, save: submit, dialog } = useAgentSave(say, async () => {
+    edit.close();
+    await onChanged();
+  }, "PATCH /api/agents/:name 409");
   const dirty = agentDraftDirty(draft, agentDraftOf(agent));
   const ok = !TidepoolRules.whyBlank(draft.description) && !!draft.authority && !!draft.provider;
   useDirtySignal(edit, open, dirty);
   const startEdit = () => edit.open(id, () => setDraft(agentDraftOf(agent)));
-  const save = async () => {
-    setBusy(true);
-    try {
-      await api(`/api/agents/${encodeURIComponent(agent.name)}`, agentBody(draft), "PATCH");
-      say("success", "agent updated \u2014 committed to the registry", agent.name);
-      edit.close();
-      await onChanged();
-    } catch (err) {
-      say("danger", "agent update failed", String(err.message || err));
-    }
-    setBusy(false);
-  };
+  const save = () => submit(async (confirm) => {
+    await api(`/api/agents/${encodeURIComponent(agent.name)}`, { ...agentBody(draft), ...confirm }, "PATCH");
+  }, "updated", agent.name);
   return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement(RecordCardHead, { editing: open, onEdit: agent.builtin ? void 0 : startEdit }, /* @__PURE__ */ React.createElement(AgentChip, { name: agent.name, icon: open ? draft.icon : agent.icon ?? "" })), !open && (agent.builtin || agent.shadowsBuiltIn) && /* @__PURE__ */ React.createElement(
     FieldRow,
     {
@@ -1859,6 +1888,14 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       wildcardHint: "every skill",
       unsetLabel: "no skills allowed"
     }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "instruction maintainer",
+      kind: agent.instructionMaintainer ? "mono" : "unset",
+      value: agent.instructionMaintainer ? "yes" : "",
+      unsetLabel: "no \u2014 its changes to instruction files wait for your approval"
+    }
   )), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
     AgentFields,
     {
@@ -1881,7 +1918,7 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       onSave: save,
       onCancel: () => edit.close()
     }
-  )));
+  )), dialog);
 }
 const DANGEROUS_REASON_LABEL = {
   merge_auto_if_ci_green: "Merge is auto_if_ci_green \u2014 a PR under this authority merges unattended once CI is green, with no human in the loop.",
@@ -1890,7 +1927,9 @@ const DANGEROUS_REASON_LABEL = {
   review_allowed_commands_set: "Review-allowed commands is non-empty \u2014 review sessions in this workspace gain Bash access to those command prefixes, beyond the read-only default.",
   allowed_domains_set: "Allowed domains is non-empty \u2014 worker sessions in this workspace gain an external data-transfer path to those domains.",
   human_merge_paths_removed: "Human merge paths are being removed. Changes matching those paths may become eligible for unattended merge.",
-  head_repo_set: "The head repo is being set \u2014 the fork this workspace's task branches go to and its PRs are opened from."
+  head_repo_set: "The head repo is being set \u2014 the fork this workspace's task branches go to and its PRs are opened from.",
+  instruction_paths_removed: "Instruction paths are being removed. Workers may change those files without your approval, and later workers follow them as instructions.",
+  instruction_maintainer_set: "This agent becomes an instruction maintainer \u2014 its changes to CLAUDE.md, AGENTS.md, skills and other instruction files pass without your approval."
 };
 const LIVE_CHECKOUT_SIGNAL_LABEL = {
   uncommitted_changes: "The checkout has uncommitted changes or untracked files \u2014 someone is working in this tree right now.",
@@ -2094,6 +2133,15 @@ function useProfileSave(say, onDone, conflict) {
     confirmKey: "confirmDangerous",
     dialogTitle: "Save a profile with broad power?",
     dialogLead: "This profile grants broad power. Review before saving:",
+    confirmOf: dangerousValuesOf(conflict)
+  });
+}
+function useAgentSave(say, onDone, conflict) {
+  return useDangerousSave(say, onDone, {
+    noun: "agent",
+    confirmKey: "confirmDangerous",
+    dialogTitle: "Save an agent with broad power?",
+    dialogLead: "This agent gains broad power. Review before saving:",
     confirmOf: dangerousValuesOf(conflict)
   });
 }
@@ -3507,7 +3555,10 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
   const [name, setName] = React.useState("");
   const [draft, setDraft] = React.useState(() => ({ ...NEW_AGENT_DRAFT }));
   const set = (key, value) => setDraft((d) => ({ ...d, [key]: value }));
-  const [busy, setBusy] = React.useState(false);
+  const { busy, save, dialog } = useAgentSave(say, async () => {
+    edit.close();
+    await onCreated();
+  }, "POST /api/agents 409");
   const nameReason = TidepoolRules.whyInvalidRegistryName(TidepoolRules.normalizeText(name));
   const ok = !nameReason && !TidepoolRules.whyBlank(draft.description) && !!draft.authority && !!draft.provider;
   const dirty = !TidepoolRules.whyBlank(name) || agentDraftDirty(draft, NEW_AGENT_DRAFT);
@@ -3516,22 +3567,10 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
     { value: "", label: "select authority\u2026" },
     ...authorityProfiles.map((n) => ({ value: n, label: n }))
   ];
-  const submit = async () => {
-    setBusy(true);
-    try {
-      const created = await api("POST /api/agents", { body: { name: TidepoolRules.normalizeText(name), ...agentBody(draft) } });
-      say(
-        "success",
-        "agent added \u2014 committed to the registry",
-        created.shadows_built_in ? `${TidepoolRules.normalizeText(name)} \u2014 shadows the board's built-in agent of the same name` : TidepoolRules.normalizeText(name)
-      );
-      edit.close();
-      await onCreated();
-    } catch (err) {
-      say("danger", "agent creation failed \u2014 safe to retry as-is", String(err.message || err));
-    }
-    setBusy(false);
-  };
+  const submit = () => save(async (confirm) => {
+    const created = await api("POST /api/agents", { body: { name: TidepoolRules.normalizeText(name), ...agentBody(draft), ...confirm } });
+    return created.shadows_built_in ? `${TidepoolRules.normalizeText(name)} \u2014 shadows the board's built-in agent of the same name` : void 0;
+  }, "added", TidepoolRules.normalizeText(name));
   return /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, /* @__PURE__ */ React.createElement("span", { style: settingsCardLabel }, "add an agent"), /* @__PURE__ */ React.createElement(
     Input,
     {
@@ -3562,7 +3601,7 @@ function NewAgentForm({ authorityProfiles, providerOptions, executionSettingsFai
       onSave: submit,
       onCancel: () => edit.close()
     }
-  ));
+  ), dialog);
 }
 function NewProfileForm({ agentNames, say, onCreated, edit }) {
   const { Card, Input } = window.TidepoolDesignSystem_8a0ead;

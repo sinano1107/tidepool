@@ -4,6 +4,7 @@ import { z } from "zod";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import {
   type AgentAdmin,
+  AgentConfirmationRequiredError,
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
@@ -154,6 +155,7 @@ import {
   type WorkspaceAdmin,
   WorkspaceAlreadyPublishedError,
   WorkspaceConfirmationRequiredError,
+  WorkspaceMergePathsChangedError,
   WorkspaceRegistryUnprotectError,
 } from "./workspace-create.js";
 
@@ -231,6 +233,8 @@ const agentFieldsSchema = z.object({
   advisor: z.boolean().optional(),
   skills: z.array(z.string()),
   system_prompt: z.string(),
+  // ADR 0448 決定3: 立てるのは危険な値で、確認の無いこの扉では買えない(ADR 0088)
+  instruction_maintainer: z.boolean().optional(),
 });
 
 /** Maps the WebUI's registry failure taxonomy to MCP tool errors. */
@@ -254,6 +258,7 @@ function registryToolError(err: unknown) {
     err instanceof WorkspaceRegistryUnprotectError ||
     err instanceof WorkspaceAlreadyPublishedError ||
     err instanceof WorkspaceRepoMismatchError ||
+    err instanceof WorkspaceMergePathsChangedError ||
     err instanceof CheckoutHasOriginError ||
     err instanceof ProtectedBranchMissingError ||
     err instanceof InvalidAgentNameError ||
@@ -276,7 +281,7 @@ function registryToolError(err: unknown) {
   }
   // ADR 0088: 危険な値の確認は WebUI 専用の扉 — 管理MCP に確認引数は無いので、
   // この門はここでは絶対に開けない。理由コードを畳まず、案内だけ乗せる。
-  if (err instanceof WorkspaceConfirmationRequiredError || err instanceof ProfileConfirmationRequiredError) {
+  if (err instanceof WorkspaceConfirmationRequiredError || err instanceof ProfileConfirmationRequiredError || err instanceof AgentConfirmationRequiredError) {
     return toolError(
       `dangerous values (${err.reasons.join(", ")}) require human confirmation; confirm and save this in the WebUI's settings screen.`,
     );
@@ -557,6 +562,12 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         head_repo: z.string().optional().describe("The PR head repo (a fork of the workspace's repo) as owner/name; an empty string removes it."),
         // ADR 0395 決定4: adding a human merge path is safe, removing one needs confirmation in the WebUI.
         human_merge_paths: z.array(z.string()).optional(),
+        // ADR 0448 決定2: adding an instruction path is safe, removing one needs confirmation in the WebUI.
+        instruction_paths: z.array(z.string()).optional(),
+        expected_instruction_paths: z
+          .array(z.string())
+          .optional()
+          .describe("The instruction_paths you read before this edit; the update is refused if they changed since."),
       }),
     },
     async (input) => {
@@ -614,10 +625,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       description: "Create an agent in the human-managed registry.",
       inputSchema: agentFieldsSchema.extend({ name: requiredTextSchema }),
     },
-    async ({ system_prompt, ...input }) => {
+    async ({ system_prompt, instruction_maintainer, ...input }) => {
       if (!deps.agentAdmin?.create) return toolError("agent administration is not configured");
       try {
-        await deps.agentAdmin.create({ ...input, systemPrompt: system_prompt });
+        await deps.agentAdmin.create({ ...input, systemPrompt: system_prompt, instructionMaintainer: instruction_maintainer });
         // 静かな shadow は作らない(ADR 0117 決定2) —— WebUI の 201 と同じ通知を
         // この扉にも置く。真のときだけ載せる
         return toolResult(isBuiltInAgentName(input.name) ? { shadows_built_in: true } : {});
@@ -654,10 +665,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       description: "Update an agent in the human-managed registry.",
       inputSchema: agentFieldsSchema.extend({ name: requiredTextSchema }),
     },
-    async ({ system_prompt, ...input }) => {
+    async ({ system_prompt, instruction_maintainer, ...input }) => {
       if (!deps.agentAdmin?.update) return toolError("agent administration is not configured");
       try {
-        await deps.agentAdmin.update({ ...input, systemPrompt: system_prompt });
+        await deps.agentAdmin.update({ ...input, systemPrompt: system_prompt, instructionMaintainer: instruction_maintainer });
         return toolResult({});
       } catch (err) {
         return registryToolError(err);

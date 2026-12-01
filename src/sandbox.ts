@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 
 import { diffTreeEntries, git, type TreeDeltaEntry } from "./git.js";
+import { instructionFileEditDeny } from "./instruction-files.js";
 import { carriesReadOnly, type Task } from "./tasks.js";
 
 
@@ -339,6 +340,9 @@ export interface WorkerSessionSettingsInput {
   /** ADR 0273 決定2: checkouts outside the cwd opened for reading only — an
    *  Interview root's real environment and the rooms it opens. Absent opens none. */
   readPaths?: string[];
+  /** ADR 0448 決定2: 指示の file の集合への Edit の deny と、その workspace の `instruction_paths`。Absent → 掛けない(指示の保守役と、
+   *  面接室の木 —— ADR 0448 決定8)。 */
+  instructionFiles?: { declared: readonly string[] };
 }
 
 /** ADR 0033's two profiles as one code constant (ADR 0013: the floor lives in
@@ -401,7 +405,7 @@ export interface WorkerSessionSettingsInput {
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, lib64, readPaths = [] } = input;
+  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, lib64, readPaths = [], instructionFiles } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
     // issue #378: not keyed on the profile — a subagent can smuggle a board
@@ -415,7 +419,13 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
     permissions: {
       // ADR 0354 決定2: no subagent definitions added mid-session (the CLI's rescan is unmeasured), beside the settings
       // file deny. ADR 0354 決定1: the session's config dir. Both spelled like AUTO_MEMORY_TOOL_DENY (`//` = absolute, ADR 0156)
-      deny: [...SETTINGS_TOOL_DENY, `Edit(/${workspacePath}/.claude/agents/**)`, AUTO_MEMORY_TOOL_DENY, `Edit(/${configDir}/**)`],
+      deny: [
+        ...SETTINGS_TOOL_DENY,
+        `Edit(/${workspacePath}/.claude/agents/**)`,
+        AUTO_MEMORY_TOOL_DENY,
+        `Edit(/${configDir}/**)`,
+        ...(instructionFiles ? instructionFileEditDeny(workspacePath, instructionFiles.declared) : []),
+      ],
       ...(readPaths.length > 0 && { allow: readPaths.map((path) => `Read(/${path}/**)`) }),
     },
     ...AUTO_MEMORY_CLOSED,

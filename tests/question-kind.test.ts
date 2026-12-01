@@ -26,6 +26,12 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
   ],
   intake: [{ kind: "intake", workspace: "sandbox" }],
   cli_auth_expiry_warning: [{ kind: "cli_auth_expiry_warning", expiry: 1_800_000_000_000 }],
+  instruction_approval: [
+    {
+      kind: "instruction_approval",
+      stop: { task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null }], moves: [], handoff: { outcome: "o" } },
+    },
+  ],
 };
 const kinds: QuestionKind[] = Object.values(examples).flat();
 
