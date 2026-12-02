@@ -6,8 +6,11 @@ import {
   buildMetaReviewMaterial,
   completeMemoryReview,
   createBehaviorCandidate,
+  defineMemoryBranch,
   defineMemoryByMetaReview,
+  foldMemory,
   foldMemoryEntries,
+  HUMAN_AUTHOR,
   invalidateMemoryByMetaReview,
   invalidateMemoryEntry,
   moveMemoryBranchByMetaReview,
@@ -17,7 +20,7 @@ import {
   recordMetaReviewMaterial,
 } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
-import { completeTask, escalateTask, getTask, listChildren, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { completeTask, escalateTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { declared } from "./declared.js";
 import { decomposeTaskViaWorker, FULL_HANDOFF, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment } from "./harness.js";
@@ -36,8 +39,9 @@ function register(db: Db, subject: MetaReviewSubject, done = false): Task {
 
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
+/** 店の変更になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
 const knowledge = (db: Db, path: string, scope: string | null = "tidepool") =>
-  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const candidate = (db: Db, title: string) =>
   createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
 
@@ -126,6 +130,19 @@ it("注入された項目をそのまま left_as_is で渡しても、この ses
   ]);
   expect(done.status).toBe("done");
   expect(judgmentRows(db, review.id).map((row) => row.judgment)).toEqual([{ kind: "memory", memory_entry: kept, value: "left_as_is" }]);
+});
+
+it("この session で新しい後継へ畳んだエントリは、後継の承認まで生きていても行為済みで、値なしで完了する(ADR 0449 決定7)", () => {
+  const db = openDb(":memory:");
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: HUMAN_AUTHOR }, "webui", at);
+  register(db, "memory", true);
+  const [a, b] = [knowledge(db, "notes"), knowledge(db, "notes")];
+  const { review, injected } = injectedReview(db);
+  const decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
+  foldMemory(db, declared, review.id, { scope: "tidepool", path: "notes", title: "Notes", text: "Notes.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+
+  expect(injected).toEqual([{ memory_entry: a }, { memory_entry: b }]);
+  expect(completeMemoryReview(db, review, { judgments: [] }, "auditor", at, "worker").status).toBe("done");
 });
 
 it("注入の後に他の worker が定義の無い path に Knowledge を書いても、注入した一覧どおりの完了は done になり、その枝の行は書かれない —— 項目の全体は注入の記録", () => {

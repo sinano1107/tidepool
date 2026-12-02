@@ -6,6 +6,7 @@ import {
   approveMemoryProposal,
   createBehaviorCandidate,
   defineMemoryBranch,
+  HUMAN_AUTHOR,
   humanEntryInput,
   invalidateMemoryByMetaReview,
   invalidateMemoryEntry,
@@ -59,8 +60,9 @@ function board() {
       "worker",
       at,
     ).entry_id;
+  /** approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (scope: string | null, path: string) =>
-    recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+    recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   return { db, task, decision, reader, behavior, knowledge, define };
 }
@@ -797,9 +799,9 @@ it("search_memory_entries は後継なしで落とされたエントリ(capabili
   );
 });
 
-/** setup のみ: title と text を指定した Knowledge。 */
+/** setup のみ: title と text を指定した approved の Knowledge(人間の書き込み —— ADR 0449 決定1)。 */
 const fact = (db: ReturnType<typeof openDb>, scope: string | null, title: string, text: string) =>
-  recordKnowledge(db, declared, { scope, path: "build", title, text, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  recordKnowledge(db, declared, { scope, path: "build", title, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
 it("言い換えのエントリの like は元のエントリを返す —— 同じ語の組を worker の search_memory(AND)で引くと元のエントリには当たらない(#1226 の実測)", () => {
   const { db, task, reader } = board();

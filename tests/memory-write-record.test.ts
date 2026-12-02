@@ -42,8 +42,9 @@ function board() {
   const db = openDb(":memory:");
   const task = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task =>
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: extra.parent_id ? undefined : "charts", ...extra }, at, ...HUMAN_WEBUI);
+  /** 読み・畳み・移動の対象になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "charts") =>
-    recordKnowledge(db, declared, { scope, path: "build/tests", title, text: `${title}.`, source: { commit: "0a46a46" }, author: worker }, "worker", at).entry_id;
+    recordKnowledge(db, declared, { scope, path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const rows = () => listLog(db).filter((e) => e.payload.kind === "memory_written");
   return { db, task, knowledge, rows };
 }
@@ -66,7 +67,12 @@ it("worker の record_knowledge は書き手の task に書き込みの記録を
       id: written.event_id,
       task_id: writer.id,
       actor_id: "deckhand",
-      payload: { kind: "memory_written", line: `wrote knowledge #${written.entry_id} "Tests need Node 22" at build/tests (charts)`, created: [written.entry_id], invalidated: [] },
+      payload: {
+        kind: "memory_written",
+        line: `wrote knowledge #${written.entry_id} "Tests need Node 22" at build/tests (charts) as a candidate: until a human approves it, only task ${writer.id} and the tasks under it see it`,
+        created: [written.entry_id],
+        invalidated: [],
+      },
     }),
   ]);
 });
@@ -109,21 +115,16 @@ it("worker の define_memory_branch・RCA の Knowledge・meta-review の define
   ]);
 });
 
-it("畳み1回は判断1回なので、作成と N 件の無効化が1行の記録になる", () => {
+it("既にある後継への畳み1回は判断1回なので、N 件の無効化が1行の記録になる", () => {
   const { db, task, knowledge, rows } = board();
   const reviewed = task("memory meta-review", { type: "review", meta_review_subject: "memory" });
-  const decision = logDecision(db, reviewed, "the two notes say the same", "auditor", at, "worker");
-  const [a, b] = [knowledge("Tests need Node 22"), knowledge("Node 24 breaks the tests")];
+  const [a, b, successor] = [knowledge("Tests need Node 22"), knowledge("Node 24 breaks the tests"), knowledge("Node 22 only")];
 
-  const { entry_id } = foldMemory(db, declared, reviewed.id, { scope: "charts", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  // 新しく書く後継は candidate で、replaces は承認まで無効化しない(ADR 0449 決定7)—— N 件の無効化は既にある後継への畳みが書く
+  foldMemory(db, declared, reviewed.id, { replaces: [a, b], successor_id: successor, author: metaReview }, "worker", at);
 
   expect(rows().map((r) => r.payload)).toEqual([
-    {
-      kind: "memory_written",
-      line: `wrote knowledge #${entry_id} "Node 22 only" at build (charts); folded #${a} into #${entry_id}; folded #${b} into #${entry_id}`,
-      created: [entry_id],
-      invalidated: [a, b],
-    },
+    { kind: "memory_written", line: `folded #${a} into #${successor}; folded #${b} into #${successor}`, created: [], invalidated: [a, b] },
   ]);
 });
 
@@ -161,10 +162,10 @@ it("書き込みの行に異議でき、帰責の入力は行の文・書いた�
   expect(client.calls.map(({ input }) => input)).toEqual([
     {
       entry_id: wrote.event_id,
-      entry: { id: wrote.event_id, line: `wrote knowledge #${wrote.entry_id} "Squash" at build (charts)` },
+      entry: { id: wrote.event_id, line: `wrote knowledge #${wrote.entry_id} "Squash" at build (charts) as a candidate: until a human approves it, only task ${writer.id} and the tasks under it see it` },
       actor: "deckhand",
       steering: ["the note is wrong"],
-      decision_log: [{ id: wrote.event_id, line: `wrote knowledge #${wrote.entry_id} "Squash" at build (charts)` }],
+      decision_log: [{ id: wrote.event_id, line: `wrote knowledge #${wrote.entry_id} "Squash" at build (charts) as a candidate: until a human approves it, only task ${writer.id} and the tasks under it see it` }],
       memory_read: [{ id: read, kind: "knowledge", title: "Squash before merge", text: "Squash before merge." }],
       agent_definition: null,
       board_text: [],
@@ -211,7 +212,7 @@ it("書き込みの記録は tool 結果の event id で Episode の memory_writ
   const objected = {
     task_id: writer.id,
     decision_event_id: wrote.event_id,
-    line: `wrote knowledge #${wrote.entry_id} "Squash" at build (charts)`,
+    line: `wrote knowledge #${wrote.entry_id} "Squash" at build (charts) as a candidate: until a human approves it, only task ${writer.id} and the tasks under it see it`,
     objections: ["the note is wrong"],
     memory_entries_read: [read],
   };

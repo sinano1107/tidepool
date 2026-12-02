@@ -8,6 +8,7 @@ import {
   defineMemoryBranch,
   defineMemoryByMetaReview,
   foldMemory,
+  HUMAN_AUTHOR,
   humanEntryInput,
   type InvalidationReason,
   invalidateMemoryByMetaReview,
@@ -16,6 +17,7 @@ import {
   moveMemoryBranchByMetaReview,
   moveMemoryByMetaReview,
   proposeMemoryChange,
+  readMemory,
   recordBehavior,
   recordKnowledge,
   rejectMemoryProposal,
@@ -34,26 +36,21 @@ function board() {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   const decision = logDecision(db, task, "these two notes say the same thing", "auditor", at, "worker");
+  /** 畳み・移動の対象になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "tidepool") =>
-    recordKnowledge(
-      db,
-      declared,
-      { scope, path: "build/tests", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
-      "worker",
-      at,
-    ).entry_id;
+    recordKnowledge(db, declared, { scope, path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task, decision, knowledge };
 }
 
 const entry = (db: ReturnType<typeof openDb>, id: number) => listMemoryEntries(db, {}).find((e) => e.id === id);
 const knowledgeEntry = (db: ReturnType<typeof openDb>, scope: string | null = null) =>
-  recordKnowledge(db, declared, { scope, path: "habits", title: "k", text: "k.", source: { commit: "0a46a46" }, author: metaReview }, "worker", at).entry_id;
+  recordKnowledge(db, declared, { scope, path: "habits", title: "k", text: "k.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const definitionEntry = (db: ReturnType<typeof openDb>) =>
   defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
 const decisionOfAnotherTask = (db: ReturnType<typeof openDb>) =>
   logDecision(db, registerTask(db, { type: "work", title: "o", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "someone else's reasoning", "deckhand", at, "worker");
 
-it("fold_memory は新しい Knowledge を decision(推論)を出所に作り、replaces をその後継つき superseded にする", () => {
+it("fold_memory は新しい Knowledge を decision(推論)を出所に candidate で作り、replaces は承認まで生きたまま(ADR 0449 決定6・7)", () => {
   const { db, task, decision, knowledge } = board();
   const a = knowledge("Tests need Node 22");
   const b = knowledge("Node 24 breaks the tests");
@@ -69,7 +66,7 @@ it("fold_memory は新しい Knowledge を decision(推論)を出所に作り、
 
   expect(entry(db, entry_id)).toMatchObject({
     kind: "knowledge",
-    state: "approved",
+    state: "candidate",
     scope: null,
     path: "build",
     source: { kind: "decision", ref: decision },
@@ -77,9 +74,12 @@ it("fold_memory は新しい Knowledge を decision(推論)を出所に作り、
     invalidation_reason: null,
   });
   expect([entry(db, a), entry(db, b)]).toMatchObject([
-    { invalidation_reason: "superseded", successor_id: entry_id },
-    { invalidation_reason: "superseded", successor_id: entry_id },
+    { invalidation_reason: null, successor_id: null },
+    { invalidation_reason: null, successor_id: null },
   ]);
+  // 親を持たない meta-review の candidate は承認まで誰の視界にも入らない(ADR 0449 決定1)—— meta-review 自身にも
+  const worked = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, at, ...HUMAN_WEBUI);
+  for (const taskId of [worked.id, task.id]) expect(readMemory(db, declared, { taskId, scope: "tidepool", agent: "auditor" }, { ids: [entry_id] }, at).entries).toEqual([]);
 });
 
 it("fold_memory の replaces に畳めないものが1つでもあれば domain error で、新しい Knowledge も書かれず、他の replaces も残る", () => {
@@ -149,7 +149,7 @@ it("meta-review の move_memory は Knowledge・Definition・candidate を works
   const widened = moves.map(([entry_id, path]) => moveMemoryByMetaReview(db, declared, { entry_id, scope: null, path, mover: metaReview }, "worker", at, writerTask(db)).entry_id);
 
   expect(widened.map((id) => entry(db, id))).toMatchObject([
-    { kind: "knowledge", state: "approved", scope: null, path: "toolchain/node", author: metaReview },
+    { kind: "knowledge", state: "approved", scope: null, path: "toolchain/node", author: HUMAN_AUTHOR },
     { kind: "definition", state: "approved", scope: null, path: "build", author: metaReview },
     { kind: "behavior", state: "candidate", scope: null, path: "habits", author: { activity: "rca", name: "auditor" } },
   ]);
@@ -383,8 +383,9 @@ it("meta-review の無効化の rejected は candidate(Behavior / Exemplar)だ�
   const fact = recordKnowledge(
     db,
     declared,
-    { scope: "tidepool", path: "build", title: "Node 22", text: "Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
-    "worker",
+    // candidate でないもの —— 人間の approved(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
+    { scope: "tidepool", path: "build", title: "Node 22", text: "Node 22.", author: HUMAN_AUTHOR },
+    "webui",
     at,
   ).entry_id;
   const reject = (entry_id: number) => invalidateMemoryByMetaReview(db, { entry_id, reason: "rejected" }, "auditor", "worker", at, writerTask(db));
@@ -934,16 +935,19 @@ it.each([
 });
 
 it.each([
-  ["既にある後継が盤面全体", (c: Covering) => ({ replaces: [c.knowledgeIn("tidepool"), c.knowledgeIn("charts")], fold: (r: number[]) => c.into(r, c.knowledgeIn(null)) })],
-  ["新しく書く後継が盤面全体", (c: Covering) => ({ replaces: [c.knowledgeIn("tidepool"), c.knowledgeIn("charts")], fold: (r: number[]) => c.intoNew(r, null) })],
-  ["後継が全員宛", (c: Covering) => ({ replaces: [c.candidateFor("deckhand"), c.candidateFor("helmsman")], fold: (r: number[]) => c.into(r, c.approvedFor(null)) })],
+  ["既にある後継が盤面全体", (c: Covering) => ({ replaces: [c.knowledgeIn("tidepool"), c.knowledgeIn("charts")], fold: (r: number[]) => c.into(r, c.knowledgeIn(null)), pending: false })],
+  ["新しく書く後継が盤面全体", (c: Covering) => ({ replaces: [c.knowledgeIn("tidepool"), c.knowledgeIn("charts")], fold: (r: number[]) => c.intoNew(r, null), pending: true })],
+  ["後継が全員宛", (c: Covering) => ({ replaces: [c.candidateFor("deckhand"), c.candidateFor("helmsman")], fold: (r: number[]) => c.into(r, c.approvedFor(null)), pending: false })],
 ] as const)("fold_memory で%sなら、後継が replaces を覆うので畳める(ADR 0161 決定6)", (_, setup) => {
   const fixture = covering();
-  const { replaces, fold } = setup(fixture);
+  const { replaces, fold, pending } = setup(fixture);
 
   const { entry_id } = fold(replaces)();
 
-  expect(replaces.map((id) => entry(fixture.db, id))).toMatchObject(replaces.map(() => ({ invalidation_reason: "superseded", successor_id: entry_id })));
+  // 新しく書く後継は candidate で、replaces は承認まで生きる(ADR 0449 決定7)
+  expect(replaces.map((id) => entry(fixture.db, id))).toMatchObject(
+    replaces.map(() => (pending ? { invalidation_reason: null } : { invalidation_reason: "superseded", successor_id: entry_id })),
+  );
 });
 
 const defineByMetaReview = (db: ReturnType<typeof openDb>, scope: string | null, path: string, supersedes?: number[]) =>

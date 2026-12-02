@@ -4,7 +4,7 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange, readExecutionSettings } from "../src/execution-setting.js";
-import { buildMetaReviewMaterial, defineMemoryByMetaReview, invalidateMemoryByMetaReview, recordKnowledge } from "../src/memory.js";
+import { buildMetaReviewMaterial, defineMemoryByMetaReview, HUMAN_AUTHOR, invalidateMemoryByMetaReview, recordKnowledge } from "../src/memory.js";
 import {
   META_REVIEW_SUBJECTS,
   type MetaReviewSubject,
@@ -66,9 +66,10 @@ it.each(["memory", "routing"] as const)("扉で起こした初回の %s meta-rev
 
 it("扉で起こした初回の窓は盤面の始まりから自身の登録までで、窓と材料の節の読み口がそのまま読む", () => {
   const db = openDb(":memory:");
-  const before = recordKnowledge(db, declared, { scope: null, path: "build", title: "Before", text: "Before.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  // 店の変更に載るのは approved —— 人間の書き込み(worker の Knowledge は candidate の部分に載る、ADR 0449 決定1)
+  const before = recordKnowledge(db, declared, { scope: null, path: "build", title: "Before", text: "Before.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const first = startFirstMetaReview(db, "memory", "webui", at);
-  recordKnowledge(db, declared, { scope: null, path: "build", title: "After", text: "After.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
+  recordKnowledge(db, declared, { scope: null, path: "build", title: "After", text: "After.", author: HUMAN_AUTHOR }, "webui", at);
   const [registered] = registrations(db, "memory");
 
   expect(metaReviewWindow(db, first.id)).toEqual({ after: 0, upTo: registered!.payload.material_watermark });

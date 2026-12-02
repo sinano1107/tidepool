@@ -13,7 +13,7 @@ import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { completeThroughHumanDoor } from "../src/human-verbs.js";
 import { announceBlockingRoot } from "../src/landing.js";
-import { buildMemoryInjection, defineMemoryBranch, humanEntryInput, listMemoryEntries, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
+import { buildMemoryInjection, defineMemoryBranch, HUMAN_AUTHOR, humanEntryInput, listMemoryEntries, readMemory, readMemoryEntries, recordBehavior, recordKnowledge, recordMemoryInjection, searchMemory } from "../src/memory.js";
 import { attributeObjections, completeRca, type GatedJudgment, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireRetrospectiveCalls } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, logDecision, moveTask, pickupTask, recordPrOpened, registerTask, type Task } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
@@ -885,7 +885,7 @@ it.each([
   ["view が無ければ、原語で引いた", { reason: "throttled" }, false],
 ] as const)("起草に渡す注入節は、task の最新の注入の記録から%s節(翻訳は撃たない —— ADR 0175 決定6)", async (_, query, hit) => {
   const s = await draftable({ initial: PREFERENCE });
-  const ladder = recordKnowledge(s.db, declared, { scope: null, path: "build", title: "Attic ladder", text: "Attic ladder.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: DRAFT_WORKER } }, "worker", at).entry_id;
+  const ladder = recordKnowledge(s.db, declared, { scope: null, path: "build", title: "Attic ladder", text: "Attic ladder.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   recordMemoryInjection(s.db, s.task.id, DRAFT_WORKER, 0, buildMemoryInjection(s.db, getTask(s.db, s.task.id)!, declared("charts"), DRAFT_WORKER, query), s.now());
   s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
@@ -1735,8 +1735,8 @@ function memoryBoard(declaration: Declaration = declared("charts")) {
       at,
       payload: WORKER_SPAWNED,
     });
-  const knowledge = (title: string) =>
-    recordKnowledge(db, declared, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  // 読んだ記憶は approved —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
+  const knowledge = (title: string) => recordKnowledge(db, declared, { scope: null, path: "build", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const read = (id: number) => readMemory(db, declared, reader, { ids: [id] }, at);
   const decide = (line: string) => logDecision(db, task, line, "deckhand", at, "worker");
   const objectTo = (entryId: number) => {

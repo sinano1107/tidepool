@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
-import { bootTidepool, HOUR, mcpClient, memoryEntries, registerWork, type Tidepool } from "./harness.js";
+import { getTask, logDecision, registerTask } from "../src/tasks.js";
+import { bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, memoryEntries, registerWork, type Tidepool } from "./harness.js";
 
 /** worker MCP の `record_knowledge`(spec #586 E / issue #590)。検査と event の中身は
  *  ドメイン層(tests/memory.test.ts)が言うので、ここは写像だけ —— スコープ・書き手・
@@ -27,10 +28,10 @@ it("record_knowledge は attributed task の workspace をスコープ、worker 
     });
     expect(result.isError).toBeFalsy();
     const { entry_id } = JSON.parse(text(result));
-    expect(await memoryEntries(t, "?state=approved")).toMatchObject([
+    expect(await memoryEntries(t, "?state=candidate")).toMatchObject([
       {
         id: entry_id,
-        version: entry_id,
+        version: null,
         scope: "charts",
         author: { activity: "worker_verb", name: t.worker.id },
       },
@@ -38,6 +39,32 @@ it("record_knowledge は attributed task の workspace をスコープ、worker 
   } finally {
     await client.close();
   }
+});
+
+it("record_knowledge の説明は、書いたものがすぐ届く task を書き手ごとに言い(子は親の task とその下、根 —— 分解元つきの根も —— は自分とその下)、他の task には人間の承認後に届くと言い、木の語を使わない(ADR 0449 決定3)", async () => {
+  t = await bootTidepool();
+  const root = await registerWork(t, "index the tide charts", "charts");
+  const child = registerTask(t.db, { type: "work", title: "index one chart", purpose: "p", completion_criteria: "c", parent_id: root.id }, t.clock.now(), ...HUMAN_WEBUI);
+  const decision = logDecision(t.db, getTask(t.db, root.id)!, "place it in charts", "deckhand", t.clock.now(), "worker");
+  const placed = registerTask(
+    t.db,
+    { type: "work", title: "placed root", purpose: "p", completion_criteria: "c", workspace: "charts", origin_task_id: root.id, origin_decision: decision },
+    t.clock.now(),
+    ...HUMAN_WEBUI,
+  );
+  const description = async (taskId: string) => {
+    const client = await mcpClient(t.mcpBaseUrl, taskId);
+    try {
+      return (await client.listTools()).tools.find((x) => x.name === "record_knowledge")!.description!;
+    } finally {
+      await client.close();
+    }
+  };
+  const reach = (who: string) => `It starts unapproved: it reaches ${who} right away, and every other task only after a human approves it.`;
+
+  expect(await description(child.id)).toContain(reach("your parent task and the tasks under it"));
+  for (const id of [root.id, placed.id]) expect(await description(id)).toContain(reach("you and the tasks under you"));
+  expect(await description(child.id)).not.toMatch(/approval step|subtree|tree|sibling|cousin/);
 });
 
 it("record_knowledge の拒否は protocol error ではなく domain error の tool error で返る —— 出所の欠落も schema で弾かない", async () => {

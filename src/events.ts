@@ -709,7 +709,8 @@ export type EventPayload =
   // question_id = 提案 question の修正値つき approve が作ったエントリの印(ADR 0151 決定3)。
   // 移動の複製(ADR 0162 決定5)と復元の複製(ADR 0163)だけが activity(写した者 —— 書き手は entry.author のまま旧から継ぐ)を持ち、
   // 移動の複製は approved なら version(旧から継いだ版)を、復元の複製は restored_from(復元元の id、版は継がない)を持つ。
-  | { kind: "memory_entry_created"; entry: MemoryEntryFields; question_id?: string; activity?: MemoryEntryFields["author"]["activity"]; version?: number; restored_from?: number }
+  // supersedes = AI の candidate が承認を待って置き換える旧エントリ(ADR 0449 決定7)。承認までは無効化しない
+  | { kind: "memory_entry_created"; entry: MemoryEntryFields; question_id?: string; activity?: MemoryEntryFields["author"]["activity"]; version?: number; restored_from?: number; supersedes?: number[] }
   // question_id / activity = 誰の産物かの印で、meta-review の材料判定が読む(ADR 0151 決定3)。回答が刻んだ無効化は question_id、
   // 書き込み・移動の一部として刻んだ無効化は書き手・移した者の activity(人間も持つ)。人間の直接の無効化はどちらも持たない。
   | { kind: "memory_entry_invalidated"; entry_id: number; reason: InvalidationReason; successor_id: number | null; question_id?: string; activity?: MemoryEntryFields["author"]["activity"] }
@@ -778,7 +779,8 @@ export type EventPayload =
       kind: "memory_injected";
       worker_spawned_event_id: number;
       watermark: number;
-      entries: Array<{ id: number; version: number }>;
+      // version は届いた candidate では null(未承認、ADR 0449)
+      entries: Array<{ id: number; version: number | null }>;
       tokens: number;
       index_depth: number;
       index_max_depth: number;

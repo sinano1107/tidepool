@@ -5,7 +5,7 @@ import { type Db, openDb } from "../src/db.js";
 import type { Declaration } from "../src/declarations.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, objectionBundles } from "../src/events.js";
-import { listMemoryEntries } from "../src/memory.js";
+import { listMemoryEntries, readMemory } from "../src/memory.js";
 import { proposeFromMaterial } from "../src/retrospective.js";
 import { derivedWorkspace, fillEmptyWorkspace, listChildren, logDecision, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
@@ -194,7 +194,7 @@ it("meta-review の系譜の行(主題の修理子の行・RCA の行・RCA の�
   ]);
 });
 
-it("agent 登録の task では task_ambiguity と missing_information(as: behavior)は登録者宛て、missing_information(as: knowledge)は宛先なしで即 approved・出所は RCA 自身の decision・cause は null", () => {
+it("agent 登録の task では task_ambiguity と missing_information(as: behavior)は登録者宛て、missing_information(as: knowledge)は宛先なしの candidate(ADR 0449 決定1)・出所は RCA 自身の decision・cause は null", () => {
   const db = openDb(":memory:");
   const delegated = task(db, "work", "delegated", "tako");
   const taskAmbiguityEntry = objected(db, delegated, "task_ambiguity");
@@ -209,8 +209,12 @@ it("agent 登録の task では task_ambiguity と missing_information(as: behav
   expect(listMemoryEntries(db, {})).toEqual([
     expect.objectContaining({ id: ambiguityResult.memory_entry_id, kind: "behavior", state: "candidate", addressee: "tako", cause: "task_ambiguity" }),
     expect.objectContaining({ id: behaviorResult.memory_entry_id, kind: "behavior", state: "candidate", addressee: "tako", cause: "missing_information" }),
-    expect.objectContaining({ id: knowledgeResult.memory_entry_id, kind: "knowledge", state: "approved", addressee: null, source: { kind: "decision", ref: decision }, cause: null }),
+    expect.objectContaining({ id: knowledgeResult.memory_entry_id, kind: "knowledge", state: "candidate", addressee: null, source: { kind: "decision", ref: decision }, cause: null }),
   ]);
+  // RCA の親(異議された task)の部分木にだけ届く
+  const reads = (t: Task) => readMemory(db, declared, { taskId: t.id, scope: "charts", agent: "tako" }, { ids: [knowledgeResult.memory_entry_id] }, at).entries;
+  expect(reads(delegated)).toMatchObject([{ id: knowledgeResult.memory_entry_id, approval: `unapproved, written by task ${auditor.id}` }]);
+  expect(reads(task(db, "work", "elsewhere"))).toEqual([]);
 });
 
 it("承認で実体化した子(Registrant は human)の task_ambiguity と missing_information(as: behavior)は、文面の書き手 = 分解した agent 宛ての Behavior candidate になる(ADR 0197)", () => {

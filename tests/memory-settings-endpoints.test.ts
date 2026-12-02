@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
-import { defineMemoryBranch, previewCase, recordKnowledge } from "../src/memory.js";
+import { defineMemoryBranch, HUMAN_AUTHOR, previewCase, recordKnowledge } from "../src/memory.js";
 import { logDecision, registerTask } from "../src/tasks.js";
 import { FakeTranslationClient } from "./fakes.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, managementMcpClient, registryOf, type Tidepool } from "./harness.js";
@@ -72,6 +72,10 @@ function agentKnowledge(tp: Tidepool, title: string) {
     tp.clock.now(),
   ).entry_id;
 }
+
+/** 人間の approved の Knowledge を1つ(setup)—— 畳み・移動・復元の口が受ける(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
+const approvedKnowledge = (tp: Tidepool, title: string) =>
+  recordKnowledge(tp.db, tp.declarations, { scope: "tidepool", path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", tp.clock.now()).entry_id;
 
 it("GET /api/settings/memory/entries は絞り込みを受け、原文の無い agent 由来のエントリは POST /api/translate の memory_entry で表示言語に訳せる(issue #593)", async () => {
   const translationClient = new FakeTranslationClient();
@@ -186,7 +190,7 @@ it("POST /api/settings/memory/entries/:id/invalidate は後継なしの理由コ
 
 it("POST /api/settings/memory/fold は replaces を既にある後継へ畳む domain に渡して無効化の event id を返し、種別の線を跨ぐ畳みは 400(ADR 0162 決定1)", async () => {
   t = await bootTidepool();
-  const [a, b, kept] = [agentKnowledge(t, "A"), agentKnowledge(t, "B"), agentKnowledge(t, "Kept")];
+  const [a, b, kept] = [approvedKnowledge(t, "A"), approvedKnowledge(t, "B"), approvedKnowledge(t, "Kept")];
   const branch = await api(t.baseUrl, "POST", "/api/settings/memory/definitions", { workspace: "tidepool", path: "build", text: "Builds." });
 
   expect((await api(t.baseUrl, "POST", "/api/settings/memory/fold", { replaces: [a], successor_id: branch.json.entry_id })).status).toBe(400);
@@ -340,8 +344,8 @@ it("Exemplar の write(POST /api/settings/memory/exemplars・管理MCP の recor
 
 it("エントリ1件と枝ごとの移動(POST /api/settings/memory/entries/:id/move・/api/settings/memory/branches/move、管理MCP の move_memory_entry・move_memory_branch)は domain に渡り、枝ごとは HTTP が旧 id → 複製の id を、管理MCP が件数と行き先を返し、domain error は 400 / tool error(ADR 0162 決定4 / ADR 0195)", async () => {
   t = await bootTidepool();
-  const one = agentKnowledge(t, "One");
-  const other = agentKnowledge(t, "Other");
+  const one = approvedKnowledge(t, "One");
+  const other = approvedKnowledge(t, "Other");
   const moved = await api(t.baseUrl, "POST", `/api/settings/memory/entries/${one}/move`, { workspace: null, path: "toolchain" });
   expect(moved).toMatchObject({ status: 200, json: { entry_id: expect.any(Number) } });
   expect((await api(t.baseUrl, "POST", `/api/settings/memory/entries/${one}/move`, { workspace: null, path: "elsewhere" })).status).toBe(400);
@@ -390,7 +394,7 @@ it("枝ごとの移動の merge は POST /api/settings/memory/branches/move と�
 
 it("POST /api/settings/memory/entries/:id/restore は無効化済みのエントリを domain に渡して複製の id を返し、domain error(生きたエントリ)は 400(ADR 0163)", async () => {
   t = await bootTidepool();
-  const old = agentKnowledge(t, "Old");
+  const old = approvedKnowledge(t, "Old");
   await api(t.baseUrl, "POST", `/api/settings/memory/entries/${old}/invalidate`, { reason: "capability" });
 
   const restored = await api(t.baseUrl, "POST", `/api/settings/memory/entries/${old}/restore`, {});
@@ -403,7 +407,7 @@ it("POST /api/settings/memory/entries/:id/restore は無効化済みのエント
 
 it("管理MCP の restore_memory_entry は無効化済みのエントリを domain に渡して複製の id を返し、domain error(生きたエントリ)は tool error(ADR 0163)", async () => {
   t = await bootTidepool();
-  const old = agentKnowledge(t, "Old");
+  const old = approvedKnowledge(t, "Old");
   const client = await managementMcpClient(t.baseUrl);
   const call = toolCaller(client);
   try {

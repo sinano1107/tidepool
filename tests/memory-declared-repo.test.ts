@@ -51,8 +51,9 @@ function board() {
   const db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
   const reader = { taskId: task.id, scope: "charts", agent: "deckhand" };
+  // 読み手に見える approved —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
   const note = (declarations: Declarations, scope: string | null = "charts") =>
-    recordKnowledge(db, declarations, { scope, path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", source: { commit: "0a46a46" }, author: worker }, "worker", at).entry_id;
+    recordKnowledge(db, declarations, { scope, path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const injected = (declaration: Declaration, agent = "deckhand") => buildMemoryInjection(db, task, declaration, agent).entries.map((e) => e.id);
   return { db, task, reader, note, injected };
 }
@@ -229,8 +230,8 @@ it(
     const id = recordKnowledge(
       db,
       currentDeclarations({ resolveWorkspace: reef.resolve }),
-      { scope: "reef", path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", source: { commit: "0a46a46" }, author: worker },
-      "worker",
+      { scope: "reef", path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", author: HUMAN_AUTHOR },
+      "webui",
       at,
     ).entry_id;
     const injected = () => buildMemoryInjection(db, task, reef.resolve("reef"), "deckhand").entries.map((e) => e.id);

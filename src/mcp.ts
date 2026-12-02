@@ -1312,12 +1312,16 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
   }
 
   if (subject === null && !withheld.includes("record_knowledge")) {
+    // ADR 0449 決定3: 承認前に視界に入る範囲を、木の語を使わずに書き手ごとに言う —— 分解元つきの根は分解元を親の欄で受けるが(ADR 0384
+    // 決定4)、範囲は自身の下だけなので「親」と言わない
+    const parented = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.parent_id != null;
     server.registerTool(
       "record_knowledge",
       {
         description:
           "Record a fact you established about this workspace so later sessions can read it " +
-          "instead of rediscovering it. It is kept as-is (no approval step); you cannot edit or " +
+          `instead of rediscovering it. It starts unapproved: it reaches ${parented ? "your parent task and the tasks under it" : "you and the tasks under you"} right away, ` +
+          "and every other task only after a human approves it. You cannot edit or " +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
           "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
@@ -1359,6 +1363,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
           : "Review only: turn your finding about an objected entry into memory — pass as material_id one of the objected entries your review was opened on (its material). The board derives the entry kind and addressee from the cause attributed to those objections, ") +
         "except for a missing_information cause, where you pass as (behavior or knowledge) and must not otherwise. " +
         "With as knowledge, pass based_on_decision (the event id log_decision returned for your reasoning), and not otherwise; it becomes the knowledge entry's source, an inference. " +
+        "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it. " +
         `A behavior is a candidate a human approves later. ${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
         "The board records the write on your review with the material it came from, and complete_rca lists it on the finding that holds that material. " +
         BOARD_WRITE_LANGUAGE_RULE,
@@ -1818,6 +1823,12 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
 /** 書き込み verb の書き手の側: meta-review か記憶の修理子(ADR 0281)。activity は書き込みの印、reach は修理子の射程の文、judges は
  *  判断の側の verb(define_memory / fold_memory / propose_memory_change)を持つか —— 説明文が持たない verb を指さないため。 */
 type MemoryWriteSide = { activity: "meta_review" | "worker_verb"; reach: string; judges: boolean };
+
+/** fold_memory の新しい後継が承認前に視界に入る範囲(ADR 0449 決定1): meta-review は親を持たないので誰にも、記憶の修理子は親の task の下に。 */
+const newSuccessorSight = (side: MemoryWriteSide) =>
+  side.activity === "meta_review"
+    ? "it starts unapproved and reaches no task until a human approves it"
+    : "it starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it";
 const META_REVIEW_SIDE: MemoryWriteSide = { activity: "meta_review", reach: "", judges: true };
 const memoryScopeSchema = requiredTextSchema.nullable().describe("A registry workspace name, or null for the whole board.");
 
@@ -1933,10 +1944,11 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     "fold_memory",
     {
       description:
-        "Fold the entries in replaces into one successor: each is invalidated as superseded by it. Give exactly one of: " +
+        "Fold the entries in replaces into one successor. Give exactly one of: " +
         "scope, path, title, text and based_on_decision, to write a new Knowledge entry replacing Knowledge entries (based_on_decision " +
-        "is the event id log_decision returned for your reasoning; it becomes the source, an inference); or successor_id, an existing " +
-        "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
+        `is the event id log_decision returned for your reasoning; it becomes the source, an inference) — ${newSuccessorSight(side)}; the entries in replaces ` +
+        "stay until a human approves it; or successor_id, an existing " +
+        "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar — each entry in replaces is invalidated as superseded by it. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
         "is every agent or the same agent. An approved Behavior or Exemplar cannot be replaced here — propose a consolidate instead. " +
         BOARD_WRITE_LANGUAGE_RULE + side.reach,
       inputSchema: {

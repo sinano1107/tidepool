@@ -7,6 +7,7 @@ import {
   changeMemorySettings,
   createBehaviorCandidate,
   defineMemoryBranch,
+  HUMAN_AUTHOR,
   humanEntryInput,
   invalidateMemoryEntry,
   readMemory,
@@ -31,22 +32,14 @@ const at = new Date("2026-09-14T00:00:00.000Z");
 function board(task = { title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }) {
   const db = openDb(":memory:");
   const registered = registerTask(db, { type: "work", ...task }, at, ...HUMAN_WEBUI);
+  /** 出所の event を渡せば task 自身の worker が書いた candidate(書き手の部分木の task に届く、ADR 0449 決定1)、渡さなければ人間の approved。 */
   const record = (over: { path?: string; title?: string; text?: string; scope?: string | null; event_id?: number }) => {
     const { event_id, ...rest } = over;
-    return recordKnowledge(
-      db,
-      declared,
-      {
-        scope: "tidepool",
-        path: "notes",
-        title: "t",
-        text: "x",
-        source: event_id === undefined ? { commit: "0a46a46" } : { event_id },
-        author: { activity: "worker_verb", name: "deckhand" },
-        ...rest,
-      },
-      "worker",
-      at,
+    const fields = { scope: "tidepool", path: "notes", title: "t", text: "x", ...rest };
+    return (
+      event_id === undefined
+        ? recordKnowledge(db, declared, { ...fields, author: HUMAN_AUTHOR }, "webui", at)
+        : recordKnowledge(db, declared, { ...fields, source: { event_id }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, registered.id)
     ).entry_id;
   };
   const define = (path: string, text: string) =>
@@ -68,7 +61,8 @@ it("注入節は全階層の INDEX(枝の名前 + 定義、未定義は (undefin
     [
       "## Memory",
       "",
-      "Approved board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
+      "Board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
+        "An entry marked unapproved was written by an agent on related work and no human has approved it yet: weigh it as that agent's claim. " +
         "A fact source is a commit or board event; an inference source is an agent's decision — weigh it. Each index " +
         "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
         "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
@@ -84,7 +78,7 @@ it("注入節は全階層の INDEX(枝の名前 + 定義、未定義は (undefin
       "### Relevant entries",
       "",
       `- #${chart} Chart source (path: tide, source: fact)`,
-      `- #${drift} Drift cause (path: tide/drift, source: inference)`,
+      `- #${drift} Drift cause (path: tide/drift, source: inference) — unapproved, written by task ${task.id}`,
     ].join("\n"),
   );
   expect(injection).toMatchObject({ index_depth: 2, index_max_depth: 2, omitted: 0 });
@@ -467,7 +461,8 @@ it("読み手が pin の子のとき、出所の event の task がどの Interv
   const posed = listEvents(db, root.id).find((e) => e.kind === "decision_logged")!.id;
   const worker = (writer: { id: string }, path: string, title: string, source: { commit: string } | { event_id: number }) =>
     recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id).entry_id;
-  const production = worker(task, "parser", "parser production", { commit: "0a46a46" });
+  // 本番の approved は人間の書き込み —— worker の Knowledge は candidate で書き手の部分木にだけ届く(ADR 0449 決定1)
+  const production = recordKnowledge(db, declared, { scope: "tidepool", path: "parser", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const fromSibling = worker(task, "parser/answers", "parser cited", { event_id: logDecision(db, sibling!, "chose a lexer", "deckhand", at, "worker") });
   const human = { workspace: "tidepool", path: "probes", addressee: null };
   const exemplar = recordExemplar(
@@ -491,8 +486,11 @@ it("読み手が pin の子のとき、出所の event の task がどの Interv
   expect(injection).toMatchObject({ omitted: 0, index_max_depth: 1 });
   expect(injection.section).not.toMatch(/answers|probes|cited|exemplar|behavior/);
   // root の題は probe の語を持たないので、関連 leaf を同じ語で引くよう題を揃える
-  for (const reader of [task, { ...probe, id: root.id }]) {
-    expect(buildMemoryInjection(db, reader, declared("tidepool"), "deckhand").entries.map((e) => e.id).sort((a, b) => a - b)).toEqual([production, fromSibling, exemplar, behavior]);
+  for (const [reader, seen] of [
+    [task, [production, fromSibling, exemplar, behavior]],
+    [{ ...probe, id: root.id }, [production, exemplar, behavior]],
+  ] as const) {
+    expect(buildMemoryInjection(db, reader, declared("tidepool"), "deckhand").entries.map((e) => e.id).sort((a, b) => a - b)).toEqual(seen);
   }
   changeMemorySettings(db, { injection_token_cap: 1 }, "webui", at);
   expect(buildMemoryInjection(db, examinee!, declared("tidepool"), "deckhand")).toMatchObject({ entries: [], omitted: 1 });
@@ -512,17 +510,19 @@ it("Interview の root の書き込みへの異議で root の下に立った me
     const repair = listChildren(db, objectedId).find((child) => child.type === "memory_repair")!;
     return { repair, ...repairReplace(db, declared, { taskId: repair.id, agent: "suzumedai" }, { entry_id: written.entry_id, title, text: "the parser", source: { commit: "1b57b57" } }, at) };
   };
-  const first = repairedBy(root.id, rootNote, "parser repaired note");
-  const again = repairedBy(first.repair.id, first, "parser repaired again").entry_id;
   const reader = (taskId: string) => ({ taskId, scope: "tidepool", agent: "deckhand" });
+  const first = repairedBy(root.id, rootNote, "parser repaired note");
+  // 修理子の後継は candidate で、修理子の親(異議された task)の部分木にだけ届く(ADR 0449 決定7)—— root には印つきで
+  expect(readMemory(db, declared, reader(root.id), { ids: [first.entry_id] }, at).entries).toEqual([expect.objectContaining({ id: first.entry_id, not_shown_to_examinees: true })]);
+  const again = repairedBy(first.repair.id, first, "parser repaired again").entry_id;
 
   for (const repaired of [first.entry_id, again]) {
     expect(buildMemoryInjection(db, examinee, declared("tidepool"), "deckhand").entries.map((e) => e.id)).not.toContain(repaired);
     expect(searchMemory(db, declared, reader(examinee.id), { query: "parser" }, at).results.map((r) => r.id)).not.toContain(repaired);
     expect(readMemory(db, declared, reader(examinee.id), { ids: [repaired] }, at)).toMatchObject({ entries: [], dropped: [] });
   }
-  expect(readMemory(db, declared, reader(root.id), { ids: [again] }, at).entries).toEqual([expect.objectContaining({ id: again, not_shown_to_examinees: true })]);
-  expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").entries.map((e) => e.id)).toContain(again);
+  expect(readMemory(db, declared, reader(first.repair.id), { ids: [again] }, at).entries).toEqual([expect.objectContaining({ id: again })]);
+  expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").entries.map((e) => e.id)).not.toContain(again);
 });
 
 it("読み手が Interview の root のとき、受験者の視界に無いエントリ(root の書き込み・Interview の木を出所にするもの)の INDEX の行と関連 leaf の行に `not shown to examinees` の印が付き、本番の worker と pin の子の注入には印が出ない(ADR 0264 決定6)", () => {
@@ -538,16 +538,18 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
     recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author }, "worker", at, writer.id).entry_id;
   define(task, "lexer", "Lexer notes.");
   define(root, "probes", "How probes are set.");
-  const production = write(task, "lexer", "parser production", commit);
-  const cited = write(task, "parser", "parser cited", { event_id: posed });
+  // root に届くのは人間の approved と root 自身の candidate(ADR 0449 決定1)
+  const production = recordKnowledge(db, declared, { scope: "tidepool", path: "lexer", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const cited = write(root, "parser", "parser cited", { event_id: posed });
   const rootNote = write(root, "probes", "parser probe note", commit);
   const MARK = " — not shown to examinees";
+  const UNAPPROVED = ` — unapproved, written by task ${root.id}`;
 
   const injection = buildMemoryInjection(db, { ...probe, id: root.id }, declared("tidepool"), "deckhand");
 
   expect(injection.section).toContain(`### Index\n\n- lexer/ — Lexer notes.\n- parser/ — (undefined)\n- probes/ — How probes are set.${MARK}\n\n`);
   expect(injection.section).toContain(`- #${production} parser production (path: lexer, source: fact)\n`);
-  expect(injection.section).toContain(`- #${cited} parser cited (path: parser, source: inference)${MARK}`);
-  expect(injection.section).toContain(`- #${rootNote} parser probe note (path: probes, source: fact)${MARK}`);
+  expect(injection.section).toContain(`- #${cited} parser cited (path: parser, source: inference)${MARK}${UNAPPROVED}`);
+  expect(injection.section).toContain(`- #${rootNote} parser probe note (path: probes, source: fact)${MARK}${UNAPPROVED}`);
   for (const reader of [task, examinee]) expect(buildMemoryInjection(db, reader, declared("tidepool"), "deckhand").section).not.toContain("not shown to examinees");
 });

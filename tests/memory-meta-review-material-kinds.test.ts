@@ -3,7 +3,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEventsOfKinds, type TaskScopedPayload } from "../src/events.js";
-import { buildMetaReviewMaterial, completeMemoryReview, invalidateMemoryEntry, listPrecedents, recordKnowledge } from "../src/memory.js";
+import { buildMetaReviewMaterial, completeMemoryReview, HUMAN_AUTHOR, invalidateMemoryEntry, listPrecedents, recordKnowledge } from "../src/memory.js";
 import { META_REVIEW_SUBJECTS, type MetaReviewSubject, readMetaReviewStatus, registerDueMetaReviews, registerMetaReview } from "../src/meta-review.js";
 import { getTask, logDecision, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { raiseObjection, startTriage } from "../src/triage.js";
@@ -32,8 +32,8 @@ function memoryMaterialOf(db: Db, taskId: string) {
 const partOf = (section: string, heading: string) => section.split(`### ${heading}\n`)[1]?.split("\n### ")[0] ?? "";
 
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
-const knowledge = (db: Db, path: string) =>
-  recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+/** 店の変更になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
+const knowledge = (db: Db, path: string) => recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
 /** setup のみ: workspace reef の work task の session を deckhand が開き、人間が理由つきで止める。 */
 function stoppedSession(db: Db, reason = "deleting unrelated files", registered = registerTask(db, { type: "work", title: "parser", purpose: "parse", completion_criteria: "works", workspace: "reef" }, at, ...HUMAN_WEBUI)) {
@@ -131,7 +131,7 @@ function objectedRowOf(db: Db, kind: "decision_logged" | "task_completed" | "pre
     return objected(worker({ kind: "premise_breached", line: "module M is broken", based_on_decision }), "module M is broken");
   }
   const wrote = recordKnowledge(db, declared, { scope: "tidepool", path: "charts", title: "Charts", text: "Charts.", source: { commit: "0a46a46" }, author: deckhand }, "worker", at, task.id);
-  return objected(wrote.event_id, `wrote knowledge #${wrote.entry_id} "Charts" at charts (tidepool)`);
+  return objected(wrote.event_id, `wrote knowledge #${wrote.entry_id} "Charts" at charts (tidepool) as a candidate: until a human approves it, only task ${task.id} and the tasks under it see it`);
 }
 
 /** setup のみ: 門を通った異議の帰責を直に置く。 */
