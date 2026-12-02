@@ -239,7 +239,7 @@ describe("loadRegistry", () => {
     expect(check("deckhand")).toThrow(InvalidAgentDefinitionError);
     expect(check("deckhand")).toThrow(
       "agent deckhand: agent.md has keys it does not accept: providers / mcp_servers. Accepted keys: " +
-        "version / authority / description / provider / icon / skills / instruction_maintainer (and name / advisor inside a provider entry)",
+        "version / authority / description / provider / icon / skills / inject_skills / instruction_maintainer (and name / advisor inside a provider entry)",
     );
     expect(check("crab")).toThrow("agent.md has keys it does not accept: provider.advisors.");
   });
@@ -312,6 +312,17 @@ describe("loadRegistry", () => {
     expect(loadRegistry(dir, "purely-local").agents.deckhand!.skills).toEqual([
       "@workspace", "@host", "myplugin:*", "code-review", "myplugin:deploy", "does-not-exist-anywhere",
     ]);
+  });
+
+  it.each([
+    ["inject_skills: [ponytail]\n", "Body."],
+    ["", "Use {{skill:ponytail}}."],
+  ])("rejects a committed injection or definition reference outside the skill allowlist (ADR 0448 decision 7)", async (injection, body) => {
+    const dir = await makeRegistry({
+      "agents/deckhand.md": `---\nversion: 1\nauthority: standard\ndescription: d\nskills: [tdd]\n${injection}---\n${body}\n`,
+    });
+
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(/ponytail.*skills/);
   });
 
   it("frontmatter の skills は必須: 欠落は登録時にエラーになる(省略=無制限のフットガンを作らない・issue #41 の線 / ADR 0025)", async () => {

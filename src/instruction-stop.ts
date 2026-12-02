@@ -254,8 +254,12 @@ export function judgeOwnInstructionChanges(
 /** spawn の線の判定(ADR 0448 決定1・4): task の tip と保護ブランチの tip の merge-base からの差分の指示の file を、spawn する `agent` にとって
  *  信頼できる書き手の版かで判じる。止まりは、止めた変更のどれかが task の分かれた sha に届いていれば祖先のブランチのもの(③)、
  *  そうでなければ task のブランチのもの(②)—— 両方なら③で、選択肢は少ない側(戻す対象が task のブランチに無い変更を含む)。 */
-export function judgeSpawnLine(db: Db, place: WorkspaceConfig, task: Task, agent: string, maintainers: () => ReadonlySet<string>) {
-  const judged = judgeOwnInstructionChanges(db, place, task, agent, pickupInstructionTip(place, task), maintainers, false);
+export function judgeSpawnLine(db: Db, place: WorkspaceConfig, checkout: string, task: Task, agent: string, maintainers: () => ReadonlySet<string>) {
+  const tip = boardGit(checkout, "rev-parse", "--verify", "HEAD^{commit}");
+  const namedTip = boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${task.id}^{commit}`);
+  // ADR 0448 決定1: 承認と記録は、この pickup が開いた checkout に対するもの。
+  if (tip !== namedTip) throw new Error(`task ${task.id} checkout is at ${tip}, but its recorded branch is at ${namedTip}`);
+  const judged = judgeOwnInstructionChanges(db, place, task, agent, judgedTip(place, exactProtectedBranchRef(place), tip), maintainers, false);
   const fork = forkShaOf(db, task.id);
   const ancestral = judged.untrusted.some(({ commit }) => fork !== undefined && isAncestor(place, commit.sha, fork, boardGit));
   const trusted = trustRowAt(db, place.name, null);
@@ -265,11 +269,6 @@ export function judgeSpawnLine(db: Db, place: WorkspaceConfig, task: Task, agent
   });
   const raisedAt: InstructionStopSite = ancestral ? "spawn_line_ancestor" : "spawn_line_own_branch";
   return { ...judged, raisedAt, approvals };
-}
-
-function pickupInstructionTip(place: WorkspaceConfig, task: Task): JudgedTip {
-  const tip = boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${task.id}^{commit}`);
-  return judgedTip(place, exactProtectedBranchRef(place), tip);
 }
 
 /** ADR 0448 決定5: review には保守役の版も指示として渡さない。 */

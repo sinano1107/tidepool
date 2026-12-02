@@ -6,6 +6,7 @@ import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTaskType } from "./role.js";
+import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {
   AUTHORITY_WILDCARD,
   HUMAN_ROSTER_AGENT,
@@ -381,9 +382,10 @@ function guidanceByType(
 /** 盤面が書いた文面の持ち主つきの部分(ADR 0313 決定2)。`text` は自分の区切り(先頭の空行や見出し)を含み、順に空文字で
  *  連結した値が harness へ渡す値になる。`definition` は誰の・どの版の本文かを `worker_spawned` と同じ値で添える。 */
 export type PromptPart =
-  | { part: "definition"; text: string; builtin: boolean; registry_commit: string; definition_version: string }
+  | { part: "definition"; text: string; builtin: boolean; registry_commit: string; definition_version: string; missing_skill_references?: string[] }
   /** `source` は Authority 節の文の出所(ADR 0314 決定5)—— registry の profile(`profile` に名前)・盤面の reviewer 定数・修理子の通知。 */
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
+  | { part: "injected_skill"; text: string; workspace: string; name: string; path: string }
   | {
       part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_rework" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
@@ -408,6 +410,8 @@ export function boardProse(input: {
   /** この文面で起こす session の `worker_spawned` の id(ADR 0295 決定3)。 */
   spawnedEventId: number;
   definition: Pick<AgentDefinition, "systemPrompt" | "version" | "builtin">;
+  workspaceSkillNames?: ReadonlySet<string>;
+  injectedSkills?: { workspace: string; skills: readonly { name: string; path: string; body: string }[] };
   profile: AuthorityProfile;
   doctrine: string;
   allowedDomains: string[] | undefined;
@@ -417,9 +421,12 @@ export function boardProse(input: {
   material: { section: string } | null;
 }): PromptPart[] {
   const { db, task } = input;
+  // ADR 0448 決定7: テンプレートはこの spawn の定義本文だけで展開する。
+  const definition = input.definition.systemPrompt;
+  const missing = input.workspaceSkillNames && skillReferenceNames(definition).filter((name) => !input.workspaceSkillNames!.has(name));
   const { source, guidance, rosterAssignableTo } = guidanceByType(db, task, input.profile, input.spawnedEventId);
   const authority = authoritySection(guidance);
-  const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority">, string]> = [
+  const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(buildRoster(input.registry.agents, rosterAssignableTo))],
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
@@ -433,16 +440,24 @@ export function boardProse(input: {
   return [
     {
       part: "definition",
-      text: input.definition.systemPrompt,
+      text: expandSkillReferences(definition),
       builtin: input.definition.builtin === true,
       registry_commit: input.registry.commit,
       definition_version: input.definition.version,
+      ...(missing?.length && { missing_skill_references: missing }),
     },
     // 帰り先の無い系譜(`none`)と guidance が空の profile は Authority 節を持たない
     ...(authority === "" || source === "none"
       ? []
       : [{ part: "authority" as const, text: authority, source, ...(source === "profile" && { profile: input.profile.name }) }]),
     ...sections.filter(([, text]) => text !== "").map(([part, text]) => ({ part, text })),
+    ...(input.injectedSkills?.skills.map(({ name, path, body }) => ({
+      part: "injected_skill" as const,
+      workspace: input.injectedSkills!.workspace,
+      name,
+      path,
+      text: `\n\n## Workspace skill ${name} (${input.injectedSkills!.workspace}: ${path})\n\n${body}`,
+    })) ?? []),
   ];
 }
 

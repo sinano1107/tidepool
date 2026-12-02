@@ -53,7 +53,7 @@ import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
-import { registerResourceStop } from "./quarantine.js";
+import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import { routingRepairVerbs } from "./routing-review.js";
@@ -76,6 +76,7 @@ import {
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
   runPlaceReadPaths,
+  spawnSkillInjection,
   stopContainmentPair,
   taskBranch,
   taskRunPlace,
@@ -1558,6 +1559,11 @@ export class CodexWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
+    const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "codex", agent.definition);
+    if (injection.missing.length) {
+      stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
+      return;
+    }
 
     // resolveExecutionAgent already enforces this at pickup; keep the adapter's
     // vendor boundary explicit so a future direct caller cannot silently mask it.
@@ -1766,6 +1772,8 @@ export class CodexWorker implements WorkerAdapter {
         task,
         spawnedEventId: spawned,
         definition: agent.definition,
+        workspaceSkillNames: injection.carried,
+        injectedSkills: { workspace: place.name, skills: injection.injected },
         profile: agent.profile,
         doctrine: codexDoctrine(verbs),
         verbs,

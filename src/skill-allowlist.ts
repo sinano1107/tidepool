@@ -12,6 +12,16 @@ export const SKILL_WILDCARD = "*";
  *  entry is a typo and rejected. */
 const SKILL_SCOPES = new Set(["@workspace", "@host"]);
 
+const SKILL_REFERENCE = /\{\{skill:([^{}\r\n]*)\}\}/g;
+
+export function skillReferenceNames(definition: string): string[] {
+  return [...new Set(Array.from(definition.matchAll(SKILL_REFERENCE), ([, name]) => name!))];
+}
+
+export function expandSkillReferences(definition: string): string {
+  return definition.replace(SKILL_REFERENCE, (_match, name: string) => name);
+}
+
 /** A `名前:*` plugin glob (ADR 0025): a non-empty plugin name with no `*`/`@`
  *  of its own, then a literal `:*`. Together with the bare `SKILL_WILDCARD`
  *  these are the only two shapes a `*` may appear in. */

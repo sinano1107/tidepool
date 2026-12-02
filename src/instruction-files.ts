@@ -4,7 +4,8 @@ import type { HandoffDoc } from "./tasks.js";
 
 /** ADR 0448 決定2: 指示の file の集合はこの2つの列で1度だけ綴る —— 判定の正規表現も spawn の Edit の deny もここから作る。 */
 const INSTRUCTION_BASENAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
-const INSTRUCTION_DIRS = [".claude/skills", ".agents/skills", ".codex/skills", ".claude/rules", ".claude/commands"];
+export const CHECKOUT_SKILL_DIRS = [".claude/skills", ".agents/skills", ".codex/skills"] as const;
+const INSTRUCTION_DIRS = [...CHECKOUT_SKILL_DIRS, ".claude/rules", ".claude/commands"];
 
 const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

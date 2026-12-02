@@ -1778,6 +1778,7 @@ function agentDraftOf(agent) {
     advisor: agent.advisor,
     // GET /api/agents already returns skills (ADR 0025)
     skills: agent.skills,
+    injectSkills: agent.injectSkills ?? [],
     instructionMaintainer: agent.instructionMaintainer === true
   };
 }
@@ -1789,6 +1790,7 @@ const NEW_AGENT_DRAFT = {
   provider: "",
   advisor: false,
   skills: ["@workspace"],
+  injectSkills: [],
   instructionMaintainer: false
 };
 function agentBody(d) {
@@ -1799,12 +1801,13 @@ function agentBody(d) {
     icon: d.icon.trim() || void 0,
     advisor: d.advisor || void 0,
     skills: d.skills,
+    injectSkills: d.injectSkills.length ? d.injectSkills : void 0,
     systemPrompt: d.systemPrompt,
     instructionMaintainer: d.instructionMaintainer || void 0
   };
 }
 function agentDraftDirty(d, base) {
-  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.skills, base.skills);
+  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.injectSkills, base.injectSkills) || !sameStrings(d.skills, base.skills);
 }
 const PROVIDER_PLACEHOLDER = { value: "", label: "choose one \u2014 provider is required" };
 function tierOptions(tiers, blank = "board default") {
@@ -1837,6 +1840,15 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
       onChange: () => set("advisor", !draft.advisor)
     }
   ), executionSettingsFailed ? /* @__PURE__ */ React.createElement("p", { style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "board advisor ceiling unavailable") : advisorCeiling && /* @__PURE__ */ React.createElement("p", { "data-testid": "agent-advisor-ceiling", style: { margin: 0, fontSize: "var(--text-xs)", color: "var(--text-muted)" } }, advisorCeiling === "off" ? "board advisor ceiling: off \u2014 the advisor is not used on this board" : `board advisor ceiling: ${advisorCeiling} \u2014 the advisor is at most ${advisorCeiling === "fable_then_opus" ? "fable, opus while the Fable window is throttled" : advisorCeiling}; a main model above it runs without one`)), /* @__PURE__ */ React.createElement(SkillListInput, { candidates: hostSkills, degraded: hostSkillsDegraded, values: draft.skills, onChange: (v) => set("skills", v) }), /* @__PURE__ */ React.createElement(
+    FreeEntryAllowlistInput,
+    {
+      values: draft.injectSkills,
+      onChange: (v) => set("injectSkills", v),
+      label: "Inject skills",
+      description: "These workspace skills are included in the worker prompt. A missing skill pauses this agent in that workspace.",
+      placeholder: "workspace skill name"
+    }
+  ), /* @__PURE__ */ React.createElement(
     Checkbox,
     {
       label: "instruction maintainer \u2014 this agent may change the files agents read as instructions (CLAUDE.md, AGENTS.md, skills, rules, commands, the workspace's instruction paths)",
@@ -1887,6 +1899,15 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       scheme: "skills",
       wildcardHint: "every skill",
       unsetLabel: "no skills allowed"
+    }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "injected skills",
+      kind: agent.injectSkills?.length ? "tags" : "unset",
+      tags: agent.injectSkills,
+      scheme: "skills",
+      unsetLabel: "no skills injected"
     }
   ), /* @__PURE__ */ React.createElement(
     FieldRow,

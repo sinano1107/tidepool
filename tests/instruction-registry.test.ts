@@ -28,6 +28,27 @@ async function bootWithRegistry() {
 
 const agent = { authority: "standard", description: "Keeps the instructions.", provider: "anthropic", skills: ["@workspace"], systemPrompt: "You keep the instructions." };
 
+it("saves and clears skill injection through the WebUI without dangerous-value confirmation, and checks the management MCP declaration", async () => {
+  const dir = await bootWithRegistry();
+  const name = "kelp";
+  const created = await api(t.baseUrl, "POST", "/api/agents", { name, ...agent, skills: ["@host"], injectSkills: ["harbor-guide"] });
+  expect(created.status).toBe(201);
+  expect(loadRegistry(dir, "purely-local").agents[name]?.injectSkills).toEqual(["harbor-guide"]);
+
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const result = await client.callTool({
+      name: "update_agent",
+      arguments: { name, authority: "standard", description: "d", provider: "anthropic", skills: [], system_prompt: "p", inject_skills: ["harbor-guide"] },
+    });
+    expect(result.isError).toBe(true);
+  } finally {
+    await client.close();
+  }
+  expect((await api(t.baseUrl, "PATCH", "/api/agents/kelp", { ...agent, injectSkills: [] })).status).toBe(200);
+  expect(loadRegistry(dir, "purely-local").agents[name]?.injectSkills).toBeUndefined();
+});
+
 it("指示の保守役の宣言を立てるのは危険な値の門を通り、立った宣言は registry と一覧に載り、立ったままの編集と下ろすのは門を通らない(ADR 0448 決定3)", async () => {
   const dir = await bootWithRegistry();
   const maintainer = () => ownEntry(loadRegistry(dir, "purely-local").agents, "kelp")?.instructionMaintainer;

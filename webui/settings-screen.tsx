@@ -380,6 +380,7 @@ interface AgentDraft {
   provider: string;
   advisor: boolean;
   skills: string[];
+  injectSkills: string[];
   instructionMaintainer: boolean;
 }
 type AgentDraftValue = AgentDraft[keyof AgentDraft];
@@ -397,6 +398,7 @@ function agentDraftOf(agent: SettingsAgent): AgentDraft {
     advisor: agent.advisor,
     // GET /api/agents already returns skills (ADR 0025)
     skills: agent.skills,
+    injectSkills: agent.injectSkills ?? [],
     instructionMaintainer: agent.instructionMaintainer === true,
   };
 }
@@ -406,7 +408,7 @@ function agentDraftOf(agent: SettingsAgent): AgentDraft {
 // author sees it and edits it before creating.
 const NEW_AGENT_DRAFT: AgentDraft = {
   icon: '', description: '', systemPrompt: '', authority: '',
-  provider: '', advisor: false, skills: ['@workspace'], instructionMaintainer: false,
+  provider: '', advisor: false, skills: ['@workspace'], injectSkills: [], instructionMaintainer: false,
 };
 
 // The API body those fields make. The optional ones drop out when blank, so a
@@ -419,6 +421,7 @@ function agentBody(d: AgentDraft) {
     icon: d.icon.trim() || undefined,
     advisor: d.advisor || undefined,
     skills: d.skills,
+    injectSkills: d.injectSkills.length ? d.injectSkills : undefined,
     systemPrompt: d.systemPrompt,
     instructionMaintainer: d.instructionMaintainer || undefined,
   };
@@ -435,6 +438,7 @@ function agentDraftDirty(d: AgentDraft, base: AgentDraft) {
     || d.provider !== base.provider
     || d.advisor !== base.advisor
     || d.instructionMaintainer !== base.instructionMaintainer
+    || !sameStrings(d.injectSkills, base.injectSkills)
     || !sameStrings(d.skills, base.skills);
 }
 
@@ -492,6 +496,9 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
         )}
       </div>
       <SkillListInput candidates={hostSkills} degraded={hostSkillsDegraded} values={draft.skills} onChange={(v) => set('skills', v)} />
+      <FreeEntryAllowlistInput values={draft.injectSkills} onChange={(v) => set('injectSkills', v)}
+        label="Inject skills" description="These workspace skills are included in the worker prompt. A missing skill pauses this agent in that workspace."
+        placeholder="workspace skill name" />
       {/* ADR 0448 決定3: turning it on is confirmed on save */}
       <Checkbox label="instruction maintainer — this agent may change the files agents read as instructions (CLAUDE.md, AGENTS.md, skills, rules, commands, the workspace's instruction paths)"
         checked={draft.instructionMaintainer} onChange={() => set('instructionMaintainer', !draft.instructionMaintainer)} />
@@ -563,6 +570,8 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
           </div>
           <FieldRow label="skills" kind={agent.skills.length ? 'tags' : 'unset'} tags={agent.skills}
             scheme="skills" wildcardHint="every skill" unsetLabel="no skills allowed" />
+          <FieldRow label="injected skills" kind={agent.injectSkills?.length ? 'tags' : 'unset'} tags={agent.injectSkills}
+            scheme="skills" unsetLabel="no skills injected" />
           <FieldRow label="instruction maintainer" kind={agent.instructionMaintainer ? 'mono' : 'unset'} value={agent.instructionMaintainer ? 'yes' : ''}
             unsetLabel="no — its changes to instruction files wait for your approval" />
         </React.Fragment>

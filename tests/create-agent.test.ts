@@ -369,6 +369,17 @@ describe("createAgent: icon 検証(ADR 0026 — loadRegistry を壊す書き込�
 });
 
 describe("createAgent: skills 検証(ADR 0025 — loadRegistry を壊す許可リストを入口で拒否)", () => {
+  it.each([
+    { injectSkills: ["ponytail"], systemPrompt: "p" },
+    { systemPrompt: "Use {{skill:ponytail}}." },
+  ])("rejects an injection or definition reference outside the skill allowlist (ADR 0448 decision 7)", async (fields) => {
+    const dir = await makeMainRegistry();
+    const input = { name: "tako", authority: "standard", provider: "anthropic", description: "d", skills: ["tdd"], ...fields };
+
+    await expect(createAgent(input, { db, registry: { dir, mode: "purely-local", homeId: TEST_BOARD_HOME } })).rejects.toThrow(/ponytail.*skills/);
+    expect(loadRegistry(dir, "purely-local").agents.tako).toBeUndefined();
+  });
+
   it.each([[["*", "code-review"]], [["@world"]], [["foo*"]]])(
     "文法違反の skills %j は InvalidSkillAllowlistError で拒否され、registry は読める状態のまま",
     async (skills) => {

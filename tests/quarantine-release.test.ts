@@ -5,7 +5,7 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { openQuarantineQuestion, QUARANTINES, type QuarantineChecks, quarantineAgent, quarantineStops, registerQuarantine } from "../src/quarantine.js";
+import { openQuarantineQuestion, QUARANTINES, type QuarantineChecks, type QuarantineKind, quarantineAgent, quarantineStops, registerQuarantine } from "../src/quarantine.js";
 import { answerQuestion, getTask, nextSlotTask, registerTask, settleQuestionAsObserved } from "../src/tasks.js";
 import { quarantineWorkspace, workspaceNeedsHuman } from "../src/workspace.js";
 import { awaitWindow, BOARD_CALL_USAGE, FakeClock, unusedLanding } from "./fakes.js";
@@ -25,7 +25,7 @@ function quarantined(kind: (typeof QUARANTINES)[number]["kind"], value: string |
     submitAnswer(
       { db, pollNow, landing: unusedLanding, quarantineChecks },
       question,
-      [question.question_items![0]!.options[0]!],
+      [kind === "skillInjection" ? "recheck" : question.question_items![0]!.options[0]!],
       undefined,
       now,
       "webui",
@@ -34,7 +34,11 @@ function quarantined(kind: (typeof QUARANTINES)[number]["kind"], value: string |
 }
 
 // 盤面全体の種類と続く poll の失敗は値を持たない(NULL の鍵)。effort の行は回答を受ける契機(openai の行)の値
-describe.each(QUARANTINES.map((row) => [row.kind, row.scope === "board" || row.scope === "none" ? null : row.kind === "tableRowEffort" ? "openai/gpt-5.5/max" : "x"] as const))(
+const STRUCTURED_VALUES: Partial<Record<QuarantineKind, string>> = {
+  tableRowEffort: "openai/gpt-5.5/max",
+  skillInjection: '["deckhand","sandbox"]',
+};
+describe.each(QUARANTINES.map((row) => [row.kind, row.scope === "board" || row.scope === "none" ? null : STRUCTURED_VALUES[row.kind] ?? "x"] as const))(
   "%s の確認型 question への回答",
   (kind, value) => {
   it("検査が不成立なら回答は拒否され、question は開いたまま残る", async () => {

@@ -2210,6 +2210,7 @@ export interface ResourceStops {
   assignees: string[];
   /** 開いた組の封じ込めの workspace(ADR 0373 決定13 追記: 最初の撮りを待つ task だけを止める)。組が無ければ省く。 */
   containmentWorkspaces?: string[];
+  skillInjectionPairs?: string[];
 }
 
 export interface ResourceStopDefaults {
@@ -2563,13 +2564,12 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
  *  to a fixed choice — a typo must not silently settle one as though it
  *  were an option (issue #105: a "retry" typo on a PR promotion failure
  *  question used to settle it with no retry and no recorded abandon
- *  either). This deliberately leaves two documented exceptions untouched:
- *  an agent's own escalate question, whose free-text override is a real
- *  feature (escalate.test.ts), and a Confirmation question (quarantine
- *  resolution), which takes any answer text as a repair note (GLOSSARY.md's
- *  Quarantine) — neither carries this kind of consequence. */
+ *  either). Escalations accept free-text overrides and most quarantine
+ *  confirmations accept free-text repair notes. ADR 0448 決定7 makes the
+ *  skill injection hold a fixed `recheck` choice. */
 export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boolean {
-  switch (questionKindOf(question).kind) {
+  const kind = questionKindOf(question);
+  switch (kind.kind) {
     case "failure":
     case "premise_breach":
     case "broken_probe":
@@ -2581,8 +2581,9 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "intake":
     case "instruction_approval":
       return true;
-    case "escalation":
     case "quarantine":
+      return kind.quarantine === "skillInjection";
+    case "escalation":
     case "stop_reason":
     case "cli_auth_expiry_warning":
       return false;
@@ -4570,6 +4571,11 @@ function stoppedSql(taskRef: string): string {
                OR (@defaultWorkspaceName IS NOT NULL AND ${firstCaptureWaitSql(taskRef, "stopped.value")}))
            -- ADR 0373 決定13 追記: 組の封じ込めの停止も、最初の撮りを待つ task は Harness を問わず外す(ADR 0368 決定4 の組の線と違う)
            OR EXISTS (SELECT 1 FROM json_each(@stoppedContainmentWorkspaces) contained WHERE ${firstCaptureWaitSql(taskRef, "contained.value")})
+           -- ADR 0448 決定7・8: 注入は走る組だけを止め、面接室の根・受験者・監査は組に含めない。
+           OR EXISTS (SELECT 1 FROM json_each(@stoppedSkillInjectionPairs) pair
+             WHERE json_extract(pair.value, '$[0]') = COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})
+               AND json_extract(pair.value, '$[1]') = COALESCE(${derivedWorkspaceSql(taskRef)}, @defaultWorkspaceName)
+               AND ${taskRef}.type <> 'interview' AND ${taskRef}.interview_target_id IS NULL AND NOT ${isAuditSql(`${taskRef}.id`)})
            OR EXISTS (SELECT 1 FROM json_each(@stoppedAssignees)
              WHERE value = COALESCE(${taskRef}.assignee, ${typeAwareDefaultAgentSql(taskRef)})))`;
 }
@@ -4604,6 +4610,7 @@ function stoppedSqlBindings(defaults: ResourceStopDefaults, stopped?: ResourceSt
     interviewerName: defaults.interviewerName ?? null,
     stoppedWorkspaces: JSON.stringify(stopped?.workspaces ?? []),
     stoppedContainmentWorkspaces: JSON.stringify(stopped?.containmentWorkspaces ?? []),
+    stoppedSkillInjectionPairs: JSON.stringify(stopped?.skillInjectionPairs ?? []),
     stoppedAssignees: JSON.stringify(stopped?.assignees ?? []),
   };
 }

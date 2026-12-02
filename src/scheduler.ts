@@ -24,6 +24,7 @@ import {
   windowMatchesSetting,
 } from "./execution-setting.js";
 import { GhVersionError } from "./gh-cli-version.js";
+import { gitWithoutHistoryOverrides } from "./git.js";
 import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
@@ -36,6 +37,7 @@ import { RemoteRepositoryMismatchError } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
 import {
+  holdSkillInjection,
   openQuarantineQuestion,
   openQuarantineValues,
   parseWorkspaceContainmentValue,
@@ -54,8 +56,9 @@ import {
   isUnresolvableAgentError,
   type RegistryAvailabilityCheck,
 } from "./registry.js";
-import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
+import { RegistryUnreadableError, registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
+import { assertCheckoutInjectionSkills, MissingInjectionSkillsError } from "./skill-injection.js";
 import type { ParentBriefing, Slot } from "./slot.js";
 import { expireSpendDown } from "./spend-down.js";
 import {
@@ -81,6 +84,7 @@ import {
   type Task,
   type TaskContent,
   TaskContentSource,
+  taskCheckoutPath,
   taskIssueRef,
   unrowedExaminees,
   unrowedTarget,
@@ -653,7 +657,7 @@ export function startScheduler(deps: {
     const sessionId = latestEventOfTask(db, picked.id, "task_picked_up")!.id;
     // slot を握った後の一撃は後始末の手 —— 投げれば落ちた後始末(ADR 0294 決定3 / ADR 0342 決定6)
     const oneShot = (...steps: TeardownAction[]) => () => void runTeardownSteps({ db, clock, slot }, picked.id, ...steps);
-    let line: Omit<Extract<EventPayload, { kind: "instruction_line_passed" }>, "kind"> | undefined;
+    let line: { checkout: string; tip: string; passed: Omit<Extract<EventPayload, { kind: "instruction_line_passed" }>, "kind"> } | undefined;
     try {
       // 呼び手には pickupTask が書いた task_picked_up の id を渡す —— shadow 行はこの event に乗る(ADR 0319 決定1)
       onPicked(sessionId);
@@ -710,14 +714,21 @@ export function startScheduler(deps: {
           await prepareWorkspaceAtPickup(db, entered ? enteredAt(entered, place) : place, picked, {
             githubAuth, live, reads: checks, realEnvironment: picked.type === "interview" ? resolved : undefined,
             workspacesBaseDir: base, now: () => clock.now(), resolveRegistered: resolveWorkspace, defaultWorkspaceName: workspace?.name,
+            // ADR 0448 決定7: 初回に無いものを見つけたら、修理前の版に新しい task branch を固定しない。本文は線の後で読む。
+            checkBeforeFixing: picked.type !== "review" && !inInterviewRoomTree(db, picked) && listAgents
+              ? (checkout) => assertCheckoutInjectionSkills(checkout, canonicalHarness(setting.provider), listAgents().find((candidate) => candidate.name === agent)?.injectSkills ?? [])
+              : undefined,
           });
         } catch (err) {
+          if (err instanceof MissingInjectionSkillsError) {
+            return stopped(holdSkillInjection(db, agent, place, err, sessionId, clock.now()));
+          }
           // ADR 0373 決定13: 最初の撮りの確認に落ちた —— 落ちた workspace の Quarantine はもう立っている
           if (err instanceof FirstCaptureRefusedError) return stopped(err.stop);
           // ADR 0356 決定2: task の checkout の番地に repo を作れないのは host 側の失敗 —— 名前の場所を quarantine せず spawn の失敗へ
           if (err instanceof CheckoutHostError) throw err;
           // ADR 0373 決定13: 確認が registry を読めないのは、task 自身の名前の解決が registry を読めないのと同じ spawn の失敗
-          if (err instanceof FirstCaptureRegistryReadError) throw err;
+          if (err instanceof FirstCaptureRegistryReadError || err instanceof RegistryUnreadableError) throw err;
           // その task だけの失敗(`TASK_FAILURES`)—— 名前の場所を quarantine しない
           if (taskFailureKind(err) !== undefined) throw err;
           // ADR 0419 決定2: the task's stop, not the named place's —— the outer catch writes it
@@ -735,18 +746,25 @@ export function startScheduler(deps: {
           if (picked.type === "review") {
             prepareReviewInstructions(db, place, picked, canonicalHarness(setting.provider), clock.now());
           } else {
-            const judged = judgeSpawnLine(db, place, picked, agent, () => maintainerNames(listAgents?.() ?? []));
+            const checkout = taskCheckoutPath(db, picked.id);
+            if (checkout === undefined) throw new Error(`the task checkout of ${picked.id} is not open`);
+            const judged = judgeSpawnLine(db, place, checkout, picked, agent, () => maintainerNames(listAgents?.() ?? []));
             if (judged.untrusted.length > 0) {
               return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
             }
-            line = { base: judged.base, approvals: judged.approvals };
+            line = { checkout, tip: judged.tip, passed: { base: judged.base, approvals: judged.approvals } };
           }
         }
       }
       const query = await injectionQuery(started);
       if (!live()) return;
       // ADR 0405 決定3(a): 線が信頼した版 —— worker_spawned と同じく試みの記録で、spawn が続かなくても真
-      if (line) appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line }, at: clock.now() });
+      if (line) {
+        if (gitWithoutHistoryOverrides(line.checkout, "rev-parse", "--verify", "HEAD^{commit}") !== line.tip) {
+          throw new Error(`task ${picked.id} checkout changed after the instruction line checked ${line.tip}`);
+        }
+        appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line.passed }, at: clock.now() });
+      }
       worker.start(started, sessionId, setting, query);
     } catch (err) {
       // await の後に届いた想定外の throw(修復の問い合わせの reject など)も、session が終わっていれば何も書かない(#1973)

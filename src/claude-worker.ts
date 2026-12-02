@@ -22,7 +22,7 @@ import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, Unhide
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
-import { registerQuarantine, registerResourceStop } from "./quarantine.js";
+import { registerQuarantine, registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import {
   type Registry,
   type RegistrySource,
@@ -60,6 +60,7 @@ import {
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
   runPlaceReadPaths,
+  spawnSkillInjection,
   stopContainmentPair,
   taskBranch,
   taskRunPlace,
@@ -1685,6 +1686,11 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
+    const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "claude-code", agent.definition);
+    if (injection.missing.length) {
+      stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
+      return;
+    }
     // ADR 0097 決定4 / issue #445: the provider routing is derived once, here
     // — registry 側が resolveExecutionAgent で検証済み(ADR 0097 決定1)なので、
     // provider の値は PROVIDER_VALUES に閉じており、値が意味するもの(URL・env
@@ -1769,7 +1775,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           subagentDeny,
           disableSlashCommands,
           skills: { workspace: checkout.carried, host, permitted },
-        }, routing, query);
+        }, routing, query, injection);
       } catch (err) {
         if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
         this.recordSpawnFailed(task, sessionId, agent, {
@@ -1829,6 +1835,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     },
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
+    injection: ReturnType<typeof spawnSkillInjection>,
   ): void {
     const { definition, profile } = agent;
     // sandbox settings と cwd を実体の綴りで書く(issue #1954、Codex 側は #864)。無い checkout は
@@ -1952,6 +1959,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         task,
         spawnedEventId,
         definition,
+        workspaceSkillNames: injection.carried,
+        injectedSkills: { workspace: place.name, skills: injection.injected },
         profile,
         // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
         doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),

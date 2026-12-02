@@ -235,6 +235,7 @@ const agentFieldsSchema = z.object({
   icon: z.string().optional(),
   advisor: z.boolean().optional(),
   skills: z.array(z.string()),
+  inject_skills: z.array(z.string()).optional(),
   system_prompt: z.string(),
   // ADR 0448 決定3: 立てるのは危険な値で、確認の無いこの扉では買えない(ADR 0088)
   instruction_maintainer: z.boolean().optional(),
@@ -628,10 +629,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       description: "Create an agent in the human-managed registry.",
       inputSchema: agentFieldsSchema.extend({ name: requiredTextSchema }),
     },
-    async ({ system_prompt, instruction_maintainer, ...input }) => {
+    async ({ system_prompt, inject_skills, instruction_maintainer, ...input }) => {
       if (!deps.agentAdmin?.create) return toolError("agent administration is not configured");
       try {
-        await deps.agentAdmin.create({ ...input, systemPrompt: system_prompt, instructionMaintainer: instruction_maintainer });
+        await deps.agentAdmin.create({ ...input, systemPrompt: system_prompt, injectSkills: inject_skills, instructionMaintainer: instruction_maintainer });
         // 静かな shadow は作らない(ADR 0117 決定2) —— WebUI の 201 と同じ通知を
         // この扉にも置く。真のときだけ載せる
         return toolResult(isBuiltInAgentName(input.name) ? { shadows_built_in: true } : {});
@@ -668,10 +669,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       description: "Update an agent in the human-managed registry.",
       inputSchema: agentFieldsSchema.extend({ name: requiredTextSchema }),
     },
-    async ({ system_prompt, instruction_maintainer, ...input }) => {
+    async ({ system_prompt, inject_skills, instruction_maintainer, ...input }) => {
       if (!deps.agentAdmin?.update) return toolError("agent administration is not configured");
       try {
-        await deps.agentAdmin.update({ ...input, systemPrompt: system_prompt, instructionMaintainer: instruction_maintainer });
+        await deps.agentAdmin.update({ ...input, systemPrompt: system_prompt, injectSkills: inject_skills, instructionMaintainer: instruction_maintainer });
         return toolResult({});
       } catch (err) {
         return registryToolError(err);

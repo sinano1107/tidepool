@@ -38,6 +38,7 @@ const SAMPLE: Record<QuarantineKind, readonly [string, string] | readonly [null]
   harnessContainment: ["claude-code", "codex"],
   workerMcpReachability: ["claude-code", "codex"],
   workspaceContainment: ["claude-code/sandbox", "codex/sandbox"],
+  skillInjection: ['["deckhand","sandbox"]', '["deckhand","other"]'],
   containment: [null],
   failedTeardown: ["task-1", "task-2"],
   unclosedSession: ["7", "8"],

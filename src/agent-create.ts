@@ -50,6 +50,7 @@ export interface CreateAgentInput {
    *  WebUI's skill picker that fills this in is issue #54; the verb only has
    *  to carry the value through. */
   skills: string[];
+  injectSkills?: string[];
   systemPrompt: string;
   /** 指示の保守役の宣言(ADR 0448 決定3)。省略・false は保守役でない。 */
   instructionMaintainer?: boolean;
@@ -213,6 +214,7 @@ function sameEffectiveFields(
     sameProviderEntries(existing.provider, input.provider) &&
     existing.icon === input.icon &&
     sameSkills(existing.skills, input.skills) &&
+    sameSkills(existing.injectSkills ?? [], input.injectSkills ?? []) &&
     existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
@@ -415,6 +417,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
     skills: definition.skills,
   };
   if (definition.icon !== undefined) meta.icon = definition.icon;
+  if (definition.injectSkills?.length) meta.inject_skills = definition.injectSkills;
   if (definition.instructionMaintainer) meta.instruction_maintainer = true;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、
   // 保存できるのは trim 済みの正規形だけ — 書き込み側も同じ正規形に揃える
