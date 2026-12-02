@@ -1,5 +1,7 @@
 # 盤面が完了を材料として読む review は種別ごとの完了 verb で終わり、verb が運ぶのは記録が示せない判断だけで、判断1つが対象を名指す判断ログ1行になる
 
+**Status 追記: 決定6 の「work は handoff の全欄を必須」は廃止 —— handoff は完了報告・木の文脈・PR 本文の3つの記録に分かれ、盤面が強制するのは type を問わず完了報告だけになる。work の木の文脈で必須なのは workspace の宣言が必須とした欄で、既定は検証だけ([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定2・3、2026-12-02、issue #4141)。**
+
 **Status 追記: 決定6 の「人間 assignee の完了は免除」は、タスクブランチを持たない(`task_branch_created` の無い)人間担当の task に限られる —— タスクブランチを持つ人間担当の work の完了は、agent の work と同じ handoff の全欄を必須にする([ADR 0374](0374-a-human-assigned-work-has-a-task-branch-its-completion-door-takes-the-workbench-tip-in-and-fires-the-merge-back-and-a-human-root-always-lands-through-a-merge-question.md) 決定10、2026-11-15、issue #3178)。**
 
 **Status 追記: 決定2・決定5・追記3 の値 `no_findings` は `nothing_to_repair` に、`no_proposal` は `no_act` に改名(issue #2580)** —— 統合レビューは修理するものが無い判断で、RCA は行為(記憶・修理子)の無い所見の印である。
