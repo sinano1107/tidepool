@@ -84,6 +84,7 @@ const AUTHORITY_YAML = `guidance: |
 assignable_to:
   - "${AUTHORITY_WILDCARD}"
 merge: external
+outward_ceiling: read
 `;
 
 /** 既定の workspace の実在する checkout。launch が workspace の path を実体化するので(issue #1954)、
@@ -167,17 +168,20 @@ assignable_to:
   - shipwright
   - lookout
 merge: escalate
+outward_ceiling: read
 `,
   "authority/builder.yaml": `guidance: |
   Make narrow, reversible changes and explain the verification performed.
 assignable_to:
   - lookout
 merge: escalate
+outward_ceiling: read
 `,
   "authority/reviewer.yaml": `guidance: |
   Review independently and leave concrete, actionable findings.
 assignable_to: []
 merge: escalate
+outward_ceiling: read
 `,
   "workspaces.yaml": `harbor:
   path: /workspaces/harbor

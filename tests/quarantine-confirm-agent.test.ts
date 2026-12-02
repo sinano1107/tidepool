@@ -119,7 +119,7 @@ it("PR を開く時点で profile が読めず agent 名の quarantine が抱え
     workspace,
     resolveAuthority: (assignee) => {
       if (!repaired) throw new UnknownAgentError(assignee!);
-      return { name: "standard", guidance: "", merge: "escalate" };
+      return { name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" };
     },
     agentRegistered: () => repaired,
   });

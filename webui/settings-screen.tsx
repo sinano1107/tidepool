@@ -640,6 +640,15 @@ const MERGE_OPTIONS = [
   { value: 'external', label: 'external — the merge lives on GitHub, off the board' },
 ];
 
+// The outward ceiling (ADR 0450 決定4): required like the merge dial, so the same
+// "not chosen yet" lead and no default.
+const OUTWARD_CEILING_OPTIONS = [
+  { value: '', label: 'choose one — the ceiling is required' },
+  { value: 'read', label: 'read — only read outside the board' },
+  { value: 'external_write', label: 'external_write — also write to services outside the board' },
+  { value: 'workspace_or_host_write', label: 'workspace_or_host_write — also change a workspace or the host' },
+];
+
 // Order-sensitive content equality — the profile save payload's arrays compare
 // by contents, not reference (mirrors profile-create.ts's sameStringArray so
 // the edit card's dirty flag and the server's no-op detection agree).
@@ -779,7 +788,7 @@ function SkillListInput({ candidates, degraded, values, onChange }: {
 // The editable profile fields, shared by the edit card and the create
 // form so the two never drift (the profile analogue of the duplication the
 // agent card and its create form carry field-by-field).
-function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAssignableTo, merge, setMerge }: {
+function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAssignableTo, merge, setMerge, outwardCeiling, setOutwardCeiling }: {
   agentNames: string[];
   guidance: string;
   setGuidance: (guidance: string) => void;
@@ -787,6 +796,8 @@ function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAss
   setAssignableTo: (names: string[]) => void;
   merge: string;
   setMerge: (merge: string) => void;
+  outwardCeiling: string;
+  setOutwardCeiling: (outwardCeiling: string) => void;
 }) {
   const { Input, Select } = window.TidepoolDesignSystem_8a0ead;
   return (
@@ -801,6 +812,7 @@ function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAss
         wildcardHint="any agent"
         values={assignableTo} onChange={setAssignableTo} />
       <Select label="Merge authority" options={MERGE_OPTIONS} value={merge} onChange={(e) => setMerge(e.target.value)} />
+      <Select label="Outward ceiling" options={OUTWARD_CEILING_OPTIONS} value={outwardCeiling} onChange={(e) => setOutwardCeiling(e.target.value)} />
     </React.Fragment>
   );
 }
@@ -1034,6 +1046,7 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
   const [guidance, setGuidance] = React.useState(profile.guidance);
   const [assignableTo, setAssignableTo] = React.useState(profile.assignable_to ?? []);
   const [merge, setMerge] = React.useState(profile.merge ?? '');
+  const [outwardCeiling, setOutwardCeiling] = React.useState(profile.outward_ceiling);
   const { busy, save, dialog } = useProfileSave(say, async () => { edit.close(); await onChanged(); }, 'PATCH /api/profiles/:name 409');
 
   // Per-field, because the wire body carries exactly the changed fields
@@ -1043,6 +1056,7 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
     guidance: guidance !== profile.guidance,
     assignable_to: !sameStrings(assignableTo, profile.assignable_to ?? []),
     merge: (merge || '') !== (profile.merge ?? ''),
+    outward_ceiling: outwardCeiling !== profile.outward_ceiling,
   };
   const dirty = Object.values(changed).some(Boolean);
   useDirtySignal(edit, open, dirty);
@@ -1051,13 +1065,15 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
     setGuidance(profile.guidance);
     setAssignableTo(profile.assignable_to ?? []);
     setMerge(profile.merge ?? '');
+    setOutwardCeiling(profile.outward_ceiling);
   });
 
   const submit = () => {
-    const body: Partial<Record<'guidance' | 'merge', string> & Record<'assignable_to', string[]>> = {};
+    const body: Partial<Record<'guidance' | 'merge' | 'outward_ceiling', string> & Record<'assignable_to', string[]>> = {};
     if (changed.guidance) body.guidance = guidance;
     if (changed.assignable_to) body.assignable_to = assignableTo;
     if (changed.merge) body.merge = merge;
+    if (changed.outward_ceiling) body.outward_ceiling = outwardCeiling;
     save(async (confirm) => { await api(`/api/profiles/${encodeURIComponent(profile.name)}`, { ...body, ...confirm }, 'PATCH'); }, 'updated', profile.name);
   };
 
@@ -1073,6 +1089,7 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
             tags={profile.assignable_to ?? []} agentIcons={agentIcons} wildcardHint="any agent"
             unsetLabel="nobody — this authority can't be delegated" />
           <FieldRow label="merge authority" kind="mono" value={profile.merge} />
+          <FieldRow label="outward ceiling" kind="mono" value={profile.outward_ceiling} />
         </React.Fragment>
       )}
       {open && (
@@ -1081,8 +1098,9 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
             agentNames={agentNames}
             guidance={guidance} setGuidance={setGuidance}
             assignableTo={assignableTo} setAssignableTo={setAssignableTo}
-            merge={merge} setMerge={setMerge} />
-          <EditActions dirty={dirty} ok={!!merge} busy={busy} saveLabel="Save changes — commits to the registry"
+            merge={merge} setMerge={setMerge}
+            outwardCeiling={outwardCeiling} setOutwardCeiling={setOutwardCeiling} />
+          <EditActions dirty={dirty} ok={!!merge && !!outwardCeiling} busy={busy} saveLabel="Save changes — commits to the registry"
             onSave={submit} onCancel={() => edit.close()} />
         </React.Fragment>
       )}
@@ -2935,15 +2953,16 @@ function NewProfileForm({ agentNames, say, onCreated, edit }: {
   const [guidance, setGuidance] = React.useState('');
   const [assignableTo, setAssignableTo] = React.useState<string[]>([]);
   const [merge, setMerge] = React.useState('');
+  const [outwardCeiling, setOutwardCeiling] = React.useState('');
   const { busy, save, dialog } = useProfileSave(say, async () => { edit.close(); await onCreated(); }, 'POST /api/profiles 409');
   const dirty = !TidepoolRules.whyBlank(name) || !!guidance.trim() || assignableTo.length > 0
-    || !!merge;
+    || !!merge || !!outwardCeiling;
   useDirtySignal(edit, true, dirty);
 
   // 作成扉はプロフィールのフィールドすべてを常に載せる(ADR 0079 決定1 / ADR 0086 決定3)
   const submit = () => save(
     async (confirm) => {
-      await api('/api/profiles', { name: TidepoolRules.normalizeText(name), guidance, assignable_to: assignableTo, merge, ...confirm });
+      await api('/api/profiles', { name: TidepoolRules.normalizeText(name), guidance, assignable_to: assignableTo, merge, outward_ceiling: outwardCeiling, ...confirm });
     },
     'created', TidepoolRules.normalizeText(name),
   );
@@ -2957,8 +2976,9 @@ function NewProfileForm({ agentNames, say, onCreated, edit }: {
         agentNames={agentNames}
         guidance={guidance} setGuidance={setGuidance}
         assignableTo={assignableTo} setAssignableTo={setAssignableTo}
-        merge={merge} setMerge={setMerge} />
-      <EditActions ok={!nameReason && !!merge} busy={busy} saveLabel="Add authority profile — commits to the registry"
+        merge={merge} setMerge={setMerge}
+        outwardCeiling={outwardCeiling} setOutwardCeiling={setOutwardCeiling} />
+      <EditActions ok={!nameReason && !!merge && !!outwardCeiling} busy={busy} saveLabel="Add authority profile — commits to the registry"
         onSave={submit} onCancel={() => edit.close()} />
       {dialog}
     </Card>

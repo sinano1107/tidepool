@@ -16,6 +16,7 @@ import {
 import { type Clock, SystemClock } from "./clock.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
+import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
 import { appendEvent, type EventOrigin, getEvent, latestEventId, listEventsOfKinds, type TaskScopedPayload } from "./events.js";
@@ -85,6 +86,7 @@ import { type AuthorityProfile, type Harness, isUnresolvableAgentError, type Reg
 import { repairRepoAccess } from "./repo-access.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
+import { type EffectiveAuthority, taskEffectiveAuthority } from "./role.js";
 import { interviewTitle } from "./routing-review.js";
 import type { PollOutcome, TaskExecutionCandidates } from "./scheduler.js";
 import { isSettled } from "./task-status.js";
@@ -134,12 +136,12 @@ import {
   QuestionClosedError,
   type RegisterTaskInput,
   registerTask,
+  resolveTaskAgent,
   retireLandingDecisions,
   retryInterviewRoot,
   settleQuestionAsObserved,
   type Task,
   type TaskType,
-  taskAuthority,
   taskBranchLostInForce,
   tasksOwingReleaseOn,
   unsettledCancelScope,
@@ -1161,14 +1163,16 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   };
 }
 
-/** 回答の側が読む task の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。worker の側と同じ `taskAuthority` で、registry が解けない担当は
- *  回答の transaction の中で投げず、空の assignable_to(どの保守役も割り当てに承認が要る)として読む。 */
-function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): AuthorityProfile | undefined {
+/** 回答の側が読む task の効く authority(ADR 0448 決定4 ③の割り当て直せる保守役)。worker の側と同じ `taskEffectiveAuthority` を、worker の側と同じ
+ *  executor(空の assignee は既定 agent・Auditor・Interviewer)で引く。registry が解けない executor は回答の transaction の中で投げず、空の
+ *  assignable_to(どの保守役も割り当てに承認が要る)として読む。 */
+function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<EffectiveAuthority, "assignable_to"> {
+  const executor = resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME);
   try {
-    return taskAuthority(task, deps.resolveAuthority);
+    return taskEffectiveAuthority(task, executor, deps.resolveAuthority);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
-    return { name: "unresolved", guidance: "", assignable_to: [] };
+    return { assignable_to: [] };
   }
 }
 

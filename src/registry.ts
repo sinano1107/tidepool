@@ -101,8 +101,8 @@ export interface AgentDefinition {
  *  confused-deputy prevention: a decompose child assigned outside this list
  *  converts to an approval question rather than registering (ADR 0002).
  *  An agent placement in another workspace always requires approval (ADR 0384 決定3).
- *  Registry authors must specify assignable_to and merge (issue #41, ADR 0079 決定1).
- *  They are optional here for profiles built in code, including the reviewer floor below.
+ *  Registry authors must specify assignable_to, merge and outward_ceiling (issue #41, ADR 0079 決定1, ADR 0450 決定4).
+ *  Profiles built in code (the reviewer floor below) may omit assignable_to and merge, never outward_ceiling.
  *  `merge` (issue #11, three-valued since ADR 0079) declares **which surface
  *  the human's merge decision lives on**: `escalate` the board's question
  *  surface, `auto_if_ci_green` the profile's own authority (unattended once CI
@@ -113,21 +113,24 @@ export interface AuthorityProfile {
   guidance: string;
   assignable_to?: string[];
   merge?: MergeDial;
+  /** 外向きの上限(ADR 0450 決定4): 盤面の外へ及ぼしてよい tool の分類のどこまでか。code の profile も省略できない。 */
+  outward_ceiling: OutwardCeiling;
 }
 
 /** The reviewer profile (ADR 0013 / issue #15 layer 2): read-only is a
  *  property of the `review` (and `interview`) task type, not of whoever
- *  executes it, so this code constant overrides whatever authority profile the
- *  executing agent would otherwise carry — task type overriding profile
- *  (the repair types do the same with their own constants: their `## Authority` is
- *  their `REPAIR_NOTICES` line with no roster, ADR 0272 追記3 / ADR 0279 決定4). A code constant,
+ *  executes it. Its `guidance` and `assignable_to: []` are the review side's
+ *  role ceilings in role.ts, applied per field over the executor's own profile
+ *  (ADR 0450 決定5, restating ADR 0013's override), and it is the built-in
+ *  agents' own profile (agent.ts). The repair types carry their own role text:
+ *  their `## Authority` is their `REPAIR_NOTICES` line with no roster, ADR 0272 追記3 / ADR 0279 決定4. A code constant,
  *  not a registry entry, so the enforcement floor itself sits outside what
  *  Condensation's registry-edit loop could ever propose a diff against. `assignable_to: []` blocks every
  *  explicit assignee except the one structural exception decomposeTask
  *  carves out for a review's own repair children (the reviewed task's own
- *  assignee — ADR 0013). The same "task type overrides profile" line reaches
- *  both spawn layers: ADR 0056's system-prompt assembly imports this exact
- *  profile for `## Authority`, while the CLI harness's `reviewToolDenials`
+ *  assignee — ADR 0013). The same per-field role ceilings reach both the MCP
+ *  verbs and ADR 0056's `## Authority` through role.ts's `effectiveAuthority`
+ *  (ADR 0450 決定5), while the CLI harness's `reviewToolDenials`
  *  (claude-worker.ts) reads `task.type` directly because the deny needs to
  *  exist before spawn resolves an authority profile — same task-type-not-agent
  *  principle, adapter-side enforcement primitive (ADR 0005). */
@@ -137,7 +140,13 @@ export const REVIEWER_AUTHORITY_PROFILE: AuthorityProfile = {
     "You are reviewing read-only. Never fix directly — findings become repair tasks.\n" +
     "Assign a repair to the worker in your roster: they executed the task you are reviewing.",
   assignable_to: [],
+  // ADR 0450 決定5: 組み込み agent の profile でもあり、交わりの入力として最も狭い値を持つ
+  outward_ceiling: "read",
 };
+
+/** 外向きの上限の値を狭い順に(ADR 0450 決定4)—— schema と TS の union が同じここを引く。 */
+export const OUTWARD_CEILING_VALUES = ["read", "external_write", "workspace_or_host_write"] as const;
+export type OutwardCeiling = (typeof OUTWARD_CEILING_VALUES)[number];
 
 /** The merge dial's values, one source for both the schema below and every TS
  *  union that spells them (same shape as MERGE_QUESTION_OPTIONS in tasks.ts) —
@@ -847,6 +856,7 @@ export const authorityProfileSchema = z.strictObject({
   guidance: z.string(),
   assignable_to: z.array(z.string()),
   merge: z.enum(MERGE_DIAL_VALUES),
+  outward_ceiling: z.enum(OUTWARD_CEILING_VALUES),
 });
 
 /** No authority profile in the registry carries this name — thrown both when
@@ -892,6 +902,7 @@ function parseAuthorityFile(name: string, raw: string): AuthorityProfile {
     guidance: profile.guidance,
     assignable_to: profile.assignable_to,
     merge: profile.merge,
+    outward_ceiling: profile.outward_ceiling,
   };
 }
 

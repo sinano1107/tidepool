@@ -16,7 +16,7 @@ import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionColumns, questionKindOf } from "./question-kind.js";
-import { type AuthorityProfile, type MergeDial, REVIEWER_AUTHORITY_PROFILE, type RosterAgent } from "./registry.js";
+import type { MergeDial, RosterAgent } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
@@ -3757,18 +3757,6 @@ export function reviewedTaskExecutor(db: Db, task: Task, spawnedEventId?: number
 /** 実行の事実(ADR 0054): `before` より前の最新の task_completed、無ければ最新の task_picked_up。 */
 function executionEvent(db: Db, taskId: string, before?: number) {
   return latestEventOfTask(db, taskId, "task_completed", before) ?? latestEventOfTask(db, taskId, "task_picked_up", before);
-}
-
-/** The authority governing `task` (ADR 0013 / ADR 0012): a review or Interview root always runs under the fixed reviewer profile, whoever
- *  it is assigned to; otherwise `resolve` read fresh against the task's own assignee, else `fallback` (the board's single fixed profile).
- *  An assignee the registry no longer resolves throws `resolve`'s error —— each caller decides what that means. */
-export function taskAuthority(
-  task: Pick<Task, "type" | "assignee">,
-  resolve: ((assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined) | undefined,
-  fallback?: AuthorityProfile,
-): AuthorityProfile | undefined {
-  if (task.type === "review" || task.type === "interview") return REVIEWER_AUTHORITY_PROFILE;
-  return resolve?.(task.assignee, task.type) ?? fallback;
 }
 
 /** Whether assigning `name` from `task` would need a human approval question

@@ -126,6 +126,7 @@ describe("npm run init-registry", () => {
       assignable_to: ["*"],
 
       merge: "escalate",
+      outward_ceiling: "read",
     });
     expect(registry.workspaces).toEqual({ sandbox: {} });
 

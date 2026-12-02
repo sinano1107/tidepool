@@ -2,3 +2,4 @@ guidance: ""
 assignable_to:
   - "*"
 merge: escalate
+outward_ceiling: read

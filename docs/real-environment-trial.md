@@ -48,7 +48,7 @@ bash .agents/skills/deploy-pi/scripts/verify-deploy.sh
 
 実際に入れた3件(WebUI の settings から。この操作自体が S2 の書き込み経路の検証を兼ねる):
 
-1. **authority profile `auditor`** — `guidance` も `assignable_to` も `allowed_workspaces` も**全部空**。書こうとした内容はすべて別のところが既に運んでいた:
+1. **authority profile `auditor`** — `guidance` も `assignable_to` も `allowed_workspaces` も**全部空**。`outward_ceiling` は `read`(ADR 0450 決定4 で必須になった欄。最も狭い値)。書こうとした内容はすべて別のところが既に運んでいた:
 
    | 書きかけた内容 | 実際の運び手 |
    |---|---|

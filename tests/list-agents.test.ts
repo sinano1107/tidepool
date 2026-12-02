@@ -8,6 +8,7 @@ afterEach(() => t?.stop());
 
 const NAVIGATOR_AUTHORITY: AuthorityProfile = {
   name: "navigator-authority",
+  outward_ceiling: "read",
   guidance: "chart the course",
   assignable_to: ["navigator"],
 
@@ -52,6 +53,7 @@ it("list_agents は registry に定義の無い human も、direct/needs_approva
     listAgents: () => [],
     resolveAuthority: () => ({
       name: "human-only",
+      outward_ceiling: "read",
       guidance: "ask a human",
       assignable_to: ["human"],
 

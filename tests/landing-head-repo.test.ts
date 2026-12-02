@@ -271,7 +271,7 @@ it.each([
   ["the settings read times out", new Error("`gh api repos/x` timed out after 1000 ms"), "(`gh api repos/x` timed out after 1000 ms)", false],
 ] as const)("the board does not push to the head repo or open a PR when %s, and lands once they are off", async (_, answer, reason, namesSettingsPage) => {
   const { workspace } = await makeLandingWorkspace("fork-pr-credentials");
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }) });
   t.github.scriptForkPrCredentialSettings(answer instanceof Error ? answer : [...answer]);
   const task = await registerWork(t, "land only where fork PRs get no credentials");
   await t.clock.advance(HOUR);

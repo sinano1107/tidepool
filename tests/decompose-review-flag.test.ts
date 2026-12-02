@@ -272,7 +272,7 @@ it("review task の編集でも review_flag を付けられない", async () => 
 
 it("review_by の指名は assignable_to で検査され、承認後も指名と tier を保持する(ADR 0031)", async () => {
   t = await bootTidepool({
-    authority: { name: "limited", guidance: "", assignable_to: ["reef-crab"] },
+    authority: { name: "limited", guidance: "", assignable_to: ["reef-crab"], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);

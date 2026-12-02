@@ -118,6 +118,19 @@ Updating is your decision, never a side effect of starting the VM. When you want
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'
 ```
 
+Every authority profile now needs an `outward_ceiling`: how far outside the board its agents may
+act. The board cannot read a registry with a profile that lacks one, so add it before you start
+the board again. This line gives every profile without one the narrowest value, `read`, and
+pushes the change to the registry's `main`, which is what the board reads. It leaves a profile
+that already has the field as it is:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && set -e && tmp=$(mktemp -d) && git clone -q "$(git -C "$TIDEPOOL_HOME/registry" remote get-url origin)" "$tmp" && cd "$tmp" && for f in authority/*.yaml; do grep -q "^outward_ceiling:" "$f" || printf "\noutward_ceiling: read\n" >> "$f"; done && git add authority && { git diff --cached --quiet || git commit -qm "Add outward_ceiling to every authority profile"; } && git push -q origin HEAD:main && rm -rf "$tmp"'
+```
+
+You can raise a profile to `external_write` or `workspace_or_host_write` later in the WebUI's
+settings.
+
 Then run `limactl restart tidepool`. Each VM start installs the `claude` CLI version that
 `~/tidepool/claude-cli-version` names; on any other version the board stops picking up tasks for
 agents that run on `claude`. It also installs the `gh` version that `~/tidepool/gh-cli-version` names;

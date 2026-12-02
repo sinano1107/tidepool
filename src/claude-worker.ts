@@ -119,10 +119,9 @@ const REVIEW_BASH_WRITE_DENIALS = [
 /** read-only 保証を運ぶ type(review と修理子の type、`carriesReadOnly`)の harness deny(ADR 0013 追記 / issue #59 /
  *  ADR 0272 決定3 / ADR 0279 決定4): read-only は task type の性質であって実行エージェントの性質ではない
  *  (GLOSSARY.md の Review、ADR 0013)——ので、この関数は `task.type` だけを見る。
- *  従来の reviewer profile(registry.ts の REVIEWER_AUTHORITY_PROFILE)は MCP verb
- *  層(decompose/list_agents の assignable_to)の強制で、
- *  ここはその追記が狙う CLI ツール層の強制 — 両方とも「task type が profile を
- *  上書きする」という ADR 0013 の同じ原則の別レイヤーでの実装。issue #56 の
+ *  MCP verb 層(decompose/list_agents の assignable_to)の強制は role.ts の役の上限(ADR 0450 決定5)で、
+ *  ここはその追記が狙う CLI ツール層の強制 — 両方とも「read-only は task type の性質」という
+ *  ADR 0013 の同じ原則の別レイヤーでの実装。issue #56 の
  *  resolveSkillAllowlist と同じ「組み立ては純関数、配線は launch() 側」という
  *  分離だが、CLI 側の列挙が要らない(Edit/Write/NotebookEdit とパターンは
  *  task.type だけで決まる固定集合)ぶん同期・ping 不要。*/

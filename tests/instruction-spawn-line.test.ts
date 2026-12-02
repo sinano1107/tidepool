@@ -244,7 +244,7 @@ it("祖先のブランチの変更は③として止まり、兄弟は failure q
 it("③の rework は分解の判断ごと abandon して兄弟の question も倒し、親を計画に戻して割り当て直せる保守役を親の assignable_to の内外で注入する(ADR 0448 決定4 ③)", async () => {
   const { task: parent } = await boardWithInstructions("line-ancestor-rework", {
     agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView, { name: "wrasse", instructionMaintainer: true } as AgentView] },
-    resolveAuthority: () => ({ name: "standard", guidance: "", assignable_to: ["kelp"] }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", assignable_to: ["kelp"], outward_ceiling: "read" }),
   });
   await decompose(parent.id, [{ title: "ask about the tone" }, { title: "update the rules", assignee: "kelp" }, { title: "rewrite the guide" }]);
   const [asker, maintainer, writer] = await childrenOf(parent.id);

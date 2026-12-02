@@ -7,7 +7,7 @@ afterEach(() => t?.stop());
 
 it("decompose converts a child assigned outside assignable_to into an approval question instead of registering it", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"] },
+    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR); // parent picked up into the slot
@@ -46,7 +46,7 @@ it("decompose converts a child assigned outside assignable_to into an approval q
 
 it("a child assigned within assignable_to registers directly, with no approval question", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"] },
+    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
@@ -78,7 +78,7 @@ it("a child assigned within assignable_to registers directly, with no approval q
 
 it("assignable_to に明示 wildcard \"*\" があれば任意の assignee が無制限に振る舞う(issue #41)", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: [AUTHORITY_WILDCARD] },
+    authority: { name: "standard", guidance: "", assignable_to: [AUTHORITY_WILDCARD], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
@@ -110,7 +110,7 @@ it("assignable_to に明示 wildcard \"*\" があれば任意の assignee が無
 
 it("assignable_to が空リストなら、明示された assignee は何であれ承認 question に変換される(issue #41 AC3: 空リストは従来どおり)", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: [] },
+    authority: { name: "standard", guidance: "", assignable_to: [], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
@@ -161,7 +161,7 @@ async function decomposeOutOfBoundsAssignee(t: Tidepool, parentId: string) {
 
 it("approving an assignee-approval question registers the pending child with the requested assignee, without touching the parent's risk flag", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"] },
+    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
@@ -188,7 +188,7 @@ it("approving an assignee-approval question registers the pending child with the
 
 it("rejecting an assignee-approval question leaves the child unregistered", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"] },
+    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
