@@ -1,5 +1,7 @@
 # 事例(Exemplar)は記憶の第4種であり、表現の選択は condensation の仕事で、Behavior の読み出しは依拠した事例を返す
 
+**Status 追記: 決定3 の case 描画の「Episode の handoff / result」と anchor の field `handoff` / `result` は、木の文脈 / 完了報告に置き換わる —— 木の文脈は欄ごとの構造の記録になり、anchor をどの単位(記録全体か欄か)に結ぶかは実装の spec が決める([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1・4、2026-12-02、issue #4141)。**
+
 **Status 追記: 決定3 の case 描画に、出所の帰責が入力に読んだ人間の停止の行(理由つき)が加わる(ADR 0308 決定3)** —— 「帰責が入力に使った steering だけ」(#958)と同じ規則。
 
 2026-09-25 の grilling(issue #587 を錨に、context-vault `projects/tidepool/memory-and-growth.md` の設計懸念を審査)で決定。

@@ -1,5 +1,7 @@
 # 正準テキストは英語、翻訳は表示時の導出
 
+**Status 追記: handoff doc は完了報告・木の文脈・PR 本文の3つの記録に分かれた。「PR 本文は handoff の派生値なので地の文として英語側」は、PR 本文が盤面と agent の書く地の文である、と読み替える —— workspace の宣言で着地する根が書く場合も、盤面が完了報告と木の文脈から描画する場合も英語側([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1・6、2026-12-02、issue #4141)。**
+
 UI を日本語で読めるようにするにあたり、エージェントに日本語で直接出力させる案(system prompt での言語指示)を退け、記録される正準テキストは常に英語のまま、日本語化はすべて表示層の導出として実装すると決めた(2026-07-13 の grilling)。
 
 根拠: tidepool では「人間向けに見える出力」がほぼすべて後段でエージェントの入力になる — meta-review はログ全体を読み、Auditor の独立レビューは成果物と判断ログを読み、handoff doc は統合復帰セッションが消費し、question の選択肢は選ばれた回答としてエージェントのコンテキストに還流する。エージェント消費テキストは英語という既存の不変条件(`src/tasks.ts` 冒頭に明文化)を保つには、正準を日本語にする余地がそもそもない。また「保存値に焼き込まず表示の瞬間に解決する」という盤面の一貫した導出哲学(blocked / held / workspace 帰属と同型)にも一致する。
