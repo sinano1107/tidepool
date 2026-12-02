@@ -316,9 +316,9 @@ function createEntry(
  *  1 transaction。人間の書き込みの要素は未無効化の approved だけ —— candidate を新しい文言で置き換えるのは提案 question の修正値(ADR 0152 決定3)。
  *  種別の線は無効化の門が持つ。write は置き換えられるエントリ(出所を継ぐ書き込みが読む)を受け、新エントリの id を返す。
  *  supersedes は省略か1件以上 —— 空配列は書く前に拒否する(#1135)。
- *  AI の candidate の後継(`replace` が pending)は要素を無効化しない —— 無効化は後継の承認のとき(ADR 0449 決定7)で、それまでは届く範囲の
- *  読み手にだけ置き換えたように見える(readerSight)。修理子の置き換え(`now`)は candidate の後継でも要素をその場で無効化する。AI の
- *  要素は approved に限らない —— 異議された書き込みや畳む相手は AI の candidate でありうる。 */
+ *  AI の Knowledge の candidate の後継は要素を approved に限らない —— 異議された書き込みや畳む相手は AI の candidate でありうる。`pending`
+ *  は要素を無効化しない —— 無効化は後継の承認のとき(ADR 0449 決定7)で、それまでは届く範囲の読み手にだけ置き換えたように見える
+ *  (readerSight)。`now` は修理子の置き換えで、candidate の後継でも要素をその場で無効化する。 */
 function writeSuperseding(
   db: Db,
   declarations: Declarations,
@@ -327,20 +327,20 @@ function writeSuperseding(
   origin: EventOrigin,
   at: Date,
   write: (replaced: MemoryEntry[]) => number,
-  replace: "now" | "pending" = "now",
+  replace: "approved" | "now" | "pending" = "approved",
 ): { entry_id: number; event_id: number } {
   if (supersedes?.length === 0) throw new DomainError("supersedes needs at least one entry to replace; omit it to write without replacing");
   return db.transaction(() => {
     const since = memoryWatermark(db);
     const sight = declaredSight(declarations);
     const replaced = (supersedes ?? []).map((id) => {
-      const row = requireLive(db, id, undefined, author.activity === "human" ? "approved" : undefined);
+      const row = requireLive(db, id, undefined, replace === "approved" ? "approved" : undefined);
       requireSupersedable(sight, row);
       return row;
     });
     const id = write(replaced.map(rowToEntry));
     const successor = requireEntry(db, id);
-    if (supersedes && replace === "now") foldMemoryEntries(db, declarations, { replaces: supersedes, successor_id: id, author }, origin, at, successor.state === "candidate");
+    if (supersedes && replace !== "pending") foldMemoryEntries(db, declarations, { replaces: supersedes, successor_id: id, author }, origin, at, successor.state === "candidate");
     if (replace === "pending") for (const row of replaced) requireSuccessorKind(row, successor, "superseded");
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
@@ -524,7 +524,7 @@ export function recordKnowledge(
           undefined,
           writer,
         ),
-      pending ? "pending" : "now",
+      !candidate ? "approved" : pending ? "pending" : "now",
     ),
   );
 }
