@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine, fenced } from "../src/board-prose.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, resolveCodexExecutable } from "../src/codex-worker.js";
@@ -28,6 +29,7 @@ import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
+import type { WorkspaceConfig } from "../src/workspace.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import {
@@ -49,9 +51,11 @@ import {
   withHealthyUsage,
 } from "./fakes.js";
 import {
+  api,
   bootTidepool,
   callAsTask,
   checkoutOf,
+  commitWork,
   decomposeTaskViaWorker,
   examineeRootId,
   FULL_HANDOFF,
@@ -73,9 +77,13 @@ import {
   openTestInterviewRoom,
   POSED_HEAD,
   poseAccepted,
+  poseThroughAudit,
   quarantineQuestion,
+  questions,
   recordCheckoutAtWorkspace,
+  registerWork,
   routingJudgmentRepairTask,
+  runNow,
   seedZeroPaddedTree,
   sessionId,
   shimGit,
@@ -92,21 +100,16 @@ const CLI_VERSION = "codex-cli 0.147.0";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude settings (ADR 0360 決定2)", async (operation) => {
-  const workspace = await makeWorkspace("work");
-  await mkdir(join(workspace.path, ".claude"));
-  await writeFile(join(workspace.path, ".claude", "settings.json"), "{}\n");
-  await writeFile(join(workspace.path, ".claude", "settings.local.json"), "{}\n");
-  git(workspace.path, "add", "-f", ".claude");
-  git(workspace.path, "commit", "-m", "share both settings");
+async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false) {
   const registryDir = await makeRegistry({
     "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\n---\nCodex worker.",
-    "workspaces.yaml": `work:\n  path: ${JSON.stringify(workspace.path)}\n`,
+    "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`,
   });
   const proc = recordingSpawn();
-  const codexHome = await tempDir("codex-settings-home-");
+  const codexHome = await tempDir("codex-board-home-");
   t = await bootTidepool({
     workspace,
+    agentAdmin: { list: () => [{ name: "codex-agent", provider: "openai", instructionMaintainer } as AgentView] },
     openaiUsage: healthyOpenai,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     taskExecutionCandidates: (value) => executionSettingsFor(t.db, { provider: [{ name: "openai", advisor: false }] }, value),
@@ -123,6 +126,125 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
       boardCall: closedCodexSkillsCall(),
     }), deps.clock),
   });
+  return proc;
+}
+
+it("Codex の user turn と prompt 記録は盤面の文の後に workspace の AGENTS.md を運ぶ(ADR 0448 決定6)", async () => {
+  const workspace = await makeWorkspace("work");
+  const instructions = "Use the harbor terminology.\nKeep the Japanese examples (魚).\n";
+  commitWork(workspace.path, "AGENTS.md", instructions);
+  const proc = await bootCodexOn(workspace);
+  const work = await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const userTurn = proc.processes[0]!.stdin.read()?.toString();
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${work.id}/events`)).json;
+  const spawned = events.find((event: { kind: string }) => event.kind === "worker_spawned");
+  const recorded = new TranscriptStore(t.dir).readPrompt(work.id, spawned.id)!;
+  const section = `\n\n## Workspace instructions (AGENTS.md)\n\n${instructions}`;
+  expect(userTurn).toContain(`${section}\n\n--- Task ---\n\nFirst call get_current_task for task ${work.id}`);
+  expect(userTurn?.startsWith("Codex worker.")).toBe(true);
+  expect(recorded.workspaceInstructions).toBe(section);
+  expect(recorded.task).toContain("tidy the docs");
+  expect(recorded.task).not.toContain(instructions);
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("Codex は root の AGENTS.override.md があれば AGENTS.md に優先する(#4058)", async () => {
+  const workspace = await makeWorkspace("work");
+  commitWork(workspace.path, "AGENTS.md", "Public instructions.\n");
+  commitWork(workspace.path, "AGENTS.override.md", "Workspace override instructions.\n");
+  const proc = await bootCodexOn(workspace);
+  await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const userTurn = proc.processes[0]!.stdin.read()?.toString();
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.override.md)\n\nWorkspace override instructions.\n");
+  expect(userTurn).not.toContain("Public instructions.");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("Codex の指示の注入は AGENTS.override.md の checkout 外を指す symlink を辿らない(#4058)", async () => {
+  const workspace = await makeWorkspace("work");
+  const outside = join(await tempDir("outside-workspace-"), "instructions.txt");
+  await writeFile(outside, "Outside instructions.\n");
+  commitWork(workspace.path, "AGENTS.md", "Workspace instructions.\n");
+  await symlink(outside, join(workspace.path, "AGENTS.override.md"));
+  git(workspace.path, "add", "AGENTS.override.md");
+  git(workspace.path, "commit", "-m", "link to a file outside the project");
+  const proc = await bootCodexOn(workspace);
+  await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const userTurn = proc.processes[0]!.stdin.read()?.toString();
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nWorkspace instructions.\n");
+  expect(userTurn).not.toContain("Outside instructions.");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("Codex の review は置き換え後の AGENTS.md を user turn で受け取る(ADR 0448 決定5・6)", async () => {
+  const workspace = await makeWorkspace("work");
+  commitWork(workspace.path, "AGENTS.md", "Use the published style guide.\n");
+  const proc = await bootCodexOn(workspace, true);
+  const work = await registerWork(t, "update the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  commitWork(checkoutOf(t.db, work.id), "AGENTS.md", "Use the proposed style guide.\n");
+  expect((await callAsTask(t, work.id, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  proc.emitExitAt(0, 0, null);
+  const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
+  const review = tasks.find((value: Task) => value.parent_id === work.id && value.type === "review");
+  await runNow(t, review.id);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(2));
+
+  const userTurn = proc.processes[1]!.stdin.read()?.toString();
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nUse the published style guide.\n");
+  expect(userTurn).not.toContain("Use the proposed style guide.");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("Codex の受験者は再実行でも出題の head の AGENTS.md を受け取る(ADR 0448 決定6・8)", async () => {
+  const workspace = await makeWorkspace("work");
+  commitWork(workspace.path, "AGENTS.md", "Use the real workspace guide.\n");
+  const proc = await bootCodexOn(workspace);
+  const registered = await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "interview", title: "interview", hypothesis: "the target writes a parser", tier: "standard", interview_targets: [SOL],
+  });
+  expect(registered.status, JSON.stringify(registered.json)).toBe(201);
+  const root = registered.json;
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  commitWork(checkoutOf(t.db, root.id), "AGENTS.md", "Use the posed parser guide.\n");
+  let processIndex = 0;
+  const [examinee] = await poseThroughAudit(t, root.id, {
+    title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass",
+  }, async () => {
+    await vi.waitFor(() => expect(proc.calls).toHaveLength(processIndex + 1));
+    proc.emitExitAt(processIndex++, 0, null);
+  });
+  await runNow(t, examinee!);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(3));
+  expect(proc.processes[2]!.stdin.read()?.toString()).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
+
+  commitWork(checkoutOf(t.db, examinee!), "AGENTS.md", "Use the answer writer's parser guide.\n");
+  const escalated = await callAsTask(t, examinee!, "escalate", {
+    context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }],
+  });
+  expect(escalated.isError, JSON.stringify(escalated)).toBeFalsy();
+  proc.emitExitAt(2, 0, null);
+  const question = (await questions(t)).find((value) => value.parent_id === examinee);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["yaml"] })).status).toBe(200);
+  await runNow(t, examinee!);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(4));
+
+  const userTurn = proc.processes[3]!.stdin.read()?.toString();
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
+  expect(userTurn).not.toContain("Use the answer writer's parser guide.");
+  expect(userTurn).not.toContain("Use the real workspace guide.");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude settings (ADR 0360 決定2)", async (operation) => {
+  const workspace = await makeWorkspace("work");
+  await mkdir(join(workspace.path, ".claude"));
+  await writeFile(join(workspace.path, ".claude", "settings.json"), "{}\n");
+  await writeFile(join(workspace.path, ".claude", "settings.local.json"), "{}\n");
+  git(workspace.path, "add", "-f", ".claude");
+  git(workspace.path, "commit", "-m", "share both settings");
+  const proc = await bootCodexOn(workspace);
   const work = task(t.db, "change tracked Claude settings");
   await t.clock.advance(HOUR);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
@@ -211,7 +333,9 @@ function interviewRoot(db: ReturnType<typeof openDb>) {
 }
 function pinnedChild(db: ReturnType<typeof openDb>) {
   const probe = { title: "probe", probe: "run the probe", completion_criteria: "the probe's deliverable", rubric: "it runs" };
-  const child = poseAccepted(db, interviewRoot(db), probe, "auditor", new Date("2026-08-24T00:00:00.000Z"), "worker", POSED_HEAD)[0]!;
+  const root = interviewRoot(db);
+  const head = git(interviewRoomPath(db, root.id)!, "rev-parse", "HEAD");
+  const child = poseAccepted(db, root, probe, "auditor", new Date("2026-08-24T00:00:00.000Z"), "worker", head)[0]!;
   // 受験者は自分の checkout で走る(ADR 0276 決定1)—— pickup の代わりに開く
   openTestInterviewCheckout(db, child);
   return child;

@@ -47,10 +47,8 @@ Keep both changes until step 9's PR merges, then put the files back with
 
 ## 4. Re-read the Codex source
 
-Two premises are checked by machine only in part or not at all, so read them in the source of the
-new version: the `openai/codex` repository at the tag `rust-v<version>`, under `codex-rs/`. There is
-no local checkout of it; read it on GitHub. Write the result of each read into step 9's PR
-description.
+Use `codex-rs/` in the `openai/codex` repository at the `rust-v<version>` tag to check these premises.
+Read the source on GitHub and include each result in step 9's PR description.
 
 **Model metadata, at its worst values** (ADR 0255 決定3). The backend sets the metadata values at
 runtime and can change them in the middle of a session, so the pin fixes only which fields are
@@ -71,6 +69,14 @@ to the list fails the type of `CODEX_FEATURE_SNAPSHOT` only if its default is `t
 it shows up as `true` in step 3's snapshot. A name taken off the list fails nothing. Read the list
 at the new version, update `UNSETTABLE_FEATURES` in the VM checkout if its default-`true` names
 moved, and put the whole list as read, with what changed, in the PR.
+
+**Files read from the project layer** (ADR 0448 決定2・6). Compare the current and candidate tags
+for changes to the file types, names, directory scopes, and fallback names the project layer
+reads as instructions. Compare that list with Tidepool's instruction-file set in
+`src/instruction-files.ts`, its Codex skill enumeration, and the root files it supplies in the
+Codex user turn. If the new CLI reads a file type the board does not account for, update the
+instruction-file set or close that input before raising the pin. Record the comparison and any
+change in the PR. Run the AGENTS.md layer check in step 7 with the project-docs limit still at zero.
 
 ## 5. Start the board and see the containment preflight hold
 
@@ -180,7 +186,7 @@ The canary also prints a Claude Code row. That row belongs to the
 
 Write `codex-cli <version>` into `CODEX_APP_SERVER_VERSION` and the snapshot from step 3 into
 `FEATURE_STATES`, with any change to `UNSETTABLE_FEATURES` from step 4. In the PR description,
-put the two reads from step 4 and paste the tables from steps 7 and 8.
+include the source comparisons from step 4 and paste the tables from steps 7 and 8.
 
 ## Premises that depend on the pin
 
@@ -212,6 +218,7 @@ nothing checks is left to the board's fail-closed handling.
 | Codex takes a full-budget MCP response whole | ADR 0195 決定7 | Reader-cap canary (step 8) |
 | The models advertise exactly the board's effort vocabulary | ADR 0216 決定1 | Conformance row `effort vocabulary` (step 7) |
 | Only the global AGENTS.md layer is read, under `project_doc_max_bytes=0` | ADR 0148, #890 | Conformance row `AGENTS.md layer` (step 7) and the containment preflight (step 5) |
+| Project-layer instruction file types are covered by the board's checks | ADR 0448 決定2・6 | Compare the pinned and candidate sources (step 4) |
 | The ambient instruction entrances stay closed | ADR 0156 決定1 | The containment preflight (step 5) |
 | `agents.max_concurrent_threads_per_session` takes effect whatever the multi-agent version | ADR 0134 決定3 | The key parses (step 5); its effect is not checked |
 | `skills/list` returns every skill `exec` loads, and a path's `enabled=false` closes it | ADR 0259 決定2・3, #1972 | Conformance row `skill closure` (step 7) |
