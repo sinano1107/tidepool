@@ -13,6 +13,7 @@ import {
   type InstructionVersion,
   instructionFileChanges,
   type PassedApproval,
+  type ReviewInstructionPlan,
   untrustedInstructionEntries,
 } from "./instruction-files.js";
 import { exactProtectedBranchRef, taskIdOfBranch } from "./pickup-predicates.js";
@@ -272,10 +273,10 @@ function pickupInstructionTip(place: WorkspaceConfig, task: Task): JudgedTip {
 }
 
 /** ADR 0448 決定5: review には保守役の版も指示として渡さない。 */
-export function reviewInstructionVersions(db: Db, place: WorkspaceConfig, task: Task) {
-  const { base, tip, delta } = pickupInstructionTip(place, task);
+export function reviewInstructionVersions(db: Db, place: WorkspaceConfig, task: Task, checkoutTip: string, canReplace: (path: string) => boolean): ReviewInstructionPlan {
+  const { base, tip, delta } = judgedTip(place, exactProtectedBranchRef(place), checkoutTip);
   const versions: InstructionVersion[] = [];
-  let pending = delta;
+  let pending = delta.filter(({ path }) => canReplace(path));
   let replacementTree: string | undefined;
   const maintainers = new Set<string>();
   while (pending.length > 0) {

@@ -54,7 +54,9 @@ import {
   ListingUnreadableError,
   outOfSpace,
   ownWorktreeStatus,
+  ReviewWorktreeConflictError,
   readCheckoutRemote,
+  resolvedCommit,
   restoreReviewWorktree,
   type SparsePolicy,
   stagedGitlinkChanges,
@@ -65,6 +67,7 @@ import {
   withBoardGit,
   workerRepoGit,
   workerRepoGitUntil,
+  worktreePathsOverlap,
   writeTreeWithInstructionVersions,
 } from "./git.js";
 import type { GitHubClient, RepoSlug } from "./github.js";
@@ -3365,15 +3368,18 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
 }
 
 /** ADR 0448 決定5 / ADR 0401 決定1: 解放が戻せるよう、作業ツリーを触る前に同じ checkout の戻し方を記録する。 */
-export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: Task, now: Date): void {
-  const { tip, versions } = reviewInstructionVersions(db, named, task);
-  if (versions.length === 0) return;
+export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: Task, harness: Harness, now: Date): void {
   const { path: checkout } = taskRunPlaceForBoard(db, task, () => named);
+  const tip = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
+  // ADR 0360 決定1・3: Claude の settings の実体化と、隠せない形の判定は既存の guard に任せる。
+  const settings = harness === "claude-code" ? PROJECT_SETTINGS_PATHS : [];
+  const plan = reviewInstructionVersions(db, named, task, tip, (path) => !settings.some((setting) => worktreePathsOverlap(path, setting)));
+  if (plan.versions.length === 0) return;
   appendEvent(db, {
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
-    payload: { kind: "review_instruction_replacement", checkout, tip, versions },
+    payload: { kind: "review_instruction_replacement", checkout, ...plan },
   });
-  restoreReviewWorktree(checkout, named.path, tip, versions, false);
+  restoreReviewWorktree(checkout, named.path, plan, { kind: "apply" });
 }
 
 type PickupPreparation = PickupPrep & {
@@ -4854,7 +4860,13 @@ function bringTaskCheckout(
         // ADR 0448 決定5: 盤面の置き換えを、失敗・再起動の解放でも WIP として運ばない。
         if (task.type === "review") {
           const replacement = latestEventOfTask(db, task.id, "review_instruction_replacement")?.payload;
-          if (replacement?.checkout === checkout) restoreReviewWorktree(checkout, namedPlace.path, replacement.tip, replacement.versions, true);
+          if (replacement?.checkout === checkout) {
+            // ADR 0367 決定1 / ADR 0412 決定1: undo の作業ツリーの段も、名前の場所でなく検証済みの写しを借りる。
+            if (!resolvedCommit({ path: verified }, replacement.tip, workerRepoGit)) {
+              throw new ReviewWorktreeConflictError(`the board kept the review checkout at ${checkout} because its recorded instruction replacement was based on ${replacement.tip}, which is missing from the review's history`);
+            }
+            restoreReviewWorktree(checkout, verified, replacement, { kind: "undo", workerTip: tip });
+          }
         }
         // ADR 0412 決定2・3: 種は worker の tip、ref は WIP の親。ref が先にあれば、外す path は ref から導き、その entry は ref の値
         const ahead = evacuationBaseRef !== "" && evacuationBaseRef !== tip && isAncestor(namedPlace, tip, evacuationBaseRef);
@@ -4873,8 +4885,8 @@ function bringTaskCheckout(
       });
     }
   } catch (err) {
-    // ADR 0417 決定4: 決着済みでも観測にして消さない —— checkout は読める唯一の写し。question は `failTaskOnRelease` が決着済みには立てない
-    if (err instanceof OtherTaskCommitsError) {
+    // ADR 0417 決定4 / ADR 0448 決定5: 決着済みでも checkout に後から書いた成果があれば唯一の写しを消さない。
+    if (err instanceof OtherTaskCommitsError || err instanceof ReviewWorktreeConflictError) {
       failTaskOnRelease(db, task, checkout, err, now);
       return false;
     }

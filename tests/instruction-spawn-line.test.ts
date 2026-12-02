@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -11,13 +12,16 @@ import {
   callAsTask,
   checkoutOf,
   claudeSpawnOf,
+  commit,
   commitWork,
   completeIntegrationReviewViaMcp,
   FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
+  loggedEntry,
   makeWorkspace,
+  object,
   questions,
   queueWork,
   registerWork,
@@ -25,6 +29,7 @@ import {
   sessionId,
   type Tidepool,
 } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
 
 // spawn の線(ADR 0448 決定1・4): pickup が checkout を作った後、worker を起動する前に、指示の file が信頼できる書き手の版かを判じる。
 // ②(task のブランチの変更)と③(祖先のブランチの変更)の承認 question とその答えを server 境界で述べる。
@@ -356,6 +361,8 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   commitWork(ws.path, "CLAUDE.md", "Use the short style guide.\n");
   commitWork(ws.path, "CLAUDE.local.md", "Keep the examples short.\n");
   commitWork(ws.path, "AGENTS.override.md", "Use the published examples.\n");
+  mkdirSync(join(ws.path, "guide"));
+  commitWork(ws.path, "guide/AGENTS.md", "Use the guide templates.\n");
   const booted = await bootClaudeOn(ws, { agentAdmin: { list: () => [{ name: "deckhand", instructionMaintainer: true } as AgentView] } });
   t = booted.t;
   const parent = queueWork(t, "update the guide", ws.name);
@@ -365,6 +372,7 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   commitWork(checkout, "CLAUDE.md", "Use the extended style guide.\n");
   commitWork(checkout, "AGENTS.md", "Use the extended examples.\n");
   git(checkout, "rm", "CLAUDE.local.md", "AGENTS.override.md");
+  git(checkout, "mv", "-f", "guide/AGENTS.md", "guide/agents.md");
   mkdirSync(join(checkout, "CLAUDE.local.md"));
   commitWork(checkout, "CLAUDE.local.md/appendix.txt", "The table of contents.\n");
   const tip = git(checkout, "rev-parse", "HEAD");
@@ -378,12 +386,13 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   const { args, cwd: reviewCheckout } = claudeSpawnOf(booted.proc, reviewId)!;
   const system = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
   expect(system.split("\n").filter((line) => line.includes("The board replaced the instruction files"))).toEqual([
-    'The board replaced the instruction files "AGENTS.md", "AGENTS.override.md", "CLAUDE.local.md", "CLAUDE.md" with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.',
+    'The board replaced the instruction files "AGENTS.md", "AGENTS.override.md", "CLAUDE.local.md", "CLAUDE.md", "guide/AGENTS.md", "guide/agents.md" with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.',
   ]);
   expect(args[args.indexOf("--setting-sources") + 1]).toBe("project");
   expect(existsSync(join(reviewCheckout, "AGENTS.md"))).toBe(false);
   expect(readFileSync(join(reviewCheckout, "AGENTS.override.md"), "utf8")).toBe("Use the published examples.\n");
   expect(readFileSync(join(reviewCheckout, "CLAUDE.local.md"), "utf8")).toBe("Keep the examples short.\n");
+  expect(readdirSync(join(reviewCheckout, "guide"))).toEqual(["AGENTS.md"]);
   expect(git(reviewCheckout, "diff", "--cached", "--name-only")).toBe("");
   expect(git(ws.path, "rev-parse", `task/${reviewId}`)).toBe(tip);
 
@@ -400,6 +409,7 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
   expect(git(ws.path, "rev-parse", `task/${reviewId}`)).toBe(tip);
   expect(git(ws.path, "diff", "--cached", "--name-only")).toBe("");
+  expect((await eventsOf(reviewId)).map(({ kind }) => kind)).not.toContain("task_checkout_written_after_completion");
 });
 
 it("置き換えが0件の人間登録 review の spawn には、置き換えの文が無い(ADR 0448 決定5)", async () => {
@@ -419,6 +429,106 @@ it("置き換えが0件の人間登録 review の spawn には、置き換えの
   const system = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
   expect(system).not.toContain("The board replaced the instruction files");
   expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe("Use the published style guide.\n");
+});
+
+it("RCA は置き換えた指示の file の1文を受け取り、削除済みの Claude settings は実体化しない(ADR 0448 決定5 / ADR 0360 決定1)", async () => {
+  const ws = { ...(await makeWorkspace("rca-instructions")), instruction_paths: [".claude/settings.json", ".claude/settings.local.json"] };
+  commitWork(ws.path, "CLAUDE.md", "Use the published guide.\n");
+  mkdirSync(join(ws.path, ".claude"));
+  commitWork(ws.path, ".claude/settings.json", "{}\n");
+  writeFileSync(join(ws.path, ".claude/settings.local.json"), "{}\n");
+  git(ws.path, "add", "-f", ".claude/settings.local.json");
+  git(ws.path, "commit", "-m", "record the local settings fixture");
+  const booted = await bootClaudeOn(ws);
+  t = booted.t;
+  const parent = queueWork(t, "update the guide", ws.name);
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, parent.id)).toBeDefined());
+  const checkout = checkoutOf(t.db, parent.id);
+  const entry = await loggedEntry(t, parent.id, "use longer examples");
+  // Simulate a recorded task tip from before completion enforced the settings gate.
+  git(checkout, "rm", "--sparse", "-f", ".claude/settings.json", ".claude/settings.local.json");
+  commitWork(checkout, "CLAUDE.md", "Use longer examples.\n");
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
+  expect((await callAsTask(t, parent.id, "escalate", { context: "choose a guide", questions: [{ title: "which guide?", options: ["short", "long"], recommendation: "short" }] })).isError).toBeFalsy();
+  booted.proc.emitExit(0, null);
+  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
+  expect((await answer((await stopOf(parent.id)).id, ["short"])).status).toBe(200);
+  await api(t.baseUrl, "POST", "/api/triage/start");
+  await object(t, entry.id, "keep the examples short");
+  const { res, auditor } = await commit(t, parent.id, parent.title);
+  expect(res.status).toBe(200);
+  expect(auditor).toBeDefined();
+  await runNow(t, auditor.id);
+  await api(t.baseUrl, "POST", "/api/pause", { paused: false });
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, auditor.id)).toBeDefined());
+
+  const { args, cwd } = claudeSpawnOf(booted.proc, auditor.id)!;
+  const system = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
+  expect(system.split("\n").find((line) => line.includes("The board replaced the instruction files"))).toBe(
+    'The board replaced the instruction files "CLAUDE.md" with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.',
+  );
+  expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe("Use the published guide.\n");
+  expect(existsSync(join(cwd, ".claude/settings.json"))).toBe(false);
+  expect(existsSync(join(cwd, ".claude/settings.local.json"))).toBe(false);
+});
+
+async function startedReviewWithReplacement(name: string) {
+  const { ws, task: root, checkout } = await boardWithInstructions(name, { agentAdmin: KELP }, "kelp");
+  commitWork(checkout, "CLAUDE.md", "Use the long guide.\n");
+  const tip = git(checkout, "rev-parse", "HEAD");
+  expect((await callAsTask(t, root.id, "complete_task", { handoff: fullHandoff })).isError).toBeFalsy();
+  const [review] = await childrenOf(root.id);
+  await runNow(t, review.id);
+  return { ws, review, tip, reviewCheckout: checkoutOf(t.db, review.id) };
+}
+
+it("review の解放で置き換え先に書かれた成果と checkout を残し、盤面の版を退避しない(ADR 0448 決定5 / ADR 0084)", async () => {
+  const { ws, review, tip, reviewCheckout } = await startedReviewWithReplacement("review-replacement-conflict");
+  writeFileSync(join(reviewCheckout, "CLAUDE.md"), "The review findings.\n");
+  writeFileSync(join(reviewCheckout, "findings.txt"), "The detailed review findings.\n");
+
+  expect((await completeIntegrationReviewViaMcp(t, review.id)).isError).toBeFalsy();
+
+  await vi.waitFor(async () => expect((await eventsOf(review.id)).map(({ kind }) => kind)).toContain("task_checkout_release_failed"));
+  expect(readFileSync(join(reviewCheckout, "CLAUDE.md"), "utf8")).toBe("The review findings.\n");
+  expect(readFileSync(join(reviewCheckout, "findings.txt"), "utf8")).toBe("The detailed review findings.\n");
+  expect(git(ws.path, "rev-parse", `task/${review.id}`)).toBe(tip);
+});
+
+it("review の解放は置き換え以外の成果だけを退避する(ADR 0448 決定5 / ADR 0084)", async () => {
+  const { ws, review, tip, reviewCheckout } = await startedReviewWithReplacement("review-unrelated-output");
+  writeFileSync(join(reviewCheckout, "findings.txt"), "The detailed review findings.\n");
+
+  expect((await completeIntegrationReviewViaMcp(t, review.id)).isError).toBeFalsy();
+
+  await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
+  expect(git(ws.path, "diff", "--name-only", tip, `task/${review.id}`)).toBe("findings.txt");
+  expect(showAt(ws, `task/${review.id}`, "findings.txt")).toBe("The detailed review findings.");
+});
+
+it("完了した review の置き換えを戻す段で checkout が読めなければ、workspace を止めずに観測を残して解放する(ADR 0367 決定1・3)", async () => {
+  const { review, reviewCheckout } = await startedReviewWithReplacement("review-undo-unreadable");
+  const bin = await tempDir("review-undo-git-");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  writeFileSync(join(bin, "git"), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (process.env.GIT_WORK_TREE === ${JSON.stringify(reviewCheckout)} && args.includes("--refresh")) {
+  process.stderr.write("fixture could not read the review worktree\\n");
+  process.exit(1);
+}
+process.exit(require("node:child_process").spawnSync(${JSON.stringify(realGit)}, args, { stdio: "inherit" }).status ?? 1);
+`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+
+  expect((await completeIntegrationReviewViaMcp(t, review.id)).isError).toBeFalsy();
+
+  await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
+  expect((await eventsOf(review.id)).map(({ payload }) => payload)).toContainEqual(expect.objectContaining({
+    kind: "task_checkout_written_after_completion", observation: "unreadable", reason: expect.stringContaining("fixture could not read the review worktree"),
+  }));
+  expect((await questions(t)).map((q: any) => q.question_quarantine_kind)).not.toContain("workspace");
 });
 
 it("approve は同じ workspace の別の木で同じ (path, blob) に当たった②の止まりも通す —— 完了させずに queue へ戻す(ADR 0448 決定4)", async () => {

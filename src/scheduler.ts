@@ -733,7 +733,7 @@ export function startScheduler(deps: {
         // ADR 0448 決定1・5・8: 両 Harness の起動前に、review は置き換え、他は spawn の線。面接室の木はそのまま読む。
         if (!inInterviewRoomTree(db, picked)) {
           if (picked.type === "review") {
-            prepareReviewInstructions(db, place, picked, clock.now());
+            prepareReviewInstructions(db, place, picked, canonicalHarness(setting.provider), clock.now());
           } else {
             const judged = judgeSpawnLine(db, place, picked, agent, () => maintainerNames(listAgents?.() ?? []));
             if (judged.untrusted.length > 0) {

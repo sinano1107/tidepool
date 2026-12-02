@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { InstructionVersion } from "./instruction-files.js";
+import type { InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
 /** The board's own git identity: the author on the tree rule's WIP commits
@@ -234,21 +234,70 @@ export function writeTreeWithInstructionVersions(view: View, tip: string, versio
   return view(["write-tree"]).trim();
 }
 
-/** ADR 0448 決定5: restore into the worktree from a board-owned index and objects. On release the same restore also works after a partial write. */
-export function restoreReviewWorktree(cwd: string, objectsFrom: string, tip: string, versions: readonly InstructionVersion[], undo: boolean): void {
+/** One worktree path can physically cover another, including on a case-insensitive volume. */
+export function worktreePathsOverlap(left: string, right: string): boolean {
+  const a = left.normalize().toLowerCase();
+  const b = right.normalize().toLowerCase();
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+export class ReviewWorktreeConflictError extends Error {}
+
+/** ADR 0448 決定5: swap worktree entries using a board-owned index, leaving later writes in place. */
+export function restoreReviewWorktree(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan, change: { kind: "apply" } | { kind: "undo"; workerTip: string }): void {
   withWorkerTreeGit(cwd, (view) => {
     const replacement = writeTreeWithInstructionVersions(view, tip, versions);
-    const changed = new Set(view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", tip, replacement]).split("\0").filter(Boolean));
-    // A file that replaced a directory covers its former descendants in the restore pathspec.
-    const paths = [...changed].filter((path) => {
-      for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) {
-        if (changed.has(path.slice(0, slash))) return false;
+    const [from, to] = change.kind === "apply" ? [tip, replacement] : [replacement, tip];
+    const treePaths = (a: string, b: string, filter: string) =>
+      view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", `--diff-filter=${filter}`, a, b]).split("\0").filter(Boolean);
+    let removed = treePaths(from, to, "D");
+    let written = treePaths(from, to, "d");
+    const paths = [...removed, ...written];
+    if (paths.length === 0) return;
+    const nullTree = removed.length > 0 ? view(["mktree"], undefined, "").trim() : undefined;
+    if (change.kind === "undo") {
+      const staged = change.workerTip === tip ? [] : treePaths(tip, change.workerTip, "ADMT");
+      const changedFrom = reviewWorktreeChanges(view, cwd, from);
+      const needsChecking = new Set(paths.filter((path) => changedFrom.some((changed) => worktreePathsOverlap(path, changed))));
+      const changedTo = needsChecking.size === 0 ? [] : reviewWorktreeChanges(view, cwd, to);
+      const conflicts = paths.filter((path) => staged.some((changed) => worktreePathsOverlap(path, changed)) ||
+        needsChecking.has(path) && changedTo.some((changed) => worktreePathsOverlap(path, changed)));
+      if (conflicts.length > 0) {
+        const names = conflicts.map(displayWorktreePath).join(", ");
+        throw new ReviewWorktreeConflictError(`the board kept the review checkout at ${cwd} because it could not safely undo the instruction replacements at ${names}`);
       }
-      return true;
-    });
-    if (!undo) view(["read-tree", tip]);
-    if (paths.length > 0) view(["--literal-pathspecs", "restore", `--source=${undo ? tip : replacement}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], undefined, `${paths.join("\0")}\0`);
+      removed = removed.filter((path) => !needsChecking.has(path));
+      written = written.filter((path) => !needsChecking.has(path));
+    }
+    // Remove the outgoing spelling before writing its replacement on a case-insensitive checkout.
+    if (removed.length > 0) {
+      view(["read-tree", from]);
+      reviewWorktreeStep(cwd, () => view(["--literal-pathspecs", "restore", `--source=${nullTree}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], undefined, `${removed.join("\0")}\0`));
+    }
+    if (written.length > 0) {
+      view(["read-tree", to]);
+      reviewWorktreeStep(cwd, () => view(["checkout-index", "--force", "-z", "--stdin"], undefined, `${written.join("\0")}\0`));
+    }
   }, objectsFrom);
+}
+
+function reviewWorktreeChanges(view: View, cwd: string, tree: string): string[] {
+  view(["read-tree", tree]);
+  return reviewWorktreeStep(cwd, () => {
+    view(["-c", "core.ignoreCase=false", "update-index", "-q", "--refresh"]);
+    return view(["-c", "core.ignoreCase=false", "ls-files", "--modified", "--others", "--directory", "--no-empty-directory", "-z"]).split("\0").filter(Boolean).map((path) => path.replace(/\/$/, ""));
+  });
+}
+
+/** ADR 0367 決定1・3: compare and write the worktree on the worker side of the release boundary. */
+function reviewWorktreeStep<T>(cwd: string, use: () => T): T {
+  try {
+    return use();
+  } catch (cause) {
+    if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
+    if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutHostError) throw cause;
+    throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
 }
 
 export type WorktreeChange = { path: string; status: string };
