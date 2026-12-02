@@ -43,7 +43,7 @@ import {
   claudeWorkspaceContainment,
   type HarnessContainmentCheck,
 } from "./harness-containment.js";
-import { type InstructionStop, reassignableMaintainersText } from "./instruction-files.js";
+import { INSTRUCTION_STOP_POLICY, type InstructionStop, reassignableMaintainersText } from "./instruction-files.js";
 import {
   agentOf,
   instructionReassignText,
@@ -81,7 +81,7 @@ import {
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { placeHasRepository } from "./recorded-place.js";
-import type { AuthorityProfile, Harness, RegistryAvailabilityCheck } from "./registry.js";
+import { type AuthorityProfile, type Harness, isUnresolvableAgentError, type RegistryAvailabilityCheck } from "./registry.js";
 import { repairRepoAccess } from "./repo-access.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -139,6 +139,7 @@ import {
   settleQuestionAsObserved,
   type Task,
   type TaskType,
+  taskAuthority,
   taskBranchLostInForce,
   tasksOwingReleaseOn,
   unsettledCancelScope,
@@ -1160,6 +1161,17 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   };
 }
 
+/** 回答の側が読む task の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。worker の側と同じ `taskAuthority` で、registry が解けない担当は
+ *  回答の transaction の中で投げず、空の assignable_to(どの保守役も割り当てに承認が要る)として読む。 */
+function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): AuthorityProfile | undefined {
+  try {
+    return taskAuthority(task, deps.resolveAuthority);
+  } catch (err) {
+    if (!isUnresolvableAgentError(err)) throw err;
+    return { name: "unresolved", guidance: "", assignable_to: [] };
+  }
+}
+
 /** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した handoff で完了させ、commit の後に撃つ merge back を返す。 */
 function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, workbenchBase: string, now: () => Date): () => void {
   finishTask(db, getTask(db, stop.task_id)!, stop.handoff, BOARD_ACTOR_ID, now(), "board");
@@ -1167,13 +1179,13 @@ function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop
 }
 
 /** ADR 0448 決定4: approve が同じ workspace の同じ (path, version) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
- *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、止めた完了を通す。question ごとに1つの transaction。 */
+ *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、①なら止めた完了を通す。②③は閉じるだけで、task は次の
+ *  pickup で spawn する。question ごとに1つの transaction。 */
 function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approving: string, workbenchBase: string, now: () => Date): void {
   for (const question of settledInstructionStops(db, named.name)) {
     const stop: InstructionStop = question.question_instruction_stop!;
-    // ②③は何も完了させない —— question が閉じれば task は次の pickup で spawn する
     const mergeBack = db.transaction(() =>
-      settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "approved", question_id: approving }, now()) && stop.gate === "completion"
+      settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "approved", question_id: approving }, now()) && INSTRUCTION_STOP_POLICY[stop.raised_at].completes
         ? finishStoppedTask(db, named, stop, workbenchBase, now)
         : undefined,
     )();
@@ -1181,14 +1193,14 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
   }
 }
 
-/** ADR 0448 決定4: 答えの時点でタスクブランチが question の tip から動いていれば、問うた内容ではないので答えを適用しない —— 今の tip で判定し直し、
+/** ADR 0448 決定4: 答えの時点でタスクブランチが question の tip から動いていれば、問うた内容ではないので答えを適用しない。①は今の tip で判定し直し、
  *  信頼できない entry が残れば question を立て直す。残らなければ完了させない —— 動いた tip は完了の門の残り(隠せない settings・人間しか
- *  書けない path・gitlink)を通っていないので、question を閉じて task を queue へ戻し、次の session の完了の門に掛ける。どちらも今の question を
- *  盤面が閉じてから拒む。 */
+ *  書けない path・gitlink)を通っていないので、question を閉じて task を queue へ戻し、次の session の完了の門に掛ける。②③は立て直さず、
+ *  question を閉じて queue へ戻す —— 次の pickup の線が今の tip で判じ直す。どれも今の question を盤面が閉じてから拒む。 */
 function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, named: WorkspaceConfig, stop: InstructionStop, tip: string, maintainers: ReadonlySet<string>, now: () => Date): never {
   const { db } = deps;
-  // ②③: 線は pickup のたびに掛かる —— question を閉じて queue へ戻せば、次の pickup が今の tip で判じ直す
-  if (stop.gate !== "completion") {
+  // ADR 0448 決定1: 線は pickup のたびに掛かる —— ②③は question を閉じて queue へ戻せば、次の pickup が今の tip で判じ直す
+  if (!INSTRUCTION_STOP_POLICY[stop.raised_at].completes) {
     settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: null }, now());
     deps.pollNow();
     throw new DomainError(`the task branch moved to ${tip} after this question was asked, so this answer was not applied and the board returned the task to the queue; its next pickup checks its instruction files again.`);
@@ -1196,7 +1208,7 @@ function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, nam
   const stopped = getTask(db, stop.task_id)!;
   const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, taskForkSource(db, named, stopped, now), tip), () => maintainers);
   const replacement = db.transaction(() => {
-    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion", stop.handoff, now()) : undefined;
+    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion_gate", stop.handoff, now()) : undefined;
     settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: raised?.id ?? null }, now());
     return raised;
   })();
@@ -2077,18 +2089,21 @@ export async function submitAnswer(
         }
         const tip = taskBranchTip(named, stop.task_id);
         if (tip !== stop.tip) reraiseMovedInstructionStop(deps, task, named, stop, tip, maintainers, now);
-        // ③の rework は戻さない —— 分解の判断ごとの abandon は回答(failure question と同じ cancel option)が倒し、親に割り当て直せる保守役を渡す
-        const parent = stop.gate === "spawn_ancestor" && stopped.parent_id !== null ? getTask(deps.db, stopped.parent_id)! : undefined;
-        if (answers[0] !== "approve" && stop.gate !== "spawn_ancestor") {
-          const reverted = lastTrustedVersions(deps.db, named, stop, agentOf(deps.db, stopped), maintainers);
+        const policy = INSTRUCTION_STOP_POLICY[stop.raised_at];
+        // ③の rework は戻さない —— 分解の判断ごとの abandon は回答(failure question と同じ cancel option)が倒し、親に割り当て直せる保守役を渡す。
+        // 親の決裁権は transaction の前に読む —— registry が解けない担当は、割り当てに承認が要る側(空の assignable_to)として並べる
+        const parent = policy.reworkAbandons && stopped.parent_id !== null ? getTask(deps.db, stopped.parent_id)! : undefined;
+        const parentAuthority = parent && answers[0] === "rework" ? answerSideAuthority(deps, parent) : undefined;
+        if (answers[0] !== "approve" && !policy.reworkAbandons) {
+          const reverted = lastTrustedVersions(deps.db, named, stop);
           const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`);
-          // 外への書き込みの記録 —— 回答が commit されなくても真で、戻す commit の書き手を盤面と引く記録になる
+          // ADR 0405 決定3(a): 外への書き込みの記録 —— 回答が commit されなくても真で、戻す commit の書き手を盤面と引く記録になる
           if (commit) appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_reverted", commit, paths: reverted.map(({ path }) => path), question_id: task.id }, at: now() });
         }
         withAnswer = (questionId) => {
           if (answers[0] === "approve") recordInstructionTrust(deps.db, named.name, stop.entries, "approved", questionId, now());
           if (answers[0] !== "rework") return;
-          const reassign = parent && reassignableMaintainersText([...maintainers], (name) => assigneeNeedsApproval(deps.db, parent, name, deps.resolveAuthority?.(parent.assignee, parent.type)));
+          const reassign = parent && reassignableMaintainersText([...maintainers], (name) => assigneeNeedsApproval(deps.db, parent, name, parentAuthority));
           appendEvent(deps.db, {
             taskId: parent?.id ?? stop.task_id,
             actorId: BOARD_ACTOR_ID,
@@ -2099,7 +2114,7 @@ export async function submitAnswer(
         };
         let mergeBack: () => void = () => {};
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
-        if (stop.gate === "completion" && answers[0] !== "rework") {
+        if (policy.completes && answers[0] !== "rework") {
           afterAnswer = () => {
             mergeBack = finishStoppedTask(deps.db, named, stop, workbenchBase, now);
           };

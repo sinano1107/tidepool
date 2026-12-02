@@ -245,28 +245,6 @@ it("書き手は git の author 欄でなく盤面の記録から引く —— �
   expect((await taskOf(task.id)).status).toBe("blocked");
 });
 
-it("保守役の完了は門を通り、その entry は保守役でない親の門も通す(ADR 0448 決定3)", async () => {
-  const ws = await makeWorkspace("instruction-maintainer");
-  commitWork(ws.path, "CLAUDE.md", "Follow the house rules.\n");
-  t = await bootTidepool({ workspace: ws, agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] } });
-  const parent = await registerWork(t, "split the docs work");
-  await t.clock.advance(HOUR);
-  await callAsTask(t, parent.id, "decompose", {
-    reason: "the rules need a maintainer",
-    children: [{ title: "update the rules", purpose: "update them", completion_criteria: "updated", assignee: "kelp" }],
-  });
-  await t.clock.advance(HOUR);
-  const child = t.worker.started.at(-1)!;
-  commitWork(checkoutOf(t.db, child.id), "CLAUDE.md", "The maintainer's rules.\n");
-
-  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
-  expect((await taskOf(child.id)).status).toBe("done");
-  await t.clock.advance(HOUR);
-  await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff });
-
-  expect((await taskOf(parent.id)).status).toBe("done");
-});
-
 it("instruction_paths はその workspace だけに効く(ADR 0448 決定2)", async () => {
   const declared = { ...(await makeWorkspace("declares-standards")), instruction_paths: ["CODING_STANDARDS.md"] };
   const other = await makeWorkspace("no-declaration");

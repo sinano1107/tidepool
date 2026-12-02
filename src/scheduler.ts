@@ -408,7 +408,8 @@ export function startScheduler(deps: {
   /** ADR 0377 決定4: 盤面の固定点(ADR 0040 の状態パスと registry clone)。pickup の述語が名前の場所との交差を拒み、家の識別子で所属の印を照らす(ADR 0436 決定3)。
    *  Absent → 守る固定点を持たない盤面(テスト盤面の既定形)。 */
   boardState?: BoardState;
-  /** registry の agent 一覧(ADR 0410 決定4): routing の due 判定の直前に、agent の段の提案の agent が registry に在るかを照合する。Absent → registry の無い盤面。 */
+  /** registry の agent 一覧(ADR 0410 決定4): routing の due 判定の直前に、agent の段の提案の agent が registry に在るかを照合する。spawn の線は
+   *  spawn する agent が指示の保守役かを読む(ADR 0448 決定1)。Absent → registry の無い盤面。 */
   listAgents?: ListAgents;
   /** 振り返り Board call(帰責・起草・配分評価、ADR 0172): 発火は poll の sweep だけ。 */
   retrospectiveCalls: RetrospectiveCallDeps;
@@ -732,14 +733,14 @@ export function startScheduler(deps: {
         if (picked.type !== "review" && !inInterviewRoomTree(db, picked)) {
           const judged = judgeSpawnLine(db, place, picked, agent, () => maintainerNames(listAgents?.() ?? []));
           if (judged.untrusted.length > 0) {
-            return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.gate, undefined, now)));
+            return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
           }
           line = { base: judged.base, approvals: judged.approvals };
         }
       }
       const query = await injectionQuery(started);
       if (!live()) return;
-      // 線が信頼した版 —— worker_spawned と同じく試みの記録で、spawn が続かなくても真
+      // ADR 0405 決定3(a): 線が信頼した版 —— worker_spawned と同じく試みの記録で、spawn が続かなくても真
       if (line) appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line }, at: clock.now() });
       worker.start(started, sessionId, setting, query);
     } catch (err) {

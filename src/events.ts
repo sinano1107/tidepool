@@ -2,6 +2,7 @@ import type { Allocation } from "./allocation-review.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
+import type { PassedApproval } from "./instruction-files.js";
 import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJudgmentItem } from "./memory.js";
 import type { Provider } from "./provider.js";
 import type { PrMergeQuestionContent } from "./question-kind.js";
@@ -269,7 +270,7 @@ export type EventPayload =
   // question は承認 question(②③)で、spawn_failed は書かない(spawn の失敗ではない)
   | { kind: "pickup_stopped_by_instruction_files"; question_id: string }
   // ADR 0448 決定1: spawn の線が信頼した版 —— 木が分かれた時点(task の tip と保護ブランチの tip の merge-base)と、通した承認の記録
-  | { kind: "instruction_line_passed"; base: string; approvals: Array<{ path: string; version: string | null; kind: string; source_id: string }> }
+  | { kind: "instruction_line_passed"; base: string; approvals: PassedApproval[] }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)

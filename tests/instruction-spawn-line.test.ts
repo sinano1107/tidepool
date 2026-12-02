@@ -88,7 +88,7 @@ it("前の session が CLAUDE.md を変えた再実行は spawn の前に止ま�
   expect(spawnsOf(task.id)).toBe(1);
   expect((await taskOf(task.id)).status).toBe("blocked");
   const question = await stopOf(task.id);
-  expect(question.question_instruction_stop).toMatchObject({ gate: "spawn_own", tip, entries: [{ path: "CLAUDE.md" }] });
+  expect(question.question_instruction_stop).toMatchObject({ raised_at: "spawn_line_own_branch", tip, entries: [{ path: "CLAUDE.md" }] });
   expect(question.question_items).toEqual([
     { title: "instruction files changed: tidy the docs", options: ["approve", "revert and continue", "rework"], recommendation: "revert and continue" },
   ]);
@@ -166,7 +166,7 @@ it("子孫が merge back した指示の file の版は②として止まる(ADR
 
   expect(spawnsOf(parent.id)).toBe(1);
   const question = await stopOf(parent.id);
-  expect(question.question_instruction_stop.gate).toBe("spawn_own");
+  expect(question.question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
   expect(question.purpose).toContain(`- "GUIDE.md": changed by task ${child.id} in commit`);
 });
 
@@ -185,6 +185,30 @@ it("②の戻す先は系譜の中で直前の信頼できる版 —— 親の�
   expect(showAt(ws, `task/${child.id}`, "CLAUDE.md")).toBe("The parent's approved rule.");
 });
 
+it("保守役の task の②を戻す先は誰にとっても信頼できる版 —— 保守役が自分で書いた版には戻さない(ADR 0448 決定1・4)", async () => {
+  const ws = await makeWorkspace("line-revert-maintainer");
+  let current: WorkspaceConfig = ws;
+  t = await bootTidepool({ workspace: ws, resolveWorkspace: () => current, agentAdmin: KELP });
+  const maintainer = await registerWork(t, "update the guide", undefined, "kelp");
+  await t.clock.advance(HOUR);
+  commitWork(checkoutOf(t.db, maintainer.id), "GUIDE.md", "The maintainer's guide.\n");
+  await decompose(maintainer.id, [{ title: "polish the guide" }]);
+  const child = t.worker.started.at(-1)!;
+  commitWork(checkoutOf(t.db, child.id), "GUIDE.md", "The child's guide.\n");
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
+  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  // 子の門の後で GUIDE.md が指示の path になる —— 保守役の再実行は、保守役でない子が書いた版で止まる
+  current = { ...ws, instruction_paths: ["GUIDE.md"] };
+  await api(t.baseUrl, "POST", "/api/pause", { paused: false });
+  await t.clock.advance(HOUR);
+  expect((await stopOf(maintainer.id)).question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
+
+  expect((await answer((await stopOf(maintainer.id)).id, ["revert and continue"])).status).toBe(200);
+
+  // 盤面の戻す commit はどの spawn も信頼するので、保守役にだけ信頼できる版ではなく分かれた時点の版(無い)へ戻す
+  expect(git(ws.path, "ls-tree", "--name-only", `task/${maintainer.id}`, "--", "GUIDE.md")).toBe("");
+});
+
 it("祖先のブランチの変更は③として止まり、兄弟は failure question と同じく held。approve で spawn し、線が信頼した版を spawn の記録に残す(ADR 0448 決定1・4 ③)", async () => {
   const { ws, task: parent, checkout } = await boardWithInstructions("line-ancestor-approve");
   commitWork(checkout, "CLAUDE.md", "The parent's rule.\n");
@@ -194,7 +218,7 @@ it("祖先のブランチの変更は③として止まり、兄弟は failure q
   const [first, second] = await childrenOf(parent.id);
   const question = await stopOf(first.id);
 
-  expect(question.question_instruction_stop.gate).toBe("spawn_ancestor");
+  expect(question.question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
   expect(question.question_items[0]).toMatchObject({ options: ["approve", "rework"], recommendation: "rework" });
   expect(question.purpose).toContain("changed on an ancestor's branch");
   expect(question.purpose).toContain(`- "CLAUDE.md": changed by task ${parent.id} in commit ${parentTip}`);
@@ -217,8 +241,11 @@ it("祖先のブランチの変更は③として止まり、兄弟は failure q
   });
 });
 
-it("③の rework は分解の判断ごと abandon して兄弟の question も倒し、親を計画に戻して割り当て直せる保守役を名前で注入する(ADR 0448 決定4 ③)", async () => {
-  const { task: parent } = await boardWithInstructions("line-ancestor-rework", { agentAdmin: KELP });
+it("③の rework は分解の判断ごと abandon して兄弟の question も倒し、親を計画に戻して割り当て直せる保守役を親の assignable_to の内外で注入する(ADR 0448 決定4 ③)", async () => {
+  const { task: parent } = await boardWithInstructions("line-ancestor-rework", {
+    agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView, { name: "wrasse", instructionMaintainer: true } as AgentView] },
+    resolveAuthority: () => ({ name: "standard", guidance: "", assignable_to: ["kelp"] }),
+  });
   await decompose(parent.id, [{ title: "ask about the tone" }, { title: "update the rules", assignee: "kelp" }, { title: "rewrite the guide" }]);
   const [asker, maintainer, writer] = await childrenOf(parent.id);
   expect(t.worker.started.at(-1)!.id).toBe(asker.id);
@@ -232,7 +259,7 @@ it("③の rework は分解の判断ごと abandon して兄弟の question も�
   await t.clock.advance(HOUR);
   // 保守役の変更でも、保守役でない兄弟には人間が見るまで届かない
   const question = await stopOf(writer.id);
-  expect(question.question_instruction_stop.gate).toBe("spawn_ancestor");
+  expect(question.question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
   expect(question.purpose).toContain(`- "CLAUDE.md": changed by task ${maintainer.id} in commit`);
   const comment = "Hand the rules to kelp.";
 
@@ -243,10 +270,12 @@ it("③の rework は分解の判断ごと abandon して兄弟の question も�
   expect((await taskOf(askerQuestion.id)).status).toBe("cancelled");
   expect((await taskOf(maintainer.id)).status).toBe("done");
   const reassign = (await eventsOf(parent.id)).find(({ kind }) => kind === "instruction_rework_requested")!;
-  expect(reassign.payload.text).toContain('Instruction maintainers you can assign: "kelp".');
+  expect(reassign.payload.text).toContain('Instruction maintainers you can assign: "kelp".\nInstruction maintainers outside your assignable_to (assigning one becomes an approval question): "wrasse".');
   expect(reassign.payload.text.endsWith(`\n\n${comment}`)).toBe(true);
+  // 保守役の子が merge back した版も、保守役でない親の spawn には人間が見るまで届かない(②)
   await t.clock.advance(HOUR);
-  expect(t.worker.started.at(-1)!.id).toBe(parent.id);
+  expect(spawnsOf(parent.id)).toBe(1);
+  expect((await stopOf(parent.id)).question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
 });
 
 it("保守役の再実行は、自分の前の session の変更では止まらない(ADR 0448 決定1)", async () => {
@@ -267,7 +296,7 @@ it("保守役の spawn も、保守役でない祖先が書いた変更では止
 
   const [child] = await childrenOf(parent.id);
   expect(spawnsOf(child.id)).toBe(0);
-  expect((await stopOf(child.id)).question_instruction_stop.gate).toBe("spawn_ancestor");
+  expect((await stopOf(child.id)).question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
 });
 
 it("中断の退避でタスクブランチに入った変更も、次の spawn の前に止まる(ADR 0448 決定1)", async () => {
@@ -290,7 +319,7 @@ it("中断の退避でタスクブランチに入った変更も、次の spawn 
   await t.clock.advance(MIN);
 
   expect(spawnsOf(task.id)).toBe(1);
-  expect((await stopOf(task.id)).question_instruction_stop.gate).toBe("spawn_own");
+  expect((await stopOf(task.id)).question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
 });
 
 it("修理子は線に掛かり、review type の task は信頼できない版を含む checkout でも線を通る(ADR 0448 決定5)", async () => {
@@ -307,7 +336,7 @@ it("修理子は線に掛かり、review type の task は信頼できない版�
   await decompose(review.id, [{ title: "repair the rules" }]);
   const [repair] = await childrenOf(review.id);
   expect(spawnsOf(repair.id)).toBe(0);
-  expect((await stopOf(repair.id)).question_instruction_stop.gate).toBe("spawn_ancestor");
+  expect((await stopOf(repair.id)).question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
 });
 
 it("approve は同じ workspace の別の木で同じ (path, blob) に当たった②の止まりも通す —— 完了させずに queue へ戻す(ADR 0448 決定4)", async () => {
@@ -319,7 +348,7 @@ it("approve は同じ workspace の別の木で同じ (path, blob) に当たっ�
   commitOwn(checkoutOf(t.db, second.id), "CLAUDE.md", "Shared rule.\n", "second");
   await rerun(second.id);
   const secondStop = await stopOf(second.id);
-  expect(secondStop.question_instruction_stop.gate).toBe("spawn_own");
+  expect(secondStop.question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
   const firstStop = await stopOf(first.id);
 
   await answer(firstStop.id, ["approve"]);
@@ -350,7 +379,7 @@ it("③の rework の文は、親が自分の②にも rework で答えた後の
   const [child] = await childrenOf(parent.id);
   await vi.waitFor(async () => expect(await stopOf(child.id)).toBeDefined());
   expect((await answer((await stopOf(child.id)).id, ["rework"], "Plan without the child.")).status).toBe(200);
-  await vi.waitFor(async () => expect((await stopOf(parent.id))?.question_instruction_stop.gate).toBe("spawn_own"));
+  await vi.waitFor(async () => expect((await stopOf(parent.id))?.question_instruction_stop.raised_at).toBe("spawn_line_own_branch"));
 
   expect((await answer((await stopOf(parent.id)).id, ["rework"], "Keep the rules as they were.")).status).toBe(200);
 

@@ -11,12 +11,12 @@ import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, Routing
 import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
-import type { InstructionStop } from "./instruction-files.js";
+import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionColumns, questionKindOf } from "./question-kind.js";
-import type { MergeDial, RosterAgent } from "./registry.js";
+import { type AuthorityProfile, type MergeDial, REVIEWER_AUTHORITY_PROFILE, type RosterAgent } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
@@ -2279,7 +2279,7 @@ export function assertNoGatingQuestion(db: Db, taskId: string, defaults: CancelD
     .get({ felled }) as string | undefined;
   if (failure) {
     throw new DomainError(
-      `cannot ${doing} while an open Tidepool question with a cancel option (a failure or premise breach question, ${failure}) ` +
+      `cannot ${doing} while an open Tidepool question with a cancel option (${failure}) ` +
         "stands over this subtree — answer it first; that answer is the only gate",
     );
   }
@@ -2728,7 +2728,7 @@ export function answerQuestion(
         // ADR 0448 決定4: ①の approve と revert and continue は回答の側が完了させる。②③は答えの後に spawn する —— 先頭へ戻す。
         // ③の rework は failure question の abandon(同じ cancel option の列)で下へ落ちる
         if (answer !== question.question_cancel_option) {
-          if (kind.stop.gate !== "completion" || answer === "rework") unblockTarget = blockedParent();
+          if (!INSTRUCTION_STOP_POLICY[kind.stop.raised_at].completes || answer === "rework") unblockTarget = blockedParent();
           break;
         }
       // falls through
@@ -3127,16 +3127,16 @@ const ONLY_THIS_TARGET_NOTICE = "\n\nThe answer and comment reach only this targ
  *  (ADR 0015 / 0048) and breach questions (ADR 0121). It states the decision-discard
  *  rule and count only when unfinished same-decision siblings are in the abandon scope; an Interview examinee's
  *  wording says instead that the Interview may end (ADR 0247). */
-export function abandonConsequence(db: Db, task: Task): string {
+export function abandonConsequence(db: Db, task: Task, option = "abandon"): string {
   // ADR 0247 決定1: 受験者の abandon は Interview を終えうる。他の対象の行方を登録時に知らないので条件付き
-  if (task.interview_target_id !== null) return `"abandon" cancels this task and its remaining work. ${INTERVIEW_FAILURE_END_CONSEQUENCE}`;
+  if (task.interview_target_id !== null) return `"${option}" cancels this task and its remaining work. ${INTERVIEW_FAILURE_END_CONSEQUENCE}`;
   // derived from the cancel/held scope so the wording cannot drift
   const siblingCount = abandonScopeIds(db, task.id).filter((id) => id !== task.id).length;
   const siblings = `${siblingCount} unfinished ${siblingCount === 1 ? "sibling" : "siblings"} from the same decomposition decision`;
   return siblingCount > 0
-    ? `"abandon" discards this decomposition decision — this task's remaining work plus ${siblings} — ` +
+    ? `"${option}" discards this decomposition decision — this task's remaining work plus ${siblings} — ` +
         `and returns the parent to the queue head to replan.`
-    : `"abandon" cancels this task and its remaining work.`;
+    : `"${option}" cancels this task and its remaining work.`;
 }
 
 /** The ids in `failedId`'s abandon scope, shared by the abandon cascade, redecompose, and abandon's wording. */
@@ -3757,6 +3757,18 @@ export function reviewedTaskExecutor(db: Db, task: Task, spawnedEventId?: number
 /** 実行の事実(ADR 0054): `before` より前の最新の task_completed、無ければ最新の task_picked_up。 */
 function executionEvent(db: Db, taskId: string, before?: number) {
   return latestEventOfTask(db, taskId, "task_completed", before) ?? latestEventOfTask(db, taskId, "task_picked_up", before);
+}
+
+/** The authority governing `task` (ADR 0013 / ADR 0012): a review or Interview root always runs under the fixed reviewer profile, whoever
+ *  it is assigned to; otherwise `resolve` read fresh against the task's own assignee, else `fallback` (the board's single fixed profile).
+ *  An assignee the registry no longer resolves throws `resolve`'s error —— each caller decides what that means. */
+export function taskAuthority(
+  task: Pick<Task, "type" | "assignee">,
+  resolve: ((assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined) | undefined,
+  fallback?: AuthorityProfile,
+): AuthorityProfile | undefined {
+  if (task.type === "review" || task.type === "interview") return REVIEWER_AUTHORITY_PROFILE;
+  return resolve?.(task.assignee, task.type) ?? fallback;
 }
 
 /** Whether assigning `name` from `task` would need a human approval question
@@ -4391,7 +4403,7 @@ export function ancestorsSql(taskRef: string): string {
       UNION SELECT t.parent_id, a.depth + 1 FROM tasks t JOIN ancestors a ON t.id = a.id)`;
 }
 
-function treeRootId(db: Db, taskId: string): string {
+export function treeRootId(db: Db, taskId: string): string {
   return db.prepare(`${ancestorsSql("?")} SELECT id FROM ancestors WHERE id IS NOT NULL ORDER BY depth DESC LIMIT 1`).pluck().get(taskId) as string | undefined ?? taskId;
 }
 

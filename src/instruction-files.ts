@@ -110,8 +110,11 @@ export function untrustedInstructionEntries<E extends InstructionEntry>(
   entries: readonly E[],
   { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (path: string, version: string | null) => boolean },
 ): E[] {
-  return entries.filter(({ path, version, base, writer }) => {
-    if (version === base || writer.kind === "human" || writer.kind === "board_revert" || trusted(path, version)) return false;
+  // 書き手は記録で信頼できない entry にだけ引く —— 引くのは git を撃つ読み(`writer` は遅延でありうる)
+  return entries.filter((entry) => {
+    if (entry.version === entry.base || trusted(entry.path, entry.version)) return false;
+    const { writer } = entry;
+    if (writer.kind === "human" || writer.kind === "board_revert") return false;
     return !(maintainerSpawn && writer.maintainer);
   });
 }
@@ -119,14 +122,31 @@ export function untrustedInstructionEntries<E extends InstructionEntry>(
 /** 承認 question の答え(ADR 0448 決定4)。移動を含む止まりには `revert and continue` を出さない。 */
 export const INSTRUCTION_APPROVAL_OPTIONS = ["approve", "revert and continue", "rework"] as const;
 
-/** 止まりを立てた当たり方(ADR 0448 決定4): ①完了の門、②spawn の線でその task のブランチの変更、③spawn の線で祖先のブランチの変更。 */
-export type InstructionGate = "completion" | "spawn_own" | "spawn_ancestor";
+/** 信頼の記録の種類(instruction_trust.kind): 人間の承認・人間名義の書き込み・保守役の門。 */
+export type InstructionTrustKind = "approved" | "human" | "maintainer";
+
+/** spawn の線が通した承認(ADR 0448 決定1): 信頼した entry のうち、記録が信頼できるとしたもの。spawn の記録(instruction_line_passed)が運ぶ。 */
+export type PassedApproval = InstructionVersion & { kind: InstructionTrustKind; source_id: string };
+
+/** 止まりを立てた場所(ADR 0448 決定4): ①完了の門、②spawn の線で task 自身のブランチの変更、③spawn の線で祖先のブランチの変更。 */
+export type InstructionStopSite = "completion_gate" | "spawn_line_own_branch" | "spawn_line_ancestor";
+
+/** 場所ごとの扱い(ADR 0448 決定1・3・4)。`completes` は approve と revert and continue が完了を通すか(②③は spawn させるだけ)、
+ *  `revertable` は revert and continue を出すか、`reworkAbandons` は rework が分解の判断ごとの abandon か(failure question と同じ cancel option)、
+ *  `maintainerRowsTrusted` は保守役の門の記録を数えるか(決定3 の持ち越しは門と取り込みだけで、spawn では保守役の spawn の書き手だけ)。 */
+export const INSTRUCTION_STOP_POLICY: Readonly<
+  Record<InstructionStopSite, { completes: boolean; revertable: boolean; reworkAbandons: boolean; maintainerRowsTrusted: boolean }>
+> = {
+  completion_gate: { completes: true, revertable: true, reworkAbandons: false, maintainerRowsTrusted: true },
+  spawn_line_own_branch: { completes: false, revertable: true, reworkAbandons: false, maintainerRowsTrusted: false },
+  spawn_line_ancestor: { completes: false, revertable: false, reworkAbandons: true, maintainerRowsTrusted: false },
+};
 
 /** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(①は fork 元と tip の、
  *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない (path, version)(null は path が無い)、`moves` は中身が同じで path だけ
  *  変わったもの。`handoff` は①で worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
 export interface InstructionStop {
-  gate: InstructionGate;
+  raised_at: InstructionStopSite;
   task_id: string;
   workspace: string;
   tip: string;

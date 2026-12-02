@@ -54,7 +54,6 @@ import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
   isUnresolvableAgentError,
-  REVIEWER_AUTHORITY_PROFILE,
   type RosterAgent,
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -106,6 +105,7 @@ import {
   sessionRealEnvironmentCheckout,
   type Task,
   type TaskType,
+  taskAuthority,
   taskCheckoutPath,
   taskHistoryRows,
   taskVerbSwap,
@@ -268,9 +268,8 @@ function attributedActorId(deps: McpDeps, task: Task): string {
  *  error — neither unrestricted nor narrowest is guessed, and the slot stays
  *  (ADR 0224). */
 function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): AuthorityProfile | undefined {
-  if (task.type === "review" || task.type === "interview") return REVIEWER_AUTHORITY_PROFILE;
   try {
-    return deps.resolveAuthority?.(task.assignee, task.type) ?? deps.authority;
+    return taskAuthority(task, deps.resolveAuthority, deps.authority);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());
@@ -871,7 +870,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
             const { workspace, instructions } = gated ?? {};
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
-              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion", assertCompletable(deps.db, task, handoff), now);
+              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", assertCompletable(deps.db, task, handoff), now);
               return { id: task.id, status: "done" };
             }
             const done = completeTask(deps.db, task, handoff, actorId, now, "worker");
