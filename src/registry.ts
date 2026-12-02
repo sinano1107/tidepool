@@ -102,7 +102,7 @@ export interface AgentDefinition {
  *  converts to an approval question rather than registering (ADR 0002).
  *  An agent placement in another workspace always requires approval (ADR 0384 決定3).
  *  Registry authors must specify assignable_to, merge and outward_ceiling (issue #41, ADR 0079 決定1, ADR 0450 決定4).
- *  They are optional here for profiles built in code, including the reviewer floor below.
+ *  Profiles built in code (the reviewer floor below) may omit assignable_to and merge, never outward_ceiling.
  *  `merge` (issue #11, three-valued since ADR 0079) declares **which surface
  *  the human's merge decision lives on**: `escalate` the board's question
  *  surface, `auto_if_ci_green` the profile's own authority (unattended once CI
@@ -128,9 +128,9 @@ export interface AuthorityProfile {
  *  Condensation's registry-edit loop could ever propose a diff against. `assignable_to: []` blocks every
  *  explicit assignee except the one structural exception decomposeTask
  *  carves out for a review's own repair children (the reviewed task's own
- *  assignee — ADR 0013). The same "task type overrides profile" line reaches
- *  both spawn layers: ADR 0056's system-prompt assembly imports this exact
- *  profile for `## Authority`, while the CLI harness's `reviewToolDenials`
+ *  assignee — ADR 0013). The same per-field role ceilings reach both the MCP
+ *  verbs and ADR 0056's `## Authority` through role.ts's `effectiveAuthority`
+ *  (ADR 0450 決定5), while the CLI harness's `reviewToolDenials`
  *  (claude-worker.ts) reads `task.type` directly because the deny needs to
  *  exist before spawn resolves an authority profile — same task-type-not-agent
  *  principle, adapter-side enforcement primitive (ADR 0005). */

@@ -217,7 +217,7 @@ const PERMISSIVE_AUDITOR_AUTHORITY: AuthorityProfile = {
   // no assignable_to — unrestricted, were it ever consulted
 };
 
-it("review タスクの分解子を、レビュー対象タスクの assignee と異なる宛先にする割当は、review 自身の assignee(auditor)が resolveAuthority で無制限の authority を持っていても承認 question に変換される(exemption はレビュー対象の実行者だけに限定され、resolveAuthority は type 上書きにより一切参照されない)", async () => {
+it("review タスクの分解子を、レビュー対象タスクの assignee と異なる宛先にする割当は、review 自身の assignee(auditor)が resolveAuthority で無制限の authority を持っていても承認 question に変換される(exemption はレビュー対象の実行者だけに限定され、review の役の上限が executor の profile の assignable_to を空にする)", async () => {
   t = await bootTidepool({
     resolveAuthority: (assignee) => (assignee === "auditor" ? PERMISSIVE_AUDITOR_AUTHORITY : undefined),
   });

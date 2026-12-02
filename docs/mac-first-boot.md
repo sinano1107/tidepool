@@ -125,7 +125,7 @@ pushes the change to the registry's `main`, which is what the board reads. It le
 that already has the field as it is:
 
 ```bash
-limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && set -e && tmp=$(mktemp -d) && git clone -q "$(git -C "$TIDEPOOL_HOME/registry" remote get-url origin)" "$tmp" && cd "$tmp" && for f in authority/*.yaml; do grep -q "^outward_ceiling:" "$f" || printf "\noutward_ceiling: read\n" >> "$f"; done && git add authority && { git diff --cached --quiet || git commit -qm "Add outward_ceiling to every authority profile"; } && git push -q origin HEAD:main && git -C "$TIDEPOOL_HOME/registry" fetch -q origin && rm -rf "$tmp"'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && set -e && tmp=$(mktemp -d) && git clone -q "$(git -C "$TIDEPOOL_HOME/registry" remote get-url origin)" "$tmp" && cd "$tmp" && for f in authority/*.yaml; do grep -q "^outward_ceiling:" "$f" || printf "\noutward_ceiling: read\n" >> "$f"; done && git add authority && { git diff --cached --quiet || git commit -qm "Add outward_ceiling to every authority profile"; } && git push -q origin HEAD:main && rm -rf "$tmp"'
 ```
 
 You can raise a profile to `external_write` or `workspace_or_host_write` later in the WebUI's

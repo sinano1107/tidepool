@@ -192,8 +192,10 @@ export interface McpDeps {
    *  Superseded by `resolveAuthority` below when both are given. */
   authority?: AuthorityProfile;
   /** Resolves the executing task's own agent's authority profile (ADR 0012 /
-   *  issue #36), read fresh every call from the task's own `assignee` (null →
-   *  the board's default agent) — the delegation-aware successor to the
+   *  issue #36), read fresh every call from the attributed agent — the task's
+   *  `assignee`, else the type-aware pointer (`attributedActorId`: the board's default
+   *  agent for work, the Auditor for a review, the Interviewer for an Interview root)
+   *  — the delegation-aware successor to the
    *  single fixed `authority` above, which every task shared regardless of
    *  who it was actually assigned to. Absent → falls back to `authority`. */
   resolveAuthority?: (assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined;
@@ -268,7 +270,7 @@ function attributedActorId(deps: McpDeps, task: Task): string {
  *  stays (ADR 0224). */
 function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAuthority {
   try {
-    // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(resolveAuthority の既定は既定 agent)
+    // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(issue #42 / ADR 0269 決定2 —— resolveAuthority の既定は既定 agent)
     const profile = deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
     return effectiveAuthority(profile, roleOfTaskType(task.type));
   } catch (err) {
