@@ -89,6 +89,7 @@ function usageBlindScheduler(cliAuth: CliAuthCheck) {
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     cliAuth,
   });

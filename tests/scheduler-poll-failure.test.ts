@@ -33,6 +33,7 @@ function board(overrides: Partial<Parameters<typeof startScheduler>[0]> = {}) {
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: (task) => {
       state.calls++;
       if (state.broken) throw new Error("registry is broken");

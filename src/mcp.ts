@@ -16,7 +16,7 @@ import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkC
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseCompletionInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   browseMemory,
   completeMemoryReview,
@@ -59,7 +59,7 @@ import {
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
-import { type EffectiveAuthority, effectiveAuthority, roleOfTaskType } from "./role.js";
+import { type EffectiveAuthority, taskEffectiveAuthority } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import { humanOnlyPathChanges, recordedSettingsDisposition, treeDeltaEntries } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
@@ -271,8 +271,7 @@ function attributedActorId(deps: McpDeps, task: Task): string {
 function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAuthority {
   try {
     // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(issue #42 / ADR 0269 決定2 —— resolveAuthority の既定は既定 agent)
-    const profile = deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
-    return effectiveAuthority(profile, roleOfTaskType(task.type));
+    return taskEffectiveAuthority(task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());
@@ -873,7 +872,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
             const { workspace, instructions } = gated ?? {};
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
-              raiseCompletionInstructionStop(deps.db, task, workspace.namedPlace, instructions, assertCompletable(deps.db, task, handoff), now);
+              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", assertCompletable(deps.db, task, handoff), now);
               return { id: task.id, status: "done" };
             }
             const done = completeTask(deps.db, task, handoff, actorId, now, "worker");

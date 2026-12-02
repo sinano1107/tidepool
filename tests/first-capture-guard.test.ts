@@ -149,6 +149,7 @@ async function board(fallback: WorkspaceConfig, registry: WorkspaceConfig[]) {
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler({ db, clock, slot, resolve: resolveWorkspace, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: fallback.name }),
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     workspacesDir,
     workspace: fallback,

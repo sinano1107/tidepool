@@ -4941,7 +4941,7 @@ function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
   return db
     .prepare(
       `SELECT 1 FROM tasks WHERE type = 'question' AND status = 'todo' AND parent_id = ?
-         AND question_cancel_option IS NOT NULL AND question_breached_decision IS NULL`,
+         AND question_cancel_option IS NOT NULL AND question_breached_decision IS NULL AND question_instruction_stop IS NULL`,
     )
     .get(taskId) !== undefined;
 }

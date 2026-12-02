@@ -41,6 +41,7 @@ it("an entry naming the registry clone that arrives after boot is refused at its
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler({ db, clock, slot, resolve: () => workspace, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: workspace.name }),
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     workspace,
     resolveWorkspace: () => workspace,

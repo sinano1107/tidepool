@@ -50,6 +50,7 @@ it("次の pickup は spawn の手前で registry を refresh する(ADR 0052)",
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     // GitHub 身元なしの盤面(ローカルの bare remote なので認証は要らない)
     registryAvailability: async () => refreshRegistry(registryDir, undefined),
@@ -87,6 +88,7 @@ it("registry に到達できない間は盤面全体の pickup を止め、確�
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     registryAvailability: async () => ({
       available: false,
@@ -158,6 +160,7 @@ async function brokenRegistryBoard(readers: (options: ServerOptions) => Partial<
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     ...readers(options),
   });

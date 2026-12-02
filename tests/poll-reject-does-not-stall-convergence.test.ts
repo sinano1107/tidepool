@@ -61,6 +61,7 @@ function wiredBoard(
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: (task) => {
       readCandidates(db);
       return candidates(task);

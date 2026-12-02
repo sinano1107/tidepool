@@ -301,6 +301,7 @@ function scheduledBoard(options: { candidates?: TaskExecutionCandidates; workspa
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: options.candidates ?? implicitTaskExecutionCandidates(db),
     workspace: options.workspace,
     openaiUsage: options.openaiUsage,

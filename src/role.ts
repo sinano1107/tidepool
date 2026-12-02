@@ -53,3 +53,15 @@ export function roleOfTaskType(type: TaskType): Role {
   if (type === "question") throw new Error("question tasks have no role");
   return type === "interview" ? "interview_root" : type;
 }
+
+/** task を縛る効く authority(ADR 0450 決定5): その task を走らせる agent `executor` の profile —— `resolve` があればそれ、無ければ盤面の固定の
+ *  `fallback` —— と役の交わり。worker の MCP と、回答の側の③の割り当て直せる保守役(ADR 0448 決定4)が同じこれを読む。registry が解けない
+ *  executor は `resolve` の例外のまま投げる —— 意味は呼び手が決める。 */
+export function taskEffectiveAuthority(
+  task: { type: TaskType },
+  executor: string,
+  resolve: ((assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined) | undefined,
+  fallback?: AuthorityProfile,
+): EffectiveAuthority {
+  return effectiveAuthority(resolve?.(executor, task.type) ?? fallback, roleOfTaskType(task.type));
+}

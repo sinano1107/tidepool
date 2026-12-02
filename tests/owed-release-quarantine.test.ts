@@ -49,6 +49,7 @@ async function boardWithOwedRelease(end: "return" | "decompose" = "return") {
       onSpawnFailed: () => {},
       onRecordContainerFailed: () => {},
       onPickupStopped: () => {},
+      onInstructionStop: () => {},
       taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     });
     onTestFinished(() => scheduler.stop());

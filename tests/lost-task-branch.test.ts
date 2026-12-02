@@ -1374,6 +1374,7 @@ function schedulerOn(b: Board) {
     onSpawnFailed: spawnFailureHandler({ db: b.db, clock: b.clock, slot, resolve, pollNow: () => scheduler.pollNow() }, containers),
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler({ db: b.db, clock: b.clock, slot, resolve, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: b.ws.name }),
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(b.db),
     workspacesDir: b.base,
     workspace: b.ws,

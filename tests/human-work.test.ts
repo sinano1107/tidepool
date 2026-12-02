@@ -118,7 +118,7 @@ async function expectReviewPickedUp(b: Board, reviewId: string) {
     db: b.db, clock: b.clock, slot: new Slot(), worker, containers: fakeContainers(),
     workspace: b.ws, workspacesDir: b.base,
     retrospectiveCalls: noRetrospectiveCalls, converge: async () => [],
-    onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {},
+    onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(b.db),
   });
   try {

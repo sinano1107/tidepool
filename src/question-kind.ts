@@ -1,4 +1,4 @@
-import type { InstructionStop } from "./instruction-files.js";
+import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
 import type { PendingChildSpec, QuestionProposal, Task, TierRef } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
@@ -37,7 +37,7 @@ export type QuestionKind<T extends TierRef = TierId> =
   | { kind: "intake"; workspace: string }
   /** cli-auth.ts(ADR 0075): expiry は警告した設定上の期限(epoch)。 */
   | { kind: "cli_auth_expiry_warning"; expiry: number }
-  /** ADR 0448 決定4: 信頼できない指示の file に当たった止まり(①は完了の門)。答えは approve / revert and continue / rework。 */
+  /** ADR 0448 決定4: 信頼できない指示の file に当たった止まり(①完了の門、②③spawn の線)。答えは approve / revert and continue / rework。 */
   | { kind: "instruction_approval"; stop: InstructionStop };
 
 const COLUMNS = [
@@ -107,7 +107,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
     case "cli_auth_expiry_warning":
       return { ...none, question_cli_auth_expiry: kind.expiry };
     case "instruction_approval":
-      return { ...none, question_instruction_stop: kind.stop };
+      // ADR 0448 決定4 ③: rework は failure question の abandon —— held・abandon・直接 cancel の門の範囲を同じ cancel option の列で読ませる
+      return { ...none, question_instruction_stop: kind.stop, question_cancel_option: INSTRUCTION_STOP_POLICY[kind.stop.raised_at].reworkAbandons ? "rework" : null };
   }
 }
 
@@ -163,7 +164,10 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       return { kind: "intake", workspace: q.question_intake_workspace! };
     case "question_cli_auth_expiry":
       return { kind: "cli_auth_expiry_warning", expiry: q.question_cli_auth_expiry! };
+    case "question_cancel_option + question_instruction_stop":
     case "question_instruction_stop":
+      // cancel option は rework が abandon する場所(③)の止まりだけが持つ
+      if (INSTRUCTION_STOP_POLICY[q.question_instruction_stop!.raised_at].reworkAbandons !== (q.question_cancel_option !== null)) break;
       return { kind: "instruction_approval", stop: q.question_instruction_stop! };
   }
   throw new Error(`question columns fit no question kind: ${filled}`);

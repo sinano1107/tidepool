@@ -43,6 +43,7 @@ import {
   placeThroughHumanDoor,
   registerThroughHumanDoor,
   retryInterviewThroughHumanDoor,
+  type SubmitAnswerDeps,
   startWorkThroughHumanDoor,
   stopThroughHumanDoor,
   submitAnswer,
@@ -686,6 +687,8 @@ export interface ApiRouterDeps {
    *  a verb absent — tests fake them singly) → not configured, the route
    *  reports 503. */
   agentAdmin?: Partial<AgentAdmin>;
+  /** 回答の口が読む task の agent の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。Absent → 制限しない。 */
+  resolveAuthority?: SubmitAnswerDeps["resolveAuthority"];
   /** The settings surface's profile verbs (issue #77), agentAdmin's twin —
    *  threaded in by main.ts with the registry clone already bound. The danger
    *  gate lives inside these verbs (ADR 0061 決定1); this layer only maps their
@@ -768,6 +771,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     interviewerName,
     workspaceAdmin,
     agentAdmin,
+    resolveAuthority,
     profileAdmin,
     hostSkills,
     githubTokenFile,
@@ -1598,6 +1602,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           reclaim,
           quarantineChecks,
           agentAdmin,
+          resolveAuthority,
           agentRegistered,
           defaultAgentName,
           auditorName,

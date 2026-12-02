@@ -110,8 +110,11 @@ export function untrustedInstructionEntries<E extends InstructionEntry>(
   entries: readonly E[],
   { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (path: string, version: string | null) => boolean },
 ): E[] {
-  return entries.filter(({ path, version, base, writer }) => {
-    if (version === base || writer.kind === "human" || writer.kind === "board_revert" || trusted(path, version)) return false;
+  // 書き手は記録で信頼できない entry にだけ引く —— 引くのは git を撃つ読み(`writer` は遅延でありうる)
+  return entries.filter((entry) => {
+    if (entry.version === entry.base || trusted(entry.path, entry.version)) return false;
+    const { writer } = entry;
+    if (writer.kind === "human" || writer.kind === "board_revert") return false;
     return !(maintainerSpawn && writer.maintainer);
   });
 }
@@ -119,10 +122,31 @@ export function untrustedInstructionEntries<E extends InstructionEntry>(
 /** 承認 question の答え(ADR 0448 決定4)。移動を含む止まりには `revert and continue` を出さない。 */
 export const INSTRUCTION_APPROVAL_OPTIONS = ["approve", "revert and continue", "rework"] as const;
 
-/** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(fork 元と tip の
- *  merge-base)、`entries` は信頼できない (path, version)(null は path が無い)、`moves` は中身が同じで path だけ変わったもの。`handoff` は①で
- *  worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
+/** 信頼の記録の種類(instruction_trust.kind): 人間の承認・人間名義の書き込み・保守役の門。 */
+export type InstructionTrustKind = "approved" | "human" | "maintainer";
+
+/** spawn の線が通した承認(ADR 0448 決定1): 信頼した entry のうち、記録が信頼できるとしたもの。spawn の記録(instruction_line_passed)が運ぶ。 */
+export type PassedApproval = InstructionVersion & { kind: InstructionTrustKind; source_id: string };
+
+/** 止まりを立てた場所(ADR 0448 決定4): ①完了の門、②spawn の線で task 自身のブランチの変更、③spawn の線で祖先のブランチの変更。 */
+export type InstructionStopSite = "completion_gate" | "spawn_line_own_branch" | "spawn_line_ancestor";
+
+/** 場所ごとの扱い(ADR 0448 決定1・3・4)。`completes` は approve と revert and continue が完了を通すか(②③は spawn させるだけ)、
+ *  `revertable` は revert and continue を出すか、`reworkAbandons` は rework が分解の判断ごとの abandon か(failure question と同じ cancel option)、
+ *  `maintainerRowsTrusted` は保守役の門の記録を数えるか(決定3 の持ち越しは門と取り込みだけで、spawn では保守役の spawn の書き手だけ)。 */
+export const INSTRUCTION_STOP_POLICY: Readonly<
+  Record<InstructionStopSite, { completes: boolean; revertable: boolean; reworkAbandons: boolean; maintainerRowsTrusted: boolean }>
+> = {
+  completion_gate: { completes: true, revertable: true, reworkAbandons: false, maintainerRowsTrusted: true },
+  spawn_line_own_branch: { completes: false, revertable: true, reworkAbandons: false, maintainerRowsTrusted: false },
+  spawn_line_ancestor: { completes: false, revertable: false, reworkAbandons: true, maintainerRowsTrusted: false },
+};
+
+/** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(①は fork 元と tip の、
+ *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない (path, version)(null は path が無い)、`moves` は中身が同じで path だけ
+ *  変わったもの。`handoff` は①で worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
 export interface InstructionStop {
+  raised_at: InstructionStopSite;
   task_id: string;
   workspace: string;
   tip: string;
@@ -130,4 +154,19 @@ export interface InstructionStop {
   entries: InstructionVersion[];
   moves: Array<{ from: string; to: string }>;
   handoff: Partial<HandoffDoc> | undefined;
+}
+
+/** ③の rework が親に渡す、割り当て直せる保守役の文(ADR 0448 決定4)。`maintainers` は registry の順、`outside` は親の `assignable_to` の外か。
+ *  内を先に、外は承認 question になると添え、どちらも空ならそう書く。 */
+export function reassignableMaintainersText(maintainers: readonly string[], outside: (name: string) => boolean): string {
+  const names = (list: readonly string[]) => list.map((name) => JSON.stringify(name)).join(", ");
+  const inside = maintainers.filter((name) => !outside(name));
+  const beyond = maintainers.filter(outside);
+  const lines = maintainers.length === 0
+    ? ["No agent in the registry is an instruction maintainer, so no agent can be assigned to change these files."]
+    : [
+        ...(inside.length > 0 ? [`Instruction maintainers you can assign: ${names(inside)}.`] : []),
+        ...(beyond.length > 0 ? [`Instruction maintainers outside your assignable_to (assigning one becomes an approval question): ${names(beyond)}.`] : []),
+      ];
+  return `${lines.join("\n")}\nIf an agent that is not an instruction maintainer wrote a change on an ancestor's branch, a maintainer's spawn stops on that change too.`;
 }

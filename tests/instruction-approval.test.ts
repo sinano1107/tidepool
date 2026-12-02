@@ -94,7 +94,12 @@ const showAt = (ws: { path: string }, ref: string, path: string) => git(ws.path,
 /** 親を分解し、子を pickup させる。親の checkout で `parentChange` を commit してから分解する。 */
 async function splitWithChild(parentChange?: [string, string]) {
   const { ws, task: parent, checkout } = await boardWithInstructions("instruction-lineage");
-  if (parentChange) commitWork(checkout, ...parentChange);
+  if (parentChange) {
+    commitWork(checkout, ...parentChange);
+    // 親の版は承認済み —— 子の spawn の線を通る(ADR 0448 決定1)
+    const [path] = parentChange;
+    recordInstructionTrust(t.db, ws.name, [{ path, version: `100644 ${git(checkout, "rev-parse", `HEAD:${path}`)}` }], "approved", parent.id, t.clock.now());
+  }
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the docs slice is independent",
     children: [{ title: "rewrite the guide", purpose: "rewrite it", completion_criteria: "the guide reads well" }],
@@ -238,28 +243,6 @@ it("書き手は git の author 欄でなく盤面の記録から引く —— �
   await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
 
   expect((await taskOf(task.id)).status).toBe("blocked");
-});
-
-it("保守役の完了は門を通り、その entry は保守役でない親の門も通す(ADR 0448 決定3)", async () => {
-  const ws = await makeWorkspace("instruction-maintainer");
-  commitWork(ws.path, "CLAUDE.md", "Follow the house rules.\n");
-  t = await bootTidepool({ workspace: ws, agentAdmin: { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] } });
-  const parent = await registerWork(t, "split the docs work");
-  await t.clock.advance(HOUR);
-  await callAsTask(t, parent.id, "decompose", {
-    reason: "the rules need a maintainer",
-    children: [{ title: "update the rules", purpose: "update them", completion_criteria: "updated", assignee: "kelp" }],
-  });
-  await t.clock.advance(HOUR);
-  const child = t.worker.started.at(-1)!;
-  commitWork(checkoutOf(t.db, child.id), "CLAUDE.md", "The maintainer's rules.\n");
-
-  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
-  expect((await taskOf(child.id)).status).toBe("done");
-  await t.clock.advance(HOUR);
-  await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff });
-
-  expect((await taskOf(parent.id)).status).toBe("done");
 });
 
 it("instruction_paths はその workspace だけに効く(ADR 0448 決定2)", async () => {

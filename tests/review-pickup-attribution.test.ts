@@ -137,6 +137,7 @@ it("startScheduler を直接構築しても、省略された Auditor は既定�
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
   });
   const review = registerTask(

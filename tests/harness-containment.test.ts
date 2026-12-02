@@ -100,6 +100,7 @@ it("a failed Codex Harness preflight skips that route and starts a Claude-route 
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: (task) =>
       executionSettingsFor(db, { provider: [{ name: providers.get(task.assignee!)!, advisor: false }] }, task),
     harnessContainment: async (harness) =>

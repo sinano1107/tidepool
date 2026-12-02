@@ -29,7 +29,12 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
   instruction_approval: [
     {
       kind: "instruction_approval",
-      stop: { task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null }], moves: [], handoff: { outcome: "o" } },
+      stop: { raised_at: "completion_gate", task_id: "t-3", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null }], moves: [], handoff: { outcome: "o" } },
+    },
+    // ③は failure question と同じ cancel option の列を持つ(held と abandon の範囲)
+    {
+      kind: "instruction_approval",
+      stop: { raised_at: "spawn_line_ancestor", task_id: "t-4", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null }], moves: [], handoff: undefined },
     },
   ],
 };
@@ -48,6 +53,8 @@ it("どの種類にも当てはまらない列の組み合わせは、埋まっ�
     questionKindOf({ ...merge, question_proposal: { kind: "memory", op: "approve", candidate_id: 1, replaces: [] } }),
   ).toThrow("question_proposal + question_pending_merge_pr");
   expect(() => questionKindOf({ ...none, question_quarantine_value: "navigator" })).toThrow("question_quarantine_value");
+  // cancel option は③の止まりだけ —— ①の止まりが持てば写しの不具合
+  expect(() => questionKindOf({ ...questionColumns(examples.instruction_approval[0]!), question_cancel_option: "rework" })).toThrow("question_cancel_option + question_instruction_stop");
 });
 
 // 肢 0 個は stop_reason だけの例外(ADR 0310 決定7)—— 他の種別は従来どおり拒み、stop_reason も肢を持てば拒む

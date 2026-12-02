@@ -42,6 +42,7 @@ import {
   placeThroughHumanDoor,
   registerThroughHumanDoor,
   retryInterviewThroughHumanDoor,
+  type SubmitAnswerDeps,
   startWorkThroughHumanDoor,
   stopThroughHumanDoor,
   submitAnswer,
@@ -196,6 +197,8 @@ export interface ManagementMcpDeps {
   boardState?: BoardState;
   workspaceAdmin?: Partial<WorkspaceAdmin>;
   agentAdmin?: Partial<AgentAdmin>;
+  /** 回答の口が読む task の agent の決裁権(ADR 0448 決定4 ③の割り当て直せる保守役)。Absent → 制限しない。 */
+  resolveAuthority?: SubmitAnswerDeps["resolveAuthority"];
   profileAdmin?: Partial<ProfileAdmin>;
 }
 

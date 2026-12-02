@@ -450,6 +450,7 @@ async function pickUpOnce(db: Db, clock: FakeClock, workspace: WorkspaceConfig):
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     workspace,
     resolveWorkspace: () => workspace,
