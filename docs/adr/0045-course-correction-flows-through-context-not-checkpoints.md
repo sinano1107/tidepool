@@ -1,5 +1,7 @@
 # 軌道修正は checkpoint 機構ではなく文脈の可視化で賄う
 
+**Status 追記: 決定3 の handoff doc は、完了報告と木の文脈の2つの記録として読む([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1、2026-12-02、issue #4141)。**
+
 **Status 追記: 統合に戻った計画の work の親が読む「決着した子」に、その work が別の workspace へ分解した分解元つきの根も同じ形で並ぶ(状態・handoff・着地したか)。親は子と同じにそれを待ち、親の統合点のレビュアーには中身を見せない —— 根の中身は親に入っていない([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定4、2026-11-19、issue #1796)。**
 
 issue #171 で決定。懸念は「decompose された子タスクが順に処理される間、親の想定どおりに

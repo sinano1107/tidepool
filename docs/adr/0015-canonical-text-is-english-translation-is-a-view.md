@@ -1,6 +1,6 @@
 # 正準テキストは英語、翻訳は表示時の導出
 
-**Status 追記: handoff doc は完了報告・木の文脈・PR 本文の3つの記録に分かれた。「PR 本文は handoff の派生値なので地の文として英語側」は、PR 本文が盤面と agent の書く地の文である、と読み替える —— workspace の宣言で着地する根が書く場合も、盤面が完了報告と木の文脈から描画する場合も英語側([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1・6、2026-12-02、issue #4141)。**
+**Status 追記: handoff doc は完了報告・木の文脈・PR 本文の3つの記録に分かれた。「PR 本文は handoff の派生値なので地の文として英語側」は、agent が書く完了報告・木の文脈・PR 本文と盤面が描画する PR 本文は地の文で英語側、人間が書いたものはペイロード(書いた言語のまま)と読み替える([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1・6、2026-12-02、issue #4141)。**
 
 UI を日本語で読めるようにするにあたり、エージェントに日本語で直接出力させる案(system prompt での言語指示)を退け、記録される正準テキストは常に英語のまま、日本語化はすべて表示層の導出として実装すると決めた(2026-07-13 の grilling)。
 

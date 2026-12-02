@@ -1,5 +1,7 @@
 # Interview の木で走る work は pin した対象だけで、その下は分けない
 
+**Status 追記: 決定2 の「終えられなかった部分を handoff に書く」は「完了報告に書く」に置き換わる —— 完了報告は完了基準に対して何ができたかを書く記録で、木の文脈は次の作業を書かない([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1、2026-12-02、issue #4141)。**
+
 **Status 追記: 決定3 の「root は作り直さない」は ADR 0267 決定4(root の人間の面の retry)で既に置き換わっており、ADR 0273 決定3 はその上に「受験者が1人も立っていないあいだは出題をやり直せる」を足した** —— 監査の却下を受けた root は出題し直す。受験者が立った後は1回のまま(2026-10-18 の grilling、issue #2184 / ADR 0273)。
 
 2026-10-13 の grilling(issue #1883)で決定。#550 の review で、Interview の対象を pin した子が decompose できることが
