@@ -437,6 +437,21 @@ export const QUARANTINES = [
     },
   },
   {
+    // ADR 0448 決定7: agent と workspace の組だけを止める。
+    kind: "skillInjection",
+    scope: "pair",
+    prose: (value: string | null, reason: string): QuarantineProse => {
+      const [agent, workspace] = JSON.parse(value!) as [string, string];
+      const title = `Required skills for ${agent} are missing in workspace ${workspace}`;
+      return {
+        title,
+        purpose: `${reason} Add the skill to the workspace or edit the agent's injection list, then choose recheck. Pickup for this agent in this workspace waits for the check to pass.`,
+        completion_criteria: "the board can inject all required skills for this pair",
+        question: [{ title, options: ["recheck"], recommendation: "recheck" }],
+      };
+    },
+  },
+  {
     // 行の拒否(GLOSSARY.md / ADR 0184)。値は `tableRowValue` の綴り。文面は原因を断言しない(決定1)——
     // 例外は CLI の版の古さで、構造化された証拠が区別するので原因を名指す(ADR 0187 決定3)。原因は値に
     // 入れない: 鍵は (provider, model) で、別の原因の2度目の観測は何も足さず文面は最初の原因のまま(ADR 0366 決定1)
@@ -550,6 +565,7 @@ function addResourceStops(stops: ResourceStops, row: (typeof QUARANTINES)[number
   if (values.length === 0) return;
   if (row.scope === "workspace") stops.workspaces.push(...values);
   if (row.kind === "workspaceContainment") (stops.containmentWorkspaces ??= []).push(...values.map((value) => parseWorkspaceContainmentValue(value).workspace));
+  if (row.kind === "skillInjection") (stops.skillInjectionPairs ??= []).push(...values);
   if (row.scope === "assignees") {
     const resolve = "resolveAssignees" in row ? row.resolveAssignees : resolvers[row.kind];
     stops.assignees.push(...(resolve?.(values) ?? []));
@@ -563,7 +579,7 @@ function firstCapturesWait(db: Db, name: string): string {
   return holdsFirstCaptures(db, name) ? "Workspaces that have not captured a baseline yet also wait until this question is closed. " : "";
 }
 
-export function quarantineStop(kind: "workspace" | "agent" | "workspaceContainment", value: string): ResourceStops {
+export function quarantineStop(kind: "workspace" | "agent" | "workspaceContainment" | "skillInjection", value: string): ResourceStops {
   const stops: ResourceStops = { workspaces: [], assignees: [] };
   addResourceStops(stops, QUARANTINES.find((row) => row.kind === kind)!, [value], {});
   return stops;
@@ -663,6 +679,12 @@ export function registerResourceStop(
   return { quarantine, value, reason };
 }
 
+export function holdSkillInjection(db: Db, agent: string, workspace: string, reason: string, pickupEventId: number, now: Date): ResourceStop {
+  const value = JSON.stringify([agent, workspace]);
+  registerQuarantine(db, "skillInjection", value, reason, now, undefined, pickupEventId);
+  return { quarantine: "skillInjection", value, reason };
+}
+
 /** 面接室の Quarantine の読み口に、面接室を開く未決着の RCA が居る間だけ添える選択肢・その説明・捨てられる done の work(ADR 0385 決定5)。
  *  保存しない —— 表示のたびに記録だけから導き、git を撃たない。question の選択肢・本文・cancel option の列には入れない(Quarantine の行は
  *  cancel option を持たない、ADR 0246 決定3)。回答を受け付けるかは表示に依らず、回答の時点の状態で決まる。居なければ null。 */
@@ -688,6 +710,7 @@ export function registerQuarantine(
   reason: string,
   now: Date,
   cause?: RowRefusalCause,
+  openedOnEventId?: number,
 ): void {
   if (openQuarantineQuestion(db, kind, value)) return;
   const row = QUARANTINES.find((r) => r.kind === kind)!;
@@ -701,6 +724,7 @@ export function registerQuarantine(
         { title: prose.title, options: [REPAIRED_BY_HAND], recommendation: REPAIRED_BY_HAND },
       ],
       question_kind: { kind: "quarantine", quarantine: kind, value },
+      ...(openedOnEventId !== undefined && { opened_on_event_ids: [openedOnEventId] }),
     },
     now,
     BOARD_ACTOR_ID,

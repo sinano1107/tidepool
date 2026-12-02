@@ -520,10 +520,13 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
   workspace: WorkspaceConfig,
-  options: { beforeStart?: (db: Db, taskId: string) => void; taskExecutionCandidates?: TaskExecutionCandidates; agentAdmin?: BootOptions["agentAdmin"] } = {},
-): Promise<{ t: Tidepool; proc: ReturnType<typeof recordingSpawn> }> {
+  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates"> & {
+    beforeStart?: (db: Db, taskId: string) => void;
+    registryFiles?: Record<string, string>;
+  } = {},
+): Promise<{ t: Tidepool; proc: ReturnType<typeof recordingSpawn>; registryDir: string }> {
   const dir = await tempDir("tidepool-claude-board-");
-  const registryDir = await makeRegistry({ "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n` });
+  const registryDir = await makeRegistry({ "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`, ...options.registryFiles });
   const logDir = await tempDir("tidepool-claude-board-logs-");
   const proc = recordingSpawn();
   onTestFinished(proc.removeClaudeTaskTempsAndConfigDirs);
@@ -533,6 +536,8 @@ export async function bootClaudeOn(
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     taskExecutionCandidates: options.taskExecutionCandidates,
     agentAdmin: options.agentAdmin,
+    registryAvailability: options.registryAvailability,
+    resolveWorkspace: options.resolveWorkspace,
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,
@@ -552,7 +557,7 @@ export async function bootClaudeOn(
       return withHealthyUsage(worker, deps.clock);
     },
   });
-  return { t, proc };
+  return { t, proc, registryDir };
 }
 
 /** `bootClaudeOn` の `proc` が記録した、その task の worker session の spawn(無ければ undefined)。 */
@@ -1305,6 +1310,7 @@ export async function makeRemoteBackedWorkspace(
   return {
     workspace: { name, path, repo: origin },
     publish: (file, body, message) => {
+      mkdirSync(dirname(join(publisher, file)), { recursive: true });
       writeFileSync(join(publisher, file), body);
       netGit(publisher, "add", file);
       netGit(publisher, "commit", "-m", message);

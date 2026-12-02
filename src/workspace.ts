@@ -145,6 +145,8 @@ import {
 } from "./registry.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
+import { skillReferenceNames } from "./skill-allowlist.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection } from "./skill-injection.js";
 import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -656,6 +658,40 @@ async function inThrowawayCheckout<T>({ path, remove }: ThrowawayCheckout, use: 
 export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, base: string, use: (path: string) => Promise<T>): Promise<T> =>
   inThrowawayCheckout(openThrowawayCheckout(named, base, exactProtectedBranchRef(named)), use);
 
+/** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。 */
+export function spawnSkillInjection(db: Db, place: RunPlace, task: Task, base: string, definition: Parameters<typeof checkoutSkillInjection>[1]) {
+  if (task.interview_target_id === null || (!definition.injectSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
+    return checkoutSkillInjection(place.path, definition);
+  }
+  const room = place.namedPlace!;
+  const head = roomForkSource(db, room, task);
+  if (gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD") === head) return checkoutSkillInjection(place.path, definition);
+  return inspectSkillCheckout(room, base, head, (checkout) => checkoutSkillInjection(checkout, definition));
+}
+
+function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, source: string, check: (checkout: string) => T): T {
+  const checkout = openThrowawayCheckout(workspace, base, source);
+  try {
+    return check(checkout.path);
+  } finally {
+    checkout.remove();
+  }
+}
+
+/** ADR 0448 決定7: 再検査は次の pickup が読む版に当てる。既存のタスクブランチと fork 元は動かさない。 */
+export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: string, names: readonly string[], stopped: Task | undefined, now: () => Date): void {
+  if (names.length === 0) return;
+  const source = stopped && copySourceBeforeFixing(db, workspace, stopped, now, workspace.name);
+  inspectSkillCheckout(workspace, base, source?.source ?? exactProtectedBranchRef(workspace), (checkout) => {
+    if (stopped?.type === "review") {
+      const tip = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD");
+      const plan = reviewInstructionVersions(db, workspace, stopped, tip, () => true);
+      restoreReviewWorktree(checkout, workspace.path, plan, { kind: "apply" });
+    }
+    assertCheckoutInjectionSkills(checkout, names);
+  });
+}
+
 /** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は基点 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
  *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチだけを引いた複製で、閉包を全部持つ(ADR 0411 決定1)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
@@ -668,7 +704,7 @@ function openTaskCheckout(
   task: Task,
   workspacesBaseDir: string,
   now: Date,
-  fixing: { fix: (forkSource: string | undefined) => void; defaultWorkspaceName: string | undefined; realEnvironment: WorkspaceConfig | undefined },
+  fixing: { fix: (forkSource: string | undefined) => void; defaultWorkspaceName: string | undefined; realEnvironment: WorkspaceConfig | undefined; checkBeforeFixing?: (checkout: string) => void },
 ): void {
   const pickup = latestEventOfTask(db, task.id, "task_picked_up");
   if (!pickup) throw new Error(`task ${task.id} has no pickup to key its task checkout`);
@@ -682,7 +718,8 @@ function openTaskCheckout(
   const itemOf = (room: WorkspaceConfig) => taskRoomPickupPredicates(db, [task], room.name, workspacesBaseDir)[0]?.describe;
   // ADR 0414 決定1・2・6: 複製(task の checkout と読み専用の checkout 全部)を先に作り、通ってから固定を書く —— 固定が書く `task/<id>` は
   // checkout が受け取った commit。解けない切る元は番地を作る前に `roomForkSource` の文のまま投げる(決定7)
-  const { source, forkSource } = role === undefined ? copySourceBeforeFixing(db, named, task, () => now, fixing.defaultWorkspaceName) : roomCopySource(db, named, task);
+  const copySource = role === undefined ? copySourceBeforeFixing(db, named, task, () => now, fixing.defaultWorkspaceName) : roomCopySource(db, named, task);
+  const { source, forkSource } = copySource;
   const real = fixing.realEnvironment && restingReadSource(db, fixing.realEnvironment);
   const readCopies = roomsReadBy(db, task).map((room) => ({ room, at: CHECKOUT_LAYOUT.read.at(workspacesBaseDir, task.id, pickup.id, room.name) }));
   const copies = [{ at, parents: CHECKOUT_LAYOUT.task.parents }, ...readCopies.map((copy) => ({ at: copy.at, parents: CHECKOUT_LAYOUT.read.parents }))];
@@ -706,6 +743,10 @@ function openTaskCheckout(
     if (real) {
       const realAt = CHECKOUT_LAYOUT.realEnvironment.at(workspacesBaseDir, task.id, pickup.id);
       realEnvironment = openReadCheckout(realAt, real.place, real.head, task.id, { kind: "workspace", copies }, real.describe);
+    }
+    // ADR 0448 決定1・7: 先に存在を調べるのは保護ブランチから切るときだけ。祖先の変更は spawn の線が先に判じる。
+    if (fixing.checkBeforeFixing && forkSource !== undefined && "branch" in copySource && copySource.branch === protectedBranch(named)) {
+      fixing.checkBeforeFixing(path);
     }
     fixing.fix(forkSource);
   } catch (err) {
@@ -3361,6 +3402,7 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
     defaultWorkspaceName: board.defaultWorkspaceName,
     fix: (forkSource) => fixTaskAndUnstartedAncestors(db, workspace, task, board.defaultWorkspaceName, now, { forkSource }),
     realEnvironment,
+    checkBeforeFixing: board.checkBeforeFixing,
   });
   // ADR 0435 決定1: Interview の root の記録は面接室でなく実環境の宣言 —— root の行から学ぶ起草はその workspace の今の宣言と比べる。
   // root は着地せず pickup の入口も比べない(ADR 0399 決定3)ので、この記録を読むのは起草だけ
@@ -3383,6 +3425,7 @@ export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: 
 }
 
 type PickupPreparation = PickupPrep & {
+  checkBeforeFixing?: (checkout: string) => void;
   reads?: ReadonlyArray<{ place: WorkspaceConfig; predicates: PickupPredicate[] }>;
   /** ADR 0426 決定1: root が読む、pickup の門を通った実環境。 */
   realEnvironment?: WorkspaceConfig;

@@ -100,9 +100,9 @@ const CLI_VERSION = "codex-cli 0.147.0";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false) {
+async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.") {
   const registryDir = await makeRegistry({
-    "agents/codex-agent.md": "---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\nskills: []\n---\nCodex worker.",
+    "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\n${definition}`,
     "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`,
   });
   const proc = recordingSpawn();
@@ -128,6 +128,51 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   });
   return proc;
 }
+
+it("delivers the checkout skill body in Codex's user turn and records its owner", async () => {
+  const workspace = await makeWorkspace("work");
+  const path = ".agents/skills/harbor-guide/SKILL.md";
+  await mkdir(join(workspace.path, ".agents/skills/harbor-guide"), { recursive: true });
+  commitWork(workspace.path, path, "---\nname: harbor-guide\n---\nFollow the harbor chart.\n");
+  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\ninject_skills: [harbor-guide]\n---\nUse {{skill:harbor-guide}}.");
+  const work = await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const userTurn = proc.processes[0]!.stdin.read()?.toString();
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${work.id}/events`)).json;
+  const spawned = events.find((event: { kind: string }) => event.kind === "worker_spawned");
+  const recorded = new TranscriptStore(t.dir).readPrompt(work.id, spawned.id)!;
+  expect(userTurn).toContain(`## Workspace skill harbor-guide (work: ${path})\n\nFollow the harbor chart.\n`);
+  expect(recorded.board).toContainEqual(expect.objectContaining({ part: "injected_skill", workspace: "work", name: "harbor-guide", path }));
+  expect(recorded.board[0]).toMatchObject({ text: "Use harbor-guide." });
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+it("routes a missing injection skill on the posed head to the examinee's failure question", async () => {
+  const workspace = await makeWorkspace("work");
+  await mkdir(join(workspace.path, ".agents/skills/harbor-guide"), { recursive: true });
+  commitWork(workspace.path, ".agents/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nPresent only in the real workspace.\n");
+  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\ninject_skills: [harbor-guide]\n---\nCodex worker.");
+  const registered = await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "interview", title: "interview", hypothesis: "the target writes a parser", tier: "standard", interview_targets: [SOL],
+  });
+  expect(registered.status).toBe(201);
+  const root = registered.json;
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+  let processIndex = 0;
+  const [examinee] = await poseThroughAudit(t, root.id, {
+    title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass",
+  }, async () => {
+    await vi.waitFor(() => expect(proc.calls).toHaveLength(processIndex + 1));
+    proc.emitExitAt(processIndex++, 0, null);
+  });
+
+  await runNow(t, examinee!);
+  const getFailure = async () => (await questions(t)).find((q) => q.parent_id === examinee);
+  await vi.waitFor(async () => expect(await getFailure()).toBeDefined());
+  expect(await getFailure()).toMatchObject({ question_cancel_option: "abandon", purpose: expect.stringContaining('Required checkout skills are missing: "harbor-guide"') });
+  expect((await questions(t)).some((q) => q.question_quarantine_kind === "skillInjection")).toBe(false);
+  expect(proc.calls).toHaveLength(2);
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("Codex の user turn と prompt 記録は盤面の文の後に workspace の AGENTS.md を運ぶ(ADR 0448 決定6)", async () => {
   const workspace = await makeWorkspace("work");

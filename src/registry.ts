@@ -21,7 +21,7 @@ import {
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { whyInvalidRegistryName } from "./registry-name.js";
 import { carriesCredential, RepoCredentialError, repositoryLabel } from "./repo-access.js";
-import { findSkillAllowlistError, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
+import { findSkillAllowlistError, skillReferenceNames, whyInvalidSkillAllowlist } from "./skill-allowlist.js";
 
 /** An agent definition file: `agents/<name>.md` in the registry clone.
  *  Frontmatter carries the machine-stamped version and the authority profile
@@ -71,6 +71,8 @@ export interface AgentDefinition {
    *  an agent crosses many workspaces. Enforcement (the complement deny) lives
    *  in the adapter (ADR 0005). */
   skills: string[];
+  /** ADR 0448 決定7: spawn のとき checkout から本文を注入する skill の名前。 */
+  injectSkills?: string[];
   /** 指示の保守役(ADR 0448 決定3): 指示の file を変えてよい agent。省略は保守役でない。立てるのは危険な値の門を通る。 */
   instructionMaintainer?: true;
   systemPrompt: string;
@@ -305,12 +307,29 @@ export interface AgentDefinitionCheck {
    *  `normalizeProviderEntries` を通した値を渡す —— 門が綴りの分岐を持たない。 */
   provider: readonly AgentProviderEntry[];
   unknownFields?: readonly string[];
+  skills?: readonly string[];
+  injectSkills?: readonly string[];
+  systemPrompt?: string;
+}
+
+/** ADR 0448 決定7: checkout の在庫を参照できない registry 読み書きではスコープ語も名前を覆う。 */
+function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills = [], systemPrompt = "" }: AgentDefinitionCheck): void {
+  const scoped = ["*", "@workspace", "@host"].some((scope) => skills.includes(scope));
+  for (const name of [...injectSkills, ...skillReferenceNames(systemPrompt)]) {
+    if (!name.trim() || name === "." || name === ".." || /[/\\*\x00\r\n]/.test(name) || name.startsWith("@")) {
+      throw new InvalidAgentDefinitionError(agent, `invalid skill name ${JSON.stringify(name)}`);
+    }
+    if (!scoped && !skills.includes(name)) {
+      throw new InvalidAgentDefinitionError(agent, `skill ${JSON.stringify(name)} is not in skills`);
+    }
+  }
 }
 
 /** 定義が成立しているかの検査(ADR 0097 決定1/3 / ADR 0110 決定1)—— 登録の verb
  *  と pickup 解決が**同じ1つの assertion** を通ることで、2つの門が別々の判定に
  *  ずれることがない。 */
 export function assertValidAgentDefinition(agentName: string, definition: AgentDefinitionCheck): void {
+  assertAllowedSkillReferences(agentName, definition);
   const { provider: entries, unknownFields = [] } = definition;
   // 拒否文は盤面のコードが発する文なので、ADR の引用は文でなくここに置く(ADR 0207)
   // issue #2694 / ADR 0410 決定7: 段と実行設定の退役欄も、専用の文を持たずここで拒む
@@ -621,6 +640,7 @@ const agentFrontmatterSchema = z.looseObject({
     })
     .optional(),
   skills: z.array(z.string()),
+  inject_skills: z.array(z.string()).optional(),
   instruction_maintainer: z.boolean().optional(),
 });
 
@@ -833,7 +853,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
   // grammar-only (ADR 0025): the schema guarantees `skills` is a string array;
   // this rejects malformed vocabulary before the definition is trusted.
   assertValidSkillAllowlist(meta.skills);
-  return {
+  const definition: AgentDefinition = {
     name,
     version: meta.version,
     authority: meta.authority,
@@ -842,9 +862,12 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     unknownFields: unknownFrontmatterFields(parsed),
     icon: meta.icon,
     skills: meta.skills,
+    ...(meta.inject_skills?.length && { injectSkills: meta.inject_skills }),
     ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
     systemPrompt: body.trim(),
   };
+  assertAllowedSkillReferences(name, definition);
+  return definition;
 }
 
 // closed schema: an escalation-rights field cannot exist even by

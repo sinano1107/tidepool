@@ -694,6 +694,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     agentRegistered: options.agentRegistered,
     resolvesToBuiltIn: options.resolvesToBuiltIn,
     agentDefinitionFailure: options.agentDefinitionFailure,
+    listAgents: agentAdmin?.list,
     containment,
     reclaim,
     registryAvailability,

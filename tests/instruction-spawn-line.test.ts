@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import type { AgentView } from "../src/agent-create.js";
+import { type AgentView, listAgentViews } from "../src/agent-create.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
+import { promptInput, TranscriptStore } from "../src/transcript-store.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
@@ -20,6 +21,7 @@ import {
   git,
   HOUR,
   loggedEntry,
+  makeRemoteBackedWorkspace,
   makeWorkspace,
   object,
   questions,
@@ -29,6 +31,7 @@ import {
   sessionId,
   type Tidepool,
 } from "./harness.js";
+import { TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // spawn の線(ADR 0448 決定1・4): pickup が checkout を作った後、worker を起動する前に、指示の file が信頼できる書き手の版かを判じる。
@@ -43,7 +46,7 @@ afterEach(async () => {
 
 const KELP = { list: () => [{ name: "kelp", instructionMaintainer: true } as AgentView] };
 const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json;
-const eventsOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ kind: string; payload: any }>;
+const eventsOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ id: number; kind: string; payload: any }>;
 const stopOf = async (id: string) => (await questions(t)).find((q: any) => q.parent_id === id && q.status === "todo");
 const childrenOf = async (id: string) => (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((x: any) => x.parent_id === id && x.type !== "question");
 const spawnsOf = (id: string) => t.worker.started.filter((s) => s.id === id).length;
@@ -51,6 +54,111 @@ const answer = (questionId: string, answers: string[], comment?: string) =>
   api(t.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers, ...(comment !== undefined && { comment }) });
 const showAt = (ws: { path: string }, ref: string, path: string) => git(ws.path, "show", `${ref}:${path}`);
 const blobAt = (repo: string, path: string) => `100644 ${git(repo, "rev-parse", `HEAD:${path}`)}`;
+
+const deckhandWithInjection = (skills: string) =>
+  `---\nversion: 1\nauthority: standard\ndescription: Docs.\nprovider: anthropic\nskills: ["@workspace"]\n${skills}---\nUse {{skill:optional-guide}}.\n`;
+
+it("delivers the checkout skill body in Claude's system prompt and records its owner and expanded definition", async () => {
+  const ws = await makeWorkspace("injected-claude");
+  const skillPath = ".agents/skills/harbor-guide/SKILL.md";
+  mkdirSync(join(ws.path, ".agents/skills/harbor-guide"), { recursive: true });
+  commitWork(ws.path, skillPath, "---\nname: harbor-guide\ndisable-model-invocation: true\n---\nFollow the harbor chart.\n");
+  const board = await bootClaudeOn(ws, { registryFiles: { "agents/deckhand.md": deckhandWithInjection("inject_skills: [harbor-guide]\n") } });
+  t = board.t;
+  const task = await registerWork(t, "tidy the {{skill:title}}");
+
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
+
+  const spawned = (await eventsOf(task.id)).find(({ kind }) => kind === "worker_spawned")!;
+  const record = new TranscriptStore(t.dir).readPrompt(task.id, spawned.id)!;
+  const call = claudeSpawnOf(board.proc, task.id)!;
+  const actual = readFileSync(call.args[call.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
+  expect(actual).toBe(promptInput(record).system);
+  expect(record.board).toContainEqual({ part: "injected_skill", workspace: ws.name, name: "harbor-guide", path: skillPath, text: `\n\n## Workspace skill harbor-guide (${ws.name}: ${skillPath})\n\nFollow the harbor chart.\n` });
+  expect(record.board[0]).toMatchObject({ text: "Use optional-guide.", missing_skill_references: ["optional-guide"] });
+  expect(promptInput(record).user).toContain("tidy the {{skill:title}}");
+});
+
+const injectionQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind === "skillInjection" && q.status === "todo");
+
+it("holds one agent/workspace pair and clears it after rechecking the refreshed workspace checkout", async () => {
+  const { workspace: ws, publish } = await makeRemoteBackedWorkspace("missing-skill");
+  const other = await makeWorkspace("has-skill");
+  const skillPath = ".agents/skills/harbor-guide/SKILL.md";
+  const skillBody = "---\nname: harbor-guide\n---\nFollow the harbor chart.\n";
+  mkdirSync(join(other.path, ".agents/skills/harbor-guide"), { recursive: true });
+  commitWork(other.path, skillPath, skillBody);
+  const heldAgent = deckhandWithInjection("inject_skills: [harbor-guide]\n");
+  const current = new Map([[ws.name, ws], [other.name, other]]);
+  const board = await bootClaudeOn(ws, {
+    registryFiles: {
+      "agents/deckhand.md": heldAgent,
+      "agents/kelp.md": deckhandWithInjection(""),
+      "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  repo: ${JSON.stringify(ws.repo)}\n${other.name}:\n  path: ${JSON.stringify(other.path)}\n`,
+    },
+    resolveWorkspace: (name) => name === null ? ws : current.get(name)!,
+    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+  });
+  t = board.t;
+  const first = await registerWork(t, "needs a harbor guide");
+  await vi.waitFor(async () => expect(await injectionQuestions()).toHaveLength(1));
+  const [hold] = await injectionQuestions();
+  expect(hold.question_items[0].options).toEqual(["recheck"]);
+  expect(hold.purpose).toContain("harbor-guide");
+  expect(await stopOf(first.id)).toBeUndefined();
+  expect(claudeSpawnOf(board.proc, first.id)).toBeUndefined();
+  const samePair = queueWork(t, "also needs the guide");
+  const otherAgent = queueWork(t, "another agent in the same workspace", ws.name, "kelp");
+  const otherWorkspace = queueWork(t, "same agent in another workspace", other.name);
+  const queued = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks;
+  expect(queued.find((task: any) => task.id === samePair.id).status).toBe("skipped");
+  expect(queued.find((task: any) => task.id === otherAgent.id).status).toBe("todo");
+  expect(queued.find((task: any) => task.id === otherWorkspace.id).status).toBe("todo");
+  expect(await answer(hold.id, ["recheck"])).toMatchObject({ status: 409, json: { error: expect.stringContaining('Required checkout skills are missing: "harbor-guide"') } });
+  expect((await injectionQuestions()).map((question: any) => question.id)).toEqual([hold.id]);
+  expect((await eventsOf(samePair.id)).some(({ kind }) => kind === "task_picked_up")).toBe(false);
+
+  for (const task of [otherAgent, otherWorkspace]) {
+    await runNow(t, task.id);
+    await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
+    const result = await callAsTask(t, task.id, "escalate", {
+      context: "waiting for a human choice",
+      questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }],
+    });
+    expect(result.isError).toBeFalsy();
+    board.proc.emitExitAt(board.proc.calls.length - 1, 0, null);
+  }
+
+  publish(skillPath, skillBody, "publish the missing harbor guide");
+  expect((await answer(hold.id, ["recheck"])).status).toBe(200);
+  await runNow(t, first.id);
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, first.id)).toBeDefined());
+  expect(await injectionQuestions()).toHaveLength(0);
+});
+
+it("reads the registry again after the fetch when rechecking a pair", async () => {
+  const ws = await makeWorkspace("repair-skill-list");
+  let editOnFetch = false;
+  const board = await bootClaudeOn(ws, {
+    registryFiles: { "agents/deckhand.md": deckhandWithInjection("inject_skills: [harbor-guide]\n") },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+    registryAvailability: async () => {
+      if (editOnFetch) {
+        editOnFetch = false;
+        commitWork(board.registryDir, "agents/deckhand.md", deckhandWithInjection(""));
+      }
+      return { available: true };
+    },
+  });
+  t = board.t;
+  const task = await registerWork(t, "waits for the registry repair");
+  await vi.waitFor(async () => expect(await injectionQuestions()).toHaveLength(1));
+
+  editOnFetch = true;
+  const [hold] = await injectionQuestions();
+  expect((await answer(hold.id, ["recheck"])).status).toBe(200);
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
+});
 
 /** 別の task と同じ内容を書く commit —— task ごとに message を変えて、同じ版を独立に書いた形にする(ADR 0417 決定3)。 */
 function commitOwn(checkout: string, path: string, body: string, writer: string): void {

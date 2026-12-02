@@ -36,6 +36,7 @@ import { RemoteRepositoryMismatchError } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
 import {
+  holdSkillInjection,
   openQuarantineQuestion,
   openQuarantineValues,
   parseWorkspaceContainmentValue,
@@ -56,6 +57,7 @@ import {
 } from "./registry.js";
 import { registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
+import { assertCheckoutInjectionSkills, MissingInjectionSkillsError } from "./skill-injection.js";
 import type { ParentBriefing, Slot } from "./slot.js";
 import { expireSpendDown } from "./spend-down.js";
 import {
@@ -668,6 +670,7 @@ export function startScheduler(deps: {
       // ADR 0274: 資源の Quarantine が止めた pickup は失敗にせず、`todo` へ戻して後始末を通す
       // 停止が無い(準備の失敗が session の終わった後に届いた、#1973)なら一撃も無い
       const stopped = (stop: ResourceStop | undefined) => stop && oneShot(() => onPickupStopped(picked.id, sessionId, { kind: "pickup_stopped", ...stop }));
+      let place: WorkspaceConfig | undefined;
       if (resolve) {
         let drift: (() => void) | undefined;
         const resolved = resolveOrQuarantine(db, resolve, picked.workspace, clock.now(), (stop) => (drift = stopped(stop)));
@@ -699,7 +702,6 @@ export function startScheduler(deps: {
         // ADR 0273 決定1・8: interview の root の最初の pickup は面接室を開く。作れなければ面接室(root id)の quarantine に落ちる
         // ADR 0329 決定10・11: 読む場所も remote の有無で絞らず、同じ一覧の後半で休止させる。
         // ADR 0356 決定1: 名前の場所(Interview の root と受験者は面接室)を準備し、準備の最後に task の checkout が開く
-        let place: WorkspaceConfig;
         try {
           if (picked.type === "interview") openInterviewRoom(db, picked, base, clock.now());
           place = taskNamedPlace(db, picked, resolved);
@@ -710,8 +712,15 @@ export function startScheduler(deps: {
           await prepareWorkspaceAtPickup(db, entered ? enteredAt(entered, place) : place, picked, {
             githubAuth, live, reads: checks, realEnvironment: picked.type === "interview" ? resolved : undefined,
             workspacesBaseDir: base, now: () => clock.now(), resolveRegistered: resolveWorkspace, defaultWorkspaceName: workspace?.name,
+            // ADR 0448 決定7: 初回に無いものを見つけたら、修理前の版に新しい task branch を固定しない。本文は線の後で読む。
+            checkBeforeFixing: picked.type !== "review" && !inInterviewRoomTree(db, picked) && listAgents
+              ? (checkout) => assertCheckoutInjectionSkills(checkout, listAgents().find((candidate) => candidate.name === agent)?.injectSkills ?? [])
+              : undefined,
           });
         } catch (err) {
+          if (err instanceof MissingInjectionSkillsError) {
+            return stopped(holdSkillInjection(db, agent, place.name, err.message, sessionId, clock.now()));
+          }
           // ADR 0373 決定13: 最初の撮りの確認に落ちた —— 落ちた workspace の Quarantine はもう立っている
           if (err instanceof FirstCaptureRefusedError) return stopped(err.stop);
           // ADR 0356 決定2: task の checkout の番地に repo を作れないのは host 側の失敗 —— 名前の場所を quarantine せず spawn の失敗へ
@@ -730,6 +739,10 @@ export function startScheduler(deps: {
           return stopped(await quarantineWithRepoAccessGuidance(failedPlace, err, live));
         }
         if (!live()) return;
+      }
+      const query = await injectionQuery(started);
+      if (!live()) return;
+      if (place) {
         // ADR 0448 決定1・5・8: 両 Harness の起動前に、review は置き換え、他は spawn の線。面接室の木はそのまま読む。
         if (!inInterviewRoomTree(db, picked)) {
           if (picked.type === "review") {
@@ -743,8 +756,6 @@ export function startScheduler(deps: {
           }
         }
       }
-      const query = await injectionQuery(started);
-      if (!live()) return;
       // ADR 0405 決定3(a): 線が信頼した版 —— worker_spawned と同じく試みの記録で、spawn が続かなくても真
       if (line) appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line }, at: clock.now() });
       worker.start(started, sessionId, setting, query);
