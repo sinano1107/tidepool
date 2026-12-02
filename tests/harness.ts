@@ -520,7 +520,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
   workspace: WorkspaceConfig,
-  options: { beforeStart?: (db: Db, taskId: string) => void; taskExecutionCandidates?: TaskExecutionCandidates } = {},
+  options: { beforeStart?: (db: Db, taskId: string) => void; taskExecutionCandidates?: TaskExecutionCandidates; agentAdmin?: BootOptions["agentAdmin"] } = {},
 ): Promise<{ t: Tidepool; proc: ReturnType<typeof recordingSpawn> }> {
   const dir = await tempDir("tidepool-claude-board-");
   const registryDir = await makeRegistry({ "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n` });
@@ -532,6 +532,7 @@ export async function bootClaudeOn(
     workspace,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
     taskExecutionCandidates: options.taskExecutionCandidates,
+    agentAdmin: options.agentAdmin,
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,

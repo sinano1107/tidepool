@@ -1,7 +1,7 @@
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, workerRepoGit } from "./git.js";
+import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGit, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   INSTRUCTION_STOP_POLICY,
@@ -13,6 +13,7 @@ import {
   type InstructionVersion,
   instructionFileChanges,
   type PassedApproval,
+  type ReviewInstructionPlan,
   untrustedInstructionEntries,
 } from "./instruction-files.js";
 import { exactProtectedBranchRef, taskIdOfBranch } from "./pickup-predicates.js";
@@ -231,11 +232,11 @@ export function judgeOwnInstructionChanges(
   place: Place,
   task: Task,
   agent: string,
-  { base, tip, delta }: JudgedTip,
+  { base, tip, delta, replacementTree }: JudgedTip & { replacementTree?: string },
   maintainers: () => ReadonlySet<string>,
   maintainerRowsTrusted = true,
 ): { base: string; tip: string; hits: JudgedEntry[]; untrusted: JudgedEntry[]; maintainer: boolean } {
-  const changed = changedInstructionFiles(place, delta, [base, tip]);
+  const changed = changedInstructionFiles(place, delta, replacementTree ? [base, tip, replacementTree] : [base, tip]);
   if (changed.length === 0) return { base, tip, hits: [], untrusted: [], maintainer: false };
   const names = maintainers();
   const writerOf = writerRecords(db, place, task, agent, names);
@@ -254,8 +255,7 @@ export function judgeOwnInstructionChanges(
  *  信頼できる書き手の版かで判じる。止まりは、止めた変更のどれかが task の分かれた sha に届いていれば祖先のブランチのもの(③)、
  *  そうでなければ task のブランチのもの(②)—— 両方なら③で、選択肢は少ない側(戻す対象が task のブランチに無い変更を含む)。 */
 export function judgeSpawnLine(db: Db, place: WorkspaceConfig, task: Task, agent: string, maintainers: () => ReadonlySet<string>) {
-  const tip = boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${task.id}^{commit}`);
-  const judged = judgeOwnInstructionChanges(db, place, task, agent, judgedTip(place, exactProtectedBranchRef(place), tip), maintainers, false);
+  const judged = judgeOwnInstructionChanges(db, place, task, agent, pickupInstructionTip(place, task), maintainers, false);
   const fork = forkShaOf(db, task.id);
   const ancestral = judged.untrusted.some(({ commit }) => fork !== undefined && isAncestor(place, commit.sha, fork, boardGit));
   const trusted = trustRowAt(db, place.name, null);
@@ -265,6 +265,30 @@ export function judgeSpawnLine(db: Db, place: WorkspaceConfig, task: Task, agent
   });
   const raisedAt: InstructionStopSite = ancestral ? "spawn_line_ancestor" : "spawn_line_own_branch";
   return { ...judged, raisedAt, approvals };
+}
+
+function pickupInstructionTip(place: WorkspaceConfig, task: Task): JudgedTip {
+  const tip = boardGit(place.path, "rev-parse", "--verify", `refs/heads/task/${task.id}^{commit}`);
+  return judgedTip(place, exactProtectedBranchRef(place), tip);
+}
+
+/** ADR 0448 決定5: review には保守役の版も指示として渡さない。 */
+export function reviewInstructionVersions(db: Db, place: WorkspaceConfig, task: Task, checkoutTip: string, canReplace: (path: string) => boolean): ReviewInstructionPlan {
+  const { base, tip, delta } = judgedTip(place, exactProtectedBranchRef(place), checkoutTip);
+  const versions: InstructionVersion[] = [];
+  let pending = delta.filter(({ path }) => canReplace(path));
+  let replacementTree: string | undefined;
+  const maintainers = new Set<string>();
+  while (pending.length > 0) {
+    const { hits, untrusted } = judgeOwnInstructionChanges(db, place, task, "", { base, tip, delta: pending, replacementTree }, () => maintainers, false);
+    if (untrusted.length === 0) break;
+    versions.push(...lastTrustedVersions(db, place, { task_id: task.id, base, tip, entries: untrusted }));
+    const judged = new Set(hits.map(({ path }) => path));
+    pending = pending.filter(({ path }) => !judged.has(path));
+    // ADR 0448 決定2・5: 戻した版が新しく辿る import の先も、実際に読ませる tree で確かめる。
+    if (pending.length > 0) replacementTree = withBoardGit(place.path, (view) => writeTreeWithInstructionVersions(view, tip, versions));
+  }
+  return { tip, versions };
 }
 
 /** 中身が同じで path だけ変わった指示の file —— 消えた path の元の版が、足された path の版と同じ。 */
@@ -348,7 +372,7 @@ export function raiseInstructionStop(
 
 /** ADR 0448 決定1・4: 戻す先 —— 系譜の中で最後に、誰にとっても信頼できる書き手が書いた版(task のブランチの commit を新しい順に)、無ければ分かれた
  *  時点の版。盤面の戻す commit はどの spawn も信頼するので、保守役にだけ信頼できる版(保守役の書き手・保守役の門の記録)には戻さない。 */
-export function lastTrustedVersions(db: Db, place: Place, stop: InstructionStop): InstructionVersion[] {
+export function lastTrustedVersions(db: Db, place: Place, stop: Pick<InstructionStop, "task_id" | "base" | "tip" | "entries">): InstructionVersion[] {
   const trusted = trustedAt(db, place.name, null);
   const writerOf = writerRecords(db, place, getTask(db, stop.task_id)!, "", new Set());
   return stop.entries.map(({ path }) => {
