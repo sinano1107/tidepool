@@ -1,5 +1,7 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
+**Status 追記: 決定4 の「approve は (path, blob) を承認済みにし、同じ workspace で同じ (path, blob) に当たる止まりをすべて通す」は改める —— 承認は版を最後に書いた commit に掛かり、一緒に通すのは同じ commit を運ぶ止まりだけである。決定3 の「人間名義の commit と承認済みの blob」と保守役の門の記録も commit に掛かり、「それ以後書き換えられていない」は同じ中身の書き戻しを新しい書き手の版とすることで満たす。決定1 の書き手は、盤面が作って記録した merge だけを親の書き手へ通し、それ以外の merge commit は merge 自身を書き手とする([ADR 0454](0454-instruction-file-trust-binds-to-the-commit-a-human-saw-not-to-its-content-and-only-board-made-merges-pass-a-writer-through.md) 決定1〜4、2026-12-02、issue #4132)。**
+
 2026-11-28〜29 の grilling(issue #4046、#4038 / ADR 0446 の派生)で決定。Claude の worker は `--setting-sources project` で起動し、task の
 checkout の CLAUDE.md と skill を CLI がそのまま読む。checkout は、再実行なら自分の `task/<id>` の tip、子なら決着していない祖先の work
 branch にある。前の worker が commit した文が、後続の worker に正当な指示の顔で届く(code の読み。表は #4046 のコメント)。
