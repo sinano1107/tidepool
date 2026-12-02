@@ -2564,11 +2564,9 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
  *  to a fixed choice — a typo must not silently settle one as though it
  *  were an option (issue #105: a "retry" typo on a PR promotion failure
  *  question used to settle it with no retry and no recorded abandon
- *  either). This deliberately leaves two documented exceptions untouched:
- *  an agent's own escalate question, whose free-text override is a real
- *  feature (escalate.test.ts), and a Confirmation question (quarantine
- *  resolution), which takes any answer text as a repair note (GLOSSARY.md's
- *  Quarantine) — neither carries this kind of consequence. */
+ *  either). Escalations accept free-text overrides and most quarantine
+ *  confirmations accept free-text repair notes. ADR 0448 決定7 makes the
+ *  skill injection hold a fixed `recheck` choice. */
 export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boolean {
   const kind = questionKindOf(question);
   switch (kind.kind) {

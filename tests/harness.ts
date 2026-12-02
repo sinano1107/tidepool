@@ -520,7 +520,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
  *  adapter の start の前に撃つ。 */
 export async function bootClaudeOn(
   workspace: WorkspaceConfig,
-  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates"> & {
+  options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "workspaceAdmin"> & {
     beforeStart?: (db: Db, taskId: string) => void;
     registryFiles?: Record<string, string>;
   } = {},
@@ -538,6 +538,7 @@ export async function bootClaudeOn(
     agentAdmin: options.agentAdmin,
     registryAvailability: options.registryAvailability,
     resolveWorkspace: options.resolveWorkspace,
+    workspaceAdmin: options.workspaceAdmin,
     workerAdapter: (deps) => {
       const worker = new ClaudeCodeWorker({
         ...deps,

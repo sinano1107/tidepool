@@ -22,7 +22,7 @@ import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, Unhide
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
-import { holdSkillInjection, registerQuarantine, registerResourceStop } from "./quarantine.js";
+import { registerQuarantine, registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import {
   type Registry,
   type RegistrySource,
@@ -38,7 +38,6 @@ import {
 } from "./sandbox.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
-import { MissingInjectionSkillsError } from "./skill-injection.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
 import {
   carriesReadOnly,
@@ -1687,11 +1686,9 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
-    const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, agent.definition);
+    const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "claude-code", agent.definition);
     if (injection.missing.length) {
-      const error = new MissingInjectionSkillsError(injection.missing);
-      if (inInterviewRoomTree(this.options.db, task)) throw error;
-      stopped(holdSkillInjection(this.options.db, agent.name, workspace.name, error.message, sessionId, this.options.clock.now()));
+      stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
       return;
     }
     // ADR 0097 決定4 / issue #445: the provider routing is derived once, here

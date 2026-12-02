@@ -53,16 +53,15 @@ import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
 import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
-import { holdSkillInjection, registerResourceStop } from "./quarantine.js";
+import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
-import { MissingInjectionSkillsError } from "./skill-injection.js";
 
 
-import { carriesReadOnly, inInterviewRoomTree, isSubjectReaderRca, metaReviewSubjectOf, type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
+import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
 import { liveSession, type TeardownAction } from "./teardown.js";
 
 
@@ -1560,11 +1559,9 @@ export class CodexWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
-    const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, agent.definition);
+    const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "codex", agent.definition);
     if (injection.missing.length) {
-      const error = new MissingInjectionSkillsError(injection.missing);
-      if (inInterviewRoomTree(this.options.db, task)) throw error;
-      stopped(holdSkillInjection(this.options.db, agent.name, workspace.name, error.message, sessionId, this.options.clock.now()));
+      stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
       return;
     }
 

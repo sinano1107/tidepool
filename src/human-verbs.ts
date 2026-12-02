@@ -63,11 +63,12 @@ import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf,
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
-import type { Provider } from "./provider.js";
+import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
   endSentence,
   GIVE_UP_THE_LOST_REFS,
   openQuarantineQuestion,
+  parseSkillInjectionPairValue,
   parseTableRowEffortValue,
   parseTableRowValue,
   parseWorkspaceContainmentValue,
@@ -82,7 +83,7 @@ import {
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { placeHasRepository } from "./recorded-place.js";
-import { type AuthorityProfile, type Harness, isUnresolvableAgentError, type RegistryAvailabilityCheck } from "./registry.js";
+import { type AuthorityProfile, canonicalHarness, type Harness, isUnresolvableAgentError, type RegistryAvailabilityCheck } from "./registry.js";
 import { repairRepoAccess } from "./repo-access.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -164,6 +165,7 @@ import {
   commitTrustedVersions,
   compareAcceptanceRefs,
   compareContainmentRefs,
+  compareSkillInjectionRefs,
   completeHumanWork,
   containmentRepairRoute,
   containmentWorkbenchNotTakenIn,
@@ -701,7 +703,7 @@ export interface QuarantineCheckDeps {
    *  (issue #1745): an entry whose definition does not hold is not "back" either.
    *  Absent → registration alone counts as back. */
   agentDefinitionFailure?: (name: string) => string | undefined;
-  listAgents?: ListAgents;
+  listAgents?: AgentAdmin["list"];
   /** 封じ込め能力の合成後の検査(ADR 0033 / ADR 0036)。Absent → containment の
    *  検査が組めず、その確認への回答は拒まれる。 */
   containment?: ContainmentCheck;
@@ -1050,13 +1052,13 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     },
     ...(deps.listAgents && clock && {
       skillInjection: async (value, _answer, _origin, questionId) => {
-        const [agent, workspace] = JSON.parse(value!) as [string, string];
+        const { agent, workspace } = parseSkillInjectionPairValue(value!);
         const checked = await refuseOnError(async () => {
           const registry = await registryAvailability?.();
           if (registry && !registry.available) throw new Error(registry.reason ?? "cannot refresh the registry");
           const target = resolveWorkspaceForAnswer(deps, workspace, "cannot recheck skill injection");
           await withWorkspaceInFlightKey(deps.db, workspace, async () => {
-            compareAcceptanceRefs(deps.db, target);
+            compareSkillInjectionRefs(deps.db, target, clock.now());
             await refreshProtectedBranch(deps.db, target, deps.githubAuth, () => clock.now());
           });
           return target;
@@ -1067,14 +1069,17 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             if (current.name !== workspace || current.path !== checked.path || current.repo !== checked.repo || protectedBranch(current) !== protectedBranch(checked)) {
               throw new Error(`workspace ${workspace} changed during the recheck. Retry with the current entry.`);
             }
-            const names = deps.listAgents!().find(({ name }) => name === agent)?.injectSkills ?? [];
+            const definition = deps.listAgents!().find(({ name }) => name === agent);
+            const names = definition?.injectSkills ?? [];
+            const providers = definition ? agentViewProviders(definition) : [];
+            const harnesses = [...new Set(PROVIDER_VALUES.filter((provider) => providers.includes(provider)).map(canonicalHarness))];
             const anchor = questionId && latestEventOfTask(deps.db, questionId, "task_registered")?.payload.opened_on_event_ids?.[0];
             const taskId = anchor ? getEvent(deps.db, anchor)?.task_id : undefined;
             const task = taskId ? getTask(deps.db, taskId) : undefined;
-            const stopped = task && task.status !== "done" && task.status !== "cancelled" &&
+            const stopped = task && !isSettled(task.status) &&
               resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME) === agent &&
               (derivedWorkspace(deps.db, task) ?? deps.workspace?.name) === workspace ? task : undefined;
-            recheckSkillInjection(deps.db, current, resolveWorkspacesBaseDir(deps.workspacesDir), names, stopped, () => clock.now());
+            recheckSkillInjection(deps.db, current, resolveWorkspacesBaseDir(deps.workspacesDir), { names, harnesses }, stopped, () => clock.now());
           } catch (error) {
             throw new DomainError(error instanceof Error ? error.message : String(error));
           }

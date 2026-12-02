@@ -11,12 +11,14 @@ import type { Db } from "./db.js";
 import type { EventOrigin, ListedRefusal, ResourceStop, RowRefusalCause } from "./events.js";
 import { GH_CLI_VERSION } from "./gh-cli-version.js";
 import type { HaltKind } from "./halt-kind.js";
-import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, namePickupPredicates } from "./pickup-predicates.js";
+import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBacked, namePickupPredicates, protectedBranch, taskBranch } from "./pickup-predicates.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
-import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
+import { MissingInjectionSkillsError } from "./skill-injection.js";
+import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
 import type { RoomRcaChoice } from "./wire-contract.js";
+import type { WorkspaceConfig } from "./workspace.js";
 
 export const FAILED_TEARDOWN_QUESTION_TITLE = "the board's own teardown failed — pickup is stopped";
 export const UNCLOSED_SESSION_QUESTION_TITLE = "the board could not close a worker session — pickup is stopped";
@@ -75,6 +77,27 @@ export function workspaceContainmentValue(harness: Harness, workspace: string): 
 export function parseWorkspaceContainmentValue(value: string): { harness: Harness; workspace: string } {
   const at = value.indexOf("/");
   return { harness: value.slice(0, at) as Harness, workspace: value.slice(at + 1) };
+}
+
+/** ADR 0448 決定7: `tasks.ts` の pickup SQL も [agent, workspace] の順で読む。 */
+function skillInjectionPairValue(agent: string, workspace: string): string {
+  return JSON.stringify([agent, workspace]);
+}
+
+export function parseSkillInjectionPairValue(value: string): { agent: string; workspace: string } {
+  const [agent, workspace] = JSON.parse(value) as [string, string];
+  return { agent, workspace };
+}
+
+/** ADR 0372 / ADR 0414 決定2: 保護ブランチの修理は、既に切った task branch を動かさない。 */
+export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string): string {
+  const protectedName = protectedBranch(workspace);
+  const repair = branch !== protectedName
+    ? `The next pickup needs the skill in ${JSON.stringify(branch)}. Changes to ${JSON.stringify(protectedName)} alone do not change that checkout.`
+    : isRemoteBacked(workspace)
+      ? `Merge the missing skill into the repository's ${JSON.stringify(protectedName)} branch.`
+      : `Use \`open_workbench\` for ${workspace.name}, commit the missing skill there, and answer \`take in\` on the workbench question.`;
+  return `${repair} You can also edit the agent's injection list in the registry. Then choose \`recheck\`.`;
 }
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
@@ -441,11 +464,11 @@ export const QUARANTINES = [
     kind: "skillInjection",
     scope: "pair",
     prose: (value: string | null, reason: string): QuarantineProse => {
-      const [agent, workspace] = JSON.parse(value!) as [string, string];
+      const { agent, workspace } = parseSkillInjectionPairValue(value!);
       const title = `Required skills for ${agent} are missing in workspace ${workspace}`;
       return {
         title,
-        purpose: `${reason} Add the skill to the workspace or edit the agent's injection list, then choose recheck. Pickup for this agent in this workspace waits for the check to pass.`,
+        purpose: `${endSentence(reason)} Pickup for this agent in this workspace waits for the check to pass.`,
         completion_criteria: "the board can inject all required skills for this pair",
         question: [{ title, options: ["recheck"], recommendation: "recheck" }],
       };
@@ -679,10 +702,18 @@ export function registerResourceStop(
   return { quarantine, value, reason };
 }
 
-export function holdSkillInjection(db: Db, agent: string, workspace: string, reason: string, pickupEventId: number, now: Date): ResourceStop {
-  const value = JSON.stringify([agent, workspace]);
+export function holdSkillInjection(db: Db, agent: string, workspace: WorkspaceConfig, error: MissingInjectionSkillsError, pickupEventId: number, now: Date, branch = protectedBranch(workspace)): ResourceStop {
+  const value = skillInjectionPairValue(agent, workspace.name);
+  const reason = `${error.message} ${skillInjectionRepair(workspace, branch)}`;
   registerQuarantine(db, "skillInjection", value, reason, now, undefined, pickupEventId);
   return { quarantine: "skillInjection", value, reason };
+}
+
+/** ADR 0448 決定7・8: 面接室の欠落は通常の spawn failure、ほかは agent/workspace の組の止まり。 */
+export function stopMissingSkillPickup(db: Db, task: Task, agent: string, workspace: WorkspaceConfig, missing: readonly string[], pickupEventId: number, now: Date): ResourceStop {
+  const error = new MissingInjectionSkillsError(missing);
+  if (inInterviewRoomTree(db, task)) throw error;
+  return holdSkillInjection(db, agent, workspace, error, pickupEventId, now, taskBranch(task.id));
 }
 
 /** 面接室の Quarantine の読み口に、面接室を開く未決着の RCA が居る間だけ添える選択肢・その説明・捨てられる done の work(ADR 0385 決定5)。

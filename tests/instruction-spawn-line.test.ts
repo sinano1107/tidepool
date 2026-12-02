@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type AgentView, listAgentViews } from "../src/agent-create.js";
+import { setDisplayLanguage } from "../src/display-language.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
 import { promptInput, TranscriptStore } from "../src/transcript-store.js";
+import { workbenchPath } from "../src/workbench.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
+import { openWorkspaceWorkbench } from "../src/workspace-create.js";
+import { FakeTranslationClient } from "./fakes.js";
 import {
   api,
   bootClaudeOn,
@@ -31,7 +35,7 @@ import {
   sessionId,
   type Tidepool,
 } from "./harness.js";
-import { TEST_BOARD_HOME } from "./registry-fixture.js";
+import { breakRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // spawn の線(ADR 0448 決定1・4): pickup が checkout を作った後、worker を起動する前に、指示の file が信頼できる書き手の版かを判じる。
@@ -58,14 +62,16 @@ const blobAt = (repo: string, path: string) => `100644 ${git(repo, "rev-parse", 
 const deckhandWithInjection = (skills: string) =>
   `---\nversion: 1\nauthority: standard\ndescription: Docs.\nprovider: anthropic\nskills: ["@workspace"]\n${skills}---\nUse {{skill:optional-guide}}.\n`;
 
-it("delivers the checkout skill body in Claude's system prompt and records its owner and expanded definition", async () => {
+it("delivers Claude's checkout skill body in the system prompt and records its owner", async () => {
   const ws = await makeWorkspace("injected-claude");
-  const skillPath = ".agents/skills/harbor-guide/SKILL.md";
+  const skillPath = ".claude/skills/harbor-guide/SKILL.md";
   mkdirSync(join(ws.path, ".agents/skills/harbor-guide"), { recursive: true });
+  commitWork(ws.path, ".agents/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nFollow the Codex harbor chart.\n");
+  mkdirSync(join(ws.path, ".claude/skills/harbor-guide"), { recursive: true });
   commitWork(ws.path, skillPath, "---\nname: harbor-guide\ndisable-model-invocation: true\n---\nFollow the harbor chart.\n");
   const board = await bootClaudeOn(ws, { registryFiles: { "agents/deckhand.md": deckhandWithInjection("inject_skills: [harbor-guide]\n") } });
   t = board.t;
-  const task = await registerWork(t, "tidy the {{skill:title}}");
+  const task = await registerWork(t, "tidy the harbor chart");
 
   await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
 
@@ -75,8 +81,7 @@ it("delivers the checkout skill body in Claude's system prompt and records its o
   const actual = readFileSync(call.args[call.args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
   expect(actual).toBe(promptInput(record).system);
   expect(record.board).toContainEqual({ part: "injected_skill", workspace: ws.name, name: "harbor-guide", path: skillPath, text: `\n\n## Workspace skill harbor-guide (${ws.name}: ${skillPath})\n\nFollow the harbor chart.\n` });
-  expect(record.board[0]).toMatchObject({ text: "Use optional-guide.", missing_skill_references: ["optional-guide"] });
-  expect(promptInput(record).user).toContain("tidy the {{skill:title}}");
+  expect(promptInput(record).user).not.toContain("Follow the harbor chart.");
 });
 
 const injectionQuestions = async () => (await questions(t)).filter((q: any) => q.question_quarantine_kind === "skillInjection" && q.status === "todo");
@@ -160,6 +165,105 @@ it("reads the registry again after the fetch when rechecking a pair", async () =
   await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
 });
 
+it("repairs a purely-local skill through a workbench while the pair is held", async () => {
+  const ws = await makeWorkspace("workbench-skill-repair");
+  const deps = () => ({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local" as const, homeId: TEST_BOARD_HOME }, workspacesBaseDir: join(t.dir, "workspaces") });
+  const board: Awaited<ReturnType<typeof bootClaudeOn>> = await bootClaudeOn(ws, {
+    registryFiles: { "agents/deckhand.md": deckhandWithInjection("inject_skills: [harbor-guide]\n").replace("provider: anthropic\n", "") },
+    agentAdmin: { list: () => listAgentViews(deps()) },
+    workspaceAdmin: { openWorkbench: (input, origin) => openWorkspaceWorkbench(input, origin, deps()) },
+  });
+  t = board.t;
+  const task = await registerWork(t, "waits for a local skill");
+  await vi.waitFor(async () => expect(await injectionQuestions()).toHaveLength(1));
+  const [hold] = await injectionQuestions();
+  expect(hold.purpose).toContain("`open_workbench`");
+  expect(hold.purpose).toContain("`take in`");
+
+  const opened = await api(t.baseUrl, "POST", `/api/workspaces/${ws.name}/workbench`, {});
+  expect(opened.status, JSON.stringify(opened.json)).toBe(200);
+  const workbench = workbenchPath(deps().workspacesBaseDir, { workspace: ws.name });
+  mkdirSync(join(workbench, ".claude/skills/harbor-guide"), { recursive: true });
+  commitWork(workbench, ".claude/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the harbor chart.\n");
+  const intake = (await questions(t)).find((q) => q.question_intake_workspace === ws.name);
+  expect((await answer(intake.id, ["take in"])).status).toBe(200);
+  expect((await injectionQuestions()).map((question) => question.id)).toEqual([hold.id]);
+  expect((await answer(hold.id, ["recheck"])).status).toBe(200);
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
+});
+
+it("names a held task's pinned branch when a repair on protected main cannot reach its checkout", async () => {
+  const { workspace: ws, publish } = await makeRemoteBackedWorkspace("pinned-skill-repair");
+  const board = await bootClaudeOn(ws, {
+    registryFiles: {
+      "agents/deckhand.md": deckhandWithInjection(""),
+      "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  repo: ${JSON.stringify(ws.repo)}\n`,
+    },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+  });
+  t = board.t;
+  const task = await registerWork(t, "keeps work on its branch");
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
+  commitWork(checkoutOf(t.db, task.id), "progress.txt", "work in progress\n");
+  const escalated = await callAsTask(t, task.id, "escalate", {
+    context: "waiting for a human choice",
+    questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }],
+  });
+  expect(escalated.isError).toBeFalsy();
+  board.proc.emitExitAt(0, 0, null);
+  commitWork(board.registryDir, "agents/deckhand.md", deckhandWithInjection("inject_skills: [harbor-guide]\n"));
+  expect((await answer((await stopOf(task.id)).id, ["yaml"])).status).toBe(200);
+  await vi.waitFor(async () => expect(await injectionQuestions()).toHaveLength(1));
+  const [hold] = await injectionQuestions();
+  const branch = `task/${task.id}`;
+  expect(hold.purpose).toContain(JSON.stringify(branch));
+  const tip = git(ws.path, "rev-parse", `refs/heads/${branch}`);
+
+  publish(".agents/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the chart.\n", "add the skill to main");
+  const refused = await answer(hold.id, ["recheck"]);
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toContain(`The next pickup needs the skill in ${JSON.stringify(branch)}.`);
+  expect(refused.json.error).toContain("edit the agent's injection list in the registry");
+  expect(git(ws.path, "rev-parse", `refs/heads/${branch}`)).toBe(tip);
+});
+
+it("classifies a registry that becomes unreadable during the skill preflight as a registry failure", async () => {
+  const ws = await makeWorkspace("preflight-registry-unreadable");
+  let brokeRegistry = false;
+  const board = await bootClaudeOn(ws, {
+    agentAdmin: { list: () => {
+      if (!brokeRegistry) {
+        brokeRegistry = true;
+        breakRegistry(board.registryDir);
+      }
+      return listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } });
+    } },
+  });
+  t = board.t;
+  const task = await registerWork(t, "needs a readable registry at preflight");
+  const registryStop = async () => (await questions(t)).find((q) => q.question_quarantine_kind === "registryUnreadable");
+  await vi.waitFor(async () => expect(await registryStop()).toBeDefined());
+  await vi.waitFor(async () => expect((await eventsOf(task.id)).some(({ kind }) => kind === "spawn_failed")).toBe(true));
+  expect((await questions(t)).some((q) => q.question_quarantine_kind === "workspace")).toBe(false);
+  expect(claudeSpawnOf(board.proc, task.id)).toBeUndefined();
+});
+
+it("keeps a checkout that moves during translation from passing the instruction line", async () => {
+  const ws = await makeWorkspace("instruction-line-checkout-drift");
+  const translationClient = new FakeTranslationClient();
+  translationClient.scriptTranslation(() => {
+    commitWork(checkoutOf(t.db, queued.id), "CLAUDE.md", "Unverified instructions.\n");
+    return "Review the instructions";
+  });
+  t = await bootTidepool({ workspace: ws, translationClient });
+  const queued = queueWork(t, "指示を確認する");
+  await t.clock.advance(HOUR);
+
+  expect(await stopOf(queued.id)).toMatchObject({ purpose: expect.stringContaining("checkout changed after the instruction line checked") });
+  expect((await eventsOf(queued.id)).some(({ kind }) => kind === "instruction_line_passed")).toBe(false);
+  expect(spawnsOf(queued.id)).toBe(0);
+});
+
 /** 別の task と同じ内容を書く commit —— task ごとに message を変えて、同じ版を独立に書いた形にする(ADR 0417 決定3)。 */
 function commitOwn(checkout: string, path: string, body: string, writer: string): void {
   writeFileSync(join(checkout, path), body);
@@ -215,6 +319,23 @@ it("前の session が CLAUDE.md を変えた再実行は spawn の前に止ま�
   const next = await registerWork(t, "next");
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(next.id);
+});
+
+it("does not translate a pickup stopped by the instruction line", async () => {
+  const ws = await makeWorkspace("instruction-line-before-translation");
+  const translationClient = new FakeTranslationClient();
+  commitWork(ws.path, "CLAUDE.md", "Follow the harbor rules.\n");
+  t = await bootTidepool({ workspace: ws, translationClient });
+  setDisplayLanguage(t.db, "English");
+  const task = await registerWork(t, "指示を確認する");
+  await t.clock.advance(HOUR);
+  commitWork(checkoutOf(t.db, task.id), "CLAUDE.md", "Unverified instructions.\n");
+  setDisplayLanguage(t.db, "Japanese");
+
+  await rerun(task.id);
+
+  expect(await stopOf(task.id)).toMatchObject({ question_instruction_stop: expect.anything() });
+  expect(translationClient.calls).toEqual([]);
 });
 
 it("②の approve は版を承認済みにし、task はその後の pickup で spawn する(ADR 0448 決定4)", async () => {

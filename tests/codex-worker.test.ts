@@ -100,7 +100,7 @@ const CLI_VERSION = "codex-cli 0.147.0";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.") {
+async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = false, definition = "skills: []\n---\nCodex worker.", auditorName?: string) {
   const registryDir = await makeRegistry({
     "agents/codex-agent.md": `---\ndescription: Codex agent\nversion: 1.2.3\nauthority: standard\nprovider: openai\n${definition}`,
     "workspaces.yaml": `${workspace.name}:\n  path: ${JSON.stringify(workspace.path)}\n`,
@@ -109,6 +109,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   const codexHome = await tempDir("codex-board-home-");
   t = await bootTidepool({
     workspace,
+    auditorName,
     agentAdmin: { list: () => [{ name: "codex-agent", provider: "openai", instructionMaintainer } as AgentView] },
     openaiUsage: healthyOpenai,
     containerRuntime: new FakeContainerRuntime(proc.spawn),
@@ -117,6 +118,7 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
       ...deps,
       registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
       agent: "codex-agent",
+      auditorName,
       workspace: workspace.name,
       workspacesDir: tmpdir(),
       mcpUrl: "http://127.0.0.1:1/mcp",
@@ -129,10 +131,10 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   return proc;
 }
 
-it("delivers the checkout skill body in Codex's user turn and records its owner", async () => {
+it("delivers the Codex skill by its declared name in the user turn and records its owner", async () => {
   const workspace = await makeWorkspace("work");
-  const path = ".agents/skills/harbor-guide/SKILL.md";
-  await mkdir(join(workspace.path, ".agents/skills/harbor-guide"), { recursive: true });
+  const path = ".agents/skills/different-directory/SKILL.md";
+  await mkdir(join(workspace.path, ".agents/skills/different-directory"), { recursive: true });
   commitWork(workspace.path, path, "---\nname: harbor-guide\n---\nFollow the harbor chart.\n");
   const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\ninject_skills: [harbor-guide]\n---\nUse {{skill:harbor-guide}}.");
   const work = await registerWork(t, "tidy the docs", workspace.name);
@@ -194,13 +196,17 @@ it("Codex の user turn と prompt 記録は盤面の文の後に workspace の 
   expect(recorded.task).not.toContain(instructions);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-it("Codex の review は置き換え後の AGENTS.md を user turn で受け取る(ADR 0448 決定5・6)", async () => {
+it("Codex の review は置き換え後の AGENTS.md と注入する skill を user turn で受け取る(ADR 0448 決定5・6・7)", async () => {
   const workspace = await makeWorkspace("work");
+  const skill = ".agents/skills/style-guide/SKILL.md";
+  await mkdir(join(workspace.path, ".agents/skills/style-guide"), { recursive: true });
+  commitWork(workspace.path, skill, "---\nname: style-guide\n---\nApply the published skill.\n");
   commitWork(workspace.path, "AGENTS.md", "Use the published style guide.\n");
-  const proc = await bootCodexOn(workspace, true);
+  const proc = await bootCodexOn(workspace, true, "skills: ['@workspace']\ninject_skills: [style-guide]\n---\nCodex worker.", "codex-agent");
   const work = await registerWork(t, "update the docs", workspace.name);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
   commitWork(checkoutOf(t.db, work.id), "AGENTS.md", "Use the proposed style guide.\n");
+  commitWork(checkoutOf(t.db, work.id), skill, "---\nname: style-guide\n---\nApply the proposed skill.\n");
   expect((await callAsTask(t, work.id, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
   proc.emitExitAt(0, 0, null);
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
@@ -211,12 +217,14 @@ it("Codex の review は置き換え後の AGENTS.md を user turn で受け取�
   const userTurn = proc.processes[1]!.stdin.read()?.toString();
   expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nUse the published style guide.\n");
   expect(userTurn).not.toContain("Use the proposed style guide.");
+  expect(userTurn).toContain("Apply the published skill.");
+  expect(userTurn).not.toContain("Apply the proposed skill.");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-it("Codex の受験者は再実行でも出題の head の AGENTS.md を受け取る(ADR 0448 決定6・8)", async () => {
+it("Codex の受験者は再実行でも出題の head の AGENTS.md と注入する skill を受け取る(ADR 0448 決定6・7・8)", async () => {
   const workspace = await makeWorkspace("work");
   commitWork(workspace.path, "AGENTS.md", "Use the real workspace guide.\n");
-  const proc = await bootCodexOn(workspace);
+  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\ninject_skills: [parser-guide]\n---\nCodex worker.");
   const registered = await api(t.baseUrl, "POST", "/api/tasks", {
     type: "interview", title: "interview", hypothesis: "the target writes a parser", tier: "standard", interview_targets: [SOL],
   });
@@ -224,6 +232,9 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md を受け�
   const root = registered.json;
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
   commitWork(checkoutOf(t.db, root.id), "AGENTS.md", "Use the posed parser guide.\n");
+  const skill = ".agents/skills/parser-guide/SKILL.md";
+  await mkdir(join(checkoutOf(t.db, root.id), ".agents/skills/parser-guide"), { recursive: true });
+  commitWork(checkoutOf(t.db, root.id), skill, "---\nname: parser-guide\n---\nApply the posed parser skill.\n");
   let processIndex = 0;
   const [examinee] = await poseThroughAudit(t, root.id, {
     title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass",
@@ -236,6 +247,7 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md を受け�
   expect(proc.processes[2]!.stdin.read()?.toString()).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
 
   commitWork(checkoutOf(t.db, examinee!), "AGENTS.md", "Use the answer writer's parser guide.\n");
+  commitWork(checkoutOf(t.db, examinee!), skill, "---\nname: parser-guide\n---\nApply the answer writer's parser skill.\n");
   const escalated = await callAsTask(t, examinee!, "escalate", {
     context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }],
   });
@@ -250,6 +262,8 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md を受け�
   expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
   expect(userTurn).not.toContain("Use the answer writer's parser guide.");
   expect(userTurn).not.toContain("Use the real workspace guide.");
+  expect(userTurn).toContain("Apply the posed parser skill.");
+  expect(userTurn).not.toContain("Apply the answer writer's parser skill.");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude settings (ADR 0360 決定2)", async (operation) => {

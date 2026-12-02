@@ -128,6 +128,7 @@ import {
   parseWorkspaceContainmentValue,
   RESTORE_THE_BASELINE,
   registerResourceStop,
+  skillInjectionRepair,
   workspaceContainmentValue,
 } from "./quarantine.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
@@ -146,7 +147,7 @@ import {
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError } from "./skill-injection.js";
 import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -659,14 +660,14 @@ export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, base: string
   inThrowawayCheckout(openThrowawayCheckout(named, base, exactProtectedBranchRef(named)), use);
 
 /** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。 */
-export function spawnSkillInjection(db: Db, place: RunPlace, task: Task, base: string, definition: Parameters<typeof checkoutSkillInjection>[1]) {
+export function spawnSkillInjection(db: Db, place: RunPlace, task: Task, base: string, harness: Harness, definition: Parameters<typeof checkoutSkillInjection>[2]) {
   if (task.interview_target_id === null || (!definition.injectSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
-    return checkoutSkillInjection(place.path, definition);
+    return checkoutSkillInjection(place.path, harness, definition);
   }
   const room = place.namedPlace!;
   const head = roomForkSource(db, room, task);
-  if (gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD") === head) return checkoutSkillInjection(place.path, definition);
-  return inspectSkillCheckout(room, base, head, (checkout) => checkoutSkillInjection(checkout, definition));
+  if (gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD") === head) return checkoutSkillInjection(place.path, harness, definition);
+  return inspectSkillCheckout(room, base, head, (checkout) => checkoutSkillInjection(checkout, harness, definition));
 }
 
 function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, source: string, check: (checkout: string) => T): T {
@@ -679,17 +680,23 @@ function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, sourc
 }
 
 /** ADR 0448 決定7: 再検査は次の pickup が読む版に当てる。既存のタスクブランチと fork 元は動かさない。 */
-export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: string, names: readonly string[], stopped: Task | undefined, now: () => Date): void {
+export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: string, { names, harnesses }: { names: readonly string[]; harnesses: readonly Harness[] }, stopped: Task | undefined, now: () => Date): void {
   if (names.length === 0) return;
   const source = stopped && copySourceBeforeFixing(db, workspace, stopped, now, workspace.name);
-  inspectSkillCheckout(workspace, base, source?.source ?? exactProtectedBranchRef(workspace), (checkout) => {
-    if (stopped?.type === "review") {
-      const tip = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD");
-      const plan = reviewInstructionVersions(db, workspace, stopped, tip, () => true);
-      restoreReviewWorktree(checkout, workspace.path, plan, { kind: "apply" });
+  for (const harness of harnesses) {
+    try {
+      inspectSkillCheckout(workspace, base, source?.source ?? exactProtectedBranchRef(workspace), (checkout) => {
+        if (stopped?.type === "review") {
+          const plan = reviewInstructionPlan(db, workspace, stopped, checkout, harness);
+          if (plan.versions.length > 0) restoreReviewWorktree(checkout, workspace.path, plan, { kind: "apply" });
+        }
+        assertCheckoutInjectionSkills(checkout, harness, names);
+      });
+    } catch (error) {
+      if (!(error instanceof MissingInjectionSkillsError)) throw error;
+      throw new DomainError(`${error.message} ${skillInjectionRepair(workspace, source?.branch ?? protectedBranch(workspace))}`);
     }
-    assertCheckoutInjectionSkills(checkout, names);
-  });
+  }
 }
 
 /** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は基点 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
@@ -2709,7 +2716,15 @@ export function containmentWorkbenchNotTakenIn(workspace: WorkspaceConfig, base:
 /** ADR 0373 決定7・10: 封じ込めの Quarantine の受理の比較 —— pickup と同じ比較器で全 ref を基準と比べ、違えば workspace の Quarantine を立てて拒む
  *  (text B6)。基準は撮り直さない。基準の行が無い名前は比べず行も作らない(repo でない場所も読まない)。 */
 export function compareContainmentRefs(db: Db, workspace: WorkspaceConfig, now: Date): void {
-  compareOrRefuse(db, workspace, "while the containment Quarantine was open", (err) => {
+  compareAndNameWorkspaceStop(db, workspace, "while the containment Quarantine was open", now);
+}
+
+export function compareSkillInjectionRefs(db: Db, workspace: WorkspaceConfig, now: Date): void {
+  compareAndNameWorkspaceStop(db, workspace, "before rechecking skill injection", now);
+}
+
+function compareAndNameWorkspaceStop(db: Db, workspace: WorkspaceConfig, when: string, now: Date): void {
+  compareOrRefuse(db, workspace, when, (err) => {
     quarantineWorkspace(db, workspace.name, err, now);
     return new Error(`${err.message}. Answer the workspace Quarantine (question ${openQuarantineQuestion(db, "workspace", workspace.name)!.id}) first.`);
   });
@@ -3412,16 +3427,20 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
 /** ADR 0448 決定5 / ADR 0401 決定1: 解放が戻せるよう、作業ツリーを触る前に同じ checkout の戻し方を記録する。 */
 export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: Task, harness: Harness, now: Date): void {
   const { path: checkout } = taskRunPlaceForBoard(db, task, () => named);
-  const tip = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
-  // ADR 0360 決定1・3: Claude の settings の実体化と、隠せない形の判定は既存の guard に任せる。
-  const settings = harness === "claude-code" ? PROJECT_SETTINGS_PATHS : [];
-  const plan = reviewInstructionVersions(db, named, task, tip, (path) => !settings.some((setting) => worktreePathsOverlap(path, setting)));
+  const plan = reviewInstructionPlan(db, named, task, checkout, harness);
   if (plan.versions.length === 0) return;
   appendEvent(db, {
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
     payload: { kind: "review_instruction_replacement", checkout, ...plan },
   });
   restoreReviewWorktree(checkout, named.path, plan, { kind: "apply" });
+}
+
+function reviewInstructionPlan(db: Db, named: WorkspaceConfig, task: Task, checkout: string, harness: Harness) {
+  const tip = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
+  // ADR 0360 決定1・3: Claude の settings の実体化と、隠せない形の判定は既存の guard に任せる。
+  const settings = harness === "claude-code" ? PROJECT_SETTINGS_PATHS : [];
+  return reviewInstructionVersions(db, named, task, tip, (path) => !settings.some((setting) => worktreePathsOverlap(path, setting)));
 }
 
 type PickupPreparation = PickupPrep & {
