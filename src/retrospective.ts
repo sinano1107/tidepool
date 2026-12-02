@@ -55,6 +55,7 @@ import { type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
  *  `written` は記憶の書き込みの行だけが持つ: 書いたエントリの本文、無効化なら落とした本文(ADR 0252 決定4)。
  *  `agent_definition` は異議された entry の session の spawn で記録した当時版の部分で、記録が読めなければ null(ADR 0291 決定2 /
  *  ADR 0314 決定1・3)。`board_text` は同じ記録の盤面の文(doctrine / protocol / Interview の規律)の text の列で、記録が無ければ空(ADR 0314 決定4)。
+ *  `workspace_instructions` は同じ記録の workspace が持つ指示の部分の逐語(ADR 0326 追記 / ADR 0448 決定6)。
  *  `task` は同じ記録の `user`(spawn で渡した task の文面)の逐語で、記録が読めなければ null(ADR 0320 決定3)。 */
 export interface AttributionInput {
   entry_id: number;
@@ -65,6 +66,7 @@ export interface AttributionInput {
   memory_read: Array<{ id: number; kind: string; title: string; text: string }>;
   agent_definition: AgentDefinitionThen | null;
   board_text: string[];
+  workspace_instructions?: string;
   task: string | null;
   skills: SkillScopes | null;
   skills_followed: FollowedSkill[] | null;
@@ -130,7 +132,7 @@ export const RCA_FINDINGS_RULE = (input: ExplainedInput) => {
 const OBJECTION_ACTOR_RULE = "The top-level actor is who wrote the objected entry.";
 
 /** 停止の帰責の Board call に渡す入力(ADR 0310 決定2): 異議の入力の兄弟で、entry と steering を持たない。`human_stop` は人間の証言
- *  (history と同じ読み口)、`decision_log` は止められた session の窓の判断ログ全体(切れ目無し)、`memory_read` / `agent_definition` / `board_text` / `task` は
+ *  (history と同じ読み口)、`decision_log` は止められた session の窓の判断ログ全体(切れ目無し)、`memory_read` と spawn の文の欄は
  *  異議と同じ数え方(停止より前の pull)。`actions` は Episode の行動列と判断の行の位置の印で、Episode が無い・読めない session は null。
  *  `rca_findings` は第2回だけが足す: その停止を材料にした RCA 子(self / auditor)の decision log と完了 result(ADR 0310 決定4)。 */
 export interface StopAttributionInput {
@@ -139,6 +141,7 @@ export interface StopAttributionInput {
   memory_read: AttributionInput["memory_read"];
   agent_definition: AgentDefinitionThen | null;
   board_text: string[];
+  workspace_instructions?: string;
   task: string | null;
   skills: SkillScopes | null;
   skills_followed: FollowedSkill[] | null;
@@ -156,6 +159,7 @@ type ExplainedInput = (AttributionInput | StopAttributionInput) & { index?: stri
  *  4本の prompt も `explain` で引く。 */
 const HOLDS = {
   written: (i) => "written" in i && i.written !== undefined,
+  workspace_instructions: (i) => i.workspace_instructions !== undefined,
   human_stop: (i) => i.human_stop !== undefined,
   rca_findings: (i) => i.rca_findings !== undefined,
   self_review: (i) => i.rca_findings?.some((r) => r.review === "self") ?? false,
@@ -299,6 +303,7 @@ const sharedFields = (input: ExplainedInput) => ({
   board_text:
     "the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given " +
     "(such as Interview discipline), as given at its spawn)",
+  workspace_instructions: "the verbatim workspace-authored instruction section the worker received at spawn (workspace_instructions)",
   task: "the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context)",
   skills: `the skills the worker could see and was permitted to invoke, by who owns them (skills: ${fieldList(SKILL_SCOPE_FIELDS, "skills.")})`,
   rca_findings: `${RCA_FINDINGS_RULE(input)} In each, ${RCA_FINDING_FIELDS.task_id}.`,
@@ -953,7 +958,7 @@ function objectionSessionFields(db: Db, recordDir: string | undefined, entry: Wo
 }
 
 /** 異議された entry までに session が読んだもの。 */
-function sessionReads(db: Db, recordDir: string | undefined, entry: WorkerLogEntry, session: Session): Pick<AttributionInput, "memory_read" | "agent_definition" | "board_text" | "task" | "skills" | "skills_followed"> {
+function sessionReads(db: Db, recordDir: string | undefined, entry: WorkerLogEntry, session: Session) {
   // 走行中の session もその時点の transcript から投影する(ADR 0325 決定5)
   const projected = projectSession(recordDir, session.events, session.spawned);
   return { ...readsIn(db, recordDir, entry, session), ...skillFields(session.spawned, projected?.episode ?? null, projected?.lines ?? null, entry) };
@@ -969,9 +974,8 @@ export interface AgentDefinitionThen {
   roster: string | null;
 }
 
-/** `spawned` の session の記録した prompt から、当時版と盤面の文と task 固有の文面(`task`)を読む。記録が読めなければ当時版と task は null・
- *  盤面の文は空(ADR 0314 決定2 / ADR 0320 決定3)。 */
-function recordedThen(recordDir: string | undefined, spawned: EventRow): Pick<AttributionInput, "agent_definition" | "board_text" | "task"> {
+/** `spawned` の session の prompt から、当時版・盤面の文・workspace の指示・task 固有の文面を読む(ADR 0314 決定2 / ADR 0326 決定4・追記)。 */
+function recordedThen(recordDir: string | undefined, spawned: EventRow): Pick<AttributionInput, "agent_definition" | "board_text" | "workspace_instructions" | "task"> {
   const prompt = recordDir === undefined ? null : new TranscriptStore(recordDir).readPrompt(spawned.task_id!, spawned.id);
   if (!prompt) return { agent_definition: null, board_text: [], task: null };
   const { definition, authority, roster } = recordedDefinition(prompt);
@@ -984,6 +988,7 @@ function recordedThen(recordDir: string | undefined, spawned: EventRow): Pick<At
       roster: roster?.text ?? null,
     },
     board_text: prompt.board.flatMap((part) => (BOARD_TEXT_PARTS.includes(part.part) ? [part.text] : [])),
+    ...(prompt.harness === "codex" && prompt.workspaceInstructions !== undefined && { workspace_instructions: prompt.workspaceInstructions }),
     task: prompt.task,
   };
 }
@@ -991,7 +996,7 @@ function recordedThen(recordDir: string | undefined, spawned: EventRow): Pick<At
 /** `anchor`(異議された entry か人間の停止)の session が読んだもの —— spawn の当時版と盤面の文(ADR 0314 決定3・4)と読んだ記憶。読んだ記憶は、anchor より前の
  *  pull が read に数える記憶(ADR 0166 決定2、数え方は readPulls)と、その spawn で注入された Definition(ADR 0291 決定6)。
  *  event 順で組み、transcript には依らない —— Precedent の memory_entries_read より広くてよい(issue #1045)。 */
-function readsIn(db: Db, recordDir: string | undefined, anchor: Pick<EventRow, "id">, { events, spawned, inSession }: Session): Pick<AttributionInput, "memory_read" | "agent_definition" | "board_text" | "task"> {
+function readsIn(db: Db, recordDir: string | undefined, anchor: Pick<EventRow, "id">, { events, spawned, inSession }: Session) {
   const pulls = events.flatMap((e) => (e.payload.kind === "memory_pulled" && e.id < anchor.id && inSession(e) ? [e.payload] : []));
   const pulled = readPulls(events, spawned.id, pulls);
   const injected = events.flatMap(({ payload: p }) => (p.kind === "memory_injected" && p.worker_spawned_event_id === spawned.id ? p.entries.map((e) => e.id) : []));

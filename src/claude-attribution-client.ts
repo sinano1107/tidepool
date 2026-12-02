@@ -78,9 +78,10 @@ function buildStopPrompt(input: StopAttributionInput): string {
 const responseFields = (
   input: AttributionInput | StopAttributionInput,
   w: { reading: string; before: string; sound: string; cites: string },
-  f: Pick<ReturnType<typeof attributionInputFields>, "memory_read" | "agent_definition" | "board_text" | "task" | "skills" | "skills_followed">,
+  f: Pick<ReturnType<typeof attributionInputFields>, "memory_read" | "agent_definition" | "board_text" | "workspace_instructions" | "task" | "skills" | "skills_followed">,
 ) => {
   const when = explain(input, {
+    workspace_instructions: `Use ${f.workspace_instructions} as evidence about that session. `,
     task_null: "task is null when the session's record could not be read: judge from the rest; ",
     board_code:
       "; but when agent_definition.builtin is true the body is board code, and when agent_definition.authority.source is reviewer " +
@@ -90,6 +91,7 @@ const responseFields = (
     memory_empty: "; never answer memory when memory_read is empty",
   });
   return (
+    when.workspace_instructions +
     "Respond with ONLY a single JSON object (no markdown fences, no " +
     'prose) with these fields: "cause" (one of ' +
     `${CAUSES.join(" / ")} — capability is the worker's own judgment falling short of what the ` +

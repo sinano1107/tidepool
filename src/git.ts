@@ -160,7 +160,7 @@ export function gitWithoutHistoryOverrides(cwd: string, ...args: string[]): stri
   return gitTextWithoutHistoryOverrides(cwd, ...args).trim();
 }
 
-/** Preserve the whitespace of recorded file contents. */
+/** ADR 0369 決定7 / ADR 0326 決定4: read recorded objects without history overrides and preserve their text's whitespace. */
 export function gitTextWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
   return run(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" }).toString();
 }

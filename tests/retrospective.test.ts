@@ -2485,6 +2485,7 @@ it.each(["claude-code", "codex"] as const)("%s: 帰責の当時版とboard_text�
   expect(client.calls.map((c) => [c.input.agent_definition, c.input.board_text])).toEqual([
     [DECKHAND_THEN, ["\n\n## Board doctrine\n\nStay on the board.", "\n\n## Rules of the road\n\nLog every decision."]],
   ]);
+  expect(client.calls[0]!.input).not.toHaveProperty("workspace_instructions");
 });
 
 it.each(["claude-code", "codex"] as const)("%s: 異議の帰責のtaskは記録したtask固有部分だけ、記録が無ければnull(ADR 0326)", async (harness) => {
@@ -2499,6 +2500,24 @@ it.each(["claude-code", "codex"] as const)("%s: 異議の帰責のtaskは記録�
   await attributeObjections(lost.db, { ...lost.deps, attributionClient: client }, lost.sessionId, () => at);
 
   expect(client.calls.map((c) => c.input.task)).toEqual([user, null]);
+});
+
+it("異議の判事はその Codex session の workspace の指示を独立した欄で逐語で読む(ADR 0326 追記)", async () => {
+  const b = await definitionBoard({ harness: "codex" });
+  const text = "\n\n## Workspace instructions (AGENTS.md)\n\nKeep the versioned endpoint.\n\n";
+  const user = "Ship the v2 API";
+  recordPrompt(b.recordDir, b.task.id, b.spawned, DECKHAND_RECORD, user, "codex", text);
+  const later = b.spawn(DECKHAND_RECORD);
+  recordPrompt(b.recordDir, b.task.id, later, DECKHAND_RECORD, user, "codex", "Keep the latest endpoint.");
+  const client = new FakeAttributionClient();
+
+  await attributeObjections(b.db, { ...b.deps, attributionClient: client }, b.sessionId, () => at);
+
+  expect(client.calls.map(({ input }) => input)).toEqual([expect.objectContaining({
+    workspace_instructions: text,
+    task: user,
+    board_text: ["\n\n## Board doctrine\n\nStay on the board.", "\n\n## Rules of the road\n\nLog every decision."],
+  })]);
 });
 
 it("記録が読めない session(記録の器を持たない呼び手・記録が後から失われた)では帰責の入力の当時版の欄は null で、盤面の文は空(ADR 0314 決定2)", async () => {
@@ -2614,8 +2633,10 @@ it("agent_definition / workspace_document だけの異議群の commit では修
   expect(drafter.calls).toEqual([]);
 });
 
-it("第2回の入力にも当時版の欄が組まれる", async () => {
-  const b = await definitionBoard();
+it("第2回の入力にも当時版と workspace の指示が組まれる(ADR 0326)", async () => {
+  const b = await definitionBoard({ harness: "codex" });
+  const instructions = "\n\n## Workspace instructions (AGENTS.md)\n\nKeep the fixtures.\n";
+  recordPrompt(b.recordDir, b.task.id, b.spawned, DECKHAND_RECORD, "", "codex", instructions);
   const client = new FakeAttributionClient();
   const deps = { ...b.deps, attributionClient: client };
   commitTriage(b.db, at, [], await attributeObjections(b.db, deps, b.sessionId, () => at));
@@ -2624,9 +2645,9 @@ it("第2回の入力にも当時版の欄が組まれる", async () => {
   refireRetrospectiveCalls(b.db, deps, () => at);
   await new Promise((resolve) => setImmediate(resolve));
 
-  expect(client.calls.map((c) => [c.input.rca_findings !== undefined, c.input.agent_definition])).toEqual([
-    [false, DECKHAND_THEN],
-    [true, DECKHAND_THEN],
+  expect(client.calls.map((c) => [c.input.rca_findings !== undefined, c.input.agent_definition, c.input.workspace_instructions])).toEqual([
+    [false, DECKHAND_THEN, instructions],
+    [true, DECKHAND_THEN, instructions],
   ]);
 });
 

@@ -149,36 +149,6 @@ it("Codex の user turn と prompt 記録は盤面の文の後に workspace の 
   expect(recorded.task).not.toContain(instructions);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-it("Codex は root の AGENTS.override.md があれば AGENTS.md に優先する(#4058)", async () => {
-  const workspace = await makeWorkspace("work");
-  commitWork(workspace.path, "AGENTS.md", "Public instructions.\n");
-  commitWork(workspace.path, "AGENTS.override.md", "Workspace override instructions.\n");
-  const proc = await bootCodexOn(workspace);
-  await registerWork(t, "tidy the docs", workspace.name);
-  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-
-  const userTurn = proc.processes[0]!.stdin.read()?.toString();
-  expect(userTurn).toContain("## Workspace instructions (AGENTS.override.md)\n\nWorkspace override instructions.\n");
-  expect(userTurn).not.toContain("Public instructions.");
-}, GIT_FIXTURE_TEST_TIMEOUT);
-
-it("Codex の指示の注入は AGENTS.override.md の checkout 外を指す symlink を辿らない(#4058)", async () => {
-  const workspace = await makeWorkspace("work");
-  const outside = join(await tempDir("outside-workspace-"), "instructions.txt");
-  await writeFile(outside, "Outside instructions.\n");
-  commitWork(workspace.path, "AGENTS.md", "Workspace instructions.\n");
-  await symlink(outside, join(workspace.path, "AGENTS.override.md"));
-  git(workspace.path, "add", "AGENTS.override.md");
-  git(workspace.path, "commit", "-m", "link to a file outside the project");
-  const proc = await bootCodexOn(workspace);
-  await registerWork(t, "tidy the docs", workspace.name);
-  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-
-  const userTurn = proc.processes[0]!.stdin.read()?.toString();
-  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nWorkspace instructions.\n");
-  expect(userTurn).not.toContain("Outside instructions.");
-}, GIT_FIXTURE_TEST_TIMEOUT);
-
 it("Codex の review は置き換え後の AGENTS.md を user turn で受け取る(ADR 0448 決定5・6)", async () => {
   const workspace = await makeWorkspace("work");
   commitWork(workspace.path, "AGENTS.md", "Use the published style guide.\n");
@@ -587,6 +557,32 @@ You are the Codex worker.`,
 }
 
 describe("CodexWorker (ADR 0098)", () => {
+  it("Codex は root の AGENTS.override.md があれば AGENTS.md に優先する(#4058)", async () => {
+    const f = await fixture();
+    await writeFile(join(f.workspace, "AGENTS.md"), "Public instructions.\n");
+    await writeFile(join(f.workspace, "AGENTS.override.md"), "Workspace override instructions.\n");
+
+    await f.start(task(f.db));
+
+    const userTurn = f.process.processes[0]!.stdin.read()?.toString();
+    expect(userTurn).toContain("## Workspace instructions (AGENTS.override.md)\n\nWorkspace override instructions.\n");
+    expect(userTurn).not.toContain("Public instructions.");
+  });
+
+  it("Codex の指示の注入は AGENTS.override.md の checkout 外を指す symlink を辿らない(#4058)", async () => {
+    const f = await fixture();
+    const outside = join(await tempDir("outside-workspace-"), "instructions.txt");
+    await writeFile(outside, "Outside instructions.\n");
+    await writeFile(join(f.workspace, "AGENTS.md"), "Workspace instructions.\n");
+    await symlink(outside, join(f.workspace, "AGENTS.override.md"));
+
+    await f.start(task(f.db));
+
+    const userTurn = f.process.processes[0]!.stdin.read()?.toString();
+    expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nWorkspace instructions.\n");
+    expect(userTurn).not.toContain("Outside instructions.");
+  });
+
   it("registry が読めないと、start() は RegistryUnreadableError を投げて registryUnreadable を1枚立てる(ADR 0403 決定5)", async () => {
     const f = await fixture();
     const value = task(f.db);
