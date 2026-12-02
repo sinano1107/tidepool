@@ -1945,6 +1945,12 @@ const MERGE_OPTIONS = [
   { value: "auto_if_ci_green", label: "auto_if_ci_green \u2014 merge unattended once CI is green" },
   { value: "external", label: "external \u2014 the merge lives on GitHub, off the board" }
 ];
+const OUTWARD_CEILING_OPTIONS = [
+  { value: "", label: "choose one \u2014 the ceiling is required" },
+  { value: "read", label: "read \u2014 only read outside the board" },
+  { value: "external_write", label: "external_write \u2014 also write to services outside the board" },
+  { value: "workspace_or_host_write", label: "workspace_or_host_write \u2014 also change a workspace or the host" }
+];
 function sameStrings(a, b) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
@@ -2025,7 +2031,7 @@ function SkillListInput({ candidates, degraded, values, onChange }) {
     }
   )), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", onClick: addFree }, "Add")));
 }
-function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAssignableTo, merge, setMerge }) {
+function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAssignableTo, merge, setMerge, outwardCeiling, setOutwardCeiling }) {
   const { Input, Select } = window.TidepoolDesignSystem_8a0ead;
   return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
     Input,
@@ -2048,7 +2054,7 @@ function ProfileFields({ agentNames, guidance, setGuidance, assignableTo, setAss
       values: assignableTo,
       onChange: setAssignableTo
     }
-  ), /* @__PURE__ */ React.createElement(Select, { label: "Merge authority", options: MERGE_OPTIONS, value: merge, onChange: (e) => setMerge(e.target.value) }));
+  ), /* @__PURE__ */ React.createElement(Select, { label: "Merge authority", options: MERGE_OPTIONS, value: merge, onChange: (e) => setMerge(e.target.value) }), /* @__PURE__ */ React.createElement(Select, { label: "Outward ceiling", options: OUTWARD_CEILING_OPTIONS, value: outwardCeiling, onChange: (e) => setOutwardCeiling(e.target.value) }));
 }
 function DeleteRecord({ section, sectionKey, name, say, onDeleted }) {
   const { Button, Card } = window.TidepoolDesignSystem_8a0ead;
@@ -2162,6 +2168,7 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
   const [guidance, setGuidance] = React.useState(profile.guidance);
   const [assignableTo, setAssignableTo] = React.useState(profile.assignable_to ?? []);
   const [merge, setMerge] = React.useState(profile.merge ?? "");
+  const [outwardCeiling, setOutwardCeiling] = React.useState(profile.outward_ceiling);
   const { busy, save, dialog } = useProfileSave(say, async () => {
     edit.close();
     await onChanged();
@@ -2169,7 +2176,8 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
   const changed = {
     guidance: guidance !== profile.guidance,
     assignable_to: !sameStrings(assignableTo, profile.assignable_to ?? []),
-    merge: (merge || "") !== (profile.merge ?? "")
+    merge: (merge || "") !== (profile.merge ?? ""),
+    outward_ceiling: outwardCeiling !== profile.outward_ceiling
   };
   const dirty = Object.values(changed).some(Boolean);
   useDirtySignal(edit, open, dirty);
@@ -2177,12 +2185,14 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
     setGuidance(profile.guidance);
     setAssignableTo(profile.assignable_to ?? []);
     setMerge(profile.merge ?? "");
+    setOutwardCeiling(profile.outward_ceiling);
   });
   const submit = () => {
     const body = {};
     if (changed.guidance) body.guidance = guidance;
     if (changed.assignable_to) body.assignable_to = assignableTo;
     if (changed.merge) body.merge = merge;
+    if (changed.outward_ceiling) body.outward_ceiling = outwardCeiling;
     save(async (confirm) => {
       await api(`/api/profiles/${encodeURIComponent(profile.name)}`, { ...body, ...confirm }, "PATCH");
     }, "updated", profile.name);
@@ -2197,7 +2207,7 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
       wildcardHint: "any agent",
       unsetLabel: "nobody \u2014 this authority can't be delegated"
     }
-  ), /* @__PURE__ */ React.createElement(FieldRow, { label: "merge authority", kind: "mono", value: profile.merge })), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+  ), /* @__PURE__ */ React.createElement(FieldRow, { label: "merge authority", kind: "mono", value: profile.merge }), /* @__PURE__ */ React.createElement(FieldRow, { label: "outward ceiling", kind: "mono", value: profile.outward_ceiling })), open && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
     ProfileFields,
     {
       agentNames,
@@ -2206,13 +2216,15 @@ function ProfileRecord({ profile, agentNames, agentIcons, say, onChanged, edit }
       assignableTo,
       setAssignableTo,
       merge,
-      setMerge
+      setMerge,
+      outwardCeiling,
+      setOutwardCeiling
     }
   ), /* @__PURE__ */ React.createElement(
     EditActions,
     {
       dirty,
-      ok: !!merge,
+      ok: !!merge && !!outwardCeiling,
       busy,
       saveLabel: "Save changes \u2014 commits to the registry",
       onSave: submit,
@@ -3610,15 +3622,16 @@ function NewProfileForm({ agentNames, say, onCreated, edit }) {
   const [guidance, setGuidance] = React.useState("");
   const [assignableTo, setAssignableTo] = React.useState([]);
   const [merge, setMerge] = React.useState("");
+  const [outwardCeiling, setOutwardCeiling] = React.useState("");
   const { busy, save, dialog } = useProfileSave(say, async () => {
     edit.close();
     await onCreated();
   }, "POST /api/profiles 409");
-  const dirty = !TidepoolRules.whyBlank(name) || !!guidance.trim() || assignableTo.length > 0 || !!merge;
+  const dirty = !TidepoolRules.whyBlank(name) || !!guidance.trim() || assignableTo.length > 0 || !!merge || !!outwardCeiling;
   useDirtySignal(edit, true, dirty);
   const submit = () => save(
     async (confirm) => {
-      await api("/api/profiles", { name: TidepoolRules.normalizeText(name), guidance, assignable_to: assignableTo, merge, ...confirm });
+      await api("/api/profiles", { name: TidepoolRules.normalizeText(name), guidance, assignable_to: assignableTo, merge, outward_ceiling: outwardCeiling, ...confirm });
     },
     "created",
     TidepoolRules.normalizeText(name)
@@ -3641,12 +3654,14 @@ function NewProfileForm({ agentNames, say, onCreated, edit }) {
       assignableTo,
       setAssignableTo,
       merge,
-      setMerge
+      setMerge,
+      outwardCeiling,
+      setOutwardCeiling
     }
   ), /* @__PURE__ */ React.createElement(
     EditActions,
     {
-      ok: !nameReason && !!merge,
+      ok: !nameReason && !!merge && !!outwardCeiling,
       busy,
       saveLabel: "Add authority profile \u2014 commits to the registry",
       onSave: submit,

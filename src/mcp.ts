@@ -54,12 +54,12 @@ import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
   isUnresolvableAgentError,
-  REVIEWER_AUTHORITY_PROFILE,
   type RosterAgent,
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
+import { type EffectiveAuthority, effectiveAuthority, roleOfTaskType } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import { humanOnlyPathChanges, recordedSettingsDisposition, treeDeltaEntries } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
@@ -192,8 +192,10 @@ export interface McpDeps {
    *  Superseded by `resolveAuthority` below when both are given. */
   authority?: AuthorityProfile;
   /** Resolves the executing task's own agent's authority profile (ADR 0012 /
-   *  issue #36), read fresh every call from the task's own `assignee` (null →
-   *  the board's default agent) — the delegation-aware successor to the
+   *  issue #36), read fresh every call from the attributed agent — the task's
+   *  `assignee`, else the type-aware pointer (`attributedActorId`: the board's default
+   *  agent for work, the Auditor for a review, the Interviewer for an Interview root)
+   *  — the delegation-aware successor to the
    *  single fixed `authority` above, which every task shared regardless of
    *  who it was actually assigned to. Absent → falls back to `authority`. */
   resolveAuthority?: (assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined;
@@ -258,19 +260,19 @@ function attributedActorId(deps: McpDeps, task: Task): string {
   );
 }
 
-/** The authority governing this task: a `review` task always runs under the
- *  fixed reviewer profile (registry.ts, ADR 0013), regardless of who it's assigned
- *  to. Otherwise `resolveAuthority` read fresh against the task's own
- *  `assignee` when configured (ADR 0012 / issue #36), else the board's single
- *  fixed `authority` (pre-#36 shape, and still today's shape for a board with
- *  no registry-backed resolver at all). An assignee the registry no longer
- *  resolves quarantines the agent name and refuses the verb with a domain
- *  error — neither unrestricted nor narrowest is guessed, and the slot stays
- *  (ADR 0224). */
-function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): AuthorityProfile | undefined {
-  if (task.type === "review" || task.type === "interview") return REVIEWER_AUTHORITY_PROFILE;
+/** The authority governing this task: the executor's own profile — `resolveAuthority`
+ *  read fresh against the attributed agent when configured (ADR 0012 / issue #36), else the
+ *  board's single fixed `authority` (pre-#36 shape, and still today's shape for a board with
+ *  no registry-backed resolver at all) — intersected per field with the task's role
+ *  (ADR 0450 決定5: a review's `assignable_to` stays empty whoever executes it, ADR 0013).
+ *  An executor the registry no longer resolves quarantines the agent name and refuses the
+ *  verb with a domain error — neither unrestricted nor narrowest is guessed, and the slot
+ *  stays (ADR 0224). */
+function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAuthority {
   try {
-    return deps.resolveAuthority?.(task.assignee, task.type) ?? deps.authority;
+    // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(issue #42 / ADR 0269 決定2 —— resolveAuthority の既定は既定 agent)
+    const profile = deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
+    return effectiveAuthority(profile, roleOfTaskType(task.type));
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());

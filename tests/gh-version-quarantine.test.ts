@@ -119,7 +119,7 @@ it("回答は gh --version の読み直しで確かめる —— 不一致のま
 /** auto_if_ci_green の work を完了させ、収束に PR #1 を開かせる。 */
 async function completeAutoMergeWork() {
   const { workspace } = await makeLandingWorkspace("sandbox");
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }) });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
@@ -154,7 +154,7 @@ it("版が不一致の間、無人 merge キューの PR は merge も question 
 
 it("版が不一致の間に完了した根の着地は、昇格失敗の question を立てずに待ち、版が戻った後の収束で PR を開く", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }) });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
@@ -177,7 +177,7 @@ it("版が不一致の間に完了した根の着地は、昇格失敗の questi
 
 it("版が不一致の間、merge の回答は版の不一致を名指して拒まれ、着地の poll は merge question を開いたまま待つ", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }) });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
@@ -202,7 +202,7 @@ it("版が不一致の間、merge の回答は版の不一致を名指して拒�
 
 it("PR の作成の直後に版がずれても、PR head を比べられなかった merge question を立てず、版が戻った後の収束が作った PR を記録する", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }) });
   const create = t.github.createPullRequest.bind(t.github);
   t.github.createPullRequest = async (input) => {
     const created = await create(input);
@@ -233,7 +233,7 @@ it("PR の作成の直後に版がずれても、PR head を比べられなか�
 
 it("CI を読んだ後の merge で版がずれれば、merge の回答の拒否は版の不一致だけを名指す", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }) });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);

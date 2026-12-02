@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { UNRESOLVABLE_AGENT } from "./fakes.js";
 import { api, bootTidepool, callAsTask, HOUR, mcpClient, questions, type Tidepool } from "./harness.js";
@@ -19,12 +20,14 @@ async function registerAssigned(t: Tidepool, title: string, assignee: string): P
 
 const DECKHAND_AUTHORITY: AuthorityProfile = {
   name: "deckhand-authority",
+  outward_ceiling: "read",
   guidance: "",
   assignable_to: ["deckhand"],
 };
 
 const NAVIGATOR_AUTHORITY: AuthorityProfile = {
   name: "navigator-authority",
+  outward_ceiling: "read",
   guidance: "",
   assignable_to: ["navigator"],
 };
@@ -170,5 +173,23 @@ describe.each(UNRESOLVABLE_AGENT)("assignee の authority が %s で解決でき
     const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
     expect(board.find((x: any) => x.title === "X")).toBeUndefined();
     expect(board.find((x: any) => x.id === a).status).not.toBe("cancelled");
+  });
+
+  // ADR 0450 決定5: review も executor の profile を引く —— 空の assignee は既定 agent でなく Auditor に解決する(issue #42)
+  it("assignee の無い review の list_agents は拒まれ、quarantine は既定 agent でなく Auditor の名前に立つ", async () => {
+    const resolver = driftingResolver(fail);
+    t = await bootTidepool({ resolveAuthority: resolver.resolveAuthority });
+    const review = (
+      await api(t.baseUrl, "POST", "/api/tasks", { type: "review", title: "audit", purpose: "p", completion_criteria: "c" })
+    ).json;
+    await t.clock.advance(HOUR);
+    resolver.drift();
+
+    const refused = await callAsTask(t, review.id, "list_agents", {});
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain("do not need to escalate");
+    expect((await questions(t)).map((q) => [q.question_quarantine_kind, q.question_quarantine_value])).toEqual([
+      ["agent", DEFAULT_AUDITOR_NAME],
+    ]);
   });
 });

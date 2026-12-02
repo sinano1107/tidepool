@@ -29,7 +29,7 @@ it("prod workspace のタスクの merge 回答は、CI チェックと merge �
   t = await bootTidepool({
     workspace: sandbox,
     resolveWorkspace: defaultingTo(sandbox, prod),
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
 
   const task = await registerWork(t, "ship in prod", "prod");

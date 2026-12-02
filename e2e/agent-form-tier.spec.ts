@@ -32,7 +32,7 @@ const AGENTS = [
 ];
 
 const PROFILES = [
-  { name: "implementer", guidance: "g", assignable_to: ["*"], merge: "escalate" },
+  { name: "implementer", guidance: "g", assignable_to: ["*"], merge: "escalate", outward_ceiling: "read" },
 ];
 
 /* eslint-disable @typescript-eslint/no-explicit-any */

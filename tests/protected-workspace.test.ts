@@ -99,7 +99,7 @@ it("completing a task in a protected workspace under the external merge dial sti
   t = await bootTidepool({
     workspace: sandbox,
     resolveWorkspace: defaultingTo(sandbox, registry),
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "external" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "external", outward_ceiling: "read" }),
     isProtectedWorkspace: (name) => name === "registry",
   });
 
@@ -126,7 +126,7 @@ it("completing a low-risk task in a protected workspace under auto_if_ci_green a
   t = await bootTidepool({
     workspace: sandbox,
     resolveWorkspace: defaultingTo(sandbox, registry),
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
     isProtectedWorkspace: (name) => name === "registry",
   });
 

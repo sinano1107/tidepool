@@ -469,6 +469,7 @@ export const profile = (merge: MergeDial) => ({
   name: "standard",
   guidance: "",
   merge,
+  outward_ceiling: "read" as const,
 });
 
 /** auto_if_ci_green で PR を開き、無人 merge キューへ入れる。 */

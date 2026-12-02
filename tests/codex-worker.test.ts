@@ -1631,7 +1631,7 @@ describe("CodexWorker (ADR 0098)", () => {
   it("authority guidance が空文字なら `## Authority` 見出しごと省き、空でなければ置く(issue #488 / ADR 0157 決定1)", async () => {
     const empty = await fixture(undefined, undefined, undefined, undefined, {
       registryFiles: {
-        "authority/standard.yaml": `guidance: ""\nassignable_to:\n  - "*"\nmerge: external\n`,
+        "authority/standard.yaml": `guidance: ""\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: read\n`,
       },
     });
     await empty.start(task(empty.db, "codex-empty-guidance"));

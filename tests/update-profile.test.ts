@@ -44,6 +44,7 @@ describe("updateProfile: 正常系(issue #76 — ファイル全体の書き直�
       assignable_to: ["deckhand"],
 
       merge: "escalate",
+      outward_ceiling: "read",
     });
     // registryDir 自身の working tree は checkout ではなく着地先の ref だけを見る
     // (ADR 0052 決定6)
@@ -126,7 +127,7 @@ describe("updateProfile: no-change 編集(issue #76 — updateAgent の porcelai
   it("配列フィールドは中身の比較 — 同じ要素の再送はコミットなしの成功(参照比較のバグ回帰)", async () => {
     const registryDir = await makeMainRegistry({
       "authority/reviewer.yaml":
-        "guidance: review only\nassignable_to:\n  - deckhand\n  - tako\nmerge: escalate\n",
+        "guidance: review only\nassignable_to:\n  - deckhand\n  - tako\nmerge: escalate\noutward_ceiling: read\n",
     });
     const before = git(registryDir, "rev-parse", "HEAD");
 
@@ -147,7 +148,7 @@ describe("updateProfile: no-change 編集(issue #76 — updateAgent の porcelai
   it("assignable_to の中身だけが変われば(要素数は同じ)コミットする — 長さだけの比較への後退を防ぐ", async () => {
     const registryDir = await makeMainRegistry({
       "authority/reviewer.yaml":
-        "guidance: review only\nassignable_to:\n  - deckhand\nmerge: escalate\n",
+        "guidance: review only\nassignable_to:\n  - deckhand\nmerge: escalate\noutward_ceiling: read\n",
     });
     const before = git(registryDir, "rev-parse", "HEAD");
 
@@ -170,7 +171,7 @@ describe("updateProfile: no-change 編集(issue #76 — updateAgent の porcelai
 describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触らない)", () => {
   const AUTO_MERGE_PROFILE = {
     "authority/roamer.yaml":
-      "guidance: old guidance\nassignable_to:\n  - deckhand\nmerge: auto_if_ci_green\n",
+      "guidance: old guidance\nassignable_to:\n  - deckhand\nmerge: auto_if_ci_green\noutward_ceiling: read\n",
   };
 
   it("guidance だけのパッチは他の3フィールドを既存値のまま残す", async () => {
@@ -189,6 +190,26 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
       assignable_to: ["deckhand"],
 
       merge: "auto_if_ci_green",
+      outward_ceiling: "read",
+    });
+  });
+
+  it("outward_ceiling だけのパッチはコミットされ、他のフィールドを既存値のまま読み戻せる(ADR 0450 決定4)", async () => {
+    const registryDir = await makeMainRegistry(AUTO_MERGE_PROFILE);
+    const before = git(registryDir, "rev-parse", "HEAD");
+
+    await updateProfile(
+      { name: "roamer", outward_ceiling: "external_write" },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+    );
+
+    expect(git(registryDir, "rev-parse", "HEAD")).not.toBe(before);
+    expect(loadRegistry(registryDir, "purely-local").authority.roamer).toEqual({
+      name: "roamer",
+      guidance: "old guidance",
+      assignable_to: ["deckhand"],
+      merge: "auto_if_ci_green",
+      outward_ceiling: "external_write",
     });
   });
 
@@ -215,6 +236,7 @@ describe("updateProfile: 部分パッチ(issue #266 / ADR 0086 — absent は触
       assignable_to: [],
 
       merge: "auto_if_ci_green",
+      outward_ceiling: "read",
     });
   });
 
@@ -250,7 +272,7 @@ describe("updateProfile: 存在しないプロファイル(issue #76 — 編集�
 describe("updateProfile: 危険な値の確認(ADR 0061 決定1 — 執行はドメイン側に1つ)", () => {
   const SAFE_PROFILE = {
     "authority/roamer.yaml":
-      "guidance: old guidance\nassignable_to:\n  - deckhand\nmerge: escalate\n",
+      "guidance: old guidance\nassignable_to:\n  - deckhand\nmerge: escalate\noutward_ceiling: read\n",
   };
   // 受け入れ条件が名指しする2ペイロード × 両半分を、判定が住むこの層で揃える
   const DANGEROUS_PATCHES: [string, Record<string, unknown>][] = [
@@ -279,7 +301,7 @@ describe("updateProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
   it("判定はパッチだけを見る — auto_if_ci_green の profile への guidance だけのパッチは確認を要求しない", async () => {
     const registryDir = await makeMainRegistry({
       "authority/roamer.yaml":
-        "guidance: old guidance\nassignable_to:\n  - deckhand\nmerge: auto_if_ci_green\n",
+        "guidance: old guidance\nassignable_to:\n  - deckhand\nmerge: auto_if_ci_green\noutward_ceiling: read\n",
     });
 
     await updateProfile(

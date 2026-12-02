@@ -20,6 +20,7 @@ it("POST /api/profiles は profile を createProfile へ渡し、201 を返す",
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "restricted",
+    outward_ceiling: "external_write",
     guidance: "Stay in your lane.",
     assignable_to: [],
 
@@ -31,6 +32,7 @@ it("POST /api/profiles は profile を createProfile へ渡し、201 を返す",
   expect(calls).toEqual([
     {
       name: "restricted",
+      outward_ceiling: "external_write",
       guidance: "Stay in your lane.",
       assignable_to: [],
 
@@ -45,6 +47,7 @@ it("GET /api/profiles は編集フォーム用に全フィールドを返す", a
       list: () => [
         {
           name: "restricted",
+          outward_ceiling: "read",
           guidance: "Stay in your lane.",
           assignable_to: ["tako"],
 
@@ -61,6 +64,7 @@ it("GET /api/profiles は編集フォーム用に全フィールドを返す", a
     profiles: [
       {
         name: "restricted",
+        outward_ceiling: "read",
         guidance: "Stay in your lane.",
         assignable_to: ["tako"],
 
@@ -89,6 +93,7 @@ it("POST は ProfileConfirmationRequiredError を 409 + confirm_required + 理�
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "powerful",
+    outward_ceiling: "read",
     guidance: "Merges on green.",
     assignable_to: [],
 
@@ -115,6 +120,7 @@ it("POST は confirmDangerous をそのまま createProfile へ運ぶ", async ()
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "powerful",
+    outward_ceiling: "read",
     guidance: "Merges on green.",
     assignable_to: [],
 
@@ -126,6 +132,7 @@ it("POST は confirmDangerous をそのまま createProfile へ運ぶ", async ()
   expect(calls).toEqual([
     {
       name: "powerful",
+      outward_ceiling: "read",
       guidance: "Merges on green.",
       assignable_to: [],
 
@@ -150,6 +157,7 @@ it("PATCH /api/profiles/:name は URL の名前と body を updateProfile へ渡
     assignable_to: ["tako"],
 
     merge: "escalate",
+    outward_ceiling: "external_write",
   });
 
   expect(res.status).toBe(200);
@@ -157,6 +165,7 @@ it("PATCH /api/profiles/:name は URL の名前と body を updateProfile へ渡
   expect(calls).toEqual([
     {
       name: "restricted",
+      outward_ceiling: "external_write",
       guidance: "Updated guidance.",
       assignable_to: ["tako"],
 
@@ -259,6 +268,7 @@ it("registry の push 失敗(RegistryPushFailedError)は致命 — 502(ADR 0052 
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "restricted",
+    outward_ceiling: "read",
     guidance: "g",
     assignable_to: [],
 
@@ -271,7 +281,7 @@ it("registry の push 失敗(RegistryPushFailedError)は致命 — 502(ADR 0052 
 it("POST/PATCH は profileAdmin 未設定なら 503", async () => {
   t = await bootTidepool();
   expect(
-    (await api(t.baseUrl, "POST", "/api/profiles", { name: "x", guidance: "g", assignable_to: [], merge: "escalate" })).status,
+    (await api(t.baseUrl, "POST", "/api/profiles", { name: "x", guidance: "g", assignable_to: [], merge: "escalate", outward_ceiling: "read" })).status,
   ).toBe(503);
   expect(
     (await api(t.baseUrl, "PATCH", "/api/profiles/x", { guidance: "g", assignable_to: [], merge: "escalate" })).status,
@@ -289,6 +299,7 @@ it("不正な profile 名(InvalidAuthorityProfileNameError)は 400", async () =>
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "bad name",
+    outward_ceiling: "read",
     guidance: "g",
     assignable_to: [],
 
@@ -309,6 +320,7 @@ it("その他の外部失敗は 502", async () => {
 
   const res = await api(t.baseUrl, "POST", "/api/profiles", {
     name: "restricted",
+    outward_ceiling: "read",
     guidance: "g",
     assignable_to: [],
 

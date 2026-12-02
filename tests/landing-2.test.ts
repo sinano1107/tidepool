@@ -1790,7 +1790,7 @@ it("PR を開いた後の merge question も、CI red で止まった auto-merge
     clock,
     workspace,
     github,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   }).tick("auto_merge");
 
   const registered = listBoard(db)

@@ -89,12 +89,13 @@ Registration, a worker session's teardown freeing the slot, and boot completion 
 ZodError: [...] path: ["assignable_to"], message: "Invalid input: expected array, received undefined" ...
 ```
 
-Match each `authority/*.yaml` in the separate registry repo to `authorityProfileSchema` in `src/registry.ts`. Supply the required `guidance`, `assignable_to`, and `merge` fields. If Zod reports `allowed_workspaces` as an unrecognized key, remove it. Agent proposals to place work in another workspace require approval (ADR 0384 decision 3).
+Match each `authority/*.yaml` in the separate registry repo to `authorityProfileSchema` in `src/registry.ts`. Supply the required `guidance`, `assignable_to`, `merge`, and `outward_ceiling` fields. If Zod reports `allowed_workspaces` as an unrecognized key, remove it. Agent proposals to place work in another workspace require approval (ADR 0384 decision 3).
 
 ```yaml
 guidance: ""
 assignable_to: ["<agent-name>"]
 merge: escalate
+outward_ceiling: read
 ```
 
 Use `["*"]` only for intentionally unrestricted delegation. It authorizes explicitly assigning work to any agent, including future agents. Keep the deployed board and the registry revision on matching profile schemas. Older board revisions require the removed key, so coordinate the registry revision and board update when moving between versions.

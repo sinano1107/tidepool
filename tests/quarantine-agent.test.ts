@@ -48,7 +48,7 @@ describe("resolveAgentOrQuarantine", () => {
         skills: ["*"],
         systemPrompt: "x",
       },
-      profile: { name: "standard", guidance: "g" },
+      profile: { name: "standard", guidance: "g", outward_ceiling: "read" },
     };
     const result = resolveAgentOrQuarantine(db, () => resolved, "deckhand", new Date(0));
     expect(result).toEqual(resolved);

@@ -35,7 +35,7 @@ function makeRegistry(
       ]),
     ),
     authority: {
-      standard: { name: "standard", guidance: "Prefer reversible actions." },
+      standard: { name: "standard", guidance: "Prefer reversible actions.", outward_ceiling: "read" },
     },
     workspaces: {},
   };

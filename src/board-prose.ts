@@ -5,11 +5,11 @@ import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
+import { effectiveAuthority, roleOfTaskType } from "./role.js";
 import {
   AUTHORITY_WILDCARD,
   HUMAN_ROSTER_AGENT,
   isRepairType,
-  REPAIR_NOTICES,
   reviewedTaskExecutor,
   type Task,
   type TaskVerbSwap,
@@ -364,16 +364,18 @@ function followedSkillsEvidence(db: Db, recordDir: string, taskId: string, ancho
 function guidanceByType(
   db: Db,
   task: Task,
-  profile: Pick<AuthorityProfile, "guidance" | "assignable_to">,
+  profile: AuthorityProfile,
   /** Roster を描いた session の spawn —— review の Executor と系譜の時点(ADR 0295 決定3 / ADR 0301 決定5)。 */
   spawnedEventId: number,
 ): { source: "repair" | "reviewer" | "none" | "profile"; guidance: string; rosterAssignableTo: string[] | undefined } {
-  if (isRepairType(task.type)) return { source: "repair", guidance: REPAIR_NOTICES[task.type], rosterAssignableTo: undefined };
+  // ADR 0450 決定5: 役は profile を置き換えず欄ごとに上限を掛け、guidance だけ役の文に差し替わる
+  const { guidance, assignable_to } = effectiveAuthority(profile, roleOfTaskType(task.type));
+  if (isRepairType(task.type)) return { source: "repair", guidance, rosterAssignableTo: undefined };
   if (task.type === "review" || task.type === "interview")
     return whyNoReturnDestination(db, task.id, spawnedEventId) === undefined
-      ? { source: "reviewer", guidance: REVIEWER_AUTHORITY_PROFILE.guidance, rosterAssignableTo: reviewAssignableTo(db, task, spawnedEventId) }
+      ? { source: "reviewer", guidance, rosterAssignableTo: reviewAssignableTo(db, task, spawnedEventId) }
       : { source: "none", guidance: "", rosterAssignableTo: undefined };
-  return { source: "profile", guidance: profile.guidance, rosterAssignableTo: profile.assignable_to };
+  return { source: "profile", guidance, rosterAssignableTo: assignable_to };
 }
 
 /** 盤面が書いた文面の持ち主つきの部分(ADR 0313 決定2)。`text` は自分の区切り(先頭の空行や見出し)を含み、順に空文字で
