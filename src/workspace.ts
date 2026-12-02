@@ -55,6 +55,7 @@ import {
   outOfSpace,
   ownWorktreeStatus,
   readCheckoutRemote,
+  restoreReviewWorktree,
   type SparsePolicy,
   stagedGitlinkChanges,
   stagingHostStep,
@@ -64,6 +65,7 @@ import {
   withBoardGit,
   workerRepoGit,
   workerRepoGitUntil,
+  writeTreeWithInstructionVersions,
 } from "./git.js";
 import type { GitHubClient, RepoSlug } from "./github.js";
 import {
@@ -85,7 +87,7 @@ import {
   workspaceNetworkDestination,
 } from "./github-auth.js";
 import type { InstructionVersion } from "./instruction-files.js";
-import { judgeIntakeInstructions, recordInstructionTrust } from "./instruction-stop.js";
+import { judgeIntakeInstructions, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -3103,12 +3105,7 @@ export function commitTrustedVersions(
   const ref = `refs/heads/${taskBranch(taskId)}`;
   const tip = git(named.path, "rev-parse", "--verify", ref);
   const commit = withBoardGit(named.path, (view) => {
-    view(["read-tree", tip]);
-    for (const { path, version } of versions) {
-      if (version) view(["update-index", "--add", "--replace", "--cacheinfo", `${version.replace(" ", ",")},${path}`]);
-      else view(["update-index", "--force-remove", "--", path]);
-    }
-    const tree = view(["write-tree"]).trim();
+    const tree = writeTreeWithInstructionVersions(view, tip, versions);
     return tree === git(named.path, "rev-parse", `${tip}^{tree}`) ? undefined : view(["commit-tree", tree, "-p", tip, "-m", message]).trim();
   });
   if (commit) advanceBranch(db, named, ref, tip, commit);
@@ -3365,6 +3362,18 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
   // ADR 0435 決定1: Interview の root の記録は面接室でなく実環境の宣言 —— root の行から学ぶ起草はその workspace の今の宣言と比べる。
   // root は着地せず pickup の入口も比べない(ADR 0399 決定3)ので、この記録を読むのは起草だけ
   if (realEnvironment) stampTaskRecord(db, task.id, realEnvironment);
+}
+
+/** ADR 0448 決定5 / ADR 0401 決定1: 解放が戻せるよう、作業ツリーを触る前に同じ checkout の戻し方を記録する。 */
+export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: Task, now: Date): void {
+  const { tip, versions } = reviewInstructionVersions(db, named, task);
+  if (versions.length === 0) return;
+  const { path: checkout } = taskRunPlaceForBoard(db, task, () => named);
+  appendEvent(db, {
+    taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
+    payload: { kind: "review_instruction_replacement", checkout, tip, versions },
+  });
+  restoreReviewWorktree(checkout, named.path, tip, versions, false);
 }
 
 type PickupPreparation = PickupPrep & {
@@ -4842,6 +4851,11 @@ function bringTaskCheckout(
         throw new OtherTaskCommitsError(`the tip of the task checkout contains commits of ${branches.join(", ")}, so the board did not write ${taskRef} from it — the board carries a task's work itself.`);
       };
       wipTip = receiveWorkerTip(db, place, task, evacuationBaseRef, { range: "every task", refuse }, ({ tip, verified }) => {
+        // ADR 0448 決定5: 盤面の置き換えを、失敗・再起動の解放でも WIP として運ばない。
+        if (task.type === "review") {
+          const replacement = latestEventOfTask(db, task.id, "review_instruction_replacement")?.payload;
+          if (replacement?.checkout === checkout) restoreReviewWorktree(checkout, namedPlace.path, replacement.tip, replacement.versions, true);
+        }
         // ADR 0412 決定2・3: 種は worker の tip、ref は WIP の親。ref が先にあれば、外す path は ref から導き、その entry は ref の値
         const ahead = evacuationBaseRef !== "" && evacuationBaseRef !== tip && isAncestor(namedPlace, tip, evacuationBaseRef);
         const base = ahead ? evacuationBaseRef : tip;

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import type { InstructionVersion } from "./instruction-files.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
 /** The board's own git identity: the author on the tree rule's WIP commits
@@ -221,6 +222,33 @@ export function boardReadTree(cwd: string, from: string, to: string, sparse?: Sp
     // The index survives this view, so it cannot refer to a new sharedindex in the temporary gitdir.
     view(["-c", "core.splitIndex=false", ...sparseOptions(dir, sparse), "read-tree", "-u", "-m", from, to], { GIT_INDEX_FILE: index });
   });
+}
+
+/** ADR 0448 決定4・5: `--replace` lets the replacement cross file/directory boundaries. */
+export function writeTreeWithInstructionVersions(view: View, tip: string, versions: readonly InstructionVersion[]): string {
+  view(["read-tree", tip]);
+  for (const { path, version } of versions) {
+    if (version) view(["update-index", "--add", "--replace", "--cacheinfo", `${version.replace(" ", ",")},${path}`]);
+    else view(["update-index", "--force-remove", "--", path]);
+  }
+  return view(["write-tree"]).trim();
+}
+
+/** ADR 0448 決定5: restore into the worktree from a board-owned index and objects. On release the same restore also works after a partial write. */
+export function restoreReviewWorktree(cwd: string, objectsFrom: string, tip: string, versions: readonly InstructionVersion[], undo: boolean): void {
+  withWorkerTreeGit(cwd, (view) => {
+    const replacement = writeTreeWithInstructionVersions(view, tip, versions);
+    const changed = new Set(view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", tip, replacement]).split("\0").filter(Boolean));
+    // A file that replaced a directory covers its former descendants in the restore pathspec.
+    const paths = [...changed].filter((path) => {
+      for (let slash = path.indexOf("/"); slash >= 0; slash = path.indexOf("/", slash + 1)) {
+        if (changed.has(path.slice(0, slash))) return false;
+      }
+      return true;
+    });
+    if (!undo) view(["read-tree", tip]);
+    if (paths.length > 0) view(["--literal-pathspecs", "restore", `--source=${undo ? tip : replacement}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], undefined, `${paths.join("\0")}\0`);
+  }, objectsFrom);
 }
 
 export type WorktreeChange = { path: string; status: string };

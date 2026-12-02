@@ -2,7 +2,7 @@
  *  その Harness に実在する機構の名前だけである。 */
 
 import type { Db } from "./db.js";
-import { type EventRow, listEvents, rcaMaterialAnchors } from "./events.js";
+import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTaskType } from "./role.js";
@@ -385,7 +385,7 @@ export type PromptPart =
   /** `source` は Authority 節の文の出所(ADR 0314 決定5)—— registry の profile(`profile` に名前)・盤面の reviewer 定数・修理子の通知。 */
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_rework" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_rework" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -425,6 +425,7 @@ export function boardProse(input: {
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(input.allowedDomains, input.verbs)}`],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
+    ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
     ["meta_review_material", input.material?.section ? `\n\n${input.material.section}` : ""],
@@ -443,6 +444,15 @@ export function boardProse(input: {
       : [{ part: "authority" as const, text: authority, source, ...(source === "profile" && { profile: input.profile.name }) }]),
     ...sections.filter(([, text]) => text !== "").map(([part, text]) => ({ part, text })),
   ];
+}
+
+/** ADR 0448 決定5: この session で置き換えた path があるときだけ、変更後の版の読み方を1文で伝える。 */
+function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEventId: number): string {
+  const opened = latestEventOfTask(db, taskId, "task_checkout_opened", spawnedEventId);
+  const replacement = latestEventOfTask(db, taskId, "review_instruction_replacement", spawnedEventId);
+  if (!opened || !replacement || replacement.payload.checkout !== opened.payload.path) return "";
+  const paths = replacement.payload.versions.map(({ path }) => JSON.stringify(path)).join(", ");
+  return `\n\nThe board replaced the instruction files ${paths} with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.`;
 }
 
 /** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その答えが起こす session —— 答えの後の最初の spawn —— に注入する(history

@@ -111,6 +111,7 @@ import {
   PickupGateError,
   pickupEntrance,
   pickupGate,
+  prepareReviewInstructions,
   prepareWorkspaceAtPickup,
   quarantineWithRepoAccessGuidance as quarantineWithGuidance,
   quarantineWorkspace,
@@ -729,13 +730,17 @@ export function startScheduler(deps: {
           return stopped(await quarantineWithRepoAccessGuidance(failedPlace, err, live));
         }
         if (!live()) return;
-        // ADR 0448 決定1・5・8: spawn の線 —— 両 Harness の起動の前に checkout の commit の tree で判じる。review type の task と面接室の木は掛けない
-        if (picked.type !== "review" && !inInterviewRoomTree(db, picked)) {
-          const judged = judgeSpawnLine(db, place, picked, agent, () => maintainerNames(listAgents?.() ?? []));
-          if (judged.untrusted.length > 0) {
-            return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
+        // ADR 0448 決定1・5・8: 両 Harness の起動前に、review は置き換え、他は spawn の線。面接室の木はそのまま読む。
+        if (!inInterviewRoomTree(db, picked)) {
+          if (picked.type === "review") {
+            prepareReviewInstructions(db, place, picked, clock.now());
+          } else {
+            const judged = judgeSpawnLine(db, place, picked, agent, () => maintainerNames(listAgents?.() ?? []));
+            if (judged.untrusted.length > 0) {
+              return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
+            }
+            line = { base: judged.base, approvals: judged.approvals };
           }
-          line = { base: judged.base, approvals: judged.approvals };
         }
       }
       const query = await injectionQuery(started);
