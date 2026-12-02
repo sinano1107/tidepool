@@ -245,6 +245,18 @@ export function spawnFailureHandler(
     (task, now) => registerSpawnFailureQuestion(deps.db, task, failure, now), record);
 }
 
+/** ADR 0448 決定1・4: spawn の線が worker を起動する前に止めた pickup の一撃。`raise` が立てる承認 question と process の無い証拠を後始末の
+ *  印と同じ transaction に置く —— 後始末中の status は `todo` で、経路は never-ran に読まれる(`spawnFailureHandler` と同じ形、spawn_failed は書かない)。 */
+export function instructionStopHandler(
+  deps: TeardownDeps,
+  containers: ProcessContainers,
+): (taskId: string, sessionId: number, raise: (task: Task, now: Date) => Task) => void {
+  return (taskId, sessionId, raise) => settleAndReclaim(deps, containers, taskId, sessionId, (task, now) => {
+    const question = raise(task, now);
+    appendEvent(deps.db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pickup_stopped_by_instruction_files", question_id: question.id }, at: now });
+  });
+}
+
 function registerSpawnFailureQuestion(db: Db, task: Task, failure: SpawnFailure, now: Date): void {
   if (failure.kind === "repo-disagreement") {
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pickup_stopped_by_repo_disagreement" }, at: now });

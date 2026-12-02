@@ -64,6 +64,7 @@ import type { RecordContainerError, TranscriptStore } from "./transcript-store.j
 import type { TranslationClient } from "./translate.js";
 import { closeStaleTriage } from "./triage.js";
 import {
+  instructionStopHandler,
   type PendingReclaim,
   queueReturnHandler,
   RECLAIM_TIMEOUT,
@@ -469,6 +470,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   };
   // ADR 0118: worker が1度も走らなかった pickup の一撃。scheduler と adapter の両方の観測点が呼ぶ
   const onSpawnFailed = spawnFailureHandler(sessionTeardown, containers);
+  // ADR 0448 決定1・4: spawn の線が起動の前に止めた pickup の一撃
+  const onInstructionStop = instructionStopHandler(sessionTeardown, containers);
   // ADR 0266 決定3・4: 記録の器が書けない pickup の一撃。盤面全体の停止と `todo` への復帰を同じ transaction に置く。
   const onRecordContainerFailed = recordContainerHaltHandler(sessionTeardown, containers);
   // ADR 0149: 走ってから transcript が書けなくなった session の一撃
@@ -632,6 +635,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     onSpawnFailed,
     onRecordContainerFailed,
     onPickupStopped,
+    onInstructionStop,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
     workspacesDir: options.workspacesDir,
@@ -778,6 +782,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       interviewerName,
       workspaceAdmin,
       agentAdmin,
+      resolveAuthority: options.resolveAuthority,
       profileAdmin,
       hostSkills: options.hostSkills && (() => options.hostSkills!(boardCalls.call)),
       githubTokenFile: options.githubTokenFile,
@@ -816,6 +821,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       boardState: placeBoardState,
       workspaceAdmin,
       agentAdmin,
+      resolveAuthority: options.resolveAuthority,
       profileAdmin,
     }),
   );

@@ -3,14 +3,14 @@ import { mkdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCodexWorkspaceCheck } from "../src/codex-worker.js";
-import { openDb } from "../src/db.js";
+import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents, listEventsOfKinds } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { type CodexWorkspaceCheck, claudeWorkspaceContainment } from "../src/harness-containment.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { judgedTip, judgeOwnInstructionChanges } from "../src/instruction-stop.js";
+import { judgedTip, judgeOwnInstructionChanges, recordInstructionTrust } from "../src/instruction-stop.js";
 import type { Provider } from "../src/provider.js";
 import { registerQuarantine, workspaceContainmentValue } from "../src/quarantine.js";
 import type { Harness } from "../src/registry.js";
@@ -114,6 +114,7 @@ it.each([
       onSpawnFailed: () => {},
       onRecordContainerFailed: () => {},
       onPickupStopped: () => {},
+      onInstructionStop: () => {},
       openaiUsage: healthyOpenai,
       taskExecutionCandidates: (task) =>
         executionSettingsFor(
@@ -176,6 +177,7 @@ it.each([
       onSpawnFailed: () => {},
       onRecordContainerFailed: () => {},
       onPickupStopped,
+      onInstructionStop: () => {},
       openaiUsage: healthyOpenai,
       taskExecutionCandidates: (task) =>
         executionSettingsFor(
@@ -203,6 +205,12 @@ async function commitSymlinkedClaude(dir: string) {
   await symlink("shared", join(dir, ".claude"));
   git(dir, "add", "-A");
   git(dir, "commit", "-m", "share settings through a symlink");
+}
+
+/** 今の branch の `.claude` の symlink を承認済みの版にする —— tree でない `.claude` は指示の file でもあり、spawn の線(ADR 0448 決定1)を
+ *  通してから ADR 0360 の止まりを見るため。 */
+function approveSymlinkedClaude(db: Db, workspace: WorkspaceConfig, source: string): void {
+  recordInstructionTrust(db, workspace.name, [{ path: ".claude", version: `120000 ${git(workspace.path, "rev-parse", "HEAD:.claude")}` }], "approved", source, new Date(0));
 }
 
 /** `.claude` を実ディレクトリに直す —— 作業ツリーだけ。commit は呼び手が決める。 */
@@ -407,6 +415,7 @@ it("task branch だけに隠せない .claude があれば abandon 推奨の fai
   const clean = queueWork(t, "Claude work with a clean branch", workspace.name);
   git(workspace.path, "switch", "-c", `task/${failed.id}`);
   await commitSymlinkedClaude(workspace.path);
+  approveSymlinkedClaude(t.db, workspace, failed.id);
   git(workspace.path, "switch", "main");
   git(workspace.path, "tag", `task/${failed.id}`, "refs/heads/main");
 
@@ -464,6 +473,7 @@ it("隠せない .claude を継いだ同じ分解判断の兄弟は failure ques
   const parent = queueWork(t, "Parent with a symlink", workspace.name);
   checkoutTaskBranch(t.db, workspace, parent.id);
   await commitSymlinkedClaude(workspace.path);
+  approveSymlinkedClaude(t.db, workspace, parent.id);
   git(workspace.path, "switch", "main");
   const [first, second] = humanDecomposeTaskViaWebui(t.db, parent, {
     reason: "split the work",

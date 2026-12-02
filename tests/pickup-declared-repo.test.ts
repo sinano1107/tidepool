@@ -36,6 +36,7 @@ function schedulerOn(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resol
     onSpawnFailed: spawnFailureHandler(teardown, containers),
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler(teardown, containers, { defaultWorkspaceName: workspace.name }),
+    onInstructionStop: () => {},
     resolveWorkspace: resolve,
     workspacesDir: base,
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),

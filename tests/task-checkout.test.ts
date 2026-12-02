@@ -539,6 +539,7 @@ async function scheduledPickup(named: WorkspaceConfig, workspacesDir: string) {
     onSpawnFailed: (taskId) => spawnFailures.push(taskId),
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     workspace: named,
     resolveWorkspace: () => named,

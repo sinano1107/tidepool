@@ -43,15 +43,16 @@ import {
   claudeWorkspaceContainment,
   type HarnessContainmentCheck,
 } from "./harness-containment.js";
-import type { InstructionStop } from "./instruction-files.js";
+import { type InstructionStop, reassignableMaintainersText } from "./instruction-files.js";
 import {
   agentOf,
+  instructionReassignText,
   instructionReworkText,
   judgedTip,
   judgeOwnInstructionChanges,
   lastTrustedVersions,
   maintainerNames,
-  raiseCompletionInstructionStop,
+  raiseInstructionStop,
   recordHumanTaskInstructions,
   recordInstructionTrust,
   settledInstructionStops,
@@ -80,7 +81,7 @@ import {
 } from "./quarantine.js";
 import { questionKindOf } from "./question-kind.js";
 import { placeHasRepository } from "./recorded-place.js";
-import type { Harness, RegistryAvailabilityCheck } from "./registry.js";
+import type { AuthorityProfile, Harness, RegistryAvailabilityCheck } from "./registry.js";
 import { repairRepoAccess } from "./repo-access.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
@@ -96,6 +97,7 @@ import {
   assertNoUnsettledIssueRef,
   assertTargetsRunnable,
   assertUnsettledNotInProgress,
+  assigneeNeedsApproval,
   type BoardTask,
   type CancelDefaults,
   CHILD_TAKES_NO_WORKSPACE,
@@ -136,6 +138,7 @@ import {
   retryInterviewRoot,
   settleQuestionAsObserved,
   type Task,
+  type TaskType,
   taskBranchLostInForce,
   tasksOwingReleaseOn,
   unsettledCancelScope,
@@ -654,6 +657,8 @@ export interface SubmitAnswerDeps {
   quarantineChecks?: QuarantineChecks;
   /** registry の agent 一覧: agent の段の提案への approve が agent の存在を読む(ADR 0410 決定4)。Absent → registry の無い盤面。 */
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
+  /** task の agent の決裁権(ADR 0012): ③の rework が親の `assignable_to` の内外で保守役を並べる(ADR 0448 決定4)。Absent → 決裁権を制限しない。 */
+  resolveAuthority?: (assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined;
   /** memory の提案の approve が candidate の宛先を照合する(ADR 0173 決定2)。Absent → registry の無い盤面。 */
   agentRegistered?: (name: string) => boolean;
   defaultAgentName?: string;
@@ -1166,8 +1171,9 @@ function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop
 function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approving: string, workbenchBase: string, now: () => Date): void {
   for (const question of settledInstructionStops(db, named.name)) {
     const stop: InstructionStop = question.question_instruction_stop!;
+    // ②③は何も完了させない —— question が閉じれば task は次の pickup で spawn する
     const mergeBack = db.transaction(() =>
-      settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "approved", question_id: approving }, now())
+      settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "approved", question_id: approving }, now()) && stop.gate === "completion"
         ? finishStoppedTask(db, named, stop, workbenchBase, now)
         : undefined,
     )();
@@ -1181,10 +1187,16 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
  *  盤面が閉じてから拒む。 */
 function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, named: WorkspaceConfig, stop: InstructionStop, tip: string, maintainers: ReadonlySet<string>, now: () => Date): never {
   const { db } = deps;
+  // ②③: 線は pickup のたびに掛かる —— question を閉じて queue へ戻せば、次の pickup が今の tip で判じ直す
+  if (stop.gate !== "completion") {
+    settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: null }, now());
+    deps.pollNow();
+    throw new DomainError(`the task branch moved to ${tip} after this question was asked, so this answer was not applied and the board returned the task to the queue; its next pickup checks its instruction files again.`);
+  }
   const stopped = getTask(db, stop.task_id)!;
   const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, taskForkSource(db, named, stopped, now), tip), () => maintainers);
   const replacement = db.transaction(() => {
-    const raised = judged.untrusted.length > 0 ? raiseCompletionInstructionStop(db, stopped, named, judged, stop.handoff, now()) : undefined;
+    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion", stop.handoff, now()) : undefined;
     settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: raised?.id ?? null }, now());
     return raised;
   })();
@@ -2065,7 +2077,9 @@ export async function submitAnswer(
         }
         const tip = taskBranchTip(named, stop.task_id);
         if (tip !== stop.tip) reraiseMovedInstructionStop(deps, task, named, stop, tip, maintainers, now);
-        if (answers[0] !== "approve") {
+        // ③の rework は戻さない —— 分解の判断ごとの abandon は回答(failure question と同じ cancel option)が倒し、親に割り当て直せる保守役を渡す
+        const parent = stop.gate === "spawn_ancestor" && stopped.parent_id !== null ? getTask(deps.db, stopped.parent_id)! : undefined;
+        if (answers[0] !== "approve" && stop.gate !== "spawn_ancestor") {
           const reverted = lastTrustedVersions(deps.db, named, stop, agentOf(deps.db, stopped), maintainers);
           const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`);
           // 外への書き込みの記録 —— 回答が commit されなくても真で、戻す commit の書き手を盤面と引く記録になる
@@ -2073,15 +2087,23 @@ export async function submitAnswer(
         }
         withAnswer = (questionId) => {
           if (answers[0] === "approve") recordInstructionTrust(deps.db, named.name, stop.entries, "approved", questionId, now());
-          if (answers[0] === "rework") {
-            appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_rework_requested", text: instructionReworkText(stop, comment), question_id: questionId }, at: now() });
-          }
+          if (answers[0] !== "rework") return;
+          const reassign = parent && reassignableMaintainersText([...maintainers], (name) => assigneeNeedsApproval(deps.db, parent, name, deps.resolveAuthority?.(parent.assignee, parent.type)));
+          appendEvent(deps.db, {
+            taskId: parent?.id ?? stop.task_id,
+            actorId: BOARD_ACTOR_ID,
+            origin: "board",
+            payload: { kind: "instruction_rework_requested", text: reassign ? instructionReassignText(stop, stopped, reassign, comment) : instructionReworkText(stop, comment), question_id: questionId },
+            at: now(),
+          });
         };
-        if (answers[0] === "rework") break;
         let mergeBack: () => void = () => {};
-        afterAnswer = () => {
-          mergeBack = finishStoppedTask(deps.db, named, stop, workbenchBase, now);
-        };
+        // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
+        if (stop.gate === "completion" && answers[0] !== "rework") {
+          afterAnswer = () => {
+            mergeBack = finishStoppedTask(deps.db, named, stop, workbenchBase, now);
+          };
+        }
         afterCommit = () => {
           mergeBack();
           if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, workbenchBase, now);

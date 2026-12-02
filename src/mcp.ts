@@ -16,7 +16,7 @@ import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkC
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseCompletionInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   browseMemory,
   completeMemoryReview,
@@ -871,7 +871,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
             const { workspace, instructions } = gated ?? {};
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
-              raiseCompletionInstructionStop(deps.db, task, workspace.namedPlace, instructions, assertCompletable(deps.db, task, handoff), now);
+              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion", assertCompletable(deps.db, task, handoff), now);
               return { id: task.id, status: "done" };
             }
             const done = completeTask(deps.db, task, handoff, actorId, now, "worker");

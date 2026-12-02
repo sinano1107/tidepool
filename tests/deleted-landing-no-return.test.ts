@@ -108,6 +108,7 @@ async function poll(c: { db: Db; clock: Awaited<ReturnType<typeof openBoard>>["c
     onSpawnFailed: spawnFailureHandler(teardown, containers),
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler(teardown, containers, { defaultWorkspaceName: "reef" }),
+    onInstructionStop: () => {},
     resolveWorkspace: c.reef.resolve,
     workspacesDir: c.reef.admin.workspacesBaseDir,
     taskExecutionCandidates: implicitTaskExecutionCandidates(c.db),

@@ -305,7 +305,7 @@ it("pickup の OpenAI 認証の停止は probe が観測した理由を登録す
   const scheduler = startScheduler({
     db, clock, slot: new Slot(), worker: new ScriptedWorker(clock), containers: fakeContainers(),
     retrospectiveCalls: noRetrospectiveCalls, converge: async () => [],
-    onSpawnFailed() {}, onRecordContainerFailed() {}, onPickupStopped() {},
+    onSpawnFailed() {}, onRecordContainerFailed() {}, onPickupStopped() {}, onInstructionStop() {},
     taskExecutionCandidates: () => [executionSetting("openai", "gpt-5.6-sol")],
     openaiUsage: async () => ({ status: "unauthorized", provider: "openai", cliVersion: "codex-cli 0.163.0", reason }),
   });

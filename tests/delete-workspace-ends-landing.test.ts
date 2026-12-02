@@ -336,6 +336,7 @@ async function expectPollRaisesNothing(c: Awaited<ReturnType<typeof reefWithPrRo
     onSpawnFailed: spawnFailureHandler(teardown, containers),
     onRecordContainerFailed: () => {},
     onPickupStopped: queueReturnHandler(teardown, containers, { defaultWorkspaceName: "reef" }),
+    onInstructionStop: () => {},
     resolveWorkspace: c.reef.resolve,
     workspacesDir: c.reef.admin.workspacesBaseDir,
     taskExecutionCandidates: implicitTaskExecutionCandidates(c.db),

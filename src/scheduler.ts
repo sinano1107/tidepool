@@ -11,7 +11,7 @@ import {
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { getDisplayLanguage } from "./display-language.js";
-import { appendEvent, latestEventOfTask, type ResourceStop, rcaMaterialAnchors } from "./events.js";
+import { appendEvent, type EventPayload, latestEventOfTask, type ResourceStop, rcaMaterialAnchors } from "./events.js";
 import {
   type ExecutionExclusions,
   type ExecutionSetting,
@@ -27,6 +27,7 @@ import { GhVersionError } from "./gh-cli-version.js";
 import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
+import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
 import { blockingRootOf } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
@@ -65,6 +66,7 @@ import {
   deriveTaskContentFromIssue,
   escalateTask,
   getTask,
+  inInterviewRoomTree,
   interviewRootIdOf,
   isWorkSide,
   nextSlotTask,
@@ -350,6 +352,8 @@ export function startScheduler(deps: {
   /** ADR 0274: 資源の Quarantine が worker の起動前に pickup を止めた —— `todo` へ戻して後始末を通す一撃(`queueReturnHandler` 製)。
    *  adapter の中の停止は adapter が同じ一撃を呼ぶ。 */
   onPickupStopped: (taskId: string, sessionId: number, payload: PickupStopped) => void;
+  /** ADR 0448 決定1・4: spawn の線が worker の起動前に pickup を止めた —— `raise` の承認 question で task を止めて後始末を通す一撃(`instructionStopHandler` 製)。 */
+  onInstructionStop: (taskId: string, sessionId: number, raise: (task: Task, now: Date) => Task) => void;
   workspace?: WorkspaceConfig;
   /** Resolves a task's execution workspace against the registry (issue #26 /
    *  ADR 0009), read fresh every call. Absent → every task runs in the
@@ -424,6 +428,7 @@ export function startScheduler(deps: {
     onSpawnFailed,
     onRecordContainerFailed,
     onPickupStopped,
+    onInstructionStop,
     workspace,
     resolveWorkspace,
     workspacesDir,
@@ -646,6 +651,7 @@ export function startScheduler(deps: {
     const sessionId = latestEventOfTask(db, picked.id, "task_picked_up")!.id;
     // slot を握った後の一撃は後始末の手 —— 投げれば落ちた後始末(ADR 0294 決定3 / ADR 0342 決定6)
     const oneShot = (...steps: TeardownAction[]) => () => void runTeardownSteps({ db, clock, slot }, picked.id, ...steps);
+    let line: Omit<Extract<EventPayload, { kind: "instruction_line_passed" }>, "kind"> | undefined;
     try {
       // 呼び手には pickupTask が書いた task_picked_up の id を渡す —— shadow 行はこの event に乗る(ADR 0319 決定1)
       onPicked(sessionId);
@@ -722,9 +728,19 @@ export function startScheduler(deps: {
           return stopped(await quarantineWithRepoAccessGuidance(failedPlace, err, live));
         }
         if (!live()) return;
+        // ADR 0448 決定1・5・8: spawn の線 —— 両 Harness の起動の前に checkout の commit の tree で判じる。review type の task と面接室の木は掛けない
+        if (picked.type !== "review" && !inInterviewRoomTree(db, picked)) {
+          const judged = judgeSpawnLine(db, place, picked, agent, () => maintainerNames(listAgents?.() ?? []));
+          if (judged.untrusted.length > 0) {
+            return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.gate, undefined, now)));
+          }
+          line = { base: judged.base, approvals: judged.approvals };
+        }
       }
       const query = await injectionQuery(started);
       if (!live()) return;
+      // 線が信頼した版 —— worker_spawned と同じく試みの記録で、spawn が続かなくても真
+      if (line) appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line }, at: clock.now() });
       worker.start(started, sessionId, setting, query);
     } catch (err) {
       // await の後に届いた想定外の throw(修復の問い合わせの reject など)も、session が終わっていれば何も書かない(#1973)

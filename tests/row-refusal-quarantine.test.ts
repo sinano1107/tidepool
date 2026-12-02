@@ -699,6 +699,7 @@ it("一覧に無い openai の対象の target_refused が書けなければ対�
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: (task) => executionSettingsFor(db, { provider: [{ name: "openai", advisor: false }] }, task),
     openaiUsage: listingProbe(MEASURED_OPENAI_MODELS),
   });

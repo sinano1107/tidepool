@@ -335,6 +335,7 @@ it("Interview の root の pickup が読む実環境の fetch・休止位置の 
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     workspace,
     resolveWorkspace: () => workspace,

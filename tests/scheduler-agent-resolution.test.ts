@@ -25,6 +25,7 @@ it.each(UNRESOLVABLE_AGENT)("先頭の assignee の候補解決が %s で倒れ�
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: (task) => {
       if (task.assignee === "drifted") throw fail("drifted");
       return candidates(task);
@@ -68,6 +69,7 @@ it.each(UNRESOLVABLE_AGENT)("openai の観測後に引き直した候補解決�
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     openaiUsage: healthyOpenai,
     taskExecutionCandidates: (task) => {
       if (task.assignee !== "drifted") return candidates(task);
@@ -115,6 +117,7 @@ it("openai の観測後に引き直した候補解決が解決できない agent
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     openaiUsage: healthyOpenai,
     taskExecutionCandidates: () => {
       calls++;

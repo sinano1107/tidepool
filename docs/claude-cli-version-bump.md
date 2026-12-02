@@ -170,6 +170,19 @@ Then compare the new binary's built-in effort rules with `CLAUDE_EFFORT_RULES` i
 per id. If either changed, update `CLAUDE_EFFORT_RULES` in the same PR. Until then, the table's door
 accepts a value the model no longer runs as written, or refuses one it now does.
 
+Then check which instruction files the new version reads (ADR 0448 決定2). The spawn line and the
+completion gate count the files named by `INSTRUCTION_BASENAMES` and `INSTRUCTION_DIRS` in
+`src/instruction-files.ts`, and follow `@import` the way `importedPaths` in the same file does. Read
+[memory](https://code.claude.com/docs/en/memory.md), [skills](https://code.claude.com/docs/en/skills.md)
+and the changelog since the old pin. Two things must still match:
+
+- the kinds of file the project layer reads: the basenames, and the dirs under `.claude/`
+- how `@import` resolves: relative to the importing file, followed through imported files, not
+  inside code spans or code blocks
+
+If either changed, update `src/instruction-files.ts` in the same PR. Until then, a file of the new
+kind reaches the worker and the line never checks who wrote it.
+
 After the PR merges, run the [benchmark](experiments/benchmark/README.md) at the new pin and compare its record
 with the last run on the old one.
 

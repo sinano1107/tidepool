@@ -94,7 +94,12 @@ const showAt = (ws: { path: string }, ref: string, path: string) => git(ws.path,
 /** 親を分解し、子を pickup させる。親の checkout で `parentChange` を commit してから分解する。 */
 async function splitWithChild(parentChange?: [string, string]) {
   const { ws, task: parent, checkout } = await boardWithInstructions("instruction-lineage");
-  if (parentChange) commitWork(checkout, ...parentChange);
+  if (parentChange) {
+    commitWork(checkout, ...parentChange);
+    // 親の版は承認済み —— 子の spawn の線を通る(ADR 0448 決定1)
+    const [path] = parentChange;
+    recordInstructionTrust(t.db, ws.name, [{ path, version: `100644 ${git(checkout, "rev-parse", `HEAD:${path}`)}` }], "approved", parent.id, t.clock.now());
+  }
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the docs slice is independent",
     children: [{ title: "rewrite the guide", purpose: "rewrite it", completion_criteria: "the guide reads well" }],

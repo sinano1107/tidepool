@@ -32,6 +32,7 @@ it("poll が封じ込め検査の await に居る間に登録されたタスク�
     onSpawnFailed: () => {},
     onRecordContainerFailed: () => {},
     onPickupStopped: () => {},
+    onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
     containment: () => {
       entered();
@@ -74,7 +75,7 @@ it.each(["claude-code", "codex"] as const)("%s: RCA pickupは親のtaskだけを
   const scheduler = startScheduler({
     db, clock, slot, worker, containers: fakeContainers(),
     retrospectiveCalls: { ...noRetrospectiveCalls, recordDir }, converge: async () => [],
-    onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {},
+    onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onInstructionStop: () => {},
     taskExecutionCandidates: implicitTaskExecutionCandidates(db),
   });
   try {

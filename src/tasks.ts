@@ -2724,9 +2724,17 @@ export function answerQuestion(
           at: now,
         });
         return;
+      case "instruction_approval":
+        // ADR 0448 決定4: ①の approve と revert and continue は回答の側が完了させる。②③は答えの後に spawn する —— 先頭へ戻す。
+        // ③の rework は failure question の abandon(同じ cancel option の列)で下へ落ちる
+        if (answer !== question.question_cancel_option) {
+          if (kind.stop.gate !== "completion" || answer === "rework") unblockTarget = blockedParent();
+          break;
+        }
+      // falls through
       case "failure":
       case "premise_breach": {
-        if (answer !== kind.cancel_option) {
+        if (answer !== question.question_cancel_option) {
           unblockTarget = blockedParent();
           break;
         }
@@ -2809,10 +2817,6 @@ export function answerQuestion(
       case "intake":
       case "cli_auth_expiry_warning":
         unblockTarget = blockedParent();
-        break;
-      // ADR 0448 決定4: approve と revert and continue は回答の側が完了させる —— 先頭へ戻すのは作り直させるときだけ
-      case "instruction_approval":
-        if (answer === "rework") unblockTarget = blockedParent();
         break;
       default:
         kind satisfies never;
