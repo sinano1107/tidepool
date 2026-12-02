@@ -1,4 +1,4 @@
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
@@ -6,6 +6,7 @@ import { recordInstructionTrust } from "../src/instruction-stop.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
+  bootClaudeOn,
   bootTidepool,
   callAsTask,
   checkoutOf,
@@ -16,6 +17,7 @@ import {
   HOUR,
   makeWorkspace,
   questions,
+  queueWork,
   registerWork,
   runNow,
   sessionId,
@@ -326,5 +328,37 @@ it("approve は同じ workspace の別の木で同じ (path, blob) に当たっ�
   expect((await taskOf(secondStop.id)).question_answer).toBeNull();
   expect((await eventsOf(secondStop.id)).map(({ payload }) => payload)).toContainEqual({ kind: "instruction_stop_settled", reason: "approved", question_id: firstStop.id });
   expect((await taskOf(second.id)).status).toBe("todo");
+});
+
+it("③の rework の文は、親が自分の②にも rework で答えた後の session に、②の文と一緒に注入される(ADR 0448 決定4)", async () => {
+  const ws = await makeWorkspace("line-two-reworks");
+  commitWork(ws.path, "CLAUDE.md", "Follow the house rules.\n");
+  const booted = await bootClaudeOn(ws);
+  t = booted.t;
+  const parent = queueWork(t, "plan the docs", ws.name);
+  const spawns = () => booted.proc.calls.filter((call) => call.args.some((arg) => arg.endsWith(`${parent.id}.sandbox.json`)));
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(spawns()).toHaveLength(1));
+  const checkout = checkoutOf(t.db, parent.id);
+  commitWork(checkout, "CLAUDE.md", "The parent's rule.\n");
+  expect((await callAsTask(t, parent.id, "decompose", {
+    reason: "the guide is independent",
+    children: [{ title: "rewrite the guide", purpose: "rewrite it", completion_criteria: "the guide reads well" }],
+  })).isError ?? false).toBe(false);
+  booted.proc.emitExit(0, null);
+  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
+  const [child] = await childrenOf(parent.id);
+  await vi.waitFor(async () => expect(await stopOf(child.id)).toBeDefined());
+  expect((await answer((await stopOf(child.id)).id, ["rework"], "Plan without the child.")).status).toBe(200);
+  await vi.waitFor(async () => expect((await stopOf(parent.id))?.question_instruction_stop.gate).toBe("spawn_own"));
+
+  expect((await answer((await stopOf(parent.id)).id, ["rework"], "Keep the rules as they were.")).status).toBe(200);
+
+  await vi.waitFor(() => expect(spawns()).toHaveLength(2));
+  const args = spawns()[1]!.args;
+  const system = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
+  expect(system).toContain("No agent in the registry is an instruction maintainer");
+  expect(system).toContain("Plan without the child.");
+  expect(system).toContain("Keep the rules as they were.");
 });
 

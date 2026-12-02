@@ -2,7 +2,7 @@
  *  その Harness に実在する機構の名前だけである。 */
 
 import type { Db } from "./db.js";
-import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
+import { type EventRow, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
 import {
@@ -444,11 +444,11 @@ export function boardProse(input: {
 }
 
 /** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その答えが起こす session —— 答えの後の最初の spawn —— に注入する(history
- *  から引かせない)。 */
+ *  から引かせない)。spawn の前に答えが重なれば(③の rework の後に親の②の rework)、どれも古い順に。 */
 function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number): string {
-  const rework = latestEventOfTask(db, taskId, "instruction_rework_requested");
-  const previousSpawn = listEvents(db, taskId).filter((e) => e.kind === "worker_spawned" && e.id < spawnedEventId).at(-1);
-  return rework && rework.id > (previousSpawn?.id ?? 0) ? `\n\n${rework.payload.text}` : "";
+  const events = listEvents(db, taskId);
+  const previousSpawn = events.filter((e) => e.kind === "worker_spawned" && e.id < spawnedEventId).at(-1)?.id ?? 0;
+  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" && e.id > previousSpawn && e.id < spawnedEventId ? [`\n\n${e.payload.text}`] : [])).join("");
 }
 
 /** user turn に残るのは、その task に固有の指示だけ(ADR 0124 決定1)。両 Harness が同じ文で組む —— 記録した prompt の
