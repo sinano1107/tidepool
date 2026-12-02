@@ -46,8 +46,9 @@ function board() {
   const task = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task =>
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "charts", ...extra }, at, ...HUMAN_WEBUI);
   const reviewed = task("memory meta-review", { type: "review", meta_review_subject: "memory" });
+  /** 修理の対象になる approved な Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "charts", path = "build") =>
-    recordKnowledge(db, declared, { scope, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author: worker }, "worker", at).entry_id;
+    recordKnowledge(db, declared, { scope, path, title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   /** 束ねが立てた `type` の修理子(最後の1本)—— 記憶の書き込みの行への異議なら memory_repair、判断の行なら work。 */
   const repairChild = (objected: string, type: "work" | "memory_repair" = "memory_repair"): Task => listChildren(db, objected).filter((c) => c.type === type).at(-1)!;
   /** 決定ログの行に異議を打って triage を閉じ、その異議を材料にした修理 task を返す。 */
@@ -62,26 +63,30 @@ function board() {
   return { db, task, reviewed, knowledge, repairChild, repairOf, entry, judged };
 }
 
-it("逆操作: 異議された畳みの後継を無効化し、畳まれたエントリを復元できる —— 修理の書き込みもそれぞれ修理 task の書き込みの記録(worker_verb)になる", () => {
-  const { db, reviewed, knowledge, repairOf, entry } = board();
+it("逆操作: 異議された畳みの後継を無効化し、異議された無効化が落としたエントリを復元できる —— 修理の書き込みもそれぞれ修理 task の書き込みの記録(worker_verb)になる", () => {
+  const { db, reviewed, knowledge, repairChild, entry } = board();
   const decision = logDecision(db, reviewed, "the two notes say the same", "auditor", at, "worker");
   const [a, b] = [knowledge("Tests need Node 22"), knowledge("Node 24 breaks the tests")];
+  // 畳みの新しい後継は candidate で、畳まれた a・b は承認まで生きる(ADR 0449 決定7)—— 落とす書き込みは直接の無効化
   const fold = foldMemory(db, declared, reviewed.id, { scope: "charts", path: "build", title: "Node 22 only", text: "Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
-  const repair = repairOf(fold.event_id, reviewed.id);
+  const drop = invalidateMemoryByMetaReview(db, { entry_id: b, reason: "capability" }, "auditor", "worker", at, reviewed.id);
+  raiseObjection(db, fold.event_id, "undo it", at);
+  raiseObjection(db, drop, "undo it too", at);
+  commitTriage(db, at);
+  const repair = repairChild(reviewed.id);
   const repairer = { taskId: repair.id, agent: "deckhand" };
 
   const dropped = invalidateAsRepairer(db, repairer, { entry_id: fold.entry_id, reason: "capability" }, at);
-  const [restoredA, restoredB] = [a, b].map((entry_id) => repairRestore(db, declared, repairer, { entry_id }, at));
+  const restoredB = repairRestore(db, declared, repairer, { entry_id: b }, at);
 
   expect(entry(fold.entry_id)).toMatchObject({ invalidation_reason: "capability", invalidated_by: { activity: "worker_verb" } });
-  expect([entry(restoredA!.entry_id), entry(restoredB!.entry_id)]).toMatchObject([
+  expect([entry(a), entry(restoredB.entry_id)]).toMatchObject([
     { title: "Tests need Node 22", invalidation_reason: null },
     { title: "Node 24 breaks the tests", invalidation_reason: null },
   ]);
   expect(listLog(db).filter((e) => e.task_id === repair.id).map((e) => [e.id, e.payload])).toEqual([
     [dropped.event_id, { kind: "memory_written", line: `dropped #${fold.entry_id} (capability)`, created: [], invalidated: [fold.entry_id] }],
-    [restoredA!.event_id, { kind: "memory_written", line: `restored #${a} as #${restoredA!.entry_id} at build (charts)`, created: [restoredA!.entry_id], invalidated: [] }],
-    [restoredB!.event_id, { kind: "memory_written", line: `restored #${b} as #${restoredB!.entry_id} at build (charts)`, created: [restoredB!.entry_id], invalidated: [] }],
+    [restoredB.event_id, { kind: "memory_written", line: `restored #${b} as #${restoredB.entry_id} at build (charts)`, created: [restoredB.entry_id], invalidated: [] }],
   ]);
 });
 
@@ -397,7 +402,8 @@ it("判断の行の修理子の get_current_task は親の判断の行・異議�
   const decision = logDecision(db, repair, "the two say the same", "deckhand", at, "worker");
   const fold = foldMemory(db, declared, repair.id, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", replaces: named, based_on_decision: decision, author: worker }, "worker", at);
 
-  expect(latestEventOfTask(db, repair.id, "memory_written")).toMatchObject({ id: fold.event_id, payload: { created: [fold.entry_id], invalidated: named } });
+  // 畳みの新しい後継は candidate で、畳まれたエントリは承認まで生きる(ADR 0449 決定7 —— その場で無効化するのは書き込みの行の修理子の置き換えだけ)
+  expect(latestEventOfTask(db, repair.id, "memory_written")).toMatchObject({ id: fold.event_id, payload: { created: [fold.entry_id], invalidated: [] } });
   expect(listEvents(db, review.id)).toHaveLength(before);
 });
 
@@ -467,8 +473,9 @@ it("判断の行の修理子の fold_memory は後継を畳まれるエントリ
   expect(() => fold({ successor_id: general })).toThrow(refusal);
   const folded = fold({ scope: "charts" });
 
-  expect(entry(folded.entry_id)).toMatchObject({ kind: "knowledge", scope: "charts", path: "build" });
-  expect(named.map((id) => entry(id))).toMatchObject([{ successor_id: folded.entry_id }, { successor_id: folded.entry_id }]);
+  expect(entry(folded.entry_id)).toMatchObject({ kind: "knowledge", state: "candidate", scope: "charts", path: "build" });
+  // 畳まれたエントリは後継の承認まで生きる(ADR 0449 決定7)
+  expect(named.map((id) => entry(id))).toMatchObject([{ invalidation_reason: null }, { invalidation_reason: null }]);
 });
 
 it("判断の行の修理子の define_memory の supersedes は別 workspace の定義を盤面全体の定義で畳まない —— (tides, charts) の修理子には盤面全体が射程の外、(tides, 盤面全体) の修理子には後継の scope の門(#2330 の Q2、ADR 0285 決定1・2)", () => {

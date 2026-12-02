@@ -88,7 +88,7 @@ it("capability の異議エントリに self RCA が propose すると、author 
   expect(await memoryEntries(t)).toEqual([expect.objectContaining({ id: returned.memory_entry_id, author: { activity: "rca", name: t.worker.id } })]);
 });
 
-it("propose_from_material の説明は、段の定義の置き場の規則を段が何かの半文と続けて載せる(#3973)", async () => {
+it("propose_from_material の説明は、段の定義の置き場の規則を段が何かの半文と続けて載せ(#3973)、as knowledge の届き方を木の語なしで言う(ADR 0449 決定3)", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient, workspace: charts });
   const [{ kids }]: any[] = await objectedTasks(attributionClient, [{ title: "capable", cause: "capability" }]);
@@ -98,6 +98,10 @@ it("propose_from_material の説明は、段の定義の置き場の規則を段
   try {
     const tool = (await worker.listTools()).tools.find((x) => x.name === "propose_from_material")!;
     expect(tool.description).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
+    expect(tool.description).toContain(
+      "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it.",
+    );
+    expect(tool.description).not.toMatch(/subtree|tree|sibling|cousin/);
   } finally {
     await worker.close();
   }

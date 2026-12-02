@@ -41,7 +41,7 @@ import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
-import { approvalAnnotation, derivedWorkspace, getTask, type HandoffDoc, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, type QuestionProposal, questionBlocking, questionCancelDiscards, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
+import { ancestorsSql, approvalAnnotation, derivedWorkspace, getTask, type HandoffDoc, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, type QuestionProposal, questionBlocking, questionCancelDiscards, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
@@ -270,7 +270,7 @@ function placeEntry(
   declarations: Declarations,
   body: Omit<MemoryEntryFields, RecordField>,
   kept: Recorded | undefined,
-  event: { actorId: string; origin: EventOrigin; at: Date; marks: { question_id?: string; activity?: Actor["activity"]; version?: number; restored_from?: number } },
+  event: { actorId: string; origin: EventOrigin; at: Date; marks: { question_id?: string; activity?: Actor["activity"]; version?: number; restored_from?: number; supersedes?: number[] } },
   writer?: string,
 ): number {
   const entry: MemoryEntryFields = { ...body, ...stampedRecord(db, declarations, body.scope, kept, writer) };
@@ -287,7 +287,7 @@ function createEntry(
   fields: Omit<MemoryEntryFields, "source" | RecordField> & { source?: SourceInput | MemorySource },
   origin: EventOrigin,
   at: Date,
-  mark?: { question_id: string },
+  mark?: { question_id: string } | { supersedes: number[] },
   amends?: Recorded,
   writer?: string,
 ): number {
@@ -313,9 +313,12 @@ function createEntry(
 }
 
 /** 書き込みの `supersedes`(ADR 0162 決定1・2): write で新エントリを書き、supersedes の各要素をその superseded にするのを
- *  1 transaction。要素は未無効化の approved だけ —— candidate を新しい文言で置き換えるのは提案 question の修正値(ADR 0152 決定3)。
+ *  1 transaction。人間の書き込みの要素は未無効化の approved だけ —— candidate を新しい文言で置き換えるのは提案 question の修正値(ADR 0152 決定3)。
  *  種別の線は無効化の門が持つ。write は置き換えられるエントリ(出所を継ぐ書き込みが読む)を受け、新エントリの id を返す。
- *  supersedes は省略か1件以上 —— 空配列は書く前に拒否する(#1135)。 */
+ *  supersedes は省略か1件以上 —— 空配列は書く前に拒否する(#1135)。
+ *  AI の candidate の後継(`replace` が pending)は要素を無効化しない —— 無効化は後継の承認のとき(ADR 0449 決定7)で、それまでは届く範囲の
+ *  読み手にだけ置き換えたように見える(readerSight)。修理子の置き換え(`now`)は candidate の後継でも要素をその場で無効化する。AI の
+ *  要素は approved に限らない —— 異議された書き込みや畳む相手は AI の candidate でありうる。 */
 function writeSuperseding(
   db: Db,
   declarations: Declarations,
@@ -324,18 +327,21 @@ function writeSuperseding(
   origin: EventOrigin,
   at: Date,
   write: (replaced: MemoryEntry[]) => number,
+  replace: "now" | "pending" = "now",
 ): { entry_id: number; event_id: number } {
   if (supersedes?.length === 0) throw new DomainError("supersedes needs at least one entry to replace; omit it to write without replacing");
   return db.transaction(() => {
     const since = memoryWatermark(db);
     const sight = declaredSight(declarations);
     const replaced = (supersedes ?? []).map((id) => {
-      const row = requireLive(db, id, undefined, "approved");
+      const row = requireLive(db, id, undefined, author.activity === "human" ? "approved" : undefined);
       requireSupersedable(sight, row);
-      return rowToEntry(row);
+      return row;
     });
-    const id = write(replaced);
-    if (supersedes) foldMemoryEntries(db, declarations, { replaces: supersedes, successor_id: id, author }, origin, at);
+    const id = write(replaced.map(rowToEntry));
+    const successor = requireEntry(db, id);
+    if (supersedes && replace === "now") foldMemoryEntries(db, declarations, { replaces: supersedes, successor_id: id, author }, origin, at, successor.state === "candidate");
+    if (replace === "pending") for (const row of replaced) requireSuccessorKind(row, successor, "superseded");
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
   })();
@@ -446,13 +452,21 @@ function withWriteRecord<T extends object>(db: Db, writer: { taskId: string; age
     );
     const created = events.filter((e) => e.payload.kind === "memory_entry_created").map((e) => e.id);
     const invalidated = events.flatMap((e) => (e.payload.kind === "memory_entry_invalidated" ? [e.payload.entry_id] : []));
-    const payload = { kind: "memory_written" as const, line: writeLine(events), created, invalidated };
+    const task = getTask(db, writer.taskId)!;
+    const payload = { kind: "memory_written" as const, line: writeLine(events, task.parent_id ?? task.id), created, invalidated };
     return { ...result, event_id: appendEvent(db, { taskId: writer.taskId, actorId: writer.agent, origin: "worker", payload, at }) };
   })();
 }
 
-/** 書き込みの記録の行の文(ADR 0083 決定8 —— 自己申告でなく構造から): 店の event ごとに1句。移動の複製の作成は移動の句が言う。 */
-function writeLine(events: readonly EventRow[]): string {
+/** 書き込みの記録の行の文(ADR 0083 決定8 —— 自己申告でなく構造から): 店の event ごとに1句。移動の複製の作成は移動の句が言う。
+ *  candidate の作成は承認まで届く範囲を言う(ADR 0449、candidateReach) —— `reachRoot` は書き手の親、根なら書き手。 */
+function writeLine(events: readonly EventRow[], reachRoot: string): string {
+  const reach = (entry: MemoryEntryFields) =>
+    entry.state === "approved"
+      ? ""
+      : entry.author.activity === "meta_review"
+        ? " as a candidate: no task sees it until a human approves it"
+        : ` as a candidate: until a human approves it, only task ${reachRoot} and the tasks under it see it`;
   const place = (entry: MemoryEntryFields) => `${entry.path} (${entry.scope ?? "whole board"})`;
   const copies = new Set(events.flatMap(({ payload: p }) => (p.kind === "memory_entry_invalidated" && p.reason === "path_moved" ? [p.successor_id] : [])));
   const entries = new Map(events.flatMap(({ id, payload: p }) => (p.kind === "memory_entry_created" ? [[id, p.entry]] : [])));
@@ -460,7 +474,7 @@ function writeLine(events: readonly EventRow[]): string {
     .flatMap(({ id, payload: p }) => {
       if (p.kind === "memory_entry_created") {
         if (copies.has(id)) return [];
-        return [p.restored_from ? `restored #${p.restored_from} as #${id} at ${place(p.entry)}` : `wrote ${p.entry.kind} #${id} ${JSON.stringify(p.entry.title)} at ${place(p.entry)}`];
+        return [p.restored_from ? `restored #${p.restored_from} as #${id} at ${place(p.entry)}` : `wrote ${p.entry.kind} #${id} ${JSON.stringify(p.entry.title)} at ${place(p.entry)}${reach(p.entry)}`];
       }
       if (p.kind !== "memory_entry_invalidated") return [];
       if (p.reason === "path_moved") return [`moved #${p.entry_id} to ${place(entries.get(p.successor_id!)!)} as #${p.successor_id}`];
@@ -475,7 +489,9 @@ function withOptionalWriteRecord<T extends object>(db: Db, writer: string | unde
   return writer === undefined ? write() : withWriteRecord(db, { taskId: writer, agent }, at, write);
 }
 
-/** Knowledge の書き込み(spec #586 E)。承認不要なので書いた瞬間に approved。writer は書き手の task(withOptionalWriteRecord)。 */
+/** Knowledge の書き込み(spec #586 E)。ADR 0449 決定1: 人間の書き込みは書いた瞬間に approved、AI の書き込みは candidate で始まり、承認前は
+ *  書き手の親の部分木にだけ届く(candidateReach)。writer は書き手の task(withOptionalWriteRecord)。`replacedNow` は修理子の置き換え
+ *  (ADR 0449 決定7 の例外): AI の後継でも supersedes をその場で無効化する。 */
 export function recordKnowledge(
   db: Db,
   declarations: Declarations,
@@ -483,20 +499,32 @@ export function recordKnowledge(
   origin: EventOrigin,
   at: Date,
   writer?: string,
+  replacedNow = false,
 ): { entry_id: number; event_id: number } {
   const { supersedes, ...fields } = input;
+  const candidate = fields.author.activity !== "human";
+  // ADR 0449 決定7: AI の後継が置き換える旧は承認まで生きる —— 置き換えは作成 event に残し、承認と届く範囲の読み手が読む
+  const pending = candidate && !replacedNow && supersedes !== undefined;
   return withOptionalWriteRecord(db, writer, fields.author.name, at, () =>
-    writeSuperseding(db, declarations, supersedes, fields.author, origin, at, (replaced) =>
-      createEntry(
-        db,
-        declarations,
-        { ...fields, kind: "knowledge", state: "approved", original: inheritedOriginal(fields.original, replaced), addressee: null },
-        origin,
-        at,
-        undefined,
-        undefined,
-        writer,
-      ),
+    writeSuperseding(
+      db,
+      declarations,
+      supersedes,
+      fields.author,
+      origin,
+      at,
+      (replaced) =>
+        createEntry(
+          db,
+          declarations,
+          { ...fields, kind: "knowledge", state: candidate ? "candidate" : "approved", original: inheritedOriginal(fields.original, replaced), addressee: null },
+          origin,
+          at,
+          pending ? { supersedes } : undefined,
+          undefined,
+          writer,
+        ),
+      pending ? "pending" : "now",
     ),
   );
 }
@@ -571,6 +599,7 @@ export function foldMemoryEntries(
   input: { replaces: number[]; successor_id: number; author: Actor },
   origin: EventOrigin,
   at: Date,
+  candidateSuccessor = false,
 ): { entry_id: number; event_ids: number[] } {
   const { replaces, successor_id, author } = input;
   if (replaces.length === 0) throw new DomainError("a fold needs at least one entry to replace");
@@ -588,7 +617,9 @@ export function foldMemoryEntries(
     }
     return {
       entry_id: successor_id,
-      event_ids: replaces.map((id) => invalidateMemoryEntry(db, { entry_id: id, reason: "superseded", successor_id }, author.name, origin, at, { activity: author.activity })),
+      event_ids: replaces.map((id) =>
+        invalidateMemoryEntry(db, { entry_id: id, reason: "superseded", successor_id }, author.name, origin, at, { activity: author.activity }, candidateSuccessor),
+      ),
     };
   })();
 }
@@ -609,7 +640,7 @@ function requireCovers(db: Db, writer: string, successor: { scope: string | null
 
 /** meta-review の畳み(issue #619 / ADR 0122 決定1 / ADR 0161 決定2・6): foldMemoryEntries に meta-review の門を掛ける。
  *  後継は新しく書く Knowledge(`based_on_decision` の decision(推論)を出所に)か、既にある approved の `successor_id` のどちらか一方で、
- *  どちらも replaces を覆う(requireCovers)。組(Knowledge → Knowledge、Behavior / Exemplar ↔)は種別の線が持ち、approved の
+ *  どちらも replaces を覆う(requireCovers)。新しく書く後継は candidate で誰にも届かず、replaces はその承認まで無効化しない(ADR 0449 決定6・7)。組(Knowledge → Knowledge、Behavior / Exemplar ↔)は種別の線が持ち、approved の
  *  Behavior / Exemplar は承認の線なので consolidate の提案へ回す。Definition → Definition は同じ path に限られ、覆う後継(盤面全体か
  *  同じ scope)は同じ path に並べない(ADR 0178)ので、ここでは起きない。 */
 export function foldMemory(
@@ -630,16 +661,19 @@ export function foldMemory(
   requireNamed(db, metaReviewId, replaces.map((memory_entry) => ({ memory_entry })));
   return withWriteRecord(db, { taskId: metaReviewId, agent: author.name }, at, () => {
     const replaced = replaces.map((id) => requireNotApprovedBehaviorOrExemplar(db, id));
-    let successor = successor_id;
-    if (successor === undefined) {
+    if (successor_id === undefined) {
       const { scope, path, title, text, based_on_decision } = draft;
       if (scope === undefined || path === undefined || title === undefined || text === undefined || based_on_decision === undefined) {
         throw new DomainError("a new knowledge entry needs scope, path, title, text and based_on_decision");
       }
-      successor = recordKnowledge(db, declarations, { scope, path, title, text, author, source: { event_id: requireDecision(db, based_on_decision, metaReviewId) } }, origin, at).entry_id;
+      // ADR 0449 決定6・7: 新しい後継は candidate で、replaces は承認まで生きたまま(後継の作成 event が置き換えを持つ)
+      const source = { event_id: requireDecision(db, based_on_decision, metaReviewId) };
+      const successor = recordKnowledge(db, declarations, { scope, path, title, text, author, source, supersedes: replaces }, origin, at).entry_id;
+      requireCovers(db, metaReviewId, requireEntry(db, successor), replaced);
+      return { entry_id: successor, event_ids: [] };
     }
-    requireCovers(db, metaReviewId, requireEntry(db, successor), replaced);
-    return foldMemoryEntries(db, declarations, { replaces, successor_id: successor, author }, origin, at);
+    requireCovers(db, metaReviewId, requireEntry(db, successor_id), replaced);
+    return foldMemoryEntries(db, declarations, { replaces, successor_id, author }, origin, at);
   });
 }
 
@@ -1095,7 +1129,8 @@ export function repairReplace(
     const fields = { scope: row.scope, path: row.path, text, supersedes: [row.id], author: repairActor(repairer) };
     if (row.kind === "knowledge") {
       if (title === undefined) throw new DomainError("replacing a knowledge entry needs a title");
-      return recordKnowledge(db, declarations, { ...fields, title, source }, "worker", at);
+      // ADR 0449 決定7: 人間が異議を打った文は承認まで届け続けない —— 旧はその場で、後継は修理子の親(異議された task)の部分木に届く candidate
+      return recordKnowledge(db, declarations, { ...fields, title, source }, "worker", at, undefined, true);
     }
     if (row.kind !== "definition") throw new DomainError(`memory entry ${row.id} is a ${row.kind}: only knowledge entries and definitions are replaced here`);
     if (title !== undefined || source !== undefined) throw new DomainError("a definition takes neither a title nor a source: it is one line, the writer's own declaration");
@@ -1353,6 +1388,7 @@ export function invalidateMemoryEntry(
   origin: EventOrigin,
   at: Date,
   mark?: { question_id: string } | { activity: MemoryEntryFields["author"]["activity"] },
+  candidateSuccessor = false,
 ): number {
   const { entry_id, reason, successor_id } = input;
   if (!INVALIDATION_REASONS.includes(reason)) throw new DomainError(`unknown invalidation reason: ${reason}`);
@@ -1367,13 +1403,10 @@ export function invalidateMemoryEntry(
     }
     if (successor_id !== undefined) {
       const successor = requireEntry(db, successor_id);
-      // 種別の線(ADR 0161 決定1): Behavior ↔ Exemplar は superseded で互いに、それ以外は同じ種別だけ
-      const bothBehaviorOrExemplar = [replaced.kind, successor.kind].every((kind) => kind === "behavior" || kind === "exemplar");
-      if (replaced.kind !== successor.kind && !(reason === "superseded" && bothBehaviorOrExemplar)) {
-        throw new DomainError(`${replaced.kind} entry ${entry_id} cannot be ${reason} by ${successor.kind} entry ${successor_id}`);
-      }
-      // 後継は注入に届く側でなければ置換の連鎖が行き止まる。移動の複製は旧の状態のまま(candidate は candidate、ADR 0162 決定5)
-      const state = reason === "path_moved" ? replaced.state : "approved";
+      requireSuccessorKind(replaced, successor, reason);
+      // 後継は注入に届く側でなければ置換の連鎖が行き止まる。移動の複製は旧の状態のまま(candidate は candidate、ADR 0162 決定5)。
+      // 修理子の置き換えの後継は candidate で、異議された task の部分木に届く(ADR 0449 決定7)
+      const state = candidateSuccessor ? "candidate" : reason === "path_moved" ? replaced.state : "approved";
       if (successor.state !== state || successor.invalidation_reason !== null) {
         throw new DomainError(`successor ${successor_id} must be ${state === "approved" ? "an approved" : "a candidate"}, non-invalidated entry`);
       }
@@ -1396,6 +1429,14 @@ export function invalidateMemoryEntry(
     }
     return eventId;
   })();
+}
+
+/** 種別の線(ADR 0161 決定1): Behavior ↔ Exemplar は superseded で互いに、それ以外は同じ種別だけ。 */
+function requireSuccessorKind(replaced: EntryRow, successor: EntryRow, reason: InvalidationReason): void {
+  const bothBehaviorOrExemplar = [replaced.kind, successor.kind].every((kind) => kind === "behavior" || kind === "exemplar");
+  if (replaced.kind !== successor.kind && !(reason === "superseded" && bothBehaviorOrExemplar)) {
+    throw new DomainError(`${replaced.kind} entry ${replaced.id} cannot be ${reason} by ${successor.kind} entry ${successor.id}`);
+  }
 }
 
 /** meta-review が直接落とせるエントリ(ADR 0160 決定1): approved の Behavior / Exemplar は承認の線なので提案へ回す。
@@ -1982,15 +2023,18 @@ const PENDING_EVENT_ID = { event_id: Number.MAX_SAFE_INTEGER };
 function recordPull<T>(
   db: Db,
   reader: Pick<MemoryReader, "taskId" | "agent">,
-  pull: Omit<Extract<EventPayload, { kind: "memory_pulled" }>, "kind" | "watermark">,
+  pull: Omit<Extract<EventPayload, { kind: "memory_pulled" }>, "kind" | "watermark" | "unapproved_ids">,
   result: T,
   at: Date,
+  sight?: ReaderSight,
 ): T & { event_id: number } {
+  // ADR 0449: 返した candidate は版を持たないので、未承認として名指して承認後の同じ id の pull と区別する(worker の読み口だけ)
+  const unapproved_ids = sight ? pull.returned_ids.filter((id) => sight.unapproved({ id })) : [];
   const event_id = appendEvent(db, {
     taskId: reader.taskId,
     actorId: reader.agent,
     origin: "worker",
-    payload: { kind: "memory_pulled", ...pull, watermark: memoryWatermark(db) },
+    payload: { kind: "memory_pulled", ...pull, ...(unapproved_ids.length > 0 && { unapproved_ids }), watermark: memoryWatermark(db) },
     at,
   });
   return { ...result, event_id };
@@ -2036,7 +2080,7 @@ function ftsQuery(query: string, join: " " | " OR " = " "): string | null {
 type ExamineeMark = { not_shown_to_examinees?: boolean };
 
 /** 読み手の視界(ADR 0264 決定2、GLOSSARY.md「視界」): 読み手ごとの1本の述語で、条件の正本はここだけ。層は3段で、行が N 段目の
- *  視界にある(has)のは 1〜N 段目の条件をすべて満たすとき —— 1段目 approved・scope・読み手に無い集合(readerHidden)、
+ *  視界にある(has)のは 1〜N 段目の条件をすべて満たすとき —— 1段目 approved か読み手に届く candidate(candidateReach)・scope・読み手に無い集合(readerHidden)、
  *  2段目 宛先、3段目 未無効化(liveTo)。INDEX と注入は3段目、read は2段目(無効化の鎖はそこからたどる)、search の候補は1段目から
  *  Definition を除いたもの。dropReason は1段目にある行が3段目に無い理由で、欠く層の深い方(無効化が宛先に勝つ)。mark は採点者の印
  *  (ADR 0264 決定6)で、読み手が Interview の root のときだけ欄を持つ。読み手に無い集合は呼び出しごとに1度だけ組む。 */
@@ -2046,20 +2090,70 @@ function readerSight(db: Db, declarations: Declarations, reader: MemoryReader) {
   const hiddenFromExaminees = interviewTargets(db, reader.taskId) === null ? null : examineeHidden(db);
   // ADR 0435 決定1: workspace の行は記録が読み手の今の宣言と一致するときだけ
   const { inSight: declared } = declaredSight(declarations);
-  const base = (row: EntryRow) => row.state === "approved" && (row.scope === null || row.scope === reader.scope) && declared(row) && !hidden.has(row.id);
+  const reach = candidateReach(db, reader.taskId);
+  const replacedBy = pendingReplacements(db, reach);
+  const base = (row: EntryRow) => (row.state === "approved" || reach.has(row.id)) && (row.scope === null || row.scope === reader.scope) && declared(row) && !hidden.has(row.id);
   const addressed = (row: EntryRow) => row.addressee === null || row.addressee === reader.agent;
-  const live = (row: EntryRow) => liveTo(db, hidden, row);
+  const live = (row: EntryRow) => liveTo(db, hidden, row) && !replacedBy.has(row.id);
   const layers = [base, addressed, live];
   return {
     scope: reader.scope,
     has: (row: EntryRow, layer: 1 | 2 | 3) => layers.slice(0, layer).every((inLayer) => inLayer(row)),
     dropReason: (row: EntryRow): MemoryDropReason | null => (!live(row) ? "invalidated" : !addressed(row) ? "addressee" : null),
-    seen: (row: EntryRow) => seenRow(db, hidden, row),
+    seen: (row: EntryRow) =>
+      row.invalidation_reason === null && replacedBy.has(row.id) ? { ...row, invalidation_reason: "superseded" as const, successor_id: replacedBy.get(row.id)! } : seenRow(db, hidden, row),
     mark: (row: EntryRow): ExamineeMark => (hiddenFromExaminees === null ? {} : { not_shown_to_examinees: hiddenFromExaminees.has(row.id) }),
+    // ADR 0449 決定3: 届いた candidate は未承認であることと書いた task を見せる
+    unapproved: (row: Pick<EntryRow, "id">): string | undefined => (reach.has(row.id) ? `unapproved, written by task ${reach.get(row.id)}` : undefined),
   };
 }
 
 type ReaderSight = ReturnType<typeof readerSight>;
+
+/** 読み手(task)に承認前から届く AI の Knowledge の candidate → 書いた task(ADR 0449 決定1)。書いた task は作った書き込みの記録
+ *  (memory_written、ADR 0252 決定2)の task で、本文が同じ複製(移動・復元)は元の行の書き手のもの —— 移した者・復元した者は書き手ではない。
+ *  範囲は書き手の親の部分木、書き手が根なら自身の部分木 —— 読み手自身か祖先が書き手の親(根なら書き手)である。親は parent_id だけで、
+ *  分解元(origin_task_id)は数えない —— 分解元つきの根は自身の部分木を範囲とする(ADR 0384)。親を持たない meta-review の書き込みは
+ *  誰にも届かない。
+ *  shortcut: 読みのたびに書き込みの記録と複製の鎖を全件引く。店が大きくなったら書き手を投影の列に持つ */
+function candidateReach(db: Db, taskId: string): Map<number, string> {
+  const candidates = db.prepare("SELECT id FROM memory_entries WHERE state = 'candidate' AND kind = 'knowledge' AND author_activity != 'meta_review'").pluck().all() as number[];
+  if (candidates.length === 0) return new Map();
+  const earlier = new Map([...restoredAs(db)].map(([old, copy]) => [copy, old]));
+  for (const { id, successor_id } of db.prepare("SELECT id, successor_id FROM memory_entries WHERE invalidation_reason = 'path_moved'").all() as Array<{ id: number; successor_id: number }>) {
+    earlier.set(successor_id, id);
+  }
+  const origin = (id: number): number => {
+    for (let prev = earlier.get(id); prev !== undefined; prev = earlier.get(id)) id = prev;
+    return id;
+  };
+  const writers = new Map(
+    (db.prepare("SELECT c.value AS id, e.task_id AS writer FROM events e, json_each(e.payload, '$.created') c WHERE e.kind = 'memory_written'").all() as Array<{ id: number; writer: string }>).map(
+      ({ id, writer }) => [id, writer],
+    ),
+  );
+  const reaching = new Set(db.prepare(`${ancestorsSql("?")} SELECT id FROM ancestors WHERE id IS NOT NULL`).pluck().all(taskId) as string[]).add(taskId);
+  return new Map(
+    candidates.flatMap((id) => {
+      const writer = writers.get(origin(id));
+      const task = writer === undefined ? undefined : getTask(db, writer);
+      return task && reaching.has(task.parent_id ?? task.id) ? [[id, task.id] as const] : [];
+    }),
+  );
+}
+
+/** 届いた生きた candidate が承認を待って置き換える旧 → その candidate(ADR 0449 決定7): 届く範囲の読み手には旧が後継に置き換えられたように
+ *  見え、外の読み手には旧が生きたまま。 */
+function pendingReplacements(db: Db, reach: Map<number, string>): Map<number, number> {
+  if (reach.size === 0) return new Map();
+  const rows = db
+    .prepare(
+      `SELECT s.value AS old, e.id AS successor FROM events e JOIN json_each(e.payload, '$.supersedes') s JOIN memory_entries m ON m.id = e.id
+        WHERE e.kind = 'memory_entry_created' AND m.invalidation_reason IS NULL AND e.id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(JSON.stringify([...reach.keys()])) as Array<{ old: number; successor: number }>;
+  return new Map(rows.map((row) => [row.old, row.successor]));
+}
 
 /** id から hidden(読み手に無い集合)の後継を飛ばした、読み手に見える最初の後継(id 自身を含む)。hidden の行で鎖が尽きれば null。 */
 function seenSuccessor(db: Db, hidden: Set<number>, id: number | null): number | null {
@@ -2083,7 +2177,7 @@ function seenRow<T extends EntryRow>(db: Db, hidden: Set<number>, row: T): T {
   return liveTo(db, hidden, row) ? { ...row, invalidation_reason: null, successor_id: null } : { ...row, successor_id: seenSuccessor(db, hidden, row.successor_id) };
 }
 
-/** FTS に当たった行(順位順)のうち視界の1段目にあるもの。SQL は FTS の照合と粗い前絞り(approved・scope)だけ。Definition は
+/** FTS に当たった行(順位順)のうち視界の1段目にあるもの。SQL は FTS の照合と粗い前絞り(scope)だけ —— 状態は述語が持つ(candidate も届く、ADR 0449 決定1)。Definition は
  *  当てない —— worker に届くのは INDEX だけで、search の候補にも注入の関連 leaf にもならない(ADR 0083 追記7)。宛先と無効化は
  *  ここで落とさない —— search はそれを候補の落ちた理由として残す。 */
 function rankedEntries(db: Db, match: string, sight: ReaderSight): EntryRow[] {
@@ -2091,7 +2185,7 @@ function rankedEntries(db: Db, match: string, sight: ReaderSight): EntryRow[] {
     db
       .prepare(
         `SELECT e.* FROM memory_fts JOIN memory_entries e ON e.id = memory_fts.rowid
-          WHERE memory_fts MATCH ? AND e.state = 'approved' AND (e.scope IS NULL OR e.scope = ?)
+          WHERE memory_fts MATCH ? AND (e.scope IS NULL OR e.scope = ?)
           ORDER BY memory_fts.rank, e.id`,
       )
       .all(match, sight.scope) as EntryRow[]
@@ -2153,7 +2247,7 @@ export function searchMemory(
       id: row.id,
       dropped: sight.dropReason(row) ?? (returned.has(row.id) ? null : ("response_budget" as const)),
     }));
-    return recordPull(db, reader, { verb: "search_memory", input: read.args, returned_ids: [...returned], hits: recorded }, packed, at);
+    return recordPull(db, reader, { verb: "search_memory", input: read.args, returned_ids: [...returned], hits: recorded }, packed, at, sight);
   })();
 }
 
@@ -2191,10 +2285,10 @@ export function searchMemoryEntries(db: Db, reader: Pick<MemoryReader, "taskId" 
   })();
 }
 
-/** INDEX(browse と注入)の行(spec #586 B): 視界の3段目(readerSight)を id 順に。SQL は粗い前絞り(approved・scope)だけ。 */
+/** INDEX(browse と注入)の行(spec #586 B): 視界の3段目(readerSight)を id 順に。SQL は粗い前絞り(scope)だけ。 */
 function visibleEntries(db: Db, sight: ReaderSight): EntryRow[] {
   return (
-    db.prepare("SELECT * FROM memory_entries WHERE state = 'approved' AND (scope IS NULL OR scope = ?) ORDER BY id").all(sight.scope) as EntryRow[]
+    db.prepare("SELECT * FROM memory_entries WHERE scope IS NULL OR scope = ? ORDER BY id").all(sight.scope) as EntryRow[]
   ).filter((row) => sight.has(row, 3));
 }
 
@@ -2247,7 +2341,7 @@ export function browseMemory(
       listOf: (child) => ("name" in child ? "children" : "entries"),
       every: PENDING_EVENT_ID,
     }) as ReturnType<typeof browseMemory>;
-    return recordPull(db, reader, { verb: "browse_memory", input: read.args, returned_ids: packed.entries.map((e) => e.id) }, packed, at);
+    return recordPull(db, reader, { verb: "browse_memory", input: read.args, returned_ids: packed.entries.map((e) => e.id) }, packed, at, sight);
   })();
 }
 
@@ -2562,6 +2656,8 @@ export function readMemory(
       source_kind: "fact" | "inference";
       case: MemoryCase | null;
       annotations?: Array<Omit<ExemplarAnnotation, "original">>;
+      /** 届いた candidate だけ(ADR 0449 決定3)。 */
+      approval?: string;
     } & ExamineeMark>;
     event_id: number;
   },
@@ -2587,9 +2683,9 @@ export function readMemory(
         else if (!found.has(tail.id)) found.set(tail.id, { row: tail, requested_id: id });
         continue;
       }
-      const { successor_id } = sight.seen(tail);
+      const { invalidation_reason, successor_id } = sight.seen(tail);
       const successor = successor_id === null ? undefined : requireEntry(db, successor_id);
-      dropped.push({ id, reason: tail.invalidation_reason!, successor: successor && sight.has(successor, 2) ? successor.id : null });
+      dropped.push({ id, reason: invalidation_reason!, successor: successor && sight.has(successor, 2) ? successor.id : null });
     }
     const entries = [...found.values()]
       .sort((a, b) => a.row.id - b.row.id)
@@ -2606,6 +2702,7 @@ export function readMemory(
           case: kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null,
           // 原文は人間の面のもの —— worker には英語の正文だけ(ADR 0015)
           annotations: annotations?.map(withoutOriginal),
+          approval: sight.unapproved(row),
           ...sight.mark(row),
         };
       });
@@ -2616,6 +2713,7 @@ export function readMemory(
       { verb: "read_memory", input: read.args, returned_ids: packed.entries.map((e) => e.id), dropped: packed.dropped ?? [] },
       packed,
       at,
+      sight,
     );
   })();
 }
@@ -2661,7 +2759,8 @@ export function readMemoryEntries(db: Db, reader: Pick<MemoryReader, "taskId" | 
 export const TOKENIZER = { id: "gpt-tokenizer/o200k_base", version: (createRequire(import.meta.url)("gpt-tokenizer/package.json") as { version: string }).version };
 
 const INJECTION_PREAMBLE =
-  "Approved board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
+  "Board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
+  "An entry marked unapproved was written by an agent on related work and no human has approved it yet: weigh it as that agent's claim. " +
   "A fact source is a commit or board event; an inference source is an agent's decision — weigh it. Each index " +
   "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
   "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
@@ -2682,8 +2781,8 @@ type MemoryInjection = {
   /** null = 見える approved が無い(節を出さない)。 */
   section: string | null;
   watermark: number;
-  /** 出した定義(INDEX の順)と関連 leaf(順位順)。 */
-  entries: Array<{ id: number; version: number }>;
+  /** 出した定義(INDEX の順)と関連 leaf(順位順)。版は届いた candidate では null(未承認、ADR 0449)。 */
+  entries: Array<{ id: number; version: number | null }>;
   tokens: number;
   /** 出した INDEX の深さと木の全深さ(最上位 = 1、節が無ければ 0)。 */
   index_depth: number;
@@ -2738,7 +2837,7 @@ function metaReviewGuidance(db: Db, taskId: string, agent: string): MemoryInject
     return {
       section: shown.length === 0 ? null : section,
       watermark,
-      entries: shown.map((row) => ({ id: row.id, version: row.version! })),
+      entries: shown.map((row) => ({ id: row.id, version: row.version })),
       tokens: shown.length === 0 ? 0 : tokens,
       index_depth: 0,
       index_max_depth: 0,
@@ -2801,7 +2900,7 @@ export function memoryIndex(
               "",
               "### Relevant entries",
               "",
-              ...shown.map((row) => `- #${row.id} ${row.title} (path: ${row.path}, source: ${SOURCE_KIND[row.source_kind]})${markText(row)}`),
+              ...shown.map((row) => `- #${row.id} ${row.title} (path: ${row.path}, source: ${SOURCE_KIND[row.source_kind]})${markText(row)}${sight.unapproved(row) ? ` — ${sight.unapproved(row)}` : ""}`),
             ]),
         ...(omissionNote === "" ? [] : ["", omissionNote]),
       ].join("\n");
@@ -2822,7 +2921,7 @@ export function memoryIndex(
       query,
       section,
       watermark,
-      entries: [...definitions, ...leaves].map((row) => ({ id: row.id, version: row.version! })),
+      entries: [...definitions, ...leaves].map((row) => ({ id: row.id, version: row.version })),
       tokens,
       index_depth: depth,
       index_max_depth: maxDepth,

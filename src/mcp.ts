@@ -1315,7 +1315,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
       {
         description:
           "Record a fact you established about this workspace so later sessions can read it " +
-          "instead of rediscovering it. It is kept as-is (no approval step); you cannot edit or " +
+          "instead of rediscovering it. It starts unapproved: it reaches your parent task and the tasks under it right away " +
+          "(the tasks under you, if you have no parent), and every other task only after a human approves it. You cannot edit or " +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
           "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
@@ -1357,6 +1358,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
           : "Review only: turn your finding about an objected entry into memory — pass as material_id one of the objected entries your review was opened on (its material). The board derives the entry kind and addressee from the cause attributed to those objections, ") +
         "except for a missing_information cause, where you pass as (behavior or knowledge) and must not otherwise. " +
         "With as knowledge, pass based_on_decision (the event id log_decision returned for your reasoning), and not otherwise; it becomes the knowledge entry's source, an inference. " +
+        "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it. " +
         `A behavior is a candidate a human approves later. ${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
         "The board records the write on your review with the material it came from, and complete_rca lists it on the finding that holds that material. " +
         BOARD_WRITE_LANGUAGE_RULE,
@@ -1931,10 +1933,11 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     "fold_memory",
     {
       description:
-        "Fold the entries in replaces into one successor: each is invalidated as superseded by it. Give exactly one of: " +
+        "Fold the entries in replaces into one successor. Give exactly one of: " +
         "scope, path, title, text and based_on_decision, to write a new Knowledge entry replacing Knowledge entries (based_on_decision " +
-        "is the event id log_decision returned for your reasoning; it becomes the source, an inference); or successor_id, an existing " +
-        "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
+        "is the event id log_decision returned for your reasoning; it becomes the source, an inference) — it starts unapproved and reaches " +
+        "no task until a human approves it, and the entries in replaces stay until then; or successor_id, an existing " +
+        "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar — each entry in replaces is invalidated as superseded by it. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
         "is every agent or the same agent. An approved Behavior or Exemplar cannot be replaced here — propose a consolidate instead. " +
         BOARD_WRITE_LANGUAGE_RULE + side.reach,
       inputSchema: {

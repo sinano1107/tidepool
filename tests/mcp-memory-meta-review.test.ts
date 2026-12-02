@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
-import { createBehaviorCandidate, defineMemoryBranch, proposeMemoryChange, recordKnowledge } from "../src/memory.js";
+import { createBehaviorCandidate, defineMemoryBranch, HUMAN_AUTHOR, proposeMemoryChange, recordKnowledge } from "../src/memory.js";
 import { MEMORY_META_REVIEW_VERBS, WORKER_MEMORY_VERBS } from "../src/meta-review.js";
 import { nextDescription } from "../src/response-budget.js";
 import { registerTask } from "../src/tasks.js";
@@ -46,13 +46,8 @@ async function boardWithMetaReview(agentRegistered?: (name: string) => boolean) 
     agentRegistered,
     resolveWorkspace: defaultingTo(sandbox),
   });
-  const material = recordKnowledge(
-    t.db,
-    t.declarations,
-    { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
-    "worker",
-    t.clock.now(),
-  ).entry_id;
+  // 材料の approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
+  const material = recordKnowledge(t.db, t.declarations, { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
   await startFirstMetaReviewViaWebui(t, "memory");
   await t.clock.advance(HOUR);
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json as any[];
@@ -283,7 +278,8 @@ it("直接適用4つは引数の scope(null = 盤面全体 / registry の worksp
     });
 
     expect((await memoryEntries(t)).map((e) => [e.id, e.scope, e.author, e.invalidation_reason])).toEqual([
-      [material, "sandbox", { activity: "worker_verb", name: "deckhand" }, "superseded"],
+      // 新しく書いた畳みの後継は candidate で、畳まれた material は承認まで生きる(ADR 0449 決定7)
+      [material, "sandbox", HUMAN_AUTHOR, null],
       [sandbox.body.entry_id, "sandbox", author, "superseded"],
       [boardWide.body.entry_id, null, author, "requirement_change"],
       [folded.body.entry_id, null, author, "path_moved"],
@@ -327,13 +323,7 @@ it("move_memory_branch の merge は domain に届き、移される定義を行
 
 it("fold_memory の successor_id は既にある後継に畳んで無効化の event id を返し、invalidate_memory は superseded も後継 id も tool error で断る(ADR 0161 決定2)", async () => {
   const { client, call, material } = await boardWithMetaReview();
-  const kept = recordKnowledge(
-    t.db,
-    t.declarations,
-    { scope: "sandbox", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
-    "worker",
-    t.clock.now(),
-  ).entry_id;
+  const kept = recordKnowledge(t.db, t.declarations, { scope: "sandbox", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
   try {
     for (const args of [{ reason: "superseded", successor_id: kept }, { reason: "capability", successor_id: kept }]) {
       expect(await call("invalidate_memory", { entry_id: material, ...args })).toMatchObject({ isError: true });

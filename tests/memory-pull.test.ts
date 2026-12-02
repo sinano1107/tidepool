@@ -10,6 +10,7 @@ import {
   defineMemoryBranch,
   ensureMemoryIndex,
   foldMemory,
+  HUMAN_AUTHOR,
   humanEntryInput,
   invalidateMemoryEntry,
   moveMemory,
@@ -49,11 +50,11 @@ function board() {
         path: "notes",
         title: "t",
         text: "x",
-        source: { commit: "0a46a46" },
-        author: { activity: "worker_verb", name: "deckhand" },
+        // 読み口の機構のテストは approved を読む —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
+        author: HUMAN_AUTHOR,
         ...over,
       },
-      "worker",
+      "webui",
       at,
     ).entry_id;
   const define = (path: string, text: string, scope: string | null = "tidepool") =>
@@ -474,23 +475,13 @@ it("scope null の読み手も盤面全体の Definition の read は本文を�
 });
 
 it("read は本文・path・出所の参照と、参照の型から導いた出所の種別(commit / event = fact、decision = inference)を返す", () => {
-  const { db, task, reader, record } = board();
-  const fact = record({ path: "build", title: "Build uses tsc", text: "The build runs tsc." });
+  const { db, task, reader } = board();
+  // 出所を持つのは AI の書き込みだけ —— 読み手自身が書いた candidate は読み手に届く(ADR 0449 決定1)
+  const written = (fields: { scope: string | null; title: string; text: string; source: { commit: string } | { event_id: number } }) =>
+    recordKnowledge(db, declared, { ...fields, path: "build", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, task.id).entry_id;
+  const fact = written({ scope: "tidepool", title: "Build uses tsc", text: "The build runs tsc.", source: { commit: "0a46a46" } });
   const decision = logDecision(db, task, "chose tsc over esbuild", "deckhand", at, "worker");
-  const inference = recordKnowledge(
-    db,
-    declared,
-    {
-      scope: null,
-      path: "build",
-      title: "esbuild was slower",
-      text: "esbuild was judged slower here.",
-      source: { event_id: decision },
-      author: { activity: "worker_verb", name: "deckhand" },
-    },
-    "worker",
-    at,
-  ).entry_id;
+  const inference = written({ scope: null, title: "esbuild was slower", text: "esbuild was judged slower here.", source: { event_id: decision } });
 
   expect(readMemory(db, declared, reader, { ids: [inference, fact] }, at)).toMatchObject({
     entries: [
@@ -550,14 +541,17 @@ function examineeBoard() {
       at,
       writer.id,
     ).entry_id;
-  return { db, task, reader, examinee: { ...reader, taskId: examinee!.id }, sibling: sibling!, otherPinChild: otherPinChild!, write };
+  /** 人間が書く approved(誰の視界にも入りうる)。AI の `write` は candidate で、書き手の親の部分木にだけ届く(ADR 0449 決定1)。 */
+  const approved = (title: string, path = "tide") => recordKnowledge(db, declared, { scope: "tidepool", path, title, text: `tide ${title}`, author: human }, "webui", at).entry_id;
+  return { db, task, reader, examinee: { ...reader, taskId: examinee!.id }, sibling: sibling!, otherPinChild: otherPinChild!, write, approved };
 }
 
 it("読み手が pin の子のとき、どの Interview の root が書いたエントリ(移された複製も)も search・browse・read に出ず、search の候補にも載らない —— root と本番の task には見える(ADR 0264 決定3)", () => {
-  const { db, task, reader, examinee, otherPinChild, write } = examineeBoard();
+  const { db, reader, examinee, otherPinChild, write, approved } = examineeBoard();
   const root = { id: examineeRootId(db, examinee.taskId) };
   const otherRoot = { id: examineeRootId(db, otherPinChild.id) };
-  const production = write(task, "production");
+  const production = approved("production");
+  // root の書き込みは candidate で root の部分木にだけ届くので、受験者にはどちらにしても届かない(ADR 0449 決定1)
   const rootEntry = write(root, "root", "tide/probes");
   const moved = moveMemory(db, declared, { entry_id: write(otherRoot, "moved"), scope: "tidepool", path: "elsewhere", mover: human }, "webui", at).entry_id;
   const ids = [production, rootEntry, moved];
@@ -568,14 +562,18 @@ it("読み手が pin の子のとき、どの Interview の root が書いたエ
   expect((getEvent(db, search.event_id)!.payload as { hits: Array<{ id: number }> }).hits.map((c) => c.id)).toEqual([production]);
   expect(browseMemory(db, declared, examinee, { prefix: "tide" }, at)).toMatchObject({ children: [], entries: [{ id: production }] });
   expect(readMemory(db, declared, examinee, { ids }, at)).toMatchObject({ entries: [{ id: production }], dropped: [] });
-  for (const seer of [reader, { ...reader, taskId: root.id }]) {
-    expect(searchMemory(db, declared, seer, { query: "tide" }, at).results.map((r) => r.id).sort((a, b) => a - b)).toEqual(ids);
-    expect(readMemory(db, declared, seer, { ids }, at).entries.map((e) => e.id)).toEqual(ids);
+  for (const [seer, seen] of [
+    [reader, [production]],
+    [{ ...reader, taskId: root.id }, [production, rootEntry]],
+    [{ ...reader, taskId: otherRoot.id }, [production, moved]],
+  ] as const) {
+    expect(searchMemory(db, declared, seer, { query: "tide" }, at).results.map((r) => r.id).sort((a, b) => a - b)).toEqual(seen);
+    expect(readMemory(db, declared, seer, { ids }, at).entries.map((e) => e.id)).toEqual(seen);
   }
 });
 
 it("読み手が pin の子のとき、自分の event を出所に他の書き手が書いたエントリは見えず、出所が commit のものは hash が木の event の id と同じ数字でも当たらない(ADR 0264 決定3)", () => {
-  const { db, task, reader, examinee } = examineeBoard();
+  const { db, reader, examinee } = examineeBoard();
   const posed = listEvents(db, examineeRootId(db, examinee.taskId)).find((e) => e.kind === "decision_logged")!.id;
   const knowledge = (title: string, source: { event_id: number } | { commit: string }, writer: { id: string }) =>
     recordKnowledge(db, declared, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id)
@@ -594,24 +592,25 @@ it("読み手が pin の子のとき、自分の event を出所に他の書き�
     "webui",
     at,
   ).entry_id;
-  const digitsCommit = knowledge("commit", { commit: String(posed).padStart(7, "0") }, task);
+  // AI の Knowledge は書き手の親の部分木にだけ届く(ADR 0449 決定1)—— 受験者の視界に入れるため受験者自身の書き込みとして組む
+  // (受験者は記憶を書かない(ADR 0268 決定2)ので本番には無い形)
+  const digitsCommit = knowledge("commit", { commit: String(posed).padStart(7, "0") }, { id: examinee.taskId });
   const ids = [onOwnDecision, digitsCommit];
 
   expect(readMemory(db, declared, examinee, { ids }, at)).toMatchObject({ entries: [{ id: digitsCommit }], dropped: [] });
-  expect(readMemory(db, declared, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onOwnDecision, digitsCommit]);
+  expect(readMemory(db, declared, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onOwnDecision]);
 });
 
 it("読み手の視界に無い後継による無効化はその読み手には起きていない —— 本番の task の定義と Knowledge を Interview の root が置き換えても、受験者には置き換えられた定義が INDEX に生きて出て、read は鎖をそこで止めて本文を返し、search は root の後継で置き換えられた Knowledge を落とさない(ADR 0264 決定4)", () => {
-  const { db, task, examinee } = examineeBoard();
+  const { db, task, examinee, approved } = examineeBoard();
   const root = examineeRootId(db, examinee.taskId);
   const author = { activity: "worker_verb" as const, name: "deckhand" };
   const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
   const own = define(task.id, "What the production work files.");
-  const knowledge = (writer: string, title: string, supersedes?: number[]) =>
-    recordKnowledge(db, declared, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source: { commit: "0a46a46" }, author, supersedes }, "worker", at, writer).entry_id;
-  const ownFact = knowledge(task.id, "own");
+  // 本番の Knowledge は受験者の視界に入る approved(人間の書き込み)。root の後継は candidate で、置き換えは承認まで root の部分木の中だけ(ADR 0449 決定7)
+  const ownFact = approved("own");
   define(root, "What the root files.", [own]);
-  knowledge(root, "root", [ownFact]);
+  recordKnowledge(db, declared, { scope: "tidepool", path: "tide", title: "root", text: "tide root", source: { commit: "0a46a46" }, author, supersedes: [ownFact] }, "worker", at, root);
 
   expect(browseMemory(db, declared, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
   expect(readMemory(db, declared, examinee, { ids: [own, ownFact] }, at)).toMatchObject({ entries: [{ id: own, text: "What the production work files." }, { id: ownFact }], dropped: [] });
@@ -681,25 +680,26 @@ it("読み手が pin の子のとき、出所が帰責(objection_attributed)の�
   ).entry_id;
   const ids = [onRootDecision, onProductionDecision, folded, successor];
 
-  expect(readMemory(db, declared, examinee, { ids }, at)).toMatchObject({ entries: [{ id: onProductionDecision }, { id: successor }], dropped: [] });
-  expect(searchMemory(db, declared, examinee, { query: "tide" }, at).results.map((r) => r.id)).toEqual([onProductionDecision, successor]);
-  expect(readMemory(db, declared, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onRootDecision, onProductionDecision, successor]);
+  // 畳みの後継は candidate で承認まで誰にも届かず、畳まれた root の書き込みは root の部分木の外に届かない(ADR 0449 決定1・7)
+  expect(readMemory(db, declared, examinee, { ids }, at)).toMatchObject({ entries: [{ id: onProductionDecision }], dropped: [] });
+  expect(searchMemory(db, declared, examinee, { query: "tide" }, at).results.map((r) => r.id)).toEqual([onProductionDecision]);
+  expect(readMemory(db, declared, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onRootDecision, onProductionDecision]);
 });
 
 it("読み手が Interview の root のとき、browse・search・read の応答はエントリごとに not_shown_to_examinees を持ち、受験者の視界に無いもの(root の書き込みとその移動の複製・Interview の木を出所にするもの)で true —— 本番の worker と pin の子の応答には欄が無い(ADR 0264 決定6)", () => {
-  const { db, task, reader, examinee, write } = examineeBoard();
+  const { db, reader, examinee, write, approved } = examineeBoard();
   const root = { ...reader, taskId: examineeRootId(db, examinee.taskId) };
   const posed = listEvents(db, root.taskId).find((e) => e.kind === "decision_logged")!.id;
-  const production = write(task, "production");
+  // root に届くもの: 人間の approved と、root 自身の candidate(ADR 0449 決定1)
+  const production = approved("production");
   const rootNote = write({ id: root.taskId }, "root");
   const moved = moveMemory(db, declared, { entry_id: write({ id: root.taskId }, "moved", "elsewhere"), scope: "tidepool", path: "tide", mover: human }, "webui", at).entry_id;
-  const cited = recordKnowledge(
+  const cited = recordBehavior(
     db,
     declared,
-    { scope: "tidepool", path: "tide", title: "cited", text: "tide cited", source: { event_id: posed }, author: { activity: "worker_verb", name: "deckhand" } },
-    "worker",
+    humanEntryInput(db, { workspace: "tidepool", path: "tide", title: "cited", text: "tide cited", addressee: null, source_event_id: posed }),
+    "webui",
     at,
-    task.id,
   ).entry_id;
   defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide/probes", text: "How probes are set.", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, root.taskId);
   const ids = [production, rootNote, moved, cited];
@@ -874,6 +874,7 @@ it("人間が書いた Behavior(出所 = 自身の作成 event)と Knowledge の
     { scope: "sandbox", path: "notes", title: "k", text: "x", source: { event_id: 6 }, author: { activity: "worker_verb", name: "tako" } },
     "worker",
     at,
+    reader.taskId,
   ).entry_id;
 
   expect(readMemory(db, declared, reader, { ids: [human, knowledge] }, at).entries.map((e) => e.case)).toEqual([null, null]);

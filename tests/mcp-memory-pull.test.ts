@@ -23,6 +23,7 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
       { scope, path: "build/tests", title, text: "npm test fails on Node 24.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       t.clock.now(),
+      task.id,
     ).entry_id;
   const id = record("charts", "Tests need Node 22");
   defineMemoryBranch(t.db, t.declarations, { scope: "charts", path: "build", text: "How charts is built.", author: { activity: "human", name: "human" } }, "webui", t.clock.now());
@@ -68,6 +69,8 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
           source: { kind: "commit", ref: "0a46a46" },
           source_kind: "fact",
           case: null,
+          // 読み手自身が書いた candidate(ADR 0449 決定3)
+          approval: `unapproved, written by task ${task.id}`,
         },
       ],
       dropped: [],
@@ -174,8 +177,8 @@ it("browse_memory / search_memory / read_memory は続き(next)だけを受け�
       recordKnowledge(
         t.db,
         t.declarations,
-        { scope: "charts", path: "build/tests", title: `Note ${i} ${"y".repeat(2_000)}`, text: `${i} ${"潮".repeat(700)}`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
-        "worker",
+        { scope: "charts", path: "build/tests", title: `Note ${i} ${"y".repeat(2_000)}`, text: `${i} ${"潮".repeat(700)}`, author: { activity: "human", name: "human" } },
+        "webui",
         t.clock.now(),
       ).entry_id,
   );

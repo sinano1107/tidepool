@@ -8,6 +8,7 @@ import {
   createBehaviorCandidate,
   defineMemoryByMetaReview,
   foldMemoryEntries,
+  HUMAN_AUTHOR,
   invalidateMemoryByMetaReview,
   invalidateMemoryEntry,
   moveMemoryBranchByMetaReview,
@@ -36,8 +37,9 @@ function register(db: Db, subject: MetaReviewSubject, done = false): Task {
 
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
+/** 店の変更になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
 const knowledge = (db: Db, path: string, scope: string | null = "tidepool") =>
-  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const candidate = (db: Db, title: string) =>
   createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
 

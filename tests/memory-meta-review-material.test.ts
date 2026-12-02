@@ -88,15 +88,16 @@ it("材料の節は主題 memory の meta-review に memory の部分で組ま�
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const human = { activity: "human" as const, name: HUMAN_ACTOR_ID };
-const knowledge = (db: Db, path: string, author: { activity: "worker_verb" | "human"; name: string } = deckhand) =>
+/** 店の変更になる approved の Knowledge —— 既定は人間の書き込み(worker の Knowledge は candidate で始まり、candidate の部分に載る、ADR 0449 決定1)。 */
+const knowledge = (db: Db, path: string, author: { activity: "worker_verb" | "human"; name: string } = human) =>
   recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, ...(author === deckhand ? { source: { commit: "0a46a46" } } : {}), author }, "worker", at).entry_id;
 const knowledgeIn = (db: Db, scope: string, path: string) =>
-  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at);
+  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: human }, "webui", at);
 const candidate = (db: Db, title: string) =>
   createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
 const ids = (rows: Array<{ id: number }>) => rows.map((row) => row.id);
 
-it("店の変更: 前回の登録より後に worker が書いた Knowledge と人間が落としたエントリが変更つきで載り、前の review の直接の書き込み・移動・畳み・無効化と、提案への回答が刻んだエントリと、窓の外のエントリは載らない", () => {
+it("店の変更: 前回の登録より後に人間が書いた Knowledge と人間が落としたエントリが変更つきで載り、前の review の直接の書き込み・移動・畳み・無効化と、提案への回答が刻んだエントリと、窓の外のエントリは載らない", () => {
   const db = openDb(":memory:");
   const before = knowledge(db, "before");
   const toDrop = knowledge(db, "to-drop");
@@ -417,7 +418,7 @@ it("異議された workspace の枝の下に盤面全体のエントリがあ�
   knowledgeIn(db, "charts", "tides/low");
   const previous = register(db, "memory", true);
   objectedJudgment(db, previous, { kind: "memory", branch: "tides", scope: "charts", value: "left_as_is" }, at);
-  recordKnowledge(db, declared, { scope: null, path: "tides/deep", title: "Deep", text: "Deep.", source: { commit: "0a46a46" }, author: deckhand }, "worker", at);
+  recordKnowledge(db, declared, { scope: null, path: "tides/deep", title: "Deep", text: "Deep.", author: human }, "webui", at);
 
   const { parts } = memoryMaterialOf(db, register(db, "memory"));
 

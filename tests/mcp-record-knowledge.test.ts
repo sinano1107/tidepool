@@ -27,14 +27,29 @@ it("record_knowledge は attributed task の workspace をスコープ、worker 
     });
     expect(result.isError).toBeFalsy();
     const { entry_id } = JSON.parse(text(result));
-    expect(await memoryEntries(t, "?state=approved")).toMatchObject([
+    expect(await memoryEntries(t, "?state=candidate")).toMatchObject([
       {
         id: entry_id,
-        version: entry_id,
+        version: null,
         scope: "charts",
         author: { activity: "worker_verb", name: t.worker.id },
       },
     ]);
+  } finally {
+    await client.close();
+  }
+});
+
+it("record_knowledge の説明は、書いたものが親の task とその下の task にすぐ届き、他の task には人間の承認後に届くと言い、木の語を使わない(ADR 0449 決定3)", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "index the tide charts", "charts");
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  try {
+    const { description } = (await client.listTools()).tools.find((x) => x.name === "record_knowledge")!;
+    expect(description).toContain(
+      "It starts unapproved: it reaches your parent task and the tasks under it right away (the tasks under you, if you have no parent), and every other task only after a human approves it.",
+    );
+    expect(description).not.toMatch(/approval step|subtree|tree|sibling|cousin/);
   } finally {
     await client.close();
   }
