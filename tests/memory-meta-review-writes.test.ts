@@ -17,6 +17,7 @@ import {
   moveMemoryBranchByMetaReview,
   moveMemoryByMetaReview,
   proposeMemoryChange,
+  readMemory,
   recordBehavior,
   recordKnowledge,
   rejectMemoryProposal,
@@ -76,6 +77,9 @@ it("fold_memory は新しい Knowledge を decision(推論)を出所に candidat
     { invalidation_reason: null, successor_id: null },
     { invalidation_reason: null, successor_id: null },
   ]);
+  // 親を持たない meta-review の candidate は承認まで誰の視界にも入らない(ADR 0449 決定1)—— meta-review 自身にも
+  const worked = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, at, ...HUMAN_WEBUI);
+  for (const taskId of [worked.id, task.id]) expect(readMemory(db, declared, { taskId, scope: "tidepool", agent: "auditor" }, { ids: [entry_id] }, at).entries).toEqual([]);
 });
 
 it("fold_memory の replaces に畳めないものが1つでもあれば domain error で、新しい Knowledge も書かれず、他の replaces も残る", () => {

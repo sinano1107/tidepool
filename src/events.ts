@@ -755,8 +755,6 @@ export type EventPayload =
       watermark: number;
       hits?: Array<{ id: number; dropped: MemoryDropReason | null }>;
       dropped?: Array<{ id: number; reason: InvalidationReason; successor: number | null }>;
-      // ADR 0449: worker の pull が返した id のうち承認前の candidate(版を持たない)。無ければ欄なし
-      unapproved_ids?: number[];
     }
   // ADR 0252 決定2・3 / issue #632: AI が直接適用した記憶の書き込み1回(verb の呼び出し1回、書き手の task 帰属)。決定ログの1行で、
   // line は盤面が同じ transaction の店の event から組む。created / invalidated はその呼び出しが作った・無効化したエントリの id

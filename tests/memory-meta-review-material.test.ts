@@ -88,9 +88,8 @@ it("材料の節は主題 memory の meta-review に memory の部分で組ま�
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const human = { activity: "human" as const, name: HUMAN_ACTOR_ID };
-/** 店の変更になる approved の Knowledge —— 既定は人間の書き込み(worker の Knowledge は candidate で始まり、candidate の部分に載る、ADR 0449 決定1)。 */
-const knowledge = (db: Db, path: string, author: { activity: "worker_verb" | "human"; name: string } = human) =>
-  recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, ...(author === deckhand ? { source: { commit: "0a46a46" } } : {}), author }, "worker", at).entry_id;
+/** 店の変更になる approved の Knowledge —— 人間の書き込み(worker の Knowledge は candidate で始まり、candidate の部分に載る、ADR 0449 決定1)。 */
+const knowledge = (db: Db, path: string) => recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, author: human }, "webui", at).entry_id;
 const knowledgeIn = (db: Db, scope: string, path: string) =>
   recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: human }, "webui", at);
 const candidate = (db: Db, title: string) =>

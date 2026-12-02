@@ -11,6 +11,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  judgmentRepairTask,
   makeRemoteBackedWorkspace,
   managementMcpClient,
   mcpClient,
@@ -104,6 +105,22 @@ it("define_memory は重ねた木の門と畳み方・改名を言い、list_mem
     expect(review.purpose).not.toContain("two or more workspaces define the same path");
   } finally {
     await client.close();
+  }
+});
+
+it("fold_memory の説明は新しい後継の届き方を書き手ごとに言う —— meta-review の後継は承認まで誰にも、判断の行の修理子の後継は親の task とその下にすぐ(ADR 0449 決定1)", async () => {
+  const { client } = await boardWithMetaReview();
+  const repair = judgmentRepairTask(t.db, t.clock.now());
+  const repairClient = await mcpClient(t.mcpBaseUrl, repair.id);
+  try {
+    const fold = async (c: typeof client) => (await c.listTools()).tools.find((tool) => tool.name === "fold_memory")!.description;
+    expect(await fold(client)).toContain("it starts unapproved and reaches no task until a human approves it; the entries in replaces stay until a human approves it");
+    expect(await fold(repairClient)).toContain(
+      "it starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it; the entries in replaces stay until a human approves it",
+    );
+  } finally {
+    await client.close();
+    await repairClient.close();
   }
 });
 
