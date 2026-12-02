@@ -157,7 +157,12 @@ export function readCheckoutRemote(cwd: string, selection: "first" | "last" = "l
 
 /** ADR 0369 決定7: confirm what the recorded objects contain without local history overrides. */
 export function gitWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
-  return run(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" }).toString().trim();
+  return gitTextWithoutHistoryOverrides(cwd, ...args).trim();
+}
+
+/** ADR 0369 決定7 / ADR 0326 決定4: read recorded objects without history overrides and preserve their text's whitespace. */
+export function gitTextWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
+  return run(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" }).toString();
 }
 
 /** Machine-readable working-tree status, including every untracked file regardless of Git config. */

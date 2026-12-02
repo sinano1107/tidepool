@@ -1,9 +1,14 @@
 import {
   accessSync,
   chmodSync,
+  closeSync,
   constants as fsConstants,
+  fstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -33,7 +38,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { appendEvent, type ResourceStop } from "./events.js";
 import type { ExecutionSetting } from "./execution-setting.js";
-import { git } from "./git.js";
+import { git, gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides } from "./git.js";
 import { type CodexWorkspaceCheck, pairStopReason, rereadsProtectedTip } from "./harness-containment.js";
 import {
   buildMemoryInjection,
@@ -45,6 +50,7 @@ import {
   registryDeclarations,
 } from "./memory.js";
 import { META_REVIEW_SUBJECTS, WORKER_MEMORY_VERBS } from "./meta-review.js";
+import { roomForkSource } from "./pickup-predicates.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
 import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { registerResourceStop } from "./quarantine.js";
@@ -1478,6 +1484,33 @@ async function recheckUsage(probe: CodexAppServerProbe, now: () => Date): Promis
   }
 }
 
+const ROOT_INSTRUCTION_PATHS = ["AGENTS.override.md", "AGENTS.md"] as const;
+
+/** ADR 0448 決定1・5・6: 線と置き換えの後の root を読む。symlink の参照先の版は線で確かめた版に含まれない。 */
+function checkoutInstructions(checkout: string) {
+  const root = readdirSync(checkout, { withFileTypes: true });
+  for (const path of ROOT_INSTRUCTION_PATHS) {
+    if (!root.some((entry) => entry.name === path && entry.isFile())) continue;
+    const fd = openSync(join(checkout, path), fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    try {
+      if (fstatSync(fd).isFile()) return { path, text: readFileSync(fd, "utf8") };
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+/** ADR 0448 決定8: 受験者の checkout が再実行で進んでも、指示の出所は出題の head。 */
+function posedInstructions(room: string, head: string) {
+  const entries = gitWithoutHistoryOverrides(room, "--literal-pathspecs", "ls-tree", "-z", head, "--", ...ROOT_INSTRUCTION_PATHS).split("\0");
+  for (const path of ROOT_INSTRUCTION_PATHS) {
+    const entry = entries.find((line) => line.endsWith(`\t${path}`));
+    if (entry?.startsWith("100644 blob ") || entry?.startsWith("100755 blob ")) {
+      return { path, text: gitTextWithoutHistoryOverrides(room, "cat-file", "blob", `${head}:${path}`) };
+    }
+  }
+}
+
 /** The OpenAI vendor adapter. The board selects it only for `provider: openai`. */
 export class CodexWorker implements WorkerAdapter {
   readonly id: string;
@@ -1537,6 +1570,10 @@ export class CodexWorker implements WorkerAdapter {
     const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
     // 実体の綴りで filesystem 表・skills/list・-C を書く(issue #864)。無い checkout はここで投げ、pickup が spawn_failed に落とす
     const workspacePath = realpathSync(place.path);
+    const instructions = task.interview_target_id === null
+      ? checkoutInstructions(workspacePath)
+      : posedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task));
+    const workspaceInstructions = instructions && `\n\n## Workspace instructions (${instructions.path})\n\n${instructions.text}`;
     const hook = installBoardHook(this.options.codexHome);
     const subject = metaReviewSubjectOf(this.options.db, task.id); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
     const verbs = taskVerbSwap(this.options.db, task.id);
@@ -1736,7 +1773,7 @@ export class CodexWorker implements WorkerAdapter {
         memory,
         material,
       });
-      const prompt = workerPromptRecord("codex", parts, taskPrompt(task));
+      const prompt = workerPromptRecord("codex", parts, taskPrompt(task), workspaceInstructions);
       const transcript = this.options.transcripts.open(task.id, sessionId, spawned, prompt);
       const submitted = promptInput(prompt);
       // issue #2570: 停止の帰責の門はこの session の Episode の投影が決着するまで開かない

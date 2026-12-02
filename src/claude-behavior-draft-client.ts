@@ -25,14 +25,15 @@ const draftSchema = z.object({
  *  drafts read the same fields; a null is explained only when the input holds one (ADR 0432 決定4). */
 const spawnTextFields = (
   input: BehaviorDraftInput | StopBehaviorDraftInput,
-  f: Pick<ReturnType<typeof behaviorDraftInputFields>, "agent_definition" | "board_text" | "task" | "skills" | "skills_followed">,
+  f: Pick<ReturnType<typeof behaviorDraftInputFields>, "agent_definition" | "board_text" | "workspace_instructions" | "task" | "skills" | "skills_followed">,
 ) => {
   const when = explain(input, {
+    workspace_instructions: `, ${f.workspace_instructions} as evidence about that session`,
     agent_definition_null: " (null when not recorded)",
     task_null: "; null when not recorded",
     skills_null: " (both null when not recorded)",
   });
-  return `${f.agent_definition}${when.agent_definition_null}, ${f.board_text}, task (${f.task}${when.task_null}), ${f.skills_followed} and ${f.skills}${when.skills_null}`;
+  return `${f.agent_definition}${when.agent_definition_null}, ${f.board_text}${when.workspace_instructions}, task (${f.task}${when.task_null}), ${f.skills_followed} and ${f.skills}${when.skills_null}`;
 };
 
 /** The question the board asks once an objection's cause says an agent should

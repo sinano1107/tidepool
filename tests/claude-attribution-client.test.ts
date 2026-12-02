@@ -52,8 +52,9 @@ const fullSkills = {
     { name: "a", position: 2, tool: "command_execution", args: "cat .agents/skills/a/SKILL.md", text: "x" },
   ],
 } satisfies Partial<AttributionInput>;
-const fullInput: AttributionInput = { ...input, ...fullSkills, human_stop: { reason: "r" }, written: [], rca_findings: rcaFindings };
-const fullStopInput: StopAttributionInput = { ...stopInput, ...fullSkills, rca_findings: rcaFindings };
+const workspaceInstructions = "## Workspace instructions (AGENTS.md)\n\nFollow the workspace guide.";
+const fullInput: AttributionInput = { ...input, ...fullSkills, human_stop: { reason: "r" }, written: [], rca_findings: rcaFindings, workspace_instructions: workspaceInstructions };
+const fullStopInput: StopAttributionInput = { ...stopInput, ...fullSkills, rca_findings: rcaFindings, workspace_instructions: workspaceInstructions };
 
 it("judge は表の行の model / effort をピン留めし、空のツール面・1ターン・advisor 無しの Board call で JSON 判定を返す", async () => {
   const calls: { args: string[]; env: NodeJS.ProcessEnv; input?: string }[] = [];
@@ -456,6 +457,7 @@ const actions = (position: number | null): Variant => ({ actions: { calls: [], d
 it.each<[string, string, Variant, Variant, PromptName[]]>([
   ["written", "When the input carries written, the objected entry is a memory write the worker applied directly", { written: [] }, {}, OBJECTION],
   ["human_stop", "When present, human_stop is the human's account of why they stopped the session", { human_stop: { reason: "r" } }, {}, OBJECTION],
+  ["workspace_instructions", "the verbatim workspace-authored instruction section the worker received at spawn (workspace_instructions) as evidence about that session", { workspace_instructions: workspaceInstructions }, {}, ALL],
   ["rca_findings", "When the input carries rca_findings, ", { rca_findings: rcaFindings }, {}, ALL],
   ["rca_findings", "rca_findings holds one object per root-cause review", { rca_findings: rcaFindings }, {}, ALL],
   ["auditor の所見", "auditor when it was assigned not to that worker but to the board's reviewer role — an outside account", { rca_findings: rcaFindings }, { rca_findings: [rcaFindings[0]!] }, ALL],

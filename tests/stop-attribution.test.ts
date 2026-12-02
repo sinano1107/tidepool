@@ -95,11 +95,12 @@ it("a stop whose session's prompt was recorded gives the judge the recorded defi
   ]);
 });
 
-it.each(["claude-code", "codex"] as const)("%s: the stop judge reads only recorded task text, or null when missing (ADR 0326)", async (harness) => {
+it.each(["claude-code", "codex"] as const)("%s: the stop judge reads recorded task text and separately reads workspace instructions sent to Codex (ADR 0326)", async (harness) => {
   const recorded = fixture();
   const recordDir = await tempDir("tidepool-records-");
   const user = "First call get_current_task for task t, then complete this task: parser\n\nPurpose: parse\nCompletion criteria: works";
-  recordPrompt(recordDir, recorded.task.id, recorded.spawned, [definitionPart("You are Deckhand.")], user, harness);
+  const instructions = "\n\n## Workspace instructions (AGENTS.md)\n\nKeep the fixtures.\n";
+  recordPrompt(recordDir, recorded.task.id, recorded.spawned, [definitionPart("You are Deckhand.")], user, harness, instructions);
   const unrecorded = fixture();
   for (const b of [recorded, unrecorded]) {
     recordHumanStop(b.db, b.task.id, "deleting unrelated files", at, "webui");
@@ -110,6 +111,9 @@ it.each(["claude-code", "codex"] as const)("%s: the stop judge reads only record
   await unrecorded.sweep(at, { ...unrecorded.deps, recordDir });
 
   expect([...recorded.stopInputs(), ...unrecorded.stopInputs()].map((i) => i.task)).toEqual([user, null]);
+  expect(unrecorded.stopInputs()[0]).not.toHaveProperty("workspace_instructions");
+  if (harness === "codex") expect(recorded.stopInputs()[0]).toHaveProperty("workspace_instructions", instructions);
+  else expect(recorded.stopInputs()[0]).not.toHaveProperty("workspace_instructions");
 });
 
 it("the judge reads only the stopped session's decisions, not an earlier session's of the same task", async () => {

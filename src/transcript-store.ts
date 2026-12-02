@@ -46,17 +46,21 @@ export interface TranscriptFailure {
   path: string;
 }
 
-/** Owned board text, task-only text, and their actual prompt placement (ADR 0326). */
+/** ADR 0326 決定4: keep owned text and task text distinct, with their actual prompt placement. */
 export interface PromptRecord {
   harness: Harness;
   board: PromptPart[];
+  /** ADR 0448 決定6: the workspace-owned section sent after the board text in the Codex user turn, with its heading and whitespace. */
+  workspaceInstructions?: string;
   task: string;
   placement: { board: "system" } | { board: "user"; separator: string };
 }
 
 /** Workers and the CLI conformance probes construct the same input. */
-export function workerPromptRecord(harness: Harness, board: PromptPart[], task: string): PromptRecord {
-  return { harness, board, task, placement: harness === "codex" ? { board: "user", separator: "\n\n--- Task ---\n\n" } : { board: "system" } };
+export function workerPromptRecord(harness: Harness, board: PromptPart[], task: string, workspaceInstructions?: string): PromptRecord {
+  return harness === "codex"
+    ? { harness, board, task, ...(workspaceInstructions !== undefined && { workspaceInstructions }), placement: { board: "user", separator: "\n\n--- Task ---\n\n" } }
+    : { harness, board, task, placement: { board: "system" } };
 }
 
 /** Reconstruct exactly what the CLI receives, including the recorded separator. */
@@ -64,7 +68,7 @@ export function promptInput(prompt: PromptRecord): { system: string; user: strin
   const board = prompt.board.map((part) => part.text).join("");
   return prompt.placement.board === "system"
     ? { system: board, user: prompt.task }
-    : { system: "", user: board + prompt.placement.separator + prompt.task };
+    : { system: "", user: board + (prompt.workspaceInstructions ?? "") + prompt.placement.separator + prompt.task };
 }
 
 /** 開いた session の transcript。`stream` の path は fd から作った stream が持たないので別に運ぶ。 */

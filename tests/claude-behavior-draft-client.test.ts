@@ -25,8 +25,9 @@ const rcaFindings: NonNullable<BehaviorDraftInput["rca_findings"]> = [
   { review: "self", task_id: "r1", actor: "deckhand", entries: [{ id: 10, line: "no_act: entries 7 — guessed the flag name" }] },
   { review: "auditor", task_id: "r2", entries: [{ id: 11, line: "no_act: entries 7 — no naming rule for flags" }] },
 ];
-const fullInput: BehaviorDraftInput = { ...input, human_stop: { reason: "r" }, written: [], rca_findings: rcaFindings };
-const fullStopInput: StopBehaviorDraftInput = { ...stopInput, rca_findings: rcaFindings };
+const workspaceInstructions = "## Workspace instructions (AGENTS.md)\n\nFollow the workspace guide.";
+const fullInput: BehaviorDraftInput = { ...input, human_stop: { reason: "r" }, written: [], rca_findings: rcaFindings, workspace_instructions: workspaceInstructions };
+const fullStopInput: StopBehaviorDraftInput = { ...stopInput, rca_findings: rcaFindings, workspace_instructions: workspaceInstructions };
 
 const draft = { path: "cli/flags", title: "Spell out flags", text: "Name dry-run flags --dry-run.", addressee: "all" };
 
