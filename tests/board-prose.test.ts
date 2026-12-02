@@ -99,7 +99,7 @@ const REPAIR_NOTICES = [
 ] as const;
 
 it.each(REPAIR_NOTICES)("%s の spawn の文面は Authority 節が修理の1行だけで、profile の guidance も Roster 節も無く、祖先の cancel の下でも前提の破綻の宣言も言わない(ADR 0272 決定3・追記3 / ADR 0279 決定4)", async (type, notice) => {
-  const prose = await repairProse({ name: "standard", guidance: "Prefer reversible actions.", assignable_to: ["*"] }, type);
+  const prose = await repairProse({ name: "standard", guidance: "Prefer reversible actions.", assignable_to: ["*"], outward_ceiling: "read" }, type);
 
   expect(prose).toContain(`## Authority\n\n${notice}\n\n`);
   expect(prose).not.toContain("Prefer reversible actions.");
@@ -713,7 +713,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
     task,
     spawnedEventId: spawn(db, task, at),
     definition: { systemPrompt: "You are Deckhand.", version: "0.3.1" },
-    profile: { name: "standard", guidance: "Prefer reversible actions.", assignable_to: ["*"] },
+    profile: { name: "standard", guidance: "Prefer reversible actions.", assignable_to: ["*"], outward_ceiling: "read" },
     doctrine: "## Board doctrine\n\nStay on the board.",
     verbs,
     allowedDomains: undefined,

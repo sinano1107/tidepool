@@ -28,7 +28,7 @@ it("a failed PR promotion leaves the work done and asks Tidepool whether to retr
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   t.github.scriptFailure(new Error("token expired"));
   const task = await registerWork(t, "ship the feature");
@@ -64,7 +64,7 @@ it("human retry maps failure to a visible error, then lands while excluding the 
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   t.github.scriptFailure(new Error("token expired"));
   const task = await registerWork(t, "ship the feature");

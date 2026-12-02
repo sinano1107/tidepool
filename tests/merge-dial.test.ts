@@ -34,7 +34,7 @@ it("completing a work task under the escalate merge dial registers a merge-decis
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
@@ -66,7 +66,7 @@ it("completing a work task under the external merge dial opens the PR and stops 
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "external" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "external", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
@@ -128,7 +128,7 @@ it("answering a merge-decision question with \"merge\" while CI is green perform
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   t.github.scriptCiStatus("success");
@@ -152,7 +152,7 @@ it("answering \"merge\" while CI is not green is rejected, and the question stay
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   t.github.scriptCiStatus("pending");
@@ -172,7 +172,7 @@ it("a malformed POST (answer count mismatch) to an open merge question is reject
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   t.github.scriptCiStatus("success");
@@ -196,7 +196,7 @@ it("answering \"hold\" resolves the question without checking CI or merging", as
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
 
@@ -213,7 +213,7 @@ it("盤面の外で先に merge された PR の merge question は、「merge�
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   t.github.scriptMergedOutside(1);
@@ -239,7 +239,7 @@ it("同じ question に「hold」で回答しても観測決着になり、hold 
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   t.github.scriptMergedOutside(1);
@@ -263,7 +263,7 @@ it("a PR changing a workflow asks at PR open even under auto_if_ci_green", async
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "change the release workflow");
   const checkout = checkoutOf(t.db, task.id);
@@ -285,7 +285,7 @@ it("the CI tick asks about a human merge path added by a repair after the PR was
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const root = await registerWork(t, "ship before a repair is needed");
   addTaskChange(checkoutOf(t.db, root.id), root.id);
@@ -315,7 +315,7 @@ it("the CI tick asks when the diff of the pushed PR head cannot be read", async 
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   addTaskChange(checkoutOf(t.db, task.id), task.id);
@@ -340,7 +340,7 @@ it.each(["at PR open", "at the CI tick"])("the PR's live base governs %s even if
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   const checkout = checkoutOf(t.db, task.id);
@@ -377,7 +377,7 @@ it("the CI tick asks when the live base starts importing a guide changed by a qu
   const { workspace, publish } = await makeLandingWorkspace("live-instruction-import");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "update the guide");
   commitWork(checkoutOf(t.db, task.id), "guide.md", "How to use the workspace.\n");
@@ -403,7 +403,7 @@ it("a replacement merge question names human merge paths in the outside head it 
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { task, question } = await completeUnderEscalate(t);
   const clone = await tempDir("tidepool-outside-head-");
@@ -427,7 +427,7 @@ it.each([
   const { workspace } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   addTaskChange(checkoutOf(t.db, task.id), task.id);
@@ -450,7 +450,7 @@ it.each([
 it("a queued PR stays external if the dial changes during merge token acquisition", async () => {
   const { workspace } = await makeLandingWorkspace("sandbox");
   let merge: "auto_if_ci_green" | "external" = "auto_if_ci_green";
-  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge }) });
+  t = await bootTidepool({ workspace, resolveAuthority: () => ({ name: "standard", guidance: "", merge, outward_ceiling: "read" }) });
   const task = await registerWork(t, "ship the feature");
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   await completeViaMcp(t, task.id);
@@ -476,7 +476,7 @@ it.each([
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   t.github[script](1);
@@ -500,7 +500,7 @@ it("盤面の名義の merge(根の pr_merged)で回答の記録なしに閉じ�
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   // 盤面が merge した直後に落ち、回答の記録だけが失われた形(#1820): GitHub 上は盤面の名義で merge 済み、遅い走査が読む
@@ -518,7 +518,7 @@ it("走査中に1枚の PR が読めなくても、走査は倒れず残りの q
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   await completeUnderEscalate(t);
   await completeUnderEscalate(t);
@@ -544,7 +544,7 @@ it("external の PR は open な merge question を残さないので、走査�
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "external" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "external", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
@@ -569,7 +569,7 @@ it("a low-risk task under auto_if_ci_green queues for auto-merge instead of aski
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
@@ -609,7 +609,7 @@ it("CI 待ち行の PR が盤面の外で merge されていたら、次の poll
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
@@ -641,7 +641,7 @@ it("a CI failure during the auto_if_ci_green poll converts the queued auto-merge
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
   await t.clock.advance(HOUR);
@@ -667,7 +667,7 @@ it("a risky decomposed child merges back, then its root integration PR asks for 
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR); // parent picked up
@@ -744,7 +744,7 @@ it("a settled merge-decision question cannot be re-answered into a merge", async
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
-    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate" }),
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
   await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, {

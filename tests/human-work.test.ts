@@ -1138,7 +1138,7 @@ it("書き始めた H の task/<H> への子の merge back の conflict は H �
 /** registry と同じく、名前 tako だけが解決する —— `human` は agent として引かれない。 */
 const takoOnly = (assignee: string | null) => {
   if (assignee !== "tako") throw new UnknownAgentError(String(assignee));
-  return { name: "standard", guidance: "", merge: "auto_if_ci_green" as const };
+  return { name: "standard", guidance: "", merge: "auto_if_ci_green" as const, outward_ceiling: "read" as const };
 };
 
 const localLanding = (b: Board) => createLanding({ defaultAgentName: "tako", db: b.db, clock: b.clock, workspace: b.ws, github: null, resolveAuthority: takoOnly });

@@ -472,6 +472,7 @@ export interface WireContract {
       guidance: string;
       assignable_to?: string[];
       merge?: string;
+      outward_ceiling: string;
     }>;
   };
   "POST /api/profiles 409": DangerousValuesConflict;

@@ -19,12 +19,14 @@ async function registerAssigned(t: Tidepool, title: string, assignee: string): P
 
 const DECKHAND_AUTHORITY: AuthorityProfile = {
   name: "deckhand-authority",
+  outward_ceiling: "read",
   guidance: "",
   assignable_to: ["deckhand"],
 };
 
 const NAVIGATOR_AUTHORITY: AuthorityProfile = {
   name: "navigator-authority",
+  outward_ceiling: "read",
   guidance: "",
   assignable_to: ["navigator"],
 };

@@ -385,6 +385,7 @@ it("agentAdmin と profileAdmin の操作を管理MCP から利用できる(issu
     assignable_to: ["navigator"],
 
     merge: "escalate",
+    outward_ceiling: "external_write",
   };
   try {
     const { tools } = await client.listTools();
@@ -468,6 +469,7 @@ it("管理MCP は危険な profile の確認を持たず、常にドメインの
     assignable_to: ["*"],
 
     merge: "escalate",
+    outward_ceiling: "read",
   };
   try {
     const denied: any = await client.callTool({ name: "create_profile", arguments: dangerous });

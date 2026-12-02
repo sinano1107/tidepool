@@ -35,6 +35,7 @@ describe("createProfile: 正常系(issue #76)", () => {
         assignable_to: ["deckhand", "tako"],
 
         merge: "auto_if_ci_green",
+        outward_ceiling: "external_write",
         // 危険な値を含むペイロードなので確認が要る(ADR 0061 決定1)— この
         // テストの主題はラウンドトリップで、門そのものは別 describe が見る
         confirmDangerous: true,
@@ -49,6 +50,7 @@ describe("createProfile: 正常系(issue #76)", () => {
       assignable_to: ["deckhand", "tako"],
 
       merge: "auto_if_ci_green",
+      outward_ceiling: "external_write",
     });
     // 手編集(帯域外)ではなくコミット済み — ADR 0020 の読み取り規律と両立する。
     // registryDir 自身の working tree は checkout ではなく着地先の ref だけを見る
@@ -67,6 +69,7 @@ describe("createProfile: 正常系(issue #76)", () => {
         assignable_to: ["*"],
 
         merge: "external",
+        outward_ceiling: "read",
         confirmDangerous: true,
       },
       { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
@@ -84,6 +87,7 @@ describe("createProfile: 正常系(issue #76)", () => {
       assignable_to: ["*"],
 
       merge: "external",
+      outward_ceiling: "read",
     });
   });
 });
@@ -94,6 +98,7 @@ describe("createProfile: name 検証(issue #76 — assertValidAgentName と同�
     assignable_to: ["*"],
 
     merge: "escalate" as const,
+    outward_ceiling: "read" as const,
   };
 
   it.each(["../escape", "a/b", "", ".", ".."])(
@@ -129,6 +134,7 @@ describe("createProfile: checkout の位置に依存しない書き込み(ADR 00
     assignable_to: ["*"],
 
     merge: "escalate" as const,
+    outward_ceiling: "read" as const,
     confirmDangerous: true,
   };
 
@@ -182,7 +188,7 @@ describe("listProfileViews: 編集フォーム用の一覧(issue #76 — listAge
   it("registry の全プロファイルを全フィールドで返す", async () => {
     const registryDir = await makeMainRegistry();
     await createProfile(
-      { name: "risky", guidance: "g", assignable_to: ["*"], merge: "external", confirmDangerous: true },
+      { name: "risky", guidance: "g", assignable_to: ["*"], merge: "external", outward_ceiling: "read", confirmDangerous: true },
       { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
     );
 
@@ -195,6 +201,7 @@ describe("listProfileViews: 編集フォーム用の一覧(issue #76 — listAge
       assignable_to: ["*"],
 
       merge: "external",
+      outward_ceiling: "read",
     });
   });
 });
@@ -206,6 +213,7 @@ describe("createProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
     assignable_to: ["*"],
 
     merge: "escalate" as const,
+    outward_ceiling: "read" as const,
   };
 
   it("confirmDangerous なしは拒否され、コミットを積まない", async () => {
@@ -249,6 +257,7 @@ describe("createProfile: 危険な値の確認(ADR 0061 決定1 — 執行はド
       assignable_to: ["*"],
 
       merge: "escalate",
+      outward_ceiling: "read",
     });
   });
 

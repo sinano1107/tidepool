@@ -121,7 +121,7 @@ export async function createProfile(input: CreateProfileInput, deps: ProfileAdmi
  *  danger judgment from asking about a value the human never wrote. An empty
  *  value is a value (`guidance: ""` saves the empty string, `[]` means "to
  *  nobody" / "nowhere"). The file is still rewritten wholesale from the merged
- *  profile with all four keys (hand-written YAML comments are the accepted
+ *  profile with every key (hand-written YAML comments are the accepted
  *  cost of a profile entering UI management — same tradeoff as updateAgent).
  *  Unlike agents, profiles carry no version to bump. */
 export type UpdateProfileInput = Partial<CreateProfileInput> & { name: string };
@@ -143,7 +143,7 @@ export async function updateProfile(input: UpdateProfileInput, deps: ProfileAdmi
   }
 }
 
-/** パッチを既存エントリに重ねて、4フィールド揃った profile にする(ADR 0086
+/** パッチを既存エントリに重ねて、全フィールド揃った profile にする(ADR 0086
  *  決定1)。既存側の `??` は registry.ts の TS optional を埋めるだけで、schema を
  *  通ったエントリでは発火しない — 万一のときは人間に聞く `escalate` 側へ落ちる。 */
 function mergePatch(existing: AuthorityProfile, patch: UpdateProfileInput): CreateProfileInput {
@@ -152,6 +152,7 @@ function mergePatch(existing: AuthorityProfile, patch: UpdateProfileInput): Crea
     guidance: patch.guidance ?? existing.guidance,
     assignable_to: patch.assignable_to ?? existing.assignable_to ?? [],
     merge: patch.merge ?? existing.merge ?? "escalate",
+    outward_ceiling: patch.outward_ceiling ?? existing.outward_ceiling,
   };
 }
 
@@ -229,19 +230,21 @@ function sameEffectiveFields(existing: AuthorityProfile, input: CreateProfileInp
   return (
     existing.guidance === input.guidance &&
     sameStringArray(existing.assignable_to ?? [], input.assignable_to) &&
-    existing.merge === input.merge
+    existing.merge === input.merge &&
+    existing.outward_ceiling === input.outward_ceiling
   );
 }
 
 /** `AuthorityProfile` → `authority/<name>.yaml` の中身(name は書かない —
  *  ファイル名由来)。parseAuthorityFile が同じフィールドを読み戻す。machine が
- *  読む3フィールドはどれも常に書かれる — merge も含め省略の口は無い(ADR 0079
- *  決定1: 省略 = 意味を持つ、という footgun を作らない)。 */
+ *  読むフィールドはどれも常に書かれる — merge と outward_ceiling も含め省略の口は無い(ADR 0079
+ *  決定1 / ADR 0450 決定4: 省略 = 意味を持つ、という footgun を作らない)。 */
 function serializeProfileFile(profile: CreateProfileInput): string {
   return stringifyYaml({
     guidance: profile.guidance,
     assignable_to: profile.assignable_to,
     merge: profile.merge,
+    outward_ceiling: profile.outward_ceiling,
   });
 }
 

@@ -18,6 +18,7 @@ const seed = (input: RegisterTaskInput) => registerTask(t.db, input, t.clock.now
 
 const PERMISSIVE_AUTHORITY: AuthorityProfile = {
   name: "permissive",
+  outward_ceiling: "read",
   guidance: "",
 };
 
@@ -211,6 +212,7 @@ it("列を書かない review type の被レビュー task は、task_completed 
 
 const PERMISSIVE_AUDITOR_AUTHORITY: AuthorityProfile = {
   name: "permissive-auditor",
+  outward_ceiling: "read",
   guidance: "",
   // no assignable_to — unrestricted, were it ever consulted
 };

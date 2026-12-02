@@ -168,7 +168,7 @@ async function completeVia(t: Tidepool, taskId: string) {
 
 it("approving a later, non-risk escalation once the parent is already risky does not re-fire risk_flag_raised", async () => {
   t = await bootTidepool({
-    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"] },
+    authority: { name: "standard", guidance: "", assignable_to: ["deckhand"], outward_ceiling: "read" },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR); // parent picked up
