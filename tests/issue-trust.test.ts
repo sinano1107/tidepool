@@ -174,7 +174,7 @@ it("省いたコメントが無ければ省いた知らせの行は無い", () =
 });
 
 // ADR 0451 決定4: 「verb で読める」は issue を読む verb がその worker に見えるときだけ添える。今はどの worker にも見えないので
-// 盤面は常に false を渡す —— #4077 が verb を出すときに、見える worker の展開で true を渡してこの節が出るようになる
+// 盤面は常に false を渡す —— #4082 が、`gh_issue_view`(#4079)の見える worker の展開で true を渡してこの節が出るようにする
 it("issue を読む verb が見えない worker への省いた知らせは、verb で読めると言わない", () => {
   const omitted = issue([comment(24, "見知らぬ人の文", "stranger")], { stranger: "read" });
 

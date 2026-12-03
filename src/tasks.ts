@@ -1484,7 +1484,7 @@ export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issue
     .all(ref.issueRepo, ref.number) as number[];
   return classifyIssueTrust(issue, {
     doorCommentIds: new Set(doorCommentIds),
-    // #4077 writes the worker-verb comment record and shows workers the issue verb; until then there is neither
+    // no worker-verb comment record exists until the write verbs of #4080; the clause naming `gh_issue_view` (#4079) is turned on by #4082
     workerVerbCommentIds: new Set(),
     issueVerbVisible: false,
   });

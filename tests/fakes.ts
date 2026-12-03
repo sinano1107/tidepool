@@ -37,8 +37,11 @@ import type {
   GitHubClient,
   Issue,
   IssueComment,
+  IssueListItem,
   IssueReadRef,
   IssueRef,
+  IssueSearch,
+  IssueView,
   OpenIssue,
   PreparePushInput,
   PrRef,
@@ -530,6 +533,10 @@ export class FakeGitHubClient implements GitHubClient {
   readonly issueListFetches: CheckoutObservation<RepoRef>[] = [];
   private issueList: OpenIssue[] | null = null;
   private issueListFailure: Error | null = null;
+  /** The list and view verbs' reads (ADR 0450 決定1), with the declared repo each was sent to —— the real client's `-R`. */
+  readonly issueSearches: Array<{ repo: string | undefined; query: IssueSearch }> = [];
+  readonly issueViews: Array<{ repo: string | undefined; number: number }> = [];
+  private issueSearchResult: IssueListItem[] = [];
   private ghVersionAnswer: string | Error = `gh version ${GH_CLI_VERSION} (2026-11-18)`;
 
   /** このホストの `gh --version` の読み —— 盤面の回答の受理も同じ読みを使う(harness の既定)。 */
@@ -796,6 +803,40 @@ export class FakeGitHubClient implements GitHubClient {
 
   scriptFailure(err: Error | null): void {
     this.failure = err;
+  }
+
+  async searchIssues(ref: RepoRef, query: IssueSearch): Promise<IssueListItem[]> {
+    await this.ghGate();
+    this.issueSearches.push({ repo: workspaceNetworkDestination(ref.workspace)?.key, query });
+    if (this.issueListFailure) throw this.issueListFailure;
+    return this.issueSearchResult.slice(0, query.limit ?? 30);
+  }
+
+  /** Scripts what searchIssues returns from here on, before `limit` cuts it. A failure is `scriptIssueListFailure`'s. */
+  scriptIssueSearch(issues: IssueListItem[]): void {
+    this.issueSearchResult = issues;
+  }
+
+  /** The scripted issue `getIssue` reads, each comment given the id `IC_<number>_<index>` and the author `octocat`; a number with
+   *  nothing scripted is not found, as gh answers it. The failures `scriptIssueFailure(For)` and the gate `scriptIssueGate` scripts apply here too. */
+  async viewIssue(ref: IssueReadRef): Promise<IssueView> {
+    await this.ghGate();
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    this.issueViews.push({ repo, number: ref.number });
+    if (this.issueGate) await this.issueGate;
+    const failure = this.issueFailures.get(ref.number) ?? this.issueFailure;
+    if (failure) throw failure;
+    const issue = this.issues.get(ref.number);
+    if (!issue) throw new IssueGoneError(ref, "not_found");
+    return {
+      number: ref.number,
+      title: issue.title,
+      state: issue.state ?? "open",
+      url: `https://github.com/${repo}/issues/${ref.number}`,
+      author: "octocat",
+      body: issue.body,
+      comments: issue.comments.map((c, i) => ({ id: `IC_${ref.number}_${i}`, author: "octocat", body: c.body })),
+    };
   }
 
   async listIssues(ref: RepoRef): Promise<OpenIssue[]> {

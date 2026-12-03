@@ -614,6 +614,21 @@ function initializeDb(db: Db): void {
       pr_number INTEGER NOT NULL
     );
 
+    -- worker の GitHub の verb の1呼び出し1行(ADR 0450 決定3)。events の外に置く —— get_current_task の history は
+    -- events から組むので、ここに書いた呼び出しが history の行と二重に出ない。session_id はその session の
+    -- task_picked_up の event id(slot の主、ADR 0353 決定1)で、session の worker_spawned はその後ろの1件。
+    -- arguments は verb が受けた引数の JSON、detail は refused / failed の文(ok は NULL)。
+    CREATE TABLE IF NOT EXISTS github_verb_calls (
+      id         INTEGER PRIMARY KEY,
+      task_id    TEXT NOT NULL REFERENCES tasks(id),
+      session_id INTEGER NOT NULL REFERENCES events(id),
+      verb       TEXT NOT NULL,
+      arguments  TEXT NOT NULL,
+      outcome    TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
+      detail     TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
+      created_at TEXT NOT NULL
+    );
+
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から
     -- 投影した Episode(ADR 0083 決定8 / 追記 2、issue #356)。記録が正本なので
     -- この3表は何度でも作り直せ、削除・修正は投影のやり直しでしかない。
@@ -726,18 +741,28 @@ function initializeDb(db: Db): void {
       at           TEXT NOT NULL,
       PRIMARY KEY (issue_repo, issue_number, comment_id)
     );
-    -- ADR 0448 決定1・3・4: 指示の file の (path, version) が信頼できる記録 —— 人間の approve(approved)、人間名義の書き込み(human)、
-    -- 指示の保守役の完了の門が通した entry(maintainer)。version は mode と blob を空白で繋いだもので、'' は path が無いこと(削除の承認)。同じ workspace の
-    -- 中だけで効き、maintainer はその保守役の task とその祖先の門だけで効く。source_id は approve なら答えた question、human ならその task か
-    -- 取り込みの question、maintainer ならその task。
+    -- ADR 0454 決定1・2: 指示の file の版を書いた commit の信頼。保守役の記録はその task と祖先の門、および purely-local の取り込みで効く。
     CREATE TABLE IF NOT EXISTS instruction_trust (
       workspace TEXT NOT NULL,
       path      TEXT NOT NULL,
-      version   TEXT NOT NULL,
+      writer_commit TEXT NOT NULL,
       kind      TEXT NOT NULL CHECK (kind IN ('approved', 'human', 'maintainer')),
       source_id TEXT NOT NULL REFERENCES tasks(id),
       at        TEXT NOT NULL,
-      PRIMARY KEY (workspace, path, version, kind, source_id)
+      PRIMARY KEY (workspace, path, writer_commit, kind, source_id)
+    );
+    -- ADR 0454 決定4: 親の書き手を運べる merge は盤面が作ったものだけ。
+    CREATE TABLE IF NOT EXISTS board_merges (
+      workspace TEXT NOT NULL,
+      sha       TEXT NOT NULL,
+      PRIMARY KEY (workspace, sha)
+    );
+    -- ADR 0448 決定4: 同じ tree に戻す commit でも、指定した path の版は盤面が書いたと記録する。
+    CREATE TABLE IF NOT EXISTS board_instruction_reverts (
+      workspace TEXT NOT NULL,
+      path      TEXT NOT NULL,
+      sha       TEXT NOT NULL,
+      PRIMARY KEY (workspace, path, sha)
     );
     -- Interview の登録の欄(ADR 0273 決定9): 仮説(必須)・測る仕事(任意)・根拠の task の id の JSON 配列。root の envelope が構造で読む。
     CREATE TABLE IF NOT EXISTS interviews (

@@ -15,6 +15,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkChanges, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
+import { type GitHubReadInput, type GitHubVerbInputs, githubVerbSurface, readGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -53,13 +54,15 @@ import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
+  type GitHubVerb,
+  isGitHubVerb,
   isUnresolvableAgentError,
   type RosterAgent,
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
-import { type EffectiveAuthority, taskEffectiveAuthority } from "./role.js";
+import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import { humanOnlyPathChanges, recordedSettingsDisposition, treeDeltaEntries } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
@@ -236,7 +239,8 @@ export interface McpDeps {
    *  definition). Absent → no registry configured, so `list_agents` reports
    *  only the fixed `human` line. */
   listAgents?: () => RosterAgent[];
-  /** registry の agent 一覧(issue #920): routing meta-review の tier の提案が agent の定義を読む。Absent → registry の無い盤面。 */
+  /** registry の agent 一覧(issue #920): routing meta-review の tier の提案、`complete_task` の指示の保守役の名前(ADR 0448 決定3)、
+   *  GitHub の verb の要求(ADR 0450 決定4)が agent の定義を読む。Absent → registry の無い盤面。 */
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
   /** pickup と同じ候補の口(ADR 0110 決定3): 出題と Interview の登録が対象の走れる候補を確かめる(ADR 0253 決定3)。Absent → 確かめない。 */
   taskExecutionCandidates?: TaskExecutionCandidates;
@@ -269,9 +273,14 @@ function attributedActorId(deps: McpDeps, task: Task): string {
  *  verb with a domain error — neither unrestricted nor narrowest is guessed, and the slot
  *  stays (ADR 0224). */
 function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAuthority {
+  return effectiveAuthority(attributedProfileOrQuarantine(deps, task), roleOfTask(deps.db, task));
+}
+
+/** 帰属する agent の profile(`attributedAuthorityOrQuarantine` の役の交わりの前の値)。registry が解けない executor は同じく quarantine して拒む。 */
+function attributedProfileOrQuarantine(deps: McpDeps, task: Task): AuthorityProfile | undefined {
   try {
     // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(issue #42 / ADR 0269 決定2 —— resolveAuthority の既定は既定 agent)
-    return taskEffectiveAuthority(task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
+    return attributedProfile(deps, task);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());
@@ -280,6 +289,43 @@ function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAu
         "the board has asked a human to repair the registry, and this call was not applied. " +
         "You do not need to escalate about this.",
     );
+  }
+}
+
+/** 帰属する agent の profile —— `resolveAuthority` があればそれ、無ければ盤面の固定の `authority`(`taskEffectiveAuthority` と同じ引き方)。 */
+function attributedProfile(deps: McpDeps, task: Task): AuthorityProfile | undefined {
+  return deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
+}
+
+/** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
+ *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。 */
+function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbInputs {
+  const executor = attributedActorId(deps, task);
+  return {
+    requested: deps.agentAdmin?.list?.().find((agent) => agent.name === executor)?.githubVerbs,
+    profile,
+    workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
+    identity: deps.github !== undefined,
+  };
+}
+
+/** 要求に応じて登録する GitHub の verb。`tools/list` は面に出る verb だけを並べ、材料が読めなければ何も並べない(並べる要求そのものは落とさない)。
+ *  registry の読みは `loadRegistryOrStop` を通るので、読めなければ registry の止まりを立てうる(#4010)。`tools/call` は名指された verb を面に依らず
+ *  登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
+function registeredGitHubVerbs(deps: McpDeps, taskId: string, body: unknown): GitHubVerb[] {
+  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
+  const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? [message.params.name] : []));
+  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubVerbs(deps, taskId) : [];
+  return [...new Set([...listed, ...called])];
+}
+
+function surfacedGitHubVerbs(deps: McpDeps, taskId: string): GitHubVerb[] {
+  const task = getTask(deps.db, taskId);
+  if (!task || task.type === "question") return [];
+  try {
+    return githubVerbSurface(deps.db, task, githubVerbInputs(deps, task, attributedProfile(deps, task))).verbs;
+  } catch {
+    return [];
   }
 }
 
@@ -709,7 +755,7 @@ function decomposeChildrenSchema(db: Db) {
 
 /** Domain verbs only, no generic CRUD (ADR 0002). Attribution comes from the
  *  spawn-time ?task= URL param and must match the current slot task. */
-function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServer {
+function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: unknown): McpServer {
   const server = wrapEveryVerb(new McpServer({ name: "tidepool", version: "0.0.0" }), {
     db: deps.db,
     clock: deps.clock,
@@ -1241,6 +1287,61 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
       }),
   );
 
+  // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
+  const githubVerbs = attributedTaskId === null ? [] : registeredGitHubVerbs(deps, attributedTaskId, body);
+  /** 読みの GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
+  const githubRead = (input: GitHubReadInput) =>
+    runVerb(deps, attributedTaskId, async (task) => {
+      const sessionId = deps.slot.currentSessionId!;
+      try {
+        return await readGitHubVerb({
+          db: deps.db,
+          task,
+          inputsOf: () => githubVerbInputs(deps, task, attributedProfileOrQuarantine(deps, task)),
+          github: deps.github,
+          sessionId,
+          call: input,
+          now: () => deps.clock.now(),
+        });
+      } catch (err) {
+        if (err instanceof DomainError) throw err;
+        // ADR 0442 決定4: GitHub を待つ間に session が終わっていれば(同じ session の別の呼び出しの回収も)回収し直さない
+        if (deps.slot.inTeardown || deps.slot.currentSessionId !== sessionId) throw new DomainError(SESSION_OVER_TOOL_ERROR);
+        reclaimUnfixable(deps, task, input.verb, err);
+      }
+    });
+  if (githubVerbs.includes("gh_issue_list")) {
+    server.registerTool(
+      "gh_issue_list",
+      {
+        description:
+          "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state and URL. " +
+          "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
+          nextDescription("gh_issue_list", "issues"),
+        inputSchema: {
+          search: z.string().optional(),
+          state: z.enum(["open", "closed", "all"]).optional(),
+          limit: z.number().int().min(1).max(1000).optional(),
+          next,
+        },
+      },
+      async (args) => githubRead({ verb: "gh_issue_list", args }),
+    );
+  }
+  if (githubVerbs.includes("gh_issue_view")) {
+    server.registerTool(
+      "gh_issue_view",
+      {
+        description:
+          "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, URL, author " +
+          "and body, and every comment with its id and author. " +
+          nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
+        inputSchema: { number: z.number().int().positive().optional(), next },
+      },
+      async (args) => githubRead({ verb: "gh_issue_view", args }),
+    );
+  }
+
   if (!withheld.includes("declare_premise_breach")) {
     server.registerTool(
       "declare_premise_breach",
@@ -1310,17 +1411,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
     );
   }
 
+  // ADR 0449 決定3: worker の書き込み(record_knowledge / define_memory_branch)が承認前に届く範囲を、木の語を使わずに書き手ごとに言う ——
+  // 分解元つきの根は分解元を親の欄で受けるが(ADR 0384 決定4)、範囲は自身の下だけなので「親」と言わない
+  const writerRoot = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.parent_id != null ? "parent" : "self";
+  const workerSight = `It ${unapprovedSight(writerRoot)}.`;
+
   if (subject === null && !withheld.includes("record_knowledge")) {
-    // ADR 0449 決定3: 承認前に視界に入る範囲を、木の語を使わずに書き手ごとに言う —— 分解元つきの根は分解元を親の欄で受けるが(ADR 0384
-    // 決定4)、範囲は自身の下だけなので「親」と言わない
-    const parented = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.parent_id != null;
     server.registerTool(
       "record_knowledge",
       {
         description:
           "Record a fact you established about this workspace so later sessions can read it " +
-          `instead of rediscovering it. It starts unapproved: it reaches ${parented ? "your parent task and the tasks under it" : "you and the tasks under you"} right away, ` +
-          "and every other task only after a human approves it. You cannot edit or " +
+          `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
           "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
@@ -1362,7 +1464,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
           : "Review only: turn your finding about an objected entry into memory — pass as material_id one of the objected entries your review was opened on (its material). The board derives the entry kind and addressee from the cause attributed to those objections, ") +
         "except for a missing_information cause, where you pass as (behavior or knowledge) and must not otherwise. " +
         "With as knowledge, pass based_on_decision (the event id log_decision returned for your reasoning), and not otherwise; it becomes the knowledge entry's source, an inference. " +
-        "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it. " +
+        `A knowledge entry ${unapprovedSight(writerRoot)}. ` +
         `A behavior is a candidate a human approves later. ${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
         "The board records the write on your review with the material it came from, and complete_rca lists it on the finding that holds that material. " +
         BOARD_WRITE_LANGUAGE_RULE,
@@ -1432,7 +1534,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         description:
           "Define a memory branch (a path prefix such as build/tests) for this workspace: one line declaring " +
           "what is filed under it — not a summary of what is there now, but a sentence that stays true as " +
-          "entries come and go. It is kept as-is (no approval step). " +
+          `entries come and go. ${workerSight} ` +
           "A path that holds whole-board entries at or under it cannot be defined for this workspace: file under the branch as it is, or define a sub-branch. " +
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: { prefix: requiredTextSchema, definition: requiredTextSchema },
@@ -1823,11 +1925,15 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
  *  判断の側の verb(define_memory / fold_memory / propose_memory_change)を持つか —— 説明文が持たない verb を指さないため。 */
 type MemoryWriteSide = { activity: "meta_review" | "worker_verb"; reach: string; judges: boolean };
 
-/** fold_memory の新しい後継が承認前に視界に入る範囲(ADR 0449 決定1): meta-review は親を持たないので誰にも、記憶の修理子は親の task の下に。 */
-const newSuccessorSight = (side: MemoryWriteSide) =>
-  side.activity === "meta_review"
-    ? "it starts unapproved and reaches no task until a human approves it"
-    : "it starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it";
+/** AI の書き込みが承認前に視界に入る範囲の文(ADR 0449 決定1・3、主語は呼び手が付ける)。`root` は部分木の根: 親を持たない meta-review は
+ *  無し(none)、親を持つ書き手は親の task(parent)、根は自分(self)。 */
+const unapprovedSight = (root: "none" | "parent" | "self") =>
+  root === "none"
+    ? "starts unapproved and reaches no task until a human approves it"
+    : `starts unapproved: it reaches ${root === "parent" ? "your parent task and the tasks under it" : "you and the tasks under you"} right away, and every other task only after a human approves it`;
+
+/** meta-review の側が新しく書く本文(fold_memory の後継、define_memory の定義)が承認前に視界に入る範囲: meta-review は誰にも、記憶の修理子は親の task の下に。 */
+const newTextSight = (side: MemoryWriteSide) => unapprovedSight(side.activity === "meta_review" ? "none" : "parent");
 const META_REVIEW_SIDE: MemoryWriteSide = { activity: "meta_review", reach: "", judges: true };
 const memoryScopeSchema = requiredTextSchema.nullable().describe("A registry workspace name, or null for the whole board.");
 
@@ -1911,12 +2017,14 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     {
       description:
         "Draft or revise a branch definition in the given scope: one line declaring what is filed under the path. " +
-        "A branch has one definition per scope; revise it with supersedes. supersedes lists definitions at this path only; a " +
+        `The definition ${newTextSight(side)}; the definitions it replaces — the one already at this path in this scope, and those in ` +
+        "supersedes — stay until then. supersedes lists definitions at this path only; a " +
         "definition at another path is refused. To rename a branch or merge two, use move_memory_branch, then revise the " +
         "definition in place. A definition in supersedes must " +
         "be in the same scope or, when this definition is whole-board, in any scope. " +
         "A workspace definition is refused at a path that holds whole-board entries at or under it, and a whole-board entry is refused at or under a path a workspace defines. " +
-        "To clear the way, write a whole-board definition at the workspace definition's path with supersedes, or rename the workspace branch with move_memory_branch. " +
+        "To clear the way, write a whole-board definition at the workspace definition's path with supersedes (an unapproved workspace definition cannot be replaced: invalidate it instead), " +
+        "or rename the workspace branch with move_memory_branch. " +
         BOARD_WRITE_LANGUAGE_RULE + side.reach,
       inputSchema: { scope, path: requiredTextSchema, definition: requiredTextSchema, supersedes: z.array(z.number().int()).min(1).optional() },
     },
@@ -1945,7 +2053,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       description:
         "Fold the entries in replaces into one successor. Give exactly one of: " +
         "scope, path, title, text and based_on_decision, to write a new Knowledge entry replacing Knowledge entries (based_on_decision " +
-        `is the event id log_decision returned for your reasoning; it becomes the source, an inference) — ${newSuccessorSight(side)}; the entries in replaces ` +
+        `is the event id log_decision returned for your reasoning; it becomes the source, an inference) — it ${newTextSight(side)}; the entries in replaces ` +
         "stay until a human approves it; or successor_id, an existing " +
         "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar — each entry in replaces is invalidated as superseded by it. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
         "is every agent or the same agent. An approved Behavior or Exemplar cannot be replaced here — propose a consolidate instead. " +
@@ -2095,7 +2203,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
 export function createMcpRouter(deps: McpDeps): Router {
   return createStatelessMcpRouter((req) => {
     const { task, probe } = req.query;
-    if (probe === undefined) return buildMcpServer(deps, typeof task === "string" ? task : null);
+    if (probe === undefined) return buildMcpServer(deps, typeof task === "string" ? task : null, req.body);
     // ADR 0331 決定8: probe の帰属は task の帰属と別の扉。開いている id だけを、どの要求でも通す(閉じた後は initialize も拒む)
     if (task !== undefined || typeof probe !== "string" || !deps.probeIds?.has(probe)) {
       return "call is not attributed to an open Worker MCP probe";

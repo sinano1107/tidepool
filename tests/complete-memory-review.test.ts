@@ -145,6 +145,17 @@ it("この session で新しい後継へ畳んだエントリは、後継の承�
   expect(completeMemoryReview(db, review, { judgments: [] }, "auditor", at, "worker").status).toBe("done");
 });
 
+it("この session の定義の改訂が承認を待って置き換える定義は、承認まで生きていても行為済みで、値なしで完了する(ADR 0449 決定7)", () => {
+  const db = openDb(":memory:");
+  register(db, "memory", true);
+  const old = defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const { review, injected } = injectedReview(db);
+  defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "notes", text: "What notes hold.", supersedes: [old], author: metaReview }, "worker", at, review.id);
+
+  expect(injected).toEqual([{ memory_entry: old }]);
+  expect(completeMemoryReview(db, review, { judgments: [] }, "auditor", at, "worker").status).toBe("done");
+});
+
 it("注入の後に他の worker が定義の無い path に Knowledge を書いても、注入した一覧どおりの完了は done になり、その枝の行は書かれない —— 項目の全体は注入の記録", () => {
   const { db, written, review, injected } = cycle();
   knowledge(db, "later");

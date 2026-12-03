@@ -253,7 +253,7 @@ it("RCA reviewer は自分の RCA が覆う異議群の判定から起草する 
   const y = logDecision(db, parent, "picked Y", "deckhand", at, "worker");
   startTriage(db, at);
   const a = raiseObjection(db, x, "A's direction", at);
-  commitTriage(db, at, [], new Map([[x, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(db, at, [], new Map([[x, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [a] }]]));
   startTriage(db, at);
   raiseObjection(db, x, "B's direction on X", at);
   raiseObjection(db, y, "B's direction on Y", at);

@@ -1365,7 +1365,7 @@ function App() {
     if (answered) summary.push(`${answered} answered`);
     if (objectedTasks) summary.push(`${objectedTasks} objected`);
     if (scratch.length) summary.push(`${scratch.length} scratchpad applied`);
-    let message;
+    let message = 'triage committed';
     let outcomeNote = '';
     if (result.outcome === 'closed_now') {
       message = 'triage committed — session closed';
@@ -1375,8 +1375,6 @@ function App() {
       const hhmm = `${String(closed.getHours()).padStart(2, '0')}:${String(closed.getMinutes()).padStart(2, '0')}`;
       message = 'triage committed — session already timed out';
       outcomeNote = ` · session closed at ${hhmm}; staged steering was already applied`;
-    } else {
-      message = 'triage committed — no session was open';
     }
     runWash('The tide is going out.', '🌊', () => {
       setTab('queue');

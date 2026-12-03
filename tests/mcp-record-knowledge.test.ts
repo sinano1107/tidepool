@@ -41,7 +41,7 @@ it("record_knowledge は attributed task の workspace をスコープ、worker 
   }
 });
 
-it("record_knowledge の説明は、書いたものがすぐ届く task を書き手ごとに言い(子は親の task とその下、根 —— 分解元つきの根も —— は自分とその下)、他の task には人間の承認後に届くと言い、木の語を使わない(ADR 0449 決定3)", async () => {
+it.each(["record_knowledge", "define_memory_branch"])("%s の説明は、書いたものがすぐ届く task を書き手ごとに言い(子は親の task とその下、根 —— 分解元つきの根も —— は自分とその下)、他の task には人間の承認後に届くと言い、木の語を使わない(ADR 0449 決定3)", async (verb) => {
   t = await bootTidepool();
   const root = await registerWork(t, "index the tide charts", "charts");
   const child = registerTask(t.db, { type: "work", title: "index one chart", purpose: "p", completion_criteria: "c", parent_id: root.id }, t.clock.now(), ...HUMAN_WEBUI);
@@ -55,7 +55,7 @@ it("record_knowledge の説明は、書いたものがすぐ届く task を書�
   const description = async (taskId: string) => {
     const client = await mcpClient(t.mcpBaseUrl, taskId);
     try {
-      return (await client.listTools()).tools.find((x) => x.name === "record_knowledge")!.description!;
+      return (await client.listTools()).tools.find((x) => x.name === verb)!.description!;
     } finally {
       await client.close();
     }

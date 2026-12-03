@@ -63,7 +63,7 @@ function board() {
   /** approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (scope: string | null, path: string) =>
     recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
-  const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `What ${path} holds.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task, decision, reader, behavior, knowledge, define };
 }
 
@@ -449,7 +449,7 @@ it("meta-review の枝の一覧も応答予算で切り、next を追うと木�
   expect(one).not.toHaveProperty("remaining");
   expect(getEvent(db, one.event_id)!.payload).toMatchObject({ returned_ids: [small] });
 
-  const ids = Array.from({ length: 60 }, (_, i) => defineMemoryBranch(db, declared, { scope: null, path: `tide/b${String(i).padStart(2, "0")}`, text: "y".repeat(1_000), author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id);
+  const ids = Array.from({ length: 60 }, (_, i) => defineMemoryBranch(db, declared, { scope: null, path: `tide/b${String(i).padStart(2, "0")}`, text: "y".repeat(1_000), author: HUMAN_AUTHOR }, "webui", at).entry_id);
   const responses = [pullMemoryBranches(db, reader, {}, at)];
   while (responses.at(-1)!.next) responses.push(pullMemoryBranches(db, reader, { next: responses.at(-1)!.next }, at));
 

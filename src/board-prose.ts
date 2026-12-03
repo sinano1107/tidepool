@@ -5,7 +5,7 @@ import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
-import { effectiveAuthority, roleOfTaskType } from "./role.js";
+import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {
   AUTHORITY_WILDCARD,
@@ -370,7 +370,7 @@ function guidanceByType(
   spawnedEventId: number,
 ): { source: "repair" | "reviewer" | "none" | "profile"; guidance: string; rosterAssignableTo: string[] | undefined } {
   // ADR 0450 決定5: 役は profile を置き換えず欄ごとに上限を掛け、guidance だけ役の文に差し替わる
-  const { guidance, assignable_to } = effectiveAuthority(profile, roleOfTaskType(task.type));
+  const { guidance, assignable_to } = effectiveAuthority(profile, roleOfTask(db, task));
   if (isRepairType(task.type)) return { source: "repair", guidance, rosterAssignableTo: undefined };
   if (task.type === "review" || task.type === "interview")
     return whyNoReturnDestination(db, task.id, spawnedEventId) === undefined
