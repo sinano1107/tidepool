@@ -9,7 +9,7 @@ import { settleQuestionAsObserved } from "./tasks.js";
  *  `prepareMerge` が門を通り、gh は返した関数が撃つ —— prepare が通れば、通った呼び出しとして決着させる(ADR 0402 決定3)。 */
 const GH_CALLS = new Set<string | symbol>([
   "readPullRequest", "prepareMerge", "getPullRequestState", "findPullRequestByHead", "getIssue", "getIssueWithState",
-  "listIssues", "searchIssues", "viewIssue", "addIssueComment", "repositoryIdAndParent", "forkPrCredentialSettings",
+  "listIssues", "searchIssues", "viewIssue", "addIssueComment", "createIssue", "repositoryIdAndParent", "forkPrCredentialSettings",
 ] satisfies Array<keyof GitHubClient>);
 
 /** 信号の書き込みが投げても gh の呼び出しの結末(merge 済みなど)は差し替えない —— log に留めて飲み込む。 */

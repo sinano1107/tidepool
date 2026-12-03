@@ -4502,7 +4502,7 @@ function taskCheckoutChanges(db: Db, place: TaskCheckoutPlace, taskId: string, {
  *  途中なのか」が id だけでは足りない。本文の起草はしない(盤面は LLM を焚かない)。
  *
  *  issue-backed タスクの stored title は `#N` プレースホルダのままである(本物は
- *  `TaskContentSource.expand()` が使用の瞬間に解決する)。ここは同期の機械処理なので
+ *  issue の展開(`expandIssue`)が使用の瞬間に解決する)。ここは同期の機械処理なので
  *  GitHub を叩かず、プレースホルダのときは素の形に落ちる。 */
 function wipSubject(task: Task): string {
   const bare = `WIP: task ${task.id}`;

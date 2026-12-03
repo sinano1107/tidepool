@@ -63,7 +63,8 @@ it("注入節は全階層の INDEX(枝の名前 + 定義、未定義は (undefin
       "",
       "Board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
         "An entry marked unapproved was written by an agent on related work and no human has approved it yet: weigh it as that agent's claim. " +
-        "A fact source is a commit or board event; an inference source is an agent's decision — weigh it. Each index " +
+        "An entry's source says who vouches for it: human (a human wrote it), record (an agent cited a board record or commit from outside " +
+        "its own work — checkable, but not verified), or inference (an agent's own reasoning, or records its own work wrote). Each index " +
         "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
         "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
         "rest. Relevant entries are pointers ranked by relevance, without their text: read the ones that bear on " +
@@ -77,7 +78,7 @@ it("注入節は全階層の INDEX(枝の名前 + 定義、未定義は (undefin
       "",
       "### Relevant entries",
       "",
-      `- #${chart} Chart source (path: tide, source: fact)`,
+      `- #${chart} Chart source (path: tide, source: human)`,
       `- #${drift} Drift cause (path: tide/drift, source: inference) — unapproved, written by task ${task.id}`,
     ].join("\n"),
   );
@@ -135,7 +136,7 @@ it("人間が書いたエントリは、原文にだけある語では関連 lea
   expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").entries).toEqual([]);
 });
 
-it("decision entry を出所に持つ Exemplar も、注釈の text で関連 leaf のポインタに並び、出所の種別は fact(ADR 0153)", () => {
+it("decision entry を出所に持つ Exemplar も、注釈の text で関連 leaf のポインタに並び、出所の種別は人間が書いたので human(ADR 0153 / ADR 0449 決定2)", () => {
   const { db, task } = board();
   const decision = logDecision(db, task, "reset the chart clock", "deckhand", at, "worker");
   const { entry_id } = recordExemplar(
@@ -153,7 +154,7 @@ it("decision entry を出所に持つ Exemplar も、注釈の text で関連 le
     at,
   );
 
-  expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").section).toContain(`- #${entry_id} Clock reset case (path: tide, source: fact)`);
+  expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").section).toContain(`- #${entry_id} Clock reset case (path: tide, source: human)`);
 });
 
 it("英語の自然文の task では、stopword しか共有しない leaf は関連 leaf に入らない(#606 の実測: 4枝 10 leaf → 2件)", () => {
@@ -485,7 +486,8 @@ it("読み手が pin の子のとき、出所の event の task がどの Interv
 
   expect(injection.entries.map((e) => e.id)).toEqual([production]);
   expect(injection).toMatchObject({ omitted: 0, index_max_depth: 1 });
-  expect(injection.section).not.toMatch(/answers|probes|cited|exemplar|behavior/);
+  // preamble の文(出所の種別の説明の cited)ではなく、INDEX と関連 leaf の行
+  expect(injection.section!.split("### Index")[1]).not.toMatch(/answers|probes|cited|exemplar|behavior/);
   // root の題は probe の語を持たないので、関連 leaf を同じ語で引くよう題を揃える
   for (const [reader, seen] of [
     [task, [production, fromSibling, exemplar, behavior]],
@@ -549,8 +551,8 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
   const injection = buildMemoryInjection(db, { ...probe, id: root.id }, declared("tidepool"), "deckhand");
 
   expect(injection.section).toContain(`### Index\n\n- lexer/ — Lexer notes.\n- parser/ — (undefined)\n- probes/ — How probes are set.${MARK}${UNAPPROVED}\n\n`);
-  expect(injection.section).toContain(`- #${production} parser production (path: lexer, source: fact)\n`);
+  expect(injection.section).toContain(`- #${production} parser production (path: lexer, source: human)\n`);
   expect(injection.section).toContain(`- #${cited} parser cited (path: parser, source: inference)${MARK}${UNAPPROVED}`);
-  expect(injection.section).toContain(`- #${rootNote} parser probe note (path: probes, source: fact)${MARK}${UNAPPROVED}`);
+  expect(injection.section).toContain(`- #${rootNote} parser probe note (path: probes, source: record)${MARK}${UNAPPROVED}`);
   for (const reader of [task, examinee]) expect(buildMemoryInjection(db, reader, declared("tidepool"), "deckhand").section).not.toContain("not shown to examinees");
 });

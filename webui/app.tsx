@@ -356,7 +356,7 @@ function mapData(
       // 行に現れるのは資源単位の停止 — workspace / agent の quarantine と
       // Provider / model の throttle(ADR 0068 決定4 / ADR 0098 決定6)と、塞ぐ根(理由つき、ADR 0413 決定3)。盤面全体の停止はスロット行が1回で言う
       skipped: t.status === 'skipped',
-      skipReason: t.blocking_root && BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind],
+      skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : t.awaiting_issue_version && 'issue version awaits approval',
       frontInserted: RECENT_FRONTS.has(t.id), flash: RECENT_FRONTS.has(t.id),
     }));
   const openChildren: Record<string, number> = {};
@@ -735,7 +735,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>
       {issueTexts.map((text) => (
         <div key={text.url ?? text.part} data-testid="issue-text">
-          <p style={{ ...meta, margin: '0 0 2px' }}>{text.url ?? text.part}{!text.delivered && ' · not delivered to the worker'}</p>
+          <p style={{ ...meta, margin: '0 0 2px' }}>{text.url ?? text.part}{text.awaiting_approval ? ' · awaiting approval' : !text.delivered && ' · not delivered to the worker'}</p>
           <div style={{ fontSize: 'var(--text-sm)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: text.delivered ? 'var(--text-secondary)' : 'var(--text-muted)' }}>{text.text}</div>
         </div>
       ))}
@@ -1519,7 +1519,7 @@ function App() {
       const t = await api('POST /api/tasks', { body: fields });
       runWash('Into the pool.', '🫧', () => {
         setTab('queue');
-        say('info', 'registered — appended to queue tail', t.id);
+        say('info', 'registered — appended to queue tail', t.notice ?? t.id);
       });
     } catch (err) {
       // a gate rejection (422, issue #49) renders inline in the register
@@ -1560,7 +1560,7 @@ function App() {
       say(
         'info',
         t.type === 'question' ? 'sent for approval' : 'child added — appended to queue tail',
-        t.warning ?? t.id,
+        [t.warning, t.notice].filter(Boolean).join(' · ') || t.id,
       );
       await refreshFull();
     } catch (err) {

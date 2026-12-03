@@ -10,8 +10,13 @@ export interface IssueTextVerdict {
   /** The comment's URL; null for the title and the body. */
   url: string | null;
   text: string;
+  /** The writer's login —— the last editor, the title's last renamer, the author of an unedited text; null for a gone account. */
+  by: string | null;
   trusted: boolean;
   writer: IssueWriter;
-  /** Whether the text reaches the worker. The title and the body still do whoever wrote them (the stop on an untrusted edit is #4087). */
+  /** Whether the text reaches the worker. The title and the body do whoever wrote them —— an untrusted edit stops the spawn instead
+   *  (ADR 0451 決定6: left out, the work would run empty). */
   delivered: boolean;
+  /** The title or body is an untrusted writer's version the human has not approved, so the spawn stops on a question (ADR 0451 決定6). */
+  awaiting_approval: boolean;
 }

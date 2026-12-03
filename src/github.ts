@@ -92,8 +92,8 @@ export interface IssueComment extends IssueAuthorship {
 export interface Issue extends IssueAuthorship {
   title: string;
   body: string;
-  /** The actor of the title's latest rename; absent when it was never renamed, null when that actor's account is gone. */
-  titleRenamedBy?: string | null;
+  /** The title's latest rename: its actor (null when that account is gone) and time; absent when it was never renamed. */
+  titleRenamed?: { by: string | null; at: string };
   comments: IssueComment[];
   /** Each distinct writer's repository role name at this read (ADR 0451 決定7), null for a login GitHub knows no user of. */
   roles: Record<string, string | null>;
@@ -112,6 +112,23 @@ export interface IssueSearch {
   search?: string;
   state?: "open" | "closed" | "all";
   limit?: number;
+}
+
+/** A new issue in `gh issue create`'s own flag names (ADR 0450 決定1). */
+export interface IssueDraft {
+  title: string;
+  body: string;
+  label: string[];
+}
+
+/** What GitHub gives back for a written issue or comment: its number or comment id, and its URL. */
+export interface CreatedIssue {
+  number: number;
+  url: string;
+}
+export interface PostedComment {
+  id: number;
+  url: string;
 }
 
 /** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
@@ -226,6 +243,23 @@ export class UnreadCommentIdError extends Error {
   }
 }
 
+/** The issue was created —— `gh issue create` exited 0 —— but the board could not read its URL, so it has no number or URL for it. */
+export class UnreadIssueUrlError extends Error {
+  constructor(output: string) {
+    super(`the issue was created but \`gh issue create\` printed no issue URL: ${output.trim().slice(0, 300) || "empty output"}`);
+    this.name = "UnreadIssueUrlError";
+  }
+}
+
+/** `gh issue create --label` named a label the repo does not have —— gh resolves label names before the create mutation (gh v2.105.0
+ *  `pkg/cmd/pr/shared/params.go`), so no issue was created. */
+export class UnknownLabelError extends Error {
+  constructor(readonly label: string) {
+    super(`the repository has no label "${label}"`);
+    this.name = "UnknownLabelError";
+  }
+}
+
 /** The board App's login as an issue read gives it (ADR 0451 決定2: its texts are judged by the board's record). */
 export const BOARD_APP_LOGIN = `${GITHUB_APP_SLUG}[bot]`;
 
@@ -315,8 +349,11 @@ export interface GitHubClient {
    *  #49's registration gate: a human-approved suggestion lands on the
    *  issue (GitHub stays the sole source of truth, ADR 0016), never on the
    *  board. Returns the posted comment's id, which the door records (ADR 0451 決定2); `UnreadCommentIdError` when it was posted
-   *  but its id could not be read. Posted only to the repo `ref` records, the key the door records it under. */
-  addIssueComment(ref: IssueReadRef, body: string): Promise<number>;
+   *  but its id could not be read. Posted only to the repo `ref` records, the key the door records it under. A number the repo does
+   *  not have throws `IssueGoneError` `not_found`. */
+  addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment>;
+  /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
+  createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Why the broker refused a token for `ref`, or `null` when it minted one
    *  (ADR 0093 決定8). `null` is GLOSSARY.md's "書ける" verdict: the token
    *  broker issued an installation token for that one
@@ -422,7 +459,7 @@ const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endC
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       title body state lastEditedAt author { __typename login } editor { __typename login }
-      timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } } } }
+      timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } createdAt } } }
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
         nodes { databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
@@ -437,7 +474,7 @@ interface GqlIssue extends GqlAuthorship {
   title: string;
   body: string;
   state: string;
-  timelineItems: { nodes: Array<{ actor: GqlActor }> };
+  timelineItems: { nodes: Array<{ actor: GqlActor; createdAt: string }> };
   comments: { nodes: Array<GqlAuthorship & { databaseId: number; url: string; body: string }> };
 }
 
@@ -523,14 +560,14 @@ export class GhCliClient implements GitHubClient {
 
   /** 宣言の repo への `-R` を取る `gh`(`gh pr`・`gh issue`)はここを通る。merge だけは `prepareMerge` が `prepareGh` を直に使い、撃つのを
    *  呼び手の同期区間まで遅らせる。 */
-  private async gh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef): Promise<string> {
-    return (await this.prepareGh(workspace, args, issue))();
+  private async gh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef, stdin?: string): Promise<string> {
+    return (await this.prepareGh(workspace, args, issue, stdin))();
   }
 
   /** 宣言の repo の token を温め(ADR 0378 決定1)、版を読み、`args` の後ろに残りの引数と `-R` を足して撃つ関数を返す。 */
-  private async prepareGh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef): Promise<(...rest: string[]) => Promise<string>> {
+  private async prepareGh(workspace: WorkspaceConfig, args: string[], issue?: IssueReadRef, stdin?: string): Promise<(...rest: string[]) => Promise<string>> {
     const repo = await this.warmDeclaredRepo(workspace, `gh ${args[0]} ${args[1]}`);
-    const fire = await this.prepareSpawn(repo, workspace, issue);
+    const fire = await this.prepareSpawn(repo, workspace, issue, stdin);
     return (...rest) => fire([...args, ...rest, "-R", repo]);
   }
 
@@ -548,16 +585,16 @@ export class GhCliClient implements GitHubClient {
 
   /** Every gh call goes through here and then `spawn`: ADR 0402 決定2's version gate sits in this one place, read first; it
    *  awaits, so it sits before the spawn's synchronous section. */
-  private async prepareSpawn(repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef): Promise<(args: string[]) => Promise<string>> {
+  private async prepareSpawn(repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, stdin?: string): Promise<(args: string[]) => Promise<string>> {
     await assertGhVersion(this.readGhVersion, this.ghVersion);
-    return (args) => this.spawn(args, repo, workspace, issue);
+    return (args) => this.spawn(args, repo, workspace, issue, stdin);
   }
 
   /** ADR 0330 決定1・4 / ADR 0399 決定3: recheck the destination in the same synchronous section as spawning `gh` — nothing
    *  here awaits before the spawn. `gh` を非同期の子として撃つ —— 待つ間も盤面の実行の糸は止まらない(決定1)。上限はこの1箇所で効く
    *  (決定4)。上限超過は untyped の一時的失敗で、どの呼び出しが何 ms で切れたかを人間が読める文で持つ(決定2)。それ以外の失敗は
    *  `stderr` を持ったまま投げ直す(not-found の判定が読む)。 */
-  private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef): Promise<string> {
+  private spawn(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef, stdin?: string): Promise<string> {
     const destination = workspace && workspaceNetworkDestination(workspace);
     // ADR 0430 決定2: the recorded repo is compared with the live destination first, so a re-registration before or during the
     // token's await is the issue's own refusal, not a changed destination
@@ -565,7 +602,13 @@ export class GhCliClient implements GitHubClient {
     if (refusal) throw refusal;
     if (workspace && destination?.key !== repo) throw new Error(`workspace ${workspace.name}'s GitHub destination changed while acquiring its token`);
     const cwd = workspace?.path;
-    return execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs }).then(
+    const running = execFileAsync("gh", args, { cwd, env: this.auth.env(repo), timeout: this.timeoutMs });
+    if (stdin !== undefined) {
+      // gh が読まずに終われば書き込みは EPIPE で落ちる —— 結末は gh の終了が言うので、ここでは飲み込む
+      running.child.stdin?.on("error", () => {});
+      running.child.stdin?.end(stdin);
+    }
+    return running.then(
       ({ stdout }) => stdout,
       (err: unknown) => {
         // `killed` は Node 自身が上限で殺したときだけ立つ —— 非ゼロ終了・maxBuffer 超過・外からの signal では立たない
@@ -749,7 +792,7 @@ export class GhCliClient implements GitHubClient {
         title: issue.title,
         body: issue.body,
         ...authorshipOf(issue),
-        ...(rename && { titleRenamedBy: loginOf(rename.actor) }),
+        ...(rename && { titleRenamed: { by: loginOf(rename.actor), at: rename.createdAt } }),
         comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
       },
     };
@@ -758,7 +801,7 @@ export class GhCliClient implements GitHubClient {
   /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
    *  so no reader ever classifies an issue with an empty set of writers. */
   private async withRoles(repo: string, issue: Omit<Issue, "roles">, ref: IssueReadRef): Promise<Issue> {
-    const logins = new Set([issue.author, issue.editor, issue.titleRenamedBy, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
+    const logins = new Set([issue.author, issue.editor, issue.titleRenamed?.by, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
     // the App's texts are judged by the board's record, never its permission (ADR 0451 決定2)
     logins.delete(BOARD_APP_LOGIN);
     logins.delete(null);
@@ -854,11 +897,35 @@ export class GhCliClient implements GitHubClient {
     return JSON.parse(output) as OpenIssue[];
   }
 
-  async addIssueComment(ref: IssueReadRef, body: string): Promise<number> {
-    const output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body", body], ref);
-    const id = /#issuecomment-(\d+)\s*$/.exec(output)?.[1];
-    if (id === undefined) throw new UnreadCommentIdError(output);
-    return Number(id);
+  async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
+    let output: string;
+    try {
+      output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body-file", "-"], ref, body);
+    } catch (err) {
+      // `gh issue comment` finds its issue with the same lookup as `gh issue view` (gh v2.105.0 pkg/cmd/issue/comment/comment.go) ——
+      // only the issue-level answer names a missing number; "Could not resolve to a Repository" is not the issue's
+      if (/could not resolve to an issue or pull request/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
+      throw err;
+    }
+    const match = /(\S+#issuecomment-(\d+))\s*$/.exec(output);
+    if (!match) throw new UnreadCommentIdError(output);
+    return { id: Number(match[2]), url: match[1]! };
+  }
+
+  async createIssue(ref: RepoRef, { title, body, label }: IssueDraft): Promise<CreatedIssue> {
+    let output: string;
+    try {
+      // `--label` is a pflag StringSlice read as one CSV line (pflag v1.1.0 string_slice.go): a quoted field arrives as one label
+      const labels = label.flatMap((name) => ["--label", `"${name.replaceAll('"', '""')}"`]);
+      output = await this.gh(ref.workspace, ["issue", "create", "--title", title, "--body-file", "-", ...labels], undefined, body);
+    } catch (err) {
+      const unknown = /could not add label: '(.*)' not found/.exec(stderrOf(err))?.[1];
+      if (unknown !== undefined) throw new UnknownLabelError(unknown);
+      throw err;
+    }
+    const match = /(\S+\/issues\/(\d+))\s*$/.exec(output);
+    if (!match) throw new UnreadIssueUrlError(output);
+    return { number: Number(match[2]), url: match[1]! };
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {

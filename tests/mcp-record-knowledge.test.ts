@@ -65,6 +65,8 @@ it.each(["record_knowledge", "define_memory_branch"])("%s の説明は、書い�
   expect(await description(child.id)).toContain(reach("your parent task and the tasks under it"));
   for (const id of [root.id, placed.id]) expect(await description(id)).toContain(reach("you and the tasks under you"));
   expect(await description(child.id)).not.toMatch(/approval step|subtree|tree|sibling|cousin/);
+  // 出所の種別は human / record / inference(ADR 0449 決定2)
+  expect(await description(child.id)).not.toMatch(/\bfact\b/);
 });
 
 it("record_knowledge の拒否は protocol error ではなく domain error の tool error で返る —— 出所の欠落も schema で弾かない", async () => {

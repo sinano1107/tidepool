@@ -884,7 +884,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "record_knowledge",
     {
-      description: `Record a Knowledge entry: a fact filed under path (a "/"-separated hierarchy such as build/tests). title and text are the ` +
+      description: `Record a Knowledge entry: what you know, filed under path (a "/"-separated hierarchy such as build/tests). title and text are the ` +
         `English canonical wording; original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`,
       inputSchema: humanKnowledgeSchema.shape,
     },
@@ -1361,7 +1361,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "mcp",
       );
       return result.ok
-        ? toolResult({ ...taskAck(result.task), ...(result.warning !== undefined && { warning: result.warning }) })
+        ? toolResult({ ...taskAck(result.task), ...(result.warning !== undefined && { warning: result.warning }), ...(result.notice !== undefined && { notice: result.notice }) })
         : toolError(JSON.stringify(result.failure));
     },
   );

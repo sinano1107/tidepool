@@ -474,18 +474,18 @@ it("scope null の読み手も盤面全体の Definition の read は本文を�
   expect(readMemory(db, declared, { ...reader, scope: null }, { ids: [boardWide] }, at).entries.map((e) => e.text)).toEqual(["Board-wide deploy conventions."]);
 });
 
-it("read は本文・path・出所の参照と、参照の型から導いた出所の種別(commit / event = fact、decision = inference)を返す", () => {
+it("read は本文・path・出所の参照と、書いた時点で決めた出所の種別(ADR 0449 決定2 —— 系譜の外の commit は record、自身の decision は inference)を返す", () => {
   const { db, task, reader } = board();
   // 出所を持つのは AI の書き込みだけ —— 読み手自身が書いた candidate は読み手に届く(ADR 0449 決定1)
   const written = (fields: { scope: string | null; title: string; text: string; source: { commit: string } | { event_id: number } }) =>
     recordKnowledge(db, declared, { ...fields, path: "build", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, task.id).entry_id;
-  const fact = written({ scope: "tidepool", title: "Build uses tsc", text: "The build runs tsc.", source: { commit: "0a46a46" } });
+  const record = written({ scope: "tidepool", title: "Build uses tsc", text: "The build runs tsc.", source: { commit: "0a46a46" } });
   const decision = logDecision(db, task, "chose tsc over esbuild", "deckhand", at, "worker");
   const inference = written({ scope: null, title: "esbuild was slower", text: "esbuild was judged slower here.", source: { event_id: decision } });
 
-  expect(readMemory(db, declared, reader, { ids: [inference, fact] }, at)).toMatchObject({
+  expect(readMemory(db, declared, reader, { ids: [inference, record] }, at)).toMatchObject({
     entries: [
-      { id: fact, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "fact", source: { kind: "commit", ref: "0a46a46" } },
+      { id: record, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "record", source: { kind: "commit", ref: "0a46a46" } },
       { id: inference, title: "esbuild was slower", path: "build", text: "esbuild was judged slower here.", source_kind: "inference", source: { kind: "decision", ref: decision } },
     ],
   });

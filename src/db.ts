@@ -276,6 +276,9 @@ function initializeDb(db: Db): void {
       -- system-internal only (ADR 0448 決定4): the stop an instruction approval question stands in for (JSON) —— the stopped
       -- task, the judged tip and the untrusted (path, blob) entries.
       question_instruction_stop TEXT,
+      -- system-internal only (ADR 0451 決定6): the issue version (JSON IssueVersion) an issue version approval question showed ——
+      -- "proceed with this version" approves exactly it.
+      question_issue_version TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number
@@ -285,6 +288,12 @@ function initializeDb(db: Db): void {
       -- ADR 0430 決定1: the repo the registration door read this task's issue from, as compared (ADR 0378 決定4),
       -- written once in the registration's transaction and never overwritten. NULL is no record —— the issue is never read (決定2).
       issue_repo          TEXT,
+      -- ADR 0451 決定6: the title and body versions a human approved (JSON IssueVersion, issue-trust.ts), written by registration and by
+      -- "proceed with this version". NULL is no marker —— counted as unapproved.
+      approved_issue_version TEXT,
+      -- ADR 0451 決定10: the title the PR takes —— the title a human approved at registration, then the title the worker received at
+      -- its last spawn. NULL for an ordinary task.
+      pr_title            TEXT,
       -- the task's execution request (ADR 0110 決定2, GLOSSARY.md「要求」): the
       -- required quality tier and the priority that orders that tier's candidates (ADR 0114),
       -- either null for "unstated". Null is the *absence* of a request, and
@@ -619,16 +628,24 @@ function initializeDb(db: Db): void {
     -- worker の GitHub の verb の1呼び出し1行(ADR 0450 決定3)。events の外に置く —— get_current_task の history は
     -- events から組むので、ここに書いた呼び出しが history の行と二重に出ない。session_id はその session の
     -- task_picked_up の event id(slot の主、ADR 0353 決定1)で、session の worker_spawned はその後ろの1件。
-    -- arguments は verb が受けた引数の JSON、detail は refused / failed の文(ok は NULL)。
+    -- arguments は verb が受けた引数の JSON、detail は refused / failed の文(ok は NULL)。書き込みが届いた行だけが、書いた先の
+    -- issue_repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の issue_number、コメントの comment_id、その url を持つ
+    -- —— 読み手は今の宣言から導き直さずに引く(ADR 0430 決定1 の形: 書いた時点の repo を記録し、引き直さない)。gh の出力が読めなかった
+    -- 書き込みは issue_repo(コメントなら issue_number も)だけを持つ。
     CREATE TABLE IF NOT EXISTS github_verb_calls (
-      id         INTEGER PRIMARY KEY,
-      task_id    TEXT NOT NULL REFERENCES tasks(id),
-      session_id INTEGER NOT NULL REFERENCES events(id),
-      verb       TEXT NOT NULL,
-      arguments  TEXT NOT NULL,
-      outcome    TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
-      detail     TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
-      created_at TEXT NOT NULL
+      id           INTEGER PRIMARY KEY,
+      task_id      TEXT NOT NULL REFERENCES tasks(id),
+      session_id   INTEGER NOT NULL REFERENCES events(id),
+      verb         TEXT NOT NULL,
+      arguments    TEXT NOT NULL,
+      outcome      TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
+      detail       TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
+      issue_repo   TEXT CHECK ((issue_repo IS NOT NULL) = (outcome = 'ok' AND verb IN ('gh_issue_create', 'gh_issue_comment'))),
+      issue_number INTEGER CHECK (issue_number IS NULL OR issue_repo IS NOT NULL),
+      comment_id   INTEGER CHECK (comment_id IS NULL OR verb = 'gh_issue_comment'),
+      url          TEXT CHECK (url IS NULL OR issue_repo IS NOT NULL),
+      created_at   TEXT NOT NULL,
+      CHECK (verb <> 'gh_issue_comment' OR issue_repo IS NULL OR issue_number IS NOT NULL)
     );
 
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から
@@ -808,8 +825,10 @@ function initializeDb(db: Db): void {
       addressee           TEXT,
       -- Exemplar の注釈 list(JSON、ADR 0153)。他の種別は NULL
       annotations         TEXT,
-      source_kind         TEXT NOT NULL CHECK (source_kind IN ('event', 'commit', 'decision')),
+      -- 出所の参照の型。source_kind は誰が保証しているかの3値で、書いた時点で決めて変えない(ADR 0449 決定2)
+      source_type         TEXT NOT NULL CHECK (source_type IN ('event', 'commit', 'decision')),
       source_ref          TEXT NOT NULL,
+      source_kind         TEXT NOT NULL CHECK (source_kind IN ('human', 'record', 'inference')),
       author_activity     TEXT NOT NULL CHECK (author_activity IN ('worker_verb', 'human', 'rca', 'meta_review', 'board')),
       author              TEXT NOT NULL,
       version             INTEGER,

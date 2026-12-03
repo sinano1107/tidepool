@@ -13,6 +13,21 @@ export interface IssueTrustFacts {
   workerVerbCommentIds: ReadonlySet<number>;
   /** Whether the reading worker can read the issue through a verb (ADR 0451 決定4). */
   issueVerbVisible: boolean;
+  /** The title and body versions a human approved for the task, null when none was recorded (counted as unapproved, ADR 0451 決定6). */
+  approvedVersion: IssueVersion | null;
+}
+
+/** ADR 0451 決定6: the title and body versions a human approved, told by the edit record —— never by the text, so an untrusted writer
+ *  restoring an approved text's exact string is a new version (#4087 —— the hole ADR 0454 closed for instruction files). */
+export interface IssueVersion {
+  /** The title's latest rename; null when it was never renamed. */
+  title: { by: string | null; at: string } | null;
+  /** The body's last editor and edit time; an unedited body's writer is its author, with a null time. */
+  body: { by: string | null; at: string | null };
+}
+
+export function issueVersionOf(issue: Issue): IssueVersion {
+  return { title: issue.titleRenamed ?? null, body: { by: writerOf(issue), at: issue.lastEditedAt } };
 }
 
 export interface IssueExpansion {
@@ -21,6 +36,8 @@ export interface IssueExpansion {
   omission: string | null;
   texts: IssueTextVerdict[];
 }
+
+const DELETED_ACCOUNT = "a deleted account";
 
 /** ADR 0451 決定2: write 以上 —— a custom role's name is none of these and is not trusted. */
 const WRITE_OR_ABOVE = new Set(["write", "maintain", "admin"]);
@@ -32,7 +49,7 @@ type UntrustedWriter = Exclude<IssueWriter, "human_door" | "worker_drafted_human
 const OMITTED_WRITER: Record<UntrustedWriter, string> = {
   worker_verb: "a worker through a GitHub verb",
   app_unrecorded: "App text not in the board's record",
-  deleted_account: "a deleted account",
+  deleted_account: DELETED_ACCOUNT,
   github_login: "a GitHub login without write access",
 };
 
@@ -42,12 +59,17 @@ const OMITTED_WRITER: Record<UntrustedWriter, string> = {
  *  The content is never stored, it is derived fresh at every use (issue #49, ADR 0016); completion_criteria is a fixed template
  *  deferring to the content above, since an issue has no such field. */
 export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueExpansion {
-  const titleWriter = issue.titleRenamedBy === undefined ? issue.author : issue.titleRenamedBy;
-  const title = verdictOf("title", null, issue.title, judgeLogin(titleWriter, issue), true);
-  const body = verdictOf("body", null, issue.body, judgeLogin(writerOf(issue), issue), true);
+  const version = issueVersionOf(issue);
+  const approved = facts.approvedVersion;
+  const titleWriter = version.title === null ? issue.author : version.title.by;
+  // ADR 0451 決定6: a trusted writer's version passes; an untrusted one only as the version approved (no marker approves nothing)
+  const title = verdictOf("title", null, issue.title, titleWriter, judgeLogin(titleWriter, issue), true, (judged) =>
+    !judged.trusted && (approved === null || !sameEdit(approved.title, version.title)));
+  const body = verdictOf("body", null, issue.body, version.body.by, judgeLogin(version.body.by, issue), true, (judged) =>
+    !judged.trusted && (approved === null || !sameEdit(approved.body, version.body)));
   const comments = issue.comments.map((comment) => {
     const judged = judgeComment(comment, issue, facts);
-    return verdictOf("comment", comment.url, comment.body, judged, judged.trusted);
+    return verdictOf("comment", comment.url, comment.body, writerOf(comment), judged, judged.trusted);
   });
   const delivered = comments.filter((comment) => comment.delivered).map((comment) => comment.text);
   const omitted = comments.filter((comment) => !comment.delivered);
@@ -66,8 +88,15 @@ export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueE
 
 type Judged = Pick<IssueTextVerdict, "trusted" | "writer">;
 
-function verdictOf(part: IssueTextVerdict["part"], url: string | null, text: string, judged: Judged, delivered: boolean): IssueTextVerdict {
-  return { part, url, text, ...judged, delivered };
+function verdictOf(
+  part: IssueTextVerdict["part"], url: string | null, text: string, by: string | null, judged: Judged, delivered: boolean,
+  awaiting: (judged: Judged) => boolean = () => false,
+): IssueTextVerdict {
+  return { part, url, text, by, ...judged, delivered, awaiting_approval: awaiting(judged) };
+}
+
+function sameEdit<T extends { by: string | null; at: string | null }>(a: T | null, b: T | null): boolean {
+  return a === null || b === null ? a === b : a.by === b.by && a.at === b.at;
 }
 
 /** ADR 0451 決定5: the last editor writes an edited text —— an edit whose editor is gone has no writer (null), never the author. */
@@ -98,6 +127,12 @@ function judgeLogin(login: string | null, issue: Issue): Judged {
 export function recordDoorComment(db: Db, ref: Pick<IssueReadRef, "issueRepo" | "number">, commentId: number, now: Date): void {
   db.prepare("INSERT OR IGNORE INTO door_issue_comments (issue_repo, issue_number, comment_id, at) VALUES (?, ?, ?, ?)")
     .run(ref.issueRepo, ref.number, commentId, now.toISOString());
+}
+
+/** Who wrote a title or body, as the board names it to a human —— "title (renamed by x)", "body (written by y)". */
+export function writerOfPart(issue: Issue, { part, by }: IssueTextVerdict): string {
+  const verb = part === "title" ? (issue.titleRenamed ? "renamed" : "written") : issue.lastEditedAt === null ? "written" : "edited";
+  return `${part} (${verb} by ${by ?? DELETED_ACCOUNT})`;
 }
 
 /** The texts a worker receives, in the issue's shape —— what the registration gate inspects (ADR 0451 決定1). */

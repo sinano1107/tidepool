@@ -120,7 +120,8 @@ it("capability・preference は agent 登録の task でも entry の worker 宛
 
   expect(capabilityResult.event_id).toBe(capabilityResult.memory_entry_id);
   expect(listMemoryEntries(db, {})).toEqual([
-    expect.objectContaining({ ...draft, id: capabilityResult.memory_entry_id, kind: "behavior", state: "candidate", scope: "charts", addressee: "deckhand", source: { kind: "event", ref: latest }, cause: "capability" }),
+    // 帰責 event は RCA の親の task のもの —— 書き手(RCA)の系譜の記録なので inference(ADR 0449 決定2)
+    expect.objectContaining({ ...draft, id: capabilityResult.memory_entry_id, kind: "behavior", state: "candidate", scope: "charts", addressee: "deckhand", source: { kind: "event", ref: latest }, source_kind: "inference", cause: "capability" }),
     expect.objectContaining({ id: preferenceResult.memory_entry_id, kind: "behavior", state: "candidate", addressee: "helmsman", cause: "preference" }),
   ]);
 });

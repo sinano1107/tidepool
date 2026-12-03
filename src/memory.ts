@@ -51,9 +51,12 @@ import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted
 export type InvalidationReason = "superseded" | "path_moved" | Extract<Cause, "capability" | "environment" | "requirement_change"> | "rejected";
 const INVALIDATION_REASONS = ["superseded", "path_moved", "capability", "environment", "requirement_change", "rejected"] as const satisfies readonly InvalidationReason[];
 
-/** 出所(spec #586 A)。種別は参照の型から導く: commit / event = 事実、decision
- *  (decision_logged の event id)= 推論。 */
+/** 出所(spec #586 A): 参照とその型(decision = decision_logged の event id)。誰が保証しているかは型でなく SourceKind が言う。 */
 type MemorySource = { kind: "event" | "decision"; ref: number } | { kind: "commit"; ref: string };
+
+/** 出所の種別(ADR 0449 決定2): 人間が書いた・人間名義の後継なら human、AI が書き手の系譜の外の実在する記録を引けば record、
+ *  書き手自身の decision か系譜が書いた記録なら inference。書いた時点で決めて保存し、承認でも移動でも変えない(sourceKind)。 */
+type SourceKind = "human" | "record" | "inference";
 
 /** エントリの欄のうち events に写すもの。同一性(id)と版は event 自身の id なので
  *  ここには持たない(移動の複製が継いだ版は memory_entry_created の payload の version が運ぶ)。 */
@@ -73,6 +76,8 @@ export interface MemoryEntryFields {
   /** definition と人間が書くエントリ(出所を添えない Behavior を含む)は null —— 出所は自身の作成 event(ADR 0083 追記4・追記5)で、
    *  id は event を書くまで決まらないので投影と再生が id から導く(sourceOf)。Exemplar は書き手を問わず事例の Episode(ADR 0153 決定1)。 */
   source: MemorySource | null;
+  /** 書いた時点の出所の種別(ADR 0449 決定2)。移動・復元の複製は本文と一緒に継ぐ。 */
+  source_kind: SourceKind;
   author: { activity: "worker_verb" | "human" | "rca" | "meta_review" | "board"; name: string };
   /** Exemplar のみ: 注釈の list(ADR 0153 決定1)。他の種別は持たない。 */
   annotations?: ExemplarAnnotation[];
@@ -172,6 +177,32 @@ interface EntryInput {
   original?: (NonNullable<MemoryEntryFields["original"]> & { declared?: boolean }) | null;
   source?: SourceInput;
   author: MemoryEntryFields["author"];
+  /** AI の書き手の task —— event の出所の種別をその系譜で決める(sourceKind)。書き込みの記録を自分で書かない書き手(修理子)も渡す。 */
+  writerTask?: string;
+}
+
+/** 出所の種別の3値の意味(ADR 0449 決定2)—— 注入の preamble と read_memory の説明が同じ文を言う。 */
+export const SOURCE_KIND_MEANINGS =
+  "human (a human wrote it), record (an agent cited a board record or commit from outside its own work — checkable, but not verified), " +
+  "or inference (an agent's own reasoning, or records its own work wrote)";
+
+/** 出所の種別を書いた時点で決める(ADR 0449 決定2)。出所の実在は resolveSource(と事例の引用の門)が先に確かめている。 */
+function sourceKind(db: Db, author: Actor, source: MemorySource | null, writerTask: string | undefined): SourceKind {
+  if (author.activity === "human") return "human";
+  // 出所の無い AI の Definition は書き手自身の宣言(自身の作成 event)、decision は書き手が引いた推論。meta-review の書き込みは LLM が
+  // 合成した本文(畳み・統合・定義の改訂)で、継いだ出所が記録でも inference(GLOSSARY.md Memory の項)
+  if (source === null || source.kind === "decision" || author.activity === "meta_review") return "inference";
+  // shortcut: commit は形だけを見て record —— 保護ブランチの祖先かで record / inference に分け、実在しない commit を拒むのは #4066
+  if (source.kind === "commit") return "record";
+  const event = getEvent(db, source.ref)!;
+  // 人間が書いた記録は、系譜の task の上でも系譜が書いたものではない(人間の答え —— #4062)
+  if (event.actor_id === HUMAN_ACTOR_ID) return "record";
+  // 店の作成 event は task を持たない —— 書いた task は書き込みの記録(ADR 0252 決定2)が持つ
+  const task = event.task_id ?? (event.kind === "memory_entry_created" ? bodyOrigins(db).writer(event.id) : undefined);
+  // 書き手の task か記録を書いた task が分からなければ inference(fail-closed —— 系譜の外と言える根拠が無い)
+  if (writerTask === undefined || task == null) return "inference";
+  const under = (root: string, id: string) => db.prepare(`${subtreeSql("?")} SELECT 1 FROM subtree WHERE id = ?`).get(root, id) !== undefined;
+  return under(writerTask, task) || under(task, writerTask) ? "inference" : "record";
 }
 
 function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
@@ -188,7 +219,7 @@ function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
   return { kind: event.kind === "decision_logged" ? "decision" : "event", ref: event.id };
 }
 
-/** 事例の Episode を指す出所(ADR 0153 決定1・3): decision_logged か worker_spawned の event で、decision でも種別は
+/** 事例の Episode を指す出所(ADR 0153 決定1・3): decision_logged か worker_spawned の event で、decision でも型は
  *  event(書き手の推論ではなく記録を指す)。人間の Behavior の出所と Exemplar の出所が通る。 */
 function citedEpisode(db: Db, eventId: number): MemorySource {
   if (!["decision_logged", "worker_spawned"].includes(getEvent(db, eventId)?.kind ?? "")) {
@@ -223,8 +254,8 @@ function insertEntry(db: Db, id: number, entry: MemoryEntryFields, carried?: num
   const source = sourceOf(entry, id);
   db.prepare(
     `INSERT INTO memory_entries (id, kind, state, scope, path, title, text, original_title, original_text, original_language,
-       addressee, annotations, source_kind, source_ref, author_activity, author, version, declared_repo, declared_commit)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       addressee, annotations, source_type, source_ref, source_kind, author_activity, author, version, declared_repo, declared_commit)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     entry.kind,
@@ -240,6 +271,7 @@ function insertEntry(db: Db, id: number, entry: MemoryEntryFields, carried?: num
     entry.annotations ? JSON.stringify(entry.annotations) : null,
     source.kind,
     String(source.ref),
+    entry.source_kind,
     entry.author.activity,
     entry.author.name,
     versionOf(entry.state, id, carried),
@@ -280,15 +312,15 @@ function placeEntry(
 }
 
 /** 新しい書き込みの口(ADR 0435 決定1): 書き込みの門を掛けて placeEntry へ —— 記録は渡された今の宣言から付く。`amends` は修正値つき承認の
- *  candidate で、その記録を継ぐ(candidate の記録は作成の時点のもの)。 */
+ *  candidate で、その記録と出所の種別を継ぐ(candidate の記録は作成の時点のもの)。 */
 function createEntry(
   db: Db,
   declarations: Declarations,
-  fields: Omit<MemoryEntryFields, "source" | RecordField> & { source?: SourceInput | MemorySource },
+  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string },
   origin: EventOrigin,
   at: Date,
   mark?: { question_id: string } | { supersedes: number[] },
-  amends?: Recorded,
+  amends?: Recorded & Pick<EntryRow, "source_kind">,
   writer?: string,
 ): number {
   const path = checkedPath(fields.path);
@@ -302,12 +334,14 @@ function createEntry(
   // 人間の Behavior は任意で、Exemplar は必ず出所の Episode を持つ(ADR 0153 決定1・3)
   const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar";
   const ownSource = fields.kind === "definition" || fields.author.activity === "human";
-  const { source, ...body } = fields;
+  const { source, writerTask, ...body } = fields;
   if (ownSource && !mayCiteSource && source !== undefined) throw new DomainError("a definition or a human-written knowledge entry has no source: it is the writer's own declaration");
   return db.transaction(() => {
     // 解決済みの出所(事例の引用・編集が継ぐ旧の出所)はそのまま
     const resolved = source !== undefined && "kind" in source ? source : ownSource && source === undefined ? null : resolveSource(db, source);
-    const entry = { ...body, path, title: normalizeText(fields.title), text: normalizeText(fields.text), source: resolved };
+    // ADR 0449 決定2: 人間の承認は文言への承認で保証ではない —— 修正値つき承認の人間名義のエントリも candidate の種別を継ぐ
+    const source_kind = amends?.source_kind ?? sourceKind(db, body.author, resolved, writerTask);
+    const entry = { ...body, path, title: normalizeText(fields.title), text: normalizeText(fields.text), source: resolved, source_kind };
     return placeEntry(db, declarations, entry, amends, { actorId: entry.author.name, origin, at, marks: { ...mark } }, writer);
   })();
 }
@@ -542,7 +576,7 @@ export function recordKnowledge(
         createEntry(
           db,
           declarations,
-          { ...fields, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          { ...fields, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
           origin,
           at,
           pending ? { supersedes } : undefined,
@@ -1190,7 +1224,8 @@ export function repairReplace(
   return repairWrite(db, repairer, at, () => {
     const row = requireTouched(db, repairer, input.entry_id);
     const { title, text, source } = input;
-    const fields = { scope: row.scope, path: row.path, text, supersedes: [row.id], author: repairActor(repairer) };
+    // 書き込みの記録は repairWrite が書くので writer は渡さず、出所の種別の系譜だけ渡す(ADR 0449 決定2)
+    const fields = { scope: row.scope, path: row.path, text, supersedes: [row.id], author: repairActor(repairer), writerTask: repairer.taskId };
     if (row.kind === "knowledge") {
       if (title === undefined) throw new DomainError("replacing a knowledge entry needs a title");
       // ADR 0449 決定7: 人間が異議を打った文は承認まで残さない —— 旧はその場で無効化し、後継は修理子の親(異議された task)の部分木の視界に入る candidate
@@ -1888,8 +1923,9 @@ interface EntryRow {
   original_language: string | null;
   addressee: string | null;
   annotations: string | null;
-  source_kind: MemorySource["kind"];
+  source_type: MemorySource["kind"];
   source_ref: string;
+  source_kind: SourceKind;
   author_activity: MemoryEntryFields["author"]["activity"];
   author: string;
   version: number | null;
@@ -1911,9 +1947,10 @@ function rowToEntry(row: EntryRow): MemoryEntry {
     original: row.original_text === null ? null : { title: row.original_title!, text: row.original_text, language: row.original_language! },
     addressee: row.addressee,
     source:
-      row.source_kind === "commit"
+      row.source_type === "commit"
         ? { kind: "commit", ref: row.source_ref }
-        : { kind: row.source_kind, ref: Number(row.source_ref) },
+        : { kind: row.source_type, ref: Number(row.source_ref) },
+    source_kind: row.source_kind,
     author: { activity: row.author_activity, name: row.author },
     ...(row.annotations === null ? {} : { annotations: JSON.parse(row.annotations) as ExemplarAnnotation[] }),
     version: row.version,
@@ -1990,7 +2027,7 @@ export function listMemoryEntries(
     db
       .prepare(
         `SELECT m.*, json_extract(e.payload, '$.cause') AS cause FROM memory_entries m
-         LEFT JOIN events e ON m.source_kind = 'event' AND e.id = CAST(m.source_ref AS INTEGER) AND e.kind IN ('objection_attributed', 'stop_attributed')
+         LEFT JOIN events e ON m.source_type = 'event' AND e.id = CAST(m.source_ref AS INTEGER) AND e.kind IN ('objection_attributed', 'stop_attributed')
         ORDER BY m.id`,
       )
       .all() as Array<EntryRow & { cause: Cause | null }>
@@ -2314,7 +2351,7 @@ function examineeHidden(db: Db): Set<number> {
        UNION
        SELECT m.id FROM memory_entries m JOIN events s ON s.id = CAST(m.source_ref AS INTEGER)
          JOIN events o ON o.id = IIF(s.kind = 'objection_attributed', json_extract(s.payload, '$.entry_id'), s.id)
-        WHERE m.source_kind != 'commit' AND o.task_id IN (${INTERVIEW_TREE_SQL})`,
+        WHERE m.source_type != 'commit' AND o.task_id IN (${INTERVIEW_TREE_SQL})`,
     )
     .all() as Array<{ id: number }>;
   if (rows.length === 0) return new Set();
@@ -2661,9 +2698,6 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
   });
 }
 
-/** 出所の種別(ADR 0083 追記3): commit / event の参照は事実、decision の参照は推論。 */
-const SOURCE_KIND = { commit: "fact", event: "fact", decision: "inference" } as const;
-
 /** case 描画(ADR 0153 決定3): 出所の decision なら本文・steering(event 順。帰責が出所ならその帰責の異議だけ、
  *  decision を直接指すなら entry への全異議)・
  *  Episode の handoff と result、出所の session なら decision 列・handoff・result(停止の帰責が出所なら止められた session のそれに停止の行)。transcript は含まない。 */
@@ -2759,7 +2793,7 @@ export function readMemory(
       path: string;
       text: string;
       source: MemorySource;
-      source_kind: "fact" | "inference";
+      source_kind: SourceKind;
       case: MemoryCase | null;
       annotations?: Array<Omit<ExemplarAnnotation, "original">>;
       /** 届いた candidate だけ(ADR 0449 決定3)。 */
@@ -2804,7 +2838,7 @@ export function readMemory(
           path,
           text,
           source,
-          source_kind: SOURCE_KIND[source.kind],
+          source_kind: row.source_kind,
           case: kind === "behavior" || kind === "exemplar" ? renderCase(db, source) : null,
           // 原文は人間の面のもの —— worker には英語の正文だけ(ADR 0015)
           annotations: annotations?.map(withoutOriginal),
@@ -2866,7 +2900,7 @@ export const TOKENIZER = { id: "gpt-tokenizer/o200k_base", version: (createRequi
 const INJECTION_PREAMBLE =
   "Board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
   "An entry marked unapproved was written by an agent on related work and no human has approved it yet: weigh it as that agent's claim. " +
-  "A fact source is a commit or board event; an inference source is an agent's decision — weigh it. Each index " +
+  `An entry's source says who vouches for it: ${SOURCE_KIND_MEANINGS}. Each index ` +
   "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
   "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
   "rest. Relevant entries are pointers ranked by relevance, without their text: read the ones that bear on " +
@@ -3009,7 +3043,7 @@ export function memoryIndex(
               "",
               "### Relevant entries",
               "",
-              ...shown.map((row) => `- #${row.id} ${row.title} (path: ${row.path}, source: ${SOURCE_KIND[row.source_kind]})${markText(row)}`),
+              ...shown.map((row) => `- #${row.id} ${row.title} (path: ${row.path}, source: ${row.source_kind})${markText(row)}`),
             ]),
         ...(omissionNote === "" ? [] : ["", omissionNote]),
       ].join("\n");

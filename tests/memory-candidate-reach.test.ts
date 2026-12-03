@@ -99,8 +99,8 @@ it("視界にある candidate は注入の行と read_memory の結果に「unap
     "An entry marked unapproved was written by an agent on related work and no human has approved it yet: weigh it as that agent's claim.",
   );
   expect(section.split("\n").filter((line) => line.startsWith("- #"))).toEqual([
-    `- #${id} Tide gauge quirk (path: tides, source: fact) — unapproved, written by task ${writer.id}`,
-    `- #${human} Tide gauge model (path: tides, source: fact)`,
+    `- #${id} Tide gauge quirk (path: tides, source: record) — unapproved, written by task ${writer.id}`,
+    `- #${human} Tide gauge model (path: tides, source: human)`,
   ]);
   expect(read.entries.map((e) => [e.id, e.approval])).toEqual([
     [id, `unapproved, written by task ${writer.id}`],

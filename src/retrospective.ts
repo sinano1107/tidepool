@@ -829,7 +829,7 @@ type RefireTarget = { task_id: string } & (
 );
 function refireTargets(db: Db): RefireTarget[] {
   const drafted = new Set(
-    (db.prepare("SELECT CAST(source_ref AS INTEGER) AS id FROM memory_entries WHERE source_kind = 'event'").all() as { id: number }[]).map((r) => r.id),
+    (db.prepare("SELECT CAST(source_ref AS INTEGER) AS id FROM memory_entries WHERE source_type = 'event'").all() as { id: number }[]).map((r) => r.id),
   );
   return attributionStates(db).flatMap((state): RefireTarget[] => {
     if ("awaiting" in state) {
@@ -1232,6 +1232,7 @@ export function proposeFromMaterial(
     scope,
     source: { event_id: based_on_decision === undefined ? attribution!.id : requireDecision(db, based_on_decision, reviewId) },
     author: { activity: "rca" as const, name: author },
+    writerTask: reviewId,
   };
   return db.transaction(() => {
     const written =

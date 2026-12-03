@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { GhCliClient, IssueGoneError, IssueRepoMismatchError, UnreadCommentIdError } from "../src/github.js";
+import { GhCliClient, IssueGoneError, IssueRepoMismatchError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
 import { stampTaskRecord, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
@@ -453,7 +453,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
     [
       gqlPage([gqlComment(101, "追加情報です", user("owner")), gqlComment(102, "扉から", bot("tidepool-board"))], {
         editor: user("maintainer"), lastEditedAt: "2026-12-01T00:00:00Z",
-        timelineItems: { nodes: [{ actor: user("renamer") }] },
+        timelineItems: { nodes: [{ actor: user("renamer"), createdAt: "2026-12-01T09:30:00Z" }] },
       }),
       gqlPage([gqlComment(201, "2ページ目の補足", user("stranger"), user("maintainer"), "2026-12-02T00:00:00Z"), gqlComment(202, "消えた人", null)]),
     ],
@@ -466,7 +466,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
     author: "owner",
     editor: "maintainer",
     lastEditedAt: "2026-12-01T00:00:00Z",
-    titleRenamedBy: "renamer",
+    titleRenamed: { by: "renamer", at: "2026-12-01T09:30:00Z" },
     comments: [
       { id: 101, url: "https://github.com/acme/widget/issues/49#issuecomment-101", body: "追加情報です", author: "owner", editor: null, lastEditedAt: null },
       { id: 102, url: "https://github.com/acme/widget/issues/49#issuecomment-102", body: "扉から", author: "tidepool-board[bot]", editor: null, lastEditedAt: null },
@@ -478,6 +478,8 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
   const log = await readFile(logPath, "utf8");
   // コメントは first:100 で切らない —— gh が $endCursor で全ページを撃ち、slurp で1つの配列に畳む
   expect(log).toMatch(/^api graphql --paginate --slurp -f query=.*comments\(first: 100, after: \$endCursor\).* -f owner=acme -f name=widget -F number=49\n/s);
+  // 承認した版の印のタイトルは最後の改題(#4087): 時系列の末尾の1件と、その時刻
+  expect(log).toMatch(/timelineItems\(itemTypes: \[RENAMED_TITLE_EVENT\], last: 1\) \{ nodes \{ \.\.\. on RenamedTitleEvent \{ actor \{ __typename login \} createdAt \} \} \}/);
   const calls = log.split("\n");
   expect(calls.filter((call) => call.includes("/permission")).sort()).toEqual(
     ["maintainer", "owner", "renamer", "stranger"].map((login) => `api repos/acme/widget/collaborators/${login}/permission --jq .role_name`),
@@ -487,7 +489,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
 it("改題されていない issue のタイトルには改題の actor が無い", async () => {
   await fakeGhIssueRead([gqlPage([])], { owner: "admin" });
 
-  expect(await readIssue()).not.toHaveProperty("titleRenamedBy");
+  expect(await readIssue()).not.toHaveProperty("titleRenamed");
 });
 
 // ADR 0451 決定7: GitHub が user を知らない login(読みの間に消えた account)は書き手にならないだけで、読みの失敗ではない
@@ -761,33 +763,86 @@ it("getPullRequestState reads state, merge author, head and base in one GitHub c
 });
 
 // ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)
-it("addIssueComment は gh issue comment --body を呼び、刷られた URL の comment id を返す(issue #49 設計点4: 承認済みサジェストの追記)", async () => {
+/** 書き込みの `gh` の代役: 引数を1つ1行で log に書き(区切りは `--`)、stdin を `<log>.stdin` に写し、`stdout` を返すか、`stderr` を書いて
+ *  exit 1 する。 */
+async function fakeGhWrite(answer: { stdout: string } | { stderr: string }): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${logPath}"\necho https://github.com/acme/widget/issues/49#issuecomment-7253050336\n`);
-  chmodSync(join(dir, "gh"), 0o755);
-  originalPath = process.env.PATH;
+  const reply = "stdout" in answer ? `echo '${answer.stdout}'` : `echo "${answer.stderr}" >&2; exit 1`;
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" -- >> "${logPath}"\ncat > "${logPath}.stdin"\n${reply}\n`, { mode: 0o755 });
+  originalPath ??= process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
+  return logPath;
+}
 
-  const id = await ghClient(await makeAuth()).addIssueComment(
-    { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" },
-    "## Completion criteria\n- the login form submits cleanly",
-  );
+const loggedArgs = async (logPath: string) => (await readFile(logPath, "utf8")).split("--\n").filter(Boolean).map((call) => call.trimEnd().split("\n"));
+const loggedStdin = (logPath: string) => readFile(`${logPath}.stdin`, "utf8");
 
-  expect(id).toBe(7253050336);
-  const invocations = await readFile(logPath, "utf8");
-  expect(invocations).toContain("issue comment 49 --body");
-  expect(invocations).toContain("the login form submits cleanly");
+// ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)。
+// 本文は stdin で渡す —— Linux は argv の1つの文字列を 128 KiB で切り、GitHub の上限の内の日本語の本文でも E2BIG になりうる
+it("addIssueComment は本文を stdin で gh issue comment --body-file - に渡し、刷られた URL を comment id と一緒に返す(issue #49 設計点4: 承認済みサジェストの追記)", async () => {
+  const logPath = await fakeGhWrite({ stdout: "https://github.com/acme/widget/issues/49#issuecomment-7253050336" });
+  const body = "## Completion criteria\n- the login form submits cleanly";
+
+  const posted = await ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, body);
+
+  expect(posted).toEqual({ id: 7253050336, url: "https://github.com/acme/widget/issues/49#issuecomment-7253050336" });
+  expect(await loggedArgs(logPath)).toEqual([["issue", "comment", "49", "--body-file", "-", "-R", "acme/widget"]]);
+  expect(await loggedStdin(logPath)).toBe(body);
 });
 
 it("addIssueComment は gh が comment id を刷らなければ、投稿の失敗でなく id を読めなかった失敗で投げる", async () => {
-  const dir = await tempDir("tidepool-fakebin-");
-  writeFileSync(join(dir, "gh"), "#!/bin/sh\necho done\n", { mode: 0o755 });
-  originalPath = process.env.PATH;
-  process.env.PATH = `${dir}:${originalPath}`;
+  await fakeGhWrite({ stdout: "done" });
 
   await expect(ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "body"))
     .rejects.toBeInstanceOf(UnreadCommentIdError);
+});
+
+// gh v2.105.0 の pkg/cmd/issue/comment/comment.go(読んだ): コメントの先は `gh issue view` と同じ FindIssueOrPR で引く。repo を解けない失敗は
+// issue が無いのではない —— 型を付けない
+it.each([
+  ["無い番号", "GraphQL: Could not resolve to an issue or pull request with the number of 49. (repository.issueOrPullRequest)", true],
+  ["解けない repo", "GraphQL: Could not resolve to a Repository with the name 'acme/widget'. (repository)", false],
+])("addIssueComment は%sの失敗を、issue の not_found に数えるかで分ける", async (_, stderr, notFound) => {
+  await fakeGhWrite({ stderr });
+  const err = await ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "body").catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err instanceof IssueGoneError && err.reason === "not_found").toBe(notFound);
+});
+
+// ADR 0450 決定1: 起票は gh issue create の flag をそのまま渡す —— REST の POST は知らないラベルを黙って作るので使わない。
+// `--label` は pflag v1.1.0 の StringSlice で、値を encoding/csv の1行として読む —— 各ラベルを CSV の引用で包めば `,` や `"` を含む名前も
+// 1つのラベルのまま届く(Go の encoding/csv で `"a,b"` → a,b、`"say ""hi"""` → say "hi" を実測)
+it("createIssue は本文を stdin で、題とラベルを gh issue create の flag で宣言の repo に渡し、ラベルは CSV の引用で1つずつ包み、刷られた URL から番号と URL を返す", async () => {
+  const logPath = await fakeGhWrite({ stdout: "https://github.com/acme/widget/issues/123" });
+
+  const created = await ghClient(await makeAuth()).createIssue(
+    { workspace: await githubCheckout() },
+    { title: "parser bug", body: "cc @octocat\n\nsteps", label: ["bug", "help wanted", "area,parser", 'say "hi"'] },
+  );
+
+  expect(created).toEqual({ number: 123, url: "https://github.com/acme/widget/issues/123" });
+  expect(await loggedArgs(logPath)).toEqual([
+    ["issue", "create", "--title", "parser bug", "--body-file", "-", "--label", '"bug"', "--label", '"help wanted"', "--label", '"area,parser"', "--label", '"say ""hi"""', "-R", "acme/widget"],
+  ]);
+  expect(await loggedStdin(logPath)).toBe("cc @octocat\n\nsteps");
+});
+
+// gh v2.105.0 の pkg/cmd/pr/shared/params.go と api/queries_repo.go(読んだ、実測ではない): ラベルの名前を id に解くのは作成の mutation の前
+it("createIssue は知らないラベルを gh の失敗の文から名指した型の失敗で投げ、作った後で URL が読めなければ読めなかった型で投げ、それ以外の失敗は型を付けない", async () => {
+  await fakeGhWrite({ stderr: "could not add label: 'nope' not found" });
+  const err = await ghClient(await makeAuth()).createIssue({ workspace: await githubCheckout() }, { title: "t", body: "b", label: ["nope"] }).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(UnknownLabelError);
+  expect((err as UnknownLabelError).label).toBe("nope");
+
+  await fakeGhWrite({ stdout: "done" });
+  await expect(ghClient(await makeAuth()).createIssue({ workspace: await githubCheckout() }, { title: "t", body: "b", label: [] })).rejects.toBeInstanceOf(UnreadIssueUrlError);
+
+  await fakeGhWrite({ stderr: "error connecting to api.github.com" });
+  const down = await ghClient(await makeAuth()).createIssue({ workspace: await githubCheckout() }, { title: "t", body: "b", label: [] }).catch((e: unknown) => e);
+  expect(down).toBeInstanceOf(Error);
+  expect(down).not.toBeInstanceOf(UnknownLabelError);
+  expect(down).not.toBeInstanceOf(UnreadIssueUrlError);
 });
 
 it("tokenRefusal は仲介が token を出せれば null、断られたら status と error code を持つ理由を返す(ADR 0093 決定8)", async () => {
@@ -957,6 +1012,7 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49, issueRepo: "acme/widget" })],
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49, issueRepo: "acme/widget" }, "body")],
+  ["createIssue", (c, workspace) => c.createIssue({ workspace }, { title: "t", body: "b", label: [] })],
   ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];

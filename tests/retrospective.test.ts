@@ -625,6 +625,8 @@ it.each([
         text: "Always keep the fixtures.",
         addressee: expected(t),
         source: { kind: "event", ref: attributionEvent.id },
+        // Board call は task を持たない書き手 —— 系譜の外と言えないので inference(fail-closed)
+        source_kind: "inference",
         author: { activity: "board", name: "tidepool" },
       }),
     ]);

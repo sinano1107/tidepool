@@ -87,6 +87,26 @@ it("PR body は handoff の直後・`Closes #N` の直前に盤面の定型フ�
   expect(stored.handoff_doc).not.toContain("opened by the tidepool board");
 });
 
+// spec #4077 user story 14: 盤面が書く文は一通りに帰属させる —— 着地の PR 本文も、定型フッタの後・`Closes #N` の前に、着地する根の
+// assignee(icon と名前)と task を名指す段落を持つ
+it("PR body は盤面の定型フッタの後、`Closes #N` の前に、着地する根の assignee の icon と名前と task id を名指す帰属の段落を持つ", async () => {
+  const { workspace: ws } = await makeLandingWorkspace("sandbox");
+  t = await bootTidepool({ workspace: ws, registryCandidates: { assignees: ["fake-worker"], builtIns: [], workspaces: [ws.name], icons: { "fake-worker": "🦀" } } });
+  const task = registerTask(t.db, { type: "work", workspace: ws.name, github_issue_number: 49, issue_repo: issueRepoOf(ws) }, t.clock.now(), ...HUMAN_WEBUI);
+  t.github.scriptIssue(49, { title: "ログイン画面のバグ", body: "再現手順: ...", comments: [] });
+  await t.clock.advance(HOUR);
+  commitWork(checkoutOf(t.db, task.id), "issue-fix.txt", "finished\n");
+
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  const result = await client.callTool({ name: "complete_task", arguments: completion });
+  expect(result.isError ?? false, JSON.stringify(result.content)).toBe(false);
+  await client.close();
+  await completeIntegrationReviews(t, task.id);
+
+  const body = t.github.requests[0]?.body ?? "";
+  expect(body.endsWith(`after the task completed. The handoff doc above was written by the worker before PR promotion, so it does not reflect landing state (push / PR / merge).\n\n🦀 fake-worker · task ${task.id} · tidepool\n\nCloses #49`)).toBe(true);
+});
+
 it("通常タスク(github_issue_number なし)の complete_task 成立後、PR body に Closes 行は付与されない", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });

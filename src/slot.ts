@@ -3,8 +3,10 @@ import type { TeardownAction, TeardownRest } from "./teardown.js";
 
 /** 子自身の pickup で凍結した親の文面(ADR 0321)。 */
 export type ParentBriefing = Partial<TaskContent> & {
-  /** `unreadable`: the board did not read it (ADR 0430 決定3) —— `repo` is the repo recorded at registration, null when none was. */
-  issue?: { number: number; state: "open" | "closed" | "not_found" } | { number: number; state: "unreadable"; repo: string | null };
+  /** `unreadable`: the board did not read it (ADR 0430 決定3) —— `repo` is the repo recorded at registration, null when none was.
+   *  `unapproved`: a settled parent's title or body is a version no trusted writer wrote and no human approved, so its text is withheld
+   *  (ADR 0451 決定1・10). */
+  issue?: { number: number; state: "open" | "closed" | "not_found" | "unapproved" } | { number: number; state: "unreadable"; repo: string | null };
   briefing_as_spawned?: Array<{ text: string | null; for: number[] }>;
   briefing_note?: string;
 };

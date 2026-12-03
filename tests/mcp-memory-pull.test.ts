@@ -67,7 +67,7 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
           path: "build/tests",
           text: "npm test fails on Node 24.",
           source: { kind: "commit", ref: "0a46a46" },
-          source_kind: "fact",
+          source_kind: "record",
           case: null,
           // 読み手自身が書いた candidate(ADR 0449 決定3)
           approval: `unapproved, written by task ${task.id}`,
@@ -77,6 +77,10 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
       event_id: expect.any(Number),
     });
     expect((await call("read_memory", { ids: [behavior] })).entries[0].case).toHaveProperty("decision", "kept tests on Node 22");
+    // 出所の種別の3値を説明が言う(ADR 0449 決定2)
+    const readDescription = (await client.listTools()).tools.find((x) => x.name === "read_memory")!.description!;
+    expect(readDescription).toContain("source_kind says who vouches for it: human");
+    expect(readDescription).not.toMatch(/\bfact\b/);
     const copy = moveMemory(t.db, t.declarations, { entry_id: id, scope: "charts", path: "build/node", mover: { activity: "human", name: "human" } }, "webui", t.clock.now()).entry_id;
     invalidateMemoryEntry(t.db, { entry_id: behavior, reason: "capability" }, "human", "webui", t.clock.now());
     expect(await call("read_memory", { ids: [id, behavior] })).toMatchObject({
