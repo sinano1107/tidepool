@@ -178,24 +178,31 @@ interface EntryInput {
   source?: SourceInput;
   author: MemoryEntryFields["author"];
   /** AI の書き手の task —— event の出所の種別をその系譜で決める(sourceKind)。書き込みの記録を自分で書かない書き手(修理子)も渡す。 */
-  lineage?: string;
+  writerTask?: string;
 }
 
+/** 出所の種別の3値の意味(ADR 0449 決定2)—— 注入の preamble と read_memory の説明が同じ文を言う。 */
+export const SOURCE_KIND_MEANINGS =
+  "human (a human wrote it), record (an agent cited a board record or commit from outside its own work — checkable, but not verified), " +
+  "or inference (an agent's own reasoning, or records its own work wrote)";
+
 /** 出所の種別を書いた時点で決める(ADR 0449 決定2)。出所の実在は resolveSource(と事例の引用の門)が先に確かめている。 */
-function sourceKind(db: Db, author: Actor, source: MemorySource | null, lineage: string | undefined): SourceKind {
+function sourceKind(db: Db, author: Actor, source: MemorySource | null, writerTask: string | undefined): SourceKind {
   if (author.activity === "human") return "human";
-  // 出所の無い AI の Definition は書き手自身の宣言(自身の作成 event)。decision は書き手が引いた推論
-  if (source === null || source.kind === "decision") return "inference";
+  // 出所の無い AI の Definition は書き手自身の宣言(自身の作成 event)、decision は書き手が引いた推論。meta-review の書き込みは LLM が
+  // 合成した本文(畳み・統合・定義の改訂)で、継いだ出所が記録でも inference(GLOSSARY.md Memory の項)
+  if (source === null || source.kind === "decision" || author.activity === "meta_review") return "inference";
   // shortcut: commit は形だけを見て record —— 保護ブランチの祖先かで record / inference に分け、実在しない commit を拒むのは #4066
   if (source.kind === "commit") return "record";
-  // 書き手の task が分からなければ inference(fail-closed —— 系譜の外と言える根拠が無い)
-  if (lineage === undefined) return "inference";
-  // 店の作成 event は task を持たない —— 書いた task は書き込みの記録(ADR 0252 決定2)が持つ
-  // shortcut: 作成以外の task の無い店の event(AI の書き込みの無効化・承認)は系譜の外として record。AI が自分の無効化を引く経路が観測されたら書き込みの記録から引く
   const event = getEvent(db, source.ref)!;
+  // 人間が書いた記録は、系譜の task の上でも系譜が書いたものではない(人間の答え —— #4062)
+  if (event.actor_id === HUMAN_ACTOR_ID) return "record";
+  // 店の作成 event は task を持たない —— 書いた task は書き込みの記録(ADR 0252 決定2)が持つ
   const task = event.task_id ?? (event.kind === "memory_entry_created" ? bodyOrigins(db).writer(event.id) : undefined);
+  // 書き手の task か記録を書いた task が分からなければ inference(fail-closed —— 系譜の外と言える根拠が無い)
+  if (writerTask === undefined || task == null) return "inference";
   const under = (root: string, id: string) => db.prepare(`${subtreeSql("?")} SELECT 1 FROM subtree WHERE id = ?`).get(root, id) !== undefined;
-  return task != null && (under(lineage, task) || under(task, lineage)) ? "inference" : "record";
+  return under(writerTask, task) || under(task, writerTask) ? "inference" : "record";
 }
 
 function resolveSource(db: Db, source: SourceInput | undefined): MemorySource {
@@ -305,15 +312,15 @@ function placeEntry(
 }
 
 /** 新しい書き込みの口(ADR 0435 決定1): 書き込みの門を掛けて placeEntry へ —— 記録は渡された今の宣言から付く。`amends` は修正値つき承認の
- *  candidate で、その記録を継ぐ(candidate の記録は作成の時点のもの)。 */
+ *  candidate で、その記録と出所の種別を継ぐ(candidate の記録は作成の時点のもの)。 */
 function createEntry(
   db: Db,
   declarations: Declarations,
-  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; lineage?: string },
+  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string },
   origin: EventOrigin,
   at: Date,
   mark?: { question_id: string } | { supersedes: number[] },
-  amends?: Recorded,
+  amends?: Recorded & Pick<EntryRow, "source_kind">,
   writer?: string,
 ): number {
   const path = checkedPath(fields.path);
@@ -327,12 +334,13 @@ function createEntry(
   // 人間の Behavior は任意で、Exemplar は必ず出所の Episode を持つ(ADR 0153 決定1・3)
   const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar";
   const ownSource = fields.kind === "definition" || fields.author.activity === "human";
-  const { source, lineage, ...body } = fields;
+  const { source, writerTask, ...body } = fields;
   if (ownSource && !mayCiteSource && source !== undefined) throw new DomainError("a definition or a human-written knowledge entry has no source: it is the writer's own declaration");
   return db.transaction(() => {
     // 解決済みの出所(事例の引用・編集が継ぐ旧の出所)はそのまま
     const resolved = source !== undefined && "kind" in source ? source : ownSource && source === undefined ? null : resolveSource(db, source);
-    const source_kind = sourceKind(db, body.author, resolved, lineage);
+    // ADR 0449 決定2: 人間の承認は文言への承認で保証ではない —— 修正値つき承認の人間名義のエントリも candidate の種別を継ぐ
+    const source_kind = amends?.source_kind ?? sourceKind(db, body.author, resolved, writerTask);
     const entry = { ...body, path, title: normalizeText(fields.title), text: normalizeText(fields.text), source: resolved, source_kind };
     return placeEntry(db, declarations, entry, amends, { actorId: entry.author.name, origin, at, marks: { ...mark } }, writer);
   })();
@@ -568,7 +576,7 @@ export function recordKnowledge(
         createEntry(
           db,
           declarations,
-          { ...fields, lineage: writer ?? fields.lineage, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          { ...fields, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
           origin,
           at,
           pending ? { supersedes } : undefined,
@@ -1217,7 +1225,7 @@ export function repairReplace(
     const row = requireTouched(db, repairer, input.entry_id);
     const { title, text, source } = input;
     // 書き込みの記録は repairWrite が書くので writer は渡さず、出所の種別の系譜だけ渡す(ADR 0449 決定2)
-    const fields = { scope: row.scope, path: row.path, text, supersedes: [row.id], author: repairActor(repairer), lineage: repairer.taskId };
+    const fields = { scope: row.scope, path: row.path, text, supersedes: [row.id], author: repairActor(repairer), writerTask: repairer.taskId };
     if (row.kind === "knowledge") {
       if (title === undefined) throw new DomainError("replacing a knowledge entry needs a title");
       // ADR 0449 決定7: 人間が異議を打った文は承認まで残さない —— 旧はその場で無効化し、後継は修理子の親(異議された task)の部分木の視界に入る candidate
@@ -1840,11 +1848,11 @@ export function proposeMemoryChange(
           if (text !== undefined) throw new DomainError("an exemplar's text is derived from its annotations: do not pass text");
           if (!shared) throw new DomainError("an exemplar consolidation needs replaces that share one source: the exemplar keeps it as its case");
           const checked = checkedAnnotations(db, shared, annotations, metaReviewAnnotationSchema);
-          created = createEntry(db, declarations, { ...draft, ...checked, kind, state: "candidate", original: null, source: shared, author, lineage: metaReviewId }, "worker", now);
+          created = createEntry(db, declarations, { ...draft, ...checked, kind, state: "candidate", original: null, source: shared, author }, "worker", now);
         } else {
           if (annotations !== undefined) throw new DomainError("only an exemplar takes annotations");
           const source = shared ?? { event_id: decision };
-          created = createEntry(db, declarations, { ...draft, text: need(text, "text.text"), kind, state: "candidate", original: null, source, author, lineage: metaReviewId }, "worker", now);
+          created = createEntry(db, declarations, { ...draft, text: need(text, "text.text"), kind, state: "candidate", original: null, source, author }, "worker", now);
         }
         proposal = { kind: "memory", op: "consolidate", candidate_id: created, replaces: pins };
         shown = requireEntry(db, created);
@@ -2892,8 +2900,7 @@ export const TOKENIZER = { id: "gpt-tokenizer/o200k_base", version: (createRequi
 const INJECTION_PREAMBLE =
   "Board memory for this workspace. Browse deeper with browse_memory and find more with search_memory. " +
   "An entry marked unapproved was written by an agent on related work and no human has approved it yet: weigh it as that agent's claim. " +
-  "An entry's source says who vouches for it: human (a human wrote it), record (an agent cited a board record or commit from outside " +
-  "its own work — checkable, but not verified), or inference (an agent's own reasoning, or records its own work wrote). Each index " +
+  `An entry's source says who vouches for it: ${SOURCE_KIND_MEANINGS}. Each index ` +
   "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
   "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
   "rest. Relevant entries are pointers ranked by relevance, without their text: read the ones that bear on " +

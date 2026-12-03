@@ -1231,7 +1231,7 @@ export function proposeFromMaterial(
     scope,
     source: { event_id: based_on_decision === undefined ? attribution!.id : requireDecision(db, based_on_decision, reviewId) },
     author: { activity: "rca" as const, name: author },
-    lineage: reviewId,
+    writerTask: reviewId,
   };
   return db.transaction(() => {
     const written =

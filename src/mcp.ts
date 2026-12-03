@@ -46,6 +46,7 @@ import {
   repairReplace,
   repairRestore,
   routingPrecedents,
+  SOURCE_KIND_MEANINGS,
   searchMemory,
   searchMemoryEntries,
 } from "./memory.js";
@@ -1661,9 +1662,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     "read_memory",
     {
       description:
-        "Read memory entries by id: text, path, and source. source_kind says who vouches for it: human (a human wrote it), " +
-        "record (an agent cited a board record or commit from outside its own work — checkable, but not verified), or inference " +
-        "(an agent's own reasoning, or records its own work wrote) — weigh it. " +
+        `Read memory entries by id: text, path, and source. source_kind says who vouches for it: ${SOURCE_KIND_MEANINGS} — weigh it. ` +
         "A behavior's case is the example it was drafted from: the decision, the steering objections " +
         "raised against it, and that session's handoff and result — or, for a whole session, its decisions " +
         "in order with the handoff and result; case is null when there is none. " +
