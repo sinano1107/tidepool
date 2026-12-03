@@ -700,6 +700,16 @@ export function commitTriage(
   assigneeDeps: AssigneeDeps = {},
   sessionId?: number,
 ): TriageCommitResult {
+  const targetTimedOut = sessionId !== undefined && judgments.size > 0 && db.prepare(
+    "SELECT 1 FROM triage_sessions WHERE id = ? AND closed_by = 'timeout'",
+  ).get(sessionId);
+  // ADR 0405 決定3: timeout で判定を捨てた事実は、振り分けや通知が失敗しても残す。
+  if (targetTimedOut) {
+    for (const [entryId, judgment] of judgments) {
+      recordInitialAttributionFailure(db, requireLogEntry(db, entryId), judgment, "Triage session closed by timeout while waiting for the judge", now);
+    }
+  }
+
   return db.transaction((): TriageCommitResult => {
     const open = activeTriageSession(db);
     const created_tasks = applyScratchpad(db, scratchpad, now);
@@ -714,11 +724,6 @@ export function commitTriage(
        WHERE closed_by = 'timeout' AND (id = @id OR (@id IS NULL AND timeout_notified = 0))
        ORDER BY id DESC LIMIT 1`,
     ).get({ id: sessionId ?? null }) as Pick<TriageSession, "id" | "committed_at" | "timeout_notified"> | undefined;
-    if (timedOut && sessionId !== undefined) {
-      for (const [entryId, judgment] of judgments) {
-        recordInitialAttributionFailure(db, requireLogEntry(db, entryId), judgment, "Triage session closed by timeout while waiting for the judge", now);
-      }
-    }
     if (!timedOut || timedOut.timeout_notified) {
       return { outcome: "no_open_session", closed_at: null, created_tasks };
     }

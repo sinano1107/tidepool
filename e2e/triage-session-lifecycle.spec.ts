@@ -81,7 +81,7 @@ test("流し読みだけの Triage も queue を確認して commit でき、既
   await page.getByRole("button", { name: "Wrap up" }).click();
   await page.getByRole("button", { name: "Commit" }).click();
 
-  await expect(page.getByText("triage committed — no session was open")).toBeVisible();
+  await expect(page.getByText("triage committed", { exact: true })).toBeVisible();
   await expect
     .poll(async () => (await api(t.baseUrl, "GET", "/api/log")).json.cursor)
     .toBe(before.entries.at(-1).id);
@@ -207,7 +207,7 @@ test("本物の commit 失敗では既読カーソルを進めない(#279)", asy
 
   await page.unroute("**/api/triage/close");
   await page.getByRole("button", { name: "Commit" }).click();
-  await expect(page.getByText("triage committed — no session was open")).toBeVisible();
+  await expect(page.getByText("triage committed", { exact: true })).toBeVisible();
   await expect
     .poll(async () => (await api(t.baseUrl, "GET", "/api/log")).json.cursor)
     .toBe(frozenLastLogId);

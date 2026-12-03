@@ -23,6 +23,7 @@ import {
   FIXTURE_SPAWNED_EVENT_ID,
   FIXTURE_TASK,
   FULL_HANDOFF,
+  failEventInsert,
   HOUR,
   HUMAN_WEBUI,
   injectMemoryMaterial,
@@ -165,6 +166,33 @@ it("initial attribution requires objection IDs in bundle order (#4101)", () => {
   commitTriage(db, at, [], new Map([[entry, judgment]]));
 
   expect(listEvents(db, task.id).some((event) => event.kind === "objection_attributed")).toBe(false);
+});
+
+it("retains the timeout discard record when scratchpad registration fails (#4101)", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const at = new Date("2026-11-30T00:00:00.000Z");
+  const closedAt = new Date(at.getTime() + TRIAGE_TIMEOUT);
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const entry = logDecision(db, task, "named the flag --dry", "deckhand", at, "worker");
+  const session = startTriage(db, at);
+  const objection = raiseObjection(db, entry, "use --dry-run", at);
+  const judgment: InitialJudgment = { cause: "preference", evidence: "spelling", wrong_memory_entries: null, objection_event_ids: [objection] };
+  const line = addScratchpadLine(db, "review the docs", at);
+  closeStaleTriage(db, closedAt);
+  const allowRegistration = failEventInsert(db, "task_registered");
+
+  expect(() => commitTriage(db, closedAt, [{ id: line.id, disposition: "task" }], new Map([[entry, judgment]]), {}, session.id))
+    .toThrow("task_registered write failed");
+
+  expect(listEvents(db, task.id).filter((event) => event.kind === "objection_attribution_failed").map((event) => event.payload)).toEqual([
+    { kind: "objection_attribution_failed", entry_id: entry, objection_event_id: objection, round: "initial", reason: "Triage session closed by timeout while waiting for the judge" },
+  ]);
+  expect(listScratchpad(db)).toEqual([line]);
+  allowRegistration();
+  expect(commitTriage(db, closedAt, [{ id: line.id, disposition: "task" }], new Map(), {}, session.id)).toEqual({
+    outcome: "already_closed_by_timeout", closed_at: closedAt.toISOString(), created_tasks: 1,
+  });
 });
 
 it("an answer during triage persists at once but reaches the queue only at commit", async () => {

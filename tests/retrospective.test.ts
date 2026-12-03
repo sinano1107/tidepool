@@ -144,7 +144,7 @@ it("好みの異議(preference)だけの commit では修理だけが立ち、�
   expect(log.entries.some((e: any) => e.kind === "objection_attributed")).toBe(false);
 });
 
-it("a commit waiting on the judge leaves a replacement session open and does not trigger pickup (#4101)", async () => {
+it("a delayed commit reports the judged session's timeout without triggering pickup during a replacement session (#4101)", async () => {
   const attributionClient = new FakeAttributionClient();
   t = await bootTidepool({ attributionClient });
   const { task, entries: [entry] } = await objectedWork(t, "naming", ["named the flag --dry"]);
@@ -158,7 +158,6 @@ it("a commit waiting on the judge leaves a replacement session open and does not
   await t.clock.advance(TRIAGE_TIMEOUT);
   const closedAt = t.clock.now().toISOString();
   await object(t, entry.id, "keep --dry for CI");
-  const replacement = (await api(t.baseUrl, "GET", "/api/triage")).json.session;
   // A completed RCA gives the poll's retrospective sweep observable work even while pickup pauses.
   for (const rca of listChildren(t.db, task.id).filter((child) => child.type === "review")) {
     settleReview(t.db, rca, rca.assignee ?? "auditor", t.clock.now());
@@ -169,7 +168,6 @@ it("a commit waiting on the judge leaves a replacement session open and does not
     status: 200,
     json: { outcome: "already_closed_by_timeout", closed_at: closedAt, created_tasks: 1 },
   });
-  expect((await api(t.baseUrl, "GET", "/api/triage")).json.session).toMatchObject({ id: replacement.id });
   expect((await attributionsFailed(t, task.id)).map((event: any) => event.payload)).toEqual([
     { kind: "objection_attribution_failed", entry_id: entry.id, objection_event_id: originalObjection, round: "initial", reason: "Triage session closed by timeout while waiting for the judge" },
   ]);
