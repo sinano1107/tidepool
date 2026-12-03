@@ -37,7 +37,7 @@ import {
   registryAgentOf,
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
-import { type GitHubClient, IssueGoneError, UnreadCommentIdError } from "./github.js";
+import { type GitHubClient, type Issue, IssueGoneError, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -59,7 +59,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
-import { deliveredIssue, recordDoorComment } from "./issue-trust.js";
+import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment, writerOfPart } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
@@ -251,7 +251,7 @@ export type GateFailure =
     };
 
 export type RegisterThroughHumanDoorResult =
-  | { ok: true; task: BoardTask; warning?: string }
+  | { ok: true; task: BoardTask; warning?: string; notice?: string }
   | { ok: false; failure: GateFailure };
 
 export type HumanVerbResult<T> =
@@ -528,6 +528,12 @@ function registerProposedInterview(deps: SubmitAnswerDeps, proposal: InterviewPr
   registerAsHuman(deps, input, now, origin);
 }
 
+/** ADR 0451 決定6: registration approves the title and body as they are, so the door names their writer when the board does not trust it. */
+function untrustedWritersNotice(issue: Issue, { texts }: IssueExpansion): string | undefined {
+  const parts = texts.flatMap((text) => (text.part === "comment" || text.trusted ? [] : [writerOfPart(issue, text)]));
+  return parts.length === 0 ? undefined : `registering this issue approves its ${parts.join(" and ")} as they are now, though the board does not trust their writer`;
+}
+
 /**
  * 人間名義の task 登録を実行する正準の application seam。
  * WebUI と管理 MCP は transport の違いだけを持ち、この門を共有する。
@@ -594,6 +600,8 @@ export async function registerThroughHumanDoor(
     assertAssigneeCanTake(deps, input.assignee, input.type);
     assertReviewersKnown(deps.agentRegistered, input.review_by);
     let issueRepo: string | undefined;
+    let issueApproval: { version: IssueVersion; title: string } | undefined;
+    let notice: string | undefined;
     if (input.github_issue_number !== undefined && input.workspace) {
       assertNoUnsettledIssueRef(deps.db, input.workspace, input.github_issue_number);
       const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
@@ -617,11 +625,15 @@ export async function registerThroughHumanDoor(
             },
           };
         }
+        // ADR 0451 決定6: the registration approves the version this one read fetched —— the version the gate inspects
+        const expansion = expandIssue(deps.db, issue, { issueRepo, number: input.github_issue_number });
+        issueApproval = { version: issueVersionOf(issue), title: issue.title };
+        notice = untrustedWritersNotice(issue, expansion);
         if (deps.draftClient) {
           let inspection;
           try {
             // ADR 0451 決定1: the gate inspects what a worker would receive, so an untrusted comment cannot steer it or its suggestion
-            const delivered = deliveredIssue(expandIssue(deps.db, issue, { issueRepo, number: input.github_issue_number }));
+            const delivered = deliveredIssue(expansion);
             inspection = await recordedAnswer(deps.db, "issue_inspection", now, deps.draftClient.inspectIssue(delivered));
           } catch (err) {
             quarantineBoardCallRefusal(deps.db, err, "issue_inspection", undefined, now());
@@ -650,7 +662,7 @@ export async function registerThroughHumanDoor(
         }
       }
     }
-    const task = registerAsHuman(deps, { ...input, issue_repo: issueRepo }, now(), origin);
+    const task = registerAsHuman(deps, { ...input, issue_repo: issueRepo, issue_approval: issueApproval }, now(), origin);
     deps.pollNow();
     const parent = issueBacked && task.parent_id ? getTask(deps.db, task.parent_id) : undefined;
     const warning = parent && notTakenInWarningOf(deps, parent);
@@ -658,6 +670,7 @@ export async function registerThroughHumanDoor(
       ok: true,
       task: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName),
       ...(warning !== undefined && { warning }),
+      ...(notice !== undefined && { notice }),
     };
   } catch (err) {
     if (err instanceof DomainError) {
@@ -2207,6 +2220,7 @@ export async function submitAnswer(
       case "approval":
       case "stop_reason":
       case "cli_auth_expiry_warning":
+      case "issue_version_approval":
         break;
       default:
         kind satisfies never;

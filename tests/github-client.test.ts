@@ -453,7 +453,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
     [
       gqlPage([gqlComment(101, "追加情報です", user("owner")), gqlComment(102, "扉から", bot("tidepool-board"))], {
         editor: user("maintainer"), lastEditedAt: "2026-12-01T00:00:00Z",
-        timelineItems: { nodes: [{ actor: user("renamer") }] },
+        timelineItems: { nodes: [{ actor: user("renamer"), createdAt: "2026-12-01T09:30:00Z" }] },
       }),
       gqlPage([gqlComment(201, "2ページ目の補足", user("stranger"), user("maintainer"), "2026-12-02T00:00:00Z"), gqlComment(202, "消えた人", null)]),
     ],
@@ -466,7 +466,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
     author: "owner",
     editor: "maintainer",
     lastEditedAt: "2026-12-01T00:00:00Z",
-    titleRenamedBy: "renamer",
+    titleRenamed: { by: "renamer", at: "2026-12-01T09:30:00Z" },
     comments: [
       { id: 101, url: "https://github.com/acme/widget/issues/49#issuecomment-101", body: "追加情報です", author: "owner", editor: null, lastEditedAt: null },
       { id: 102, url: "https://github.com/acme/widget/issues/49#issuecomment-102", body: "扉から", author: "tidepool-board[bot]", editor: null, lastEditedAt: null },
@@ -478,6 +478,8 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
   const log = await readFile(logPath, "utf8");
   // コメントは first:100 で切らない —— gh が $endCursor で全ページを撃ち、slurp で1つの配列に畳む
   expect(log).toMatch(/^api graphql --paginate --slurp -f query=.*comments\(first: 100, after: \$endCursor\).* -f owner=acme -f name=widget -F number=49\n/s);
+  // 承認した版の印のタイトルは最後の改題(#4087): 時系列の末尾の1件と、その時刻
+  expect(log).toMatch(/timelineItems\(itemTypes: \[RENAMED_TITLE_EVENT\], last: 1\) \{ nodes \{ \.\.\. on RenamedTitleEvent \{ actor \{ __typename login \} createdAt \} \} \}/);
   const calls = log.split("\n");
   expect(calls.filter((call) => call.includes("/permission")).sort()).toEqual(
     ["maintainer", "owner", "renamer", "stranger"].map((login) => `api repos/acme/widget/collaborators/${login}/permission --jq .role_name`),
@@ -487,7 +489,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
 it("改題されていない issue のタイトルには改題の actor が無い", async () => {
   await fakeGhIssueRead([gqlPage([])], { owner: "admin" });
 
-  expect(await readIssue()).not.toHaveProperty("titleRenamedBy");
+  expect(await readIssue()).not.toHaveProperty("titleRenamed");
 });
 
 // ADR 0451 決定7: GitHub が user を知らない login(読みの間に消えた account)は書き手にならないだけで、読みの失敗ではない

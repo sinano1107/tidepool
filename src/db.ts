@@ -274,6 +274,9 @@ function initializeDb(db: Db): void {
       -- system-internal only (ADR 0448 決定4): the stop an instruction approval question stands in for (JSON) —— the stopped
       -- task, the judged tip and the untrusted (path, blob) entries.
       question_instruction_stop TEXT,
+      -- system-internal only (ADR 0451 決定6): the issue version (JSON IssueVersion) an issue version approval question showed ——
+      -- "proceed with this version" approves exactly it.
+      question_issue_version TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number
@@ -283,6 +286,12 @@ function initializeDb(db: Db): void {
       -- ADR 0430 決定1: the repo the registration door read this task's issue from, as compared (ADR 0378 決定4),
       -- written once in the registration's transaction and never overwritten. NULL is no record —— the issue is never read (決定2).
       issue_repo          TEXT,
+      -- ADR 0451 決定6: the title and body versions a human approved (JSON IssueVersion, issue-trust.ts), written by registration and by
+      -- "proceed with this version". NULL is no marker —— counted as unapproved.
+      approved_issue_version TEXT,
+      -- ADR 0451 決定10: the title the PR takes —— the title a human approved at registration, then the title the worker received at
+      -- its last spawn. NULL for an ordinary task.
+      pr_title            TEXT,
       -- the task's execution request (ADR 0110 決定2, GLOSSARY.md「要求」): the
       -- required quality tier and the priority that orders that tier's candidates (ADR 0114),
       -- either null for "unstated". Null is the *absence* of a request, and

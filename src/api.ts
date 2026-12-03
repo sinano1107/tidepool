@@ -836,7 +836,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     // spec #3273 group C: 取り込まれていない commit を持つ人間担当の親の分解の警告
-    sendJson(res.status(201), { ...result.task, ...(result.warning !== undefined && { warning: result.warning }) } satisfies WireContract["POST /api/tasks"]);
+    sendJson(res.status(201), {
+      ...result.task,
+      ...(result.warning !== undefined && { warning: result.warning }),
+      ...(result.notice !== undefined && { notice: result.notice }),
+    } satisfies WireContract["POST /api/tasks"]);
   });
 
   // Appends a human-approved comment to a GitHub issue (issue #49 設計点4:

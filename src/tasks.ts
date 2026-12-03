@@ -8,11 +8,11 @@ import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
 import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
-import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
+import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
-import { classifyIssueTrust, type IssueExpansion } from "./issue-trust.js";
+import { classifyIssueTrust, type IssueExpansion, type IssueVersion, issueVersionOf, writerOfPart } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -105,7 +105,7 @@ export interface Task {
   /** For an issue-backed task (issue #49, ADR 0016), these are never the
    *  task's real content — real content is never snapshotted, only resolved
    *  live from the referenced GitHub issue (`github_issue_number`) at each
-   *  use (spawn, UI display, PR title — see TaskContentSource). Until then,
+   *  use (spawn and UI display; the PR title is recorded, `prTitleOf`). Until then,
    *  rowToTask fills these with the same "#N" placeholder issue #49's own
    *  spec calls for the UI to show before a first successful fetch, so every
    *  synchronous reader (decision log, notifications, console messages)
@@ -194,6 +194,8 @@ export interface Task {
   question_stop_reason_task_id: string | null;
   /** System-internal only (ADR 0448 決定4): the stop an instruction approval question stands in for. */
   question_instruction_stop: InstructionStop | null;
+  /** System-internal only (ADR 0451 決定6): the issue version an issue version approval question showed. */
+  question_issue_version: IssueVersion | null;
   /** Issue-backed task reference (issue #49, ADR 0016): the GitHub issue
    *  number this task is a live reference to, or null for an ordinary task.
    *  `workspace` doubles as the repo half of the reference for such a task. */
@@ -314,7 +316,7 @@ export type ProposalAmendment = RoutingRowChange | { to: Tier } | AddTierAmendme
 
 export type PendingChildSpec = (
   | (TaskContent & { issue_ref?: never })
-  | { issue_ref: { number: number; workspace: string; repo?: string }; title?: never; purpose?: never; completion_criteria?: never }
+  | { issue_ref: { number: number; workspace: string; repo?: string; approval?: { version: IssueVersion; title: string } }; title?: never; purpose?: never; completion_criteria?: never }
 ) & {
   review_by?: string[];
   review_tier?: string;
@@ -353,9 +355,10 @@ export type PendingChildSpec = (
  *  boundary. */
 export type TaskRow = Omit<
   Task,
-  "question_items" | "question_answer" | "question_pending_child" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "title" | "purpose" | "completion_criteria" | "review_by"
+  "question_items" | "question_answer" | "question_pending_child" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "question_issue_version" | "title" | "purpose" | "completion_criteria" | "review_by"
 > & {
   question_instruction_stop: string | null;
+  question_issue_version: string | null;
   tier_id: number | null;
   review_tier_id: number | null;
   review_by: string | null;
@@ -376,9 +379,9 @@ function parseJson<T>(json: string | null): T | null {
 /** The "#N" placeholder for an issue-backed task's unresolved content (issue
  *  #49's own spec, §6: the UI shows this before its first successful fetch).
  *  Every synchronous domain reader (decision log, notifications, console
- *  messages) sees this instead of real content — only
- *  TaskContentSource.expand(), called at the actual use-moments (spawn, UI
- *  display, PR title), ever resolves the real title/purpose/completion_criteria. */
+ *  messages) sees this instead of real content — only the issue expansion
+ *  (`expandIssue`) at the actual use-moments (spawn, UI display) resolves the
+ *  real title/purpose/completion_criteria. */
 export function issueRefPlaceholder(githubIssueNumber: number): string {
   return `#${githubIssueNumber}`;
 }
@@ -419,6 +422,7 @@ export function rowToTask({ tier_id: _tierId, review_tier_id: _reviewTierId, ...
     question_proposal: parseJson<QuestionProposal>(row.question_proposal),
     question_pr_merge_missing_branches: parseJson<string[]>(row.question_pr_merge_missing_branches),
     question_instruction_stop: parseJson<InstructionStop>(row.question_instruction_stop),
+    question_issue_version: parseJson<IssueVersion>(row.question_issue_version),
   };
 }
 
@@ -437,7 +441,7 @@ export interface QuestionItem {
 
 /** RegisterTaskInput's content is the one place TaskContent's three fields
  *  aren't all required (issue #49, ADR 0016): absent for an issue-backed
- *  task (registerTask persists null; TaskContentSource resolves it live at
+ *  task (registerTask persists null; the issue expansion resolves it live at
  *  use time), required otherwise — enforced by assertGithubRef, not the
  *  type system. */
 /** Interview の登録の欄(ADR 0273 決定9): 仮説(必須)・測る仕事・根拠の task の id。purpose と完了基準は盤面がここから組む。 */
@@ -458,6 +462,9 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   audited_probe?: number;
   /** Board-internal only (ADR 0430 決定1): the repo the registration door read the issue from, as compared (ADR 0378 決定4). */
   issue_repo?: string;
+  /** Board-internal only (ADR 0451 決定6・10): the title and body versions of that read, which the registration approves, and its
+   *  title, which the PR takes until a spawn hands the worker one. */
+  issue_approval?: { version: IssueVersion; title: string };
   review_by?: string[];
   review_tier?: string;
   type: TaskType;
@@ -1407,77 +1414,9 @@ export function taskIssueRef(db: Db, taskId: string, number: number, workspace: 
   return refusal ?? { workspace, number, issueRepo: recorded! };
 }
 
-/** A task's content, resolved on demand (issue #49, ADR 0016's live 参照):
- *  an ordinary task's content is already known and resolves at once; an
- *  issue-backed task's expand() awaits a live GitHub fetch instead. Callers
- *  must expand() *before* entering a db.transaction() — better-sqlite3's
- *  transactions run synchronously and cannot await mid-flight.
- *
- *  Design notes for future revisits, not current obligations:
- *  - This class is essentially a named wrapper around
- *    `() => Promise<TaskContent>` — a plain function type plus two factory
- *    functions would work identically. The class form is kept only for the
- *    name's discoverability; if it ever accretes state or a third concern,
- *    prefer flattening it back to functions over growing it.
- *  - If reference kinds ever multiply beyond GitHub issues (a PR-backed or
- *    external-ticket-backed task), reconsider modeling Task's content as a
- *    discriminated union ({kind:"stored",...} | {kind:"issueRef",...})
- *    instead of flat nullable columns + this resolver: the union makes
- *    "reference and snapshotted content coexist" unrepresentable at the type
- *    level (the exclusivity assertGithubRef/the DB CHECK enforce by hand
- *    today), at the cost of forcing every one of the ~40 synchronous readers
- *    to branch — a ripple judged not worth it at the current single-kind
- *    scale (2026-07 review of issue #49). */
-export class TaskContentSource {
-  private constructor(private readonly resolve: () => Promise<TaskContent>) {}
-
-  static stored(content: TaskContent): TaskContentSource {
-    return new TaskContentSource(() => Promise.resolve(content));
-  }
-
-  static liveIssue(db: Db, github: GitHubClient, ref: IssueReadRef): TaskContentSource {
-    return new TaskContentSource(async () => expandIssue(db, await github.getIssue(ref), ref).content);
-  }
-
-  expand(): Promise<TaskContent> {
-    return this.resolve();
-  }
-}
-
-/** The one branch point between a task's two content sources (issue #49):
- *  every use-moment (spawn, UI display, PR title) goes through here instead
- *  of checking `github_issue_number` itself, so a new use-moment can't
- *  forget the issue-backed case and silently serve the "#N" placeholder.
- *  `workspacePath` is a thunk because resolving a workspace has side effects
- *  (resolveOrQuarantine can quarantine a name) — an ordinary task must never
- *  trigger them, so it's only invoked on the issue-backed branch. Falling
- *  back to the stored placeholder when GitHub or the workspace is
- *  unavailable keeps a seam-less board working; ADR 0016's failure taxonomy
- *  is layered on by the callers that need it — the scheduler's pickup gate
- *  (temporary → cycle skip, IssueGoneError → failure question) and the UI's
- *  stale/unavailable cache (issue-view.ts). An issue the board does not read (ADR 0430 決定2, `taskIssueRef`) also falls back to the
- *  placeholder —— the scheduler's pickup gate and the display read through `taskIssueRef` themselves, since they report it. */
-export function contentSourceFor(
-  db: Db,
-  task: Pick<Task, "id" | "title" | "purpose" | "completion_criteria" | "github_issue_number">,
-  github: GitHubClient | undefined,
-  resolveWorkspace: () => WorkspaceConfig | undefined,
-): TaskContentSource {
-  const stored = TaskContentSource.stored({
-    title: task.title,
-    purpose: task.purpose,
-    completion_criteria: task.completion_criteria,
-  });
-  if (task.github_issue_number == null || !github) return stored;
-  const workspace = resolveWorkspace();
-  if (workspace === undefined) return stored;
-  const ref = taskIssueRef(db, task.id, task.github_issue_number, workspace);
-  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(db, github, ref);
-}
-
 /** An issue read under `ref`, classified against the board's record as it stands now (ADR 0451 決定1・2) —— every reader of an
  *  issue-backed task's content expands through here. */
-export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">): IssueExpansion {
+export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">, taskId?: string): IssueExpansion {
   const doorCommentIds = db
     .prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
     .pluck()
@@ -1487,7 +1426,17 @@ export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issue
     // no worker-verb comment record exists until the write verbs of #4080; the clause naming `gh_issue_view` (#4079) is turned on by #4082
     workerVerbCommentIds: new Set(),
     issueVerbVisible: false,
+    approvedVersion: taskId === undefined ? null : approvedIssueVersion(db, taskId),
   });
+}
+
+/** ADR 0451 決定6: the version a human approved for the task, null when none was recorded. */
+function approvedIssueVersion(db: Db, taskId: string): IssueVersion | null {
+  return parseJson<IssueVersion>((db.prepare("SELECT approved_issue_version FROM tasks WHERE id = ?").pluck().get(taskId) as string | null | undefined) ?? null);
+}
+
+function approveIssueVersion(db: Db, taskId: string, version: IssueVersion): void {
+  db.prepare("UPDATE tasks SET approved_issue_version = ? WHERE id = ?").run(JSON.stringify(version), taskId);
 }
 
 /** A review field that would do nothing in the task's post-change state is refused (ADR 0111 追記8): the
@@ -1674,7 +1623,10 @@ export function registerTask(
       } else if (raisesParentRisk(input, issueParent)) {
         const { risk_flag, assignee, review_flag, review_by, review_tier, tier, priority } = input;
         return registerChildApproval(db, issueParent, {
-          issue_ref: { number: input.github_issue_number!, workspace: issueWorkspace!, ...(input.issue_repo !== undefined && { repo: input.issue_repo }) },
+          issue_ref: {
+            number: input.github_issue_number!, workspace: issueWorkspace!,
+            ...(input.issue_repo !== undefined && { repo: input.issue_repo }), ...(input.issue_approval !== undefined && { approval: input.issue_approval }),
+          },
           based_on_decision: decision, risk_flag, assignee, review_flag, review_by, review_tier, tier, priority,
         }, [CHILD_RISK_APPROVAL_REASON], actorId, now, origin);
       } else {
@@ -1687,13 +1639,13 @@ export function registerTask(
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
-         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, github_issue_number, meta_review_subject, interview_target_id, created_at)
+         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @handoff_doc, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
-         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
+         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
       ...task,
       review_by: task.review_by && JSON.stringify(task.review_by),
@@ -1710,9 +1662,15 @@ export function registerTask(
       question_proposal: task.question_proposal && JSON.stringify(task.question_proposal),
       question_pr_merge_missing_branches: task.question_pr_merge_missing_branches && JSON.stringify(task.question_pr_merge_missing_branches),
       question_instruction_stop: task.question_instruction_stop && JSON.stringify(task.question_instruction_stop),
+      question_issue_version: task.question_issue_version && JSON.stringify(task.question_issue_version),
     });
     // ADR 0430 決定1: written once, in the row's own transaction —— nothing writes it again
     if (input.issue_repo !== undefined) db.prepare("UPDATE tasks SET issue_repo = ? WHERE id = ?").run(input.issue_repo, task.id);
+    // ADR 0451 決定6・10: registration approves the version its read fetched —— the same read the gate inspected
+    if (input.issue_approval !== undefined) {
+      approveIssueVersion(db, task.id, input.issue_approval.version);
+      recordPrTitle(db, task.id, input.issue_approval.title);
+    }
     if (input.type === "interview") {
       db.prepare("INSERT INTO interviews (task_id, hypothesis, measured_work, evidence_task_ids) VALUES (?, ?, ?, ?)").run(
         task.id, input.hypothesis, input.measured_work ?? null, JSON.stringify(input.evidence_task_ids ?? []),
@@ -2038,7 +1996,7 @@ interface EscalateInput {
   /** System-internal only — absent from the MCP tool schema and the JSON API: the failure question's and the
    *  premise breach's cancel option (ADR 0006 / 0121), a broken-probe report's reason (ADR 0251), or the stop an
    *  instruction approval question stands in for (ADR 0448 決定4), meaningful only for a single-item bundle. */
-  question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" | "instruction_approval" }>;
+  question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" | "instruction_approval" | "issue_version_approval" }>;
 }
 
 /** Escalation: a question child carrying a bundle of 1-4 items, each with
@@ -2086,6 +2044,74 @@ export function escalateTask(
     });
   })();
   return question!;
+}
+
+/** ADR 0451 決定10: the title the PR takes —— approved at registration, then replaced by the title the worker received at each spawn. */
+export function recordPrTitle(db: Db, taskId: string, title: string): void {
+  db.prepare("UPDATE tasks SET pr_title = ? WHERE id = ?").run(title, taskId);
+}
+
+/** The PR title of `task`: an issue-backed task's recorded title, never its issue re-read at landing (ADR 0451 決定10). A task with none
+ *  recorded (an ordinary task, or an issue-backed one registered before the record existed) takes its own title or `#N`. */
+export function prTitleOf(db: Db, task: Pick<Task, "id" | "title">): string {
+  return (db.prepare("SELECT pr_title FROM tasks WHERE id = ?").pluck().get(task.id) as string | null | undefined) ?? task.title;
+}
+
+/** The answers of an issue version approval question (ADR 0451 決定6). */
+const ISSUE_VERSION_PROCEED = "proceed with this version";
+const ISSUE_VERSION_CANCEL = "cancel";
+
+/** ADR 0451 決定6: an untrusted edit of `task`'s issue title or body stopped a pickup —— its own, or a child's reading its text. One
+ *  question in the board's name on the issue-backed task, binding the version the board read; "stopped" while it is open. Nothing is
+ *  written while one is open (the task's and its children's pickups each detect it), nor while `task` runs: a question child would refuse
+ *  that session's complete_task, and the pickup after it ends asks. A settled `task` gets none ("settled"): no answer could cancel it,
+ *  and a held review would stop its landing (ADR 0451 決定10). The question names the reference and the writers, never the untrusted text
+ *  —— its title and purpose reach agents through task history (ADR 0451 決定1); the task detail shows the text, marked. */
+export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expansion: IssueExpansion, now: Date): "stopped" | "settled" {
+  return db.transaction(() => {
+    const status = getTask(db, task.id)?.status;
+    if (status === undefined || isSettled(status)) return "settled";
+    if (status !== "todo" || openIssueVersionQuestion(db, [task.id])) return "stopped";
+    const edits = expansion.texts.filter(({ awaiting_approval }) => awaiting_approval).map((text) => writerOfPart(issue, text));
+    escalateTask(
+      db,
+      task,
+      {
+        context:
+          `The GitHub issue ${task.title} of task ${task.id} now carries its ${edits.join(" and ")}, a version no trusted writer wrote and no ` +
+          "human approved. The board did not start the task, nor its children that read its issue, until a human decides. The task's " +
+          "detail shows the issue's text, with this version marked awaiting approval.\n\n" +
+          `"${ISSUE_VERSION_PROCEED}" approves the version the board read when it raised this question —— if the issue was edited again ` +
+          `since, or is edited later by an untrusted writer, the task stops again. "${ISSUE_VERSION_CANCEL}" cancels this task and every ` +
+          "unsettled task under it.",
+        questions: [{ title: `issue version awaits approval: ${task.title}`, options: [ISSUE_VERSION_PROCEED, ISSUE_VERSION_CANCEL], recommendation: ISSUE_VERSION_CANCEL }],
+        question_kind: { kind: "issue_version_approval", version: issueVersionOf(issue) },
+      },
+      BOARD_ACTOR_ID,
+      now,
+      "board",
+    );
+    return "stopped";
+  })();
+}
+
+/** The open issue version approval question on one of `taskIds`, if any. */
+function openIssueVersionQuestion(db: Db, taskIds: Array<string | null>): { task_id: string; question_id: string } | undefined {
+  return db
+    .prepare(
+      `SELECT parent_id AS task_id, id AS question_id FROM tasks
+       WHERE type = 'question' AND question_issue_version IS NOT NULL AND ${unsettledSql("status")}
+         AND parent_id IN (SELECT value FROM json_each(?)) ORDER BY sort_key LIMIT 1`,
+    )
+    .get(JSON.stringify(taskIds)) as { task_id: string; question_id: string } | undefined;
+}
+
+/** ADR 0451 決定6: a task reading its parent's (or origin's) issue text at pickup waits on that issue's open version question ——
+ *  skipped, not held, since it is not the question's parent. An RCA reads its material session's record instead (ADR 0321 決定1) and
+ *  does not wait; one that reads the live text after all is stopped by its own pickup's gate. Pickup and the queue read this one predicate. */
+function awaitingIssueVersionOf(db: Db, task: Pick<Task, "id" | "parent_id" | "origin_task_id">): { task_id: string; question_id: string } | undefined {
+  if (isRca(db, task.id)) return undefined;
+  return openIssueVersionQuestion(db, [task.parent_id, task.origin_task_id]);
 }
 
 /** The failure escalation: a question child in tidepool's own name (the agent
@@ -2463,10 +2489,11 @@ export function directCancelDiscards(db: Db, task: Task, blockingRootOf: Blockin
 
 /** failure / premise-breach question の cancel option で捨てられる done の work(ADR 0271 決定4)—— 失敗 task の abandon の範囲で。
  *  cancel option を持たない question と、答えの済んだ question は空。 */
-export function questionCancelDiscards(db: Db, question: Pick<Task, "id" | "parent_id" | "question_cancel_option">): Discard[] {
+export function questionCancelDiscards(db: Db, question: Pick<Task, "id" | "parent_id" | "question_cancel_option" | "question_issue_version">): Discard[] {
   // 読み口(questionAnnotations)は表示用の status を持つ行を渡すので、答えの済みは保存された status で見る
-  if (question.question_cancel_option === null || getTask(db, question.id)!.status !== "todo") return [];
-  return cancelDiscards(db, abandonScopeIds(db, question.parent_id!));
+  if ((question.question_cancel_option === null && question.question_issue_version === null) || getTask(db, question.id)!.status !== "todo") return [];
+  // ADR 0271 決定4: 版の承認 question の cancel は issue つきの task の木を倒す(answerQuestion)—— 捨てるものもその範囲で数える
+  return cancelDiscards(db, question.question_issue_version === null ? abandonScopeIds(db, question.parent_id!) : [question.parent_id!]);
 }
 
 /** root の retry(ADR 0267 決定3・4): 出題済みで未決着の Interview の root を人間の直接 cancel と同じ門と波及で cancel し、報告の
@@ -2552,6 +2579,7 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
     case "intake":
     case "cli_auth_expiry_warning":
     case "instruction_approval":
+    case "issue_version_approval":
       return false;
   }
 }
@@ -2579,6 +2607,7 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "proposal":
     case "intake":
     case "instruction_approval":
+    case "issue_version_approval":
       return true;
     case "quarantine":
       return kind.quarantine === "skillInjection";
@@ -2609,6 +2638,7 @@ export function needsComment(question: QuestionColumns<TierRef>): string[] {
     case "intake":
     case "cli_auth_expiry_warning":
     case "instruction_approval":
+    case "issue_version_approval":
       return [];
   }
 }
@@ -2771,7 +2801,8 @@ export function answerQuestion(
                 ? { parent_id: parent.id, based_on_decision: issue_ref ? decision! : based_on_decision }
                 // ADR 0111 決定1: agent roots get a completion review, including older pending placements with a child flag.
                 : { workspace, review_flag: undefined, origin_task_id: parent.id, origin_decision: decision! }),
-              ...(issue_ref && { workspace: issue_ref.workspace, github_issue_number: issue_ref.number, issue_repo: issue_ref.repo }),
+              // ADR 0451 決定6: the approval approves the version the request's read fetched, not one read now
+              ...(issue_ref && { workspace: issue_ref.workspace, github_issue_number: issue_ref.number, issue_repo: issue_ref.repo, issue_approval: issue_ref.approval }),
             },
             now,
             HUMAN_ACTOR_ID,
@@ -2793,6 +2824,19 @@ export function answerQuestion(
           }
         }
         unblockTarget = blockedParent();
+        break;
+      }
+      case "issue_version_approval": {
+        // ADR 0451 決定6: proceed approves the version the question showed —— an edit made while it was open stops the next pickup again
+        const stopped = getTask(db, question.parent_id!)!;
+        if (answer !== ISSUE_VERSION_CANCEL) {
+          approveIssueVersion(db, stopped.id, kind.version);
+          unblockTarget = blockedParent();
+          break;
+        }
+        // cancel is the task's own cancel —— ADR 0271 決定3's cascade under it, never same-decision siblings (the failure question's abandon)
+        cancelTask(db, [stopped.id], question.id, HUMAN_ACTOR_ID, now, origin);
+        if (stopped.parent_id !== null) unblockTarget = getTask(db, stopped.parent_id);
         break;
       }
       case "broken_probe": {
@@ -4683,7 +4727,7 @@ const HELD_IDS_CTE = `
     FROM tasks q
     JOIN tasks failed ON failed.id = q.parent_id
     JOIN tasks candidate ON (
-      (q.question_cancel_option IS NULL AND candidate.parent_id = q.parent_id)
+      (q.question_cancel_option IS NULL AND q.question_issue_version IS NULL AND candidate.parent_id = q.parent_id)
       OR (
         q.question_cancel_option IS NOT NULL
         AND (
@@ -4768,6 +4812,8 @@ export type BoardTask = Omit<Task, "status" | "question_proposal" | typeof store
   interview_root_id: string | null;
   /** この行を skipped にしている根 —— 閉じた根(ADR 0265 決定6)か人間が着地を終えた根(ADR 0399 決定6)。キューの行と task 詳細が持つ(ADR 0413 決定3)。 */
   blocking_root?: BlockingRoot;
+  /** この行を skipped にしている、親(または分解元)の issue の版の承認 question(ADR 0451 決定6)。キューの行だけが持つ。 */
+  awaiting_issue_version?: { task_id: string; question_id: string };
 };
 
 /** Who registered `taskId` — its own `task_registered` event's worker id.
@@ -4813,6 +4859,7 @@ export function approvalAnnotation(
     case "intake":
     case "cli_auth_expiry_warning":
     case "instruction_approval":
+    case "issue_version_approval":
       return null;
   }
 }
@@ -4949,6 +4996,7 @@ function toBoardTask(db: Db, { tier_id: _tierId, review_tier_id: _reviewTierId, 
     question_proposal: proposal && proposalTierNames(db, proposal),
     question_pr_merge_missing_branches: parseJson<string[]>(row.question_pr_merge_missing_branches),
     question_instruction_stop: parseJson<InstructionStop>(row.question_instruction_stop),
+    question_issue_version: parseJson<IssueVersion>(row.question_issue_version),
   };
 }
 
@@ -5019,6 +5067,8 @@ export function listQueue(
       if (task.status !== "todo" && task.status !== "skipped") return task;
       const blocking_root = blockingRootOf?.(task);
       if (blocking_root) return { ...task, status: "skipped" as const, blocking_root };
+      const awaiting_issue_version = awaitingIssueVersionOf(db, task);
+      if (awaiting_issue_version) return { ...task, status: "skipped" as const, awaiting_issue_version };
       return isSkipped?.(task) ? { ...task, status: "skipped" as const } : task;
     });
 }
@@ -5421,7 +5471,7 @@ export function nextSlotTask(
       excludeGitHubReading: excludeGitHubReading ? 1 : 0,
     }) as TaskRow | undefined;
     const task = row && rowToTask(row);
-    if (!task || !blockingRootOf?.(task)) return task;
+    if (!task || !(blockingRootOf?.(task) || awaitingIssueVersionOf(db, task))) return task;
     excluded.push(task.id);
   }
 }

@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { issueRepoOf, registerTask } from "../src/tasks.js";
 import {
+  api,
   bootTidepool,
   checkoutOf,
   commitWork,
@@ -10,6 +11,7 @@ import {
   HUMAN_WEBUI,
   makeLandingWorkspace,
   mcpClient,
+  runNow,
   type Tidepool,
 } from "./harness.js";
 
@@ -29,7 +31,8 @@ const fullHandoff = {
   known_issues: "none",
 };
 
-it("issue参照タスクの complete_task 成立後、PR の title は GitHub の issue タイトルを解決したものになる(issue #49, ADR 0016: PR titleでのlive展開)", async () => {
+// ADR 0451 決定10: PR のタイトルは最後の spawn で worker が受け取った版 —— 着地の時点で live のタイトルを読み直さない
+it("spawn の後に信頼できない書き手が issue を改題しても、PR の title は worker が spawn で受け取ったタイトルになる", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
 
@@ -47,6 +50,13 @@ it("issue参照タスクの complete_task 成立後、PR の title は GitHub �
   });
 
   await t.clock.advance(HOUR);
+  t.github.scriptIssue(49, {
+    title: "知らない人が付けた題",
+    body: "再現手順: ...",
+    comments: [],
+    titleRenamed: { by: "stranger", at: "2026-12-02T00:00:00Z" },
+    roles: { stranger: "read" },
+  });
   commitWork(checkoutOf(t.db, task.id), "issue-fix.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
@@ -56,6 +66,15 @@ it("issue参照タスクの complete_task 成立後、PR の title は GitHub �
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
+  // 完了した task の承認されていない版は question にならず(着地を止めない、ADR 0451 決定10)、その文面を読む review にも届かない(決定1)
+  const [review] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.parent_id === task.id && row.type === "review");
+  await runNow(t, review.id);
+  const reviewer = await mcpClient(t.mcpBaseUrl, review.id);
+  const current: any = await reviewer.callTool({ name: "get_current_task", arguments: {} });
+  await reviewer.close();
+  const { parent } = JSON.parse(current.content[0].text);
+  expect(parent.issue).toEqual({ number: 49, state: "unapproved" });
+  expect(JSON.stringify(parent)).not.toContain("知らない人が付けた題");
   await completeIntegrationReviews(t, task.id);
 
   expect(t.github.requests).toHaveLength(1);
