@@ -144,6 +144,39 @@ it("好みの異議(preference)だけの commit では修理だけが立ち、�
   expect(log.entries.some((e: any) => e.kind === "objection_attributed")).toBe(false);
 });
 
+it("a delayed commit reports the judged session's timeout without triggering pickup during a replacement session (#4101)", async () => {
+  const attributionClient = new FakeAttributionClient();
+  t = await bootTidepool({ attributionClient });
+  const { task, entries: [entry] } = await objectedWork(t, "naming", ["named the flag --dry"]);
+  const originalObjection = await object(t, entry.id, "use --dry-run");
+  const line = (await api(t.baseUrl, "POST", "/api/triage/scratchpad", { line: "review the docs" })).json;
+  let release!: () => void;
+  attributionClient.scriptJudgment(entry.id, new Promise((resolve) => (release = () => resolve({ cause: "preference", evidence: "spelling" }))));
+  const committing = api(t.baseUrl, "POST", "/api/triage/close", { scratchpad: [{ id: line.id, disposition: "task" }] });
+  await vi.waitFor(() => expect(attributionClient.calls.map(({ input }) => input.steering)).toEqual([["use --dry-run"]]));
+
+  await t.clock.advance(TRIAGE_TIMEOUT);
+  const closedAt = t.clock.now().toISOString();
+  await object(t, entry.id, "keep --dry for CI");
+  // A completed RCA gives the poll's retrospective sweep observable work even while pickup pauses.
+  for (const rca of listChildren(t.db, task.id).filter((child) => child.type === "review")) {
+    settleReview(t.db, rca, rca.assignee ?? "auditor", t.clock.now());
+  }
+  release();
+
+  expect(await committing).toEqual({
+    status: 200,
+    json: { outcome: "already_closed_by_timeout", closed_at: closedAt, created_tasks: 1 },
+  });
+  expect((await attributionsFailed(t, task.id)).map((event: any) => event.payload)).toEqual([
+    { kind: "objection_attribution_failed", entry_id: entry.id, objection_event_id: originalObjection, round: "initial", reason: "Triage session closed by timeout while waiting for the judge" },
+  ]);
+  expect(attributionClient.calls).toHaveLength(1);
+
+  await api(t.baseUrl, "POST", "/api/triage/close", { close_only: true });
+  await vi.waitFor(() => expect(attributionClient.calls.map(({ input }) => input.steering)).toEqual([["use --dry-run"], ["use --dry-run"]]));
+});
+
 it.each(["capability", "task_ambiguity", "missing_information"] as const)(
   "同じタスクに好みと %s の異議が混ざると entry ごとに別の cause が残り、RCA の purpose には RCA を要する entry だけ、修理には全 entry が載る",
   async (rcaCause) => {
@@ -672,6 +705,34 @@ it.each([
   expect(s.behaviorDraftClient.calls).toEqual([]);
   expect(await draftsFailed(t, s.task.id)).toEqual([]);
   expect(await memoryEntries(t)).toEqual([]);
+});
+
+it("discards an initial judgment when another objection joins the bundle while the judge is reading it (#4101)", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const entry = logDecision(db, task, "named the flag --dry", "deckhand", at, "worker");
+  const session = startTriage(db, at);
+  const first = raiseObjection(db, entry, "use --dry-run", at);
+  const attributionClient = new FakeAttributionClient();
+  let release!: () => void;
+  attributionClient.scriptJudgment(entry, new Promise((resolve) => (release = () => resolve({ cause: "preference", evidence: "spelling" }))));
+  const judging = attributeObjections(db, { ...noRetrospectiveCalls, attributionClient }, session.id, () => at);
+  expect(attributionClient.calls.map(({ input }) => input.steering)).toEqual([["use --dry-run"]]);
+  raiseObjection(db, entry, "keep the flag in CI", at);
+  release();
+
+  commitTriage(db, at, [], await judging);
+
+  expect(attributed(db, task.id)).toEqual([]);
+  expect(listEvents(db, task.id).filter((event) => event.kind === "objection_attribution_failed").map((event) => event.payload)).toEqual([
+    { kind: "objection_attribution_failed", entry_id: entry, objection_event_id: first, round: "initial", reason: "Objection bundle changed after the judge read it" },
+  ]);
+  const kids = listChildren(db, task.id);
+  expect(kids.map((child) => child.title).sort()).toEqual(["rca (auditor): t", "rca (self): t", "repair: t"]);
+  expect(kids.find((child) => child.type === "work")?.purpose).toBe(
+    'objections raised against decisions of "t":\n\n> named the flag --dry\n- use --dry-run\n- keep the flag in CI',
+  );
 });
 
 it("人間担当の work の完了への異議は修理子だけを立て、帰責の対象外(ADR 0437 決定2)", async () => {

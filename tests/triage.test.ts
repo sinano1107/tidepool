@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
@@ -7,9 +7,9 @@ import { submitAnswer } from "../src/human-verbs.js";
 import { registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, repairReplace } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { attributeObjections, completeRca, type GatedJudgment } from "../src/retrospective.js";
+import { attributeObjections, completeRca, type InitialJudgment } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
+import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, listScratchpad, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
@@ -23,6 +23,7 @@ import {
   FIXTURE_SPAWNED_EVENT_ID,
   FIXTURE_TASK,
   FULL_HANDOFF,
+  failEventInsert,
   HOUR,
   HUMAN_WEBUI,
   injectMemoryMaterial,
@@ -109,6 +110,90 @@ async function escalatedBoard(t: Tidepool) {
   );
   return { parent, other, question };
 }
+
+it.each(["timeout", "commit"] as const)("a delayed commit reports its own session after it closed by %s (#4101)", (closedBy) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const at = new Date("2026-11-30T00:00:00.000Z");
+  const closedAt = new Date(at.getTime() + TRIAGE_TIMEOUT);
+  const later = new Date(closedAt.getTime() + TRIAGE_TIMEOUT);
+  const task = registerTask(db, { type: "work", title: "objected task", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const staged = registerTask(db, { type: "work", title: "staged task", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const entry = logDecision(db, task, "chose plan A", "deckhand", at, "worker");
+  const target = startTriage(db, at);
+  const first = raiseObjection(db, entry, "use plan B", at);
+  const judgments = new Map([[entry, { cause: "preference" as const, evidence: "taste", wrong_memory_entries: null, objection_event_ids: [first] }]]);
+  if (closedBy === "timeout") {
+    closeStaleTriage(db, closedAt);
+  } else {
+    commitTriage(db, closedAt, [], judgments);
+  }
+  startTriage(db, closedAt);
+  closeStaleTriage(db, later); // newer unreported timeout
+  const replacement = startTriage(db, later);
+  raiseObjection(db, entry, "use plan C", later);
+  stageFrontInsert(db, replacement.id, staged.id);
+  const line = addScratchpadLine(db, "investigate plan D", later);
+
+  expect(commitTriage(db, later, [{ id: line.id, disposition: "task" }], judgments, {}, target.id)).toEqual(
+    closedBy === "timeout"
+      ? { outcome: "already_closed_by_timeout", closed_at: closedAt.toISOString(), created_tasks: 1 }
+      : { outcome: "no_open_session", closed_at: null, created_tasks: 1 },
+  );
+  expect(activeTriageSession(db)?.id).toBe(replacement.id);
+  expect(listEvents(db, staged.id).some((event) => event.kind === "task_moved")).toBe(false);
+  expect(listScratchpad(db)).toEqual([]);
+  expect(listBoard(db).map((work) => work.title)).toContain("investigate plan D");
+  expect(listEvents(db, task.id).filter((event) => event.kind === "objection_attributed")).toHaveLength(closedBy === "commit" ? 1 : 0);
+  if (closedBy === "commit") {
+    expect(listEvents(db, task.id).some((event) => event.kind === "objection_attribution_failed")).toBe(false);
+  }
+  expect(commitTriage(db, later, [], new Map(), {}, target.id).outcome).toBe("no_open_session");
+  closeTriageSessionOnly(db, later, "commit");
+  expect(commitTriage(db, later)).toMatchObject({ outcome: "already_closed_by_timeout", closed_at: later.toISOString() });
+});
+
+it("initial attribution requires objection IDs in bundle order (#4101)", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const at = new Date("2026-11-30T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const entry = logDecision(db, task, "named the flag --dry", "deckhand", at, "worker");
+  const first = raiseObjection(db, entry, "use --dry-run", at);
+  const second = raiseObjection(db, entry, "keep the flag in CI", at);
+  const judgment: InitialJudgment = { cause: "preference", evidence: "spelling", wrong_memory_entries: null, objection_event_ids: [second, first] };
+
+  commitTriage(db, at, [], new Map([[entry, judgment]]));
+
+  expect(listEvents(db, task.id).some((event) => event.kind === "objection_attributed")).toBe(false);
+});
+
+it("retains the timeout discard record when scratchpad registration fails (#4101)", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => { db.close(); });
+  const at = new Date("2026-11-30T00:00:00.000Z");
+  const closedAt = new Date(at.getTime() + TRIAGE_TIMEOUT);
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const entry = logDecision(db, task, "named the flag --dry", "deckhand", at, "worker");
+  const session = startTriage(db, at);
+  const objection = raiseObjection(db, entry, "use --dry-run", at);
+  const judgment: InitialJudgment = { cause: "preference", evidence: "spelling", wrong_memory_entries: null, objection_event_ids: [objection] };
+  const line = addScratchpadLine(db, "review the docs", at);
+  closeStaleTriage(db, closedAt);
+  const allowRegistration = failEventInsert(db, "task_registered");
+
+  expect(() => commitTriage(db, closedAt, [{ id: line.id, disposition: "task" }], new Map([[entry, judgment]]), {}, session.id))
+    .toThrow("task_registered write failed");
+
+  expect(listEvents(db, task.id).filter((event) => event.kind === "objection_attribution_failed").map((event) => event.payload)).toEqual([
+    { kind: "objection_attribution_failed", entry_id: entry, objection_event_id: objection, round: "initial", reason: "Triage session closed by timeout while waiting for the judge" },
+  ]);
+  expect(listScratchpad(db)).toEqual([line]);
+  allowRegistration();
+  expect(commitTriage(db, closedAt, [{ id: line.id, disposition: "task" }], new Map(), {}, session.id)).toEqual({
+    outcome: "already_closed_by_timeout", closed_at: closedAt.toISOString(), created_tasks: 1,
+  });
+});
 
 it("an answer during triage persists at once but reaches the queue only at commit", async () => {
   t = await bootTidepool();
@@ -825,9 +910,9 @@ it("commit が立てる子の登録は材料の異議 id 列を持つ —— 修
   const preferred = logDecision(db, task, "deckhand's naming", "deckhand", at, "worker");
   startTriage(db, at);
   const [d, h, p] = [deckhand, helmsman, preferred].map((entry) => raiseObjection(db, entry, "redo it", at));
-  const judged = (cause: Cause): GatedJudgment => ({ cause, evidence: "e", wrong_memory_entries: null });
+  const judged = (cause: Cause, objection: number): InitialJudgment => ({ cause, evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] });
 
-  commitTriage(db, at, [], new Map([[deckhand, judged("capability")], [preferred, judged("preference")]]));
+  commitTriage(db, at, [], new Map([[deckhand, judged("capability", d!)], [preferred, judged("preference", p!)]]));
 
   const registered = listChildren(db, task.id).map((c) => {
     const payload = listEvents(db, c.id).find((e) => e.kind === "task_registered")!.payload;
@@ -1011,16 +1096,19 @@ it("修理の purpose は判定のある対の steering の後に board judged �
   const unsure = logDecision(db, task, "picked a name", "deckhand", at, "worker");
   const unjudged = logDecision(db, task, "skipped the lint", "deckhand", at, "worker");
   startTriage(db, at);
-  for (const entry of [outage, guessed, unsure, unjudged]) raiseObjection(db, entry, "redo it", at);
+  const outageObjection = raiseObjection(db, outage, "redo it", at);
+  const guessedObjection = raiseObjection(db, guessed, "redo it", at);
+  const unsureObjection = raiseObjection(db, unsure, "redo it", at);
+  raiseObjection(db, unjudged, "redo it", at);
 
   commitTriage(
     db,
     at,
     [],
-    new Map<number, GatedJudgment>([
-      [outage, { cause: "environment", evidence: "the registry was down", wrong_memory_entries: null }],
-      [guessed, { cause: "capability", evidence: "guessed past the missing schema", wrong_memory_entries: null }],
-      [unsure, { cause: "uncertain", evidence: "the log does not say", wrong_memory_entries: null }],
+    new Map<number, InitialJudgment>([
+      [outage, { cause: "environment", evidence: "the registry was down", wrong_memory_entries: null, objection_event_ids: [outageObjection] }],
+      [guessed, { cause: "capability", evidence: "guessed past the missing schema", wrong_memory_entries: null, objection_event_ids: [guessedObjection] }],
+      [unsure, { cause: "uncertain", evidence: "the log does not say", wrong_memory_entries: null, objection_event_ids: [unsureObjection] }],
     ]),
   );
 
@@ -1115,9 +1203,9 @@ it.each([
     decision: rows === "記憶" ? [] : [raiseObjection(db, decision, "redo it", at)],
     memory: rows === "判断" ? [] : [raiseObjection(db, memory, "drop the note", at)],
   };
-  const entries = [...(rows === "記憶" ? [] : [decision]), ...(rows === "判断" ? [] : [memory])];
+  const objected = ([[decision, objections.decision], [memory, objections.memory]] as const).filter(([, ids]) => ids.length > 0);
 
-  commitTriage(db, at, [], new Map(entries.map((entry) => [entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }])));
+  commitTriage(db, at, [], new Map(objected.map(([entry, objection_event_ids]) => [entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids }])));
 
   // done の work には完了時レビューも付くので、異議の束ねが立てた子だけを見る
   const bundled = listChildren(db, registered.id).filter((child) => child.type !== "review" || child.title.startsWith("rca"));
@@ -1144,7 +1232,7 @@ it.each([
     expect(registration(db, memoryRepair)).toMatchObject({ actor_id: HUMAN_ACTOR_ID, origin: "webui" });
   }
   expect(listEvents(db, registered.id).filter((event) => event.kind === "objection_attributed").map((event) => event.payload)).toEqual(
-    entries.map((entry) => expect.objectContaining({ entry_id: entry, cause: "capability", round: "initial" })),
+    objected.map(([entry]) => expect.objectContaining({ entry_id: entry, cause: "capability", round: "initial" })),
   );
 });
 
@@ -1178,9 +1266,9 @@ it.each([
       row = listEvents(db, review.id).find((event) => event.kind === "task_completed")!.id;
     }
   }
-  raiseObjection(db, row, "redo it", at);
+  const objection = raiseObjection(db, row, "redo it", at);
 
-  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
 
   const repair = rowKind === "型つきの判断の行" ? [`memory repair: ${review.title}`] : [];
   expect(listChildren(db, review.id).map((child) => child.title)).toEqual([...repair, `rca (self): ${review.title}`, `rca (auditor): ${review.title}`]);
@@ -1239,9 +1327,9 @@ it.each([
     row = listEvents(db, objected.id).find(({ payload }) => payload.kind === "decision_logged" && payload.judgment?.kind === "rca")!.id;
   }
   startTriage(db, at);
-  raiseObjection(db, row, "redo it", at);
+  const objection = raiseObjection(db, row, "redo it", at);
 
-  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
 
   expect(listChildren(db, objected.id).map((child) => child.title)).toEqual([`rca (self): ${objected.title}`, `rca (auditor): ${objected.title}`]);
   expect(listEvents(db, objected.id).filter((event) => event.kind === "objection_attributed")).toHaveLength(1);
@@ -1256,9 +1344,10 @@ it("meta-review の下の memory_repair の記憶の書き込みの行への異�
   startTriage(db, at);
   raiseObjection(db, recordNote(db, at, subjectRepair.id).event_id, "drop the note", at);
   const rows = [workerRepair, workerRca].map((task) => logDecision(db, task, "auditor's call", "auditor", at, "worker"));
-  for (const row of rows) raiseObjection(db, row, "redo it", at);
-
-  commitTriage(db, at, [], new Map(rows.map((row) => [row, { cause: "capability", evidence: "e", wrong_memory_entries: null }])));
+  const judgments = new Map(rows.map((row) => [
+    row, { cause: "capability" as const, evidence: "e", wrong_memory_entries: null, objection_event_ids: [raiseObjection(db, row, "redo it", at)] },
+  ]));
+  commitTriage(db, at, [], judgments);
 
   expect(listChildren(db, subjectRepair.id).map((child) => child.type).filter((type) => type !== "review")).toEqual(["memory_repair"]);
   for (const task of [workerRepair, workerRca]) expect(listChildren(db, task.id).map((child) => child.type).filter((type) => type !== "review")).toEqual(["work"]);
@@ -1291,8 +1380,8 @@ it("人間が直接 cancel した review 子と、cancelled の work の祖先�
   const objectRow = (objected: Task, worker: string) => {
     const row = logDecision(db, objected, `${worker}'s call`, worker, at, "worker");
     startTriage(db, at);
-    raiseObjection(db, row, "redo it", at);
-    commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+    const objection = raiseObjection(db, row, "redo it", at);
+    commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
   };
   // review 子だけを cancel する —— 祖先の work は生きている(今の捨てた成果の判定には当たらない)
   cancelTaskDirectly(db, reviewChild, null, at, {}, "webui");

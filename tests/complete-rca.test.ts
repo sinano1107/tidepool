@@ -4,7 +4,7 @@ import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents, taskDecisionLog } from "../src/events.js";
 import { listMemoryEntries } from "../src/memory.js";
-import { completeRca, proposeFromMaterial } from "../src/retrospective.js";
+import { completeRca, type InitialJudgment, proposeFromMaterial } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
@@ -25,8 +25,11 @@ function objected(causes: Array<Cause | null>, db: Db = openDb(":memory:")) {
   stampTaskRecord(db, work.id, declared("charts"));
   const entries = causes.map((_, i) => logDecision(db, work, `call ${i}`, "auditor", at, "worker"));
   startTriage(db, at);
-  for (const entry of entries) raiseObjection(db, entry, "redo it", at);
-  const judged = entries.flatMap((entry, i) => (causes[i] ? [[entry, { cause: causes[i]!, evidence: "e", wrong_memory_entries: null }] as const] : []));
+  const objections = entries.map((entry) => raiseObjection(db, entry, "redo it", at));
+  const judged = entries.flatMap<[number, InitialJudgment]>((entry, i) => {
+    const cause = causes[i];
+    return cause ? [[entry, { cause, evidence: "e", wrong_memory_entries: null, objection_event_ids: [objections[i]!] }]] : [];
+  });
   commitTriage(db, at, [], new Map(judged));
   const reviews = listChildren(db, work.id).filter((child) => child.type === "review");
   const self = reviews.find((r) => r.title.startsWith("rca (self)"))!;

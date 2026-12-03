@@ -952,9 +952,9 @@ it("監査の判断行への異議を commit すると監査の下に RCA(self /
   audited(db, audit, "accepted");
   const entry = taskDecisionLog(db, audit.id).at(-1)!.id;
   startTriage(db, new Date(2));
-  raiseObjection(db, entry, "the tier below solves it", new Date(2));
+  const objection = raiseObjection(db, entry, "the tier below solves it", new Date(2));
 
-  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
 
   expect(listChildren(db, audit.id).map((child) => [child.type, child.title])).toEqual([
     ["review", `rca (self): audit: ${POSE.title}`],
@@ -1109,9 +1109,9 @@ it.each(["root の下の RCA", "監査の下の RCA", "retry で cancelled に�
   const rca = where === "監査の下の RCA" ? auditRca : rootRca;
   const entry = logDecision(db, rca, "the cause is the rubric", "fugu", new Date(2), "worker");
   startTriage(db, new Date(2));
-  raiseObjection(db, entry, "the cause is the tier", new Date(2));
+  const objection = raiseObjection(db, entry, "the cause is the tier", new Date(2));
 
-  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
 
   expect(listChildren(db, rca.id).map((child) => [child.type, child.title])).toEqual([
     ["review", `rca (self): ${rca.title}`],
@@ -1186,9 +1186,9 @@ it.each(["出題", "採点"] as const)("root の%sの行への異議を commit �
   }
   const entry = (line === "出題" ? taskDecisionLog(db, root.id)[0] : taskDecisionLog(db, root.id).at(-1))!.id;
   startTriage(db, new Date(2));
-  raiseObjection(db, entry, "the rubric is too loose", new Date(2));
+  const objection = raiseObjection(db, entry, "the rubric is too loose", new Date(2));
 
-  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(db, new Date(2), [], new Map([[entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
 
   expect(listChildren(db, root.id).map((child) => [child.type, child.title])).toEqual([
     ["review", `audit: ${POSE.title}`],
