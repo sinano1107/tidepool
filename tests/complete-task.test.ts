@@ -31,6 +31,13 @@ it("complete_task stores a work task's completion report and ordered tree contex
 
   const client = await mcpClient(t.mcpBaseUrl, first.id);
   try {
+    const incomplete = await client.callTool({
+      name: "complete_task",
+      arguments: { completion_report: "Moisture reading live on dashboard, matches criteria." },
+    });
+    expect(incomplete.isError).toBe(true);
+    expect((await api(t.baseUrl, "GET", `/api/tasks/${first.id}`)).json.status).toBe("in_progress");
+
     const ok: any = await client.callTool({
       name: "complete_task",
       arguments: {
