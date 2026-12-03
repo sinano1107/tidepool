@@ -8,6 +8,7 @@ import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 const execFileAsync = promisify(execFile);
+const MAX_CONCURRENT_ROLE_LOOKUPS = 4;
 
 /** どの checkout のどのタスクブランチを出元 repo へ push するか。 */
 export interface PushBranchInput extends RepoRef {
@@ -97,6 +98,15 @@ export interface Issue extends IssueAuthorship {
   comments: IssueComment[];
   /** Each distinct writer's repository role name at this read (ADR 0451 決定7), null for a login GitHub knows no user of. */
   roles: Record<string, string | null>;
+}
+
+/** ADR 0451 決定5: an edited text is the editor's version, including a deleted editor. */
+export function issueTextWriter(text: IssueAuthorship): string | null {
+  return text.lastEditedAt === null ? text.author : text.editor;
+}
+
+export function issueTitleWriter(issue: Pick<Issue, "author" | "titleRenamed">): string | null {
+  return issue.titleRenamed ? issue.titleRenamed.by : issue.author;
 }
 
 /** One issue a `gh issue list --search` row carries (ADR 0450 決定1 の一覧). */
@@ -523,6 +533,8 @@ export class GhCliClient implements GitHubClient {
   private readonly ghVersion: string;
   /** In-flight role lookups by repo and login (`repositoryRole`). */
   private readonly roleLookups = new Map<string, Promise<string | null>>();
+  private readonly waitingRoleLookups: Array<() => void> = [];
+  private activeRoleLookups = 0;
 
   /** `timeoutMs` はテストが上限を短くするためだけにある —— 本番の呼び手は既定のまま(#2726 の完了基準、釘は ADR 0107 の domain 層)。
    *  `apiUrl` もテストだけのもので、PR の作成の REST を loopback の GitHub の代役へ向ける。
@@ -762,7 +774,7 @@ export class GhCliClient implements GitHubClient {
 
   /** The issue's texts and who wrote each, before the permission lookups. */
   private async readIssueTexts(ref: IssueReadRef): Promise<{
-    repo: string; state: "open" | "closed"; url: string; commentNodeIds: string[]; issue: Omit<Issue, "roles">;
+    repo: string; state: "open" | "closed"; url: string; issue: Omit<Issue, "roles"> & Pick<IssueView, "comments">;
   }> {
     const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
     const [owner = "", name = ""] = repo.split("/");
@@ -779,31 +791,27 @@ export class GhCliClient implements GitHubClient {
     const pages = (JSON.parse(output) as Array<{ data: { repository: { issue: GqlIssue } } }>).map((page) => page.data.repository.issue);
     const issue = pages[0]!;
     const rename = issue.timelineItems.nodes[0];
-    const comments = pages.flatMap((page) => page.comments.nodes);
     return {
       repo,
       state: issueState(issue.state),
       url: issue.url,
-      commentNodeIds: comments.map(({ id }) => id),
       issue: {
         title: issue.title,
         body: issue.body,
         ...authorshipOf(issue),
         ...(rename && { titleRenamed: { by: loginOf(rename.actor), at: rename.createdAt } }),
-        comments: comments.map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
+        comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, nodeId: c.id, url: c.url, body: c.body, ...authorshipOf(c) })),
       },
     };
   }
 
   /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
    *  so no reader ever classifies an issue with an empty set of writers. */
-  private async withRoles(repo: string, issue: Omit<Issue, "roles">, ref: IssueReadRef): Promise<Issue> {
-    const logins = new Set([issue.author, issue.editor, issue.titleRenamed?.by, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
+  private async withRoles<T extends Omit<Issue, "roles">>(repo: string, issue: T, ref: IssueReadRef): Promise<T & Pick<Issue, "roles">> {
     // the App's texts are judged by the board's record, never its permission (ADR 0451 決定2)
-    logins.delete(BOARD_APP_LOGIN);
-    logins.delete(null);
-    logins.delete(undefined);
-    return { ...issue, roles: Object.fromEntries(await Promise.all([...logins].map(async (login) => [login, await this.repositoryRole(repo, login!, ref)] as const))) };
+    const writers = [issueTitleWriter(issue), issueTextWriter(issue), ...issue.comments.map(issueTextWriter)];
+    const logins = [...new Set(writers)].filter((login): login is string => login !== null && login !== BOARD_APP_LOGIN);
+    return { ...issue, roles: Object.fromEntries(await Promise.all(logins.map(async (login) => [login, await this.repositoryRole(repo, login, ref)] as const))) };
   }
 
   /** `login`'s repository role name, read so maintain is told from write (#4085); null for a login GitHub knows no user of. Reads that
@@ -820,23 +828,29 @@ export class GhCliClient implements GitHubClient {
   }
 
   private async readRepositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
+    // A long thread can have many distinct writers. Share the process limit across overlapping issue reads.
+    if (this.activeRoleLookups < MAX_CONCURRENT_ROLE_LOOKUPS) this.activeRoleLookups++;
+    else await new Promise<void>((resolve) => this.waitingRoleLookups.push(resolve));
     try {
       return (await this.run(["api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".role_name"], repo, ref.workspace, ref)).trim();
     } catch (err) {
       // only "is not a user" names the login; a plain Not Found (a repo the token cannot see) fails the read like any other failure
       if (/is not a user \(HTTP 404\)/.test(stderrOf(err))) return null;
       throw err;
+    } finally {
+      const next = this.waitingRoleLookups.shift();
+      if (next) next();
+      else this.activeRoleLookups--;
     }
   }
 
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
-    const { repo, state, url, commentNodeIds, issue } = await this.readIssueTexts(ref);
+    const { repo, state, url, issue } = await this.readIssueTexts(ref);
     return {
       ...(await this.withRoles(repo, issue, ref)),
       number: ref.number,
       state,
       url,
-      comments: issue.comments.map((comment, i) => ({ ...comment, nodeId: commentNodeIds[i]! })),
     };
   }
 

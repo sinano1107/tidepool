@@ -647,7 +647,7 @@ function initializeDb(db: Db): void {
       created_at   TEXT NOT NULL,
       CHECK (verb <> 'gh_issue_comment' OR issue_repo IS NULL OR issue_number IS NOT NULL)
     );
-    CREATE INDEX IF NOT EXISTS github_verb_calls_issue_comments ON github_verb_calls (issue_repo, issue_number) WHERE comment_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS github_verb_calls_issue_writes ON github_verb_calls (issue_repo, issue_number) WHERE issue_number IS NOT NULL;
 
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から
     -- 投影した Episode(ADR 0083 決定8 / 追記 2、issue #356)。記録が正本なので

@@ -187,19 +187,24 @@ export async function runGitHubVerb({
       const ref = { workspace, number, issueRepo };
       const issue = await github.viewIssue(ref).catch(notFound(number));
       const { title, body, state, url, author } = issue;
-      const { texts: [titleText, bodyText, ...commentTexts] } = expandIssue(db, issue, ref);
+      const { texts: [titleText, bodyText, ...commentTexts] } = expandIssue(db, issue, ref, task.id);
       // ADR 0451 決定9: the verb returns the whole thread as data and marks texts from untrusted writers.
       const warning = "not human-approved";
-      const comments = issue.comments.map((comment, i) => ({
-        id: comment.nodeId, author: comment.author, body: comment.body, heading: commentTexts[i]!.heading,
-        ...(!commentTexts[i]!.trusted && { approval_warning: warning }),
-      }));
+      const verdictByUrl = new Map(commentTexts.map((text) => [text.url, text]));
+      const comments = issue.comments.map((comment) => {
+        const verdict = verdictByUrl.get(comment.url);
+        if (!verdict) throw new Error(`issue comment ${comment.id} has no trust verdict`);
+        return {
+          id: comment.nodeId, author: comment.author, body: comment.body, heading: verdict.heading,
+          ...(!verdict.trusted && { approval_warning: warning }),
+        };
+      });
       result = packItems(read, "comments", comments, {
         number, title, state, url, author, body,
         title_heading: titleText.heading,
-        ...(!titleText.trusted && { title_approval_warning: warning }),
+        ...(titleText.awaiting_approval && { title_approval_warning: warning }),
         body_heading: bodyText.heading,
-        ...(!bodyText.trusted && { body_approval_warning: warning }),
+        ...(bodyText.awaiting_approval && { body_approval_warning: warning }),
       });
     } else if (verb === "gh_issue_create") {
       if (whyBlank(args.title)) throw new DomainError("title must not be blank");

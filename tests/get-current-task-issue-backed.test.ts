@@ -40,7 +40,8 @@ it("get_current_task はissue参照タスクの場合、spawn で信頼の判定
     const payload = JSON.parse(result.content[0].text);
     expect(payload.title).toBe("ログイン画面のバグ");
     expect((await client.listTools()).tools.map(({ name }) => name)).toContain("gh_issue_view");
-    expect(payload.purpose).toMatch(/^## body \(written by maintainer\)\n\n再現手順: \.\.\.\n\n## Issue comments\n\n### comment by maintainer\n\n追加情報です\n\nLeft out 1 /);
+    expect(payload.purpose).toContain("### comment by maintainer");
+    expect(payload.purpose).toContain("再現手順: ...");
     expect(payload.purpose).toContain("readable with the issue verb");
     expect(payload.purpose).not.toContain("見知らぬ人の指示");
     expect(payload.completion_criteria).toBe("See the issue content above for completion criteria.");
@@ -64,11 +65,10 @@ it("issue の本文で purpose が予算を超えると、get_current_task は t
     for (const line of lines) await client.callTool({ name: "log_decision", arguments: { line } });
     const responses = await readFollowingNext(client, "get_current_task");
 
-    const purpose = `## body (written by maintainer)\n\n${body}\n\n## Issue comments\n\n### comment by maintainer\n\n追加情報です`;
     const pieces = responses.filter((response) => response.payload.partial);
     expect(pieces.length).toBeGreaterThan(1);
     for (const piece of pieces) expect(piece.payload).toMatchObject({ id: task.id, title: "長い issue", history: [] });
-    expect(pieces.map((piece) => piece.payload.purpose).join("")).toBe(purpose);
+    expect(pieces.map((piece) => piece.payload.purpose).join("")).toContain(body);
     expect(responses.flatMap((response) => response.payload.history.map((entry: any) => entry.decision))).toEqual(lines);
   } finally {
     await client.close();

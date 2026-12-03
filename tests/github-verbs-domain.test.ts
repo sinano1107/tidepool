@@ -4,7 +4,7 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import type { IssueListItem } from "../src/github.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, runGitHubVerb } from "../src/github-verbs.js";
-import { recordDoorComment } from "../src/issue-trust.js";
+import { issueVersionOf, recordDoorComment } from "../src/issue-trust.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { expandIssue, registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
@@ -70,6 +70,36 @@ it("読みの verb の呼び出しは、成功・拒否・直せない失敗の�
   ]);
 });
 
+it("gh_issue_view は task が登録時に承認した issue の版では警告を出さず、別の issue や承認後の編集には警告を出す", async () => {
+  const db = openDb(":memory:");
+  const github = new FakeGitHubClient();
+  const ref = { workspace: DECLARED, number: 12, issueRepo: "acme/widget" };
+  const original = { title: "bug", body: "steps", author: "reader", comments: [] };
+  github.scriptIssue(12, original);
+  github.scriptIssue(13, original);
+  const issue = await github.getIssue(ref);
+  const task = registerTask(db, {
+    type: "work", workspace: "widget", github_issue_number: 12, issue_repo: ref.issueRepo,
+    issue_approval: { version: issueVersionOf(issue), title: issue.title },
+  }, NOW, ...HUMAN_WEBUI);
+  const session = markPickedUp(db, task.id, NOW, "crab");
+  const view = (number: number) => runGitHubVerb({
+    db, task, inputsOf: () => INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_view", args: { number } },
+  });
+
+  const approved = await view(12);
+  expect(approved).not.toHaveProperty("title_approval_warning");
+  expect(approved).not.toHaveProperty("body_approval_warning");
+  const warnings = { title_approval_warning: "not human-approved", body_approval_warning: "not human-approved" };
+  expect(await view(13)).toMatchObject(warnings);
+  expect(expandIssue(db, issue, { ...ref, issueRepo: "acme/other" }, task.id).texts.slice(0, 2).every(({ awaiting_approval }) => awaiting_approval)).toBe(true);
+
+  const at = "2026-12-03T01:00:00Z";
+  github.scriptIssue(12, { ...original, titleRenamed: { by: "reader", at }, editor: "reader", lastEditedAt: at });
+  expect(await view(12)).toMatchObject(warnings);
+});
+
 // gh の `--search` の並びは呼ぶたびに入れ替わる(実測)—— 一覧は番号の降順に揃えて詰めるので、続きの digest が並びの入れ替わりで外れない
 it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わっても読み切れ、番号の降順で揃う", async () => {
   const { db, task, session } = pickedUpWork();
@@ -108,29 +138,39 @@ it("起票とコメントの行は、書いた repo・issue の番号・コメ�
   ]);
 });
 
-it("issue の展開は書き込み時の repo と issue 番号でコメントの記録を引き、worker は書いた session に帰属させる", async () => {
+it("issue の展開は書き込み時の repo と issue 番号で起票・コメントの記録を引き、worker は書いた session に帰属させる", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
-  const ref = { workspace: DECLARED, issueRepo: "acme/widget", number: 12 };
-  github.scriptIssue(ref.number, { title: "parser bug", body: "steps", comments: [] });
-  await runGitHubVerb({
+  const run = (call: GitHubVerbInput) => runGitHubVerb({
     db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, now: () => NOW,
-    call: { verb: "gh_issue_comment", args: { number: ref.number, body: "worker note" } },
+    call,
   });
+  const created = await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
+  const ref = { workspace: DECLARED, issueRepo: "acme/widget", number: created.number as number };
+  await run({ verb: "gh_issue_comment", args: { number: ref.number, body: "worker note" } });
   const door = await github.addIssueComment(ref, "human note");
   recordDoorComment(db, ref, door.id, NOW);
   markPickedUp(db, task.id, NOW, "later-agent");
   const issue = await github.getIssue(ref);
 
   const expansion = expandIssue(db, issue, ref);
+  expect(expansion.texts.slice(0, 2).map(({ heading, awaiting_approval }) => ({ heading, awaiting_approval }))).toEqual([
+    { heading: `title (written by crab · task ${task.id} · GitHub verb)`, awaiting_approval: true },
+    { heading: `body (written by crab · task ${task.id} · GitHub verb)`, awaiting_approval: true },
+  ]);
   expect(expansion.texts.slice(2).map(({ heading, delivered }) => ({ heading, delivered }))).toEqual([
     { heading: `comment by crab · task ${task.id} · GitHub verb`, delivered: false },
     { heading: "comment by a human through the board's door", delivered: true },
   ]);
   expect(expansion.content.purpose).not.toContain("worker note");
   for (const other of [{ ...ref, issueRepo: "acme/other" }, { ...ref, number: 13 }]) {
-    expect(expandIssue(db, issue, other).texts.slice(2).map(({ writer }) => writer)).toEqual(["app_unrecorded", "app_unrecorded"]);
+    expect(expandIssue(db, issue, other).texts.map(({ writer }) => writer)).toEqual(["app_unrecorded", "app_unrecorded", "app_unrecorded", "app_unrecorded"]);
   }
+  const at = "2026-12-03T01:00:00Z";
+  const edited = { ...issue, titleRenamed: { by: "maintainer", at }, editor: "maintainer", lastEditedAt: at };
+  expect(expandIssue(db, edited, ref).texts.slice(0, 2).map(({ heading }) => heading)).toEqual([
+    "title (renamed by maintainer)", "body (edited by maintainer)",
+  ]);
 });
 
 // 書いたが gh の出力が読めなかった書き込みは失敗ではない —— 行は ok で、分かっていること(repo、コメントなら issue の番号)だけを持つ

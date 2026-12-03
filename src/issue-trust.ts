@@ -1,18 +1,20 @@
 import type { Db } from "./db.js";
-import { BOARD_APP_LOGIN, type Issue, type IssueAuthorship, type IssueReadRef } from "./github.js";
+import { BOARD_APP_LOGIN, type Issue, type IssueReadRef, issueTextWriter, issueTitleWriter } from "./github.js";
 import type { IssueTextVerdict, IssueWriter } from "./issue-text-verdict.js";
 import type { TaskContent } from "./tasks.js";
 
 export type { IssueTextVerdict, IssueWriter } from "./issue-text-verdict.js";
 
-type WorkerCommentAuthor = { task_id: string; agent: string };
+type WorkerVerbWriter = { task_id: string; agent: string };
 
 /** The board's record and the reader's situation the classifier judges an issue against (ADR 0451 決定2・4). */
 export interface IssueTrustFacts {
   /** Comments a board door posted on this issue (ADR 0451 決定2). */
   doorCommentIds: ReadonlySet<number>;
   /** Comments a worker posted through a GitHub verb (ADR 0451 決定3). */
-  workerVerbComments: ReadonlyMap<number, WorkerCommentAuthor>;
+  workerVerbComments: ReadonlyMap<number, WorkerVerbWriter>;
+  /** The worker whose verb created the issue (ADR 0450 決定6). */
+  workerVerbIssue?: WorkerVerbWriter;
   /** Whether the reading worker can read the issue through a verb (ADR 0451 決定4). */
   issueVerbVisible: boolean;
   /** The title and body versions a human approved for the task, null when none was recorded (counted as unapproved, ADR 0451 決定6). */
@@ -29,7 +31,7 @@ export interface IssueVersion {
 }
 
 export function issueVersionOf(issue: Issue): IssueVersion {
-  return { title: issue.titleRenamed ?? null, body: { by: writerOf(issue), at: issue.lastEditedAt } };
+  return { title: issue.titleRenamed ?? null, body: { by: issueTextWriter(issue), at: issue.lastEditedAt } };
 }
 
 export interface IssueExpansion {
@@ -63,16 +65,18 @@ const OMITTED_WRITER: Record<UntrustedWriter, string> = {
 export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueExpansion {
   const version = issueVersionOf(issue);
   const approved = facts.approvedVersion;
-  const titleWriter = version.title === null ? issue.author : version.title.by;
   // ADR 0451 決定6: a trusted writer's version passes; an untrusted one only as the version approved (no marker approves nothing)
-  const title = verdictOf(issue, "title", null, issue.title, titleWriter, judgeLogin(titleWriter, issue), true, (judged) =>
-    !judged.trusted && (approved === null || !sameEdit(approved.title, version.title)));
-  const body = verdictOf(issue, "body", null, issue.body, version.body.by, judgeLogin(version.body.by, issue), true, (judged) =>
-    !judged.trusted && (approved === null || !sameEdit(approved.body, version.body)));
+  const issuePart = (part: "title" | "body", by: string | null, approved: boolean) => {
+    const worker = by === BOARD_APP_LOGIN ? facts.workerVerbIssue : undefined;
+    const judged: Judged = worker ? { trusted: false, writer: "worker_verb" } : judgeLogin(by, issue);
+    return verdictOf(issue, part, null, issue[part], by, judged, true, !judged.trusted && !approved, worker);
+  };
+  const title = issuePart("title", issueTitleWriter(issue), approved !== null && sameEdit(approved.title, version.title));
+  const body = issuePart("body", version.body.by, approved !== null && sameEdit(approved.body, version.body));
   const comments = issue.comments.map((comment) => {
     const worker = facts.workerVerbComments.get(comment.id);
     const judged = judgeComment(comment, issue, facts.doorCommentIds.has(comment.id), worker !== undefined);
-    return verdictOf(issue, "comment", comment.url, comment.body, writerOf(comment), judged, judged.trusted, undefined, worker);
+    return verdictOf(issue, "comment", comment.url, comment.body, issueTextWriter(comment), judged, judged.trusted, false, worker);
   });
   const delivered = comments.filter((comment) => comment.delivered).map(({ heading, text }) => `### ${heading}\n\n${text}`);
   const omitted = comments.filter((comment) => !comment.delivered);
@@ -93,9 +97,9 @@ type Judged = Pick<IssueTextVerdict, "trusted" | "writer">;
 
 function verdictOf(
   issue: Issue, part: IssueTextVerdict["part"], url: string | null, text: string, by: string | null, judged: Judged, delivered: boolean,
-  awaiting: (judged: Judged) => boolean = () => false, worker?: WorkerCommentAuthor,
+  awaiting_approval: boolean, worker?: WorkerVerbWriter,
 ): IssueTextVerdict {
-  const verdict = { part, url, text, by, ...judged, delivered, awaiting_approval: awaiting(judged) };
+  const verdict = { part, url, text, by, ...judged, delivered, awaiting_approval };
   return { ...verdict, heading: writerOfPart(issue, verdict, worker) };
 }
 
@@ -103,14 +107,9 @@ function sameEdit<T extends { by: string | null; at: string | null }>(a: T | nul
   return a === null || b === null ? a === b : a.by === b.by && a.at === b.at;
 }
 
-/** ADR 0451 決定5: the last editor writes an edited text —— an edit whose editor is gone has no writer (null), never the author. */
-function writerOf(text: IssueAuthorship): string | null {
-  return text.lastEditedAt === null ? text.author : text.editor;
-}
-
 /** The board's record decides a comment only while its author is still its writer —— someone else's edit makes it theirs. */
 function judgeComment(comment: Issue["comments"][number], issue: Issue, fromDoor: boolean, fromWorker: boolean): Judged {
-  const writer = writerOf(comment);
+  const writer = issueTextWriter(comment);
   // an edit by a gone account (null editor) is someone else's, even on a comment whose author is gone too
   const ownVersion = comment.lastEditedAt === null || (writer !== null && writer === comment.author);
   if (ownVersion && fromDoor) return { trusted: true, writer: "human_door" };
@@ -134,12 +133,15 @@ export function recordDoorComment(db: Db, ref: Pick<IssueReadRef, "issueRepo" | 
 }
 
 /** ADR 0450 決定6 / ADR 0451 決定5: name the current writer, using the board's record when the verdict calls for it. */
-export function writerOfPart(issue: Issue, { part, by, writer }: Pick<IssueTextVerdict, "part" | "by" | "writer">, worker?: WorkerCommentAuthor): string {
-  const login = writer === "app_unrecorded" ? "an unrecorded App, possibly another board" : by ?? DELETED_ACCOUNT;
+function writerOfPart(issue: Issue, { part, by, writer }: Pick<IssueTextVerdict, "part" | "by" | "writer">, worker?: WorkerVerbWriter): string {
+  const login = writer === "worker_verb" && worker ? `${worker.agent} · task ${worker.task_id} · GitHub verb`
+    : writer === "app_unrecorded" ? "an unrecorded App, possibly another board" : by ?? DELETED_ACCOUNT;
   if (part === "comment") {
     if (writer === "human_door") return "comment by a human through the board's door";
-    if (worker && writer === "worker_verb") return `comment by ${worker.agent} · task ${worker.task_id} · GitHub verb`;
-    if (worker && writer === "worker_drafted_human_edited") return `comment drafted by ${worker.agent} · task ${worker.task_id}, human-edited by ${login}`;
+    // ADR 0451 決定5: the heading names the editor independently of their permission to write instructions.
+    if (worker && (writer === "worker_drafted_human_edited" || (writer === "github_login" && by !== null && !by.endsWith("[bot]")))) {
+      return `comment drafted by ${worker.agent} · task ${worker.task_id}, human-edited by ${login}`;
+    }
     return `comment by ${login}`;
   }
   const verb = part === "title" ? (issue.titleRenamed ? "renamed" : "written") : issue.lastEditedAt === null ? "written" : "edited";

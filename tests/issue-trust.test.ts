@@ -135,6 +135,19 @@ it("人間が編集した worker のコメントは信頼され、worker 起草�
   expect(expansion.omission).toBeNull();
 });
 
+it("worker のコメントを read 権限の人間が編集すると、両者を見出しに残し、文は purpose から省く", () => {
+  const expansion = classifyIssueTrust(
+    issue([comment(16, "人間が直した所見", APP, { editor: "reader" })], { reader: "read" }),
+    facts({ workerVerbComments: new Map([[16, { task_id: "T-7", agent: "crab" }]]) }),
+  );
+
+  expect(commentVerdict(expansion, 16)).toMatchObject({
+    trusted: false, delivered: false, heading: "comment drafted by crab · task T-7, human-edited by reader",
+  });
+  expect(expansion.content.purpose).not.toContain("人間が直した所見");
+  expect(expansion.omission).toContain(`${urlOf(16)} (a GitHub login without write access)`);
+});
+
 // ADR 0451 決定5: 記録に無い App の文では、人間が編集しても worker の起草とは言わない
 it("記録に無い App のコメントも、write を持つ人間が編集すればその人の文として届く", () => {
   const expansion = classifyIssueTrust(issue([comment(13, "人間が直した App の文", APP, { editor: "owner" })], { [APP]: "none" }), facts());

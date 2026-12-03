@@ -433,13 +433,19 @@ function gqlPage(comments: GqlComment[], over: Record<string, unknown> = {}): un
 
 /** Stands in for `gh` at the process boundary for the issue read: `gh api graphql` prints the slurped pages, each
  *  `gh api repos/acme/widget/collaborators/<login>/permission` prints that login's role name, or fails with the given stderr. */
-async function fakeGhIssueRead(pages: unknown[], roles: Record<string, string | { stderr: string }> = {}, permissionDelay = 0): Promise<string> {
+async function fakeGhIssueRead(
+  pages: unknown[], roles: Record<string, string | { stderr: string }> = {}, permissionDelay = 0,
+  otherIssue?: { number: number; pages: unknown[] },
+): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   const permission = Object.entries(roles)
-    .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") sleep ${permissionDelay}; ${typeof role === "string" ? `echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
+    .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") sleep ${permissionDelay}; ${typeof role === "string" ? `echo 'permission finished' >> "${logPath}"; echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
     .join("\n");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> "${logPath}"\ncase "$2" in\n    graphql) printf '%s' '${JSON.stringify(pages)}' ;;\n${permission}\n    *) echo "unexpected gh call: $*" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
+  const graphqlRead = otherIssue
+    ? `case " $* " in *" number=${otherIssue.number} "*) printf '%s' '${JSON.stringify(otherIssue.pages)}' ;; *) printf '%s' '${JSON.stringify(pages)}' ;; esac`
+    : `printf '%s' '${JSON.stringify(pages)}'`;
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> "${logPath}"\ncase "$2" in\n    graphql) ${graphqlRead} ;;\n${permission}\n    *) echo "unexpected gh call: $*" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
   return logPath;
@@ -457,7 +463,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
       }),
       gqlPage([gqlComment(201, "2ページ目の補足", user("stranger"), user("maintainer"), "2026-12-02T00:00:00Z"), gqlComment(202, "消えた人", null)]),
     ],
-    { owner: "admin", maintainer: "maintain", renamer: "write", stranger: "read" },
+    { owner: "admin", maintainer: "maintain", renamer: "write" },
   );
 
   expect(await readIssue()).toEqual({
@@ -468,12 +474,12 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
     lastEditedAt: "2026-12-01T00:00:00Z",
     titleRenamed: { by: "renamer", at: "2026-12-01T09:30:00Z" },
     comments: [
-      { id: 101, url: "https://github.com/acme/widget/issues/49#issuecomment-101", body: "追加情報です", author: "owner", editor: null, lastEditedAt: null },
-      { id: 102, url: "https://github.com/acme/widget/issues/49#issuecomment-102", body: "扉から", author: "tidepool-board[bot]", editor: null, lastEditedAt: null },
-      { id: 201, url: "https://github.com/acme/widget/issues/49#issuecomment-201", body: "2ページ目の補足", author: "stranger", editor: "maintainer", lastEditedAt: "2026-12-02T00:00:00Z" },
-      { id: 202, url: "https://github.com/acme/widget/issues/49#issuecomment-202", body: "消えた人", author: null, editor: null, lastEditedAt: null },
+      { id: 101, nodeId: "IC_101", url: "https://github.com/acme/widget/issues/49#issuecomment-101", body: "追加情報です", author: "owner", editor: null, lastEditedAt: null },
+      { id: 102, nodeId: "IC_102", url: "https://github.com/acme/widget/issues/49#issuecomment-102", body: "扉から", author: "tidepool-board[bot]", editor: null, lastEditedAt: null },
+      { id: 201, nodeId: "IC_201", url: "https://github.com/acme/widget/issues/49#issuecomment-201", body: "2ページ目の補足", author: "stranger", editor: "maintainer", lastEditedAt: "2026-12-02T00:00:00Z" },
+      { id: 202, nodeId: "IC_202", url: "https://github.com/acme/widget/issues/49#issuecomment-202", body: "消えた人", author: null, editor: null, lastEditedAt: null },
     ],
-    roles: { owner: "admin", maintainer: "maintain", renamer: "write", stranger: "read" },
+    roles: { owner: "admin", maintainer: "maintain", renamer: "write" },
   });
   const log = await readFile(logPath, "utf8");
   // コメントは first:100 で切らない —— gh が $endCursor で全ページを撃ち、slurp で1つの配列に畳む
@@ -482,7 +488,7 @@ it("getIssue は GraphQL で全ページのコメントと各文の書き手を�
   expect(log).toMatch(/timelineItems\(itemTypes: \[RENAMED_TITLE_EVENT\], last: 1\) \{ nodes \{ \.\.\. on RenamedTitleEvent \{ actor \{ __typename login \} createdAt \} \} \}/);
   const calls = log.split("\n");
   expect(calls.filter((call) => call.includes("/permission")).sort()).toEqual(
-    ["maintainer", "owner", "renamer", "stranger"].map((login) => `api repos/acme/widget/collaborators/${login}/permission --jq .role_name`),
+    ["maintainer", "owner", "renamer"].map((login) => `api repos/acme/widget/collaborators/${login}/permission --jq .role_name`),
   );
 });
 
@@ -539,6 +545,28 @@ it("重なった issue の読みは login ごとの権限の読みを共有し�
 
   await read();
   expect(await permissionCalls()).toBe(4);
+});
+
+it("同じ client の issue 閲覧が重なっても、同時に走る権限の問い合わせは4件まで", async () => {
+  const first = Array.from({ length: 6 }, (_, i) => `first-${i}`);
+  const second = Array.from({ length: 6 }, (_, i) => `second-${i}`);
+  const pages = (writers: string[]) => [gqlPage(writers.map((login, i) => gqlComment(i + 1, "comment", user(login))), { author: user(writers[0]!) })];
+  const logPath = await fakeGhIssueRead(pages(first), Object.fromEntries([...first, ...second].map((login) => [login, "write"])), 0.3,
+    { number: 50, pages: pages(second) });
+  const client = ghClient(await makeAuth());
+  const workspace = await githubCheckout();
+  const [a, b] = await Promise.all([49, 50].map((number) => client.viewIssue({ workspace, number, issueRepo: "acme/widget" })));
+  expect(Object.keys(a!.roles).sort()).toEqual(first);
+  expect(Object.keys(b!.roles).sort()).toEqual(second);
+
+  let active = 0;
+  let peak = 0;
+  for (const line of (await readFile(logPath, "utf8")).split("\n")) {
+    if (line.endsWith("/permission --jq .role_name")) peak = Math.max(peak, ++active);
+    if (line === "permission finished") active--;
+  }
+  expect(active).toBe(0);
+  expect(peak).toBeLessThanOrEqual(4);
 });
 
 it("getIssueWithState は closed の親の文と書き手と権限と状態を返す(ADR 0321)", async () => {
@@ -671,7 +699,7 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
     [gqlPage([
       { ...gqlComment(1, "edited info", user("bob"), user("alice"), "2026-12-02T04:18:21Z"), id: "IC_kwDOTO6Dts8AAAABtS--fA" },
     ], { title: "parser bug", body: "steps", state: "CLOSED", url: "https://github.com/acme/widget/issues/49", author: user("alice") })],
-    { alice: "write", bob: "read" },
+    { alice: "write" },
   );
 
   expect(await ghClient(await makeAuth()).viewIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toMatchObject({
@@ -681,7 +709,7 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
     url: "https://github.com/acme/widget/issues/49",
     author: "alice",
     body: "steps",
-    roles: { alice: "write", bob: "read" },
+    roles: { alice: "write" },
     comments: [{ id: 1, nodeId: "IC_kwDOTO6Dts8AAAABtS--fA", author: "bob", editor: "alice", body: "edited info" }],
   });
 });
