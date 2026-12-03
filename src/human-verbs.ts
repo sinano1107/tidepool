@@ -59,7 +59,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
-import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
+import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment, writerOfPart } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
@@ -530,9 +530,7 @@ function registerProposedInterview(deps: SubmitAnswerDeps, proposal: InterviewPr
 
 /** ADR 0451 決定6: registration approves the title and body as they are, so the door names their writer when the board does not trust it. */
 function untrustedWritersNotice(issue: Issue, { texts }: IssueExpansion): string | undefined {
-  const verbOf = { title: issue.titleRenamed ? "renamed" : "written", body: issue.lastEditedAt === null ? "written" : "edited" };
-  const parts = texts.flatMap(({ part, by, trusted }) =>
-    part === "comment" || trusted ? [] : [`${part} (${verbOf[part]} by ${by ?? "a deleted account"})`]);
+  const parts = texts.flatMap((text) => (text.part === "comment" || text.trusted ? [] : [writerOfPart(issue, text)]));
   return parts.length === 0 ? undefined : `registering this issue approves its ${parts.join(" and ")} as they are now, though the board does not trust their writer`;
 }
 
@@ -602,7 +600,7 @@ export async function registerThroughHumanDoor(
     assertAssigneeCanTake(deps, input.assignee, input.type);
     assertReviewersKnown(deps.agentRegistered, input.review_by);
     let issueRepo: string | undefined;
-    let issueVersion: IssueVersion | undefined;
+    let issueApproval: { version: IssueVersion; title: string } | undefined;
     let notice: string | undefined;
     if (input.github_issue_number !== undefined && input.workspace) {
       assertNoUnsettledIssueRef(deps.db, input.workspace, input.github_issue_number);
@@ -629,7 +627,7 @@ export async function registerThroughHumanDoor(
         }
         // ADR 0451 決定6: the registration approves the version this one read fetched —— the version the gate inspects
         const expansion = expandIssue(deps.db, issue, { issueRepo, number: input.github_issue_number });
-        issueVersion = issueVersionOf(issue);
+        issueApproval = { version: issueVersionOf(issue), title: issue.title };
         notice = untrustedWritersNotice(issue, expansion);
         if (deps.draftClient) {
           let inspection;
@@ -664,7 +662,7 @@ export async function registerThroughHumanDoor(
         }
       }
     }
-    const task = registerAsHuman(deps, { ...input, issue_repo: issueRepo, issue_version: issueVersion }, now(), origin);
+    const task = registerAsHuman(deps, { ...input, issue_repo: issueRepo, issue_approval: issueApproval }, now(), origin);
     deps.pollNow();
     const parent = issueBacked && task.parent_id ? getTask(deps.db, task.parent_id) : undefined;
     const warning = parent && notTakenInWarningOf(deps, parent);

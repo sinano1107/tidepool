@@ -29,7 +29,7 @@ import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, Issue
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
-import { type IssueExpansion, issueVersionOf } from "./issue-trust.js";
+import type { IssueExpansion } from "./issue-trust.js";
 import { blockingRootOf } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
@@ -65,7 +65,6 @@ import { expireSpendDown } from "./spend-down.js";
 import {
   abandonConsequence,
   carriesHumanWords,
-  contentSourceFor,
   derivedWorkspace,
   escalateTask,
   expandIssue,
@@ -80,7 +79,7 @@ import {
   parentOrOrigin,
   pickupTask,
   raiseIssueVersionQuestion,
-  recordReceivedTitle,
+  recordPrTitle,
   resolveTaskAgent,
   settleQuestionAsObserved,
   stopForRepoDisagreement,
@@ -767,8 +766,9 @@ export function startScheduler(deps: {
         }
         appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line.passed }, at: clock.now() });
       }
-      // ADR 0451 決定10: the title this spawn hands the worker, which landing gives the PR —— the attempt's record, like worker_spawned
-      if (picked.github_issue_number !== null) recordReceivedTitle(db, picked.id, started.title);
+      // ADR 0405 決定3(a): the title this spawn hands the worker, which the PR takes (ADR 0451 決定10) —— the attempt's record, true even
+      // when no spawn follows
+      if (picked.github_issue_number !== null) recordPrTitle(db, picked.id, started.title);
       worker.start(started, sessionId, setting, query);
     } catch (err) {
       // await の後に届いた想定外の throw(修復の問い合わせの reject など)も、session が終わっていれば何も書かない(#1973)
@@ -821,15 +821,14 @@ export function startScheduler(deps: {
    *  human is called; the heads loop takes every task that reads GitHub out
    *  of this poll (ADR 0328 決定2). Ordinary tasks pass straight through with
    *  `{}`. Passes the expanded content the spawn carries (spawn is a
-   *  use-moment of contentSourceFor — the "#N" placeholder never reaches the
+   *  use-moment of the issue expansion — the "#N" placeholder never reaches the
    *  worker or its memory injection). The gone-branch skips the head after
    *  registering the failure question, unless a human door changed the head
    *  meanwhile. */
   async function issuePickupGate(head: Task, entered: EnteredPlace | undefined): Promise<GateVerdict<Partial<TaskContent>>> {
-    if (head.github_issue_number == null || !github) return { pass: {} };
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-    // resolver が無ければ GitHub は読まれず保存済みの文面が返る —— 答えた会計に数えない
-    if (!resolve) return { pass: await contentSourceFor(db, head, github, () => undefined).expand() };
+    // resolver が無ければ GitHub は読まれず、spawn は行の保存済みの文面(`#N`)を運ぶ —— 答えた会計に数えない
+    if (head.github_issue_number == null || !github || !resolve) return { pass: {} };
     // board-driven async workspace use: registry drift quarantines the name
     // (ADR 0009) and the loop re-reads the stops before the next head
     const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, head), clock.now());
@@ -973,7 +972,7 @@ export function startScheduler(deps: {
   ): GateVerdict<T> {
     const expansion = expandIssue(db, issue, ref, owner.id);
     if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
-    const stop = raiseIssueVersionQuestion(db, owner, issueVersionOf(issue), expansion, clock.now());
+    const stop = raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now());
     return stop === "settled" && settled ? settled() : { skip: "head" };
   }
 

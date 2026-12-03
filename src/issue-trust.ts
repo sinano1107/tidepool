@@ -18,7 +18,7 @@ export interface IssueTrustFacts {
 }
 
 /** ADR 0451 決定6: the title and body versions a human approved, told by the edit record —— never by the text, so an untrusted writer
- *  restoring an approved text's exact string is a new version (ADR 0454, #4087). */
+ *  restoring an approved text's exact string is a new version (#4087 —— the hole ADR 0454 closed for instruction files). */
 export interface IssueVersion {
   /** The title's latest rename; null when it was never renamed. */
   title: { by: string | null; at: string } | null;
@@ -37,6 +37,8 @@ export interface IssueExpansion {
   texts: IssueTextVerdict[];
 }
 
+const DELETED_ACCOUNT = "a deleted account";
+
 /** ADR 0451 決定2: write 以上 —— a custom role's name is none of these and is not trusted. */
 const WRITE_OR_ABOVE = new Set(["write", "maintain", "admin"]);
 
@@ -47,7 +49,7 @@ type UntrustedWriter = Exclude<IssueWriter, "human_door" | "worker_drafted_human
 const OMITTED_WRITER: Record<UntrustedWriter, string> = {
   worker_verb: "a worker through a GitHub verb",
   app_unrecorded: "App text not in the board's record",
-  deleted_account: "a deleted account",
+  deleted_account: DELETED_ACCOUNT,
   github_login: "a GitHub login without write access",
 };
 
@@ -60,7 +62,7 @@ export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueE
   const version = issueVersionOf(issue);
   const approved = facts.approvedVersion;
   const titleWriter = version.title === null ? issue.author : version.title.by;
-  // a trusted writer's version passes; an untrusted one only as the version approved (no marker approves nothing)
+  // ADR 0451 決定6: a trusted writer's version passes; an untrusted one only as the version approved (no marker approves nothing)
   const title = verdictOf("title", null, issue.title, titleWriter, judgeLogin(titleWriter, issue), true, (judged) =>
     !judged.trusted && (approved === null || !sameEdit(approved.title, version.title)));
   const body = verdictOf("body", null, issue.body, version.body.by, judgeLogin(version.body.by, issue), true, (judged) =>
@@ -125,6 +127,12 @@ function judgeLogin(login: string | null, issue: Issue): Judged {
 export function recordDoorComment(db: Db, ref: Pick<IssueReadRef, "issueRepo" | "number">, commentId: number, now: Date): void {
   db.prepare("INSERT OR IGNORE INTO door_issue_comments (issue_repo, issue_number, comment_id, at) VALUES (?, ?, ?, ?)")
     .run(ref.issueRepo, ref.number, commentId, now.toISOString());
+}
+
+/** Who wrote a title or body, as the board names it to a human —— "title (renamed by x)", "body (written by y)". */
+export function writerOfPart(issue: Issue, { part, by }: IssueTextVerdict): string {
+  const verb = part === "title" ? (issue.titleRenamed ? "renamed" : "written") : issue.lastEditedAt === null ? "written" : "edited";
+  return `${part} (${verb} by ${by ?? DELETED_ACCOUNT})`;
 }
 
 /** The texts a worker receives, in the issue's shape —— what the registration gate inspects (ADR 0451 決定1). */

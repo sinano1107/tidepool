@@ -14,7 +14,8 @@ export interface IssueTextVerdict {
   by: string | null;
   trusted: boolean;
   writer: IssueWriter;
-  /** Whether the text reaches the worker. The title and the body do whoever wrote them —— an untrusted edit stops the spawn instead. */
+  /** Whether the text reaches the worker. The title and the body do whoever wrote them —— an untrusted edit stops the spawn instead
+   *  (ADR 0451 決定6: left out, the work would run empty). */
   delivered: boolean;
   /** The title or body is an untrusted writer's version the human has not approved, so the spawn stops on a question (ADR 0451 決定6). */
   awaiting_approval: boolean;

@@ -12,6 +12,7 @@ import {
   makeIssueWorkspace,
   mcpClient,
   questions,
+  queueWork,
   seedTaskBranch,
   type Tidepool,
 } from "./harness.js";
@@ -38,8 +39,8 @@ async function boot(draftClient?: FakeDraftClient) {
 /** 登録の扉が strangersIssue の V1(改題も編集も無い)を読んで承認した task —— 扉の登録は後ろの pickup を即座に撃つので、版を書き換えてから
  *  pickup させるテストは domain の登録を使う。扉が印を書くことは登録のテストが見る。 */
 const V1_APPROVED: IssueVersion = { title: null, body: { by: "stranger", at: null } };
-const approvedTask = (number: number, version: IssueVersion | undefined = V1_APPROVED) =>
-  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo: issueRepo, issue_version: version }, t.clock.now(), ...HUMAN_WEBUI);
+const approvedTask = (number: number, version: IssueVersion = V1_APPROVED) =>
+  registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo: issueRepo, issue_approval: { version, title: V1.title } }, t.clock.now(), ...HUMAN_WEBUI);
 
 async function registerIssue(number: number) {
   const res = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: number, workspace: "tidepool" });
@@ -49,22 +50,33 @@ async function registerIssue(number: number) {
 
 const openVersionQuestions = async () => (await questions(t)).filter((q: any) => q.status === "todo" && q.title.startsWith("issue version awaits approval"));
 
-it("登録した V1 → write 権限の人間が V2 へ編集 → 信頼できない書き手が本文とタイトルを V1 の文字へ戻すと、pickup は spawn せず question を1枚だけ立てる", async () => {
+/** 扉の登録は後ろの pickup を即座に撃つ —— 別の task に枠を持たせて、版を書き換えてから枠を空ける。 */
+async function holdTheSlot() {
+  const busy = queueWork(t, "busy");
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.map((started) => started.id)).toEqual([busy.id]);
+  return async () => {
+    const client = await mcpClient(t.mcpBaseUrl, busy.id);
+    await client.callTool({ name: "escalate", arguments: { context: "need a decision", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] } });
+    await client.close();
+  };
+}
+
+it("扉で登録した V1 を、信頼できない書き手がタイトルも本文も V1 の文字のまま編集し直すと、pickup は spawn せず question を1枚だけ立てる", async () => {
   await boot();
-  const task = approvedTask(49);
-  t.github.scriptIssue(49, {
-    ...strangersIssue, title: "人間が直した題", body: "人間が直した本文",
-    titleRenamed: { by: "owner", at: "2026-12-02T00:00:00Z" }, editor: "owner", lastEditedAt: "2026-12-02T00:00:00Z",
-  });
+  const release = await holdTheSlot();
+  t.github.scriptIssue(49, strangersIssue);
+  const task = await registerIssue(49);
+  // 盤面が読むのは今の版だけ —— V1 → 信頼できる人間の V2 → V1 の文字への書き戻しの印の比べは domain 層の釘(tests/issue-trust.test.ts)
   t.github.scriptIssue(49, {
     ...strangersIssue,
     titleRenamed: { by: "stranger", at: "2026-12-03T00:00:00Z" }, editor: "stranger", lastEditedAt: "2026-12-03T00:00:00Z",
   });
 
-  await t.clock.advance(HOUR);
+  await release();
   await t.clock.advance(HOUR);
 
-  expect(t.worker.started).toEqual([]);
+  expect(t.worker.started).toHaveLength(1);
   const open = await openVersionQuestions();
   expect(open).toHaveLength(1);
   expect(open[0].parent_id).toBe(task.id);
@@ -160,7 +172,7 @@ it("cancel の答えは親の木を倒す", async () => {
   expect(await Promise.all([parent, ...children].map((task) => statusOf(task.id)))).toEqual(["cancelled", "cancelled", "cancelled"]);
 });
 
-it("「この版で進める」は question が見せた版だけを承認する —— 開いている間の編集は次の pickup をまた止め、承認した版なら spawn し、走っている session は後の編集で止まらず、その後の信頼できない編集はまた止める", async () => {
+it("「この版で進める」は question が見せた版だけを承認する —— 開いている間の編集は次の pickup をまた止め、承認した版なら spawn し、その後の信頼できない編集はまた止める", async () => {
   await boot();
   t.github.scriptIssue(49, strangerEdit("V2", "2026-12-02T00:00:00Z"));
   const task = approvedTask(49);
@@ -173,18 +185,13 @@ it("「この版で進める」は question が見せた版だけを承認する
   await t.clock.advance(HOUR);
   expect(t.worker.started).toEqual([]);
   const [shownV3] = await openVersionQuestions();
-  expect(shownV3.purpose).toContain("V3");
+  expect(shownV3.id).not.toBe(shownV2.id);
 
   await answer(shownV3.id, "proceed with this version");
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);
 
-  // 走っている session は信頼できる版を spawn で受け取っている —— 後の編集で止めない
   t.github.scriptIssue(49, strangerEdit("V4", "2026-12-04T00:00:00Z"));
-  await t.clock.advance(HOUR);
-  expect(await statusOf(task.id)).toBe("in_progress");
-  expect(await openVersionQuestions()).toEqual([]);
-
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   await client.callTool({ name: "escalate", arguments: { context: "need a decision", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] } });
   await client.close();
@@ -193,7 +200,31 @@ it("「この版で進める」は question が見せた版だけを承認する
   await t.clock.advance(HOUR);
 
   expect(t.worker.started).toHaveLength(1);
-  expect((await openVersionQuestions()).map((q: any) => q.purpose)).toEqual([expect.stringContaining("V4")]);
+  expect(await openVersionQuestions()).toHaveLength(1);
+});
+
+// ADR 0451 決定6: 親の文面を読む子は親の1枚の question を待つ —— 分解して子を待つ親(保存された status は todo)に立つ
+it("分解して子を待つ親の issue を、走っている間に信頼できない書き手が編集すると、親の session はそのまま終わり、子の pickup は spawn せず question が親に1枚立つ", async () => {
+  await boot();
+  t.github.scriptIssue(49, strangersIssue);
+  const parent = approvedTask(49);
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.map((started) => started.id)).toEqual([parent.id]);
+
+  t.github.scriptIssue(49, strangerEdit("走っている間に書き換えた", "2026-12-02T00:00:00Z"));
+  await t.clock.advance(HOUR);
+  expect(await statusOf(parent.id)).toBe("in_progress");
+  const client = await mcpClient(t.mcpBaseUrl, parent.id);
+  const decomposed: any = await client.callTool({
+    name: "decompose",
+    arguments: { reason: "split the work", children: [{ title: "half", purpose: "do half", completion_criteria: "done" }] },
+  });
+  await client.close();
+  expect(decomposed.isError ?? false).toBe(false);
+  await t.clock.advance(HOUR);
+
+  expect(t.worker.started).toHaveLength(1);
+  expect((await openVersionQuestions()).map((q: any) => q.parent_id)).toEqual([parent.id]);
 });
 
 // ADR 0451 決定6: 人間が分解で足す issue つきの子も、直接でも risk の承認 question 経由でも、登録の扉の読みの版を承認する

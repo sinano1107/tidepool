@@ -289,9 +289,9 @@ function initializeDb(db: Db): void {
       -- ADR 0451 決定6: the title and body versions a human approved (JSON IssueVersion, issue-trust.ts), written by registration and by
       -- "proceed with this version". NULL is no marker —— counted as unapproved.
       approved_issue_version TEXT,
-      -- ADR 0451 決定10: the title the worker received at the task's last spawn, which landing gives the PR. NULL for an ordinary task
-      -- and an issue-backed task that never spawned.
-      received_title      TEXT,
+      -- ADR 0451 決定10: the title the PR takes —— the title a human approved at registration, then the title the worker received at
+      -- its last spawn. NULL for an ordinary task.
+      pr_title            TEXT,
       -- the task's execution request (ADR 0110 決定2, GLOSSARY.md「要求」): the
       -- required quality tier and the priority that orders that tier's candidates (ADR 0114),
       -- either null for "unstated". Null is the *absence* of a request, and
