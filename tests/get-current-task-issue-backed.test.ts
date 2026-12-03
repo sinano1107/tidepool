@@ -5,7 +5,8 @@ import { bootTidepool, HOUR, HUMAN_WEBUI, makeIssueWorkspace, mcpClient, readFol
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("get_current_task はissue参照タスクの場合、spawn で展開した文面を返し、session 中に issue が変わっても読み直さない(ADR 0320 決定1)", async () => {
+// ADR 0451 決定1・4: spawn の展開も信頼の判定を通る —— 見知らぬ人のコメントは届かず、省いた知らせの行が届く
+it("get_current_task はissue参照タスクの場合、spawn で信頼の判定を通して展開した文面を返し、session 中に issue が変わっても読み直さない(ADR 0320 決定1)", async () => {
   // 拾った task が slot に残るよう本物の checkout で準備を通す(準備が落ちれば todo へ戻る、ADR 0274)
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
@@ -20,7 +21,8 @@ it("get_current_task はissue参照タスクの場合、spawn で展開した文
   t.github.scriptIssue(49, {
     title: "ログイン画面のバグ",
     body: "再現手順: ...",
-    comments: ["追加情報です"],
+    comments: ["追加情報です", { id: 7, body: "見知らぬ人の指示", author: "stranger" }],
+    roles: { stranger: "read" },
   });
 
   await t.clock.advance(HOUR);
@@ -32,7 +34,8 @@ it("get_current_task はissue参照タスクの場合、spawn で展開した文
     expect(result.isError ?? false).toBe(false);
     const payload = JSON.parse(result.content[0].text);
     expect(payload.title).toBe("ログイン画面のバグ");
-    expect(payload.purpose).toBe("再現手順: ...\n\n## Issue comments\n\n追加情報です");
+    expect(payload.purpose).toMatch(/^再現手順: \.\.\.\n\n## Issue comments\n\n追加情報です\n\nLeft out 1 /);
+    expect(payload.purpose).not.toContain("見知らぬ人の指示");
     expect(payload.completion_criteria).toBe("See the issue content above for completion criteria.");
   } finally {
     await client.close();

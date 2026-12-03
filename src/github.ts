@@ -71,13 +71,32 @@ export interface OpenIssue {
  *  and the actual `gh` call never drift apart. */
 export const OPEN_ISSUES_LIMIT = 100;
 
+/** Who wrote a text of an issue, as GitHub reports it (ADR 0451 決定2・5). A Bot's login carries `[bot]`, the form the
+ *  repository permission lookup takes. `lastEditedAt` with a null `editor` is an edit whose editor's account is gone. */
+export interface IssueAuthorship {
+  author: string | null;
+  editor: string | null;
+  lastEditedAt: string | null;
+}
+
+/** One comment of an issue's thread; `id` is GitHub's databaseId, the id `#issuecomment-<id>` names. */
+export interface IssueComment extends IssueAuthorship {
+  id: number;
+  url: string;
+  body: string;
+}
+
 /** An issue-backed task's live content (issue #49, GLOSSARY.md): "issue" means
- *  the title, body, and the full comment thread — every element a live
- *  reference needs to derive title/purpose/completion_criteria from. */
-export interface Issue {
+ *  the title, body, and the full comment thread, each with who wrote it —— its own fields are the body's authorship. The trust
+ *  classifier (issue-trust.ts) decides which of them reach agents (ADR 0451). */
+export interface Issue extends IssueAuthorship {
   title: string;
   body: string;
-  comments: string[];
+  /** The actor of the title's latest rename; absent when it was never renamed, null when that actor's account is gone. */
+  titleRenamedBy?: string | null;
+  comments: IssueComment[];
+  /** Each distinct writer's repository role name at this read (ADR 0451 決定7), null for a login GitHub knows no user of. */
+  roles: Record<string, string | null>;
 }
 
 /** One issue a `gh issue list --search` row carries (ADR 0450 決定1 の一覧). */
@@ -96,7 +115,7 @@ export interface IssueSearch {
 }
 
 /** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
-interface IssueComment {
+interface IssueViewComment {
   id: string;
   author: string;
   body: string;
@@ -106,7 +125,7 @@ interface IssueComment {
 export interface IssueView extends IssueListItem {
   author: string;
   body: string;
-  comments: IssueComment[];
+  comments: IssueViewComment[];
 }
 
 /** gh's issue `state` (`OPEN` / `CLOSED`) in the board's spelling. */
@@ -199,6 +218,17 @@ export class IssueGoneError extends Error {
   }
 }
 
+/** ADR 0451 決定2: the comment is on GitHub but the board could not read its id —— the door reports it unrecorded, not unposted. */
+export class UnreadCommentIdError extends Error {
+  constructor(output: string) {
+    super(`the comment was posted but \`gh issue comment\` printed no comment id: ${output.trim().slice(0, 300) || "empty output"}`);
+    this.name = "UnreadCommentIdError";
+  }
+}
+
+/** The board App's login as an issue read gives it (ADR 0451 決定2: its texts are judged by the board's record). */
+export const BOARD_APP_LOGIN = `${GITHUB_APP_SLUG}[bot]`;
+
 /** ADR 0430 決定2: the issue was not read —— the task has no record of the repo its issue was read from (`recorded` null), or the
  *  current declaration names another repo (`declared`, null for purely-local). Not a GitHub answer, so neither 一時的 nor gone. */
 export class IssueRepoMismatchError extends Error {
@@ -284,8 +314,9 @@ export interface GitHubClient {
   /** Appends a comment to the referenced issue — the write half of issue
    *  #49's registration gate: a human-approved suggestion lands on the
    *  issue (GitHub stays the sole source of truth, ADR 0016), never on the
-   *  board. */
-  addIssueComment(ref: IssueRef, body: string): Promise<void>;
+   *  board. Returns the posted comment's id, which the door records (ADR 0451 決定2); `UnreadCommentIdError` when it was posted
+   *  but its id could not be read. Posted only to the repo `ref` records, the key the door records it under. */
+  addIssueComment(ref: IssueReadRef, body: string): Promise<number>;
   /** Why the broker refused a token for `ref`, or `null` when it minted one
    *  (ADR 0093 決定8). `null` is GLOSSARY.md's "書ける" verdict: the token
    *  broker issued an installation token for that one
@@ -380,6 +411,46 @@ function parseJson(text: string): unknown {
   }
 }
 
+/** A failed child's stderr, which the not-found classifications read. */
+function stderrOf(err: unknown): string {
+  return (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
+}
+
+/** The issue read (ADR 0451 決定2・5): who wrote and last edited the body and each comment, and the title's latest rename actor ——
+ *  a rename does not move `lastEditedAt` (#4085). */
+const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      title body state lastEditedAt author { __typename login } editor { __typename login }
+      timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } } } }
+      comments(first: 100, after: $endCursor) {
+        pageInfo { hasNextPage endCursor }
+        nodes { databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
+      }
+    }
+  }
+}`;
+
+type GqlActor = { __typename: string; login: string } | null;
+interface GqlAuthorship { author: GqlActor; editor: GqlActor; lastEditedAt: string | null }
+interface GqlIssue extends GqlAuthorship {
+  title: string;
+  body: string;
+  state: string;
+  timelineItems: { nodes: Array<{ actor: GqlActor }> };
+  comments: { nodes: Array<GqlAuthorship & { databaseId: number; url: string; body: string }> };
+}
+
+/** GraphQL gives a Bot's login without `[bot]` (#4085); the permission lookup and `BOARD_APP_LOGIN` take it with. */
+function loginOf(actor: GqlActor): string | null {
+  if (actor === null) return null;
+  return actor.__typename === "Bot" ? `${actor.login}[bot]` : actor.login;
+}
+
+function authorshipOf(text: GqlAuthorship): IssueAuthorship {
+  return { author: loginOf(text.author), editor: loginOf(text.editor), lastEditedAt: text.lastEditedAt };
+}
+
 /** One entry of `gh pr view --json statusCheckRollup`: a CheckRun carries its
  *  verdict in `conclusion`, a StatusContext in `state`. Only those two fields
  *  are read — `status` is implied by an empty `conclusion`. */
@@ -421,6 +492,8 @@ export class GhCliClient implements GitHubClient {
   /** 版の門(ADR 0402 決定2)の `gh --version` の読み。「gh の版」の回答の受理も同じこれを読む(合成 root が渡す)。 */
   readonly readGhVersion: () => Promise<string>;
   private readonly ghVersion: string;
+  /** In-flight role lookups by repo and login (`repositoryRole`). */
+  private readonly roleLookups = new Map<string, Promise<string | null>>();
 
   /** `timeoutMs` はテストが上限を短くするためだけにある —— 本番の呼び手は既定のまま(#2726 の完了基準、釘は ADR 0107 の domain 層)。
    *  `apiUrl` もテストだけのもので、PR の作成の REST を loopback の GitHub の代役へ向ける。
@@ -468,9 +541,9 @@ export class GhCliClient implements GitHubClient {
     return repo;
   }
 
-  /** `-R` を取らない `gh api`(`repositoryIdAndParent`・`forkPrCredentialSettings`・`findPullRequestByHead`)はここを直に使う。 */
-  private async run(args: string[], repo: string, workspace?: WorkspaceConfig): Promise<string> {
-    return (await this.prepareSpawn(repo, workspace))(args);
+  /** `-R` を取らない `gh api`(`repositoryIdAndParent`・`forkPrCredentialSettings`・`findPullRequestByHead`・issue の読み)はここを直に使う。 */
+  private async run(args: string[], repo: string, workspace?: WorkspaceConfig, issue?: IssueReadRef): Promise<string> {
+    return (await this.prepareSpawn(repo, workspace, issue))(args);
   }
 
   /** Every gh call goes through here and then `spawn`: ADR 0402 決定2's version gate sits in this one place, read first; it
@@ -641,25 +714,79 @@ export class GhCliClient implements GitHubClient {
   }
 
   async getIssue(ref: IssueReadRef): Promise<Issue> {
-    const { state, ...issue } = await this.getIssueWithState(ref);
+    const { repo, state, issue } = await this.readIssueTexts(ref);
+    // a closed issue is gone before any permission is read
     if (state === "closed") throw new IssueGoneError(ref, "closed");
-    return issue;
+    return this.withRoles(repo, issue, ref);
   }
 
   async getIssueWithState(ref: IssueReadRef): Promise<Issue & { state: "open" | "closed" }> {
-    const output = await this.ghIssueView(ref, "title,body,comments,state");
-    const parsed = JSON.parse(output) as {
-      title: string;
-      body: string;
-      comments: Array<{ body: string }>;
-      state: string;
-    };
+    const { repo, state, issue } = await this.readIssueTexts(ref);
+    return { ...(await this.withRoles(repo, issue, ref)), state };
+  }
+
+  /** The issue's texts and who wrote each, before the permission lookups. */
+  private async readIssueTexts(ref: IssueReadRef): Promise<{ repo: string; state: "open" | "closed"; issue: Omit<Issue, "roles"> }> {
+    const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
+    const [owner = "", name = ""] = repo.split("/");
+    let output: string;
+    try {
+      // `gh issue view --json` does not expose editors (#4085); --paginate follows $endCursor so no comment is cut at a page
+      output = await this.run(["api", "graphql", "--paginate", "--slurp", "-f", `query=${ISSUE_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${ref.number}`], repo, ref.workspace, ref);
+    } catch (err) {
+      // gh's not-found failure ("Could not resolve to an Issue …", or to a Repository, on `gh api graphql`'s stderr) is the only
+      // permanent one at this surface — every other non-zero exit (network, auth, outage) stays untyped/temporary
+      if (/could not resolve/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
+      throw err;
+    }
+    const pages = (JSON.parse(output) as Array<{ data: { repository: { issue: GqlIssue } } }>).map((page) => page.data.repository.issue);
+    const issue = pages[0]!;
+    const rename = issue.timelineItems.nodes[0];
     return {
-      title: parsed.title,
-      body: parsed.body,
-      comments: parsed.comments.map((c) => c.body),
-      state: issueState(parsed.state),
+      repo,
+      state: issueState(issue.state),
+      issue: {
+        title: issue.title,
+        body: issue.body,
+        ...authorshipOf(issue),
+        ...(rename && { titleRenamedBy: loginOf(rename.actor) }),
+        comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
+      },
     };
+  }
+
+  /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
+   *  so no reader ever classifies an issue with an empty set of writers. */
+  private async withRoles(repo: string, issue: Omit<Issue, "roles">, ref: IssueReadRef): Promise<Issue> {
+    const logins = new Set([issue.author, issue.editor, issue.titleRenamedBy, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
+    // the App's texts are judged by the board's record, never its permission (ADR 0451 決定2)
+    logins.delete(BOARD_APP_LOGIN);
+    logins.delete(null);
+    logins.delete(undefined);
+    return { ...issue, roles: Object.fromEntries(await Promise.all([...logins].map(async (login) => [login, await this.repositoryRole(repo, login!, ref)] as const))) };
+  }
+
+  /** `login`'s repository role name, read so maintain is told from write (#4085); null for a login GitHub knows no user of. Reads that
+   *  overlap share one lookup per login —— the display, the pickup and children reading one parent ask for the same writers —— and
+   *  nothing is kept once it settles, so every read still sees the permission at its own moment. */
+  private repositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
+    const key = `${repo} ${login}`;
+    let lookup = this.roleLookups.get(key);
+    if (!lookup) {
+      lookup = this.readRepositoryRole(repo, login, ref).finally(() => this.roleLookups.delete(key));
+      this.roleLookups.set(key, lookup);
+    }
+    return lookup;
+  }
+
+  private async readRepositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
+    try {
+      return (await this.run(["api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".role_name"], repo, ref.workspace, ref)).trim();
+    } catch (err) {
+      // only "is not a user" names the login; a plain Not Found (a repo the token cannot see) fails the read like any other failure
+      if (/is not a user \(HTTP 404\)/.test(stderrOf(err))) return null;
+      throw err;
+    }
   }
 
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
@@ -727,8 +854,11 @@ export class GhCliClient implements GitHubClient {
     return JSON.parse(output) as OpenIssue[];
   }
 
-  async addIssueComment(ref: IssueRef, body: string): Promise<void> {
-    await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body", body]);
+  async addIssueComment(ref: IssueReadRef, body: string): Promise<number> {
+    const output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body", body], ref);
+    const id = /#issuecomment-(\d+)\s*$/.exec(output)?.[1];
+    if (id === undefined) throw new UnreadCommentIdError(output);
+    return Number(id);
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {

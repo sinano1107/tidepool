@@ -36,6 +36,7 @@ import type {
   FoundPr,
   GitHubClient,
   Issue,
+  IssueComment,
   IssueListItem,
   IssueReadRef,
   IssueRef,
@@ -52,9 +53,10 @@ import type {
   RepoRef,
   RepoSlug,
 } from "../src/github.js";
-import { IssueGoneError } from "../src/github.js";
+import { BOARD_APP_LOGIN, IssueGoneError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
+import type { DeliveredIssue } from "../src/issue-trust.js";
 import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
 import {
@@ -496,6 +498,12 @@ interface FakePr {
   stateReadFailure?: Error;
 }
 
+/** The writer of a scripted issue and its string comments: a login with write on the repo. */
+const FAKE_ISSUE_WRITER = "maintainer";
+
+type ScriptedComment = Partial<IssueComment> & { body: string };
+type ScriptedIssue = Partial<Omit<Issue, "comments">> & Pick<Issue, "title" | "body"> & { comments: Array<string | ScriptedComment>; state?: "open" | "closed" };
+
 /** Scripted stand-in at the GitHubClient seam (issue #19): records every PR
  *  request in call order; scriptFailure lets a test make the call throw
  *  without touching a real GitHub API. PRs live in the declared repo they were opened or scripted on and are read back through
@@ -521,6 +529,7 @@ export class FakeGitHubClient implements GitHubClient {
   private nextNumber = 1;
   private ciStatus: CiStatus = "success";
   private issues = new Map<number, Issue & { state?: "open" | "closed" }>();
+  private nextCommentId = 1000;
   readonly issueListFetches: CheckoutObservation<RepoRef>[] = [];
   private issueList: OpenIssue[] | null = null;
   private issueListFailure: Error | null = null;
@@ -826,7 +835,7 @@ export class FakeGitHubClient implements GitHubClient {
       url: `https://github.com/${repo}/issues/${ref.number}`,
       author: "octocat",
       body: issue.body,
-      comments: issue.comments.map((body, i) => ({ id: `IC_${ref.number}_${i}`, author: "octocat", body })),
+      comments: issue.comments.map((c, i) => ({ id: `IC_${ref.number}_${i}`, author: "octocat", body: c.body })),
     };
   }
 
@@ -853,14 +862,31 @@ export class FakeGitHubClient implements GitHubClient {
     this.ciStatus = status;
   }
 
-  async addIssueComment(ref: IssueRef, body: string): Promise<void> {
+  /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2). */
+  async addIssueComment(ref: IssueReadRef, body: string): Promise<number> {
     await this.ghGate();
     this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body });
+    const comment = this.commentOf(ref.number, { body, author: BOARD_APP_LOGIN });
+    this.issues.get(ref.number)?.comments.push(comment);
+    return comment.id;
   }
 
-  /** Scripts what getIssue(ref) returns for a given issue number (issue #49). */
-  scriptIssue(number: number, issue: Issue & { state?: "open" | "closed" }): void {
-    this.issues.set(number, issue);
+  /** Scripts what getIssue(ref) returns for a given issue number (issue #49). The issue and every string comment are written by
+   *  `FAKE_ISSUE_WRITER`, who has write on the repo —— a trusted writer; a test about an untrusted text scripts that text's writer. */
+  scriptIssue(number: number, { comments, roles, ...issue }: ScriptedIssue): void {
+    this.issues.set(number, {
+      author: FAKE_ISSUE_WRITER,
+      editor: null,
+      lastEditedAt: null,
+      ...issue,
+      comments: comments.map((comment) => this.commentOf(number, typeof comment === "string" ? { body: comment } : comment)),
+      roles: { [FAKE_ISSUE_WRITER]: "write", ...roles },
+    });
+  }
+
+  private commentOf(number: number, comment: ScriptedComment): IssueComment {
+    const id = comment.id ?? this.nextCommentId++;
+    return { id, url: `https://github.com/acme/tidepool/issues/${number}#issuecomment-${id}`, author: FAKE_ISSUE_WRITER, editor: null, lastEditedAt: null, ...comment };
   }
 
   /** Makes every getIssue call throw from here on (issue #49 §6: a live
@@ -1027,7 +1053,7 @@ export class FakeDraftClient implements DraftClient {
   readonly contexts: (ChildDraftContext | undefined)[] = [];
   readonly handoffDumps: string[] = [];
   readonly handoffLanguages: string[] = [];
-  readonly inspected: Issue[] = [];
+  readonly inspected: DeliveredIssue[] = [];
   private response: TaskDraft = {
     title: "drafted title",
     purpose: "drafted purpose",
@@ -1059,7 +1085,7 @@ export class FakeDraftClient implements DraftClient {
     return { output: this.handoffResponse, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
   }
 
-  async inspectIssue(issue: Issue): Promise<BoardCallAnswer<IssueInspection>> {
+  async inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>> {
     this.inspected.push(issue);
     if (this.inspectionFailure) throw this.inspectionFailure;
     return { output: this.inspectionByTitle.get(issue.title) ?? this.inspection, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };

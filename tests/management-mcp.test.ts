@@ -1078,6 +1078,21 @@ it("add_issue_comment は解決した workspace の GitHub issue にコメント
   }
 });
 
+// ADR 0451 決定2: 記録できなかった扉の失敗は MCP でも tool error で返る
+it("add_issue_comment は comment id を記録できなければ unrecorded の tool error を返す", async () => {
+  t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
+  t.db.exec("DROP TABLE door_issue_comments");
+  const client = await managementMcpClient(t.baseUrl);
+  try {
+    const result: any = await client.callTool({ name: "add_issue_comment", arguments: { workspace: "tidepool", github_issue_number: 192, body: "扉から足す" } });
+
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.content[0].text)).toMatchObject({ kind: "unrecorded" });
+  } finally {
+    await client.close();
+  }
+});
+
 it("register_task は LLM 登録ゲートの suggested_comment を tool error に含める(issue #192)", async () => {
   const draftClient = new FakeDraftClient();
   draftClient.scriptInspection({

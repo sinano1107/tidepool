@@ -1,6 +1,7 @@
 import type { Db } from "./db.js";
 import { type GitHubClient, IssueRepoMismatchError } from "./github.js";
-import { type BoardTask, type TaskContent, TaskContentSource, taskIssueRef } from "./tasks.js";
+import type { IssueExpansion, IssueTextVerdict } from "./issue-trust.js";
+import { type BoardTask, expandIssue, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** How fresh an issue-backed task's displayed content is (issue #49 §6):
@@ -16,6 +17,9 @@ export type IssueLiveState = "live" | "stale" | "unavailable" | "unreadable";
  *  spreads the task it was handed, so this is what it actually returns. */
 export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState; issue_reference?: string };
 
+/** A task detail's row: also the whole thread with each text's verdict (ADR 0451 決定8) —— only the detail carries it, not the polled lists. */
+export type LiveDetail<T extends BoardTask> = Live<T> & { issue_texts?: IssueTextVerdict[] };
+
 export type LiveBoardTask = Live<BoardTask>;
 
 /** The UI-display use-moment of ADR 0016's live 参照, as a process-wide
@@ -29,11 +33,11 @@ const TTL_MS = 30_000;
 
 export class IssueContentCache {
   // keyed by checkout path, declared repo and issue number: the fetch reaches the declared repo (ADR 0378 決定1)
-  private readonly entries = new Map<string, { content: TaskContent; fetchedAt: number }>();
+  private readonly entries = new Map<string, { expansion: IssueExpansion; fetchedAt: number }>();
   // one fetch per key at a time: overlapping polls (/tasks and /queue fire
   // together, or several tasks reference the same issue) share the in-flight
   // promise instead of each hitting GitHub
-  private readonly inFlight = new Map<string, Promise<TaskContent>>();
+  private readonly inFlight = new Map<string, Promise<IssueExpansion>>();
 
   constructor(private readonly db: Db) {}
 
@@ -42,7 +46,8 @@ export class IssueContentCache {
     github: GitHubClient | undefined,
     resolveWorkspace: () => WorkspaceConfig | undefined,
     now: () => Date,
-  ): Promise<Live<T>> {
+    withThread = false,
+  ): Promise<LiveDetail<T>> {
     if (task.github_issue_number == null) return task;
     const workspace = resolveWorkspace();
     if (workspace === undefined || !github) return { ...task, issue_live_state: "unavailable" };
@@ -52,23 +57,23 @@ export class IssueContentCache {
     const key = JSON.stringify([workspace.path, workspace.repo, task.github_issue_number]);
     const cached = this.entries.get(key);
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) {
-      return { ...task, ...cached.content, issue_live_state: "live" };
+      return liveRowOf(task, cached.expansion, "live", withThread);
     }
     try {
       let fetch = this.inFlight.get(key);
       if (!fetch) {
-        fetch = TaskContentSource.liveIssue(github, ref).expand();
+        fetch = github.getIssue(ref).then((issue) => expandIssue(this.db, issue, ref));
         this.inFlight.set(key, fetch);
       }
-      const content = await fetch;
-      this.entries.set(key, { content, fetchedAt: now().getTime() });
-      return { ...task, ...content, issue_live_state: "live" };
+      const expansion = await fetch;
+      this.entries.set(key, { expansion, fetchedAt: now().getTime() });
+      return liveRowOf(task, expansion, "live", withThread);
     } catch (err) {
       // a re-registration in the read's await (ADR 0430 決定2) is not staleness
       if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
       // a failed refresh keeps the entry's fetchedAt, so every later poll
       // retries GitHub until one succeeds and flips the row back to live
-      if (cached) return { ...task, ...cached.content, issue_live_state: "stale" };
+      if (cached) return liveRowOf(task, cached.expansion, "stale", withThread);
       // never fetched: the row already carries the "#N" placeholder
       // (fillContentPlaceholder) — surface that it's all there is
       return { ...task, issue_live_state: "unavailable" };
@@ -76,6 +81,11 @@ export class IssueContentCache {
       this.inFlight.delete(key);
     }
   }
+}
+
+/** The task's row with the content a worker receives, and with the thread's verdicts when `withThread` (ADR 0451 決定8). */
+function liveRowOf<T extends BoardTask>(task: T, { content, texts }: IssueExpansion, state: "live" | "stale", withThread: boolean): LiveDetail<T> {
+  return { ...task, ...content, issue_live_state: state, ...(withThread && { issue_texts: texts }) };
 }
 
 function unreadable<T extends BoardTask>(task: T, err: IssueRepoMismatchError): Live<T> {

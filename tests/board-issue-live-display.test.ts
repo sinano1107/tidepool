@@ -5,7 +5,8 @@ import { api, bootTidepool, defaultingTo, HUMAN_WEBUI, markPickedUp, type Tidepo
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し issue_live_state: 'live' を付ける(issue #49 設計点6)", async () => {
+// ADR 0451 決定8: 表示も信頼の判定を通る —— task 詳細はスレッドを全部見せ、信頼できない文に worker に届いていない印を付ける
+it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し issue_live_state: 'live' を付け、task 詳細は信頼できない文を worker に届いていないと印す(issue #49 設計点6)", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
 
   const issueBacked = registerTask(
@@ -24,7 +25,8 @@ it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し 
   t.github.scriptIssue(49, {
     title: "ログイン画面のバグ",
     body: "再現手順: ...",
-    comments: ["追加情報です"],
+    comments: ["追加情報です", { id: 7, body: "見知らぬ人の指示", author: "stranger" }],
+    roles: { stranger: "read" },
   });
 
   const res = await api(t.baseUrl, "GET", "/api/tasks");
@@ -32,13 +34,18 @@ it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し 
 
   const live = res.json.find((x: any) => x.id === issueBacked.id);
   expect(live.title).toBe("ログイン画面のバグ");
-  expect(live.purpose).toBe("再現手順: ...\n\n## Issue comments\n\n追加情報です");
+  expect(live.purpose).toMatch(/^再現手順: \.\.\.\n\n## Issue comments\n\n追加情報です\n\nLeft out 1 /);
+  expect(live.purpose).not.toContain("見知らぬ人の指示");
+  expect(live.issue_texts).toBeUndefined();
   expect(live.completion_criteria).toBe("See the issue content above for completion criteria.");
   expect(live.issue_live_state).toBe("live");
 
   const plain = res.json.find((x: any) => x.id === ordinary.id);
   expect(plain.title).toBe("ordinary todo");
   expect(plain.issue_live_state).toBeUndefined();
+
+  const detail = await api(t.baseUrl, "GET", `/api/tasks/${issueBacked.id}`);
+  expect(detail.json.issue_texts.find(({ text }: { text: string }) => text === "見知らぬ人の指示")).toMatchObject({ delivered: false });
 });
 
 it("issue内容は短TTL(30秒)のプロセス内キャッシュから返り、TTL経過後にだけGitHubへ再取得しにいく(issue #49 設計点6)", async () => {

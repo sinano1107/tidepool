@@ -733,6 +733,14 @@ function initializeDb(db: Db): void {
       model    TEXT NOT NULL,
       effort   TEXT
     );
+    -- ADR 0451 決定2: 盤面の扉が issue に投稿したコメントの id —— App の名義の文を人間の文と引く記録。issue_repo は tasks.issue_repo と同じ形
+    CREATE TABLE IF NOT EXISTS door_issue_comments (
+      issue_repo   TEXT NOT NULL,
+      issue_number INTEGER NOT NULL,
+      comment_id   INTEGER NOT NULL,
+      at           TEXT NOT NULL,
+      PRIMARY KEY (issue_repo, issue_number, comment_id)
+    );
     -- ADR 0454 決定1・2: 指示の file の版を書いた commit の信頼。保守役の記録はその task と祖先の門、および purely-local の取り込みで効く。
     CREATE TABLE IF NOT EXISTS instruction_trust (
       workspace TEXT NOT NULL,

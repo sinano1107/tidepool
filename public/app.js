@@ -1372,8 +1372,10 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
         github_issue_number: gate.fields.github_issue_number,
         body: gate.suggested_comment
       });
-    } catch {
+    } catch (err) {
       setBusy(false);
+      const unrecorded = apiErrorDetail(err, "POST /api/issue-comments 500");
+      setGate({ ...gate, error: err instanceof Error ? err.message : String(err), ...unrecorded && { posted: true } });
       return;
     }
     setBusy(false);
@@ -1468,7 +1470,7 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = "child",
       style: { background: "none", border: "none", color: "var(--text-muted)", fontSize: "var(--text-xs)", cursor: "pointer", padding: "10px 0 0", display: "block" }
     },
     plainFormActive ? "\u2190 back to brain dump" : "LLM unavailable? use the plain form"
-  ), gate && /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 10, marginTop: 14, borderColor: "var(--coral-3, var(--rock-3))" } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 600 } }, "the issue fails the registration gate"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, gate.missing), gate.suggested_comment && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)" } }, "suggested comment \u2014 posting it to the issue is your approval:"), /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap", fontSize: "var(--text-sm)", background: "var(--surface-sunken, rgba(0,0,0,0.06))", borderRadius: 8, padding: 10, margin: 0 } }, gate.suggested_comment), /* @__PURE__ */ React.createElement(Button, { variant: "primary", full: true, disabled: busy, onClick: approveComment }, "Approve \u2014 post to issue & retry"))));
+  ), gate && /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 10, marginTop: 14, borderColor: "var(--coral-3, var(--rock-3))" } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 600 } }, "the issue fails the registration gate"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)" } }, gate.missing), gate.suggested_comment && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)" } }, "suggested comment \u2014 posting it to the issue is your approval:"), /* @__PURE__ */ React.createElement("pre", { style: { whiteSpace: "pre-wrap", fontSize: "var(--text-sm)", background: "var(--surface-sunken, rgba(0,0,0,0.06))", borderRadius: 8, padding: 10, margin: 0 } }, gate.suggested_comment), !gate.posted && /* @__PURE__ */ React.createElement(Button, { variant: "primary", full: true, disabled: busy, onClick: approveComment }, "Approve \u2014 post to issue & retry")), gate.error && /* @__PURE__ */ React.createElement("div", { role: "alert", style: { fontSize: "var(--text-sm)", color: "var(--coral-5, var(--text-secondary))" } }, gate.error)));
 }
 
 // webui/settings-screen.tsx
@@ -4669,6 +4671,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [blockingRoot, setBlockingRoot] = React.useState(null);
   const [origin, setOrigin] = React.useState(null);
   const [placedRoots, setPlacedRoots] = React.useState([]);
+  const [issueTexts, setIssueTexts] = React.useState([]);
   React.useEffect(() => {
     setInterview(null);
     setCheckout(null);
@@ -4677,8 +4680,10 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setBlockingRoot(null);
     setOrigin(null);
     setPlacedRoots([]);
+    setIssueTexts([]);
     api("GET /api/tasks/:id", { params: { id: task.id } }).then((full) => {
       setHumanStops(full.human_stops);
+      setIssueTexts(full.issue_texts ?? []);
       setOrigin(full.origin_task_id);
       setPlacedRoots(full.placed_roots);
       setBlockingRoot(full.blocking_root ?? null);
@@ -4692,7 +4697,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   return /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", display: "flex", flexDirection: "column", gap: 10 } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-lg)", margin: "0 0 2px" } }, task.title), /* @__PURE__ */ React.createElement("p", { style: meta }, task.id, " \xB7 ", task.type), review && /* @__PURE__ */ React.createElement("p", { style: meta }, review), humanStops.map((row) => /* @__PURE__ */ React.createElement("p", { key: row.id, style: meta }, "stopped by human \xB7 ", row.reason, row.cause && ` \xB7 ${row.cause}: ${row.evidence}`)), origin && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "origin" }, "placed from ", /* @__PURE__ */ React.createElement(IdChip, { id: origin, style: { display: "inline-block", verticalAlign: "bottom" } })), placedRoots.map((root) => /* @__PURE__ */ React.createElement("p", { key: root.id, style: meta, "data-testid": "placed-root" }, "placed in another workspace \xB7 ", /* @__PURE__ */ React.createElement(IdChip, { id: root.id, style: { display: "inline-block", verticalAlign: "bottom" } }), " ", root.title, " \xB7 ", root.status)), interview && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "interview-room" }, "interview room: ", interview.room, /* @__PURE__ */ React.createElement("br", null), "posed head: ", interview.head), checkout && /* @__PURE__ */ React.createElement("p", { style: meta, "data-testid": "examinee-checkout" }, "checkout: ", checkout), blockingRoot && /* @__PURE__ */ React.createElement("p", { style: { ...meta, color: "var(--text-secondary)" }, "data-testid": "blocking-root" }, BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, /* @__PURE__ */ React.createElement(IdChip, { id: blockingRoot.task_id, style: { display: "inline-block", verticalAlign: "bottom" } }))), workbench && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("p", { style: meta }, "workbench: ", workbench.path), workbench.commands.map((command) => /* @__PURE__ */ React.createElement("div", { key: command, style: { display: "flex", alignItems: "center", gap: 8 } }, /* @__PURE__ */ React.createElement("code", { style: { ...meta, margin: 0, flex: 1, userSelect: "all" } }, command), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", "aria-label": `copy ${command}`, onClick: () => {
     navigator.clipboard?.writeText(command).catch(() => {
     });
-  } }, "Copy")))), task.status === "in_progress" ? /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onStop }, "Stop session") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onAddChild }, "Add child"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onPlace }, "Place in another workspace"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit")), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onCancel }, "Cancel task"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, onClick: onClose }, "Close"));
+  } }, "Copy")))), task.status === "in_progress" ? /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onStop }, "Stop session") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, onClick: onAddChild }, "Add child"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onPlace }, "Place in another workspace"), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onEdit }, "Edit")), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, onClick: onCancel }, "Cancel task"), issueTexts.map((text) => /* @__PURE__ */ React.createElement("div", { key: text.url ?? text.part, "data-testid": "issue-text" }, /* @__PURE__ */ React.createElement("p", { style: { ...meta, margin: "0 0 2px" } }, text.url ?? text.part, !text.delivered && " \xB7 not delivered to the worker"), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", whiteSpace: "pre-wrap", overflowWrap: "anywhere", color: text.delivered ? "var(--text-secondary)" : "var(--text-muted)" } }, text.text))), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, onClick: onClose }, "Close"));
 }
 function EditTaskDialog({ taskCard, onSaved, onClose, say }) {
   const { Button, Card, Input, Select, Checkbox } = window.TidepoolDesignSystem_8a0ead;

@@ -119,7 +119,9 @@ function InterviewTargetsField({ value, onChange, providers }: {
 }
 
 /** 登録の門の 422 本文(src/human-verbs.ts の issue_rejected)+ 検査した要求そのもの。 */
-type RegisterScreenGate = WireContract['POST /api/tasks 422'] & { fields: RegisterScreenIssueFields };
+// `posted`: the approved comment is on GitHub but the board could not record it as the human's, so Approve is not offered again
+// (ADR 0451 決定2) —— `error` is why the last Approve did not go through
+type RegisterScreenGate = WireContract['POST /api/tasks 422'] & { fields: RegisterScreenIssueFields; error?: string; posted?: true };
 /** 'root' は根の登録、'child' は parentTask の子の追加、'place' は parentTask を分解元に別の workspace へ根を置く(ADR 0384 決定3)。 */
 type RegisterScreenMode = 'root' | 'child' | 'place';
 const REGISTER_SCREEN_COPY: Record<RegisterScreenMode, { heading: string; submit: string }> = {
@@ -341,9 +343,12 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
         github_issue_number: gate.fields.github_issue_number,
         body: gate.suggested_comment,
       });
-    } catch {
+    } catch (err) {
       setBusy(false);
-      return; // posting failed — keep the gate view so the human can retry
+      // an unrecorded comment is already on the issue: posting it again would only add a second untrusted copy
+      const unrecorded = apiErrorDetail(err, 'POST /api/issue-comments 500');
+      setGate({ ...gate, error: err instanceof Error ? err.message : String(err), ...(unrecorded && { posted: true as const }) });
+      return;
     }
     setBusy(false);
     // the comment is now part of the issue thread — re-register the same
@@ -558,9 +563,10 @@ function RegisterScreen({ onRegister, parentTask, mode: modeUnderTask = 'child',
             <React.Fragment>
               <div style={{ fontSize: 'var(--text-sm)' }}>suggested comment — posting it to the issue is your approval:</div>
               <pre style={{ whiteSpace: 'pre-wrap', fontSize: 'var(--text-sm)', background: 'var(--surface-sunken, rgba(0,0,0,0.06))', borderRadius: 8, padding: 10, margin: 0 }}>{gate.suggested_comment}</pre>
-              <Button variant="primary" full disabled={busy} onClick={approveComment}>Approve — post to issue &amp; retry</Button>
+              {!gate.posted && <Button variant="primary" full disabled={busy} onClick={approveComment}>Approve — post to issue &amp; retry</Button>}
             </React.Fragment>
           )}
+          {gate.error && <div role="alert" style={{ fontSize: 'var(--text-sm)', color: 'var(--coral-5, var(--text-secondary))' }}>{gate.error}</div>}
         </Card>
       )}
     </div>

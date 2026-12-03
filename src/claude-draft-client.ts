@@ -5,7 +5,7 @@ import type { ExecFn } from "./claude-worker.js";
 import type { Db } from "./db.js";
 import type { ChildDraftContext, DraftClient, HandoffDraft, IssueInspection, TaskDraft } from "./draft.js";
 import { boardDefaultTier } from "./execution-setting.js";
-import type { Issue } from "./github.js";
+import type { DeliveredIssue } from "./issue-trust.js";
 import type { RegistryCandidates } from "./registry.js";
 import { HANDOFF_FIELDS } from "./tasks.js";
 import { boardCallRow } from "./throttle.js";
@@ -131,12 +131,12 @@ function buildHandoffPrompt(dump: string, language: string): string {
 
 /** The registration gate's question (issue #49 設計点4): can the board's
  *  three content fields be derived from this issue as it stands? "Issue"
- *  means the full thread — title + body + every comment (GLOSSARY.md) — so a
+ *  means the thread as a worker receives it — title + body + every trusted writer's comment (GLOSSARY.md, ADR 0451) — so a
  *  human's clarifying comment posted after an earlier rejection counts on
  *  the retry. A failing verdict must carry the drafted fix as an issue
  *  comment, because that's the only place a fix may land (ADR 0016: GitHub
  *  stays the sole source of truth). */
-function buildInspectionPrompt(issue: Issue): string {
+function buildInspectionPrompt(issue: DeliveredIssue): string {
   return (
     "You are the registration gate of a work-tracking board, inspecting a GitHub issue a human " +
     "wants to register as an issue-backed task. The board derives three fields from the issue at " +
@@ -188,7 +188,7 @@ export class ClaudeDraftClient implements DraftClient {
     return this.run(buildHandoffPrompt(dump, language), handoffDraftSchema);
   }
 
-  async inspectIssue(issue: Issue): Promise<BoardCallAnswer<IssueInspection>> {
+  async inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>> {
     return this.run(buildInspectionPrompt(issue), issueInspectionSchema);
   }
 

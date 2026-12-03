@@ -66,8 +66,8 @@ import {
   carriesHumanWords,
   contentSourceFor,
   derivedWorkspace,
-  deriveTaskContentFromIssue,
   escalateTask,
+  expandIssue,
   getTask,
   inInterviewRoomTree,
   interviewRootIdOf,
@@ -83,7 +83,6 @@ import {
   stopForRepoDisagreement,
   type Task,
   type TaskContent,
-  TaskContentSource,
   taskCheckoutPath,
   taskIssueRef,
   unrowedExaminees,
@@ -833,8 +832,9 @@ export function startScheduler(deps: {
     if (!checked) return { skip: "head" };
     const ref = issueRefOrRefusal(head, head.github_issue_number, checked);
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
-    const read = await readGitHub(TaskContentSource.liveIssue(github, ref).expand(), checked);
-    if ("value" in read) return { pass: read.value };
+    const read = await readGitHub(github.getIssue(ref), checked);
+    // 文面の導出は読みの分類の外(ADR 0328 決定6)
+    if ("value" in read) return { pass: expandIssue(db, read.value, ref).content };
     const err = read.error;
     if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
     if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref, error: err };
@@ -955,7 +955,7 @@ export function startScheduler(deps: {
     }
     const issue = read.value;
     // 文面の導出は読みの分類の外 —— その失敗を GitHub の失敗に数えない(ADR 0328 決定6)
-    return { pass: { ...briefing, ...deriveTaskContentFromIssue(issue), issue: { number: ref.number, state: issue.state } } };
+    return { pass: { ...briefing, ...expandIssue(db, issue, ref).content, issue: { number: ref.number, state: issue.state } } };
   }
 
   async function observeProviderUsage(provider: Provider): Promise<ProviderUsageObservation> {

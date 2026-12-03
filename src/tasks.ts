@@ -12,6 +12,7 @@ import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchErro
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
+import { classifyIssueTrust, type IssueExpansion } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -1391,23 +1392,6 @@ export function countUnsettledWorkAssignedTo(db: Db, name: string): number {
   return row.n;
 }
 
-/** Derives an issue-backed task's three content fields from its live GitHub
- *  issue (issue #49, ADR 0016): title and purpose come straight from the
- *  issue's own title and body, completion_criteria is a fixed template
- *  deferring to the issue body rather than a field the issue doesn't have —
- *  none of the three is ever stored, this runs fresh at every use (spawn and
- *  UI display). */
-export function deriveTaskContentFromIssue(issue: Issue): TaskContent {
-  return {
-    title: issue.title,
-    purpose:
-      issue.comments.length === 0
-        ? issue.body
-        : `${issue.body}\n\n## Issue comments\n\n${issue.comments.join("\n\n")}`,
-    completion_criteria: "See the issue content above for completion criteria.",
-  };
-}
-
 /** ADR 0430 決定1: the repo a registration read of an issue under `workspace` records —— undefined for a purely-local declaration,
  *  which reaches no GitHub and so records nothing. */
 export function issueRepoOf(workspace: Pick<WorkspaceConfig, "path" | "repo">): string | undefined {
@@ -1451,8 +1435,8 @@ export class TaskContentSource {
     return new TaskContentSource(() => Promise.resolve(content));
   }
 
-  static liveIssue(github: GitHubClient, ref: IssueReadRef): TaskContentSource {
-    return new TaskContentSource(async () => deriveTaskContentFromIssue(await github.getIssue(ref)));
+  static liveIssue(db: Db, github: GitHubClient, ref: IssueReadRef): TaskContentSource {
+    return new TaskContentSource(async () => expandIssue(db, await github.getIssue(ref), ref).content);
   }
 
   expand(): Promise<TaskContent> {
@@ -1488,7 +1472,22 @@ export function contentSourceFor(
   const workspace = resolveWorkspace();
   if (workspace === undefined) return stored;
   const ref = taskIssueRef(db, task.id, task.github_issue_number, workspace);
-  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(github, ref);
+  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(db, github, ref);
+}
+
+/** An issue read under `ref`, classified against the board's record as it stands now (ADR 0451 決定1・2) —— every reader of an
+ *  issue-backed task's content expands through here. */
+export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">): IssueExpansion {
+  const doorCommentIds = db
+    .prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
+    .pluck()
+    .all(ref.issueRepo, ref.number) as number[];
+  return classifyIssueTrust(issue, {
+    doorCommentIds: new Set(doorCommentIds),
+    // no worker-verb comment record exists until the write verbs of #4080; the clause naming `gh_issue_view` (#4079) is turned on by #4082
+    workerVerbCommentIds: new Set(),
+    issueVerbVisible: false,
+  });
 }
 
 /** A review field that would do nothing in the task's post-change state is refused (ADR 0111 追記8): the
