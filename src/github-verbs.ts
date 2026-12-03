@@ -2,7 +2,7 @@
 
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { type GitHubClient, IssueGoneError, IssueRepoMismatchError, type IssueSearch, UnknownLabelError } from "./github.js";
+import { type GitHubClient, IssueGoneError, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import type { AuthorityProfile, GitHubVerb } from "./registry.js";
 import { parseGitHubRepo } from "./repo-access.js";
@@ -37,7 +37,7 @@ export interface VerbAuthor {
   icon?: string;
 }
 
-/** 1呼び出しの材料: 面の材料と、書き込みの帰属に名指す task の executor。 */
+/** 1呼び出しの材料: 面の材料と、書き込みの帰属に名指す、その session が帰属する agent。 */
 export type GitHubVerbCallInputs = GitHubVerbInputs & { author: VerbAuthor };
 
 /** 面に出る GitHub の verb と、要求 ∩ 上限が空でないのに伏せたときはその記録。MCP の登録と床、両 Harness の spawn が同じこれを読む —— 効く上限は
@@ -57,20 +57,38 @@ function whyHidden(db: Db, task: Task, { workspace, identity }: GitHubVerbInputs
   return drifted ? "issue_repo_mismatch" : undefined;
 }
 
-/** ADR 0450 決定3: 盤面が GitHub に書く文(起票・コメント・着地の PR 本文)の末尾に足す、agent と task を名指す段落 —— 形は #2717 の
- *  `<icon> <name> · task <id> · tidepool`。 */
+/** 盤面が GitHub に書く文の末尾に足す、agent と task を名指す段落 —— verb の起票・コメント(ADR 0450 決定3)と、着地の PR 本文(spec #4077
+ *  user story 14)。形は #2717 の `<icon> <name> · task <id> · tidepool`。 */
 export function withAttribution(body: string, author: VerbAuthor, taskId: string): string {
   return `${body}\n\n${author.icon ? `${author.icon} ` : ""}${author.name} · task ${taskId} · tidepool`;
 }
 
+/** GitHub が issue とコメントの本文に取る字数の上限(#3273 の実測: `Body is too long (maximum is 65536 characters)`)。 */
+const GITHUB_BODY_MAX = 65536;
+
+/** 帰属の段落を足した本文。足して上限を超えるなら、worker が使える字数を告げて拒む —— 本文を縮めれば通る失敗(ADR 0424 決定1)。
+ *  字数は code point で数える: GitHub が何で数えるかは測っていない。 */
+function signedBody(body: string, author: VerbAuthor, taskId: string): string {
+  const signed = withAttribution(body, author, taskId);
+  const length = [...signed].length;
+  const appended = length - [...body].length;
+  if (length > GITHUB_BODY_MAX) {
+    throw new DomainError(
+      `the body is too long: GitHub takes at most ${GITHUB_BODY_MAX} characters and the board appends ${appended} characters naming you and this task, so pass at most ${GITHUB_BODY_MAX - appended} characters`,
+    );
+  }
+  return signed;
+}
+
 type GitHubVerbOutcome = "ok" | "refused" | "failed";
 
-/** 書き込みの行の欄: 書いた先の repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の番号、コメントの id、URL。 */
+/** 書き込みの行の欄: 書いた先の repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の番号、コメントの id、URL。gh の出力が
+ *  読めなかった書き込みは、分かっていることだけを持つ(番号・id・URL は null)。 */
 interface Written {
   issue_repo: string;
-  issue_number: number;
+  issue_number: number | null;
   comment_id: number | null;
-  url: string;
+  url: string | null;
 }
 
 /** 1呼び出しの記録の行(ADR 0450 決定3)。盤面の状態を変えない外の読み・外への書き込みの記録 —— 状態の変化が commit したかに依らず真なので、
@@ -97,15 +115,15 @@ function recordCall(
 }
 
 /** task の GitHub の verb の呼び出しの記録を呼んだ順に(ADR 0450 決定3)。`session_id` はその session の `task_picked_up` の event id。
- *  書き込みの行だけが `written` を持つ。 */
+ *  書き込みが届いた行だけが `written` を持つ。 */
 export function githubVerbCalls(db: Db, taskId: string) {
   const rows = db
     .prepare("SELECT session_id, verb, arguments, outcome, detail, issue_repo, issue_number, comment_id, url FROM github_verb_calls WHERE task_id = ? ORDER BY id")
-    .all(taskId) as Array<{ session_id: number; verb: GitHubVerb; arguments: string; outcome: GitHubVerbOutcome; detail: string | null } & { [K in keyof Written]: Written[K] | null }>;
+    .all(taskId) as Array<{ session_id: number; verb: GitHubVerb; arguments: string; outcome: GitHubVerbOutcome; detail: string | null; issue_repo: string | null } & Omit<Written, "issue_repo">>;
   return rows.map(({ issue_repo, issue_number, comment_id, url, ...row }) => ({
     ...row,
     arguments: JSON.parse(row.arguments) as Record<string, unknown>,
-    ...(url !== null && { written: { issue_repo, issue_number, comment_id, url } as Written }),
+    ...(issue_repo !== null && { written: { issue_repo, issue_number, comment_id, url } }),
   }));
 }
 
@@ -120,9 +138,12 @@ export type GitHubVerbInput =
  *  書かれたまま、件数の上限なし)。どの結末も1行記録する。
  *
  *  失敗の写し方は他の verb と同じ(ADR 0424 / 0442 / 0433)で、GitHub だけの規則は置かない: agent が入力を直せば通る失敗(無い番号・知らない
- *  ラベル・空の題・壊れた next)は `DomainError`、それ以外(材料の読みの失敗を含む)はそのまま投げる —— 呼び手が回収する(ADR 0424 決定2)。
- *  rate limit も回収の側: ADR 0424 決定1 の「直せる」は worktree・commit・入力を直すか別の verb を選べば通るものだけで、待つことはどれにも
- *  当たらず、ADR 0450 は「天候で返す」案を退けた。rate limit で断られた書き込みは GitHub に出ていないので、撃ち直す session は重ねて書かない。 */
+ *  ラベル・空の題・長すぎる本文・壊れた next)は `DomainError`、それ以外(材料の読みの失敗を含む)はそのまま投げる —— 呼び手が回収する
+ *  (ADR 0424 決定2)。rate limit も回収の側: ADR 0424 決定1 の「直せる」は worktree・commit・入力を直すか別の verb を選べば通るものだけで、
+ *  待つことはどれにも当たらず、ADR 0450 は「天候で返す」案を退けた。rate limit で断られた書き込みは GitHub に出ていないので、撃ち直す
+ *  session は重ねて書かない。上限で切った gh(timeout)はそうとは限らない —— 書き込みが届いた後に切れていれば、撃ち直しは重ねて書きうる。
+ *  gh が書き込みを終えて出力だけが読めなかったもの(`UnreadIssueUrlError`・`UnreadCommentIdError`)は失敗でない: 分かっていることで ok の行を
+ *  残し、書いたことを worker に告げる(扉の `unrecorded` と同じ扱い)。 */
 export async function runGitHubVerb({
   db,
   task,
@@ -166,23 +187,30 @@ export async function runGitHubVerb({
       const { comments, ...envelope } = await github.viewIssue({ workspace, number, issueRepo }).catch(notFound(number));
       result = packItems(read, "comments", comments, envelope);
     } else if (verb === "gh_issue_create") {
-      const label = args.label ?? [];
       if (whyBlank(args.title)) throw new DomainError("title must not be blank");
-      // gh の `--label` は値を CSV として割る(gh v2.105.0 StringSliceVarP)—— `,` や `"` を含む名前は書かれたままには届かない
-      const split = label.find((name) => /[,"]/.test(name));
-      if (split !== undefined) throw new DomainError(`label "${split}" cannot be passed: a label name must not contain a comma or a double quote`);
-      const created = await github.createIssue({ workspace }, { title: args.title, body: withAttribution(args.body, inputs.author, task.id), label }).catch((err: unknown) => {
+      const draft = { title: args.title, body: signedBody(args.body, inputs.author, task.id), label: args.label ?? [] };
+      try {
+        const created = await github.createIssue({ workspace }, draft);
+        result = { ...created };
+        written = { issue_repo: issueRepo, issue_number: created.number, comment_id: null, url: created.url };
+      } catch (err) {
         if (err instanceof UnknownLabelError) throw new DomainError(`${err.message}; no issue was created`);
-        throw err;
-      });
-      result = { ...created };
-      written = { issue_repo: issueRepo, issue_number: created.number, comment_id: null, url: created.url };
+        if (!(err instanceof UnreadIssueUrlError)) throw err;
+        result = { unrecorded: "the issue was created, but the board could not read its number or URL from gh's output; do not file it again" };
+        written = { issue_repo: issueRepo, issue_number: null, comment_id: null, url: null };
+      }
     } else {
       if (whyBlank(args.body)) throw new DomainError("body must not be blank");
       const ref = { workspace, number: args.number, issueRepo };
-      const posted = await github.addIssueComment(ref, withAttribution(args.body, inputs.author, task.id)).catch(notFound(args.number));
-      result = { ...posted };
-      written = { issue_repo: issueRepo, issue_number: args.number, comment_id: posted.id, url: posted.url };
+      try {
+        const posted = await github.addIssueComment(ref, signedBody(args.body, inputs.author, task.id)).catch(notFound(args.number));
+        result = { ...posted };
+        written = { issue_repo: issueRepo, issue_number: args.number, comment_id: posted.id, url: posted.url };
+      } catch (err) {
+        if (!(err instanceof UnreadCommentIdError)) throw err;
+        result = { unrecorded: `the comment was posted to issue #${args.number}, but the board could not read its id or URL from gh's output; do not post it again` };
+        written = { issue_repo: issueRepo, issue_number: args.number, comment_id: null, url: null };
+      }
     }
     record("ok", null, written);
     return result;

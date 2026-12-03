@@ -59,11 +59,13 @@ Run each call from the VM with the new gh, against a disposable repo you own on 
   `gh pr view <n> --json state,statusCheckRollup,headRefOid,mergedBy,baseRefName,baseRefOid,headRefName,headRepository`,
   `gh issue view <n> --json title,body,comments,state` and `gh issue list --json number,title`. An
   `Unknown JSON field` error means the board cannot read PRs or issues at this version.
-- `gh issue create --title <t> --body <b> --label bug` prints one line, the issue's URL ending in
-  `/issues/<n>`. With a label the repo does not have, it fails with
+- `echo body | gh issue create --title <t> --body-file - --label '"bug"' --label '"a,b"'` prints one
+  line, the issue's URL ending in `/issues/<n>`, and the issue has the body from stdin and the two
+  labels `bug` and `a,b` (create `a,b` first). With a label the repo does not have, it fails with
   `could not add label: '<name>' not found` on stderr and creates no issue.
-- `gh issue comment <n> --body <b>` prints the comment's URL ending in `#issuecomment-<id>`. On a
-  number the repo does not have, its stderr contains `Could not resolve`.
+- `echo body | gh issue comment <n> --body-file -` prints the comment's URL ending in
+  `#issuecomment-<id>`. On a number the repo does not have, its stderr contains
+  `Could not resolve to an issue or pull request`.
 - `gh pr create` prints one line, the PR's URL. The board opens PRs over REST (ADR 0396), so this
   matters only if `src/github.ts` runs `gh pr create` again.
 - `gh pr create` and `gh pr merge` run with the named place as cwd leave its local refs as they

@@ -143,6 +143,7 @@ it("POST /api/issue-comments は人間が承認したサジェストを issue �
     {
       ref: { path: "/fake/path", number: 49 },
       body: "## Completion criteria\n- the login form submits cleanly",
+      repo: "acme/tidepool",
     },
   ]);
 

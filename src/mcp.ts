@@ -300,13 +300,13 @@ function attributedProfile(deps: McpDeps, task: Task): AuthorityProfile | undefi
 }
 
 /** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
- *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。書き込みの帰属に名指す executor の名前と icon も同じ読みから取る。 */
+ *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。書き込みの帰属に名指す、session が帰属する agent の名前と icon も同じ読みから取る。 */
 function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbCallInputs {
-  const executor = attributedActorId(deps, task);
-  const agent = deps.agentAdmin?.list?.().find((view) => view.name === executor);
+  const attributed = attributedActorId(deps, task);
+  const agent = deps.agentAdmin?.list?.().find((view) => view.name === attributed);
   return {
     requested: agent?.githubVerbs,
-    author: { name: executor, ...(agent?.icon !== undefined && { icon: agent.icon }) },
+    author: { name: attributed, ...(agent?.icon !== undefined && { icon: agent.icon }) },
     profile,
     workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
     identity: deps.github !== undefined,

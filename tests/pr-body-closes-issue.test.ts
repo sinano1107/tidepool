@@ -100,9 +100,9 @@ it("PR body は handoff の直後・`Closes #N` の直前に盤面の定型フ�
   expect(stored.handoff_doc).not.toContain("opened by the tidepool board");
 });
 
-// ADR 0450 決定3 / spec #4077: 盤面が書く文は一通りに帰属させる —— 着地の PR 本文も、定型フッタの後・`Closes #N` の前に、着地する task の
-// executor(icon と名前)と task を名指す段落を持つ
-it("PR body は盤面の定型フッタの後、`Closes #N` の前に、着地する task の executor の icon と名前と task id を名指す帰属の段落を持つ", async () => {
+// spec #4077 user story 14: 盤面が書く文は一通りに帰属させる —— 着地の PR 本文も、定型フッタの後・`Closes #N` の前に、着地する根の
+// assignee(icon と名前)と task を名指す段落を持つ
+it("PR body は盤面の定型フッタの後、`Closes #N` の前に、着地する根の assignee の icon と名前と task id を名指す帰属の段落を持つ", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws, registryCandidates: { assignees: ["fake-worker"], builtIns: [], workspaces: [ws.name], icons: { "fake-worker": "🦀" } } });
   const task = registerTask(t.db, { type: "work", workspace: ws.name, github_issue_number: 49, issue_repo: issueRepoOf(ws) }, t.clock.now(), ...HUMAN_WEBUI);

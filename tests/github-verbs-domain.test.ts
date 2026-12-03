@@ -14,6 +14,7 @@ const NOW = new Date("2026-12-03T00:00:00.000Z");
 const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
 const INPUTS: GitHubVerbCallInputs = { requested: ["gh_issue_list", "gh_issue_view"], profile: READER, workspace: DECLARED, identity: true, author: { name: "crab" } };
+const WRITE_INPUTS: GitHubVerbCallInputs = { ...INPUTS, requested: ["gh_issue_view", "gh_issue_create", "gh_issue_comment"], profile: { ...READER, outward_ceiling: "external_write" } };
 
 function pickedUpWork(parentRepo?: string) {
   const db = openDb(":memory:");
@@ -92,19 +93,33 @@ it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わって�
 it("起票とコメントの行は、書いた repo・issue の番号・コメントの id・URL を持ち、読みの行は持たない", async () => {
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
-  const inputs = { ...INPUTS, requested: ["gh_issue_view", "gh_issue_create", "gh_issue_comment"], profile: { ...READER, outward_ceiling: "external_write" as const } };
-  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => inputs, github, sessionId: session, call, now: () => NOW });
+  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, call, now: () => NOW });
 
-  const created = await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
-  const commented = await run({ verb: "gh_issue_comment", args: { number: created.number as number, body: "more" } });
-  await run({ verb: "gh_issue_view", args: { number: created.number as number } });
+  // 偽の GitHub は新しい client で番号を 1 から振る
+  await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
+  await run({ verb: "gh_issue_comment", args: { number: 1, body: "more" } });
+  await run({ verb: "gh_issue_view", args: { number: 1 } });
 
-  const url = `https://github.com/acme/widget/issues/${created.number}`;
-  expect(created).toEqual({ number: expect.any(Number), url });
-  expect(commented).toEqual({ id: expect.any(Number), url: `${url}#issuecomment-${commented.id}` });
-  expect(githubVerbCalls(db, task.id).map((row) => row.written)).toEqual([
-    { issue_repo: "acme/widget", issue_number: created.number, comment_id: null, url },
-    { issue_repo: "acme/widget", issue_number: created.number, comment_id: commented.id, url: commented.url },
-    undefined,
+  expect(githubVerbCalls(db, task.id).map((row) => [row.outcome, row.written])).toEqual([
+    ["ok", { issue_repo: "acme/widget", issue_number: 1, comment_id: null, url: "https://github.com/acme/widget/issues/1" }],
+    ["ok", { issue_repo: "acme/widget", issue_number: 1, comment_id: expect.any(Number), url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/1#issuecomment-\d+$/) }],
+    ["ok", undefined],
+  ]);
+});
+
+// 書いたが gh の出力が読めなかった書き込みは失敗ではない —— 行は ok で、分かっていること(repo、コメントなら issue の番号)だけを持つ
+it("書いたが出力の読めない起票とコメントの行は ok で、書いた repo とコメントした issue の番号だけを持つ", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
+  github.scriptUnreadWriteOutput();
+  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, call, now: () => NOW });
+
+  await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
+  await run({ verb: "gh_issue_comment", args: { number: 12, body: "more" } });
+
+  expect(githubVerbCalls(db, task.id).map((row) => [row.outcome, row.written])).toEqual([
+    ["ok", { issue_repo: "acme/widget", issue_number: null, comment_id: null, url: null }],
+    ["ok", { issue_repo: "acme/widget", issue_number: 12, comment_id: null, url: null }],
   ]);
 });

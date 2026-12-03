@@ -56,7 +56,7 @@ import type {
   RepoRef,
   RepoSlug,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, IssueGoneError, UnknownLabelError } from "../src/github.js";
+import { BOARD_APP_LOGIN, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -532,7 +532,8 @@ export class FakeGitHubClient implements GitHubClient {
   /** 開いている PR への push(PR を開く前段の push は数えない)。 */
   readonly pushes: CheckoutObservation<PushBranchInput>[] = [];
   readonly issueFetches: CheckoutObservation<IssueRef>[] = [];
-  readonly issueComments: Array<{ ref: CheckoutObservation<IssueRef>; body: string }> = [];
+  /** Posted comments, with the declared repo each was posted to —— the real client's `-R`. */
+  readonly issueComments: Array<{ ref: CheckoutObservation<IssueRef>; body: string; repo: string | undefined }> = [];
   readonly ciChecks: CheckoutObservation<PrRef>[] = [];
   readonly merged: CheckoutObservation<PrRef>[] = [];
   /** The head each entry of `merged` was pinned to (ADR 0231 決定1), same order. */
@@ -887,24 +888,28 @@ export class FakeGitHubClient implements GitHubClient {
     await this.ghGate();
     const issue = this.issues.get(ref.number);
     if (!issue) throw new IssueGoneError(ref, "not_found");
-    this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body });
     const repo = workspaceNetworkDestination(ref.workspace)?.key;
-    this.issueCommentRepos.push(repo);
+    this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body, repo });
     const id = this.nextCommentId++;
     const comment = this.commentOf(ref.number, { id, url: `https://github.com/${repo}/issues/${ref.number}#issuecomment-${id}`, body, author: BOARD_APP_LOGIN });
     issue.comments.push(comment);
+    if (this.unreadWriteOutput) throw new UnreadCommentIdError("done");
     return { id: comment.id, url: comment.url };
   }
 
-  /** The repo each entry of `issueComments` was posted to —— the real client's `-R`, same order. */
-  readonly issueCommentRepos: Array<string | undefined> = [];
   /** The issues the create verb filed (ADR 0450 決定1), with the declared repo each was sent to. */
   readonly issueCreates: Array<IssueDraft & { repo: string | undefined }> = [];
   private issueCreateFailure: Error | null = null;
+  private unreadWriteOutput = false;
 
   /** Makes every issue create fail from here on, after its labels resolved. Pass null to clear. */
   scriptIssueCreateFailure(err: Error | null): void {
     this.issueCreateFailure = err;
+  }
+
+  /** From here on, a create or comment is made on the fake GitHub but its output cannot be read, as when gh prints no URL. */
+  scriptUnreadWriteOutput(): void {
+    this.unreadWriteOutput = true;
   }
 
   /** Files the issue as GitHub does, numbered with the PRs; a label outside a new repo's default set fails before anything is created,
@@ -919,6 +924,7 @@ export class FakeGitHubClient implements GitHubClient {
     let number = this.nextNumber++;
     while (this.issues.has(number)) number = this.nextNumber++;
     this.scriptIssue(number, { title: draft.title, body: draft.body, author: BOARD_APP_LOGIN, comments: [] });
+    if (this.unreadWriteOutput) throw new UnreadIssueUrlError("done");
     return { number, url: `https://github.com/${repo}/issues/${number}` };
   }
 

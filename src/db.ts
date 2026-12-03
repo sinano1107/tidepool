@@ -626,9 +626,10 @@ function initializeDb(db: Db): void {
     -- worker の GitHub の verb の1呼び出し1行(ADR 0450 決定3)。events の外に置く —— get_current_task の history は
     -- events から組むので、ここに書いた呼び出しが history の行と二重に出ない。session_id はその session の
     -- task_picked_up の event id(slot の主、ADR 0353 決定1)で、session の worker_spawned はその後ろの1件。
-    -- arguments は verb が受けた引数の JSON、detail は refused / failed の文(ok は NULL)。書き込みが通った行だけが、書いた先の
+    -- arguments は verb が受けた引数の JSON、detail は refused / failed の文(ok は NULL)。書き込みが届いた行だけが、書いた先の
     -- issue_repo(ADR 0378 決定4 の形)、作った issue またはコメントした issue の issue_number、コメントの comment_id、その url を持つ
-    -- —— 読み手は今の宣言から導き直さずに引く(ADR 0430 決定1 の形: 書いた時点の repo を記録し、引き直さない)。
+    -- —— 読み手は今の宣言から導き直さずに引く(ADR 0430 決定1 の形: 書いた時点の repo を記録し、引き直さない)。gh の出力が読めなかった
+    -- 書き込みは issue_repo(コメントなら issue_number も)だけを持つ。
     CREATE TABLE IF NOT EXISTS github_verb_calls (
       id           INTEGER PRIMARY KEY,
       task_id      TEXT NOT NULL REFERENCES tasks(id),
@@ -637,11 +638,12 @@ function initializeDb(db: Db): void {
       arguments    TEXT NOT NULL,
       outcome      TEXT NOT NULL CHECK (outcome IN ('ok', 'refused', 'failed')),
       detail       TEXT CHECK ((outcome = 'ok') = (detail IS NULL)),
-      issue_repo   TEXT,
-      issue_number INTEGER,
-      comment_id   INTEGER,
-      url          TEXT,
-      created_at   TEXT NOT NULL
+      issue_repo   TEXT CHECK ((issue_repo IS NOT NULL) = (outcome = 'ok' AND verb IN ('gh_issue_create', 'gh_issue_comment'))),
+      issue_number INTEGER CHECK (issue_number IS NULL OR issue_repo IS NOT NULL),
+      comment_id   INTEGER CHECK (comment_id IS NULL OR verb = 'gh_issue_comment'),
+      url          TEXT CHECK (url IS NULL OR issue_repo IS NOT NULL),
+      created_at   TEXT NOT NULL,
+      CHECK (verb <> 'gh_issue_comment' OR issue_repo IS NULL OR issue_number IS NOT NULL)
     );
 
     -- Precedent(前例)の派生索引 — 盤面の記録(events + worker transcript)から

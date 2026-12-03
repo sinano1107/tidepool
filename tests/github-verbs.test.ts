@@ -196,17 +196,16 @@ it("起票とコメントは宣言の repo に届き、本文の末尾に帰属�
   const [one, two] = [body(first), body(second)];
   expect(one).toEqual({ number: one.number, url: `https://github.com/acme/widget/issues/${one.number}` });
   expect(two.number).not.toBe(one.number);
-  expect(t.github.issueComments.map((comment) => [comment.ref.number, comment.body])).toEqual([
-    [12, signed("@octocat seen again")],
-    [12, signed("and again")],
+  expect(t.github.issueComments.map((comment) => [comment.repo, comment.ref.number, comment.body])).toEqual([
+    ["acme/widget", 12, signed("@octocat seen again")],
+    ["acme/widget", 12, signed("and again")],
   ]);
-  expect(t.github.issueCommentRepos).toEqual(["acme/widget", "acme/widget"]);
   for (const comment of comments) expect(body(comment)).toEqual({ id: expect.any(Number), url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/12#issuecomment-\d+$/) });
   await client.close();
 });
 
-// ADR 0450 決定5: review の役の上限は external_write —— executor の定義が要求し profile が届けば、範囲外の指摘を起票できる
-it("書き込みを要求する executor の review は、profile が external_write に届けば起票とコメントが面に出て呼べる", async () => {
+// ADR 0450 決定5: review の役の上限は external_write —— 担う agent の定義が要求し profile が届けば、範囲外の指摘を起票できる
+it("書き込みを要求する agent が担う review は、profile が external_write に届けば起票とコメントが面に出て呼べる", async () => {
   const declare = await boot({ request: WRITES, profile: WRITER });
   const review = registerTask(
     t.db,
@@ -231,7 +230,6 @@ it("知らないラベル・無い番号・空の題は拒否文で返って何�
 
   for (const [name, args, refusal] of [
     ["gh_issue_create", { title: "t", body: "b", label: ["bug", "triage-me"] }, 'the repository has no label "triage-me"; no issue was created'],
-    ["gh_issue_create", { title: "t", body: "b", label: ["bug,help wanted"] }, 'label "bug,help wanted" cannot be passed: a label name must not contain a comma or a double quote'],
     ["gh_issue_create", { title: "  ", body: "b" }, "title must not be blank"],
     ["gh_issue_comment", { number: 9999, body: "b" }, "issue #9999 does not exist in this repository"],
   ] as const) {
@@ -248,5 +246,52 @@ it("知らないラベル・無い番号・空の題は拒否文で返って何�
   expect((limited as any).content[0].text).toMatch(/^this session is over/);
   const failure = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((row: any) => row.type === "question" && row.parent_id === task.id);
   expect(failure.title).toBe("gh_issue_create failed: file findings");
+  await client.close();
+});
+
+// GitHub は 65,536 字を超える本文を拒む(#3273 の実測)—— 帰属の段落を足した後で超えるなら、worker が使える字数を告げて拒む
+it("帰属の段落を足すと GitHub の上限 65536 字を超える本文は、使える字数を告げて拒まれ、上限ちょうどは書かれる", async () => {
+  const declare = await boot({ request: WRITES, profile: WRITER });
+  const task = queueWork(t, "file findings");
+  const client = await pickUp(declare, task);
+  t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
+  // 本文は ASCII で測る —— Worker MCP の要求の JSON は express の json() の既定 100 KB で切られ、6.5 万字の日本語は verb まで届かない
+  const room = 65536 - [...`\n\n🦀 fake-worker · task ${task.id} · tidepool`].length;
+  const refusal = `the body is too long: GitHub takes at most 65536 characters and the board appends ${65536 - room} characters naming you and this task, so pass at most ${room} characters`;
+
+  for (const [name, args] of [
+    ["gh_issue_create", { title: "t", body: "x".repeat(room + 1) }],
+    ["gh_issue_comment", { number: 12, body: "x".repeat(room + 1) }],
+  ] as const) {
+    const refused = await client.callTool({ name, arguments: args });
+    expect((refused as any).content[0].text).toBe(refusal);
+  }
+  expect(t.github.issueCreates).toEqual([]);
+  expect(t.github.issueComments).toEqual([]);
+
+  expect((await client.callTool({ name: "gh_issue_comment", arguments: { number: 12, body: "x".repeat(room) } })).isError).not.toBe(true);
+  expect(t.github.issueComments).toHaveLength(1);
+  await client.close();
+});
+
+// 書いたが gh の出力が読めなかった書き込みは失敗でない —— 回収せず、書いたことを worker に告げる(扉の unrecorded と同じ語)
+it("書いたが gh の出力が読めない起票とコメントは、書いたことと番号が読めなかったことを返し、session は続く", async () => {
+  const declare = await boot({ request: WRITES, profile: WRITER });
+  const task = queueWork(t, "file findings");
+  const client = await pickUp(declare, task);
+  t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
+  t.github.scriptUnreadWriteOutput();
+
+  const created = await client.callTool({ name: "gh_issue_create", arguments: { title: "flaky parser", body: "steps" } });
+  const commented = await client.callTool({ name: "gh_issue_comment", arguments: { number: 12, body: "seen again" } });
+
+  expect(created.isError).not.toBe(true);
+  expect(body(created)).toEqual({ unrecorded: "the issue was created, but the board could not read its number or URL from gh's output; do not file it again" });
+  expect(commented.isError).not.toBe(true);
+  expect(body(commented)).toEqual({ unrecorded: "the comment was posted to issue #12, but the board could not read its id or URL from gh's output; do not post it again" });
+  expect(t.github.issueCreates).toHaveLength(1);
+  expect(t.github.issueComments).toHaveLength(1);
+  expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.type === "question" && row.parent_id === task.id)).toEqual([]);
   await client.close();
 });

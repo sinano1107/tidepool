@@ -906,7 +906,7 @@ export interface LandingDeps {
   github: GitHubClient | null;
   resolveAuthority?: (assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined;
   defaultAgentName: string;
-  /** PR 本文の帰属の段落が名指す executor の icon を引く registry の候補(ADR 0450 決定3)。Absent → registry の無い盤面で、icon を名指さない。 */
+  /** PR 本文の帰属の段落(spec #4077 user story 14)が名指す根の assignee の icon を引く registry の候補。Absent → registry の無い盤面で、icon を名指さない。 */
   registryCandidates?: () => RegistryCandidates | undefined;
   isProtectedWorkspace?: (name: string) => boolean;
   /** merge 済みの根を比べる前の保護ブランチの fetch(ADR 0241 決定1)が使う盤面の GitHub 身元(ADR 0093)。 */
@@ -928,7 +928,7 @@ const LANDING_NOTICE =
   "above was written by the worker before PR promotion, so it does not reflect landing " +
   "state (push / PR / merge).";
 
-/** 帰属の段落(ADR 0450 決定3)は定型フッタの後、`Closes #N` の前に置く —— `Closes` を本文の最後の行のままにする。 */
+/** 帰属の段落(spec #4077 user story 14)は定型フッタの後、`Closes #N` の前に置く —— `Closes` を本文の最後の行のままにする。 */
 function prBody(task: Pick<Task, "id" | "handoff_doc" | "github_issue_number">, author: VerbAuthor): string {
   const doc = task.handoff_doc ?? "";
   const signed = withAttribution(doc ? `${doc}\n\n${LANDING_NOTICE}` : LANDING_NOTICE, author, task.id);
@@ -2061,11 +2061,11 @@ export function createLanding(deps: LandingDeps): Landing {
           prNumber = found.number;
         } else {
           const title = prTitleOf(deps.db, task);
-          // 帰属の executor の icon は push の前に読む —— registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は
-          // agent でなく、readAuthority と同じく registry を引かない(ADR 0374 決定13)
-          const executor = task.assignee ?? deps.defaultAgentName;
+          // 帰属の段落は根の assignee(未指定は既定 agent のポインタ、readAuthority と同じ引き方)を名指す。icon は push の前に読む ——
+          // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
+          const assignee = task.assignee ?? deps.defaultAgentName;
           const icons = (!isHumanAssigned(task) && deps.registryCandidates?.()?.icons) || {};
-          const body = prBody(task, { name: executor, ...(Object.hasOwn(icons, executor) && { icon: icons[executor] }) });
+          const body = prBody(task, { name: assignee, ...(Object.hasOwn(icons, assignee) && { icon: icons[assignee] }) });
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(sha, expected);
           if (refusal) return refusal;

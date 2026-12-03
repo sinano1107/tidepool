@@ -1072,6 +1072,7 @@ it("add_issue_comment は解決した workspace の GitHub issue にコメント
       {
         ref: { path: "/fake/path", number: 192 },
         body: "## Completion criteria\n- the management API accepts task writes",
+        repo: "acme/tidepool",
       },
     ]);
   } finally {
