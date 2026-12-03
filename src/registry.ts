@@ -153,8 +153,13 @@ export const REVIEWER_AUTHORITY_PROFILE: AuthorityProfile = {
 export const OUTWARD_CEILING_VALUES = ["read", "external_write", "workspace_or_host_write"] as const;
 export type OutwardCeiling = (typeof OUTWARD_CEILING_VALUES)[number];
 
-/** 盤面の GitHub の verb の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`。agent 定義の `github_verbs` が取れる名前もこの鍵。 */
-export const GITHUB_VERB_CLASSES = { gh_issue_list: "read", gh_issue_view: "read" } as const satisfies Record<string, OutwardCeiling>;
+/** 盤面の GitHub の verb の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`、起票・コメントは `external_write`。agent 定義の `github_verbs` が取れる名前もこの鍵。 */
+export const GITHUB_VERB_CLASSES = {
+  gh_issue_list: "read",
+  gh_issue_view: "read",
+  gh_issue_create: "external_write",
+  gh_issue_comment: "external_write",
+} as const satisfies Record<string, OutwardCeiling>;
 export type GitHubVerb = keyof typeof GITHUB_VERB_CLASSES;
 export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_CLASSES, name);
 

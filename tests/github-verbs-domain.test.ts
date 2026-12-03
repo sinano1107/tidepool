@@ -3,17 +3,17 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import type { IssueListItem } from "../src/github.js";
-import { type GitHubReadInput, type GitHubVerbInputs, githubVerbCalls, githubVerbSurface, readGitHubVerb } from "../src/github-verbs.js";
+import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, runGitHubVerb } from "../src/github-verbs.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
-// GitHub の読みの verb の domain 層: 伏せる理由の分類、1呼び出し1行の記録、続きの並び。床の拒否と面は盤面境界(github-verbs.test.ts)が言う。
+// GitHub の verb の domain 層: 伏せる理由の分類、1呼び出し1行の記録(書き込みの行の欄)、続きの並び。床の拒否と面は盤面境界(github-verbs.test.ts)が言う。
 const NOW = new Date("2026-12-03T00:00:00.000Z");
 const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
-const INPUTS: GitHubVerbInputs = { requested: ["gh_issue_list", "gh_issue_view"], profile: READER, workspace: DECLARED, identity: true };
+const INPUTS: GitHubVerbCallInputs = { requested: ["gh_issue_list", "gh_issue_view"], profile: READER, workspace: DECLARED, identity: true, author: { name: "crab" } };
 
 function pickedUpWork(parentRepo?: string) {
   const db = openDb(":memory:");
@@ -50,7 +50,7 @@ it("読みの verb の呼び出しは、成功・拒否・直せない失敗の�
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
   github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
-  const read = (call: GitHubReadInput) => readGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call, now: () => NOW });
+  const read = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call, now: () => NOW });
 
   await read({ verb: "gh_issue_list", args: { search: "parser", state: "all" } });
   await read({ verb: "gh_issue_view", args: { number: 12 } });
@@ -73,8 +73,8 @@ it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わって�
   const { db, task, session } = pickedUpWork();
   const github = new FakeGitHubClient();
   const issues: IssueListItem[] = Array.from({ length: 400 }, (_, i) => ({ number: i + 1, title: `issue ${i + 1} ${"x".repeat(200)}`, state: "open", url: `https://github.com/acme/widget/issues/${i + 1}` }));
-  const read = (args: GitHubReadInput["args"]) =>
-    readGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call: { verb: "gh_issue_list", args }, now: () => NOW });
+  const read = (args: Extract<GitHubVerbInput, { verb: "gh_issue_list" }>["args"]) =>
+    runGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call: { verb: "gh_issue_list", args }, now: () => NOW });
 
   github.scriptIssueSearch(issues);
   const pages = [await read({ limit: 1000 })];
@@ -85,4 +85,26 @@ it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わって�
 
   expect(pages.length).toBeGreaterThan(2);
   expect(pages.flatMap((page) => page.issues as IssueListItem[]).map((issue) => issue.number)).toEqual(issues.map((issue) => issue.number).reverse());
+});
+
+// ADR 0450 決定3: 書き込みの行は、書いた先の repo と、作った issue の番号またはコメントの id と URL を欄で持つ —— 読み手(#4081 / #4082)は
+// 今の宣言から導き直さずに引ける(ADR 0430 決定1 の形: 書いた時点の repo を記録し、引き直さない)
+it("起票とコメントの行は、書いた repo・issue の番号・コメントの id・URL を持ち、読みの行は持たない", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const inputs = { ...INPUTS, requested: ["gh_issue_view", "gh_issue_create", "gh_issue_comment"], profile: { ...READER, outward_ceiling: "external_write" as const } };
+  const run = (call: GitHubVerbInput) => runGitHubVerb({ db, task, inputsOf: () => inputs, github, sessionId: session, call, now: () => NOW });
+
+  const created = await run({ verb: "gh_issue_create", args: { title: "parser bug", body: "steps" } });
+  const commented = await run({ verb: "gh_issue_comment", args: { number: created.number as number, body: "more" } });
+  await run({ verb: "gh_issue_view", args: { number: created.number as number } });
+
+  const url = `https://github.com/acme/widget/issues/${created.number}`;
+  expect(created).toEqual({ number: expect.any(Number), url });
+  expect(commented).toEqual({ id: expect.any(Number), url: `${url}#issuecomment-${commented.id}` });
+  expect(githubVerbCalls(db, task.id).map((row) => row.written)).toEqual([
+    { issue_repo: "acme/widget", issue_number: created.number, comment_id: null, url },
+    { issue_repo: "acme/widget", issue_number: created.number, comment_id: commented.id, url: commented.url },
+    undefined,
+  ]);
 });

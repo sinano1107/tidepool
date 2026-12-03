@@ -31,18 +31,21 @@ import { type ExecutionSetting, type ExecutionSettingRow, SEED_EXECUTION_SETTING
 import { assertGhVersion, GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type {
   CiStatus,
+  CreatedIssue,
   CreatePrInput,
   ForkPrCredentialSetting,
   FoundPr,
   GitHubClient,
   Issue,
   IssueComment,
+  IssueDraft,
   IssueListItem,
   IssueReadRef,
   IssueRef,
   IssueSearch,
   IssueView,
   OpenIssue,
+  PostedComment,
   PreparePushInput,
   PrRef,
   PrResult,
@@ -53,7 +56,7 @@ import type {
   RepoRef,
   RepoSlug,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, IssueGoneError } from "../src/github.js";
+import { BOARD_APP_LOGIN, IssueGoneError, UnknownLabelError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -517,6 +520,9 @@ const FAKE_ISSUE_WRITER = "maintainer";
 type ScriptedComment = Partial<IssueComment> & { body: string };
 type ScriptedIssue = Partial<Omit<Issue, "comments">> & Pick<Issue, "title" | "body"> & { comments: Array<string | ScriptedComment>; state?: "open" | "closed" };
 
+/** The labels a new GitHub repository starts with —— the fake repo's whole label vocabulary. */
+const GITHUB_DEFAULT_LABELS = ["bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid", "question", "wontfix"];
+
 /** Scripted stand-in at the GitHubClient seam (issue #19): records every PR
  *  request in call order; scriptFailure lets a test make the call throw
  *  without touching a real GitHub API. PRs live in the declared repo they were opened or scripted on and are read back through
@@ -875,13 +881,45 @@ export class FakeGitHubClient implements GitHubClient {
     this.ciStatus = status;
   }
 
-  /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2). */
-  async addIssueComment(ref: IssueReadRef, body: string): Promise<number> {
+  /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing
+   *  scripted is not found, as gh answers it. */
+  async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
     await this.ghGate();
+    const issue = this.issues.get(ref.number);
+    if (!issue) throw new IssueGoneError(ref, "not_found");
     this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body });
-    const comment = this.commentOf(ref.number, { body, author: BOARD_APP_LOGIN });
-    this.issues.get(ref.number)?.comments.push(comment);
-    return comment.id;
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    this.issueCommentRepos.push(repo);
+    const id = this.nextCommentId++;
+    const comment = this.commentOf(ref.number, { id, url: `https://github.com/${repo}/issues/${ref.number}#issuecomment-${id}`, body, author: BOARD_APP_LOGIN });
+    issue.comments.push(comment);
+    return { id: comment.id, url: comment.url };
+  }
+
+  /** The repo each entry of `issueComments` was posted to —— the real client's `-R`, same order. */
+  readonly issueCommentRepos: Array<string | undefined> = [];
+  /** The issues the create verb filed (ADR 0450 決定1), with the declared repo each was sent to. */
+  readonly issueCreates: Array<IssueDraft & { repo: string | undefined }> = [];
+  private issueCreateFailure: Error | null = null;
+
+  /** Makes every issue create fail from here on, after its labels resolved. Pass null to clear. */
+  scriptIssueCreateFailure(err: Error | null): void {
+    this.issueCreateFailure = err;
+  }
+
+  /** Files the issue as GitHub does, numbered with the PRs; a label outside a new repo's default set fails before anything is created,
+   *  as gh resolves label names first (case-insensitively). The filed issue can be viewed and commented on. */
+  async createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue> {
+    await this.ghGate();
+    const unknown = draft.label.find((name) => !GITHUB_DEFAULT_LABELS.includes(name.toLowerCase()));
+    if (unknown !== undefined) throw new UnknownLabelError(unknown);
+    if (this.issueCreateFailure) throw this.issueCreateFailure;
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    this.issueCreates.push({ ...draft, repo });
+    let number = this.nextNumber++;
+    while (this.issues.has(number)) number = this.nextNumber++;
+    this.scriptIssue(number, { title: draft.title, body: draft.body, author: BOARD_APP_LOGIN, comments: [] });
+    return { number, url: `https://github.com/${repo}/issues/${number}` };
   }
 
   /** Scripts what getIssue(ref) returns for a given issue number (issue #49). The issue and every string comment are written by

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { GhCliClient, IssueGoneError, IssueRepoMismatchError, UnreadCommentIdError } from "../src/github.js";
+import { GhCliClient, IssueGoneError, IssueRepoMismatchError, UnknownLabelError, UnreadCommentIdError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
 import { stampTaskRecord, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
@@ -771,7 +771,7 @@ it("addIssueComment は gh issue comment --body を呼び、刷られた URL の
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
-  const id = await ghClient(await makeAuth()).addIssueComment(
+  const { id } = await ghClient(await makeAuth()).addIssueComment(
     { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" },
     "## Completion criteria\n- the login form submits cleanly",
   );
@@ -790,6 +790,56 @@ it("addIssueComment は gh が comment id を刷らなければ、投稿の失�
 
   await expect(ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "body"))
     .rejects.toBeInstanceOf(UnreadCommentIdError);
+});
+
+/** 書き込みの `gh` の代役: 引数を1つ1行で log に書き(区切りは `--`)、`stdout` を返すか、`stderr` を書いて exit 1 する。 */
+async function fakeGhWrite(answer: { stdout: string } | { stderr: string }): Promise<string> {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  const reply = "stdout" in answer ? `echo '${answer.stdout}'` : `echo "${answer.stderr}" >&2; exit 1`;
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" -- >> "${logPath}"\n${reply}\n`, { mode: 0o755 });
+  originalPath ??= process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+  return logPath;
+}
+
+const loggedArgs = async (logPath: string) => (await readFile(logPath, "utf8")).split("--\n").filter(Boolean).map((call) => call.trimEnd().split("\n"));
+
+// ADR 0450 決定1: 起票は gh issue create の flag をそのまま渡す —— REST の POST は知らないラベルを黙って作るので使わない
+it("createIssue は題・本文・ラベルを gh issue create の flag で宣言の repo に渡し、刷られた URL から番号と URL を返す", async () => {
+  const logPath = await fakeGhWrite({ stdout: "https://github.com/acme/widget/issues/123" });
+
+  const created = await ghClient(await makeAuth()).createIssue({ workspace: await githubCheckout() }, { title: "parser bug", body: "cc @octocat\n\nsteps", label: ["bug", "help wanted"] });
+
+  expect(created).toEqual({ number: 123, url: "https://github.com/acme/widget/issues/123" });
+  expect(await loggedArgs(logPath)).toEqual([
+    ["issue", "create", "--title", "parser bug", "--body", "cc @octocat", "", "steps", "--label", "bug", "--label", "help wanted", "-R", "acme/widget"],
+  ]);
+});
+
+// gh v2.105.0 の pkg/cmd/pr/shared/params.go と api/queries_repo.go(読んだ、実測ではない): ラベルの名前を id に解くのは作成の mutation の前
+it("createIssue は知らないラベルを gh の失敗の文から名指した型の失敗で投げ、それ以外の失敗は型を付けない", async () => {
+  await fakeGhWrite({ stderr: "could not add label: 'nope' not found" });
+  const err = await ghClient(await makeAuth()).createIssue({ workspace: await githubCheckout() }, { title: "t", body: "b", label: ["nope"] }).catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(UnknownLabelError);
+  expect((err as UnknownLabelError).label).toBe("nope");
+
+  await fakeGhWrite({ stderr: "error connecting to api.github.com" });
+  const down = await ghClient(await makeAuth()).createIssue({ workspace: await githubCheckout() }, { title: "t", body: "b", label: [] }).catch((e: unknown) => e);
+  expect(down).toBeInstanceOf(Error);
+  expect(down).not.toBeInstanceOf(UnknownLabelError);
+});
+
+// gh v2.105.0 の pkg/cmd/issue/comment/comment.go(読んだ): コメントの先は `gh issue view` と同じ FindIssueOrPR で引く
+it("addIssueComment は刷られた URL を id と一緒に返し、無い番号は not_found の IssueGoneError で投げる", async () => {
+  await fakeGhWrite({ stdout: "https://github.com/acme/widget/issues/49#issuecomment-7253050336" });
+  const ref = { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" };
+  expect(await ghClient(await makeAuth()).addIssueComment(ref, "body")).toEqual({ id: 7253050336, url: "https://github.com/acme/widget/issues/49#issuecomment-7253050336" });
+
+  await fakeGhWrite({ stderr: "GraphQL: Could not resolve to an issue or pull request with the number of 49. (repository.issueOrPullRequest)" });
+  const err = await ghClient(await makeAuth()).addIssueComment(ref, "body").catch((e: unknown) => e);
+  expect(err).toBeInstanceOf(IssueGoneError);
+  expect((err as IssueGoneError).reason).toBe("not_found");
 });
 
 it("tokenRefusal は仲介が token を出せれば null、断られたら status と error code を持つ理由を返す(ADR 0093 決定8)", async () => {
@@ -959,6 +1009,7 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49, issueRepo: "acme/widget" })],
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
   ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49, issueRepo: "acme/widget" }, "body")],
+  ["createIssue", (c, workspace) => c.createIssue({ workspace }, { title: "t", body: "b", label: [] })],
   ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];

@@ -11,12 +11,13 @@ import { git, isAncestor, resolvedCommit } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
+import { type VerbAuthor, withAttribution } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
 import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
-import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial } from "./registry.js";
+import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
 import { unsettledSql } from "./task-status.js";
@@ -905,6 +906,8 @@ export interface LandingDeps {
   github: GitHubClient | null;
   resolveAuthority?: (assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined;
   defaultAgentName: string;
+  /** PR 本文の帰属の段落が名指す executor の icon を引く registry の候補(ADR 0450 決定3)。Absent → registry の無い盤面で、icon を名指さない。 */
+  registryCandidates?: () => RegistryCandidates | undefined;
   isProtectedWorkspace?: (name: string) => boolean;
   /** merge 済みの根を比べる前の保護ブランチの fetch(ADR 0241 決定1)が使う盤面の GitHub 身元(ADR 0093)。 */
   githubAuth?: GitHubAuth;
@@ -925,10 +928,11 @@ const LANDING_NOTICE =
   "above was written by the worker before PR promotion, so it does not reflect landing " +
   "state (push / PR / merge).";
 
-function prBody(handoffDoc: string | null, githubIssueNumber: number | null): string {
-  const doc = handoffDoc ?? "";
-  const withNotice = doc ? `${doc}\n\n${LANDING_NOTICE}` : LANDING_NOTICE;
-  return githubIssueNumber == null ? withNotice : `${withNotice}\n\nCloses #${githubIssueNumber}`;
+/** 帰属の段落(ADR 0450 決定3)は定型フッタの後、`Closes #N` の前に置く —— `Closes` を本文の最後の行のままにする。 */
+function prBody(task: Pick<Task, "id" | "handoff_doc" | "github_issue_number">, author: VerbAuthor): string {
+  const doc = task.handoff_doc ?? "";
+  const signed = withAttribution(doc ? `${doc}\n\n${LANDING_NOTICE}` : LANDING_NOTICE, author, task.id);
+  return task.github_issue_number == null ? signed : `${signed}\n\nCloses #${task.github_issue_number}`;
 }
 
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;
@@ -2057,6 +2061,11 @@ export function createLanding(deps: LandingDeps): Landing {
           prNumber = found.number;
         } else {
           const title = prTitleOf(deps.db, task);
+          // 帰属の executor の icon は push の前に読む —— registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は
+          // agent でなく、readAuthority と同じく registry を引かない(ADR 0374 決定13)
+          const executor = task.assignee ?? deps.defaultAgentName;
+          const icons = (!isHumanAssigned(task) && deps.registryCandidates?.()?.icons) || {};
+          const body = prBody(task, { name: executor, ...(Object.hasOwn(icons, executor) && { icon: icons[executor] }) });
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(sha, expected);
           if (refusal) return refusal;
@@ -2066,7 +2075,7 @@ export function createLanding(deps: LandingDeps): Landing {
             branch: taskBranch(task.id),
             base: protectedBranch(workspace),
             title,
-            body: prBody(task.handoff_doc, task.github_issue_number),
+            body,
           });
           prNumber = created.number;
         }

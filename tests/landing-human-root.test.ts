@@ -59,6 +59,16 @@ it.each([
   expect(await readOnNextTick(landing, github)).toEqual([]);
 });
 
+// ADR 0450 決定3: 人間の根の executor は agent でなく human —— 帰属の段落は human を名指し、registry の icon を引かない
+it("人間の根の PR 本文の帰属の段落は human と task を名指し、icon を持たない", async () => {
+  const icons = { tako: "🐙" };
+  const { github, landing, root } = await humanRoot("landing-human-root-attribution", { registryCandidates: () => ({ assignees: ["tako"], builtIns: [], workspaces: [], icons }) });
+
+  await convergeOn(landing, root.id);
+
+  expect(github.requests[0]?.body.endsWith(`\n\nhuman · task ${root.id} · tidepool`)).toBe(true);
+});
+
 it("盤面が記録していない PR が task/<H> の head に在れば、その PR にも merge question が立つ(pin C16)", async () => {
   const { workspace, db, github, landing, root } = await humanRoot("landing-human-root-found", { resolveAuthority: registry });
   pushPrHead(github, workspace, root.id, 7);

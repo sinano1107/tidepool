@@ -199,12 +199,12 @@ describe("loadRegistry", () => {
   it("github_verbs は読み込まれて門を通り、キーの綴り違いと知らない verb の名前は門が名指して拒む", async () => {
     const agent = (name: string, line: string) => `---\nversion: 1\nauthority: standard\nprovider: anthropic\nskills: []\ndescription: d\n${line}\n---\n${name}\n`;
     const dir = await makeRegistry({
-      "agents/reader.md": agent("reader", "github_verbs:\n  - gh_issue_list\n  - gh_issue_view"),
+      "agents/reader.md": agent("reader", "github_verbs:\n  - gh_issue_list\n  - gh_issue_view\n  - gh_issue_create\n  - gh_issue_comment"),
       "agents/typo.md": agent("typo", "github_verb:\n  - gh_issue_list"),
       "agents/unknown.md": agent("unknown", "github_verbs:\n  - gh_issue_list\n  - gh_issue_delete"),
     });
     const registry = loadRegistry(dir, "purely-local");
-    expect(registry.agents.reader!.githubVerbs).toEqual(["gh_issue_list", "gh_issue_view"]);
+    expect(registry.agents.reader!.githubVerbs).toEqual(["gh_issue_list", "gh_issue_view", "gh_issue_create", "gh_issue_comment"]);
     expect(() => assertValidAgentDefinition("reader", registry.agents.reader!)).not.toThrow();
     expect(() => assertValidAgentDefinition("typo", registry.agents.typo!)).toThrow("agent typo: agent.md has keys it does not accept: github_verb.");
     expect(() => assertValidAgentDefinition("unknown", registry.agents.unknown!)).toThrow('agent unknown: unknown GitHub verb "gh_issue_delete" in github_verbs');

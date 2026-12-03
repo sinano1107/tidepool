@@ -114,6 +114,23 @@ export interface IssueSearch {
   limit?: number;
 }
 
+/** A new issue in `gh issue create`'s own flag names (ADR 0450 決定1). */
+export interface IssueDraft {
+  title: string;
+  body: string;
+  label: string[];
+}
+
+/** What GitHub gives back for a written issue or comment: its number or comment id, and its URL. */
+export interface CreatedIssue {
+  number: number;
+  url: string;
+}
+export interface PostedComment {
+  id: number;
+  url: string;
+}
+
 /** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
 interface IssueViewComment {
   id: string;
@@ -226,6 +243,15 @@ export class UnreadCommentIdError extends Error {
   }
 }
 
+/** `gh issue create --label` named a label the repo does not have —— gh resolves label names before the create mutation (gh v2.105.0
+ *  `pkg/cmd/pr/shared/params.go`), so no issue was created. */
+export class UnknownLabelError extends Error {
+  constructor(readonly label: string) {
+    super(`the repository has no label "${label}"`);
+    this.name = "UnknownLabelError";
+  }
+}
+
 /** The board App's login as an issue read gives it (ADR 0451 決定2: its texts are judged by the board's record). */
 export const BOARD_APP_LOGIN = `${GITHUB_APP_SLUG}[bot]`;
 
@@ -315,8 +341,11 @@ export interface GitHubClient {
    *  #49's registration gate: a human-approved suggestion lands on the
    *  issue (GitHub stays the sole source of truth, ADR 0016), never on the
    *  board. Returns the posted comment's id, which the door records (ADR 0451 決定2); `UnreadCommentIdError` when it was posted
-   *  but its id could not be read. Posted only to the repo `ref` records, the key the door records it under. */
-  addIssueComment(ref: IssueReadRef, body: string): Promise<number>;
+   *  but its id could not be read. Posted only to the repo `ref` records, the key the door records it under. A number the repo does
+   *  not have throws `IssueGoneError` `not_found`. */
+  addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment>;
+  /** Files an issue on the declared repo (the create verb, ADR 0450 決定1). A label the repo does not have throws `UnknownLabelError`. */
+  createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue>;
   /** Why the broker refused a token for `ref`, or `null` when it minted one
    *  (ADR 0093 決定8). `null` is GLOSSARY.md's "書ける" verdict: the token
    *  broker issued an installation token for that one
@@ -854,11 +883,32 @@ export class GhCliClient implements GitHubClient {
     return JSON.parse(output) as OpenIssue[];
   }
 
-  async addIssueComment(ref: IssueReadRef, body: string): Promise<number> {
-    const output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body", body], ref);
-    const id = /#issuecomment-(\d+)\s*$/.exec(output)?.[1];
-    if (id === undefined) throw new UnreadCommentIdError(output);
-    return Number(id);
+  async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
+    let output: string;
+    try {
+      output = await this.gh(ref.workspace, ["issue", "comment", String(ref.number), "--body", body], ref);
+    } catch (err) {
+      // `gh issue comment` finds its issue with the same lookup as `gh issue view` (gh v2.105.0 pkg/cmd/issue/comment/comment.go)
+      if (/could not resolve/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
+      throw err;
+    }
+    const match = /(\S+#issuecomment-(\d+))\s*$/.exec(output);
+    if (!match) throw new UnreadCommentIdError(output);
+    return { id: Number(match[2]), url: match[1]! };
+  }
+
+  async createIssue(ref: RepoRef, { title, body, label }: IssueDraft): Promise<CreatedIssue> {
+    let output: string;
+    try {
+      output = await this.gh(ref.workspace, ["issue", "create", "--title", title, "--body", body, ...label.flatMap((name) => ["--label", name])]);
+    } catch (err) {
+      const unknown = /could not add label: '(.*)' not found/.exec(stderrOf(err))?.[1];
+      if (unknown !== undefined) throw new UnknownLabelError(unknown);
+      throw err;
+    }
+    const match = /(\S+\/issues\/(\d+))\s*$/.exec(output);
+    if (!match) throw new Error(`\`gh issue create\` printed no issue URL: ${excerpt(output) || "empty output"}`);
+    return { number: Number(match[2]), url: match[1]! };
   }
 
   async tokenRefusal(ref: RepoSlug): Promise<string | null> {

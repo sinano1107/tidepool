@@ -295,6 +295,9 @@ later. Then:
 Among its permissions the App asks for read access to Administration: the board uses it only to
 read a private repository's fork pull request workflow settings (see below).
 
+GitHub does not let the App approve or request changes on a pull request it opened itself; on
+such a pull request it can only comment.
+
 To add a repository later, go to https://github.com/settings/installations, find
 `tidepool-board`, press **Configure**, and add it under "Repository access".
 

@@ -2,12 +2,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import type { IssueListItem } from "../src/github.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import type { Task } from "../src/tasks.js";
+import { registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, mcpClient, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, mcpClient, queueWork, type Tidepool } from "./harness.js";
 
-// 盤面の GitHub の読みの verb(ADR 0450 決定1・2・3)の盤面境界。どの verb が面に出るかの交わりは role.test.ts の表、伏せた事実の spawn の
-// 記録は adapter の seam(codex-worker.test.ts / claude-worker.test.ts)、伏せる理由の分類・1呼び出し1行の記録・一覧の並びは
+// 盤面の GitHub の verb(ADR 0450 決定1・2・3)の盤面境界。どの verb が面に出るかの交わりは role.test.ts の表、伏せた事実の spawn の
+// 記録は adapter の seam(codex-worker.test.ts / claude-worker.test.ts)、伏せる理由の分類・1呼び出し1行の記録(書き込みの行の欄)・一覧の並びは
 // github-verbs-domain.test.ts が言う。
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -16,17 +16,19 @@ afterEach(() => t?.stop());
 
 const DECLARED = "https://github.com/acme/widget.git";
 const BOTH = ["gh_issue_list", "gh_issue_view"];
+const WRITES = ["gh_issue_create", "gh_issue_comment"];
 const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
+const WRITER: AuthorityProfile = { ...READER, name: "writer", outward_ceiling: "external_write" };
 
-/** 既定 agent(ScriptedWorker の id)が `request` を要求する盤面。pickup は purely-local の checkout で済ませ、拾った後に宣言を `repo` へ
- *  変える —— GitHub の repo を宣言した checkout の pickup は網に出るので、verb が読む今の宣言だけを差し替える。 */
-async function boot({ request = BOTH, github }: { request?: string[]; github?: null } = {}) {
+/** 既定 agent(ScriptedWorker の id、icon 🦀)が `request` を要求し、`profile` を持つ盤面。pickup は purely-local の checkout で済ませ、拾った後に
+ *  宣言を `repo` へ変える —— GitHub の repo を宣言した checkout の pickup は網に出るので、verb が読む今の宣言だけを差し替える。 */
+async function boot({ request = BOTH, github, profile = READER }: { request?: string[]; github?: null; profile?: AuthorityProfile } = {}) {
   const local = await makeWorkspace("widget");
   let current: WorkspaceConfig = local;
   t = await bootTidepool({
     resolveWorkspace: () => current,
-    resolveAuthority: () => READER,
-    agentAdmin: { list: () => [{ name: "fake-worker", githubVerbs: request } as AgentView] },
+    resolveAuthority: () => profile,
+    agentAdmin: { list: () => [{ name: "fake-worker", icon: "🦀", githubVerbs: request } as AgentView] },
     ...(github === null && { github }),
   });
   return (repo: string | null) => {
@@ -171,5 +173,80 @@ it.each([
   expect(direct.isError).toBe(true);
   expect((direct as any).content[0].text).toBe("gh_issue_list is not available in this session");
   expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
+  await client.close();
+});
+
+// ADR 0450 決定3: 書き込みは呼んだ時点で宣言の repo に出し、本文の末尾に agent と task の段落を足す。ラベルとメンションは書いたまま、件数の上限は無い
+it("起票とコメントは宣言の repo に届き、本文の末尾に帰属の段落が付き、ラベルとメンションは書いたまま、何度でも通る", async () => {
+  const declare = await boot({ request: WRITES, profile: WRITER });
+  const task = queueWork(t, "file findings");
+  const client = await pickUp(declare, task);
+  t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
+  const signed = (text: string) => `${text}\n\n🦀 fake-worker · task ${task.id} · tidepool`;
+
+  const first = await client.callTool({ name: "gh_issue_create", arguments: { title: "flaky parser", body: "cc @octocat\n\n- steps", label: ["bug", "Help Wanted"] } });
+  const second = await client.callTool({ name: "gh_issue_create", arguments: { title: "slow parser", body: "" } });
+  const comments = [];
+  for (const text of ["@octocat seen again", "and again"]) comments.push(await client.callTool({ name: "gh_issue_comment", arguments: { number: 12, body: text } }));
+
+  expect(t.github.issueCreates).toEqual([
+    { repo: "acme/widget", title: "flaky parser", body: signed("cc @octocat\n\n- steps"), label: ["bug", "Help Wanted"] },
+    { repo: "acme/widget", title: "slow parser", body: signed(""), label: [] },
+  ]);
+  const [one, two] = [body(first), body(second)];
+  expect(one).toEqual({ number: one.number, url: `https://github.com/acme/widget/issues/${one.number}` });
+  expect(two.number).not.toBe(one.number);
+  expect(t.github.issueComments.map((comment) => [comment.ref.number, comment.body])).toEqual([
+    [12, signed("@octocat seen again")],
+    [12, signed("and again")],
+  ]);
+  expect(t.github.issueCommentRepos).toEqual(["acme/widget", "acme/widget"]);
+  for (const comment of comments) expect(body(comment)).toEqual({ id: expect.any(Number), url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/12#issuecomment-\d+$/) });
+  await client.close();
+});
+
+// ADR 0450 決定5: review の役の上限は external_write —— executor の定義が要求し profile が届けば、範囲外の指摘を起票できる
+it("書き込みを要求する executor の review は、profile が external_write に届けば起票とコメントが面に出て呼べる", async () => {
+  const declare = await boot({ request: WRITES, profile: WRITER });
+  const review = registerTask(
+    t.db,
+    { type: "review", title: "review the parser", purpose: "independent review", completion_criteria: "findings land", workspace: "widget", assignee: "fake-worker" },
+    t.clock.now(),
+    ...HUMAN_WEBUI,
+  );
+  const client = await pickUp(declare, review);
+
+  expect(await toolNames(client)).toEqual(expect.arrayContaining(WRITES));
+  const filed = await client.callTool({ name: "gh_issue_create", arguments: { title: "out of scope", body: "found while reviewing" } });
+  expect(filed.isError).not.toBe(true);
+  expect(t.github.issueCreates.map((issue) => issue.title)).toEqual(["out of scope"]);
+  await client.close();
+});
+
+// ADR 0424 決定1: 直せる失敗(知らないラベル・無い番号・空の題)は拒否文で返って session は続き、issue は作られない。直せない失敗は回収
+it("知らないラベル・無い番号・空の題は拒否文で返って何も書かれずに session は続き、agent に直せない起票の失敗は session を回収する", async () => {
+  const declare = await boot({ request: WRITES, profile: WRITER });
+  const task = queueWork(t, "file findings");
+  const client = await pickUp(declare, task);
+
+  for (const [name, args, refusal] of [
+    ["gh_issue_create", { title: "t", body: "b", label: ["bug", "triage-me"] }, 'the repository has no label "triage-me"; no issue was created'],
+    ["gh_issue_create", { title: "t", body: "b", label: ["bug,help wanted"] }, 'label "bug,help wanted" cannot be passed: a label name must not contain a comma or a double quote'],
+    ["gh_issue_create", { title: "  ", body: "b" }, "title must not be blank"],
+    ["gh_issue_comment", { number: 9999, body: "b" }, "issue #9999 does not exist in this repository"],
+  ] as const) {
+    const refused = await client.callTool({ name, arguments: args });
+    expect(refused.isError).toBe(true);
+    expect((refused as any).content[0].text).toBe(refusal);
+  }
+  expect(t.github.issueCreates).toEqual([]);
+  expect(t.github.issueComments).toEqual([]);
+  expect((await client.callTool({ name: "get_current_task", arguments: {} })).isError).not.toBe(true);
+
+  t.github.scriptIssueCreateFailure(new Error("API rate limit exceeded"));
+  const limited = await client.callTool({ name: "gh_issue_create", arguments: { title: "t", body: "b" } });
+  expect((limited as any).content[0].text).toMatch(/^this session is over/);
+  const failure = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((row: any) => row.type === "question" && row.parent_id === task.id);
+  expect(failure.title).toBe("gh_issue_create failed: file findings");
   await client.close();
 });

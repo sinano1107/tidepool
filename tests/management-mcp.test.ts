@@ -1055,6 +1055,7 @@ it("complete_task は human assignee の task だけを mcp origin で完了す�
 
 it("add_issue_comment は解決した workspace の GitHub issue にコメントを追記する(issue #192)", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
+  t.github.scriptIssue(192, { title: "t", body: "b", comments: [] });
   const client = await managementMcpClient(t.baseUrl);
   try {
     const result: any = await client.callTool({
@@ -1082,6 +1083,7 @@ it("add_issue_comment は解決した workspace の GitHub issue にコメント
 it("add_issue_comment は comment id を記録できなければ unrecorded の tool error を返す", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.db.exec("DROP TABLE door_issue_comments");
+  t.github.scriptIssue(192, { title: "t", body: "b", comments: [] });
   const client = await managementMcpClient(t.baseUrl);
   try {
     const result: any = await client.callTool({ name: "add_issue_comment", arguments: { workspace: "tidepool", github_issue_number: 192, body: "扉から足す" } });
