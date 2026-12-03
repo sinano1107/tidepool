@@ -42,7 +42,7 @@ import { quarantineChecks } from "./human-verbs.js";
 import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
-import { createMcpRouter, surfacedGitHubVerbs } from "./mcp.js";
+import { createMcpRouter, type McpDeps, surfacedGitHubVerbs } from "./mcp.js";
 import { ensureMemoryIndex } from "./memory.js";
 import { type ContainerRuntime, ProcessContainers } from "./process-container.js";
 import type { ProfileAdmin } from "./profile-create.js";
@@ -229,6 +229,9 @@ export interface ServerOptions {
   /** ADR 0331 決定8: Worker MCP 到達性の解放の probe(Harness ごと)。盤面は `probeWorkerMcpReachability` で包んで撃つ。
    *  起動時と pickup ごとには撃たない。Absent → 解放の検証ができない。 */
   workerMcpReachability?: WorkerMcpReachabilityProbe;
+  /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。Absent → 台帳を持つ Harness の session の成果を
+   *  記録する verb は、数えられないので回収される。 */
+  subagentLedgers?: McpDeps["subagentLedgers"];
   /** ADR 0331 決定8: 開いている Worker MCP の probe の id。Worker MCP の router が `?probe=` をここで引く。
    *  合成 root が空の集合を渡し、テストは id を直に足し引きするために自分のものを渡す。Absent → probe の扉は閉じている。 */
   probeIds?: Set<string>;
@@ -857,6 +860,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
       // 後ろでしか走らない
       containers,
+      subagentLedgers: options.subagentLedgers,
       // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
       // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む
       heldForContainment: watchdog?.heldForContainment,

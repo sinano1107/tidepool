@@ -1,6 +1,9 @@
+import { appendFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { appendEvent } from "../src/events.js";
 import type { Harness } from "../src/registry.js";
+import { codexLedgerPath } from "../src/subagent-ledger.js";
 import { CHILD_THREAD, CODEX_BASELINE, claudeCommand, codexCommand, SESSION } from "./container-listings.js";
 import {
   api,
@@ -19,7 +22,7 @@ import {
 } from "./harness.js";
 import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, spec, working } from "./releasing-verb-arrangements.js";
 
-// ADR 0452 決定1・2: 成果を記録する verb は、容器の中で作業の process(Harness の sandbox の下)が走っている間は拒まれる。
+// ADR 0452 決定1・2・3: 成果を記録する verb は、容器の中で作業の process(Harness の sandbox の下)か走っている subagent が残る間は拒まれる。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -51,6 +54,15 @@ async function callThroughWait(taskId: string, verb: string, args: Record<string
   await t.clock.advance(PAST_THE_WAIT);
   return pending;
 }
+
+/** session の Codex の台帳に、hook が書くのと同じ形(hook の stdin を1行)の event を置く。台帳は盤面の Codex home の下。 */
+function ledgerHas(taskId: string, ...events: Record<string, unknown>[]): void {
+  const ledger = codexLedgerPath(join(t.dir, "codex"), sessionId(t.db, taskId));
+  mkdirSync(dirname(ledger), { recursive: true });
+  appendFileSync(ledger, events.map((event) => `${JSON.stringify({ session_id: "s", turn_id: "t", ...event })}\n`).join(""));
+}
+const spawnedChild = { hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_input: { task_name: "a" }, tool_response: '{"task_name":"/root/a"}' };
+const childStopped = { hook_event_name: "SubagentStop", agent_id: "agent-1", agent_type: "default" };
 
 const eventsOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json;
 const statusOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
@@ -252,4 +264,60 @@ it("作業の process が見えても session の Harness の記録が無けれ�
   const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(t, id, session, res, "no worker_spawned record", ws.name);
+});
+
+it("容器が空でも、Codex の台帳に走っている子が居れば complete_task は拒まれ、拒否文は子の数と escalate を名指し、何も書かない", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "codex");
+  ledgerHas(id, spawnedChild);
+  const before = await eventsOf(id);
+
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain("If you cannot, call escalate.");
+  expect(res.content[0].text).toContain("Subagents still running in this session: 1.");
+  expect(await eventsOf(id)).toEqual(before);
+  expect(await statusOf(id)).toBe("in_progress");
+});
+
+it("走っていた子が終わった台帳なら complete_task は通る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "codex");
+  ledgerHas(id, spawnedChild, childStopped);
+
+  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError ?? false).toBe(false);
+  expect(await statusOf(id)).toBe("done");
+});
+
+it.each([
+  ["盤面の知らない子の操作", { hook_event_name: "PreToolUse", tool_name: "collaborationresume_agent" }, "an unknown subagent operation collaborationresume_agent"],
+  ["0 未満の数", childStopped, "a subagent count below zero (-1)"],
+])("%s を見た Codex の session では complete_task が拒まれ、拒否文はそれと escalate を名指す", async (_, event, seen) => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "codex");
+  ledgerHas(id, event);
+
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain(`it saw ${seen}`);
+  expect(res.content[0].text).toContain("call escalate");
+  expect(await statusOf(id)).toBe("in_progress");
+});
+
+it("成果を主張しない escalate は、走っている子が居ても通る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "codex");
+  ledgerHas(id, spawnedChild);
+
+  const res = await callAsTask(t, id, "escalate", ESCALATE);
+
+  expect(res.isError ?? false).toBe(false);
 });

@@ -42,13 +42,13 @@ Then take the feature snapshot again at the new version. Run the commands in the
 `FEATURE_STATES` in the VM checkout. Without this, step 5's containment preflight fails on a
 feature mismatch.
 
-Keep both changes until step 10's PR merges, then put the files back with
+Keep both changes until step 11's PR merges, then put the files back with
 `git -C ~/tidepool checkout src/codex-app-server.ts src/codex-worker.ts` before pulling.
 
 ## 4. Re-read the Codex source
 
 Use `codex-rs/` in the `openai/codex` repository at the `rust-v<version>` tag to check these premises.
-Read the source on GitHub and include each result in step 10's PR description.
+Read the source on GitHub and include each result in step 11's PR description.
 
 **Model metadata, at its worst values** (ADR 0255 決定3). The backend sets the metadata values at
 runtime and can change them in the middle of a session, so the pin fixes only which fields are
@@ -205,7 +205,40 @@ The chain should still be `codex-linux-sandbox` ×2 → `bwrap` → `codex-linux
 `CODEX_THREAD_ID` equal to `CODEX_SESSION_ID` on the `bwrap`. If any of this fails, change
 `src/work-processes.ts` and the fixtures in `tests/container-listings.ts` in the same PR as the pin.
 
-## 10. Open the PR that changes the pinned version
+## 10. Check the hook events the running-subagent gate counts
+
+The running-subagent gate counts a session's subagents from the hook events the board's hooks write
+to the session's ledger (ADR 0452 決定3・7). It counts the `PostToolUse` of
+`collaborationspawn_agent` and `collaborationfollowup_task`, minus `SubagentStop`, minus the
+`PostToolUse` of `collaborationinterrupt_agent` whose response has `previous_status: "running"`.
+`collaborationwait_agent` is known and does not count. Any other child-operation tool name keeps the
+gate closed. If an event name, a tool name, or the way resume or interrupt shows up changes, the gate
+refuses every completion of a session that used subagents, or never refuses one. On the board from
+step 5, register two work tasks:
+
+1. The worker spawns a subagent and waits for it, resumes it with `followup_task` and waits again,
+   spawns a second one and interrupts it while it runs, tries to spawn a third one on a model that
+   does not exist, then calls `complete_task`. It must land. A refusal names what the board saw: a
+   number of running subagents, or an unknown operation.
+2. The worker spawns a subagent that runs `sleep 60` and calls `complete_task` without waiting for
+   it. The refusal must name `Subagents still running in this session: 1.`
+
+After task 1, read its ledger. It is the newest file under the board's Codex home, one hook input
+per line:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cat "$(ls -t "$TIDEPOOL_HOME"/codex/tidepool-ledgers/*.jsonl | head -1)"'
+```
+
+The wait should show as a spawn `PreToolUse` and `PostToolUse`, then `SubagentStart` and
+`SubagentStop`. The resume should show as a `followup_task` `PostToolUse` and a `SubagentStop`, with
+no `SubagentStart`. The interrupt should show as an `interrupt_agent` `PostToolUse` whose
+`tool_response` is the string `{"previous_status":"running"}`, with no `SubagentStop`. The failed
+start should show as a spawn `PreToolUse` only. If any of this changes, change
+`src/subagent-ledger.ts` and the ledgers in `tests/fixtures/codex-ledger-*.jsonl` in the same PR as
+the pin. The containment preflight in step 5 already checks how the hooks are registered.
+
+## 11. Open the PR that changes the pinned version
 
 Write `codex-cli <version>` into `CODEX_APP_SERVER_VERSION` and the snapshot from step 3 into
 `FEATURE_STATES`, with any change to `UNSETTABLE_FEATURES` from step 4. In the PR description,
@@ -250,3 +283,4 @@ nothing checks is left to the board's fail-closed handling.
 | The names `apply_map` skips | ADR 0135 決定4 | The source re-read (step 4); a name added to the list also fails the snapshot's type if its default is `true` |
 | The Interview root's floor holds for Codex | ADR 0273 決定2 (#2197) | Interview-room canary (step 6) |
 | A yielded command runs below `bwrap`, whose `CODEX_THREAD_ID` differs from `CODEX_SESSION_ID` only for a subagent's command, and the container at verb time holds only `codex` and `codex-code-mode-host` | ADR 0452 決定2・7 (#4119) | The running-work check (step 9). A subagent's command is not checked: it needs a model that spawns one |
+| The hook event names and child-operation tool names, and how wait, resume, interrupt and a failed start show up in them; the `hooks/list` shape of the ledger hooks (`eventName` in lowerCamel, `matcher: null` when none, `command` verbatim) | ADR 0452 決定3・7 (#4119) | The running-subagent check (step 10) and, for the registration, the containment preflight (step 5). A subagent that dies with an error mid-turn and a `followup_task` to a running subagent are not checked |

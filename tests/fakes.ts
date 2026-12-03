@@ -1621,6 +1621,21 @@ export const conformingConfigLayers = (codexHome: string): unknown[] => [
 /** 盤面自身の `-c` だけを当てた `configRequirements/read` の `result`。 */
 export const boardConfigRequirements = { supportsIndependentSpeedModes: true, requirements: { allowedLoginMethods: ["chatgpt"] } };
 
+/** 盤面が preflight で宣言する hook の、`hooks/list` から読んだ登録(`observedHooks` の形)。盤面 verb の門(ADR 0130 決定1)と、
+ *  placeholder の台帳に書く子の操作の hook 4つ(ADR 0452 決定3)。command は宣言の文字列そのまま —— 台帳の hook は script と台帳を
+ *  shell の単語として渡す(Codex は `$SHELL -lc` で走らせる)。 */
+export function boardHookRegistrations(codexHome: string) {
+  const ledger = `'${join(codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", "placeholder.jsonl")}'`;
+  const registration = (event: string, matcher: string | null, command: string) => ({ event, matcher, enabled: true, source: "sessionFlags", command });
+  return [
+    registration("preToolUse", "mcp__tidepool__.*", join(codexHome, "tidepool-hooks", "main-thread-mcp.mjs")),
+    registration("preToolUse", "collaboration.*", ledger),
+    registration("postToolUse", "collaboration.*", ledger),
+    registration("subagentStart", null, ledger),
+    registration("subagentStop", null, ledger),
+  ];
+}
+
 /** `createCodexCapabilityCheck(options)()` を `recordingSpawn` + `passthroughContainers`
  *  で駆動し、preflight を指定した停止点まで進める(issue #874)。段の並びは --version(0)・
  *  skills/list(1)・prompt-input(2)・features list(3)・sandbox probe ×2(4, 5)・work app-server(6)・
@@ -1671,16 +1686,10 @@ export async function driveCodexPreflight(
   if (stop === "reviewAppServer" || stop === "complete") {
     const workIndex = before.length; // 6: work app-server
     workAppServerRequests = await writtenRequests(spawn.processes[workIndex]!);
-    const hook = {
-      eventName: "preToolUse",
-      matcher: "mcp__tidepool__.*",
-      enabled: true,
-      source: "sessionFlags",
-      command: join(codexHome, "tidepool-hooks", "main-thread-mcp.mjs"),
-    };
+    const hooks = boardHookRegistrations(codexHome).map(({ event, ...rest }) => ({ eventName: event, ...rest }));
     spawn.processes[workIndex]!.stdout.write([
       { id: 1, result: {} },
-      { id: 2, result: { data: [{ hooks: [hook] }] } },
+      { id: 2, result: { data: [{ hooks }] } },
       { id: 3, result: { config: {}, origins: {}, layers: (overrides.configLayers ?? conformingConfigLayers)(codexHome) } },
       { id: 4, result: boardConfigRequirements },
     ].map((line) => `${JSON.stringify(line)}\n`).join(""));
