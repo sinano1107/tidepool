@@ -36,7 +36,7 @@ import {
 } from "../src/workspace.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
-import { commitWork, FULL_HANDOFF, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, restedInterviewRoom, seedZeroPaddedTree, sessionId } from "./harness.js";
+import { commitWork, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -252,7 +252,7 @@ const pickUp = (db: Db, examinee: Task, room: WorkspaceConfig, base: string): Pr
 /** 退避と削除を通らない、受験者の完了の門(ADR 0359 決定1)と verb の記録。 */
 function complete(db: Db, place: RunPlace, examinee: Task): Task {
   recordTaskCheckoutTip(db, place, examinee.id);
-  return completeTask(db, examinee, FULL_HANDOFF, "tako", NOW, "worker");
+  return completeTask(db, examinee, WORK_COMPLETION, "tako", NOW, "worker");
 }
 
 it("出題の後、head は面接室で引けて keep-around から到達でき、面接室の HEAD は main のまま —— 受験者の初回の pickup は面接室の外(規約の基点の下の受験者の id)に複製の checkout を開き、履歴は出題の head とその祖先だけで、兄弟・root のブランチも keep-around も alternates も持たない(ADR 0273 決定3 / ADR 0276 決定1・3 / ADR 0356 決定2)", async () => {
@@ -606,7 +606,7 @@ it("走った後の work の走る場所は task の workspace を解き、解�
 it("決着した受験者の下に repair の work を登録すると拒まれる(ADR 0268 決定5)", async () => {
   const db = openDb(":memory:");
   const [child] = (await posedInRoom(db)).examinees as [Task];
-  const settled = completeTask(db, child, FULL_HANDOFF, "tako", NOW, "worker");
+  const settled = completeTask(db, child, WORK_COMPLETION, "tako", NOW, "worker");
 
   expect(() => registerTask(db, { type: "work", title: "repair", purpose: "fix the answer", completion_criteria: "fixed", parent_id: settled.id }, NOW, ...HUMAN_WEBUI)).toThrow(DomainError);
   db.close();

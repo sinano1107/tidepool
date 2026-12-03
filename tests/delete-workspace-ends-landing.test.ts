@@ -15,7 +15,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { holdsBaseline, refreshProtectedBranch } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted, WORK_COMPLETION } from "./harness.js";
 import {
   answerHoldOnPr,
   answerPromotion,
@@ -200,7 +200,7 @@ it("purely-local の名前で、local 着地を執行した根・タスクブラ
   await expect(convergeOn(c.landing, held.id)).resolves.toMatchObject({ form: "local_merge_question" });
   await c.answer("hold", held.id);
   const byHand = registerTask(c.db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID, workspace: "reef" }, c.clock.now(), ...HUMAN_WEBUI);
-  completeTask(c.db, byHand, FULL_HANDOFF, HUMAN_ACTOR_ID, c.clock.now(), "webui");
+  completeTask(c.db, byHand, WORK_COMPLETION, HUMAN_ACTOR_ID, c.clock.now(), "webui");
   const interview = registerTask(
     c.db,
     { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: "reef", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] },
@@ -208,7 +208,7 @@ it("purely-local の名前で、local 着地を執行した根・タスクブラ
     ...HUMAN_WEBUI,
   );
   const [examinee] = poseAccepted(c.db, interview, { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" }, "auditor", c.clock.now(), "worker", POSED_HEAD);
-  completeTask(c.db, examinee!, FULL_HANDOFF, "worker", c.clock.now(), "worker");
+  completeTask(c.db, examinee!, WORK_COMPLETION, "worker", c.clock.now(), "worker");
   // 採点を待つ root は未決着で扉を止めるので、受験者の完了の後に root を cancel する
   cancelTaskDirectly(c.db, getTask(c.db, interview.id)!, null, c.clock.now(), {}, "webui");
   const others = [c.root, byHand, examinee!];

@@ -58,7 +58,6 @@ import {
   commitWork,
   decomposeTaskViaWorker,
   examineeRootId,
-  FULL_HANDOFF,
   failEventInsert,
   failTeardownMark,
   failWorkerExited,
@@ -90,6 +89,7 @@ import {
   stubHostEnvDecoys,
   type Tidepool,
   unhandledRejectionsDuring,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -207,7 +207,7 @@ it("Codex の review は置き換え後の AGENTS.md と注入する skill を u
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
   commitWork(checkoutOf(t.db, work.id), "AGENTS.md", "Use the proposed style guide.\n");
   commitWork(checkoutOf(t.db, work.id), skill, "---\nname: style-guide\n---\nApply the proposed skill.\n");
-  expect((await callAsTask(t, work.id, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, work.id, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   proc.emitExitAt(0, 0, null);
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   const review = tasks.find((value: Task) => value.parent_id === work.id && value.type === "review");
@@ -282,7 +282,7 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
   await writeFile(join(checkout, ".claude", "settings.local.json"), '{"language":"English"}\n');
 
   if (operation === "completion") {
-    const result = await callAsTask(t, work.id, "complete_task", { handoff: FULL_HANDOFF });
+    const result = await callAsTask(t, work.id, "complete_task", WORK_COMPLETION);
     expect(result).toMatchObject({
       isError: true,
       content: [{ text: expect.stringContaining("- .claude/settings.json\n- .claude/settings.local.json") }],
@@ -290,7 +290,7 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
     // ADR 0362 決定2: Codex が普通に書いた settings も、commit すれば完了の門が Harness に依らず拒む
     git(checkout, "add", "-A", "-f", "--", ".claude");
     git(checkout, "commit", "-m", "change tracked Claude settings");
-    const committed = await callAsTask(t, work.id, "complete_task", { handoff: FULL_HANDOFF });
+    const committed = await callAsTask(t, work.id, "complete_task", WORK_COMPLETION);
     expect(committed.isError).toBe(true);
     expect(committed.content[0].text).toContain("this path is written only by a human");
     expect(committed.content[0].text.split("\n").slice(1)).toEqual(["- .claude/settings.json", "- .claude/settings.local.json"]);
@@ -396,7 +396,7 @@ function discardedRca(db: ReturnType<typeof openDb>) {
   const root = task(db, "discarded root");
   const [child] = decomposeTaskViaWorker(db, root, { reason: "split", children: [{ title: "c", purpose: "p", completion_criteria: "c" }] }, "codex-agent", at);
   const entry = logDecision(db, child!, "codex-agent's call", "codex-agent", at, "worker");
-  completeTask(db, child!, FULL_HANDOFF, "codex-agent", at, "worker");
+  completeTask(db, child!, WORK_COMPLETION, "codex-agent", at, "worker");
   startTriage(db, at);
   raiseObjection(db, entry, "redo it", at);
   commitTriage(db, at);
@@ -421,7 +421,7 @@ function rca(kind: "self" | "auditor", objectedTask: (db: ReturnType<typeof open
 /** 完了時に盤面が立てた統合レビュー(review_by で codex-agent が担う)—— complete_task の代わりに complete_integration_review を持つ(ADR 0278 決定1)。 */
 function integrationReview(db: ReturnType<typeof openDb>) {
   const work = registerTask(db, { type: "work", assignee: "codex-agent", workspace: "work", title: "reviewed", purpose: "p", completion_criteria: "c", review_by: ["codex-agent"] }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
-  completeTask(db, work, FULL_HANDOFF, "codex-agent", new Date("2026-08-24T00:00:00.000Z"), "worker");
+  completeTask(db, work, WORK_COMPLETION, "codex-agent", new Date("2026-08-24T00:00:00.000Z"), "worker");
   return listChildren(db, work.id).find((child) => child.type === "review")!;
 }
 

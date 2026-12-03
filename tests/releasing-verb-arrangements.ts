@@ -1,6 +1,6 @@
 import { recordKnowledge } from "../src/memory.js";
 import { getTask } from "../src/tasks.js";
-import { api, auditorRcaOn, callAsTask, FULL_HANDOFF, HOUR, poseThroughAudit, registerWork, routingMaterialViaWebui, runNow, startFirstMetaReviewViaWebui, type Tidepool } from "./harness.js";
+import { api, auditorRcaOn, callAsTask, HOUR, poseThroughAudit, registerWork, routingMaterialViaWebui, runNow, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 /** 解放系 verb を呼ぶ task を slot に載せ、その id と(盤面から決まる)verb の引数を返す setup。解放系 verb を種類ごとに回すテストが共有する。 */
 export type Arrange = (t: Tidepool) => Promise<{ id: string; args?: Record<string, unknown> }>;
@@ -45,9 +45,9 @@ export const answered: Arrange = async (t) => {
   const { id: root } = await interview(t);
   const [c] = (await poseThroughAudit(t, root, POSE)) as [string];
   await t.clock.advance(HOUR);
-  await callAsTask(t, c, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, c, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
-  return { id: root, args: { scores: [{ child_id: c, verdict: "accepted" }], handoff: { outcome: "findings" } } };
+  return { id: root, args: { scores: [{ child_id: c, verdict: "accepted" }], completion_report: "findings" } };
 };
 
 /** 出題した root の、拾われた監査 review。 */
@@ -62,7 +62,7 @@ export const audit: Arrange = async (t) => {
 /** 完了した root work の、拾われた統合レビュー。 */
 export const integrationReview: Arrange = async (t) => {
   const { id: work } = await working(t);
-  await callAsTask(t, work, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, work, "complete_task", WORK_COMPLETION);
   const review = (await tasks(t)).find((task) => task.parent_id === work && task.type === "review");
   await runNow(t, review.id);
   return { id: review.id };

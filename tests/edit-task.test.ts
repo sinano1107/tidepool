@@ -4,7 +4,7 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { editTask, getTask, pickupTask, registerTask, returnToQueue } from "../src/tasks.js";
-import { api, bootTidepool, defaultingTo, FULL_HANDOFF, HOUR, HUMAN_WEBUI, mcpClient, queueChild, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, defaultingTo, HOUR, HUMAN_WEBUI, mcpClient, queueChild, queueWork, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -17,7 +17,7 @@ async function events(t: Tidepool, id: string): Promise<any[]> {
 async function completeAndListReviewers(t: Tidepool, id: string): Promise<string[]> {
   await t.clock.advance(HOUR);
   const client = await mcpClient(t.mcpBaseUrl, id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   return (await api(t.baseUrl, "GET", "/api/tasks")).json
     .filter((x: any) => x.type === "review" && x.parent_id === id)

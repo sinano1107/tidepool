@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, bootTidepool, callAsTask, FULL_HANDOFF, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, makeWorkspace, type Tidepool } from "./harness.js";
+import { api, bootTidepool, callAsTask, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, makeWorkspace, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { type Arrange, answered, breached, decomposedChild, interview, POSE, spec, working } from "./releasing-verb-arrangements.js";
 
 // issue #2025: 最終 verb の記録と後始末の印は同じ transaction —— 印が落ちれば記録も巻き戻り、印の無い決着済み session は残らない。
@@ -17,7 +17,7 @@ async function boardRecord() {
 }
 
 it.each<[string, Arrange, Record<string, unknown>]>([
-  ["complete_task", working, { handoff: FULL_HANDOFF }],
+  ["complete_task", working, WORK_COMPLETION],
   ["escalate", working, { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] }],
   ["decompose", working, { reason: "split T", children: [spec("X")] }],
   ["declare_premise_breach", decomposedChild, { reason: "module M is broken" }],

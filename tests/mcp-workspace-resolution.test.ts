@@ -11,7 +11,7 @@ import { Slot } from "../src/slot.js";
 import { getTask, pickupTask, registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, fakeContainers } from "./fakes.js";
-import { commitWork, defaultingTo, FULL_HANDOFF as fullHandoff, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId } from "./harness.js";
+import { commitWork, defaultingTo, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORK_COMPLETION } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -50,7 +50,7 @@ async function connectedWork(sandbox: WorkspaceConfig, prod: WorkspaceConfig) {
     await client.close();
     await new Promise<void>((resolve, reject) => listener.close((err) => (err ? reject(err) : resolve())));
   });
-  const complete = (): Promise<any> => client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const complete = (): Promise<any> => client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   return { db, task, place, complete };
 }
 

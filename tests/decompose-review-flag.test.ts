@@ -11,7 +11,6 @@ import { FakeClock, FakeContainerRuntime, noSkillPings, recordingSpawn, withHeal
 import {
   api,
   bootTidepool,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -22,6 +21,7 @@ import {
   QUIET_EXIT,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -39,7 +39,7 @@ async function completeVia(t: Tidepool, taskId: string) {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
 }
@@ -348,7 +348,7 @@ it("更新前に生成済みの完了時 review も、完了後は受理に数�
     taskId: subject.id,
     actorId: "reef-crab",
     origin: "worker",
-    payload: { kind: "task_completed", handoff_present: true, result: "done" },
+    payload: { kind: "task_completed", handoff_present: true, result: "done", completion_report: "done", tree_context_present: false },
     at: completedAt,
   });
   const review = registerTask(

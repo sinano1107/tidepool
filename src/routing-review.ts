@@ -46,7 +46,6 @@ import {
   assertInterviewFields,
   getTask,
   getTextAuthor,
-  type HandoffDoc,
   type InterviewProposal,
   type InterviewTarget,
   listChildren,
@@ -359,7 +358,7 @@ function actedSince(db: Db, recordId: number, injectedTiers: Iterable<TierId>): 
 export function completeRoutingReview(
   db: Db,
   review: Task,
-  input: { judgments: Array<RoutingJudgmentKey & { reason?: string }>; handoff?: Partial<HandoffDoc> },
+  input: { judgments: Array<RoutingJudgmentKey & { reason?: string }>; completion_report?: string },
   actorId: string,
   now: Date,
   origin: EventOrigin,

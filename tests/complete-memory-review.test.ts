@@ -23,7 +23,7 @@ import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.j
 import { completeTask, escalateTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { declared } from "./declared.js";
-import { decomposeTaskViaWorker, FULL_HANDOFF, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment } from "./harness.js";
+import { decomposeTaskViaWorker, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment, WORK_COMPLETION } from "./harness.js";
 
 /** memory meta-review は complete_memory_review で終わる(ADR 0278 決定1〜5 の memory、issue #2283)。 */
 
@@ -91,7 +91,7 @@ it.each([
   const { db, review } = cycle();
   const before = listEvents(db, review.id).length;
 
-  expect(() => completeTask(db, review, FULL_HANDOFF, actorId, at, origin)).toThrow("complete_memory_review");
+  expect(() => completeTask(db, review, WORK_COMPLETION, actorId, at, origin)).toThrow("complete_memory_review");
   expect(listEvents(db, review.id)).toHaveLength(before);
   expect(getTask(db, review.id)!.status).toBe("todo");
 });
@@ -120,7 +120,7 @@ it("注入された項目をそのまま left_as_is で渡しても、この ses
   moveMemoryByMetaReview(db, declared, { entry_id: moved, scope: "tidepool", path: "notes/x", mover: metaReview }, "worker", at, review.id);
   defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, review.id);
 
-  const done = completeMemoryReview(db, review, { judgments: injected }, "auditor", at, "worker");
+  const done = completeMemoryReview(db, review, { judgments: injected, completion_report: "Kept the entry after review." }, "auditor", at, "worker");
 
   expect(injected).toEqual([
     ...[retired!, proposed!, kept, moved].map((memory_entry) => ({ memory_entry })),
@@ -128,7 +128,7 @@ it("注入された項目をそのまま left_as_is で渡しても、この ses
     { branch: "drafts/x", scope: "tidepool" },
     { branch: "notes", scope: "tidepool" },
   ]);
-  expect(done.status).toBe("done");
+  expect(done).toMatchObject({ status: "done", completion_report: "Kept the entry after review.", tree_context: null });
   expect(judgmentRows(db, review.id).map((row) => row.judgment)).toEqual([{ kind: "memory", memory_entry: kept, value: "left_as_is" }]);
 });
 

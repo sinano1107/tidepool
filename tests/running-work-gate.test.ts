@@ -7,7 +7,6 @@ import {
   bootTidepool,
   callAsTask,
   expectCompletionReclaimed,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   makeWorkspace,
   mcpClient,
@@ -15,6 +14,7 @@ import {
   questions,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { type Arrange, answered, audit, breached, decomposedChild, integrationReview, interview, metaReview, POSE, rca, spec, working } from "./releasing-verb-arrangements.js";
@@ -56,7 +56,7 @@ const eventsOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/ta
 const statusOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
 
 it.each<[string, Arrange, Record<string, unknown>]>([
-  ["complete_task", working, { handoff: FULL_HANDOFF }],
+  ["complete_task", working, WORK_COMPLETION],
   ["pose_probe", interview, POSE],
   ["complete_audit", audit, { verdict: "accepted", findings: "f" }],
   ["complete_integration_review", integrationReview, NOTHING_TO_REPAIR],
@@ -105,7 +105,7 @@ it("短い待ちの間にコマンドが終われば complete_task は通る", a
   const reads = t.containers.processReads;
   t.containers.scriptProcesses(() => (t.containers.processReads === reads + 1 ? CHILD_SLEEP : CODEX_BASELINE));
 
-  const res = await callThroughWait(id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError ?? false).toBe(false);
   expect(await statusOf(id)).toBe("done");
@@ -119,7 +119,7 @@ it("短い待ちの間に起きたコマンドも判定に入り、拒否文は�
   const both = [...CHILD_SLEEP, ...codexCommand(110, ["sleep", "72"], SESSION)];
   t.containers.scriptProcesses(() => (t.containers.processReads === reads + 1 ? CHILD_SLEEP : both));
 
-  const res = await callThroughWait(id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("- sleep 71 (started by a subagent)\n- sleep 72 (started by you)");
@@ -131,7 +131,7 @@ it("拒否文が名指すコマンドは20行までで、残りは数で言う",
   spawnedAs(id, "codex");
   t.containers.scriptProcesses([...CODEX_BASELINE, ...Array.from({ length: 23 }, (_, i) => codexCommand(1000 + i * 10, ["sleep", String(i)], SESSION)).flat()]);
 
-  const res = await callThroughWait(id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   const lines = res.content[0].text.split("\n").filter((line: string) => line.startsWith("- "));
   expect(lines).toHaveLength(21);
@@ -145,7 +145,7 @@ it("Claude の session の拒否文は、起こしたのが親か子かを盤面
   spawnedAs(id, "claude-code");
   t.containers.scriptProcesses(claudeCommand(["npm", "test"]));
 
-  const res = await callThroughWait(id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("- npm test (the board cannot tell whether you or a subagent started it)");
@@ -157,7 +157,7 @@ it("短い待ちの間も、盤面は他の HTTP と MCP の要求に答える",
   spawnedAs(id, "codex");
   t.containers.scriptProcesses(CHILD_SLEEP);
   const reads = t.containers.processReads;
-  const pending = callAsTask(t, id, "complete_task", { handoff: FULL_HANDOFF });
+  const pending = callAsTask(t, id, "complete_task", WORK_COMPLETION);
   await afterFirstRead(reads);
 
   expect(await statusOf(id)).toBe("in_progress");
@@ -176,7 +176,7 @@ it("短い待ちの間に escalate が着地したら、待っていた complete
   // 待ちの後の一覧は空 —— 読み直しが無ければ着地してしまう形で、着地しないことを見る
   t.containers.scriptProcesses(() => (t.containers.processReads === reads + 1 ? CHILD_SLEEP : CODEX_BASELINE));
   const client = await mcpClient(t.mcpBaseUrl, id);
-  const pending = client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  const pending = client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await afterFirstRead(reads);
   expect((await callAsTask(t, id, "escalate", ESCALATE)).isError ?? false).toBe(false);
 
@@ -197,7 +197,7 @@ it("短い待ちの間に人間が session を止めたら、待っていた com
   const reads = t.containers.processReads;
   t.containers.scriptProcesses(() => (t.containers.processReads === reads + 1 ? CHILD_SLEEP : CODEX_BASELINE));
   const client = await mcpClient(t.mcpBaseUrl, id);
-  const pending = client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  const pending = client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await afterFirstRead(reads);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${id}/stop`, { reason: "wrong direction" })).status).toBe(200);
 
@@ -216,7 +216,7 @@ it("session の容器が無ければ、確かめられないので worker に直
   const { id } = await working(t);
   t.containers.fireEmpty(String(sessionId(t.db, id)));
 
-  const res = await callAsTask(t, id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("this session is over");
@@ -236,7 +236,7 @@ it("容器の一覧が読めなければ worker に直せないので、failure 
     throw new Error("cgroup.procs is unreadable");
   });
 
-  const res = await callAsTask(t, id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(t, id, session, res, "cgroup.procs is unreadable", ws.name);
 });
@@ -249,7 +249,7 @@ it("作業の process が見えても session の Harness の記録が無けれ�
   t.containers.hold(id);
   t.containers.scriptProcesses(CHILD_SLEEP);
 
-  const res = await callAsTask(t, id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(t, id, session, res, "no worker_spawned record", ws.name);
 });

@@ -9,7 +9,6 @@ import { runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js
 import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock } from "./fakes.js";
 import {
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -17,6 +16,7 @@ import {
   prepareAtPickup,
   quarantineQuestion,
   sessionId,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -117,7 +117,7 @@ function completedSession() {
     clock.now(),
     ...HUMAN_WEBUI,
   );
-  const task = completeTask(db, pickupTask(db, registered, "deckhand", clock.now())!, FULL_HANDOFF, "deckhand", clock.now(), "worker");
+  const task = completeTask(db, pickupTask(db, registered, "deckhand", clock.now())!, WORK_COMPLETION, "deckhand", clock.now(), "worker");
   slot.occupy(task.id, sessionId(db, task.id));
   const calls: string[] = [];
   const deps: TeardownDeps = {

@@ -25,7 +25,7 @@ async function blockingTree(t: Tidepool): Promise<string> {
   return parent.id;
 }
 
-test("親を塞ぐ human タスクの Done は完了ダイアログを開き、draft が6項目を埋めて欠落欄に警告を出す", async ({
+test("親を塞ぐ human タスクの Done は完了ダイアログを開き、draft を完了報告と木の文脈に写して送れる", async ({
   boot,
   page,
 }) => {
@@ -49,14 +49,16 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   await expect(page.getByRole("heading", { name: "Complete task" })).toBeVisible();
 
   await page.getByLabel("How did it go?").fill("watered it, the hose kinked");
-  await page.getByRole("button", { name: "Draft handoff" }).click();
+  await page.getByRole("button", { name: "Draft completion" }).click();
 
-  await expect(page.getByLabel("outcome vs criteria")).toHaveValue(
+  await expect(page.getByLabel("Completion report")).toHaveValue(
     "greenhouse watered — criteria met",
   );
-  await expect(page.getByLabel("key decision refs")).toHaveValue("");
-  // 埋まらなかった2欄だけが警告を出す —— 強制はしない
-  await expect(page.getByText("the draft found nothing for this")).toHaveCount(2);
+  await expect(page.getByLabel("Implicit decisions")).toHaveValue("");
+  await expect(page.getByLabel("Dead ends")).toHaveValue("the hose kinked at the spigot");
+  await expect(page.getByLabel("Assumptions")).toHaveValue("the spare hose lives in the shed");
+  await expect(page.getByLabel("Known issues")).toHaveValue("Deliverable locations: the greenhouse itself");
+  await expect(page.getByText("the draft found nothing for this")).toHaveCount(1);
 
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);
@@ -81,11 +83,11 @@ test("draft client 不在(503)でもダイアログは使え、欄が空のま�
   await expect(page.getByRole("heading", { name: "Complete task" })).toBeVisible();
 
   await page.getByLabel("How did it go?").fill("signed it");
-  await page.getByRole("button", { name: "Draft handoff" }).click();
+  await page.getByRole("button", { name: "Draft completion" }).click();
   await expect(page.getByText("no draft — fill it in yourself")).toBeVisible();
 
   // 下書きを諦めても欄は使える。空のままでも完了できる(human タスクの免除)
-  await expect(page.getByLabel("outcome vs criteria")).toHaveValue("");
+  await expect(page.getByLabel("Completion report")).toHaveValue("");
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
 
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);

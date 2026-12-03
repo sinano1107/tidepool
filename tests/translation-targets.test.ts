@@ -72,12 +72,8 @@ it("task_completed イベントの result を解決して翻訳する", async ()
     db,
     task,
     {
-      outcome: "sensor reports moisture every 5 minutes",
-      deliverables: "n/a",
-      decision_refs: "n/a",
-      dead_ends: "n/a",
-      resume_context: "n/a",
-      known_issues: "n/a",
+      completion_report: "sensor reports moisture every 5 minutes",
+      tree_context: { verification: "checked reporting interval" },
     },
     "human",
     NOW,
@@ -163,13 +159,13 @@ it("splitHandoffMarkdown は completeTask の handoff の見出し+本文を復�
     ...HUMAN_WEBUI,
   );
   const completed = completeTask(db, task, {
-    outcome: "sensor reports moisture every 5 minutes",
-    deliverables: "src/sensor.ts",
+    completion_report: "sensor reports moisture every 5 minutes",
+    tree_context: { verification: "src/sensor.ts" },
   }, "human", NOW, "worker");
 
   expect(splitHandoffMarkdown(completed.handoff_doc!)).toEqual([
     { heading: "Outcome vs completion criteria", body: "sensor reports moisture every 5 minutes" },
-    { heading: "Deliverable locations", body: "src/sensor.ts" },
+    { heading: "Verification", body: "src/sensor.ts" },
   ]);
 });
 
@@ -182,14 +178,14 @@ it("splitHandoffMarkdown は completeTask の本文中の `## ` 行(コードブ
     ...HUMAN_WEBUI,
   );
   const completed = completeTask(db, task, {
-    outcome: "see the note below",
-    deliverables: "```sh\n## this is a shell comment, not a heading\necho hi\n```",
+    completion_report: "see the note below",
+    tree_context: { verification: "```sh\n## this is a shell comment, not a heading\necho hi\n```" },
   }, "human", NOW, "worker");
 
   expect(splitHandoffMarkdown(completed.handoff_doc!)).toEqual([
     { heading: "Outcome vs completion criteria", body: "see the note below" },
     {
-      heading: "Deliverable locations",
+      heading: "Verification",
       body: "```sh\n## this is a shell comment, not a heading\necho hi\n```",
     },
   ]);
@@ -207,8 +203,8 @@ it("handoff doc の見出し行はモデルに渡さず英語のまま保持し�
     db,
     task,
     {
-      outcome: "sensor reports moisture every 5 minutes",
-      deliverables: "src/sensor.ts",
+      completion_report: "sensor reports moisture every 5 minutes",
+      tree_context: { verification: "src/sensor.ts" },
     },
     "human",
     NOW,
@@ -228,7 +224,7 @@ it("handoff doc の見出し行はモデルに渡さず英語のまま保持し�
     status: "translated",
     doc:
       "## Outcome vs completion criteria\n\nセンサーは5分ごとに湿度を報告する\n\n" +
-      "## Deliverable locations\n\nsrc/sensor.ts(訳文)",
+      "## Verification\n\nsrc/sensor.ts(訳文)",
     cached: false,
   });
   // headings were never sent to the translation client (scaffolding — ADR
@@ -347,7 +343,7 @@ it("断片が上限 20 を超える対象は上限ごとの呼び出しに分け
   const completed = completeTask(
     db,
     task,
-    { outcome: "o", deliverables: "d", decision_refs: "r", dead_ends: "e", resume_context: "c", known_issues: `${extra}\n\nlast issue` },
+    { completion_report: "o", tree_context: { verification: "d", implicit_decisions: "r", dead_ends: "e", constraints: "c", known_issues: `${extra}\n\nlast issue` } },
     "human",
     NOW,
     "worker",

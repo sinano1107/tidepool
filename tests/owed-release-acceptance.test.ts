@@ -13,7 +13,7 @@ import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, pic
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { commitRoomCopy, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
-import { commitOnRefByHand, commitWork, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
+import { commitOnRefByHand, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, seedTaskBranch, sessionId, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // ADR 0369 決定1〜3・6: 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理の検査がやり直す。
 
@@ -202,7 +202,7 @@ it("やり直しが worker の repo の故障で落ちれば、task の失敗に
 /** 完了の門が worker の tip を名前の場所のタスクブランチへ引いて記録し、task を done にした(ADR 0359)。門の記録した tip を返す。 */
 function completeThroughGate(s: Session): string {
   recordTaskCheckoutTip(s.db, s.place, s.task.id);
-  completeTask(s.db, s.task, FULL_HANDOFF, "deckhand", s.clock.now(), "worker");
+  completeTask(s.db, s.task, WORK_COMPLETION, "deckhand", s.clock.now(), "worker");
   return git(s.ws.path, "rev-parse", s.branch);
 }
 
@@ -330,7 +330,7 @@ it("drift に加えて名前の場所の別の ref も帯域外で動いてい�
 
 it("退避が名前の場所の事情で落ちた完了済み review の唯一の写しを、修理の後の回答が運ぶ(ADR 0369 決定1)", async () => {
   const s = await sessionWithWork("owed-review", { type: "review" });
-  completeTask(s.db, s.task, FULL_HANDOFF, "deckhand", s.clock.now(), "worker");
+  completeTask(s.db, s.task, REPORT_ONLY_COMPLETION, "deckhand", s.clock.now(), "worker");
   const repair = breakNamedPlace(s, "broken");
   await tearDown(s);
   expect(released(s.db, s.task.id)).toEqual([]);
@@ -423,7 +423,7 @@ it("未決着の受験者の済まなかった解放は、面接室の Quarantin
 it("決着した受験者の最後の checkout は、面接室の Quarantine の受理でも記録として残る(ADR 0276 決定4 / ADR 0369 決定2)", async () => {
   const s = await examineeInRoom("settled-examinee");
   recordTaskCheckoutTip(s.db, s.place, s.task.id);
-  completeTask(s.db, s.task, FULL_HANDOFF, "deckhand", s.clock.now(), "worker");
+  completeTask(s.db, s.task, WORK_COMPLETION, "deckhand", s.clock.now(), "worker");
   await tearDown(s);
   expect(existsSync(s.checkout)).toBe(true);
   quarantineWorkspace(s.db, s.root.id, new Error("repaired by hand"), s.clock.now());

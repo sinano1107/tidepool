@@ -37,7 +37,6 @@ import {
   blockingRootTree,
   decomposedChild,
   decomposeTaskViaWorker,
-  FULL_HANDOFF,
   failureQuestion,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
@@ -47,6 +46,7 @@ import {
   markPickedUp,
   recordTaskBranchCreated,
   settleReview,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 /** 主題の修理子の2つの type —— 性質は同じで、関数の共有で写す(ADR 0272 決定2 / ADR 0279 決定4)。 */
@@ -167,7 +167,7 @@ it("盤面が登録した root の question(CLI 認証期限の警告)は直接 
 it("盤面名義の完了時レビュー(統合点の付帯子)は直接 cancel を拒否される", () => {
   db = openDb(":memory:");
   const root = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  completeTask(db, root, FULL_HANDOFF, "deckhand", NOW, "worker");
+  completeTask(db, root, WORK_COMPLETION, "deckhand", NOW, "worker");
   const [review] = listChildren(db, root.id);
 
   expect(review!.type).toBe("review");
@@ -363,8 +363,8 @@ function doneChildrenWithAttachments(db: Db) {
     NOW,
   );
   const entry = logDecision(db, child!, "deckhand's call", "deckhand", NOW, "worker");
-  completeTask(db, child!, FULL_HANDOFF, "deckhand", NOW, "worker");
-  completeTask(db, sibling!, FULL_HANDOFF, "deckhand", NOW, "worker");
+  completeTask(db, child!, WORK_COMPLETION, "deckhand", NOW, "worker");
+  completeTask(db, sibling!, WORK_COMPLETION, "deckhand", NOW, "worker");
   const humanReview = registerTask(db, { type: "review", title: "human review", purpose: "p", completion_criteria: "c", parent_id: child!.id }, NOW, ...HUMAN_WEBUI);
   startTriage(db, NOW);
   raiseObjection(db, entry, "redo it", NOW);
@@ -482,7 +482,7 @@ it("直接 cancel の確認と abandon の question は、生き延びる RCA �
   db = openDb(":memory:");
   const { target, split } = rcaWithChildren(db);
   recordTaskBranchCreated(db, split.id);
-  completeTask(db, pickupTask(db, split, "deckhand", NOW)!, FULL_HANDOFF, "deckhand", NOW, "worker");
+  completeTask(db, pickupTask(db, split, "deckhand", NOW)!, WORK_COMPLETION, "deckhand", NOW, "worker");
 
   expect(directCancelDiscards(db, target, undefined).map((discard) => discard.id)).toContain(split.id);
   expect(questionCancelDiscards(db, failureQuestion(db, target.id, NOW)).map((discard) => discard.id)).toContain(split.id);
@@ -513,7 +513,7 @@ function doneSiblingOfFailed(db: Db) {
     "deckhand",
     NOW,
   );
-  completeTask(db, done!, FULL_HANDOFF, "deckhand", NOW, "worker");
+  completeTask(db, done!, WORK_COMPLETION, "deckhand", NOW, "worker");
   return { parent, done: done!, failed: failed!, review: listChildren(db, done!.id)[0]! };
 }
 

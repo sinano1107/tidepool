@@ -1,4 +1,5 @@
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
+import type { CompletionRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask } from "./events.js";
 import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
@@ -19,7 +20,7 @@ import {
 } from "./instruction-files.js";
 import { exactProtectedBranchRef, taskIdOfBranch } from "./pickup-predicates.js";
 import { treeDeltaEntries } from "./sandbox.js";
-import { abandonConsequence, escalateTask, getTask, type HandoffDoc, settleQuestionAsObserved, subtreeSql, type Task, treeRootId } from "./tasks.js";
+import { abandonConsequence, escalateTask, getTask, settleQuestionAsObserved, subtreeSql, type Task, treeRootId } from "./tasks.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
@@ -436,7 +437,7 @@ export function raiseInstructionStop(
   place: Place,
   judged: { base: string; tip: string; untrusted: InstructionEntry[] },
   raisedAt: InstructionStopSite,
-  handoff: Partial<HandoffDoc> | undefined,
+  completionRecords: CompletionRecords | undefined,
   now: Date,
 ): Task {
   const policy = INSTRUCTION_STOP_POLICY[raisedAt];
@@ -472,7 +473,7 @@ export function raiseInstructionStop(
     base,
     entries: untrusted.map(({ path, version, commit }) => ({ path, version, commit })),
     moves: moves.map(({ from, to }) => ({ from: from.path, to: to.path })),
-    handoff,
+    ...(completionRecords && { completion_records: completionRecords }),
   };
   return escalateTask(
     db,

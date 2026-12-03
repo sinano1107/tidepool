@@ -10,7 +10,6 @@ import {
   commitWork,
   completeIntegrationReviews,
   completeViaMcp,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -20,6 +19,7 @@ import {
   questions,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -43,7 +43,7 @@ it("completing a work task under the escalate merge dial registers a merge-decis
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
@@ -73,7 +73,7 @@ it("completing a work task under the external merge dial opens the PR and stops 
   commitWork(checkoutOf(t.db, task.id), "CODEOWNERS", "* @maintainer\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -99,7 +99,7 @@ it("completing a work task under a code-built profile carrying no dial opens the
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -116,7 +116,7 @@ async function completeUnderEscalate(t: Tidepool) {
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
@@ -551,7 +551,7 @@ it("external の PR は open な merge question を残さないので、走査�
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.pr_number).toBe(1);
@@ -576,7 +576,7 @@ it("a low-risk task under auto_if_ci_green queues for auto-merge instead of aski
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -616,7 +616,7 @@ it("CI 待ち行の PR が盤面の外で merge されていたら、次の poll
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -648,7 +648,7 @@ it("a CI failure during the auto_if_ci_green poll converts the queued auto-merge
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -700,7 +700,7 @@ it("a risky decomposed child merges back, then its root integration PR asks for 
   );
   addTaskChange(checkoutOf(t.db, child.id), child.id);
   const childClient = await mcpClient(t.mcpBaseUrl, child.id);
-  await childClient.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await childClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await childClient.close();
 
   // The child returns to the parent's integration branch without its own PR.
@@ -708,7 +708,7 @@ it("a risky decomposed child merges back, then its root integration PR asks for 
 
   await t.clock.advance(HOUR); // parent resumes for integration
   const resumedParent = await mcpClient(t.mcpBaseUrl, parent.id);
-  await resumedParent.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await resumedParent.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await resumedParent.close();
 
   // risk_flag forces a completion review on both the child and the (now risky)

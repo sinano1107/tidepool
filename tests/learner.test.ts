@@ -15,7 +15,7 @@ import { type Tier, tierIdOf } from "../src/tier.js";
 import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { bundledObjection, executionSetting, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, settleReview, tempDirSync, WORKER_SPAWNED } from "./harness.js";
+import { bundledObjection, executionSetting, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, REPORT_ONLY_COMPLETION, settleReview, tempDirSync, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 const opus = executionSetting("anthropic", "claude-opus-5-5");
 const sol = executionSetting("openai", "gpt-5.6-sol");
@@ -337,7 +337,10 @@ function spawnedWork(b: Board, title: string) {
 }
 
 /** work を完了させる —— completeTask が統合点レビュー(review task)を立てる。 */
-const complete = (b: Board, taskId: string) => completeTask(b.db, getTask(b.db, taskId)!, FULL_HANDOFF, WORKER, b.clock.now(), "worker");
+const complete = (b: Board, taskId: string) => {
+  const task = getTask(b.db, taskId)!;
+  return completeTask(b.db, task, task.type === "work" ? WORK_COMPLETION : REPORT_ONLY_COMPLETION, WORKER, b.clock.now(), "worker");
+};
 
 /** todo の review task を Auditor の名義で pickup して完了させる。 */
 const completeReview = (b: Board, reviewId: string) =>
@@ -864,14 +867,14 @@ function posedInterview(b: Board, tier: Tier = "standard") {
   const root = registerTask(b.db, { type: "interview", title: "interview", hypothesis: "opus writes the parser", tier, interview_targets: [opusTarget] }, b.clock.now(), ...HUMAN_WEBUI);
   const probe = { title: "add a parser", probe: "write a parser", completion_criteria: "every sample parses", rubric: "tests pass" };
   const [examinee] = poseAccepted(b.db, root, probe, "auditor", b.clock.now(), "worker", POSED_HEAD);
-  completeTask(b.db, examinee!, FULL_HANDOFF, WORKER, b.clock.now(), "worker");
+  completeTask(b.db, examinee!, WORK_COMPLETION, WORKER, b.clock.now(), "worker");
   return { root, examinee: examinee! };
 }
 
 /** 採点完了で root を done にし、採点の event id を返す。 */
 function scoredInterview(b: Board, verdict: "accepted" | "rejected", tier?: Tier) {
   const { root, examinee } = posedInterview(b, tier);
-  completeInterview(b.db, getTask(b.db, root.id)!, { scores: [{ child_id: examinee.id, verdict }], handoff: { outcome: "findings" } }, "auditor", b.clock.now(), "worker");
+  completeInterview(b.db, getTask(b.db, root.id)!, { scores: [{ child_id: examinee.id, verdict }], completion_report: "findings" }, "auditor", b.clock.now(), "worker");
   return listEventsOfKinds(b.db, ["interview_scored"]).find((e) => e.task_id === examinee.id)!.id;
 }
 

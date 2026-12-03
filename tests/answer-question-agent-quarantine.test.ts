@@ -12,7 +12,6 @@ import { FakeClock, FakeGitHubClient } from "./fakes.js";
 import {
   answerQuestionViaWebui,
   commitWork,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -20,6 +19,7 @@ import {
   quarantineQuestion,
   rememberFixtureHeadRepos,
   settleReviews,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -132,7 +132,7 @@ describe("quarantine が抱えている根への PR 昇格失敗 question の re
     stampTaskRecord(db, work.id, workspace);
     commitWork(workspace.path, "feature.txt", "ready\n");
     github.scriptFailure(new Error("first promotion failed"));
-    completeTask(db, work, FULL_HANDOFF, "worker", clock.now(), "worker");
+    completeTask(db, work, WORK_COMPLETION, "worker", clock.now(), "worker");
     settleReviews(db, clock.now());
     await landing.converge();
     const failure = getTask(db, listBoard(db).find((q) => q.question_pending_pr_promotion_task_id === work.id)!.id)!;

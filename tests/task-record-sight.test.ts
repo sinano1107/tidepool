@@ -15,7 +15,6 @@ import { declared } from "./declared.js";
 import {
   commitWork,
   executionSetting,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -25,6 +24,7 @@ import {
   OPUS_ROW,
   prepareAtPickup,
   settleReview,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -57,7 +57,7 @@ const spawn = (db: Db, taskId: string) => appendEvent(db, { taskId, actorId: WOR
 
 /** work を完了させ、統合点レビューもドメインで決着させる —— work は受理になる。 */
 function accept(db: Db, taskId: string): void {
-  completeTask(db, getTask(db, taskId)!, FULL_HANDOFF, WORKER, at, "worker");
+  completeTask(db, getTask(db, taskId)!, WORK_COMPLETION, WORKER, at, "worker");
   for (const review of listChildren(db, taskId).filter((r) => r.type === "review" && r.status === "todo")) {
     settleReview(db, pickupTask(db, getTask(db, review.id)!, DEFAULT_AUDITOR_NAME, at)!, DEFAULT_AUDITOR_NAME, at);
   }

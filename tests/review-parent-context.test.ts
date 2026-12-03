@@ -2,11 +2,11 @@ import { afterEach, expect, it } from "vitest";
 import {
   api,
   bootTidepool,
-  FULL_HANDOFF,
   HOUR,
   mcpClient,
   queueWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 let t: Tidepool;
@@ -25,7 +25,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   await t.clock.advance(HOUR); // reviewed task picked up
   const client = await mcpClient(t.mcpBaseUrl, reviewed.id);
   await client.callTool({ name: "log_decision", arguments: { line: "kept the API surface small" } });
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   const list = (await api(t.baseUrl, "GET", "/api/tasks")).json;
@@ -45,7 +45,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
       decision: "kept the API surface small",
       children: [],
     });
-    expect(payload.parent.history[1]).toEqual({ id: expect.any(Number), completion: FULL_HANDOFF.outcome });
+    expect(payload.parent.history[1]).toEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion_report });
     expect(payload.parent.decision_log).toBeUndefined();
   } finally {
     await reviewClient.close();

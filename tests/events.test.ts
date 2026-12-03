@@ -22,14 +22,8 @@ it("every state change is appended as a typed event, readable via the events API
     await client.callTool({
       name: "complete_task",
       arguments: {
-        handoff: {
-          outcome: "done as specified",
-          deliverables: "n/a",
-          decision_refs: "none",
-          dead_ends: "none",
-          resume_context: "none",
-          known_issues: "none",
-        },
+        completion_report: "done as specified",
+        tree_context: { verification: "checked the result" },
       },
     });
   } finally {

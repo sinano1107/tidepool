@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, taskDecisionLog } from "../src/events.js";
 import { completeTask, declarePremiseBreach, getTask, joinHistory, logDecision, registerTask, type Task, taskHistoryRows } from "../src/tasks.js";
-import { decomposeTaskViaWorker, FULL_HANDOFF, HUMAN_WEBUI } from "./harness.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
 
 // ADR 0322 決定2・3 / 追記: history の行は自分の event id を名乗り、子の context は全ての子が task id を持つ
 
@@ -49,13 +49,13 @@ it("判断ログの人間向けの4種はそれぞれ history の行になり、
   const written = appendEvent(db, { taskId: child!.id, actorId: "tako", origin: "worker", at, payload: { kind: "memory_written", line: "wrote knowledge #1 \"M\" at build (whole board)", created: [1], invalidated: [] } });
   declarePremiseBreach(db, getTask(db, child!.id)!, "module M is broken", "tako", at, "worker");
   const breached = taskDecisionLog(db, child!.id).find((e) => e.kind === "premise_breached")!.id;
-  completeTask(db, getTask(db, child!.id)!, FULL_HANDOFF, "tako", at, "worker");
+  completeTask(db, getTask(db, child!.id)!, WORK_COMPLETION, "tako", at, "worker");
   const completed = taskDecisionLog(db, child!.id).find((e) => e.kind === "task_completed")!.id;
 
   expect(taskHistoryRows(db, child!.id).map((row) => row.entry)).toEqual([
     { id: decided, decision: "read the module", children: [] },
     { id: written, memory_written: "wrote knowledge #1 \"M\" at build (whole board)" },
     { id: breached, premise_breached: "module M is broken" },
-    { id: completed, completion: FULL_HANDOFF.outcome },
+    { id: completed, completion: WORK_COMPLETION.completion_report },
   ]);
 });

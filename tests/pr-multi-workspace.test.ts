@@ -5,7 +5,6 @@ import {
   commitWork,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   makeLandingWorkspace,
@@ -13,6 +12,7 @@ import {
   mcpClient,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -35,7 +35,7 @@ it("prod workspace のタスクを complete すると、PR は sandbox ではな
   commitWork(checkoutOf(t.db, task.id), "release.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 

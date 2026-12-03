@@ -26,7 +26,7 @@ import { listLog } from "../src/triage.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui } from "./harness.js";
 
 const at = new Date("2026-09-15T00:00:00.000Z");
-const HANDOFF = { outcome: "done", deliverables: "n/a", decision_refs: "n/a", dead_ends: "n/a", resume_context: "n/a", known_issues: "n/a" };
+const COMPLETION = { completion_report: "done", tree_context: { verification: "checked the result" } };
 type Db = ReturnType<typeof openDb>;
 
 function root(db: Db, title = "T"): Task {
@@ -73,7 +73,7 @@ it("待っている未決着の子がすべて破綻した判断の範囲に入�
   const db = openDb(":memory:");
   const parent = root(db);
   const [a, b] = agentDecompose(db, parent, "A", "B");
-  completeTask(db, getTask(db, b!.id)!, HANDOFF, "tako", at, "worker");
+  completeTask(db, getTask(db, b!.id)!, COMPLETION, "tako", at, "worker");
 
   declarePremiseBreach(db, getTask(db, a!.id)!, "module M is broken", "tako", at, "worker");
 
@@ -112,7 +112,7 @@ it("破綻の question への abandon は分解判断ごと破棄して親を再
 
   expect([getTask(db, a!.id)?.status, getTask(db, b!.id)?.status]).toEqual(["cancelled", "cancelled"]);
   expect(nextSlotTask(db)?.id).toBe(abandoned.id);
-  completeTask(db, getTask(db, abandoned.id)!, HANDOFF, "tako", at, "worker");
+  completeTask(db, getTask(db, abandoned.id)!, COMPLETION, "tako", at, "worker");
 
   const continued = root(db, "continued");
   const [c, d] = humanDecomposeTaskViaWebui(db, continued, { reason: "human split", children: [spec("C"), spec("D")] }, at);
@@ -181,7 +181,7 @@ it("再分解は破綻した判断の未決着の子を宣言の出自つきで 
   const db = openDb(":memory:");
   const parent = root(db);
   const [a, , c] = agentDecompose(db, parent, "A", "B", "C");
-  completeTask(db, getTask(db, c!.id)!, HANDOFF, "tako", at, "worker");
+  completeTask(db, getTask(db, c!.id)!, COMPLETION, "tako", at, "worker");
   declarePremiseBreach(db, getTask(db, a!.id)!, "module M is broken", "tako", at, "worker");
 
   expect(() =>

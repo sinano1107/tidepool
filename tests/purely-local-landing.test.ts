@@ -8,7 +8,6 @@ import {
   commitWork,
   completeIntegrationReviews,
   completeViaMcp,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -18,6 +17,7 @@ import {
   registerWork,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -81,7 +81,7 @@ it("purely-local の root work 完了は PR を試みず、代わりに着地 qu
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const completed: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
   await completeIntegrationReviews(t, task.id);
@@ -110,7 +110,7 @@ it("purely-local では auto_if_ci_green を無人 merge に使わず、観測�
   commitWork(checkoutOf(t.db, task.id), "CODEOWNERS", "* @maintainer\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -134,7 +134,7 @@ it("着地 question に merge と答えると保護ブランチに task branch �
   commitWork(checkoutOf(t.db, task.id), "feature.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   expect(git(workspace.path, "rev-list", "--count", `main..task/${task.id}`)).toBe("1");
@@ -248,7 +248,7 @@ it("着地 question に hold と答えると保護ブランチを動かさず決
   commitWork(checkoutOf(t.db, task.id), "held.txt", "held result\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(

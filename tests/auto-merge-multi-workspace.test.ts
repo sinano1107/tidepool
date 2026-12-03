@@ -7,7 +7,6 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   makeLandingWorkspace,
@@ -16,6 +15,7 @@ import {
   registerWork,
   settleRcaByWorker,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -45,7 +45,7 @@ it("prod workspace の低リスクタスクの auto_if_ci_green poll は、CI �
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -69,7 +69,7 @@ it("PR open 後に付いた未決着の付帯子があれば CI を読まず行�
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const attached = attachChild(t, task.id, "repair before unattended merge", "human");
@@ -94,7 +94,7 @@ it("CI を読んでいる間に付帯子が付いたら merge 直前の門で止
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -126,7 +126,7 @@ it("PR open 後の未束ね異議は CI を読まず行を残し、commit され
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const entry = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json.find(

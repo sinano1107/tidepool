@@ -3,11 +3,11 @@ import { FakeContainerRuntime } from "./fakes.js";
 import {
   api,
   bootTidepool,
-  FULL_HANDOFF,
   HOUR,
   mcpClient,
   queueWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 let t: Tidepool;
@@ -35,7 +35,7 @@ it("pause 中も実行中タスクは完走し、resume で即時 pickup が発�
 
   // the running task completes normally — pause never touches the slot
   const client = await mcpClient(t.mcpBaseUrl, running.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   await t.clock.advance(HOUR); // slot is free, but still paused

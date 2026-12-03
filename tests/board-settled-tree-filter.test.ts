@@ -3,14 +3,7 @@ import { openDb } from "../src/db.js";
 import { cancelTaskDirectly, completeTask, getTask, listBoard, listQueue, registerTask } from "../src/tasks.js";
 import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, settleReview } from "./harness.js";
 
-const HANDOFF = {
-  outcome: "done",
-  deliverables: "n/a",
-  decision_refs: "n/a",
-  dead_ends: "n/a",
-  resume_context: "n/a",
-  known_issues: "n/a",
-} as const;
+const COMPLETION = { completion_report: "done", tree_context: { verification: "checked the result" } };
 
 describe("Board は settled ツリーを退かせる(issue #35)", () => {
   it("cancelled タスクは、計画がまだ生きていても即座に board から消える", () => {
@@ -51,7 +44,7 @@ describe("Board は settled ツリーを退かせる(issue #35)", () => {
       new Date(0),
       ...HUMAN_WEBUI,
     );
-    completeTask(db, root, HANDOFF, "reef-crab", new Date(1), "worker");
+    completeTask(db, root, COMPLETION, "reef-crab", new Date(1), "worker");
     const review = listBoard(db).find((task) => task.type === "review")!;
     settleReview(db, getTask(db, review.id)!, "fugu", new Date(2));
 
@@ -73,7 +66,7 @@ describe("Board は settled ツリーを退かせる(issue #35)", () => {
       new Date(0),
       ...HUMAN_WEBUI,
     );
-    completeTask(db, root, HANDOFF, "reef-crab", new Date(1), "worker");
+    completeTask(db, root, COMPLETION, "reef-crab", new Date(1), "worker");
 
     const board = listBoard(db);
     const review = board.find((t) => t.type === "review" && t.parent_id === root.id);
@@ -90,7 +83,7 @@ describe("Board は settled ツリーを退かせる(issue #35)", () => {
       new Date(0),
       ...HUMAN_WEBUI,
     );
-    completeTask(db, root, HANDOFF, "reef-crab", new Date(1), "worker");
+    completeTask(db, root, COMPLETION, "reef-crab", new Date(1), "worker");
 
     const review = listBoard(db).find((task) => task.type === "review")!;
     settleReview(db, getTask(db, review.id)!, "fugu", new Date(2));

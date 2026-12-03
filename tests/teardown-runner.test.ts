@@ -19,7 +19,7 @@ import { recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureH
 import type { WorkerExitFacts } from "../src/worker.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, FULL_HANDOFF, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 /** 後始末の runner(ADR 0342 決定6 / ADR 0112): 後始末のどの step で盤面のバグが投げても落ちた後始末の question が1枚立ち、
  *  梯子は進まず、受理は投げた step を撃ち直す。既定は workspace を持たない盤面(tree rule は no-op)で step と枠だけを見て、
@@ -194,7 +194,7 @@ it("回収 timeout の書き込みが投げると落ちた後始末が立ち、�
 
 it("後始末の梯子の底の Containment の書き込みが投げると落ちた後始末が立ち、待つ回収を報せない(ADR 0342 決定5・6)", async () => {
   const b = board({ hold: true });
-  completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+  completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
   markTeardown(b.db, b.task.id, b.clock.now());
   b.slot.enterTeardown();
   b.db.exec(
@@ -241,7 +241,7 @@ it("落ちた後始末が立った後に遅れて届いた空の観測は後始�
 
 it("後始末(`runTeardown`)が投げると落ちた後始末が立ち、後始末の梯子は進まない —— 受理が後始末を撃ち直して枠が空く(ADR 0112)", async () => {
   const b = board({ hold: true });
-  completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+  completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
   markTeardown(b.db, b.task.id, b.clock.now());
   b.slot.enterTeardown();
   // 印を消す書き込み(`clearTeardown`)が投げる
@@ -316,7 +316,7 @@ it.each([
     },
   ],
   ["後始末に入った", (b: Board): void => b.slot.enterTeardown()],
-  ["status が in_progress でない", (b: Board): void => void completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker")],
+  ["status が in_progress でない", (b: Board): void => void completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker")],
 ] as const)("決着後(%s)に届いた transcript の失敗は event だけで強制回収を撃たない(ADR 0149 決定4)", (_, makeSettled) => {
   const b = board({ hold: true });
   makeSettled(b);
@@ -480,7 +480,7 @@ describe("盤面の決定の門より手前で書く —— 決定しない exit
   /** 最終 verb が着地して後始末へ入った session。回収済み観測は `fireEmpty` が撃つ。 */
   function completed() {
     const b = board({ hold: true });
-    completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+    completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
     markTeardown(b.db, b.task.id, b.clock.now());
     b.slot.enterTeardown();
     void b.containers.reclaimed(String(sessionId(b.db, b.task.id))).then(() => runTeardown(b.deps, b.task.id, teardownStep(b.db, b.task.id)));
@@ -577,7 +577,7 @@ async function teardownBehindWriteStep() {
   const place = await prepareAtPickup(b.db, ws, b.task);
   commitWork(place.path, "deliverable.txt", "work\n");
   recordTaskCheckoutTip(b.db, place, b.task.id);
-  completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+  completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
   markTeardown(b.db, b.task.id, b.clock.now());
   b.slot.enterTeardown();
   const steps = writeSteps();
@@ -604,7 +604,7 @@ it("走っている後始末の await の間に書く step が投げても、後
 
 it("落ちた後始末と書く step が別の question を持つとき、後始末の受理は書く step の残りの後ろへ回り、閉じ直しの受理が撃ち切って枠が空く —— question なしで枠を握らない(ADR 0344 決定4 / ADR 0112 決定3)", async () => {
   const b = board({ hold: true });
-  completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+  completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
   markTeardown(b.db, b.task.id, b.clock.now());
   b.slot.enterTeardown();
   let broken = true;
@@ -755,7 +755,7 @@ describe("落ちた後始末の受理は撃ち切ってから通し、重なっ�
     const place = await prepareAtPickup(b.db, ws, b.task);
     commitWork(place.path, "deliverable.txt", "work\n");
     recordTaskCheckoutTip(b.db, place, b.task.id);
-    completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+    completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
     markTeardown(b.db, b.task.id, b.clock.now());
     b.slot.enterTeardown();
     const repair = failTranscriptRecord(b.db);
@@ -1042,7 +1042,7 @@ describe("exits belong to their original worker session", () => {
     const b = session();
     await pickAgain(b, true);
     b.watchdog.onWorkerExited(b.task.id, FAILED_EXIT, { sessionId: b.originalSessionId, workerSpawnedEventId: b.spawned, turnRan: true, classification: { capInterrupted: false }, writes: writeSteps().writes });
-    completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+    completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
     markTeardown(b.db, b.task.id, b.clock.now());
     b.slot.enterTeardown();
 
@@ -1192,7 +1192,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
 
   it("残りを持つ session に届いた後始末は走らない —— tree rule の解決が投げても落ちた後始末は立たない(ADR 0344 決定4)", async () => {
     const b = board({ hold: true });
-    completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+    completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
     markTeardown(b.db, b.task.id, b.clock.now());
     b.slot.enterTeardown();
     const steps = writeSteps();
@@ -1293,7 +1293,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
 
     it("行が起動時の再開を止めていた後始末は、受理が閉じ直した後に走らせて枠を空ける(ADR 0344 決定4)", async () => {
       const { b, repair, deps, closeFromRecord } = restartFixture();
-      completeTask(b.db, getTask(b.db, b.task.id)!, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+      completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
       markTeardown(b.db, b.task.id, b.clock.now());
       repair();
 
@@ -1312,7 +1312,7 @@ describe("閉じ切らなかった session(ADR 0344)", () => {
       repair();
       returnToQueue(b.db, getTask(b.db, b.task.id)!, { kind: "cap_interrupted" }, b.clock.now());
       const next = pickupTask(b.db, getTask(b.db, b.task.id)!, "deckhand", b.clock.now())!;
-      completeTask(b.db, next, FULL_HANDOFF, "deckhand", b.clock.now(), "worker");
+      completeTask(b.db, next, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
       markTeardown(b.db, b.task.id, b.clock.now());
 
       await resumeUnfinishedTeardown(deps);

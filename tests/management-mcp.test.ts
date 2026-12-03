@@ -7,7 +7,7 @@ import { ProfileConfirmationRequiredError } from "../src/profile-create.js";
 import { InvalidAllowedDomainError, InvalidWorkspaceNameError, loadRegistry } from "../src/registry.js";
 import { RegistryPushFailedError } from "../src/registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "../src/repo-access.js";
-import { HANDOFF_FIELDS, logDecision, registerTask } from "../src/tasks.js";
+import { logDecision, registerTask } from "../src/tasks.js";
 import {
   BoardStateOverlapError,
   type CreateWorkspaceInput,
@@ -1000,15 +1000,15 @@ it("register_task は空の content を protocol error ではなく domain tool 
   }
 });
 
-it("管理MCP の complete_task の description は HANDOFF_FIELDS の全フィールド名を挙げる(issue #1084)", async () => {
+it("管理MCP の complete_task はタスクブランチに応じた完了記録の要件を示す", async () => {
   t = await bootTidepool();
   const client = await managementMcpClient(t.baseUrl);
   try {
     const { tools } = await client.listTools();
-    const description = tools.find((tool) => tool.name === "complete_task")?.description ?? "";
-    for (const field of HANDOFF_FIELDS) {
-      expect(description).toContain(field);
-    }
+    const tool = tools.find(({ name }) => name === "complete_task")!;
+    expect(tool.description).toContain("requires completion_report and tree_context.verification");
+    expect(tool.inputSchema.properties).toHaveProperty("completion_report");
+    expect(tool.inputSchema.properties).toHaveProperty("tree_context");
   } finally {
     await client.close();
   }

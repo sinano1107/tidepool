@@ -14,6 +14,7 @@ import {
   recordProbeBoardCall,
 } from "./cli-auth.js";
 import { type Clock, SystemClock } from "./clock.js";
+import { treeContextInputSchema } from "./completion-input-schema.js";
 import type { ContainmentCapability, ContainmentCheck } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -118,7 +119,6 @@ import {
   expandIssue,
   finishTask,
   getTask,
-  HANDOFF_FIELDS,
   hasTaskBranch,
   humanDecomposeTask,
   type InterviewProposal,
@@ -1241,9 +1241,10 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
   }
 }
 
-/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した handoff で完了させ、commit の後に撃つ merge back を返す。 */
+/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させ、commit の後に撃つ merge back を返す。 */
 function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, workbenchBase: string, now: () => Date): () => void {
-  finishTask(db, getTask(db, stop.task_id)!, stop.handoff, BOARD_ACTOR_ID, now(), "board");
+  if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
+  finishTask(db, getTask(db, stop.task_id)!, stop.completion_records, BOARD_ACTOR_ID, now(), "board");
   return () => mergeBackAnsweredCompletion(db, named, getTask(db, stop.task_id)!, workbenchBase, now());
 }
 
@@ -1280,7 +1281,7 @@ function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, nam
   const stopped = getTask(db, stop.task_id)!;
   const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, taskForkSource(db, named, stopped, now), tip), () => maintainers);
   const replacement = db.transaction(() => {
-    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion_gate", stop.handoff, now()) : undefined;
+    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion_gate", stop.completion_records, now()) : undefined;
     settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: raised?.id ?? null }, now());
     return raised;
   })();
@@ -1590,8 +1591,9 @@ export async function takeInWorkThroughHumanDoor(deps: HumanWorkDeps, taskId: st
   }
 }
 
-export const humanCompletionInputSchema = z.object({
-  handoff: z.partialRecord(z.enum(HANDOFF_FIELDS), z.string()).optional(),
+export const humanCompletionInputSchema = z.strictObject({
+  completion_report: z.string().optional(),
+  tree_context: treeContextInputSchema,
   review_flag: z.boolean().optional(),
   review_by: z.array(requiredTextSchema).optional(),
   review_tier: z.string().optional(),
@@ -1605,7 +1607,7 @@ export type HumanCompletionInput = z.infer<typeof humanCompletionInputSchema>;
 export async function completeThroughHumanDoor(
   deps: HumanWorkDeps,
   taskId: string,
-  { handoff, ...review }: HumanCompletionInput,
+  { completion_report, tree_context, ...review }: HumanCompletionInput,
   now: () => Date,
   origin: EventOrigin,
 ): Promise<HumanVerbResult<BoardTask & { notice?: string }>> {
@@ -1621,15 +1623,16 @@ export async function completeThroughHumanDoor(
     // ADR 0374 決定15: 準備の fetch や Quarantine より先に指名を検査し、準備を待った後にも現在の値で検査する。
     checkReview(task);
     let notice: string | undefined;
+    const input = { completion_report, tree_context };
     if (!hasTaskBranch(deps.db, task.id)) {
-      completeTask(deps.db, task, handoff, HUMAN_ACTOR_ID, now(), origin);
+      completeTask(deps.db, task, input, HUMAN_ACTOR_ID, now(), origin);
     } else {
       notice = await throughHumanWorkPlace(deps, task, "complete", now, (fresh, named, base) => {
         const at = now();
-        const checked = assertCompletable(deps.db, fresh, handoff);
+        const checked = assertCompletable(deps.db, fresh, input);
         const designation = checkReview(fresh);
         return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, () => {
-          completeTask(deps.db, fresh, checked, HUMAN_ACTOR_ID, at, origin, designation);
+          finishTask(deps.db, fresh, checked, HUMAN_ACTOR_ID, at, origin, designation);
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手 —— 完了と同じ同期区間で、merge back の前に
           recordHumanTaskInstructions(deps.db, named, fresh.id, at);
         });

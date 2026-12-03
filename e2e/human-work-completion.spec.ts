@@ -1,9 +1,9 @@
 import { api, registerWork } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
-// タスクブランチを持つ人間担当の work の完了(ADR 0374 決定1・10、#3293): 完了の dialog は handoff の6欄を必須にし、作業台があれば
+// タスクブランチを持つ人間担当の work の完了(ADR 0374 決定1・10、#3293): 完了の dialog は 完了報告と検証を必須にし、作業台があれば
 // それを消すこと(spec #3273 text C4)を言う。タスクブランチの無い task は今どおり1タップで閉じる —— 2つの扉の分岐に錘を置く。
-test("書き始めた人間担当の work の Done は6欄必須の dialog と text C4 を出し、タスクブランチの無い task は1タップで閉じる", async ({ boot, workspace, page }) => {
+test("書き始めた人間担当の work の Done は完了報告と検証が必須の dialog と text C4 を出し、タスクブランチの無い task は1タップで閉じる", async ({ boot, workspace, page }) => {
   const t = await boot({ workspace: await workspace("e2e-human-work") });
   const started = await registerWork(t, "write it myself", undefined, "human");
   const plain = await registerWork(t, "water the plants", undefined, "human");
@@ -22,7 +22,7 @@ test("書き始めた人間担当の work の Done は6欄必須の dialog と t
   await expect(page.getByText(`Completing deletes the workbench at ${path}, including ignored files.`)).toBeVisible();
   const done = page.getByRole("dialog").getByRole("button", { name: "Done" });
   await expect(done).toBeDisabled();
-  for (const label of ["outcome vs criteria", "deliverable location", "key decision refs", "dead ends", "context to resume", "known issues (no task)"]) {
+  for (const label of ["Completion report", "Verification", "Dead ends"]) {
     await page.getByLabel(label).fill("n/a");
   }
   await expect(done).toBeEnabled();

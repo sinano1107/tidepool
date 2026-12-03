@@ -20,7 +20,6 @@ import {
   completedWork,
   decomposeTaskViaWorker,
   examineeRootId,
-  FULL_HANDOFF,
   failureQuestion,
   HUMAN_WEBUI,
   interviewExaminee,
@@ -35,6 +34,7 @@ import {
   routingJudgmentRepairTask,
   settleReview,
   settleReviews,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 
@@ -493,8 +493,8 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
   const examinee = interviewExaminee(db, AT);
   const root = getTask(db, examineeRootId(db, examinee.id))!;
   openTestInterviewRoom(db, root);
-  completeTask(db, getTask(db, examinee.id)!, FULL_HANDOFF, "tako", AT, "worker");
-  completeInterview(db, getTask(db, root.id)!, { scores: [{ child_id: examinee.id, verdict: "accepted" }], handoff: { outcome: "the target wrote it" } }, "auditor", AT, "worker");
+  completeTask(db, getTask(db, examinee.id)!, WORK_COMPLETION, "tako", AT, "worker");
+  completeInterview(db, getTask(db, root.id)!, { scores: [{ child_id: examinee.id, verdict: "accepted" }], completion_report: "the target wrote it" }, "auditor", AT, "worker");
 
   const { record } = extract(
     db,
@@ -602,7 +602,7 @@ it("所要時間は登録から木の最後の event までで、pickup 待ち�
   answerQuestionViaWebui(db, second, ["right"], minute(50));
   // 52〜55 分: 回答なしに観測で閉じた question —— 待ちは閉じた時刻で終わる
   settleQuestionAsObserved(db, ask(minute(52)).id, { kind: "pr_promotion_observed" }, minute(55));
-  completeTask(db, getTask(db, work.id)!, FULL_HANDOFF, "deckhand", minute(60), "worker");
+  completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "deckhand", minute(60), "worker");
   // land question は task の子ではない(盤面の root の question)—— 70〜90 分の待ちも課題の人間待ち
   registerLocalMergeQuestion(db, getTask(db, work.id)!, "land it", minute(70));
   const land = listBoard(db).find((t) => t.type === "question" && questionKindOf(t).kind === "local_merge")!;

@@ -10,7 +10,6 @@ import {
   checkoutOf,
   commitWork,
   completeViaMcp,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -19,6 +18,7 @@ import {
   registerWork,
   settleReviews,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -56,7 +56,7 @@ function silentlyCompletedRoot(board: Tidepool, workspace: WorkspaceConfig) {
   stampTaskRecord(board.db, root.id, workspace);
   commitWork(workspace.path, "feature.txt", "ready\n");
   git(workspace.path, "checkout", "main");
-  completeTask(board.db, root, FULL_HANDOFF, "fake-worker", board.clock.now(), "worker");
+  completeTask(board.db, root, WORK_COMPLETION, "fake-worker", board.clock.now(), "worker");
   settleReviews(board.db, board.clock.now());
   return root;
 }

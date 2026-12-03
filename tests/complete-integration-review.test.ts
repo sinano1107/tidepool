@@ -12,7 +12,7 @@ import {
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { bootTidepool, FULL_HANDOFF, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, type Tidepool } from "./harness.js";
+import { bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 /** 統合レビューは complete_integration_review で終わる(ADR 0278 決定1〜5 の統合レビュー、issue #2281)。 */
 
@@ -22,7 +22,7 @@ const FINDINGS = NOTHING_TO_REPAIR.findings;
 /** root work を完了させ、盤面が立てた統合レビューと、人間が同じ親を名指して立てた review 子を返す。 */
 function reviewed(db = openDb(":memory:")) {
   const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  completeTask(db, work, FULL_HANDOFF, "reef-crab", NOW, "worker");
+  completeTask(db, work, WORK_COMPLETION, "reef-crab", NOW, "worker");
   const review = listChildren(db, work.id).find((child) => child.type === "review")!;
   const humanReview = registerTask(db, { type: "review", title: "look again", purpose: "p", completion_criteria: "c", parent_id: work.id }, NOW, ...HUMAN_WEBUI);
   return { db, work, review, humanReview };
@@ -52,7 +52,7 @@ it.each([
   const { db, review } = reviewed();
   const before = listEvents(db, review.id).length;
 
-  expect(() => completeTask(db, review, FULL_HANDOFF, actorId, NOW, origin)).toThrow("complete_integration_review");
+  expect(() => completeTask(db, review, WORK_COMPLETION, actorId, NOW, origin)).toThrow("complete_integration_review");
   expect(listEvents(db, review.id)).toHaveLength(before);
   expect(getTask(db, review.id)!.status).toBe("todo");
 });
@@ -75,12 +75,12 @@ it("分解でない付帯子の work(異議の修理など)は修理子に数え
   expect(listEvents(db, review.id)).toHaveLength(before);
 });
 
-it("修理子が無く nothing_to_repair がある完了は done になり、判断ログに成果物を名指す nothing_to_repair の行が1つ、完了の result は findings", () => {
+it("修理子が無く nothing_to_repair がある完了は done になり、判断ログに成果物を名指す nothing_to_repair の行が1つ、完了報告は findings", () => {
   const { db, work, review } = reviewed();
 
   const done = completeIntegrationReview(db, review, NOTHING_TO_REPAIR, "fugu", NOW, "worker");
 
-  expect(done.status).toBe("done");
+  expect(done).toMatchObject({ status: "done", completion_report: FINDINGS, tree_context: null });
   expect(judgmentRows(db, review.id)).toEqual([
     {
       kind: "decision_logged",
@@ -88,7 +88,7 @@ it("修理子が無く nothing_to_repair がある完了は done になり、判
       judgment: { kind: "integration_review", deliverable: work.id, value: "nothing_to_repair", findings: FINDINGS, repairs: [] },
     },
   ]);
-  expect(listEvents(db, review.id).find((e) => e.kind === "task_completed")!.payload).toMatchObject({ result: FINDINGS });
+  expect(listEvents(db, review.id).find((e) => e.kind === "task_completed")!.payload).toMatchObject({ result: FINDINGS, completion_report: FINDINGS, tree_context_present: false });
 });
 
 it.each([
@@ -97,7 +97,7 @@ it.each([
 ])("決着した修理子があれば %s done になり、行の値は repaired で成果物と修理子の id と status を名指す", (_, mark) => {
   const { db, work, review } = reviewed();
   const [fixed, dropped] = repairs(db, review, 2);
-  completeTask(db, fixed!, FULL_HANDOFF, "reef-crab", NOW, "worker");
+  completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
   cancelTaskDirectly(db, dropped!, null, NOW, {}, "webui");
 
   const done = completeIntegrationReview(db, getTask(db, review.id)!, { findings: FINDINGS, ...mark }, "fugu", NOW, "worker");

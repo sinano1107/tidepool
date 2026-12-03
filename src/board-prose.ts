@@ -27,7 +27,7 @@ interface DoctrineVocabulary {
 
 const NOT_SPLIT = `This task is not split: complete it in this session. If it is
 larger than one session can finish, finish what you can and state in the
-handoff what remains.`;
+completion report what remains.`;
 
 const POSE_PROBE = `This task is not split by you: pose its probe with the tidepool
 MCP's pose_probe instead, and once its audit accepts the probe the board

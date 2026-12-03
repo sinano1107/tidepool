@@ -7,7 +7,6 @@ import {
   api,
   bootTidepool,
   checkoutOf,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -16,6 +15,7 @@ import {
   mcpClient,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -89,7 +89,7 @@ it("get_current_task の history に、完了済み work 子タスクの handoff
   const child = list.find((x: any) => x.title === "lexer");
   await t.clock.advance(HOUR); // child picked up
   const completeClient = await mcpClient(t.mcpBaseUrl, child.id);
-  await completeClient.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await completeClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await completeClient.close();
 
   // the sole child settled — the parent unblocks and resumes on the next tick
@@ -115,7 +115,7 @@ it("get_current_task の history に、完了済み work 子タスクの handoff
         ],
       },
     ]);
-    expect(payload.history[0].children[0].handoff_doc).toContain(FULL_HANDOFF.outcome);
+    expect(payload.history[0].children[0].handoff_doc).toContain(WORK_COMPLETION.completion_report);
   } finally {
     await client.close();
   }

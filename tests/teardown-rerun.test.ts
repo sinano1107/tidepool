@@ -12,8 +12,6 @@ import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspac
 import { FakeClock } from "./fakes.js";
 import {
   commitWork,
-
-  FULL_HANDOFF,
   failTeardownMark,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -24,6 +22,8 @@ import {
   quarantineQuestion,
   seedTaskBranch,
   sessionId,
+
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -67,7 +67,7 @@ async function settledSession(
   work?.(place.path);
   if (settle === "completed") {
     recordTaskCheckoutTip(db, place, task.id);
-    completeTask(db, task, FULL_HANDOFF, "worker", clock.now(), "worker");
+    completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
   }
   markTeardown(db, task.id, clock.now());
   const slot = new Slot();

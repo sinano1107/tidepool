@@ -6,7 +6,6 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   makeLandingWorkspace,
@@ -14,6 +13,7 @@ import {
   mcpClient,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -37,7 +37,7 @@ it("prod workspace のタスクの merge 回答は、CI チェックと merge �
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 

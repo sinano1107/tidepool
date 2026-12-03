@@ -14,7 +14,6 @@ import {
   completeIntegrationReviews,
   completeMetaReviews,
   divergedSession,
-  FULL_HANDOFF,
   HOUR,
   managementMcpClient,
   mcpClient,
@@ -23,6 +22,7 @@ import {
   runNow,
   startFirstMetaReviewViaWebui,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 let t: Tidepool;
@@ -241,7 +241,7 @@ it("Provider 順位の変更は次の pickup から効く —— 「今週は Cl
 
   await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "provider_rank", value: ["openai", "anthropic", "moonshot"] });
   const client = await mcpClient(t.mcpBaseUrl, first.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeMetaReviews(t);
   await completeIntegrationReviews(t, first.id);

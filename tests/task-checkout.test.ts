@@ -26,7 +26,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, completionTreePaths, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, withHistoryOnlyBlob } from "./harness.js";
+import { checkoutTaskBranch, commitWork, completionTreePaths, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -402,7 +402,7 @@ it("他の task のブランチの commit を持つ tip の完了以外の解放
 it.each(["cancelled", "completed review"])("他の task のブランチの commit を持つ tip の %s の解放は task/<id> を書かず、event だけを刻んで question を立てず、checkout を残す(ADR 0417 決定4)", async (settled) => {
   const review = settled === "completed review";
   const { named, task, place, branch, fork, reason } = await mergedOtherTask(`task-checkout-other-task-${review ? "review" : "cancelled"}`, review ? "review" : "work");
-  if (review) completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  if (review) completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   else cancelTaskDirectly(db, task, null, NOW, {}, "webui");
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, review);
@@ -433,7 +433,7 @@ it("名前の場所の ref を書けなければ完了の門は拒み、lock を
 
   rmSync(lock);
   recordTaskCheckoutTip(db, place, child.id);
-  completeTask(db, child, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, child, WORK_COMPLETION, "worker", NOW, "worker");
   releaseWorkspace(db, place, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   expect(git(named.path, "show", `task/${parent.id}:child.txt`)).toBe("child");
   expect(existsSync(place.path)).toBe(false);
@@ -740,7 +740,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   commitWork(childPlace.path, "child.txt", "child\n");
   // 完了の門が tip を名前の場所へ引く(`completionGatedPlace` の前半)
   recordTaskCheckoutTip(db, childPlace, child.id);
-  completeTask(db, child, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, child, WORK_COMPLETION, "worker", NOW, "worker");
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   const advanced = git(named.path, "rev-parse", `task/${parent.id}`);
   expect(git(named.path, "show", `${advanced}:child.txt`)).toBe("child");

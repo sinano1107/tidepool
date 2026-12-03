@@ -21,18 +21,14 @@ afterEach(async () => {
   await t?.stop();
 });
 
-const fullHandoff = {
-  outcome: "done as specified",
-  deliverables: "notes.txt on the task branch",
-  decision_refs: "none",
-  dead_ends: "none",
-  resume_context: "none needed",
-  known_issues: "none",
+const completion = {
+  completion_report: "done as specified",
+  tree_context: { verification: "checked the report contents", known_issues: "notes.txt on the task branch" },
 };
 
 /** 2つのテストが共有する「issue参照タスクを complete_task で完了させる」下ごしらえ
  *  (issue #303 の /ponytail-review 指摘: セットアップの重複を1箇所に)。 */
-async function completeIssueBackedTask(handoff: Record<string, string> = fullHandoff) {
+async function completeIssueBackedTask(records = completion) {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   const t = await bootTidepool({ workspace: ws });
 
@@ -54,7 +50,7 @@ async function completeIssueBackedTask(handoff: Record<string, string> = fullHan
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const { tools } = await client.listTools();
-  const res: any = await client.callTool({ name: "complete_task", arguments: { handoff } });
+  const res: any = await client.callTool({ name: "complete_task", arguments: records });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -73,22 +69,19 @@ it("issue参照タスクの complete_task 成立後、PR body の末尾に空行
 });
 
 it("PR body は handoff の直後・`Closes #N` の直前に盤面の定型フッタを挟み、フッタは PR 番号を含まない。complete_task の description にも同じ指針が乗る(issue #303)", async () => {
-  // known_issues(HANDOFF_FIELDS の最後のフィールド)を他と被らない値にして、
-  // 「handoff 全体の直後」を正確に指す marker にする — 途中のフィールド
-  // (deliverables 等)を marker にすると、その後続フィールドまで
-  // フッタとして誤判定してしまう(/ponytail-review 指摘)。
-  const footerHandoff = { ...fullHandoff, known_issues: "flaky login redirect on slow network" };
-  const { t: booted, task, res, tools } = await completeIssueBackedTask(footerHandoff);
+  const marker = "flaky login redirect on slow network";
+  const { t: booted, task, res, tools } = await completeIssueBackedTask({
+    ...completion, tree_context: { ...completion.tree_context, known_issues: marker },
+  });
   t = booted;
   expect(res.isError ?? false).toBe(false);
 
   const completeTaskTool = tools.find((tool) => tool.name === "complete_task")!;
-  expect(completeTaskTool.description).toMatch(/resume_context/);
+  expect(completeTaskTool.description).toMatch(/do not describe landing state/i);
   expect(completeTaskTool.description).toMatch(/push/i);
   expect(completeTaskTool.description).toMatch(/(merge|land)/i);
 
   const body = t.github.requests[0]?.body ?? "";
-  const marker = footerHandoff.known_issues;
   const handoffEnd = body.indexOf(marker) + marker.length;
   const closesStart = body.indexOf("Closes #49");
   const footer = body.slice(handoffEnd, closesStart);
@@ -123,7 +116,7 @@ it("通常タスク(github_issue_number なし)の complete_task 成立後、PR 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: completion,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();

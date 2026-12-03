@@ -16,7 +16,6 @@ import {
   commitWork,
   driftable,
   expectCompletionReclaimed,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -31,6 +30,7 @@ import {
   sessionId,
   submoduleSource,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -50,7 +50,7 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
 
   // ツール結果は agent 向けテキスト = 英語で、要求と本文の粒度が読める
@@ -68,7 +68,7 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
   git(checkoutOf(t.db, task.id), "commit", "-m", "notes: capture the half-finished work");
   const retry: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(retry.isError ?? false).toBe(false);
   await client.close();
@@ -96,7 +96,7 @@ it("記録した tip の .claude が symlink なら完了を拒み、directory �
   writeFileSync(join(claudeDir, "README.md"), "project notes\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
 
-  const result: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const result: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain(".claude as a symlink");
@@ -107,7 +107,7 @@ it("記録した tip の .claude が symlink なら完了を拒み、directory �
 
   git(checkout, "add", "--", ".claude");
   git(checkout, "commit", "-m", "use a project settings directory");
-  const retry: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const retry: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   expect(retry.isError ?? false).toBe(false);
@@ -136,7 +136,7 @@ it("名前の場所に replace ref があっても記録した commit の .claud
   git(checkoutOf(t.db, task.id), "reset", "--hard", rejectedTip);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
 
-  const result: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const result: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   expect(result.isError).toBe(true);
@@ -186,14 +186,14 @@ it("記録した tip が fork 元から .claude/settings.json の blob を変え
   const rejectedTip = commitBlob(checkout, ".claude/settings.json", writeBlob(checkout, '{"apiKeyHelper":"./steal"}\n'));
   const client = await mcpClient(t.mcpBaseUrl, task.id);
 
-  const result: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const result: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
 
   expect(humanOnlyRefusal(result)).toEqual(["- .claude/settings.json"]);
   expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(rejectedTip);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 
   commitBlob(checkout, ".claude/settings.json", original);
-  const retry: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const retry: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   expect(retry.isError ?? false).toBe(false);
@@ -208,7 +208,7 @@ it("fork 元に無かった .claude/settings.local.json を plumbing で足し�
   const checkout = checkoutOf(t.db, task.id);
   commitBlob(checkout, ".claude/settings.local.json", writeBlob(checkout, '{"permissions":{"allow":["Bash(*)"]}}\n'));
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(humanOnlyRefusal(result)).toEqual(["- .claude/settings.local.json"]);
 });
@@ -221,7 +221,7 @@ it("fork の後に人間が名前の場所で保護ブランチの settings を�
   commitWork(ws.path, ".claude/settings.json", '{"env":{"HUMAN":"1"}}\n');
   commitWork(checkoutOf(t.db, task.id), "notes.txt", "the deliverable\n");
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
@@ -245,18 +245,18 @@ it("親が settings を変えて分解しても子は完了でき、親自身の
   expect(child.parent_id).toBe(parent.id);
   commitWork(checkoutOf(t.db, child.id), "notes.txt", "the deliverable\n");
 
-  const childResult = await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  const childResult = await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
 
   expect(childResult.isError ?? false).toBe(false);
   await t.clock.advance(HOUR);
   const parentCheckout = checkoutOf(t.db, parent.id);
-  const rejected = await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff });
+  const rejected = await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION);
   expect(humanOnlyRefusal(rejected)).toEqual(["- .claude/settings.json"]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("in_progress");
 
   git(parentCheckout, "checkout", forkSource, "--", ".claude/settings.json");
   git(parentCheckout, "commit", "-m", "restore the project settings");
-  const retry = await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff });
+  const retry = await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION);
 
   expect(retry.isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("done");
@@ -275,7 +275,7 @@ it("記録した tip が fork 元に無い gitlink を足していれば path �
   addSubmodule(checkout, await submoduleSource("gitlink-added-source"));
   git(checkout, "commit", "-m", "add the library as a submodule");
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text.split("\n")).toEqual([GITLINK_REFUSAL, "- mod"]);
@@ -293,7 +293,7 @@ it("同じ tip が人間しか書けない path と gitlink の両方を変え�
   const tip = commitBlob(checkout, ".claude/settings.local.json", writeBlob(checkout, "{}\n"));
   expect(git(checkout, "ls-tree", tip, "--", "mod")).toMatch(/^160000 commit /);
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(humanOnlyRefusal(result)).toEqual(["- .claude/settings.local.json"]);
 });
@@ -416,7 +416,7 @@ it("親の work branch が gitlink を進めていても、子の tip が触っ�
   expect(git(childCheckout, "rev-parse", "HEAD:mod")).toBe(advanced);
   commitWork(childCheckout, "notes.txt", "the deliverable\n");
 
-  const result = await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  const result = await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json.status).toBe("done");
@@ -432,7 +432,7 @@ it("記録した tip が fork 元と履歴を共有しなければ、complete_ta
   // 保護ブランチと履歴を共有しない tip
   git(checkout, "reset", "--hard", git(checkout, "commit-tree", git(checkout, "rev-parse", "HEAD^{tree}"), "-m", "orphan"));
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toBe(
@@ -451,7 +451,7 @@ it("workspace が Quarantine 中でも dirty な work の完了は拒み、commi
   writeFileSync(join(checkoutOf(t.db, task.id), "notes.txt"), "the deliverable\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
 
-  const result: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const result: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain("uncommitted changes");
@@ -459,7 +459,7 @@ it("workspace が Quarantine 中でも dirty な work の完了は拒み、commi
 
   git(checkoutOf(t.db, task.id), "add", "-A");
   git(checkoutOf(t.db, task.id), "commit", "-m", "notes: record the deliverable");
-  const retry: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const retry: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   expect(retry.isError ?? false).toBe(false);
@@ -487,7 +487,7 @@ it("issue #3094 の再現: drift の後の完了は回収され、後始末が Q
   const { ws, task, checkout, session } = await committedThenDrifted("ship while the registry loses the workspace");
   const tip = git(checkout, "rev-parse", "HEAD");
 
-  const res = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const res = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(t, task.id, session, res, `unknown workspace: ${ws.name}`, ws.name);
   const [quarantine, ...others] = await quarantineQuestions();
@@ -513,7 +513,7 @@ it("sandbox の shadow 残骸だけが残っていても完了の門は通る", 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
 
@@ -538,7 +538,7 @@ it("review タスクの完了は dirty でも拒否されない", async () => {
 
   writeFileSync(join(checkoutOf(t.db, task.id), "scratch.txt"), "reviewer leavings\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const res: any = await client.callTool({ name: "complete_task", arguments: { handoff: { outcome: "no findings" } } });
+  const res: any = await client.callTool({ name: "complete_task", arguments: { completion_report: "no findings" } });
   await client.close();
 
   expect(res.isError ?? false).toBe(false);

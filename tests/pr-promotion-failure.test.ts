@@ -8,13 +8,13 @@ import {
   bootTidepool,
   checkoutOf,
   completeIntegrationReviews,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   makeLandingWorkspace,
   mcpClient,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -38,7 +38,7 @@ it("a failed PR promotion leaves the work done and asks Tidepool whether to retr
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const completed: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
   await completeIntegrationReviews(t, task.id);
@@ -71,7 +71,7 @@ it("human retry maps failure to a visible error, then lands while excluding the 
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const first = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
@@ -132,7 +132,7 @@ it("abandoning PR promotion settles the failure question without changing comple
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
@@ -168,7 +168,7 @@ it("a settled failure question cannot be re-answered into a retry", async () => 
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
@@ -201,7 +201,7 @@ it("a typo'd answer is rejected outright instead of silently settling the questi
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
@@ -231,7 +231,7 @@ it("a malformed POST (answer count mismatch) to an open promotion-failure questi
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(

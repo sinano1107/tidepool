@@ -11,7 +11,6 @@ import {
   bootTidepool,
   completeIntegrationReviews,
   executionSetting,
-  FULL_HANDOFF,
   HOUR,
   HUMAN_WEBUI,
   managementMcpClient,
@@ -20,6 +19,7 @@ import {
   registerWork,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -81,7 +81,7 @@ it("先頭 Provider が throttle 中でも同じ poll で次を選び、回復�
   expect(t.worker.gracefulStops).toEqual([]);
 
   const client = await mcpClient(t.mcpBaseUrl, anthropic.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((task) => task.id)).toEqual([anthropic.id, openai.id]);
@@ -307,7 +307,7 @@ it("Anthropic throttle は legacy board halt を残さず同じ poll と次 poll
   expect((await api(t.baseUrl, "GET", "/api/pause")).json.halts).toEqual([]);
 
   const client = await mcpClient(t.mcpBaseUrl, firstOpenai.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, firstOpenai.id);
   const secondOpenai = await registerWork(t, "OpenAI still flows next poll", undefined, "codex-agent");
@@ -581,7 +581,7 @@ it("cost の task は要求ティアの最安の行で spawn され、Provider �
     source: { tier: "task", provider: "cost" },
   });
   const client = await mcpClient(t.mcpBaseUrl, cheap.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, cheap.id);
   // 統合点レビューの後に登録する —— 先に積むと、完了の解放が撃つ poll(ADR 0119 決定3)が

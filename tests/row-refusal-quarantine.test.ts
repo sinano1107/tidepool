@@ -17,7 +17,7 @@ import { Slot } from "../src/slot.js";
 import { listBoard, listExaminees, registerTask } from "../src/tasks.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
 import { FakeClock, FakeContainerRuntime, fakeContainers, healthyOpenai, noRetrospectiveCalls, noSkillPings, recordingSpawn, ScriptedWorker, withHealthyUsage } from "./fakes.js";
-import { api, bootTidepool, callAsTask, completeMetaReviews, FULL_HANDOFF, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, initWithMcpServers, makeWorkspace, POSED_HEAD, poseAccepted, poseThroughAudit, questions, queueWork, registerQuestion, registerWork, routingMaterialViaWebui, startFirstMetaReviewViaWebui, type Tidepool } from "./harness.js";
+import { api, bootTidepool, callAsTask, completeMetaReviews, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, initWithMcpServers, makeWorkspace, POSED_HEAD, poseAccepted, poseThroughAudit, questions, queueWork, registerQuestion, registerWork, routingMaterialViaWebui, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -822,7 +822,7 @@ it("「この対象は測らない」で cancel された子は、root が統合
   expect((await board.answer("do not measure this target")).status).toBe(200);
 
   // 残る兄弟が答案を出して枠を空け、root が統合復帰で拾われる
-  expect((await callAsTask(t, opus!, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, opus!, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   board.proc.emitExitAt(board.proc.processes.length - 1, 0, null);
   await settle();
   await t.clock.advance(HOUR);
@@ -875,7 +875,7 @@ it("probe の破綻の報告の retry は、「この対象は測らない」で
   expect((await api(t.baseUrl, "POST", `/api/tasks/${failure.id}/answer`, { answers: ["abandon"] })).status).toBe(200);
   // 3つ目の対象の受験者が答案を出し、root が probe の破綻を報告して、人間が retry する
   await t.clock.advance(HOUR);
-  expect((await callAsTask(t, answering!, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, answering!, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   // 答案を出した受験者の session を終えて、採点に起きた root を拾わせる
   board.proc.emitExitAt(board.proc.processes.length - 1, 0, null);
   await settle();

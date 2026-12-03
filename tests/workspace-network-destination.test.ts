@@ -17,7 +17,7 @@ import { announcePublishedRepo, assertRememberedRepo, boardRefWriter, pickupGate
 import { createWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
+import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -543,7 +543,7 @@ it("teardown uses the declared repository and landing uses its fork after origin
   git(workspace.path, "remote", "set-url", "origin", other.workspace.repo!);
   expect(git(place.path, "remote")).toBe("");
   recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, FULL_HANDOFF, "worker", clock.now(), "worker");
+  completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
   settleReviews(db, clock.now());
   declared.publish("merged.txt", "declared repository advanced\n", "advance the declared origin");
 

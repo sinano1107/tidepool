@@ -1,18 +1,24 @@
 import { afterEach, expect, it } from "vitest";
 import { registerTask } from "../src/tasks.js";
-import { api, bootTidepool, FULL_HANDOFF, HOUR, HUMAN_WEBUI, makeWorkspace, managementMcpClient, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, makeWorkspace, managementMcpClient, queueWork, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it.each(["HTTP", "management MCP"])("%s maps the human completion review fields", async (surface) => {
+it.each(["HTTP", "management MCP"])("%s maps the human completion records and review fields", async (surface) => {
   t = await bootTidepool({ workspace: await makeWorkspace("complete-review-boundary") });
   const root = queueWork(t, "plan", undefined, "human");
   const child = registerTask(t.db, {
     type: "work", title: "do a slice", purpose: "p", completion_criteria: "c", parent_id: root.id, assignee: "human",
   }, t.clock.now(), ...HUMAN_WEBUI);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${child.id}/start-work`, {})).status).toBe(200);
-  const body = { handoff: FULL_HANDOFF, review_flag: true, review_by: ["reef-crab"], review_tier: "standard" };
+  const body = {
+    completion_report: "Finished the slice.",
+    tree_context: { verification: "Checked the workbench against the criteria." },
+    review_flag: true,
+    review_by: ["reef-crab"],
+    review_tier: "standard",
+  };
 
   if (surface === "HTTP") {
     const response = await api(t.baseUrl, "POST", `/api/tasks/${child.id}/complete`, body);
@@ -27,6 +33,13 @@ it.each(["HTTP", "management MCP"])("%s maps the human completion review fields"
     }
   }
 
+  const done = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json;
+  expect(done).toMatchObject({ status: "done", handoff_doc: expect.stringContaining("Checked the workbench against the criteria.") });
+  const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${child.id}/events`);
+  expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
+    completion_report: "Finished the slice.",
+    tree_context_present: true,
+  });
   const { json: tasks } = await api(t.baseUrl, "GET", "/api/tasks");
   expect(tasks).toContainEqual(expect.objectContaining({ parent_id: child.id, type: "review", raw_assignee: "reef-crab", review_tier: "standard" }));
 });
@@ -66,14 +79,8 @@ it("assignee が human 以外のタスクは /complete で完了できない —
   const agentTask = queueWork(t, "agent-executable todo", undefined, "reef-crab");
 
   const res = await api(t.baseUrl, "POST", `/api/tasks/${agentTask.id}/complete`, {
-    handoff: {
-      outcome: "o",
-      deliverables: "d",
-      decision_refs: "r",
-      dead_ends: "e",
-      resume_context: "c",
-      known_issues: "k",
-    },
+    completion_report: "o",
+    tree_context: { verification: "checked the result" },
   });
   expect(res.status).toBe(409);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${agentTask.id}`)).json.status).toBe("todo");

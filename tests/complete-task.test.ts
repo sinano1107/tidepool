@@ -1,23 +1,15 @@
 import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { resolveBoardPlaces } from "../src/board-home.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
-import { completeTask, HANDOFF_FIELDS, listChildren, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, FULL_HANDOFF, HOUR, HUMAN_WEBUI, mcpClient, type Tidepool } from "./harness.js";
+import { completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const fullHandoff = {
-  outcome: "moisture reading live on dashboard, matches criteria",
-  deliverables: "PR #12 on greenhouse repo",
-  decision_refs: "decision log entries 3 and 7",
-  dead_ends: "I2C polling — sensor locks up under 100ms intervals",
-  resume_context: "sensor firmware v2.1 assumed; calibration constant in config.ts",
-  known_issues: "reading jitters ±2% in rain, not worth a task",
-};
-
-it("complete_task on a work task requires the 6-field handoff doc", async () => {
+it("complete_task stores a work task's completion report and ordered tree context", async () => {
   t = await bootTidepool();
   const first = (
     await api(t.baseUrl, "POST", "/api/tasks", {
@@ -39,29 +31,29 @@ it("complete_task on a work task requires the 6-field handoff doc", async () => 
 
   const client = await mcpClient(t.mcpBaseUrl, first.id);
   try {
-    // no handoff → refused, task stays in_progress
-    const bare: any = await client.callTool({ name: "complete_task", arguments: {} });
-    expect(bare.isError).toBe(true);
-    expect((await api(t.baseUrl, "GET", `/api/tasks/${first.id}`)).json.status).toBe("in_progress");
-
-    // a missing field → still refused
-    const { known_issues: _dropped, ...partial } = fullHandoff;
-    const short: any = await client.callTool({
-      name: "complete_task",
-      arguments: { handoff: partial },
-    });
-    expect(short.isError).toBe(true);
-
-    // full handoff → done, doc stored on the task row
     const ok: any = await client.callTool({
       name: "complete_task",
-      arguments: { handoff: fullHandoff },
+      arguments: {
+        completion_report: "Moisture reading live on dashboard, matches criteria.",
+        tree_context: {
+          known_issues: "Reading jitters ±2% in rain.",
+          dead_ends: "I2C polling locks up under 100ms intervals.",
+          verification: "Compared the dashboard to the manual probe.",
+        },
+      },
     });
-    expect(ok.isError ?? false).toBe(false);
+    expect(ok.isError ?? false, JSON.stringify(ok.content)).toBe(false);
     const done = (await api(t.baseUrl, "GET", `/api/tasks/${first.id}`)).json;
     expect(done.status).toBe("done");
-    expect(done.handoff_doc).toContain("moisture reading live on dashboard");
+    expect(done.handoff_doc).toContain("Moisture reading live on dashboard");
     expect(done.handoff_doc).toContain("I2C polling");
+    const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${first.id}/events`);
+    expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
+      completion_report: "Moisture reading live on dashboard, matches criteria.",
+      result: "Moisture reading live on dashboard, matches criteria.",
+      tree_context_present: true,
+      handoff_present: true,
+    });
   } finally {
     await client.close();
   }
@@ -69,9 +61,23 @@ it("complete_task on a work task requires the 6-field handoff doc", async () => 
   // slot was released: the next tick picks up the next task
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((x) => x.id)).toEqual([first.id, second.id]);
+
+  await t.stopServer();
+  const db = openDb(resolveBoardPlaces({ TIDEPOOL_HOME: t.dir }).dbPath);
+  try {
+    const stored = getTask(db, first.id)!;
+    expect(stored.completion_report).toBe("Moisture reading live on dashboard, matches criteria.");
+    expect(stored.tree_context).toEqual([
+      { name: "verification", title: "Verification", text: "Compared the dashboard to the manual probe." },
+      { name: "dead_ends", title: "Dead ends", text: "I2C polling locks up under 100ms intervals." },
+      { name: "known_issues", title: "Known issues", text: "Reading jitters ±2% in rain." },
+    ]);
+  } finally {
+    db.close();
+  }
 });
 
-it("worker 用 complete_task の description は HANDOFF_FIELDS の全フィールド名を挙げる(issue #1084)", async () => {
+it("complete_task exposes exactly the seven tree context guides and rejects unknown fields", async () => {
   t = await bootTidepool();
   const task = (
     await api(t.baseUrl, "POST", "/api/tasks", {
@@ -85,15 +91,40 @@ it("worker 用 complete_task の description は HANDOFF_FIELDS の全フィー�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
     const { tools } = await client.listTools();
-    const description = tools.find((tool) => tool.name === "complete_task")?.description ?? "";
-    for (const field of HANDOFF_FIELDS) {
-      expect(description).toContain(field);
-    }
-    // ADR 0278 決定6: work 以外の type も outcome が要る
-    expect(description).toContain("Every other type requires outcome");
+    const tool = tools.find(({ name }) => name === "complete_task")!;
+    const guides = {
+      verification: "What you checked, how, against which commit, what you did not check, and your confidence.",
+      dead_ends: "What you tried and discarded, and why.",
+      assumptions: "Distinguish facts you verified from assumptions and guesses.",
+      constraints: "Constraints you found that matter to this task tree.",
+      implicit_decisions: "Choices that matter to later work. Reference decisions already in the decision log.",
+      known_issues: "Issues that require no action but could mislead later work. Include the locations of deliverables outside the diff.",
+      non_goals: "What you intentionally left out.",
+    };
+    const property = tool.inputSchema.properties?.tree_context as { properties: Record<string, { description: string }>; additionalProperties: boolean };
+    expect(property.additionalProperties).toBe(false);
+    expect(Object.fromEntries(Object.entries(property.properties).map(([name, value]) => [name, value.description]))).toEqual(guides);
+    expect(tool.description).toContain("Do not describe landing state");
+    for (const guide of Object.values(guides)) expect(tool.description).not.toContain(guide);
+
+    const invalid = await client.callTool({
+      name: "complete_task",
+      arguments: { ...WORK_COMPLETION, tree_context: { verification: "checked", invented_field: "made up" } },
+    });
+    expect(invalid.isError).toBe(true);
+    expect(JSON.stringify(invalid.content)).toMatch(/Input validation error.*invented_field/);
   } finally {
     await client.close();
   }
+});
+
+it.each([{},{ verification: " \n " }])("a work completion is refused when verification is missing or blank (%j)", (tree_context) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-02T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
+
+  expect(() => completeTask(db, task, { completion_report: "Implemented", tree_context }, "deckhand", at, "worker")).toThrow("completion requires: verification");
+  expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("task_completed");
 });
 
 it("完了時レビューは完了させた agent ではなく盤面の名義・経路で登録される(ADR 0194 決定3)", () => {
@@ -101,7 +132,7 @@ it("完了時レビューは完了させた agent ではなく盤面の名義・
   const at = new Date("2026-10-02T00:00:00.000Z");
   const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
 
-  completeTask(db, root, FULL_HANDOFF, "deckhand", at, "worker");
+  completeTask(db, root, WORK_COMPLETION, "deckhand", at, "worker");
 
   const [review] = listChildren(db, root.id);
   expect(listEvents(db, review!.id).find((e) => e.kind === "task_registered")).toMatchObject({ actor_id: BOARD_ACTOR_ID, origin: "board" });

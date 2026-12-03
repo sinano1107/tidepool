@@ -14,7 +14,6 @@ import {
   api,
   bootTidepool,
   executionSetting,
-  FULL_HANDOFF,
   HOUR,
   HUMAN_WEBUI,
   mcpClient,
@@ -22,6 +21,7 @@ import {
   registerWork,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -188,7 +188,7 @@ it("OpenAI の unauthorized は OpenAI だけの確認を立て、HTTP 回答時
     })).status,
   ).toBe(200);
   const client = await mcpClient(t.mcpBaseUrl, claude.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((task) => task.id)).toEqual([claude.id, codex.id]);

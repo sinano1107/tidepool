@@ -10,7 +10,7 @@ import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, FULL_HANDOFF, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, sessionId, WORKER_SPAWNED } from "./harness.js";
+import { checkoutTaskBranch, commitWork, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, sessionId, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 作業台の試験の場(spec #3273 group A): merge back が conflict する子と、その workspace の Quarantine への回答。
@@ -50,7 +50,7 @@ export async function completedChild(b: Board, { child, file = "work.txt", body 
   commitWork(place.path, file, body);
   work?.(place.path, task);
   recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, FULL_HANDOFF, "worker", clock.now(), "worker");
+  completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
   if (release) {
     release(place, getTask(db, task.id)!);
   } else {

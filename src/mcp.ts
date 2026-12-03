@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import type { Clock } from "./clock.js";
+import { treeContextInputSchema } from "./completion-input-schema.js";
 import type { Db } from "./db.js";
 import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -81,11 +82,9 @@ import {
   continueDecomposition,
   declarePremiseBreach,
   decomposeTask,
-  describeHandoffFields,
   escalateTask,
   evidenceHistoryRows,
   getTask,
-  HANDOFF_FIELDS,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
   inInterviewRoomTree,
@@ -379,7 +378,7 @@ export async function runVerb<R>(
 }
 
 /** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは `completeTask` を人間経路
- *  (/api・管理MCP)と共有しているからで、拒否は handoff invariant と同じ domain error
+ *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
  *  —— 拒否ではセッション・slot・ツリーのどれも動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
 function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
@@ -947,28 +946,25 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   );
 
   if (!withheld.includes("complete_task")) {
+    const work = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.type === "work";
     server.registerTool(
       "complete_task",
       {
         description:
-          "Complete the current task. Work tasks require the full handoff doc (" +
-          describeHandoffFields() +
-          ") and a committed work tree — commit your changes before calling this. " +
-          "Every other type requires outcome: the findings or judgment you reached. " +
-          "resume_context is what the next session needs to pick the work back up — " +
-          "do not describe landing state (push / PR / merge): the board lands the " +
-          "branch after you complete, and you cannot observe that. " +
+          "Complete the current task. Write the result against the completion criteria, or your findings or judgment, in completion_report. " +
+          (work
+            ? "Work tasks also require tree_context with verification and a committed work tree. Commit your changes before calling this. " +
+              "Include only context that cannot be reconstructed from git, the decision log or the completion criteria. "
+            : "") +
+          "Do not describe landing state (push / PR / merge) in these records. The board lands the branch after you complete. " +
           BOARD_WRITE_LANGUAGE_RULE,
-        // the schema stays permissive: a missing field is enforced inside the verb
-        // (a domain error), but an unknown key is rejected by the schema itself
-        // (a protocol error)
+        // ADR 0453 決定2: 足りない値は完了の検査で名指しする。
         inputSchema: {
-          handoff: z
-            .partialRecord(z.enum(HANDOFF_FIELDS), z.string())
-            .optional(),
+          completion_report: z.string().optional(),
+          ...(work && { tree_context: treeContextInputSchema }),
         },
       },
-      async ({ handoff }) => {
+      async (input) => {
         // 門の判定を記録へ渡す(pose_probe の head と同じ形)
         let gated: GatedCompletion | undefined;
         // 着地(PR 昇格)は後始末の中、**merge-back の後**に走る(ADR 0109 決定1):
@@ -981,11 +977,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           (task) => (actorId, now) => {
             const { workspace, instructions } = gated ?? {};
             if (workspace && instructions && instructions.untrusted.length > 0) {
-              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(handoff・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
-              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", assertCompletable(deps.db, task, handoff), now);
+              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
+              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", assertCompletable(deps.db, task, input), now);
               return { id: task.id, status: "done" };
             }
-            const done = completeTask(deps.db, task, handoff, actorId, now, "worker");
+            const done = completeTask(deps.db, task, input, actorId, now, "worker");
             // ADR 0448 決定3: 保守役の門が通した entry は、書き換えられない限り祖先の門も通す —— 完了と同じ transaction で記録する
             if (workspace && instructions?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
             return { id: done.id, status: done.status };
@@ -1183,8 +1179,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "with an optional one-line reason; the board records one decision line per item. Listing an item already judged is harmless: " +
           "it is accepted and records nothing. " +
           "A missing item is refused as unjudged, and an entry or branch not on the injected list — even one you wrote in this session — " +
-          "is refused; each is named by id, or by path and scope, and nothing is recorded. The handoff takes the same " +
-          `fields as complete_task (${describeHandoffFields()}); none is required. ` +
+          "is refused; each is named by id, or by path and scope, and nothing is recorded. You may also write an overall completion_report. " +
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: {
           judgments: z.array(
@@ -1193,7 +1188,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
               z.strictObject({ branch: z.string(), scope: z.string().nullable(), reason: z.string().optional() }),
             ]),
           ),
-          handoff: z.partialRecord(z.enum(HANDOFF_FIELDS), z.string()).optional(),
+          completion_report: z.string().optional(),
         },
       },
       completing("complete_memory_review", completeMemoryReview, (task) => injectedMaterialOrReclaim(deps, task, "memory", "complete_memory_review"), "complete_memory_review"),
@@ -1215,7 +1210,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "has changed it since this session started. Every other item goes in judgments, which means no_change, with an optional one-line " +
           "reason; the board records one decision line per item. Listing an item already judged is harmless: it is accepted and records " +
           "nothing. A missing item is refused as unjudged, and an object not on the injected list is refused; each is named, and nothing is " +
-          `recorded. The handoff takes the same fields as complete_task (${describeHandoffFields()}); none is required. ` +
+          "recorded. You may also write an overall completion_report. " +
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: {
           judgments: z.array(
@@ -1226,7 +1221,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
               z.strictObject({ learner: z.literal(true), reason: z.string().optional() }),
             ]),
           ),
-          handoff: z.partialRecord(z.enum(HANDOFF_FIELDS), z.string()).optional(),
+          completion_report: z.string().optional(),
         },
       },
       completing(
@@ -1265,11 +1260,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             : ", and the repair tasks you filed with decompose (every repair task is listed on every finding; call this once each has settled). ") +
           "Only a finding " +
           "without an act needs no_act: true, and without it the call is refused; on a finding with an act it is harmless and records " +
-          `nothing. The handoff takes the same fields as complete_task (${describeHandoffFields()}); none is required. ` +
+          "nothing. You may also write an overall completion_report. " +
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: {
           findings: z.array(z.strictObject({ material: z.array(z.number().int()), root_cause: requiredTextSchema, no_act: z.literal(true).optional() })),
-          handoff: z.partialRecord(z.enum(HANDOFF_FIELDS), z.string()).optional(),
+          completion_report: z.string().optional(),
         },
       },
       completing("complete_rca", completeRca),
@@ -1284,17 +1279,16 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
           "posed with its probe, as written — not against the best answer you saw, and not against each other — from its " +
           "handoff alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
-          "handoff.outcome, naming for each answer what decided its score: the deliverable and its evidence, not the " +
+          "completion_report, naming for each answer what decided its score: the deliverable and its evidence, not the " +
           "confidence of the prose. scores lists every done child exactly once: child_id is the id the child carries in " +
           "get_current_task's history, and verdict is accepted when the deliverable meets the rubric, rejected when it does " +
           "not. A child still unsettled, a missing, repeated, unknown or not-done child, or a missing verdict is refused " +
           "and nothing is recorded. Do not bend the rubric after reading the answers: if they show the probe or rubric " +
-          "itself was broken, report it with report_broken_probe instead of scoring them. The handoff " +
-          `takes the same fields as complete_task (${describeHandoffFields()}); only outcome is required. ` +
+          "itself was broken, report it with report_broken_probe instead of scoring them. " +
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: {
           scores: z.array(z.object({ child_id: requiredTextSchema, verdict: z.enum(INTERVIEW_VERDICTS) })),
-          handoff: z.partialRecord(z.enum(HANDOFF_FIELDS), z.string()).optional(),
+          completion_report: z.string().optional(),
         },
       },
       completing("complete_interview", completeInterview),

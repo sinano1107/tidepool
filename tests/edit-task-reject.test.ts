@@ -70,14 +70,8 @@ it("決着済み(done)のタスクの編集は 400 で拒否される", async ()
   await mcp.callTool({
     name: "complete_task",
     arguments: {
-      handoff: {
-        outcome: "done",
-        deliverables: "n/a",
-        decision_refs: "n/a",
-        dead_ends: "n/a",
-        resume_context: "n/a",
-        known_issues: "n/a",
-      },
+      completion_report: "done",
+      tree_context: { verification: "checked the result" },
     },
   });
   await mcp.close();

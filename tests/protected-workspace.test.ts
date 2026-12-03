@@ -12,7 +12,6 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -24,6 +23,7 @@ import {
   registerWork,
   settleReview,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { answerLocalMerge, completeThroughTaskCheckout, convergeOn, openBoard, openLocalMergeQuestions } from "./landing-fixture.js";
 
@@ -44,7 +44,7 @@ it.each(["purely local", "open PR"])("a completed work and its review's registry
   const place = await prepareAtPickup(db, x, work);
   addTaskChange(place.path, work.id);
   recordTaskCheckoutTip(db, place, work.id);
-  const done = completeTask(db, getTask(db, work.id)!, FULL_HANDOFF, "deckhand", now, "worker");
+  const done = completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "deckhand", now, "worker");
   releaseWorkspace(db, place, done, now, true, undefined, undefined, true);
   const review = listChildren(db, done.id).find((task) => task.type === "review")!;
   const isProtectedWorkspace = (name: string) => name === "reg";
@@ -108,7 +108,7 @@ it("completing a task in a protected workspace under the external merge dial sti
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -135,7 +135,7 @@ it("completing a low-risk task in a protected workspace under auto_if_ci_green a
   addTaskChange(checkoutOf(t.db, task.id), task.id);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 

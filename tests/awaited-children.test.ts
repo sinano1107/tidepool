@@ -11,14 +11,7 @@ import {
 } from "../src/tasks.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
-const HANDOFF = {
-  outcome: "done",
-  deliverables: "n/a",
-  decision_refs: "n/a",
-  dead_ends: "n/a",
-  resume_context: "n/a",
-  known_issues: "n/a",
-} as const;
+const COMPLETION = { completion_report: "done", tree_context: { verification: "checked the result" } };
 
 it("an unsettled decomposition child blocks the parent and prevents completion(issue #181)", () => {
   const db = openDb(":memory:");
@@ -43,7 +36,7 @@ it("an unsettled decomposition child blocks the parent and prevents completion(i
   );
 
   expect(presentTask(db, parent).status).toBe("blocked");
-  expect(() => completeTask(db, parent, HANDOFF, "worker", new Date(2), "worker")).toThrow(
+  expect(() => completeTask(db, parent, COMPLETION, "worker", new Date(2), "worker")).toThrow(
     "a task with unfinished children cannot complete",
   );
   db.close();
@@ -71,7 +64,7 @@ it("a completion review attached to a done child does not block its parent(issue
     new Date(1),
     ...HUMAN_WEBUI,
   );
-  completeTask(db, child, HANDOFF, "worker", new Date(2), "worker");
+  completeTask(db, child, COMPLETION, "worker", new Date(2), "worker");
 
   const board = listBoard(db);
   expect(board.find((task) => task.id === grandparent.id)?.status).toBe("todo");
@@ -186,7 +179,7 @@ it.each(["memory_repair", "routing_repair"] as const)("%s は付帯子 —— �
   expect(presentTask(db, parent).status).toBe("todo");
   expect(countUnsettledAttachedChildren(db, parent.id)).toBe(1);
 
-  expect(completeTask(db, memoryRepair, { outcome: "no findings" }, "tako", new Date(2), "worker").status).toBe("done");
+  expect(completeTask(db, memoryRepair, { completion_report: "no findings" }, "tako", new Date(2), "worker").status).toBe("done");
   expect(countUnsettledAttachedChildren(db, parent.id)).toBe(0);
   db.close();
 });

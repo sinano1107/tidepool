@@ -49,12 +49,7 @@ describe("listBoard は進捗俯瞰に必要な形を一望できる(issue #16)"
       db,
       doneChild,
       {
-        outcome: "done",
-        deliverables: "n/a",
-        decision_refs: "n/a",
-        dead_ends: "n/a",
-        resume_context: "n/a",
-        known_issues: "n/a",
+        completion_report: "done",
       },
       "reef-crab",
       new Date(3),

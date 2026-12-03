@@ -4,7 +4,6 @@ import { quarantineWorkspace } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   holdChildren,
@@ -14,6 +13,7 @@ import {
   queueChild,
   queueWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -258,7 +258,7 @@ it("a non-todo task can be moved — board order is global — without firing a 
   const client = await mcpClient(t.mcpBaseUrl, a.id);
   const done: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(done.isError ?? false).toBe(false);
   await client.close();

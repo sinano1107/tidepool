@@ -5,12 +5,12 @@ import {
   api,
   bootTidepool,
   completeIntegrationReviews,
-  FULL_HANDOFF as fullHandoff,
   HOUR,
   HUMAN_WEBUI,
   mcpClient,
   queueWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 let t: Tidepool;
@@ -97,7 +97,7 @@ it("ペース線超過の間も実行中タスクには決して触れない(常
 
   // the in-progress task completes normally — the pace line never touches it
   const client = await mcpClient(t.mcpBaseUrl, first.id);
-  const done: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const done: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   expect(done.isError ?? false).toBe(false);
   await client.close();
   expect(t.worker.gracefulStops).toEqual([]);

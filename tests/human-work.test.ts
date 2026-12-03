@@ -8,7 +8,7 @@ import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from ".
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
 import type { GitHubAuth } from "../src/github-auth.js";
-import { completeThroughHumanDoor, decomposeThroughHumanDoor, startWorkThroughHumanDoor, submitAnswer, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
+import { completeThroughHumanDoor, decomposeThroughHumanDoor, type HumanCompletionInput, startWorkThroughHumanDoor, submitAnswer, takeInWorkThroughHumanDoor } from "../src/human-verbs.js";
 import { createLanding, landingBlock } from "../src/landing.js";
 import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.js";
 import { startScheduler } from "../src/scheduler.js";
@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, decomposeTaskViaWorker, FULL_HANDOFF, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, seedZeroPaddedTree, sessionId, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer } from "./workbench-fixture.js";
@@ -59,8 +59,8 @@ async function startWork(b: Board, task: Task) {
   return startWorkThroughHumanDoor(deps(b), task.id, () => b.clock.now(), "webui");
 }
 
-async function complete(b: Board, task: Task, handoff: Partial<typeof FULL_HANDOFF> | undefined = FULL_HANDOFF, review?: CompletionReviewRequest) {
-  return completeThroughHumanDoor(deps(b), task.id, { handoff, ...review }, () => b.clock.now(), "webui");
+async function complete(b: Board, task: Task, input: HumanCompletionInput = WORK_COMPLETION, review?: CompletionReviewRequest) {
+  return completeThroughHumanDoor(deps(b), task.id, { ...input, ...review }, () => b.clock.now(), "webui");
 }
 
 async function takeIn(b: Board, task: Task) {
@@ -104,7 +104,7 @@ async function finishAgentChild(b: Board, { task, place }: Awaited<ReturnType<ty
   const { db, clock } = b;
   commitWork(place.path, file, body);
   recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, FULL_HANDOFF, "worker", clock.now(), "worker");
+  completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
   markTeardown(db, task.id, clock.now());
   await runMarkedTeardown(b, task.id);
   return getTask(db, task.id)!;
@@ -159,7 +159,7 @@ it("invalid reviewer designations leave a human workbench's commits and completi
     [{ review_by: ["deckhand", " deckhand "] }, /names the same reviewer twice/],
     [{ review_tier: "retired" }, /unknown review_tier "retired"/],
   ] satisfies [CompletionReviewRequest, RegExp][]) {
-    expect(await complete(b, root, FULL_HANDOFF, input)).toMatchObject({
+    expect(await complete(b, root, WORK_COMPLETION, input)).toMatchObject({
       ok: false, failure: { error: expect.stringMatching(error) },
     });
     expect(getTask(b.db, root.id)).toEqual(taskBefore);
@@ -178,11 +178,11 @@ it("an invalid reviewer is refused before dirty named-place preparation can rais
   writeFileSync(join(b.ws.path, "dirty.txt"), "outside the board\n");
   const before = untouched(b, root);
 
-  expect(await complete(b, root, FULL_HANDOFF, { review_by: ["unknown"] })).toEqual(refused("unknown agent: unknown"));
+  expect(await complete(b, root, WORK_COMPLETION, { review_by: ["unknown"] })).toEqual(refused("unknown agent: unknown"));
   expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
   expect(untouched(b, root)).toEqual(before);
 
-  const valid = await complete(b, root, FULL_HANDOFF, { review_by: ["auditor"] });
+  const valid = await complete(b, root, WORK_COMPLETION, { review_by: ["auditor"] });
   const question = quarantineQuestion(b.db, "workspace", b.ws.name);
   expect(question).toBeDefined();
   expect(valid).toEqual(refused(`cannot complete: workspace ${b.ws.name} is quarantined — answer question ${question!.id} first.`));
@@ -212,11 +212,11 @@ it("the human completion door uses individual review choices and risk without st
   const risky = work(b, "risky work", { assignee: HUMAN_ACTOR_ID, parent_id: root.id, risk_flag: true });
   for (const task of [individual, risky]) expect((await startWork(b, task)).ok).toBe(true);
 
-  expect(await complete(b, individual, FULL_HANDOFF, { review_by: ["deckhand"] })).toMatchObject({
+  expect(await complete(b, individual, WORK_COMPLETION, { review_by: ["deckhand"] })).toMatchObject({
     ok: false, failure: { error: expect.stringContaining("set review_flag") },
   });
-  expect((await complete(b, individual, FULL_HANDOFF, { review_flag: true, review_by: [" deckhand ", "auditor"], review_tier: "standard" })).ok).toBe(true);
-  expect((await complete(b, risky, FULL_HANDOFF, { review_by: ["auditor"], review_tier: "standard" })).ok).toBe(true);
+  expect((await complete(b, individual, WORK_COMPLETION, { review_flag: true, review_by: [" deckhand ", "auditor"], review_tier: "standard" })).ok).toBe(true);
+  expect((await complete(b, risky, WORK_COMPLETION, { review_by: ["auditor"], review_tier: "standard" })).ok).toBe(true);
 
   expect(listChildren(b.db, individual.id)).toMatchObject([
     { type: "review", assignee: "deckhand", review_tier: "standard" },
@@ -527,7 +527,7 @@ const untouched = (b: Board, h: Task) => [git(b.ws.path, "rev-parse", `task/${h.
 
 const takenIn = (db: Db) => listEventsOfKinds(db, ["workbench_taken_in"]).map((e) => e.payload);
 
-it("タスクブランチを持つ H の完了は作業台の tip を包む commit で task/<H> に取り込み、done にし、作業台を消す —— handoff の6欄が要る(pin C7・C11)", async () => {
+it("タスクブランチを持つ H の完了は作業台の tip を包む commit で task/<H> に取り込み、done にし、作業台を消す —— 完了報告と検証が要る(pin C7・C11)", async () => {
   const b = await board("complete-intake");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);
@@ -535,7 +535,7 @@ it("タスクブランチを持つ H の完了は作業台の tip を包む comm
   const main = git(b.ws.path, "rev-parse", "main");
   const before = untouched(b, h);
 
-  expect(await complete(b, h, {})).toEqual(refused("a work task cannot complete without a full handoff doc; missing: outcome, deliverables, decision_refs, dead_ends, resume_context, known_issues"));
+  expect(await complete(b, h, {})).toEqual(refused("completion requires: completion_report, verification"));
   expect(untouched(b, h)).toEqual(before);
   expect(existsSync(path)).toBe(true);
 
@@ -653,7 +653,7 @@ it("拒まれた完了は task に何も書かない: 子孫の後始末が済�
   const path = await startedWithCommit(b, h);
   const child = pickupTask(b.db, work(b, "child", { parent_id: h.id }), "deckhand", b.clock.now())!;
   await prepareAtPickup(b.db, b.ws, child, { now: b.clock.now(), workspacesBaseDir: b.base });
-  completeTask(b.db, child, FULL_HANDOFF, "worker", b.clock.now(), "worker");
+  completeTask(b.db, child, WORK_COMPLETION, "worker", b.clock.now(), "worker");
   markTeardown(b.db, child.id, b.clock.now());
   const before = untouched(b, h);
 
@@ -710,7 +710,7 @@ it("H が開いたまま拾われた帰り先の持ち主 P の session の間�
 
   recordTaskCheckoutTip(b.db, place, p.id);
   const gateTip = git(b.ws.path, "rev-parse", `task/${p.id}`);
-  completeTask(b.db, task, FULL_HANDOFF, "worker", b.clock.now(), "worker");
+  completeTask(b.db, task, WORK_COMPLETION, "worker", b.clock.now(), "worker");
   markTeardown(b.db, p.id, b.clock.now());
   expect(await complete(b, h)).toEqual(refused(ownerOwesRelease(p, "complete")));
   await runMarkedTeardown(b, p.id);
@@ -803,7 +803,7 @@ it("書き始めるが帰り先を git で読めなければ、固定の失敗�
   const { task, place } = await picked(b, p);
   commitWork(place.path, "plan.txt", "plan\n");
   recordTaskCheckoutTip(b.db, place, p.id);
-  completeTask(b.db, task, FULL_HANDOFF, "worker", b.clock.now(), "worker");
+  completeTask(b.db, task, WORK_COMPLETION, "worker", b.clock.now(), "worker");
   markTeardown(b.db, p.id, b.clock.now());
   await runMarkedTeardown(b, p.id);
 
@@ -841,7 +841,7 @@ it("最後の await の後に動いた ref も見る —— 準備の fetch を�
   await startedWithCommit(b, h);
 
   const result = await duringPreparation(
-    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, h.id, { handoff: FULL_HANDOFF }, () => b.clock.now(), "webui"),
+    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, h.id, WORK_COMPLETION, () => b.clock.now(), "webui"),
     () => {
       git(b.ws.path, "update-ref", `refs/heads/task/${h.id}`, git(b.ws.path, "commit-tree", "-p", `task/${h.id}`, "-m", "moved", `task/${h.id}^{tree}`));
     },
@@ -899,7 +899,7 @@ it("タスクブランチを持つ H の完了が準備を待った後に残す 
   await startedWithCommit(b, h);
 
   await duringPreparation(
-    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, h.id, { handoff: FULL_HANDOFF }, () => b.clock.now(), "webui"),
+    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, h.id, WORK_COMPLETION, () => b.clock.now(), "webui"),
     () => b.clock.advance(60_000),
   );
 
@@ -915,7 +915,7 @@ it("completion rechecks the review tier after waiting for workspace preparation"
   applyExecutionSettingsChange(b.db, { setting: "insert_tier", name: "temporary", description: "a temporary tier", position: 0 }, "webui", b.clock.now());
 
   const result = await duringPreparation(
-    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, root.id, { handoff: FULL_HANDOFF, review_tier: "temporary" }, () => b.clock.now(), "webui"),
+    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, root.id, { ...WORK_COMPLETION, review_tier: "temporary" }, () => b.clock.now(), "webui"),
     () => {
       applyExecutionSettingsChange(b.db, { setting: "delete_tier", name: "temporary" }, "webui", b.clock.now());
     },
@@ -940,7 +940,7 @@ it("準備の fetch を待つ間に cancel された H には、start_work も�
     },
   );
   const completeResult = await duringPreparation(
-    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, started.id, { handoff: FULL_HANDOFF }, () => b.clock.now(), "webui"),
+    (githubAuth) => completeThroughHumanDoor({ ...deps(b), githubAuth }, started.id, WORK_COMPLETION, () => b.clock.now(), "webui"),
     () => {
       cancelTaskDirectly(b.db, getTask(b.db, started.id)!, null, b.clock.now(), {}, "webui");
     },
@@ -961,7 +961,7 @@ it("done の後に作業台の tip が読んだものから動いていれば、
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, FULL_HANDOFF, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
     commitWork(path, "late.txt", "arrived after the read\n");
   });
 
@@ -980,7 +980,7 @@ it("done の後に作業台を消せなければ、完了は通って task は d
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, FULL_HANDOFF, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
   });
 
   expect(getTask(b.db, h.id)!.status).toBe("done");
@@ -997,7 +997,7 @@ it("done の後に作業台のディレクトリが消えていても、完了�
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, FULL_HANDOFF, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
     rmSync(path, { recursive: true, force: true });
   });
 
@@ -1012,7 +1012,7 @@ it("done の後に作業台の .git だけが消えていれば、完了は投�
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, FULL_HANDOFF, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
     rmSync(join(path, ".git"), { recursive: true, force: true });
   });
 
@@ -1333,7 +1333,7 @@ it("done の後に落ちた H の merge back は積み残しになり、workspac
 
   // 書く区間の検査の後、H の merge back の直前に帰り先の ref を一度だけ塞ぐ(盤面の外の故障)—— done は書かれた後
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, FULL_HANDOFF, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
     if (first) writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${root.id}.lock`), "");
     first = false;
   });
@@ -1370,7 +1370,7 @@ it("親が別の workspace に固定された H は根として完了する —�
   expect(!result.ok && result.failure.error).toMatch(new RegExp(`^task/${h.id} does not merge cleanly into 'main'\\. In the workbench at ${path}, on task/${h.id}, run \`git merge board/main\``));
 });
 
-it("子が走った後に assignee を human に替えた根は、タスクブランチを持つので完了に handoff の6欄が要り、取り込まずに閉じて子の成果は task/<根> に残り、registry の盤面でも purely-local の local merge question で着地する(#3418 のレビューの形 1a、pin C8・C16)", async () => {
+it("子が走った後に assignee を human に替えた根は、タスクブランチを持つので完了に 完了報告と検証が要り、取り込まずに閉じて子の成果は task/<根> に残り、registry の盤面でも purely-local の local merge question で着地する(#3418 のレビューの形 1a、pin C8・C16)", async () => {
   const b = await board("root-switched-to-human");
   const root = work(b, "plan");
   await completedAgentChild(b, root, "child.txt", "child\n");
@@ -1664,7 +1664,7 @@ it("拒まれた take_in_work は task に何も書かない: tip が task/<H> �
   git(path, "checkout", "--", "mine.txt");
   const tearing = pickupTask(b.db, work(b, "child", { parent_id: h.id }), "deckhand", b.clock.now())!;
   await prepareAtPickup(b.db, b.ws, tearing, { now: b.clock.now(), workspacesBaseDir: b.base });
-  completeTask(b.db, tearing, FULL_HANDOFF, "worker", b.clock.now(), "worker");
+  completeTask(b.db, tearing, WORK_COMPLETION, "worker", b.clock.now(), "worker");
   markTeardown(b.db, tearing.id, b.clock.now());
   expect((await takeIn(b, h)).ok).toBe(true);
   expect([git(b.ws.path, "show", `task/${h.id}:mine.txt`), git(b.ws.path, "show", `task/${h.id}:child.txt`)]).toEqual(["mine", "child"]);

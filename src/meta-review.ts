@@ -7,7 +7,7 @@ import { type ListAgents, readExecutionSettings, settleStaleProposals } from "./
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { unsettledSql } from "./task-status.js";
-import { finishTask, getTask, type HandoffDoc, isRepairType, lineageSubjectOf, lineageSubjectSql, metaReviewSubjectOf, registerTask, type Task, workSideTypeSql } from "./tasks.js";
+import { finishTask, getTask, isRepairType, lineageSubjectOf, lineageSubjectSql, metaReviewSubjectOf, registerTask, type Task, workSideTypeSql } from "./tasks.js";
 
 /** worker の memory verb。主題 memory の meta-review の接続では `MEMORY_META_REVIEW_VERBS` に置き換わる
  *  (ADR 0122 決定2)。MCP の登録と Codex の `enabled_tools` が同じ差を写す。 */
@@ -313,7 +313,7 @@ export function injectedMaterial<S extends MetaReviewSubject>(db: Db, reviewId: 
 export function completeMetaReview<I, J = I>(
   db: Db,
   review: Task,
-  { judgments, handoff }: { judgments: ReadonlyArray<J & { reason?: string }>; handoff?: Partial<HandoffDoc> },
+  { judgments, completion_report }: { judgments: ReadonlyArray<J & { reason?: string }>; completion_report?: string },
   items: { injected: readonly I[]; open: readonly I[] },
   judging: { key: (item: I | J) => string; label: (item: I) => string; object: (item: I) => object } & ({ kind: "memory"; value: "left_as_is" } | { kind: "routing"; value: "no_change" }),
   actorId: string,
@@ -341,7 +341,7 @@ export function completeMetaReview<I, J = I>(
         at: now,
       });
     }
-    return finishTask(db, review, handoff, actorId, now, origin);
+    return finishTask(db, review, { completion_report: completion_report?.trim() || null, tree_context: null }, actorId, now, origin);
   })();
 }
 

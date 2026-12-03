@@ -11,7 +11,7 @@ import { completeIntegrationReview, completeTask, getTask, listChildren, registe
 import { reportProviderUsage } from "../src/throttle.js";
 import { tierIdOf } from "../src/tier.js";
 import { BOARD_CALL_USAGE, FakeAllocationClient, noRetrospectiveCalls } from "./fakes.js";
-import { api, bootTidepool, FULL_HANDOFF, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, WORKER_SPAWNED as spawned, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -137,7 +137,7 @@ function recordedAllocation(t: Tidepool, session: typeof spawned, requestedTier?
   markPickedUp(t.db, work.id, at, "reef-crab");
   const review = registerTask(t.db, { type: "review", title: "review", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
   const spawnedId = appendEvent(t.db, { taskId: work.id, actorId: "reef-crab", origin: "board", at, payload: session });
-  const completedId = appendEvent(t.db, { taskId: review.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "task_completed", handoff_present: false, result: "accepted" } });
+  const completedId = appendEvent(t.db, { taskId: review.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "task_completed", handoff_present: false, result: "accepted", completion_report: "accepted", tree_context_present: false } });
   return { reviewed_task_id: work.id, review_task_id: review.id, spawned_event_id: spawnedId, completed_event_id: completedId };
 }
 
@@ -173,7 +173,7 @@ it("verdict と findings は統合レビューの判断の行から読み、後�
   const at = new Date("2026-10-19T00:00:00.000Z");
   const work = registerTask(db, { type: "work", title: "subject", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   appendEvent(db, { taskId: work.id, actorId: "reef-crab", origin: "board", at, payload: spawned });
-  completeTask(db, getTask(db, work.id)!, FULL_HANDOFF, "reef-crab", at, "worker");
+  completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "reef-crab", at, "worker");
   const review = listChildren(db, work.id).find((child) => child.type === "review")!;
   completeIntegrationReview(db, review, { findings: "the deliverable holds up", nothing_to_repair: true }, "fugu", at, "worker");
   appendEvent(db, { taskId: review.id, actorId: "fugu", origin: "worker", at, payload: { kind: "decision_logged", line: "a later plain decision" } });
@@ -189,7 +189,7 @@ async function reviewAllocationOnBoard(allocationClient: FakeAllocationClient) {
   const at = new Date("2026-10-19T00:00:00.000Z");
   const work = registerTask(db, { type: "work", title: "subject", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   appendEvent(db, { taskId: work.id, actorId: "reef-crab", origin: "board", at, payload: spawned });
-  completeTask(db, getTask(db, work.id)!, FULL_HANDOFF, "reef-crab", at, "worker");
+  completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "reef-crab", at, "worker");
   const review = listChildren(db, work.id).find((child) => child.type === "review")!;
   completeIntegrationReview(db, review, { findings: "the deliverable holds up", nothing_to_repair: true }, "fugu", at, "worker");
   refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, allocationClient }, () => at);
@@ -241,7 +241,7 @@ async function reviewedWork(t: Tidepool, options: { session: boolean } = { sessi
       })
     : null;
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   if (spawnedId !== null) {
     appendEvent(t.db, {

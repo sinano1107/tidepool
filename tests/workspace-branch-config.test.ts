@@ -5,7 +5,6 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -13,6 +12,7 @@ import {
   mcpClient,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -42,7 +42,7 @@ describe("issue #27: workspace ごとの保護ブランチ設定", () => {
     const client = await mcpClient(t.mcpBaseUrl, task.id);
     const res: any = await client.callTool({
       name: "complete_task",
-      arguments: { handoff: fullHandoff },
+      arguments: WORK_COMPLETION,
     });
     expect(res.isError ?? false).toBe(false);
     await client.close();

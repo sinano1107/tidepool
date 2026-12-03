@@ -7,7 +7,6 @@ import {
   commitWork,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -15,6 +14,7 @@ import {
   mcpClient,
   queueWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -43,7 +43,7 @@ describe("issue #26: 実行側の複数 workspace 対応", () => {
     expectRunsFrom(sandbox, inSandbox.id);
 
     const c1 = await mcpClient(t.mcpBaseUrl, inSandbox.id);
-    await c1.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+    await c1.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
     await c1.close();
     await completeIntegrationReviews(t, inSandbox.id);
     // prod のタスクは統合点レビューの後に置く —— 先に置くと、完了の後始末の poll(ADR 0119 決定3)が
@@ -61,7 +61,7 @@ describe("issue #26: 実行側の複数 workspace 対応", () => {
     // the board did not write (ADR 0351). 旧: prod の .git を消した —— 完了の門が tip を引けず完了を拒むようになった(ADR 0356 決定3)
     commitWork(prod.path, "junk.txt", "out of band\n");
     const c2 = await mcpClient(t.mcpBaseUrl, inProd.id);
-    await c2.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+    await c2.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
     await c2.close();
 
     const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;

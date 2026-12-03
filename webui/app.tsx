@@ -967,23 +967,16 @@ function StopTaskDialog({ task, onStopped, onClose, say }: {
   </div>;
 }
 
-// The six handoff fields (src/tasks.ts's HANDOFF_FIELDS) under the labels this
-// screen shows them by — the field names are the server's, the wording is not.
-const HANDOFF_FIELDS = [
-  ['outcome', 'outcome vs criteria'],
-  ['deliverables', 'deliverable location'],
-  ['decision_refs', 'key decision refs'],
-  ['dead_ends', 'dead ends'],
-  ['resume_context', 'context to resume'],
-  ['known_issues', 'known issues (no task)'],
+const HUMAN_COMPLETION_FIELDS = [
+  { name: 'completion_report', title: 'Completion report', required: true },
+  ...TidepoolRules.TREE_CONTEXT_FIELDS,
 ] as const;
 
 type HumanCompletionTask = Pick<WireContract['GET /api/tasks/:id'],
   'id' | 'title' | 'type' | 'assignee' | 'parent_id' | 'risk_flag' | 'interview_root_id' | 'has_task_branch' | 'workbench'>
   & { blocking: string | null };
 
-// 手入力か任意の下書きから引き継ぎを書く(#301)。ADR 0374 決定1・10: タスクブランチを持つ人間担当の work は6欄が必須で、
-// 作業台があれば完了がそれを消す(text C4)。タスクブランチの無い人間担当の task は引き継ぎが任意。
+// ADR 0453 決定2・3: タスクブランチを持つ人間担当の work は完了報告と検証が要る。
 function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
   task: HumanCompletionTask;
   onCompleted: () => Promise<void> | void;
@@ -1016,8 +1009,17 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setDrafting(true);
     try {
       const d = await api('POST /api/tasks/:id/complete/draft', { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
-      setFields(Object.fromEntries(HANDOFF_FIELDS.map(([f]) => [f, d[f] ?? ''])));
-      setMissing(d.missing);
+      // The draft endpoint still returns the handoff form. Verification is entered by the assignee.
+      const drafted = {
+        completion_report: d.outcome,
+        dead_ends: d.dead_ends,
+        assumptions: d.resume_context,
+        implicit_decisions: d.decision_refs,
+        known_issues: [d.known_issues, d.deliverables && `Deliverable locations: ${d.deliverables}`].filter(Boolean).join('\n\n'),
+      };
+      const entries = Object.entries(drafted);
+      setFields((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry): entry is [string, string] => Boolean(entry[1]))) }));
+      setMissing(entries.filter(([, value]) => !value).map(([name]) => name));
     } catch (err) {
       say('info', 'no draft — fill it in yourself', String((err as Error).message || err));
     }
@@ -1027,11 +1029,12 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setBusy(true);
     setRefusal(null);
     try {
-      const handoff = Object.fromEntries(
-        HANDOFF_FIELDS.map(([f]) => [f, (fields[f] ?? '').trim()]).filter(([, v]) => v),
-      );
+      const completion_report = fields.completion_report?.trim();
+      const tree_context = Object.fromEntries(TidepoolRules.TREE_CONTEXT_FIELDS
+        .map(({ name }) => [name, fields[name]?.trim()]).filter(([, value]) => value));
       const body = {
-        handoff,
+        ...(completion_report && { completion_report }),
+        ...(Object.keys(tree_context).length > 0 && { tree_context }),
         ...(review.flag && reviewFlag && { review_flag: true }),
         ...(review.designation && reviewBy.length > 0 && { review_by: reviewBy }),
         ...(review.designation && reviewTier && { review_tier: reviewTier }),
@@ -1048,14 +1051,13 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setBusy(false);
   };
   return (
-    // 6欄 + ダンプ欄はビューポートより高くなる。DS の Dialog は高さを縛らないので
-    // この面自身が巻き取る — kit のモック(TpHandoffSheet)が持つ設計そのもの
+    // DS の Dialog は高さを縛らないので、この面自身が巻き取る。
     <div style={{ padding: '20px 16px', maxHeight: '70vh', overflowY: 'auto' }}>
       <h1 style={{ fontSize: 'var(--text-xl)', margin: '0 0 2px' }}>Complete task</h1>
       <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
         {task.has_task_branch
-          ? <>"{task.title}" has a task branch — every handoff field is required</>
-          : <>"{task.title}" blocks {task.blocking} — the handoff is what that parent reads when it resumes</>}
+          ? <>"{task.title}" has a task branch — the completion report and verification are required</>
+          : <>"{task.title}" blocks {task.blocking} — these records are available to the parent when it resumes</>}
       </p>
       {task.workbench && (
         <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', margin: '0 0 16px' }}>
@@ -1064,21 +1066,21 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
       )}
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14, marginBottom: 14 }}>
         <Input label="How did it go?" multiline rows={3} value={dump} onChange={(e) => setDump(e.target.value)}
-          placeholder="dump it — the LLM structures it into the six fields below" />
+          placeholder="Paste your notes to draft the completion fields" />
         <Button variant="secondary" size="lg" full disabled={!!TidepoolRules.whyBlank(dump) || drafting} onClick={draft}>
-          {drafting ? 'Drafting…' : 'Draft handoff'}
+          {drafting ? 'Drafting…' : 'Draft completion'}
         </Button>
       </Card>
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         {/* 警告は DS の hint(muted)でも error(coral)でもない — 埋まらなかった欄は
             強制されないので危険色は誇張になる。kit のモックと同じ sun-4 で言う */}
-        {HANDOFF_FIELDS.map(([field, label]) => (
+        {HUMAN_COMPLETION_FIELDS.map(({ name: field, title, required }) => (
           <div key={field}>
-            <Input label={label} multiline rows={2} value={fields[field] ?? ''}
+            <Input label={title} multiline rows={2} value={fields[field] ?? ''}
               onChange={(e) => setFields((f) => ({ ...f, [field]: e.target.value }))} />
-            {missing.includes(field) && (
+            {missing.includes(field) && !fields[field] && (
               <span style={{ display: 'block', marginTop: 5, fontSize: 'var(--text-xs)', color: 'var(--sun-4)' }}>
-                ⚠ the draft found nothing for this{task.has_task_branch ? '' : ' — optional'}
+                ⚠ the draft found nothing for this{task.has_task_branch && required ? '' : ' — optional'}
               </span>
             )}
           </div>
@@ -1089,7 +1091,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
           <Select label="Review tier" options={tierOptions(tiers, "(reviewer's tier, then board default)")} value={reviewTier} onChange={(e) => setReviewTier(e.target.value)} />
         </>}
         {refusal && <TpRefusal text={refusal} />}
-        <Button variant="primary" size="lg" full disabled={busy || (!!task.has_task_branch && HANDOFF_FIELDS.some(([f]) => TidepoolRules.whyBlank(fields[f] ?? '')))} onClick={submit}>Done</Button>
+        <Button variant="primary" size="lg" full disabled={busy || (!!task.has_task_branch && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? '')))} onClick={submit}>Done</Button>
         <Button variant="ghost" size="lg" full disabled={busy} onClick={onClose}>Not yet</Button>
       </Card>
     </div>

@@ -25,7 +25,6 @@ import {
   breakCheckoutStaging,
   commitWork,
   completionTreePaths,
-  FULL_HANDOFF,
   fixGitDates,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -35,9 +34,11 @@ import {
   pickedInterviewRoot,
   prepareAtPickup,
   quarantineQuestion,
+  REPORT_ONLY_COMPLETION,
   STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
+  WORK_COMPLETION,
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
@@ -95,7 +96,7 @@ async function completedChild(legacy?: "stale" | "recorded") {
   commitWork(place.path, "child.txt", "child work\n");
   const tip = git(place.path, "rev-parse", "HEAD");
   if (legacy !== "stale") gateFetch(db, place, task);
-  completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
   return { db, ws, task: getTask(db, task.id)!, place, tip, parentBranch };
 }
 
@@ -336,7 +337,7 @@ it("無関係の repo を指す gitfile を持つ untracked の dir を、完了
 it.each(["undecided", "completed review"] as const)("commit の無い入れ子の repo は %s の解放を落とさず、記録にも入らない(ADR 0365 決定3)", async (form) => {
   const { db, task, ws, place } = await pickedUpSession(form === "undecided" ? "work" : "review");
   try {
-    if (form === "completed review") completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    if (form === "completed review") completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     mkdirSync(join(place.path, "mod"));
     git(join(place.path, "mod"), "init", "--quiet");
     writeFileSync(join(place.path, "work.txt"), "work in progress\n");
@@ -392,7 +393,7 @@ it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape が�
   const db = openDb(":memory:");
   try {
     const { root, room, place } = await pickedInterviewRoot(db, "release-staging-failure", NOW);
-    const completed = finishTask(db, root, FULL_HANDOFF, "worker", NOW, "worker");
+    const completed = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
     breakCheckoutStaging(place.path, failure);
 
     releaseAfterCompletion(db, place, completed);
@@ -436,7 +437,7 @@ it("完了した Interview root の退避の基準にある nested tree が読�
     commitWork(place.path, "nested/recorded.txt", "already recorded\n");
     const recorded = gateFetch(db, place, root);
     git(place.path, "reset", "--hard", workerTip);
-    const completed = finishTask(db, root, FULL_HANDOFF, "worker", NOW, "worker");
+    const completed = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
     writeFileSync(join(place.path, "wip.txt"), "only worker copy\n");
     const tree = git(room.path, "rev-parse", `${recorded}:nested`);
     rmSync(join(room.path, ".git", "objects", tree.slice(0, 2), tree.slice(2)));
@@ -459,7 +460,7 @@ it("gitlink の祖先を symlink に置き換えた完了済み review の解放
     const source = await makeWorkspace("release-nested-ancestor-source");
     git(place.path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source.path, "a/mod");
     git(place.path, "commit", "-m", "add the library as a nested submodule");
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     rmSync(join(place.path, "a"), { recursive: true, force: true });
     const elsewhere = await tempDir("tidepool-release-nested-ancestor-");
     mkdirSync(join(elsewhere, "mod"));
@@ -492,7 +493,7 @@ it("完了の merge back は ignored の生成物と入れ子 repo を名前の�
   writeFileSync(join(place.path, "node_modules", "cache"), "shared ignore rule\n");
   gateFetch(db, place, task);
   expect(treeIsDirty(db, place, task)).toBe(false);
-  completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
 
   releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
@@ -676,7 +677,7 @@ it("review の完了でも退避する —— 完了の門を持たない解放�
 it.each(["repository", "task branch"])("review の完了後に %s が無ければ観測を記録して checkout を削除する(ADR 0359 決定5)", async (missing) => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const branch = `task/${task.id}`;
     const tip = git(ws.path, "rev-parse", branch);
     writeFileSync(join(place.path, "reviewer-leavings.txt"), "notes\n");
@@ -704,7 +705,7 @@ it.each(["repository", "task branch"])("review の完了後に %s が無けれ�
 it.each(["transfer", "staging"])("review の完了で %s が落ちれば、名前の場所を quarantine して checkout を残す", async (stage) => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     if (stage === "transfer") {
       commitWork(place.path, "reviewer-leavings.txt", "only worker copy\n");
       git(ws.path, "config", "fetch.unpackLimit", "1");
@@ -882,7 +883,7 @@ it("work の commit が名前の場所で欠けた blob を直に指し worker �
 it("完了済み review の pack に入る blob の名前に worker が別の object の中身を置けば、--strict の文が名前の場所の欠けと同じでも worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     commitWork(place.path, "only.txt", "only worker copy\n");
     const blob = git(place.path, "rev-parse", "HEAD:only.txt");
     const bytes = workerCopyDamages.renamed(place.path);
@@ -911,7 +912,7 @@ function commitLiteralRoot(checkout: string, entries: Buffer[]): void {
 it("完了済み review の新しい tree が blob の mode で worker の tree を指せば、名前の場所は全部読めるので worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const inner = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: place.path, input: "inner\n" }).toString().trim();
     const tree = execFileSync("git", ["mktree"], { cwd: place.path, input: `100644 blob ${inner}\ta.txt\n` }).toString().trim();
     commitLiteralRoot(place.path, [treeEntry("100644", "README.md", git(place.path, "rev-parse", "HEAD:README.md")), treeEntry("100644", "weird", tree)]);
@@ -930,7 +931,7 @@ it("完了済み review の新しい tree が blob の mode で worker の tree 
 it("完了済み review の worker が作った tree の mode を 0 で詰めていれば、新しい tree が名前の場所で欠けた blob も指していても worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const { blob } = newTreePointsAtDamagedNamedBlob(ws.path, place.path);
     commitLiteralRoot(place.path, [treeEntry("100644", "README.md", blob), treeEntry("100644", "copy.txt", blob), treeEntry("0100644", "padded.txt", blob)]);
 
@@ -994,7 +995,7 @@ it("同じ #3588 の形で、未決着の解放は task の失敗にし、名前
 it.each(["missing", "corrupt"] as const)("完了済み review の commit が名前の場所で %s の blob を直に指し worker が自前で持てば、解放は入れ直して commit を運び、名前の場所でその blob が読め、quarantine しない(ADR 0398 決定1 / ADR 0411 決定4)", async (damage) => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const { blob } = newTreePointsAtDamagedNamedBlob(ws.path, place.path, damage);
     const commit = git(place.path, "rev-parse", "HEAD");
 
@@ -1228,7 +1229,7 @@ it("名前の場所が shallow でも、完了した子の merge back は分か�
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, "child.txt", "child work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     // 帰り先が盤面の口を通って進む —— merge back は早送りでなく merge-tree
     const parentRef = `refs/heads/task/${parent.id}`;
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: ws.path, input: "parent\n" }).toString().trim();
@@ -1285,7 +1286,7 @@ it("完了の後に名前の場所の text=auto の file の blob が壊れて�
   try {
     commitWork(place.path, "w.txt", "work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     corruptLoose(ws, "HEAD:a.txt");
     crlfEdit(place);
 
@@ -1303,7 +1304,7 @@ it("完了の後に worker が自分の記録の tip の blob を壊せば、門
   try {
     commitWork(place.path, "w.txt", "work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const loose = looseObject(place.path, git(place.path, "rev-parse", "HEAD:w.txt"));
     rmSync(loose);
     writeFileSync(loose, "not zlib");

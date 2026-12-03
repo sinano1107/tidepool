@@ -28,7 +28,6 @@ import {
   commitWork,
   completeMetaReviews,
   driftable,
-  FULL_HANDOFF,
   failGitCommits,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -53,6 +52,7 @@ import {
   startFirstMetaReviewViaWebui,
   submoduleSource,
   type Tidepool,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -70,7 +70,7 @@ const opus46 = { provider: "anthropic", model: "claude-opus-4-6", effort: "high"
 const sol = { provider: "openai", model: "gpt-5.6-sol", effort: "high" };
 const INTERVIEW = { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "frontier" };
 const CHILD = { title: "probe", purpose: "run the probe", completion_criteria: "the probe's deliverable" };
-const FINDINGS = { outcome: "the parser probe separates the targets" };
+const FINDINGS = "the parser probe separates the targets";
 const POSE = { title: "add a parser", probe: "write a parser for the config format", completion_criteria: "the parser handles every sample", rubric: "tests pass, no new dependency" };
 /** root が出題し、監査の受理で立った受験者の id を返す。 */
 const pose = async (rootId: string) => (await poseThroughAudit(t, rootId, POSE)) as [string, ...string[]];
@@ -298,7 +298,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   // setup のみ: 記憶の書き込みの行(書く経路は tests/memory-write-record.test.ts)
   appendEvent(t.db, { taskId: evidence.id, actorId: "tako", origin: "worker", at: t.clock.now(), payload: { kind: "memory_written", line: "wrote knowledge #1 \"lexer\" at build (whole board)", created: [1], invalidated: [] } });
   commitWork(checkoutOf(t.db, evidence.id), "lexer.txt", "lexer\n");
-  await callAsTask(t, evidence.id, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, evidence.id, "complete_task", WORK_COMPLETION);
   // 根拠の task には子(完了時レビュー)が立つ —— その行が返らないことを下で言う
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === evidence.id);
   expect(review.type).toBe("review");
@@ -314,7 +314,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   expect(JSON.parse(read.content[0].text).history).toEqual([
     { id: decided, decision: "chose a hand-written lexer" },
     { id: written, memory_written: "wrote knowledge #1 \"lexer\" at build (whole board)" },
-    { id: completed, completion: FULL_HANDOFF.outcome, handoff_doc: expect.stringContaining(FULL_HANDOFF.outcome) },
+    { id: completed, completion: WORK_COMPLETION.completion_report, handoff_doc: expect.stringContaining(WORK_COMPLETION.completion_report) },
     { id: reviewed, allocation_review: { allocation: "overpowered", cause: "capability", evidence: "a cheaper row would do" } },
   ]);
   const refused: any = await callAsTask(t, root.id, "read_evidence_history", { task_id: other.id });
@@ -782,7 +782,7 @@ it("root の pickup で読む実環境の refresh が落ちると実環境の qu
   const waiting = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   await api(t.baseUrl, "POST", `/api/tasks/${waiting.id}/move`, { after: null });
 
-  expect((await callAsTask(t, first, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, first, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   t.worker.exit(first);
 
   await vi.waitFor(async () => expect(await queueStatus(second!)).toBe("skipped"));
@@ -944,7 +944,7 @@ it("受験者の task の checkout の番地に異物がある pickup は面接�
   await completeMetaReviews(t);
   expect(t.worker.started.at(-1)!.id).toBe(first);
   writeFileSync(join(t.dir, "workspaces", second!), "not a directory\n");
-  expect((await callAsTask(t, first, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, first, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   t.worker.exit(first);
 
   await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", `/api/tasks/${second}/events`)).json.find((e: any) => e.kind === "spawn_failed")?.payload).toMatchObject({ message: expect.stringContaining("cannot be created") }));
@@ -1091,7 +1091,7 @@ it("受験者の complete_task は実環境の名前が registry から消えて
   t.containers.hold(childId);
   registry.drifted = true;
 
-  const completed: any = await callAsTask(t, childId, "complete_task", { handoff: FULL_HANDOFF });
+  const completed: any = await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
 
   expect(completed.isError).toBeFalsy();
   expect((await api(t.baseUrl, "GET", `/api/tasks/${childId}`)).json.status).toBe("done");
@@ -1178,7 +1178,7 @@ it("実環境が drift したまま再起動しても、決着した受験者の
   const waiting = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD, workspace: other.name })).json;
   t.containers.hold(first);
   registry.drifted = true;
-  expect((await callAsTask(t, first, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, first, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: first });
   writeFileSync(join(checkout, "after-completion.txt"), "late write\n");
 
@@ -1211,9 +1211,9 @@ async function scoring(rootId: string) {
   const [childId] = await pose(rootId);
   await completeMetaReviews(t);
   commitWork(lastCheckoutOf(childId), "probe.txt", "probe\n");
-  await callAsTask(t, childId, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
-  return { id: rootId, args: { scores: [{ child_id: childId, verdict: "accepted" }], handoff: FINDINGS } };
+  return { id: rootId, args: { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS } };
 }
 
 it("complete_audit の時に workspace が registry から消えていても(registry drift)、verb は workspace を解かずに done にし、後始末がその名前の Quarantine を1枚だけ立て、枠が空いて次の pickup が走る(ADR 0363 決定2・3 / issue #2259)", async () => {
@@ -1381,7 +1381,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect(t.worker.started.at(-1)!.id).toBe(childId);
   expect(t.worker.startedSettings.at(-1)).toMatchObject({ model: "claude-opus-4-6", tier_id: tierIdOf(t.db, "frontier"), source: { tier: "interview", provider: "interview" } });
   commitWork(lastCheckoutOf(childId), "probe.txt", "probe\n");
-  expect((await callAsTask(t, childId, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, childId, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((task: any) => task.parent_id === childId)).toEqual([]);
   expect(await questions(t)).toEqual([]);
@@ -1393,11 +1393,11 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   const scoringInput = (await callAsTask(t, root.id, "get_current_task", {})).content[0].text;
   expect(scoringInput).not.toContain("fake-worker");
   expect(scoringInput).not.toContain("claude-opus-4-6");
-  const completed: any = await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], handoff: FINDINGS });
+  const completed: any = await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });
   expect(completed.isError).toBeFalsy();
   const annotation = (await api(t.baseUrl, "GET", `/api/tasks/${childId}/events`)).json.find((e: any) => e.kind === "interview_scored");
   expect(annotation).toMatchObject({ payload: { verdict: "accepted" } });
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.find((e: any) => e.kind === "task_completed")).toMatchObject({ payload: { result: FINDINGS.outcome } });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.find((e: any) => e.kind === "task_completed")).toMatchObject({ payload: { result: FINDINGS } });
 });
 
 it("採点した対象の段に行を足すと、その行の本番の pickup の shadow 行が Interview の種を運び、受験者の受理は実績に数えない —— list_routing_shadow に出る(ADR 0273 決定7)", async () => {
@@ -1408,9 +1408,9 @@ it("採点した対象の段に行を足すと、その行の本番の pickup �
   // 実 adapter が spawn に刻む記録(scripted worker は刻まない —— 刻むことは adapter の seam が言う)
   const { advisor, ...setting } = t.worker.startedSettings.at(-1)!;
   appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting, advisor: advisor ?? null } });
-  await callAsTask(t, childId, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
-  await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], handoff: FINDINGS });
+  await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });
   const scored = (await api(t.baseUrl, "GET", `/api/tasks/${childId}/events`)).json.find((e: any) => e.kind === "interview_scored");
   const row = { setting: "row", row: { ...opus46, tier: "frontier", price_in: 1, price_out: 5 } };
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", row)).status).toBe(200);
@@ -1437,9 +1437,9 @@ it("Interview の種は、置かれた窓の list_routing_cells に行のある�
   const { advisor, ...setting } = t.worker.startedSettings.at(-1)!;
   const spawned = appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { ...WORKER_SPAWNED, ...setting, advisor: advisor ?? null } });
   appendEvent(t.db, { taskId: childId, actorId: "fake-worker", origin: "board", at: t.clock.now(), payload: { kind: "worker_exited", advisor: null, model_swaps: [], refusals: [], ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true, usage: null } });
-  await callAsTask(t, childId, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
-  await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], handoff: FINDINGS });
+  await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });
   const scored = (await api(t.baseUrl, "GET", `/api/tasks/${childId}/events`)).json.find((e: any) => e.kind === "interview_scored");
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", row: { ...opus46, tier: "frontier", price_in: 1, price_out: 5 } })).status).toBe(200);
 
@@ -1457,9 +1457,9 @@ it("受験者の pickup は、学習器が昇格していない盤面でも shad
   await completeMetaReviews(t);
   expect(t.worker.started.at(-1)!.id).toBe(childId);
   // root を採点完了で終わらせて slot を空けてから meta-review を走らせる
-  await callAsTask(t, childId, "complete_task", { handoff: FULL_HANDOFF });
+  await callAsTask(t, childId, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
-  await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], handoff: FINDINGS });
+  await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });
   registerMetaReview(t.db, "routing", t.clock.now());
   const [review] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.meta_review_subject === "routing" && task.status !== "done");
   await runNow(t, review.id);
@@ -1512,7 +1512,7 @@ it("走れない対象を写す retry の拒否は、WebUI の回答 API では�
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const [child] = await pose(root.id);
   await runNow(t, child);
-  expect((await callAsTask(t, child, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, child, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   expect((await callAsTask(t, root.id, "report_broken_probe", { reason: "the probe is broken", recommendation: "retry" })).isError).toBeFalsy();
   const question = (await questions(t)).find((q) => q.parent_id === root.id && q.status !== "done");
   definition.provider = [{ name: "openai", advisor: false }];
@@ -1588,7 +1588,7 @@ async function lastExaminee() {
   const refusal = (await questions(t)).find((q) => q.question_quarantine_kind === "interviewTarget");
   expect((await api(t.baseUrl, "POST", `/api/tasks/${refusal.id}/answer`, { answers: ["do not measure this target"] })).status).toBe(200);
   commitWork(lastCheckoutOf(done), "probe.txt", "probe\n");
-  expect((await callAsTask(t, done, "complete_task", { handoff: { ...FULL_HANDOFF, outcome: SIBLING_ANSWER } })).isError).toBeFalsy();
+  expect((await callAsTask(t, done, "complete_task", { ...WORK_COMPLETION, completion_report: SIBLING_ANSWER })).isError).toBeFalsy();
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(reader);
   t.worker.exitWith(reader, { ...QUIET_EXIT, exit_code: 1 });
@@ -1682,7 +1682,7 @@ it("面接室の木は指示の file の仕組みの外 —— root は出題に
   const checkout = checkoutOf(t.db, examinee);
   expect(readFileSync(join(checkout, "CLAUDE.md"), "utf8")).toBe("Answer in one file.\n");
   commitWork(checkout, "CLAUDE.md", "Answer in two files.\n");
-  expect((await callAsTask(t, examinee, "complete_task", { handoff: FULL_HANDOFF })).isError).toBeFalsy();
+  expect((await callAsTask(t, examinee, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   expect((await api(t.baseUrl, "GET", `/api/tasks/${examinee}`)).json.status).toBe("done");
   expect((await questions(t)).filter((q) => q.parent_id === examinee)).toEqual([]);
 });
