@@ -15,6 +15,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkChanges, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
+import { type GitHubReadInput, type GitHubVerbReach, githubVerbSurface, readGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -53,6 +54,8 @@ import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
+  GITHUB_VERB_CLASSES,
+  type GitHubVerb,
   isUnresolvableAgentError,
   type RosterAgent,
 } from "./registry.js";
@@ -271,7 +274,7 @@ function attributedActorId(deps: McpDeps, task: Task): string {
 function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAuthority {
   try {
     // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(issue #42 / ADR 0269 決定2 —— resolveAuthority の既定は既定 agent)
-    return taskEffectiveAuthority(task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
+    return taskEffectiveAuthority(deps.db, task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());
@@ -281,6 +284,39 @@ function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAu
         "You do not need to escalate about this.",
     );
   }
+}
+
+/** GitHub の verb の面の材料(ADR 0450 決定4): 帰属する agent の定義の要求、効く上限、task の workspace の宣言、盤面の GitHub 身元(client の有無 ——
+ *  本番は身元があるときだけ client を組む)。`agents` は registry の agent の一覧の読み口。 */
+function gitHubVerbReach(deps: McpDeps, task: Task, ceiling: GitHubVerbReach["ceiling"], agents: (() => AgentView[]) | undefined): GitHubVerbReach {
+  const executor = attributedActorId(deps, task);
+  return {
+    requested: agents?.().find((agent) => agent.name === executor)?.githubVerbs,
+    ceiling,
+    workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
+    identity: deps.github !== undefined,
+  };
+}
+
+/** 登録の時点の GitHub の verb の面。`tools/list` も古い `?task=` も通るので、投げず書かず、材料が読めなければ何も出さない
+ *  —— 呼べば verb の側が同じ材料を読み直し、拒否か回収になる。 */
+function surfacedGitHubVerbs(deps: McpDeps, taskId: string): GitHubVerb[] {
+  const task = getTask(deps.db, taskId);
+  if (!task || task.type === "question") return [];
+  try {
+    const { github_verb_ceiling } = taskEffectiveAuthority(deps.db, task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
+    return githubVerbSurface(deps.db, task, gitHubVerbReach(deps, task, github_verb_ceiling, deps.agentAdmin?.list)).verbs;
+  } catch {
+    return [];
+  }
+}
+
+/** 面を並べる要求(`tools/list`)か、GitHub の verb の呼び出しを含むか —— 面の材料は registry を読み直すので、他の verb の要求では引かない。 */
+function asksForGitHubVerbs(body: unknown): boolean {
+  return ([body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>).some(
+    (message) =>
+      message?.method === "tools/list" || (message?.method === "tools/call" && typeof message.params?.name === "string" && Object.hasOwn(GITHUB_VERB_CLASSES, message.params.name)),
+  );
 }
 
 /** 読み手へ出す口(ADR 0220): 解決を通っていない行は型で拒む。 */
@@ -709,7 +745,7 @@ function decomposeChildrenSchema(db: Db) {
 
 /** Domain verbs only, no generic CRUD (ADR 0002). Attribution comes from the
  *  spawn-time ?task= URL param and must match the current slot task. */
-function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServer {
+function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: unknown): McpServer {
   const server = wrapEveryVerb(new McpServer({ name: "tidepool", version: "0.0.0" }), {
     db: deps.db,
     clock: deps.clock,
@@ -1240,6 +1276,51 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         return { question_id: question.id, parent_status: "blocked" };
       }),
   );
+
+  // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では登録せず、説明も出さない
+  const githubVerbs = attributedTaskId === null || !asksForGitHubVerbs(body) ? [] : surfacedGitHubVerbs(deps, attributedTaskId);
+  /** 読みの GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
+  const githubRead = (input: GitHubReadInput) =>
+    runVerb(deps, attributedTaskId, async (task) => {
+      const reach = () => gitHubVerbReach(deps, task, attributedAuthorityOrQuarantine(deps, task).github_verb_ceiling, deps.agentAdmin?.list);
+      try {
+        return await readGitHubVerb(deps.db, task, reach, deps.github, deps.slot.currentSessionId!, input, () => deps.clock.now());
+      } catch (err) {
+        if (err instanceof DomainError) throw err;
+        reclaimUnfixable(deps, task, input.verb, err);
+      }
+    });
+  if (githubVerbs.includes("gh_issue_list")) {
+    server.registerTool(
+      "gh_issue_list",
+      {
+        description:
+          "List the issues of this task's repository, like `gh issue list`: each issue's number, title, state and URL. " +
+          "search takes GitHub's issue search syntax, state is open (the default), closed or all, and limit is the most issues to list (default 30). " +
+          nextDescription("gh_issue_list", "issues"),
+        inputSchema: {
+          search: z.string().optional(),
+          state: z.enum(["open", "closed", "all"]).optional(),
+          limit: z.number().int().min(1).max(1000).optional(),
+          next,
+        },
+      },
+      async (args) => githubRead({ verb: "gh_issue_list", args }),
+    );
+  }
+  if (githubVerbs.includes("gh_issue_view")) {
+    server.registerTool(
+      "gh_issue_view",
+      {
+        description:
+          "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, URL, author " +
+          "and body, and every comment with its id and author. " +
+          nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
+        inputSchema: { number: z.number().int().positive().optional(), next },
+      },
+      async (args) => githubRead({ verb: "gh_issue_view", args }),
+    );
+  }
 
   if (!withheld.includes("declare_premise_breach")) {
     server.registerTool(
@@ -2095,7 +2176,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
 export function createMcpRouter(deps: McpDeps): Router {
   return createStatelessMcpRouter((req) => {
     const { task, probe } = req.query;
-    if (probe === undefined) return buildMcpServer(deps, typeof task === "string" ? task : null);
+    if (probe === undefined) return buildMcpServer(deps, typeof task === "string" ? task : null, req.body);
     // ADR 0331 決定8: probe の帰属は task の帰属と別の扉。開いている id だけを、どの要求でも通す(閉じた後は initialize も拒む)
     if (task !== undefined || typeof probe !== "string" || !deps.probeIds?.has(probe)) {
       return "call is not attributed to an open Worker MCP probe";

@@ -565,6 +565,61 @@ it("listIssues は gh issue list --state open --limit 100 --json number,title �
   expect(invocations).toContain("issue list --state open --limit 100 --json number,title");
 });
 
+/** `gh` の代役: 呼ばれた引数を log に書き、`stdout` をそのまま返す。 */
+async function fakeGhAnswering(stdout: string): Promise<{ dir: string; logPath: string }> {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  const answer = join(dir, "answer.json");
+  writeFileSync(answer, stdout);
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${logPath}"\ncat "${answer}"\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  return { dir, logPath };
+}
+
+// ADR 0450 決定1: 一覧の verb は gh issue list の flag をそのまま渡し、宣言の repo に -R で撃つ
+it("searchIssues は search / state / limit を gh issue list の flag で渡し、番号・題・状態・URL を返す", async () => {
+  const { dir, logPath } = await fakeGhAnswering(JSON.stringify([
+    { number: 12, title: "parser bug", state: "OPEN", url: "https://github.com/acme/widget/issues/12" },
+    { number: 7, title: "old bug", state: "CLOSED", url: "https://github.com/acme/widget/issues/7" },
+  ]));
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  const issues = await ghClient(await makeAuth()).searchIssues({ workspace: await githubCheckout() }, { search: "parser in:title", state: "all", limit: 5 });
+
+  expect(issues).toEqual([
+    { number: 12, title: "parser bug", state: "open", url: "https://github.com/acme/widget/issues/12" },
+    { number: 7, title: "old bug", state: "closed", url: "https://github.com/acme/widget/issues/7" },
+  ]);
+  expect((await readFile(logPath, "utf8")).trim()).toBe("issue list --search parser in:title --state all --limit 5 --json number,title,state,url -R acme/widget");
+});
+
+// 応答の形は gh 2.103.3 の `gh issue view --json number,title,state,url,author,body,comments` の実測(2026-12-03)から
+it("viewIssue はコメントごとに GitHub の id と書き手の login を残し、closed の issue も返す", async () => {
+  const { dir, logPath } = await fakeGhAnswering(JSON.stringify({
+    number: 49,
+    title: "parser bug",
+    state: "CLOSED",
+    url: "https://github.com/acme/widget/issues/49",
+    author: { id: "MDQ6VXNlcjE=", is_bot: false, login: "alice", name: "Alice" },
+    body: "steps",
+    comments: [{ id: "IC_kwDOTO6Dts8AAAABtS--fA", author: { login: "bob" }, authorAssociation: "OWNER", body: "more info", createdAt: "2026-12-02T04:18:21Z", url: "https://github.com/acme/widget/issues/49#issuecomment-1" }],
+  }));
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  expect(await ghClient(await makeAuth()).viewIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toEqual({
+    number: 49,
+    title: "parser bug",
+    state: "closed",
+    url: "https://github.com/acme/widget/issues/49",
+    author: "alice",
+    body: "steps",
+    comments: [{ id: "IC_kwDOTO6Dts8AAAABtS--fA", author: "bob", body: "more info" }],
+  });
+  expect((await readFile(logPath, "utf8")).trim()).toBe("issue view 49 --json number,title,state,url,author,body,comments -R acme/widget");
+});
+
 // ADR 0231 決定1: merge は CI を読んだ head に固定する —— head を渡さない merge の経路は無い
 it("prepareMerge が返す merge は CI を読んだ head を --match-head-commit に渡して gh pr merge --merge を呼ぶ", async () => {
   const dir = await tempDir("tidepool-fakebin-");

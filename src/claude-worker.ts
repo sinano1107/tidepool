@@ -18,6 +18,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { appendEvent, type ResourceStop } from "./events.js";
 import { type ExecutionSetting, MOONSHOT_DEFAULT_MODEL } from "./execution-setting.js";
+import { githubVerbSurface } from "./github-verbs.js";
 import { claudeWorkspaceContainment, pairStopReason, rereadsProtectedTip, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, type InjectionQuery, recordMemoryInjection, recordMetaReviewMaterial, registryDeclarations } from "./memory.js";
 import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.js";
@@ -29,6 +30,7 @@ import {
   splitFrontmatter,
 } from "./registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
+import { effectiveAuthority, roleOfTask } from "./role.js";
 import {
   AUTO_MEMORY_CLOSED,
   buildSandboxSettings,
@@ -761,6 +763,8 @@ export function agentGitIdentityEnv(agentName: string): Record<string, string> {
 export interface ClaudeWorkerOptions {
   db: Db;
   clock: Clock;
+  /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
+  githubIdentity?: boolean;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
   reclaimTimeout?: number;
@@ -1899,6 +1903,13 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // ADR 0180 決定2・追記 #1239 / ADR 0279 決定2: meta-review は INDEX の代わりに指針の節を受け、主題の材料の節がその後ろに続く
       const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
       const verbs = taskVerbSwap(this.options.db, task.id);
+      // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実だけを spawn の記録に残す(Claude は MCP の server 丸ごとを許すので面は MCP が決める)
+      const github = githubVerbSurface(this.options.db, task, {
+        requested: definition.githubVerbs,
+        ceiling: effectiveAuthority(profile, roleOfTask(this.options.db, task)).github_verb_ceiling,
+        workspace,
+        identity: this.options.githubIdentity === true,
+      });
       // issue #379: 1タスクに複数の worker session(retry・decompose からの統合
       // 復帰・quarantine 復帰)がありうるため、`worker_spawned` の event id で
       // transcript / stderr のファイル名をセッションごとに一意にする。イベント
@@ -1939,6 +1950,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             harness: "claude-code",
             cli_version: cliVersion,
             skills: enforcement.skills,
+            ...(github.hidden && { github_verbs_hidden: github.hidden }),
           },
           at: this.options.clock.now(),
         });

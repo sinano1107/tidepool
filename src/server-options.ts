@@ -278,6 +278,8 @@ export function buildWorkerOptions(
   return {
     db: session.db,
     clock: session.clock,
+    // ADR 0450 決定2: client を組むのと同じ条件(下の `github`)—— MCP の面と spawn の記録が同じ身元を読む
+    githubIdentity: board.githubAuth !== undefined,
     // ADR 0201 決定2: 読み切りの上限は watchdog の回収 timeout と同じ値
     reclaimTimeout: session.reclaimTimeout,
     // ADR 0099 決定2: 盤面が1つだけ持つ容器の supervisor。adapter は
@@ -326,6 +328,7 @@ export function buildCodexWorkerOptions(
   return {
     db: session.db,
     clock: session.clock,
+    githubIdentity: board.githubAuth !== undefined,
     reclaimTimeout: session.reclaimTimeout,
     containers: session.containers,
     registry: { dir: board.registryDir, mode: board.registryMode, homeId: board.boardHomeId },

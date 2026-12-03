@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { openDb } from "../src/db.js";
 import { type AuthorityProfile, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
-import { effectiveAuthority, type Role } from "../src/role.js";
-import { MEMORY_REPAIR_NOTICE, ROUTING_REPAIR_NOTICE } from "../src/tasks.js";
+import { effectiveAuthority, effectiveGitHubVerbs, type Role, roleOfTask } from "../src/role.js";
+import { completeAudit, getTask, listExaminees, MEMORY_REPAIR_NOTICE, poseProbe, ROUTING_REPAIR_NOTICE, registerTask } from "../src/tasks.js";
+import { HUMAN_WEBUI, POSED_HEAD } from "./harness.js";
 
 const REVIEWER_GUIDANCE = REVIEWER_AUTHORITY_PROFILE.guidance;
 
@@ -53,4 +55,56 @@ const table: Array<[string, AuthorityProfile | undefined, Role, ReturnType<typeo
 
 it.each(table)("役ごとの効く authority: %s(ADR 0450 決定5 の交わりの表)", (_label, profile, role, expected) => {
   expect(effectiveAuthority(profile, role)).toEqual(expected);
+});
+
+// ADR 0450 決定4: 面に出る GitHub の verb = agent 定義の要求 ∩ 分類 ≤ 外向きの上限 ∩ 分類 ≤ 役の上限。一覧・閲覧の分類は read。
+// 組み込み agent は何も要求しない(定義に github_verbs が無い)ので、どの役でも空。
+const BOTH = ["gh_issue_list", "gh_issue_view"];
+const WRITER: AuthorityProfile = { ...WORKER, name: "writer", outward_ceiling: "external_write" };
+const verbTable: Array<[string, string[] | undefined, AuthorityProfile | undefined, Role, string[]]> = [
+  ["work が両方を要求", BOTH, WORKER, "work", BOTH],
+  ["review が両方を要求", BOTH, WORKER, "review", BOTH],
+  ["Interview の root が両方を要求", BOTH, WORKER, "interview_root", BOTH],
+  ["出題の監査が両方を要求", BOTH, WORKER, "probe_audit", BOTH],
+  ["受験者が両方を要求", BOTH, WORKER, "examinee", []],
+  ["記憶の修理子が両方を要求", BOTH, WORKER, "memory_repair", []],
+  ["routing の修理子が両方を要求", BOTH, WORKER, "routing_repair", []],
+  ["外向きの上限 read の work", BOTH, READ_ONLY_WORKER, "work", BOTH],
+  ["外向きの上限 external_write の review", BOTH, WRITER, "review", BOTH],
+  ["外向きの上限 read の出題の監査", BOTH, READ_ONLY_WORKER, "probe_audit", BOTH],
+  ["外向きの上限 read の受験者", BOTH, READ_ONLY_WORKER, "examinee", []],
+  ["一覧だけを要求する work", ["gh_issue_list"], WORKER, "work", ["gh_issue_list"]],
+  ["何も要求しない work", undefined, WORKER, "work", []],
+  ["知らない名前だけを要求する work(門が先に拒む)", ["gh_issue_create"], WORKER, "work", []],
+  ["profile の無い盤面の work", BOTH, undefined, "work", []],
+  ["組み込み agent の review", undefined, REVIEWER_AUTHORITY_PROFILE, "review", []],
+  ["組み込み agent の Interview の root", undefined, REVIEWER_AUTHORITY_PROFILE, "interview_root", []],
+  ["組み込み agent の出題の監査", undefined, REVIEWER_AUTHORITY_PROFILE, "probe_audit", []],
+  ["組み込み agent の記憶の修理子", undefined, REVIEWER_AUTHORITY_PROFILE, "memory_repair", []],
+  ["組み込み agent の routing の修理子", undefined, REVIEWER_AUTHORITY_PROFILE, "routing_repair", []],
+];
+
+it.each(verbTable)("面に出る GitHub の verb: %s(ADR 0450 決定4 の交わりの表)", (_label, requested, profile, role, expected) => {
+  expect(effectiveGitHubVerbs(requested, effectiveAuthority(profile, role).github_verb_ceiling)).toEqual(expected);
+});
+
+// ADR 0450 決定5: 役は task から引く —— 出題の監査は review の type でも Interview の側、受験者は type でなく Interview の役で
+it("task の役: 出題の監査は probe_audit、受験者は examinee、Interview の root は interview_root、それ以外は type のまま", () => {
+  const db = openDb(":memory:");
+  const plain = { title: "t", purpose: "p", completion_criteria: "c" };
+  const work = registerTask(db, { type: "work", ...plain }, new Date(0), ...HUMAN_WEBUI);
+  const review = registerTask(db, { type: "review", ...plain }, new Date(0), ...HUMAN_WEBUI);
+  const root = registerTask(
+    db,
+    { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] as never },
+    new Date(0),
+    ...HUMAN_WEBUI,
+  );
+  const probe = { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "it runs" };
+  const audit = poseProbe(db, root, probe, "suzumedai", new Date(0), "worker", POSED_HEAD);
+  expect([work, review, root, audit].map((task) => roleOfTask(db, task))).toEqual(["work", "review", "interview_root", "probe_audit"]);
+  completeAudit(db, getTask(db, audit.id)!, { verdict: "accepted", findings: "ok" }, "fugu", new Date(1), "worker");
+  const [examinee] = listExaminees(db, root.id);
+  expect(examinee!.type).toBe("work");
+  expect(roleOfTask(db, examinee!)).toBe("examinee");
 });

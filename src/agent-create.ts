@@ -10,6 +10,7 @@ import {
   assertValidAgentDefinition,
   assertValidAgentName,
   assertValidSkillAllowlist,
+  GITHUB_VERB_CLASSES,
   isBuiltInAgentName,
   isSingleTwemojiGrapheme,
   normalizeProviderEntries,
@@ -174,7 +175,10 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
   // pickup で quarantine される定義の唯一の修復経路が registry repo の手編集
   // だけになる。人間面の credential(ADR 0036)を通った編集であり、フォームは
   // 定義を丸ごと提出するので、黙って直したことにはならない。
-  const definition = normalizedDefinition(input);
+  // shortcut: フォームも管理 MCP も github_verbs を運ばないので保存側の値を持ち越す —— 盤面の扉から変えたくなったら入力に欄を足す。
+  // 知らない verb の名前は schema に無いキーと同じく書き直しで落とす(塞ぐとこの編集が修復経路でなくなる)
+  const githubVerbs = existing.githubVerbs?.filter((verb) => Object.hasOwn(GITHUB_VERB_CLASSES, verb));
+  const definition = { ...normalizedDefinition(input), ...(githubVerbs?.length && { githubVerbs }) };
   assertValidAgentDefinition(input.name, definition);
   assertMaintainerConfirmed(input, existing);
   if (!sameEffectiveFields(existing, definition)) {
@@ -419,6 +423,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
   if (definition.icon !== undefined) meta.icon = definition.icon;
   if (definition.injectSkills?.length) meta.inject_skills = definition.injectSkills;
   if (definition.instructionMaintainer) meta.instruction_maintainer = true;
+  if (definition.githubVerbs?.length) meta.github_verbs = definition.githubVerbs;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、
   // 保存できるのは trim 済みの正規形だけ — 書き込み側も同じ正規形に揃える
   // ことでラウンドトリップと no-change 判定(sameEffectiveFields)が一致する
