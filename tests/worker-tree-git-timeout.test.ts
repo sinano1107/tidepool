@@ -169,7 +169,7 @@ it.each([
 ] as const)("完了済み %s の解放で %s の FIFO があれば「読めない」観測で、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1)", async (type, stage) => {
   const { db, named, task, place } = await pickedUp(`worker-tree-completed-${type}-${stage}`, type);
   if (type === "work") recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  completeTask(db, task, type === "work" ? WORK_COMPLETION : REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   stall[stage](place.path);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, type === "work", undefined, undefined, true);

@@ -49,12 +49,11 @@ async function completeIssueBackedTask(records = completion) {
   commitWork(checkoutOf(t.db, task.id), "issue-fix.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const { tools } = await client.listTools();
   const res: any = await client.callTool({ name: "complete_task", arguments: records });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
-  return { t, task, res, tools };
+  return { t, task, res };
 }
 
 it("issue参照タスクの complete_task 成立後、PR body の末尾に空行区切りで `Closes #N` が付与される(issue #49, ADR 0016 設計点7)", async () => {
@@ -68,18 +67,13 @@ it("issue参照タスクの complete_task 成立後、PR body の末尾に空行
   expect(body).toContain("notes.txt on the task branch");
 });
 
-it("PR body は handoff の直後・`Closes #N` の直前に盤面の定型フッタを挟み、フッタは PR 番号を含まない。complete_task の description にも同じ指針が乗る(issue #303)", async () => {
+it("PR body は handoff の直後・`Closes #N` の直前に盤面の定型フッタを挟み、フッタは PR 番号を含まない(issue #303)", async () => {
   const marker = "flaky login redirect on slow network";
-  const { t: booted, task, res, tools } = await completeIssueBackedTask({
+  const { t: booted, task, res } = await completeIssueBackedTask({
     ...completion, tree_context: { ...completion.tree_context, known_issues: marker },
   });
   t = booted;
   expect(res.isError ?? false).toBe(false);
-
-  const completeTaskTool = tools.find((tool) => tool.name === "complete_task")!;
-  expect(completeTaskTool.description).toMatch(/do not describe landing state/i);
-  expect(completeTaskTool.description).toMatch(/push/i);
-  expect(completeTaskTool.description).toMatch(/(merge|land)/i);
 
   const body = t.github.requests[0]?.body ?? "";
   const handoffEnd = body.indexOf(marker) + marker.length;

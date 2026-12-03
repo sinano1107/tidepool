@@ -2,7 +2,7 @@ import { BoardCallUsageError, recordBoardCall } from "./board-call-usage.js";
 import type { Db } from "./db.js";
 import { getEvent } from "./events.js";
 import { listMemoryEntries } from "./memory.js";
-import { getTask, splitHandoffMarkdown } from "./tasks.js";
+import { completionHandoffSections, getTask, splitHandoffMarkdown } from "./tasks.js";
 import { isAnthropicBoardCallBlocked } from "./throttle.js";
 import type { TranslationClient } from "./translate.js";
 import { getCachedTranslation, hashSource, saveTranslation } from "./translation-cache.js";
@@ -145,10 +145,7 @@ export type TranslateHandoffOutcome =
   | { status: "translated"; doc: string; cached: boolean }
   | { status: "throttled" };
 
-/** The handoff doc translation target (issue #47): headings are recovered
- *  mechanically by splitHandoffMarkdown and never sent to the client — only
- *  each section's body is translated, then reassembled under its original
- *  (English) heading. */
+/** ADR 0453 決定4: 完了記録は節ごとに本文だけを翻訳する。旧い task の handoff だけ見出しで分ける。 */
 export async function translateHandoff(
   db: Db,
   client: TranslationClient,
@@ -159,7 +156,8 @@ export async function translateHandoff(
   const task = getTask(db, taskId);
   if (!task) throw new TranslationTargetError(`no task with id ${taskId}`);
   if (!task.handoff_doc) throw new TranslationTargetError(`task ${taskId} has no handoff doc`);
-  const sections = splitHandoffMarkdown(task.handoff_doc);
+  const storedSections = completionHandoffSections(task);
+  const sections = storedSections.length > 0 ? storedSections : splitHandoffMarkdown(task.handoff_doc);
   const outcome = await translateFragments(db, client, sections.map((section) => section.body), language, now);
   if (outcome.status === "throttled") return outcome;
   const doc = sections.map((section, i) => `## ${section.heading}\n\n${outcome.texts[i]}`).join("\n\n");

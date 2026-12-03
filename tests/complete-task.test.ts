@@ -104,7 +104,7 @@ it("complete_task exposes exactly the seven tree context guides and rejects unkn
     const property = tool.inputSchema.properties?.tree_context as { properties: Record<string, { description: string }>; additionalProperties: boolean };
     expect(property.additionalProperties).toBe(false);
     expect(Object.fromEntries(Object.entries(property.properties).map(([name, value]) => [name, value.description]))).toEqual(guides);
-    expect(tool.description).toContain("Do not describe landing state");
+    expect(tool.description).toContain("Do not describe landing state (push / PR / merge) in these records");
     for (const guide of Object.values(guides)) expect(tool.description).not.toContain(guide);
 
     const invalid = await client.callTool({

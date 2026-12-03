@@ -1229,7 +1229,7 @@ it("名前の場所が shallow でも、完了した子の merge back は分か�
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, "child.txt", "child work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+    completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
     // 帰り先が盤面の口を通って進む —— merge back は早送りでなく merge-tree
     const parentRef = `refs/heads/task/${parent.id}`;
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: ws.path, input: "parent\n" }).toString().trim();
@@ -1286,7 +1286,7 @@ it("完了の後に名前の場所の text=auto の file の blob が壊れて�
   try {
     commitWork(place.path, "w.txt", "work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+    completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
     corruptLoose(ws, "HEAD:a.txt");
     crlfEdit(place);
 
@@ -1304,7 +1304,7 @@ it("完了の後に worker が自分の記録の tip の blob を壊せば、門
   try {
     commitWork(place.path, "w.txt", "work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+    completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
     const loose = looseObject(place.path, git(place.path, "rev-parse", "HEAD:w.txt"));
     rmSync(loose);
     writeFileSync(loose, "not zlib");

@@ -50,6 +50,10 @@ var TidepoolRules = (() => {
     return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value) ? void 0 : "time must be HH:MM between 00:00 and 23:59";
   }
 
+  // src/required-text.ts
+  var normalizeText = (value) => value.trim();
+  var whyBlank = (value) => normalizeText(value) === "" ? "must not be blank" : void 0;
+
   // src/completion-records.ts
   var TREE_CONTEXT_FIELDS = [
     { name: "verification", title: "Verification", guide: "What you checked, how, against which commit, what you did not check, and your confidence.", required: true },
@@ -126,10 +130,6 @@ var TidepoolRules = (() => {
     }
     return void 0;
   }
-
-  // src/required-text.ts
-  var normalizeText = (value) => value.trim();
-  var whyBlank = (value) => normalizeText(value) === "" ? "must not be blank" : void 0;
 
   // src/skill-allowlist.ts
   var SKILL_WILDCARD = "*";
@@ -4860,6 +4860,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     review_flag: reviewFlag
   });
   const showReviewControls = review.flag || review.designation;
+  const requiresRecords = task.type === "work" && task.has_task_branch;
   React.useEffect(() => {
     if (!showReviewControls) return;
     api("GET /api/registry/candidates").then(setCandidates).catch(() => {
@@ -4872,15 +4873,13 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     try {
       const d = await api("POST /api/tasks/:id/complete/draft", { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
       const drafted = {
-        completion_report: d.outcome,
-        dead_ends: d.dead_ends,
-        assumptions: d.resume_context,
-        implicit_decisions: d.decision_refs,
+        completion_report: d.outcome ?? "",
+        dead_ends: d.dead_ends ?? "",
+        implicit_decisions: d.decision_refs ?? "",
         known_issues: [d.known_issues, d.deliverables && `Deliverable locations: ${d.deliverables}`].filter(Boolean).join("\n\n")
       };
-      const entries = Object.entries(drafted);
-      setFields((current) => ({ ...current, ...Object.fromEntries(entries.filter((entry) => Boolean(entry[1]))) }));
-      setMissing(entries.filter(([, value]) => !value).map(([name]) => name));
+      setFields((current) => ({ ...current, ...drafted }));
+      setMissing(Object.entries(drafted).filter(([, value]) => !value).map(([name]) => name));
     } catch (err) {
       say("info", "no draft \u2014 fill it in yourself", String(err.message || err));
     }
@@ -4890,8 +4889,8 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setBusy(true);
     setRefusal(null);
     try {
-      const completion_report = fields.completion_report?.trim();
-      const tree_context = Object.fromEntries(TidepoolRules.TREE_CONTEXT_FIELDS.map(({ name }) => [name, fields[name]?.trim()]).filter(([, value]) => value));
+      const completion_report = TidepoolRules.normalizeText(fields.completion_report ?? "");
+      const tree_context = Object.fromEntries(TidepoolRules.TREE_CONTEXT_FIELDS.map(({ name }) => [name, TidepoolRules.normalizeText(fields[name] ?? "")]).filter(([, value]) => value));
       const body = {
         ...completion_report && { completion_report },
         ...Object.keys(tree_context).length > 0 && { tree_context },
@@ -4911,7 +4910,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
   };
   return (
     // DS の Dialog は高さを縛らないので、この面自身が巻き取る。
-    /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", maxHeight: "70vh", overflowY: "auto" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Complete task"), /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, task.has_task_branch ? /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" has a task branch \u2014 the completion report and verification are required') : /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" blocks ', task.blocking, " \u2014 these records are available to the parent when it resumes")), task.workbench && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "Completing deletes the workbench at ", task.workbench, ", including ignored files."), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
+    /* @__PURE__ */ React.createElement("div", { style: { padding: "20px 16px", maxHeight: "70vh", overflowY: "auto" } }, /* @__PURE__ */ React.createElement("h1", { style: { fontSize: "var(--text-xl)", margin: "0 0 2px" } }, "Complete task"), (requiresRecords || task.blocking) && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, requiresRecords ? /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" has a task branch \u2014 the completion report and verification are required') : /* @__PURE__ */ React.createElement(React.Fragment, null, '"', task.title, '" blocks ', task.blocking, " \u2014 these records are available to the parent when it resumes")), task.workbench && /* @__PURE__ */ React.createElement("p", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 16px" } }, "Completing deletes the workbench at ", task.workbench, ", including ignored files."), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
       Input,
       {
         label: "How did it go?",
@@ -4930,7 +4929,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
         value: fields[field] ?? "",
         onChange: (e) => setFields((f) => ({ ...f, [field]: e.target.value }))
       }
-    ), missing.includes(field) && !fields[field] && /* @__PURE__ */ React.createElement("span", { style: { display: "block", marginTop: 5, fontSize: "var(--text-xs)", color: "var(--sun-4)" } }, "\u26A0 the draft found nothing for this", task.has_task_branch && required ? "" : " \u2014 optional"))), review.flag && /* @__PURE__ */ React.createElement(Checkbox, { label: "Send to review individually", checked: reviewFlag, onChange: () => setReviewFlag(!reviewFlag) }), review.designation && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy }), /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) })), refusal && /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || !!task.has_task_branch && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? "")), onClick: submit }, "Done"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Not yet")))
+    ), missing.includes(field) && !fields[field] && /* @__PURE__ */ React.createElement("span", { style: { display: "block", marginTop: 5, fontSize: "var(--text-xs)", color: "var(--sun-4)" } }, "\u26A0 the draft found nothing for this", requiresRecords && required ? "" : " \u2014 optional"))), review.flag && /* @__PURE__ */ React.createElement(Checkbox, { label: "Send to review individually", checked: reviewFlag, onChange: () => setReviewFlag(!reviewFlag) }), review.designation && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy }), /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) })), refusal && /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || requiresRecords && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? "")), onClick: submit }, "Done"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Not yet")))
   );
 }
 function App() {

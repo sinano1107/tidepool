@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
-import { type CompletionInput, type CompletionRecords, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -1771,22 +1771,19 @@ const HANDOFF_HEADINGS: Record<HandoffField, string> = {
   known_issues: "Known issues not worth a task",
 };
 
-function renderHandoffMarkdown({ completion_report, tree_context }: CompletionRecords): string | null {
-  const sections = completion_report ? [`## ${HANDOFF_HEADINGS.outcome}\n\n${completion_report}`] : [];
+/** ADR 0453 決定4: 互換の見出しと本文を、保存した記録から描画と翻訳に同じ形で渡す。 */
+export function completionHandoffSections({ completion_report, tree_context }: CompletionRecords): Array<{ heading: string; body: string }> {
+  const sections = completion_report ? [{ heading: HANDOFF_HEADINGS.outcome, body: completion_report }] : [];
   for (const { name, title, text } of tree_context ?? []) {
     const heading = name === "dead_ends" || name === "known_issues" ? HANDOFF_HEADINGS[name] : title;
-    sections.push(`## ${heading}\n\n${text}`);
+    sections.push({ heading, body: text });
   }
-  return sections.length > 0 ? sections.join("\n\n") : null;
+  return sections;
 }
 
-const HANDOFF_HEADING_SET: ReadonlySet<string> = new Set([
-  ...Object.values(HANDOFF_HEADINGS),
-  ...TREE_CONTEXT_FIELDS.map(({ title }) => title),
-]);
+const HANDOFF_HEADING_SET: ReadonlySet<string> = new Set(Object.values(HANDOFF_HEADINGS));
 
-/** Legacy translation separates board-written headings from task text (ADR 0015).
- *  Recognize the projected titles and historical headings so arbitrary Markdown headings remain part of the text. */
+/** Legacy translation separates board-written headings from task text (ADR 0015). */
 export function splitHandoffMarkdown(doc: string): Array<{ heading: string; body: string }> {
   const sections: Array<{ heading: string; body: string[] }> = [];
   for (const line of doc.split("\n")) {
@@ -1883,13 +1880,13 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   const work = task.type === "work";
   if (!human && !work && input.tree_context !== undefined) throw new DomainError("only a work task takes tree_context in complete_task");
   const requiresTreeContext = work && (!human || hasTaskBranch(db, task.id));
-  const completion_report = input.completion_report?.trim() || null;
+  const { completion_report } = completionReportRecords(input.completion_report);
   const missing: string[] = [];
   const fields: TreeContextField[] = [];
   if ((!human || requiresTreeContext) && !completion_report) missing.push("completion_report");
   for (const { name, title, required } of TREE_CONTEXT_FIELDS) {
-    const text = input.tree_context?.[name]?.trim();
-    if (text) fields.push({ name, title, text });
+    const text = input.tree_context?.[name] ?? "";
+    if (!whyBlank(text)) fields.push({ name, title, text: normalizeText(text) });
     else if (requiresTreeContext && required) missing.push(name);
   }
   if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
@@ -1920,7 +1917,7 @@ export function finishTask(
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
     const { completion_report, tree_context } = records;
-    const handoffDoc = renderHandoffMarkdown(records);
+    const handoffDoc = completionHandoffSections(records).map(({ heading, body }) => `## ${heading}\n\n${body}`).join("\n\n") || null;
     db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ?, handoff_doc = ? WHERE id = ?").run(
       completion_report,
       tree_context === null ? null : JSON.stringify(tree_context),
@@ -3212,7 +3209,7 @@ export function completeIntegrationReview(
       payload: { kind: "decision_logged", line, judgment: { kind: "integration_review", deliverable, value, findings, repairs } },
       at: now,
     });
-    return finishTask(db, review, { completion_report: findings, tree_context: null }, actorId, now, origin);
+    return finishTask(db, review, completionReportRecords(findings), actorId, now, origin);
   })();
 }
 
@@ -3324,7 +3321,7 @@ export function completeAudit(
   findings = normalizeText(findings);
   return db.transaction(() => {
     appendEvent(db, { taskId: audit.id, actorId, origin, payload: { kind: "interview_audited", verdict, findings }, at: now });
-    const done = finishTask(db, audit, { completion_report: findings, tree_context: null }, actorId, now, origin);
+    const done = finishTask(db, audit, completionReportRecords(findings), actorId, now, origin);
     if (verdict === "accepted") {
       const posed = posedProbe(db, posedId);
       const { probe } = posed;
@@ -3377,8 +3374,7 @@ export function completeInterview(
 ): Task {
   if (interviewTargets(db, root.id) === null) throw new DomainError("only an Interview root completes with complete_interview");
   if (!probeAccepted(db, root.id)) throw new DomainError("this Interview has no answers to score yet: pose its probe with pose_probe first");
-  const report = completion_report?.trim();
-  if (!report) throw new DomainError("complete_interview requires the findings in completion_report");
+  if (whyBlank(completion_report ?? "")) throw new DomainError("complete_interview requires the findings in completion_report");
   const examinees = new Map(listExaminees(db, root.id).map((examinee) => [examinee.id, examinee] as const));
   const scored = new Set<string>();
   for (const { child_id } of scores) {
@@ -3395,7 +3391,7 @@ export function completeInterview(
     for (const { child_id, verdict } of scores) {
       appendEvent(db, { taskId: child_id, actorId, origin, payload: { kind: "interview_scored", verdict }, at: now });
     }
-    return finishTask(db, root, { completion_report: report, tree_context: null }, actorId, now, origin);
+    return finishTask(db, root, completionReportRecords(completion_report), actorId, now, origin);
   })();
 }
 
@@ -4754,7 +4750,7 @@ export function hasUnfinishedChildren(db: Db, taskId: string): boolean {
  *  children, `held` from an ancestor's unanswered question. Presentation
  *  only — the stored status stays one of the four persisted values. `blocked`
  *  takes precedence when both apply: it names the more local reason. */
-export type BoardTask = Omit<Task, "status" | "question_proposal" | "completion_report" | "tree_context" | typeof storedRow> & {
+export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof CompletionRecords | typeof storedRow> & {
   /** 提案の段はいまの名前(issue #1436)。 */
   question_proposal: QuestionProposal<Tier> | null;
   /** Every integration review generated at completion is done (ADR 0111). */

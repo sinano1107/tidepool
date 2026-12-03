@@ -1,3 +1,5 @@
+import { normalizeText } from "./required-text.js";
+
 // ADR 0453 決定3: 既定は検証だけを必須にし、git・判断ログ・完了基準から再構成できないことを渡す。
 export const TREE_CONTEXT_FIELDS = [
   { name: "verification", title: "Verification", guide: "What you checked, how, against which commit, what you did not check, and your confidence.", required: true },
@@ -25,4 +27,8 @@ export interface CompletionInput {
 export interface CompletionRecords {
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
+}
+
+export function completionReportRecords(report: string | undefined): CompletionRecords {
+  return { completion_report: normalizeText(report ?? "") || null, tree_context: null };
 }

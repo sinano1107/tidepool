@@ -30,7 +30,6 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   page,
 }) => {
   const draftClient = new FakeDraftClient();
-  // 6項目のうち4つだけ埋まる下書き —— 残る2つが `missing` として返る
   draftClient.scriptHandoffDraft({
     outcome: "greenhouse watered — criteria met",
     deliverables: "the greenhouse itself",
@@ -56,9 +55,19 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   );
   await expect(page.getByLabel("Implicit decisions")).toHaveValue("");
   await expect(page.getByLabel("Dead ends")).toHaveValue("the hose kinked at the spigot");
-  await expect(page.getByLabel("Assumptions")).toHaveValue("the spare hose lives in the shed");
   await expect(page.getByLabel("Known issues")).toHaveValue("Deliverable locations: the greenhouse itself");
   await expect(page.getByText("the draft found nothing for this")).toHaveCount(1);
+
+  await page.getByLabel("Assumptions").fill("The watering schedule stays weekly.");
+  await page.getByLabel("Verification").fill("Read the moisture meter.");
+  draftClient.scriptHandoffDraft({ outcome: "greenhouse watered", resume_context: "the spare hose lives in the shed" });
+  await page.getByRole("button", { name: "Draft completion" }).click();
+
+  await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered");
+  await expect(page.getByLabel("Known issues")).toHaveValue("", { timeout: 3000 });
+  await expect(page.getByLabel("Dead ends")).toHaveValue("");
+  await expect(page.getByLabel("Assumptions")).toHaveValue("The watering schedule stays weekly.");
+  await expect(page.getByLabel("Verification")).toHaveValue("Read the moisture meter.");
 
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);

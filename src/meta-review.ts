@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
+import { completionReportRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventKind, type EventOrigin, type EventPayload, type EventRowOf, getEvent, type Judgment, latestEventOfTask, parseEventRow } from "./events.js";
@@ -341,7 +342,7 @@ export function completeMetaReview<I, J = I>(
         at: now,
       });
     }
-    return finishTask(db, review, { completion_report: completion_report?.trim() || null, tree_context: null }, actorId, now, origin);
+    return finishTask(db, review, completionReportRecords(completion_report), actorId, now, origin);
   })();
 }
 

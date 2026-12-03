@@ -9,7 +9,6 @@ import {
   declarePremiseBreach,
   logDecision,
   registerTask,
-  splitHandoffMarkdown,
 } from "../src/tasks.js";
 import {
   TranslationTargetError,
@@ -150,45 +149,22 @@ it("存在しない event id は TranslationTargetError を投げる", async () 
   );
 });
 
-it("splitHandoffMarkdown は completeTask の handoff の見出し+本文を復元する", async () => {
+it("a historical handoff still translates under its recorded headings", async () => {
   const db = await freshDb();
-  const task = registerTask(
-    db,
-    { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "human" },
-    NOW,
-    ...HUMAN_WEBUI,
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const note = "```sh\n## this is a shell comment\necho hi\n```";
+  db.prepare("UPDATE tasks SET handoff_doc = ? WHERE id = ?").run(
+    `## Outcome vs completion criteria\n\nsee the note below\n\n## Deliverable locations\n\n${note}`,
+    task.id,
   );
-  const completed = completeTask(db, task, {
-    completion_report: "sensor reports moisture every 5 minutes",
-    tree_context: { verification: "src/sensor.ts" },
-  }, "human", NOW, "worker");
+  const client = new FakeTranslationClient();
 
-  expect(splitHandoffMarkdown(completed.handoff_doc!)).toEqual([
-    { heading: "Outcome vs completion criteria", body: "sensor reports moisture every 5 minutes" },
-    { heading: "Verification", body: "src/sensor.ts" },
-  ]);
-});
+  const translated = await translateHandoff(db, client, task.id, "Japanese", () => NOW);
 
-it("splitHandoffMarkdown は completeTask の本文中の `## ` 行(コードブロック内のコメント等)を見出しと誤認しない", async () => {
-  const db = await freshDb();
-  const task = registerTask(
-    db,
-    { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "human" },
-    NOW,
-    ...HUMAN_WEBUI,
-  );
-  const completed = completeTask(db, task, {
-    completion_report: "see the note below",
-    tree_context: { verification: "```sh\n## this is a shell comment, not a heading\necho hi\n```" },
-  }, "human", NOW, "worker");
-
-  expect(splitHandoffMarkdown(completed.handoff_doc!)).toEqual([
-    { heading: "Outcome vs completion criteria", body: "see the note below" },
-    {
-      heading: "Verification",
-      body: "```sh\n## this is a shell comment, not a heading\necho hi\n```",
-    },
-  ]);
+  expect(client.calls).toEqual([{ fragments: ["see the note below", note], language: "Japanese" }]);
+  expect(translated).toMatchObject({
+    doc: `## Outcome vs completion criteria\n\n[translated] see the note below\n\n## Deliverable locations\n\n[translated] ${note}`,
+  });
 });
 
 it("handoff doc の見出し行はモデルに渡さず英語のまま保持し、節の本文だけを1回の呼び出しで翻訳する", async () => {
@@ -199,11 +175,12 @@ it("handoff doc の見出し行はモデルに渡さず英語のまま保持し�
     NOW,
     ...HUMAN_WEBUI,
   );
+  const report = "sensor reports moisture every 5 minutes\n\n```markdown\n## Verification\nsource example\n```";
   const completed = completeTask(
     db,
     task,
     {
-      completion_report: "sensor reports moisture every 5 minutes",
+      completion_report: report,
       tree_context: { verification: "src/sensor.ts" },
     },
     "human",
@@ -213,7 +190,7 @@ it("handoff doc の見出し行はモデルに渡さず英語のまま保持し�
 
   const client = new FakeTranslationClient();
   client.scriptTranslation((source) =>
-    source === "sensor reports moisture every 5 minutes"
+    source === report
       ? "センサーは5分ごとに湿度を報告する"
       : "src/sensor.ts(訳文)",
   );
@@ -231,7 +208,7 @@ it("handoff doc の見出し行はモデルに渡さず英語のまま保持し�
   // 0015's precision addendum: handoff の見出し is board scaffolding, not
   // agent prose)
   expect(client.calls).toEqual([
-    { fragments: ["sensor reports moisture every 5 minutes", "src/sensor.ts"], language: "Japanese" },
+    { fragments: [report, "src/sensor.ts"], language: "Japanese" },
   ]);
 });
 
@@ -338,23 +315,17 @@ it("キャッシュ済みの断片は呼び出しに載らず、未訳の断片�
 it("断片が上限 20 を超える対象は上限ごとの呼び出しに分けて順に撃ち、呼び出しごとに使用量を1行残す(ADR 0296 決定4)", async () => {
   const db = await freshDb();
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  // 本文に既知の見出しが繰り返し現れれば、handoff は 6 節を超えて分かれる —— 6 + 19 = 25 節
-  const extra = Array.from({ length: 19 }, (_, i) => `known issue ${i}\n\n## Known issues not worth a task`).join("\n\n");
-  const completed = completeTask(
-    db,
-    task,
-    { completion_report: "o", tree_context: { verification: "d", implicit_decisions: "r", dead_ends: "e", constraints: "c", known_issues: `${extra}\n\nlast issue` } },
-    "human",
-    NOW,
-    "worker",
-  );
+  const ids = Array.from({ length: 25 }, (_, i) => logDecision(db, task, `decision ${i + 1}`, "tako", NOW, "worker"));
   const client = new FakeTranslationClient();
 
-  const outcome = await translateHandoff(db, client, completed.id, "Japanese", () => NOW);
+  const outcome = await translateLogEntries(db, client, ids, "Japanese", () => NOW);
 
   expect(client.calls.map((call) => call.fragments.length)).toEqual([20, 5]);
   expect(listTranslationUsage(db).map((record) => record.fragments)).toEqual([20, 5]);
-  expect(outcome).toMatchObject({ status: "translated", cached: false });
+  expect(outcome).toEqual({
+    status: "translated",
+    entries: ids.map((event_id, i) => ({ event_id, text: `[translated] decision ${i + 1}` })),
+  });
 });
 
 it("呼び出しが失敗した対象は、どの断片もキャッシュせず使用量の行も残さない(ADR 0296 決定4)", async () => {

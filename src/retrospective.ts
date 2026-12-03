@@ -5,6 +5,7 @@ import { type BoardCallAnswer, type BoardCallSetting, type QuarantinableBoardCal
 import { BOARD_TEXT_PARTS, type RecordedDefinition, recordedDefinition } from "./board-prose.js";
 import type { Cause } from "./cause.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
+import { completionReportRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { declaredSight, taskRecordOf } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
@@ -1344,7 +1345,7 @@ export function completeRca(
     for (const { judgment, line } of judged) {
       appendEvent(db, { taskId: review.id, actorId, origin, payload: { kind: "decision_logged", line, judgment }, at: now });
     }
-    return finishTask(db, review, { completion_report: completion_report?.trim() || null, tree_context: null }, actorId, now, origin);
+    return finishTask(db, review, completionReportRecords(completion_report), actorId, now, origin);
   })();
 }
 
