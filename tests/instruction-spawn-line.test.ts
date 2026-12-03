@@ -409,7 +409,7 @@ it("子孫が merge back した指示の file の版は②として止まる(ADR
 it("②の戻す先は系譜の中で直前の信頼できる版 —— 親の承認済みの変更は巻き戻さない(ADR 0448 決定4)", async () => {
   const { ws, task: parent, checkout } = await boardWithInstructions("line-revert-to-parent");
   commitWork(checkout, "CLAUDE.md", "The parent's approved rule.\n");
-  recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", version: blobAt(checkout, "CLAUDE.md") }], "approved", parent.id, t.clock.now());
+  recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", commit: git(checkout, "rev-parse", "HEAD") }], "approved", parent.id, t.clock.now());
   await decompose(parent.id, [{ title: "rewrite the guide" }]);
   const child = t.worker.started.at(-1)!;
   expect(child.parent_id).toBe(parent.id);
@@ -473,7 +473,7 @@ it("祖先のブランチの変更は③として止まり、兄弟は failure q
   expect(line.payload).toEqual({
     kind: "instruction_line_passed",
     base: git(ws.path, "merge-base", `task/${second.id}`, "main"),
-    approvals: [{ path: "CLAUDE.md", version, kind: "approved", source_id: question.id }],
+    approvals: [{ path: "CLAUDE.md", version, commit: parentTip, kind: "approved", source_id: question.id }],
   });
 });
 
@@ -561,8 +561,10 @@ it("中断の退避でタスクブランチに入った変更も、次の spawn 
 it("完了時レビューは保守役の版も直前の信頼できる版に置き換え、修理子には spawn の線が掛かる(ADR 0448 決定5)", async () => {
   const { ws, task: root, checkout } = await boardWithInstructions("line-review-repair", { agentAdmin: KELP }, "kelp");
   const published = { "CLAUDE.md": "Read @style-guide.md for conventions.\n", "style-guide.md": "Read @examples.md for examples.\n", "examples.md": "The published examples.\n" };
-  for (const [path, body] of Object.entries(published)) commitWork(checkout, path, body);
-  recordInstructionTrust(t.db, ws.name, Object.keys(published).map((path) => ({ path, version: blobAt(checkout, path) })), "approved", root.id, t.clock.now());
+  for (const [path, body] of Object.entries(published)) {
+    commitWork(checkout, path, body);
+    recordInstructionTrust(t.db, ws.name, [{ path, commit: git(checkout, "rev-parse", "HEAD") }], "approved", root.id, t.clock.now());
+  }
   commitWork(checkout, "CLAUDE.md", "Use the maintainer's new style guide.\n");
   commitWork(checkout, "style-guide.md", "The updated guide.\n");
   commitWork(checkout, "examples.md", "The updated examples.\n");
@@ -760,7 +762,7 @@ process.exit(require("node:child_process").spawnSync(${JSON.stringify(realGit)},
   expect((await questions(t)).map((q: any) => q.question_quarantine_kind)).not.toContain("workspace");
 });
 
-it("approve は同じ workspace の別の木で同じ (path, blob) に当たった②の止まりも通す —— 完了させずに queue へ戻す(ADR 0448 決定4)", async () => {
+it("approval leaves a spawn stop for an independently written identical file pending (ADR 0454)", async () => {
   const { task: first, checkout } = await boardWithInstructions("line-other-tree");
   commitWork(checkout, "CLAUDE.md", "Shared rule.\n");
   await rerun(first.id);
@@ -774,10 +776,8 @@ it("approve は同じ workspace の別の木で同じ (path, blob) に当たっ�
 
   await answer(firstStop.id, ["approve"]);
 
-  expect((await taskOf(secondStop.id)).status).toBe("done");
-  expect((await taskOf(secondStop.id)).question_answer).toBeNull();
-  expect((await eventsOf(secondStop.id)).map(({ payload }) => payload)).toContainEqual({ kind: "instruction_stop_settled", reason: "approved", question_id: firstStop.id });
-  expect((await taskOf(second.id)).status).toBe("todo");
+  expect((await taskOf(secondStop.id)).status).toBe("todo");
+  expect((await taskOf(second.id)).status).toBe("blocked");
 });
 
 it("③の rework の文は、親が自分の②にも rework で答えた後の session に、②の文と一緒に注入される(ADR 0448 決定4)", async () => {

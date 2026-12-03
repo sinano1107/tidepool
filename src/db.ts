@@ -718,18 +718,21 @@ function initializeDb(db: Db): void {
       model    TEXT NOT NULL,
       effort   TEXT
     );
-    -- ADR 0448 決定1・3・4: 指示の file の (path, version) が信頼できる記録 —— 人間の approve(approved)、人間名義の書き込み(human)、
-    -- 指示の保守役の完了の門が通した entry(maintainer)。version は mode と blob を空白で繋いだもので、'' は path が無いこと(削除の承認)。同じ workspace の
-    -- 中だけで効き、maintainer はその保守役の task とその祖先の門だけで効く。source_id は approve なら答えた question、human ならその task か
-    -- 取り込みの question、maintainer ならその task。
+    -- ADR 0454 決定1・2: 指示の file の版を書いた commit の信頼。保守役の記録はその task と祖先の門、および purely-local の取り込みで効く。
     CREATE TABLE IF NOT EXISTS instruction_trust (
       workspace TEXT NOT NULL,
       path      TEXT NOT NULL,
-      version   TEXT NOT NULL,
+      writer_commit TEXT NOT NULL,
       kind      TEXT NOT NULL CHECK (kind IN ('approved', 'human', 'maintainer')),
       source_id TEXT NOT NULL REFERENCES tasks(id),
       at        TEXT NOT NULL,
-      PRIMARY KEY (workspace, path, version, kind, source_id)
+      PRIMARY KEY (workspace, path, writer_commit, kind, source_id)
+    );
+    -- ADR 0454 決定4: 親の書き手を運べる merge は盤面が作ったものだけ。
+    CREATE TABLE IF NOT EXISTS board_merges (
+      workspace TEXT NOT NULL,
+      sha       TEXT NOT NULL,
+      PRIMARY KEY (workspace, sha)
     );
     -- Interview の登録の欄(ADR 0273 決定9): 仮説(必須)・測る仕事(任意)・根拠の task の id の JSON 配列。root の envelope が構造で読む。
     CREATE TABLE IF NOT EXISTS interviews (

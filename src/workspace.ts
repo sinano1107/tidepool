@@ -89,8 +89,8 @@ import {
   workspaceHeadRepoDestination,
   workspaceNetworkDestination,
 } from "./github-auth.js";
-import type { InstructionVersion } from "./instruction-files.js";
-import { judgeIntakeInstructions, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
+import { judgeIntakeInstructions, recordBoardMerge, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -1792,7 +1792,7 @@ function inspectWorkbenchTip<T>(
   target: string,
   carried: Carried | undefined,
   { approved, otherTasks, humanContent = false, admit, checkedTip, inKey, humanWork, returnValue, beforeWrite }: EntryChecks,
-  use: (read: VerifiedTip, old: string, humanInstructions: readonly InstructionVersion[]) => T,
+  use: (read: VerifiedTip, old: string, humanInstructions: readonly InstructionWrite[]) => T,
 ): T | undefined {
   const old = approved ?? git(named.path, "rev-parse", "--verify", `refs/heads/${target}`);
   const inputs = [{ branch: target, sha: old, label: target }];
@@ -1880,7 +1880,7 @@ function takeInWorkbench(
   const ref = `refs/heads/${target}`;
   return inspectWorkbenchTip(db, named, place, target, carried, checks, ({ tip, verified, tipRef, own }, old, humanInstructions) => {
     carryIntoNamed(named, subjectOf(place), { source: verified, ref: tipRef, own, tip, description: "the workbench tip" });
-    const commit = git(named.path, "commit-tree", `${tip}^{tree}`, "-p", old, "-p", tip, "-m", `Take in ${target} from the workbench`);
+    const commit = writeBoardMerge(db, named, `${tip}^{tree}`, old, tip, `Take in ${target} from the workbench`);
     // ADR 0401 決定1: Git の書き込みが済んでから記録する。間で落ちても、信頼できると誤記しない。
     advanceBranch(db, named, ref, old, commit);
     const record = () => {
@@ -2894,13 +2894,20 @@ function writeMergeTree(
  *  worktree も HEAD も使わずに結果ツリーだけを作り(`merge-tree --write-tree`、git ≥ 2.38)、親をこの順に持つ Tidepool 名義の
  *  commit にする。undefined は conflict で、中断状態はどこにも残らない。 */
 function mergeCommit(
+  db: Db,
   workspace: WorkspaceConfig,
   firstParent: string,
   secondParent: string,
   message: string,
 ): string | undefined {
   const tree = writeMergeTree(workspace, firstParent, secondParent);
-  return tree && git(workspace.path, "commit-tree", tree, "-p", firstParent, "-p", secondParent, "-m", message);
+  return tree && writeBoardMerge(db, workspace, tree, firstParent, secondParent, message);
+}
+
+function writeBoardMerge(db: Db, workspace: WorkspaceConfig, tree: string, firstParent: string, secondParent: string, message: string): string {
+  const commit = git(workspace.path, "commit-tree", tree, "-p", firstParent, "-p", secondParent, "-m", message);
+  recordBoardMerge(db, workspace.name, commit);
+  return commit;
 }
 
 /** ADR 0105: the content effect of merging `source` into `candidate`.
@@ -5072,7 +5079,7 @@ function mergeBackInto(
   if (isAncestor(workspace, sourceTip, oldTip)) return;
   const sha = isAncestor(workspace, oldTip, sourceTip)
     ? sourceTip
-    : mergeCommit(workspace, oldTip, sourceTip, `Merge ${source} into ${target}`);
+    : mergeCommit(db, workspace, oldTip, sourceTip, `Merge ${source} into ${target}`);
   if (sha === undefined) throw mergeBackConflict(workspace, workbenchBase, source, target, raisedBy, humanWorkReceives(db, target));
   advanceBranch(db, workspace, ref, oldTip, sha);
 }
@@ -5329,7 +5336,7 @@ export function catchUpTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: st
   const protectedRef = protectedBranchRef(workspace);
   if (isAncestor(workspace, protectedRef, ref)) return;
   const taskSha = git(workspace.path, "rev-parse", ref);
-  const merged = mergeCommit(workspace, taskSha, protectedRef, `Merge ${protectedRef} into ${branch}`);
+  const merged = mergeCommit(db, workspace, taskSha, protectedRef, `Merge ${protectedRef} into ${branch}`);
   if (merged === undefined) {
     // 捨てる文は無い —— もう1つの出口は `abandon promotion` のまま(text A2)。`merge` の中の追いつきは `merge` を言い直させる(text A3 の形)
     const exit = () => (answer === "merge" ? "Then answer `merge` again." : "Then answer `retry`.");
@@ -5426,7 +5433,7 @@ export function mergeTaskToProtected(db: Db, workspace: WorkspaceConfig, taskId:
   // merge-tree の手前の失敗でなく task のブランチを名指す git の文で拒む
   git(workspace.path, "cat-file", "-e", task);
   // ADR 0418 決定1: ff できる場合も ff しない —— 第1親が旧値の merge commit で、保護ブランチの first-parent の列を着地の並びにする
-  const landed = mergeCommit(workspace, protectedSha, `refs/heads/${task}`, `Merge ${task} into ${branch}`);
+  const landed = mergeCommit(db, workspace, protectedSha, `refs/heads/${task}`, `Merge ${task} into ${branch}`);
   if (landed === undefined) {
     // ADR 0103 決定4: 合わないと分かっただけ —— 回答の拒否であって隔離ではない。捨てる文は無い、もう1つの出口は `hold`(text A3)
     const exit = () => "Then answer `merge` again.";

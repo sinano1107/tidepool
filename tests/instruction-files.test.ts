@@ -81,33 +81,34 @@ it("どの版の CLAUDE.md の @import の先も、推移的に、tree の中を
 
 const task = (maintainer: boolean) => ({ kind: "task" as const, maintainer });
 
-it("信頼できる書き手: 分かれた時点の版・人間名義・盤面の戻す commit・記録が信頼できるとした (path, version)、保守役の spawn では保守役の task の変更 —— 版は mode と blob で、mode だけの変更も版の違い(ADR 0448 決定1)", () => {
-  const recorded = new Set(["CLAUDE.md|100644 approved", "gone.md|"]);
-  const trusted = (path: string, version: string | null) => recorded.has(`${path}|${version ?? ""}`);
+it("trust follows the writer commit for identical entries, including deletions (ADR 0454)", () => {
+  const recorded = new Set(["CLAUDE.md|approved", "gone.md|deleted"]);
+  const trusted = (path: string, commit: string) => recorded.has(`${path}|${commit}`);
   const all = [
-    { path: "AGENTS.md", version: "100644 base", base: "100644 base", writer: task(false) },
-    { path: "a/CLAUDE.md", version: "100644 h", base: null, writer: { kind: "human" as const } },
-    { path: "b/CLAUDE.md", version: "100644 r", base: "100644 x", writer: { kind: "board_revert" as const } },
-    { path: "CLAUDE.md", version: "100644 approved", base: "100644 x", writer: task(false) },
-    { path: "gone.md", version: null, base: "100644 x", writer: task(false) },
-    { path: "m/CLAUDE.md", version: "100644 m", base: "100644 x", writer: task(true) },
-    { path: "CLAUDE.md", version: "100644 rewritten", base: "100644 x", writer: task(false) },
-    { path: "kept.md", version: null, base: "100644 x", writer: task(false) },
-    { path: "linked/CLAUDE.md", version: "120000 same", base: "100644 same", writer: task(false) },
-  ];
+    { path: "a/CLAUDE.md", version: "100644 h", commit: "human", writer: { kind: "human" as const } },
+    { path: "b/CLAUDE.md", version: "100644 r", commit: "board", writer: { kind: "board_revert" as const } },
+    { path: "CLAUDE.md", version: "100644 identical", commit: "approved", writer: task(false) },
+    { path: "gone.md", version: null, commit: "deleted", writer: task(false) },
+    { path: "m/CLAUDE.md", version: "100644 m", commit: "maintainer", writer: task(true) },
+    { path: "merge/CLAUDE.md", version: "100644 combined", commit: "merge", writer: { kind: "board_merge" as const } },
+    { path: "CLAUDE.md", version: "100644 identical", commit: "independent", writer: task(false) },
+    { path: "gone.md", version: null, commit: "second deletion", writer: task(false) },
+    { path: "other/CLAUDE.md", version: "100644 identical", commit: "approved", writer: task(false) },
+  ].map((entry) => ({ ...entry, base: "100644 base", author: "name" }));
 
-  expect(untrustedInstructionEntries(all, { maintainerSpawn: false, trusted }).map(({ path, version }) => [path, version])).toEqual([
-    ["m/CLAUDE.md", "100644 m"],
-    ["CLAUDE.md", "100644 rewritten"],
-    ["kept.md", null],
-    ["linked/CLAUDE.md", "120000 same"],
+  expect(untrustedInstructionEntries(all, { maintainerSpawn: false, trusted }).map(({ path, commit }) => [path, commit])).toEqual([
+    ["m/CLAUDE.md", "maintainer"],
+    ["merge/CLAUDE.md", "merge"],
+    ["CLAUDE.md", "independent"],
+    ["gone.md", "second deletion"],
+    ["other/CLAUDE.md", "approved"],
   ]);
-  expect(untrustedInstructionEntries(all, { maintainerSpawn: true, trusted }).map(({ path }) => path)).toEqual(["CLAUDE.md", "kept.md", "linked/CLAUDE.md"]);
+  expect(untrustedInstructionEntries(all, { maintainerSpawn: true, trusted }).map(({ path }) => path)).toEqual(["merge/CLAUDE.md", "CLAUDE.md", "gone.md", "other/CLAUDE.md"]);
 });
 
 it("信頼できる書き手の判定は git の author 欄を読まない —— 人間の名義を騙った commit も、記録の書き手が agent なら信頼できない(ADR 0448 決定1)", () => {
-  const forged = { path: "CLAUDE.md", version: "100644 forged", base: "100644 x", writer: task(false), commit: { sha: "c0ffee", author: "A Human <human@example.com>" } };
-  const realHuman = { ...forged, path: "a/CLAUDE.md", writer: { kind: "human" as const }, commit: { sha: "beef", author: "deckhand <bot@example.com>" } };
+  const forged = { path: "CLAUDE.md", version: "100644 forged", base: "100644 x", writer: task(false), commit: "c0ffee", author: "A Human <human@example.com>" };
+  const realHuman = { ...forged, path: "a/CLAUDE.md", writer: { kind: "human" as const }, commit: "beef", author: "deckhand <bot@example.com>" };
 
   expect(untrustedInstructionEntries([forged, realHuman], { maintainerSpawn: false, trusted: () => false }).map(({ path }) => path)).toEqual(["CLAUDE.md"]);
 });

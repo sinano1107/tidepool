@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
 import { recordInstructionTrust } from "../src/instruction-stop.js";
 import { workbenchPath } from "../src/workbench.js";
-import { announcePublishedRepo, openHumanContentWorkbench, quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { announcePublishedRepo, boardRefWriter, openHumanContentWorkbench, quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootClaudeOn,
@@ -98,7 +98,7 @@ async function splitWithChild(parentChange?: [string, string]) {
     commitWork(checkout, ...parentChange);
     // 親の版は承認済み —— 子の spawn の線を通る(ADR 0448 決定1)
     const [path] = parentChange;
-    recordInstructionTrust(t.db, ws.name, [{ path, version: `100644 ${git(checkout, "rev-parse", `HEAD:${path}`)}` }], "approved", parent.id, t.clock.now());
+    recordInstructionTrust(t.db, ws.name, [{ path, commit: git(checkout, "rev-parse", "HEAD") }], "approved", parent.id, t.clock.now());
   }
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the docs slice is independent",
@@ -111,20 +111,31 @@ async function splitWithChild(parentChange?: [string, string]) {
   return { ws, parent, child, childCheckout: checkoutOf(t.db, child.id) };
 }
 
-it("approve は (path, blob) を承認済みにして完了を通し、承認の前には merge back しなかった子の変更を親のブランチへ運ぶ(ADR 0448 決定4)", async () => {
+it("approval carries the writer through a non-fast-forward merge back (ADR 0454)", async () => {
   const { ws, parent, child, childCheckout } = await splitWithChild();
   commitWork(childCheckout, "CLAUDE.md", "Write short sentences.\n");
+  const writer = git(childCheckout, "rev-parse", "HEAD");
+  commitWork(childCheckout, "guide.txt", "A guide.\n");
+  const childTip = git(childCheckout, "rev-parse", "HEAD");
+  // The parent advanced while the child was running, so merge back must write a merge commit.
+  const parentRef = `refs/heads/task/${parent.id}`;
+  const parentBase = git(ws.path, "rev-parse", parentRef);
+  const parentTip = git(ws.path, "commit-tree", `${parentBase}^{tree}`, "-p", parentBase, "-m", "Record parent progress");
+  boardRefWriter(t.db, ws)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
   expect((await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff })).isError ?? false).toBe(false);
   await t.clock.advance(HOUR);
   // 承認待ちの間は子は決着せず、親のブランチに CLAUDE.md の変更は無い
   expect((await taskOf(child.id)).status).toBe("blocked");
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Follow the house rules.");
 
-  expect((await answer((await stopOf(child.id)).id, ["approve"])).status).toBe(200);
+  const question = await stopOf(child.id);
+  expect(question.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);
+  expect((await answer(question.id, ["approve"])).status).toBe(200);
 
   expect((await taskOf(child.id)).status).toBe("done");
+  expect(git(ws.path, "rev-parse", `${parentRef}^1`, `${parentRef}^2`).split("\n")).toEqual([parentTip, childTip]);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Write short sentences.");
-  // 承認した blob は、それを merge back で受けた親の門も通す
+  // 承認した commit は、それを merge back で受けた親の門も通す
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
   await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff });
   expect((await taskOf(parent.id)).status).toBe("done");
@@ -158,7 +169,7 @@ it("中身が同じで path だけ変わった指示の file は移動として�
   expect(question.purpose).toContain(`- moved (content unchanged): "docs/CLAUDE.md" -> "pkg/CLAUDE.md", from "docs/" to "pkg/", by task ${task.id} in commit`);
 });
 
-it("approve は同じ workspace の同じ (path, blob) で止まっている別の task も通し、承認した blob を書き換えた task は再び止まる(ADR 0448 決定4)", async () => {
+it("approval leaves independently written identical instructions pending and revert uses the fork version (ADR 0454)", async () => {
   const { ws, task: first, checkout } = await boardWithInstructions("instruction-siblings");
   commitWork(checkout, "CLAUDE.md", "Shared rule.\n");
   await callAsTask(t, first.id, "complete_task", { handoff: fullHandoff });
@@ -178,20 +189,12 @@ it("approve は同じ workspace の同じ (path, blob) で止まっている別�
   await answer(firstStop.id, ["approve"]);
 
   expect((await taskOf(first.id)).status).toBe("done");
-  expect((await taskOf(second.id)).status).toBe("done");
-  // 一緒に通した止まりは人間の回答ではなく、通した approve の question を名指す盤面の観測として閉じる
-  expect((await taskOf(secondStop.id)).status).toBe("done");
-  expect((await taskOf(secondStop.id)).question_answer).toBeNull();
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${secondStop.id}/events`)).json.map((e: any) => e.payload)).toContainEqual({
-    kind: "instruction_stop_settled",
-    reason: "approved",
-    question_id: firstStop.id,
-  });
+  expect((await taskOf(second.id)).status).toBe("blocked");
+  expect((await taskOf(secondStop.id)).status).toBe("todo");
   expect((await taskOf(third.id)).status).toBe("blocked");
   expect((await stopOf(third.id)).purpose).toContain("+Shared rule, rewritten.");
-  // 戻す先は系譜の中で最後に信頼できる版 —— task 自身が先に書いた承認済みの blob
   await answer((await stopOf(third.id)).id, ["revert and continue"]);
-  expect(showAt(ws, `task/${third.id}`, "CLAUDE.md")).toBe("Shared rule.");
+  expect(showAt(ws, `task/${third.id}`, "CLAUDE.md")).toBe("Follow the house rules.");
 });
 
 it("approve で完了した根は、普段の完了と同じく完了時レビューの後にローカル着地の question へ進む(ADR 0448 決定4)", async () => {
@@ -510,16 +513,15 @@ async function cancelledDraft() {
   git(ws.path, "switch", "main");
   expect((await api(t.baseUrl, "POST", `/api/tasks/${cancelled.id}/cancel`, {})).status).toBe(200);
   const { question, path } = await protectedWorkbench(ws);
-  git(path, "merge", "--no-ff", `board/task/${cancelled.id}`);
+  git(path, "merge", "--ff-only", `board/task/${cancelled.id}`);
   return { ws, cancelled, question, path };
 }
 
-it.each([false, true])("take in refuses an untrusted instruction entry inherited from a cancelled task (approval for another mode = %s)", async (differentMode) => {
-  const { ws, cancelled, question, path } = await cancelledDraft();
+it.each([false, true])("take in refuses an untrusted instruction entry inherited from a cancelled task (approval for another commit = %s)", async (differentCommit) => {
+  const { ws, cancelled, question } = await cancelledDraft();
   const main = git(ws.path, "rev-parse", "main");
-  if (differentMode) {
-    const draft = git(path, "rev-parse", "main:CLAUDE.md");
-    recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", version: `100755 ${draft}` }], "approved", cancelled.id, t.clock.now());
+  if (differentCommit) {
+    recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", commit: main }], "approved", cancelled.id, t.clock.now());
   }
 
   const refused = await answer(question.id, ["take in"]);
@@ -531,8 +533,8 @@ it.each([false, true])("take in refuses an untrusted instruction entry inherited
 
 it.each(["human", "approved"] as const)("take in accepts the exact instruction entry already recorded as %s", async (trust) => {
   const { ws, cancelled, question, path } = await cancelledDraft();
-  const draft = git(path, "rev-parse", "main:CLAUDE.md");
-  recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", version: `100644 ${draft}` }], trust, cancelled.id, t.clock.now());
+  const draft = git(path, "rev-parse", "main");
+  recordInstructionTrust(t.db, ws.name, [{ path: "CLAUDE.md", commit: draft }], trust, cancelled.id, t.clock.now());
 
   expect((await answer(question.id, ["take in"])).status).toBe(200);
   expect(showAt(ws, "main", "CLAUDE.md")).toBe("Draft instructions.");
@@ -562,7 +564,7 @@ it.each([false, true])("take in requires the maintainer-gated write, even for id
 
   const workbench = await protectedWorkbench(ws);
   const before = git(ws.path, "rev-parse", "main");
-  git(workbench.path, "merge", "--no-ff", `board/task/${copied ? other.id : maintainer.id}`);
+  git(workbench.path, "merge", "--ff-only", `board/task/${copied ? other.id : maintainer.id}`);
   const taken = await answer(workbench.question.id, ["take in"]);
 
   if (copied) {
@@ -601,14 +603,19 @@ it("a merge-back repair in a human parent's own workbench takes in and records t
   expect(accepted.status, accepted.json.error).toBe(200);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
 
-  const other = await registerWork(t, "copy the rules independently");
-  await runNow(t, other.id);
-  commitOwn(checkoutOf(t.db, other.id), "CLAUDE.md", body, "another task");
-  await callAsTask(t, other.id, "complete_task", { handoff: fullHandoff });
-  expect((await taskOf(other.id)).status).toBe("done");
+  const next = (await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "work", title: "apply the rules", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "use the repaired instructions",
+  })).json;
+  await runNow(t, next.id);
+  expect(t.worker.started.at(-1)?.id).toBe(next.id);
+  const writer = git(ws.path, "rev-parse", `task/${parent.id}^2`);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${next.id}/events`)).json.map((e: any) => e.payload)).toContainEqual(expect.objectContaining({
+    kind: "instruction_line_passed",
+    approvals: [expect.objectContaining({ path: "CLAUDE.md", commit: writer, kind: "human" })],
+  }));
 });
 
-it.each([false, true])("the instruction version submitted through take in is trusted only on success (published = %s)", async (published) => {
+it.each([false, true])("a human workbench answer does not approve independently written instructions (published = %s)", async (published) => {
   const ws = await makeWorkspace("intake-human-writer");
   let current = ws;
   t = await bootTidepool({ workspace: ws, resolveWorkspace: () => current });
@@ -640,10 +647,10 @@ it.each([false, true])("the instruction version submitted through take in is tru
     expect(showAt(ws, "main", "CLAUDE.md")).toBe(body.trim());
   }
 
-  // The task forked before the human's version reached main, so the completion gate needs the trust record.
+  // Its independently written instructions require a separate approval.
   commitOwn(checkout, "CLAUDE.md", body, "worker");
   const completion = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
   expect(completion.isError ?? false, completion.content[0].text).toBe(false);
-  expect((await taskOf(task.id)).status).toBe(published ? "blocked" : "done");
-  if (published) expect((await stopOf(task.id)).purpose).toContain('"CLAUDE.md"');
+  expect((await taskOf(task.id)).status).toBe("blocked");
+  expect((await stopOf(task.id)).purpose).toContain('"CLAUDE.md"');
 });
