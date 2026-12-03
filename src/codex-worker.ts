@@ -156,6 +156,11 @@ const UNSETTABLE_FEATURES = [
  * `apply_map` の読み飛ばし(ADR 0135 決定4。UNSETTABLE_FEATURES が増減しうる)。手順は
  * docs/codex-cli-version-bump.md の「Re-read the Codex source」の段。
  *
+ * stage が deprecated / removed の名前も、ほかと同じ導出で閉じる。Codex はそれらへの `-c` に
+ * 設定の警告を出し、worker の stream には `item.completed` の `type: "error"` が並ぶ
+ * (0.163.0 では 7 件、#4172 で観測)。どれも既定が false で状態は変わらない。stream の読み手は
+ * error の item を数えず(codex-stream-reader.ts・precedent.ts)、モデルの入力にも入らない。
+ *
  * ```bash
  * CODEX_HOME=$(mktemp -d)
  * OPEN=(<OPEN_FEATURES の全名>)
