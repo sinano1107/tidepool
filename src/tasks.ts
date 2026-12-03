@@ -8,10 +8,11 @@ import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
 import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
-import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
+import { type GitHubClient, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
+import { expandIssue } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -1391,23 +1392,6 @@ export function countUnsettledWorkAssignedTo(db: Db, name: string): number {
   return row.n;
 }
 
-/** Derives an issue-backed task's three content fields from its live GitHub
- *  issue (issue #49, ADR 0016): title and purpose come straight from the
- *  issue's own title and body, completion_criteria is a fixed template
- *  deferring to the issue body rather than a field the issue doesn't have —
- *  none of the three is ever stored, this runs fresh at every use (spawn and
- *  UI display). */
-export function deriveTaskContentFromIssue(issue: Issue): TaskContent {
-  return {
-    title: issue.title,
-    purpose:
-      issue.comments.length === 0
-        ? issue.body
-        : `${issue.body}\n\n## Issue comments\n\n${issue.comments.join("\n\n")}`,
-    completion_criteria: "See the issue content above for completion criteria.",
-  };
-}
-
 /** ADR 0430 決定1: the repo a registration read of an issue under `workspace` records —— undefined for a purely-local declaration,
  *  which reaches no GitHub and so records nothing. */
 export function issueRepoOf(workspace: Pick<WorkspaceConfig, "path" | "repo">): string | undefined {
@@ -1451,8 +1435,8 @@ export class TaskContentSource {
     return new TaskContentSource(() => Promise.resolve(content));
   }
 
-  static liveIssue(github: GitHubClient, ref: IssueReadRef): TaskContentSource {
-    return new TaskContentSource(async () => deriveTaskContentFromIssue(await github.getIssue(ref)));
+  static liveIssue(db: Db, github: GitHubClient, ref: IssueReadRef): TaskContentSource {
+    return new TaskContentSource(async () => expandIssue(db, await github.getIssue(ref), ref).content);
   }
 
   expand(): Promise<TaskContent> {
@@ -1488,7 +1472,7 @@ export function contentSourceFor(
   const workspace = resolveWorkspace();
   if (workspace === undefined) return stored;
   const ref = taskIssueRef(db, task.id, task.github_issue_number, workspace);
-  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(github, ref);
+  return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(db, github, ref);
 }
 
 /** A review field that would do nothing in the task's post-change state is refused (ADR 0111 追記8): the

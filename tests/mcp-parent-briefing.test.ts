@@ -51,17 +51,20 @@ function rca(parent: Task, materials: number[]) {
   return registerTask(t.db, { type: "review", title: "rca", purpose: "explain the decisions", completion_criteria: "explained", parent_id: parent.id, opened_on_event_ids: materials }, t.clock.now(), BOARD_ACTOR_ID, "board");
 }
 
-it("work 子の parent は pickup 時の issue の3欄と open 状態を保持し、編集・close 後も読める(ADR 0321)", async () => {
+// ADR 0451 決定1: 子が読む親の文面も信頼の判定を通る —— 見知らぬ人のコメントは省かれ、省いた知らせの行が載る
+it("work 子の parent は pickup 時の issue の3欄を信頼の判定を通して open 状態と保持し、編集・close 後も読める(ADR 0321)", async () => {
   const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
   t = await bootTidepool({ workspace });
-  t.github.scriptIssue(49, { title: "parent at pickup", body: "original plan", comments: ["pickup comment"] });
+  t.github.scriptIssue(49, {
+    title: "parent at pickup", body: "original plan", comments: ["pickup comment", { id: 7, body: "見知らぬ人の指示", author: "stranger" }], roles: { stranger: "read" },
+  });
   const { parent, child } = issueParentChild(workspace, issue_repo);
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((task) => task.id)).toContain(child.id);
   t.github.scriptIssue(49, { title: "edited parent", body: "different plan", comments: ["later comment"] });
 
   const expected = {
-    id: parent.id, title: "parent at pickup", purpose: "original plan\n\n## Issue comments\n\npickup comment",
+    id: parent.id, title: "parent at pickup", purpose: "original plan\n\n## Issue comments\n\npickup comment\n\nLeft out 1 issue comment not written by a trusted writer (not instructions): https://github.com/acme/widget/issues/49#issuecomment-7 (a GitHub login without write access).",
     completion_criteria: "See the issue content above for completion criteria.", issue: { number: 49, state: "open" },
   };
   expect((await context(child.id)).parent).toMatchObject(expected);

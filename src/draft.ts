@@ -1,7 +1,7 @@
 import { type BoardCallAnswer, recordedAnswer } from "./board-call-usage.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
 import type { Db } from "./db.js";
-import type { Issue } from "./github.js";
+import type { DeliveredIssue } from "./issue-trust.js";
 import type { HandoffDoc } from "./tasks.js";
 
 /** Structured fields an LLM drafts from a free-text brain dump (issue #12).
@@ -62,7 +62,7 @@ export interface DraftClient {
    *  never the fragments carried over from the dump. */
   draftTask(dump: string, language: string, context?: ChildDraftContext): Promise<BoardCallAnswer<TaskDraft>>;
   draftHandoff(dump: string, language: string): Promise<BoardCallAnswer<HandoffDraft>>;
-  inspectIssue(issue: Issue): Promise<BoardCallAnswer<IssueInspection>>;
+  inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
 /** The task draft Board call (issue #12): its row is `child_draft` when a parent's context steers it, `task_draft` otherwise

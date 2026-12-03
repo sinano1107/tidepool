@@ -718,6 +718,14 @@ function initializeDb(db: Db): void {
       model    TEXT NOT NULL,
       effort   TEXT
     );
+    -- ADR 0451 決定2: 盤面の扉が issue に投稿したコメントの id —— App の名義の文を人間の文と引く記録。issue_repo は tasks.issue_repo と同じ形
+    CREATE TABLE IF NOT EXISTS door_issue_comments (
+      issue_repo   TEXT NOT NULL,
+      issue_number INTEGER NOT NULL,
+      comment_id   INTEGER NOT NULL,
+      at           TEXT NOT NULL,
+      PRIMARY KEY (issue_repo, issue_number, comment_id)
+    );
     -- ADR 0448 決定1・3・4: 指示の file の (path, version) が信頼できる記録 —— 人間の approve(approved)、人間名義の書き込み(human)、
     -- 指示の保守役の完了の門が通した entry(maintainer)。version は mode と blob を空白で繋いだもので、'' は path が無いこと(削除の承認)。同じ workspace の
     -- 中だけで効き、maintainer はその保守役の task とその祖先の門だけで効く。source_id は approve なら答えた question、human ならその task か

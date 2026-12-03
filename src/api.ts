@@ -851,8 +851,9 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     const result = await addIssueCommentThroughHumanDoor(
-      { github, workspace, resolveWorkspace },
+      { db, github, workspace, resolveWorkspace },
       parsed.data,
+      () => clock.now(),
     );
     if (!result.ok) {
       switch (result.failure.kind) {
@@ -867,6 +868,9 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           return;
         case "github_failed":
           sendJson(res.status(502), { error: result.failure.error });
+          return;
+        case "unrecorded":
+          sendJson(res.status(500), { error: result.failure.error });
           return;
       }
     }

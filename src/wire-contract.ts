@@ -118,6 +118,8 @@ export interface BoardTask extends QueueTask {
   review_by: string[] | null;
   raw_assignee?: string | null;
   github_issue_number: number | null;
+  /** issue を読めた issue つきの行だけ: スレッドの文ごとの判定(src/issue-trust.ts、ADR 0451 決定8)—— delivered が false の文は worker に届いていない。 */
+  issue_texts?: Array<{ part: "title" | "body" | "comment"; url: string | null; text: string; trusted: boolean; writer: string; delivered: boolean }>;
   registrant?: string;
   purpose: string;
   question_items: Array<{ title: string; detail?: string; options: string[]; recommendation?: string }> | null;

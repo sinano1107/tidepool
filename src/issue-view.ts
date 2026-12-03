@@ -1,6 +1,7 @@
 import type { Db } from "./db.js";
 import { type GitHubClient, IssueRepoMismatchError } from "./github.js";
-import { type BoardTask, type TaskContent, TaskContentSource, taskIssueRef } from "./tasks.js";
+import { expandIssue, type IssueExpansion, type IssueTextVerdict } from "./issue-trust.js";
+import { type BoardTask, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** How fresh an issue-backed task's displayed content is (issue #49 §6):
@@ -14,7 +15,7 @@ export type IssueLiveState = "live" | "stale" | "unavailable" | "unreadable";
 /** A row of any board read口, live-expanded. Generic in the row so a read口
  *  with fields of its own (`listYourTasks`'s `blocking`) keeps them — `present`
  *  spreads the task it was handed, so this is what it actually returns. */
-export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState; issue_reference?: string };
+export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState; issue_reference?: string; issue_texts?: IssueTextVerdict[] };
 
 export type LiveBoardTask = Live<BoardTask>;
 
@@ -29,11 +30,11 @@ const TTL_MS = 30_000;
 
 export class IssueContentCache {
   // keyed by checkout path, declared repo and issue number: the fetch reaches the declared repo (ADR 0378 決定1)
-  private readonly entries = new Map<string, { content: TaskContent; fetchedAt: number }>();
+  private readonly entries = new Map<string, { expansion: IssueExpansion; fetchedAt: number }>();
   // one fetch per key at a time: overlapping polls (/tasks and /queue fire
   // together, or several tasks reference the same issue) share the in-flight
   // promise instead of each hitting GitHub
-  private readonly inFlight = new Map<string, Promise<TaskContent>>();
+  private readonly inFlight = new Map<string, Promise<IssueExpansion>>();
 
   constructor(private readonly db: Db) {}
 
@@ -52,23 +53,23 @@ export class IssueContentCache {
     const key = JSON.stringify([workspace.path, workspace.repo, task.github_issue_number]);
     const cached = this.entries.get(key);
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) {
-      return { ...task, ...cached.content, issue_live_state: "live" };
+      return shown(task, cached.expansion, "live");
     }
     try {
       let fetch = this.inFlight.get(key);
       if (!fetch) {
-        fetch = TaskContentSource.liveIssue(github, ref).expand();
+        fetch = github.getIssue(ref).then((issue) => expandIssue(this.db, issue, ref));
         this.inFlight.set(key, fetch);
       }
-      const content = await fetch;
-      this.entries.set(key, { content, fetchedAt: now().getTime() });
-      return { ...task, ...content, issue_live_state: "live" };
+      const expansion = await fetch;
+      this.entries.set(key, { expansion, fetchedAt: now().getTime() });
+      return shown(task, expansion, "live");
     } catch (err) {
       // a re-registration in the read's await (ADR 0430 決定2) is not staleness
       if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
       // a failed refresh keeps the entry's fetchedAt, so every later poll
       // retries GitHub until one succeeds and flips the row back to live
-      if (cached) return { ...task, ...cached.content, issue_live_state: "stale" };
+      if (cached) return shown(task, cached.expansion, "stale");
       // never fetched: the row already carries the "#N" placeholder
       // (fillContentPlaceholder) — surface that it's all there is
       return { ...task, issue_live_state: "unavailable" };
@@ -76,6 +77,11 @@ export class IssueContentCache {
       this.inFlight.delete(key);
     }
   }
+}
+
+/** ADR 0451 決定8: the whole thread with each text's verdict, beside the content the worker receives. */
+function shown<T extends BoardTask>(task: T, { content, texts }: IssueExpansion, state: "live" | "stale"): Live<T> {
+  return { ...task, ...content, issue_live_state: state, issue_texts: texts };
 }
 
 function unreadable<T extends BoardTask>(task: T, err: IssueRepoMismatchError): Live<T> {

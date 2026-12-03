@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
+import { BOARD_APP_LOGIN } from "../src/github.js";
+import { recordDoorComment } from "../src/issue-trust.js";
 import { contentSourceFor, registerTask, TaskContentSource } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI } from "./harness.js";
@@ -11,18 +13,23 @@ it("TaskContentSource.stored は保存済みの内容をそのまま解決する
   await expect(source.expand()).resolves.toEqual(content);
 });
 
-it("TaskContentSource.liveIssue は GitHub から取得した issue を導出して解決する(issue参照タスクの遅延パス)", async () => {
+// ADR 0451 決定2: 扉の記録は読みの時点の db から引く —— App の名義のコメントは記録にあれば人間の文、無ければ省く
+it("TaskContentSource.liveIssue は issue を盤面の扉の記録と照らして判定し、記録にある App のコメントだけを届ける(issue参照タスクの遅延パス)", async () => {
+  const db = openDb(":memory:");
   const github = new FakeGitHubClient();
   github.scriptIssue(49, {
     title: "ログイン画面のバグ",
     body: "再現手順: ...",
-    comments: ["追加情報です"],
+    comments: [{ id: 1, body: "扉から足した補足", author: BOARD_APP_LOGIN }, { id: 2, body: "記録に無い App の文", author: BOARD_APP_LOGIN }],
   });
-  const source = TaskContentSource.liveIssue(github, { workspace: { name: "tidepool", path: "/repo" }, number: 49, issueRepo: "acme/tidepool" });
+  recordDoorComment(db, { issueRepo: "acme/tidepool", number: 49 }, 1, new Date(0));
+  const source = TaskContentSource.liveIssue(db, github, { workspace: { name: "tidepool", path: "/repo" }, number: 49, issueRepo: "acme/tidepool" });
 
   await expect(source.expand()).resolves.toEqual({
     title: "ログイン画面のバグ",
-    purpose: "再現手順: ...\n\n## Issue comments\n\n追加情報です",
+    purpose:
+      "再現手順: ...\n\n## Issue comments\n\n扉から足した補足\n\n" +
+      "Left out 1 issue comment not written by a trusted writer (not instructions): https://github.com/acme/widget/issues/49#issuecomment-2 (App text not in the board's record).",
     completion_criteria: "See the issue content above for completion criteria.",
   });
 });

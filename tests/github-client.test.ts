@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { GhVersionError } from "../src/gh-cli-version.js";
-import { GhCliClient, IssueGoneError, IssueRepoMismatchError } from "../src/github.js";
+import { GhCliClient, IssueGoneError, IssueRepoMismatchError, UnreadCommentIdError } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import { registerTask, taskIssueRef } from "../src/tasks.js";
 import { stampTaskRecord, type WorkspaceConfig, withDeclaredRepoCheck, withRememberedRepoCheck } from "../src/workspace.js";
@@ -409,104 +409,155 @@ it("readPullRequest reads CI, state, merge author, head and base in one GitHub c
   ]);
 });
 
-/** Stands in for `gh issue view --json title,body,comments`: prints the
- *  given JSON to stdout, same fake-at-the-process-boundary approach as
- *  fakeGhChecks. */
-async function fakeGhIssueView(stdout: string): Promise<string> {
-  const dir = await tempDir("tidepool-fakebin-");
-  const script = join(dir, "gh");
-  writeFileSync(script, `#!/bin/sh\nprintf '%s' '${stdout}'\n`);
-  chmodSync(script, 0o755);
-  return dir;
+type GqlActor = { __typename: string; login: string } | null;
+const user = (login: string): GqlActor => ({ __typename: "User", login });
+const bot = (login: string): GqlActor => ({ __typename: "Bot", login });
+interface GqlComment { databaseId: number; url: string; body: string; author: GqlActor; editor: GqlActor; lastEditedAt: string | null }
+const gqlComment = (databaseId: number, body: string, author: GqlActor, editor: GqlActor = null, lastEditedAt: string | null = null): GqlComment => ({
+  databaseId, url: `https://github.com/acme/widget/issues/49#issuecomment-${databaseId}`, body, author, editor, lastEditedAt,
+});
+
+/** One page of `gh api graphql --paginate --slurp`'s issue read: the issue's fields repeat on every page, the comments are that page's. */
+function gqlPage(comments: GqlComment[], over: Record<string, unknown> = {}): unknown {
+  return {
+    data: {
+      repository: {
+        issue: {
+          title: "ログイン画面のバグ", body: "再現手順: ...", state: "OPEN", author: user("owner"), editor: null, lastEditedAt: null,
+          timelineItems: { nodes: [] }, comments: { nodes: comments }, ...over,
+        },
+      },
+    },
+  };
 }
 
-it("getIssue は title / body / 全コメントを返す", async () => {
-  const dir = await fakeGhIssueView(
-    JSON.stringify({
-      title: "ログイン画面のバグ",
-      body: "再現手順: ...",
-      comments: [{ body: "追加情報です" }, { body: "これも見てください" }],
-    }),
-  );
+/** Stands in for `gh` at the process boundary for the issue read: `gh api graphql` prints the slurped pages, each
+ *  `gh api repos/acme/widget/collaborators/<login>/permission` prints that login's role name, or fails with the given stderr. */
+async function fakeGhIssueRead(pages: unknown[], roles: Record<string, string | { stderr: string }> = {}): Promise<string> {
+  const dir = await tempDir("tidepool-fakebin-");
+  const logPath = join(dir, "gh-invocations.log");
+  const permission = Object.entries(roles)
+    .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") ${typeof role === "string" ? `echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
+    .join("\n");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> "${logPath}"\ncase "$2" in\n    graphql) printf '%s' '${JSON.stringify(pages)}' ;;\n${permission}\n    *) echo "unexpected gh call: $*" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
+  return logPath;
+}
 
-  const issue = await ghClient(await makeAuth()).getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" });
+const readIssue = async (number = 49) => ghClient(await makeAuth()).getIssue({ workspace: await githubCheckout(), number, issueRepo: "acme/widget" });
 
-  expect(issue).toEqual({
+// ADR 0451 決定2・5・7: 文ごとの書き手(author・最後の編集者・最後の改題の actor)と comment id、書き手ごとの repo の role name を1回の読みで返す
+it("getIssue は GraphQL で全ページのコメントと各文の書き手を読み、Bot の login に [bot] を付け、App 以外の login ごとに role name を1度だけ引く", async () => {
+  const logPath = await fakeGhIssueRead(
+    [
+      gqlPage([gqlComment(101, "追加情報です", user("owner")), gqlComment(102, "扉から", bot("tidepool-board"))], {
+        editor: user("maintainer"), lastEditedAt: "2026-12-01T00:00:00Z",
+        timelineItems: { nodes: [{ actor: user("renamer") }] },
+      }),
+      gqlPage([gqlComment(201, "2ページ目の補足", user("stranger"), user("maintainer"), "2026-12-02T00:00:00Z"), gqlComment(202, "消えた人", null)]),
+    ],
+    { owner: "admin", maintainer: "maintain", renamer: "write", stranger: "read" },
+  );
+
+  expect(await readIssue()).toEqual({
     title: "ログイン画面のバグ",
     body: "再現手順: ...",
-    comments: ["追加情報です", "これも見てください"],
+    author: "owner",
+    editor: "maintainer",
+    lastEditedAt: "2026-12-01T00:00:00Z",
+    titleRenamedBy: "renamer",
+    comments: [
+      { id: 101, url: "https://github.com/acme/widget/issues/49#issuecomment-101", body: "追加情報です", author: "owner", editor: null, lastEditedAt: null },
+      { id: 102, url: "https://github.com/acme/widget/issues/49#issuecomment-102", body: "扉から", author: "tidepool-board[bot]", editor: null, lastEditedAt: null },
+      { id: 201, url: "https://github.com/acme/widget/issues/49#issuecomment-201", body: "2ページ目の補足", author: "stranger", editor: "maintainer", lastEditedAt: "2026-12-02T00:00:00Z" },
+      { id: 202, url: "https://github.com/acme/widget/issues/49#issuecomment-202", body: "消えた人", author: null, editor: null, lastEditedAt: null },
+    ],
+    roles: { owner: "admin", maintainer: "maintain", renamer: "write", stranger: "read" },
   });
+  const log = await readFile(logPath, "utf8");
+  // コメントは first:100 で切らない —— gh が $endCursor で全ページを撃ち、slurp で1つの配列に畳む
+  expect(log).toMatch(/^api graphql --paginate --slurp -f query=.*comments\(first: 100, after: \$endCursor\).* -f owner=acme -f name=widget -F number=49\n/s);
+  const calls = log.split("\n");
+  expect(calls.filter((call) => call.includes("/permission")).sort()).toEqual(
+    ["maintainer", "owner", "renamer", "stranger"].map((login) => `api repos/acme/widget/collaborators/${login}/permission --jq .role_name`),
+  );
+});
+
+it("改題されていない issue のタイトルには改題の actor が無い", async () => {
+  await fakeGhIssueRead([gqlPage([])], { owner: "admin" });
+
+  expect(await readIssue()).not.toHaveProperty("titleRenamedBy");
+});
+
+// ADR 0451 決定7: GitHub が user を知らない login(読みの間に消えた account)は書き手にならないだけで、読みの失敗ではない
+it("権限の読みが「is not a user」の 404 なら、その login の role を null にして読みを続ける", async () => {
+  await fakeGhIssueRead([gqlPage([gqlComment(101, "去った人", user("gone"))])], {
+    owner: "admin",
+    gone: { stderr: "gh: gone is not a user (HTTP 404)" },
+  });
+
+  expect((await readIssue()).roles).toEqual({ owner: "admin", gone: null });
+});
+
+// ADR 0451 決定7: 権限の読みの失敗は issue の読みの失敗 —— 全員を信頼しない側に倒した issue を返さない
+it.each([
+  ["GitHub に届かない", "error connecting to api.github.com"],
+  ["repo が見えない 404", "gh: Not Found (HTTP 404)"],
+])("権限の読みが%s失敗なら、getIssue は issue を返さず型の無い一時的失敗で投げる", async (_, stderr) => {
+  await fakeGhIssueRead([gqlPage([gqlComment(101, "補足", user("colleague"))])], { owner: "admin", colleague: { stderr } });
+
+  const err = await readIssue().then(() => null, (e: unknown) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err).not.toBeInstanceOf(IssueGoneError);
 });
 
 it("getIssue は close 済み issue に対して IssueGoneError(closed) を投げる(issue #49 設計点5: 確定的失敗)", async () => {
-  const dir = await fakeGhIssueView(
-    JSON.stringify({
-      title: "解決済みのバグ",
-      body: "もう直っている",
-      comments: [],
-      state: "CLOSED",
-    }),
-  );
-  originalPath = process.env.PATH;
-  process.env.PATH = `${dir}:${originalPath}`;
+  await fakeGhIssueRead([gqlPage([], { state: "CLOSED" })], { owner: "admin" });
 
-  const err = await ghClient(await makeAuth())
-    .getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })
-    .then(() => null)
-    .catch((e: unknown) => e);
+  const err = await readIssue().then(() => null, (e: unknown) => e);
   expect(err).toBeInstanceOf(IssueGoneError);
   expect((err as IssueGoneError).reason).toBe("closed");
 });
 
-it("getIssueWithState は closed の親の title / body / 全コメントと状態を返す(ADR 0321)", async () => {
-  const dir = await fakeGhIssueView(JSON.stringify({
-    title: "closed parent", body: "original request", comments: [{ body: "final comment" }], state: "CLOSED",
-  }));
-  originalPath = process.env.PATH;
-  process.env.PATH = `${dir}:${originalPath}`;
+it("getIssueWithState は closed の親の文と書き手と状態を返す(ADR 0321)", async () => {
+  await fakeGhIssueRead([gqlPage([gqlComment(101, "final comment", user("owner"))], { title: "closed parent", body: "original request", state: "CLOSED" })], { owner: "admin" });
 
-  expect(await ghClient(await makeAuth()).getIssueWithState({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toEqual({
-    title: "closed parent", body: "original request", comments: ["final comment"], state: "closed",
+  expect(await ghClient(await makeAuth()).getIssueWithState({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toMatchObject({
+    title: "closed parent", body: "original request", comments: [{ id: 101, body: "final comment" }], state: "closed",
   });
 });
 
-/** Stands in for a failing `gh issue view`: writes the given stderr and
+/** Stands in for a failing `gh api graphql`: writes the given stderr and
  *  exits 1, the process-boundary shape of both a not-found issue and an
  *  outage — the classifier has only this surface to tell them apart. */
 async function fakeGhIssueViewFailure(stderr: string): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const script = join(dir, "gh");
-  writeFileSync(script, `#!/bin/sh\necho '${stderr}' >&2\nexit 1\n`);
+  writeFileSync(script, `#!/bin/sh\necho "${stderr}" >&2\nexit 1\n`);
   chmodSync(script, 0o755);
   return dir;
 }
 
-it("getIssue は存在しない issue に対して IssueGoneError(not_found) を投げ、その他の失敗は素通しする(issue #49 設計点5)", async () => {
-  const dir = await fakeGhIssueViewFailure(
-    "GraphQL: Could not resolve to an issue or pull request with the number of 9999. (repository.issue)",
-  );
+// stderr は `gh api graphql` の実測(2026-12-03)。repo が解決できないのは repo ごとの token の下では issue の死ではないので、一時的失敗に残す
+it.each([
+  ["存在しない issue", "gh: Could not resolve to an Issue with the number of 9999.", "not_found"],
+  ["ネットワーク断", "error connecting to api.github.com", undefined],
+  ["解決できない repo", "gh: Could not resolve to a Repository with the name acme/widget.", undefined],
+])("getIssue は%sの失敗を %s に分類する(issue #49 設計点5)", async (_, stderr, reason) => {
+  const dir = await fakeGhIssueViewFailure(stderr);
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
-  const notFound = await ghClient(await makeAuth())
-    .getIssue({ workspace: await githubCheckout(), number: 9999, issueRepo: "acme/widget" })
-    .then(() => null)
-    .catch((e: unknown) => e);
-  expect(notFound).toBeInstanceOf(IssueGoneError);
-  expect((notFound as IssueGoneError).reason).toBe("not_found");
-
-  // ネットワーク断など、それ以外の失敗は分類せずそのまま伝播する(一時的失敗)
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho 'error connecting to api.github.com' >&2\nexit 1\n`);
-  const outage = await ghClient(await makeAuth())
-    .getIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })
-    .then(() => null)
-    .catch((e: unknown) => e);
-  expect(outage).not.toBeInstanceOf(IssueGoneError);
-  expect(outage).toBeInstanceOf(Error);
+  const err = await readIssue(9999).then(() => null, (e: unknown) => e);
+  if (reason === undefined) {
+    expect(err).toBeInstanceOf(Error);
+    expect(err).not.toBeInstanceOf(IssueGoneError);
+  } else {
+    expect(err).toBeInstanceOf(IssueGoneError);
+    expect((err as IssueGoneError).reason).toBe(reason);
+  }
 });
-
 // ADR 0430 決定2: issue の読みは、運ぶ記録の repo が宛先でなければ gh を撃たない —— 旧い repo から読み直しもしない
 it("getIssue は、運ぶ記録の repo が宛先と違えば gh を撃たずに IssueRepoMismatchError で拒む", async () => {
   const logPath = join(await tempDir("tidepool-gh-log-"), "invocations");
@@ -635,22 +686,34 @@ it("getPullRequestState reads state, merge author, head and base in one GitHub c
   expect(invocations.trim().split("\n")).toEqual([7, 8, 9].map((n) => `pr view ${n} --json state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository -R acme/widget`));
 });
 
-it("addIssueComment は gh issue comment --body を呼ぶ(issue #49 設計点4: 承認済みサジェストの追記)", async () => {
+// ADR 0451 決定2: 扉が記録する comment id は、gh issue comment が刷る URL の `#issuecomment-<id>`(GraphQL の databaseId と同じ、#4085 の実測)
+it("addIssueComment は gh issue comment --body を呼び、刷られた URL の comment id を返す(issue #49 設計点4: 承認済みサジェストの追記)", async () => {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${logPath}"\n`);
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${logPath}"\necho https://github.com/acme/widget/issues/49#issuecomment-7253050336\n`);
   chmodSync(join(dir, "gh"), 0o755);
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 
-  await ghClient(await makeAuth()).addIssueComment(
-    { workspace: await githubCheckout(), number: 49 },
+  const id = await ghClient(await makeAuth()).addIssueComment(
+    { workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" },
     "## Completion criteria\n- the login form submits cleanly",
   );
 
+  expect(id).toBe(7253050336);
   const invocations = await readFile(logPath, "utf8");
   expect(invocations).toContain("issue comment 49 --body");
   expect(invocations).toContain("the login form submits cleanly");
+});
+
+it("addIssueComment は gh が comment id を刷らなければ、投稿の失敗でなく id を読めなかった失敗で投げる", async () => {
+  const dir = await tempDir("tidepool-fakebin-");
+  writeFileSync(join(dir, "gh"), "#!/bin/sh\necho done\n", { mode: 0o755 });
+  originalPath = process.env.PATH;
+  process.env.PATH = `${dir}:${originalPath}`;
+
+  await expect(ghClient(await makeAuth()).addIssueComment({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" }, "body"))
+    .rejects.toBeInstanceOf(UnreadCommentIdError);
 });
 
 it("tokenRefusal は仲介が token を出せれば null、断られたら status と error code を持つ理由を返す(ADR 0093 決定8)", async () => {
@@ -819,7 +882,7 @@ const unansweredCalls: Array<[string, (client: GhCliClient, workspace: Workspace
   ["findPullRequestByHead", (c, workspace) => c.findPullRequestByHead({ workspace, branch: "task/abc" })],
   ["getIssueWithState", (c, workspace) => c.getIssueWithState({ workspace, number: 49, issueRepo: "acme/widget" })],
   ["listIssues", (c, workspace) => c.listIssues({ workspace })],
-  ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49 }, "body")],
+  ["addIssueComment", (c, workspace) => c.addIssueComment({ workspace, number: 49, issueRepo: "acme/widget" }, "body")],
   ["repositoryIdAndParent", (c) => c.repositoryIdAndParent({ owner: "acme", name: "fork" })],
   ["forkPrCredentialSettings", (c, workspace) => c.forkPrCredentialSettings({ workspace })],
 ];

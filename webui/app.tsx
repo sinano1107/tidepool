@@ -667,6 +667,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
   const [origin, setOrigin] = React.useState<string | null>(null);
   const [placedRoots, setPlacedRoots] = React.useState<WireContract['GET /api/tasks/:id']['placed_roots']>([]);
+  // ADR 0451 決定8: issue のスレッド全体 —— 信頼できない文には worker に届いていない印を付ける(言い直すかの判断材料)
+  const [issueTexts, setIssueTexts] = React.useState<NonNullable<WireContract['GET /api/tasks/:id']['issue_texts']>>([]);
   React.useEffect(() => {
     setInterview(null);
     setCheckout(null);
@@ -675,9 +677,11 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setBlockingRoot(null);
     setOrigin(null);
     setPlacedRoots([]);
+    setIssueTexts([]);
     api('GET /api/tasks/:id', { params: { id: task.id } })
       .then((full) => {
         setHumanStops(full.human_stops);
+        setIssueTexts(full.issue_texts ?? []);
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
         setBlockingRoot(full.blocking_root ?? null);
@@ -721,6 +725,12 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           </div>
         ))}
       </>}
+      {issueTexts.map((text) => (
+        <div key={text.url ?? text.part} data-testid="issue-text">
+          <p style={{ ...meta, margin: '0 0 2px' }}>{text.url ?? text.part}{!text.delivered && ' · not delivered to the worker'}</p>
+          <div style={{ fontSize: 'var(--text-sm)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: text.delivered ? 'var(--text-secondary)' : 'var(--text-muted)' }}>{text.text}</div>
+        </div>
+      ))}
       {task.status === 'in_progress'
         ? <Button variant="primary" size="lg" full onClick={onStop}>Stop session</Button>
         : <>

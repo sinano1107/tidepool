@@ -37,7 +37,7 @@ import {
   registryAgentOf,
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
-import { type GitHubClient, IssueGoneError } from "./github.js";
+import { type GitHubClient, IssueGoneError, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -59,6 +59,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
+import { deliveredIssue, expandIssue, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
@@ -343,12 +344,16 @@ export type IssueCommentFailure =
   | { kind: "invalid"; error: string }
   | { kind: "not_configured"; error: string }
   | { kind: "unknown_workspace"; error: string }
-  | { kind: "github_failed"; error: string };
+  | { kind: "github_failed"; error: string }
+  /** ADR 0451 決定2: the comment is on GitHub, but the board has no record of it, so it will not reach workers as the human's text. */
+  | { kind: "unrecorded"; error: string };
 
-/** Shared human-surface GitHub issue-comment write. */
+/** Shared human-surface GitHub issue-comment write —— every door that posts an issue comment goes through here and records the comment's
+ *  id, the record that makes the App-authored comment the human's (ADR 0451 決定2). */
 export async function addIssueCommentThroughHumanDoor(
-  deps: Pick<RegisterThroughHumanDoorDeps, "github" | "workspace" | "resolveWorkspace">,
+  deps: Pick<RegisterThroughHumanDoorDeps, "db" | "github" | "workspace" | "resolveWorkspace">,
   input: { workspace: string; github_issue_number: number; body: string },
+  now: () => Date,
 ): Promise<{ ok: true } | { ok: false; failure: IssueCommentFailure }> {
   const issueNumberReason = whyNotPositiveInteger(input.github_issue_number);
   if (issueNumberReason) return { ok: false, failure: { kind: "invalid", error: issueNumberReason } };
@@ -376,18 +381,35 @@ export async function addIssueCommentThroughHumanDoor(
       failure: { kind: "unknown_workspace", error: `unknown workspace: ${input.workspace}` },
     };
   }
+  // ADR 0430 決定1: the repo taken here is the one the comment is posted to and recorded under —— the key readers look it up by
+  const issueRepo = issueRepoOf(workspace);
+  if (issueRepo === undefined) {
+    return { ok: false, failure: { kind: "invalid", error: `workspace ${input.workspace} declares no repo to post a comment on issue #${input.github_issue_number} to` } };
+  }
+  const ref = { workspace, number: input.github_issue_number, issueRepo };
+  const unrecorded = (cause: string) => ({
+    ok: false as const,
+    failure: {
+      kind: "unrecorded" as const,
+      error: `the comment was posted to issue #${ref.number}, but the board could not record it as yours (${cause}), so workers will not receive it as your text`,
+    },
+  });
+  let commentId: number;
   try {
-    await deps.github.addIssueComment(
-      { workspace, number: input.github_issue_number },
-      input.body,
-    );
-    return { ok: true };
+    commentId = await deps.github.addIssueComment(ref, input.body);
   } catch (err) {
+    if (err instanceof UnreadCommentIdError) return unrecorded(err.message);
     return {
       ok: false,
       failure: { kind: "github_failed", error: ghRefusalText(err, "could not post the comment to the issue") },
     };
   }
+  try {
+    recordDoorComment(deps.db, ref, commentId, now());
+  } catch (err) {
+    return unrecorded(err instanceof Error ? err.message : String(err));
+  }
+  return { ok: true };
 }
 
 /** A reviewer is always an agent (ADR 0111); unlike an assignee, `human` is
@@ -597,7 +619,9 @@ export async function registerThroughHumanDoor(
         if (deps.draftClient) {
           let inspection;
           try {
-            inspection = await recordedAnswer(deps.db, "issue_inspection", now, deps.draftClient.inspectIssue(issue));
+            // ADR 0451 決定1: the gate inspects what a worker would receive, so an untrusted comment cannot steer it or its suggestion
+            const delivered = deliveredIssue(expandIssue(deps.db, issue, { issueRepo, number: input.github_issue_number }));
+            inspection = await recordedAnswer(deps.db, "issue_inspection", now, deps.draftClient.inspectIssue(delivered));
           } catch (err) {
             quarantineBoardCallRefusal(deps.db, err, "issue_inspection", undefined, now());
             const fullError = err instanceof Error ? err.message : String(err);

@@ -1295,11 +1295,13 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     async (input) => {
       const result = await addIssueCommentThroughHumanDoor(
         {
+          db: deps.db,
           github: deps.github,
           workspace: deps.workspace,
           resolveWorkspace: deps.resolveWorkspace,
         },
         input,
+        () => deps.clock.now(),
       );
       return result.ok ? toolResult({}) : toolError(JSON.stringify(result.failure));
     },
