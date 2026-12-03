@@ -14,6 +14,7 @@ import {
   invalidateMemoryByMetaReview,
   invalidateMemoryEntry,
   listMemoryEntries,
+  memoryIndex,
   moveMemoryBranchByMetaReview,
   moveMemoryByMetaReview,
   proposeMemoryChange,
@@ -47,6 +48,9 @@ const knowledgeEntry = (db: ReturnType<typeof openDb>, scope: string | null = nu
   recordKnowledge(db, declared, { scope, path: "habits", title: "k", text: "k.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const definitionEntry = (db: ReturnType<typeof openDb>) =>
   defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+/** 置き換え・畳みの対象になる approved の Definition —— 人間の書き込み(AI の Definition は candidate で始まる、ADR 0449 決定1)。 */
+const humanDefinition = (db: ReturnType<typeof openDb>, scope: string | null, path: string, text = `What ${path} holds.`) =>
+  defineMemoryBranch(db, declared, { scope, path, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const decisionOfAnotherTask = (db: ReturnType<typeof openDb>) =>
   logDecision(db, registerTask(db, { type: "work", title: "o", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "someone else's reasoning", "deckhand", at, "worker");
 
@@ -150,7 +154,7 @@ it("meta-review の move_memory は Knowledge・Definition・candidate を works
 
   expect(widened.map((id) => entry(db, id))).toMatchObject([
     { kind: "knowledge", state: "approved", scope: null, path: "toolchain/node", author: HUMAN_AUTHOR },
-    { kind: "definition", state: "approved", scope: null, path: "build", author: metaReview },
+    { kind: "definition", state: "candidate", scope: null, path: "build", author: metaReview },
     { kind: "behavior", state: "candidate", scope: null, path: "habits", author: { activity: "rca", name: "auditor" } },
   ]);
 });
@@ -304,9 +308,9 @@ it.each([
   ["盤面全体へ広げる向きで", null],
 ] as const)("meta-review の move_memory_branch の merge は%s、移される定義を行き先の定義へ meta_review の印で畳み、残りを移す(ADR 0177 決定7)", (_, to_scope) => {
   const { db } = board();
-  const old = defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "habits", text: "How we work.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  const old = humanDefinition(db, "tidepool", "habits", "How we work.");
   const fact = knowledgeEntry(db, "tidepool");
-  const kept = defineMemoryByMetaReview(db, declared, { scope: to_scope, path: "practices", text: "How we practise.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
+  const kept = humanDefinition(db, to_scope, "practices", "How we practise.");
 
   const { moved, folded } = moveBranch(db, "tidepool", to_scope, "practices", true);
 
@@ -955,14 +959,19 @@ const defineByMetaReview = (db: ReturnType<typeof openDb>, scope: string | null,
 
 it.each([
   ["同じ scope・同じ path の定義を(改訂、ADR 0161 決定2)", "tidepool", "tidepool"],
-  ["workspace の定義を盤面全体の定義で(ADR 0161 追記7)", "tidepool", null],
-] as const)("define_memory の supersedes は%s置き換える", (_, from, to) => {
+  ["workspace の定義を盤面全体の定義で(ADR 0161 追記7 —— 一木の門は承認を待つ置き換えの組を数えない)", "tidepool", null],
+] as const)("define_memory の supersedes は%s置き換える candidate を作り、旧い定義は承認まで生きて読み手の INDEX に出る(ADR 0449 決定6・7)", (_, from, to) => {
   const { db } = board();
-  const old = defineByMetaReview(db, from, "build");
+  const old = humanDefinition(db, from, "build", "How it builds.");
+  const reader = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, at, ...HUMAN_WEBUI);
 
   const successor = defineByMetaReview(db, to, "build", [old]);
 
-  expect(entry(db, old)).toMatchObject({ invalidation_reason: "superseded", successor_id: successor });
+  expect([entry(db, old), entry(db, successor)]).toMatchObject([
+    { state: "approved", invalidation_reason: null },
+    { state: "candidate", invalidation_reason: null },
+  ]);
+  expect(memoryIndex(db, reader, declared("tidepool"), "deckhand").section?.split("\n").filter((line) => line.startsWith("- build/"))).toEqual(["- build/ — How it builds."]);
 });
 
 it.each([
@@ -970,7 +979,7 @@ it.each([
   ["別 workspace の定義を", "charts"],
 ] as const)("define_memory の supersedes で%s置き換えると、新しい定義が覆わないので domain error で、何も書かない(ADR 0161 追記7)", (_, from) => {
   const { db } = board();
-  const old = defineByMetaReview(db, from, "build");
+  const old = humanDefinition(db, from, "build");
   const before = listMemoryEntries(db, {});
 
   expect(() => defineByMetaReview(db, "tidepool", "build", [old])).toThrow(DomainError);
@@ -979,7 +988,7 @@ it.each([
 
 it("人間の面の定義の書き込みは、盤面全体の定義を workspace の定義で置き換えられる —— 覆いの門は meta-review の口だけ(ADR 0161 追記7)", () => {
   const { db } = board();
-  const old = defineByMetaReview(db, null, "build");
+  const old = humanDefinition(db, null, "build");
 
   const { entry_id } = defineMemoryBranch(db, declared, humanEntryInput(db, { workspace: "tidepool", path: "build", text: "How tidepool builds.", supersedes: [old] }), "webui", at);
 

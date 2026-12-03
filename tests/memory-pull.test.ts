@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { openDb } from "../src/db.js";
+import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, getEvent, listEvents, type TaskScopedPayload } from "../src/events.js";
 import {
@@ -30,7 +30,7 @@ import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
-import { examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
+import { approveCandidateForTest, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -58,7 +58,7 @@ function board() {
       at,
     ).entry_id;
   const define = (path: string, text: string, scope: string | null = "tidepool") =>
-    defineMemoryBranch(db, declared, { scope, path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+    defineMemoryBranch(db, declared, { scope, path, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task, reader, record, define };
 }
 
@@ -601,15 +601,22 @@ it("読み手が pin の子のとき、自分の event を出所に他の書き�
   expect(readMemory(db, declared, reader, { ids }, at).entries.map((e) => e.id)).toEqual([onOwnDecision]);
 });
 
-it("読み手の視界に無い後継による無効化はその読み手には起きていない —— 本番の task の定義と Knowledge を Interview の root が置き換えても、受験者には置き換えられた定義が INDEX に生きて出て、read は鎖をそこで止めて本文を返し、search は root の後継で置き換えられた Knowledge を落とさない(ADR 0264 決定4)", () => {
-  const { db, task, examinee, approved } = examineeBoard();
-  const root = examineeRootId(db, examinee.taskId);
+/** 受験者の視界に入る本番の定義(人間の approved)と、Interview の root が書いてそれを置き換える定義(AI の candidate —— 置き換えは承認のとき、
+ *  ADR 0449 決定7)。 */
+function rootReplacing(db: Db, root: string) {
+  const own = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text: "What the production work files.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
-  const own = define(task.id, "What the production work files.");
+  const replacing = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text: "What the root files.", author, supersedes: [own] }, "worker", at, root).entry_id;
+  approveCandidateForTest(db, replacing, [own], at);
+  return { own, replacing, author };
+}
+
+it("読み手の視界に無い後継による無効化はその読み手には起きていない —— 本番の task の定義と Knowledge を Interview の root が置き換えても、受験者には置き換えられた定義が INDEX に生きて出て、read は鎖をそこで止めて本文を返し、search は root の後継で置き換えられた Knowledge を落とさない(ADR 0264 決定4)", () => {
+  const { db, examinee, approved } = examineeBoard();
+  const root = examineeRootId(db, examinee.taskId);
+  const { own, author } = rootReplacing(db, root);
   // 本番の Knowledge は受験者の視界に入る approved(人間の書き込み)。root の後継は candidate で、置き換えは承認まで root の部分木の中だけ(ADR 0449 決定7)
   const ownFact = approved("own");
-  define(root, "What the root files.", [own]);
   recordKnowledge(db, declared, { scope: "tidepool", path: "tide", title: "root", text: "tide root", source: { commit: "0a46a46" }, author, supersedes: [ownFact] }, "worker", at, root);
 
   expect(browseMemory(db, declared, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
@@ -620,23 +627,18 @@ it("読み手の視界に無い後継による無効化はその読み手には�
 });
 
 it("読み手の視界に無い後継がその後に落とされても、その読み手には置き換えられた定義の無効化が起きていないまま —— 生きて INDEX に出て read が本文を返す(ADR 0264 決定4)", () => {
-  const { db, task, examinee } = examineeBoard();
-  const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
-  const own = define(task.id, "What the production work files.");
-  invalidateMemoryEntry(db, { entry_id: define(examineeRootId(db, examinee.taskId), "What the root files.", [own]), reason: "environment" }, "human", "webui", at);
+  const { db, examinee } = examineeBoard();
+  const { own, replacing } = rootReplacing(db, examineeRootId(db, examinee.taskId));
+  invalidateMemoryEntry(db, { entry_id: replacing, reason: "environment" }, "human", "webui", at);
 
   expect(browseMemory(db, declared, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
   expect(readMemory(db, declared, examinee, { ids: [own] }, at)).toMatchObject({ entries: [{ id: own }], dropped: [] });
 });
 
 it("読み手の視界に無い後継の先で視界にある後継に置き換えられた行は、read の dropped が視界に無い後継を飛ばして視界にある後継を指す(ADR 0264 決定4)", () => {
-  const { db, task, examinee } = examineeBoard();
-  const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const define = (writer: string, text: string, supersedes?: number[]) => defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text, author, supersedes }, "worker", at, writer).entry_id;
-  const own = define(task.id, "What the production work files.");
-  const root = define(examineeRootId(db, examinee.taskId), "What the root files.", [own]);
-  const production = define(task.id, "What this workspace files.", [root]);
+  const { db, examinee } = examineeBoard();
+  const { own, replacing } = rootReplacing(db, examineeRootId(db, examinee.taskId));
+  const production = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tide", text: "What this workspace files.", author: HUMAN_AUTHOR, supersedes: [replacing] }, "webui", at).entry_id;
 
   expect(readMemory(db, declared, examinee, { ids: [own] }, at)).toMatchObject({ entries: [], dropped: [{ id: own, reason: "superseded", successor: production }] });
 });

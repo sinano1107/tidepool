@@ -314,7 +314,7 @@ function createEntry(
 
 /** 書き込みの `supersedes`(ADR 0162 決定1・2): write で新エントリを書き、supersedes の各要素をその superseded にするのを
  *  1 transaction。approved の後継の要素は未無効化の approved だけ —— candidate を新しい文言で置き換えるのは提案 question の修正値
- *  (ADR 0152 決定3)。AI の Knowledge の candidate の後継は要素を approved に限らない —— 異議された書き込みや畳む相手は AI の candidate で
+ *  (ADR 0152 決定3)。AI の Knowledge / Definition の candidate の後継は要素を approved に限らない —— 異議された書き込みや畳む相手は AI の candidate で
  *  ありうる。write は置き換えられるエントリ(出所を継ぐ書き込みが読む)を受け、新エントリの id を返す。supersedes は省略か1件以上 ——
  *  空配列は書く前に拒否する(#1135)。`invalidates` は要素を無効化する時: `on_write` はこの書き込みで、`on_approval` は後継の承認のとき
  *  (ADR 0449 決定7)—— それまでは後継の作成 event が置き換えを持ち、後継が視界にある読み手にだけ置き換えたように見える(readerSight)。 */
@@ -358,7 +358,7 @@ type Invalidates = "on_write" | "on_approval";
  *  shortcut: 生きたエントリの自己結合を書き込みごとに走らせる。店が大きくなったら path の索引か、置いた行だけから引く形へ */
 function requireOneTree(db: Db, declarations: Declarations, since: number): void {
   const { counted } = declaredSight(declarations);
-  const pairs = (db
+  let pairs = (db
     .prepare(
       `SELECT e.id AS e_id, e.kind AS e_kind, e.path AS e_path, ef.id AS e_from,
               d.id AS d_id, d.path AS d_path, d.scope AS d_scope, d.declared_repo AS d_repo, d.declared_commit AS d_commit, df.id AS d_from
@@ -382,6 +382,10 @@ function requireOneTree(db: Db, declarations: Declarations, since: number): void
     d_commit: string | null;
     d_from: number | null;
   }>).filter((p) => counted({ scope: p.d_scope, declared_repo: p.d_repo, declared_commit: p.d_commit }));
+  if (pairs.length === 0) return;
+  // ADR 0449 決定7: 盤面全体の candidate が承認で置き換える workspace の定義は、承認まで生きていても組にしない
+  const [origins, restored] = [bodyOrigins(db), restoredAs(db)];
+  pairs = pairs.filter((p) => !pendingTails(db, origins, restored, p.e_id).includes(p.d_id));
   if (pairs.length === 0) return;
   // 置かれる側は巻き戻る id でなく、移動なら移動元の id で名指す
   const side = (id: number, from: number | null) => ({ id: id <= since ? id : from, existing: id <= since });
@@ -447,8 +451,7 @@ function withWriteRecord<T extends object>(db: Db, writer: { taskId: string; age
   return db.transaction(() => {
     const since = memoryWatermark(db);
     const result = write();
-    // 書き手の視界に無い定義を盤面の手で畳んだ無効化(defineMemoryBranch)は載せない —— 記録も視界に無いものを
-    // 名指さない(ADR 0264 決定4)
+    // 書き手の視界に無いエントリの無効化は載せず、行の文も名指さない —— 記録も視界に無いものを名指さない(ADR 0264 決定4)
     const hiddenToWriter = readerHidden(db, writer.taskId);
     const events = listEventsOfKinds(db, ["memory_entry_created", "memory_entry_invalidated"], { after: since }).filter(
       (e) => e.payload.kind !== "memory_entry_invalidated" || !hiddenToWriter.has(e.payload.entry_id),
@@ -458,19 +461,20 @@ function withWriteRecord<T extends object>(db: Db, writer: { taskId: string; age
     const writers = bodyOrigins(db).writer;
     // 今の書き込みの作成はまだ記録に無い —— 書き手は今の writer(複製は元の行の書き手)
     const seenBy = (id: number, entry: MemoryEntryFields) => candidateSubtreeRoot(db, writers(id) ?? writer.taskId, entry);
-    const payload = { kind: "memory_written" as const, line: writeLine(events, seenBy), created, invalidated };
+    const payload = { kind: "memory_written" as const, line: writeLine(events, seenBy, hiddenToWriter), created, invalidated };
     return { ...result, event_id: appendEvent(db, { taskId: writer.taskId, actorId: writer.agent, origin: "worker", payload, at }) };
   })();
 }
 
 /** 書き込みの記録の行の文(ADR 0083 決定8 —— 自己申告でなく構造から): 店の event ごとに1句。移動の複製の作成は移動の句が言う。
- *  candidate の作成(復元の複製も)は、承認まで視界に入る部分木(`seenBy` —— candidateSubtreeRoot)と、承認で置き換えるエントリを言う
- *  (ADR 0449)。 */
-function writeLine(events: readonly EventRow[], seenBy: (id: number, entry: MemoryEntryFields) => string | null): string {
-  const candidate = (id: number, entry: MemoryEntryFields, supersedes?: number[]) => {
+ *  candidate の作成(復元の複製も)は、承認まで視界に入る部分木(`seenBy` —— candidateSubtreeRoot)と、承認で置き換えるエントリ(書き手に無い
+ *  集合 `hidden` を除く —— ADR 0264 決定4)を言う(ADR 0449)。 */
+function writeLine(events: readonly EventRow[], seenBy: (id: number, entry: MemoryEntryFields) => string | null, hidden: Set<number>): string {
+  const candidate = (id: number, entry: MemoryEntryFields, supersedes: number[] = []) => {
     if (entry.state === "approved") return "";
     const root = seenBy(id, entry);
-    const replacing = supersedes ? ` to replace ${supersedes.map((old) => `#${old}`).join(", ")} once approved` : "";
+    const named = supersedes.filter((old) => !hidden.has(old));
+    const replacing = named.length > 0 ? ` to replace ${named.map((old) => `#${old}`).join(", ")} once approved` : "";
     return ` as a candidate${replacing}: ${root === null ? "no task sees it until a human approves it" : `until a human approves it, only task ${root} and the tasks under it see it`}`;
   };
   const place = (entry: MemoryEntryFields) => `${entry.path} (${entry.scope ?? "whole board"})`;
@@ -539,12 +543,13 @@ export function recordKnowledge(
   );
 }
 
-/** 枝の定義(spec #600 A): その枝の下に何を保存するかの1行。承認不要で書いた瞬間に approved、
- *  出所は持たない(自身の作成 event)。同じ枝・同じスコープの approved は1つだけ —— 改訂は
- *  `supersedes` に旧定義を含める。書き手(writer)の視界に無い生きた定義は拒みも名指しもせず、新しい定義が盤面の手で
- *  superseded にする(ADR 0264 決定4)。人間の面は writer を渡さないので全部が視界にある。置き換えられるのは同じ path の
- *  定義だけで(畳みの線 —— foldMemoryEntries)、枝の改名と統合は枝ごとの移動が持つ(ADR 0177 決定6)。meta-review は
- *  defineMemoryByMetaReview の門を通して呼ぶ。 */
+/** 枝の定義(spec #600 A): その枝の下に何を保存するかの1行。出所は持たない(自身の作成 event)。ADR 0449 決定1: 人間の書き込みは
+ *  書いた瞬間に approved、AI の書き込みは candidate で始まり、承認前は書き手の親の部分木の視界にだけ入る。一意性は状態ごと —— 同じ枝・
+ *  同じスコープに生きた approved は1つ(人間の改訂は `supersedes` に旧定義を含める)、生きた candidate も1つ。candidate は approved と
+ *  並んでよく、AI の candidate はそこに生きている approved を承認で置き換える(作成 event の supersedes —— 部分木の中では candidate が、
+ *  外では approved が見える、ADR 0449 決定7)。拒否が名指すのは書き手の視界にある candidate だけ(ADR 0264 決定4)。人間の面は writer を
+ *  渡さない。`invalidates` は recordKnowledge と同じ(修理子の置き換えは書き込みで)。置き換えられるのは同じ path の定義だけで(畳みの線 ——
+ *  foldInto)、枝の改名と統合は枝ごとの移動が持つ(ADR 0177 決定6)。meta-review は defineMemoryByMetaReview の門を通して呼ぶ。 */
 export function defineMemoryBranch(
   db: Db,
   declarations: Declarations,
@@ -552,34 +557,48 @@ export function defineMemoryBranch(
   origin: EventOrigin,
   at: Date,
   writer?: string,
+  invalidates: Invalidates = input.author.activity === "human" ? "on_write" : "on_approval",
 ): { entry_id: number; event_id: number } {
   if (/[\r\n]/.test(input.text)) throw new DomainError("a definition must be one line");
   const { supersedes, ...rest } = input;
   const fields = { ...rest, path: checkedPath(rest.path) };
+  const state = fields.author.activity === "human" ? "approved" : "candidate";
   return withOptionalWriteRecord(db, writer, fields.author.name, at, () =>
-    writeSuperseding(db, declarations, supersedes, fields.author, origin, at, (replaced) => {
-      const hidden = writer === undefined ? new Set<number>() : readerHidden(db, writer);
-      // ADR 0435 決定1: 記録が今の宣言と食い違う Definition は数えも畳みもしない —— 別の登録の記録で、合わせるのは引き継ぎと移動
-      const { counted } = declaredSight(declarations);
-      const rows = (
-        db.prepare("SELECT * FROM memory_entries WHERE kind = 'definition' AND path = ? AND scope IS ?").all(fields.path, fields.scope) as EntryRow[]
-      ).filter((row) => !supersedes?.includes(row.id) && counted(row));
-      const defined = rows.find((row) => !hidden.has(row.id) && liveTo(db, hidden, row));
-      if (defined) throw new DomainError(`branch ${fields.path} is already defined in this scope by entry ${defined.id}; revise it with supersedes`);
-      const id = createEntry(
-        db,
-        declarations,
-        { ...fields, title: fields.text, kind: "definition", state: "approved", original: inheritedOriginal(fields.original, replaced), addressee: null },
-        origin,
-        at,
-        undefined,
-        undefined,
-        writer,
-      );
-      const unseen = rows.filter((row) => hidden.has(row.id) && row.invalidation_reason === null).map((row) => row.id);
-      if (unseen.length > 0) foldMemoryEntries(db, declarations, { replaces: unseen, successor_id: id, author: fields.author }, origin, at);
-      return id;
-    }),
+    writeSuperseding(
+      db,
+      declarations,
+      supersedes,
+      fields.author,
+      origin,
+      at,
+      (replaced) => {
+        // ADR 0435 決定1: 記録が今の宣言と食い違う Definition は数えも置き換えもしない —— 別の登録の記録で、合わせるのは引き継ぎと移動
+        const { counted } = declaredSight(declarations);
+        const live = (
+          db.prepare("SELECT * FROM memory_entries WHERE kind = 'definition' AND invalidation_reason IS NULL AND path = ? AND scope IS ?").all(fields.path, fields.scope) as EntryRow[]
+        ).filter((row) => !supersedes?.includes(row.id) && counted(row));
+        const defined = live.find((row) => row.state === state);
+        if (defined && state === "approved") throw new DomainError(`branch ${fields.path} is already defined in this scope by entry ${defined.id}; revise it with supersedes`);
+        if (defined) {
+          // ADR 0264 決定4: 書き手の視界(1段目)に無い candidate は名指さない
+          const seen = writer !== undefined && readerSight(db, declarations, { taskId: writer, scope: fields.scope, agent: fields.author.name }).has(defined, 1);
+          throw new DomainError(`branch ${fields.path} already has an unapproved definition in this scope${seen ? ` (entry ${defined.id})` : ""}; file under the branch as it is until a human decides on it`);
+        }
+        // ADR 0449 決定7: 承認を待つ置き換えは後継の作成 event に —— 渡された supersedes と、並ぶ approved
+        const pending = [...(invalidates === "on_approval" ? (supersedes ?? []) : []), ...(state === "candidate" ? live.map((row) => row.id) : [])];
+        return createEntry(
+          db,
+          declarations,
+          { ...fields, title: fields.text, kind: "definition", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          origin,
+          at,
+          pending.length > 0 ? { supersedes: pending } : undefined,
+          undefined,
+          writer,
+        );
+      },
+      invalidates,
+    ),
   );
 }
 
@@ -729,7 +748,7 @@ function moveEntries(
     for (const { old, scope, path, kept } of moves) {
       if (old.scope === scope && old.path === path) throw new DomainError(`memory entry ${old.id} is already at ${path} in this scope`);
       if (old.kind !== "definition") continue;
-      const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, kept ?? old) }, path).find((id) => !moving.has(id));
+      const defined = liveDefinitions(db, sight, { scope, ...stampedRecord(db, declarations, scope, kept ?? old) }, path, old.state).find((id) => !moving.has(id));
       if (defined === undefined) continue;
       if (merge === undefined) throw new DomainError(`branch ${path} is already defined in that scope by entry ${defined}: fold the two definitions into one instead of moving`);
       into.set(old.id, defined);
@@ -756,17 +775,18 @@ function moveEntries(
   })();
 }
 
-/** 置き場(scope と記録)の path に生きている、同じ記録の線の Definition の id(移動・復元の置き場の門)。置き場が今の宣言で数える行なら
+/** 置き場(scope と記録)の path に生きている、同じ記録の線で同じ状態の Definition の id(移動・復元の置き場の門 —— 一意性は状態ごと、
+ *  defineMemoryBranch)。置き場が今の宣言で数える行なら
  *  数える行を、そうでなければ(別の登録の記録)同じ線の行 —— 同じ repo の記録、または commit を問わず commit の記録 —— を数える。
  *  どちらでも1つの線の下に生きた Definition は1つ(ADR 0435 決定1。
  *  記録を跨いで合わせる時の衝突は引き継ぎと移動の `merge`)。 */
-function liveDefinitions(db: Db, sight: DeclaredSight, place: Recorded, path: string): number[] {
+function liveDefinitions(db: Db, sight: DeclaredSight, place: Recorded, path: string, state: MemoryEntryFields["state"]): number[] {
   // commit の記録は、どの commit で書いたかを問わず1つの線 —— 視界の外の commit 同士は今の checkout で比べられない
   const sameLine = sight.counted(place)
     ? sight.counted
     : (row: Recorded) => row.declared_repo === place.declared_repo && (row.declared_commit === null) === (place.declared_commit === null);
   return (
-    db.prepare("SELECT * FROM memory_entries WHERE kind = 'definition' AND invalidation_reason IS NULL AND path = ? AND scope IS ?").all(path, place.scope) as EntryRow[]
+    db.prepare("SELECT * FROM memory_entries WHERE kind = 'definition' AND invalidation_reason IS NULL AND path = ? AND scope IS ? AND state = ?").all(path, place.scope, state) as EntryRow[]
   ).flatMap((row) => (sameLine(row) ? [row.id] : []));
 }
 
@@ -822,7 +842,7 @@ export function movedTail(db: Db, id: number): EntryRow {
 /** 復元(ADR 0163): 無効化済みのエントリ(4種別、状態は問わない)の本文の側を同じ scope / path に写して新エントリにする ——
  *  移動の複製と同じ形で新規の書き込みの門は掛けず、版は継がない(approved なら版は複製の作成 event)。旧の行は触らず、旧を pin して
  *  いた提案 question も戻さない。`path_moved` と一度復元した旧は複製の側を扱う(移し戻すか、落ちた複製を復元する —— 追記 #1059)
- *  ので拒み、後継が生きている間も拒む —— 後継の `path_moved` の鎖は末尾までたどる(`superseded` はたどらない)。Definition は同じ枝に生きた Definition があれば拒む。 */
+ *  ので拒み、後継が生きている間も拒む —— 後継の `path_moved` の鎖は末尾までたどる(`superseded` はたどらない)。Definition は同じ枝に同じ状態の生きた Definition があれば拒む。 */
 export function restoreMemoryEntry(
   db: Db,
   declarations: Declarations,
@@ -843,7 +863,7 @@ export function restoreMemoryEntry(
     if (successor && successor.invalidation_reason === null) {
       throw new DomainError(`memory entry ${row.id} was replaced by the live successor ${successor.id}: invalidate that first`);
     }
-    const [defined] = row.kind === "definition" ? liveDefinitions(db, declaredSight(declarations), row, row.path) : [];
+    const [defined] = row.kind === "definition" ? liveDefinitions(db, declaredSight(declarations), row, row.path, row.state) : [];
     if (defined) throw new DomainError(`branch ${row.path} is already defined in that scope by entry ${defined}: invalidate it first`);
     const old = rowToEntry(row);
     const id = copyBody(db, declarations, old, { scope: old.scope, path: old.path }, row, input.restorer, origin, at, { restored_from: old.id });
@@ -1159,7 +1179,8 @@ export function repairReplace(
     }
     if (row.kind !== "definition") throw new DomainError(`memory entry ${row.id} is a ${row.kind}: only knowledge entries and definitions are replaced here`);
     if (title !== undefined || source !== undefined) throw new DomainError("a definition takes neither a title nor a source: it is one line, the writer's own declaration");
-    return defineMemoryBranch(db, declarations, fields, "worker", at);
+    // ADR 0449 決定7 の例外は Definition も同じ
+    return defineMemoryBranch(db, declarations, fields, "worker", at, undefined, "on_write");
   });
 }
 
@@ -2165,12 +2186,12 @@ function bodyOrigins(db: Db) {
 
 type BodyOrigins = ReturnType<typeof bodyOrigins>;
 
-/** ADR 0449 決定1: 承認前の candidate が視界に入る部分木の根 —— AI の Knowledge の candidate なら書き手の親、書き手が根なら書き手。親は
+/** ADR 0449 決定1: 承認前の candidate が視界に入る部分木の根 —— AI の Knowledge / Definition の candidate なら書き手の親、書き手が根なら書き手。親は
  *  parent_id だけで、分解元(origin_task_id)は数えない —— 分解元つきの根は自身の部分木(ADR 0384)。親を持たない meta-review の書き込みと、
  *  それ以外の candidate(Behavior / Exemplar —— 承認 question が門)は null で、誰の視界にも入らない。読み手の側(seenCandidates)と書き込みの
  *  記録の行の文が共有する。 */
 function candidateSubtreeRoot(db: Db, writer: string, entry: { kind: MemoryEntryFields["kind"]; state: MemoryEntryFields["state"]; author: Actor }): string | null {
-  if (entry.state !== "candidate" || entry.kind !== "knowledge" || entry.author.activity === "meta_review") return null;
+  if (entry.state !== "candidate" || (entry.kind !== "knowledge" && entry.kind !== "definition") || entry.author.activity === "meta_review") return null;
   const task = getTask(db, writer);
   return task ? (task.parent_id ?? task.id) : null;
 }
@@ -2200,9 +2221,14 @@ function pendingReplacements(db: Db, candidates: Map<number, string>, origins: B
   for (const id of candidates.keys()) {
     const row = requireEntry(db, id);
     if (row.invalidation_reason !== null || !inSight(row)) continue;
-    for (const old of pendingSupersedes(db, origins.origin(id))) replacedBy.set(sameBodyChain(db, requireEntry(db, old), restored).at(-1)!.id, id);
+    for (const old of pendingTails(db, origins, restored, id)) replacedBy.set(old, id);
   }
   return replacedBy;
+}
+
+/** candidate(id —— 移した・復元した複製も元の行の作成 event で)が承認を待って置き換えるエントリの今の行(移動・復元の鎖の末尾)。 */
+function pendingTails(db: Db, origins: BodyOrigins, restored: Map<number, number>, id: number): number[] {
+  return pendingSupersedes(db, origins.origin(id)).map((old) => sameBodyChain(db, requireEntry(db, old), restored).at(-1)!.id);
 }
 
 /** candidate の作成 event が持つ、承認を待つ置き換え(ADR 0449 決定7)。 */
@@ -2348,8 +2374,8 @@ function visibleEntries(db: Db, sight: ReaderSight): EntryRow[] {
   ).filter((row) => sight.has(row, 3));
 }
 
-/** INDEX の枝: prefix の path と、その path に置かれた定義(読み手に見えるのは高々1つ —— 門が盤面全体のエントリの path に
- *  workspace の定義を置かせない、ADR 0178)。null = 未定義。 */
+/** INDEX の枝: prefix の path と、その path に置かれた定義(門が盤面全体のエントリの path に workspace の定義を置かせない、ADR 0178。
+ *  approved と視界にある candidate が並べば candidate —— ADR 0449 決定7)。null = 未定義。 */
 interface IndexBranch {
   name: string;
   definition: EntryRow | null;
@@ -2364,7 +2390,11 @@ function indexChildren(entries: EntryRow[], prefix: string): Array<IndexBranch |
   return [
     ...[...new Set(below.map((e) => e.path.split("/").slice(0, depth).join("/")))]
       .sort()
-      .map((name) => ({ name, definition: entries.find((e) => e.kind === "definition" && e.path === name) ?? null })),
+      // 視界にある candidate の定義は部分木の中で並ぶ approved に勝つ(ADR 0449 決定7 —— candidate より後に書かれた approved とも)
+      .map((name) => {
+        const defs = entries.filter((e) => e.kind === "definition" && e.path === name);
+        return { name, definition: defs.find((e) => e.state === "candidate") ?? defs[0] ?? null };
+      }),
     ...entries.filter((e) => e.path === prefix && e.kind !== "definition"),
   ];
 }
@@ -2378,7 +2408,7 @@ export function browseMemory(
   input: { prefix?: string; next?: string },
   at: Date,
 ): Packed<{
-  children: Array<{ name: string; definition: string | null } & ExamineeMark>;
+  children: Array<{ name: string; definition: string | null; approval?: string } & ExamineeMark>;
   entries: Array<{ id: number; title: string } & ExamineeMark>;
   event_id: number;
 }> {
@@ -2389,7 +2419,7 @@ export function browseMemory(
     const sight = readerSight(db, declarations, reader);
     const children = indexChildren(visibleEntries(db, sight), prefix).map((child) =>
       isBranch(child)
-        ? { name: child.name, definition: child.definition?.text ?? null, ...(child.definition && sight.mark(child.definition)) }
+        ? { name: child.name, definition: child.definition?.text ?? null, ...(child.definition && { approval: sight.unapproved(child.definition), ...sight.mark(child.definition) }) }
         : { id: child.id, title: child.title, ...sight.mark(child) },
     );
     const packed = packItems(read, ["children", "entries"], children, {}, {
@@ -2925,7 +2955,11 @@ export function memoryIndex(
         .filter(isBranch)
         .flatMap((branch) => [{ ...branch, depth }, ...tree(branch.name, depth + 1)]);
     const branches = tree("", 1);
-    const markText = (row: EntryRow | null) => (row && sight.mark(row).not_shown_to_examinees ? " — not shown to examinees" : "");
+    // ADR 0449 決定3: 視界にある candidate(定義も leaf も)は未承認であることと書いた task を見せる
+    const markText = (row: EntryRow | null) => {
+      const unapproved = row && sight.unapproved(row);
+      return `${row && sight.mark(row).not_shown_to_examinees ? " — not shown to examinees" : ""}${unapproved ? ` — ${unapproved}` : ""}`;
+    };
     const maxDepth = Math.max(...branches.map((b) => b.depth));
     // 語が残らなければ(空 / stopword だけ)関連 leaf は無い。spawn は落とさない
     const match = ftsQuery(query && "view" in query ? query.view : injectionQueryText(task), " OR ");
@@ -2955,10 +2989,7 @@ export function memoryIndex(
               "",
               "### Relevant entries",
               "",
-              ...shown.map((row) => {
-                const unapproved = sight.unapproved(row);
-                return `- #${row.id} ${row.title} (path: ${row.path}, source: ${SOURCE_KIND[row.source_kind]})${markText(row)}${unapproved ? ` — ${unapproved}` : ""}`;
-              }),
+              ...shown.map((row) => `- #${row.id} ${row.title} (path: ${row.path}, source: ${SOURCE_KIND[row.source_kind]})${markText(row)}`),
             ]),
         ...(omissionNote === "" ? [] : ["", omissionNote]),
       ].join("\n");

@@ -375,7 +375,7 @@ it("エントリ1件と枝ごとの移動(POST /api/settings/memory/entries/:id/
 it("枝ごとの移動の merge は POST /api/settings/memory/branches/move と管理MCP の move_memory_branch から domain に届き、folded を返す(ADR 0177 決定8)", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
   t = await tidepoolBoard();
   const define = (path: string) =>
-    defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path, text: `What ${path} holds.`, author: { activity: "worker_verb", name: "deckhand" } }, "worker", t.clock.now()).entry_id;
+    defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path, text: `What ${path} holds.`, author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
   const [build, , toolchain] = ["build", "ci", "toolchain"].map(define);
 
   const http = await api(t.baseUrl, "POST", "/api/settings/memory/branches/move", { workspace: "tidepool", path: "build", to_workspace: "tidepool", to_path: "toolchain", merge: true });
@@ -585,7 +585,7 @@ it("盤面全体のエントリを置く人間の口(書き込み4種別・1件�
   await api(t.baseUrl, "POST", `/api/settings/memory/entries/${invalidated}/invalidate`, { reason: "capability" });
   const moving = leaf("tidepool", "notes/one");
   const carried = leaf("tidepool", "drafts/x");
-  const build = defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path: "build", text: "How tidepool builds.", author: worker }, "worker", t.clock.now()).entry_id;
+  const build = defineMemoryBranch(t.db, t.declarations, { scope: "tidepool", path: "build", text: "How tidepool builds.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
 
   const placing: Array<[string, unknown, { id: number | null; kind: string; path: string }]> = [
     ["/api/settings/memory/knowledge", { workspace: null, path: "build/a", title: "t", text: "x" }, { id: null, kind: "knowledge", path: "build/a" }],

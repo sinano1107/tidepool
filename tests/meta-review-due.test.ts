@@ -9,6 +9,7 @@ import {
   defineMemoryBranch,
   defineMemoryByMetaReview,
   foldMemory,
+  HUMAN_AUTHOR,
   invalidateMemoryByMetaReview,
   invalidateMemoryEntry,
   moveMemoryByMetaReview,
@@ -93,7 +94,7 @@ it("memory meta-review の直接書き込み(define・fold・move・invalidate)�
   const b = knowledge(db, "b");
   const moved = knowledge(db, "moved");
   const invalidated = knowledge(db, "invalidated");
-  const definition = defineMemoryBranch(db, declared, { scope: null, path: "build", text: "How it builds.", author: deckhand }, "worker", at).entry_id;
+  const definition = defineMemoryBranch(db, declared, { scope: null, path: "build", text: "How it builds.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   previousReview(db, "memory");
 
   defineMemoryByMetaReview(db, declared, { scope: null, path: "build", text: "How the board builds.", supersedes: [definition], author: metaReview }, "worker", at, writerTask(db));

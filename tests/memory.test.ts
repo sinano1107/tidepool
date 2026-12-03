@@ -42,7 +42,7 @@ import {
 import { countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
 import { listLog } from "../src/triage.js";
 import { declared } from "./declared.js";
-import { bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { approveCandidateForTest, bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -299,10 +299,10 @@ const definition = {
   scope: "tidepool",
   path: "build",
   text: "How this workspace is built and tested.",
-  author: { activity: "worker_verb" as const, name: "deckhand" },
+  author: HUMAN_AUTHOR,
 };
 
-it("枝の定義は種別 definition の approved エントリで、title = text、出所は自身の作成 event(版 = 作成 event の id)。作成 event の kind は definition", () => {
+it("人間が書く枝の定義は種別 definition の approved エントリで、title = text、出所は自身の作成 event(版 = 作成 event の id)。作成 event の kind は definition", () => {
   const { db } = board();
   const { entry_id, event_id } = defineMemoryBranch(db, declared, definition, "worker", at);
 
@@ -319,7 +319,7 @@ it("枝の定義は種別 definition の approved エントリで、title = text
       original: null,
       addressee: null,
       source: { kind: "event", ref: entry_id },
-      author: { activity: "worker_verb", name: "deckhand" },
+      author: HUMAN_AUTHOR,
       version: event_id,
       declared_repo: "fixture/tidepool",
       declared_commit: null,
@@ -370,30 +370,30 @@ it("同じ枝の定義は supersedes にその生きた定義を含めれば書�
   ]);
 });
 
-it("同じ scope・path に書き手の視界に無い生きた Definition があれば、define は拒まずに通り、新しい Definition がそれを後継つき superseded にし、書き手の書き込みの記録には載せない —— 受験者が Interview の root の定義に当たるとき。視界にある生きた Definition があれば拒み、拒否文は視界に無い id を名指さない(ADR 0264 決定4)", () => {
+it("受験者が視界に無い Interview の root の approved な定義と同じ scope・path に定義すると candidate で通り、root の定義は書いた時点で無効化されず、書き手の書き込みの記録はそれを名指さない —— 生きた candidate が既にあれば拒み、拒否文は書き手の視界にある id だけを名指す(ADR 0264 決定4 / ADR 0449 決定7)", () => {
   const { db } = board();
   const examinee = interviewExaminee(db, at);
   const root = examineeRootId(db, examinee.id);
-  const define = (writer: string, text: string, supersedes?: number[]) => () => defineMemoryBranch(db, declared, { ...definition, text, supersedes }, "worker", at, writer);
-
+  const worker = { activity: "worker_verb" as const, name: "deckhand" };
+  const define = (writer: string, text: string) => () => defineMemoryBranch(db, declared, { ...definition, text, author: worker }, "worker", at, writer);
   const first = define(root, "What the root files.")().entry_id;
+  approveCandidateForTest(db, first, [], at);
+
   const { entry_id: second, event_id: record } = define(examinee.id, "What the examinee files.")();
 
-  expect(approvedMemoryEntries(db).map((e) => e.id)).toEqual([second]);
-  // 盤面の手の畳みは書き手の書き込みの記録に載らない —— 視界に無い定義を名指さない
+  expect(listMemoryEntries(db, { kind: "definition" }).map((e) => [e.id, e.state, e.invalidation_reason])).toEqual([
+    [first, "approved", null],
+    [second, "candidate", null],
+  ]);
   expect(getEvent(db, record)!.payload).toEqual({
     kind: "memory_written",
-    line: `wrote definition #${second} "What the examinee files." at build (tidepool)`,
+    line: `wrote definition #${second} "What the examinee files." at build (tidepool) as a candidate: until a human approves it, only task ${examinee.id} and the tasks under it see it`,
     created: [second],
     invalidated: [],
   });
-  const third = define(root, "What the root files again.", [second])().entry_id;
-  expect(listMemoryEntries(db, { state: "invalidated" })).toMatchObject([
-    { id: first, invalidation_reason: "superseded", successor_id: second },
-    { id: second, invalidation_reason: "superseded", successor_id: third },
-  ]);
-  // 受験者には後継(root の定義)による無効化が起きていない —— 自分の定義が生きていて、それだけを名指す
-  expect(define(examinee.id, "Again.")).toThrow(`branch build is already defined in this scope by entry ${second}; revise it with supersedes`);
+  const unapproved = "branch build already has an unapproved definition in this scope";
+  expect(define(examinee.id, "Again.")).toThrow(`${unapproved} (entry ${second}); file under the branch as it is until a human decides on it`);
+  expect(define(root, "Again.")).toThrow(`${unapproved}; file under the branch as it is until a human decides on it`);
 });
 
 it("定義の書き込みの supersedes に別 path の定義があれば、書く先の定義の有無を問わず domain error で枝ごとの移動へ案内して何も書かず、同じ path・別 scope の定義は置き換えられる(ADR 0177 決定6)", () => {

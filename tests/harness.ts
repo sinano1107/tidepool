@@ -38,7 +38,7 @@ import type { GitHubClient } from "../src/github.js";
 import { type GitHubAuth, HEAD_REPO_REMOTE, headRepoRecordRef } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import { recordShadow, type TrackRecord } from "../src/learner.js";
-import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
+import { buildMetaReviewMaterial, completeMemoryReview, currentDeclarations, invalidateMemoryEntry, moveMemoryByMetaReview, recordKnowledge, recordMetaReviewMaterial, routingPrecedents } from "../src/memory.js";
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, type FollowedSkill } from "../src/precedent.js";
 import type { ContainerRuntime, ProcessContainers } from "../src/process-container.js";
@@ -1608,6 +1608,13 @@ export function markPickedUp(db: Db, taskId: string, at: Date, actorId = "deckha
 }
 
 /** setup のみ: 対象1つの Interview を登録して probe を出し、その受験者を返す。 */
+/** setup のみ: AI の Knowledge / Definition の candidate の承認(#4067 の承認の配線)を模す —— approved にして版を付け、承認を待っていた
+ *  置き換え(replaces)を後継つき superseded にする(ADR 0449 決定7)。 */
+export function approveCandidateForTest(db: Db, id: number, replaces: number[], at: Date): void {
+  db.prepare("UPDATE memory_entries SET state = 'approved', version = id WHERE id = ?").run(id);
+  for (const entry_id of replaces) invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id: id }, "human", "webui", at);
+}
+
 export function interviewExaminee(db: Db, at: Date): Task {
   const interview = registerTask(
     db,
