@@ -210,7 +210,7 @@ async function commitSymlinkedClaude(dir: string) {
 /** 今の branch の `.claude` の symlink を承認済みの版にする —— tree でない `.claude` は指示の file でもあり、spawn の線(ADR 0448 決定1)を
  *  通してから ADR 0360 の止まりを見るため。 */
 function approveSymlinkedClaude(db: Db, workspace: WorkspaceConfig, source: string): void {
-  recordInstructionTrust(db, workspace.name, [{ path: ".claude", version: `120000 ${git(workspace.path, "rev-parse", "HEAD:.claude")}` }], "approved", source, new Date(0));
+  recordInstructionTrust(db, workspace.name, [{ path: ".claude", commit: git(workspace.path, "rev-parse", "HEAD") }], "approved", source, new Date(0));
 }
 
 /** `.claude` を実ディレクトリに直す —— 作業ツリーだけ。commit は呼び手が決める。 */

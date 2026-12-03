@@ -90,34 +90,33 @@ export function instructionFileEditDeny(workspacePath: string, declared: readonl
 }
 
 /** 書き手は盤面の記録から引く(どの task のブランチで、どの門を通ったか)—— git の author 欄からは引かない(ADR 0448 決定1)。 */
-type InstructionWriter = { kind: "human" } | { kind: "board_revert" } | { kind: "task"; id?: string; maintainer: boolean };
+type InstructionWriter = { kind: "human" } | { kind: "board_revert" } | { kind: "board_merge" } | { kind: "task"; id?: string; maintainer: boolean };
 
-/** 指示の file の1つの entry の版。`version` / `base` は mode と blob(`<mode> <blob>` —— mode だけの変更も版の違い)で、null は path が
- *  無いこと(削除は (path, 無い) として承認する)。`base` は木が分かれた時点の版。`commit` はその版を書いた git の commit を git が記録した
- *  とおりに持つ —— 人間に見せるだけで、判定は読まない。 */
+/** 指示の file の版は mode と blob。null は path が無いこと。`base` は木が分かれた時点の版、`author` は人間に見せる Git の名義。 */
 export interface InstructionEntry {
   path: string;
   version: string | null;
   base: string | null;
   writer: InstructionWriter;
-  commit?: { sha: string; author: string };
+  commit: string;
+  author: string;
 }
 
 export type InstructionVersion = Pick<InstructionEntry, "path" | "version">;
+export type InstructionWrite = Pick<InstructionEntry, "path" | "commit">;
 export type ReviewInstructionPlan = { tip: string; versions: InstructionVersion[] };
 
-/** ADR 0448 決定1・3: その spawn・門にとって信頼できる書き手の版でない entry。誰にとっても信頼できるのは分かれた時点の版・人間名義の
- *  commit・盤面の戻す commit・記録が信頼できるとした (path, version)。指示の保守役の spawn では保守役の task が書いた変更も入る。 */
-export function untrustedInstructionEntries<E extends InstructionEntry>(
+/** ADR 0448 決定1・3 / ADR 0454 決定1・2: 差分の entry のうち、書いた commit がこの門・spawn で信頼されない版。 */
+export function untrustedInstructionEntries<E extends InstructionWrite & Pick<InstructionEntry, "writer">>(
   entries: readonly E[],
-  { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (path: string, version: string | null) => boolean },
+  { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (write: InstructionWrite) => boolean },
 ): E[] {
   // 書き手は記録で信頼できない entry にだけ引く —— 引くのは git を撃つ読み(`writer` は遅延でありうる)
   return entries.filter((entry) => {
-    if (entry.version === entry.base || trusted(entry.path, entry.version)) return false;
+    if (trusted(entry)) return false;
     const { writer } = entry;
     if (writer.kind === "human" || writer.kind === "board_revert") return false;
-    return !(maintainerSpawn && writer.maintainer);
+    return !(writer.kind === "task" && maintainerSpawn && writer.maintainer);
   });
 }
 
@@ -128,7 +127,7 @@ export const INSTRUCTION_APPROVAL_OPTIONS = ["approve", "revert and continue", "
 export type InstructionTrustKind = "approved" | "human" | "maintainer";
 
 /** spawn の線が通した承認(ADR 0448 決定1): 信頼した entry のうち、記録が信頼できるとしたもの。spawn の記録(instruction_line_passed)が運ぶ。 */
-export type PassedApproval = InstructionVersion & { kind: InstructionTrustKind; source_id: string };
+export type PassedApproval = InstructionVersion & InstructionWrite & { kind: InstructionTrustKind; source_id: string };
 
 /** 止まりを立てた場所(ADR 0448 決定4): ①完了の門、②spawn の線で task 自身のブランチの変更、③spawn の線で祖先のブランチの変更。 */
 export type InstructionStopSite = "completion_gate" | "spawn_line_own_branch" | "spawn_line_ancestor";
@@ -145,7 +144,7 @@ export const INSTRUCTION_STOP_POLICY: Readonly<
 };
 
 /** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(①は fork 元と tip の、
- *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない (path, version)(null は path が無い)、`moves` は中身が同じで path だけ
+ *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない版とその書き手の commit、`moves` は中身が同じで path だけ
  *  変わったもの。`handoff` は①で worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
 export interface InstructionStop {
   raised_at: InstructionStopSite;
@@ -153,7 +152,7 @@ export interface InstructionStop {
   workspace: string;
   tip: string;
   base: string;
-  entries: InstructionVersion[];
+  entries: Array<InstructionVersion & InstructionWrite>;
   moves: Array<{ from: string; to: string }>;
   handoff: Partial<HandoffDoc> | undefined;
 }

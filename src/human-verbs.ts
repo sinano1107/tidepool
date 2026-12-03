@@ -1222,17 +1222,20 @@ function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop
   return () => mergeBackAnsweredCompletion(db, named, getTask(db, stop.task_id)!, workbenchBase, now());
 }
 
-/** ADR 0448 決定4: approve が同じ workspace の同じ (path, version) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
+/** ADR 0454 決定3: approve が同じ workspace の同じ (path, commit) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
  *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、①なら止めた完了を通す。②③は閉じるだけで、task は次の
- *  pickup で spawn する。question ごとに1つの transaction。 */
-function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approving: string, workbenchBase: string, now: () => Date): void {
-  for (const question of settledInstructionStops(db, named.name)) {
-    const stop: InstructionStop = question.question_instruction_stop!;
-    const mergeBack = db.transaction(() =>
-      settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "approved", question_id: approving }, now()) && INSTRUCTION_STOP_POLICY[stop.raised_at].completes
-        ? finishStoppedTask(db, named, stop, workbenchBase, now)
-        : undefined,
-    )();
+ *  pickup で spawn する。tip が動いた止まりは閉じて次の検査に戻す。question ごとに1つの transaction。 */
+function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approving: string, approved: InstructionStop["entries"], workbenchBase: string, now: () => Date): void {
+  for (const { question, stop, tip } of settledInstructionStops(db, named, approved)) {
+    const sameTip = tip === stop.tip;
+    const mergeBack = db.transaction(() => {
+      const at = now();
+      const settled = settleQuestionAsObserved(db, question.id, {
+        kind: "instruction_stop_settled", reason: sameTip ? "approved" : "superseded", question_id: sameTip ? approving : null,
+      }, at);
+      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) return finishStoppedTask(db, named, stop, workbenchBase, now);
+      return undefined;
+    })();
     mergeBack?.();
   }
 }
@@ -2133,6 +2136,9 @@ export async function submitAnswer(
         }
         const tip = taskBranchTip(named, stop.task_id);
         if (tip !== stop.tip) reraiseMovedInstructionStop(deps, task, named, stop, tip, maintainers, now);
+        if (answers[0] === "approve" && (stop.entries.length === 0 || stop.entries.some(({ commit }) => !commit))) {
+          throw new DomainError("this question lacks a writer commit for the instructions it shows. Answer rework so the board can check the instructions again.");
+        }
         const policy = INSTRUCTION_STOP_POLICY[stop.raised_at];
         // ③の rework は戻さない —— 分解の判断ごとの abandon は回答(failure question と同じ cancel option)が倒し、親に割り当て直せる保守役を渡す。
         // 親の決裁権は transaction の前に読む —— registry が解けない担当は、割り当てに承認が要る側(空の assignable_to)として並べる
@@ -2141,7 +2147,7 @@ export async function submitAnswer(
         if (answers[0] !== "approve" && !policy.reworkAbandons) {
           const reverted = lastTrustedVersions(deps.db, named, stop);
           const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`);
-          // ADR 0405 決定3(a): 外への書き込みの記録 —— 回答が commit されなくても真で、戻す commit の書き手を盤面と引く記録になる
+          // ADR 0405 決定3(a): ref を進めた事実は、回答が commit されなくても真。
           if (commit) appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_reverted", commit, paths: reverted.map(({ path }) => path), question_id: task.id }, at: now() });
         }
         withAnswer = (questionId) => {
@@ -2165,7 +2171,7 @@ export async function submitAnswer(
         }
         afterCommit = () => {
           mergeBack();
-          if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, workbenchBase, now);
+          if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, workbenchBase, now);
         };
         break;
       }

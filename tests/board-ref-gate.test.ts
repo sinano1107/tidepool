@@ -91,6 +91,33 @@ it("catch-up advances the task branch ref in the named place without moving its 
   }
 });
 
+it("catch-up leaves the task ref and baseline intact if merge provenance cannot be recorded (ADR 0454)", async () => {
+  const ws = await makeWorkspace("gate-catch-up-provenance");
+  const db = openDb(":memory:");
+  try {
+    const task = work(db, "catch up");
+    const ref = `refs/heads/task/${task.id}`;
+    git(ws.path, "branch", `task/${task.id}`);
+    commitWork(ws.path, "upstream.txt", "from main\n");
+    const place = await prepareAtPickup(db, ws, task);
+    commitWork(place.path, "task.txt", "from the task\n");
+    releaseWorkspace(db, place, task, NOW);
+    const before = git(ws.path, "rev-parse", ref);
+    const workbenchBase = await tempDir("tidepool-task-checkouts-");
+    db.exec("CREATE TRIGGER refuse_merge_record BEFORE INSERT ON board_merges BEGIN SELECT RAISE(ABORT, 'test refused merge provenance'); END");
+
+    expect(() => catchUpTaskBranch(db, ws, task.id, workbenchBase)).toThrow("test refused merge provenance");
+
+    expect(git(ws.path, "rev-parse", ref)).toBe(before);
+    expectRowsCurrent(db, ws.name, ws, [ref, "refs/heads/main"]);
+    db.exec("DROP TRIGGER refuse_merge_record");
+    await expectCaughtUp(db, ws, task.id);
+    expectRowsCurrent(db, ws.name, ws, [ref, "refs/heads/main"]);
+  } finally {
+    db.close();
+  }
+});
+
 // ADR 0411 決定5: shallow な名前の場所は pickup で止まる。登録済みの shallow な workspace には pickup を通らない人間の扉が届くので、
 // merge-tree の隔離 view は shallow の境界を引き継ぐ —— task の commit は名前の場所で直に積む
 it("catch-up on a shallow named place carries the shallow boundary into merge-tree's isolated view (ADR 0356 決定5 / ADR 0411 決定5)", async () => {
@@ -177,6 +204,7 @@ it("local landing follows HEAD without executing a repo-local smudge command (AD
     expect(existsSync(`${script}.ran`)).toBe(false);
     expectHooksAndSigningInactive(hooks);
     expect(git(ws.path, "rev-parse", "HEAD")).toBe(landed);
+    expectRowsCurrent(db, ws.name, ws, ["refs/heads/main"]);
     expect(git(ws.path, "status", "--porcelain")).toBe("");
     expect(readFileSync(join(ws.path, "landed.txt"), "utf8")).toBe("landed content\n");
     expect(readFileSync(join(ws.path, "other.txt"), "utf8")).toBe("other content\n");

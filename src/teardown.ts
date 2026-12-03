@@ -5,6 +5,7 @@ import { latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow } from ".
 
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
+import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 
 import type { Slot } from "./slot.js";
 import { getTask, returnToQueue, type Task } from "./tasks.js";
@@ -407,6 +408,7 @@ async function teardown(
   db.transaction(() => {
     step.transition?.(task, now);
     clearTeardown(db, taskId);
+    requeueApprovedInstructionStops(db, now, taskId);
   })();
   slot.release();
   // 早期 return はすべてこの手前にある —— ここを越えた後始末だけが pickup の契機を撃つ。着地を直接は呼ばない ——
