@@ -60,8 +60,19 @@ export type PtyFn = (
  *  reason の文面が担うのであって、型ではない)。 */
 export type ContainerRuntimeCapability = SandboxCapability;
 
+/** 容器の中の process 1つ(ADR 0452 決定2)。`env` は Codex の子 agent の起点を読む2つの鍵だけ —— 無い鍵は欠ける。 */
+export interface ContainerProcess {
+  pid: number;
+  ppid: number;
+  argv: string[];
+  env: { CODEX_THREAD_ID?: string; CODEX_SESSION_ID?: string };
+}
+
 /** 1つの単位(worker session、または Board call 1回)ぶんの容器(GLOSSARY.md「容器」)。 */
 export interface ProcessContainer {
+  /** 中の process の一覧。成果を記録する verb の門の材料にだけ使う(ADR 0452 決定2)。一回限りの scan なので
+   *  回収済み観測には数えない(GLOSSARY.md「容器」)。読む間に消えた process は居ないものとする。 */
+  processes(): ContainerProcess[];
   /** 容器の中への spawn。その単位に属する process は全部この中で生きる。 */
   spawn: ContainerSpawn;
   /** 容器の中への pty spawn(usage TUI、ADR 0136 決定8)。pty を起こすのは渡された
@@ -126,6 +137,11 @@ export class ProcessContainers {
     // 残るのは「まだ空になっていない容器」だけになる。
     void container.reclaimed.then(() => this.live.delete(id));
     return container;
+  }
+
+  /** その単位の容器の中の process の一覧(ADR 0452 決定2)。容器を作らない —— 帳簿に無い id は undefined。 */
+  processes(id: string): ContainerProcess[] | undefined {
+    return this.live.get(id)?.container.processes();
   }
 
   /** 強制回収の唯一の呼び口。知らない id への force は no-op(既に空)。 */

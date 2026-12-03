@@ -120,6 +120,10 @@ function createProcessGroup(): ProcessContainer {
     spawnPty: () => {
       throw new Error("the process-group candidate does not spawn ptys");
     },
+    // 一覧は cgroup 版でだけ読む(ADR 0452 決定2)。採用されていない候補のために広げない
+    processes: () => {
+      throw new Error("the process-group candidate does not list processes");
+    },
     forceReclaim: () => {
       forced = true;
       sweep();
