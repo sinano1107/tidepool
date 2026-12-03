@@ -10,7 +10,7 @@ import { createMcpRouter } from "../src/mcp.js";
 import { Slot } from "../src/slot.js";
 import { getTask, pickupTask, registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { FakeClock } from "./fakes.js";
+import { FakeClock, fakeContainers } from "./fakes.js";
 import { commitWork, defaultingTo, FULL_HANDOFF as fullHandoff, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -28,13 +28,16 @@ async function connectedWork(sandbox: WorkspaceConfig, prod: WorkspaceConfig) {
   );
   const picked = pickupTask(db, task, "deckhand", clock.now())!;
   slot.occupy(task.id, sessionId(db, task.id));
+  // 成果を記録する verb は session の容器の一覧を読む(ADR 0452 決定2)—— scheduler の pickup と同じく容器を先に開く
+  const containers = fakeContainers();
+  containers.open(String(sessionId(db, task.id)));
   // as the scheduler's pickup() would have done: the task checkout is opened
   // from prod, not sandbox, by the time the worker runs
   const place = await prepareAtPickup(db, prod, picked);
   const app = express();
   app.use(
     "/mcp",
-    createMcpRouter({ defaultAgentName: "tako", db, slot, clock, workspace: sandbox, resolveWorkspace: defaultingTo(sandbox, prod), pollNow: () => {} }),
+    createMcpRouter({ defaultAgentName: "tako", db, slot, clock, containers, workspace: sandbox, resolveWorkspace: defaultingTo(sandbox, prod), pollNow: () => {} }),
   );
   const listener = await new Promise<import("node:http").Server>((resolve) => {
     const l = app.listen(0, "127.0.0.1", () => resolve(l));

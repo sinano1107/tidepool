@@ -61,6 +61,7 @@ import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
 import {
   type ContainedProcess,
+  type ContainerProcess,
   type ContainerRuntime,
   type ContainerRuntimeCapability,
   type ContainerSpawn,
@@ -412,6 +413,9 @@ export class FakeContainerRuntime implements ContainerRuntime {
   private readonly sessionsByTask = new Map<string, string>();
   private readonly markEmpty = new Map<string, () => void>();
   private capability: ContainerRuntimeCapability = { available: true };
+  private listing: () => ContainerProcess[] = () => [];
+  /** 容器の中の process の一覧が読まれた回数(ADR 0452 決定2)。待ちの窓を本物の読みの後ろに置くテストが読む。 */
+  processReads = 0;
 
   /** `spawn` は容器の中で走る process を作る口。ScriptedWorker の盤面は1つも
    *  spawn しないので、実 adapter を通すテストだけが渡す。 */
@@ -421,6 +425,11 @@ export class FakeContainerRuntime implements ContainerRuntime {
    *  (修理済みのホスト)。 */
   scriptPreflight(reason?: string): void {
     this.capability = reason === undefined ? { available: true } : { available: false, reason };
+  }
+
+  /** どの容器の中の process の一覧にも、これを返させる(ADR 0452 決定2)。関数は読まれるたびに呼ばれる。既定は空。 */
+  scriptProcesses(listing: ContainerProcess[] | (() => ContainerProcess[])): void {
+    this.listing = typeof listing === "function" ? listing : () => listing;
   }
 
   /** この id の容器は強制回収では空にならない — 空の観測は `fireEmpty`
@@ -460,6 +469,10 @@ export class FakeContainerRuntime implements ContainerRuntime {
         return this.spawn(command, args, opts);
       },
       spawnPty: (launch, command, args, opts) => launch(command, args, opts),
+      processes: () => {
+        this.processReads++;
+        return this.listing();
+      },
       forceReclaim: () => {
         this.forceReclaims.push(id);
         if (!this.held.has(id)) markEmpty();
@@ -1310,6 +1323,8 @@ function passthroughContainerRuntime(spawn: ContainerSpawn): ContainerRuntime {
           proc.onExit(() => markEmpty());
           return proc;
         },
+        // root 1本の器は sandbox の下を見ない —— 作業の process は居ないと答える
+        processes: () => [],
         forceReclaim: () => {
           // 空の容器(spawn 前 / 既に exit 済み)への force は、その場で空である
           if (!kill) markEmpty();

@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { basename, join } from "node:path";
 import {
+  type ContainerProcess,
   type ContainerRuntime,
   type ContainerRuntimeCapability,
   defaultSpawn,
@@ -288,8 +289,45 @@ function createCgroup(own: string, id: string): ProcessContainer {
       // force は pickup から数十分後なのでこの窓は実質空である。
       if (live === 0) armEmptyWatch();
     },
+    processes: () => listProcesses(join(dir, "cgroup.procs")),
     reclaimed,
   };
+}
+
+/** 容器の中の process の一覧(ADR 0452 決定2)。`cgroup.procs` と `/proc/<pid>` から読む一回限りの scan。読む間に消えた
+ *  process(ENOENT / ESRCH)と、cmdline が空の process(zombie・exit の途中)は居ないものとする。ほかの読みの失敗は投げる。
+ *  environ だけは読めなくても(dumpable でない process の EACCES)起点が分からないだけなので、鍵を欠いて続ける。 */
+function listProcesses(procsFile: string): ContainerProcess[] {
+  const gone = (err: unknown) => ["ENOENT", "ESRCH"].includes((err as NodeJS.ErrnoException).code ?? "");
+  return readFileSync(procsFile, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((pid): ContainerProcess[] => {
+      let status: string;
+      let argv: string[];
+      try {
+        status = readFileSync(`/proc/${pid}/status`, "utf8");
+        argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0").filter(Boolean);
+      } catch (err) {
+        if (gone(err)) return [];
+        throw err;
+      }
+      if (argv.length === 0) return [];
+      const env: ContainerProcess["env"] = {};
+      try {
+        const vars = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+        for (const key of ["CODEX_THREAD_ID", "CODEX_SESSION_ID"] as const) {
+          const found = vars.find((v) => v.startsWith(`${key}=`));
+          if (found !== undefined) env[key] = found.slice(key.length + 1);
+        }
+      } catch (err) {
+        if (gone(err)) return [];
+      }
+      const ppid = /^PPid:\s+(\d+)/m.exec(status)?.[1];
+      // 親の分からない行は sandbox の下かを判じられない —— 読みの失敗として投げる
+      if (ppid === undefined) throw new Error(`/proc/${pid}/status has no PPid line`);
+      return [{ pid: Number(pid), ppid: Number(ppid), argv, env }];
+    });
 }
 
 function leftoverContainers(own: string, live: ReadonlySet<string>): string[] {
