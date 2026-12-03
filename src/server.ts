@@ -39,6 +39,7 @@ import {
   harnessContainmentPickupBlocked,
 } from "./harness-containment.js";
 import { quarantineChecks } from "./human-verbs.js";
+import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
 import { createMcpRouter } from "./mcp.js";
@@ -569,6 +570,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     boardHomeId: options.boardHomeId,
     pollNow,
   };
+  requeueApprovedInstructionStops(db, options.clock.now());
   const teardownRecovery = runtimePreflight.available ? resumeUnfinishedTeardown(teardownDeps) : undefined;
   // `harnessContainment` is the one production option. startServer prepends
   // the shared container/human-surface result to each adapter's sandbox/tool

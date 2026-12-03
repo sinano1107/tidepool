@@ -83,7 +83,7 @@ const task = (maintainer: boolean) => ({ kind: "task" as const, maintainer });
 
 it("trust follows the writer commit for identical entries, including deletions (ADR 0454)", () => {
   const recorded = new Set(["CLAUDE.md|approved", "gone.md|deleted"]);
-  const trusted = (path: string, commit: string) => recorded.has(`${path}|${commit}`);
+  const trusted = ({ path, commit }: { path: string; commit: string }) => recorded.has(`${path}|${commit}`);
   const all = [
     { path: "a/CLAUDE.md", version: "100644 h", commit: "human", writer: { kind: "human" as const } },
     { path: "b/CLAUDE.md", version: "100644 r", commit: "board", writer: { kind: "board_revert" as const } },

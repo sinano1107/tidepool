@@ -90,7 +90,7 @@ import {
   workspaceNetworkDestination,
 } from "./github-auth.js";
 import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
-import { judgeIntakeInstructions, recordBoardMerge, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -3159,8 +3159,7 @@ function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string)
 }
 
 /** ADR 0448 決定4: 盤面の名義で、task のブランチの path を渡された版(mode と blob を空白で繋いだもの)に戻す commit を書いて ref を進める
- *  (null は path を消す)。dir と symlink が入れ替わっていても置き換える(`--replace`)。tree が今の tip と同じなら書かない —— 答え直しは
- *  何もしない。返すのは書いた commit。 */
+ *  (null は path を消す)。ADR 0454 決定1: tree が同じでも、書き手を盤面に替えるために戻す commit を書く。 */
 export function commitTrustedVersions(
   db: Db,
   named: WorkspaceConfig,
@@ -3168,13 +3167,15 @@ export function commitTrustedVersions(
   versions: readonly InstructionVersion[],
   message: string,
 ): string | undefined {
+  if (versions.length === 0) return undefined;
   const ref = `refs/heads/${taskBranch(taskId)}`;
   const tip = git(named.path, "rev-parse", "--verify", ref);
   const commit = withBoardGit(named.path, (view) => {
     const tree = writeTreeWithInstructionVersions(view, tip, versions);
-    return tree === git(named.path, "rev-parse", `${tip}^{tree}`) ? undefined : view(["commit-tree", tree, "-p", tip, "-m", message]).trim();
+    return view(["commit-tree", tree, "-p", tip, "-m", message]).trim();
   });
-  if (commit) advanceBranch(db, named, ref, tip, commit);
+  recordInstructionRevert(db, named.name, commit, versions);
+  advanceBranch(db, named, ref, tip, commit);
   return commit;
 }
 

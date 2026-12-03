@@ -734,6 +734,13 @@ function initializeDb(db: Db): void {
       sha       TEXT NOT NULL,
       PRIMARY KEY (workspace, sha)
     );
+    -- ADR 0448 決定4: 同じ tree に戻す commit でも、指定した path の版は盤面が書いたと記録する。
+    CREATE TABLE IF NOT EXISTS board_instruction_reverts (
+      workspace TEXT NOT NULL,
+      path      TEXT NOT NULL,
+      sha       TEXT NOT NULL,
+      PRIMARY KEY (workspace, path, sha)
+    );
     -- Interview の登録の欄(ADR 0273 決定9): 仮説(必須)・測る仕事(任意)・根拠の task の id の JSON 配列。root の envelope が構造で読む。
     CREATE TABLE IF NOT EXISTS interviews (
       task_id       TEXT PRIMARY KEY REFERENCES tasks(id),

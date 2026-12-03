@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type AgentView, listAgentViews } from "../src/agent-create.js";
 import { setDisplayLanguage } from "../src/display-language.js";
-import { recordInstructionTrust } from "../src/instruction-stop.js";
+import { judgedTip, judgeOwnInstructionChanges, raiseInstructionStop, recordInstructionTrust } from "../src/instruction-stop.js";
+import { getTask } from "../src/tasks.js";
 import { promptInput, TranscriptStore } from "../src/transcript-store.js";
 import { workbenchPath } from "../src/workbench.js";
-import type { WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, type WorkspaceConfig } from "../src/workspace.js";
 import { openWorkspaceWorkbench } from "../src/workspace-create.js";
 import { FakeTranslationClient } from "./fakes.js";
 import {
@@ -32,6 +33,7 @@ import {
   queueWork,
   registerWork,
   runNow,
+  seedTaskBranch,
   sessionId,
   type Tidepool,
 } from "./harness.js";
@@ -778,6 +780,57 @@ it("approval leaves a spawn stop for an independently written identical file pen
 
   expect((await taskOf(secondStop.id)).status).toBe("todo");
   expect((await taskOf(second.id)).status).toBe("blocked");
+});
+
+it.each(["ready", "moved tip", "restart"] as const)("approval settles a second stop carrying the same writer (%s)", async (scenario) => {
+  const { ws, task: first, checkout } = await boardWithInstructions("line-shared-writer");
+  commitWork(checkout, "CLAUDE.md", "Shared rule.\n");
+  const writer = git(checkout, "rev-parse", "HEAD");
+  await rerun(first.id);
+  const firstStop = await stopOf(first.id);
+
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
+  const second = await registerWork(t, "use the same instruction write");
+  seedTaskBranch(t.db, ws, second.id, "main");
+  const ref = `refs/heads/task/${second.id}`;
+  boardRefWriter(t.db, ws)(ref, writer, () => git(ws.path, "update-ref", ref, writer));
+  if (scenario === "ready") {
+    await api(t.baseUrl, "POST", "/api/pause", { paused: false });
+    await t.clock.advance(HOUR);
+  } else {
+    // ADR 0448 決定4: a held completion has an original handoff and a checked tip.
+    const task = getTask(t.db, second.id)!;
+    const judged = judgeOwnInstructionChanges(t.db, ws, task, t.worker.id, judgedTip(ws, "main", writer), () => new Set());
+    raiseInstructionStop(t.db, task, ws, judged, "completion_gate", fullHandoff, t.clock.now());
+  }
+  const secondStop = await stopOf(second.id);
+  expect(secondStop.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);
+  if (scenario === "moved tip") {
+    const advanced = git(ws.path, "commit-tree", `${writer}^{tree}`, "-p", writer, "-m", "Record progress");
+    boardRefWriter(t.db, ws)(ref, advanced, () => git(ws.path, "update-ref", ref, advanced, writer));
+  }
+
+  if (scenario === "restart") {
+    t.db.prepare("UPDATE tasks SET teardown_started_at = ? WHERE id = ?").run(t.clock.now().toISOString(), second.id);
+  }
+
+  expect((await answer(firstStop.id, ["approve"])).status).toBe(200);
+
+  if (scenario === "restart") {
+    expect((await taskOf(secondStop.id)).status).toBe("todo");
+    t.db.prepare("UPDATE tasks SET teardown_started_at = NULL WHERE id = ?").run(second.id);
+    const dir = t.dir;
+    await t.stopServer();
+    t = await bootTidepool({ dir, workspace: ws });
+  }
+  expect((await taskOf(secondStop.id)).status).toBe("done");
+  expect((await taskOf(secondStop.id)).question_answer).toBeNull();
+  if (scenario !== "ready") expect((await taskOf(second.id)).status).toBe("todo");
+  expect((await eventsOf(secondStop.id)).map(({ payload }) => payload)).toContainEqual({
+    kind: "instruction_stop_settled",
+    reason: scenario === "ready" ? "approved" : "superseded",
+    question_id: scenario === "ready" ? firstStop.id : null,
+  });
 });
 
 it("③の rework の文は、親が自分の②にも rework で答えた後の session に、②の文と一緒に注入される(ADR 0448 決定4)", async () => {

@@ -109,11 +109,11 @@ export type ReviewInstructionPlan = { tip: string; versions: InstructionVersion[
 /** ADR 0448 決定1・3 / ADR 0454 決定1・2: 差分の entry のうち、書いた commit がこの門・spawn で信頼されない版。 */
 export function untrustedInstructionEntries<E extends InstructionWrite & Pick<InstructionEntry, "writer">>(
   entries: readonly E[],
-  { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (path: string, commit: string) => boolean },
+  { maintainerSpawn, trusted }: { maintainerSpawn: boolean; trusted: (write: InstructionWrite) => boolean },
 ): E[] {
   // 書き手は記録で信頼できない entry にだけ引く —— 引くのは git を撃つ読み(`writer` は遅延でありうる)
   return entries.filter((entry) => {
-    if (trusted(entry.path, entry.commit)) return false;
+    if (trusted(entry)) return false;
     const { writer } = entry;
     if (writer.kind === "human" || writer.kind === "board_revert") return false;
     return !(writer.kind === "task" && maintainerSpawn && writer.maintainer);

@@ -117,7 +117,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   const writer = git(childCheckout, "rev-parse", "HEAD");
   commitWork(childCheckout, "guide.txt", "A guide.\n");
   const childTip = git(childCheckout, "rev-parse", "HEAD");
-  // The parent advanced while the child was running, so merge back must write a merge commit.
+  // ADR 0418 決定4: the parent advanced while the child was running, so merge back writes a merge commit.
   const parentRef = `refs/heads/task/${parent.id}`;
   const parentBase = git(ws.path, "rev-parse", parentRef);
   const parentTip = git(ws.path, "commit-tree", `${parentBase}^{tree}`, "-p", parentBase, "-m", "Record parent progress");
@@ -135,7 +135,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   expect((await taskOf(child.id)).status).toBe("done");
   expect(git(ws.path, "rev-parse", `${parentRef}^1`, `${parentRef}^2`).split("\n")).toEqual([parentTip, childTip]);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Write short sentences.");
-  // 承認した commit は、それを merge back で受けた親の門も通す
+  // ADR 0454 決定1・4: 承認した commit は、それを merge back で受けた親の門も通す
   expect(t.worker.started.at(-1)!.id).toBe(parent.id);
   await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff });
   expect((await taskOf(parent.id)).status).toBe("done");
@@ -159,14 +159,18 @@ it("revert and continue は盤面の名義で直前の信頼できる版(親の�
 it("中身が同じで path だけ変わった指示の file は移動として示し、revert and continue を出さない(ADR 0448 決定4)", async () => {
   const { task, checkout } = await boardWithInstructions("instruction-move", { "docs/CLAUDE.md": "Docs rules.\n" });
   mkdirSync(join(checkout, "pkg"));
-  git(checkout, "mv", "docs/CLAUDE.md", "pkg/CLAUDE.md");
-  git(checkout, "commit", "-m", "move the docs rules");
+  commitWork(checkout, "pkg/CLAUDE.md", "Docs rules.\n");
+  const added = git(checkout, "rev-parse", "HEAD");
+  git(checkout, "rm", "docs/CLAUDE.md");
+  git(checkout, "commit", "-m", "remove the old copy");
+  const removed = git(checkout, "rev-parse", "HEAD");
 
   await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
 
   const question = await stopOf(task.id);
   expect(question.question_items[0].options).toEqual(["approve", "rework"]);
-  expect(question.purpose).toContain(`- moved (content unchanged): "docs/CLAUDE.md" -> "pkg/CLAUDE.md", from "docs/" to "pkg/", by task ${task.id} in commit`);
+  expect(question.purpose).toContain(`- moved (content unchanged): "docs/CLAUDE.md" -> "pkg/CLAUDE.md", from "docs/" to "pkg/", by task ${task.id} in commit ${added}`);
+  expect(question.purpose).toContain(`Removal by task ${task.id} in commit ${removed}`);
 });
 
 it("approval leaves independently written identical instructions pending and revert uses the fork version (ADR 0454)", async () => {
@@ -647,7 +651,7 @@ it.each([false, true])("a human workbench answer does not approve independently 
     expect(showAt(ws, "main", "CLAUDE.md")).toBe(body.trim());
   }
 
-  // Its independently written instructions require a separate approval.
+  // ADR 0454 決定1: its independently written instructions require a separate approval.
   commitOwn(checkout, "CLAUDE.md", body, "worker");
   const completion = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
   expect(completion.isError ?? false, completion.content[0].text).toBe(false);
