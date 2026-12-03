@@ -320,3 +320,16 @@ it("容器の一覧が読めなければ worker に直せないので、failure 
 
   await expectCompletionReclaimed(t, id, session, res, "cgroup.procs is unreadable", ws.name);
 });
+
+it("作業の process が見えても session の Harness の記録が無ければ、判定できないので worker に直せない失敗として回収する(ADR 0424 決定2)", async () => {
+  const ws = await makeWorkspace("running-work");
+  t = await bootTidepool({ workspace: ws });
+  const { id } = await working();
+  const session = String(sessionId(t.db, id));
+  t.containers.hold(id);
+  t.containers.scriptProcesses(CHILD_SLEEP);
+
+  const res = await callAsTask(t, id, "complete_task", { handoff: FULL_HANDOFF });
+
+  await expectCompletionReclaimed(t, id, session, res, "no worker_spawned record", ws.name);
+});
