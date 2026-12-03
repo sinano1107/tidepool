@@ -815,8 +815,10 @@ function initializeDb(db: Db): void {
       addressee           TEXT,
       -- Exemplar の注釈 list(JSON、ADR 0153)。他の種別は NULL
       annotations         TEXT,
-      source_kind         TEXT NOT NULL CHECK (source_kind IN ('event', 'commit', 'decision')),
+      -- 出所の参照の型。source_kind は誰が保証しているかの3値で、書いた時点で決めて変えない(ADR 0449 決定2)
+      source_type         TEXT NOT NULL CHECK (source_type IN ('event', 'commit', 'decision')),
       source_ref          TEXT NOT NULL,
+      source_kind         TEXT NOT NULL CHECK (source_kind IN ('human', 'record', 'inference')),
       author_activity     TEXT NOT NULL CHECK (author_activity IN ('worker_verb', 'human', 'rca', 'meta_review', 'board')),
       author              TEXT NOT NULL,
       version             INTEGER,
