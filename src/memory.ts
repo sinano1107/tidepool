@@ -592,7 +592,7 @@ export function defineMemoryBranch(
         const defined = live.find((row) => row.state === state);
         if (defined && state === "approved") throw new DomainError(`branch ${fields.path} is already defined in this scope by entry ${defined.id}; revise it with supersedes`);
         if (defined) {
-          // ADR 0264 決定4: 書き手の視界(1段目)に無い candidate は名指さない
+          // 書き手の視界(1段目)に無い candidate でも拒む —— 拒否そのものが ADR 0264 決定4 から外れ、伏せるのは id だけ(#4182 で決める)
           const seen = writer !== undefined && readerSight(db, declarations, { taskId: writer, scope: fields.scope, agent: fields.author.name }).has(defined, 1);
           throw new DomainError(`branch ${fields.path} already has an unapproved definition in this scope${seen ? ` (entry ${defined.id})` : ""}; file under the branch as it is until a human decides on it`);
         }
