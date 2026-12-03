@@ -182,6 +182,27 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && e
 The canary also prints a Claude Code row. That row belongs to the
 [Claude CLI version bump](claude-cli-version-bump.md).
 
+Then check the two shapes the running-work gate reads from the container (ADR 0452 決定2・7). A
+command counts as running work when it sits under the sandbox, below a `bwrap`. The
+`CODEX_THREAD_ID` / `CODEX_SESSION_ID` on that `bwrap` tell whether a subagent started it. A Codex
+worker's container at verb time holds only `codex` and `codex-code-mode-host`. If either shape
+changes, the gate refuses every completion or never refuses anything, and nothing reports it. On the
+board from step 5, register two work tasks:
+
+1. The worker calls `complete_task` at once. It must land, not be refused as running work. A refusal
+   names the process left in the container at verb time.
+2. The worker starts `sleep 60` without waiting for it, then calls `complete_task` at once. The
+   refusal must name `sleep 60 (started by you)`. While the sleep runs, list the container and the
+   environment of its `bwrap`:
+
+```bash
+limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -name "container-*" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"; for p in $(pgrep -x bwrap); do tr "\0" "\n" < /proc/$p/environ | grep ^CODEX_; done'
+```
+
+The chain should still be `codex-linux-sandbox` ×2 → `bwrap` → `codex-linux-sandbox` → `sleep`, with
+`CODEX_THREAD_ID` equal to `CODEX_SESSION_ID` on the `bwrap`. If any of this fails, change
+`src/work-processes.ts` and the fixtures in `tests/work-processes.test.ts` in the same PR as the pin.
+
 ## 9. Open the PR that changes the pinned version
 
 Write `codex-cli <version>` into `CODEX_APP_SERVER_VERSION` and the snapshot from step 3 into
@@ -226,3 +247,4 @@ nothing checks is left to the board's fail-closed handling.
 | The `ModelInfo` fields that are read, at their worst values | ADR 0255 決定3 | The source re-read (step 4) |
 | The names `apply_map` skips | ADR 0135 決定4 | The source re-read (step 4); a name added to the list also fails the snapshot's type if its default is `true` |
 | The Interview root's floor holds for Codex | ADR 0273 決定2 (#2197) | Interview-room canary (step 6) |
+| A yielded command runs below `bwrap`, whose `CODEX_THREAD_ID` differs from `CODEX_SESSION_ID` only for a subagent's command, and the container at verb time holds only `codex` and `codex-code-mode-host` | ADR 0452 決定2・7 (#4119) | The running-work check (step 8). A subagent's command is not checked: it needs a model that spawns one |

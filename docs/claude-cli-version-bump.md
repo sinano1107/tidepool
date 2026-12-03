@@ -123,6 +123,24 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If either is 0, find out how the new version spells that setting, then change the env in the same PR
 as the pin.
 
+Then check the two shapes the running-work gate reads from the container (ADR 0452 決定2・7). A
+command counts as running work when it sits under the sandbox, below a `bwrap`. A Claude worker's
+container at verb time holds only `claude` and its `socat`. If either shape changes, the gate
+refuses every completion or never refuses anything, and nothing reports it. On the board from
+step 3, register a work task whose purpose tells the worker to run `sleep 30` in Bash, then call
+`complete_task`. While the sleep runs, list the container:
+
+```bash
+limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -name "container-*" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"'
+```
+
+- The `sleep 30` must have a `bwrap` among its ancestors, and `claude` must not be its direct parent.
+- The worker's `complete_task` must land, not be refused as running work. A refusal names the
+  process left in the container at verb time.
+
+If either fails, change `src/work-processes.ts` and the fixtures in `tests/work-processes.test.ts`
+in the same PR as the pin.
+
 **Not covered.** Three surfaces cannot be reproduced on demand, so they are unverified. The first
 two are left to the existing fail-closed handling (ADR 0186 決定7, ADR 0187 決定5):
 

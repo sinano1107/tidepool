@@ -6,8 +6,8 @@ import { workProcesses } from "../src/work-processes.js";
  *  environ の2つの鍵だけを残し、path は匿名にした。 */
 const row = (pid: number, ppid: number, argv: string[], env: ContainerProcess["env"] = {}): ContainerProcess => ({ pid, ppid, argv, env });
 
-const SESSION = "01a23968-a4aa-78f2-8f17-677b242fc840";
-const CHILD_THREAD = "01a23968-ea05-76c2-90dc-be0b152e9f59";
+const SESSION = "00000000-0000-7000-8000-000000000001";
+const CHILD_THREAD = "00000000-0000-7000-8000-000000000002";
 
 /** Codex 0.173.0 の verb の時点の基線(snap4119-C): CLI 本体と内部の process だけ。 */
 const CODEX_BASELINE = [
