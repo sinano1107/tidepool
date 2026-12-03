@@ -11,6 +11,7 @@ import {
   listMemoryEntries,
   memoryIndex,
   moveMemoryBranch,
+  readMemory,
   recordKnowledge,
   repairReplace,
   restoreMemoryEntry,
@@ -92,6 +93,20 @@ it("worker が書いた Definition は、書き手・兄弟・兄弟の子・自
   }
 });
 
+it("worker の Definition は並ぶ approved の定義を承認で置き換える —— 部分木の中の read_memory はそれを candidate に置き換えられたと返し、外の read_memory は本文を返す(ADR 0449 決定7)", () => {
+  const { db, task, define, defineByHuman, reader } = board();
+  const parent = task("parent");
+  const writer = task("writer", parent);
+  const cousin = task("cousin", task("uncle"));
+  const human = defineByHuman("What the charts team files about tides.");
+  const candidate = define(writer, "Tide gauge readings and their quirks.");
+
+  expect([writer, cousin].map((t) => readMemory(db, declared, reader(t), { ids: [human] }, at))).toMatchObject([
+    { entries: [], dropped: [{ id: human, reason: "superseded", successor: candidate }] },
+    { entries: [{ id: human, text: "What the charts team files about tides." }], dropped: [] },
+  ]);
+});
+
 it("worker の Definition は candidate で、人間の Definition は approved で保存され、人間の面の枝の一覧は approved の定義だけで組む —— candidate しか持たない枝は未定義と同じに出る", () => {
   const { db, task, define, defineByHuman, leaf } = board();
   const writer = task("writer", task("parent"));
@@ -113,7 +128,7 @@ it("worker の Definition は candidate で、人間の Definition は approved 
 });
 
 it("同じ path・scope に生きた candidate の Definition が2つ並ぶ書き込みは拒まれ、拒否は書き手の視界にある candidate だけを名指す —— 人間の approved は candidate と並べ、approved どうしは今どおり拒まれる", () => {
-  const { task, define, defineByHuman } = board();
+  const { db, task, define, defineByHuman } = board();
   const root = task("root");
   const parent = task("parent", root);
   const writer = task("writer", parent);
@@ -125,6 +140,10 @@ it("同じ path・scope に生きた candidate の Definition が2つ並ぶ書�
     `branch tides already has an unapproved definition in this scope (entry ${first}); file under the branch as it is until a human decides on it`,
   );
   expect(() => define(cousin, "Tide tables.")).toThrow("branch tides already has an unapproved definition in this scope; file under the branch as it is until a human decides on it");
+  // 承認を待つ置き換えは先の candidate を生かしたままなので、supersedes に名指しても2つ目になる
+  expect(() => defineMemoryBranch(db, declared, { scope: "charts", path: "tides", text: "Tide tables.", author: worker, supersedes: [first] }, "worker", at, sibling.id)).toThrow(
+    `branch tides already has an unapproved definition in this scope (entry ${first})`,
+  );
   const human = defineByHuman("What the charts team files about tides.");
   expect(() => defineByHuman("Tide tables.")).toThrow(`branch tides is already defined in this scope by entry ${human}; revise it with supersedes`);
 });

@@ -341,7 +341,7 @@ function writeSuperseding(
     const successor = requireEntry(db, id);
     if (successor.state === "approved") for (const row of replaced) requireLive(db, row.id, undefined, "approved");
     if (supersedes && invalidates === "on_write") foldInto(db, declarations, { replaces: replaced.map((row) => row.id), successor_id: id, author }, origin, at);
-    else for (const row of replaced) requireSuccessorKind(row, successor, "superseded");
+    else for (const row of replaced) requireReplaceable(row, successor);
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
   })();
@@ -574,9 +574,10 @@ export function defineMemoryBranch(
       (replaced) => {
         // ADR 0435 決定1: 記録が今の宣言と食い違う Definition は数えも置き換えもしない —— 別の登録の記録で、合わせるのは引き継ぎと移動
         const { counted } = declaredSight(declarations);
+        // 書き込みで無効化する supersedes だけは数えない —— 承認を待つ置き換えの対象は承認まで生きている
         const live = (
           db.prepare("SELECT * FROM memory_entries WHERE kind = 'definition' AND invalidation_reason IS NULL AND path = ? AND scope IS ?").all(fields.path, fields.scope) as EntryRow[]
-        ).filter((row) => !supersedes?.includes(row.id) && counted(row));
+        ).filter((row) => !(invalidates === "on_write" && supersedes?.includes(row.id)) && counted(row));
         const defined = live.find((row) => row.state === state);
         if (defined && state === "approved") throw new DomainError(`branch ${fields.path} is already defined in this scope by entry ${defined.id}; revise it with supersedes`);
         if (defined) {
@@ -585,7 +586,7 @@ export function defineMemoryBranch(
           throw new DomainError(`branch ${fields.path} already has an unapproved definition in this scope${seen ? ` (entry ${defined.id})` : ""}; file under the branch as it is until a human decides on it`);
         }
         // ADR 0449 決定7: 承認を待つ置き換えは後継の作成 event に —— 渡された supersedes と、並ぶ approved
-        const pending = [...(invalidates === "on_approval" ? (supersedes ?? []) : []), ...(state === "candidate" ? live.map((row) => row.id) : [])];
+        const pending = [...new Set([...(invalidates === "on_approval" ? (supersedes ?? []) : []), ...(state === "candidate" ? live.map((row) => row.id) : [])])];
         return createEntry(
           db,
           declarations,
@@ -638,8 +639,7 @@ export function foldMemoryEntries(
 }
 
 /** 畳みの本体(foldMemoryEntries と書き込みの supersedes が共有する): replaces を successor_id の superseded にする。後継の状態は
- *  問わない —— 書き込みの supersedes の後継は今書いた行で、修理子の置き換えでは candidate(ADR 0449 決定7)。Definition を別 path の
- *  Definition へは畳まない —— path を跨ぐ定義の superseded は枝ごとの移動の統合だけが書く(ADR 0177 決定6)。 */
+ *  問わない —— 書き込みの supersedes の後継は今書いた行で、修理子の置き換えでは candidate(ADR 0449 決定7)。組の線は requireReplaceable。 */
 function foldInto(
   db: Db,
   declarations: Declarations,
@@ -655,17 +655,23 @@ function foldInto(
     // ADR 0435 決定1: 畳みも置き換えと同じく、別の登録の記録を今の登録の後継へ運ばない
     requireSupersedable(sight, row);
     if (row.id === successor_id) throw new DomainError("an entry cannot be its own successor");
-    requireSuccessorKind(row, successor, "superseded");
-    if (row.kind === "definition" && successor.kind === "definition" && row.path !== successor.path) {
-      throw new DomainError(
-        `definition ${row.id} at ${row.path} cannot be replaced by a definition at ${successor.path}: a definition is replaced only at its own path — merge branches with move_memory_branch and merge: true`,
-      );
-    }
+    requireReplaceable(row, successor);
   }
   return {
     entry_id: successor_id,
     event_ids: rows.map((row) => appendInvalidation(db, row, "superseded", successor_id, author.name, origin, at, { activity: author.activity })),
   };
+}
+
+/** 置き換えの組の門(畳みと承認を待つ置き換えが共有する): 種別の線と、Definition を別 path の Definition へは置き換えない線 —— path を跨ぐ
+ *  定義の superseded は枝ごとの移動の統合だけが書く(ADR 0177 決定6)。 */
+function requireReplaceable(row: EntryRow, successor: EntryRow): void {
+  requireSuccessorKind(row, successor, "superseded");
+  if (row.kind === "definition" && successor.kind === "definition" && row.path !== successor.path) {
+    throw new DomainError(
+      `definition ${row.id} at ${row.path} cannot be replaced by a definition at ${successor.path}: a definition is replaced only at its own path — merge branches with move_memory_branch and merge: true`,
+    );
+  }
 }
 
 /** 覆いの門(ADR 0161 決定6・追記7): meta-review の直接の畳みは、後継の scope が盤面全体か各 replaces と同じで、宛先が全員か

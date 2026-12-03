@@ -974,6 +974,15 @@ it.each([
   expect(memoryIndex(db, reader, declared("tidepool"), "deckhand").section?.split("\n").filter((line) => line.startsWith("- build/"))).toEqual(["- build/ — How it builds."]);
 });
 
+it("define_memory の supersedes に別 path の定義があれば、承認を待つ置き換えでも domain error で枝ごとの移動へ案内して何も書かない(ADR 0177 決定6)", () => {
+  const { db } = board();
+  const elsewhere = humanDefinition(db, "tidepool", "toolchain");
+  const before = listMemoryEntries(db, {});
+
+  expect(() => defineByMetaReview(db, "tidepool", "build", [elsewhere])).toThrow(/move_memory_branch/);
+  expect(listMemoryEntries(db, {})).toEqual(before);
+});
+
 it.each([
   ["盤面全体の定義を workspace の定義で", null],
   ["別 workspace の定義を", "charts"],
