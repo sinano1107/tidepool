@@ -135,6 +135,25 @@ it("無い番号の閲覧は拒否文で返って session は続き、agent に�
   await client.close();
 });
 
+// ADR 0442 決定4: 1つの session の回収は1回 —— GitHub を待つ間に並んだ呼び出しが両方落ちても、failure question は1枚
+it("同じ session の読みが GitHub を待つ間に並んで両方落ちても、回収は1回で、どちらの応答も session が終わったことだけを言う", async () => {
+  const declare = await boot();
+  const task = queueWork(t, "read issues");
+  const client = await pickUp(declare, task);
+  let release!: () => void;
+  t.github.scriptIssueGate(new Promise<void>((resolve) => (release = resolve)));
+  t.github.scriptIssueFailure(new Error("GitHub is down"));
+
+  const both = Promise.all([1, 2].map((number) => client.callTool({ name: "gh_issue_view", arguments: { number } })));
+  await vi.waitFor(() => expect(t.github.issueViews).toHaveLength(2));
+  release();
+
+  for (const result of await both) expect((result as any).content[0].text).toMatch(/^this session is over/);
+  const failures = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.type === "question" && row.parent_id === task.id);
+  expect(failures.map((row: any) => row.title)).toEqual(["gh_issue_view failed: read issues"]);
+  await client.close();
+});
+
 // ADR 0450 決定2: 伏せる3つの場合。面に出ない(説明も無い)ことをここで、床の拒否は github-verbs-domain.test.ts で言う
 it.each([
   ["workspace に宣言の repo が無い", "no_declared_repo"],

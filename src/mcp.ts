@@ -1283,10 +1283,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const githubRead = (input: GitHubReadInput) =>
     runVerb(deps, attributedTaskId, async (task) => {
       const reach = () => gitHubVerbReach(deps, task, attributedAuthorityOrQuarantine(deps, task).github_verb_ceiling, deps.agentAdmin?.list);
+      const sessionId = deps.slot.currentSessionId!;
       try {
-        return await readGitHubVerb(deps.db, task, reach, deps.github, deps.slot.currentSessionId!, input, () => deps.clock.now());
+        return await readGitHubVerb(deps.db, task, reach, deps.github, sessionId, input, () => deps.clock.now());
       } catch (err) {
         if (err instanceof DomainError) throw err;
+        // ADR 0442 決定4: GitHub を待つ間に session が終わっていれば(同じ session の別の呼び出しの回収も)回収し直さない
+        if (deps.slot.inTeardown || deps.slot.currentSessionId !== sessionId) throw new DomainError(SESSION_OVER_TOOL_ERROR);
         reclaimUnfixable(deps, task, input.verb, err);
       }
     });

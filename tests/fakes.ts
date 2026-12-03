@@ -809,11 +809,12 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** The scripted issue `getIssue` reads, each comment given the id `IC_<number>_<index>` and the author `octocat`; a number with
-   *  nothing scripted is not found, as gh answers it. The failures `scriptIssueFailure(For)` scripts apply here too. */
+   *  nothing scripted is not found, as gh answers it. The failures `scriptIssueFailure(For)` and the gate `scriptIssueGate` scripts apply here too. */
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
     await this.ghGate();
     const repo = workspaceNetworkDestination(ref.workspace)?.key;
     this.issueViews.push({ repo, number: ref.number });
+    if (this.issueGate) await this.issueGate;
     const failure = this.issueFailures.get(ref.number) ?? this.issueFailure;
     if (failure) throw failure;
     const issue = this.issues.get(ref.number);

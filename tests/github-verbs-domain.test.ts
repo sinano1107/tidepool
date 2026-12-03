@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { type GitHubVerbReach, gitHubVerbCalls, readGitHubVerb } from "../src/github-verbs.js";
+import { type GitHubVerbReach, gitHubVerbCalls, githubVerbSurface, readGitHubVerb } from "../src/github-verbs.js";
 import { registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
@@ -13,12 +13,13 @@ const NOW = new Date("2026-12-03T00:00:00.000Z");
 const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
 const REACH: GitHubVerbReach = { requested: ["gh_issue_list", "gh_issue_view"], ceiling: "read", workspace: DECLARED, identity: true };
 
+// 伏せた記録(spawn に残る値)は要求 ∩ 上限が verb を出すときだけ —— 上限が届かないのは伏せたのではない
 it.each([
-  ["workspace に宣言の repo が無い", { workspace: { name: "widget", path: "/workspaces/widget" } }, false],
-  ["盤面に GitHub 身元が無い", { identity: false }, false],
-  ["issue に連動した木の記録の repo が今の宣言と食い違う", {}, true],
-  ["役か外向きの上限が届かない", { ceiling: "none" }, false],
-] as const)("%s とき、読みの verb は GitHub を読まずに拒み、拒んだ呼び出しを記録する", async (_, reach, drifted) => {
+  ["workspace に宣言の repo が無い", { workspace: { name: "widget", path: "/workspaces/widget" } }, false, "no_declared_repo"],
+  ["盤面に GitHub 身元が無い", { identity: false }, false, "no_github_identity"],
+  ["issue に連動した木の記録の repo が今の宣言と食い違う", {}, true, "issue_repo_mismatch"],
+  ["役か外向きの上限が届かない", { ceiling: "none" }, false, undefined],
+] as const)("%s とき、読みの verb は GitHub を読まずに拒み、拒んだ呼び出しを記録する", async (_, reach, drifted, reason) => {
   const db = openDb(":memory:");
   const parent = drifted
     ? registerTask(db, { type: "work", workspace: "widget", github_issue_number: 49, issue_repo: "acme/old", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI)
@@ -34,6 +35,10 @@ it.each([
 
   const read = readGitHubVerb(db, task, () => ({ ...REACH, ...reach }), github, session, { verb: "gh_issue_list", args: {} }, () => NOW);
 
+  expect(githubVerbSurface(db, task, { ...REACH, ...reach })).toEqual({
+    verbs: [],
+    ...(reason !== undefined && { hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason } }),
+  });
   await expect(read).rejects.toThrow(DomainError);
   await expect(read).rejects.toThrow("gh_issue_list is not available in this session");
   expect(github.issueSearches).toEqual([]);
