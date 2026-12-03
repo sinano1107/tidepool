@@ -273,6 +273,7 @@ it("Behavior は宛先つきの candidate として作られ、承認される�
       original: null,
       addressee: "deckhand",
       source: { kind: "decision", ref: decision },
+      source_kind: "inference",
       author: { activity: "rca", name: "auditor" },
       declared_repo: null,
       declared_commit: null,
@@ -319,6 +320,7 @@ it("人間が書く枝の定義は種別 definition の approved エントリで
       original: null,
       addressee: null,
       source: { kind: "event", ref: entry_id },
+      source_kind: "human",
       author: HUMAN_AUTHOR,
       version: event_id,
       declared_repo: "fixture/tidepool",
@@ -452,7 +454,7 @@ const human = { activity: "human" as const, name: "human" };
 const original = { title: "Node 22 が要る", text: "テストは Node 22 が要る", language: "Japanese" };
 const humanKnowledge = { workspace: "tidepool", path: "build/tests", title: knowledge.title, text: knowledge.text };
 
-it("人間が書く Knowledge は原文の title / text / 言語を持ち、memory_entry_created にも載り、出所は自身の作成 event(種別 = 事実)—— watermark 再生と rebuild でも同じ", () => {
+it("人間が書く Knowledge は原文の title / text / 言語を持ち、memory_entry_created にも載り、出所は自身の作成 event(種別 = human)—— watermark 再生と rebuild でも同じ", () => {
   const { db } = board();
   const { entry_id } = recordKnowledge(
     db,
@@ -701,6 +703,7 @@ it("人間が書く Exemplar は書いた時点で approved・書き手 human・
         { anchor: "whole", polarity: "avoid", text: "Do not mix in unrelated refactors." },
       ],
       source: { kind: "event", ref: decision },
+      source_kind: "human",
       author: human,
       version: id,
       declared_repo: "fixture/tidepool",
@@ -2346,7 +2349,7 @@ it("watermark 再生と rebuild は記録済みの event を写すだけで門�
   const { db } = board();
   // setup のみ: どの export でも作れない並びを event で直に置く
   const created = (entry: Parameters<typeof recordKnowledge>[2] & { kind: "knowledge" | "definition" }) =>
-    appendEvent(db, { taskId: null, actorId: "deckhand", origin: "worker", payload: { kind: "memory_entry_created", entry: { ...entry, state: "approved", original: null, addressee: null, source: null, declared_repo: null, declared_commit: null } }, at });
+    appendEvent(db, { taskId: null, actorId: "deckhand", origin: "worker", payload: { kind: "memory_entry_created", entry: { ...entry, state: "approved", original: null, addressee: null, source: null, source_kind: "inference", declared_repo: null, declared_commit: null } }, at });
   const leaf = created({ ...knowledge, scope: null, path: "build/x", kind: "knowledge" });
   const defined = created({ ...definition, title: definition.text, kind: "definition" });
 

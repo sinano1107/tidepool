@@ -65,9 +65,11 @@ it.each(["record_knowledge", "define_memory_branch"])("%s の説明は、書い�
   expect(await description(child.id)).toContain(reach("your parent task and the tasks under it"));
   for (const id of [root.id, placed.id]) expect(await description(id)).toContain(reach("you and the tasks under you"));
   expect(await description(child.id)).not.toMatch(/approval step|subtree|tree|sibling|cousin/);
+  // 出所の種別は human / record / inference(ADR 0449 決定2)
+  expect(await description(child.id)).not.toMatch(/\bfact\b/);
 });
 
-it("record_knowledge の拒否は protocol error ではなく domain error の tool error で返る —— 出所の欠落も schema で弾かない", async () => {
+it("record_knowledge の拒否は protocol error ではなく domain error の tool error で返る —— 出所の欠落も schema で弾かず、実在しない event も拒む", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "index the tide charts", "charts");
   await t.clock.advance(HOUR);
@@ -80,7 +82,11 @@ it("record_knowledge の拒否は protocol error ではなく domain error の t
     });
     expect(missing.isError).toBe(true);
     expect(text(missing)).toContain("exactly one of event_id or commit");
-    expect(await memoryEntries(t, "?state=approved")).toEqual([]);
+    // 実在しない event は出所にできない(ADR 0449 決定2)
+    const nonexistent = await client.callTool({ name: "record_knowledge", arguments: { path: "build/tests", title: "t", text: "x", source: { event_id: 999_999 } } });
+    expect(nonexistent.isError).toBe(true);
+    expect(text(nonexistent)).toContain("no event 999999 on this board");
+    expect(await memoryEntries(t, "")).toEqual([]);
   } finally {
     await client.close();
   }

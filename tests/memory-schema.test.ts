@@ -13,8 +13,9 @@ const insert = (db: ReturnType<typeof openDb>, overrides: Record<string, unknown
     path: "build/tests",
     title: "t",
     text: "x",
-    source_kind: "commit",
+    source_type: "commit",
     source_ref: "abc1234",
+    source_kind: "record",
     author_activity: "worker_verb",
     author: "deckhand",
     invalidation_reason: null,
@@ -29,8 +30,8 @@ const insert = (db: ReturnType<typeof openDb>, overrides: Record<string, unknown
 it("fresh 盤面に memory のエントリ表があり、値域どおりの行は入る", () => {
   const db = openDb(":memory:");
   insert(db, { original_title: "テスト", original_text: "Node 22", original_language: "Japanese" });
-  expect(db.prepare("SELECT kind, state, source_kind, original_title FROM memory_entries").all()).toEqual([
-    { kind: "knowledge", state: "approved", source_kind: "commit", original_title: "テスト" },
+  expect(db.prepare("SELECT kind, state, source_type, source_kind, original_title FROM memory_entries").all()).toEqual([
+    { kind: "knowledge", state: "approved", source_type: "commit", source_kind: "record", original_title: "テスト" },
   ]);
   db.close();
 });
@@ -38,7 +39,7 @@ it("fresh 盤面に memory のエントリ表があり、値域どおりの行�
 it("エントリ表は kind exemplar と注釈の列を受ける(ADR 0153 / issue #952)", () => {
   const db = openDb(":memory:");
   const annotations = JSON.stringify([{ anchor: "whole", polarity: "imitate", text: "x" }]);
-  insert(db, { kind: "exemplar", source_kind: "event", source_ref: "5", author_activity: "human", annotations });
+  insert(db, { kind: "exemplar", source_type: "event", source_ref: "5", source_kind: "human", author_activity: "human", annotations });
   expect(db.prepare("SELECT kind, annotations FROM memory_entries").all()).toEqual([{ kind: "exemplar", annotations }]);
   db.close();
 });
@@ -46,7 +47,9 @@ it("エントリ表は kind exemplar と注釈の列を受ける(ADR 0153 / issu
 it.each([
   ["種別", { kind: "fact" }],
   ["状態", { state: "rejected" }],
-  ["出所の種別", { source_kind: "url" }],
+  ["出所の型", { source_type: "url" }],
+  // 出所の種別は誰が保証しているかの3値で、fact は無い(ADR 0449 決定2)
+  ["出所の種別", { source_kind: "fact" }],
   ["書き手の活動", { author_activity: "worker" }],
   ["無効化の理由コード", { invalidation_reason: "preference" }],
 ])("エントリ表の CHECK は値域の外の%sを拒む", (_, overrides) => {

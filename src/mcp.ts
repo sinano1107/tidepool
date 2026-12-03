@@ -1487,7 +1487,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "record_knowledge",
       {
         description:
-          "Record a fact you established about this workspace so later sessions can read it " +
+          "Record what you established about this workspace so later sessions can read it " +
           `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
@@ -1661,8 +1661,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     "read_memory",
     {
       description:
-        "Read memory entries by id: text, path, and source. source_kind is fact (backed by " +
-        "a commit or board event) or inference (backed by an agent's decision) — weigh it. " +
+        "Read memory entries by id: text, path, and source. source_kind says who vouches for it: human (a human wrote it), " +
+        "record (an agent cited a board record or commit from outside its own work — checkable, but not verified), or inference " +
+        "(an agent's own reasoning, or records its own work wrote) — weigh it. " +
         "A behavior's case is the example it was drafted from: the decision, the steering objections " +
         "raised against it, and that session's handoff and result — or, for a whole session, its decisions " +
         "in order with the handoff and result; case is null when there is none. " +

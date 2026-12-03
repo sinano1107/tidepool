@@ -115,7 +115,7 @@ it("一木の門は食い違う workspace の Definition を数えない —— 
 it("記録を持たない今ある行(記録より前の payload を rebuild で戻したもの)は、どの宣言とも食い違う", () => {
   const { db, injected } = board();
   // setup のみ: 記録の欄より前に書かれた作成 event —— どの export も欄を欠いた payload を書かない
-  const legacy = { kind: "knowledge", state: "approved", scope: "charts", path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", original: null, addressee: null, source: { kind: "commit", ref: "0a46a46" }, author: worker };
+  const legacy = { kind: "knowledge", state: "approved", scope: "charts", path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", original: null, addressee: null, source: { kind: "commit", ref: "0a46a46" }, source_kind: "record", author: worker };
   appendEvent(db, { taskId: null, actorId: "deckhand", origin: "worker", payload: { kind: "memory_entry_created", entry: legacy as Omit<MemoryEntryFields, "declared_repo"> as MemoryEntryFields }, at });
 
   rebuildMemoryIndex(db, "human", "webui", at);
