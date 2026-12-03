@@ -80,6 +80,40 @@ export interface Issue {
   comments: string[];
 }
 
+/** One issue a `gh issue list --search` row carries (ADR 0450 決定1 の一覧). */
+export interface IssueListItem {
+  number: number;
+  title: string;
+  state: "open" | "closed";
+  url: string;
+}
+
+/** The search of the list verb, in `gh issue list`'s own flag names (ADR 0450 決定1). */
+export interface IssueSearch {
+  search?: string;
+  state?: "open" | "closed" | "all";
+  limit?: number;
+}
+
+/** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
+interface IssueComment {
+  id: string;
+  author: string;
+  body: string;
+}
+
+/** An issue read by number for the view verb (ADR 0450 決定1): every comment keeps its id and author. */
+export interface IssueView extends IssueListItem {
+  author: string;
+  body: string;
+  comments: IssueComment[];
+}
+
+/** gh's issue `state` (`OPEN` / `CLOSED`) in the board's spelling. */
+function issueState(state: string): "open" | "closed" {
+  return state === "CLOSED" ? "closed" : "open";
+}
+
 /** The state a PR's checks aggregate to: any failing or cancelled check is a
  *  "failure", any still running is "pending", all passed is "success". A PR
  *  with no check reported at all is "unreported" — neither green nor pending,
@@ -242,6 +276,11 @@ export interface GitHubClient {
    *  picker's data source. No paging/search-term filter/cache: `--limit 100`,
    *  gh's default (newest-first) order, one call per workspace selection. */
   listIssues(ref: RepoRef): Promise<OpenIssue[]>;
+  /** The declared repo's issues matching `query`, in gh's own order (the list verb, ADR 0450 決定1). */
+  searchIssues(ref: RepoRef, query: IssueSearch): Promise<IssueListItem[]>;
+  /** One issue by number, open or closed, with every comment's id and author (the view verb, ADR 0450 決定1). A number the repo
+   *  does not have throws `IssueGoneError` `not_found`, as `getIssue` does. */
+  viewIssue(ref: IssueReadRef): Promise<IssueView>;
   /** Appends a comment to the referenced issue — the write half of issue
    *  #49's registration gate: a human-approved suggestion lands on the
    *  issue (GitHub stays the sole source of truth, ADR 0016), never on the
@@ -608,17 +647,7 @@ export class GhCliClient implements GitHubClient {
   }
 
   async getIssueWithState(ref: IssueReadRef): Promise<Issue & { state: "open" | "closed" }> {
-    let output: string;
-    try {
-      output = await this.gh(ref.workspace, ["issue", "view", String(ref.number), "--json", "title,body,comments,state"], ref);
-    } catch (err) {
-      // gh's not-found failure ("GraphQL: Could not resolve to an issue or
-      // pull request …") is the only permanent one at this surface — every
-      // other non-zero exit (network, auth, outage) stays untyped/temporary
-      const stderr = (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
-      if (/could not resolve/i.test(stderr)) throw new IssueGoneError(ref, "not_found");
-      throw err;
-    }
+    const output = await this.ghIssueView(ref, "title,body,comments,state");
     const parsed = JSON.parse(output) as {
       title: string;
       body: string;
@@ -629,8 +658,59 @@ export class GhCliClient implements GitHubClient {
       title: parsed.title,
       body: parsed.body,
       comments: parsed.comments.map((c) => c.body),
-      state: parsed.state === "CLOSED" ? "closed" : "open",
+      state: issueState(parsed.state),
     };
+  }
+
+  async viewIssue(ref: IssueReadRef): Promise<IssueView> {
+    const parsed = JSON.parse(await this.ghIssueView(ref, "number,title,state,url,author,body,comments")) as {
+      number: number;
+      title: string;
+      state: string;
+      url: string;
+      author: { login: string };
+      body: string;
+      comments: Array<{ id: string; author: { login: string }; body: string }>;
+    };
+    return {
+      number: parsed.number,
+      title: parsed.title,
+      state: issueState(parsed.state),
+      url: parsed.url,
+      author: parsed.author.login,
+      body: parsed.body,
+      comments: parsed.comments.map((c) => ({ id: c.id, author: c.author.login, body: c.body })),
+    };
+  }
+
+  /** `gh issue view` with the `--json` fields `fields`. */
+  private async ghIssueView(ref: IssueReadRef, fields: string): Promise<string> {
+    try {
+      return await this.gh(ref.workspace, ["issue", "view", String(ref.number), "--json", fields], ref);
+    } catch (err) {
+      // gh's not-found failure ("GraphQL: Could not resolve to an issue or
+      // pull request …") is the only permanent one at this surface — every
+      // other non-zero exit (network, auth, outage) stays untyped/temporary
+      const stderr = (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
+      if (/could not resolve/i.test(stderr)) throw new IssueGoneError(ref, "not_found");
+      throw err;
+    }
+  }
+
+  async searchIssues(ref: RepoRef, { search, state, limit }: IssueSearch): Promise<IssueListItem[]> {
+    const output = await this.gh(ref.workspace, [
+      "issue",
+      "list",
+      ...(search === undefined ? [] : ["--search", search]),
+      ...(state === undefined ? [] : ["--state", state]),
+      ...(limit === undefined ? [] : ["--limit", String(limit)]),
+      "--json",
+      "number,title,state,url",
+    ]);
+    return (JSON.parse(output) as Array<{ number: number; title: string; state: string; url: string }>).map((issue) => ({
+      ...issue,
+      state: issueState(issue.state),
+    }));
   }
 
   async listIssues(ref: RepoRef): Promise<OpenIssue[]> {

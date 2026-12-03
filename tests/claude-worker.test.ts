@@ -943,6 +943,17 @@ describe("ClaudeCodeWorker", () => {
     });
   });
 
+  // ADR 0450 決定2: Claude は MCP の server 丸ごとを許すので面は MCP が決め、spawn は伏せた事実だけを残す
+  it("GitHub の verb を要求する agent の workspace に宣言の repo が無ければ、伏せた verb と理由を worker_spawned に残す", async () => {
+    const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_verbs:\n  - gh_issue_list\n  - gh_issue_view\n");
+    const { calls, start, db } = await makeWorker({ "agents/navigator.md": reader }, { githubIdentity: true });
+    start("task-github-hidden", null, "navigator");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(listEvents(db, "task-github-hidden").find((e) => e.kind === "worker_spawned")?.payload).toMatchObject({
+      github_verbs_hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason: "no_declared_repo" },
+    });
+  });
+
   it("worker_spawned イベントの actor_id は解決済みの assignee になる(コンストラクタの既定 agent 固定ではない)", async () => {
     const { calls, start, db } = await makeWorker({ "agents/navigator.md": NAVIGATOR_MD });
     start("task-attributed", null, "navigator");

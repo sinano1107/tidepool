@@ -95,6 +95,8 @@ export type WorkerFactory = (deps: {
   /** Board call の口(ADR 0136)。skill 列挙はここを通る —— 容器と Clock は
    *  `startServer` にしか無いので、口もここで組んで adapter へ配る。 */
   boardCall: BoardCall;
+  /** 盤面に GitHub 身元があるか —— MCP と同じ、GitHub の client の有無(ADR 0093 / ADR 0450 決定2)。 */
+  githubIdentity: boolean;
   /** ADR 0261 決定1: Codex adapter が `turn.failed` の exit の直後に使用量を読み直す口 —— pickup の観測と同じ probe。
    *  任意の口にしない: 渡し忘れは型で落ちる(合成側に probe が無い盤面だけが undefined を渡す)。 */
   openaiUsage: CodexAppServerProbe | undefined;
@@ -483,6 +485,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     reclaimTimeout,
     containers,
     boardCall: boardCalls.call,
+    githubIdentity: options.github !== undefined,
     openaiUsage: options.openaiUsage,
     onSpawnFailed,
     onRecordContainerFailed,

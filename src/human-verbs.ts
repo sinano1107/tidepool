@@ -1209,7 +1209,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
 function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<EffectiveAuthority, "assignable_to"> {
   const executor = resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME);
   try {
-    return taskEffectiveAuthority(task, executor, deps.resolveAuthority);
+    return taskEffectiveAuthority(deps.db, task, executor, deps.resolveAuthority);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     return { assignable_to: [] };

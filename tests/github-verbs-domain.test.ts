@@ -1,0 +1,88 @@
+import { expect, it } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { openDb } from "../src/db.js";
+import { DomainError } from "../src/domain-error.js";
+import type { IssueListItem } from "../src/github.js";
+import { type GitHubReadInput, type GitHubVerbInputs, githubVerbCalls, githubVerbSurface, readGitHubVerb } from "../src/github-verbs.js";
+import type { AuthorityProfile } from "../src/registry.js";
+import { registerTask } from "../src/tasks.js";
+import { FakeGitHubClient } from "./fakes.js";
+import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
+
+// GitHub の読みの verb の domain 層: 伏せる理由の分類、1呼び出し1行の記録、続きの並び。床の拒否と面は盤面境界(github-verbs.test.ts)が言う。
+const NOW = new Date("2026-12-03T00:00:00.000Z");
+const DECLARED = { name: "widget", path: "/workspaces/widget", repo: "https://github.com/acme/widget.git" };
+const READER: AuthorityProfile = { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" };
+const INPUTS: GitHubVerbInputs = { requested: ["gh_issue_list", "gh_issue_view"], profile: READER, workspace: DECLARED, identity: true };
+
+function pickedUpWork(parentRepo?: string) {
+  const db = openDb(":memory:");
+  const parent =
+    parentRepo === undefined
+      ? undefined
+      : registerTask(db, { type: "work", workspace: "widget", github_issue_number: 49, issue_repo: parentRepo, assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
+  const task = registerTask(
+    db,
+    { type: "work", title: "t", purpose: "p", completion_criteria: "c", ...(parent ? { parent_id: parent.id, decompose_reason: "split" } : { workspace: "widget" }) },
+    NOW,
+    ...HUMAN_WEBUI,
+  );
+  return { db, task, session: markPickedUp(db, task.id, NOW) };
+}
+
+// ADR 0450 決定2: 伏せた記録(spawn に残る値)は要求 ∩ 上限が verb を出すときだけ —— 上限が届かないのは伏せたのではない
+it.each([
+  ["workspace に宣言の repo が無い", { workspace: { name: "widget", path: "/workspaces/widget" } }, undefined, "no_declared_repo"],
+  ["盤面に GitHub 身元が無い", { identity: false }, undefined, "no_github_identity"],
+  ["issue に連動した木の記録の repo が今の宣言と食い違う", {}, "acme/old", "issue_repo_mismatch"],
+  ["外向きの上限が届かない(profile が無い)", { profile: undefined }, undefined, undefined],
+] as const)("%s とき、GitHub の verb は面に出ず、伏せた理由はその場合の名前", (_, inputs, parentRepo, reason) => {
+  const { db, task } = pickedUpWork(parentRepo);
+  expect(githubVerbSurface(db, task, { ...INPUTS, ...inputs })).toEqual({
+    verbs: [],
+    ...(reason !== undefined && { hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason } }),
+  });
+});
+
+// ADR 0450 決定3: 読みも1呼び出し1行 —— verb・受けた引数・結末を task と session に付けて残す。agent に直せない失敗は記録してから
+// そのまま投げる(回収は呼び手、ADR 0424 決定2)
+it("読みの verb の呼び出しは、成功・拒否・直せない失敗のどれも、verb と受けた引数と結末を task と session に付けて1行ずつ残す", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  github.scriptIssue(12, { title: "parser bug", body: "steps", comments: [] });
+  const read = (call: GitHubReadInput) => readGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call, now: () => NOW });
+
+  await read({ verb: "gh_issue_list", args: { search: "parser", state: "all" } });
+  await read({ verb: "gh_issue_view", args: { number: 12 } });
+  await expect(read({ verb: "gh_issue_view", args: { number: 9999 } })).rejects.toThrow(DomainError);
+  github.scriptIssueListFailure(new Error("GitHub is down"));
+  const down = await read({ verb: "gh_issue_list", args: {} }).catch((err: unknown) => err);
+  expect(down).toBeInstanceOf(Error);
+  expect(down).not.toBeInstanceOf(DomainError);
+
+  expect(githubVerbCalls(db, task.id)).toEqual([
+    { session_id: session, verb: "gh_issue_list", arguments: { search: "parser", state: "all" }, outcome: "ok", detail: null },
+    { session_id: session, verb: "gh_issue_view", arguments: { number: 12 }, outcome: "ok", detail: null },
+    { session_id: session, verb: "gh_issue_view", arguments: { number: 9999 }, outcome: "refused", detail: "issue #9999 does not exist in this repository" },
+    { session_id: session, verb: "gh_issue_list", arguments: {}, outcome: "failed", detail: "GitHub is down" },
+  ]);
+});
+
+// gh の `--search` の並びは呼ぶたびに入れ替わる(実測)—— 一覧は番号の降順に揃えて詰めるので、続きの digest が並びの入れ替わりで外れない
+it("一覧の続きは、gh が返す並びが呼ぶたびに入れ替わっても読み切れ、番号の降順で揃う", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const issues: IssueListItem[] = Array.from({ length: 400 }, (_, i) => ({ number: i + 1, title: `issue ${i + 1} ${"x".repeat(200)}`, state: "open", url: `https://github.com/acme/widget/issues/${i + 1}` }));
+  const read = (args: GitHubReadInput["args"]) =>
+    readGitHubVerb({ db, task, inputsOf: () => INPUTS, github, sessionId: session, call: { verb: "gh_issue_list", args }, now: () => NOW });
+
+  github.scriptIssueSearch(issues);
+  const pages = [await read({ limit: 1000 })];
+  while (pages.at(-1)!.next) {
+    github.scriptIssueSearch(pages.length % 2 === 1 ? [...issues].reverse() : issues);
+    pages.push(await read({ next: pages.at(-1)!.next as string }));
+  }
+
+  expect(pages.length).toBeGreaterThan(2);
+  expect(pages.flatMap((page) => page.issues as IssueListItem[]).map((issue) => issue.number)).toEqual(issues.map((issue) => issue.number).reverse());
+});

@@ -245,8 +245,9 @@ export interface BootOptions {
   dir?: string;
   /** Override the scripted WorkerAdapter identity across board restarts. */
   workerId?: string;
-  /** Use a scripted fake or exercise the real client against a test transport. */
-  github?: GitHubClient;
+  /** Use a scripted fake or exercise the real client against a test transport. `null`: a board with no GitHub identity, which
+   *  has no client (ADR 0093). */
+  github?: GitHubClient | null;
   workerAdapter?: Parameters<typeof startServer>[0]["worker"];
   /** The board's workspace: a real git checkout the tree rule acts on. */
   workspace?: WorkspaceConfig;
@@ -440,7 +441,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     // 面接室(ADR 0273 決定1)は盤面の家の下に作る —— テストがホームの既定の基点に書かない
     workspacesDir: join(dir, "workspaces"),
     watchdog: options.watchdog,
-    github: options.github ?? github,
+    github: options.github === null ? undefined : (options.github ?? github),
     readGhVersion: github.readGhVersion,
     authority: options.authority,
     resolveAuthority: options.resolveAuthority,

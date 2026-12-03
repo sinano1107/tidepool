@@ -461,7 +461,7 @@ it("CodexWorkerOptions の任意フィールドは全て組み立てられ、使
   const harness = containerHarness(fakeContainers());
   const onWorkerExited = () => {};
   const openaiUsage: CodexAppServerProbe = async () => ({ status: "unobservable", provider: "openai", cliVersion: null, reason: "fake" });
-  const options = buildCodexWorkerOptions({ ...composition(), registryDir }, { db: openDb(":memory:"), clock: new FakeClock(), reclaimTimeout: 1, ...harness, openaiUsage, onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onWorkerExited, onSessionCloseStep: () => {}, transcripts: new TranscriptStore("/nonexistent/worker-logs") });
+  const options = buildCodexWorkerOptions({ ...composition(), registryDir }, { db: openDb(":memory:"), clock: new FakeClock(), reclaimTimeout: 1, ...harness, githubIdentity: false, openaiUsage, onSpawnFailed: () => {}, onRecordContainerFailed: () => {}, onPickupStopped: () => {}, onWorkerExited, onSessionCloseStep: () => {}, transcripts: new TranscriptStore("/nonexistent/worker-logs") });
   expect(optional.filter((key) => !Object.keys(options).includes(key))).toEqual([]);
   expect(options.onWorkerExited).toBe(onWorkerExited);
   expect(options.usageProbe).toBe(openaiUsage);

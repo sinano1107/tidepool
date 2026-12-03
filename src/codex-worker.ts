@@ -39,6 +39,7 @@ import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { appendEvent, type ResourceStop } from "./events.js";
 import type { ExecutionSetting } from "./execution-setting.js";
 import { git, gitTextWithoutHistoryOverrides, gitWithoutHistoryOverrides } from "./git.js";
+import { githubVerbSurface } from "./github-verbs.js";
 import { type CodexWorkspaceCheck, pairStopReason, rereadsProtectedTip } from "./harness-containment.js";
 import {
   buildMemoryInjection,
@@ -369,6 +370,8 @@ export type CodexSpawnFn = ContainerSpawn;
 export interface CodexWorkerOptions {
   db: Db;
   clock: Clock;
+  /** 盤面に GitHub 身元があるか(ADR 0093)—— 無ければ GitHub の verb を伏せる(ADR 0450 決定2)。不在は無い。 */
+  githubIdentity?: boolean;
   /** ADR 0201 決定2: root の exit から出力の読み切りを待つ上限。watchdog の回収 timeout と同じ値を
    *  盤面が渡す(新しい設定値ではない)。不在は watchdog と同じ既定。 */
   reclaimTimeout?: number;
@@ -1589,6 +1592,8 @@ export class CodexWorker implements WorkerAdapter {
     const subject = metaReviewSubjectOf(this.options.db, task.id); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
     const verbs = taskVerbSwap(this.options.db, task.id);
     const withheld: readonly string[] = verbs.withheld;
+    // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
+    const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubVerbs, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const input = {
@@ -1613,6 +1618,7 @@ export class CodexWorker implements WorkerAdapter {
             ]
         ).filter((verb) => !withheld.includes(verb)),
         ...verbs.added,
+        ...github.verbs,
       ],
       workspace: workspacePath,
       allowedDomains: workspace.allowed_domains ?? [],
@@ -1762,6 +1768,7 @@ export class CodexWorker implements WorkerAdapter {
               permitted: checked.translation.permitted,
               paths: checked.translation.paths,
             },
+            ...(github.hidden && { github_verbs_hidden: github.hidden }),
           },
           at: this.options.clock.now(),
         });
