@@ -837,7 +837,7 @@ export class FakeGitHubClient implements GitHubClient {
     this.issueSearchResult = issues;
   }
 
-  /** The scripted issue `getIssue` reads, each comment given the id `IC_<number>_<index>` and the author `octocat`; a number with
+  /** The scripted issue `getIssue` reads, each comment also given a fake GitHub node ID; a number with
    *  nothing scripted is not found, as gh answers it. The failures `scriptIssueFailure(For)` and the gate `scriptIssueGate` scripts apply here too. */
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
     await this.ghGate();
@@ -849,13 +849,11 @@ export class FakeGitHubClient implements GitHubClient {
     const issue = this.issues.get(ref.number);
     if (!issue) throw new IssueGoneError(ref, "not_found");
     return {
+      ...issue,
       number: ref.number,
-      title: issue.title,
       state: issue.state ?? "open",
       url: `https://github.com/${repo}/issues/${ref.number}`,
-      author: "octocat",
-      body: issue.body,
-      comments: issue.comments.map((c, i) => ({ id: `IC_${ref.number}_${i}`, author: "octocat", body: c.body })),
+      comments: issue.comments.map((comment) => ({ ...comment, nodeId: `IC_${ref.number}_${comment.id}` })),
     };
   }
 

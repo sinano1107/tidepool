@@ -1273,8 +1273,13 @@ export async function fixGitDates(): Promise<void> {
 
 /** issue を読む盤面の checkout(ADR 0430 決定2: issue は記録の repo を今も宣言する workspace でだけ読む)—— remote 正本つきの
  *  checkout と、そこで issue を読んだ登録の扉が書く記録(`issue_repo`)。 */
-export async function makeIssueWorkspace(name: string): Promise<{ workspace: WorkspaceConfig; issue_repo: string }> {
-  const { workspace } = await makeRemoteBackedWorkspace(name);
+export async function makeIssueWorkspace(name: string, githubRepo?: string): Promise<{ workspace: WorkspaceConfig; issue_repo: string }> {
+  const { workspace: local } = await makeRemoteBackedWorkspace(name);
+  if (githubRepo !== undefined) {
+    git(local.path, "remote", "set-url", "origin", githubRepo);
+    await shimGit({ route: [githubRepo, local.repo!] });
+  }
+  const workspace = githubRepo === undefined ? local : { ...local, repo: githubRepo };
   return { workspace, issue_repo: issueRepoOf(workspace)! };
 }
 

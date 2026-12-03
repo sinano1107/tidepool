@@ -1421,17 +1421,21 @@ export function taskIssueRef(db: Db, taskId: string, number: number, workspace: 
 
 /** An issue read under `ref`, classified against the board's record as it stands now (ADR 0451 決定1・2) —— every reader of an
  *  issue-backed task's content expands through here. */
-export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">, taskId?: string): IssueExpansion {
+export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">, taskId?: string, issueVerbVisible = false): IssueExpansion {
   const doorCommentIds = db
     .prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
     .pluck()
     .all(ref.issueRepo, ref.number) as number[];
+  // ADR 0450 決定3・6: name the agent from the recorded session, even if the task is now assigned elsewhere.
+  const workerComments = db.prepare(
+    `SELECT call.comment_id, call.task_id, pickup.actor_id AS agent
+     FROM github_verb_calls call JOIN events pickup ON pickup.id = call.session_id
+     WHERE call.issue_repo = ? AND call.issue_number = ? AND call.comment_id IS NOT NULL`,
+  ).all(ref.issueRepo, ref.number) as Array<{ comment_id: number; task_id: string; agent: string }>;
   return classifyIssueTrust(issue, {
     doorCommentIds: new Set(doorCommentIds),
-    // the worker-verb comment record is `github_verb_calls` (issue_repo, issue_number, comment_id, #4080); reading it here, and the clause
-    // naming `gh_issue_view` (#4079), are turned on by #4082
-    workerVerbCommentIds: new Set(),
-    issueVerbVisible: false,
+    workerVerbComments: new Map(workerComments.map(({ comment_id, task_id, agent }) => [comment_id, { task_id, agent }])),
+    issueVerbVisible,
     approvedVersion: taskId === undefined ? null : approvedIssueVersion(db, taskId),
   });
 }

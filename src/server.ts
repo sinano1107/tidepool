@@ -42,7 +42,7 @@ import { quarantineChecks } from "./human-verbs.js";
 import { requeueApprovedInstructionStops } from "./instruction-stop.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
-import { createMcpRouter } from "./mcp.js";
+import { createMcpRouter, surfacedGitHubVerbs } from "./mcp.js";
 import { ensureMemoryIndex } from "./memory.js";
 import { type ContainerRuntime, ProcessContainers } from "./process-container.js";
 import type { ProfileAdmin } from "./profile-create.js";
@@ -632,6 +632,18 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     acceptReclaimed: () => watchdog?.acceptReclaimed(),
     resumeTeardown: () => watchdog?.resumeTeardown(),
   };
+  const workerMcpScope = {
+    db,
+    workspace: options.workspace,
+    resolveWorkspace: options.resolveWorkspace,
+    github: options.github,
+    authority: options.authority,
+    resolveAuthority: options.resolveAuthority,
+    defaultAgentName: worker.id,
+    auditorName,
+    interviewerName,
+    agentAdmin,
+  };
   const scheduler = startScheduler({
     db,
     clock: options.clock,
@@ -648,6 +660,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     auditorName,
     interviewerName,
     github: options.github,
+    issueViewVisible: (task, issueRepo) => surfacedGitHubVerbs(workerMcpScope, task, issueRepo).includes("gh_issue_view"),
     openaiUsage: options.openaiUsage,
     credentialAbsence: options.credentialAbsence,
     taskExecutionCandidates: options.taskExecutionCandidates,
@@ -838,7 +851,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   mcpApp.use(
     "/mcp",
     createMcpRouter({
-      db,
+      ...workerMcpScope,
       slot,
       clock: options.clock,
       // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
@@ -847,21 +860,12 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       // ADR 0099 決定3: 梯子の底へ落ちた session の解放の門は確認 question ただ1つ ——
       // 遅れて届いた回収済み観測が跨がないよう、watchdog の保留を後始末が読む
       heldForContainment: watchdog?.heldForContainment,
-      workspace: options.workspace,
-      resolveWorkspace: options.resolveWorkspace,
-      github: options.github,
       githubAuth: options.githubAuth,
       boardHomeId: options.boardHomeId,
-      authority: options.authority,
-      resolveAuthority: options.resolveAuthority,
-      defaultAgentName: worker.id,
-      auditorName,
-      interviewerName,
       agentRegistered: options.agentRegistered,
       resolvesToBuiltIn: options.resolvesToBuiltIn,
       isProtectedWorkspace: options.isProtectedWorkspace,
       listAgents: options.listAgents,
-      agentAdmin,
       taskExecutionCandidates: options.taskExecutionCandidates,
       probeIds,
       pollNow,

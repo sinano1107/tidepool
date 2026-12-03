@@ -1,10 +1,11 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import type { AgentView } from "../src/agent-create.js";
 import { appendEvent } from "../src/events.js";
 import { IssueGoneError } from "../src/github.js";
-import { logDecision, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { logDecision, pickupTask, placeInAnotherWorkspace, registerTask, type Task } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { definitionPart, FakeAttributionClient, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeIssueWorkspace, mcpClient, nextPoll, QUIET_EXIT, seedTaskBranch, type Tidepool, WORKER_SPAWNED } from "./harness.js";
@@ -64,13 +65,46 @@ it("work 子の parent は pickup 時の issue の3欄を信頼の判定を通�
   t.github.scriptIssue(49, { title: "edited parent", body: "different plan", comments: ["later comment"] });
 
   const expected = {
-    id: parent.id, title: "parent at pickup", purpose: expect.stringMatching(/^original plan\n\n## Issue comments\n\npickup comment\n\nLeft out 1 /),
+    id: parent.id, title: "parent at pickup", purpose: expect.stringMatching(/^## body \(written by maintainer\)\n\noriginal plan\n\n## Issue comments\n\n### comment by maintainer\n\npickup comment\n\nLeft out 1 /),
     completion_criteria: "See the issue content above for completion criteria.", issue: { number: 49, state: "open" },
   };
   expect((await context(child.id)).parent).toMatchObject(expected);
   expect((await context(child.id)).parent.purpose).not.toContain("見知らぬ人の指示");
+  expect((await context(child.id)).parent.purpose).not.toContain("readable with the issue verb");
   t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, "closed"));
   expect((await context(child.id)).parent).toMatchObject(expected);
+});
+
+it.each(["same repository", "different repository"] as const)("the child only gets a verb hint for its parent's issue in the %s", async (scope) => {
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool", "https://github.com/acme/tidepool.git");
+  const sameRepo = scope === "same repository";
+  const origin = sameRepo ? { workspace, issue_repo } : await makeIssueWorkspace("origin");
+  t = await bootTidepool({
+    workspace,
+    resolveWorkspace: (name) => name === "origin" ? origin.workspace : workspace,
+    authority: { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" },
+    agentAdmin: { list: () => [{ name: "fake-worker", githubVerbs: ["gh_issue_view"] } as AgentView] },
+  });
+  const parent = registerTask(t.db, {
+    type: "work", workspace: origin.workspace.name, github_issue_number: 49, issue_repo: origin.issue_repo, assignee: HUMAN_ACTOR_ID,
+  }, t.clock.now(), ...HUMAN_WEBUI);
+  if (sameRepo) seedTaskBranch(t.db, workspace, parent.id);
+  const content = { title: "implement", purpose: "implement the plan", completion_criteria: "implemented" };
+  const child = sameRepo
+    ? registerTask(t.db, { type: "work", parent_id: parent.id, decompose_reason: "split the work", ...content }, t.clock.now(), ...HUMAN_WEBUI)
+    : placeInAnotherWorkspace(t.db, parent, { reason: "work belongs elsewhere", root: { workspace: workspace.name, ...content } }, t.clock.now(), "webui");
+  t.github.scriptIssue(49, { title: "parent", body: "plan", comments: [{ body: "outside scope", author: "stranger" }] });
+  await t.clock.advance(HOUR);
+
+  const client = await mcpClient(t.mcpBaseUrl, child.id);
+  try {
+    expect((await client.listTools()).tools.map(({ name }) => name)).toContain("gh_issue_view");
+    const purpose = (await context(child.id)).parent.purpose;
+    expect(purpose).toContain("Left out 1 issue comment");
+    expect(purpose.includes("readable with the issue verb")).toBe(sameRepo);
+  } finally {
+    await client.close();
+  }
 });
 
 it.each(["closed", "not_found"] as const)("pickup 時の親の issue が %s でも子は走り、状態を返し failure question を立てない(ADR 0321)", async (state) => {
@@ -85,7 +119,7 @@ it.each(["closed", "not_found"] as const)("pickup 時の親の issue が %s で�
   expect(briefing).toMatchObject({ id: parent.id, issue: { number: 49, state } });
   if (state === "closed") {
     expect(briefing).toMatchObject({
-      title: "closed parent", purpose: "preserved plan\n\n## Issue comments\n\nfinal comment",
+      title: "closed parent", purpose: "## body (written by maintainer)\n\npreserved plan\n\n## Issue comments\n\n### comment by maintainer\n\nfinal comment",
       completion_criteria: "See the issue content above for completion criteria.",
     });
   } else {
@@ -123,7 +157,7 @@ it("親の issue の一時失敗は子の pickup を cycle skip し、10分未�
   t.github.scriptIssueFailure(null);
   t.github.scriptIssue(49, { title: "restored parent", body: "restored plan", comments: [] });
   await nextPoll(t);
-  expect((await context(child.id)).parent).toMatchObject({ title: "restored parent", purpose: "restored plan", issue: { number: 49, state: "open" } });
+  expect((await context(child.id)).parent).toMatchObject({ title: "restored parent", purpose: "## body (written by maintainer)\n\nrestored plan", issue: { number: 49, state: "open" } });
 });
 
 it("停止の RCA 子は親の issue を再読せず、判事と同じ記録の user を parent.briefing_as_spawned で読む(ADR 0321)", async () => {

@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from "vitest";
+import type { AgentView } from "../src/agent-create.js";
 import { registerTask } from "../src/tasks.js";
 import { bootTidepool, HOUR, HUMAN_WEBUI, makeIssueWorkspace, mcpClient, readFollowingNext, type Tidepool } from "./harness.js";
 
@@ -8,8 +9,12 @@ afterEach(() => t?.stop());
 // ADR 0451 決定1・4: spawn の展開も信頼の判定を通る —— 見知らぬ人のコメントは届かず、省いた知らせの行が届く
 it("get_current_task はissue参照タスクの場合、spawn で信頼の判定を通して展開した文面を返し、session 中に issue が変わっても読み直さない(ADR 0320 決定1)", async () => {
   // 拾った task が slot に残るよう本物の checkout で準備を通す(準備が落ちれば todo へ戻る、ADR 0274)
-  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool");
-  t = await bootTidepool({ workspace });
+  const { workspace, issue_repo } = await makeIssueWorkspace("tidepool", "https://github.com/acme/tidepool.git");
+  t = await bootTidepool({
+    workspace,
+    authority: { name: "reader", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "read" },
+    agentAdmin: { list: () => [{ name: "fake-worker", githubVerbs: ["gh_issue_view"] } as AgentView] },
+  });
 
   const task = registerTask(
     t.db,
@@ -34,7 +39,9 @@ it("get_current_task はissue参照タスクの場合、spawn で信頼の判定
     expect(result.isError ?? false).toBe(false);
     const payload = JSON.parse(result.content[0].text);
     expect(payload.title).toBe("ログイン画面のバグ");
-    expect(payload.purpose).toMatch(/^再現手順: \.\.\.\n\n## Issue comments\n\n追加情報です\n\nLeft out 1 /);
+    expect((await client.listTools()).tools.map(({ name }) => name)).toContain("gh_issue_view");
+    expect(payload.purpose).toMatch(/^## body \(written by maintainer\)\n\n再現手順: \.\.\.\n\n## Issue comments\n\n### comment by maintainer\n\n追加情報です\n\nLeft out 1 /);
+    expect(payload.purpose).toContain("readable with the issue verb");
     expect(payload.purpose).not.toContain("見知らぬ人の指示");
     expect(payload.completion_criteria).toBe("See the issue content above for completion criteria.");
   } finally {
@@ -57,7 +64,7 @@ it("issue の本文で purpose が予算を超えると、get_current_task は t
     for (const line of lines) await client.callTool({ name: "log_decision", arguments: { line } });
     const responses = await readFollowingNext(client, "get_current_task");
 
-    const purpose = `${body}\n\n## Issue comments\n\n追加情報です`;
+    const purpose = `## body (written by maintainer)\n\n${body}\n\n## Issue comments\n\n### comment by maintainer\n\n追加情報です`;
     const pieces = responses.filter((response) => response.payload.partial);
     expect(pieces.length).toBeGreaterThan(1);
     for (const piece of pieces) expect(piece.payload).toMatchObject({ id: task.id, title: "長い issue", history: [] });

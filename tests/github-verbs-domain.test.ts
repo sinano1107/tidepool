@@ -4,8 +4,9 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import type { IssueListItem } from "../src/github.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbCalls, githubVerbSurface, runGitHubVerb } from "../src/github-verbs.js";
+import { recordDoorComment } from "../src/issue-trust.js";
 import type { AuthorityProfile } from "../src/registry.js";
-import { registerTask } from "../src/tasks.js";
+import { expandIssue, registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
@@ -28,7 +29,7 @@ function pickedUpWork(parentRepo?: string) {
     NOW,
     ...HUMAN_WEBUI,
   );
-  return { db, task, session: markPickedUp(db, task.id, NOW) };
+  return { db, task, session: markPickedUp(db, task.id, NOW, "crab") };
 }
 
 // ADR 0450 決定2: 伏せた記録(spawn に残る値)は要求 ∩ 上限が verb を出すときだけ —— 上限が届かないのは伏せたのではない
@@ -105,6 +106,31 @@ it("起票とコメントの行は、書いた repo・issue の番号・コメ�
     ["ok", { issue_repo: "acme/widget", issue_number: 1, comment_id: expect.any(Number), url: expect.stringMatching(/^https:\/\/github\.com\/acme\/widget\/issues\/1#issuecomment-\d+$/) }],
     ["ok", undefined],
   ]);
+});
+
+it("issue の展開は書き込み時の repo と issue 番号でコメントの記録を引き、worker は書いた session に帰属させる", async () => {
+  const { db, task, session } = pickedUpWork();
+  const github = new FakeGitHubClient();
+  const ref = { workspace: DECLARED, issueRepo: "acme/widget", number: 12 };
+  github.scriptIssue(ref.number, { title: "parser bug", body: "steps", comments: [] });
+  await runGitHubVerb({
+    db, task, inputsOf: () => WRITE_INPUTS, github, sessionId: session, now: () => NOW,
+    call: { verb: "gh_issue_comment", args: { number: ref.number, body: "worker note" } },
+  });
+  const door = await github.addIssueComment(ref, "human note");
+  recordDoorComment(db, ref, door.id, NOW);
+  markPickedUp(db, task.id, NOW, "later-agent");
+  const issue = await github.getIssue(ref);
+
+  const expansion = expandIssue(db, issue, ref);
+  expect(expansion.texts.slice(2).map(({ heading, delivered }) => ({ heading, delivered }))).toEqual([
+    { heading: `comment by crab · task ${task.id} · GitHub verb`, delivered: false },
+    { heading: "comment by a human through the board's door", delivered: true },
+  ]);
+  expect(expansion.content.purpose).not.toContain("worker note");
+  for (const other of [{ ...ref, issueRepo: "acme/other" }, { ...ref, number: 13 }]) {
+    expect(expandIssue(db, issue, other).texts.slice(2).map(({ writer }) => writer)).toEqual(["app_unrecorded", "app_unrecorded"]);
+  }
 });
 
 // 書いたが gh の出力が読めなかった書き込みは失敗ではない —— 行は ok で、分かっていること(repo、コメントなら issue の番号)だけを持つ

@@ -735,7 +735,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>
       {issueTexts.map((text) => (
         <div key={text.url ?? text.part} data-testid="issue-text">
-          <p style={{ ...meta, margin: '0 0 2px' }}>{text.url ?? text.part}{text.awaiting_approval ? ' · awaiting approval' : !text.delivered && ' · not delivered to the worker'}</p>
+          <p style={{ ...meta, margin: '0 0 2px' }}>{text.heading}{text.awaiting_approval ? ' · awaiting approval' : !text.delivered && ' · not delivered to the worker'}</p>
+          {text.url && <p style={{ ...meta, margin: '0 0 2px', overflowWrap: 'anywhere' }}>{text.url}</p>}
           <div style={{ fontSize: 'var(--text-sm)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: text.delivered ? 'var(--text-secondary)' : 'var(--text-muted)' }}>{text.text}</div>
         </div>
       ))}

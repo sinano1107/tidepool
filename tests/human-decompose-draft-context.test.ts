@@ -81,7 +81,7 @@ it("issue-backed な親への子ドラフトには「#N」プレースホルダ�
   });
 
   expect(draftClient.contexts[0]?.parentTitle).toBe("login screen bug");
-  expect(draftClient.contexts[0]?.parentPurpose).toBe("steps to reproduce");
+  expect(draftClient.contexts[0]?.parentPurpose).toBe("## body (written by maintainer)\n\nsteps to reproduce");
 });
 
 // ADR 0430 決定2・4: 名前が別の repo で登録し直された後、分解の文脈は新しい repo の同じ番号を読まず、記録の repo と番号を渡す
@@ -132,5 +132,5 @@ it("reads the fixed tree's GitHub issue when drafting under an unpicked issue-ba
 
   expect(draft.status).toBe(200);
   expect(t.github.issueFetches.slice(beforeDraft)).toEqual([{ path: project.path, number: 49 }]);
-  expect(draftClient.contexts[0]?.parentPurpose).toBe("project details");
+  expect(draftClient.contexts[0]?.parentPurpose).toBe("## body (written by maintainer)\n\nproject details");
 });

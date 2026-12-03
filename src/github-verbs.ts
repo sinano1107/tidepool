@@ -9,7 +9,7 @@ import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
 import { packItems, readPosition } from "./response-budget.js";
 import { effectiveAuthority, effectiveGitHubVerbs, roleOfTask } from "./role.js";
-import { ancestorsFromTop, type Task, taskIssueRef } from "./tasks.js";
+import { ancestorsFromTop, expandIssue, type Task, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** 要求 ∩ 上限が出す verb を伏せる3つの場合(ADR 0450 決定2)。`no_declared_repo` は GitHub の repo の宣言が無い —— GitHub でない
@@ -184,8 +184,23 @@ export async function runGitHubVerb({
       const read = readPosition<{ number?: number }>(verb, args);
       const number = read.args.number;
       if (number === undefined) throw new DomainError("pass number, or next alone");
-      const { comments, ...envelope } = await github.viewIssue({ workspace, number, issueRepo }).catch(notFound(number));
-      result = packItems(read, "comments", comments, envelope);
+      const ref = { workspace, number, issueRepo };
+      const issue = await github.viewIssue(ref).catch(notFound(number));
+      const { title, body, state, url, author } = issue;
+      const { texts: [titleText, bodyText, ...commentTexts] } = expandIssue(db, issue, ref);
+      // ADR 0451 決定9: the verb returns the whole thread as data and marks texts from untrusted writers.
+      const warning = "not human-approved";
+      const comments = issue.comments.map((comment, i) => ({
+        id: comment.nodeId, author: comment.author, body: comment.body, heading: commentTexts[i]!.heading,
+        ...(!commentTexts[i]!.trusted && { approval_warning: warning }),
+      }));
+      result = packItems(read, "comments", comments, {
+        number, title, state, url, author, body,
+        title_heading: titleText.heading,
+        ...(!titleText.trusted && { title_approval_warning: warning }),
+        body_heading: bodyText.heading,
+        ...(!bodyText.trusted && { body_approval_warning: warning }),
+      });
     } else if (verb === "gh_issue_create") {
       if (whyBlank(args.title)) throw new DomainError("title must not be blank");
       const draft = { title: args.title, body: signedBody(args.body, inputs.author, task.id), label: args.label ?? [] };

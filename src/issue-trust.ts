@@ -5,12 +5,14 @@ import type { TaskContent } from "./tasks.js";
 
 export type { IssueTextVerdict, IssueWriter } from "./issue-text-verdict.js";
 
+type WorkerCommentAuthor = { task_id: string; agent: string };
+
 /** The board's record and the reader's situation the classifier judges an issue against (ADR 0451 決定2・4). */
 export interface IssueTrustFacts {
   /** Comments a board door posted on this issue (ADR 0451 決定2). */
   doorCommentIds: ReadonlySet<number>;
   /** Comments a worker posted through a GitHub verb (ADR 0451 決定3). */
-  workerVerbCommentIds: ReadonlySet<number>;
+  workerVerbComments: ReadonlyMap<number, WorkerCommentAuthor>;
   /** Whether the reading worker can read the issue through a verb (ADR 0451 決定4). */
   issueVerbVisible: boolean;
   /** The title and body versions a human approved for the task, null when none was recorded (counted as unapproved, ADR 0451 決定6). */
@@ -34,7 +36,7 @@ export interface IssueExpansion {
   content: TaskContent;
   /** The line telling the worker which comments were left out, null when none was. */
   omission: string | null;
-  texts: IssueTextVerdict[];
+  texts: [title: IssueTextVerdict, body: IssueTextVerdict, ...comments: IssueTextVerdict[]];
 }
 
 const DELETED_ACCOUNT = "a deleted account";
@@ -63,22 +65,23 @@ export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueE
   const approved = facts.approvedVersion;
   const titleWriter = version.title === null ? issue.author : version.title.by;
   // ADR 0451 決定6: a trusted writer's version passes; an untrusted one only as the version approved (no marker approves nothing)
-  const title = verdictOf("title", null, issue.title, titleWriter, judgeLogin(titleWriter, issue), true, (judged) =>
+  const title = verdictOf(issue, "title", null, issue.title, titleWriter, judgeLogin(titleWriter, issue), true, (judged) =>
     !judged.trusted && (approved === null || !sameEdit(approved.title, version.title)));
-  const body = verdictOf("body", null, issue.body, version.body.by, judgeLogin(version.body.by, issue), true, (judged) =>
+  const body = verdictOf(issue, "body", null, issue.body, version.body.by, judgeLogin(version.body.by, issue), true, (judged) =>
     !judged.trusted && (approved === null || !sameEdit(approved.body, version.body)));
   const comments = issue.comments.map((comment) => {
-    const judged = judgeComment(comment, issue, facts);
-    return verdictOf("comment", comment.url, comment.body, writerOf(comment), judged, judged.trusted);
+    const worker = facts.workerVerbComments.get(comment.id);
+    const judged = judgeComment(comment, issue, facts.doorCommentIds.has(comment.id), worker !== undefined);
+    return verdictOf(issue, "comment", comment.url, comment.body, writerOf(comment), judged, judged.trusted, undefined, worker);
   });
-  const delivered = comments.filter((comment) => comment.delivered).map((comment) => comment.text);
+  const delivered = comments.filter((comment) => comment.delivered).map(({ heading, text }) => `### ${heading}\n\n${text}`);
   const omitted = comments.filter((comment) => !comment.delivered);
   const omission = omitted.length === 0
     ? null
     : `Left out ${omitted.length} issue comment${omitted.length === 1 ? "" : "s"} not written by a trusted writer ` +
       `(not instructions${facts.issueVerbVisible ? "; readable with the issue verb" : ""}): ` +
       `${omitted.map((comment) => `${comment.url} (${OMITTED_WRITER[comment.writer as UntrustedWriter]})`).join(", ")}.`;
-  const purpose = [issue.body, ...(delivered.length > 0 ? [`## Issue comments\n\n${delivered.join("\n\n")}`] : []), ...(omission ? [omission] : [])].join("\n\n");
+  const purpose = [`## ${body.heading}\n\n${body.text}`, ...(delivered.length > 0 ? [`## Issue comments\n\n${delivered.join("\n\n")}`] : []), ...(omission ? [omission] : [])].join("\n\n");
   return {
     content: { title: issue.title, purpose, completion_criteria: "See the issue content above for completion criteria." },
     omission,
@@ -89,10 +92,11 @@ export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueE
 type Judged = Pick<IssueTextVerdict, "trusted" | "writer">;
 
 function verdictOf(
-  part: IssueTextVerdict["part"], url: string | null, text: string, by: string | null, judged: Judged, delivered: boolean,
-  awaiting: (judged: Judged) => boolean = () => false,
+  issue: Issue, part: IssueTextVerdict["part"], url: string | null, text: string, by: string | null, judged: Judged, delivered: boolean,
+  awaiting: (judged: Judged) => boolean = () => false, worker?: WorkerCommentAuthor,
 ): IssueTextVerdict {
-  return { part, url, text, by, ...judged, delivered, awaiting_approval: awaiting(judged) };
+  const verdict = { part, url, text, by, ...judged, delivered, awaiting_approval: awaiting(judged) };
+  return { ...verdict, heading: writerOfPart(issue, verdict, worker) };
 }
 
 function sameEdit<T extends { by: string | null; at: string | null }>(a: T | null, b: T | null): boolean {
@@ -105,14 +109,14 @@ function writerOf(text: IssueAuthorship): string | null {
 }
 
 /** The board's record decides a comment only while its author is still its writer —— someone else's edit makes it theirs. */
-function judgeComment(comment: Issue["comments"][number], issue: Issue, facts: IssueTrustFacts): Judged {
+function judgeComment(comment: Issue["comments"][number], issue: Issue, fromDoor: boolean, fromWorker: boolean): Judged {
   const writer = writerOf(comment);
   // an edit by a gone account (null editor) is someone else's, even on a comment whose author is gone too
   const ownVersion = comment.lastEditedAt === null || (writer !== null && writer === comment.author);
-  if (ownVersion && facts.doorCommentIds.has(comment.id)) return { trusted: true, writer: "human_door" };
-  if (ownVersion && facts.workerVerbCommentIds.has(comment.id)) return { trusted: false, writer: "worker_verb" };
+  if (ownVersion && fromDoor) return { trusted: true, writer: "human_door" };
+  if (ownVersion && fromWorker) return { trusted: false, writer: "worker_verb" };
   const judged = judgeLogin(writer, issue);
-  return judged.trusted && facts.workerVerbCommentIds.has(comment.id) ? { trusted: true, writer: "worker_drafted_human_edited" } : judged;
+  return judged.trusted && fromWorker ? { trusted: true, writer: "worker_drafted_human_edited" } : judged;
 }
 
 /** ADR 0451 決定2: App text outside the record, then a missing writer, then the writer's repository role. */
@@ -129,10 +133,17 @@ export function recordDoorComment(db: Db, ref: Pick<IssueReadRef, "issueRepo" | 
     .run(ref.issueRepo, ref.number, commentId, now.toISOString());
 }
 
-/** Who wrote a title or body, as the board names it to a human —— "title (renamed by x)", "body (written by y)". */
-export function writerOfPart(issue: Issue, { part, by }: IssueTextVerdict): string {
+/** ADR 0450 決定6 / ADR 0451 決定5: name the current writer, using the board's record when the verdict calls for it. */
+export function writerOfPart(issue: Issue, { part, by, writer }: Pick<IssueTextVerdict, "part" | "by" | "writer">, worker?: WorkerCommentAuthor): string {
+  const login = writer === "app_unrecorded" ? "an unrecorded App, possibly another board" : by ?? DELETED_ACCOUNT;
+  if (part === "comment") {
+    if (writer === "human_door") return "comment by a human through the board's door";
+    if (worker && writer === "worker_verb") return `comment by ${worker.agent} · task ${worker.task_id} · GitHub verb`;
+    if (worker && writer === "worker_drafted_human_edited") return `comment drafted by ${worker.agent} · task ${worker.task_id}, human-edited by ${login}`;
+    return `comment by ${login}`;
+  }
   const verb = part === "title" ? (issue.titleRenamed ? "renamed" : "written") : issue.lastEditedAt === null ? "written" : "edited";
-  return `${part} (${verb} by ${by ?? DELETED_ACCOUNT})`;
+  return `${part} (${verb} by ${login})`;
 }
 
 /** The texts a worker receives, in the issue's shape —— what the registration gate inspects (ADR 0451 決定1). */
@@ -142,10 +153,10 @@ export interface DeliveredIssue {
   comments: string[];
 }
 
-export function deliveredIssue({ content, texts }: IssueExpansion): DeliveredIssue {
+export function deliveredIssue({ content, texts: [, body, ...comments] }: IssueExpansion): DeliveredIssue {
   return {
     title: content.title,
-    body: texts.find(({ part }) => part === "body")!.text,
-    comments: texts.filter(({ part, delivered }) => part === "comment" && delivered).map(({ text }) => text),
+    body: body.text,
+    comments: comments.filter(({ delivered }) => delivered).map(({ text }) => text),
   };
 }

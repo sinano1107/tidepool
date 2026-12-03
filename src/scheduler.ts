@@ -381,6 +381,8 @@ export function startScheduler(deps: {
    *  Absent → the gate is skipped and issue-backed tasks spawn with their
    *  "#N" placeholder (a board with no GitHub seam at all). */
   github?: GitHubClient;
+  /** ADR 0451 決定4: whether the worker can explicitly read the issue in this repo. */
+  issueViewVisible?: (task: Task, issueRepo: string) => boolean;
   /** ADR 0098 / issue #454: structured OpenAI subscription observation. */
   openaiUsage?: CodexAppServerProbe;
   /** ADR 0116 決定4: Provider → 資格情報の不在の理由(置かれていれば undefined)。
@@ -442,6 +444,7 @@ export function startScheduler(deps: {
     auditorName = DEFAULT_AUDITOR_NAME,
     interviewerName = DEFAULT_INTERVIEWER_NAME,
     github,
+    issueViewVisible,
     openaiUsage,
     credentialAbsence,
     taskExecutionCandidates,
@@ -838,7 +841,7 @@ export function startScheduler(deps: {
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
     const read = await readGitHub(github.getIssue(ref), checked);
     // 文面の導出は読みの分類の外(ADR 0328 決定6)
-    if ("value" in read) return issueVersionGate(head, read.value, ref, (expansion) => ({ pass: expansion.content }));
+    if ("value" in read) return issueVersionGate(head, head, read.value, ref, (expansion) => ({ pass: expansion.content }));
     const err = read.error;
     if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
     if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref, error: err };
@@ -960,7 +963,7 @@ export function startScheduler(deps: {
     const issue = read.value;
     // 文面の導出は読みの分類の外 —— その失敗を GitHub の失敗に数えない(ADR 0328 決定6)
     // a settled parent takes no question (ADR 0451 決定10), and an untrusted version reaches no agent (決定1) —— so its text is withheld
-    return issueVersionGate<ParentBriefing | undefined>(parent, issue, ref, ({ content }) => ({ pass: { ...briefing, ...content, issue: { number: ref.number, state: issue.state } } }), () => ({
+    return issueVersionGate<ParentBriefing | undefined>(parent, head, issue, ref, ({ content }) => ({ pass: { ...briefing, ...content, issue: { number: ref.number, state: issue.state } } }), () => ({
       pass: { ...briefing, issue: { number: ref.number, state: "unapproved" } },
     }));
   }
@@ -968,9 +971,10 @@ export function startScheduler(deps: {
   /** ADR 0451 決定6: an untrusted, unapproved title or body of `owner`'s issue stops the head —— `owner` itself, or a child reading its
    *  text —— on the one question it raises on `owner`; a settled `owner` takes no question, and the head goes on as `settled` says. */
   function issueVersionGate<T>(
-    owner: Task, issue: Issue, ref: IssueReadRef, pass: (expansion: IssueExpansion) => GateVerdict<T>, settled?: () => GateVerdict<T>,
+    owner: Task, reader: Task, issue: Issue, ref: IssueReadRef, pass: (expansion: IssueExpansion) => GateVerdict<T>, settled?: () => GateVerdict<T>,
   ): GateVerdict<T> {
-    const expansion = expandIssue(db, issue, ref, owner.id);
+    const readerWorkspace = derivedWorkspace(db, reader) ?? workspace?.name ?? null;
+    const expansion = expandIssue(db, issue, ref, owner.id, issueViewVisible?.({ ...reader, workspace: readerWorkspace }, ref.issueRepo));
     if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
     const stop = raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now());
     return stop === "settled" && settled ? settled() : { skip: "head" };

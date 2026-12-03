@@ -412,9 +412,9 @@ it("readPullRequest reads CI, state, merge author, head and base in one GitHub c
 type GqlActor = { __typename: string; login: string } | null;
 const user = (login: string): GqlActor => ({ __typename: "User", login });
 const bot = (login: string): GqlActor => ({ __typename: "Bot", login });
-interface GqlComment { databaseId: number; url: string; body: string; author: GqlActor; editor: GqlActor; lastEditedAt: string | null }
+interface GqlComment { id: string; databaseId: number; url: string; body: string; author: GqlActor; editor: GqlActor; lastEditedAt: string | null }
 const gqlComment = (databaseId: number, body: string, author: GqlActor, editor: GqlActor = null, lastEditedAt: string | null = null): GqlComment => ({
-  databaseId, url: `https://github.com/acme/widget/issues/49#issuecomment-${databaseId}`, body, author, editor, lastEditedAt,
+  id: `IC_${databaseId}`, databaseId, url: `https://github.com/acme/widget/issues/49#issuecomment-${databaseId}`, body, author, editor, lastEditedAt,
 });
 
 /** One page of `gh api graphql --paginate --slurp`'s issue read: the issue's fields repeat on every page, the comments are that page's. */
@@ -666,30 +666,24 @@ it("searchIssues は search / state / limit を gh issue list の flag で渡し
   expect((await readFile(logPath, "utf8")).trim()).toBe("issue list --search parser in:title --state all --limit 5 --json number,title,state,url -R acme/widget");
 });
 
-// 応答の形は gh 2.103.3 の `gh issue view --json number,title,state,url,author,body,comments` の実測(2026-12-03)から
-it("viewIssue はコメントごとに GitHub の id と書き手の login を残し、closed の issue も返す", async () => {
-  const { dir, logPath } = await fakeGhAnswering(JSON.stringify({
-    number: 49,
-    title: "parser bug",
-    state: "CLOSED",
-    url: "https://github.com/acme/widget/issues/49",
-    author: { id: "MDQ6VXNlcjE=", is_bot: false, login: "alice", name: "Alice" },
-    body: "steps",
-    comments: [{ id: "IC_kwDOTO6Dts8AAAABtS--fA", author: { login: "bob" }, authorAssociation: "OWNER", body: "more info", createdAt: "2026-12-02T04:18:21Z", url: "https://github.com/acme/widget/issues/49#issuecomment-1" }],
-  }));
-  originalPath = process.env.PATH;
-  process.env.PATH = `${dir}:${originalPath}`;
+it("viewIssue は closed の issue とコメントの node id を返し、信頼の判定に要る編集者と権限も読む", async () => {
+  await fakeGhIssueRead(
+    [gqlPage([
+      { ...gqlComment(1, "edited info", user("bob"), user("alice"), "2026-12-02T04:18:21Z"), id: "IC_kwDOTO6Dts8AAAABtS--fA" },
+    ], { title: "parser bug", body: "steps", state: "CLOSED", url: "https://github.com/acme/widget/issues/49", author: user("alice") })],
+    { alice: "write", bob: "read" },
+  );
 
-  expect(await ghClient(await makeAuth()).viewIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toEqual({
+  expect(await ghClient(await makeAuth()).viewIssue({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toMatchObject({
     number: 49,
     title: "parser bug",
     state: "closed",
     url: "https://github.com/acme/widget/issues/49",
     author: "alice",
     body: "steps",
-    comments: [{ id: "IC_kwDOTO6Dts8AAAABtS--fA", author: "bob", body: "more info" }],
+    roles: { alice: "write", bob: "read" },
+    comments: [{ id: 1, nodeId: "IC_kwDOTO6Dts8AAAABtS--fA", author: "bob", editor: "alice", body: "edited info" }],
   });
-  expect((await readFile(logPath, "utf8")).trim()).toBe("issue view 49 --json number,title,state,url,author,body,comments -R acme/widget");
 });
 
 // ADR 0231 決定1: merge は CI を読んだ head に固定する —— head を渡さない merge の経路は無い

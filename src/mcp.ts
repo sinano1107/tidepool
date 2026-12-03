@@ -94,6 +94,7 @@ import {
   isRca,
   isRepairType,
   isSubjectReaderRca,
+  issueRepoOf,
   joinHistory,
   listExaminees,
   logDecision,
@@ -249,6 +250,10 @@ export interface McpDeps {
   probeIds?: ReadonlySet<string>;
 }
 
+type ActorDeps = Pick<McpDeps, "defaultAgentName" | "auditorName" | "interviewerName">;
+type ProfileDeps = ActorDeps & Pick<McpDeps, "resolveAuthority" | "authority">;
+type GitHubVerbDeps = ProfileDeps & Pick<McpDeps, "db" | "agentAdmin" | "resolveWorkspace" | "workspace" | "github">;
+
 /** Every MCP call is attributed to a real agent session (never human — that's
  *  the separate /answer route), so an unspecified (null) assignee resolves to
  *  the board's default agent, not `HUMAN_ACTOR_ID` (ADR 0012 / issue #36) —
@@ -256,7 +261,7 @@ export interface McpDeps {
  *  review task's unset assignee attributes to the Auditor pointer instead —
  *  or, for an Interview root, to the Interviewer pointer (ADR 0269 決定2) —
  *  neither of which is ever unset (each falls back to its `DEFAULT_*`). */
-function attributedActorId(deps: McpDeps, task: Task): string {
+function attributedActorId(deps: ActorDeps, task: Task): string {
   return resolveTaskAgent(
     task,
     deps.defaultAgentName,
@@ -294,13 +299,13 @@ function attributedProfileOrQuarantine(deps: McpDeps, task: Task): AuthorityProf
 }
 
 /** 帰属する agent の profile —— `resolveAuthority` があればそれ、無ければ盤面の固定の `authority`(`taskEffectiveAuthority` と同じ引き方)。 */
-function attributedProfile(deps: McpDeps, task: Task): AuthorityProfile | undefined {
+function attributedProfile(deps: ProfileDeps, task: Task): AuthorityProfile | undefined {
   return deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
 }
 
 /** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
  *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。書き込みの帰属に名指す、session が帰属する agent の名前と icon も同じ読みから取る。 */
-function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbCallInputs {
+function githubVerbInputs(deps: GitHubVerbDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbCallInputs {
   const attributed = attributedActorId(deps, task);
   const agent = deps.agentAdmin?.list?.().find((view) => view.name === attributed);
   return {
@@ -318,15 +323,17 @@ function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile |
 function registeredGitHubVerbs(deps: McpDeps, taskId: string, body: unknown): GitHubVerb[] {
   const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
   const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? [message.params.name] : []));
-  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubVerbs(deps, taskId) : [];
+  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubVerbs(deps, getTask(deps.db, taskId)) : [];
   return [...new Set([...listed, ...called])];
 }
 
-function surfacedGitHubVerbs(deps: McpDeps, taskId: string): GitHubVerb[] {
-  const task = getTask(deps.db, taskId);
+/** ADR 0451 決定4: pickup uses the same surface as tools/list, limited to the repo of the issue it is showing. */
+export function surfacedGitHubVerbs(deps: GitHubVerbDeps, task: Task | undefined, issueRepo?: string): GitHubVerb[] {
   if (!task || task.type === "question") return [];
   try {
-    return githubVerbSurface(deps.db, task, githubVerbInputs(deps, task, attributedProfile(deps, task))).verbs;
+    const inputs = githubVerbInputs(deps, task, attributedProfile(deps, task));
+    if (issueRepo !== undefined && (!inputs.workspace || issueRepoOf(inputs.workspace) !== issueRepo)) return [];
+    return githubVerbSurface(deps.db, task, inputs).verbs;
   } catch {
     return [];
   }
@@ -1397,7 +1404,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description:
           "Read one issue of this task's repository by number, like `gh issue view --comments`: its number, title, state, URL, author " +
-          "and body, and every comment with its id and author. " +
+          "and body, and every comment with its id and author. Author headings name each writer, and unapproved texts carry a warning. " +
           nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
         inputSchema: { number: z.number().int().positive().optional(), next },
       },

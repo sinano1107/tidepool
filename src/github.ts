@@ -131,18 +131,9 @@ export interface PostedComment {
   url: string;
 }
 
-/** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
-interface IssueViewComment {
-  id: string;
-  author: string;
-  body: string;
-}
-
-/** An issue read by number for the view verb (ADR 0450 決定1): every comment keeps its id and author. */
-export interface IssueView extends IssueListItem {
-  author: string;
-  body: string;
-  comments: IssueViewComment[];
+/** ADR 0450 決定1 / ADR 0451 決定9: the view verb needs the same texts and roles as pickup, plus its URL and stable node IDs. */
+export interface IssueView extends Issue, IssueListItem {
+  comments: Array<IssueComment & { nodeId: string }>;
 }
 
 /** gh's issue `state` (`OPEN` / `CLOSED`) in the board's spelling. */
@@ -458,11 +449,11 @@ function stderrOf(err: unknown): string {
 const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      title body state lastEditedAt author { __typename login } editor { __typename login }
+      title body state url lastEditedAt author { __typename login } editor { __typename login }
       timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } createdAt } } }
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
+        nodes { id databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
       }
     }
   }
@@ -474,8 +465,9 @@ interface GqlIssue extends GqlAuthorship {
   title: string;
   body: string;
   state: string;
+  url: string;
   timelineItems: { nodes: Array<{ actor: GqlActor; createdAt: string }> };
-  comments: { nodes: Array<GqlAuthorship & { databaseId: number; url: string; body: string }> };
+  comments: { nodes: Array<GqlAuthorship & { id: string; databaseId: number; url: string; body: string }> };
 }
 
 /** GraphQL gives a Bot's login without `[bot]` (#4085); the permission lookup and `BOARD_APP_LOGIN` take it with. */
@@ -769,7 +761,9 @@ export class GhCliClient implements GitHubClient {
   }
 
   /** The issue's texts and who wrote each, before the permission lookups. */
-  private async readIssueTexts(ref: IssueReadRef): Promise<{ repo: string; state: "open" | "closed"; issue: Omit<Issue, "roles"> }> {
+  private async readIssueTexts(ref: IssueReadRef): Promise<{
+    repo: string; state: "open" | "closed"; url: string; commentNodeIds: string[]; issue: Omit<Issue, "roles">;
+  }> {
     const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
     const [owner = "", name = ""] = repo.split("/");
     let output: string;
@@ -785,15 +779,18 @@ export class GhCliClient implements GitHubClient {
     const pages = (JSON.parse(output) as Array<{ data: { repository: { issue: GqlIssue } } }>).map((page) => page.data.repository.issue);
     const issue = pages[0]!;
     const rename = issue.timelineItems.nodes[0];
+    const comments = pages.flatMap((page) => page.comments.nodes);
     return {
       repo,
       state: issueState(issue.state),
+      url: issue.url,
+      commentNodeIds: comments.map(({ id }) => id),
       issue: {
         title: issue.title,
         body: issue.body,
         ...authorshipOf(issue),
         ...(rename && { titleRenamed: { by: loginOf(rename.actor), at: rename.createdAt } }),
-        comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
+        comments: comments.map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
       },
     };
   }
@@ -833,38 +830,14 @@ export class GhCliClient implements GitHubClient {
   }
 
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
-    const parsed = JSON.parse(await this.ghIssueView(ref, "number,title,state,url,author,body,comments")) as {
-      number: number;
-      title: string;
-      state: string;
-      url: string;
-      author: { login: string };
-      body: string;
-      comments: Array<{ id: string; author: { login: string }; body: string }>;
-    };
+    const { repo, state, url, commentNodeIds, issue } = await this.readIssueTexts(ref);
     return {
-      number: parsed.number,
-      title: parsed.title,
-      state: issueState(parsed.state),
-      url: parsed.url,
-      author: parsed.author.login,
-      body: parsed.body,
-      comments: parsed.comments.map((c) => ({ id: c.id, author: c.author.login, body: c.body })),
+      ...(await this.withRoles(repo, issue, ref)),
+      number: ref.number,
+      state,
+      url,
+      comments: issue.comments.map((comment, i) => ({ ...comment, nodeId: commentNodeIds[i]! })),
     };
-  }
-
-  /** `gh issue view` with the `--json` fields `fields`. */
-  private async ghIssueView(ref: IssueReadRef, fields: string): Promise<string> {
-    try {
-      return await this.gh(ref.workspace, ["issue", "view", String(ref.number), "--json", fields], ref);
-    } catch (err) {
-      // gh's not-found failure ("GraphQL: Could not resolve to an issue or
-      // pull request …") is the only permanent one at this surface — every
-      // other non-zero exit (network, auth, outage) stays untyped/temporary
-      const stderr = (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
-      if (/could not resolve/i.test(stderr)) throw new IssueGoneError(ref, "not_found");
-      throw err;
-    }
   }
 
   async searchIssues(ref: RepoRef, { search, state, limit }: IssueSearch): Promise<IssueListItem[]> {
