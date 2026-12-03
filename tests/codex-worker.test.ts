@@ -1665,18 +1665,23 @@ describe("CodexWorker (ADR 0098)", () => {
   const GITHUB_REPO = "https://github.com/acme/widget.git";
   const GITHUB_VERBS = ["gh_issue_list", "gh_issue_view"];
 
-  it("GitHub の verb を要求する agent の work task でも、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async () => {
-    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
+  it("GitHub の読みと書き込みの verb を要求する agent の work task でも、spawn が Codex に宣言する enabled_tools と盤面の server が出す verb が集合として一致する(ADR 0125 決定2)", async () => {
+    const allVerbs = [...GITHUB_VERBS, "gh_issue_create", "gh_issue_comment"];
+    const registryFiles = {
+      "agents/codex-agent.md": GITHUB_AGENT["agents/codex-agent.md"].replace("  - gh_issue_view\n", "  - gh_issue_view\n  - gh_issue_create\n  - gh_issue_comment\n"),
+      "authority/standard.yaml": `guidance: ""\nassignable_to:\n  - "*"\nmerge: external\noutward_ceiling: external_write\n`,
+    };
+    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles, repo: GITHUB_REPO, githubIdentity: true });
     await f.start(task(f.db));
     const profile = loadRegistry(f.registry, "purely-local").authority.standard!;
     t = await bootTidepool({
       resolveAuthority: () => profile,
-      agentAdmin: { list: () => [{ name: "codex-agent", githubVerbs: GITHUB_VERBS } as AgentView] },
+      agentAdmin: { list: () => [{ name: "codex-agent", githubVerbs: allVerbs } as AgentView] },
       resolveWorkspace: () => ({ name: "work", path: f.workspace, repo: GITHUB_REPO }),
     });
     const client = await mcpClient(t.mcpBaseUrl, task(t.db).id);
     try {
-      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(GITHUB_VERBS));
+      expect(enabledTools(f.process.calls[0]!.args)).toEqual(expect.arrayContaining(allVerbs));
       expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
     } finally {
       await client.close();

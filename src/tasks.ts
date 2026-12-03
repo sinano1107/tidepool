@@ -1423,7 +1423,8 @@ export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issue
     .all(ref.issueRepo, ref.number) as number[];
   return classifyIssueTrust(issue, {
     doorCommentIds: new Set(doorCommentIds),
-    // no worker-verb comment record exists until the write verbs of #4080; the clause naming `gh_issue_view` (#4079) is turned on by #4082
+    // the worker-verb comment record is `github_verb_calls` (issue_repo, issue_number, comment_id, #4080); reading it here, and the clause
+    // naming `gh_issue_view` (#4079), are turned on by #4082
     workerVerbCommentIds: new Set(),
     issueVerbVisible: false,
     approvedVersion: taskId === undefined ? null : approvedIssueVersion(db, taskId),

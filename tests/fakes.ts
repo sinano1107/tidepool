@@ -31,18 +31,21 @@ import { type ExecutionSetting, type ExecutionSettingRow, SEED_EXECUTION_SETTING
 import { assertGhVersion, GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type {
   CiStatus,
+  CreatedIssue,
   CreatePrInput,
   ForkPrCredentialSetting,
   FoundPr,
   GitHubClient,
   Issue,
   IssueComment,
+  IssueDraft,
   IssueListItem,
   IssueReadRef,
   IssueRef,
   IssueSearch,
   IssueView,
   OpenIssue,
+  PostedComment,
   PreparePushInput,
   PrRef,
   PrResult,
@@ -53,7 +56,7 @@ import type {
   RepoRef,
   RepoSlug,
 } from "../src/github.js";
-import { BOARD_APP_LOGIN, IssueGoneError } from "../src/github.js";
+import { BOARD_APP_LOGIN, IssueGoneError, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "../src/github.js";
 import { comparedRepo, headRepoId, headRepoRecordRef, landingHeadRepo, leaseCheckedPushArgs, networkDestination, workspaceHeadRepoDestination, workspaceNetworkDestination } from "../src/github-auth.js";
 import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
@@ -517,6 +520,9 @@ const FAKE_ISSUE_WRITER = "maintainer";
 type ScriptedComment = Partial<IssueComment> & { body: string };
 type ScriptedIssue = Partial<Omit<Issue, "comments">> & Pick<Issue, "title" | "body"> & { comments: Array<string | ScriptedComment>; state?: "open" | "closed" };
 
+/** The labels a new GitHub repository starts with —— the fake repo's whole label vocabulary. */
+const GITHUB_DEFAULT_LABELS = ["bug", "documentation", "duplicate", "enhancement", "good first issue", "help wanted", "invalid", "question", "wontfix"];
+
 /** Scripted stand-in at the GitHubClient seam (issue #19): records every PR
  *  request in call order; scriptFailure lets a test make the call throw
  *  without touching a real GitHub API. PRs live in the declared repo they were opened or scripted on and are read back through
@@ -526,7 +532,8 @@ export class FakeGitHubClient implements GitHubClient {
   /** 開いている PR への push(PR を開く前段の push は数えない)。 */
   readonly pushes: CheckoutObservation<PushBranchInput>[] = [];
   readonly issueFetches: CheckoutObservation<IssueRef>[] = [];
-  readonly issueComments: Array<{ ref: CheckoutObservation<IssueRef>; body: string }> = [];
+  /** Posted comments, with the declared repo each was posted to —— the real client's `-R`. */
+  readonly issueComments: Array<{ ref: CheckoutObservation<IssueRef>; body: string; repo: string | undefined }> = [];
   readonly ciChecks: CheckoutObservation<PrRef>[] = [];
   readonly merged: CheckoutObservation<PrRef>[] = [];
   /** The head each entry of `merged` was pinned to (ADR 0231 決定1), same order. */
@@ -875,13 +882,50 @@ export class FakeGitHubClient implements GitHubClient {
     this.ciStatus = status;
   }
 
-  /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2). */
-  async addIssueComment(ref: IssueReadRef, body: string): Promise<number> {
+  /** Like GitHub, the posted comment joins the scripted issue's thread under the App's name (ADR 0451 決定2); a number with nothing
+   *  scripted is not found, as gh answers it. */
+  async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
     await this.ghGate();
-    this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body });
-    const comment = this.commentOf(ref.number, { body, author: BOARD_APP_LOGIN });
-    this.issues.get(ref.number)?.comments.push(comment);
-    return comment.id;
+    const issue = this.issues.get(ref.number);
+    if (!issue) throw new IssueGoneError(ref, "not_found");
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body, repo });
+    const id = this.nextCommentId++;
+    const comment = this.commentOf(ref.number, { id, url: `https://github.com/${repo}/issues/${ref.number}#issuecomment-${id}`, body, author: BOARD_APP_LOGIN });
+    issue.comments.push(comment);
+    if (this.unreadWriteOutput) throw new UnreadCommentIdError("done");
+    return { id: comment.id, url: comment.url };
+  }
+
+  /** The issues the create verb filed (ADR 0450 決定1), with the declared repo each was sent to. */
+  readonly issueCreates: Array<IssueDraft & { repo: string | undefined }> = [];
+  private issueCreateFailure: Error | null = null;
+  private unreadWriteOutput = false;
+
+  /** Makes every issue create fail from here on, after its labels resolved. Pass null to clear. */
+  scriptIssueCreateFailure(err: Error | null): void {
+    this.issueCreateFailure = err;
+  }
+
+  /** From here on, a create or comment is made on the fake GitHub but its output cannot be read, as when gh prints no URL. */
+  scriptUnreadWriteOutput(): void {
+    this.unreadWriteOutput = true;
+  }
+
+  /** Files the issue as GitHub does, numbered with the PRs; a label outside a new repo's default set fails before anything is created,
+   *  as gh resolves label names first (case-insensitively). The filed issue can be viewed and commented on. */
+  async createIssue(ref: RepoRef, draft: IssueDraft): Promise<CreatedIssue> {
+    await this.ghGate();
+    const unknown = draft.label.find((name) => !GITHUB_DEFAULT_LABELS.includes(name.toLowerCase()));
+    if (unknown !== undefined) throw new UnknownLabelError(unknown);
+    if (this.issueCreateFailure) throw this.issueCreateFailure;
+    const repo = workspaceNetworkDestination(ref.workspace)?.key;
+    this.issueCreates.push({ ...draft, repo });
+    let number = this.nextNumber++;
+    while (this.issues.has(number)) number = this.nextNumber++;
+    this.scriptIssue(number, { title: draft.title, body: draft.body, author: BOARD_APP_LOGIN, comments: [] });
+    if (this.unreadWriteOutput) throw new UnreadIssueUrlError("done");
+    return { number, url: `https://github.com/${repo}/issues/${number}` };
   }
 
   /** Scripts what getIssue(ref) returns for a given issue number (issue #49). The issue and every string comment are written by

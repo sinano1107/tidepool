@@ -397,7 +397,7 @@ export async function addIssueCommentThroughHumanDoor(
   });
   let commentId: number;
   try {
-    commentId = await deps.github.addIssueComment(ref, input.body);
+    commentId = (await deps.github.addIssueComment(ref, input.body)).id;
   } catch (err) {
     if (err instanceof UnreadCommentIdError) return unrecorded(err.message);
     return {

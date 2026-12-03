@@ -131,6 +131,7 @@ it("登録ゲート: 重複は GitHub fetch / LLM inspection より前に 400 �
 
 it("POST /api/issue-comments は人間が承認したサジェストを issue へ追記する(issue #49 設計点4)", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
+  t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
 
   const res = await api(t.baseUrl, "POST", "/api/issue-comments", {
     workspace: "tidepool",
@@ -142,6 +143,7 @@ it("POST /api/issue-comments は人間が承認したサジェストを issue �
     {
       ref: { path: "/fake/path", number: 49 },
       body: "## Completion criteria\n- the login form submits cleanly",
+      repo: "acme/tidepool",
     },
   ]);
 
@@ -165,6 +167,7 @@ it("POST /api/issue-comments は人間が承認したサジェストを issue �
 it("POST /api/issue-comments は comment id を記録できなければ 500 で、投稿済みだが記録されていないと返す", async () => {
   t = await bootTidepool({ workspace: { name: "tidepool", path: "/fake/path", repo: "acme/tidepool" } });
   t.db.exec("DROP TABLE door_issue_comments");
+  t.github.scriptIssue(49, { title: "t", body: "b", comments: [] });
 
   const res = await api(t.baseUrl, "POST", "/api/issue-comments", { workspace: "tidepool", github_issue_number: 49, body: "扉から足す" });
 

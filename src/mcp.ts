@@ -15,7 +15,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkChanges, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { type GitHubReadInput, type GitHubVerbInputs, githubVerbSurface, readGitHubVerb } from "./github-verbs.js";
+import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, runGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -300,11 +300,13 @@ function attributedProfile(deps: McpDeps, task: Task): AuthorityProfile | undefi
 }
 
 /** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
- *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。 */
-function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbInputs {
-  const executor = attributedActorId(deps, task);
+ *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。書き込みの帰属に名指す、session が帰属する agent の名前と icon も同じ読みから取る。 */
+function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbCallInputs {
+  const attributed = attributedActorId(deps, task);
+  const agent = deps.agentAdmin?.list?.().find((view) => view.name === attributed);
   return {
-    requested: deps.agentAdmin?.list?.().find((agent) => agent.name === executor)?.githubVerbs,
+    requested: agent?.githubVerbs,
+    author: { name: attributed, ...(agent?.icon !== undefined && { icon: agent.icon }) },
     profile,
     workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
     identity: deps.github !== undefined,
@@ -1356,12 +1358,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
 
   // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
   const githubVerbs = attributedTaskId === null ? [] : registeredGitHubVerbs(deps, attributedTaskId, body);
-  /** 読みの GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
-  const githubRead = (input: GitHubReadInput) =>
+  /** GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
+  const githubVerb = (input: GitHubVerbInput) =>
     runVerb(deps, attributedTaskId, async (task) => {
       const sessionId = deps.slot.currentSessionId!;
       try {
-        return await readGitHubVerb({
+        return await runGitHubVerb({
           db: deps.db,
           task,
           inputsOf: () => githubVerbInputs(deps, task, attributedProfileOrQuarantine(deps, task)),
@@ -1392,7 +1394,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           next,
         },
       },
-      async (args) => githubRead({ verb: "gh_issue_list", args }),
+      async (args) => githubVerb({ verb: "gh_issue_list", args }),
     );
   }
   if (githubVerbs.includes("gh_issue_view")) {
@@ -1405,7 +1407,31 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           nextDescription("gh_issue_view", "comments", "The issue's other fields come"),
         inputSchema: { number: z.number().int().positive().optional(), next },
       },
-      async (args) => githubRead({ verb: "gh_issue_view", args }),
+      async (args) => githubVerb({ verb: "gh_issue_view", args }),
+    );
+  }
+  if (githubVerbs.includes("gh_issue_create")) {
+    server.registerTool(
+      "gh_issue_create",
+      {
+        description:
+          "File an issue on this task's repository, like `gh issue create`, and return its number and URL. " +
+          "label adds labels the repository already has. The board appends a line naming you and this task to the body.",
+        inputSchema: { title: z.string(), body: z.string(), label: z.array(z.string()).optional() },
+      },
+      async (args) => githubVerb({ verb: "gh_issue_create", args }),
+    );
+  }
+  if (githubVerbs.includes("gh_issue_comment")) {
+    server.registerTool(
+      "gh_issue_comment",
+      {
+        description:
+          "Comment on an issue of this task's repository by number, like `gh issue comment`, and return the comment's id and URL. " +
+          "The board appends a line naming you and this task to the body.",
+        inputSchema: { number: z.number().int().positive(), body: z.string() },
+      },
+      async (args) => githubVerb({ verb: "gh_issue_comment", args }),
     );
   }
 
