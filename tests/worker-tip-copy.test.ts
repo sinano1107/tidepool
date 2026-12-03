@@ -16,7 +16,6 @@ import {
   commitWork,
   expectCompletionReclaimed,
   expectPoseReclaimed,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -28,11 +27,13 @@ import {
   poseAccepted,
   prepareAtPickup,
   quarantineQuestion,
+  REPORT_ONLY_COMPLETION,
   registerWork,
   servedQuarantineQuestion,
   sessionId,
   shimGit,
   type Tidepool,
+  WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -138,7 +139,7 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
 
 it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の完了済み review の解放は「読めない」観測で、外部の object は名前の場所に入らない(ADR 0364 決定2 / ADR 0359 決定5)", async (form) => {
   const { db, named, task, place } = await pickedUp("review");
-  completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   const blob = await pointers[form](place.path, `task/${task.id}`);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
@@ -201,7 +202,7 @@ it.each(
   const { db, named, task, place } = await pickedUp(type);
   commitWork(place.path, "work.txt", "work\n");
   commitWork(place.path, "more.txt", "more\n");
-  if (type === "review") completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  if (type === "review") completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   const tip = git(place.path, "rev-parse", "HEAD");
   corruptions[corruption](place.path, git(place.path, "rev-parse", "HEAD:work.txt"), git(place.path, "rev-parse", "HEAD:more.txt"));
 
@@ -344,7 +345,7 @@ it("checkout の root を読めなくした未決着の解放は worker の repo
 
 it("写しの中の git が tmp の容量切れで落ちれば host の失敗で、完了済み review の解放は「読めない」観測にせず quarantine する(ADR 0364 決定2)", async () => {
   const { db, named, task, place } = await pickedUp("review");
-  completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   const shim = await tempDir("tidepool-enospc-git-");
   const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   writeFileSync(
@@ -510,7 +511,7 @@ it.each(["named place", "host"] as const)("complete_task は %s の側で tip �
   board.containers.hold(task.id);
 
   const restore = recordFailures[side](ws.path);
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF }).finally(restore);
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION).finally(restore);
 
   await expectCompletionReclaimed(board, task.id, session, res, side === "host" ? "missing-temp-directory" : "cannot be fetched into the named workspace", ws.name);
 });
@@ -525,7 +526,7 @@ it("complete_task は人間が動かした task/<id> を拒まず、動いた re
   const session = String(sessionId(board.db, task.id));
   board.containers.hold(task.id);
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(board, task.id, session, res, `now: ${moved} refs/heads/task/${task.id}`, ws.name);
 });

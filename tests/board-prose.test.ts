@@ -9,7 +9,7 @@ import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from 
 import { cancelTaskDirectly, completeAudit, completeTask, getTask, listExaminees, logDecision, MEMORY_REPAIR_NOTICE, pickupTask, poseProbe, ROUTING_REPAIR_NOTICE, registerTask, type Task, taskVerbSwap, whyNoReturnDestination } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { decomposeTaskViaWorker, FULL_HANDOFF, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORKER_SPAWNED } from "./harness.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -26,7 +26,7 @@ const NO_AUTHORITY_THEN = "You were given no Authority section and no Roster sec
 const CLAUDE = { delegate: "the Agent tool", workflow: true };
 const CODEX = { delegate: "a subagent", workflow: false };
 const NOT_SPLIT =
-  "This task is not split: complete it in this session. If it is larger than one session can finish, finish what you can and state in the handoff what remains.";
+  "This task is not split: complete it in this session. If it is larger than one session can finish, finish what you can and state in the completion report what remains.";
 const words = (text: string) => text.replace(/\s+/g, " ");
 /** adapter と同じく、文面を描く session の `worker_spawned` を先に刻んでその id を返す(ADR 0295 決定3)。 */
 const spawn = (db: Db, task: Task, at: Date, actorId = "deckhand", payload = WORKER_SPAWNED) => appendEvent(db, { taskId: task.id, actorId, origin: "board", at, payload });
@@ -589,7 +589,7 @@ function rcaUnderWork(db: Db, at: Date) {
   const [child] = decomposeTaskViaWorker(db, root, { reason: "split", children: [{ title: "w", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
   const work = pickupTask(db, child!, "deckhand", at, { assignee: "deckhand" })!;
   const rca = rcaOf(db, work, at, "deckhand", "deckhand");
-  const done = completeTask(db, work, FULL_HANDOFF, "deckhand", at, "worker");
+  const done = completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
   return { root, work: done, rca: pickupTask(db, rca, "deckhand", at)! };
 }
 

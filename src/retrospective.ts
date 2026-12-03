@@ -5,6 +5,7 @@ import { type BoardCallAnswer, type BoardCallSetting, type QuarantinableBoardCal
 import { BOARD_TEXT_PARTS, type RecordedDefinition, recordedDefinition } from "./board-prose.js";
 import type { Cause } from "./cause.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
+import { completionReportRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { declaredSight, taskRecordOf } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
@@ -38,7 +39,7 @@ import { type Episode, type FollowedSkill, listEpisodes, projectionPending, proj
 import type { ProcessContainers } from "./process-container.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { isSettled } from "./task-status.js";
-import { finishTask, getTask, getTextAuthor, type HandoffDoc, humanStopReason, isRca, lineageSubjectOf, listChildren, repairChildren, resolvedStopReason, type Task } from "./tasks.js";
+import { finishTask, getTask, getTextAuthor, humanStopReason, isRca, lineageSubjectOf, listChildren, repairChildren, resolvedStopReason, type Task } from "./tasks.js";
 import { boardCallRow } from "./throttle.js";
 import { TranscriptStore } from "./transcript-store.js";
 import { entryObjections, type LogRow, listObjectedEntries, logRow, objectionsById, RCA_CAUSES, recordInitialAttributionFailure, registerRcaReview, requireLogEntry } from "./triage.js";
@@ -1301,7 +1302,7 @@ export function rcaMaterial(db: Db, reviewId: string): number[] {
 export function completeRca(
   db: Db,
   review: Task,
-  { findings, handoff }: { findings: Array<{ material: number[]; root_cause: string; no_act?: true }>; handoff?: Partial<HandoffDoc> },
+  { findings, completion_report }: { findings: Array<{ material: number[]; root_cause: string; no_act?: true }>; completion_report?: string },
   actorId: string,
   now: Date,
   origin: EventOrigin,
@@ -1345,7 +1346,7 @@ export function completeRca(
     for (const { judgment, line } of judged) {
       appendEvent(db, { taskId: review.id, actorId, origin, payload: { kind: "decision_logged", line, judgment }, at: now });
     }
-    return finishTask(db, review, handoff, actorId, now, origin);
+    return finishTask(db, review, completionReportRecords(completion_report), actorId, now, origin);
   })();
 }
 

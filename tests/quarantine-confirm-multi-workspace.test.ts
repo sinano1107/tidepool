@@ -4,7 +4,6 @@ import {
   bootTidepool,
   commitWork,
   defaultingTo,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -12,6 +11,7 @@ import {
   mcpClient,
   registerWork,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -36,7 +36,7 @@ it("非既定 workspace(prod)の quarantine は、ツリーがクリーンな状
   // board did not write (ADR 0351). 旧: prod の .git を消した —— 完了の門が tip を引けず完了を拒むようになった(ADR 0356 決定3)
   commitWork(prod.path, "junk.txt", "out of band\n");
   const client = await mcpClient(t.mcpBaseUrl, inProd.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;

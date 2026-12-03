@@ -1425,13 +1425,13 @@ export async function blockingRootTree(
     commitWork(workspace.path, "part.txt", "part\n");
     git(workspace.path, "checkout", `task/${root.id}`);
     git(workspace.path, "merge", "--no-edit", `task/${objected.id}`);
-    completeTask(db, objected, FULL_HANDOFF, "deckhand", now, "worker");
+    completeTask(db, objected, WORK_COMPLETION, "deckhand", now, "worker");
   } else {
     commitWork(workspace.path, "feature.txt", "ready\n");
   }
   git(workspace.path, "checkout", "main");
   const entry = logDecision(db, objected, "ship it", "deckhand", now, "worker");
-  completeTask(db, getTask(db, root.id)!, FULL_HANDOFF, "deckhand", now, "worker");
+  completeTask(db, getTask(db, root.id)!, WORK_COMPLETION, "deckhand", now, "worker");
   settleReviews(db, now);
   startTriage(db, now);
   raiseObjection(db, entry, "redo it", now);
@@ -1825,9 +1825,9 @@ export function quarantineQuestion(db: Db, kind: QuarantineKind, value: string |
 export const writeObservations = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion");
 
-/** slot task を MCP の `complete_task` で完了させる: `fullHandoff` は全欄、false は work 以外に要る outcome だけ(ADR 0278 決定6)。 */
-export async function completeViaMcp(t: Tidepool, taskId: string, fullHandoff = true): Promise<any> {
-  return callAsTask(t, taskId, "complete_task", { handoff: fullHandoff ? FULL_HANDOFF : { outcome: FULL_HANDOFF.outcome } });
+/** work は木の文脈も書く(ADR 0453 決定2)。 */
+export async function completeViaMcp(t: Tidepool, taskId: string, work = true): Promise<any> {
+  return callAsTask(t, taskId, "complete_task", work ? WORK_COMPLETION : REPORT_ONLY_COMPLETION);
 }
 
 /** 修理子の無い統合レビューを閉じる complete_integration_review の引数(ADR 0278 決定2)。 */
@@ -1873,7 +1873,7 @@ export function judgedMemoryReview(db: Db, at: Date, stock: () => void, act: (re
   db.prepare("UPDATE tasks SET status = 'done' WHERE meta_review_subject = 'memory'").run();
   stock();
   registerMetaReview(db, "memory", at);
-  const review = listBoard(db).find((task) => task.meta_review_subject === "memory" && task.status === "todo")! as Task;
+  const review = getTask(db, listBoard(db).find((task) => task.meta_review_subject === "memory" && task.status === "todo")!.id)!;
   const items = injectMemoryMaterial(db, review.id, executor, at);
   act(review);
   completeMemoryReview(db, getTask(db, review.id)!, { judgments: items }, executor, at, "worker");
@@ -2026,7 +2026,7 @@ export function judgedRoutingReview(db: Db, at: Date, stock: () => void = () => 
   db.prepare("UPDATE tasks SET status = 'done' WHERE meta_review_subject = 'routing'").run();
   stock();
   registerMetaReview(db, "routing", at);
-  const review = listBoard(db).find((task) => task.meta_review_subject === "routing" && task.status === "todo")! as Task;
+  const review = getTask(db, listBoard(db).find((task) => task.meta_review_subject === "routing" && task.status === "todo")!.id)!;
   const judgments = injectRoutingMaterial(db, review.id, executor, at, [DECKHAND_AGENT]);
   completeRoutingReview(db, getTask(db, review.id)!, { judgments }, executor, at, "worker", routingPrecedents(db, review.id), declared, [DECKHAND_AGENT]);
   const row = (object: RoutingObject) =>
@@ -2066,15 +2066,15 @@ export async function completeRoutingReviewViaMcp(t: Tidepool, reviewId: string)
 export const RCA_ROOT_CAUSE = "the objection came from the call itself";
 
 /** RCA の材料の全エントリを1つの所見に入れた complete_rca の引数(ADR 0278 決定5 / ADR 0280)。no_act は行為が無い所見に要り、
- *  行為があれば無害。handoff の outcome は complete_task の RCA と同じ完了の result を残す。 */
+ *  行為があれば無害。完了報告には通常の完了と同じ値を残す。 */
 export function rcaFindings(db: Db, reviewId: string, root_cause = RCA_ROOT_CAUSE) {
   const objections = latestEventOfTask(db, reviewId, "task_registered")!.payload.opened_on_event_ids ?? [];
   const entries = [...new Set(objections.map((id) => (getEvent(db, id)!.payload as Extract<EventPayload, { kind: "objection_raised" }>).entry_id))];
-  return { findings: [{ material: entries, root_cause, no_act: true as const }], handoff: { outcome: FULL_HANDOFF.outcome } };
+  return { findings: [{ material: entries, root_cause, no_act: true as const }], completion_report: WORK_COMPLETION.completion_report };
 }
 
 /** slot task をその種別の完了の verb で完了させる: 統合レビューは「指摘なし」、memory meta-review は項目をすべて据え置き、
- *  routing meta-review は対象をすべて no_change、RCA は材料を1つの所見に、他は complete_task(work だけ handoff 付き)。 */
+ *  routing meta-review は対象をすべて no_change、RCA は材料を1つの所見に、他は complete_task(work だけ木の文脈付き)。 */
 export async function completeByKindViaMcp(t: Tidepool, task: { id: string; type: string }): Promise<any> {
   if (isIntegrationReview(t.db, task.id)) return completeIntegrationReviewViaMcp(t, task.id);
   const subject = metaReviewSubjectOf(t.db, task.id);
@@ -2129,15 +2129,11 @@ export async function completeMetaReviews(tp: Tidepool) {
   }
 }
 
-/** The 6-field handoff doc, filled in with placeholder content — shared by
- *  every test that just needs *a* valid handoff to complete a work task. */
-export const FULL_HANDOFF = {
-  outcome: "done as specified",
-  deliverables: "n/a",
-  decision_refs: "n/a",
-  dead_ends: "n/a",
-  resume_context: "n/a",
-  known_issues: "n/a",
+/** A valid completion for work tests that have nothing specific to report. */
+export const REPORT_ONLY_COMPLETION = { completion_report: "done as specified" };
+export const WORK_COMPLETION = {
+  ...REPORT_ONLY_COMPLETION,
+  tree_context: { verification: "checked against the completion criteria" },
 };
 
 /** 盤面の完了時レビューをすべて決着させる —— 着地の門を、fixture の子だけが閉じる形にする。 */
@@ -2153,7 +2149,7 @@ export function settleReview(db: Db, review: Task, actorId: string, now: Date): 
   if (review.meta_review_subject === "memory") return completeMemoryReview(db, review, { judgments: injectMemoryMaterial(db, review.id, actorId, now) }, actorId, now, "worker");
   if (review.meta_review_subject === "routing") return completeRoutingReview(db, review, { judgments: injectRoutingMaterial(db, review.id, actorId, now) }, actorId, now, "worker", routingPrecedents(db, review.id), declared);
   if (isRca(db, review.id)) return completeRca(db, review, rcaFindings(db, review.id), actorId, now, "worker");
-  return completeTask(db, review, FULL_HANDOFF, actorId, now, "worker");
+  return completeTask(db, review, REPORT_ONLY_COMPLETION, actorId, now, "worker");
 }
 
 /** agent `assignee` が完了させた work(domain 層)。着地の記録はまだ何も無い。 */
@@ -2165,7 +2161,7 @@ export function completedWork(db: Db, now: Date, assignee: string, parentId?: st
     ...HUMAN_WEBUI,
   );
   if (parentId !== undefined && workspace !== undefined) fillEmptyWorkspace(db, task.id, workspace);
-  return completeTask(db, getTask(db, task.id)!, FULL_HANDOFF, assignee, now, "worker");
+  return completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, assignee, now, "worker");
 }
 
 /** agent `assignee` の auto_if_ci_green で無人 merge キューに入った PR #7 を持つ完了タスク(着地待ち)。 */

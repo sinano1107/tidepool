@@ -23,7 +23,6 @@ import {
   claudeSpawnOf,
   commitWork,
   completionTreePaths,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -36,6 +35,7 @@ import {
   queueWork,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 
@@ -73,7 +73,7 @@ it("complete_task accepts the absent tracked settings after the worker removes i
   expect(existsSync(join(checkout, ".claude", "settings.local.json"))).toBe(false);
   await unlink(join(checkout, ".git", "info", "sparse-checkout"));
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result, JSON.stringify(result.content)).not.toHaveProperty("isError", true);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
@@ -175,7 +175,7 @@ it("隠した settings の path にディレクトリがあっても、完了の
 it("隠した settings の path にディレクトリがあっても、完了後の観測は読めると記録し、その path を名指さない(ADR 0360 Status 追記、#3111)", async () => {
   const { task, place } = await directoryAtHiddenSettings("settings-directory-after-completion");
   recordTaskCheckoutTip(db!, place, task.id);
-  completeTask(db!, task, FULL_HANDOFF, "worker", new Date(0), "worker");
+  completeTask(db!, task, WORK_COMPLETION, "worker", new Date(0), "worker");
   writeFileSync(join(place.path, "late.txt"), "written after completion\n");
 
   releaseWorkspace(db!, place, getTask(db!, task.id)!, new Date(0), true, undefined, undefined, true);
@@ -261,7 +261,7 @@ it("forged sparse rules cannot hide a README deletion from completion or WIP (AD
   expect(existsSync(join(checkout, "README.md"))).toBe(false);
   expect(git(checkout, "status", "--porcelain")).toBe("");
 
-  const result = await callAsTask(t, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain("commit them on the task branch first");

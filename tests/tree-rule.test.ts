@@ -9,7 +9,6 @@ import {
   commitWork,
   completeIntegrationReviews,
   expectCompletionReclaimed,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -19,6 +18,7 @@ import {
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -78,7 +78,7 @@ it("complete による解放ではツリーがクリーンに戻り、WIP コミ
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
@@ -102,7 +102,7 @@ it("complete_task は名前の場所の task branch を書けなければ拒ま�
   const session = String(sessionId(t.db, task.id));
   t.containers.hold(task.id);
 
-  const res = await callAsTask(t, task.id, "complete_task", { handoff: fullHandoff });
+  const res = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
   rmSync(lock);
 
   await expectCompletionReclaimed(t, task.id, session, res, `${task.id}.lock`, ws.name);
@@ -129,7 +129,7 @@ it("release は既知パス・untracked・0バイトをすべて満たす sandbo
   commitWork(checkout, "notes.txt", "work product\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 
   const taskRef = `task/${task.id}`;
@@ -204,7 +204,7 @@ it("エスカレーション解放でも WIP が退避され、再開は自ブ�
   const otherCheckout = checkoutOf(t.db, other.id);
   expect(git(otherCheckout, "rev-parse", "--abbrev-ref", "HEAD")).toBe(`task/${other.id}`);
   const c2 = await mcpClient(t.mcpBaseUrl, other.id);
-  await c2.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await c2.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await c2.close();
   // その後始末の完走が契機になり(ADR 0119 決定3)、other の統合点レビューが tick を待たずに枠へ入る
   await completeIntegrationReviews(t, other.id);
@@ -235,7 +235,7 @@ it("tree rule の失敗で workspace が needs-human になり、pickup が止�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false); // 完了自体は成立している
   await client.close();
@@ -271,7 +271,7 @@ it("task の checkout の sandbox shadow は消さずに完了の検査から除
   mkdirSync(shadowDir);
   writeFileSync(join(shadowDir, "agents"), "");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const res: any = await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  const res: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   expect(res.isError ?? false).toBe(false);
 

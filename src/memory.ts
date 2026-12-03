@@ -41,7 +41,7 @@ import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
-import { ancestorsSql, approvalAnnotation, derivedWorkspace, getTask, type HandoffDoc, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, type QuestionProposal, questionBlocking, questionCancelDiscards, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
+import { ancestorsSql, approvalAnnotation, type BoardTask, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, type QuestionProposal, questionBlocking, questionCancelDiscards, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
@@ -1618,7 +1618,7 @@ export function movedPins(db: Db, proposal: QuestionProposal<TierRef> | null): A
  *  `GET /api/tasks/:id` と管理MCP の `list_board`・`get_task` がここを広げる。 */
 export function questionAnnotations(
   db: Db,
-  task: Omit<Task, "status" | "question_proposal"> & { question_proposal: QuestionProposal<TierRef> | null },
+  task: Task | BoardTask,
 ) {
   return {
     landing: landingAnnotation(db, task),
@@ -3308,7 +3308,7 @@ const itemName = (item: MemoryJudgmentItem) =>
 export function completeMemoryReview(
   db: Db,
   review: Task,
-  input: { judgments: Array<MemoryJudgmentItem & { reason?: string }>; handoff?: Partial<HandoffDoc> },
+  input: { judgments: Array<MemoryJudgmentItem & { reason?: string }>; completion_report?: string },
   actorId: string,
   now: Date,
   origin: EventOrigin,

@@ -153,14 +153,8 @@ async function completeVia(t: Tidepool, taskId: string) {
   await client.callTool({
     name: "complete_task",
     arguments: {
-      handoff: {
-        outcome: "criteria met",
-        deliverables: "the migration ran",
-        decision_refs: "none",
-        dead_ends: "none",
-        resume_context: "none",
-        known_issues: "none",
-      },
+      completion_report: "criteria met",
+      tree_context: { verification: "checked the result", known_issues: "the migration ran" },
     },
   });
   await client.close();

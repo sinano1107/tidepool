@@ -10,10 +10,7 @@ const NOW = new Date("2026-10-19T00:00:00.000Z");
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-// question tasks never enter the slot (they are answered from the WebUI), so
-// review is the slot-completed type that exercises the "a supplied handoff is
-// stored" rule
-it("a review task may attach a handoff, and it is stored rather than dropped", async () => {
+it("complete_task can finish a worker review with its completion report alone", async () => {
   t = await bootTidepool();
   const task = (
     await api(t.baseUrl, "POST", "/api/tasks", {
@@ -27,37 +24,51 @@ it("a review task may attach a handoff, and it is stored rather than dropped", a
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
+    const tool = (await client.listTools()).tools.find(({ name }) => name === "complete_task");
+    expect(Object.keys(tool?.inputSchema.properties ?? {})).toEqual(["completion_report"]);
     const result: any = await client.callTool({
       name: "complete_task",
-      arguments: { handoff: { outcome: "chose the SEN-0193 capacitive probe" } },
+      arguments: { completion_report: "chose the SEN-0193 capacitive probe" },
     });
     expect(result.isError ?? false).toBe(false);
     const done = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json;
     expect(done.status).toBe("done");
+    const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`);
+    expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
+      completion_report: "chose the SEN-0193 capacitive probe",
+      tree_context_present: false,
+    });
     expect(done.handoff_doc).toContain("SEN-0193");
   } finally {
     await client.close();
   }
 });
 
-// ADR 0278 決定6: agent の完了は判断を運ぶ —— work 以外の type も handoff の outcome が無ければ拒み、何も記録しない
+// ADR 0453 決定2: work 以外でも complete_task は完了報告を要求する。
 for (const type of ["review", "memory_repair", "routing_repair"] as const) {
-  it(`an agent ${type} task cannot complete without a handoff outcome`, () => {
+  it(`an agent ${type} task cannot complete without a completion report`, () => {
     const db = openDb(":memory:");
     const parent = registerTask(db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
     markPickedUp(db, parent.id, NOW);
     const task = registerTask(db, { type, title: `some ${type}`, purpose: "p", completion_criteria: "c", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
 
-    for (const handoff of [undefined, { outcome: "  " }]) {
-      expect(() => completeTask(db, task, handoff, "shako", NOW, "worker")).toThrow(`a ${type} task cannot complete without a handoff outcome`);
+    for (const input of [undefined, { completion_report: "  " }]) {
+      expect(() => completeTask(db, task, input, "shako", NOW, "worker")).toThrow("completion requires: completion_report");
     }
     expect(getTask(db, task.id)?.status).not.toBe("done");
     expect(listEvents(db, task.id).map((e) => e.payload.kind)).not.toContain("task_completed");
   });
 }
 
-it("a human-assignee review completes without a handoff outcome", () => {
+it.each([
+  [undefined, null],
+  [{ tree_context: { assumptions: "The vendor will call back." } }, [
+    { name: "assumptions", title: "Assumptions", text: "The vendor will call back." },
+  ]],
+] as const)("a human-assignee review can omit its report and verification", (input, tree_context) => {
   const db = openDb(":memory:");
   const review = registerTask(db, { type: "review", title: "eyeball it", purpose: "p", completion_criteria: "c", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
-  expect(completeTask(db, review, undefined, HUMAN_ACTOR_ID, NOW, "webui").status).toBe("done");
+  expect(completeTask(db, review, input, HUMAN_ACTOR_ID, NOW, "webui")).toMatchObject({
+    status: "done", completion_report: null, tree_context,
+  });
 });

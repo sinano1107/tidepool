@@ -25,7 +25,7 @@ import {
 } from "../src/teardown.js";
 import { type RunPlace, recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { commitWork, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORK_COMPLETION } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -81,7 +81,7 @@ async function session(route: "complete" | "cap" | "watchdog" = "complete"): Pro
   if (route === "complete") recordTaskCheckoutTip(db, place, picked.id);
   const task =
     route === "complete"
-      ? completeTask(db, picked, FULL_HANDOFF, "deckhand", clock.now(), "worker")
+      ? completeTask(db, picked, WORK_COMPLETION, "deckhand", clock.now(), "worker")
       : picked;
   // watchdog の強制回収は failure question を**後始末より先に**立てる(escalate verb と
   // 同じ順)。決着した status がそのまま経路になる(ADR 0113 決定3)

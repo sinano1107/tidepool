@@ -12,7 +12,6 @@ import {
   checkoutTaskBranch,
   commitWork,
   completeIntegrationReviewViaMcp,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -25,6 +24,7 @@ import {
   servedQuarantineQuestion,
   squashTaskIntoOrigin,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -42,7 +42,7 @@ afterEach(async () => {
 
 async function complete(taskId: string): Promise<void> {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
 }
 
@@ -82,7 +82,7 @@ it("memory_repair は review と同じ lineage —— ブランチを持たず�
   commitWork(workspace.path, "parent.txt", "parent work\n");
   git(workspace.path, "checkout", "main");
   git(workspace.path, "merge", "--no-ff", `task/${parent.id}`, "-m", "merge parent");
-  completeTask(db, parent, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, parent, WORK_COMPLETION, "tako", new Date(0), "worker");
 
   expect(lineage("work")).toBeUndefined();
   expect(lineage("review")).toBe(`task/${parent.id}`);

@@ -13,7 +13,6 @@ import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPing
 import {
   api,
   bootTidepool,
-  FULL_HANDOFF,
   git,
   HOUR,
   initWithMcpServers,
@@ -24,6 +23,7 @@ import {
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -319,7 +319,7 @@ for (const [harness, boot] of [HARNESSES[0], HARNESSES[2]] as const) {
     await t.clock.advance(HOUR);
     const client = await mcpClient(t.mcpBaseUrl, task.id);
     try {
-      await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+      await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
     } finally {
       await client.close();
     }

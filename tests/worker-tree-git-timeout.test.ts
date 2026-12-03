@@ -16,7 +16,6 @@ import {
   checkoutOf,
   commitWork,
   completionTreePaths,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -27,10 +26,12 @@ import {
   prepareAtPickup,
   quarantineQuestion,
   questions,
+  REPORT_ONLY_COMPLETION,
   registerWork,
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -168,7 +169,7 @@ it.each([
 ] as const)("完了済み %s の解放で %s の FIFO があれば「読めない」観測で、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1)", async (type, stage) => {
   const { db, named, task, place } = await pickedUp(`worker-tree-completed-${type}-${stage}`, type);
   if (type === "work") recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, task, type === "work" ? WORK_COMPLETION : REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   stall[stage](place.path);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, type === "work", undefined, undefined, true);
@@ -432,7 +433,7 @@ it("FIFO の .gitignore を残した work の complete_task は拒まず session
   const checkout = checkoutOf(board.db, task.id);
   mkfifo(join(checkout, ".gitignore"));
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).not.toContain("commit them on the task branch first");
@@ -463,7 +464,7 @@ it.each(["pose_probe", "complete_task"] as const)("%s は運んだ後の確か�
   try {
     const args = verb === "pose_probe"
       ? { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }
-      : { handoff: FULL_HANDOFF };
+      : WORK_COMPLETION;
     await callAsTask(board, task.id, verb, args);
 
     expect(board.containers.forceReclaims).toEqual([session]);
@@ -549,7 +550,7 @@ it.each([
 ] as const)("運んだ後の確かめが上限を越えた $type の解放では、完了状態に応じ task の失敗か「読めない」観測を残す(ADR 0423 決定5)", async ({ type, completed }) => {
   const { db, named, task, place } = await pickedUp("worker-tree-carried-release", type);
   commitWork(place.path, "work.txt", "work\n");
-  if (completed) completeTask(db, task, FULL_HANDOFF, "worker", NOW, "worker");
+  if (completed) completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   await stallCarriedVerification();
   try {
     releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, completed);

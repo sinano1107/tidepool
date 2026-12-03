@@ -17,7 +17,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { refreshProtectedBranch, resolveTaskBranchLineage, type WorkspaceConfig } from "../src/workspace.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, WORK_COMPLETION } from "./harness.js";
 import {
   answerPromotion,
   answerWorkspaceQuarantine,
@@ -252,7 +252,7 @@ it("到達の記録を持つ根の下で、削除の扉が着地を終えた子�
   const board = (taskId: string, payload: TaskScopedPayload) => appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: clock.now() });
   for (const task of [root, child]) {
     board(task.id, { kind: "task_branch_created", sha: "0".repeat(40), workspace: "reef" });
-    completeTask(db, getTask(db, task.id)!, FULL_HANDOFF, "worker", clock.now(), "worker");
+    completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, "worker", clock.now(), "worker");
   }
   board(root.id, { kind: "landing_finished", pr_number: 1, basis: "merge" });
   board(child.id, { kind: "landing_ended_workspace_deleted", workspace: "reef" });

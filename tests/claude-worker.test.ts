@@ -101,6 +101,8 @@ function makeTask(
     premise_breach_decision: null,
     sort_key: 1,
     handoff_doc: null,
+    completion_report: null,
+    tree_context: null,
     pr_number: null,
     question_items: null,
     question_answer: null,
@@ -770,7 +772,7 @@ describe("ClaudeCodeWorker", () => {
       taskId: reviewed.id,
       actorId: "deckhand",
       origin: "worker",
-      payload: { kind: "task_completed", handoff_present: true, result: "done" },
+      payload: { kind: "task_completed", handoff_present: true, result: "done", completion_report: "done", tree_context_present: false },
       at: new FakeClock().now(),
     });
     const review: Task = {
@@ -805,7 +807,7 @@ describe("ClaudeCodeWorker", () => {
       taskId: reviewed.id,
       actorId: "ghost",
       origin: "worker",
-      payload: { kind: "task_completed", handoff_present: true, result: "done" },
+      payload: { kind: "task_completed", handoff_present: true, result: "done", completion_report: "done", tree_context_present: false },
       at: new FakeClock().now(),
     });
     const review: Task = {

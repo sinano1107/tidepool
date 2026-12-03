@@ -97,7 +97,7 @@ function haltAllocationReviews(count: number) {
     const reviewed = queueWork(t, `reviewed ${i}`);
     appendEvent(t.db, { taskId: reviewed.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
     const review = registerTask(t.db, { type: "review", title: `review ${i}`, purpose: "p", completion_criteria: "c", parent_id: reviewed.id, integration_review: true }, at, "board", "board");
-    const completed = appendEvent(t.db, { taskId: review.id, actorId: "deckhand", origin: "board", at, payload: { kind: "task_completed", handoff_present: false, result: null } });
+    const completed = appendEvent(t.db, { taskId: review.id, actorId: "deckhand", origin: "board", at, payload: { kind: "task_completed", handoff_present: false, result: null, completion_report: null, tree_context_present: false } });
     for (let n = 0; n < 3; n++)
       appendEvent(t.db, {
         taskId: reviewed.id,
@@ -309,7 +309,7 @@ it("register_task・cancel_task・complete_task の ack は task の識別と状
   try {
     const registered = (await call(client, { type: "work", title: "t", purpose: KB, completion_criteria: KB }, "register_task")).payload;
     const cancelled = (await call(client, { task_id: registered.id }, "cancel_task")).payload;
-    const done = (await call(client, { task_id: human.id, handoff: { outcome: KB } }, "complete_task")).payload;
+    const done = (await call(client, { task_id: human.id, completion_report: KB }, "complete_task")).payload;
 
     expect(registered).toEqual({ id: expect.any(String), type: "work", status: "todo", assignee: "fake-worker", raw_assignee: null });
     expect(cancelled).toEqual({ ...registered, status: "cancelled", discarded: [] });

@@ -44,13 +44,13 @@ import {
   answerQuestionViaWebui,
   decomposeTaskViaWorker,
   defaultingTo,
-  FULL_HANDOFF,
   failEventInsert,
   HUMAN_WEBUI,
   humanDecomposeTaskViaWebui,
   initWorkspaceCheckout,
   queuedForAutoMerge,
   recordTaskBranchCreated,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 const NOW = new Date("2026-08-06T00:00:00.000Z");
@@ -648,7 +648,7 @@ it("defaults an issue-backed repair under a human completion review to the human
     type: "work", title: "human work", purpose: "p", completion_criteria: "c", assignee: "human", workspace: "reef",
   }, NOW, ...HUMAN_WEBUI);
   recordTaskBranchCreated(db, root.id, undefined, "reef");
-  completeTask(db, root, FULL_HANDOFF, "human", NOW, "webui");
+  completeTask(db, root, WORK_COMPLETION, "human", NOW, "webui");
   const [review] = listChildren(db, root.id);
   const deps = { db, pollNow: () => {} };
 
@@ -1767,7 +1767,7 @@ function completeHumanTask(db: Db, taskId: string, outcome: string, pollNow: () 
   return completeThroughHumanDoor(
     { db, pollNow },
     taskId,
-    { handoff: { outcome } },
+    { completion_report: outcome },
     () => NOW,
     "webui",
   );

@@ -9,7 +9,7 @@ import { completeRoutingReview, proposeRoutingChange } from "../src/routing-revi
 import { completeTask, escalateTask, getTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import { declared } from "./declared.js";
-import { DECKHAND_AGENT, deckhandOnTier, divergedSession, FULL_HANDOFF, HUMAN_WEBUI, injectRoutingMaterial, judgmentRows, OPUS_ROW, objectedJudgment, QUIET_EXIT, routedOpusSessions, WORKER_SPAWNED } from "./harness.js";
+import { DECKHAND_AGENT, deckhandOnTier, divergedSession, HUMAN_WEBUI, injectRoutingMaterial, judgmentRows, OPUS_ROW, objectedJudgment, QUIET_EXIT, routedOpusSessions, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 /** routing meta-review は complete_routing_review で終わる(ADR 0278 決定1〜5・追記4・追記5 の routing、issue #2284)。 */
 
@@ -50,7 +50,7 @@ it.each([
   const { db, review } = cycle();
   const before = listEvents(db, review.id).length;
 
-  expect(() => completeTask(db, review, FULL_HANDOFF, actorId, at, origin)).toThrow("complete_routing_review");
+  expect(() => completeTask(db, review, WORK_COMPLETION, actorId, at, origin)).toThrow("complete_routing_review");
   expect(listEvents(db, review.id)).toHaveLength(before);
   expect(getTask(db, review.id)!.status).toBe("todo");
 });
@@ -223,7 +223,7 @@ it("no_change の対象ごとに対象を名指す型つきの decision_logged �
 
   const done = complete(db, review, [{ ...injected[0]!, reason: "  still fits " }, ...injected.slice(1)]);
 
-  expect(done.status).toBe("done");
+  expect(done).toMatchObject({ status: "done", completion_report: null, tree_context: null });
   expect(judgmentRows(db, review.id)).toEqual([
     { kind: "decision_logged", line: "no_change: anthropic / claude-opus-5-5 at effort high (standard) — still fits", judgment: { kind: "routing", row: OPUS_ROW, value: "no_change", reason: "still fits" } },
     { kind: "decision_logged", line: "no_change: agent deckhand", judgment: { kind: "routing", agent: "deckhand", value: "no_change" } },

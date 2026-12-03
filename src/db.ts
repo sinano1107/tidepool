@@ -192,6 +192,8 @@ function initializeDb(db: Db): void {
       premise_breach_decision INTEGER,
       sort_key            REAL NOT NULL,
       handoff_doc         TEXT,
+      completion_report   TEXT,
+      tree_context        TEXT,
       -- the PR opened for this task's completed work (issue #11), or null —
       -- no workspace/github configured, or nothing to hand off. Set once by
       -- recordPrOpened, never by the MCP layer directly.

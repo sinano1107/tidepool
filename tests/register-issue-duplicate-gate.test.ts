@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { cancelTaskDirectly, completeTask, listBoard, registerTask } from "../src/tasks.js";
-import { FULL_HANDOFF, HUMAN_WEBUI } from "./harness.js";
+import { HUMAN_WEBUI, WORK_COMPLETION } from "./harness.js";
 
 const ref = { type: "work" as const, github_issue_number: 49, workspace: "tidepool" };
 
@@ -16,7 +16,7 @@ describe("登録ゲートの重複検査(issue #104): 未決着の同一参照�
   it("done で決着した参照は再登録を妨げない", () => {
     const db = openDb(":memory:");
     const first = registerTask(db, ref, new Date(0), ...HUMAN_WEBUI);
-    completeTask(db, first, FULL_HANDOFF, "reef-crab", new Date(1), "worker");
+    completeTask(db, first, WORK_COMPLETION, "reef-crab", new Date(1), "worker");
 
     const again = registerTask(db, ref, new Date(2), ...HUMAN_WEBUI);
     expect(again.github_issue_number).toBe(49);
@@ -34,7 +34,7 @@ describe("登録ゲートの重複検査(issue #104): 未決着の同一参照�
   it("判定はタスク自身の status — done の親に未決着のレビュー子が残っていても再登録を妨げない", () => {
     const db = openDb(":memory:");
     const first = registerTask(db, ref, new Date(0), ...HUMAN_WEBUI);
-    completeTask(db, first, FULL_HANDOFF, "reef-crab", new Date(1), "worker");
+    completeTask(db, first, WORK_COMPLETION, "reef-crab", new Date(1), "worker");
     // 完了時レビュー子が未決着に残り、ツリーとしては未決着のまま
     const review = listBoard(db).find((c) => c.type === "review" && c.parent_id === first.id);
     expect(review).toBeDefined();

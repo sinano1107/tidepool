@@ -8,7 +8,7 @@ import { META_REVIEW_SUBJECTS, readMetaReviewStatus, registerDueMetaReviews, reg
 import { completeRoutingReview, listRoutingCells, listRoutingShadow } from "../src/routing-review.js";
 import { completeInterview, completeTask, getTask, registerTask } from "../src/tasks.js";
 import { declared } from "./declared.js";
-import { executionSetting, FULL_HANDOFF, HUMAN_WEBUI, injectRoutingMaterial, markPickedUp, POSED_HEAD, poseAccepted, QUIET_EXIT, WORKER_SPAWNED } from "./harness.js";
+import { executionSetting, HUMAN_WEBUI, injectRoutingMaterial, markPickedUp, POSED_HEAD, poseAccepted, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 /** routing meta-review の材料の kind ごとの1組(ADR 0312 決定1 / ADR 0319 決定3)のドメイン層: どの kind も、部分に現れる event だけを数える。 */
 const at = new Date("2026-10-28T00:00:00.000Z");
@@ -49,9 +49,9 @@ type Target = { provider: "anthropic"; model: string; effort: string };
 function posedInterview(db: Db, target: Target, tier = "standard") {
   const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "the target writes the parser", tier, interview_targets: [target] }, at, ...HUMAN_WEBUI);
   const [examinee] = poseAccepted(db, root, { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" }, "auditor", at, "worker", POSED_HEAD);
-  completeTask(db, examinee!, FULL_HANDOFF, "deckhand", at, "worker");
+  completeTask(db, examinee!, WORK_COMPLETION, "deckhand", at, "worker");
   const score = (verdict: "accepted" | "rejected") => {
-    completeInterview(db, getTask(db, root.id)!, { scores: [{ child_id: examinee!.id, verdict }], handoff: { outcome: "findings" } }, "auditor", at, "worker");
+    completeInterview(db, getTask(db, root.id)!, { scores: [{ child_id: examinee!.id, verdict }], completion_report: "findings" }, "auditor", at, "worker");
     return listEventsOfKinds(db, ["interview_scored"]).find((e) => e.task_id === examinee!.id)!.id;
   };
   return { root, examinee: examinee!, score };

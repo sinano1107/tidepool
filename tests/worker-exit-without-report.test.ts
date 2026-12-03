@@ -14,7 +14,6 @@ import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPing
 import {
   api,
   bootTidepool,
-  FULL_HANDOFF,
   git,
   HOUR,
   HUMAN_WEBUI,
@@ -26,6 +25,7 @@ import {
   queueWork,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -234,7 +234,7 @@ it("最終 verb が着地したあとの exit では、この question は立た
   await t.clock.advance(HOUR);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
-    await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+    await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   } finally {
     await client.close();
   }
@@ -468,7 +468,7 @@ it("retry の回答で task は queue 先頭へ戻り、abandon の回答で can
 
   const client = await mcpClient(t.mcpBaseUrl, busy.id);
   try {
-    await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+    await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   } finally {
     await client.close();
   }

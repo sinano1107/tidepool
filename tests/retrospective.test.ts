@@ -43,7 +43,6 @@ import {
   completeIntegrationReviews,
   completeViaMcp,
   decomposedChild,
-  FULL_HANDOFF,
   followedRows,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
@@ -72,6 +71,7 @@ import {
   skillsInit,
   type Tidepool,
   toolCall,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -83,7 +83,7 @@ afterEach(() => {
 });
 
 /** 定型の outcome で完了した RCA 子が findings に残す1行(RCA review は人間の直接 cancel の範囲外 —— ADR 0194)。 */
-const RCA_OUTCOME = `completion report: ${FULL_HANDOFF.outcome}`;
+const RCA_OUTCOME = `completion report: ${WORK_COMPLETION.completion_report}`;
 /** RCA の所見の行の文(harness の complete_rca は材料を1つの所見に no_act で入れる、ADR 0280 決定3)。 */
 const noAct = (entry: number, rootCause = RCA_ROOT_CAUSE) => `no_act: entries ${entry} — ${rootCause}`;
 /** 判事の入力の行(ADR 0322 決定5): 文を釘付けし、id は行の形だけを見る。 */
@@ -364,7 +364,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の d
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   await client.callTool({
     name: "complete_task",
-    arguments: { handoff: { ...FULL_HANDOFF, outcome: "shipped plan B" } },
+    arguments: { ...WORK_COMPLETION, completion_report: "shipped plan B" },
   });
   await client.close();
   await api(t.baseUrl, "POST", "/api/triage/start");
@@ -495,7 +495,7 @@ async function settleRca(t: Tidepool, reviewId: string, finding: string, outcome
   // 先頭での2回目の move が Run now(harness の completeIntegrationReviews と同じ)
   await api(t.baseUrl, "POST", `/api/tasks/${reviewId}/move`, { after: null });
   const client = await mcpClient(t.mcpBaseUrl, reviewId);
-  await client.callTool({ name: "complete_rca", arguments: { ...rcaFindings(t.db, reviewId, finding), handoff: { outcome } } });
+  await client.callTool({ name: "complete_rca", arguments: { ...rcaFindings(t.db, reviewId, finding), completion_report: outcome } });
   await client.close();
 }
 
@@ -788,7 +788,7 @@ it("着地の根への告知は worker が走行中でも流し読みに spawn �
   const db = openDb(":memory:");
   const work = registerTask(db, { type: "work", title: "publish charts", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
   const spawned = appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
-  const root = completeTask(db, work, FULL_HANDOFF, "deckhand", at, "worker");
+  const root = completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
   recordPrOpened(db, root, 42, "f".repeat(40), at, undefined, false);
   registerTask(db, { type: "work", title: "pending follow-up", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
   db.transaction(() => {
@@ -886,7 +886,7 @@ async function draftable(
   // 配分評価は worker session に付く —— その盤面だけ session を置く
   if (opts.allocationClient) appendEvent(db, { taskId: task.id, actorId: DRAFT_WORKER, origin: "board", at: now, payload: WORKER_SPAWNED });
   const entry = logDecision(db, task, "skipped the fixtures", DRAFT_WORKER, now, "worker");
-  completeTask(db, getTask(db, task.id)!, FULL_HANDOFF, DRAFT_WORKER, now, "worker");
+  completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, DRAFT_WORKER, now, "worker");
   for (const review of listChildren(db, task.id).filter((c) => c.type === "review")) settleReview(db, review, "auditor", now);
   if (opts.initial) attributionClient.scriptJudgment(entry, opts.initial);
   const session = startTriage(db, now);
@@ -905,9 +905,9 @@ async function draftable(
   };
   const rca = (who: "self" | "auditor") => listChildren(db, task.id).find((c) => c.title.startsWith(`rca (${who})`))!;
   /** RCA 子を先頭へ動かして(人間の run now と同じ)complete_rca で決着させる —— 所見は材料を1つに、`outcome` は完了報告。 */
-  const settleRca = (who: "self" | "auditor", rootCause?: string, outcome = FULL_HANDOFF.outcome) => {
+  const settleRca = (who: "self" | "auditor", rootCause?: string, outcome = WORK_COMPLETION.completion_report) => {
     moveTask(db, rca(who), null, now, HUMAN_ACTOR_ID, "webui");
-    completeRca(db, rca(who), { ...rcaFindings(db, rca(who).id, rootCause), handoff: { outcome } }, who === "self" ? DRAFT_WORKER : "auditor", now, "worker");
+    completeRca(db, rca(who), { ...rcaFindings(db, rca(who).id, rootCause), completion_report: outcome }, who === "self" ? DRAFT_WORKER : "auditor", now, "worker");
   };
   /** 第2回の帰責を `cause` に確定させる(RCA 子は2つとも決着)。 */
   const settleSecondRound = async (cause: Cause) => {
@@ -2273,7 +2273,7 @@ it.each([
     const deps = { ...noRetrospectiveCalls, attributionClient: client, behaviorDraftClient: drafter, workspace: declared("charts") };
     commitTriage(db, at, [], initial ? await attributeObjections(db, deps, session.id, () => at) : new Map());
     logDecision(db, task, "decided after the commit", "deckhand", at, "worker");
-    completeTask(db, task, { ...FULL_HANDOFF, outcome: "done as specified" }, "deckhand", at, "worker");
+    completeTask(db, task, { ...WORK_COMPLETION, completion_report: "done as specified" }, "deckhand", at, "worker");
     for (const rca of listChildren(db, task.id).filter((c) => c.type === "review" && listEvents(db, c.id).some((e) => e.payload.kind === "task_registered" && e.payload.opened_on_event_ids?.includes(objection)))) {
       completeRca(db, rca, rcaFindings(db, rca.id, `finding from ${rca.title}`), "auditor", at, "worker");
     }
@@ -2779,7 +2779,7 @@ it("判断の位置が置けない session では、session の skill の呼び�
 });
 
 it("完了の行への異議には session の呼び出しが全部、記憶の書き込みの行への異議にはその書き込みより前の呼び出しが届く(ADR 0325 決定3)", async () => {
-  const completion = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", handoff_present: true, result: "shipped" } }) });
+  const completion = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", handoff_present: true, result: "shipped", completion_report: "shipped", tree_context_present: false } }) });
   const write = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_written", line: "wrote nothing", created: [], invalidated: [] } }) });
   for (const b of [completion, write]) {
     b.transcript([skillsInit(["deploy", "lint"]), ...skillCall(1, "deploy", "Run make deploy."), ...toolCall(2, "mcp__tidepool__record_knowledge", b.decision), ...skillCall(3, "lint", "Run make lint.")]);
@@ -2868,7 +2868,7 @@ it("Codex の session への異議でも skills は非 null で spawn 記録の2
   const b = await skillBoard({
     harness: "codex",
     skills: { workspace: ["deploy"], host: ["skill-creator"], permitted: ["deploy", "skill-creator"], paths: { deploy, "skill-creator": "/c/skills/.system/skill-creator/SKILL.md" } },
-    entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", handoff_present: true, result: "shipped" } }),
+    entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", handoff_present: true, result: "shipped", completion_report: "shipped", tree_context_present: false } }),
   });
   b.transcript([
     JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: `/bin/bash -lc 'cat ${deploy}'`, aggregated_output: "Run make deploy.", exit_code: 0, status: "completed" } }),

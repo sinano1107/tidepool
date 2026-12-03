@@ -11,7 +11,6 @@ import {
   checkoutOf,
   commitWork,
   expectCompletionReclaimed,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -22,6 +21,7 @@ import {
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 // ADR 0424 決定1・2: complete_task は worker に直せる失敗だけを直し方を言って拒み、直せない失敗は failure question を登録して session を回収する。
@@ -79,7 +79,7 @@ it("worker が自分の .git を消した complete_task は、読めない理由
   const { ws, board, task, checkout } = await committedWork("complete-unreadable-checkout");
   rmSync(join(checkout, ".git"), { recursive: true });
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain(`the task checkout at ${checkout} has no git repository`);
@@ -97,7 +97,7 @@ it("記録の上で task の checkout が開いていなければ、complete_tas
   // 開いた event より後の pickup: この session の task の checkout は記録の上で開いていない
   appendEvent(board.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_picked_up" }, at: board.clock.now() });
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(board, task.id, session, res, `the task checkout of ${task.id} is not open`, ws.name);
 });
@@ -109,7 +109,7 @@ it("完了の門が tip を記録した後の検査で task の checkout の既�
   mkdirSync(claude);
   chmodSync(claude, 0o000);
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF }).finally(() => chmodSync(claude, 0o755));
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION).finally(() => chmodSync(claude, 0o755));
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain(`the task checkout at ${checkout} cannot be read`);
@@ -123,7 +123,7 @@ it("完了の門が tip を記録した後の検査で worktree の status を�
   const { ws, board, task } = await committedWork("complete-check-worktree-status");
   hook.view = new WorktreeStatusError("fatal: the worktree cannot be listed");
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("fatal: the worktree cannot be listed");
@@ -139,7 +139,7 @@ it("完了の門が tip を記録した後の検査で名前の場所の側が�
   board.containers.hold(task.id);
   hook.delta = new Error("the named workspace cannot diff the recorded tip");
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
   hook.delta = undefined;
 
   await expectCompletionReclaimed(board, task.id, session, res, "the named workspace cannot diff the recorded tip", ws.name);
@@ -152,7 +152,7 @@ it("他の task のブランチの commit を merge した tip の complete_task
   git(checkout, "fetch", "--quiet", ws.path, `task/${other.id}`);
   git(checkout, "merge", "--quiet", "--no-ff", "-m", "take in the other task", "FETCH_HEAD");
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
   expect(board.containers.forceReclaims).toEqual([]);
@@ -165,7 +165,7 @@ it("記録の transaction が型の無い失敗で落ちれば、complete_task �
   board.containers.hold(task.id);
   hook.record = new Error("the record transaction could not write the completion");
 
-  const res = await callAsTask(board, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
   hook.record = undefined;
 
   await expectCompletionReclaimed(board, task.id, session, res, "the record transaction could not write the completion", ws.name);

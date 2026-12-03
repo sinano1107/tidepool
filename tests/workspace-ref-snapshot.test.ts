@@ -11,7 +11,6 @@ import {
   checkoutOf,
   commitWork,
   completeIntegrationReviews,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -22,6 +21,7 @@ import {
   runNow,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -37,7 +37,7 @@ async function complete(board: Tidepool, taskId: string): Promise<void> {
   const client = await mcpClient(board.mcpBaseUrl, taskId);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();

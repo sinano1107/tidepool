@@ -7,7 +7,7 @@ import { appendEvent, listEvents, type TaskScopedPayload } from "../src/events.j
 import type { AuthorityProfile } from "../src/registry.js";
 import { assigneeNeedsApproval, editTask, getTask, humanDecomposeTask, listChildren, pickupTask, type RegisterTaskInput, registerTask, returnToQueue, reviewedTaskExecutor } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
-import { api, bootTidepool, bundledObjection, FULL_HANDOFF, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -126,7 +126,7 @@ it("assignee 未設定の完了タスクを review すると、記録された e
   ).json;
   await t.clock.advance(HOUR); // reviewed task picked up as fake-worker
   const workClient = await mcpClient(t.mcpBaseUrl, reviewed.id);
-  await workClient.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await workClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await workClient.close();
 
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find(
@@ -265,7 +265,7 @@ it("assignee の無い被レビュータスクの Executor は、最後の picku
   const write = (actorId: string, payload: TaskScopedPayload) =>
     appendEvent(db, { taskId: work.id, actorId, origin: "board", at, payload });
   write("worker-a", { kind: "task_picked_up" });
-  write("worker-b", { kind: "task_completed", handoff_present: true, result: null });
+  write("worker-b", { kind: "task_completed", handoff_present: true, result: null, completion_report: null, tree_context_present: false });
   write("worker-c", { kind: "task_picked_up" });
   const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
 

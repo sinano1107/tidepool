@@ -12,7 +12,7 @@ import { registerRcaReview } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
 import { NamedPlaceSideError, recordTaskCheckoutTip, redoMergeBacks, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { answerQuestionViaWebui, checkoutOf, commitWork, decomposeTaskViaWorker, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
+import { answerQuestionViaWebui, checkoutOf, commitWork, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync, WORK_COMPLETION } from "./harness.js";
 import { HUMAN_ANSWERER } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -162,7 +162,7 @@ async function mergedChild(file: string) {
   const checkout = await prepareAtPickup(b.db, b.ws, child, { now: b.now, workspacesBaseDir: b.workspacesDir });
   commitWork(checkout.path, file, "child\n");
   recordTaskCheckoutTip(b.db, checkout, child.id);
-  completeTask(b.db, child, FULL_HANDOFF, "deckhand", b.now, "worker");
+  completeTask(b.db, child, WORK_COMPLETION, "deckhand", b.now, "worker");
   releaseWorkspace(b.db, checkout, child, b.now, true, undefined, undefined, true);
   const target = `task/${b.parent.id}`;
   expect(git(b.ws.path, "show", `${target}:${file}`)).toBe("child");

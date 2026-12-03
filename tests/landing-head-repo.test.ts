@@ -15,7 +15,6 @@ import {
   checkoutTaskBranch,
   commitWork,
   completeIntegrationReviews,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -26,6 +25,7 @@ import {
   registerWork,
   shimGit,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { commitThroughTaskCheckout, convergeOn, finish, landingWork, mergeQuestions, openBoard, profile, promotionFailures, pushedRoot, recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -248,7 +248,7 @@ it("the board updates an old task branch on the head repo before opening its PR 
   addTaskChange(checkout, task.id);
   const tip = git(checkout, "rev-parse", "HEAD");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const completed = await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  const completed = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   expect(completed.isError, JSON.stringify(completed)).not.toBe(true);
   await completeIntegrationReviews(t, task.id);
@@ -277,7 +277,7 @@ it.each([
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 

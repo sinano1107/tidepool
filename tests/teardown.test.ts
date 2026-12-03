@@ -13,7 +13,6 @@ import {
   commitWork,
   completeIntegrationReviews,
   completeViaMcp,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -23,6 +22,7 @@ import {
   registerWork,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -157,14 +157,14 @@ it("最終 verb の着地後、同じ session の呼び出しは読取も含め�
 
   const landed: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   expect(landed.isError ?? false).toBe(false);
 
   for (const call of [
     { name: "get_current_task", arguments: {} },
     { name: "log_decision", arguments: { line: "one more thought" } },
-    { name: "complete_task", arguments: { handoff: FULL_HANDOFF } },
+    { name: "complete_task", arguments: WORK_COMPLETION },
   ]) {
     const refused: any = await client.callTool(call);
     expect(refused.isError).toBe(true);
@@ -182,7 +182,7 @@ it("最終 verb の着地後、同じ session の呼び出しは読取も含め�
 
 it("解放系 verb 3つの返り値に終了の指示が入る", async () => {
   const cases = [
-    { name: "complete_task", arguments: { handoff: FULL_HANDOFF } },
+    { name: "complete_task", arguments: WORK_COMPLETION },
     {
       name: "decompose",
       arguments: {

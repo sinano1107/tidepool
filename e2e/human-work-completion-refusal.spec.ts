@@ -18,7 +18,7 @@ test("完了 dialog の拒否文は dialog の中に作業台の path ごと折�
   await page.getByRole("button", { name: "Queue" }).click();
   await page.getByRole("button", { name: `done ${started.id}`, exact: true }).click();
   const dialog = page.getByRole("dialog");
-  for (const label of ["outcome vs criteria", "deliverable location", "key decision refs", "dead ends", "context to resume", "known issues (no task)"]) {
+  for (const label of ["Completion report", "Verification", "Dead ends"]) {
     await page.getByLabel(label).fill("n/a");
   }
   const refused = page.waitForResponse((r) => r.url().endsWith("/complete"));
@@ -33,7 +33,7 @@ test("完了 dialog の拒否文は dialog の中に作業台の path ごと折�
   await expect(page.getByText("complete failed")).toHaveCount(0);
   await page.waitForTimeout(PAST_TOAST_DISMISS_MS);
   await expect(alert).toHaveText(error);
-  await expect(page.getByLabel("dead ends")).toHaveValue("n/a");
+  await expect(page.getByLabel("Dead ends")).toHaveValue("n/a");
 
   // 本物の path は '-' で折り返せてしまうので、空白も '-' も無い長い path の拒否を1回だけ差し込み、送り直しで置き換わるのを見る
   const unbreakable = `the workbench at /srv/${"workbench".repeat(40)} has uncommitted changes. Then complete again.`;

@@ -127,7 +127,6 @@ import {
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
 import {
   type BoardTask,
-  describeHandoffFields,
   directCancelDiscards,
   getTask,
   listBoard,
@@ -1232,10 +1231,9 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "complete_task",
     {
       description:
-        "Complete a task assigned to the human. A task without a task branch takes the handoff doc optionally; one with a task branch " +
-        "requires all of it, takes its workbench in and deletes the workbench. Handoff fields: " +
-        describeHandoffFields() +
-        ". A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
+        "Complete a task assigned to the human. A task without a task branch can omit the completion report and tree context. A work task with a task branch " +
+        "requires completion_report and tree_context.verification, takes its workbench in and deletes the workbench. " +
+        "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: board Auditor) and review_tier requests its tier. " +
         `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`,
       inputSchema: humanCompletionInputSchema.extend({ task_id: z.string() }),

@@ -214,10 +214,9 @@ export type EventPayload =
   // ADR 0374 決定2: 人間が自分の work を書き始めた(`start_work`)—— 作業台を開いた後に残す。「着手済み」はこれから導く
   | { kind: "task_work_started" }
   | { kind: "task_moved"; after: string | null }
-  // result carries the one-line outcome against the completion criteria so the
-  // log view never joins back to the task row; the handoff doc stays reachable
-  // through task_id
-  | { kind: "task_completed"; handoff_present: boolean; result: string | null }
+  // ADR 0453 決定1: 完了報告は判断ログが直接読み、木の文脈は task を読むときだけ取る。
+  // result と handoff_present は旧い読み手が使う。
+  | { kind: "task_completed"; handoff_present: boolean; result: string | null; completion_report: string | null; tree_context_present: boolean }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }

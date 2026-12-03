@@ -8,7 +8,6 @@ import {
   api,
   bootTidepool,
   commitWork,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -20,6 +19,7 @@ import {
   registerWork,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -33,7 +33,7 @@ async function complete(board: Tidepool, taskId: string): Promise<void> {
   const client = await mcpClient(board.mcpBaseUrl, taskId);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: WORK_COMPLETION,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();

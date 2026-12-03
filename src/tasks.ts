@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -137,6 +138,8 @@ export interface Task {
   premise_breach_decision: number | null;
   sort_key: number;
   handoff_doc: string | null;
+  completion_report: string | null;
+  tree_context: TreeContextField[] | null;
   /** The PR opened for this task's completed work (issue #11), or null if
    *  none opened yet (no workspace/github configured, or the task carries no
    *  handoff-worthy change). Set once by recordPrOpened, never by the MCP
@@ -355,8 +358,9 @@ export type PendingChildSpec = (
  *  boundary. */
 export type TaskRow = Omit<
   Task,
-  "question_items" | "question_answer" | "question_pending_child" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "question_issue_version" | "title" | "purpose" | "completion_criteria" | "review_by"
+  "question_items" | "question_answer" | "question_pending_child" | "question_proposal" | "question_pr_merge_missing_branches" | "question_instruction_stop" | "question_issue_version" | "title" | "purpose" | "completion_criteria" | "review_by" | "tree_context"
 > & {
+  tree_context: string | null;
   question_instruction_stop: string | null;
   question_issue_version: string | null;
   tier_id: number | null;
@@ -415,6 +419,7 @@ export function taskTierNamesSql(t: string): string {
 export function rowToTask({ tier_id: _tierId, review_tier_id: _reviewTierId, ...row }: TaskRow): Task {
   return {
     ...fillContentPlaceholder(row),
+    tree_context: parseJson<TreeContextField[]>(row.tree_context),
     review_by: parseJson<string[]>(row.review_by),
     question_items: parseJson<QuestionItem[]>(row.question_items),
     question_answer: parseJson<string[]>(row.question_answer),
@@ -1602,6 +1607,8 @@ export function registerTask(
     premise_breach_decision: null,
     sort_key: maxKey + 1,
     handoff_doc: null,
+    completion_report: null,
+    tree_context: null,
     pr_number: null,
     question_items: input.question ?? null,
     question_answer: null,
@@ -1723,32 +1730,19 @@ const HANDOFF_HEADINGS: Record<HandoffField, string> = {
   known_issues: "Known issues not worth a task",
 };
 
-function renderHandoffMarkdown(handoff: Partial<HandoffDoc>): string {
-  return HANDOFF_FIELDS.filter((f) => handoff[f] !== undefined && !whyBlank(handoff[f]))
-    .map((f) => `## ${HANDOFF_HEADINGS[f]}\n\n${handoff[f]}`)
-    .join("\n\n");
+/** ADR 0453 決定4: 互換の見出しと本文を、保存した記録から描画と翻訳に同じ形で渡す。 */
+export function completionHandoffSections({ completion_report, tree_context }: CompletionRecords): Array<{ heading: string; body: string }> {
+  const sections = completion_report ? [{ heading: HANDOFF_HEADINGS.outcome, body: completion_report }] : [];
+  for (const { name, title, text } of tree_context ?? []) {
+    const heading = name === "dead_ends" || name === "known_issues" ? HANDOFF_HEADINGS[name] : title;
+    sections.push({ heading, body: text });
+  }
+  return sections;
 }
 
 const HANDOFF_HEADING_SET: ReadonlySet<string> = new Set(Object.values(HANDOFF_HEADINGS));
 
-/** `field (heading), field (heading), …` for the six handoff fields — the source
- *  for both complete_task tool descriptions, so they can't drift from
- *  HANDOFF_FIELDS / HANDOFF_HEADINGS (issue #1084). */
-export function describeHandoffFields(): string {
-  return HANDOFF_FIELDS.map((f) => `${f} (${HANDOFF_HEADINGS[f]})`).join(", ");
-}
-
-/** The structural inverse of renderHandoffMarkdown (issue #47): only the
- *  rendered blob is stored on a task row (the per-field HandoffDoc is never
- *  persisted separately), so display-time translation of a handoff doc must
- *  recover its `## heading` / body sections mechanically rather than ask the
- *  model to preserve them — the headings are board scaffolding (ADR 0015's
- *  precision addendum), never sent to a translation call. Only a line whose
- *  text matches one of HANDOFF_HEADINGS' own fixed strings counts as a
- *  boundary — a bare `/^## /` would misfire on free-form agent prose (a
- *  markdown subheading in resume_context, a `## ` shell comment inside a
- *  fenced code block), splitting the body and sending a body line to the
- *  translator as if it were scaffolding. */
+/** Legacy translation separates board-written headings from task text (ADR 0015). */
 export function splitHandoffMarkdown(doc: string): Array<{ heading: string; body: string }> {
   const sections: Array<{ heading: string; body: string[] }> = [];
   for (const line of doc.split("\n")) {
@@ -1813,17 +1807,20 @@ export function pickupTask(db: Db, task: Task, actorId: string, now: Date, fill:
   })();
 }
 
-/** ADR 0278 決定6 / ADR 0374 決定10: agent の work とタスクブランチを持つ人間担当の work は handoff の全欄が要る。
- *  他の agent の task は outcome が要り、他の人間担当の task は handoff が任意。渡された欄は markdown で保存する。 */
+/** ADR 0453 決定2: worker とタスクブランチを持つ人間の work は完了報告を書き、work は木の文脈も書く。 */
 export function completeTask(
   db: Db,
   task: Task,
-  handoff: Partial<HandoffDoc> | undefined,
+  input: CompletionInput | undefined,
   actorId: string,
   now: Date,
   origin: EventOrigin,
-  humanReview?: CompletionReviewRequest,
 ): Task {
+  return finishTask(db, task, assertCompletable(db, task, input), actorId, now, origin);
+}
+
+/** ADR 0374 決定10 / ADR 0453 決定2: 人間の完了は ref を書く前に、門が止める worker は承認を問う前に、書く記録を確定する。 */
+export function assertCompletable(db: Db, task: Task, input: CompletionInput = {}): CompletionRecords {
   // ADR 0253 決定5: Interview の root は扉を問わず採点完了でだけ終わる —— 子0のまま完了する経路もここで閉じる
   if (interviewTargets(db, task.id) !== null) {
     throw new DomainError(
@@ -1837,41 +1834,39 @@ export function completeTask(
     throw new DomainError(`a ${task.meta_review_subject} meta-review does not complete with complete_task: complete it with ${META_REVIEW_COMPLETION[task.meta_review_subject]}`);
   }
   if (isRca(db, task.id)) throw new DomainError("an RCA does not complete with complete_task: complete it with complete_rca");
-  // ADR 0278 決定6: agent の完了は判断を運ぶ —— work の全欄の要求は finishTask が持つ
-  if (task.type !== "work" && task.assignee !== HUMAN_ACTOR_ID && whyBlank(handoff?.outcome ?? "")) {
-    throw new DomainError(`a ${task.type} task cannot complete without a handoff outcome`);
+  assertCompletionState(db, task);
+  const human = task.assignee === HUMAN_ACTOR_ID;
+  const work = task.type === "work";
+  if (!human && !work && input.tree_context !== undefined) throw new DomainError("only a work task takes tree_context in complete_task");
+  const requiresTreeContext = work && (!human || hasTaskBranch(db, task.id));
+  const { completion_report } = completionReportRecords(input.completion_report);
+  const missing: string[] = [];
+  const fields: TreeContextField[] = [];
+  if ((!human || requiresTreeContext) && !completion_report) missing.push("completion_report");
+  for (const { name, title, required } of TREE_CONTEXT_FIELDS) {
+    const text = input.tree_context?.[name] ?? "";
+    if (!whyBlank(text)) fields.push({ name, title, text: normalizeText(text) });
+    else if (requiresTreeContext && required) missing.push(name);
   }
-  return finishTask(db, task, handoff, actorId, now, origin, humanReview);
+  if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
+  return { completion_report, tree_context: fields.length > 0 ? fields : null };
 }
 
-/** 完了が書く前に掛ける拒否 —— 決着済み、handoff の欠け、未完了の子。返すのは書く handoff。タスクブランチを持つ人間担当の work の完了の扉は
- *  ref を書く前にも同じものを掛ける(spec #3273: 拒んだ完了は何も書かない)。
- *  ADR 0374 決定1・10: 全欄の要求は「担当が人間か」でなく「タスクブランチを持つか」で分ける —— タスクブランチを持たない人間担当の work は免除。 */
-export function assertCompletable(db: Db, task: Task, handoff: Partial<HandoffDoc> | undefined): Partial<HandoffDoc> | undefined {
+function assertCompletionState(db: Db, task: Task): void {
   assertUnsettled(task, "completed");
-  if (task.type === "work" && (task.assignee !== HUMAN_ACTOR_ID || hasTaskBranch(db, task.id))) {
-    const missing = HANDOFF_FIELDS.filter((f) => handoff?.[f] === undefined || whyBlank(handoff[f]));
-    if (missing.length > 0) {
-      throw new DomainError(
-        `a work task cannot complete without a full handoff doc; missing: ${missing.join(", ")}`,
-      );
-    }
-    handoff = Object.fromEntries(HANDOFF_FIELDS.map((field) => [field, normalizeText(handoff![field]!)]));
-  }
   // completion criteria cover the decomposition tree: a parent completes only
   // after every child it waits for settles (復帰型 — the resumed session
   // integrates, then completes)
   if (hasUnfinishedChildren(db, task.id)) {
     throw new DomainError("a task with unfinished children cannot complete");
   }
-  return handoff;
 }
 
 /** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・統合レビュー・memory meta-review)が通る。 */
 export function finishTask(
   db: Db,
   task: Task,
-  handoff: Partial<HandoffDoc> | undefined,
+  records: CompletionRecords,
   actorId: string,
   now: Date,
   origin: EventOrigin,
@@ -1879,10 +1874,12 @@ export function finishTask(
 ): Task {
   db.transaction(() => {
     task = getTask(db, task.id)!;
-    handoff = assertCompletable(db, task, handoff);
-    const rendered = handoff ? renderHandoffMarkdown(handoff) : "";
-    const handoffDoc = rendered === "" ? null : rendered;
-    db.prepare("UPDATE tasks SET status = 'done', handoff_doc = ? WHERE id = ?").run(
+    assertCompletionState(db, task);
+    const { completion_report, tree_context } = records;
+    const handoffDoc = completionHandoffSections(records).map(({ heading, body }) => `## ${heading}\n\n${body}`).join("\n\n") || null;
+    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ?, handoff_doc = ? WHERE id = ?").run(
+      completion_report,
+      tree_context === null ? null : JSON.stringify(tree_context),
       handoffDoc,
       task.id,
     );
@@ -1893,7 +1890,9 @@ export function finishTask(
       payload: {
         kind: "task_completed",
         handoff_present: handoffDoc !== null,
-        result: handoff?.outcome?.trim() || null,
+        result: completion_report,
+        completion_report,
+        tree_context_present: tree_context !== null,
       },
       at: now,
     });
@@ -3255,7 +3254,7 @@ export function completeIntegrationReview(
       payload: { kind: "decision_logged", line, judgment: { kind: "integration_review", deliverable, value, findings, repairs } },
       at: now,
     });
-    return finishTask(db, review, { outcome: findings }, actorId, now, origin);
+    return finishTask(db, review, completionReportRecords(findings), actorId, now, origin);
   })();
 }
 
@@ -3367,7 +3366,7 @@ export function completeAudit(
   findings = normalizeText(findings);
   return db.transaction(() => {
     appendEvent(db, { taskId: audit.id, actorId, origin, payload: { kind: "interview_audited", verdict, findings }, at: now });
-    const done = finishTask(db, audit, { outcome: findings }, actorId, now, origin);
+    const done = finishTask(db, audit, completionReportRecords(findings), actorId, now, origin);
     if (verdict === "accepted") {
       const posed = posedProbe(db, posedId);
       const { probe } = posed;
@@ -3408,19 +3407,19 @@ export function latestPosedProbe(db: Db, rootId: string): { probe: InterviewProb
 }
 
 /** 採点完了(ADR 0253 決定4 / ADR 0199 / ADR 0181 決定4): 出題済みの Interview の root が、決着した受験者のうち done の受験者
- *  全部をちょうど1回ずつ採点し、findings の handoff(outcome 必須)と一度に渡す。1つの transaction で各子に採点の注釈を書き、
+ *  全部をちょうど1回ずつ採点し、必須の完了報告と一度に渡す。1つの transaction で各子に採点の注釈を書き、
  *  今の完了の処理で root を done にする。どの拒否でも何も書かない。 */
 export function completeInterview(
   db: Db,
   root: Task,
-  { scores, handoff }: { scores: Array<{ child_id: string; verdict: InterviewVerdict }>; handoff: Partial<HandoffDoc> | undefined },
+  { scores, completion_report }: { scores: Array<{ child_id: string; verdict: InterviewVerdict }>; completion_report?: string },
   actorId: string,
   now: Date,
   origin: EventOrigin,
 ): Task {
   if (interviewTargets(db, root.id) === null) throw new DomainError("only an Interview root completes with complete_interview");
   if (!probeAccepted(db, root.id)) throw new DomainError("this Interview has no answers to score yet: pose its probe with pose_probe first");
-  if (handoff?.outcome === undefined || whyBlank(handoff.outcome)) throw new DomainError("complete_interview requires the findings in handoff.outcome");
+  if (whyBlank(completion_report ?? "")) throw new DomainError("complete_interview requires the findings in completion_report");
   const examinees = new Map(listExaminees(db, root.id).map((examinee) => [examinee.id, examinee] as const));
   const scored = new Set<string>();
   for (const { child_id } of scores) {
@@ -3437,7 +3436,7 @@ export function completeInterview(
     for (const { child_id, verdict } of scores) {
       appendEvent(db, { taskId: child_id, actorId, origin, payload: { kind: "interview_scored", verdict }, at: now });
     }
-    return finishTask(db, root, handoff, actorId, now, origin);
+    return finishTask(db, root, completionReportRecords(completion_report), actorId, now, origin);
   })();
 }
 
@@ -3963,7 +3962,7 @@ export function decomposeTask(
 function assertDecomposable(db: Db, parent: Task): void {
   // ADR 0245 決定1: 受験者は分けない(人間の扉も redecompose もここを通る)
   if (parent.interview_target_id !== null) {
-    throw new DomainError("this task is not split: complete it as one task and state in its handoff what remains");
+    throw new DomainError("this task is not split: complete it as one task and state in its completion report what remains");
   }
   // ADR 0253 決定1・5: Interview の root は分けない —— 出題で進む
   if (interviewTargets(db, parent.id) !== null) {
@@ -4796,7 +4795,7 @@ export function hasUnfinishedChildren(db: Db, taskId: string): boolean {
  *  children, `held` from an ancestor's unanswered question. Presentation
  *  only — the stored status stays one of the four persisted values. `blocked`
  *  takes precedence when both apply: it names the more local reason. */
-export type BoardTask = Omit<Task, "status" | "question_proposal" | typeof storedRow> & {
+export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof CompletionRecords | typeof storedRow> & {
   /** 提案の段はいまの名前(issue #1436)。 */
   question_proposal: QuestionProposal<Tier> | null;
   /** Every integration review generated at completion is done (ADR 0111). */
@@ -4983,7 +4982,10 @@ function boardRows(
 }
 
 /** 提案の段は id で持つので、外へ見せる前にいまの名前へ引く(issue #1436)。 */
-function toBoardTask(db: Db, { tier_id: _tierId, review_tier_id: _reviewTierId, interview_waiting, ...row }: BoardRow) {
+function toBoardTask(db: Db, {
+  tier_id: _tierId, review_tier_id: _reviewTierId, interview_waiting,
+  completion_report: _completionReport, tree_context: _treeContext, ...row
+}: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);
   return {
     ...fillContentPlaceholder(row),

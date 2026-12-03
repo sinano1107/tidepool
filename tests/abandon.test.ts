@@ -5,12 +5,12 @@ import {
   api,
   bootTidepool,
   checkoutOf,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   makeWorkspace,
   mcpClient,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -127,7 +127,7 @@ it("abandon のカスケードは done の兄弟には触れない(記録は劣�
 
   await t.clock.advance(HOUR); // "finishes early" picked up (lowest sort_key)
   const completeClient = await mcpClient(t.mcpBaseUrl, finished.id);
-  await completeClient.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await completeClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await completeClient.close();
   expect((await api(t.baseUrl, "GET", `/api/tasks/${finished.id}`)).json.status).toBe("done");
 

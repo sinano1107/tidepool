@@ -22,7 +22,6 @@ import {
   examineeRootId,
   FIXTURE_SPAWNED_EVENT_ID,
   FIXTURE_TASK,
-  FULL_HANDOFF,
   failEventInsert,
   HOUR,
   HUMAN_WEBUI,
@@ -38,6 +37,7 @@ import {
   seedFixtureBoard,
   settleReview,
   type Tidepool,
+  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 
@@ -228,14 +228,8 @@ async function completeVia(t: Tidepool, taskId: string) {
   await client.callTool({
     name: "complete_task",
     arguments: {
-      handoff: {
-        outcome: "criteria met",
-        deliverables: "the code",
-        decision_refs: "none",
-        dead_ends: "none",
-        resume_context: "none",
-        known_issues: "none",
-      },
+      completion_report: "criteria met",
+      tree_context: { verification: "checked the result", known_issues: "the code" },
     },
   });
   await client.close();
@@ -1000,7 +994,7 @@ it.each(["commit", "close-only", "timeout"] as const)("%s で閉じても人間�
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
   const work = registerTask(db, { type: "work", title: "ship the charts", purpose: "p", completion_criteria: "c", workspace: "sandbox" }, at, ...HUMAN_WEBUI);
-  const done = completeTask(db, work, FULL_HANDOFF, "deckhand", at, "worker");
+  const done = completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
   for (const review of listChildren(db, done.id)) settleReview(db, review, "auditor", at);
   registerPrPromotionFailureQuestion(db, done, "token expired", at);
   const question = getTask(db, openPrPromotionQuestionIds(db, done.id)[0]!)!;
@@ -1194,7 +1188,7 @@ it.each([
   if (status === "cancelled") cancelTaskDirectly(db, registered, null, at, {}, "webui");
   else if (status !== "Interview の root") {
     const running = pickupTask(db, registered, "deckhand", at)!;
-    if (status === "done") completeTask(db, running, FULL_HANDOFF, "deckhand", at, "worker");
+    if (status === "done") completeTask(db, running, WORK_COMPLETION, "deckhand", at, "worker");
   }
   if (root) cancelTaskDirectly(db, getTask(db, root.id)!, null, at, {}, "webui");
   if (status !== "Interview の root") expect(getTask(db, registered.id)!.status).toBe(status);
@@ -1253,7 +1247,7 @@ it.each([
     db.prepare("UPDATE tasks SET status = 'done' WHERE meta_review_subject = 'memory'").run();
     recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
     registerMetaReview(db, "memory", at);
-    review = listBoard(db).find((task) => task.meta_review_subject === "memory" && task.status === "todo")! as Task;
+    review = getTask(db, listBoard(db).find((task) => task.meta_review_subject === "memory" && task.status === "todo")!.id)!;
     const items = injectMemoryMaterial(db, review.id, "fugu", at);
     completeMemoryReview(db, review, { judgments: items }, "fugu", at, "worker");
     row = listEvents(db, review.id).find(({ payload }) => payload.kind === "decision_logged" && payload.judgment)!.id;
@@ -1262,7 +1256,7 @@ it.each([
     spawnedAs(db, review, "fugu", at);
     if (rowKind === "判断の行") row = logDecision(db, review, "fugu's call", "fugu", at, "worker");
     else {
-      finishTask(db, pickupTask(db, review, "fugu", at)!, { outcome: "done" }, "fugu", at, "worker");
+      finishTask(db, pickupTask(db, review, "fugu", at)!, { completion_report: "done", tree_context: null }, "fugu", at, "worker");
       row = listEvents(db, review.id).find((event) => event.kind === "task_completed")!.id;
     }
   }
@@ -1319,7 +1313,7 @@ it.each([
   let row: number;
   if (rowKind === "自由文の行") row = logDecision(db, objected, "auditor's call", "auditor", at, "worker");
   else if (rowKind === "完了の行") {
-    finishTask(db, pickupTask(db, objected, "auditor", at)!, { outcome: "done" }, "auditor", at, "worker");
+    finishTask(db, pickupTask(db, objected, "auditor", at)!, { completion_report: "done", tree_context: null }, "auditor", at, "worker");
     row = listEvents(db, objected.id).find((event) => event.kind === "task_completed")!.id;
   } else {
     completeRca(db, objected, rcaFindings(db, objected.id), "auditor", at, "worker");

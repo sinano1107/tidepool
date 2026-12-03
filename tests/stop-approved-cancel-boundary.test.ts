@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { pickupTask, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, callAsTask, FULL_HANDOFF, HUMAN_WEBUI, humanDecomposeTaskViaWebui, managementMcpClient, registerWork, sessionId, type Tidepool } from "./harness.js";
+import { api, bootTidepool, callAsTask, HUMAN_WEBUI, humanDecomposeTaskViaWebui, managementMcpClient, registerWork, sessionId, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -24,7 +24,7 @@ it("an HTTP-approved cancel closes the worker door immediately and picks up the 
   const response = await api(t.baseUrl, "POST", `/api/tasks/${task.id}/cancel`, { stop_approval: task.id, reason: "work no longer needed" });
   expect(response.status).toBe(200);
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, humanStop: { reason: "work no longer needed" } });
-  const late = await callAsTask(t, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const late = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
   expect(late.isError).toBe(true);
   expect(JSON.stringify(late)).toMatch(/session.*over/i);
   await t.clock.advance(MIN);

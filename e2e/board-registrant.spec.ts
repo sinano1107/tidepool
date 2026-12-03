@@ -28,7 +28,7 @@ test("human 名義の decision log エントリが🧍と\"you\"で描かれる�
   const t = await boot();
   const work = await registerWork(t, "issue-261 の human ログを作る", undefined, "human");
   await api(t.baseUrl, "POST", `/api/tasks/${work.id}/complete`, {
-    handoff: { outcome: "issue-261-human-log-outcome" },
+    completion_report: "issue-261-human-log-outcome",
   });
   const agentWork = await registerWork(t, "human ログを既読 fold に残す");
   await t.clock.advance(HOUR);

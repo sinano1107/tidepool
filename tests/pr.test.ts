@@ -23,13 +23,17 @@ afterEach(async () => {
   await t?.stop();
 });
 
-const fullHandoff = {
-  outcome: "done as specified",
-  deliverables: "notes.txt on the task branch",
-  decision_refs: "none",
-  dead_ends: "none",
-  resume_context: "none needed",
-  known_issues: "none",
+const completion = {
+  completion_report: "done as specified",
+  tree_context: {
+    verification: "checked the report contents",
+    dead_ends: "discarded the template with stale instructions",
+    assumptions: "readers use the repository checkout",
+    constraints: "the file must remain plain text",
+    implicit_decisions: "use the existing section order",
+    known_issues: "notes.txt on the task branch",
+    non_goals: "revising unrelated notes",
+  },
 };
 
 it("work タスクの complete_task 成立後、タスクブランチから PR が作成される", async () => {
@@ -42,7 +46,7 @@ it("work タスクの complete_task 成立後、タスクブランチから PR �
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: completion,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
@@ -58,7 +62,7 @@ it("work タスクの complete_task 成立後、タスクブランチから PR �
   });
 });
 
-it("PR 本文がハンドオフドキュメントの6項目を反映している", async () => {
+it("PR 本文が互換 rendering から完了報告と木の文脈を受け取る", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "write the report");
@@ -66,24 +70,24 @@ it("PR 本文がハンドオフドキュメントの6項目を反映している
   commitWork(checkoutOf(t.db, task.id), "report.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: completion });
   await client.close();
 
   await completeIntegrationReviews(t, task.id);
 
   const body = t.github.requests[0]?.body ?? "";
-  expect(body).toContain("Outcome vs completion criteria");
-  expect(body).toContain(fullHandoff.outcome);
-  expect(body).toContain("Deliverable locations");
-  expect(body).toContain(fullHandoff.deliverables);
-  expect(body).toContain("Key decision-log references");
-  expect(body).toContain(fullHandoff.decision_refs);
-  expect(body).toContain("Dead ends tried");
-  expect(body).toContain(fullHandoff.dead_ends);
-  expect(body).toContain("Context needed to resume");
-  expect(body).toContain(fullHandoff.resume_context);
-  expect(body).toContain("Known issues not worth a task");
-  expect(body).toContain(fullHandoff.known_issues);
+  for (const [heading, text] of [
+    ["Outcome vs completion criteria", "done as specified"],
+    ["Verification", "checked the report contents"],
+    ["Dead ends tried", "discarded the template with stale instructions"],
+    ["Assumptions", "readers use the repository checkout"],
+    ["Constraints", "the file must remain plain text"],
+    ["Implicit decisions", "use the existing section order"],
+    ["Known issues not worth a task", "notes.txt on the task branch"],
+    ["Non-goals", "revising unrelated notes"],
+  ]) {
+    expect(body).toContain(`## ${heading}\n\n${text}`);
+  }
 });
 
 it("PR 作成が失敗しても complete_task 自体は成立し、ツリーはクリーンなまま", async () => {
@@ -97,7 +101,7 @@ it("PR 作成が失敗しても complete_task 自体は成立し、ツリーは�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: completion,
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
@@ -122,7 +126,7 @@ it("review タスクの complete_task では PR が作られない", async () =>
   await t.clock.advance(HOUR);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  const res: any = await client.callTool({ name: "complete_task", arguments: { handoff: { outcome: "no findings" } } });
+  const res: any = await client.callTool({ name: "complete_task", arguments: { completion_report: "no findings" } });
   expect(res.isError ?? false).toBe(false);
   await client.close();
 
@@ -142,7 +146,7 @@ it("解放が名前の場所の側で失敗して workspace が quarantine さ�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: fullHandoff },
+    arguments: completion,
   });
   expect(res.isError ?? false).toBe(false); // 完了自体は成立している
 

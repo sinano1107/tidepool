@@ -9,7 +9,7 @@ import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, r
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { DECLARING_BOARD, declared } from "./declared.js";
-import { FULL_HANDOFF, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp } from "./harness.js";
+import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** RCA は complete_rca で終わり、propose_from_material の起草は RCA の task に記録を残す(ADR 0278 決定1〜5 の RCA・ADR 0280、issue #2285)。 */
 
@@ -57,7 +57,7 @@ it.each([
   const { db, self } = objected(["capability"]);
   const before = listEvents(db, self.id).length;
 
-  expect(() => completeTask(db, self, FULL_HANDOFF, actorId, at, origin)).toThrow("complete_rca");
+  expect(() => completeTask(db, self, WORK_COMPLETION, actorId, at, origin)).toThrow("complete_rca");
   expect(listEvents(db, self.id)).toHaveLength(before);
   expect(getTask(db, self.id)!.status).toBe("todo");
 });
@@ -121,6 +121,7 @@ it("所見ごとに型つきの decision_logged が1行: 行為のある所見�
     db,
     auditor,
     {
+      completion_report: "Grouped the objections by root cause.",
       findings: [
         { material: [a, b], root_cause: ` ${CAUSE} `, no_act: true },
         { material: [c], root_cause: "the comment asks for nothing", no_act: true },
@@ -131,7 +132,7 @@ it("所見ごとに型つきの decision_logged が1行: 行為のある所見�
     "worker",
   );
 
-  expect(done.status).toBe("done");
+  expect(done).toMatchObject({ status: "done", completion_report: "Grouped the objections by root cause.", tree_context: null });
   expect(judgmentRows(db, auditor.id)).toEqual([
     {
       kind: "decision_logged",
@@ -161,7 +162,8 @@ it("同じ異議群の self と auditor の RCA(同じ agent 名)で self だけ
   const candidate = behavior(db, self, entry);
 
   expect(() => completeRca(db, auditor, { findings: [{ material: [entry], root_cause: CAUSE }] }, "auditor", at, "worker")).toThrow("without an act or no_act");
-  completeRca(db, auditor, { findings: [{ material: [entry], root_cause: CAUSE, no_act: true }] }, "auditor", at, "worker");
+  const done = completeRca(db, auditor, { findings: [{ material: [entry], root_cause: CAUSE, no_act: true }] }, "auditor", at, "worker");
+  expect(done).toMatchObject({ status: "done", completion_report: null, tree_context: null });
   completeRca(db, self, { findings: [{ material: [entry], root_cause: CAUSE }] }, "auditor", at, "worker");
 
   expect(judgmentRows(db, auditor.id).map((row) => row.line)).toEqual([`no_act: entries ${entry} — ${CAUSE}`]);
@@ -187,7 +189,7 @@ it("所見が2つで決着した子が2つなら、両方の行に子の id と 
     { reason: "fix it", children: ["fix", "drop"].map((title) => ({ title, purpose: "p", completion_criteria: "c" })) },
     at,
   );
-  completeTask(db, fixed!, FULL_HANDOFF, "auditor", at, "worker");
+  completeTask(db, fixed!, WORK_COMPLETION, "auditor", at, "worker");
   cancelTaskDirectly(db, dropped!, null, at, {}, "webui");
 
   completeRca(db, getTask(db, auditor.id)!, { findings: entries.map((entry) => ({ material: [entry], root_cause: CAUSE, no_act: true as const })) }, "auditor", at, "worker");

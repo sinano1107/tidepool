@@ -20,7 +20,7 @@ import { pickupExclusions } from "../src/scheduler.js";
 import { cancelTaskDirectly, completeTask, getTask, interviewRoomPath, listBoard, listQueue, nextSlotTask, registerTask } from "../src/tasks.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, openTestInterviewCheckout, openTestInterviewRoom, poseAccepted, shimGit } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, openTestInterviewCheckout, openTestInterviewRoom, poseAccepted, shimGit, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** Quarantine の種類の表(ADR 0137 決定1・2)。行を総なめにするので、1行足せば
@@ -342,7 +342,7 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     expect(purpose).toContain("resolves in the interview room");
     expect(purpose).not.toContain(GONE_ROOM_EMPTY_EXIT);
 
-    completeTask(db, examinee!, FULL_HANDOFF, "tako", NOW, "worker");
+    completeTask(db, examinee!, WORK_COMPLETION, "tako", NOW, "worker");
     const settled = QUARANTINES.find((row) => row.kind === "workspace")!.prose(root.id, "the place broke", undefined, db).purpose;
     expect(settled).not.toContain(examinee!.id);
     expect(settled).toContain(`the posed head ${head} resolves in the interview room`);

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
 import { completeTask, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, type Tidepool } from "./harness.js";
+import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, type Tidepool, WORK_COMPLETION } from "./harness.js";
 import { recordPrOpenedOutsideConvergence } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -20,8 +20,8 @@ it("GET /api/tasks/:id は、人間が着地を終えた根の下の todo の子
   const waiting = registerTask(t.db, { type: "work", title: "repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, now, ...HUMAN_WEBUI);
   const human = registerTask(t.db, { type: "work", title: "by hand", purpose: "p", completion_criteria: "c", parent_id: root.id, assignee: HUMAN_ACTOR_ID }, now, ...HUMAN_WEBUI);
   const finished = registerTask(t.db, { type: "work", title: "done repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, now, ...HUMAN_WEBUI);
-  completeTask(t.db, finished, FULL_HANDOFF, "deckhand", now, "worker");
-  const done = completeTask(t.db, root, FULL_HANDOFF, "deckhand", now, "worker");
+  completeTask(t.db, finished, WORK_COMPLETION, "deckhand", now, "worker");
+  const done = completeTask(t.db, root, WORK_COMPLETION, "deckhand", now, "worker");
   recordPrOpenedOutsideConvergence(t.db, done, 1, now);
   appendEvent(t.db, { taskId: root.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "landing_ended_pr_left", question_ids: [] }, at: now });
 

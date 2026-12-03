@@ -193,7 +193,7 @@ it("handoff doc を翻訳する(type: handoff, 見出しは英語のまま)", as
     assignee: "human",
   });
   await api(t.baseUrl, "POST", `/api/tasks/${registered.json.id}/complete`, {
-    handoff: { outcome: "sensor reports moisture every 5 minutes" },
+    completion_report: "sensor reports moisture every 5 minutes",
   });
 
   const res = await api(t.baseUrl, "POST", "/api/translate", {

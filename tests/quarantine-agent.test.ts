@@ -9,7 +9,7 @@ import { type Db, openDb } from "../src/db.js";
 import { quarantineAgent } from "../src/quarantine.js";
 import { InvalidAgentDefinitionError, UnknownAgentError } from "../src/registry.js";
 import { cancelTaskDirectly, completeTask, editTask, listBoard, pickupTask, registerTask, type TaskType } from "../src/tasks.js";
-import { completedWork, FULL_HANDOFF, HUMAN_WEBUI, quarantineQuestion, queuedForAutoMerge } from "./harness.js";
+import { completedWork, HUMAN_WEBUI, quarantineQuestion, queuedForAutoMerge, REPORT_ONLY_COMPLETION } from "./harness.js";
 
 describe("quarantineAgent(ADR 0012 / issue #36: workspace 版の agent 名一般化)", () => {
   it("agent 名を needs-human にマークし、1択の Confirmation question を登録する", () => {
@@ -214,7 +214,7 @@ describe("verifyAgentRepaired", () => {
     const task = pickupTask(db, register(db, "review", "navigator"), "navigator", NOW)!;
     expect(() => verifyAgentRepaired(db, "navigator", "absent")).toThrow(/still has unsettled tasks/);
 
-    completeTask(db, task, FULL_HANDOFF, "navigator", NOW, "worker");
+    completeTask(db, task, REPORT_ONLY_COMPLETION, "navigator", NOW, "worker");
     expect(() => verifyAgentRepaired(db, "navigator", "absent")).not.toThrow();
   });
 

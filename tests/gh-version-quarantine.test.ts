@@ -7,7 +7,6 @@ import {
   bootTidepool,
   checkoutOf,
   completeIntegrationReviews,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -20,6 +19,7 @@ import {
   registerWork,
   servedQuarantineQuestion,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 /** 「gh の版」の Quarantine(ADR 0402 決定3): 止めるのは gh を撃つたびの版の門で、question は信号 —— 開いている間も各経路は
@@ -124,7 +124,7 @@ async function completeAutoMergeWork() {
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   return { workspace, task };
@@ -160,7 +160,7 @@ it("版が不一致の間に完了した根の着地は、昇格失敗の questi
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   t.github.scriptGhVersion(OLD_GH);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -182,7 +182,7 @@ it("版が不一致の間、merge の回答は版の不一致を名指して拒�
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const [mergeQuestion] = await otherQuestions();
@@ -213,7 +213,7 @@ it("PR の作成の直後に版がずれても、PR head を比べられなか�
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
 
@@ -238,7 +238,7 @@ it("CI を読んだ後の merge で版がずれれば、merge の回答の拒否
   await t.clock.advance(HOUR);
   addTaskChange(checkoutOf(t.db, task.id), task.id);
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const [mergeQuestion] = await otherQuestions();

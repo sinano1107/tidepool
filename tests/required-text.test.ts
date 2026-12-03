@@ -193,12 +193,12 @@ it("decision logs normalize required lines and reject blank lines", () => {
   } finally { db.close(); }
 });
 
-it("required worker handoff sections are trimmed before they are stored", () => {
+it("required work completion records are trimmed before they are stored", () => {
   const db = openDb(":memory:");
   try {
     const task = registerTask(db, { type: "work", title: "task", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
-    const handoff = { outcome: " outcome\n", deliverables: " deliverables ", decision_refs: " decisions ", dead_ends: " dead ends ", resume_context: " resume context ", known_issues: " known issues " };
-    completeTask(db, task, handoff, "worker", new Date(0), "worker");
+    const records = { completion_report: " outcome\n", tree_context: { verification: " manual check ", known_issues: " known issues " } };
+    completeTask(db, task, records, "worker", new Date(0), "worker");
     expect(getTask(db, task.id)?.handoff_doc).toContain("## Outcome vs completion criteria\n\noutcome\n\n");
     expect(getTask(db, task.id)?.handoff_doc).toMatch(/known issues$/);
   } finally { db.close(); }

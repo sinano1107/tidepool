@@ -21,7 +21,6 @@ import {
   commit,
   commitWork,
   completeIntegrationReviewViaMcp,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -36,6 +35,7 @@ import {
   seedTaskBranch,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { breakRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -394,7 +394,7 @@ it("子孫が merge back した指示の file の版は②として止まる(ADR
   commitWork(checkoutOf(t.db, child.id), "GUIDE.md", "Read the guide first.\n");
   // 子の解放が撃つ pickup より先に宣言を変えるため、pickup を止めておく
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
-  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
   expect((await taskOf(child.id)).status).toBe("done");
   // 子の門の後で、workspace が GUIDE.md を指示の path と宣言する —— 子の門はそれを数えていない
   current = { ...ws, instruction_paths: ["GUIDE.md"] };
@@ -434,7 +434,7 @@ it("保守役の task の②を戻す先は誰にとっても信頼できる版 
   const child = t.worker.started.at(-1)!;
   commitWork(checkoutOf(t.db, child.id), "GUIDE.md", "The child's guide.\n");
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
-  await callAsTask(t, child.id, "complete_task", { handoff: fullHandoff });
+  await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
   // 子の門の後で GUIDE.md が指示の path になる —— 保守役の再実行は、保守役でない子が書いた版で止まる
   current = { ...ws, instruction_paths: ["GUIDE.md"] };
   await api(t.baseUrl, "POST", "/api/pause", { paused: false });
@@ -467,7 +467,7 @@ it("祖先のブランチの変更は③として止まり、兄弟は failure q
   expect((await answer(question.id, ["approve"])).status).toBe(200);
   await t.clock.advance(HOUR);
   expect(spawnsOf(first.id)).toBe(1);
-  await callAsTask(t, first.id, "complete_task", { handoff: fullHandoff });
+  await callAsTask(t, first.id, "complete_task", WORK_COMPLETION);
   await t.clock.advance(HOUR);
 
   expect(spawnsOf(second.id)).toBe(1);
@@ -492,7 +492,7 @@ it("③の rework は分解の判断ごと abandon して兄弟の question も�
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(maintainer.id);
   commitWork(checkoutOf(t.db, maintainer.id), "CLAUDE.md", "The maintainer's rules.\n");
-  await callAsTask(t, maintainer.id, "complete_task", { handoff: fullHandoff });
+  await callAsTask(t, maintainer.id, "complete_task", WORK_COMPLETION);
   expect((await taskOf(maintainer.id)).status).toBe("done");
   await t.clock.advance(HOUR);
   // 保守役の変更でも、保守役でない兄弟には人間が見るまで届かない
@@ -571,7 +571,7 @@ it("完了時レビューは保守役の版も直前の信頼できる版に置�
   commitWork(checkout, "style-guide.md", "The updated guide.\n");
   commitWork(checkout, "examples.md", "The updated examples.\n");
   const tip = git(checkout, "rev-parse", "HEAD");
-  await callAsTask(t, root.id, "complete_task", { handoff: fullHandoff });
+  await callAsTask(t, root.id, "complete_task", WORK_COMPLETION);
   expect((await taskOf(root.id)).status).toBe("done");
   const [review] = (await childrenOf(root.id)).filter((x: any) => x.type === "review");
   await runNow(t, review.id);
@@ -609,7 +609,7 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   mkdirSync(join(checkout, "CLAUDE.local.md"));
   commitWork(checkout, "CLAUDE.local.md/appendix.txt", "The table of contents.\n");
   const tip = git(checkout, "rev-parse", "HEAD");
-  expect((await callAsTask(t, parent.id, "complete_task", { handoff: fullHandoff })).isError).toBeFalsy();
+  expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   booted.proc.emitExit(0, null);
   await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
   const reviewId = (await childrenOf(parent.id)).find((child: any) => child.type === "review").id;
@@ -710,7 +710,7 @@ async function startedReviewWithReplacement(name: string) {
   const { ws, task: root, checkout } = await boardWithInstructions(name, { agentAdmin: KELP }, "kelp");
   commitWork(checkout, "CLAUDE.md", "Use the long guide.\n");
   const tip = git(checkout, "rev-parse", "HEAD");
-  expect((await callAsTask(t, root.id, "complete_task", { handoff: fullHandoff })).isError).toBeFalsy();
+  expect((await callAsTask(t, root.id, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   const [review] = await childrenOf(root.id);
   await runNow(t, review.id);
   return { ws, review, tip, reviewCheckout: checkoutOf(t.db, review.id) };
@@ -798,10 +798,10 @@ it.each(["ready", "moved tip", "restart"] as const)("approval settles a second s
     await api(t.baseUrl, "POST", "/api/pause", { paused: false });
     await t.clock.advance(HOUR);
   } else {
-    // ADR 0448 決定4: a held completion has an original handoff and a checked tip.
+    // ADR 0448 決定4: a held completion has original completion records and a checked tip.
     const task = getTask(t.db, second.id)!;
     const judged = judgeOwnInstructionChanges(t.db, ws, task, t.worker.id, judgedTip(ws, "main", writer), () => new Set());
-    raiseInstructionStop(t.db, task, ws, judged, "completion_gate", fullHandoff, t.clock.now());
+    raiseInstructionStop(t.db, task, ws, judged, "completion_gate", { completion_report: "done", tree_context: null }, t.clock.now());
   }
   const secondStop = await stopOf(second.id);
   expect(secondStop.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);

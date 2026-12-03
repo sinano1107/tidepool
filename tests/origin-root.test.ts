@@ -26,7 +26,6 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -38,6 +37,7 @@ import {
   runNow,
   seedTaskBranch,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -129,7 +129,7 @@ it("置いた根の完了は根自身に完了時レビューを付け、分解�
   const originTask = work("plan the feature");
   const root = pickupTask(db, place(originTask), "fake-worker", at)!;
 
-  completeTask(db, root, FULL_HANDOFF, "fake-worker", at, "worker");
+  completeTask(db, root, WORK_COMPLETION, "fake-worker", at, "worker");
 
   expect(listChildren(db, root.id).map((task) => task.type)).toEqual(["review"]);
   expect(listChildren(db, originTask.id)).toEqual([]);
@@ -202,7 +202,7 @@ it("置いた根は自分の workspace の保護ブランチから切られ、�
 
   addTaskChange(checkoutOf(t.db, root.id), root.id);
   const client = await mcpClient(t.mcpBaseUrl, root.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   await completeIntegrationReviews(t, root.id);
 

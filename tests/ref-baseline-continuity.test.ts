@@ -19,7 +19,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitOnRefByHand, commitWork, dropBoardBeforeFold, FULL_HANDOFF, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit } from "./harness.js";
+import { commitOnRefByHand, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 基準は切れない(ADR 0351 決定2): 行のある pickup は全撮りの代わりに比べ、release はタスクブランチの行を書いた値で畳み(ADR 0373 決定12)、2値行は ref が持つ側に畳む(#2953)。
@@ -48,7 +48,7 @@ async function restedAfterCompletion(ws: WorkspaceConfig) {
   const place = await prepareAtPickup(db, ws, done);
   commitWork(place.path, "done.txt", "done\n");
   recordTaskCheckoutTip(db, place, done.id);
-  completeTask(db, done, FULL_HANDOFF, "worker", NOW, "worker");
+  completeTask(db, done, WORK_COMPLETION, "worker", NOW, "worker");
   releaseWorkspace(db, place, done, NOW, false, undefined, undefined, true);
   expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   return { ws, db, done };

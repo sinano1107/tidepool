@@ -4,6 +4,7 @@ import { type Db, openDb } from "../src/db.js";
 import type { Issue } from "../src/github.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import {
+  completeTask,
   expandIssue,
   getTask,
   listChildren,
@@ -17,7 +18,7 @@ import {
   type Task,
 } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { decomposeTaskViaWorker, FULL_HANDOFF, HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
+import { decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
 
 /** issue の版の承認 question を待つ task の集合と、question の面(ADR 0451 決定6・#4087)を domain 層で述べる。 */
 const NOW = new Date("2026-12-03T00:00:00.000Z");
@@ -100,7 +101,7 @@ it("issue の版の承認 question の cancel は、issue つきの task の木�
   const owner = ownerWithQuestion();
   const [finished] = decomposeTaskViaWorker(db, owner, { reason: "split", children: [{ title: "finished half", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW);
   recordTaskBranchCreated(db, finished!.id);
-  db.prepare("UPDATE tasks SET status = 'done', handoff_doc = ? WHERE id = ?").run(JSON.stringify(FULL_HANDOFF), finished!.id);
+  completeTask(db, finished!, WORK_COMPLETION, "deckhand", NOW, "worker");
 
   raise(owner);
 

@@ -16,7 +16,7 @@ import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
 import { commitTriage, entryObjections, listLog, raiseObjection, startTriage } from "../src/triage.js";
 
 import { whyAssigneeCannotTake, whyReviewDesignationIsInert, whyReviewFlagIsInert } from "../src/webui-rules.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, FULL_HANDOFF, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // Interview(GLOSSARY.md「Interview」/ ADR 0199)の domain 層の振る舞い。盤面境界の写像は interview-boundary.test.ts。
 
@@ -163,10 +163,10 @@ it("root は対象を待つ —— 出題前は blocked でなく拾われ、出
   const statuses = () => Object.fromEntries(listBoard(db).filter((task) => task.type === "work" || task.type === "interview").map((task) => [task.id, task.status]));
   expect(statuses()).toEqual({ [root.id]: "blocked", [failing.id]: "blocked", [other.id]: "todo" });
   expect(nextSlotTask(db)?.id).toBe(other.id);
-  completeTask(db, other, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, other, WORK_COMPLETION, "tako", new Date(0), "worker");
   expect(nextSlotTask(db)).toBeUndefined();
   const scores = [{ child_id: other.id, verdict: "accepted" as const }];
-  expect(() => completeInterview(db, getTask(db, root.id)!, { scores, handoff: FINDINGS }, "auditor", new Date(1), "worker")).toThrow(/unfinished children/);
+  expect(() => completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker")).toThrow(/unfinished children/);
   answerQuestionViaWebui(db, question, ["abandon"], new Date(1));
   expect(nextSlotTask(db)?.id).toBe(root.id);
 });
@@ -186,7 +186,7 @@ it("受験者の前提の破綻の宣言は、本番の親の無い work と同�
 it("done の受験者は root が決着するまで盤面の一覧に残り、root の決着で一緒に退く —— 受験者の行は Interview の root を名指す(ADR 0267 決定6)", () => {
   const { db, root } = registerInterview(undefined, [opusHigh, haikuNull]);
   const [done, open] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task, Task];
-  completeTask(db, done, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, done, WORK_COMPLETION, "tako", new Date(0), "worker");
   // 決着した監査 review も root の木として残る
   const [audit] = listChildren(db, root.id);
   expect(listBoard(db).map(({ id, interview_root_id }) => ({ id, interview_root_id }))).toEqual([
@@ -195,10 +195,10 @@ it("done の受験者は root が決着するまで盤面の一覧に残り、ro
     { id: done.id, interview_root_id: root.id },
     { id: open.id, interview_root_id: root.id },
   ]);
-  completeTask(db, open, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, open, WORK_COMPLETION, "tako", new Date(0), "worker");
   expect(listBoard(db)).toHaveLength(4);
   const scores = [done, open].map(({ id }) => ({ child_id: id, verdict: "accepted" as const }));
-  completeInterview(db, getTask(db, root.id)!, { scores, handoff: FINDINGS }, "auditor", new Date(1), "worker");
+  completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker");
   expect(listBoard(db)).toEqual([]);
 });
 
@@ -332,7 +332,7 @@ it("受験者の failure question への abandon は、その受験者だけを 
 
 it("他の対象の答案が done なら、最後の受験者の failure question への abandon は root を cancel せず先頭へも動かさない —— 通常どおり起きる(ADR 0267 決定1 / ADR 0247 決定1)", () => {
   const { db, root, failed, sibling } = twoExaminees();
-  completeTask(db, sibling, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, sibling, WORK_COMPLETION, "tako", new Date(0), "worker");
   const before = getTask(db, root.id)!.sort_key;
   answerQuestionViaWebui(db, failureQuestion(db, failed.id, new Date(0)), ["abandon"], new Date(0));
   expect(presentTask(db, getTask(db, root.id)!).status).toBe("todo");
@@ -350,7 +350,7 @@ it("受験者の failure question の abandon の文は、分解判断の破棄�
 function examineesWithOpenQuestions(fields: { workspace?: string; review_tier?: string; assignee?: string } = {}) {
   const { db, root } = registerInterview(undefined, [opusHigh, haikuNull, sonnetHigh], fields);
   const [done, failing, escalating] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task, Task, Task];
-  completeTask(db, done, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, done, WORK_COMPLETION, "tako", new Date(0), "worker");
   const questions = [failureQuestion(db, failing.id, new Date(0)), escalateTask(db, escalating, ESCALATION, "tako", new Date(0), "worker")];
   return { db, root: getTask(db, root.id)!, done, unsettled: [failing, escalating], questions };
 }
@@ -398,14 +398,14 @@ it("受験者の完了は完了時レビューを立てない —— 規則の�
   expect(whyReviewFlagIsInert({ type: "work", parent_id: null, examinee: true })).toMatch(/Interview examinee/);
   const { db, root } = registerInterview();
   const [examinee] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task];
-  completeTask(db, examinee, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, examinee, WORK_COMPLETION, "tako", new Date(0), "worker");
   expect(listBoard(db).filter((task) => task.type === "review" && task.parent_id !== root.id)).toEqual([]);
 });
 
-/** 採点の段階の root: 出題して対象ごとの受験者を全部 done にした(答案は FULL_HANDOFF)。 */
+/** 採点の段階の root: 出題して対象ごとの受験者を全部 done にした(答案は WORK_COMPLETION)。 */
 function scoringRoot(fields: { assignee?: string } = {}) {
   const { db, root } = registerInterview(undefined, [opusHigh, haikuNull], fields);
-  const children = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD).map((child) => completeTask(db, child, FULL_HANDOFF, "tako", new Date(0), "worker"));
+  const children = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD).map((child) => completeTask(db, child, WORK_COMPLETION, "tako", new Date(0), "worker"));
   return { db, root: getTask(db, root.id)!, children };
 }
 const BROKEN = { reason: "the probe leaks the expected output", recommendation: "retry" as const };
@@ -419,7 +419,7 @@ it("probe の破綻の報告は root の agent 名義の question(continue / aba
   expect(getRegistrant(db, question.id)).toBe("auditor");
   expect(question.question_items).toEqual([expect.objectContaining({ options: ["continue", "abandon", "retry"], recommendation: "retry" })]);
   for (const text of [BROKEN.reason, POSE.probe, POSE.rubric, ...children.map(({ id }) => id)]) expect(question.purpose).toContain(text);
-  expect(question.purpose).not.toContain(FULL_HANDOFF.outcome);
+  expect(question.purpose).not.toContain(WORK_COMPLETION.completion_report);
   expect(presentTask(db, getTask(db, root.id)!).status).toBe("blocked");
   expect(nextSlotTask(db)).toBeUndefined();
 });
@@ -444,7 +444,7 @@ it("報告の question への continue で root が起きて採点完了でき�
   expect(nextSlotTask(db)?.id).toBe(root.id);
   expect(() => report(db, root)).toThrow(DomainError);
   const scores = children.map(({ id }) => ({ child_id: id, verdict: "rejected" as const }));
-  expect(completeInterview(db, getTask(db, root.id)!, { scores, handoff: FINDINGS }, "auditor", new Date(2), "worker").status).toBe("done");
+  expect(completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(2), "worker").status).toBe("done");
 });
 
 it("報告の question への abandon で root はその question を出自に cancelled になり、起きない —— done の答案はそのまま残る(ADR 0251 決定2 / ADR 0248 決定2)", () => {
@@ -568,7 +568,7 @@ it("出題前の root・Interview でない task・受験者・決着済みの r
   // 採点完了で done になった root も決着済み
   const graded = scoringRoot();
   const scores = graded.children.map(({ id }) => ({ child_id: id, verdict: "accepted" as const }));
-  completeInterview(graded.db, graded.root, { scores, handoff: FINDINGS }, "auditor", new Date(1), "worker");
+  completeInterview(graded.db, graded.root, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker");
   expect(() => retryRoot(graded.db, graded.root)).toThrow(DomainError);
   expect(otherRoots(graded.db, graded.root)).toBe(0);
 });
@@ -734,9 +734,9 @@ it("受験者は着地しない —— 完了しても着地の根にも「着�
   const db = openDb(":memory:");
   const root = registerTask(db, { ...ROOT, workspace: "reef", interview_targets: [opusHigh] }, new Date(0), ...HUMAN_WEBUI);
   const plain = registerTask(db, { type: "work", ...CHILD, workspace: "reef" }, new Date(0), ...HUMAN_WEBUI);
-  completeTask(db, plain, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, plain, WORK_COMPLETION, "tako", new Date(0), "worker");
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
-  completeTask(db, child!, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, child!, WORK_COMPLETION, "tako", new Date(0), "worker");
   expect(taskIdsAwaitingLandingInWorkspace(db, undefined, "reef")).toHaveLength(1);
   expect(taskIdsAwaitingLanding(db, undefined, "tako", "tako")).toHaveLength(1);
 });
@@ -759,40 +759,40 @@ function ranChildren(db: Db, root: Task) {
     const { model, effort } = targets[i]!;
     const spawned = { ...WORKER_SPAWNED, advisor: null, model, effort, tier_id: tierIdOf(db, root.tier!) };
     appendEvent(db, { taskId: child.id, actorId: "tako", origin: "board", at: new Date(0), payload: spawned });
-    return completeTask(db, child, FULL_HANDOFF, "tako", new Date(0), "worker");
+    return completeTask(db, child, WORK_COMPLETION, "tako", new Date(0), "worker");
   });
 }
 
-const FINDINGS = { outcome: "the parser probe separates the targets" };
+const FINDINGS = "the parser probe separates the targets";
 
 it("採点完了は done の子全部をちょうど1回ずつ採点すると、各子の採点と root の完了を一度に入れる(ADR 0253 決定4)", () => {
   const { db, root } = registerInterview(undefined, [opusHigh, haikuNull]);
   const [accepted, rejected] = ranChildren(db, root) as [Task, Task];
   const scores = [{ child_id: rejected.id, verdict: "rejected" as const }, { child_id: accepted.id, verdict: "accepted" as const }];
-  expect(completeInterview(db, getTask(db, root.id)!, { scores, handoff: FINDINGS }, "auditor", new Date(1), "worker").status).toBe("done");
+  expect(completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker").status).toBe("done");
   const scoreOf = (task: Task) => listEvents(db, task.id).flatMap(({ payload }) => (payload.kind === "interview_scored" ? [payload.verdict] : []));
   expect([scoreOf(accepted), scoreOf(rejected)]).toEqual([["accepted"], ["rejected"]]);
-  expect(listEvents(db, root.id).find((event) => event.kind === "task_completed")!.payload).toMatchObject({ result: FINDINGS.outcome });
+  expect(listEvents(db, root.id).find((event) => event.kind === "task_completed")!.payload).toMatchObject({ result: FINDINGS, completion_report: FINDINGS, tree_context_present: false });
 });
 
-it("採点完了は欠け・重複・done でない子・他の root の子・outcome 無しを DomainError で拒み、採点も完了も入れない(ADR 0253 決定4)", () => {
+it("採点完了は欠け・重複・done でない子・他の root の子・完了報告無しを DomainError で拒み、採点も完了も入れない(ADR 0253 決定4)", () => {
   const { db, root } = registerInterview(undefined, [opusHigh, haikuNull, sonnetHigh]);
   const [a, b, cancelled] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task, Task, Task];
-  for (const child of [a, b]) completeTask(db, child, FULL_HANDOFF, "tako", new Date(0), "worker");
+  for (const child of [a, b]) completeTask(db, child, WORK_COMPLETION, "tako", new Date(0), "worker");
   answerQuestionViaWebui(db, failureQuestion(db, cancelled.id, new Date(0)), ["abandon"], new Date(0));
   const [otherRootsChild] = ranChildren(db, registerInterview(db).root) as [Task];
   const tasks = [root, a, b, cancelled, otherRootsChild];
   const written = () => tasks.flatMap((task) => listEvents(db, task.id)).length;
   const before = written();
   const score = (...children: Task[]) => children.map((child) => ({ child_id: child.id, verdict: "accepted" as const }));
-  const complete = (scores: ReturnType<typeof score>, handoff: Record<string, string> = FINDINGS) => () =>
-    completeInterview(db, getTask(db, root.id)!, { scores, handoff }, "auditor", new Date(1), "worker");
+  const complete = (scores: ReturnType<typeof score>, input: { completion_report?: string } = { completion_report: FINDINGS }) => () =>
+    completeInterview(db, getTask(db, root.id)!, { scores, ...input }, "auditor", new Date(1), "worker");
   expect(complete(score(a))).toThrow(new RegExp(`unscored: ${b.id}`));
   expect(complete(score(a, b, a))).toThrow(new RegExp(`${a.id} is scored more than once`));
   expect(complete(score(a, b, cancelled))).toThrow(new RegExp(`${cancelled.id} is not done`));
   expect(complete(score(a, b, otherRootsChild))).toThrow(new RegExp(`${otherRootsChild.id} is not a child of this Interview`));
-  expect(complete(score(a, b), {})).toThrow(/outcome/);
-  expect(complete(score(a, b), { outcome: "  " })).toThrow(/outcome/);
+  expect(complete(score(a, b), {})).toThrow(/completion_report/);
+  expect(complete(score(a, b), { completion_report: "  " })).toThrow(/completion_report/);
   for (const refused of [complete(score(a)), complete(score(a, b), {})]) expect(refused).toThrow(DomainError);
   expect(written()).toBe(before);
   expect(getTask(db, root.id)!.status).not.toBe("done");
@@ -802,11 +802,11 @@ it("採点完了は Interview の root でない task・出題前の root・未�
   const { db, root } = registerInterview(undefined, [opusHigh, haikuNull]);
   const plain = registerTask(db, { ...PLAIN, type: "work" }, new Date(0), ...HUMAN_WEBUI);
   const complete = (task: Task, scores: Array<{ child_id: string; verdict: "accepted" }> = []) => () =>
-    completeInterview(db, task, { scores, handoff: FINDINGS }, "auditor", new Date(1), "worker");
+    completeInterview(db, task, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker");
   expect(complete(plain)).toThrow(/only an Interview root/);
   expect(complete(getTask(db, root.id)!)).toThrow(/pose_probe/);
   const [done, open] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD) as [Task, Task];
-  completeTask(db, done, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, done, WORK_COMPLETION, "tako", new Date(0), "worker");
   expect(complete(open)).toThrow(/only an Interview root/);
   // done の子の採点を渡しても、未決着の子が残れば採点ごと入らない
   expect(complete(getTask(db, root.id)!, [{ child_id: done.id, verdict: "accepted" }])).toThrow(/unfinished children/);
@@ -816,7 +816,7 @@ it("採点完了は Interview の root でない task・出題前の root・未�
 
 it("completeTask は Interview の root を出題の前も後も拒み、出題前は pose_probe を指す —— 子0のまま完了できない(ADR 0253 決定5。出題後の文は「出題済みの root に届く拒否」のテスト)", () => {
   const { db, root } = registerInterview();
-  const complete = () => completeTask(db, getTask(db, root.id)!, FINDINGS, "auditor", new Date(1), "worker");
+  const complete = () => completeTask(db, getTask(db, root.id)!, { completion_report: FINDINGS }, "auditor", new Date(1), "worker");
   expect(complete).toThrow(/pose_probe/);
   ranChildren(db, root);
   expect(complete).toThrow(DomainError);
@@ -827,9 +827,9 @@ it("受験者の下の question は導出で reef を参照する1件として�
   const db = openDb(":memory:");
   const root = registerTask(db, { ...ROOT, workspace: "reef", interview_targets: [opusHigh] }, new Date(0), ...HUMAN_WEBUI);
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
-  completeTask(db, child!, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, child!, WORK_COMPLETION, "tako", new Date(0), "worker");
   // root も reef を指すので、採点完了させてから数える
-  completeInterview(db, getTask(db, root.id)!, { scores: [{ child_id: child!.id, verdict: "accepted" }], handoff: FINDINGS }, "auditor", new Date(0), "worker");
+  completeInterview(db, getTask(db, root.id)!, { scores: [{ child_id: child!.id, verdict: "accepted" }], completion_report: FINDINGS }, "auditor", new Date(0), "worker");
   // 受験者の下に生えるのは question だけ(ADR 0268 決定5)。列が空の question は受験者の reef に導かれ、その1件として数えられる
   // (ADR 0372 決定1 / ADR 0290 決定5)。受験者を経由して着地し直す祖先として数えられるのではない
   failureQuestion(db, child!.id, new Date(0));
@@ -908,7 +908,8 @@ it("前の出題の監査が未決着のあいだの出題は拒まれる。監�
   const first = poseProbe(db, root, POSE, POSER, new Date(0), "worker", POSED_HEAD);
   expect(() => poseProbe(db, getTask(db, root.id)!, POSE, POSER, new Date(0), "worker", POSED_HEAD)).toThrow(/still under audit/);
 
-  audited(db, first, "rejected", "the tier below solves it");
+  const done = audited(db, first, "rejected", "the tier below solves it");
+  expect(done).toMatchObject({ status: "done", completion_report: "the tier below solves it", tree_context: null });
 
   expect(taskHistoryRows(db, root.id).map((row) => row.entry)).toContainEqual({
     id: expect.any(Number),
@@ -982,7 +983,7 @@ it("出題済みの root に届く拒否(decompose・complete_task・2度目の�
   const { db, root } = scoringRoot();
   const refusals = [
     () => decomposeTaskViaWorker(db, root, { reason: "r", children: [CHILD] }, "auditor", new Date(1)),
-    () => completeTask(db, root, FINDINGS, "auditor", new Date(1), "worker"),
+    () => completeTask(db, root, { completion_report: FINDINGS }, "auditor", new Date(1), "worker"),
     () => poseProbe(db, root, POSE, "auditor", new Date(1), "worker", POSED_HEAD),
   ];
   for (const refused of refusals) {
@@ -1000,7 +1001,7 @@ function examineeLogBoard() {
     appendEvent(db, { taskId: child.id, actorId: "tako", origin: "worker", at: new Date(0), payload: { kind: "decision_logged", line: "use a hand-written lexer" } }),
     appendEvent(db, { taskId: child.id, actorId: "tako", origin: "worker", at: new Date(0), payload: { kind: "memory_written", line: "wrote knowledge #1", created: [1], invalidated: [] } }),
   ];
-  completeTask(db, child, FULL_HANDOFF, "tako", new Date(0), "worker");
+  completeTask(db, child, WORK_COMPLETION, "tako", new Date(0), "worker");
   examineeEntries.push(taskDecisionLog(db, child.id).at(-1)!.id);
   const [rootEntry] = taskDecisionLog(db, root.id);
   const production = registerTask(db, { ...PLAIN, type: "work" }, new Date(0), ...HUMAN_WEBUI);
@@ -1182,7 +1183,7 @@ it.each(["出題", "採点"] as const)("root の%sの行への異議を commit �
   const { db, root, children } = scoringRoot();
   if (line === "採点") {
     const scores = children.map((child) => ({ child_id: child.id, verdict: "accepted" as const }));
-    completeInterview(db, root, { scores, handoff: FINDINGS }, "auditor", new Date(1), "worker");
+    completeInterview(db, root, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker");
   }
   const entry = (line === "出題" ? taskDecisionLog(db, root.id)[0] : taskDecisionLog(db, root.id).at(-1))!.id;
   startTriage(db, new Date(2));

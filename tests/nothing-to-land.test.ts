@@ -5,7 +5,6 @@ import {
   checkoutOf,
   commitWork,
   completeIntegrationReviews,
-  FULL_HANDOFF,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   makeRemoteBackedWorkspace,
@@ -14,6 +13,7 @@ import {
   registerWork,
   squashTaskIntoOrigin,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -33,7 +33,7 @@ it("purely-local の root work が差分ゼロで完了すると、merge questio
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const completed: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
   await completeIntegrationReviews(t, task.id);
@@ -61,7 +61,7 @@ it("remote-backed の root work が差分ゼロで完了すると、PR を開か
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const completed: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
   await completeIntegrationReviews(t, task.id);
@@ -93,7 +93,7 @@ it("同じ内容が squash で保護ブランチへ着地済みなら、履歴�
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const completed: any = await client.callTool({
     name: "complete_task",
-    arguments: { handoff: FULL_HANDOFF },
+    arguments: WORK_COMPLETION,
   });
   await client.close();
   await completeIntegrationReviews(t, task.id);

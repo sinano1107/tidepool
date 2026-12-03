@@ -5,7 +5,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { projectAndPersist } from "../src/precedent.js";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
-import { api, bootTidepool, bundledObjection, callAsTask, FULL_HANDOFF, managementMcpClient, mcpClient, nextPoll, questions, registerWork, sessionId, type Tidepool, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, bundledObjection, callAsTask, managementMcpClient, mcpClient, nextPoll, questions, registerWork, sessionId, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let t: Tidepool;
@@ -42,7 +42,7 @@ it("HTTP stop exposes the failure immediately, rejects late worker completion, a
   const [failure] = await questions(t);
   expect(failure.parent_id).toBe(task.id);
   expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toMatchObject({ taskId: task.id, humanStop: { reason: "wrong direction" } });
-  const late = await callAsTask(t, task.id, "complete_task", { handoff: FULL_HANDOFF });
+  const late = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
   expect(late.isError).toBe(true);
   expect(JSON.stringify(late)).toMatch(/session.*over/i);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${failure.id}/answer`, { answers: ["retry"] })).status).toBe(200);

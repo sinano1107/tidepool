@@ -10,7 +10,6 @@ import {
   commitWork,
   completeIntegrationReviewViaMcp,
   completeViaMcp,
-  FULL_HANDOFF as fullHandoff,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -21,6 +20,7 @@ import {
   servedQuarantineQuestion,
   shimGit,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -39,7 +39,7 @@ async function triggerQuarantine(t: Tidepool, ws: WorkspaceConfig, title: string
   commitWork(ws.path, "out-of-band.txt", "committed on main by hand\n");
   writeFileSync(join(ws.path, `${title.replace(/\s/g, "-")}.txt`), "uncommittable\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: { handoff: fullHandoff } });
+  await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
   return task;
 }

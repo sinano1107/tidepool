@@ -5,12 +5,12 @@ import {
   api,
   bootTidepool,
   completeIntegrationReviews,
-  FULL_HANDOFF,
   HOUR,
   mcpClient,
   registerWork,
   sessionId,
   type Tidepool,
+  WORK_COMPLETION,
 } from "./harness.js";
 
 let t: Tidepool;
@@ -174,7 +174,7 @@ it("history orders decisions, completion, and children outside decomposition by 
     name: "log_decision",
     arguments: { line: "publish soundings in fathoms" },
   });
-  await parentClient.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await parentClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await parentClient.close();
 
   await t.clock.advance(HOUR);
@@ -185,7 +185,7 @@ it("history orders decisions, completion, and children outside decomposition by 
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.history).toEqual([
       { id: expect.any(Number), decision: "publish soundings in fathoms", children: [] },
-      { id: expect.any(Number), completion: FULL_HANDOFF.outcome },
+      { id: expect.any(Number), completion: WORK_COMPLETION.completion_report },
       {
         id: expect.any(Number),
         child_outside_the_decomposition: {
@@ -230,7 +230,7 @@ it("a resumed parent history carries a done work child's full handoff document",
   await t.clock.advance(HOUR);
   const child = t.worker.started.at(-1)!;
   const childClient = await mcpClient(t.mcpBaseUrl, child.id);
-  await childClient.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await childClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await childClient.close();
 
   await t.clock.advance(HOUR);
@@ -247,16 +247,8 @@ it("a resumed parent history carries a done work child's full handoff document",
       handoff_doc:
         "## Outcome vs completion criteria\n\n" +
         "done as specified\n\n" +
-        "## Deliverable locations\n\n" +
-        "n/a\n\n" +
-        "## Key decision-log references\n\n" +
-        "n/a\n\n" +
-        "## Dead ends tried\n\n" +
-        "n/a\n\n" +
-        "## Context needed to resume\n\n" +
-        "n/a\n\n" +
-        "## Known issues not worth a task\n\n" +
-        "n/a",
+        "## Verification\n\n" +
+        "checked against the completion criteria",
     });
   } finally {
     await resumedClient.close();
@@ -268,7 +260,7 @@ it("a work child of a done parent receives the parent's handoff document", async
   const parent = await registerWork(t, "publish the pilot book");
   await t.clock.advance(HOUR);
   const parentClient = await mcpClient(t.mcpBaseUrl, parent.id);
-  await parentClient.callTool({ name: "complete_task", arguments: { handoff: FULL_HANDOFF } });
+  await parentClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await parentClient.close();
   await completeIntegrationReviews(t, parent.id);
 
@@ -292,7 +284,7 @@ it("a work child of a done parent receives the parent's handoff document", async
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.handoff_doc).toContain("## Outcome vs completion criteria");
-    expect(payload.parent.handoff_doc).toContain(FULL_HANDOFF.outcome);
+    expect(payload.parent.handoff_doc).toContain(WORK_COMPLETION.completion_report);
   } finally {
     await client.close();
   }

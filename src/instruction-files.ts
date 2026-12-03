@@ -1,6 +1,6 @@
 import { posix } from "node:path";
+import type { CompletionRecords } from "./completion-records.js";
 import type { TreeDeltaEntry } from "./git.js";
-import type { HandoffDoc } from "./tasks.js";
 
 /** ADR 0448 決定2: 指示の file の集合はこの2つの列で1度だけ綴る —— 判定の正規表現も spawn の Edit の deny もここから作る。 */
 const INSTRUCTION_BASENAMES = ["CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md"];
@@ -145,7 +145,7 @@ export const INSTRUCTION_STOP_POLICY: Readonly<
 
 /** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(①は fork 元と tip の、
  *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない版とその書き手の commit、`moves` は中身が同じで path だけ
- *  変わったもの。`handoff` は①で worker が出した完了の handoff —— approve と revert and continue がこれで完了させる。 */
+ *  変わったもの。`completion_records` は①で worker が出した記録 —— approve と revert and continue がこのまま書く(ADR 0453 決定4)。 */
 export interface InstructionStop {
   raised_at: InstructionStopSite;
   task_id: string;
@@ -154,7 +154,7 @@ export interface InstructionStop {
   base: string;
   entries: Array<InstructionVersion & InstructionWrite>;
   moves: Array<{ from: string; to: string }>;
-  handoff: Partial<HandoffDoc> | undefined;
+  completion_records?: CompletionRecords;
 }
 
 /** ③の rework が親に渡す、割り当て直せる保守役の文(ADR 0448 決定4)。`maintainers` は registry の順、`outside` は親の `assignable_to` の外か。
