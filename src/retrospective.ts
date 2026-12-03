@@ -41,7 +41,7 @@ import { isSettled } from "./task-status.js";
 import { finishTask, getTask, getTextAuthor, type HandoffDoc, humanStopReason, isRca, lineageSubjectOf, listChildren, repairChildren, resolvedStopReason, type Task } from "./tasks.js";
 import { boardCallRow } from "./throttle.js";
 import { TranscriptStore } from "./transcript-store.js";
-import { entryObjections, type LogRow, listObjectedEntries, logRow, objectionsById, RCA_CAUSES, registerRcaReview, requireLogEntry } from "./triage.js";
+import { entryObjections, type LogRow, listObjectedEntries, logRow, objectionsById, RCA_CAUSES, recordInitialAttributionFailure, registerRcaReview, requireLogEntry } from "./triage.js";
 import { type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
 
 /** Board call に渡す入力(ADR 0115 決定2): 異議されたエントリ本文・その steering 列・
@@ -355,8 +355,8 @@ export interface AttributionJudgment {
 /** 門を通った判定 —— `objection_attributed` に載る形。 */
 export type GatedJudgment = Pick<Extract<EventPayload, { kind: "objection_attributed" }>, "cause" | "evidence" | "wrong_memory_entries">;
 
-/** 初回の判定と、その入力が読んだ decision log の最後の entry の id(#1572)。commit の transaction が欄に載せるかを決める。 */
-export type InitialJudgment = GatedJudgment & { decision_log_through?: number };
+/** 初回の判定と、その入力が読んだ異議列(#4101)と decision log の切れ目(#1572)。 */
+export type InitialJudgment = GatedJudgment & { objection_event_ids: number[]; decision_log_through?: number };
 
 /** The Board call seam for attribution (draft / translation / allocation client と
  *  同型): `setting` は盤面が表から解決した Board call 自身の model / effort。 */
@@ -582,11 +582,12 @@ export async function attributeObjections(
           through: taskDecisionLog(db, o.entry.task_id).at(-1)!.id,
         }),
         judge: (client, { input }, setting) => client.judge(input, setting),
-        record: (judgment, { input, through }) => void judgments.set(o.entry.id, { ...gate(judgment, input), decision_log_through: through }),
-        failed: (reason) => {
-          const payload = { kind: "objection_attribution_failed" as const, entry_id: o.entry.id, objection_event_id: bundleName(o), round: "initial" as const, reason };
-          appendEvent(db, { taskId: o.entry.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: now() });
-        },
+        record: (judgment, { input, through }) => void judgments.set(o.entry.id, {
+          ...gate(judgment, input),
+          objection_event_ids: o.objection_event_ids,
+          decision_log_through: through,
+        }),
+        failed: (reason) => recordInitialAttributionFailure(db, o.entry, o, reason, now()),
       }),
     ),
   );

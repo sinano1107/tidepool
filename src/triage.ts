@@ -8,6 +8,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import {
   appendEvent,
+  bundleName,
   currentAttributions,
   type DecisionLogEntry,
   type EventOrigin,
@@ -54,8 +55,7 @@ export interface TriageSession {
 export interface TriageCommitResult {
   outcome: "closed_now" | "already_closed_by_timeout" | "no_open_session";
   closed_at: string | null;
-  /** 振り分け(`task`)が作ったタスク数。セッションの有無に依らず、1件でも
-   *  作れば候補が増えているので pickup の契機になる(ADR 0119 決定2)。 */
+  /** 振り分け(`task`)が作ったタスク数。開いたセッションが無ければ、登録は pickup の契機になる(ADR 0119 決定2)。 */
   created_tasks: number;
 }
 
@@ -269,6 +269,22 @@ export function listObjectedEntries(db: Db, sessionId: number): ObjectionPair[] 
   return [...pairs.values()];
 }
 
+export function recordInitialAttributionFailure(
+  db: Db,
+  entry: DecisionLogEntry,
+  source: { objection_event_ids: number[] },
+  reason: string,
+  now: Date,
+): void {
+  appendEvent(db, {
+    taskId: entry.task_id,
+    actorId: BOARD_ACTOR_ID,
+    origin: "board",
+    payload: { kind: "objection_attribution_failed", entry_id: entry.id, objection_event_id: bundleName(source), round: "initial", reason },
+    at: now,
+  });
+}
+
 /** RCA を要する cause(ADR 0115 決定3、停止の帰責も同じ列 —— ADR 0310 決定4): worker か文面の書き手に落ち度がありうる側と、まだ
  *  判定できていない側。`preference` / `requirement_change` / `environment` / `memory`(ADR 0166 決定4)では
  *  self RCA の問い「なぜ自分はそう判断したか」が空である。判断の無い entry も
@@ -369,14 +385,26 @@ function bundleObjections(
     const objected = getTask(db, taskId);
     if (!objected) continue;
     const rcaPairs: ObjectionPair[] = [];
+    const acceptedJudgments = new Map<number, GatedJudgment>();
     for (const pair of pairs) {
       // ADR 0437 決定2: 帰責の対象外の行は RCA の門で未帰責として扱わない。
       if (!isWorkerEvent(pair.entry)) continue;
       const judgment = judgments.get(pair.entry.id);
-      if (!judgment || RCA_CAUSES.includes(judgment.cause)) rcaPairs.push(pair);
-      if (!judgment) continue;
+      if (!judgment) {
+        rcaPairs.push(pair);
+        continue;
+      }
+      // ADR 0170 決定1: 判定が読んだ列と今の群がずれると、読んでいない異議まで帰責済みに見える(#4101)。
+      const { objection_event_ids, decision_log_through, ...judged } = judgment;
+      if (objection_event_ids.length !== pair.objection_event_ids.length ||
+          !objection_event_ids.every((id, index) => id === pair.objection_event_ids[index])) {
+        recordInitialAttributionFailure(db, pair.entry, judgment, "Objection bundle changed after the judge read it", now);
+        rcaPairs.push(pair);
+        continue;
+      }
+      acceptedJudgments.set(pair.entry.id, judged);
+      if (RCA_CAUSES.includes(judged.cause)) rcaPairs.push(pair);
       // 判定の後に log が伸びていなければ、この event の id で切っても判定が読んだ範囲と同じ —— 欄を持たない(#1572)
-      const { decision_log_through, ...judged } = judgment;
       const grown = decision_log_through !== undefined && taskDecisionLog(db, taskId).at(-1)!.id !== decision_log_through;
       appendEvent(db, {
         taskId,
@@ -413,7 +441,7 @@ function bundleObjections(
           purpose: renderObjectionPairs(
             `objections raised against ${rows} of "${objected.title}"`,
             group,
-            { judgments },
+            { judgments: acceptedJudgments },
           ),
           completion_criteria: "every objection direction above is addressed",
           parent_id: taskId,
@@ -662,43 +690,41 @@ export function closeTriageSessionOnly(
 }
 
 /** End the Triage: apply scratchpad dispositions and close a live session.
- *  `judgments` is what the Board call answered per objected entry (gathered by
- *  the caller before this transaction, `attributeObjections`); absent when no
- *  session was open to ask about. */
+ *  When the caller waited for the judge, `sessionId` identifies the session
+ *  it asked about even if the Board call returned no judgments. */
 export function commitTriage(
   db: Db,
   now: Date,
   scratchpad: Array<{ id: number; disposition: ScratchpadDisposition }> = [],
   judgments: Map<number, InitialJudgment> = new Map(),
   assigneeDeps: AssigneeDeps = {},
+  sessionId?: number,
 ): TriageCommitResult {
-  const open = activeTriageSession(db);
-  if (!open) {
-    let timedOut: Pick<TriageSession, "id" | "committed_at"> | undefined;
-    let created = 0;
-    db.transaction(() => {
-      created = applyScratchpad(db, scratchpad, now);
-      timedOut = db
-        .prepare(
-          `SELECT id, committed_at FROM triage_sessions
-           WHERE closed_by = 'timeout' AND timeout_notified = 0
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get() as Pick<TriageSession, "id" | "committed_at"> | undefined;
-      if (timedOut) {
-        db.prepare("UPDATE triage_sessions SET timeout_notified = 1 WHERE id = ?").run(timedOut.id);
+  return db.transaction((): TriageCommitResult => {
+    const open = activeTriageSession(db);
+    const created_tasks = applyScratchpad(db, scratchpad, now);
+    if (open && (sessionId === undefined || open.id === sessionId)) {
+      closeTriageSession(db, open, now, "commit", judgments, assigneeDeps);
+      return { outcome: "closed_now", closed_at: now.toISOString(), created_tasks };
+    }
+
+    // ADR 0065 決定3: 待った commit は、別の session の timeout 通知を消費しない(#4101)。
+    const timedOut = db.prepare(
+      `SELECT id, committed_at, timeout_notified FROM triage_sessions
+       WHERE closed_by = 'timeout' AND (id = @id OR (@id IS NULL AND timeout_notified = 0))
+       ORDER BY id DESC LIMIT 1`,
+    ).get({ id: sessionId ?? null }) as Pick<TriageSession, "id" | "committed_at" | "timeout_notified"> | undefined;
+    if (timedOut && sessionId !== undefined) {
+      for (const [entryId, judgment] of judgments) {
+        recordInitialAttributionFailure(db, requireLogEntry(db, entryId), judgment, "Triage session closed by timeout while waiting for the judge", now);
       }
-    })();
-    return timedOut
-      ? { outcome: "already_closed_by_timeout", closed_at: timedOut.committed_at, created_tasks: created }
-      : { outcome: "no_open_session", closed_at: null, created_tasks: created };
-  }
-  let created = 0;
-  db.transaction(() => {
-    created = applyScratchpad(db, scratchpad, now);
-    closeTriageSession(db, open, now, "commit", judgments, assigneeDeps);
+    }
+    if (!timedOut || timedOut.timeout_notified) {
+      return { outcome: "no_open_session", closed_at: null, created_tasks };
+    }
+    db.prepare("UPDATE triage_sessions SET timeout_notified = 1 WHERE id = ?").run(timedOut.id);
+    return { outcome: "already_closed_by_timeout", closed_at: timedOut.committed_at, created_tasks };
   })();
-  return { outcome: "closed_now", closed_at: now.toISOString(), created_tasks: created };
 }
 
 /** A log entry annotated with its resolved workspace name (issue #44): the

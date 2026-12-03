@@ -2230,12 +2230,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         // transaction that bundles and registers with the judgments in hand
         const open = activeTriageSession(db);
         const judgments = open && (await attributeObjections(db, retrospectiveCalls, open.id, () => clock.now()));
-        result = commitTriage(db, clock.now(), parsed.data.scratchpad, judgments, { agentRegistered, resolvesToBuiltIn });
+        result = commitTriage(db, clock.now(), parsed.data.scratchpad, judgments, { agentRegistered, resolvesToBuiltIn }, open?.id);
       }
-      // Closing an open session re-opens pickup. A sessionless triage never
-      // stopped it, so its terminal commit is not a "run now" trigger — but a
-      // disposition that created a task is a registration (ADR 0119 決定2).
-      if (result.outcome === "closed_now" || result.created_tasks > 0) pollNow();
+      // ADR 0119 決定2: scratchpad の登録は契機だが、別の session が開いていれば pickup の停止は続く(#4101)。
+      if (result.outcome === "closed_now" || (result.created_tasks > 0 && !activeTriageSession(db))) pollNow();
       sendJson(res, result satisfies WireContract["POST /api/triage/close"]);
     } catch (err) {
       if (err instanceof TriageError) {

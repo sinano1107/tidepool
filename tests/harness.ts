@@ -1903,8 +1903,8 @@ export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", execut
 export function auditorRcaOn(db: Db, task: Task, at: Date, worker = "auditor"): Task {
   startTriage(db, at);
   const row = logDecision(db, task, `${worker}'s call`, worker, at, "worker");
-  raiseObjection(db, row, "redo it", at);
-  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  const objection = raiseObjection(db, row, "redo it", at);
+  commitTriage(db, at, [], new Map([[row, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
   return listChildren(db, task.id).find((child) => child.title.startsWith("rca (auditor)"))!;
 }
 

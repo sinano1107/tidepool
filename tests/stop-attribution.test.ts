@@ -521,7 +521,7 @@ it("a stop on a session whose entry already has an objection-bundle RCA register
   const b = fixture();
   startTriage(b.db, at);
   const objection = raiseObjection(b.db, b.entry, "redo it", at);
-  commitTriage(b.db, at, [], new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  commitTriage(b.db, at, [], new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
 
   const stop = await stoppedAndJudged(b);
 
@@ -574,8 +574,8 @@ it("a stop RCA proposes from its stop: a Behavior candidate from the latest stop
 it("an RCA opened on objections refuses a stop's id", async () => {
   const b = fixture();
   startTriage(b.db, at);
-  raiseObjection(b.db, b.entry, "redo it", at);
-  commitTriage(b.db, at, [], new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null }]]));
+  const objection = raiseObjection(b.db, b.entry, "redo it", at);
+  commitTriage(b.db, at, [], new Map([[b.entry, { cause: "capability", evidence: "e", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
   const stop = await stoppedAndJudged(b);
   const objectionSelf = rcas(b)[0]!.task;
 

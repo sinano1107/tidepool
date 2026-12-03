@@ -47,8 +47,8 @@ it("routing meta-review の型つきの判断の行への異議は routing_repai
 it("routing_repair の purpose と get_current_task の親の history は親の判断の行・異議の対・帰責の判定を運ぶ(ADR 0279 決定4)", () => {
   const { db, review, row } = board();
   const learner = row({ learner: true });
-  raiseObjection(db, learner, "promote the learner", at);
-  commitTriage(db, at, [], new Map([[learner, { cause: "capability", evidence: "the track records favour the learner", wrong_memory_entries: null }]]));
+  const objection = raiseObjection(db, learner, "promote the learner", at);
+  commitTriage(db, at, [], new Map([[learner, { cause: "capability", evidence: "the track records favour the learner", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!;
 
   expect(repair.purpose).toContain("> no_change: the learner\n- promote the learner\nboard judged: capability — the track records favour the learner");
@@ -135,9 +135,9 @@ it.each(proposals)("修理子の op %s の提案は、運ぶ判断の行が写�
 it("修理子の下の提案 question は open な間は次の routing meta-review の登録を止め、承認で盤面が表に適用し、次の周期の材料の Settled proposals に載る(ADR 0279 決定4・7)", async () => {
   const { db, evidence, review, row } = board();
   const objected = row({ row: OPUS_ROW });
-  raiseObjection(db, objected, "move it to frontier", at);
+  const objection = raiseObjection(db, objected, "move it to frontier", at);
   // RCA の要らない cause —— 開いた RCA の子が登録を止めない
-  commitTriage(db, at, [], new Map([[objected, { cause: "preference", evidence: "the human wants frontier", wrong_memory_entries: null }]]));
+  commitTriage(db, at, [], new Map([[objected, { cause: "preference", evidence: "the human wants frontier", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
   const repair = listChildren(db, review.id).find((child) => child.type === "routing_repair")!;
   const { question_id } = proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared);
   db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(repair.id);

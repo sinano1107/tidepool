@@ -389,9 +389,9 @@ it("判断の行の修理子の get_current_task は親の判断の行・異議�
   let named = [0, 0];
   const { review, row } = judged(() => (named = [knowledge("Squash"), knowledge("Squash it")]));
   const [first, second] = named.map((id) => row(id));
-  raiseObjection(db, first!, "fold the two squash notes", at);
+  const objection = raiseObjection(db, first!, "fold the two squash notes", at);
   raiseObjection(db, second!, "fold the two squash notes", at);
-  commitTriage(db, at, [], new Map([[first!, { cause: "capability", evidence: "the two notes say the same", wrong_memory_entries: null }]]));
+  commitTriage(db, at, [], new Map([[first!, { cause: "capability", evidence: "the two notes say the same", wrong_memory_entries: null, objection_event_ids: [objection] }]]));
   const repair = repairChild(review.id);
 
   expect(repair.purpose).toContain(`> left_as_is: memory entry #${named[0]}\n- fold the two squash notes\nboard judged: capability — the two notes say the same`);
