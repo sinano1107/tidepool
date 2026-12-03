@@ -85,7 +85,6 @@ it("材料の節は主題 memory の meta-review に memory の部分で組ま�
   expect(buildMetaReviewMaterial(db, register(db, "routing"), declared)?.subject).toBe("routing");
 });
 
-const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const human = { activity: "human" as const, name: HUMAN_ACTOR_ID };
 /** 店の変更になる approved の Knowledge —— 人間の書き込み(worker の Knowledge は candidate で始まり、candidate の部分に載る、ADR 0449 決定1)。 */
@@ -251,8 +250,8 @@ it("判断を要する項目は verb と同じ鍵で並ぶ: 窓で起草され�
   const older = candidate(db, "Older habit");
   const answered = candidate(db, "Answered");
   const followed = knowledge(db, "tools/node");
-  for (const scope of ["tidepool", "reef"]) defineMemoryBranch(db, declared, { scope, path: "tools", text: "Tools.", author: deckhand }, "worker", at);
-  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: deckhand }, "worker", at);
+  for (const scope of ["tidepool", "reef"]) defineMemoryBranch(db, declared, { scope, path: "tools", text: "Tools.", author: human }, "webui", at);
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: human }, "webui", at);
   const previous = register(db, "memory", true);
   const drafted = candidate(db, "New habit");
   const written = knowledge(db, "notes");
@@ -282,7 +281,7 @@ it("判断を要する項目は verb と同じ鍵で並ぶ: 窓で起草され�
 
 it("窓で異議された前の memory meta-review の判断の行が名指すエントリ(本文が同じ鎖の末尾)と枝が、生きていれば項目に1度だけ載る —— 無効化済みのエントリ・木に無い枝・窓の外の異議は載らない(ADR 0279 決定5)", () => {
   const db = openDb(":memory:");
-  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: deckhand }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: human }, "webui", at);
   const [kept, dropped, outside] = ["notes", "notes", "notes"].map((path) => knowledge(db, path));
   invalidateMemoryEntry(db, { entry_id: dropped!, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
   const judged = (entry: number | string) => ({ kind: "memory" as const, value: "left_as_is" as const, ...(typeof entry === "number" ? { memory_entry: entry } : { branch: entry, scope: "tidepool" }) });
@@ -301,11 +300,11 @@ it("窓で異議された前の memory meta-review の判断の行が名指す�
 
 it("窓の中に枝ごと移された枝を名指す異議つき判断の行は、エントリの移動をたどった今の path の枝で項目に載る —— 旧の path は木に無い(ADR 0279 決定5)", () => {
   const db = openDb(":memory:");
-  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: deckhand }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: human }, "webui", at);
   knowledge(db, "notes/today");
   const previous = register(db, "memory", true);
   objectedJudgment(db, previous, { kind: "memory", branch: "notes", scope: "tidepool", value: "left_as_is" }, at);
-  defineMemoryBranch(db, declared, { scope: "tidepool", path: "memo/today", text: "Today.", author: deckhand }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "memo/today", text: "Today.", author: human }, "webui", at);
   moveMemoryBranch(db, declared, { scope: "tidepool", path: "notes", to_scope: "tidepool", to_path: "memo", mover: human }, "webui", at);
   const review = register(db, "memory");
 
@@ -317,7 +316,7 @@ it("窓の中に枝ごと移された枝を名指す異議つき判断の行は�
 
 it("異議された枝の再掲は (path, scope) の鍵 —— その scope にエントリが無ければ載らず、別 scope の同じ path の枝は載らない。scope の配下が移されていれば今の (path, scope) で、盤面全体へ広げられていれば盤面全体で載る(ADR 0282 決定2 / ADR 0279 決定5)", () => {
   const db = openDb(":memory:");
-  const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `${path}.`, author: deckhand }, "worker", at);
+  const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `${path}.`, author: human }, "webui", at);
   for (const scope of ["charts", "docks"]) define(scope, "tides");
   define("reef", "tides");
   for (const scope of ["charts", "docks", "reef"]) knowledgeIn(db, scope, "tides");
@@ -457,7 +456,7 @@ it("節を組んだ記録は task 帰属・agent 名義の meta_review_material_
   const previous = register(db, "memory", true);
   attributedObjection(db, work, objected, at);
   const written = knowledge(db, "tools/node");
-  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: deckhand }, "worker", at).entry_id;
+  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: human }, "webui", at).entry_id;
   const [drafted, rejected] = ["Drafted", "Rejected"].map((title) => candidate(db, title));
   const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: rejected!, rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
@@ -528,7 +527,7 @@ it("主題 memory の材料の節に載ったエントリは、その session �
   const previous = register(db, "memory", true);
   attributedObjection(db, work, objected, at);
   const written = knowledge(db, "tools/node");
-  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: deckhand }, "worker", at).entry_id;
+  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: human }, "webui", at).entry_id;
   const [drafted, rejected] = ["Drafted", "Rejected"].map((title) => candidate(db, title));
   const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: rejected!, rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
@@ -633,7 +632,7 @@ it("窓で reject された candidate と、cause memory の異議つき判断�
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI).id;
   const decision = objectedDecision(db, work, 1);
   const followed = knowledge(db, "tools/node");
-  defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: deckhand }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: human }, "webui", at);
   const answered = candidate(db, "Answered");
   const previous = register(db, "memory", true);
   const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: answered, rationale: "r" }, "auditor", at).question_id;
@@ -672,7 +671,7 @@ it("異議された前の memory meta-review の判断の行が名指す窓の�
 
 it("枝の項目しか持たない材料の節は、seen を枝の部分のエントリより増やさない", () => {
   const db = openDb(":memory:");
-  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: deckhand }, "worker", at).entry_id;
+  const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: human }, "webui", at).entry_id;
   knowledge(db, "notes");
   const previous = register(db, "memory", true);
   objectedJudgment(db, previous, { kind: "memory", branch: "notes", scope: "tidepool", value: "left_as_is" }, at);

@@ -91,7 +91,7 @@ it("書き込み関数は渡された今の宣言から記録を付け、記録�
 
 it("1枝1定義の門は食い違う Definition を数えも畳みもしない —— 新しい登録は同じ path に Definition を書け、旧い登録の Definition は旧い視界に残る", () => {
   const { db, task } = board();
-  const define = (declarations: Declarations, text: string) => defineMemoryBranch(db, declarations, { scope: "charts", path: "tide", text, author: worker }, "worker", at);
+  const define = (declarations: Declarations, text: string) => defineMemoryBranch(db, declarations, { scope: "charts", path: "tide", text, author: HUMAN_AUTHOR }, "webui", at);
   define(registered(first), "Tide charts of the first repo.");
 
   expect(() => define(registered(first), "A second definition.")).toThrow("branch tide is already defined in this scope");
@@ -104,7 +104,7 @@ it("1枝1定義の門は食い違う Definition を数えも畳みもしない �
 
 it("一木の門は食い違う workspace の Definition を数えない —— 盤面全体のエントリをその path の下に置ける", () => {
   const { db, task, note } = board();
-  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts of the first repo.", author: worker }, "worker", at);
+  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts of the first repo.", author: HUMAN_AUTHOR }, "webui", at);
 
   expect(() => note(registered(first), null)).toThrow(OneTreeError);
   const id = note(registered(reRepoed), null);
@@ -201,7 +201,7 @@ it("枝ごとの移動は、登録のある名前で記録が食い違う行を�
 
 it("今の宣言の無い名前(削除した workspace)の Definition は、書き込みの門が今までどおり数える —— その枝の下に盤面全体のエントリは置けない", () => {
   const { db } = board();
-  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts.", author: worker }, "worker", at);
+  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts.", author: HUMAN_AUTHOR }, "webui", at);
   const deleted: Declarations = () => undefined;
 
   expect(() => recordKnowledge(db, deleted, { scope: null, path: "tide/x", title: "t", text: "x", source: { commit: "0a46a46" }, author: worker }, "worker", at)).toThrow(OneTreeError);
@@ -209,7 +209,7 @@ it("今の宣言の無い名前(削除した workspace)の Definition は、書�
 
 it("別の登録の記録の Definition を復元しても、同じ記録の下に生きた Definition は1つ", () => {
   const { db } = board();
-  const define = (text: string) => defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text, author: worker }, "worker", at).entry_id;
+  const define = (text: string) => defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const dropped = define("Tide charts.");
   invalidateMemoryEntry(db, { entry_id: dropped, reason: "environment" }, "human", "webui", at);
   const live = define("Tide charts, again.");
@@ -278,7 +278,7 @@ it("meta-review の consolidate が起草する candidate は、渡された今�
 it("記憶の修理子は今の宣言を渡す —— 同じ path に食い違う Definition があっても、異議された書き込みの Definition を置き換えられる", () => {
   const { db } = board();
   const objected = registerTask(db, { type: "work", title: "index the tide charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
-  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts of the first repo.", author: worker }, "worker", at);
+  defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts of the first repo.", author: HUMAN_AUTHOR }, "webui", at);
   const defined = defineMemoryBranch(db, registered(reRepoed), { scope: "charts", path: "tide", text: "Tide charts.", author: worker }, "worker", at, objected.id);
   raiseObjection(db, defined.event_id, "say which repo", at);
   commitTriage(db, at);

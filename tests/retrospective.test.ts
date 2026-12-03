@@ -2161,9 +2161,8 @@ it.each(["capability", "environment", "uncertain"] as const)("第2回: %s に空
  *  撃つ(盤面には既定 workspace がある)。 */
 async function draftOnMetaReviewRow(draftPath: string, onRepair = false) {
   const db = openDb(":memory:");
-  const author = { activity: "worker_verb" as const, name: "deckhand" };
-  defineMemoryBranch(db, declared, { scope: null, path: "review", text: "How meta-reviews judge.", author }, "worker", at);
-  defineMemoryBranch(db, declared, { scope: "charts", path: "charts-only", text: "Charts workspace notes.", author }, "worker", at);
+  defineMemoryBranch(db, declared, { scope: null, path: "review", text: "How meta-reviews judge.", author: HUMAN_AUTHOR }, "webui", at);
+  defineMemoryBranch(db, declared, { scope: "charts", path: "charts-only", text: "Charts workspace notes.", author: HUMAN_AUTHOR }, "webui", at);
   const registered = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   const parent = onRepair ? registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: registered.id }, at, ...HUMAN_WEBUI) : registered;
   const review = pickupTask(db, parent, "deckhand", at)!;

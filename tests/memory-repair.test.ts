@@ -182,7 +182,7 @@ it("逆操作は書き込みがしたことに結ぶ —— 移動の複製(appr
 
 it("枝ごとの移し戻し(restore_memory_branch): 異議された move_memory_branch が移したエントリを、定義ごとに書き込みの前の scope / path へ1回で戻し、あとから枝に入ったエントリは動かさない", () => {
   const { db, reviewed, knowledge, repairOf, entry } = board();
-  const definition = defineMemoryBranch(db, declared, { scope: "charts", path: "build", text: "How the charts build.", author: worker }, "worker", at).entry_id;
+  const definition = defineMemoryBranch(db, declared, { scope: "charts", path: "build", text: "How the charts build.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const leaf = knowledge("Tests need Node 22", "charts", "build/tests");
   const branch = moveMemoryBranchByMetaReview(db, declared, { scope: "charts", path: "build", to_scope: null, to_path: "toolchain", mover: metaReview }, "worker", at, reviewed.id);
   const later = knowledge("Arrived later", null, "toolchain/later");
@@ -312,10 +312,10 @@ it("両方の行の修理子の invalidate_memory / move_memory / move_memory_br
   ]);
 });
 
-it("rejected は対象がどちらの射程にあっても candidate だけ —— 書き込みが作った定義にも DomainError(ADR 0281 帰結)", () => {
-  const { db, repair, defined } = unionRepair();
-  expect(() => invalidateMemoryByMetaReview(db, { entry_id: defined.entry_id, reason: "rejected" }, "deckhand", "worker", at, repair.id)).toThrow(
-    `rejected retires only a candidate; memory entry ${defined.entry_id} is not one`,
+it("rejected は対象がどちらの射程にあっても candidate だけ —— 判断の行が名指す approved の Knowledge にも DomainError(ADR 0281 帰結。書き込みの射程で作られるのは AI の candidate だけ、ADR 0449 決定1)", () => {
+  const { db, repair, k } = unionRepair();
+  expect(() => invalidateMemoryByMetaReview(db, { entry_id: k, reason: "rejected" }, "deckhand", "worker", at, repair.id)).toThrow(
+    `rejected retires only a candidate; memory entry ${k} is not one`,
   );
 });
 
@@ -337,7 +337,7 @@ it("書き込みの行だけの修理子の move_memory_branch は、書き込�
   expect(moveBranch("tides", "sea")).toMatchObject({ moved: [{ entry_id: moved.entry_id }] });
   expect(() => moveBranch("misc", "other")).toThrow("branch misc in scope charts was neither defined nor moved into by the objected memory write");
 
-  const live = listMemoryEntries(db, { state: "approved" }).filter((e) => e.invalidation_reason === null).map((e) => [e.kind, e.path, e.title]);
+  const live = listMemoryEntries(db, {}).filter((e) => e.invalidation_reason === null).map((e) => [e.kind, e.path, e.title]);
   expect(live).toEqual(expect.arrayContaining([["definition", "make", "How the charts build."], ["knowledge", "make/old", "Old leaf"], ["knowledge", "sea/high", "High tide"]]));
   expect(entry(untouched)).toMatchObject({ path: "misc", invalidation_reason: null });
 });
@@ -443,7 +443,7 @@ it("判断の行が (path, 盤面全体) を名指す修理子は盤面全体の
   defineMemoryByMetaReview(db, declared, { scope: null, path: "tides", text: "Tides.", author: mover }, "worker", at, repair.id);
   moveMemoryBranchByMetaReview(db, declared, { scope: null, path: "tides", to_scope: null, to_path: "sea", mover }, "worker", at, repair.id);
 
-  const live = listMemoryEntries(db, { state: "approved" }).filter((e) => e.invalidation_reason === null).map((e) => [e.kind, e.scope, e.path]);
+  const live = listMemoryEntries(db, {}).filter((e) => e.invalidation_reason === null).map((e) => [e.kind, e.scope, e.path]);
   expect(live).toEqual(expect.arrayContaining([["definition", null, "sea"], ["knowledge", null, "sea"], ["knowledge", "charts", "sea"], ["knowledge", "docks", "sea"]]));
   expect(live.filter(([, , path]) => path === "tides")).toEqual([]);
 });

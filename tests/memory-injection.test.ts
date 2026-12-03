@@ -24,7 +24,7 @@ import {
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { declared } from "./declared.js";
-import { examineeRootId, HUMAN_WEBUI, interviewExaminee, POSED_HEAD, poseAccepted } from "./harness.js";
+import { approveCandidateForTest, examineeRootId, HUMAN_WEBUI, interviewExaminee, POSED_HEAD, poseAccepted } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -43,7 +43,7 @@ function board(task = { title: "fix tide chart", purpose: "chart drifts", comple
     ).entry_id;
   };
   const define = (path: string, text: string) =>
-    defineMemoryBranch(db, declared, { scope: "tidepool", path, text, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+    defineMemoryBranch(db, declared, { scope: "tidepool", path, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task: registered, record, define };
 }
 
@@ -434,8 +434,9 @@ it("受験者が読む枝の定義を Interview の root の定義が置き換�
   const { db, task } = board({ title: "add a parser", purpose: "write a parser", completion_criteria: "the parser works" });
   const examinee = interviewExaminee(db, at);
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const production = defineMemoryBranch(db, declared, { scope: "tidepool", path: "parser", text: "What the production work files.", author }, "worker", at, task.id).entry_id;
-  defineMemoryBranch(db, declared, { scope: "tidepool", path: "parser", text: "What the root files.", author, supersedes: [production] }, "worker", at, examineeRootId(db, examinee.id));
+  const production = defineMemoryBranch(db, declared, { scope: "tidepool", path: "parser", text: "What the production work files.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const replacing = defineMemoryBranch(db, declared, { scope: "tidepool", path: "parser", text: "What the root files.", author, supersedes: [production] }, "worker", at, examineeRootId(db, examinee.id));
+  approveCandidateForTest(db, replacing.entry_id, [production], at);
 
   expect(buildMemoryInjection(db, examinee, declared("tidepool"), "deckhand").section).toContain("### Index\n\n- parser/ — What the production work files.");
   expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").section).toContain("### Index\n\n- parser/ — What the root files.");
@@ -536,7 +537,7 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
   const define = (writer: { id: string }, path: string, text: string) => defineMemoryBranch(db, declared, { scope: "tidepool", path, text, author }, "worker", at, writer.id);
   const write = (writer: { id: string }, path: string, title: string, source: { commit: string } | { event_id: number }) =>
     recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author }, "worker", at, writer.id).entry_id;
-  define(task, "lexer", "Lexer notes.");
+  defineMemoryBranch(db, declared, { scope: "tidepool", path: "lexer", text: "Lexer notes.", author: HUMAN_AUTHOR }, "webui", at);
   define(root, "probes", "How probes are set.");
   // root に届くのは人間の approved と root 自身の candidate(ADR 0449 決定1)
   const production = recordKnowledge(db, declared, { scope: "tidepool", path: "lexer", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
@@ -547,7 +548,7 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
 
   const injection = buildMemoryInjection(db, { ...probe, id: root.id }, declared("tidepool"), "deckhand");
 
-  expect(injection.section).toContain(`### Index\n\n- lexer/ — Lexer notes.\n- parser/ — (undefined)\n- probes/ — How probes are set.${MARK}\n\n`);
+  expect(injection.section).toContain(`### Index\n\n- lexer/ — Lexer notes.\n- parser/ — (undefined)\n- probes/ — How probes are set.${MARK}${UNAPPROVED}\n\n`);
   expect(injection.section).toContain(`- #${production} parser production (path: lexer, source: fact)\n`);
   expect(injection.section).toContain(`- #${cited} parser cited (path: parser, source: inference)${MARK}${UNAPPROVED}`);
   expect(injection.section).toContain(`- #${rootNote} parser probe note (path: probes, source: fact)${MARK}${UNAPPROVED}`);
