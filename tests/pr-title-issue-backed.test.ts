@@ -66,7 +66,7 @@ it("spawn の後に信頼できない書き手が issue を改題しても、PR 
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
-  // ADR 0451 決定6: 完了した task の承認されていない版は question にならず(着地を止めない)、その文面を読む review にも届かない
+  // 完了した task の承認されていない版は question にならず(着地を止めない、ADR 0451 決定10)、その文面を読む review にも届かない(決定1)
   const [review] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.parent_id === task.id && row.type === "review");
   await runNow(t, review.id);
   const reviewer = await mcpClient(t.mcpBaseUrl, review.id);

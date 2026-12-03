@@ -960,7 +960,7 @@ export function startScheduler(deps: {
     }
     const issue = read.value;
     // 文面の導出は読みの分類の外 —— その失敗を GitHub の失敗に数えない(ADR 0328 決定6)
-    // ADR 0451 決定6: a settled parent's unapproved version is withheld —— it takes no question (決定10), and no stranger's text reaches the child
+    // a settled parent takes no question (ADR 0451 決定10), and an untrusted version reaches no agent (決定1) —— so its text is withheld
     return issueVersionGate<ParentBriefing | undefined>(parent, issue, ref, ({ content }) => ({ pass: { ...briefing, ...content, issue: { number: ref.number, state: issue.state } } }), () => ({
       pass: { ...briefing, issue: { number: ref.number, state: "unapproved" } },
     }));
