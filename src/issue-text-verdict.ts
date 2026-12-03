@@ -10,6 +10,8 @@ export interface IssueTextVerdict {
   /** The comment's URL; null for the title and the body. */
   url: string | null;
   text: string;
+  /** Author heading shared by the issue purpose and the full-thread views (ADR 0450 決定6). */
+  heading: string;
   /** The writer's login —— the last editor, the title's last renamer, the author of an unedited text; null for a gone account. */
   by: string | null;
   trusted: boolean;

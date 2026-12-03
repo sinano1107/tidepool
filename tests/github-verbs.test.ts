@@ -62,12 +62,15 @@ it("要求する agent の work task では一覧・閲覧が面に出て、要�
 });
 
 it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出しは get_current_task の history を増やさない", async () => {
-  const declare = await boot();
+  const declare = await boot({ request: [...BOTH, ...WRITES], profile: WRITER });
   const task = queueWork(t, "read issues");
   const client = await pickUp(declare, task);
   const issue: IssueListItem = { number: 12, title: "parser bug", state: "open", url: "https://github.com/acme/widget/issues/12" };
   t.github.scriptIssueSearch([issue]);
-  t.github.scriptIssue(12, { title: "parser bug", body: "steps", comments: ["more info"] });
+  t.github.scriptIssue(12, {
+    title: "parser bug", body: "steps", author: "stranger", comments: [{ id: 404, body: "more info" }],
+  });
+  const posted = body(await client.callTool({ name: "gh_issue_comment", arguments: { number: 12, body: "worker note" } }));
   const history = async () => body(await client.callTool({ name: "get_current_task", arguments: {} })).history;
   const before = await history();
 
@@ -80,9 +83,19 @@ it("一覧と閲覧は宣言の repo を盤面の client で読み、呼び出�
     title: "parser bug",
     state: "open",
     url: "https://github.com/acme/widget/issues/12",
-    author: "octocat",
+    author: "stranger",
     body: "steps",
-    comments: [{ id: "IC_12_0", author: "octocat", body: "more info" }],
+    title_heading: "title (written by stranger)",
+    title_approval_warning: "not human-approved",
+    body_heading: "body (written by stranger)",
+    body_approval_warning: "not human-approved",
+    comments: [
+      { id: "IC_12_404", author: "maintainer", body: "more info", heading: "comment by maintainer" },
+      {
+        id: `IC_12_${posted.id}`, author: "tidepool-board[bot]", body: `worker note\n\n🦀 fake-worker · task ${task.id} · tidepool`,
+        heading: `comment by fake-worker · task ${task.id} · GitHub verb`, approval_warning: "not human-approved",
+      },
+    ],
   });
   expect(t.github.issueSearches).toEqual([{ repo: "acme/widget", query: { search: "parser", state: "all" } }]);
   expect(t.github.issueViews).toEqual([{ repo: "acme/widget", number: 12 }]);
@@ -115,8 +128,8 @@ it("予算を超える一覧と閲覧は next で続き、続きを読み切る�
   expect(listed.pages.length).toBeGreaterThan(1);
   expect(listed.items).toEqual(issues);
   expect(viewed.pages.length).toBeGreaterThan(1);
-  expect(viewed.pages[0]).toMatchObject({ number: 7, title: "long thread", body: "the body" });
-  expect(viewed.items.map((comment: { body: string }) => comment.body)).toEqual(comments);
+  expect(viewed.pages[0]).toMatchObject({ number: 7, title: "long thread", body: "the body", body_heading: "body (written by maintainer)" });
+  expect(viewed.items.map(({ body, heading }) => ({ body, heading }))).toEqual(comments.map((body) => ({ body, heading: "comment by maintainer" })));
 });
 
 it("無い番号の閲覧は拒否文で返って session は続き、agent に直せない GitHub の失敗は failure question を立てて session を回収する", async () => {

@@ -7,7 +7,7 @@ const urlOf = (id: number) => `https://github.com/acme/widget/issues/49#issuecom
 
 const facts = (over: Partial<IssueTrustFacts> = {}): IssueTrustFacts => ({
   doorCommentIds: new Set(),
-  workerVerbCommentIds: new Set(),
+  workerVerbComments: new Map(),
   issueVerbVisible: false,
   approvedVersion: null,
   ...over,
@@ -35,23 +35,24 @@ const commentVerdict = (expansion: ReturnType<typeof classifyIssueTrust>, id: nu
 it("盤面の扉が記録したコメントは、App の名義でも人間の文として信頼され purpose に届く", () => {
   const expansion = classifyIssueTrust(issue([comment(1, "扉から足した補足", APP)]), facts({ doorCommentIds: new Set([1]) }));
 
-  expect(commentVerdict(expansion, 1)).toMatchObject({ trusted: true, writer: "human_door", delivered: true });
-  expect(expansion.content.purpose).toBe("再現手順: ...\n\n## Issue comments\n\n扉から足した補足");
+  expect(commentVerdict(expansion, 1)).toMatchObject({ trusted: true, writer: "human_door", delivered: true, heading: "comment by a human through the board's door" });
+  expect(expansion.content.purpose).toBe("## body (written by owner)\n\n再現手順: ...\n\n## Issue comments\n\n### comment by a human through the board's door\n\n扉から足した補足");
   expect(expansion.omission).toBeNull();
 });
 
 // ADR 0451 決定3: 自分の task の issue に worker が verb で書いた文も、その task の再実行と子に入らない —— 判定は issue の上の記録だけで決まり、どの task の issue かを見ない
 it("worker の verb が書いたコメントは、自分の task の issue の上でも信頼されず purpose から省かれる", () => {
-  const expansion = classifyIssueTrust(issue([comment(2, "worker の所見", APP)]), facts({ workerVerbCommentIds: new Set([2]) }));
+  const expansion = classifyIssueTrust(issue([comment(2, "worker の所見", APP)]), facts({ workerVerbComments: new Map([[2, { task_id: "T-7", agent: "crab" }]]) }));
 
-  expect(commentVerdict(expansion, 2)).toMatchObject({ trusted: false, writer: "worker_verb", delivered: false });
+  expect(commentVerdict(expansion, 2)).toMatchObject({ trusted: false, writer: "worker_verb", delivered: false, heading: "comment by crab · task T-7 · GitHub verb" });
+  expect(expansion.omission).toContain(`${urlOf(2)} (a worker through a GitHub verb)`);
   expect(expansion.content.purpose).not.toContain("worker の所見");
 });
 
 it("盤面の記録に無い App のコメントは信頼されない(他の盤面の文を含みうる)", () => {
   const expansion = classifyIssueTrust(issue([comment(3, "どこかの盤面の文", APP)], { [APP]: "none" }), facts());
 
-  expect(commentVerdict(expansion, 3)).toMatchObject({ trusted: false, writer: "app_unrecorded", delivered: false });
+  expect(commentVerdict(expansion, 3)).toMatchObject({ trusted: false, writer: "app_unrecorded", delivered: false, heading: "comment by an unrecorded App, possibly another board" });
 });
 
 it.each(["write", "maintain", "admin"])("repo に %s を持つ login のコメントは信頼できる書き手の文として届く", (role) => {
@@ -91,7 +92,7 @@ it("authorAssociation が COLLABORATOR でも、権限が read の login のコ�
 it("author の無いコメント(消えた account)は信頼されない", () => {
   const expansion = classifyIssueTrust(issue([comment(8, "消えた account の文", null)]), facts());
 
-  expect(commentVerdict(expansion, 8)).toMatchObject({ trusted: false, writer: "deleted_account", delivered: false });
+  expect(commentVerdict(expansion, 8)).toMatchObject({ trusted: false, writer: "deleted_account", delivered: false, heading: "comment by a deleted account" });
 });
 
 // ADR 0451 決定5: 文の書き手は最後に編集した人で決まる
@@ -126,15 +127,28 @@ it("扉のコメントも、信頼できない login が編集すれば信頼さ
 it("人間が編集した worker のコメントは信頼され、worker 起草・人間が編集として編集後の版だけが1度届く", () => {
   const expansion = classifyIssueTrust(
     issue([comment(12, "人間が直した所見", APP, { editor: "owner" })]),
-    facts({ workerVerbCommentIds: new Set([12]) }),
+    facts({ workerVerbComments: new Map([[12, { task_id: "T-7", agent: "crab" }]]) }),
   );
 
-  expect(commentVerdict(expansion, 12)).toMatchObject({ trusted: true, writer: "worker_drafted_human_edited", delivered: true });
+  expect(commentVerdict(expansion, 12)).toMatchObject({ trusted: true, writer: "worker_drafted_human_edited", delivered: true, heading: "comment drafted by crab · task T-7, human-edited by owner" });
   expect(expansion.content.purpose.split("人間が直した所見")).toHaveLength(2);
   expect(expansion.omission).toBeNull();
 });
 
-// #4077 までは worker の verb の記録が無く、worker のコメントは記録に無い App の文として届く —— 人間がそれを編集した形がこれ
+it("worker のコメントを read 権限の人間が編集すると、両者を見出しに残し、文は purpose から省く", () => {
+  const expansion = classifyIssueTrust(
+    issue([comment(16, "人間が直した所見", APP, { editor: "reader" })], { reader: "read" }),
+    facts({ workerVerbComments: new Map([[16, { task_id: "T-7", agent: "crab" }]]) }),
+  );
+
+  expect(commentVerdict(expansion, 16)).toMatchObject({
+    trusted: false, delivered: false, heading: "comment drafted by crab · task T-7, human-edited by reader",
+  });
+  expect(expansion.content.purpose).not.toContain("人間が直した所見");
+  expect(expansion.omission).toContain(`${urlOf(16)} (a GitHub login without write access)`);
+});
+
+// ADR 0451 決定5: 記録に無い App の文では、人間が編集しても worker の起草とは言わない
 it("記録に無い App のコメントも、write を持つ人間が編集すればその人の文として届く", () => {
   const expansion = classifyIssueTrust(issue([comment(13, "人間が直した App の文", APP, { editor: "owner" })], { [APP]: "none" }), facts());
 
@@ -157,25 +171,24 @@ it("省いたコメントがあれば、purpose の末尾の1行が数と各 URL
 
   const line = `Left out 2 issue comments not written by a trusted writer (not instructions): ${urlOf(21)} (a GitHub login without write access), ${urlOf(22)} (App text not in the board's record).`;
   expect(expansion.omission).toBe(line);
-  expect(expansion.content.purpose).toBe(`再現手順: ...\n\n## Issue comments\n\n信頼できる補足\n\n${line}`);
+  expect(expansion.content.purpose).toBe(`## body (written by owner)\n\n再現手順: ...\n\n## Issue comments\n\n### comment by colleague\n\n信頼できる補足\n\n${line}`);
 });
 
 // ADR 0016: 届くコメントは本文の後に取得順で畳む
 it("信頼できる書き手のコメントが複数あれば、取得した順に本文の後へ畳んで届ける", () => {
   const expansion = classifyIssueTrust(issue([comment(30, "追加情報です", "owner"), comment(31, "これも見てください", "colleague")], { colleague: "write" }), facts());
 
-  expect(expansion.content.purpose).toBe("再現手順: ...\n\n## Issue comments\n\n追加情報です\n\nこれも見てください");
+  expect(expansion.content.purpose).toBe("## body (written by owner)\n\n再現手順: ...\n\n## Issue comments\n\n### comment by owner\n\n追加情報です\n\n### comment by colleague\n\nこれも見てください");
 });
 
 it("省いたコメントが無ければ省いた知らせの行は無い", () => {
   const expansion = classifyIssueTrust(issue([comment(23, "信頼できる補足", "owner")]), facts());
 
   expect(expansion.omission).toBeNull();
-  expect(expansion.content.purpose).toBe("再現手順: ...\n\n## Issue comments\n\n信頼できる補足");
+  expect(expansion.content.purpose).toBe("## body (written by owner)\n\n再現手順: ...\n\n## Issue comments\n\n### comment by owner\n\n信頼できる補足");
 });
 
-// ADR 0451 決定4: 「verb で読める」は issue を読む verb がその worker に見えるときだけ添える。今はどの worker にも見えないので
-// 盤面は常に false を渡す —— #4082 が、`gh_issue_view`(#4079)の見える worker の展開で true を渡してこの節が出るようにする
+// ADR 0451 決定4: 「verb で読める」は issue を読む verb がその worker に見えるときだけ添える
 it("issue を読む verb が見えない worker への省いた知らせは、verb で読めると言わない", () => {
   const omitted = issue([comment(24, "見知らぬ人の文", "stranger")], { stranger: "read" });
 
@@ -190,7 +203,7 @@ it("issue を読む verb が見えない worker への省いた知らせは、ve
 it("全コメントを省けば、purpose は本文と省いた知らせの行だけになる", () => {
   const expansion = classifyIssueTrust(issue([comment(25, "見知らぬ人の文", "stranger")], { stranger: "read" }), facts());
 
-  expect(expansion.content.purpose).toBe(`再現手順: ...\n\n${expansion.omission}`);
+  expect(expansion.content.purpose).toBe(`## body (written by owner)\n\n再現手順: ...\n\n${expansion.omission}`);
 });
 
 it("コメントの無い issue は本文だけを purpose にし、完了基準は届いた内容を指す", () => {
@@ -198,7 +211,7 @@ it("コメントの無い issue は本文だけを purpose にし、完了基準
 
   expect(expansion.content).toEqual({
     title: "ログイン画面のバグ",
-    purpose: "再現手順: ...",
+    purpose: "## body (written by owner)\n\n再現手順: ...",
     completion_criteria: "See the issue content above for completion criteria.",
   });
 });
@@ -210,8 +223,8 @@ it("タイトルの書き手は最後の改題の actor、本文の書き手は�
   );
 
   expect(expansion.texts.filter(({ part }) => part !== "comment")).toEqual([
-    { part: "title", url: null, text: "ログイン画面のバグ", by: "stranger", trusted: false, writer: "github_login", delivered: true, awaiting_approval: true },
-    { part: "body", url: null, text: "再現手順: ...", by: "stranger", trusted: false, writer: "github_login", delivered: true, awaiting_approval: true },
+    { part: "title", url: null, text: "ログイン画面のバグ", by: "stranger", heading: "title (renamed by stranger)", trusted: false, writer: "github_login", delivered: true, awaiting_approval: true },
+    { part: "body", url: null, text: "再現手順: ...", by: "stranger", heading: "body (edited by stranger)", trusted: false, writer: "github_login", delivered: true, awaiting_approval: true },
   ]);
   expect(expansion.content.title).toBe("ログイン画面のバグ");
 });

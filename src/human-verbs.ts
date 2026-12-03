@@ -38,7 +38,7 @@ import {
   registryAgentOf,
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
-import { type GitHubClient, type Issue, IssueGoneError, UnreadCommentIdError } from "./github.js";
+import { type GitHubClient, IssueGoneError, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -60,7 +60,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
-import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment, writerOfPart } from "./issue-trust.js";
+import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
@@ -529,8 +529,8 @@ function registerProposedInterview(deps: SubmitAnswerDeps, proposal: InterviewPr
 }
 
 /** ADR 0451 決定6: registration approves the title and body as they are, so the door names their writer when the board does not trust it. */
-function untrustedWritersNotice(issue: Issue, { texts }: IssueExpansion): string | undefined {
-  const parts = texts.flatMap((text) => (text.part === "comment" || text.trusted ? [] : [writerOfPart(issue, text)]));
+function untrustedWritersNotice({ texts: [title, body] }: IssueExpansion): string | undefined {
+  const parts = [title, body].filter(({ trusted }) => !trusted).map(({ heading }) => heading);
   return parts.length === 0 ? undefined : `registering this issue approves its ${parts.join(" and ")} as they are now, though the board does not trust their writer`;
 }
 
@@ -628,7 +628,7 @@ export async function registerThroughHumanDoor(
         // ADR 0451 決定6: the registration approves the version this one read fetched —— the version the gate inspects
         const expansion = expandIssue(deps.db, issue, { issueRepo, number: input.github_issue_number });
         issueApproval = { version: issueVersionOf(issue), title: issue.title };
-        notice = untrustedWritersNotice(issue, expansion);
+        notice = untrustedWritersNotice(expansion);
         if (deps.draftClient) {
           let inspection;
           try {

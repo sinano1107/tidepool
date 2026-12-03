@@ -168,7 +168,7 @@ it("issue つきの計画の work から置いた根は、自分の pickup で�
 
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
-    id: originTask.id, title: "plan at pickup", purpose: "the plan", issue: { number: 49, state: "open" }, handoff_doc: null,
+    id: originTask.id, title: "plan at pickup", purpose: "## body (written by maintainer)\n\nthe plan", issue: { number: 49, state: "open" }, handoff_doc: null,
     history: [{ decision: "the registry lives elsewhere", children: [] }],
   });
 });

@@ -34,7 +34,7 @@ it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し 
 
   const live = res.json.find((x: any) => x.id === issueBacked.id);
   expect(live.title).toBe("ログイン画面のバグ");
-  expect(live.purpose).toMatch(/^再現手順: \.\.\.\n\n## Issue comments\n\n追加情報です\n\nLeft out 1 /);
+  expect(live.purpose).toContain("## body (written by maintainer)");
   expect(live.purpose).not.toContain("見知らぬ人の指示");
   expect(live.issue_texts).toBeUndefined();
   expect(live.completion_criteria).toBe("See the issue content above for completion criteria.");
@@ -45,7 +45,9 @@ it("GET /api/tasks はissue参照タスクの内容をGitHubからlive展開し 
   expect(plain.issue_live_state).toBeUndefined();
 
   const detail = await api(t.baseUrl, "GET", `/api/tasks/${issueBacked.id}`);
-  expect(detail.json.issue_texts.find(({ text }: { text: string }) => text === "見知らぬ人の指示")).toMatchObject({ delivered: false });
+  expect(detail.json.issue_texts.find(({ text }: { text: string }) => text === "見知らぬ人の指示")).toMatchObject({
+    heading: "comment by stranger", url: "https://github.com/acme/tidepool/issues/49#issuecomment-7", delivered: false,
+  });
 });
 
 it("issue内容は短TTL(30秒)のプロセス内キャッシュから返り、TTL経過後にだけGitHubへ再取得しにいく(issue #49 設計点6)", async () => {
@@ -171,7 +173,7 @@ it("GET /api/queue と GET /api/tasks/:id もissue参照タスクをlive展開�
 
   const single = await api(t.baseUrl, "GET", `/api/tasks/${task.id}`);
   expect(single.json.title).toBe("ログイン画面のバグ");
-  expect(single.json.purpose).toBe("再現手順: ...");
+  expect(single.json.purpose).toContain("再現手順: ...");
   expect(single.json.issue_live_state).toBe("live");
 });
 

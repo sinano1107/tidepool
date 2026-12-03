@@ -13,7 +13,7 @@ import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
-import { classifyIssueTrust, type IssueExpansion, type IssueVersion, issueVersionOf, writerOfPart } from "./issue-trust.js";
+import { classifyIssueTrust, type IssueExpansion, type IssueVersion, issueVersionOf } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -1421,24 +1421,31 @@ export function taskIssueRef(db: Db, taskId: string, number: number, workspace: 
 
 /** An issue read under `ref`, classified against the board's record as it stands now (ADR 0451 決定1・2) —— every reader of an
  *  issue-backed task's content expands through here. */
-export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">, taskId?: string): IssueExpansion {
+export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">, taskId?: string, issueVerbVisible = false): IssueExpansion {
   const doorCommentIds = db
     .prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
     .pluck()
     .all(ref.issueRepo, ref.number) as number[];
+  // ADR 0450 決定3・6: name the agent from the recorded session, even if the task is now assigned elsewhere.
+  const workerWrites = db.prepare(
+    `SELECT call.verb, call.comment_id, call.task_id, pickup.actor_id AS agent
+     FROM github_verb_calls call JOIN events pickup ON pickup.id = call.session_id
+     WHERE call.issue_repo = ? AND call.issue_number = ?`,
+  ).all(ref.issueRepo, ref.number) as Array<{ verb: "gh_issue_create" | "gh_issue_comment"; comment_id: number | null; task_id: string; agent: string }>;
   return classifyIssueTrust(issue, {
     doorCommentIds: new Set(doorCommentIds),
-    // the worker-verb comment record is `github_verb_calls` (issue_repo, issue_number, comment_id, #4080); reading it here, and the clause
-    // naming `gh_issue_view` (#4079), are turned on by #4082
-    workerVerbCommentIds: new Set(),
-    issueVerbVisible: false,
-    approvedVersion: taskId === undefined ? null : approvedIssueVersion(db, taskId),
+    workerVerbIssue: workerWrites.find(({ verb }) => verb === "gh_issue_create"),
+    workerVerbComments: new Map(workerWrites.flatMap(({ comment_id, task_id, agent }) => comment_id === null ? [] : [[comment_id, { task_id, agent }]])),
+    issueVerbVisible,
+    approvedVersion: taskId === undefined ? null : approvedIssueVersion(db, taskId, ref),
   });
 }
 
 /** ADR 0451 決定6: the version a human approved for the task, null when none was recorded. */
-function approvedIssueVersion(db: Db, taskId: string): IssueVersion | null {
-  return parseJson<IssueVersion>((db.prepare("SELECT approved_issue_version FROM tasks WHERE id = ?").pluck().get(taskId) as string | null | undefined) ?? null);
+function approvedIssueVersion(db: Db, taskId: string, ref: Pick<IssueReadRef, "issueRepo" | "number">): IssueVersion | null {
+  const version = db.prepare("SELECT approved_issue_version FROM tasks WHERE id = ? AND issue_repo = ? AND github_issue_number = ?")
+    .pluck().get(taskId, ref.issueRepo, ref.number) as string | null | undefined;
+  return parseJson<IssueVersion>(version ?? null);
 }
 
 function approveIssueVersion(db: Db, taskId: string, version: IssueVersion): void {
@@ -2072,7 +2079,7 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
     const status = getTask(db, task.id)?.status;
     if (status === undefined || isSettled(status)) return "settled";
     if (status !== "todo" || openIssueVersionQuestion(db, [task.id])) return "stopped";
-    const edits = expansion.texts.filter(({ awaiting_approval }) => awaiting_approval).map((text) => writerOfPart(issue, text));
+    const edits = expansion.texts.filter(({ awaiting_approval }) => awaiting_approval).map(({ heading }) => heading);
     escalateTask(
       db,
       task,

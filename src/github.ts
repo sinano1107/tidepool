@@ -8,6 +8,7 @@ import { parseGitHubRepo, repositoryLabel } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 const execFileAsync = promisify(execFile);
+const MAX_CONCURRENT_ROLE_LOOKUPS = 4;
 
 /** どの checkout のどのタスクブランチを出元 repo へ push するか。 */
 export interface PushBranchInput extends RepoRef {
@@ -99,6 +100,15 @@ export interface Issue extends IssueAuthorship {
   roles: Record<string, string | null>;
 }
 
+/** ADR 0451 決定5: an edited text is the editor's version, including a deleted editor. */
+export function issueTextWriter(text: IssueAuthorship): string | null {
+  return text.lastEditedAt === null ? text.author : text.editor;
+}
+
+export function issueTitleWriter(issue: Pick<Issue, "author" | "titleRenamed">): string | null {
+  return issue.titleRenamed ? issue.titleRenamed.by : issue.author;
+}
+
 /** One issue a `gh issue list --search` row carries (ADR 0450 決定1 の一覧). */
 export interface IssueListItem {
   number: number;
@@ -131,18 +141,9 @@ export interface PostedComment {
   url: string;
 }
 
-/** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
-interface IssueViewComment {
-  id: string;
-  author: string;
-  body: string;
-}
-
-/** An issue read by number for the view verb (ADR 0450 決定1): every comment keeps its id and author. */
-export interface IssueView extends IssueListItem {
-  author: string;
-  body: string;
-  comments: IssueViewComment[];
+/** ADR 0450 決定1 / ADR 0451 決定9: the view verb needs the same texts and roles as pickup, plus its URL and stable node IDs. */
+export interface IssueView extends Issue, IssueListItem {
+  comments: Array<IssueComment & { nodeId: string }>;
 }
 
 /** gh's issue `state` (`OPEN` / `CLOSED`) in the board's spelling. */
@@ -458,11 +459,11 @@ function stderrOf(err: unknown): string {
 const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      title body state lastEditedAt author { __typename login } editor { __typename login }
+      title body state url lastEditedAt author { __typename login } editor { __typename login }
       timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } createdAt } } }
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
-        nodes { databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
+        nodes { id databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
       }
     }
   }
@@ -474,8 +475,9 @@ interface GqlIssue extends GqlAuthorship {
   title: string;
   body: string;
   state: string;
+  url: string;
   timelineItems: { nodes: Array<{ actor: GqlActor; createdAt: string }> };
-  comments: { nodes: Array<GqlAuthorship & { databaseId: number; url: string; body: string }> };
+  comments: { nodes: Array<GqlAuthorship & { id: string; databaseId: number; url: string; body: string }> };
 }
 
 /** GraphQL gives a Bot's login without `[bot]` (#4085); the permission lookup and `BOARD_APP_LOGIN` take it with. */
@@ -531,6 +533,8 @@ export class GhCliClient implements GitHubClient {
   private readonly ghVersion: string;
   /** In-flight role lookups by repo and login (`repositoryRole`). */
   private readonly roleLookups = new Map<string, Promise<string | null>>();
+  private readonly waitingRoleLookups: Array<() => void> = [];
+  private activeRoleLookups = 0;
 
   /** `timeoutMs` はテストが上限を短くするためだけにある —— 本番の呼び手は既定のまま(#2726 の完了基準、釘は ADR 0107 の domain 層)。
    *  `apiUrl` もテストだけのもので、PR の作成の REST を loopback の GitHub の代役へ向ける。
@@ -769,7 +773,9 @@ export class GhCliClient implements GitHubClient {
   }
 
   /** The issue's texts and who wrote each, before the permission lookups. */
-  private async readIssueTexts(ref: IssueReadRef): Promise<{ repo: string; state: "open" | "closed"; issue: Omit<Issue, "roles"> }> {
+  private async readIssueTexts(ref: IssueReadRef): Promise<{
+    repo: string; state: "open" | "closed"; url: string; issue: Omit<Issue, "roles"> & Pick<IssueView, "comments">;
+  }> {
     const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
     const [owner = "", name = ""] = repo.split("/");
     let output: string;
@@ -788,25 +794,24 @@ export class GhCliClient implements GitHubClient {
     return {
       repo,
       state: issueState(issue.state),
+      url: issue.url,
       issue: {
         title: issue.title,
         body: issue.body,
         ...authorshipOf(issue),
         ...(rename && { titleRenamed: { by: loginOf(rename.actor), at: rename.createdAt } }),
-        comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
+        comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, nodeId: c.id, url: c.url, body: c.body, ...authorshipOf(c) })),
       },
     };
   }
 
   /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
    *  so no reader ever classifies an issue with an empty set of writers. */
-  private async withRoles(repo: string, issue: Omit<Issue, "roles">, ref: IssueReadRef): Promise<Issue> {
-    const logins = new Set([issue.author, issue.editor, issue.titleRenamed?.by, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
+  private async withRoles<T extends Omit<Issue, "roles">>(repo: string, issue: T, ref: IssueReadRef): Promise<T & Pick<Issue, "roles">> {
     // the App's texts are judged by the board's record, never its permission (ADR 0451 決定2)
-    logins.delete(BOARD_APP_LOGIN);
-    logins.delete(null);
-    logins.delete(undefined);
-    return { ...issue, roles: Object.fromEntries(await Promise.all([...logins].map(async (login) => [login, await this.repositoryRole(repo, login!, ref)] as const))) };
+    const writers = [issueTitleWriter(issue), issueTextWriter(issue), ...issue.comments.map(issueTextWriter)];
+    const logins = [...new Set(writers)].filter((login): login is string => login !== null && login !== BOARD_APP_LOGIN);
+    return { ...issue, roles: Object.fromEntries(await Promise.all(logins.map(async (login) => [login, await this.repositoryRole(repo, login, ref)] as const))) };
   }
 
   /** `login`'s repository role name, read so maintain is told from write (#4085); null for a login GitHub knows no user of. Reads that
@@ -823,48 +828,30 @@ export class GhCliClient implements GitHubClient {
   }
 
   private async readRepositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
+    // A long thread can have many distinct writers. Share the process limit across overlapping issue reads.
+    if (this.activeRoleLookups < MAX_CONCURRENT_ROLE_LOOKUPS) this.activeRoleLookups++;
+    else await new Promise<void>((resolve) => this.waitingRoleLookups.push(resolve));
     try {
       return (await this.run(["api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".role_name"], repo, ref.workspace, ref)).trim();
     } catch (err) {
       // only "is not a user" names the login; a plain Not Found (a repo the token cannot see) fails the read like any other failure
       if (/is not a user \(HTTP 404\)/.test(stderrOf(err))) return null;
       throw err;
+    } finally {
+      const next = this.waitingRoleLookups.shift();
+      if (next) next();
+      else this.activeRoleLookups--;
     }
   }
 
   async viewIssue(ref: IssueReadRef): Promise<IssueView> {
-    const parsed = JSON.parse(await this.ghIssueView(ref, "number,title,state,url,author,body,comments")) as {
-      number: number;
-      title: string;
-      state: string;
-      url: string;
-      author: { login: string };
-      body: string;
-      comments: Array<{ id: string; author: { login: string }; body: string }>;
-    };
+    const { repo, state, url, issue } = await this.readIssueTexts(ref);
     return {
-      number: parsed.number,
-      title: parsed.title,
-      state: issueState(parsed.state),
-      url: parsed.url,
-      author: parsed.author.login,
-      body: parsed.body,
-      comments: parsed.comments.map((c) => ({ id: c.id, author: c.author.login, body: c.body })),
+      ...(await this.withRoles(repo, issue, ref)),
+      number: ref.number,
+      state,
+      url,
     };
-  }
-
-  /** `gh issue view` with the `--json` fields `fields`. */
-  private async ghIssueView(ref: IssueReadRef, fields: string): Promise<string> {
-    try {
-      return await this.gh(ref.workspace, ["issue", "view", String(ref.number), "--json", fields], ref);
-    } catch (err) {
-      // gh's not-found failure ("GraphQL: Could not resolve to an issue or
-      // pull request …") is the only permanent one at this surface — every
-      // other non-zero exit (network, auth, outage) stays untyped/temporary
-      const stderr = (err as { stderr?: Buffer | string }).stderr?.toString() ?? "";
-      if (/could not resolve/i.test(stderr)) throw new IssueGoneError(ref, "not_found");
-      throw err;
-    }
   }
 
   async searchIssues(ref: RepoRef, { search, state, limit }: IssueSearch): Promise<IssueListItem[]> {
