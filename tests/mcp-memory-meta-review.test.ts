@@ -85,7 +85,8 @@ it("define_memory は重ねた木の門と畳み方・改名を言い、list_mem
     const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
     expect(description("define_memory")).toContain(
       "A workspace definition is refused at a path that holds whole-board entries at or under it, and a whole-board entry is refused at or under a path a workspace defines. " +
-        "To clear the way, write a whole-board definition at the workspace definition's path with supersedes, or rename the workspace branch with move_memory_branch.",
+        "To clear the way, write a whole-board definition at the workspace definition's path with supersedes (an unapproved workspace definition cannot be replaced: invalidate it instead), " +
+          "or rename the workspace branch with move_memory_branch.",
     );
     // ADR 0449 決定6・7: 定義の改訂は candidate で、置き換えられる定義は承認まで生きる
     expect(description("define_memory")).toContain(
@@ -285,9 +286,7 @@ it("直接適用4つは引数の scope(null = 盤面全体 / registry の worksp
   const { client, call, material } = await boardWithMetaReview();
   const author = { activity: "meta_review", name: DEFAULT_AUDITOR_NAME };
   try {
-    // 置き換えの対象は approved の定義 —— 人間の書き込み(AI の Definition は candidate で始まる、ADR 0449 決定1)
-    const sandbox = defineMemoryBranch(t.db, t.declarations, { scope: "sandbox", path: "build", text: "How sandbox builds.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
-    const boardWide = await call("define_memory", { scope: null, path: "build", definition: "How every workspace builds.", supersedes: [sandbox] });
+    const boardWide = await call("define_memory", { scope: null, path: "build", definition: "How every workspace builds." });
     expect(await call("define_memory", { scope: "sandbox", path: "build", definition: "How sandbox builds now.", supersedes: [boardWide.body.entry_id] })).toMatchObject({ isError: true });
     expect(await call("define_memory", { scope: "charts", path: "build", definition: "How charts builds." })).toMatchObject({ isError: true });
 
@@ -302,8 +301,6 @@ it("直接適用4つは引数の scope(null = 盤面全体 / registry の worksp
     expect((await memoryEntries(t)).map((e) => [e.id, e.scope, e.author, e.invalidation_reason])).toEqual([
       // 新しく書いた畳みの後継は candidate で、畳まれた material は承認まで生きる(ADR 0449 決定7)
       [material, "sandbox", HUMAN_AUTHOR, null],
-      // 定義の改訂は candidate で、置き換えられる定義は承認まで生きる(ADR 0449 決定6・7)
-      [sandbox, "sandbox", HUMAN_AUTHOR, null],
       [boardWide.body.entry_id, null, author, "requirement_change"],
       [folded.body.entry_id, null, author, "path_moved"],
       [moved.body.entry_id, null, author, null],
@@ -362,8 +359,8 @@ it("fold_memory の successor_id は既にある後継に畳んで無効化の e
   }
 });
 
-it("define_memory の supersedes は list で、同じ path の複数の Definition(複数の workspace)を1回で1つの新しい定義の candidate に受け、空配列とスカラーは tool error で何も書かれない(ADR 0161 決定2 / ADR 0449 決定6・7)", async () => {
-  const { client, call, material } = await boardWithMetaReview();
+it("define_memory の supersedes は list で、同じ path の複数の Definition(複数の workspace)を1回で受け、空配列とスカラーは tool error で何も書かれない(ADR 0161 決定2)", async () => {
+  const { client, call } = await boardWithMetaReview();
   try {
     // setup のみ: 置き換えの対象の approved の定義 —— 人間の書き込み。lagoon は registry に無い workspace(門は registry を見ない)
     const [build, other] = [
@@ -379,19 +376,10 @@ it("define_memory の supersedes は list で、同じ path の複数の Definit
     });
     expect(combined.isError).toBe(false);
 
-    // 置き換えられる定義は承認まで生きる(ADR 0449 決定7)
-    const rows = async () => (await memoryEntries(t)).map((e) => [e.id, e.state, e.invalidation_reason]);
-    const consolidated = [
-      [material, "approved", null],
-      [build, "approved", null],
-      [other, "approved", null],
-      [combined.body.entry_id, "candidate", null],
-    ];
-    expect(await rows()).toEqual(consolidated);
-
+    const written = await memoryEntries(t);
     expect(await call("define_memory", { scope: "sandbox", path: "empty", definition: "x", supersedes: [] })).toMatchObject({ isError: true });
     expect(await call("define_memory", { scope: "sandbox", path: "scalar", definition: "x", supersedes: build })).toMatchObject({ isError: true });
-    expect(await rows()).toEqual(consolidated);
+    expect(await memoryEntries(t)).toEqual(written);
   } finally {
     await client.close();
   }

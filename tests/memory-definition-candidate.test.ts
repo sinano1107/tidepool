@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { openDb } from "../src/db.js";
+import { type Db, openDb } from "../src/db.js";
 import {
   browseMemory,
   buildMemoryInjection,
@@ -7,6 +7,7 @@ import {
   defineMemoryByMetaReview,
   HUMAN_AUTHOR,
   invalidateMemoryByMetaReview,
+  invalidateMemoryEntry,
   listMemoryBranches,
   listMemoryEntries,
   memoryIndex,
@@ -26,6 +27,8 @@ import { HUMAN_WEBUI } from "./harness.js";
  *  (tests/mcp-record-knowledge.test.ts)が言う。 */
 const at = new Date("2026-12-03T00:00:00.000Z");
 const worker = { activity: "worker_verb" as const, name: "deckhand" };
+const metaReviewTask = (db: Db) =>
+  registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", workspace: "charts", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
 
 function board() {
   const db = openDb(":memory:");
@@ -213,4 +216,42 @@ it("移した・復元した candidate の Definition は元の書き手の部�
     `- sea/ — Tide gauge readings and their quirks. — unapproved, written by task ${writer.id}`,
     "- sea/ — What the charts team files about tides.",
   ]);
+});
+
+it("修理子が盤面全体の candidate の定義を置き換えると、後継はその candidate が承認で置き換えるはずだった workspace の定義を継ぎ、一木の門に当たらず通る", () => {
+  const { db, defineByHuman } = board();
+  const workspace = defineByHuman("What the charts team files about tides.");
+  const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  const lifted = defineMemoryByMetaReview(
+    db,
+    declared,
+    { scope: null, path: "tides", text: "What every workspace files about tides.", supersedes: [workspace], author: { activity: "meta_review", name: "auditor" } },
+    "worker",
+    at,
+    review.id,
+  );
+  raiseObjection(db, lifted.event_id, "say tides, not tide tables", at);
+  commitTriage(db, at);
+  const repair = listChildren(db, review.id).find((c) => c.type === "memory_repair")!;
+
+  const replaced = repairReplace(db, declared, { taskId: repair.id, agent: "deckhand" }, { entry_id: lifted.entry_id, text: "What every workspace files about the tides." }, at);
+
+  expect(listLog(db).find((e) => e.id === replaced.event_id)?.payload).toMatchObject({
+    line: `wrote definition #${replaced.entry_id} "What every workspace files about the tides." at tides (whole board) as a candidate to replace #${workspace} once approved: until a human approves it, only task ${review.id} and the tasks under it see it; folded #${lifted.entry_id} into #${replaced.entry_id}`,
+  });
+});
+
+it.each([
+  ["人間の面", (db: Db, id: number) => invalidateMemoryEntry(db, { entry_id: id, reason: "requirement_change" }, "human", "webui", at)],
+  ["meta-review", (db: Db, id: number) => invalidateMemoryByMetaReview(db, { entry_id: id, reason: "requirement_change" }, "auditor", "worker", at, metaReviewTask(db).id)],
+] as const)("盤面全体のエントリを置く path に workspace の candidate の定義があれば、一木の門の拒否は supersedes の出口を案内せず定義を落とす出口を言い、%sはそれを落として通せる", (_, drop) => {
+  const { db, task, define } = board();
+  const candidate = define(task("writer", task("parent")), "Tide gauge readings and their quirks.");
+  const place = () => recordKnowledge(db, declared, { scope: null, path: "tides/high", title: "High tide", text: "High tide.", author: HUMAN_AUTHOR }, "webui", at);
+
+  expect(place).toThrow(
+    `workspace definition ${candidate} at tides in scope charts: a workspace cannot define a path that holds whole-board entries at or under it — invalidate the unapproved workspace definition, rename the workspace branch with move_memory_branch, or choose another path`,
+  );
+  drop(db, candidate);
+  expect(place).not.toThrow();
 });

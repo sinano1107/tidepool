@@ -1607,14 +1607,16 @@ export function markPickedUp(db: Db, taskId: string, at: Date, actorId = "deckha
   return appendEvent(db, { taskId, actorId, origin: "board", at, payload: { kind: "task_picked_up" } });
 }
 
-/** setup のみ: 対象1つの Interview を登録して probe を出し、その受験者を返す。 */
-/** setup のみ: AI の Knowledge / Definition の candidate の承認(#4067 の承認の配線)を模す —— approved にして版を付け、承認を待っていた
- *  置き換え(replaces)を後継つき superseded にする(ADR 0449 決定7)。 */
+/** setup のみ: AI の Knowledge / Definition の candidate の承認を模す —— approved にして版を付け、承認を待っていた置き換え(replaces)を
+ *  後継つき superseded にする(ADR 0449 決定7)。
+ *  shortcut: 本番の承認と違い、版は作成 event の id で memory_entry_approved を書かない(watermark の再生には approved で出ない)。
+ *  #4067 が AI の candidate の承認を配線したら、その承認の扉に置き換える */
 export function approveCandidateForTest(db: Db, id: number, replaces: number[], at: Date): void {
   db.prepare("UPDATE memory_entries SET state = 'approved', version = id WHERE id = ?").run(id);
   for (const entry_id of replaces) invalidateMemoryEntry(db, { entry_id, reason: "superseded", successor_id: id }, "human", "webui", at);
 }
 
+/** setup のみ: 対象1つの Interview を登録して probe を出し、その受験者を返す。 */
 export function interviewExaminee(db: Db, at: Date): Task {
   const interview = registerTask(
     db,

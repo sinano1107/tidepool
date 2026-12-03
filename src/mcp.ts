@@ -1312,7 +1312,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
 
   // ADR 0449 決定3: worker の書き込み(record_knowledge / define_memory_branch)が承認前に届く範囲を、木の語を使わずに書き手ごとに言う ——
   // 分解元つきの根は分解元を親の欄で受けるが(ADR 0384 決定4)、範囲は自身の下だけなので「親」と言わない
-  const workerReach = `It ${unapprovedReach(attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.parent_id != null ? "parent" : "self")}.`;
+  const writerRoot = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.parent_id != null ? "parent" : "self";
+  const workerSight = `It ${unapprovedSight(writerRoot)}.`;
 
   if (subject === null && !withheld.includes("record_knowledge")) {
     server.registerTool(
@@ -1320,7 +1321,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
       {
         description:
           "Record a fact you established about this workspace so later sessions can read it " +
-          `instead of rediscovering it. ${workerReach} You cannot edit or ` +
+          `instead of rediscovering it. ${workerSight} You cannot edit or ` +
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
           "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
@@ -1362,7 +1363,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
           : "Review only: turn your finding about an objected entry into memory — pass as material_id one of the objected entries your review was opened on (its material). The board derives the entry kind and addressee from the cause attributed to those objections, ") +
         "except for a missing_information cause, where you pass as (behavior or knowledge) and must not otherwise. " +
         "With as knowledge, pass based_on_decision (the event id log_decision returned for your reasoning), and not otherwise; it becomes the knowledge entry's source, an inference. " +
-        "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it. " +
+        `A knowledge entry ${unapprovedSight(writerRoot)}. ` +
         `A behavior is a candidate a human approves later. ${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
         "The board records the write on your review with the material it came from, and complete_rca lists it on the finding that holds that material. " +
         BOARD_WRITE_LANGUAGE_RULE,
@@ -1432,7 +1433,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null): McpServ
         description:
           "Define a memory branch (a path prefix such as build/tests) for this workspace: one line declaring " +
           "what is filed under it — not a summary of what is there now, but a sentence that stays true as " +
-          `entries come and go. ${workerReach} ` +
+          `entries come and go. ${workerSight} ` +
           "A path that holds whole-board entries at or under it cannot be defined for this workspace: file under the branch as it is, or define a sub-branch. " +
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: { prefix: requiredTextSchema, definition: requiredTextSchema },
@@ -1823,15 +1824,15 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
  *  判断の側の verb(define_memory / fold_memory / propose_memory_change)を持つか —— 説明文が持たない verb を指さないため。 */
 type MemoryWriteSide = { activity: "meta_review" | "worker_verb"; reach: string; judges: boolean };
 
-/** AI の書き込みが承認前に届く範囲の文(ADR 0449 決定1・3、主語は呼び手が付ける): 親を持たない meta-review は誰にも、親を持つ書き手は親の task の
- *  下に、根は自分の下に。 */
-const unapprovedReach = (reach: "none" | "parent" | "self") =>
-  reach === "none"
+/** AI の書き込みが承認前に視界に入る範囲の文(ADR 0449 決定1・3、主語は呼び手が付ける)。`root` は部分木の根: 親を持たない meta-review は
+ *  無し(none)、親を持つ書き手は親の task(parent)、根は自分(self)。 */
+const unapprovedSight = (root: "none" | "parent" | "self") =>
+  root === "none"
     ? "starts unapproved and reaches no task until a human approves it"
-    : `starts unapproved: it reaches ${reach === "parent" ? "your parent task and the tasks under it" : "you and the tasks under you"} right away, and every other task only after a human approves it`;
+    : `starts unapproved: it reaches ${root === "parent" ? "your parent task and the tasks under it" : "you and the tasks under you"} right away, and every other task only after a human approves it`;
 
-/** meta-review の側の新しい本文(fold_memory の後継、define_memory の定義)が承認前に視界に入る範囲: meta-review は誰にも、記憶の修理子は親の task の下に。 */
-const newSuccessorSight = (side: MemoryWriteSide) => unapprovedReach(side.activity === "meta_review" ? "none" : "parent");
+/** meta-review の側が新しく書く本文(fold_memory の後継、define_memory の定義)が承認前に視界に入る範囲: meta-review は誰にも、記憶の修理子は親の task の下に。 */
+const newTextSight = (side: MemoryWriteSide) => unapprovedSight(side.activity === "meta_review" ? "none" : "parent");
 const META_REVIEW_SIDE: MemoryWriteSide = { activity: "meta_review", reach: "", judges: true };
 const memoryScopeSchema = requiredTextSchema.nullable().describe("A registry workspace name, or null for the whole board.");
 
@@ -1915,13 +1916,14 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     {
       description:
         "Draft or revise a branch definition in the given scope: one line declaring what is filed under the path. " +
-        `The definition ${newSuccessorSight(side)}; the definitions it replaces — the one already at this path in this scope, and those in ` +
+        `The definition ${newTextSight(side)}; the definitions it replaces — the one already at this path in this scope, and those in ` +
         "supersedes — stay until then. supersedes lists definitions at this path only; a " +
         "definition at another path is refused. To rename a branch or merge two, use move_memory_branch, then revise the " +
         "definition in place. A definition in supersedes must " +
         "be in the same scope or, when this definition is whole-board, in any scope. " +
         "A workspace definition is refused at a path that holds whole-board entries at or under it, and a whole-board entry is refused at or under a path a workspace defines. " +
-        "To clear the way, write a whole-board definition at the workspace definition's path with supersedes, or rename the workspace branch with move_memory_branch. " +
+        "To clear the way, write a whole-board definition at the workspace definition's path with supersedes (an unapproved workspace definition cannot be replaced: invalidate it instead), " +
+        "or rename the workspace branch with move_memory_branch. " +
         BOARD_WRITE_LANGUAGE_RULE + side.reach,
       inputSchema: { scope, path: requiredTextSchema, definition: requiredTextSchema, supersedes: z.array(z.number().int()).min(1).optional() },
     },
@@ -1950,7 +1952,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       description:
         "Fold the entries in replaces into one successor. Give exactly one of: " +
         "scope, path, title, text and based_on_decision, to write a new Knowledge entry replacing Knowledge entries (based_on_decision " +
-        `is the event id log_decision returned for your reasoning; it becomes the source, an inference) — it ${newSuccessorSight(side)}; the entries in replaces ` +
+        `is the event id log_decision returned for your reasoning; it becomes the source, an inference) — it ${newTextSight(side)}; the entries in replaces ` +
         "stay until a human approves it; or successor_id, an existing " +
         "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar — each entry in replaces is invalidated as superseded by it. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
         "is every agent or the same agent. An approved Behavior or Exemplar cannot be replaced here — propose a consolidate instead. " +

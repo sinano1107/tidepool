@@ -304,7 +304,7 @@ const definition = {
 
 it("人間が書く枝の定義は種別 definition の approved エントリで、title = text、出所は自身の作成 event(版 = 作成 event の id)。作成 event の kind は definition", () => {
   const { db } = board();
-  const { entry_id, event_id } = defineMemoryBranch(db, declared, definition, "worker", at);
+  const { entry_id, event_id } = defineMemoryBranch(db, declared, definition, "webui", at);
 
   expect(entry_id).toBe(event_id);
   expect(approvedMemoryEntries(db)).toEqual([
@@ -336,7 +336,7 @@ it.each([
   ["text が空白だけ", { text: " " }, /title and text/],
 ])("%s定義は domain error で拒まれ、何も載らない", (_, overrides, message) => {
   const { db } = board();
-  const define = () => defineMemoryBranch(db, declared, { ...definition, ...overrides }, "worker", at);
+  const define = () => defineMemoryBranch(db, declared, { ...definition, ...overrides }, "webui", at);
   expect(define).toThrow(DomainError);
   expect(define).toThrow(message);
   expect(approvedMemoryEntries(db)).toEqual([]);
@@ -344,20 +344,20 @@ it.each([
 
 it("同じ枝・同じスコープに approved の定義があれば domain error —— スコープが違えば共存し、無効化の後なら書ける", () => {
   const { db } = board();
-  const workspace = defineMemoryBranch(db, declared, definition, "worker", at).entry_id;
-  const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts" }, "worker", at).entry_id;
-  expect(() => defineMemoryBranch(db, declared, { ...definition, text: "Another line." }, "worker", at)).toThrow(/already defined/);
-  expect(() => defineMemoryBranch(db, declared, { ...definition, scope: "charts", text: "Another line." }, "worker", at)).toThrow(/already defined/);
+  const workspace = defineMemoryBranch(db, declared, definition, "webui", at).entry_id;
+  const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts" }, "webui", at).entry_id;
+  expect(() => defineMemoryBranch(db, declared, { ...definition, text: "Another line." }, "webui", at)).toThrow(/already defined/);
+  expect(() => defineMemoryBranch(db, declared, { ...definition, scope: "charts", text: "Another line." }, "webui", at)).toThrow(/already defined/);
 
   invalidateMemoryEntry(db, { entry_id: workspace, reason: "requirement_change" }, "human", "webui", at);
-  const revised = defineMemoryBranch(db, declared, { ...definition, text: "Another line." }, "worker", at).entry_id;
+  const revised = defineMemoryBranch(db, declared, { ...definition, text: "Another line." }, "webui", at).entry_id;
   expect(approvedMemoryEntries(db).map((e) => e.id)).toEqual([other, revised]);
 });
 
 it("同じ枝の定義は supersedes にその生きた定義を含めれば書き直せ、supersedes の各定義(同じ path の別 scope も)は superseded + 後継で無効化される —— 含めなければ domain error で何も変わらない(ADR 0162 決定1)", () => {
   const { db } = board();
-  const old = defineMemoryBranch(db, declared, definition, "worker", at).entry_id;
-  const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts", text: "How charts builds." }, "worker", at).entry_id;
+  const old = defineMemoryBranch(db, declared, definition, "webui", at).entry_id;
+  const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts", text: "How charts builds." }, "webui", at).entry_id;
   const before = listMemoryEntries(db, {});
   expect(() => defineMemoryBranch(db, declared, { ...definition, text: "Third line.", supersedes: [other] }, "webui", at)).toThrow(/already defined/);
   expect(listMemoryEntries(db, {})).toEqual(before);
@@ -398,8 +398,8 @@ it("受験者が視界に無い Interview の root の approved な定義と同�
 
 it("定義の書き込みの supersedes に別 path の定義があれば、書く先の定義の有無を問わず domain error で枝ごとの移動へ案内して何も書かず、同じ path・別 scope の定義は置き換えられる(ADR 0177 決定6)", () => {
   const { db } = board();
-  const old = defineMemoryBranch(db, declared, definition, "worker", at).entry_id;
-  const target = defineMemoryBranch(db, declared, { ...definition, path: "toolchain", text: "The toolchain." }, "worker", at).entry_id;
+  const old = defineMemoryBranch(db, declared, definition, "webui", at).entry_id;
+  const target = defineMemoryBranch(db, declared, { ...definition, path: "toolchain", text: "The toolchain." }, "webui", at).entry_id;
   const before = listMemoryEntries(db, {});
 
   expect(() => defineMemoryBranch(db, declared, { ...definition, path: "ci", text: "How CI runs.", supersedes: [old] }, "webui", at)).toThrow(/move_memory_branch/);
@@ -412,9 +412,9 @@ it("定義の書き込みの supersedes に別 path の定義があれば、書�
 
 it("既にある後継への畳みは Definition を別 path の Definition へ畳むと domain error で枝ごとの移動へ案内して何も変えず、同じ path・別 scope の Definition へは畳める(ADR 0177 決定6)", () => {
   const { db } = board();
-  const old = defineMemoryBranch(db, declared, definition, "worker", at).entry_id;
-  const elsewhere = defineMemoryBranch(db, declared, { ...definition, path: "toolchain" }, "worker", at).entry_id;
-  const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts" }, "worker", at).entry_id;
+  const old = defineMemoryBranch(db, declared, definition, "webui", at).entry_id;
+  const elsewhere = defineMemoryBranch(db, declared, { ...definition, path: "toolchain" }, "webui", at).entry_id;
+  const other = defineMemoryBranch(db, declared, { ...definition, scope: "charts" }, "webui", at).entry_id;
   const before = listMemoryEntries(db, {});
   const fold = (successor_id: number) => () => foldMemoryEntries(db, declared, { replaces: [old], successor_id, author: human }, "webui", at);
 
@@ -426,9 +426,9 @@ it("既にある後継への畳みは Definition を別 path の Definition へ�
 
 it("定義の別の枝への付け替えは、枝の改名が枝ごとの移動(path_moved + 複製)、別の枝への統合が枝ごとの移動の merge(superseded + 行き先の定義が後継)(ADR 0176 決定7 / ADR 0177 決定1)", () => {
   const { db } = board();
-  defineMemoryBranch(db, declared, definition, "worker", at);
+  defineMemoryBranch(db, declared, definition, "webui", at);
   const renamed = moveMemoryBranch(db, declared, { scope: "tidepool", path: "build", to_scope: "tidepool", to_path: "toolchain", mover: human }, "webui", at).moved[0]!.successor_id;
-  const merged = defineMemoryBranch(db, declared, { ...definition, path: "ci" }, "worker", at).entry_id;
+  const merged = defineMemoryBranch(db, declared, { ...definition, path: "ci" }, "webui", at).entry_id;
   const { folded } = moveMemoryBranch(db, declared, { scope: "tidepool", path: "toolchain", to_scope: "tidepool", to_path: "ci", merge: true, mover: human }, "webui", at);
   expect(folded).toEqual([{ entry_id: renamed, successor_id: merged }]);
   expect(approvedMemoryEntries(db).map((e) => e.id)).toEqual([merged]);
@@ -436,7 +436,7 @@ it("定義の別の枝への付け替えは、枝の改名が枝ごとの移動(
 
 it("watermark 再生と rebuild は定義を含めて表と同じ集合に戻す(自身の作成 event の出所も)", () => {
   const { db } = board();
-  const define = defineMemoryBranch(db, declared, definition, "worker", at).event_id;
+  const define = defineMemoryBranch(db, declared, definition, "webui", at).event_id;
   const fact = record(db, "fact");
   const current = approvedMemoryEntries(db);
 
