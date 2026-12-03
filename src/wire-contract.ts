@@ -8,6 +8,7 @@
 import type { Cause } from "./cause.js";
 import type { AdvisorCeiling } from "./claude-model-alias.js";
 import type { HaltKind } from "./halt-kind.js";
+import type { IssueTextVerdict } from "./issue-text-verdict.js";
 
 /** Stable advisory codes for registration, separate from the dangerous-value confirmation of ADR 0088. */
 export type LiveCheckoutSignal =
@@ -118,8 +119,6 @@ export interface BoardTask extends QueueTask {
   review_by: string[] | null;
   raw_assignee?: string | null;
   github_issue_number: number | null;
-  /** issue を読めた issue つきの行だけ: スレッドの文ごとの判定(src/issue-trust.ts、ADR 0451 決定8)—— delivered が false の文は worker に届いていない。 */
-  issue_texts?: Array<{ part: "title" | "body" | "comment"; url: string | null; text: string; trusted: boolean; writer: string; delivered: boolean }>;
   registrant?: string;
   purpose: string;
   question_items: Array<{ title: string; detail?: string; options: string[]; recommendation?: string }> | null;
@@ -270,6 +269,8 @@ export interface WireContract {
     }
   >;
   "GET /api/tasks/:id": BoardTask & {
+    /** issue を読めた issue つきの task だけ: スレッドの文ごとの判定(ADR 0451 決定8)—— delivered が false の文は worker に届いていない。 */
+    issue_texts?: IssueTextVerdict[];
     /** Human stop entries, resolved by the shared task history read. cause / evidence only when the stop is attributed (ADR 0310). */
     human_stops: Array<{ id: number; reason: string; cause?: Cause; evidence?: string }>;
     /** この task を分解元に持つ根(ADR 0384 決定3)、status は盤面に見えるもの。根の側の分解元は `origin_task_id`。 */
@@ -384,6 +385,8 @@ export interface WireContract {
   "POST /api/tasks/:id/take-in": { message: string };
   /** 登録の門の 422(src/human-verbs.ts の issue_rejected)。`api()` のキーには出ない。 */
   "POST /api/tasks 422": { missing: string; suggested_comment: string };
+  /** 扉が投稿した comment を記録できなかった(src/human-verbs.ts の unrecorded、ADR 0451 決定2)—— comment は GitHub に載っている。 */
+  "POST /api/issue-comments 500": { error: string; kind: "unrecorded" };
   "POST /api/tasks/:id/cancel 400":
     | (NonNullable<import("./domain-error.js").DomainError["details"]> & { error: string })
     | { kind?: undefined; error: string };

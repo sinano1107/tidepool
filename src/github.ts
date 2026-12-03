@@ -453,6 +453,8 @@ export class GhCliClient implements GitHubClient {
   /** 版の門(ADR 0402 決定2)の `gh --version` の読み。「gh の版」の回答の受理も同じこれを読む(合成 root が渡す)。 */
   readonly readGhVersion: () => Promise<string>;
   private readonly ghVersion: string;
+  /** In-flight role lookups by repo and login (`repositoryRole`). */
+  private readonly roleLookups = new Map<string, Promise<string | null>>();
 
   /** `timeoutMs` はテストが上限を短くするためだけにある —— 本番の呼び手は既定のまま(#2726 の完了基準、釘は ADR 0107 の domain 層)。
    *  `apiUrl` もテストだけのもので、PR の作成の REST を loopback の GitHub の代役へ向ける。
@@ -673,14 +675,19 @@ export class GhCliClient implements GitHubClient {
   }
 
   async getIssue(ref: IssueReadRef): Promise<Issue> {
-    const { state, ...issue } = await this.getIssueWithState(ref);
+    const { repo, state, issue } = await this.readIssueTexts(ref);
+    // a closed issue is gone before any permission is read
     if (state === "closed") throw new IssueGoneError(ref, "closed");
-    return issue;
+    return this.withRoles(repo, issue, ref);
   }
 
-  /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
-   *  so no reader ever classifies an issue with an empty set of writers. */
   async getIssueWithState(ref: IssueReadRef): Promise<Issue & { state: "open" | "closed" }> {
+    const { repo, state, issue } = await this.readIssueTexts(ref);
+    return { ...(await this.withRoles(repo, issue, ref)), state };
+  }
+
+  /** The issue's texts and who wrote each, before the permission lookups. */
+  private async readIssueTexts(ref: IssueReadRef): Promise<{ repo: string; state: "open" | "closed"; issue: Omit<Issue, "roles"> }> {
     const repo = await this.warmDeclaredRepo(ref.workspace, "gh api graphql");
     const [owner = "", name = ""] = repo.split("/");
     let output: string;
@@ -688,33 +695,52 @@ export class GhCliClient implements GitHubClient {
       // `gh issue view --json` does not expose editors (#4085); --paginate follows $endCursor so no comment is cut at a page
       output = await this.run(["api", "graphql", "--paginate", "--slurp", "-f", `query=${ISSUE_QUERY}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${ref.number}`], repo, ref.workspace, ref);
     } catch (err) {
-      // the issue's not-found answer is the only permanent one at this surface (`gh api graphql`'s stderr, measured 2026-12-03) —— every
-      // other non-zero exit (network, auth, outage, an unresolved repository under a repo-scoped token) stays untyped/temporary
-      if (/could not resolve to an issue/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
+      // gh's not-found failure ("Could not resolve to an Issue …", or to a Repository, on `gh api graphql`'s stderr) is the only
+      // permanent one at this surface — every other non-zero exit (network, auth, outage) stays untyped/temporary
+      if (/could not resolve/i.test(stderrOf(err))) throw new IssueGoneError(ref, "not_found");
       throw err;
     }
     const pages = (JSON.parse(output) as Array<{ data: { repository: { issue: GqlIssue } } }>).map((page) => page.data.repository.issue);
     const issue = pages[0]!;
     const rename = issue.timelineItems.nodes[0];
-    const comments = pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) }));
-    const read = { ...authorshipOf(issue), ...(rename && { titleRenamedBy: loginOf(rename.actor) }) };
-    const logins = new Set([read.author, read.editor, read.titleRenamedBy, ...comments.flatMap((c) => [c.author, c.editor])]);
+    return {
+      repo,
+      state: issue.state === "CLOSED" ? "closed" : "open",
+      issue: {
+        title: issue.title,
+        body: issue.body,
+        ...authorshipOf(issue),
+        ...(rename && { titleRenamedBy: loginOf(rename.actor) }),
+        comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
+      },
+    };
+  }
+
+  /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
+   *  so no reader ever classifies an issue with an empty set of writers. */
+  private async withRoles(repo: string, issue: Omit<Issue, "roles">, ref: IssueReadRef): Promise<Issue> {
+    const logins = new Set([issue.author, issue.editor, issue.titleRenamedBy, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
     // the App's texts are judged by the board's record, never its permission (ADR 0451 決定2)
     logins.delete(BOARD_APP_LOGIN);
     logins.delete(null);
     logins.delete(undefined);
-    return {
-      title: issue.title,
-      body: issue.body,
-      ...read,
-      comments,
-      roles: Object.fromEntries(await Promise.all([...logins].map(async (login) => [login, await this.repositoryRole(repo, login!, ref)] as const))),
-      state: issue.state === "CLOSED" ? "closed" : "open",
-    };
+    return { ...issue, roles: Object.fromEntries(await Promise.all([...logins].map(async (login) => [login, await this.repositoryRole(repo, login!, ref)] as const))) };
   }
 
-  /** `login`'s repository role name, read so maintain is told from write (#4085); null for a login GitHub knows no user of. */
-  private async repositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
+  /** `login`'s repository role name, read so maintain is told from write (#4085); null for a login GitHub knows no user of. Reads that
+   *  overlap share one lookup per login —— the display, the pickup and children reading one parent ask for the same writers —— and
+   *  nothing is kept once it settles, so every read still sees the permission at its own moment. */
+  private repositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
+    const key = `${repo} ${login}`;
+    let lookup = this.roleLookups.get(key);
+    if (!lookup) {
+      lookup = this.readRepositoryRole(repo, login, ref).finally(() => this.roleLookups.delete(key));
+      this.roleLookups.set(key, lookup);
+    }
+    return lookup;
+  }
+
+  private async readRepositoryRole(repo: string, login: string, ref: IssueReadRef): Promise<string | null> {
     try {
       return (await this.run(["api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".role_name"], repo, ref.workspace, ref)).trim();
     } catch (err) {

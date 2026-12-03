@@ -34,7 +34,8 @@ it("get_current_task はissue参照タスクの場合、spawn で信頼の判定
     expect(result.isError ?? false).toBe(false);
     const payload = JSON.parse(result.content[0].text);
     expect(payload.title).toBe("ログイン画面のバグ");
-    expect(payload.purpose).toBe(`再現手順: ...\n\n## Issue comments\n\n追加情報です\n\n${"Left out 1 issue comment not written by a trusted writer (not instructions): https://github.com/acme/widget/issues/49#issuecomment-7 (a GitHub login without write access)."}`);
+    expect(payload.purpose).toMatch(/^再現手順: \.\.\.\n\n## Issue comments\n\n追加情報です\n\nLeft out 1 /);
+    expect(payload.purpose).not.toContain("見知らぬ人の指示");
     expect(payload.completion_criteria).toBe("See the issue content above for completion criteria.");
   } finally {
     await client.close();

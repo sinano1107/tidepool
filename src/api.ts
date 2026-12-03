@@ -870,7 +870,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           sendJson(res.status(502), { error: result.failure.error });
           return;
         case "unrecorded":
-          sendJson(res.status(500), { error: result.failure.error });
+          sendJson(res.status(500), { error: result.failure.error, kind: "unrecorded" } satisfies WireContract["POST /api/issue-comments 500"]);
           return;
       }
     }
@@ -2352,10 +2352,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       sendJson(res.status(404), { error: "task not found" });
       return;
     }
-    const [presented] = await presentLive([presentTask(db, task, defaultAgentName, auditorName, interviewerName)]);
+    const row = presentTask(db, task, defaultAgentName, auditorName, interviewerName);
+    const presented = await issueContent.present(row, github, displayWorkspace(row.workspace), () => clock.now(), true);
     // push の単体ビューは親の行を持たない — 承認 question・着地 question の判定は一覧と同じくここで載せる
     sendJson(res, {
-      ...presented!,
+      ...presented,
       human_stops: taskHistoryRows(db, task.id).flatMap(({ id, entry }) => "stopped_by_human" in entry ? [{ id, ...entry.stopped_by_human }] : []),
       // ADR 0384 決定3: 分解元の側から、ここから別の workspace に置いた根を辿る(根の側は origin_task_id)
       placed_roots: placedRoots(db, task.id),
@@ -2370,7 +2371,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       // 受験者の答案の在り処 —— 自分の checkout(ADR 0276 決定4)
       ...(task.interview_target_id !== null && { examinee_checkout: examineeCheckoutPath(db, task.id) ?? null }),
       // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処(完了の dialog が text C4 で言う)と、開いている間のコマンド
-      ...(presented!.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(workspacesDir), task)),
+      ...(presented.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(workspacesDir), task)),
     } satisfies WireContract["GET /api/tasks/:id"]);
   });
 

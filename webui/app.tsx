@@ -725,12 +725,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           </div>
         ))}
       </>}
-      {issueTexts.map((text) => (
-        <div key={text.url ?? text.part} data-testid="issue-text">
-          <p style={{ ...meta, margin: '0 0 2px' }}>{text.url ?? text.part}{!text.delivered && ' · not delivered to the worker'}</p>
-          <div style={{ fontSize: 'var(--text-sm)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: text.delivered ? 'var(--text-secondary)' : 'var(--text-muted)' }}>{text.text}</div>
-        </div>
-      ))}
       {task.status === 'in_progress'
         ? <Button variant="primary" size="lg" full onClick={onStop}>Stop session</Button>
         : <>
@@ -739,6 +733,12 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
           <Button variant="secondary" size="lg" full onClick={onEdit}>Edit</Button>
         </>}
       <Button variant="secondary" size="lg" full onClick={onCancel}>Cancel task</Button>
+      {issueTexts.map((text) => (
+        <div key={text.url ?? text.part} data-testid="issue-text">
+          <p style={{ ...meta, margin: '0 0 2px' }}>{text.url ?? text.part}{!text.delivered && ' · not delivered to the worker'}</p>
+          <div style={{ fontSize: 'var(--text-sm)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: text.delivered ? 'var(--text-secondary)' : 'var(--text-muted)' }}>{text.text}</div>
+        </div>
+      ))}
       <Button variant="ghost" size="lg" full onClick={onClose}>Close</Button>
     </div>
   );

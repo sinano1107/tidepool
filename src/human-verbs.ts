@@ -59,7 +59,7 @@ import {
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
-import { deliveredIssue, expandIssue, recordDoorComment } from "./issue-trust.js";
+import { deliveredIssue, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
@@ -115,6 +115,7 @@ import {
   type EditTaskInput,
   END_LANDING_OPTION,
   editTask,
+  expandIssue,
   finishTask,
   getTask,
   HANDOFF_FIELDS,

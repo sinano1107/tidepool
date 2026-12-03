@@ -1,12 +1,11 @@
 import { expect, it } from "vitest";
-import type { Issue, IssueComment } from "../src/github.js";
+import { BOARD_APP_LOGIN, type Issue, type IssueComment } from "../src/github.js";
 import { classifyIssueTrust, type IssueTrustFacts } from "../src/issue-trust.js";
 
-const APP = "tidepool-board[bot]";
+const APP = BOARD_APP_LOGIN;
 const urlOf = (id: number) => `https://github.com/acme/widget/issues/49#issuecomment-${id}`;
 
 const facts = (over: Partial<IssueTrustFacts> = {}): IssueTrustFacts => ({
-  appLogin: APP,
   doorCommentIds: new Set(),
   workerVerbCommentIds: new Set(),
   issueVerbVisible: false,
@@ -158,6 +157,13 @@ it("省いたコメントがあれば、purpose の末尾の1行が数と各 URL
   const line = `Left out 2 issue comments not written by a trusted writer (not instructions): ${urlOf(21)} (a GitHub login without write access), ${urlOf(22)} (App text not in the board's record).`;
   expect(expansion.omission).toBe(line);
   expect(expansion.content.purpose).toBe(`再現手順: ...\n\n## Issue comments\n\n信頼できる補足\n\n${line}`);
+});
+
+// ADR 0016: 届くコメントは本文の後に取得順で畳む
+it("信頼できる書き手のコメントが複数あれば、取得した順に本文の後へ畳んで届ける", () => {
+  const expansion = classifyIssueTrust(issue([comment(30, "追加情報です", "owner"), comment(31, "これも見てください", "colleague")], { colleague: "write" }), facts());
+
+  expect(expansion.content.purpose).toBe("再現手順: ...\n\n## Issue comments\n\n追加情報です\n\nこれも見てください");
 });
 
 it("省いたコメントが無ければ省いた知らせの行は無い", () => {

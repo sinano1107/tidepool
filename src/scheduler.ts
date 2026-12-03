@@ -29,7 +29,6 @@ import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatch
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
-import { expandIssue } from "./issue-trust.js";
 import { blockingRootOf } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
@@ -68,6 +67,7 @@ import {
   contentSourceFor,
   derivedWorkspace,
   escalateTask,
+  expandIssue,
   getTask,
   inInterviewRoomTree,
   interviewRootIdOf,

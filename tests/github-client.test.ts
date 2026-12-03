@@ -433,11 +433,11 @@ function gqlPage(comments: GqlComment[], over: Record<string, unknown> = {}): un
 
 /** Stands in for `gh` at the process boundary for the issue read: `gh api graphql` prints the slurped pages, each
  *  `gh api repos/acme/widget/collaborators/<login>/permission` prints that login's role name, or fails with the given stderr. */
-async function fakeGhIssueRead(pages: unknown[], roles: Record<string, string | { stderr: string }> = {}): Promise<string> {
+async function fakeGhIssueRead(pages: unknown[], roles: Record<string, string | { stderr: string }> = {}, permissionDelay = 0): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
   const permission = Object.entries(roles)
-    .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") ${typeof role === "string" ? `echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
+    .map(([login, role]) => `    "repos/acme/widget/collaborators/${login}/permission") sleep ${permissionDelay}; ${typeof role === "string" ? `echo '${role}'` : `echo '${role.stderr}' >&2; exit 1`} ;;`)
     .join("\n");
   writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> "${logPath}"\ncase "$2" in\n    graphql) printf '%s' '${JSON.stringify(pages)}' ;;\n${permission}\n    *) echo "unexpected gh call: $*" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
   originalPath = process.env.PATH;
@@ -512,26 +512,45 @@ it.each([
   expect(err).not.toBeInstanceOf(IssueGoneError);
 });
 
-it("getIssue は close 済み issue に対して IssueGoneError(closed) を投げる(issue #49 設計点5: 確定的失敗)", async () => {
-  await fakeGhIssueRead([gqlPage([], { state: "CLOSED" })], { owner: "admin" });
+// 閉じた issue は権限を読む前に死んでいる —— 親の文面の読み(getIssueWithState)だけが閉じた issue の権限を読む
+it("getIssue は close 済み issue に対して権限を読まずに IssueGoneError(closed) を投げる(issue #49 設計点5: 確定的失敗)", async () => {
+  const logPath = await fakeGhIssueRead([gqlPage([], { state: "CLOSED" })], { owner: "admin" });
 
   const err = await readIssue().then(() => null, (e: unknown) => e);
   expect(err).toBeInstanceOf(IssueGoneError);
   expect((err as IssueGoneError).reason).toBe("closed");
+  expect(await readFile(logPath, "utf8")).not.toContain("/permission");
 });
 
-it("getIssueWithState は closed の親の文と書き手と状態を返す(ADR 0321)", async () => {
+// 重なった読み(表示・pickup・同じ親を読む子)は login ごとの権限の読みを1本に束ねる —— 保持はしないので、後の読みはその時点で読み直す
+it("重なった issue の読みは login ごとの権限の読みを共有し、読み終えた後の読みは引き直す", async () => {
+  const logPath = await fakeGhIssueRead([gqlPage([gqlComment(101, "補足", user("colleague"))])], { owner: "admin", colleague: "write" }, 1);
+  const client = ghClient(await makeAuth());
+  const workspace = await githubCheckout();
+  const read = () => client.getIssue({ workspace, number: 49, issueRepo: "acme/widget" });
+  const permissionCalls = async () => (await readFile(logPath, "utf8")).split("\n").filter((call) => call.includes("/permission")).length;
+
+  const [first, second] = await Promise.all([read(), read()]);
+  expect(first.roles).toEqual({ owner: "admin", colleague: "write" });
+  expect(second.roles).toEqual(first.roles);
+  expect(await permissionCalls()).toBe(2);
+
+  await read();
+  expect(await permissionCalls()).toBe(4);
+});
+
+it("getIssueWithState は closed の親の文と書き手と権限と状態を返す(ADR 0321)", async () => {
   await fakeGhIssueRead([gqlPage([gqlComment(101, "final comment", user("owner"))], { title: "closed parent", body: "original request", state: "CLOSED" })], { owner: "admin" });
 
   expect(await ghClient(await makeAuth()).getIssueWithState({ workspace: await githubCheckout(), number: 49, issueRepo: "acme/widget" })).toMatchObject({
-    title: "closed parent", body: "original request", comments: [{ id: 101, body: "final comment" }], state: "closed",
+    title: "closed parent", body: "original request", comments: [{ id: 101, body: "final comment" }], roles: { owner: "admin" }, state: "closed",
   });
 });
 
 /** Stands in for a failing `gh api graphql`: writes the given stderr and
  *  exits 1, the process-boundary shape of both a not-found issue and an
  *  outage — the classifier has only this surface to tell them apart. */
-async function fakeGhIssueViewFailure(stderr: string): Promise<string> {
+async function fakeGhGraphqlFailure(stderr: string): Promise<string> {
   const dir = await tempDir("tidepool-fakebin-");
   const script = join(dir, "gh");
   writeFileSync(script, `#!/bin/sh\necho "${stderr}" >&2\nexit 1\n`);
@@ -539,13 +558,13 @@ async function fakeGhIssueViewFailure(stderr: string): Promise<string> {
   return dir;
 }
 
-// stderr は `gh api graphql` の実測(2026-12-03)。repo が解決できないのは repo ごとの token の下では issue の死ではないので、一時的失敗に残す
+// stderr は `gh api graphql` の実測(2026-12-03)。`gh issue view` のときと同じく「could not resolve」は repo のものも not_found に数える
 it.each([
   ["存在しない issue", "gh: Could not resolve to an Issue with the number of 9999.", "not_found"],
   ["ネットワーク断", "error connecting to api.github.com", undefined],
-  ["解決できない repo", "gh: Could not resolve to a Repository with the name acme/widget.", undefined],
+  ["解決できない repo", "gh: Could not resolve to a Repository with the name acme/widget.", "not_found"],
 ])("getIssue は%sの失敗を %s に分類する(issue #49 設計点5)", async (_, stderr, reason) => {
-  const dir = await fakeGhIssueViewFailure(stderr);
+  const dir = await fakeGhGraphqlFailure(stderr);
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
 

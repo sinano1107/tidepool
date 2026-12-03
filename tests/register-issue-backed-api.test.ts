@@ -169,6 +169,7 @@ it("POST /api/issue-comments は comment id を記録できなければ 500 で�
   const res = await api(t.baseUrl, "POST", "/api/issue-comments", { workspace: "tidepool", github_issue_number: 49, body: "扉から足す" });
 
   expect(res.status).toBe(500);
+  expect(res.json.kind).toBe("unrecorded");
   expect(res.json.error).toMatch(/^the comment was posted to issue #49, but the board could not record it as yours/);
   expect(t.github.issueComments).toHaveLength(1);
 });

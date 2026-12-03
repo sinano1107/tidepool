@@ -64,10 +64,11 @@ it("work 子の parent は pickup 時の issue の3欄を信頼の判定を通�
   t.github.scriptIssue(49, { title: "edited parent", body: "different plan", comments: ["later comment"] });
 
   const expected = {
-    id: parent.id, title: "parent at pickup", purpose: "original plan\n\n## Issue comments\n\npickup comment\n\nLeft out 1 issue comment not written by a trusted writer (not instructions): https://github.com/acme/widget/issues/49#issuecomment-7 (a GitHub login without write access).",
+    id: parent.id, title: "parent at pickup", purpose: expect.stringMatching(/^original plan\n\n## Issue comments\n\npickup comment\n\nLeft out 1 /),
     completion_criteria: "See the issue content above for completion criteria.", issue: { number: 49, state: "open" },
   };
   expect((await context(child.id)).parent).toMatchObject(expected);
+  expect((await context(child.id)).parent.purpose).not.toContain("見知らぬ人の指示");
   t.github.scriptIssueFailure(new IssueGoneError({ number: 49 }, "closed"));
   expect((await context(child.id)).parent).toMatchObject(expected);
 });

@@ -496,7 +496,7 @@ interface FakePr {
 }
 
 /** The writer of a scripted issue and its string comments: a login with write on the repo. */
-export const FAKE_ISSUE_WRITER = "maintainer";
+const FAKE_ISSUE_WRITER = "maintainer";
 
 type ScriptedComment = Partial<IssueComment> & { body: string };
 type ScriptedIssue = Partial<Omit<Issue, "comments">> & Pick<Issue, "title" | "body"> & { comments: Array<string | ScriptedComment>; state?: "open" | "closed" };
@@ -845,7 +845,7 @@ export class FakeGitHubClient implements GitHubClient {
 
   private commentOf(number: number, comment: ScriptedComment): IssueComment {
     const id = comment.id ?? this.nextCommentId++;
-    return { id, url: `https://github.com/acme/widget/issues/${number}#issuecomment-${id}`, author: FAKE_ISSUE_WRITER, editor: null, lastEditedAt: null, ...comment };
+    return { id, url: `https://github.com/acme/tidepool/issues/${number}#issuecomment-${id}`, author: FAKE_ISSUE_WRITER, editor: null, lastEditedAt: null, ...comment };
   }
 
   /** Makes every getIssue call throw from here on (issue #49 §6: a live

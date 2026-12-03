@@ -1,7 +1,7 @@
 import type { Db } from "./db.js";
 import { type GitHubClient, IssueRepoMismatchError } from "./github.js";
-import { expandIssue, type IssueExpansion, type IssueTextVerdict } from "./issue-trust.js";
-import { type BoardTask, taskIssueRef } from "./tasks.js";
+import type { IssueExpansion, IssueTextVerdict } from "./issue-trust.js";
+import { type BoardTask, expandIssue, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** How fresh an issue-backed task's displayed content is (issue #49 §6):
@@ -15,7 +15,10 @@ export type IssueLiveState = "live" | "stale" | "unavailable" | "unreadable";
 /** A row of any board read口, live-expanded. Generic in the row so a read口
  *  with fields of its own (`listYourTasks`'s `blocking`) keeps them — `present`
  *  spreads the task it was handed, so this is what it actually returns. */
-export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState; issue_reference?: string; issue_texts?: IssueTextVerdict[] };
+export type Live<T extends BoardTask> = T & { issue_live_state?: IssueLiveState; issue_reference?: string };
+
+/** A task detail's row: also the whole thread with each text's verdict (ADR 0451 決定8) —— only the detail carries it, not the polled lists. */
+export type LiveDetail<T extends BoardTask> = Live<T> & { issue_texts?: IssueTextVerdict[] };
 
 export type LiveBoardTask = Live<BoardTask>;
 
@@ -43,7 +46,8 @@ export class IssueContentCache {
     github: GitHubClient | undefined,
     resolveWorkspace: () => WorkspaceConfig | undefined,
     now: () => Date,
-  ): Promise<Live<T>> {
+    withThread = false,
+  ): Promise<LiveDetail<T>> {
     if (task.github_issue_number == null) return task;
     const workspace = resolveWorkspace();
     if (workspace === undefined || !github) return { ...task, issue_live_state: "unavailable" };
@@ -53,7 +57,7 @@ export class IssueContentCache {
     const key = JSON.stringify([workspace.path, workspace.repo, task.github_issue_number]);
     const cached = this.entries.get(key);
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) {
-      return shown(task, cached.expansion, "live");
+      return liveRowOf(task, cached.expansion, "live", withThread);
     }
     try {
       let fetch = this.inFlight.get(key);
@@ -63,13 +67,13 @@ export class IssueContentCache {
       }
       const expansion = await fetch;
       this.entries.set(key, { expansion, fetchedAt: now().getTime() });
-      return shown(task, expansion, "live");
+      return liveRowOf(task, expansion, "live", withThread);
     } catch (err) {
       // a re-registration in the read's await (ADR 0430 決定2) is not staleness
       if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
       // a failed refresh keeps the entry's fetchedAt, so every later poll
       // retries GitHub until one succeeds and flips the row back to live
-      if (cached) return shown(task, cached.expansion, "stale");
+      if (cached) return liveRowOf(task, cached.expansion, "stale", withThread);
       // never fetched: the row already carries the "#N" placeholder
       // (fillContentPlaceholder) — surface that it's all there is
       return { ...task, issue_live_state: "unavailable" };
@@ -79,9 +83,9 @@ export class IssueContentCache {
   }
 }
 
-/** ADR 0451 決定8: the whole thread with each text's verdict, beside the content the worker receives. */
-function shown<T extends BoardTask>(task: T, { content, texts }: IssueExpansion, state: "live" | "stale"): Live<T> {
-  return { ...task, ...content, issue_live_state: state, issue_texts: texts };
+/** The task's row with the content a worker receives, and with the thread's verdicts when `withThread` (ADR 0451 決定8). */
+function liveRowOf<T extends BoardTask>(task: T, { content, texts }: IssueExpansion, state: "live" | "stale", withThread: boolean): LiveDetail<T> {
+  return { ...task, ...content, issue_live_state: state, ...(withThread && { issue_texts: texts }) };
 }
 
 function unreadable<T extends BoardTask>(task: T, err: IssueRepoMismatchError): Live<T> {

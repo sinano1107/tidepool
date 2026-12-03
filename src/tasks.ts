@@ -8,11 +8,11 @@ import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
 import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
-import { type GitHubClient, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
+import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
-import { expandIssue } from "./issue-trust.js";
+import { classifyIssueTrust, type IssueExpansion } from "./issue-trust.js";
 import type { MemoryAmendment } from "./memory.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
@@ -1473,6 +1473,21 @@ export function contentSourceFor(
   if (workspace === undefined) return stored;
   const ref = taskIssueRef(db, task.id, task.github_issue_number, workspace);
   return ref instanceof IssueRepoMismatchError ? stored : TaskContentSource.liveIssue(db, github, ref);
+}
+
+/** An issue read under `ref`, classified against the board's record as it stands now (ADR 0451 決定1・2) —— every reader of an
+ *  issue-backed task's content expands through here. */
+export function expandIssue(db: Db, issue: Issue, ref: Pick<IssueReadRef, "issueRepo" | "number">): IssueExpansion {
+  const doorCommentIds = db
+    .prepare("SELECT comment_id FROM door_issue_comments WHERE issue_repo = ? AND issue_number = ?")
+    .pluck()
+    .all(ref.issueRepo, ref.number) as number[];
+  return classifyIssueTrust(issue, {
+    doorCommentIds: new Set(doorCommentIds),
+    // #4077 writes the worker-verb comment record and shows workers the issue verb; until then there is neither
+    workerVerbCommentIds: new Set(),
+    issueVerbVisible: false,
+  });
 }
 
 /** A review field that would do nothing in the task's post-change state is refused (ADR 0111 追記8): the
