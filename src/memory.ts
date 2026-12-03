@@ -191,6 +191,7 @@ function sourceKind(db: Db, author: Actor, source: MemorySource | null, lineage:
   // 書き手の task が分からなければ inference(fail-closed —— 系譜の外と言える根拠が無い)
   if (lineage === undefined) return "inference";
   // 店の作成 event は task を持たない —— 書いた task は書き込みの記録(ADR 0252 決定2)が持つ
+  // shortcut: 作成以外の task の無い店の event(AI の書き込みの無効化・承認)は系譜の外として record。AI が自分の無効化を引く経路が観測されたら書き込みの記録から引く
   const event = getEvent(db, source.ref)!;
   const task = event.task_id ?? (event.kind === "memory_entry_created" ? bodyOrigins(db).writer(event.id) : undefined);
   const under = (root: string, id: string) => db.prepare(`${subtreeSql("?")} SELECT 1 FROM subtree WHERE id = ?`).get(root, id) !== undefined;
@@ -567,7 +568,7 @@ export function recordKnowledge(
         createEntry(
           db,
           declarations,
-          { ...fields, lineage: fields.lineage ?? writer, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          { ...fields, lineage: writer ?? fields.lineage, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
           origin,
           at,
           pending ? { supersedes } : undefined,

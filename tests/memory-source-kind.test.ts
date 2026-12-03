@@ -11,6 +11,7 @@ import {
   HUMAN_AUTHOR,
   listMemoryEntries,
   moveMemory,
+  proposeMemoryChange,
   readMemory,
   rebuildMemoryIndex,
   recordBehavior,
@@ -18,7 +19,7 @@ import {
   repairReplace,
 } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
+import { getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
 import { declared } from "./declared.js";
 import { approveCandidateForTest, HUMAN_WEBUI } from "./harness.js";
@@ -175,4 +176,33 @@ it("記憶の修理子の置き換えも書き手の系譜で決まる —— �
   const foreign = repaired(task("another writer"), outside);
 
   expect(kinds(db)).toMatchObject({ [objected]: "inference", [foreign]: "record" });
+});
+
+it("meta-review の統合の新 candidate は、置き換える Behavior が揃って持つ事例の出所を継ぎ、その event が meta-review の系譜の外なら record —— 揃わなければ meta-review の decision で inference", () => {
+  const { db, task } = board();
+  const worked = task("worked");
+  const episode = logDecision(db, worked, "split the migration", "deckhand", at, "worker");
+  const behavior = (title: string, source_event_id?: number) =>
+    recordBehavior(db, declared, { scope: "charts", path: "habits", title, text: title, addressee: null, source_event_id, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const review = registerMetaReview(db, "memory", at);
+  const consolidate = (replaces: number[]) =>
+    proposeMemoryChange(
+      db,
+      declared,
+      review.id,
+      {
+        op: "consolidate",
+        rationale: "r",
+        replaces,
+        based_on_decision: logDecision(db, review, "they say the same thing", "auditor", at, "worker"),
+        text: { scope: "charts", path: "habits", title: "One concern per commit", text: "Keep each commit to one concern.", addressee: null },
+      },
+      "auditor",
+      at,
+    );
+  const candidateOf = ({ question_id }: { question_id: string }) => (getTask(db, question_id)!.question_proposal as { candidate_id: number }).candidate_id;
+  const shared = candidateOf(consolidate([behavior("Split A", episode), behavior("Split B", episode)]));
+  const unshared = candidateOf(consolidate([behavior("Split C"), behavior("Split D")]));
+
+  expect(kinds(db)).toMatchObject({ [shared]: "record", [unshared]: "inference" });
 });
