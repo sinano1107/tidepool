@@ -10,7 +10,7 @@ import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { INTERVIEW_VERDICTS, latestEventOfTask } from "./events.js";
+import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkChanges, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
@@ -53,7 +53,6 @@ import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
-  type Harness,
   isUnresolvableAgentError,
   type RosterAgent,
 } from "./registry.js";
@@ -297,12 +296,14 @@ export function toolError(message: string) {
 }
 
 /** Resolve the caller's ?task= attribution against the slot; every agent-facing
- *  verb goes through this (also rejects stray calls from stale killed processes). */
+ *  verb goes through this (also rejects stray calls from stale killed processes). `sessionId` を渡すと、枠の session も
+ *  それのままであることを求める(待ちを挟んだ verb が、同じ task の次の session に着地しない)。 */
 function resolveAttributedTask(
   deps: McpDeps,
   attributedTaskId: string | null,
+  sessionId?: number | null,
 ): { task: Task } | { error: string } {
-  if (attributedTaskId === null || attributedTaskId !== deps.slot.currentTaskId) {
+  if (attributedTaskId === null || attributedTaskId !== deps.slot.currentTaskId || (sessionId !== undefined && sessionId !== deps.slot.currentSessionId)) {
     return { error: "call is not attributed to the current slot task" };
   }
   // ADR 0109 決定2/6: 最終 verb が着地した session は、枠こそ握っているが盤面には
@@ -516,49 +517,43 @@ function teardownDeps(deps: McpDeps): TeardownDeps {
 }
 
 /** ADR 0452 決定2: 走っている作業が見えたときの短い待ち —— exit から容器が空くまでの一瞬を吸収する秒の桁。 */
-export const WORK_PROCESS_SETTLE_MS = 3_000;
+const WORK_PROCESS_SETTLE_MS = 3_000;
 
-/** 拒否文に載せるコマンドラインの上限。worker が書いたものなので、応答を膨らませない。 */
+/** 拒否文に載せるコマンドラインの長さと行数の上限。worker が起こしたものなので、応答を膨らませない。 */
 const COMMAND_LINE_LIMIT = 300;
+const COMMAND_LINES_LIMIT = 20;
 
 /** 盤面が見た、まだ走っている作業(ADR 0452 決定2・3)。拒否文の節ごとに1つで、空なら何も走っていない。今の材料は容器の作業の
- *  process だけ —— 走っている subagent はここに節を1つ足す。容器が無ければ確かめられないので拒み(fail-closed)、一覧が読めない・
- *  session の Harness の記録が無いのは worker に直せないので回収する(ADR 0424 決定2)。 */
+ *  process だけ —— 走っている subagent はここに節を1つ足す。容器が無い・一覧が読めない・session の Harness の記録が無いのは worker に
+ *  直せず、拒んでも escalate を指すだけなので回収する(ADR 0424 決定2)。 */
 function runningWork(deps: McpDeps, task: Task, verb: string): string[] {
   const sessionId = deps.slot.currentSessionId!;
   let processes: WorkProcess[];
   try {
     const listed = deps.containers?.processes(String(sessionId));
-    if (listed === undefined) {
-      throw new DomainError(
-        `the board has no container for this session, so it cannot check that no command is still running, and ${verb} was not applied. Call escalate.`,
-      );
-    }
+    if (listed === undefined) throw new Error(`the board has no container for session ${sessionId}, so it cannot check that no command is still running`);
     if (listed.length === 0) return [];
-    processes = workProcesses(sessionHarness(deps.db, task.id, sessionId), listed);
+    const spawn = pickupSpawn(deps.db, task.id);
+    if (!spawn) throw new Error(`the board has no worker_spawned record for session ${sessionId}`);
+    processes = workProcesses(spawn.payload.harness, listed);
   } catch (err) {
-    if (err instanceof DomainError) throw err;
     reclaimUnfixable(deps, task, verb, err);
   }
   if (processes.length === 0) return [];
   const origin = ({ startedByChild }: WorkProcess) =>
     startedByChild === undefined ? "the board cannot tell whether you or a subagent started it" : startedByChild ? "started by a subagent" : "started by you";
   const line = (p: WorkProcess) => `- ${p.command.length > COMMAND_LINE_LIMIT ? `${p.command.slice(0, COMMAND_LINE_LIMIT)}…` : p.command} (${origin(p)})`;
-  return [`Commands still running in this session's container:\n${processes.map(line).join("\n")}`];
+  const more = processes.length - COMMAND_LINES_LIMIT;
+  return [
+    `Commands still running in this session's container:\n${processes.slice(0, COMMAND_LINES_LIMIT).map(line).join("\n")}${more > 0 ? `\n- and ${more} more` : ""}`,
+  ];
 }
 
-/** session の Harness(ADR 0098: `worker_spawned` が刻む、実際に選ばれた Harness)。adapter は spawn の前に刻むので、verb が届いた session には在る。 */
-function sessionHarness(db: Db, taskId: string, sessionId: number): Harness {
-  const spawned = latestEventOfTask(db, taskId, "worker_spawned");
-  if (!spawned || spawned.id < sessionId) throw new Error(`the board has no worker_spawned record for session ${sessionId}`);
-  return spawned.payload.harness;
-}
-
-/** ADR 0452 決定2・4: 走っている作業の拒否。盤面が見たものを名指し、直し方と出口の escalate を言う。新しい event にはしない(決定6)。 */
+/** ADR 0452 決定2・4: 走っている作業の拒否。直し方と出口の escalate を先に言い、盤面が見たものを後に名指す。新しい event にはしない(決定6)。 */
 const stillRunningRefusal = (verb: string, running: string[]) =>
   new DomainError(
-    `work is still running in this session, so the board does not record it as finished.\n${running.join("\n")}\n` +
-      `Wait for it to finish or stop it, then call ${verb} again. If you cannot, call escalate.`,
+    "work is still running in this session, so the board does not record it as finished. " +
+      `Wait for it to finish or stop it, then call ${verb} again. If you cannot, call escalate.\n${running.join("\n")}`,
   );
 
 /** Verbs that end the slot session (complete, decompose, escalate, and the other
@@ -597,10 +592,9 @@ function runReleasingVerb(
     if (deliverableVerb !== null && runningWork(deps, task, deliverableVerb).length > 0) {
       const session = deps.slot.currentSessionId;
       await new Promise<void>((resolve) => deps.clock.setTimeout(resolve, WORK_PROCESS_SETTLE_MS));
-      // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属と task を読み直してから判定する
-      const again = resolveAttributedTask(deps, attributedTaskId);
+      // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直してから判定する
+      const again = resolveAttributedTask(deps, attributedTaskId, session);
       if ("error" in again) throw new DomainError(again.error);
-      if (deps.slot.currentSessionId !== session) throw new DomainError("call is not attributed to the current slot task");
       task = again.task;
       const still = runningWork(deps, task, deliverableVerb);
       if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still);

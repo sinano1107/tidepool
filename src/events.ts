@@ -1105,6 +1105,13 @@ export function latestEventOfTask<K extends EventKind>(
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
 }
 
+/** 今の pickup の spawn —— 最新の `task_picked_up` の後に書かれた `worker_spawned`。無ければ今の pickup はまだ spawn していない。
+ *  実際に選ばれた Harness はここにある(ADR 0098)。 */
+export function pickupSpawn(db: Db, taskId: string): EventRowOf<"worker_spawned"> | undefined {
+  const spawn = latestEventOfTask(db, taskId, "worker_spawned");
+  return spawn && spawn.id > (latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0) ? spawn : undefined;
+}
+
 export function listEvents(db: Db, taskId: string): EventRow[] {
   return db
     .prepare("SELECT * FROM events WHERE task_id = ? ORDER BY id")

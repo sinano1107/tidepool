@@ -323,7 +323,10 @@ function listProcesses(procsFile: string): ContainerProcess[] {
       } catch (err) {
         if (gone(err)) return [];
       }
-      return [{ pid: Number(pid), ppid: Number(/^PPid:\s+(\d+)/m.exec(status)?.[1]), argv, env }];
+      const ppid = /^PPid:\s+(\d+)/m.exec(status)?.[1];
+      // 親の分からない行は sandbox の下かを判じられない —— 読みの失敗として投げる
+      if (ppid === undefined) throw new Error(`/proc/${pid}/status has no PPid line`);
+      return [{ pid: Number(pid), ppid: Number(ppid), argv, env }];
     });
 }
 

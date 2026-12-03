@@ -31,7 +31,7 @@ import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { type Declaration, standingCommit } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, type EventOrigin, type IntakeEntry, type KeptValue, latestEventOfTask, type ReadCheckout, type ResourceStop, type TaskCheckoutWriteObservation } from "./events.js";
+import { appendEvent, type EventOrigin, type IntakeEntry, type KeptValue, latestEventOfTask, pickupSpawn, type ReadCheckout, type ResourceStop, type TaskCheckoutWriteObservation } from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
   boardReadTree,
@@ -3321,8 +3321,7 @@ function describeChanges(changes: WorktreeChange[], separator: string): string {
  *  view 自身が外す(ADR 0365 決定3)。 */
 function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo?: string): string[] {
   // ADR 0360 決定1・2: Claude の spawn だけが settings を隠す。今回の pickup で Codex が走ったなら通常どおり変更を読む。
-  const spawn = latestEventOfTask(db, taskId, "worker_spawned");
-  const codexPickup = spawn?.payload.harness === "codex" && spawn.id > (latestEventOfTask(db, taskId, "task_picked_up")?.id ?? 0);
+  const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
   const tipRepo = verifiedTipRepo ?? place.namedPlace.path;
   const readGit = verifiedTipRepo === undefined ? git : workerRepoGit;
   const hide = codexPickup ? [] : recordedSettingsDisposition(tipRepo, tip, readGit).hide;

@@ -42,13 +42,13 @@ Then take the feature snapshot again at the new version. Run the commands in the
 `FEATURE_STATES` in the VM checkout. Without this, step 5's containment preflight fails on a
 feature mismatch.
 
-Keep both changes until step 9's PR merges, then put the files back with
+Keep both changes until step 10's PR merges, then put the files back with
 `git -C ~/tidepool checkout src/codex-app-server.ts src/codex-worker.ts` before pulling.
 
 ## 4. Re-read the Codex source
 
 Use `codex-rs/` in the `openai/codex` repository at the `rust-v<version>` tag to check these premises.
-Read the source on GitHub and include each result in step 9's PR description.
+Read the source on GitHub and include each result in step 10's PR description.
 
 **Model metadata, at its worst values** (ADR 0255 決定3). The backend sets the metadata values at
 runtime and can change them in the middle of a session, so the pin fixes only which fields are
@@ -182,7 +182,9 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && e
 The canary also prints a Claude Code row. That row belongs to the
 [Claude CLI version bump](claude-cli-version-bump.md).
 
-Then check the two shapes the running-work gate reads from the container (ADR 0452 決定2・7). A
+## 9. Check the container shapes the running-work gate reads
+
+Check the two shapes the running-work gate reads from the container (ADR 0452 決定2・7). A
 command counts as running work when it sits under the sandbox, below a `bwrap`. The
 `CODEX_THREAD_ID` / `CODEX_SESSION_ID` on that `bwrap` tell whether a subagent started it. A Codex
 worker's container at verb time holds only `codex` and `codex-code-mode-host`. If either shape
@@ -196,14 +198,14 @@ board from step 5, register two work tasks:
    environment of its `bwrap`:
 
 ```bash
-limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -name "container-*" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"; for p in $(pgrep -x bwrap); do tr "\0" "\n" < /proc/$p/environ | grep ^CODEX_; done'
+limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d -name "container-[0-9]*" | tail -1); ps -o pid,ppid,args -p "$(paste -sd, "$D/cgroup.procs")"; for p in $(pgrep -x bwrap); do tr "\0" "\n" < /proc/$p/environ | grep ^CODEX_; done'
 ```
 
 The chain should still be `codex-linux-sandbox` ×2 → `bwrap` → `codex-linux-sandbox` → `sleep`, with
 `CODEX_THREAD_ID` equal to `CODEX_SESSION_ID` on the `bwrap`. If any of this fails, change
-`src/work-processes.ts` and the fixtures in `tests/work-processes.test.ts` in the same PR as the pin.
+`src/work-processes.ts` and the fixtures in `tests/container-listings.ts` in the same PR as the pin.
 
-## 9. Open the PR that changes the pinned version
+## 10. Open the PR that changes the pinned version
 
 Write `codex-cli <version>` into `CODEX_APP_SERVER_VERSION` and the snapshot from step 3 into
 `FEATURE_STATES`, with any change to `UNSETTABLE_FEATURES` from step 4. In the PR description,
@@ -247,4 +249,4 @@ nothing checks is left to the board's fail-closed handling.
 | The `ModelInfo` fields that are read, at their worst values | ADR 0255 決定3 | The source re-read (step 4) |
 | The names `apply_map` skips | ADR 0135 決定4 | The source re-read (step 4); a name added to the list also fails the snapshot's type if its default is `true` |
 | The Interview root's floor holds for Codex | ADR 0273 決定2 (#2197) | Interview-room canary (step 6) |
-| A yielded command runs below `bwrap`, whose `CODEX_THREAD_ID` differs from `CODEX_SESSION_ID` only for a subagent's command, and the container at verb time holds only `codex` and `codex-code-mode-host` | ADR 0452 決定2・7 (#4119) | The running-work check (step 8). A subagent's command is not checked: it needs a model that spawns one |
+| A yielded command runs below `bwrap`, whose `CODEX_THREAD_ID` differs from `CODEX_SESSION_ID` only for a subagent's command, and the container at verb time holds only `codex` and `codex-code-mode-host` | ADR 0452 決定2・7 (#4119) | The running-work check (step 9). A subagent's command is not checked: it needs a model that spawns one |
