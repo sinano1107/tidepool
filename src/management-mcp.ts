@@ -1363,7 +1363,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "mcp",
       );
       return result.ok
-        ? toolResult({ ...taskAck(result.task), ...(result.warning !== undefined && { warning: result.warning }) })
+        ? toolResult({ ...taskAck(result.task), ...(result.warning !== undefined && { warning: result.warning }), ...(result.notice !== undefined && { notice: result.notice }) })
         : toolError(JSON.stringify(result.failure));
     },
   );

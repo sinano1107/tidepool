@@ -25,7 +25,6 @@ import {
   type BlockingRoot,
   type BlockingRootOf,
   clearPendingAutoMerge,
-  contentSourceFor,
   countUnsettledAttachedChildren,
   derivedWorkspace,
   doneTaskIdsInWorkspace,
@@ -43,6 +42,7 @@ import {
   mergeQuestionWasReplaced,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
+  prTitleOf,
   QuestionClosedError,
   recordPrNumber,
   recordPrOpened,
@@ -608,6 +608,7 @@ export function landingAnnotation(
     case "intake":
     case "cli_auth_expiry_warning":
     case "instruction_approval":
+    case "issue_version_approval":
       return null;
   }
   return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null };
@@ -2055,7 +2056,7 @@ export function createLanding(deps: LandingDeps): Landing {
           if (refusal) return refusal;
           prNumber = found.number;
         } else {
-          const { title } = await contentSourceFor(deps.db, task, deps.github, () => workspace).expand();
+          const title = prTitleOf(deps.db, task);
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(sha, expected);
           if (refusal) return refusal;

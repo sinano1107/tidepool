@@ -25,10 +25,11 @@ import {
 } from "./execution-setting.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { gitWithoutHistoryOverrides } from "./git.js";
-import { type GitHubClient, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
+import { type GitHubClient, type Issue, IssueGoneError, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
+import { type IssueExpansion, issueVersionOf } from "./issue-trust.js";
 import { blockingRootOf } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
@@ -78,6 +79,8 @@ import {
   type PickupStopped,
   parentOrOrigin,
   pickupTask,
+  raiseIssueVersionQuestion,
+  recordReceivedTitle,
   resolveTaskAgent,
   settleQuestionAsObserved,
   stopForRepoDisagreement,
@@ -764,6 +767,8 @@ export function startScheduler(deps: {
         }
         appendEvent(db, { taskId: picked.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_line_passed", ...line.passed }, at: clock.now() });
       }
+      // ADR 0451 決定10: the title this spawn hands the worker, which landing gives the PR —— the attempt's record, like worker_spawned
+      if (picked.github_issue_number !== null) recordReceivedTitle(db, picked.id, started.title);
       worker.start(started, sessionId, setting, query);
     } catch (err) {
       // await の後に届いた想定外の throw(修復の問い合わせの reject など)も、session が終わっていれば何も書かない(#1973)
@@ -834,7 +839,7 @@ export function startScheduler(deps: {
     if (ref instanceof IssueRepoMismatchError) return unreadOwnIssue(head, ref);
     const read = await readGitHub(github.getIssue(ref), checked);
     // 文面の導出は読みの分類の外(ADR 0328 決定6)
-    if ("value" in read) return { pass: expandIssue(db, read.value, ref).content };
+    if ("value" in read) return issueVersionGate(head, read.value, ref, (expansion) => ({ pass: expansion.content }));
     const err = read.error;
     if (err instanceof IssueRepoMismatchError) return unreadOwnIssue(head, err);
     if (!(err instanceof IssueGoneError)) return { skip: "gitHub", ref, error: err };
@@ -955,7 +960,21 @@ export function startScheduler(deps: {
     }
     const issue = read.value;
     // 文面の導出は読みの分類の外 —— その失敗を GitHub の失敗に数えない(ADR 0328 決定6)
-    return { pass: { ...briefing, ...expandIssue(db, issue, ref).content, issue: { number: ref.number, state: issue.state } } };
+    // ADR 0451 決定6: a settled parent's unapproved version is withheld —— it takes no question (決定10), and no stranger's text reaches the child
+    return issueVersionGate<ParentBriefing | undefined>(parent, issue, ref, ({ content }) => ({ pass: { ...briefing, ...content, issue: { number: ref.number, state: issue.state } } }), () => ({
+      pass: { ...briefing, issue: { number: ref.number, state: "unapproved" } },
+    }));
+  }
+
+  /** ADR 0451 決定6: an untrusted, unapproved title or body of `owner`'s issue stops the head —— `owner` itself, or a child reading its
+   *  text —— on the one question it raises on `owner`; a settled `owner` takes no question, and the head goes on as `settled` says. */
+  function issueVersionGate<T>(
+    owner: Task, issue: Issue, ref: IssueReadRef, pass: (expansion: IssueExpansion) => GateVerdict<T>, settled?: () => GateVerdict<T>,
+  ): GateVerdict<T> {
+    const expansion = expandIssue(db, issue, ref, owner.id);
+    if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
+    const stop = raiseIssueVersionQuestion(db, owner, issueVersionOf(issue), expansion, clock.now());
+    return stop === "settled" && settled ? settled() : { skip: "head" };
   }
 
   async function observeProviderUsage(provider: Provider): Promise<ProviderUsageObservation> {

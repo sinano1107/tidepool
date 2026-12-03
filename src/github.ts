@@ -92,8 +92,8 @@ export interface IssueComment extends IssueAuthorship {
 export interface Issue extends IssueAuthorship {
   title: string;
   body: string;
-  /** The actor of the title's latest rename; absent when it was never renamed, null when that actor's account is gone. */
-  titleRenamedBy?: string | null;
+  /** The title's latest rename: its actor (null when that account is gone) and time; absent when it was never renamed. */
+  titleRenamed?: { by: string | null; at: string };
   comments: IssueComment[];
   /** Each distinct writer's repository role name at this read (ADR 0451 決定7), null for a login GitHub knows no user of. */
   roles: Record<string, string | null>;
@@ -422,7 +422,7 @@ const ISSUE_QUERY = `query($owner: String!, $name: String!, $number: Int!, $endC
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       title body state lastEditedAt author { __typename login } editor { __typename login }
-      timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } } } }
+      timelineItems(itemTypes: [RENAMED_TITLE_EVENT], last: 1) { nodes { ... on RenamedTitleEvent { actor { __typename login } createdAt } } }
       comments(first: 100, after: $endCursor) {
         pageInfo { hasNextPage endCursor }
         nodes { databaseId url body lastEditedAt author { __typename login } editor { __typename login } }
@@ -437,7 +437,7 @@ interface GqlIssue extends GqlAuthorship {
   title: string;
   body: string;
   state: string;
-  timelineItems: { nodes: Array<{ actor: GqlActor }> };
+  timelineItems: { nodes: Array<{ actor: GqlActor; createdAt: string }> };
   comments: { nodes: Array<GqlAuthorship & { databaseId: number; url: string; body: string }> };
 }
 
@@ -749,7 +749,7 @@ export class GhCliClient implements GitHubClient {
         title: issue.title,
         body: issue.body,
         ...authorshipOf(issue),
-        ...(rename && { titleRenamedBy: loginOf(rename.actor) }),
+        ...(rename && { titleRenamed: { by: loginOf(rename.actor), at: rename.createdAt } }),
         comments: pages.flatMap((page) => page.comments.nodes).map((c) => ({ id: c.databaseId, url: c.url, body: c.body, ...authorshipOf(c) })),
       },
     };
@@ -758,7 +758,7 @@ export class GhCliClient implements GitHubClient {
   /** ADR 0451 決定7: the permission lookups are part of the issue read —— a failed lookup fails the read with the same classification,
    *  so no reader ever classifies an issue with an empty set of writers. */
   private async withRoles(repo: string, issue: Omit<Issue, "roles">, ref: IssueReadRef): Promise<Issue> {
-    const logins = new Set([issue.author, issue.editor, issue.titleRenamedBy, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
+    const logins = new Set([issue.author, issue.editor, issue.titleRenamed?.by, ...issue.comments.flatMap((c) => [c.author, c.editor])]);
     // the App's texts are judged by the board's record, never its permission (ADR 0451 決定2)
     logins.delete(BOARD_APP_LOGIN);
     logins.delete(null);

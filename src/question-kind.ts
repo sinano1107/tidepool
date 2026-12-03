@@ -1,4 +1,5 @@
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
+import type { IssueVersion } from "./issue-trust.js";
 import type { PendingChildSpec, QuestionProposal, Task, TierRef } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
@@ -38,7 +39,10 @@ export type QuestionKind<T extends TierRef = TierId> =
   /** cli-auth.ts(ADR 0075): expiry は警告した設定上の期限(epoch)。 */
   | { kind: "cli_auth_expiry_warning"; expiry: number }
   /** ADR 0448 決定4: 信頼できない指示の file に当たった止まり(①完了の門、②③spawn の線)。答えは approve / revert and continue / rework。 */
-  | { kind: "instruction_approval"; stop: InstructionStop };
+  | { kind: "instruction_approval"; stop: InstructionStop }
+  /** ADR 0451 決定6: an untrusted edit of an issue-backed task's title or body stopped its spawn (or its children's). version is the
+   *  version the question showed; "proceed with this version" approves it, cancel fells the task's tree. */
+  | { kind: "issue_version_approval"; version: IssueVersion };
 
 const COLUMNS = [
   "question_stop_reason_task_id",
@@ -61,6 +65,7 @@ const COLUMNS = [
   "question_intake_workspace",
   "question_cli_auth_expiry",
   "question_instruction_stop",
+  "question_issue_version",
 ] as const;
 
 export type QuestionColumns<T extends TierRef = TierId> = Pick<Task, Exclude<(typeof COLUMNS)[number], "question_proposal">> & {
@@ -109,6 +114,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
     case "instruction_approval":
       // ADR 0448 決定4 ③: rework は failure question の abandon —— held・abandon・直接 cancel の門の範囲を同じ cancel option の列で読ませる
       return { ...none, question_instruction_stop: kind.stop, question_cancel_option: INSTRUCTION_STOP_POLICY[kind.stop.raised_at].reworkAbandons ? "rework" : null };
+    case "issue_version_approval":
+      return { ...none, question_issue_version: kind.version };
   }
 }
 
@@ -169,6 +176,8 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       // cancel option は rework が abandon する場所(③)の止まりだけが持つ
       if (INSTRUCTION_STOP_POLICY[q.question_instruction_stop!.raised_at].reworkAbandons !== (q.question_cancel_option !== null)) break;
       return { kind: "instruction_approval", stop: q.question_instruction_stop! };
+    case "question_issue_version":
+      return { kind: "issue_version_approval", version: q.question_issue_version! };
   }
   throw new Error(`question columns fit no question kind: ${filled}`);
 }

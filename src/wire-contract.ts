@@ -99,6 +99,8 @@ export interface QueueTask {
   /** この行を skipped にしている根と PR と塞ぎの種類 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か、人間が着地を終えた根(ADR 0399 決定6)。
    *  キューの行と task 詳細(保存された status が todo の task)が持つ(ADR 0413 決定3)。 */
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
+  /** キューの行だけ: この行を skipped にしている、親(または分解元)の issue の版の承認 question(ADR 0451 決定6)。 */
+  awaiting_issue_version?: { task_id: string; question_id: string };
 }
 
 /** 盤面の行と task 詳細が共有する欄。 */
@@ -372,7 +374,8 @@ export interface WireContract {
       }
     | { status: "throttled" };
   /** 人間の分解の子は、親の作業台に取り込まれていない commit があれば警告の1行を添える(spec #3273 group C)。 */
-  "POST /api/tasks": Pick<BoardTask, "id" | "type"> & { warning?: string };
+  /** notice: 登録が承認するタイトル・本文の書き手を盤面が信頼しないときの名指し(ADR 0451 決定6)。 */
+  "POST /api/tasks": Pick<BoardTask, "id" | "type"> & { warning?: string; notice?: string };
   /** 人間の「別の workspace に置く」が登録した分解元つきの根(ADR 0384 決定3)。 */
   "POST /api/tasks/:id/place": BoardTask;
   /** 観測決着も 200 で、印が回答は記録されていないことを言う(ADR 0265 決定7)。 */

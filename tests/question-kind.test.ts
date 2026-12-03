@@ -37,6 +37,10 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
       stop: { raised_at: "spawn_line_ancestor", task_id: "t-4", workspace: "sandbox", tip: "b".repeat(40), base: "a".repeat(40), entries: [{ path: "CLAUDE.md", version: null, commit: "b".repeat(40) }], moves: [], handoff: undefined },
     },
   ],
+  issue_version_approval: [
+    { kind: "issue_version_approval", version: { title: null, body: { by: "stranger", at: null } } },
+    { kind: "issue_version_approval", version: { title: { by: null, at: "2026-12-03T00:00:00Z" }, body: { by: "stranger", at: "2026-12-03T00:00:00Z" } } },
+  ],
 };
 const kinds: QuestionKind[] = Object.values(examples).flat();
 
