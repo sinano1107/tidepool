@@ -61,9 +61,9 @@ export function roleOfTask(db: Db, task: Pick<Task, "id" | "type" | "interview_t
 /** 面に出る GitHub の verb(ADR 0450 決定4): agent 定義の要求のうち、分類が効く上限(外向きの上限と役の上限の交わり)以下のもの。
  *  組み込み agent は何も要求しないので空。 */
 export function effectiveGitHubVerbs(requested: readonly string[] | undefined, ceiling: GitHubVerbCeiling): GitHubVerb[] {
-  const reach = GITHUB_VERB_CEILING_ORDER.indexOf(ceiling);
+  const limit = GITHUB_VERB_CEILING_ORDER.indexOf(ceiling);
   return (Object.keys(GITHUB_VERB_CLASSES) as GitHubVerb[]).filter(
-    (verb) => requested?.includes(verb) && GITHUB_VERB_CEILING_ORDER.indexOf(GITHUB_VERB_CLASSES[verb]) <= reach,
+    (verb) => requested?.includes(verb) && GITHUB_VERB_CEILING_ORDER.indexOf(GITHUB_VERB_CLASSES[verb]) <= limit,
   );
 }
 

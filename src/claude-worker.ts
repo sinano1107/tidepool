@@ -30,7 +30,6 @@ import {
   splitFrontmatter,
 } from "./registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
-import { effectiveAuthority, roleOfTask } from "./role.js";
 import {
   AUTO_MEMORY_CLOSED,
   buildSandboxSettings,
@@ -1904,12 +1903,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
       const verbs = taskVerbSwap(this.options.db, task.id);
       // ADR 0450 決定2: MCP の面と同じ材料で引き、伏せた事実だけを spawn の記録に残す(Claude は MCP の server 丸ごとを許すので面は MCP が決める)
-      const github = githubVerbSurface(this.options.db, task, {
-        requested: definition.githubVerbs,
-        ceiling: effectiveAuthority(profile, roleOfTask(this.options.db, task)).github_verb_ceiling,
-        workspace,
-        identity: this.options.githubIdentity === true,
-      });
+      const github = githubVerbSurface(this.options.db, task, { requested: definition.githubVerbs, profile, workspace, identity: this.options.githubIdentity === true });
       // issue #379: 1タスクに複数の worker session(retry・decompose からの統合
       // 復帰・quarantine 復帰)がありうるため、`worker_spawned` の event id で
       // transcript / stderr のファイル名をセッションごとに一意にする。イベント

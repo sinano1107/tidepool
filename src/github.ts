@@ -96,21 +96,22 @@ export interface IssueSearch {
 }
 
 /** One comment as `gh issue view --json comments` gives it: GitHub's node id and the author's login are kept (spec #4077). */
-export interface IssueComment {
+interface IssueComment {
   id: string;
   author: string;
   body: string;
 }
 
 /** An issue read by number for the view verb (ADR 0450 決定1): every comment keeps its id and author. */
-export interface IssueView {
-  number: number;
-  title: string;
-  state: "open" | "closed";
-  url: string;
+export interface IssueView extends IssueListItem {
   author: string;
   body: string;
   comments: IssueComment[];
+}
+
+/** gh's issue `state` (`OPEN` / `CLOSED`) in the board's spelling. */
+function issueState(state: string): "open" | "closed" {
+  return state === "CLOSED" ? "closed" : "open";
 }
 
 /** The state a PR's checks aggregate to: any failing or cancelled check is a
@@ -657,7 +658,7 @@ export class GhCliClient implements GitHubClient {
       title: parsed.title,
       body: parsed.body,
       comments: parsed.comments.map((c) => c.body),
-      state: parsed.state === "CLOSED" ? "closed" : "open",
+      state: issueState(parsed.state),
     };
   }
 
@@ -674,7 +675,7 @@ export class GhCliClient implements GitHubClient {
     return {
       number: parsed.number,
       title: parsed.title,
-      state: parsed.state === "CLOSED" ? "closed" : "open",
+      state: issueState(parsed.state),
       url: parsed.url,
       author: parsed.author.login,
       body: parsed.body,
@@ -708,7 +709,7 @@ export class GhCliClient implements GitHubClient {
     ]);
     return (JSON.parse(output) as Array<{ number: number; title: string; state: string; url: string }>).map((issue) => ({
       ...issue,
-      state: issue.state === "CLOSED" ? "closed" : "open",
+      state: issueState(issue.state),
     }));
   }
 

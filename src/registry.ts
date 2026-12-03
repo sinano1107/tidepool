@@ -156,6 +156,7 @@ export type OutwardCeiling = (typeof OUTWARD_CEILING_VALUES)[number];
 /** 盤面の GitHub の verb の分類(ADR 0450 決定4 —— 盤面のコードが固定する): 一覧・閲覧は `read`。agent 定義の `github_verbs` が取れる名前もこの鍵。 */
 export const GITHUB_VERB_CLASSES = { gh_issue_list: "read", gh_issue_view: "read" } as const satisfies Record<string, OutwardCeiling>;
 export type GitHubVerb = keyof typeof GITHUB_VERB_CLASSES;
+export const isGitHubVerb = (name: unknown): name is GitHubVerb => typeof name === "string" && Object.hasOwn(GITHUB_VERB_CLASSES, name);
 
 /** The merge dial's values, one source for both the schema below and every TS
  *  union that spells them (same shape as MERGE_QUESTION_OPTIONS in tasks.ts) —
@@ -349,7 +350,7 @@ export function assertValidAgentDefinition(agentName: string, definition: AgentD
         `(and ${Object.keys(providerEntrySchema.shape).join(" / ")} inside a provider entry)`,
     );
   }
-  const unknownVerb = githubVerbs.find((verb) => !Object.hasOwn(GITHUB_VERB_CLASSES, verb));
+  const unknownVerb = githubVerbs.find((verb) => !isGitHubVerb(verb));
   if (unknownVerb !== undefined) {
     throw new InvalidAgentDefinitionError(
       agentName,

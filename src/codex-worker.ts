@@ -57,7 +57,6 @@ import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
-import { effectiveAuthority, roleOfTask } from "./role.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
@@ -1594,12 +1593,7 @@ export class CodexWorker implements WorkerAdapter {
     const verbs = taskVerbSwap(this.options.db, task.id);
     const withheld: readonly string[] = verbs.withheld;
     // ADR 0450 決定2: MCP の面と同じ材料で引く —— 面に出る verb は enabled_tools に足し、伏せた事実は spawn の記録に残す
-    const github = githubVerbSurface(this.options.db, task, {
-      requested: agent.definition.githubVerbs,
-      ceiling: effectiveAuthority(agent.profile, roleOfTask(this.options.db, task)).github_verb_ceiling,
-      workspace,
-      identity: this.options.githubIdentity === true,
-    });
+    const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubVerbs, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
     const input = {

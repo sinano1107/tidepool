@@ -15,7 +15,7 @@ import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from 
 import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkChanges, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { type GitHubReadInput, type GitHubVerbReach, githubVerbSurface, readGitHubVerb } from "./github-verbs.js";
+import { type GitHubReadInput, type GitHubVerbInputs, githubVerbSurface, readGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
@@ -54,15 +54,15 @@ import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
   type AuthorityProfile,
-  GITHUB_VERB_CLASSES,
   type GitHubVerb,
+  isGitHubVerb,
   isUnresolvableAgentError,
   type RosterAgent,
 } from "./registry.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
-import { type EffectiveAuthority, taskEffectiveAuthority } from "./role.js";
+import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
 import { humanOnlyPathChanges, recordedSettingsDisposition, treeDeltaEntries } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
@@ -239,7 +239,8 @@ export interface McpDeps {
    *  definition). Absent → no registry configured, so `list_agents` reports
    *  only the fixed `human` line. */
   listAgents?: () => RosterAgent[];
-  /** registry の agent 一覧(issue #920): routing meta-review の tier の提案が agent の定義を読む。Absent → registry の無い盤面。 */
+  /** registry の agent 一覧(issue #920): routing meta-review の tier の提案、`complete_task` の指示の保守役の名前(ADR 0448 決定3)、
+   *  GitHub の verb の要求(ADR 0450 決定4)が agent の定義を読む。Absent → registry の無い盤面。 */
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
   /** pickup と同じ候補の口(ADR 0110 決定3): 出題と Interview の登録が対象の走れる候補を確かめる(ADR 0253 決定3)。Absent → 確かめない。 */
   taskExecutionCandidates?: TaskExecutionCandidates;
@@ -272,9 +273,14 @@ function attributedActorId(deps: McpDeps, task: Task): string {
  *  verb with a domain error — neither unrestricted nor narrowest is guessed, and the slot
  *  stays (ADR 0224). */
 function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAuthority {
+  return effectiveAuthority(attributedProfileOrQuarantine(deps, task), roleOfTask(deps.db, task));
+}
+
+/** 帰属する agent の profile(`attributedAuthorityOrQuarantine` の役の交わりの前の値)。registry が解けない executor は同じく quarantine して拒む。 */
+function attributedProfileOrQuarantine(deps: McpDeps, task: Task): AuthorityProfile | undefined {
   try {
     // 空の assignee の review / Interview は Auditor / Interviewer の profile を引く(issue #42 / ADR 0269 決定2 —— resolveAuthority の既定は既定 agent)
-    return taskEffectiveAuthority(deps.db, task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
+    return attributedProfile(deps, task);
   } catch (err) {
     if (!isUnresolvableAgentError(err)) throw err;
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());
@@ -286,37 +292,41 @@ function attributedAuthorityOrQuarantine(deps: McpDeps, task: Task): EffectiveAu
   }
 }
 
-/** GitHub の verb の面の材料(ADR 0450 決定4): 帰属する agent の定義の要求、効く上限、task の workspace の宣言、盤面の GitHub 身元(client の有無 ——
- *  本番は身元があるときだけ client を組む)。`agents` は registry の agent の一覧の読み口。 */
-function gitHubVerbReach(deps: McpDeps, task: Task, ceiling: GitHubVerbReach["ceiling"], agents: (() => AgentView[]) | undefined): GitHubVerbReach {
+/** 帰属する agent の profile —— `resolveAuthority` があればそれ、無ければ盤面の固定の `authority`(`taskEffectiveAuthority` と同じ引き方)。 */
+function attributedProfile(deps: McpDeps, task: Task): AuthorityProfile | undefined {
+  return deps.resolveAuthority?.(attributedActorId(deps, task), task.type) ?? deps.authority;
+}
+
+/** GitHub の verb の面の材料: 帰属する agent の定義の要求と profile(ADR 0450 決定4)、task の workspace の宣言と盤面の GitHub 身元 —— client の有無で、
+ *  本番は身元があるときだけ client を組む(ADR 0450 決定2)。 */
+function githubVerbInputs(deps: McpDeps, task: Task, profile: AuthorityProfile | undefined): GitHubVerbInputs {
   const executor = attributedActorId(deps, task);
   return {
-    requested: agents?.().find((agent) => agent.name === executor)?.githubVerbs,
-    ceiling,
+    requested: deps.agentAdmin?.list?.().find((agent) => agent.name === executor)?.githubVerbs,
+    profile,
     workspace: buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace),
     identity: deps.github !== undefined,
   };
 }
 
-/** 登録の時点の GitHub の verb の面。`tools/list` も古い `?task=` も通るので、投げず書かず、材料が読めなければ何も出さない
- *  —— 呼べば verb の側が同じ材料を読み直し、拒否か回収になる。 */
+/** 要求に応じて登録する GitHub の verb。`tools/list` は面に出る verb だけを並べ、材料が読めなければ何も並べない(並べる要求そのものは落とさない)。
+ *  registry の読みは `loadRegistryOrStop` を通るので、読めなければ registry の止まりを立てうる(#4010)。`tools/call` は名指された verb を面に依らず
+ *  登録し、handler の床が拒否・記録・回収を決める —— 「知らない tool」で落とさない。他の verb の要求では材料を読まない。 */
+function registeredGitHubVerbs(deps: McpDeps, taskId: string, body: unknown): GitHubVerb[] {
+  const messages = [body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>;
+  const called = messages.flatMap((message) => (message?.method === "tools/call" && isGitHubVerb(message.params?.name) ? [message.params.name] : []));
+  const listed = messages.some((message) => message?.method === "tools/list") ? surfacedGitHubVerbs(deps, taskId) : [];
+  return [...new Set([...listed, ...called])];
+}
+
 function surfacedGitHubVerbs(deps: McpDeps, taskId: string): GitHubVerb[] {
   const task = getTask(deps.db, taskId);
   if (!task || task.type === "question") return [];
   try {
-    const { github_verb_ceiling } = taskEffectiveAuthority(deps.db, task, attributedActorId(deps, task), deps.resolveAuthority, deps.authority);
-    return githubVerbSurface(deps.db, task, gitHubVerbReach(deps, task, github_verb_ceiling, deps.agentAdmin?.list)).verbs;
+    return githubVerbSurface(deps.db, task, githubVerbInputs(deps, task, attributedProfile(deps, task))).verbs;
   } catch {
     return [];
   }
-}
-
-/** 面を並べる要求(`tools/list`)か、GitHub の verb の呼び出しを含むか —— 面の材料は registry を読み直すので、他の verb の要求では引かない。 */
-function asksForGitHubVerbs(body: unknown): boolean {
-  return ([body].flat() as Array<{ method?: unknown; params?: { name?: unknown } } | null | undefined>).some(
-    (message) =>
-      message?.method === "tools/list" || (message?.method === "tools/call" && typeof message.params?.name === "string" && Object.hasOwn(GITHUB_VERB_CLASSES, message.params.name)),
-  );
 }
 
 /** 読み手へ出す口(ADR 0220): 解決を通っていない行は型で拒む。 */
@@ -1277,15 +1287,22 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       }),
   );
 
-  // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では登録せず、説明も出さない
-  const githubVerbs = attributedTaskId === null || !asksForGitHubVerbs(body) ? [] : surfacedGitHubVerbs(deps, attributedTaskId);
+  // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
+  const githubVerbs = attributedTaskId === null ? [] : registeredGitHubVerbs(deps, attributedTaskId, body);
   /** 読みの GitHub の verb の handler: 材料は呼ぶたびに読み直す(床)。agent に直せない失敗(材料の読みの失敗も)は記録の後に回収する(ADR 0424 決定2)。 */
   const githubRead = (input: GitHubReadInput) =>
     runVerb(deps, attributedTaskId, async (task) => {
-      const reach = () => gitHubVerbReach(deps, task, attributedAuthorityOrQuarantine(deps, task).github_verb_ceiling, deps.agentAdmin?.list);
       const sessionId = deps.slot.currentSessionId!;
       try {
-        return await readGitHubVerb(deps.db, task, reach, deps.github, sessionId, input, () => deps.clock.now());
+        return await readGitHubVerb({
+          db: deps.db,
+          task,
+          inputsOf: () => githubVerbInputs(deps, task, attributedProfileOrQuarantine(deps, task)),
+          github: deps.github,
+          sessionId,
+          call: input,
+          now: () => deps.clock.now(),
+        });
       } catch (err) {
         if (err instanceof DomainError) throw err;
         // ADR 0442 決定4: GitHub を待つ間に session が終わっていれば(同じ session の別の呼び出しの回収も)回収し直さない

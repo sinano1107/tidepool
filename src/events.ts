@@ -471,7 +471,7 @@ export type EventPayload =
        *  `skills/list` scopes and adds `paths` (permitted name → SKILL.md path as Codex listed it) for the Episode projection; Claude records and Codex records
        *  written before it have no `paths`, read as empty. */
       skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string> };
-      /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board withheld, and why. Absent when none was. */
+      /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_verbs_hidden?: GitHubVerbsHidden;
     }
   // ADR 0137 決定4: a quarantine Confirmation question's answer passed its

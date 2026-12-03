@@ -202,6 +202,35 @@ describe("updateAgent: no-change 編集(issue #70 — workspace-create の porce
     expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", unknownFields: [] });
   });
 
+  // ADR 0450 決定4: 扉は github_verbs を運ばない —— 編集は保存側の要求を持ち越し、知らない verb の名前は schema に無いキーと同じく書き直しで落とす
+  it("知らない GitHub の verb が残る定義は同じ再送でも書き直して commit し、知っている verb だけを残す", async () => {
+    const registryDir = await makeMainRegistry({
+      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\ngithub_verbs:\n  - gh_issue_list\n  - gh_issue_delete\n---\np\n",
+    });
+    const before = git(registryDir, "rev-parse", "main");
+
+    await updateAgent(
+      { name: "crab", authority: "standard", provider: "anthropic", description: "d", skills: ["*"], systemPrompt: "p" },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+    );
+
+    expect(git(registryDir, "rev-parse", "main")).not.toBe(before);
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ version: "4", githubVerbs: ["gh_issue_list"] });
+  });
+
+  it("description の編集は github_verbs を持ち越す", async () => {
+    const registryDir = await makeMainRegistry({
+      "agents/crab.md": "---\nversion: 3\nauthority: standard\nprovider: anthropic\nskills:\n  - '*'\ndescription: d\ngithub_verbs:\n  - gh_issue_list\n  - gh_issue_view\n---\np\n",
+    });
+
+    await updateAgent(
+      { name: "crab", authority: "standard", provider: "anthropic", description: "d2", skills: ["*"], systemPrompt: "p" },
+      { db, registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } },
+    );
+
+    expect(loadRegistry(registryDir, "purely-local").agents.crab).toMatchObject({ description: "d2", githubVerbs: ["gh_issue_list", "gh_issue_view"] });
+  });
+
   it("実効フィールドが不変な再送はコミットなしの成功で、version も上がらない", async () => {
     const registryDir = await makeMainRegistry();
     // fixture の deckhand と同一内容(version は入力に存在しない)

@@ -10,8 +10,8 @@ import {
   assertValidAgentDefinition,
   assertValidAgentName,
   assertValidSkillAllowlist,
-  GITHUB_VERB_CLASSES,
   isBuiltInAgentName,
+  isGitHubVerb,
   isSingleTwemojiGrapheme,
   normalizeProviderEntries,
   ownEntry,
@@ -177,7 +177,7 @@ export async function updateAgent(input: UpdateAgentInput, deps: AgentAdminDeps)
   // 定義を丸ごと提出するので、黙って直したことにはならない。
   // shortcut: フォームも管理 MCP も github_verbs を運ばないので保存側の値を持ち越す —— 盤面の扉から変えたくなったら入力に欄を足す。
   // 知らない verb の名前は schema に無いキーと同じく書き直しで落とす(塞ぐとこの編集が修復経路でなくなる)
-  const githubVerbs = existing.githubVerbs?.filter((verb) => Object.hasOwn(GITHUB_VERB_CLASSES, verb));
+  const githubVerbs = existing.githubVerbs?.filter(isGitHubVerb);
   const definition = { ...normalizedDefinition(input), ...(githubVerbs?.length && { githubVerbs }) };
   assertValidAgentDefinition(input.name, definition);
   assertMaintainerConfirmed(input, existing);
@@ -219,6 +219,7 @@ function sameEffectiveFields(
     existing.icon === input.icon &&
     sameSkills(existing.skills, input.skills) &&
     sameSkills(existing.injectSkills ?? [], input.injectSkills ?? []) &&
+    sameSkills(existing.githubVerbs ?? [], input.githubVerbs ?? []) &&
     existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
   );
