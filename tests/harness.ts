@@ -476,7 +476,9 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     harnessContainment: options.harnessContainment,
     checkHarnessCliVersion: options.checkHarnessCliVersion ?? pinnedCliVersions,
     probeIds: options.probeIds,
-    // ADR 0452 決定3: 本番と同じく盤面の Codex home と worker-logs(transcript と同じ dir)の下の台帳を読む。台帳を置くテストはこの path に書く
+    // ADR 0452 決定3: 読み口は本番と同じく盤面の Codex home と worker-logs(transcript と同じ dir)の下の台帳を読む。台帳を置くテストは
+    // この path に書く。書き手は揃っていない —— `bootClaudeOn` の worker の logDir はこの dir と別なので、その worker が宣言する台帳は
+    // ここでは読まれない
     subagentLedgers: { codex: codexSubagents(join(dir, "codex")), "claude-code": claudeSubagents(dir) },
     workerMcpReachability: options.workerMcpReachability,
     providerCliAuth: options.providerCliAuth,

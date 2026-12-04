@@ -1187,8 +1187,8 @@ export const claudeMcpReachabilityThrough =
             taskTemp: dir,
             // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
             configDir,
-            // probe は subagent を起こさず、この台帳を読む門も無い
-            subagentLedger: join(dir, "probe.subagents.jsonl"),
+            // probe は subagent を起こさず、台帳を読む門も無い
+            subagentLedger: "/dev/null",
             lib64: existsSync("/lib64"),
           }),
         ),

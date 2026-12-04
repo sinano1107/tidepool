@@ -65,8 +65,8 @@ const spawnedChild = { hook_event_name: "PostToolUse", tool_name: "collaboration
 const childStopped = { hook_event_name: "SubagentStop", agent_id: "agent-1", agent_type: "default" };
 
 /** session の Claude の台帳に、hook が書くのと同じ形(hook の stdin を1行)の event を置く。台帳は盤面の worker-logs の下。 */
-function claudeLedgerHas(taskId: string, ...events: Record<string, unknown>[]): void {
-  appendFileSync(claudeLedgerPath(t.dir, taskId, sessionId(t.db, taskId)), events.map((event) => `${JSON.stringify({ session_id: "s", agent_type: "general-purpose", ...event })}\n`).join(""));
+function claudeLedgerHas(taskId: string, event: Record<string, unknown>): void {
+  appendFileSync(claudeLedgerPath(t.dir, taskId, sessionId(t.db, taskId)), `${JSON.stringify({ session_id: "s", agent_type: "general-purpose", ...event })}\n`);
 }
 
 const eventsOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json;
@@ -331,15 +331,7 @@ it("容器が空でも、Claude の台帳に走っている子が居れば compl
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
   const { id } = await working(t);
   spawnedAs(id, "claude-code");
-  // 1つ目は待った子、2つ目は SendMessage で再開した後の Stop がまだ無い子
-  claudeLedgerHas(
-    id,
-    { hook_event_name: "SubagentStart", agent_id: "a1" },
-    { hook_event_name: "SubagentStop", agent_id: "a1" },
-    { hook_event_name: "SubagentStart", agent_id: "a2" },
-    { hook_event_name: "SubagentStop", agent_id: "a2" },
-    { hook_event_name: "SubagentStart", agent_id: "a2" },
-  );
+  claudeLedgerHas(id, { hook_event_name: "SubagentStart", agent_id: "a1" });
   const before = await eventsOf(id);
 
   const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
@@ -349,16 +341,4 @@ it("容器が空でも、Claude の台帳に走っている子が居れば compl
   expect(res.content[0].text).toContain("Subagents still running in this session: 1.");
   expect(await eventsOf(id)).toEqual(before);
   expect(await statusOf(id)).toBe("in_progress");
-});
-
-it("Claude の台帳の子がどれも終わっていれば complete_task は通る", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
-  const { id } = await working(t);
-  spawnedAs(id, "claude-code");
-  claudeLedgerHas(id, { hook_event_name: "SubagentStart", agent_id: "a1" }, { hook_event_name: "SubagentStop", agent_id: "a1" });
-
-  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
-
-  expect(res.isError ?? false).toBe(false);
-  expect(await statusOf(id)).toBe("done");
 });

@@ -180,14 +180,15 @@ pass, with a `SubagentStart` then a `SubagentStop` for the same `agent_id`. Then
 with `SendMessage` in a bare session, outside the board, under the profile the board emits:
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && W=$(mktemp -d ~/resume-XXXX) && git init -q $W/ws && npx tsx scripts/emit-sandbox-settings.ts work $W/ws --task-temp $W --config-dir ~/.claude --subagent-ledger $W/ledger.jsonl > $W/settings.json && (cd $W/ws && TMPDIR=$W claude -p "Use the Agent tool to start one general-purpose subagent whose only instruction is: reply hi. Wait for its answer. Then use SendMessage to tell that same subagent: reply bye. Wait for its answer, then stop." --settings $W/settings.json --model haiku --max-turns 10 < /dev/null); cat $W/ledger.jsonl; rm -rf $W'
+limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && W=$(mktemp -d ~/resume-XXXX) && git init -q $W/ws && npx tsx scripts/emit-sandbox-settings.ts work $W/ws --task-temp $W --config-dir ~/.claude --subagent-ledger $W/ledger.jsonl > $W/settings.json && (cd $W/ws && TMPDIR=$W claude -p "Use the Task tool to start one general-purpose subagent whose only instruction is: reply hi. Wait for its answer. Then use SendMessage to tell that same subagent: reply bye. Wait for its answer, then stop." --settings $W/settings.json --setting-sources project --tools Bash Task SendMessage --model haiku --max-turns 10 < /dev/null); cat $W/ledger.jsonl; rm -rf $W'
 ```
 
 The ledger should hold four lines for one `agent_id`: `SubagentStart`, `SubagentStop`,
 `SubagentStart`, `SubagentStop`. If the session says it has no `SendMessage`, the resume was not
 measured: say so in the PR. If any of this changes, change `src/subagent-ledger.ts`, the hooks in
-`src/sandbox.ts` and the ledgers in `tests/fixtures/claude-ledger-*.jsonl` in the same PR as the
-pin.
+`src/sandbox.ts`, the ledgers in `tests/fixtures/claude-ledger-*.jsonl` and the ledger check (the
+python block of the `subagent-ledger` row) in `.agents/skills/deploy-pi/scripts/hook-canary.sh` in
+the same PR as the pin.
 
 ## 8. Open the PR that changes the pinned version
 
