@@ -23,6 +23,7 @@ import {
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { ProcessContainers } from "../src/process-container.js";
 import {
+  boardHookRegistrations,
   codexSkillsList,
   codexSkillsListAt,
   conformingConfigLayers,
@@ -44,23 +45,17 @@ afterEach(() => t?.stop());
 
 /** 盤面所有の CODEX_HOME。preflight はここから期待する hook の登録と、内容を問わない user 層の file を組む。 */
 const BOARD_CODEX_HOME = "/board/codex-home";
-/** 盤面が `installBoardHook` で置く hook のパス。 */
-const BOARD_HOOK_PATH = "/board/codex-home/tidepool-hooks/main-thread-mcp.mjs";
 /** 盤面が Codex に登録されていることを要求する hook —— ADR 0130 決定3 の4項目
  *  (event・matcher・enabled・source)に #731 が `command` を足したもの。
  *  `trustStatus` は session flags 由来なら常に untrusted なので見ない。 */
-const BOARD_HOOK_REGISTRATION = {
-  event: "preToolUse",
-  matcher: "mcp__tidepool__.*",
-  enabled: true,
-  source: "sessionFlags",
-  command: BOARD_HOOK_PATH,
-};
+const BOARD_HOOKS = boardHookRegistrations(BOARD_CODEX_HOME);
+/** 盤面 verb の門の hook(ADR 0130 決定1)。実物の `hooks/list` の fixture に載っているのはこれ1つ。 */
+const BOARD_HOOK_REGISTRATION = BOARD_HOOKS[0]!;
 
 const VALID: CodexCapabilityObservation = {
   cliVersion: CODEX_CLI_VERSION,
   skills: [],
-  hooks: [BOARD_HOOK_REGISTRATION],
+  hooks: BOARD_HOOKS,
   features: CODEX_FEATURE_SNAPSHOT,
   workerPrompts: [CODEX_PROMPT_MARKER],
   agentsMdLayer: [],
@@ -295,16 +290,24 @@ it("宣言どおりの観測は封じ込めを成立させる", async () => {
   expect(await checkCodexCapability(async () => VALID, BOARD_CODEX_HOME)).toEqual({ available: true });
 });
 
+it("hook の登録の並びは照合に効かない —— 宣言の順に返るのは 0.173.0 の観測にすぎない(ADR 0130 決定3)", async () => {
+  expect(await checkCodexCapability(async () => ({ ...VALID, hooks: [...BOARD_HOOKS].reverse() }), BOARD_CODEX_HOME)).toEqual({ available: true });
+});
+
 it.each([
   ["version", { cliVersion: "codex-cli 0.148.0" }],
   ["skill", { skills: ["openai-docs"] }],
   // hook の登録 drift(ADR 0130 決定3): 登録されなかった、matcher が書き換わった、
   // 無効化された、別 source から上書きされた、別のスクリプトが登録された
   ["hook (登録が無い)", { hooks: [] }],
-  ["hook (matcher が違う)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, matcher: ".*" }] }],
-  ["hook (enabled=false)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, enabled: false }] }],
-  ["hook (別 source)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, source: "userConfig" }] }],
-  ["hook (別の command)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, command: "/tmp/someone-elses-hook.mjs" }] }],
+  ["hook (matcher が違う)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, matcher: ".*" }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (enabled=false)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, enabled: false }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (別 source)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, source: "userConfig" }, ...BOARD_HOOKS.slice(1)] }],
+  ["hook (別の command)", { hooks: [{ ...BOARD_HOOK_REGISTRATION, command: "/tmp/someone-elses-hook.mjs" }, ...BOARD_HOOKS.slice(1)] }],
+  // ADR 0452 決定3: 子の操作を台帳に書く hook の欠けと余り
+  ["hook (子の操作の PreToolUse が欠けた)", { hooks: BOARD_HOOKS.filter((hook) => !(hook.event === "preToolUse" && hook.matcher !== "mcp__tidepool__.*")) }],
+  ["hook (SubagentStop が余った)", { hooks: [...BOARD_HOOKS, BOARD_HOOKS[4]!] }],
+  ["hook (別の session の台帳)", { hooks: BOARD_HOOKS.map((hook) => ({ ...hook, command: hook.command.replace("placeholder.jsonl", "task.7.jsonl") })) }],
   // 盤面の文面が user 層に届かなかった3つの形(ADR 0124 決定4): 鍵が無視された、
   // 別の層に載った、item の構造が変わった
   ["worker user prompt (空)", { workerPrompts: [] }],
@@ -385,7 +388,7 @@ it("盤面所有の user 層は realpath 同士で照らし、symlink の綴り�
   symlinkSync(real, linked);
   // 盤面の CODEX_HOME は symlink の綴り、Codex の報告は実体の綴り。config.toml 自体は無い
   const configLayers = [layer("sessionFlags", null), layer("user", realpathSync(real), { path: join(realpathSync(real), "config.toml") })];
-  const hooks = [{ ...BOARD_HOOK_REGISTRATION, command: join(linked, "tidepool-hooks", "main-thread-mcp.mjs") }];
+  const hooks = boardHookRegistrations(linked);
   expect(await checkCodexCapability(async () => ({ ...VALID, hooks, configLayers }), linked)).toEqual({ available: true });
 });
 
@@ -516,7 +519,7 @@ it("hooks/list の応答から、盤面が照合する登録の項目だけを�
   bare.data[0].hooks[0].command = null;
   expect(observedHooks(bare).hooks).toEqual([{ ...BOARD_HOOK_REGISTRATION, matcher: null, command: null }]);
 
-  // 複数件は cwd を跨いでも並びのまま畳む —— 宣言との比較は集合ではなく列で行う
+  // 複数件は cwd を跨いでも並びのまま畳む
   const many = hooksListResult();
   const second = { ...many.data[0].hooks[0], matcher: "Bash", enabled: false };
   many.data.push({ ...many.data[0], hooks: [second] });
@@ -736,7 +739,7 @@ it.each([
 it("診断が空なら hook 不一致の reason は変更前と同じ文字列(#734)", async () => {
   expect(await checkCodexCapability(async () => ({ ...VALID, hooks: [] }), BOARD_CODEX_HOME)).toEqual({
     available: false,
-    reason: `Codex containment preflight hook mismatch: expected ${JSON.stringify([BOARD_HOOK_REGISTRATION])}, observed []`,
+    reason: `Codex containment preflight hook mismatch: expected ${JSON.stringify(BOARD_HOOKS.map((hook) => JSON.stringify(hook)).sort().map((hook) => JSON.parse(hook)))}, observed []`,
   });
 });
 

@@ -2,6 +2,8 @@
 
 **Status 追記: 決定2 は [ADR 0134](0134-the-codex-subagent-floor-is-the-hook-gate-because-model-metadata-overrode-the-closed-feature.md) が supersede(2026-09-20)。** 床は決定1 の hook の門だけになり、閉じた feature は残らない。決定2 が #730 に預けた開け直しの受け入れ観測は、その grilling の中で取れている。決定1・3・4 は不変。
 
+**Status 追記: 決定1 が消した `SubagentStart` の登録は、subagent を識別する手段としてのもの。[ADR 0452](0452-a-verb-that-records-work-as-a-deliverable-is-refused-while-a-command-or-a-subagent-is-still-running.md) 決定3 は、走っている subagent を数えるために `SubagentStart` / `SubagentStop` を登録し直す(2026-12-04、#4121)。** 識別の門は `agent_id` 1本のまま。
+
 2026-09-17 の grilling(issue #725)で決定。issue は「PreToolUse の matcher `mcp__tidepool__.*` が実物に当たらず、subagent
 からの盤面 verb を止める門が fail-open している」と観測を報告し、ADR 0129 決定2 はその観測を根拠に床を `multi_agent` を閉じる
 ことへ移した。vendor source(`rust-v0.147.0`)を登録 → 選択 → stdin まで読み、Lima VM で盤面抜きの `codex exec`(spawn フラグは

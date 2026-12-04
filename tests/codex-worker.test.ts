@@ -791,9 +791,18 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain("skills.config=");
     expect(config).toContain("?task=" + value.id);
     expect(config).toContain("features.hooks=true");
-    expect(config).toContain('hooks.PreToolUse=[{matcher="mcp__tidepool__.*"');
-    // 門は agent_id 1本(ADR 0130 決定1)—— SubagentStart の登録も state file の env も渡らない
-    expect(config).not.toContain("hooks.SubagentStart=");
+    // 盤面 verb の門(ADR 0130 決定1)と子の操作の台帳の hook(ADR 0452 決定3)は1つの PreToolUse の値に並ぶ —— 同じ key の `-c` は
+    // 後のものが前のものを置き換える。台帳は session ごとで、hook のコマンドの引数で渡る
+    const record = `'${join(f.codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`)}'`;
+    const declared = (matcher: string | null) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(record)}}]}`;
+    const configs = call.args.filter((_, index) => call.args[index - 1] === "-c");
+    expect(configs.filter((entry) => entry.startsWith("hooks."))).toEqual([
+      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")}]`,
+      `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")}]`,
+      `hooks.SubagentStart=[${declared(null)}]`,
+      `hooks.SubagentStop=[${declared(null)}]`,
+    ]);
+    // 門の識別は agent_id 1本(ADR 0130 決定1)—— state file の env は渡らない
     expect(call.env.TIDEPOOL_SUBAGENT_STATE).toBeUndefined();
     expect(listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")?.payload).toMatchObject({
       kind: "worker_spawned",
@@ -2088,6 +2097,41 @@ describe("CodexWorker (ADR 0098)", () => {
     // 執行されない門は fail-open にしない: 解釈できない入力はすべて deny
     expect(JSON.parse(invoke("not-json"))).toMatchObject(denied);
     expect(JSON.parse(invoke({ hook_event_name: "SessionStart" }))).toMatchObject(denied);
+  });
+
+  it("the spawned ledger hook appends the hook input as one line, and denies a PreToolUse it cannot record (ADR 0452 決定3)", async () => {
+    const f = await fixture();
+    await f.start(task(f.db, "codex-ledger-hook"));
+    const env = f.process.calls[0]!.env;
+    const hook = join(f.codexHome, "tidepool-hooks", "subagent-ledger.mjs");
+    const invoke = (ledger: string, input: unknown) =>
+      execFileSync(process.execPath, [hook, ledger], { env, input: JSON.stringify(input, null, 2), encoding: "utf8" });
+    const pre = { hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_input: { task_name: "a" } };
+    const stop = { hook_event_name: "SubagentStop", agent_id: "agent-1" };
+
+    const ledger = join(f.codexHome, "tidepool-ledgers", "1.jsonl");
+    expect(invoke(ledger, pre)).toBe("");
+    expect(invoke(ledger, stop)).toBe("");
+    expect(readFileSync(ledger, "utf8")).toBe(`${JSON.stringify(pre)}\n${JSON.stringify(stop)}\n`);
+
+    // 書けない台帳(親が通常のファイル): 子の操作の PreToolUse は拒む。止められない event は何も返さない
+    const unwritable = join(ledger, "under-a-file.jsonl");
+    expect(JSON.parse(invoke(unwritable, pre))).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
+    expect(invoke(unwritable, stop)).toBe("");
+  });
+
+  it("the ledger sits under no root the worker's permission profile can write (ADR 0452 決定5)", async () => {
+    const f = await fixture();
+    const value = task(f.db, "codex-ledger-place");
+    await f.start(value);
+    const ledger = join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`);
+    const configs = f.process.calls[0]!.args.filter((_, index, args) => args[index - 1] === "-c");
+    const filesystem = configs.find((entry) => entry.startsWith("permissions.tidepool-work.filesystem="))!;
+    const roots = configs.find((entry) => entry.startsWith("permissions.tidepool-work.workspace_roots="))!;
+    const writable = [...filesystem.matchAll(/"([^"]+)"="write"/g), ...roots.matchAll(/"([^"]+)"=true/g)].map((match) => match[1]!);
+
+    expect(writable).toContain(f.workspace);
+    expect(writable.filter((root) => root.startsWith("/") && (ledger === root || ledger.startsWith(`${root}/`)))).toEqual([]);
   });
 
   it("normalizes a successful Codex JSONL fixture into the durable session event", async () => {

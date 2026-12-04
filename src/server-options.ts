@@ -86,6 +86,7 @@ import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadab
 import { checkSandboxCapability } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { BoardCallers, ServerOptions, WorkerFactory } from "./server.js";
+import { codexSubagents } from "./subagent-ledger.js";
 import { type PickupStopped, resolveTaskAgent, type Task, type TaskType } from "./tasks.js";
 import { type RecordContainerError, TranscriptStore } from "./transcript-store.js";
 import type { TranslationClient } from "./translate.js";
@@ -914,6 +915,8 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     taskExecutionCandidates: taskExecutionCandidatesResolver(board, db),
     // ADR 0331 決定8: Worker MCP の probe の帰属の扉が引く、開いている probe の id
     probeIds: new Set(),
+    // ADR 0452 決定3・5: 台帳は hook が盤面の Codex home の下に書く —— spawn が宣言する場所と同じ path から読む
+    subagentLedgers: { codex: codexSubagents(board.codexHome) },
     registryAvailability: withoutBootWorkspace(registryAvailabilityCheck(board, db), workspace),
     // ADR 0402 決定3: 「gh の版」の回答の受理は版の門と同じ読み(本体と同じ env と上限)で読み直す
     readGhVersion: github?.readGhVersion,
