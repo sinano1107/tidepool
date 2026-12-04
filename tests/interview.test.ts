@@ -836,7 +836,7 @@ it("受験者の下の question は導出で reef を参照する1件として�
   expect(countUnsettledTasksReferencing(db, "workspace", "reef")).toBe(1);
 });
 
-it("Interview の root の history で、受験者は id と完了報告と保存した欄名で描いた木の文脈を持ち、走った agent も model も持たない(伏せた完了の記録は agent / model を伏せ、id は伏せない —— ADR 0322 決定1 / ADR 0453 決定4)", () => {
+it("Interview の root の history で、受験者は id と完了報告と保存した欄名で描いた木の文脈を持ち、走った agent も model も持たない(伏せた完了報告と木の文脈は agent / model を伏せ、id は伏せない —— ADR 0322 決定1 / ADR 0453 決定4)", () => {
   const { db, root } = registerInterview();
   const [child] = ranChildren(db, root) as [Task];
   divergeOldCompletionRecords(db, child.id);

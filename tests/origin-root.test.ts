@@ -26,6 +26,7 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
+  divergeOldCompletionRecords,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -35,6 +36,7 @@ import {
   managementMcpClient,
   mcpClient,
   runNow,
+  STORED_TREE_CONTEXT_RENDERED,
   seedTaskBranch,
   type Tidepool,
   WORK_COMPLETION,
@@ -173,22 +175,32 @@ it("issue つきの計画の work から置いた根は、自分の pickup で�
   });
 });
 
-it("付帯子の review から置いた根も、分解元の文面・保存した欄名で描いた木の文脈・history を parent に受ける(ADR 0384 決定5 / ADR 0453 決定4)", async () => {
+it("work の分解元から置いた根は、分解元が完了して書いた木の文脈を保存した欄名で描いて parent に受ける(ADR 0384 決定4 / ADR 0453 決定4)", async () => {
+  const t = await twoWorkspaces();
+  const originTask = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "origin-a", assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
+  const root = placeInAnotherWorkspace(t.db, originTask, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
+  completeTask(t.db, getTask(t.db, originTask.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
+  divergeOldCompletionRecords(t.db, originTask.id);
+  await runNow(t, root.id);
+  expect(t.worker.started.map((task) => task.id)).toEqual([root.id]);
+
+  const { parent } = await context(root.id);
+  expect(parent).toMatchObject({ id: originTask.id, title: "plan", tree_context: STORED_TREE_CONTEXT_RENDERED });
+});
+
+it("付帯子の review から置いた根も、分解元の文面・history を parent に受け、work でない分解元の木の文脈は null(ADR 0384 決定5 / ADR 0453 決定2)", async () => {
   const t = await twoWorkspaces();
   const done = registerTask(t.db, { type: "work", title: "shipped work", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   pickupTask(t.db, done, "fake-worker", t.clock.now());
   t.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(done.id);
   const review = registerTask(t.db, { type: "review", title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", parent_id: done.id }, t.clock.now(), ...HUMAN_WEBUI);
   const root = placeInAnotherWorkspace(t.db, review, { reason: "the fix belongs to the registry", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
-  t.db
-    .prepare("UPDATE tasks SET handoff_doc = 'stale handoff doc', tree_context = ? WHERE id = ?")
-    .run(JSON.stringify([{ name: "verification", title: "Review notes", text: "the review so far" }]), review.id);
   await runNow(t, root.id);
   expect(t.worker.started.map((task) => task.id)).toEqual([root.id]);
 
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
-    id: review.id, title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", tree_context: "## Review notes\n\nthe review so far",
+    id: review.id, title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", tree_context: null,
     history: [{ decision: "the fix belongs to the registry", children: [] }],
   });
 });

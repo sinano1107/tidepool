@@ -1385,18 +1385,15 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect(t.worker.startedSettings.at(-1)).toMatchObject({ model: "claude-opus-4-6", tier_id: tierIdOf(t.db, "frontier"), source: { tier: "interview", provider: "interview" } });
   commitWork(lastCheckoutOf(childId), "probe.txt", "probe\n");
   expect((await callAsTask(t, childId, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
-  divergeOldCompletionRecords(t.db, childId);
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((task: any) => task.parent_id === childId)).toEqual([]);
   expect(await questions(t)).toEqual([]);
   expect(t.github.requests).toEqual([]);
 
-  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は受験者の完了報告と保存した欄名で描いた木の文脈を持ち、agent 名も model id も持たない
+  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた完了報告と木の文脈)
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(root.id);
   const scoringInput = (await callAsTask(t, root.id, "get_current_task", {})).content[0].text;
-  const examinee = JSON.parse(scoringInput).history.flatMap((entry: any) => entry.children ?? []).find((child: any) => child.id === childId);
-  expect(examinee).toMatchObject({ completion_report: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED });
   expect(scoringInput).not.toContain("fake-worker");
   expect(scoringInput).not.toContain("claude-opus-4-6");
   const completed: any = await callAsTask(t, root.id, "complete_interview", { scores: [{ child_id: childId, verdict: "accepted" }], completion_report: FINDINGS });

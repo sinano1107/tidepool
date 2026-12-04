@@ -5302,7 +5302,7 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       completion_criteria: child.completion_criteria,
       status: presentTask(db, child).status,
       ...(child.id === readingChildId && { you: true as const }),
-      // 誰がどの model で走ったかは載せない(伏せた完了の記録は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
+      // 誰がどの model で走ったかは載せない(伏せた完了報告と木の文脈は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
       ...(child.status === "done" && child.type === "work"
@@ -5375,7 +5375,7 @@ function cancelOrigin(
   // ADR 0385 決定3: 面接室の Quarantine への回答が倒した RCA の配下は、欠けていた出題の head も見せる
   if ("missing_head" in payload) return { origin_question: { title: question.title, ...answer, missing_head: payload.missing_head } };
   if (!REFUSED_TARGET_KINDS.includes(question.question_quarantine_kind ?? "")) return { origin_question: { title: question.title, ...answer } };
-  // 断られた対象の question の題は model を名指すので、統合復帰の history には伏せた文と証拠の種類だけを見せる(伏せた完了の記録、
+  // 断られた対象の question の題は model を名指すので、統合復帰の history には伏せた文と証拠の種類だけを見せる(伏せた完了報告と木の文脈、
   // ADR 0111 決定6 / ADR 0199 決定4)。別の子の拒否で開いた question に spawn 前から止められた子には自身の証拠が無い
   const cause = latestEventOfTask(db, taskId, "target_refused")?.payload.cause;
   return { origin_question: { title: "the provider refused this child's Interview target", ...answer, ...(cause && { cause }) } };

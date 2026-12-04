@@ -21,6 +21,7 @@ import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, run
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
+  ANCHOR_FIELDS,
   browseMemory,
   completeMemoryReview,
   currentDeclarations,
@@ -926,7 +927,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
-        // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了の記録、ADR 0111 決定6)
+        // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
         const targets = listExaminees(deps.db, task.id).length === 0 && interviewTargets(deps.db, task.id);
         const envelope =
           read.at === undefined && {
@@ -2231,7 +2232,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
               .array(metaReviewAnnotationSchema)
               .optional()
               .describe(
-                "kind exemplar only. anchor is whole, or a case field (decision / steering / tree_context / completion_report) with a quote copied verbatim " +
+                `kind exemplar only. anchor is whole, or a case field (${ANCHOR_FIELDS.join(" / ")}) with a quote copied verbatim ` +
                   "from it — read the case with read_memory_entries (any entry in replaces carries it); polarity is imitate or avoid; text says what to imitate or avoid.",
               ),
           })

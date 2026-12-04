@@ -62,6 +62,7 @@ import {
   toolResult,
 } from "./mcp.js";
 import {
+  ANCHOR_FIELDS,
   changeMemorySettings,
   currentDeclarations,
   defineMemoryBranch,
@@ -954,7 +955,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `omitted only with supersedes whose entries share one source, which the exemplar then keeps. ${supersedesEffect} annotations is a ` +
         "non-empty list; each has a polarity (imitate or avoid), an English text, an optional original (the human's own wording that the " +
         `English was made from, translated or cleaned up) with its original_language (${ORIGINAL_LANGUAGES}: the language the human wrote it in), and an ` +
-        "anchor: \"whole\" or { field, quote } where quote is a verbatim substring of that field (decision, steering, tree_context or completion_report) " +
+        `anchor: "whole" or { field, quote } where quote is a verbatim substring of that field (one of ${ANCHOR_FIELDS.join(", ")}) ` +
         "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.",
       inputSchema: humanExemplarSchema.shape,
     },

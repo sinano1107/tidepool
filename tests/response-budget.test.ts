@@ -385,9 +385,9 @@ function joinPieces(pieces: any[], cutOf: (piece: any) => unknown) {
 }
 
 it("長い欄を2つ持つ item は、収まるまで長い順に欄を切り、切れごとに1つの欄の断片だけを載せてほかの切る欄を空にし emptied で名指す。next を追うとどの応答も予算以下で、各欄が逐語に戻り、後ろの item も届く", () => {
-  const handoff = "h".repeat(50_000);
-  const result = '潮"'.repeat(11_250); // 45,000 バイト
-  const items = [{ id: 2, case: { tree_context: handoff, completion_report: result }, kind: "exemplar" }, { id: 1, line: "after" }];
+  const treeContext = "h".repeat(50_000);
+  const completionReport = '潮"'.repeat(11_250); // 45,000 バイト
+  const items = [{ id: 2, case: { tree_context: treeContext, completion_report: completionReport }, kind: "exemplar" }, { id: 1, line: "after" }];
 
   const responses = followNext(items);
 
@@ -399,13 +399,13 @@ it("長い欄を2つ持つ item は、収まるまで長い順に欄を切り、
     expect(fieldAt(piece.events[0], other)).toBe("");
     expect(piece.events[0].kind).toBe("exemplar");
   }
-  expect(joinPieces(pieces, (piece) => piece.events[0])).toEqual({ "case.tree_context": handoff, "case.completion_report": result });
+  expect(joinPieces(pieces, (piece) => piece.events[0])).toEqual({ "case.tree_context": treeContext, "case.completion_report": completionReport });
   expect(responses.flatMap((response) => (response.partial ? [] : response.events))).toEqual([items[1]]);
 });
 
 it("封筒だけで予算を超えるときは、item より先に封筒を切れで返す。封筒の切れの partial は id を持たず field は応答の根からの path で、item の列は空、remaining は item の全件数。封筒を読み終えると item が続く", () => {
-  const handoff = "潮".repeat(15_000); // 45,000 バイト
-  const envelope = { title: "t", parent: { tree_context: handoff } };
+  const treeContext = "潮".repeat(15_000); // 45,000 バイト
+  const envelope = { title: "t", parent: { tree_context: treeContext } };
   for (const items of [[{ id: 1, line: "small" }], []]) {
     const responses = followNext(items, envelope);
 
@@ -414,11 +414,11 @@ it("封筒だけで予算を超えるときは、item より先に封筒を切�
     expect(pieces.length).toBeGreaterThan(1);
     expect(responses.slice(0, pieces.length)).toEqual(pieces);
     for (const piece of pieces) {
-      expect(piece.partial).toEqual({ field: "parent.tree_context", field_bytes: Buffer.byteLength(handoff) });
+      expect(piece.partial).toEqual({ field: "parent.tree_context", field_bytes: Buffer.byteLength(treeContext) });
       expect(piece).toMatchObject({ title: "t", events: [] });
     }
     for (const piece of pieces.slice(0, -1)) expect(piece.remaining).toBe(items.length);
-    expect(joinPieces(pieces, (piece) => piece)).toEqual({ "parent.tree_context": handoff });
+    expect(joinPieces(pieces, (piece) => piece)).toEqual({ "parent.tree_context": treeContext });
     for (const response of responses.slice(pieces.length)) expect(response).not.toHaveProperty("title");
     expect(responses.flatMap((response) => response.events)).toEqual(items);
   }

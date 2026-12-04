@@ -2160,11 +2160,14 @@ export function divergeOldCompletionRecords(db: Db, taskId: string, treeContext:
   db.prepare("UPDATE tasks SET tree_context = ?, handoff_doc = 'stale handoff doc' WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);
   const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'events_no_update'").get() as { sql: string };
   db.exec("DROP TRIGGER events_no_update");
-  db.prepare(
-    `UPDATE events SET payload = json_set(payload, '$.result', 'stale result', '$.handoff_present', json(?), '$.tree_context_present', json(?))
-      WHERE task_id = ? AND kind = 'task_completed'`,
-  ).run(String(treeContext === null), String(treeContext !== null), taskId);
-  db.exec(sql);
+  try {
+    db.prepare(
+      `UPDATE events SET payload = json_set(payload, '$.result', 'stale result', '$.handoff_present', json(?), '$.tree_context_present', json(?))
+        WHERE task_id = ? AND kind = 'task_completed'`,
+    ).run(String(treeContext === null), String(treeContext !== null), taskId);
+  } finally {
+    db.exec(sql);
+  }
 }
 
 /** 盤面の完了時レビューをすべて決着させる —— 着地の門を、fixture の子だけが閉じる形にする。 */

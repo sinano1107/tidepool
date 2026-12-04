@@ -1269,10 +1269,11 @@ export const humanBehaviorSchema = humanKnowledgeSchema.extend({
   addressee: requiredTextSchema.nullable(),
   source_event_id: z.number().int().positive().optional(),
 }).strict();
-/** Exemplar の注釈(ADR 0153 決定1・3)。anchor は case 描画の欄に結ぶ —— `whole` か、欄(decision / steering / tree_context /
- *  completion_report)とその逐語部分文字列(tree_context は記録全体の描画、ADR 0453 決定4)。text は英語の正文、original は人間の原文で、original_language はその申告(注釈ごと —— ADR 0230)。 */
+/** Exemplar の anchor が結べる case 描画の欄(ADR 0153 決定3 / ADR 0453 決定4)。schema・検査・verb の説明はこれから引く。 */
+export const ANCHOR_FIELDS = ["decision", "steering", "tree_context", "completion_report"] as const;
+/** Exemplar の注釈(ADR 0153 決定1・3)。anchor は case 描画の欄に結ぶ —— `whole` か、欄(ANCHOR_FIELDS)とその逐語部分文字列(tree_context は記録全体の描画、ADR 0453 決定4)。text は英語の正文、original は人間の原文で、original_language はその申告(注釈ごと —— ADR 0230)。 */
 export const exemplarAnnotationSchema = z.object({
-  anchor: z.union([z.literal("whole"), z.object({ field: z.enum(["decision", "steering", "tree_context", "completion_report"]), quote: requiredTextSchema })]),
+  anchor: z.union([z.literal("whole"), z.object({ field: z.enum(ANCHOR_FIELDS), quote: requiredTextSchema })]),
   polarity: z.enum(["imitate", "avoid"]),
   text: requiredTextSchema,
   original: z.string().transform(normalizeText).optional(),
@@ -1419,7 +1420,7 @@ function checkedAnnotations<T extends z.infer<typeof metaReviewAnnotationSchema>
   const rendered = renderCase(db, source);
   if (!rendered) throw new DomainError(`an exemplar's source must be a case the board can render: ${source.kind} ${source.ref}`);
   const { tree_context, completion_report } = rendered;
-  const fieldTexts: Record<"decision" | "steering" | "tree_context" | "completion_report", Array<string | null>> =
+  const fieldTexts: Record<(typeof ANCHOR_FIELDS)[number], Array<string | null>> =
     "decisions" in rendered
       ? { decision: rendered.decisions, steering: [], tree_context: [tree_context], completion_report: [completion_report] }
       : { decision: [rendered.decision], steering: rendered.steering, tree_context: [tree_context], completion_report: [completion_report] };
