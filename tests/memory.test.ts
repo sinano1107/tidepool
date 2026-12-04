@@ -41,7 +41,7 @@ import {
 
 import { completeTask, countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { listLog } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { approveCandidateForTest, bundledObjection, divergeOldCompletionRecords, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
@@ -64,7 +64,7 @@ const knowledge = {
 
 it("AI の Knowledge は candidate で載り(版なし、ADR 0449 決定1)、エントリ全欄を持つ memory_entry_created を残す", () => {
   const { db } = board();
-  const { entry_id, event_id } = recordKnowledge(db, declared, { ...knowledge, source: { commit: "0a46a46" } }, "worker", at);
+  const { entry_id, event_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, source: { commit: "0a46a46" } }, "worker", at);
 
   const expected = {
     id: entry_id,
@@ -97,8 +97,8 @@ it("出所の種別は参照の型から導く —— decision_logged の event 
   const { db, task } = board();
   const decision = logDecision(db, task, "kept the note short", "deckhand", at, "worker");
   const registered = listEvents(db, task.id)[0]!.id;
-  recordKnowledge(db, declared, { ...knowledge, source: { event_id: decision } }, "worker", at);
-  recordKnowledge(db, declared, { ...knowledge, source: { event_id: registered } }, "worker", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, source: { event_id: decision } }, "worker", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, source: { event_id: registered } }, "worker", at);
   expect(listMemoryEntries(db, {}).map((e) => e.source)).toEqual([
     { kind: "decision", ref: decision },
     { kind: "event", ref: registered },
@@ -118,7 +118,7 @@ it.each([
   ["text が空", { text: "", source: { commit: "0a46a46" } }, /title and text/],
 ])("%s Knowledge は domain error で拒まれ、何も載らない", (_, overrides, message) => {
   const { db } = board();
-  const record = () => recordKnowledge(db, declared, { ...knowledge, ...overrides }, "worker", at);
+  const record = () => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, ...overrides }, "worker", at);
   expect(record).toThrow(DomainError);
   expect(record).toThrow(message);
   expect(listMemoryEntries(db, {})).toEqual([]);
@@ -126,13 +126,13 @@ it.each([
 
 it("commit は大文字の hex も受け、小文字に揃えて載せる", () => {
   const { db } = board();
-  recordKnowledge(db, declared, { ...knowledge, source: { commit: "0A46A46" } }, "worker", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, source: { commit: "0A46A46" } }, "worker", at);
   expect(listMemoryEntries(db, {}).map((e) => e.source)).toEqual([{ kind: "commit", ref: "0a46a46" }]);
 });
 
 /** 店の機構のテストの approved な Knowledge —— 人間が書いたもの(AI の書き込みは candidate で始まる、ADR 0449 決定1)。 */
 const record = (db: ReturnType<typeof openDb>, title: string) =>
-  recordKnowledge(db, declared, { ...knowledge, title, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, title, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
 it("無効化は memory_entry_invalidated を残し、そのエントリを approved 集合から外す(superseded は後継 id つき)", () => {
   const { db } = board();
@@ -185,7 +185,7 @@ it("後継が無効化済み・candidate のエントリなら置換は domain e
   const entry = record(db, "kept");
   const dead = record(db, "dead");
   invalidateMemoryEntry(db, { entry_id: dead, reason: "environment" }, "human", "webui", at);
-  const draft = (title: string) => createBehaviorCandidate(db, declared, { ...knowledge, title, addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id;
+  const draft = (title: string) => createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, title, addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id;
   const replaced = draft("replaced");
   const candidate = draft("draft");
   for (const [entry_id, successor_id] of [
@@ -203,11 +203,11 @@ it("後継が無効化済み・candidate のエントリなら置換は domain e
 it("author の活動 board(Board call の起草)は Knowledge と Definition では domain error で拒まれ、Behavior candidate にだけ書ける", () => {
   const { db } = board();
   const author = { activity: "board" as const, name: "tidepool" };
-  expect(() => recordKnowledge(db, declared, { ...knowledge, author, source: { commit: "0a46a46" } }, "board", at)).toThrow(DomainError);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, author, source: { commit: "0a46a46" } }, "board", at)).toThrow(DomainError);
   expect(() => defineMemoryBranch(db, declared, { scope: "tidepool", path: "build", text: "how the build runs", author }, "board", at)).toThrow(DomainError);
   expect(listMemoryEntries(db, {})).toEqual([]);
 
-  createBehaviorCandidate(db, declared, { ...knowledge, author, addressee: null, source: { commit: "0a46a46" } }, "board", at);
+  createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, author, addressee: null, source: { commit: "0a46a46" } }, "board", at);
   expect(listMemoryEntries(db, {}).map((e) => e.author)).toEqual([author]);
 });
 
@@ -235,7 +235,7 @@ it("watermark 指定の approved 集合は events の再生で、最新の water
   const first = record(db, "first");
   const second = record(db, "second");
   const invalidation = invalidateMemoryEntry(db, { entry_id: first, reason: "superseded", successor_id: second }, "human", "webui", at);
-  const third = recordKnowledge(db, declared, { ...knowledge, title: "third", source: { event_id: first } }, "worker", at).event_id;
+  const third = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, title: "third", source: { event_id: first } }, "worker", at).event_id;
 
   expect(approvedMemoryEntries(db, third)).toEqual(approvedMemoryEntries(db));
   expect(approvedMemoryEntries(db, invalidation - 1).map((e) => e.title)).toEqual(["first", "second"]);
@@ -247,7 +247,7 @@ it("Behavior は宛先つきの candidate として作られ、承認される�
   const decision = logDecision(db, task, "split the migration from the feature", "deckhand", at, "worker");
   const { entry_id, event_id } = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     {
       scope: null,
       path: "habits/commits",
@@ -458,7 +458,7 @@ it("人間が書く Knowledge は原文の title / text / 言語を持ち、memo
   const { db } = board();
   const { entry_id } = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text }),
     "webui",
     at,
@@ -476,17 +476,17 @@ it("人間が書く Knowledge は原文の title / text / 言語を持ち、memo
 
 it("人間が書く Knowledge の原文は title と text の揃い —— 片方だけは domain error、どちらも無ければ original は null", () => {
   const { db } = board();
-  expect(() => recordKnowledge(db, declared, humanEntryInput(db, { ...humanKnowledge, original_title: original.title }), "webui", at)).toThrow(DomainError);
-  expect(() => recordKnowledge(db, declared, humanEntryInput(db, { ...humanKnowledge, original_text: original.text }), "webui", at)).toThrow(DomainError);
-  expect(() => recordKnowledge(db, declared, humanEntryInput(db, { ...humanKnowledge, original_title: "  ", original_text: original.text }), "webui", at)).toThrow(DomainError);
-  recordKnowledge(db, declared, humanEntryInput(db, humanKnowledge), "webui", at);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, { ...humanKnowledge, original_title: original.title }), "webui", at)).toThrow(DomainError);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, { ...humanKnowledge, original_text: original.text }), "webui", at)).toThrow(DomainError);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, { ...humanKnowledge, original_title: "  ", original_text: original.text }), "webui", at)).toThrow(DomainError);
+  recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, humanKnowledge), "webui", at);
   expect(approvedMemoryEntries(db)).toMatchObject([{ original: null, author: human }]);
 });
 
 it("supersedes の相手の原文を写したまま書いた Knowledge は相手の原文の言語を継ぎ、原文を書き換えれば今の表示言語(ADR 0223 決定2)", () => {
   const { db } = board();
   const written = ({ supersedes, ...input }: Partial<typeof humanKnowledge> & { original_text: string; supersedes?: number[] }) =>
-    recordKnowledge(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, ...input }), supersedes }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, ...input }), supersedes }, "webui", at).entry_id;
   const first = written({ original_text: original.text });
   setDisplayLanguage(db, "English");
 
@@ -504,13 +504,13 @@ it("supersedes の相手の原文を写したまま書いた Knowledge は相手
 
 it("人間の面の原文は前後の空白を trim して保存する(issue #1704)", () => {
   const { db } = board();
-  const { entry_id } = recordKnowledge(db, declared, humanEntryInput(db, { ...humanKnowledge, original_title: ` ${original.title} `, original_text: `${original.text}\n` }), "webui", at);
+  const { entry_id } = recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, { ...humanKnowledge, original_title: ` ${original.title} `, original_text: `${original.text}\n` }), "webui", at);
   expect(entryById(db, entry_id)?.original).toEqual(original);
 });
 
 it.each([
   ["Knowledge", (db: ReturnType<typeof openDb>, original_title: string, original_text: string, supersedes?: number[]) =>
-    recordKnowledge(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, text: "Use Node 22.", original_title, original_text }), supersedes }, "webui", at)],
+    recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, { ...humanKnowledge, text: "Use Node 22.", original_title, original_text }), supersedes }, "webui", at)],
   ["Behavior", (db: ReturnType<typeof openDb>, original_title: string, original_text: string, supersedes?: number[]) =>
     recordBehavior(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, text: "Use Node 22.", original_title, original_text }), addressee: null, supersedes }, "webui", at)],
   ["Definition", (db: ReturnType<typeof openDb>, _title: string, original_text: string, supersedes?: number[]) =>
@@ -527,7 +527,7 @@ it.each([
 
 it("人間が書く原文が title も text も空白だけなら original は null", () => {
   const { db } = board();
-  const { entry_id } = recordKnowledge(db, declared, humanEntryInput(db, { ...humanKnowledge, original_title: " ", original_text: "\n" }), "webui", at);
+  const { entry_id } = recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, { ...humanKnowledge, original_title: " ", original_text: "\n" }), "webui", at);
   expect(entryById(db, entry_id)?.original).toBeNull();
 });
 
@@ -545,7 +545,7 @@ it("supersedes の相手の原文を写したまま書いた Behavior は相手�
 
 it.each([
   ["Knowledge", (db: ReturnType<typeof openDb>, original_language: "Japanese" | "English" | undefined, supersedes?: number[]) =>
-    recordKnowledge(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text, original_language }), supersedes }, "mcp", at)],
+    recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text, original_language }), supersedes }, "mcp", at)],
   ["Behavior", (db: ReturnType<typeof openDb>, original_language: "Japanese" | "English" | undefined, supersedes?: number[]) =>
     recordBehavior(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text, original_language }), addressee: null, supersedes }, "mcp", at)],
   ["Definition", (db: ReturnType<typeof openDb>, original_language: "Japanese" | "English" | undefined, supersedes?: number[]) =>
@@ -567,7 +567,7 @@ it("人間の面の原文の言語は表示言語のリストの値だけ、原�
 
 it("人間が書く Knowledge に出所を渡すと domain error —— 出所は自身の作成 event", () => {
   const { db } = board();
-  expect(() => recordKnowledge(db, declared, { ...knowledge, author: human, source: { commit: "0a46a46" } }, "webui", at)).toThrow(/no source/);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, author: human, source: { commit: "0a46a46" } }, "webui", at)).toThrow(/no source/);
   expect(approvedMemoryEntries(db)).toEqual([]);
 });
 
@@ -603,7 +603,7 @@ it("人間の Behavior は supersedes で approved の Behavior を書き直し�
   const write = (title: string, supersedes?: number[]) =>
     recordBehavior(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, title }), addressee: "deckhand", ...(supersedes === undefined ? {} : { supersedes }) }, "webui", at).entry_id;
   const old = write("old rule");
-  const candidate = createBehaviorCandidate(db, declared, { ...knowledge, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
+  const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
   const dead = write("dead rule");
   invalidateMemoryEntry(db, { entry_id: dead, reason: "requirement_change" }, "human", "webui", at);
   const fact = record(db, "fact");
@@ -629,7 +629,7 @@ it("人間の Behavior の出所は、渡せばそれ、渡さなければ super
   const decision = logDecision(db, task, "split the migration", "deckhand", at, "worker");
   const other = logDecision(db, task, "keep the schema first", "deckhand", at, "worker");
   const registered = listEvents(db, task.id)[0]!.id;
-  const drafted = createBehaviorCandidate(db, declared, { ...knowledge, addressee: null, source: { event_id: registered }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
+  const drafted = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, addressee: null, source: { event_id: registered }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
   approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: drafted, replaces: [] }, "question-1", "webui", at);
   const write = (supersedes?: number[], source_event_id?: number) =>
     recordBehavior(db, declared, { ...humanEntryInput(db, humanKnowledge), addressee: null, supersedes, ...(source_event_id === undefined ? {} : { source_event_id }) }, "webui", at).entry_id;
@@ -860,7 +860,7 @@ function kinds() {
   const make = {
     knowledge: () => record(db, "fact"),
     definition: () => defineMemoryBranch(db, declared, definition, "worker", at).entry_id,
-    behavior: () => createBehaviorCandidate(db, declared, { ...knowledge, addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id,
+    behavior: () => createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id,
     exemplar: () => exemplar(db, decision, [whole]),
   };
   return { db, make };
@@ -979,7 +979,7 @@ it("一覧は candidate と無効化済み(理由コード・後継 id つき)�
   const old = record(db, "old");
   const successor = record(db, "new");
   invalidateMemoryEntry(db, { entry_id: old, reason: "superseded", successor_id: successor }, "human", "webui", at);
-  const candidate = createBehaviorCandidate(db, declared, { ...knowledge, scope: null, addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id;
+  const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id;
 
   const ids = (filter: Parameters<typeof listMemoryEntries>[1]) => listMemoryEntries(db, filter).map((e) => e.id);
   expect(ids({})).toEqual([boardWide, workspace, old, successor, candidate]);
@@ -1012,7 +1012,7 @@ it("rebuild は一覧を無効化の理由コード・後継 id ごと同じに�
 function candidate(db: ReturnType<typeof openDb>, title: string, scope: string | null = null, addressee: string | null = null, path = "habits") {
   return createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope, path, title, text: `${title}.`, addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,
@@ -1172,7 +1172,7 @@ it("出所の揃わない統合が承認された Behavior(出所 = meta-review 
   const { db, task } = board();
   const other = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: null, path: "habits", title: "Split schema changes", text: "Split schema changes.", addressee: null, source: { commit: "b7e1c2d" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,
@@ -1278,7 +1278,7 @@ it("RCA が起草した candidate(出所は帰責 event)を修正値つきで ap
     payload: { kind: "objection_attributed", entry_id: decision, objection_event_ids: [bundledObjection(db, task.id, decision, at)], cause: "preference", evidence: "e", wrong_memory_entries: null, round: "after_rca" },
     at,
   });
-  const drafted = createBehaviorCandidate(db, declared, { ...knowledge, addressee: null, source: { event_id: attributed }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
+  const drafted = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, addressee: null, source: { event_id: attributed }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
 
   const created = approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: drafted, replaces: [] }, "question-1", "webui", at, { text: "Keep migrations apart." });
 
@@ -1289,7 +1289,7 @@ it("RCA が起草した candidate(出所は帰責 event)を修正値つきで ap
 
 it("出所が自身の作成 event の candidate を修正値つきで approve すると、後継の出所は後継自身の作成 event", () => {
   const { db } = board();
-  const drafted = createBehaviorCandidate(db, declared, { ...knowledge, addressee: null, author: human }, "webui", at).entry_id;
+  const drafted = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, addressee: null, author: human }, "webui", at).entry_id;
   expect(entryById(db, drafted)?.source).toEqual({ kind: "event", ref: drafted });
 
   const created = approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: drafted, replaces: [] }, "question-1", "webui", at, { text: "Keep migrations apart." });
@@ -1311,7 +1311,7 @@ function exemplarProposal() {
     at,
   });
   const replaces = ["Split migrations", "Two commits"].map(
-    (title) => createBehaviorCandidate(db, declared, { ...knowledge, title, addressee: null, source: { event_id: attributed }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id,
+    (title) => createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, title, addressee: null, source: { event_id: attributed }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id,
   );
   const { question_id } = proposeMemoryChange(
     db,
@@ -1448,8 +1448,8 @@ function movable() {
   const decision = logDecision(db, task, "split the migration into two commits", "deckhand", at, "worker");
   const drafted = candidate(db, "Keep migrations apart");
   approve(db, drafted);
-  recordKnowledge(db, declared, { ...knowledge, title: "worker fact", source: { commit: "0a46a46" } }, "worker", at);
-  recordKnowledge(db, declared, humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text }), "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, title: "worker fact", source: { commit: "0a46a46" } }, "worker", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, { ...humanKnowledge, original_title: original.title, original_text: original.text }), "webui", at);
   defineMemoryBranch(db, declared, definition, "worker", at);
   recordBehavior(db, declared, { ...humanEntryInput(db, humanKnowledge), addressee: "deckhand" }, "webui", at);
   candidate(db, "Rebase before push");
@@ -1529,12 +1529,12 @@ it("Definition を生きた Definition のある scope へ移すと domain error
 it("枝ごとの移動は移動元の scope(完全一致)で path が P か P/… の未無効化エントリを4種別とも to_scope の to_path + 残りへ写し、旧 id → 複製の id を返す —— 無効化済み・隣の枝・別の scope は残る", () => {
   const { db, task } = board();
   const decision = logDecision(db, task, "split the migration into two commits", "deckhand", at, "worker");
-  const fact = (path: string, scope: string | null = "tidepool") => recordKnowledge(db, declared, { ...knowledge, scope, path, title: path, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const fact = (path: string, scope: string | null = "tidepool") => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope, path, title: path, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const branch = defineMemoryBranch(db, declared, definition, "worker", at).entry_id;
   const tests = fact("build/tests");
   const dead = fact("build/old");
   invalidateMemoryEntry(db, { entry_id: dead, reason: "environment" }, "human", "webui", at);
-  const drafted = createBehaviorCandidate(db, declared, { ...knowledge, path: "build/ci", addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id;
+  const drafted = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, path: "build/ci", addressee: null, source: { commit: "0a46a46" } }, "board", at).entry_id;
   const example = recordExemplar(
     db,
     declared,
@@ -1561,7 +1561,7 @@ it("枝ごとの移動は移動元の scope(完全一致)で path が P か P/�
  *  (どちらも build は盤面全体の定義に頼る —— workspace は盤面全体のエントリの path とその上位を定義できない、ADR 0178)。 */
 function everyWorkspaceUnderBuild() {
   const { db, task } = board();
-  const fact = (scope: string | null, path = "build/tests") => recordKnowledge(db, declared, { ...knowledge, scope, path, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const fact = (scope: string | null, path = "build/tests") => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope, path, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const define = (scope: string | null, path = "build") => defineMemoryBranch(db, declared, { ...definition, scope, path, text: `What ${path} holds in ${scope ?? "the board"}.` }, "worker", at).entry_id;
   const ids = [define(null), fact(null), define("tidepool", "build/lint"), fact("tidepool"), fact("charts", "build/ci")];
   const move = (scope: string | null, to_scope: string | null, to_path = "toolchain", merge?: boolean) =>
@@ -1613,7 +1613,7 @@ it("盤面全体 → 盤面全体の枝ごとの移動の merge は、workspace 
 
 it("盤面全体に path 配下の未無効化エントリが無ければ、workspace に配下があっても盤面全体 → 盤面全体の枝ごとの移動は domain error で何も変わらない(ADR 0177 決定5)", () => {
   const { db } = board();
-  const gone = recordKnowledge(db, declared, { ...knowledge, scope: null, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const gone = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: gone, reason: "environment" }, "human", "webui", at);
   defineMemoryBranch(db, declared, definition, "worker", at);
   record(db, "fact");
@@ -1841,7 +1841,7 @@ it("復元の複製が生きた後継に畳まれていれば、旧も複製も�
 
 it("commit を出所に持つ AI の Knowledge(candidate)を復元すると複製は同じ commit の出所と書き手を持ち、版を持たない candidate のまま(ADR 0163 決定1 / ADR 0449 決定1)", () => {
   const { db } = board();
-  const fact = recordKnowledge(db, declared, { ...knowledge, title: "fact", source: { commit: "0a46a46" } }, "worker", at).entry_id;
+  const fact = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, title: "fact", source: { commit: "0a46a46" } }, "worker", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: fact, reason: "capability" }, "human", "webui", at);
 
   const { entry_id } = restoreMemoryEntry(db, declared, { entry_id: fact, restorer: human }, "webui", at);
@@ -1886,7 +1886,7 @@ it("watermark 再生と rebuild は復元した複製(4種別、approved と can
 function folds() {
   const { db, task } = board();
   const decision = logDecision(db, task, "split the migration into two commits", "deckhand", at, "worker");
-  const fact = (title: string, supersedes?: number[]) => recordKnowledge(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, title }), supersedes }, "webui", at).entry_id;
+  const fact = (title: string, supersedes?: number[]) => recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, { ...humanKnowledge, title }), supersedes }, "webui", at).entry_id;
   const branch = (workspace: string | null, supersedes?: number[]) =>
     defineMemoryBranch(db, declared, { ...humanEntryInput(db, { workspace, path: "build", text: `How ${workspace ?? "the board"} builds.` }), supersedes }, "webui", at).entry_id;
   const rule = (title: string, supersedes?: number[]) =>
@@ -1928,7 +1928,7 @@ it("supersedes: [] は domain error で、エントリも event も足さない(
   const count = () => db.prepare("SELECT count(*) AS n FROM events").get();
   const before = { entries: listMemoryEntries(db, {}), events: count() };
 
-  expect(() => recordKnowledge(db, declared, { ...humanEntryInput(db, humanKnowledge), supersedes: [] }, "webui", at)).toThrow(DomainError);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, humanKnowledge), supersedes: [] }, "webui", at)).toThrow(DomainError);
   expect({ entries: listMemoryEntries(db, {}), events: count() }).toEqual(before);
 });
 
@@ -1944,7 +1944,7 @@ it("人間の Exemplar は source_event_id を省くと supersedes の揃った�
     payload: { kind: "objection_attributed", entry_id: decision, objection_event_ids: [bundledObjection(db, task.id, decision, at)], cause: "preference", evidence: "e", wrong_memory_entries: null, round: "after_rca" },
     at,
   });
-  const drafted = createBehaviorCandidate(db, declared, { ...knowledge, addressee: null, source: { event_id: attributed }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
+  const drafted = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { ...knowledge, addressee: null, source: { event_id: attributed }, author: { activity: "rca", name: "auditor" } }, "board", at).entry_id;
   approve(db, drafted);
   const cited = exemplar(db, other, [whole]);
   const quoting = (quote: string) => [{ anchor: { field: "decision", quote }, polarity: "imitate", text: "Split it." }];
@@ -1988,7 +1988,7 @@ it("既にある後継への人間の畳みは approved も candidate も replac
 it("一覧の replaced_ids は後継の行に superseded で置き換えた id を持ち(path_moved は数えない)、ほかの行は空", () => {
   const { db } = board();
   const [a, b, c] = ["a", "b", "c"].map((title) => record(db, title)) as [number, number, number];
-  const written = recordKnowledge(db, declared, { ...humanEntryInput(db, humanKnowledge), supersedes: [a, b] }, "webui", at).entry_id;
+  const written = recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, humanKnowledge), supersedes: [a, b] }, "webui", at).entry_id;
   const moved = moveMemory(db, declared, { entry_id: c, scope: null, path: "moved", mover: human }, "webui", at).entry_id;
   foldMemoryEntries(db, declared, { replaces: [moved], successor_id: written, author: human }, "webui", at);
 
@@ -2108,7 +2108,7 @@ it("移動の注釈は移された pin ごとに旧 id と末尾の id・path・
 /** 重ねた1本の木の門(ADR 0178 決定2〜5): 盤面全体のエントリを種別と状態・宛先を変えて path に置く。 */
 const wholeBoard: Array<[string, (db: ReturnType<typeof openDb>, path: string) => number]> = [
   ["Definition", (db, path) => defineMemoryBranch(db, declared, { ...definition, scope: null, path }, "worker", at).entry_id],
-  ["Knowledge", (db, path) => recordKnowledge(db, declared, { ...knowledge, scope: null, path, author: HUMAN_AUTHOR }, "webui", at).entry_id],
+  ["Knowledge", (db, path) => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path, author: HUMAN_AUTHOR }, "webui", at).entry_id],
   ["宛先つきの approved Behavior", (db, path) => recordBehavior(db, declared, { ...humanEntryInput(db, { ...humanKnowledge, workspace: null, path }), addressee: "deckhand" }, "webui", at).entry_id],
   ["Behavior candidate", (db, path) => candidate(db, "Rebase before push", null, null, path)],
 ];
@@ -2129,23 +2129,23 @@ it.each(wholeBoard)("盤面全体の %s がある path に workspace の Definit
 it("盤面全体のエントリが P/x にあれば workspace の Definition を P に置けない —— 盤面全体の枝 P の下で配下に盤面全体のエントリが無い子の path は定義でき、workspace の leaf はどこにでも置ける", () => {
   const { db } = board();
   defineMemoryBranch(db, declared, { ...definition, scope: null }, "worker", at);
-  const leaf = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
-  const deep = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "tools/node/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const leaf = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const deep = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "tools/node/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
   expect(() => defineMemoryBranch(db, declared, { ...definition, path: "tools" }, "worker", at)).toThrow(`entry ${deep} at tools/node/x lies at or under the workspace definition being placed at tools`);
   expect(() => defineMemoryBranch(db, declared, { ...definition, path: "build/x" }, "worker", at)).toThrow(`entry ${leaf} at build/x`);
   const [child, sibling] = ["build/tests", "tool"].map((path) => defineMemoryBranch(db, declared, { ...definition, path }, "worker", at).entry_id);
-  const leaves = ["build", "build/x", "build/tests"].map((path) => recordKnowledge(db, declared, { ...knowledge, path, author: HUMAN_AUTHOR }, "webui", at).entry_id);
+  const leaves = ["build", "build/x", "build/tests"].map((path) => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, path, author: HUMAN_AUTHOR }, "webui", at).entry_id);
 
   expect(listMemoryEntries(db, { scope: "tidepool" }).map((e) => e.id)).toEqual([child, sibling, ...leaves]);
 });
 
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
-const workspaceKnowledge = (db: ReturnType<typeof openDb>, path: string) => recordKnowledge(db, declared, { ...knowledge, path, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+const workspaceKnowledge = (db: ReturnType<typeof openDb>, path: string) => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, path, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
 /** 盤面全体のエントリを置く操作ごとに、その前の setup を済ませて、workspace の定義(テストが次に書く build)が塞ぐ置き場への1手を返す。 */
 const placingWholeBoard: Array<[string, (db: ReturnType<typeof openDb>, task: ReturnType<typeof board>["task"]) => () => unknown]> = [
-  ["直書きの Knowledge", (db) => () => recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build", author: HUMAN_AUTHOR }, "webui", at)],
+  ["直書きの Knowledge", (db) => () => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build", author: HUMAN_AUTHOR }, "webui", at)],
   ["meta-review の define_memory", (db) => () => defineMemoryByMetaReview(db, declared, { ...definition, scope: null, path: "build/x", author: metaReview }, "worker", at, writerTask(db))],
   ["RCA が起草する Behavior candidate", (db) => () => candidate(db, "Rebase before push", null, null, "build/x")],
   [
@@ -2162,7 +2162,7 @@ const placingWholeBoard: Array<[string, (db: ReturnType<typeof openDb>, task: Re
     (db, task) => {
       const replaces = [workspaceKnowledge(db, "notes")];
       const based_on_decision = logDecision(db, task, "same fact", "auditor", at, "worker");
-      return () => foldMemory(db, declared, task.id, { scope: null, path: "build/x", title: "Folded", text: "Folded.", replaces, based_on_decision, author: metaReview }, "worker", at);
+      return () => foldMemory(db, fixtureMemoryWrites(declared), task.id, { scope: null, path: "build/x", title: "Folded", text: "Folded.", replaces, based_on_decision, author: metaReview }, "worker", at);
     },
   ],
   [
@@ -2182,7 +2182,7 @@ const placingWholeBoard: Array<[string, (db: ReturnType<typeof openDb>, task: Re
   [
     "盤面全体のエントリの復元",
     (db) => {
-      const entry_id = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+      const entry_id = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
       invalidateMemoryEntry(db, { entry_id, reason: "environment" }, "human", "webui", at);
       return () => restoreMemoryEntry(db, declared, { entry_id, restorer: human }, "webui", at);
     },
@@ -2233,7 +2233,7 @@ const placingWorkspaceDefinition: Array<[string, (db: ReturnType<typeof openDb>)
 it.each(placingWorkspaceDefinition)("盤面全体の leaf が build/x にあれば、%s で workspace の Definition を build に置く操作は domain error で、当たった組を名指して何も書かない", (_, arrange) => {
   const { db } = board();
   const { place, named } = arrange(db);
-  const leaf = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const leaf = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const before = listMemoryEntries(db, {});
 
   expect(place).toThrow(DomainError);
@@ -2259,7 +2259,7 @@ it("盤面全体の Definition を書き、その path の workspace の Definit
 it("人間が盤面全体の Definition を workspace の Definition で置き換える(supersedes)のは、その path と配下に盤面全体のエントリが他に残らなければ通り、残れば拒む", () => {
   const { db } = board();
   const boardWide = defineMemoryBranch(db, declared, { ...definition, scope: null }, "worker", at).entry_id;
-  const leaf = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const leaf = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const replace = () => defineMemoryBranch(db, declared, { ...definition, supersedes: [boardWide] }, "webui", at);
 
   expect(replace).toThrow(`whole-board knowledge entry ${leaf} at build/x lies at or under the workspace definition being placed at build in scope tidepool`);
@@ -2274,7 +2274,7 @@ it("盤面全体 → 盤面全体の枝ごとの移動が運ぶ workspace の子
   defineMemoryBranch(db, declared, { ...definition, scope: null }, "worker", at);
   const tidepoolTests = defineMemoryBranch(db, declared, { ...definition, path: "build/tests" }, "worker", at).entry_id;
   const chartsLint = defineMemoryBranch(db, declared, { ...definition, scope: "charts", path: "build/lint" }, "worker", at).entry_id;
-  const [tests, lint] = ["ci/tests", "ci/lint"].map((path) => recordKnowledge(db, declared, { ...knowledge, scope: null, path, author: HUMAN_AUTHOR }, "webui", at).entry_id);
+  const [tests, lint] = ["ci/tests", "ci/lint"].map((path) => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path, author: HUMAN_AUTHOR }, "webui", at).entry_id);
   const before = listMemoryEntries(db, {});
   const move = () => moveMemoryBranch(db, declared, { scope: null, path: "build", to_scope: null, to_path: "ci", mover: human }, "webui", at);
 
@@ -2299,7 +2299,7 @@ function rejectionOf(place: () => unknown): unknown {
 it("門の拒否は DomainError の派生で、当たった組をすべて構造で持つ —— 両側とも id・path と「今ある行 / この操作が置く行 / 動かす行」を分け、英語の message は今と同じ(ADR 0221)", () => {
   const { db } = board();
   const [build, buildX] = ["build", "build/x"].map((path) => defineMemoryBranch(db, declared, { ...definition, path }, "worker", at).entry_id) as [number, number];
-  const nested = rejectionOf(() => recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build/x/y", author: HUMAN_AUTHOR }, "webui", at));
+  const nested = rejectionOf(() => recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build/x/y", author: HUMAN_AUTHOR }, "webui", at));
 
   expect(nested).toBeInstanceOf(OneTreeError);
   expect(nested).toBeInstanceOf(DomainError);
@@ -2315,7 +2315,7 @@ it("門の拒否は DomainError の派生で、当たった組をすべて構造
       "write a whole-board definition at the workspace definition's path with supersedes, rename the workspace branch with move_memory_branch, or choose another path",
   );
 
-  const leaf = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "tools/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const leaf = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "tools/x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const define = rejectionOf(() => defineMemoryBranch(db, declared, { ...definition, path: "tools" }, "worker", at));
   expect((define as OneTreeError).pairs).toEqual([
     { entry: { id: leaf, existing: true, kind: "knowledge", path: "tools/x" }, definition: { id: null, existing: false, path: "tools", scope: "tidepool" } },
@@ -2328,7 +2328,7 @@ it("門の拒否は DomainError の派生で、当たった組をすべて構造
 
   defineMemoryBranch(db, declared, { ...definition, scope: null, path: "ci" }, "worker", at);
   const lint = defineMemoryBranch(db, declared, { ...definition, path: "ci/lint" }, "worker", at).entry_id;
-  const tests = recordKnowledge(db, declared, { ...knowledge, scope: null, path: "qa/lint", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const tests = recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "qa/lint", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const carried = rejectionOf(() => moveMemoryBranch(db, declared, { scope: null, path: "ci", to_scope: null, to_path: "qa", mover: human }, "webui", at));
   expect((carried as OneTreeError).pairs).toEqual([
     { entry: { id: tests, existing: true, kind: "knowledge", path: "qa/lint" }, definition: { id: lint, existing: false, path: "qa/lint", scope: "tidepool" } },
@@ -2346,7 +2346,7 @@ it("workspace が build と build/x を定義していれば、盤面全体の K
 
   widen(build, "build")();
   widen(buildX, "build/x")();
-  recordKnowledge(db, declared, { ...knowledge, scope: null, path: "build/x/y", author: HUMAN_AUTHOR }, "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, scope: null, path: "build/x/y", author: HUMAN_AUTHOR }, "webui", at);
   expect(approvedMemoryEntries(db).map((e) => [e.kind, e.scope, e.path])).toEqual([
     ["definition", null, "build"],
     ["definition", null, "build/x"],
@@ -2391,6 +2391,6 @@ it("記憶 verb のスコープは task の workspace、task に無ければ盤�
 
 it("memory trims outer path and required content while preserving internal segment rules", () => {
   const { db } = board();
-  recordKnowledge(db, declared, { ...knowledge, path: " build/tests ", title: " title ", text: " text\n", author: HUMAN_AUTHOR }, "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, path: " build/tests ", title: " title ", text: " text\n", author: HUMAN_AUTHOR }, "webui", at);
   expect(approvedMemoryEntries(db)[0]).toMatchObject({ path: "build/tests", title: "title", text: "text" });
 });

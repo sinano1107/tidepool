@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeRemoteBackedWorkspace, registerWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, callAsTask, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeRemoteBackedWorkspace, registerWork, type Tidepool } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -21,13 +21,13 @@ async function chartsWorker() {
   const task = await registerWork(t, "index the tide charts");
   await t.clock.advance(HOUR);
   const found = async () => body(await callAsTask(t, task.id, "search_memory", { query: "tide" })).results.map((r: any) => r.title);
-  return { task, found };
+  return { task, found, workspace };
 }
 
 it("worker の record_knowledge は task の workspace の今の宣言で記録を付ける —— 同じ workspace の worker の search_memory に出る", async () => {
-  const { task, found } = await chartsWorker();
+  const { task, found, workspace } = await chartsWorker();
 
-  expect((await callAsTask(t, task.id, "record_knowledge", { ...NOTE, source: { commit: "0a46a46" } })).isError).toBeFalsy();
+  expect((await callAsTask(t, task.id, "record_knowledge", { ...NOTE, source: { commit: git(workspace.path, "rev-parse", "refs/remotes/origin/main") } })).isError).toBeFalsy();
 
   expect(await found()).toEqual([NOTE.title]);
 });

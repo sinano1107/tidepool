@@ -30,7 +30,7 @@ import {
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerQuestionViaWebui,
   auditorRcaOn,
@@ -143,7 +143,7 @@ it("盤面が登録した meta-review の下で開いている提案 question �
   const review = metaReview(db);
   const candidate = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: null, path: "habits", title: "Split migrations", text: "Split migrations.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     NOW,

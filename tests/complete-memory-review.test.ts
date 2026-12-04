@@ -22,7 +22,7 @@ import {
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { completeTask, escalateTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { decomposeTaskViaWorker, humanDecomposeTaskViaWebui, injectMemoryMaterial, judgmentRows, objectedJudgment, WORK_COMPLETION } from "./harness.js";
 
 /** memory meta-review は complete_memory_review で終わる(ADR 0278 決定1〜5 の memory、issue #2283)。 */
@@ -41,9 +41,9 @@ const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 /** 店の変更になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
 const knowledge = (db: Db, path: string, scope: string | null = "tidepool") =>
-  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const candidate = (db: Db, title: string) =>
-  createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
+  createBehaviorCandidate(db, fixtureMemoryWrites(declared), { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
 
 /** 材料を注入した memory meta-review を登録する(setup): 完了の verb は注入の記録から項目を読む。 */
 function injectedReview(db: Db) {
@@ -139,7 +139,7 @@ it("この session で新しい後継へ畳んだエントリは、後継の承�
   const [a, b] = [knowledge(db, "notes"), knowledge(db, "notes")];
   const { review, injected } = injectedReview(db);
   const decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
-  foldMemory(db, declared, review.id, { scope: "tidepool", path: "notes", title: "Notes", text: "Notes.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  foldMemory(db, fixtureMemoryWrites(declared), review.id, { scope: "tidepool", path: "notes", title: "Notes", text: "Notes.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
 
   expect(injected).toEqual([{ memory_entry: a }, { memory_entry: b }]);
   expect(completeMemoryReview(db, review, { judgments: [] }, "auditor", at, "worker").status).toBe("done");
@@ -369,7 +369,7 @@ function candidateOnlyCycle() {
   invalidateMemoryEntry(db, { entry_id: retired, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
   const drafted = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "charts", path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,

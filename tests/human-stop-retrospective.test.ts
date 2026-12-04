@@ -7,7 +7,7 @@ import { answerQuestion, cancelTaskDirectly, getTask, listBoard, listChildren, l
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { HUMAN_WEBUI, QUIET_EXIT, rcaFindings, WORKER_SPAWNED } from "./harness.js";
 
@@ -100,7 +100,7 @@ it.each(["deleting unrelated files", undefined, null])("memory cases from attrib
   b.client.scriptJudgment(b.entry, { cause: "preference", evidence: "human preference" });
   commitTriage(b.db, at, [], await attributeObjections(b.db, b.deps, b.session.id, () => at));
   const attributed = listEvents(b.db, b.task.id).find((e) => e.kind === "objection_attributed")!;
-  const candidate = createBehaviorCandidate(b.db, declared, {
+  const candidate = createBehaviorCandidate(b.db, fixtureMemoryWrites(declared), {
     scope: null, path: "build", title: "Keep fixtures", text: "Keep the fixtures.", addressee: "deckhand",
     source: { event_id: attributed.id }, author: { activity: "rca", name: "auditor" },
   }, "board", at).entry_id;

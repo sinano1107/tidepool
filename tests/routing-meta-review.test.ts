@@ -7,7 +7,7 @@ import { createBehaviorCandidate, proposeMemoryChange } from "../src/memory.js";
 import { WORKER_MEMORY_VERBS } from "../src/meta-review.js";
 import { proposeRoutingChange } from "../src/routing-review.js";
 import { registerTask } from "../src/tasks.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   api,
   bootTidepool,
@@ -106,7 +106,7 @@ it("親 task の meta_review_subject が routing の open な提案 question が
   const [first] = await openRoutingReviews(t);
   const candidate = createBehaviorCandidate(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     { scope: null, path: "habits", title: "Split migrations", text: "Split migrations.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     t.clock.now(),

@@ -8,7 +8,7 @@ import { completeRca, type InitialJudgment, proposeFromMaterial } from "../src/r
 import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { DECLARING_BOARD, declared } from "./declared.js";
+import { DECLARING_BOARD, declared, fixtureMemoryBoard } from "./declared.js";
 import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** RCA は complete_rca で終わり、propose_from_material の起草は RCA の task に記録を残す(ADR 0278 決定1〜5 の RCA・ADR 0280、issue #2285)。 */
@@ -37,9 +37,9 @@ function objected(causes: Array<Cause | null>, db: Db = openDb(":memory:")) {
   return { db, work, entries, self, auditor };
 }
 
-const behavior = (db: Db, rca: Task, entry_id: number) => proposeFromMaterial(db, rca.id, { ...draft, material_id: entry_id }, DECLARING_BOARD, "auditor", at).memory_entry_id;
+const behavior = (db: Db, rca: Task, entry_id: number) => proposeFromMaterial(db, rca.id, { ...draft, material_id: entry_id }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD)).memory_entry_id;
 const knowledge = (db: Db, rca: Task, entry_id: number) =>
-  proposeFromMaterial(db, rca.id, { ...draft, material_id: entry_id, as: "knowledge", based_on_decision: logDecision(db, rca, "it was never written", "auditor", at, "worker") }, DECLARING_BOARD, "auditor", at)
+  proposeFromMaterial(db, rca.id, { ...draft, material_id: entry_id, as: "knowledge", based_on_decision: logDecision(db, rca, "it was never written", "auditor", at, "worker") }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD))
     .memory_entry_id;
 const records = (db: Db, rca: Task) => listEvents(db, rca.id).flatMap((e) => (e.payload.kind === "proposed_from_material" ? [e.payload] : []));
 
@@ -77,7 +77,7 @@ it("propose_from_material は Behavior candidate でも Knowledge でも、呼�
 it("店の書き込みが拒まれる起草は記憶も記録も残さない", () => {
   const { db, entries, self } = objected(["capability"]);
 
-  expect(() => proposeFromMaterial(db, self.id, { ...draft, title: " ", material_id: entries[0]! }, DECLARING_BOARD, "auditor", at)).toThrow("title and text must be non-empty");
+  expect(() => proposeFromMaterial(db, self.id, { ...draft, title: " ", material_id: entries[0]! }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD))).toThrow("title and text must be non-empty");
   expect(listMemoryEntries(db, {})).toEqual([]);
   expect(records(db, self)).toEqual([]);
 });

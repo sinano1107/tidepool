@@ -32,6 +32,7 @@ import {
 } from "../src/memory.js";
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace } from "./harness.js";
 import { openBoard, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -53,7 +54,7 @@ function board() {
   const reader = { taskId: task.id, scope: "charts", agent: "deckhand" };
   // 読み手に見える approved —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
   const note = (declarations: Declarations, scope: string | null = "charts") =>
-    recordKnowledge(db, declarations, { scope, path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declarations), { scope, path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const injected = (declaration: Declaration, agent = "deckhand") => buildMemoryInjection(db, task, declaration, agent).entries.map((e) => e.id);
   return { db, task, reader, note, injected };
 }
@@ -145,7 +146,7 @@ it("置き換えは別の登録の記録を対象に取らず、新しいエン�
   const now: Declarations = (name) => (name === "charts" ? reRepoed : name === "reef" ? reef : undefined);
   const record = (id: number) => listMemoryEntries(db, {}).find((e) => e.id === id)!.declared_repo;
   const supersede = (target: number) =>
-    recordKnowledge(db, now, { ...humanEntryInput(db, { workspace: "charts", path: "tide", title: "Tide chart source", text: "The chart reads tides.json." }), supersedes: [target] }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(now), { ...humanEntryInput(db, { workspace: "charts", path: "tide", title: "Tide chart source", text: "The chart reads tides.json." }), supersedes: [target] }, "webui", at).entry_id;
   // 旧い登録のために書いた記録 —— 今の charts の宣言とは食い違う
   const old = note(registered(first));
 
@@ -171,7 +172,7 @@ it("畳みは別の登録の記録を対象に取らない —— 人間の fold
   const based_on_decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
   const metaReview = { activity: "meta_review" as const, name: "auditor" };
   expect(() =>
-    foldMemory(db, now, review.id, { scope: "charts", path: "tide", title: "Tide charts", text: "The chart reads tides.csv.", based_on_decision, replaces: [old], author: metaReview }, "worker", at),
+    foldMemory(db, fixtureMemoryWrites(now), review.id, { scope: "charts", path: "tide", title: "Tide charts", text: "The chart reads tides.csv.", based_on_decision, replaces: [old], author: metaReview }, "worker", at),
   ).toThrow(refusal);
   expect(listMemoryEntries(db, {}).find((e) => e.id === old)).toMatchObject({ invalidation_reason: null });
 });
@@ -204,7 +205,7 @@ it("今の宣言の無い名前(削除した workspace)の Definition は、書�
   defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts.", author: HUMAN_AUTHOR }, "webui", at);
   const deleted: Declarations = () => undefined;
 
-  expect(() => recordKnowledge(db, deleted, { scope: null, path: "tide/x", title: "t", text: "x", source: { commit: "0a46a46" }, author: worker }, "worker", at)).toThrow(OneTreeError);
+  expect(() => recordKnowledge(db, fixtureMemoryWrites(deleted), { scope: null, path: "tide/x", title: "t", text: "x", source: { commit: "0a46a46" }, author: worker }, "worker", at)).toThrow(OneTreeError);
 });
 
 it("別の登録の記録の Definition を復元しても、同じ記録の下に生きた Definition は1つ", () => {
@@ -229,7 +230,7 @@ it(
     const reef = await registeredReef(old);
     const id = recordKnowledge(
       db,
-      currentDeclarations({ resolveWorkspace: reef.resolve }),
+      fixtureMemoryWrites(currentDeclarations({ resolveWorkspace: reef.resolve })),
       { scope: "reef", path: "tide", title: "Tide chart source", text: "The chart reads tides.csv.", author: HUMAN_AUTHOR },
       "webui",
       at,
@@ -252,7 +253,7 @@ it(
 it("candidate の記録は作成の時点のもので、修正値つきの承認が作るエントリも candidate の記録を継ぐ", () => {
   const { db } = board();
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
-  const candidate = createBehaviorCandidate(db, registered(first), { scope: "charts", path: "habits", title: "Squash", text: "Squash.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
+  const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(registered(first)), { scope: "charts", path: "habits", title: "Squash", text: "Squash.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
   const { question_id } = proposeMemoryChange(db, registered(reRepoed), review.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", at);
   const proposal = getTask(db, question_id)!.question_proposal as Parameters<typeof approveMemoryProposal>[2];
 
@@ -266,7 +267,7 @@ it("meta-review の consolidate が起草する candidate は、渡された今�
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   const current = registered(reRepoed);
   const draft = (title: string) =>
-    createBehaviorCandidate(db, current, { scope: "charts", path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
+    createBehaviorCandidate(db, fixtureMemoryWrites(current), { scope: "charts", path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
   const replaces = [draft("Squash"), draft("Squash small")];
   const based_on_decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
 
@@ -284,7 +285,7 @@ it("記憶の修理子は今の宣言を渡す —— 同じ path に食い違�
   commitTriage(db, at);
   const repairer = { taskId: listChildren(db, objected.id).find((c) => c.type === "memory_repair")!.id, agent: "deckhand" };
 
-  repairReplace(db, registered(reRepoed), repairer, { entry_id: defined.entry_id, text: "Tide charts of the next repo." }, at);
+  repairReplace(db, fixtureMemoryWrites(registered(reRepoed)), repairer, { entry_id: defined.entry_id, text: "Tide charts of the next repo." }, at);
 
   expect(buildMemoryInjection(db, objected, reRepoed, "deckhand").section).toContain("- tide/ — Tide charts of the next repo.");
 });

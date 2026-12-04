@@ -4,6 +4,7 @@ import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS } from "../src/meta-revie
 import { routingRepairVerbs } from "../src/routing-review.js";
 import { cancelTaskDirectly, listChildren, registerTask, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
   bootTidepool,
@@ -49,8 +50,9 @@ it("record_knowledge と define_memory_branch の tool 結果の event_id は書
   const management = await managementMcpClient(t.baseUrl);
   try {
     const branch = body(await client.callTool({ name: "define_memory_branch", arguments: { prefix: "build", definition: "How the charts build." } }));
+    const { id: event_id } = await loggedEntry(t, task.id, "Node 24 fails the tests");
     const knowledge = body(
-      await client.callTool({ name: "record_knowledge", arguments: { path: "build", title: "Tests need Node 22", text: "npm test fails on Node 24.", source: { commit: "0a46a46" } } }),
+      await client.callTool({ name: "record_knowledge", arguments: { path: "build", title: "Tests need Node 22", text: "npm test fails on Node 24.", source: { event_id } } }),
     );
 
     expect(await writeRecords(task.id)).toEqual([branch.event_id, knowledge.event_id]);
@@ -70,7 +72,7 @@ it("meta-review の define_memory / fold_memory / move_memory / move_memory_bran
   t = await bootTidepool({ workspace: sandbox, resolveWorkspace: defaultingTo(sandbox) });
   const material = recordKnowledge(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),
@@ -98,10 +100,10 @@ it("記憶の修理 verb は memory_repair の修理 task にだけ登録され�
   t = await bootTidepool();
   const objected = await registerWork(t, "index the tide charts", "charts");
   await t.clock.advance(HOUR);
-  const wrote = body(
-    await callAsTask(t, objected.id, "record_knowledge", { path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" } }),
-  );
   const decision = await loggedEntry(t, objected.id, "squashed the branch");
+  const wrote = body(
+    await callAsTask(t, objected.id, "record_knowledge", { path: "build", title: "Squash", text: "Always squash.", source: { event_id: decision.id } }),
+  );
   await completeViaMcp(t, objected.id);
   await completeIntegrationReviews(t, objected.id);
   /** 異議を打って triage を閉じ、束ねが立てた `type` の修理子と異議の id を返す。 */
@@ -169,7 +171,7 @@ it("memory_repair の tools/list の記憶の verb は memoryRepairVerbs の集�
   t = await bootTidepool();
   const at = t.clock.now();
   const objected = registerTask(t.db, { type: "work", title: "index the tide charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
-  const wrote = recordKnowledge(t.db, t.declarations, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, objected.id);
+  const wrote = recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, objected.id);
   raiseObjection(t.db, wrote.event_id, "undo it", at);
   commitTriage(t.db, at);
   const repairs = [
@@ -200,7 +202,7 @@ it("meta-review の下の RCA の worker MCP は read_memory_entries を出し�
   const at = t.clock.now();
   const repair = judgmentRepairTask(t.db, at);
   const rca = listChildren(t.db, repair.parent_id!).find((child) => child.title.startsWith("rca (auditor)"))!;
-  const entry = recordKnowledge(t.db, t.declarations, { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
+  const entry = recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: null, path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at).entry_id;
   await runNow(t, rca.id);
   const client = await mcpClient(t.mcpBaseUrl, rca.id);
   try {

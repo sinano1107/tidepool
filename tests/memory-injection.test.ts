@@ -23,7 +23,7 @@ import {
 
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { approveCandidateForTest, examineeRootId, HUMAN_WEBUI, interviewExaminee, POSED_HEAD, poseAccepted } from "./harness.js";
 
 
@@ -38,8 +38,8 @@ function board(task = { title: "fix tide chart", purpose: "chart drifts", comple
     const fields = { scope: "tidepool", path: "notes", title: "t", text: "x", ...rest };
     return (
       event_id === undefined
-        ? recordKnowledge(db, declared, { ...fields, author: HUMAN_AUTHOR }, "webui", at)
-        : recordKnowledge(db, declared, { ...fields, source: { event_id }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, registered.id)
+        ? recordKnowledge(db, fixtureMemoryWrites(declared), { ...fields, author: HUMAN_AUTHOR }, "webui", at)
+        : recordKnowledge(db, fixtureMemoryWrites(declared), { ...fields, source: { event_id }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, registered.id)
     ).entry_id;
   };
   const define = (path: string, text: string) =>
@@ -97,7 +97,7 @@ it("他 agent 宛の Behavior・他 workspace・candidate・無効化済みは�
   const behavior = (path: string, addressee: string) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path, title: `tide for ${addressee}`, text: "tide chart", addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -131,7 +131,7 @@ it("人間が書いた Behavior は書いた時点で approved になり、宛�
 it("人間が書いたエントリは、原文にだけある語では関連 leaf に並ばない —— 索引は英語だけ(#1052)", () => {
   const { db, task } = board({ title: "道具立て", purpose: "見直す", completion_criteria: "揃う" });
   const input = { workspace: "tidepool", path: "notes", title: "Toolchain", text: "Use Node 22.", original_title: "道具立て", original_text: "Node 22 を使う" };
-  recordKnowledge(db, declared, humanEntryInput(db, input), "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, input), "webui", at);
 
   expect(buildMemoryInjection(db, task, declared("tidepool"), "deckhand").entries).toEqual([]);
 });
@@ -462,9 +462,9 @@ it("読み手が pin の子のとき、出所の event の task がどの Interv
   const root = getTask(db, examineeRootId(db, examinee!.id))!;
   const posed = listEvents(db, root.id).find((e) => e.kind === "decision_logged")!.id;
   const worker = (writer: { id: string }, path: string, title: string, source: { commit: string } | { event_id: number }) =>
-    recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path, title, text: "the parser", source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id).entry_id;
   // 本番の approved は人間の書き込み —— worker の Knowledge は candidate で書き手の部分木にだけ届く(ADR 0449 決定1)
-  const production = recordKnowledge(db, declared, { scope: "tidepool", path: "parser", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const production = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "parser", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const fromSibling = worker(task, "parser/answers", "parser cited", { event_id: logDecision(db, sibling!, "chose a lexer", "deckhand", at, "worker") });
   const human = { workspace: "tidepool", path: "probes", addressee: null };
   const exemplar = recordExemplar(
@@ -505,13 +505,13 @@ it("Interview の root の書き込みへの異議で root の下に立った me
   const examinee = interviewExaminee(db, at);
   const root = getTask(db, examineeRootId(db, examinee.id))!;
   const author = { activity: "worker_verb" as const, name: "suzumedai" };
-  const rootNote = recordKnowledge(db, declared, { scope: "tidepool", path: "parser", title: "parser probe note", text: "the parser", source: { commit: "0a46a46" }, author }, "worker", at, root.id);
+  const rootNote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "parser", title: "parser probe note", text: "the parser", source: { commit: "0a46a46" }, author }, "worker", at, root.id);
   /** `objectedId` の書き込み `written` に異議を打って commit し、束ねが立てた memory_repair でそのエントリを置き換える。 */
   const repairedBy = (objectedId: string, written: { entry_id: number; event_id: number }, title: string) => {
     raiseObjection(db, written.event_id, "rewrite the note", at);
     commitTriage(db, at);
     const repair = listChildren(db, objectedId).find((child) => child.type === "memory_repair")!;
-    return { repair, ...repairReplace(db, declared, { taskId: repair.id, agent: "suzumedai" }, { entry_id: written.entry_id, title, text: "the parser", source: { commit: "1b57b57" } }, at) };
+    return { repair, ...repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "suzumedai" }, { entry_id: written.entry_id, title, text: "the parser", source: { commit: "1b57b57" } }, at) };
   };
   const reader = (taskId: string) => ({ taskId, scope: "tidepool", agent: "deckhand" });
   const first = repairedBy(root.id, rootNote, "parser repaired note");
@@ -538,11 +538,11 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
   const commit = { commit: "0a46a46" };
   const define = (writer: { id: string }, path: string, text: string) => defineMemoryBranch(db, declared, { scope: "tidepool", path, text, author }, "worker", at, writer.id);
   const write = (writer: { id: string }, path: string, title: string, source: { commit: string } | { event_id: number }) =>
-    recordKnowledge(db, declared, { scope: "tidepool", path, title, text: "the parser", source, author }, "worker", at, writer.id).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path, title, text: "the parser", source, author }, "worker", at, writer.id).entry_id;
   defineMemoryBranch(db, declared, { scope: "tidepool", path: "lexer", text: "Lexer notes.", author: HUMAN_AUTHOR }, "webui", at);
   define(root, "probes", "How probes are set.");
   // root に届くのは人間の approved と root 自身の candidate(ADR 0449 決定1)
-  const production = recordKnowledge(db, declared, { scope: "tidepool", path: "lexer", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const production = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "lexer", title: "parser production", text: "the parser", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const cited = write(root, "parser", "parser cited", { event_id: posed });
   const rootNote = write(root, "probes", "parser probe note", commit);
   const MARK = " — not shown to examinees";

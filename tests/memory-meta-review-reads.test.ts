@@ -31,7 +31,7 @@ import {
 } from "../src/memory.js";
 import { entriesReadBefore, entriesSeenBefore, projectEpisode } from "../src/precedent.js";
 import { getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { answerQuestionViaWebui, attributedObjection, bundledObjection, episodeOfDecision, HUMAN_WEBUI, toolCall, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
@@ -47,7 +47,7 @@ function board() {
   const behavior = (fields: { title: string; scope?: string | null; addressee?: string | null; source?: number; path?: string }) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       {
         scope: fields.scope ?? null,
         path: fields.path ?? "habits",
@@ -62,7 +62,7 @@ function board() {
     ).entry_id;
   /** approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (scope: string | null, path: string) =>
-    recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `What ${path} holds.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task, decision, reader, behavior, knowledge, define };
 }
@@ -568,7 +568,7 @@ it("read_memory_entries は別の workspace のエントリ・別の agent 宛�
   const candidate = behavior({ title: "Still a candidate" });
   const cited = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: null, path: "habits", title: "Short notes", text: "Notes are short.", source: { event_id: attributed }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     at,
@@ -801,7 +801,7 @@ it("search_memory_entries は後継なしで落とされたエントリ(capabili
 
 /** setup のみ: title と text を指定した approved の Knowledge(人間の書き込み —— ADR 0449 決定1)。 */
 const fact = (db: ReturnType<typeof openDb>, scope: string | null, title: string, text: string) =>
-  recordKnowledge(db, declared, { scope, path: "build", title, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path: "build", title, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
 it("言い換えのエントリの like は元のエントリを返す —— 同じ語の組を worker の search_memory(AND)で引くと元のエントリには当たらない(#1226 の実測)", () => {
   const { db, task, reader } = board();

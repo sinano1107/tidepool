@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { recordKnowledge } from "../src/memory.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
   bootTidepool,
@@ -49,7 +50,7 @@ async function memoryReviewInSlot() {
   t = await bootTidepool({ workspace: sandbox, resolveWorkspace: defaultingTo(sandbox) });
   recordKnowledge(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),

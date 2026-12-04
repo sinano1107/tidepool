@@ -11,7 +11,7 @@ import { attributeObjections, completeRca, type InitialJudgment } from "../src/r
 import { cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, listScratchpad, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
@@ -1155,7 +1155,7 @@ it.each([
 
 /** 記憶の書き込みの行(Knowledge の note)を `writerTaskId` の task の書き込みとして残す。 */
 const recordNote = (db: Db, at: Date, writerTaskId: string) =>
-  recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writerTaskId);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writerTaskId);
 const registration = (db: Db, child: Task) => listEvents(db, child.id).find((event) => event.kind === "task_registered")!;
 
 it.each([
@@ -1247,7 +1247,7 @@ it.each([
     // completeMemoryReview が書く、対象を名指す型つきの行(#2283)。routing の型つきの行は #2284 待ち
     registerMetaReview(db, "memory", at);
     db.prepare("UPDATE tasks SET status = 'done' WHERE meta_review_subject = 'memory'").run();
-    recordKnowledge(db, declared, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
     registerMetaReview(db, "memory", at);
     review = getTask(db, listBoard(db).find((task) => task.meta_review_subject === "memory" && task.status === "todo")!.id)!;
     const items = injectMemoryMaterial(db, review.id, "fugu", at);
@@ -1455,7 +1455,7 @@ it.each([
     const first = listChildren(db, task.id).find((child) => child.type === "memory_repair")!;
     expect(first.assignee).toBeNull();
     pickupTask(db, first, "deckhand", at, { assignee: "deckhand" });
-    const replaced = repairReplace(db, declared, { taskId: first.id, agent: "deckhand" }, { entry_id: wrote.entry_id, title: "Rebase", text: "Always rebase.", source: { commit: "1b57b57" } }, at);
+    const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: first.id, agent: "deckhand" }, { entry_id: wrote.entry_id, title: "Rebase", text: "Always rebase.", source: { commit: "1b57b57" } }, at);
     return { objected: getTask(db, first.id)!, row: replaced.event_id };
   }, "deckhand"],
 ] as const)("%sの記憶の行への異議の memory_repair は異議された task を走らせた名前を焼く —— 列が名前なら列、参照なら最後の worker_spawned の名前(ADR 0275 決定2)", (_, setup, expected) => {

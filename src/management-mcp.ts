@@ -80,6 +80,7 @@ import {
   memoryListFilterSchema,
   memoryMoveSchema,
   memorySettingsChangeSchema,
+  memoryWriteDeps,
   moveMemory,
   moveMemoryBranch,
   previewCaseWithLineIds,
@@ -891,7 +892,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `English canonical wording; original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`,
       inputSchema: humanKnowledgeSchema.shape,
     },
-    async (input) => domainResult(() => recordKnowledge(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
+    async (input) => domainResult(() => recordKnowledge(deps.db, memoryWriteDeps(currentDeclarations(deps)), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
   );
   server.registerTool(
     "define_memory_branch",

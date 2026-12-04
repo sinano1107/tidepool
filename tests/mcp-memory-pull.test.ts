@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { defineMemoryBranch, humanEntryInput, invalidateMemoryEntry, moveMemory, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { logDecision } from "../src/tasks.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeRemoteBackedWorkspace, mcpClient, memoryEntries, readFollowingNext, registerWork, type Tidepool } from "./harness.js";
 
 /** worker MCP の pull 3動詞(spec #586 D / issue #591)と枝の定義(#600 E)。フィルタ・順位・event の中身は
@@ -19,7 +20,7 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
   const record = (scope: string, title: string) =>
     recordKnowledge(
       t.db,
-      t.declarations,
+      fixtureMemoryWrites(t.declarations),
       { scope, path: "build/tests", title, text: "npm test fails on Node 24.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       t.clock.now(),
@@ -180,7 +181,7 @@ it("browse_memory / search_memory / read_memory は続き(next)だけを受け�
     (_, i) =>
       recordKnowledge(
         t.db,
-        t.declarations,
+        fixtureMemoryWrites(t.declarations),
         { scope: "charts", path: "build/tests", title: `Note ${i} ${"y".repeat(2_000)}`, text: `${i} ${"潮".repeat(700)}`, author: { activity: "human", name: "human" } },
         "webui",
         t.clock.now(),

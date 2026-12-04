@@ -258,20 +258,45 @@ export type WrittenRecord = { repo: string | null; commit: string | null };
 export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (record: WrittenRecord) => boolean | undefined {
   const declared = recordedForm(declaration);
   let history: Set<string> | null | undefined;
-  const readHistory = () => {
-    try {
-      const tip = resolvedCommit(declaration, protectedRef, gitWithoutHistoryOverrides);
-      return tip === undefined ? null : new Set(gitWithoutHistoryOverrides(declaration.path, "rev-list", tip).split("\n"));
-    } catch {
-      return null;
-    }
-  };
   return ({ repo, commit }) => {
     if (repo !== null && declared !== null) return recordMatches(repo, declared);
     if (commit === null) return false;
-    if (history === undefined) history = readHistory();
+    if (history === undefined) {
+      try {
+        history = protectedHistory(declaration, protectedRef);
+      } catch {
+        history = null;
+      }
+    }
     return history?.has(commit);
   };
+}
+
+function protectedHistory(place: { path: string }, protectedRef: string): Set<string> {
+  try {
+    const tip = resolvedCommit(place, protectedRef, gitWithoutHistoryOverrides);
+    if (tip === undefined) throw new Error("the ref does not resolve to a commit");
+    return new Set(gitWithoutHistoryOverrides(place.path, "rev-list", tip).split("\n"));
+  } catch (cause) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`cannot read protected branch ${protectedRef} in ${place.path}: ${why}`, { cause });
+  }
+}
+
+/** A citation is a commit ID or a unique object prefix. No matching objects yields undefined, ambiguity or a different object type yields null. */
+export function citedCommitObject(path: string, prefix: string, readGit = gitWithoutHistoryOverrides): string | null | undefined {
+  const sha = readGit(path, "rev-parse", `--disambiguate=${prefix}`);
+  if (!sha) return undefined;
+  return sha.includes("\n") || readGit(path, "cat-file", "-t", sha) !== "commit" ? null : sha;
+}
+
+/** #4066: the protected history determines whether the citation is an outside record. A verified task-only commit is unlanded. */
+export function protectedCommitSource(place: { path: string }, protectedRef: string, prefix: string, taskHasCommit?: () => boolean): "landed" | "unlanded" | "missing" {
+  const history = protectedHistory(place, protectedRef);
+  const sha = citedCommitObject(place.path, prefix);
+  if (sha === undefined && taskHasCommit?.()) return "unlanded";
+  if (!sha) return "missing";
+  return history.has(sha) ? "landed" : "unlanded";
 }
 
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */

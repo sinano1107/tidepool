@@ -9,7 +9,7 @@ import { type Declaration, type Declarations, type DeclaredSight, declaredSight,
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, currentAttributions, type EventOrigin, type EventPayload, type EventRow, type EventRowOf, getEvent, isDecisionLogEntry, latestEventOfTask, listEvents, listEventsOfKinds, sessionOf, sessionSpawnOf, stopJudgments } from "./events.js";
-import { recordedForm } from "./github-auth.js";
+import { protectedCommitSource, recordedForm } from "./github-auth.js";
 import { landingAnnotation, settledByObservation } from "./landing.js";
 import {
   attributionParts,
@@ -33,7 +33,7 @@ import {
   repairJudgments,
   rowSubjectSql,
 } from "./meta-review.js";
-import { protectedBranch } from "./pickup-predicates.js";
+import { exactProtectedBranchRef, protectedBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { displayedEntries, entriesReadBefore, entriesSeenBefore, episodesOfMarkers, mergedPr } from "./precedent.js";
 import { roomRcaChoice } from "./quarantine.js";
@@ -103,6 +103,18 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
   };
 }
 
+export function memoryWriteDeps(declarations: Declarations, taskHasCommit?: (workspace: Declaration, prefix: string) => boolean): MemoryWriteDeps {
+  return {
+    declarations,
+    classifyCommitSource: (scope, sha) => {
+      if (scope === null) throw new DomainError("a commit source needs a workspace; cite a board event for whole-board memory");
+      const workspace = declarations(scope);
+      if (workspace === undefined) throw new Error(`cannot resolve workspace ${scope} to verify commit ${sha}`);
+      return protectedCommitSource(workspace, exactProtectedBranchRef(workspace), sha, taskHasCommit && (() => taskHasCommit(workspace, sha)));
+    },
+  };
+}
+
 /** The current declarations of a loaded `registry` (ADR 0435 決定1), each name resolved where the board places its checkouts —— for a reader
  *  that holds the registry itself (a worker's spawn, the benchmark's extractor) rather than the board's resolver. */
 export function registryDeclarations(registry: Registry, workspacesDir: string): Declarations {
@@ -169,6 +181,11 @@ interface SourceInput {
   commit?: string;
 }
 
+export type MemoryWriteDeps = {
+  declarations: Declarations;
+  classifyCommitSource: (scope: string | null, commit: string) => "landed" | "unlanded" | "missing";
+};
+
 interface EntryInput {
   scope: string | null;
   path: string;
@@ -187,14 +204,13 @@ export const SOURCE_KIND_MEANINGS =
   "human (a human wrote it), record (an agent cited a board record or commit from outside its own work — checkable, but not verified), " +
   "or inference (an agent's own reasoning, or records its own work wrote)";
 
-/** 出所の種別を書いた時点で決める(ADR 0449 決定2)。出所の実在は resolveSource(と事例の引用の門)が先に確かめている。 */
+/** 出所の種別を書いた時点で決める(ADR 0449 決定2)。新しく引用する commit は commitSourceKind が扱う。 */
 function sourceKind(db: Db, author: Actor, source: MemorySource | null, writerTask: string | undefined): SourceKind {
   if (author.activity === "human") return "human";
   // 出所の無い AI の Definition は書き手自身の宣言(自身の作成 event)、decision は書き手が引いた推論。meta-review の書き込みは LLM が
   // 合成した本文(畳み・統合・定義の改訂)で、継いだ出所が記録でも inference(GLOSSARY.md Memory の項)
   if (source === null || source.kind === "decision" || author.activity === "meta_review") return "inference";
-  // shortcut: commit は形だけを見て record —— 保護ブランチの祖先かで record / inference に分け、実在しない commit を拒むのは #4066
-  if (source.kind === "commit") return "record";
+  if (source.kind === "commit") return "inference";
   const event = getEvent(db, source.ref)!;
   // 人間が書いた記録は、系譜の task の上でも系譜が書いたものではない(人間の答え —— #4062)
   if (event.actor_id === HUMAN_ACTOR_ID) return "record";
@@ -317,7 +333,7 @@ function placeEntry(
 function createEntry(
   db: Db,
   declarations: Declarations,
-  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string },
+  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string; classifyCommitSource?: MemoryWriteDeps["classifyCommitSource"] },
   origin: EventOrigin,
   at: Date,
   mark?: { question_id: string } | { supersedes: number[] },
@@ -335,16 +351,26 @@ function createEntry(
   // 人間の Behavior は任意で、Exemplar は必ず出所の Episode を持つ(ADR 0153 決定1・3)
   const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar";
   const ownSource = fields.kind === "definition" || fields.author.activity === "human";
-  const { source, writerTask, ...body } = fields;
+  const { source, writerTask, classifyCommitSource, ...body } = fields;
   if (ownSource && !mayCiteSource && source !== undefined) throw new DomainError("a definition or a human-written knowledge entry has no source: it is the writer's own declaration");
   return db.transaction(() => {
     // 解決済みの出所(事例の引用・編集が継ぐ旧の出所)はそのまま
     const resolved = source !== undefined && "kind" in source ? source : ownSource && source === undefined ? null : resolveSource(db, source);
+    const commitKind = body.author.activity !== "human" && resolved?.kind === "commit" && source !== undefined && !("kind" in source)
+      ? commitSourceKind(body.scope, resolved.ref, classifyCommitSource?.(body.scope, resolved.ref))
+      : undefined;
     // ADR 0449 決定2: 人間の承認は文言への承認で保証ではない —— 修正値つき承認の人間名義のエントリも candidate の種別を継ぐ
-    const source_kind = amends?.source_kind ?? sourceKind(db, body.author, resolved, writerTask);
+    const source_kind = amends?.source_kind ?? commitKind ?? sourceKind(db, body.author, resolved, writerTask);
     const entry = { ...body, path, title: normalizeText(fields.title), text: normalizeText(fields.text), source: resolved, source_kind };
     return placeEntry(db, declarations, entry, amends, { actorId: entry.author.name, origin, at, marks: { ...mark } }, writer);
   })();
+}
+
+/** #4066: 着地した commit は保護ブランチの記録、未着地の commit は書き手側の記録。 */
+function commitSourceKind(scope: string | null, commit: string, classification: ReturnType<MemoryWriteDeps["classifyCommitSource"]> | undefined): SourceKind {
+  if (classification === "missing") throw new DomainError(`no commit ${commit} in ${scopeText(scope)}`);
+  if (classification === undefined) throw new Error(`no commit source classifier for ${commit} in ${scopeText(scope)}`);
+  return classification === "landed" ? "record" : "inference";
 }
 
 /** 書き込みの `supersedes`(ADR 0162 決定1・2): write で新エントリを書き、supersedes の各要素をその superseded にするのを
@@ -554,7 +580,7 @@ function withOptionalWriteRecord<T extends object>(db: Db, writer: string | unde
  *  無効化する時で、人間は書き込みで、AI は後継の承認のとき —— 修理子の置き換えは AI でも書き込みで(ADR 0449 決定7 の例外)。 */
 export function recordKnowledge(
   db: Db,
-  declarations: Declarations,
+  { declarations, classifyCommitSource }: MemoryWriteDeps,
   input: EntryInput & { supersedes?: number[] },
   origin: EventOrigin,
   at: Date,
@@ -577,7 +603,7 @@ export function recordKnowledge(
         createEntry(
           db,
           declarations,
-          { ...fields, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          { ...fields, classifyCommitSource, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
           origin,
           at,
           pending ? { supersedes } : undefined,
@@ -743,7 +769,7 @@ function requireCovers(db: Db, writer: string, successor: { scope: string | null
  *  同じ scope)は同じ path に並べない(ADR 0178)ので、ここでは起きない。 */
 export function foldMemory(
   db: Db,
-  declarations: Declarations,
+  deps: MemoryWriteDeps,
   metaReviewId: string,
   input: Partial<Omit<EntryInput, "source" | "original" | "author"> & { based_on_decision: number; successor_id: number }> & {
     replaces: number[];
@@ -752,6 +778,7 @@ export function foldMemory(
   origin: EventOrigin,
   at: Date,
 ): { entry_id: number; event_ids: number[]; event_id: number } {
+  const { declarations } = deps;
   const { replaces, successor_id, author, ...draft } = input;
   if ((successor_id === undefined) === Object.values(draft).every((value) => value === undefined)) {
     throw new DomainError("fold_memory takes exactly one of successor_id (an existing approved entry) and scope, path, title, text and based_on_decision (a new knowledge entry)");
@@ -766,7 +793,7 @@ export function foldMemory(
       }
       // ADR 0449 決定6・7: 新しい後継は candidate で、replaces は承認まで生きたまま(後継の作成 event が置き換えを持つ)
       const source = { event_id: requireDecision(db, based_on_decision, metaReviewId) };
-      const successor = recordKnowledge(db, declarations, { scope, path, title, text, author, source, supersedes: replaces }, origin, at).entry_id;
+      const successor = recordKnowledge(db, deps, { scope, path, title, text, author, source, supersedes: replaces }, origin, at).entry_id;
       requireCovers(db, metaReviewId, requireEntry(db, successor), replaced);
       return { entry_id: successor, event_ids: [] };
     }
@@ -1217,7 +1244,7 @@ export function repairMoveBranchBack(db: Db, declarations: Declarations, repaire
  *  Behavior / Exemplar の本文を AI が変える経路は candidate → question のまま。 */
 export function repairReplace(
   db: Db,
-  declarations: Declarations,
+  deps: MemoryWriteDeps,
   repairer: Repairer,
   input: { entry_id: number; title?: string; text: string; source?: SourceInput },
   at: Date,
@@ -1230,12 +1257,12 @@ export function repairReplace(
     if (row.kind === "knowledge") {
       if (title === undefined) throw new DomainError("replacing a knowledge entry needs a title");
       // ADR 0449 決定7: 人間が異議を打った文は承認まで残さない —— 旧はその場で無効化し、後継は修理子の親(異議された task)の部分木の視界に入る candidate
-      return recordKnowledge(db, declarations, { ...fields, title, source }, "worker", at, undefined, "on_write");
+      return recordKnowledge(db, deps, { ...fields, title, source }, "worker", at, undefined, "on_write");
     }
     if (row.kind !== "definition") throw new DomainError(`memory entry ${row.id} is a ${row.kind}: only knowledge entries and definitions are replaced here`);
     if (title !== undefined || source !== undefined) throw new DomainError("a definition takes neither a title nor a source: it is one line, the writer's own declaration");
     // ADR 0449 決定7 の例外は Definition も同じ
-    return defineMemoryBranch(db, declarations, fields, "worker", at, undefined, "on_write");
+    return defineMemoryBranch(db, deps.declarations, fields, "worker", at, undefined, "on_write");
   });
 }
 
@@ -1369,14 +1396,14 @@ export function memoryScope(board: { workspace?: { name: string } }, task: Pick<
  *  承認は question を経由するので、ここでは作らない。 */
 export function createBehaviorCandidate(
   db: Db,
-  declarations: Declarations,
+  { declarations, classifyCommitSource }: MemoryWriteDeps,
   input: EntryInput & { addressee: string | null },
   origin: EventOrigin,
   at: Date,
 ): { entry_id: number; event_id: number } {
   return db.transaction(() => {
     const since = memoryWatermark(db);
-    const id = createEntry(db, declarations, { ...input, kind: "behavior", state: "candidate", original: null }, origin, at);
+    const id = createEntry(db, declarations, { ...input, classifyCommitSource, kind: "behavior", state: "candidate", original: null }, origin, at);
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
   })();

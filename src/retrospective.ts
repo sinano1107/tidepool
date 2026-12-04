@@ -7,7 +7,7 @@ import type { Cause } from "./cause.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
 import { completionReportRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
-import { declaredSight, taskRecordOf } from "./declarations.js";
+import { type Declarations, declaredSight, taskRecordOf } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
 import {
   type Attribution,
@@ -34,7 +34,7 @@ import {
   taskDecisionLog,
 } from "./events.js";
 import { type ExecutionSettingRow, readExecutionSettings } from "./execution-setting.js";
-import { createBehaviorCandidate, currentDeclarations, listMemoryEntries, memoryIndex, memoryScope, recordKnowledge, requireDecision } from "./memory.js";
+import { createBehaviorCandidate, currentDeclarations, listMemoryEntries, type MemoryWriteDeps, memoryIndex, memoryScope, memoryWriteDeps, recordKnowledge, requireDecision } from "./memory.js";
 import { type Episode, type FollowedSkill, listEpisodes, projectionPending, projectSession, readPulls, skillsFollowed } from "./precedent.js";
 import type { ProcessContainers } from "./process-container.js";
 import { normalizeText, whyBlank } from "./required-text.js";
@@ -1086,7 +1086,7 @@ async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution
   const scope = decidedSkip(() => learnedScope(db, deps, task));
   if (scope === undefined) return; // workspace の無い task は Memory の置き場が無く、何度撃っても同じ —— 宛先の無い起草と同じく何も残さない
   // ADR 0435 決定1 / ADR 0173 決定4: 記録が今の宣言と食い違う task は今の登録に学ぶ相手がいない —— 宛先のいない起草と同じく起草しない
-  if (!learnsInScope(db, deps, taskId, scope)) return;
+  if (!learnsInScope(db, currentDeclarations(deps), taskId, scope)) return;
   await singleFlight(db, `draft:${attribution.id}`, async () => {
     if (!refireDue(db, { refire: "draft", target: attribution.id }, now())) return;
     const call = boardCallSetting(db, deps.behaviorDraftClient, deps.containers);
@@ -1103,7 +1103,7 @@ async function draftCandidate(db: Db, deps: RetrospectiveCallDeps, { attribution
       record: ({ addressee, ...fields }) => {
         createBehaviorCandidate(
           db,
-          currentDeclarations(deps),
+          memoryWriteDeps(currentDeclarations(deps)),
           {
             ...fields,
             scope,
@@ -1148,8 +1148,8 @@ const learnedScope = (db: Db, board: DraftBoard, task: Task): string | null =>
 
 /** 行から学んだ記憶をその置き場に書けるか(ADR 0435 決定1、起草と propose_from_material が共有): 盤面全体は比べず、workspace の置き場は
  *  task の記録が今の宣言と一致するときだけ —— 記録の無い task も、git が答えられない比べ方も書かない側。 */
-function learnsInScope(db: Db, board: DraftBoard, taskId: string, scope: string | null): boolean {
-  return declaredSight(currentDeclarations(board)).inSight(taskRecordOf(db, taskId, scope));
+function learnsInScope(db: Db, declarations: Declarations, taskId: string, scope: string | null): boolean {
+  return declaredSight(declarations).inSight(taskRecordOf(db, taskId, scope));
 }
 
 /** 初回の帰責の判定が読んだ decision log の切れ目(この event id より前、#1572)。 */
@@ -1209,6 +1209,7 @@ export function proposeFromMaterial(
   board: DraftBoard,
   author: string,
   now: Date,
+  writeDeps: MemoryWriteDeps,
 ): { memory_entry_id: number; event_id: number } {
   const { material_id, as, based_on_decision, ...fields } = input;
   const task = getTask(db, reviewId);
@@ -1222,7 +1223,7 @@ export function proposeFromMaterial(
     throw new DomainError("based_on_decision is required for a knowledge entry and only for it");
   }
   const scope = learnedScope(db, board, getTask(db, task.parent_id)!);
-  if (!learnsInScope(db, board, task.parent_id, scope)) {
+  if (!learnsInScope(db, writeDeps.declarations, task.parent_id, scope)) {
     throw new DomainError(
       `task ${task.parent_id} ran under an earlier registration of workspace ${scope} (its record does not match the workspace's current declaration), so nothing it teaches is written into the current registration's memory: complete this review without proposing from it —— carrying a task's lessons to another repo is a human's hand-over, not a review's`,
     );
@@ -1237,8 +1238,8 @@ export function proposeFromMaterial(
   return db.transaction(() => {
     const written =
       target.kind === "knowledge"
-        ? recordKnowledge(db, currentDeclarations(board), entryInput, "worker", now, reviewId)
-        : createBehaviorCandidate(db, currentDeclarations(board), { ...entryInput, addressee: target.addressee }, "worker", now);
+        ? recordKnowledge(db, writeDeps, entryInput, "worker", now, reviewId)
+        : createBehaviorCandidate(db, writeDeps, { ...entryInput, addressee: target.addressee }, "worker", now);
     // 記憶の id は店の作成 event の id(Knowledge の event_id は書き込みの行の id)
     const payload = { kind: "proposed_from_material" as const, material_id, memory_event_id: written.entry_id };
     appendEvent(db, { taskId: reviewId, actorId: author, origin: "worker", payload, at: now });

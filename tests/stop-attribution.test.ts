@@ -17,7 +17,7 @@ import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryBoard } from "./declared.js";
 import { definitionPart, FakeAttributionClient, FakeBehaviorDraftClient, FakeClock, noRetrospectiveCalls, recordPrompt } from "./fakes.js";
 import { api, bootTidepool, followedRows, HUMAN_WEBUI, interviewExaminee, judgmentRows, QUIET_EXIT, registerWork, skillCall, skillsInit, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -496,7 +496,7 @@ it("a session the human ran gets only the auditor RCA", async () => {
   const stop = await stoppedAndJudged(b);
 
   expect(rcas(b).map(({ task }) => task.title)).toEqual(["rca (auditor): parser"]);
-  expect(() => proposeFromMaterial(b.db, rcas(b)[0]!.task.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "auditor", at)).toThrow(
+  expect(() => proposeFromMaterial(b.db, rcas(b)[0]!.task.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "auditor", at, fixtureMemoryBoard({ workspace: declared("charts") }))).toThrow(
     `stop ${stop} stopped a session a human ran`,
   );
 });
@@ -559,7 +559,7 @@ it("a stop RCA proposes from its stop: a Behavior candidate from the latest stop
   const self = rcas(b)[0]!.task;
   const latest = appendEvent(b.db, { taskId: b.task.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "stop_attributed", stop_event_id: stop, cause: "capability", evidence: "later", wrong_memory_entries: null, round: "initial" } });
   const draft = { path: "workspace/scope", title: "Stay inside the workspace", text: "Never delete outside the workspace." };
-  const propose = (entry_id: number) => proposeFromMaterial(b.db, self.id, { ...draft, material_id: entry_id }, { workspace: declared("charts") }, "deckhand", at);
+  const propose = (entry_id: number) => proposeFromMaterial(b.db, self.id, { ...draft, material_id: entry_id }, { workspace: declared("charts") }, "deckhand", at, fixtureMemoryBoard({ workspace: declared("charts") }));
 
   expect(() => propose(b.entry)).toThrow(`id ${b.entry} is not the stop this review was opened on`);
   const { memory_entry_id } = propose(stop);
@@ -579,7 +579,7 @@ it("an RCA opened on objections refuses a stop's id", async () => {
   const stop = await stoppedAndJudged(b);
   const objectionSelf = rcas(b)[0]!.task;
 
-  expect(() => proposeFromMaterial(b.db, objectionSelf.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "deckhand", at)).toThrow(
+  expect(() => proposeFromMaterial(b.db, objectionSelf.id, { path: "p", title: "t", text: "x", material_id: stop }, { workspace: declared("charts") }, "deckhand", at, fixtureMemoryBoard({ workspace: declared("charts") }))).toThrow(
     `entry ${stop} is not a decision-log entry of your parent task`,
   );
 });

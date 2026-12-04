@@ -3,6 +3,7 @@ import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { appendEvent } from "../src/events.js";
 import { approveMemoryProposal, createBehaviorCandidate, movedPins } from "../src/memory.js";
 import { getTask } from "../src/tasks.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
   type BootOptions,
@@ -28,7 +29,7 @@ afterEach(() => t?.stop());
 function candidate(tp: Tidepool, title: string, scope: string | null = null, source: { commit: string } | { event_id: number } = { commit: "0a46a46" }): number {
   return createBehaviorCandidate(
     tp.db,
-    tp.declarations,
+    fixtureMemoryWrites(tp.declarations),
     {
       scope,
       path: "habits/commits",

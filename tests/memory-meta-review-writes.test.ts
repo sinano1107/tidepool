@@ -24,7 +24,7 @@ import {
   rejectMemoryProposal,
 } from "../src/memory.js";
 import { completeTask, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { bundledObjection, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
@@ -39,13 +39,13 @@ function board() {
   const decision = logDecision(db, task, "these two notes say the same thing", "auditor", at, "worker");
   /** 畳み・移動の対象になる approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "tidepool") =>
-    recordKnowledge(db, declared, { scope, path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task, decision, knowledge };
 }
 
 const entry = (db: ReturnType<typeof openDb>, id: number) => listMemoryEntries(db, {}).find((e) => e.id === id);
 const knowledgeEntry = (db: ReturnType<typeof openDb>, scope: string | null = null) =>
-  recordKnowledge(db, declared, { scope, path: "habits", title: "k", text: "k.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path: "habits", title: "k", text: "k.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
 const definitionEntry = (db: ReturnType<typeof openDb>) =>
   defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
 /** 置き換え・畳みの対象になる approved の Definition —— 人間の書き込み(AI の Definition は candidate で始まる、ADR 0449 決定1)。 */
@@ -61,7 +61,7 @@ it("fold_memory は新しい Knowledge を decision(推論)を出所に candidat
 
   const { entry_id } = foldMemory(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     task.id,
     { scope: null, path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", replaces: [a, b], based_on_decision: decision, author: metaReview },
     "worker",
@@ -94,14 +94,14 @@ it("fold_memory の replaces に畳めないものが1つでもあれば domain 
   const definition = defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db)).entry_id;
   const candidate = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: null, path: "habits", title: "Small commits", text: "Commit small.", addressee: null, source: { event_id: decision }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,
   ).entry_id;
   const before = listMemoryEntries(db, {});
   const fold = (replaces: number[], based_on_decision = decision) => () =>
-    foldMemory(db, declared, task.id, { scope: "tidepool", path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision, author: metaReview }, "worker", at);
+    foldMemory(db, fixtureMemoryWrites(declared), task.id, { scope: "tidepool", path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision, author: metaReview }, "worker", at);
 
   for (const replaces of [[kept, dead], [kept, definition], [kept, candidate], [kept, 999], []]) {
     expect(fold(replaces)).toThrow(DomainError);
@@ -118,7 +118,7 @@ it("meta-review の move_memory は4種別の approved / candidate を同じ sco
   const candidateExemplar = consolidate([drafted("Keep it split", { event_id: attributed("kept the two commits apart") })], { kind: "exemplar", annotations }).candidate_id;
   const human = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "tidepool", path: "notes", title: "Deploy on Fridays is fine", text: "Deploys are safe any day.", original: { title: "金曜デプロイ可", text: "何曜でも安全", language: "Japanese" }, author: { activity: "human", name: "human" } },
     "webui",
     at,
@@ -353,7 +353,7 @@ it("meta-review の無効化は candidate・Knowledge・Definition に効き、a
   const behavior = (title: string) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { event_id: decision }, author: { activity: "rca", name: "auditor" } },
       "worker",
       at,
@@ -386,7 +386,7 @@ it("meta-review の無効化の rejected は candidate(Behavior / Exemplar)だ�
   const exemplar = consolidate([drafted("Two commits", { event_id: attributed("kept two commits") })], { kind: "exemplar", annotations: [annotations[1]] }).candidate_id;
   const fact = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     // candidate でないもの —— 人間の approved(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
     { scope: "tidepool", path: "build", title: "Node 22", text: "Node 22.", author: HUMAN_AUTHOR },
     "webui",
@@ -451,7 +451,7 @@ function drafts() {
   const drafted = (title: string, source: { event_id: number } | { commit: string }) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path: "habits/migrations", title, text: `${title}.`, addressee: null, source, author: { activity: "rca", name: "auditor" } },
       "worker",
       at,
@@ -873,7 +873,7 @@ it.each([
 });
 
 /** fold_memory の既にある後継(ADR 0161 決定2)。 */
-const foldInto = (f: Fixture) => (input: Omit<Parameters<typeof foldMemory>[3], "author">) => foldMemory(f.db, declared, f.task.id, { ...input, author: metaReview }, "worker", at);
+const foldInto = (f: Fixture) => (input: Omit<Parameters<typeof foldMemory>[3], "author">) => foldMemory(f.db, fixtureMemoryWrites(declared), f.task.id, { ...input, author: metaReview }, "worker", at);
 
 it("fold_memory の successor_id は replaces を既にある approved の後継つき superseded(meta_review の印)にし、新しい entry を作らない —— Knowledge → Knowledge、candidate の Behavior / Exemplar → approved の Behavior / Exemplar(ADR 0161 決定2)", () => {
   const fixture = approvedPair();
@@ -926,16 +926,16 @@ function covering() {
   const candidateFor = (addressee: string | null) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path: "habits", title: "c", text: "c.", addressee, source: { event_id: decision }, author: { activity: "rca", name: "auditor" } },
       "worker",
       at,
     ).entry_id;
   const approvedFor = (addressee: string | null) =>
     recordBehavior(db, declared, { ...humanEntryInput(db, { workspace: "tidepool", path: "habits", title: "b", text: "b." }), addressee }, "webui", at).entry_id;
-  const into = (replaces: number[], successor_id: number) => () => foldMemory(db, declared, task.id, { replaces, successor_id, author: metaReview }, "worker", at);
+  const into = (replaces: number[], successor_id: number) => () => foldMemory(db, fixtureMemoryWrites(declared), task.id, { replaces, successor_id, author: metaReview }, "worker", at);
   const intoNew = (replaces: number[], scope: string | null) => () =>
-    foldMemory(db, declared, task.id, { scope, path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision: decision, author: metaReview }, "worker", at);
+    foldMemory(db, fixtureMemoryWrites(declared), task.id, { scope, path: "build", title: "Folded", text: "Folded.", replaces, based_on_decision: decision, author: metaReview }, "worker", at);
   return { db, knowledgeIn, candidateFor, approvedFor, into, intoNew };
 }
 type Covering = ReturnType<typeof covering>;

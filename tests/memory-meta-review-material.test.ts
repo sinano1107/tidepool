@@ -29,7 +29,7 @@ import {
 import { type MetaReviewSubject, registerMetaReview } from "../src/meta-review.js";
 import { entriesReadBefore, entriesSeenBefore, projectEpisode } from "../src/precedent.js";
 import { getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { answerQuestionViaWebui, attributedObjection, bundledObjection, episodeOfDecision, failureQuestion, HUMAN_WEBUI, objectedJudgment, toolCall, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
@@ -88,11 +88,11 @@ it("材料の節は主題 memory の meta-review に memory の部分で組ま�
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const human = { activity: "human" as const, name: HUMAN_ACTOR_ID };
 /** 店の変更になる approved の Knowledge —— 人間の書き込み(worker の Knowledge は candidate で始まり、candidate の部分に載る、ADR 0449 決定1)。 */
-const knowledge = (db: Db, path: string) => recordKnowledge(db, declared, { scope: "tidepool", path, title: path, text: `${path}.`, author: human }, "webui", at).entry_id;
+const knowledge = (db: Db, path: string) => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path, title: path, text: `${path}.`, author: human }, "webui", at).entry_id;
 const knowledgeIn = (db: Db, scope: string, path: string) =>
-  recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: human }, "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title: path, text: `${path}.`, author: human }, "webui", at);
 const candidate = (db: Db, title: string) =>
-  createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
+  createBehaviorCandidate(db, fixtureMemoryWrites(declared), { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
 const ids = (rows: Array<{ id: number }>) => rows.map((row) => row.id);
 
 it("店の変更: 前回の登録より後に人間が書いた Knowledge と人間が落としたエントリが変更つきで載り、前の review の直接の書き込み・移動・畳み・無効化と、提案への回答が刻んだエントリと、窓の外のエントリは載らない", () => {
@@ -109,7 +109,7 @@ it("店の変更: 前回の登録より後に人間が書いた Knowledge と人
   invalidateMemoryEntry(db, { entry_id: toDrop, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
   const decision = logDecision(db, getTask(db, previous)!, "these say the same", "auditor", at, "worker");
   defineMemoryByMetaReview(db, declared, { scope: null, path: "build", text: "How it builds.", author: metaReview }, "worker", at, writerTask(db));
-  foldMemory(db, declared, previous, { scope: "tidepool", path: "folded", title: "Folded", text: "Folded.", replaces: [toFold], based_on_decision: decision, author: metaReview }, "worker", at);
+  foldMemory(db, fixtureMemoryWrites(declared), previous, { scope: "tidepool", path: "folded", title: "Folded", text: "Folded.", replaces: [toFold], based_on_decision: decision, author: metaReview }, "worker", at);
   moveMemoryByMetaReview(db, declared, { entry_id: toMove, scope: "tidepool", path: "moved", mover: metaReview }, "worker", at, writerTask(db));
   invalidateMemoryByMetaReview(db, { entry_id: toRetire, reason: "environment" }, "auditor", "worker", at, writerTask(db));
   approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: toAmend, replaces: [] }, "question-1", "webui", at, { text: "Keep notes to one line." });
@@ -134,7 +134,7 @@ it("店の変更: 人間が移したエントリは複製の行だけで path_mo
   register(db, "memory", true);
 
   const copy = moveMemory(db, declared, { entry_id: moved, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
-  const edit = recordKnowledge(db, declared, { ...humanEntryInput(db, { workspace: "tidepool", path: "edited", title: "edited", text: "Edited." }), supersedes: [edited] }, "webui", at).entry_id;
+  const edit = recordKnowledge(db, fixtureMemoryWrites(declared), { ...humanEntryInput(db, { workspace: "tidepool", path: "edited", title: "edited", text: "Edited." }), supersedes: [edited] }, "webui", at).entry_id;
   const fresh = knowledge(db, "fresh");
   const freshCopy = moveMemoryByMetaReview(db, declared, { entry_id: fresh, scope: "tidepool", path: "settled", mover: metaReview }, "worker", at, writerTask(db)).entry_id;
   const review = register(db, "memory");
@@ -345,7 +345,7 @@ function candidateOnlyBranch() {
   invalidateMemoryEntry(db, { entry_id: retired, reason: "environment" }, HUMAN_ACTOR_ID, "webui", at);
   const drafted = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "charts", path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     at,
@@ -404,7 +404,7 @@ it("枝の一覧にある path でも、異議された scope の配下が candi
 it("異議の無い path に workspace の candidate だけがあっても、構造の項目「定義の無い枝」は立たない —— 木は approved だけ(ADR 0284 決定2)", () => {
   const db = openDb(":memory:");
   register(db, "memory", true);
-  createBehaviorCandidate(db, declared, { scope: "charts", path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at);
+  createBehaviorCandidate(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at);
 
   const { parts } = memoryMaterialOf(db, register(db, "memory"));
 
@@ -416,7 +416,7 @@ it("異議された workspace の枝の下に盤面全体のエントリがあ�
   knowledgeIn(db, "charts", "tides/low");
   const previous = register(db, "memory", true);
   objectedJudgment(db, previous, { kind: "memory", branch: "tides", scope: "charts", value: "left_as_is" }, at);
-  recordKnowledge(db, declared, { scope: null, path: "tides/deep", title: "Deep", text: "Deep.", author: human }, "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "tides/deep", title: "Deep", text: "Deep.", author: human }, "webui", at);
 
   const { parts } = memoryMaterialOf(db, register(db, "memory"));
 
@@ -432,7 +432,7 @@ it("盤面全体のエントリ(candidate も)がその path かその下にあ�
   const db = openDb(":memory:");
   register(db, "memory", true);
   for (const scope of ["charts", "docks"]) for (const path of ["tides", "reefs"]) knowledgeIn(db, scope, path);
-  createBehaviorCandidate(db, declared, { scope: null, path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at);
+  createBehaviorCandidate(db, fixtureMemoryWrites(declared), { scope: null, path: "tides/high", title: "High", text: "High.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at);
   const review = register(db, "memory");
 
   const { parts, section } = memoryMaterialOf(db, review);

@@ -53,7 +53,7 @@ import { RECLAIM_TIMEOUT, spawnFailureHandler, startWatchdog } from "../src/watc
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import { type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   containerHarness,
   definitionPart,
@@ -829,7 +829,7 @@ describe("ClaudeCodeWorker", () => {
     const { start, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: ${declared("tidepool").repo}\n` });
     recordKnowledge(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path: "faucet", title: "Faucet valve", text: "The faucet valve is in the attic.", author: { activity: "human", name: "human" } },
       "webui",
       new FakeClock().now(),

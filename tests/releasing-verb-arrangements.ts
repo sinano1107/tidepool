@@ -1,5 +1,6 @@
 import { recordKnowledge } from "../src/memory.js";
 import { getTask } from "../src/tasks.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { api, auditorRcaOn, callAsTask, HOUR, poseThroughAudit, registerWork, routingMaterialViaWebui, runNow, startFirstMetaReviewViaWebui, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 /** 解放系 verb を呼ぶ task を slot に載せ、その id と(盤面から決まる)verb の引数を返す setup。解放系 verb を種類ごとに回すテストが共有する。 */
@@ -75,7 +76,7 @@ export const metaReview =
     if (subject === "routing") await routingMaterialViaWebui(t);
     else {
       const author = { activity: "worker_verb" as const, name: "deckhand" };
-      recordKnowledge(t.db, t.declarations, { scope: null, path: "build", title: "Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author }, "worker", t.clock.now());
+      recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: null, path: "build", title: "Node 22", text: "Tests need Node 22.", source: { commit: "0a46a46" }, author }, "worker", t.clock.now());
     }
     await startFirstMetaReviewViaWebui(t, subject);
     await t.clock.advance(HOUR);

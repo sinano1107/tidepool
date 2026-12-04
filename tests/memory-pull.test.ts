@@ -28,7 +28,7 @@ import { attributeObjections, refireRetrospectiveCalls } from "../src/retrospect
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { approveCandidateForTest, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -44,7 +44,7 @@ function board() {
   const record = (over: { path?: string; title?: string; text?: string; scope?: string | null }) =>
     recordKnowledge(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       {
         scope: "tidepool",
         path: "notes",
@@ -87,13 +87,13 @@ const toolchain = { workspace: "tidepool", path: "notes", title: "Toolchain", te
 
 it("人間が書いた原文にだけある語では当たらない —— 索引は英語の text / title / path だけ(#1052)", () => {
   const { db, reader } = board();
-  recordKnowledge(db, declared, humanEntryInput(db, toolchain), "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, toolchain), "webui", at);
   expect(searchMemory(db, declared, reader, { query: "道具" }, at).results).toEqual([]);
 });
 
 it.each(["Toolchain", "Use Node"])("人間が書いたエントリも英語の title / text の語 %j では当たる", (query) => {
   const { db, reader } = board();
-  recordKnowledge(db, declared, humanEntryInput(db, toolchain), "webui", at);
+  recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, toolchain), "webui", at);
   expect(searchMemory(db, declared, reader, { query }, at).results.map((r) => r.title)).toEqual(["Toolchain"]);
 });
 
@@ -478,7 +478,7 @@ it("read は本文・path・出所の参照と、書いた時点で決めた出�
   const { db, task, reader } = board();
   // 出所を持つのは AI の書き込みだけ —— 読み手自身が書いた candidate は読み手に届く(ADR 0449 決定1)
   const written = (fields: { scope: string | null; title: string; text: string; source: { commit: string } | { event_id: number } }) =>
-    recordKnowledge(db, declared, { ...fields, path: "build", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, task.id).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { ...fields, path: "build", author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, task.id).entry_id;
   const record = written({ scope: "tidepool", title: "Build uses tsc", text: "The build runs tsc.", source: { commit: "0a46a46" } });
   const decision = logDecision(db, task, "chose tsc over esbuild", "deckhand", at, "worker");
   const inference = written({ scope: null, title: "esbuild was slower", text: "esbuild was judged slower here.", source: { event_id: decision } });
@@ -501,7 +501,7 @@ it("無効化済み・candidate・宛先外・他 workspace のエントリは I
   const behavior = (addressee: string) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path: "tide", title: `tide for ${addressee}`, text: "tide chart", addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -535,14 +535,14 @@ function examineeBoard() {
   const write = (writer: { id: string }, title: string, path = "tide") =>
     recordKnowledge(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path, title, text: `tide ${title}`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       at,
       writer.id,
     ).entry_id;
   /** 人間が書く approved(誰の視界にも入りうる)。AI の `write` は candidate で、書き手の親の部分木にだけ届く(ADR 0449 決定1)。 */
-  const approved = (title: string, path = "tide") => recordKnowledge(db, declared, { scope: "tidepool", path, title, text: `tide ${title}`, author: human }, "webui", at).entry_id;
+  const approved = (title: string, path = "tide") => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path, title, text: `tide ${title}`, author: human }, "webui", at).entry_id;
   return { db, task, reader, examinee: { ...reader, taskId: examinee!.id }, sibling: sibling!, otherPinChild: otherPinChild!, write, approved };
 }
 
@@ -576,7 +576,7 @@ it("読み手が pin の子のとき、自分の event を出所に他の書き�
   const { db, reader, examinee } = examineeBoard();
   const posed = listEvents(db, examineeRootId(db, examinee.taskId)).find((e) => e.kind === "decision_logged")!.id;
   const knowledge = (title: string, source: { event_id: number } | { commit: string }, writer: { id: string }) =>
-    recordKnowledge(db, declared, { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id)
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "tide", title, text: `tide ${title}`, source, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, writer.id)
       .entry_id;
   const onOwnDecision = recordBehavior(
     db,
@@ -617,7 +617,7 @@ it("読み手の視界に無い後継による無効化はその読み手には�
   const { own, author } = rootReplacing(db, root);
   // 本番の Knowledge は受験者の視界に入る approved(人間の書き込み)。root の後継は candidate で、置き換えは承認まで root の部分木の中だけ(ADR 0449 決定7)
   const ownFact = approved("own");
-  recordKnowledge(db, declared, { scope: "tidepool", path: "tide", title: "root", text: "tide root", source: { commit: "0a46a46" }, author, supersedes: [ownFact] }, "worker", at, root);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "tide", title: "root", text: "tide root", source: { commit: "0a46a46" }, author, supersedes: [ownFact] }, "worker", at, root);
 
   expect(browseMemory(db, declared, examinee, {}, at).children).toEqual([{ name: "tide", definition: "What the production work files." }]);
   expect(readMemory(db, declared, examinee, { ids: [own, ownFact] }, at)).toMatchObject({ entries: [{ id: own, text: "What the production work files." }, { id: ownFact }], dropped: [] });
@@ -652,7 +652,7 @@ it("読み手が pin の子のとき、出所が帰責(objection_attributed)の�
     const event_id = appendEvent(db, { taskId: eventTask.id, actorId: "board", origin: "board", payload, at });
     const candidate = createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path: "tide", title: "tide call", text: "tide call", addressee: null, source: { event_id }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -666,7 +666,7 @@ it("読み手が pin の子のとき、出所が帰責(objection_attributed)の�
   const folded = write({ id: root }, "folded");
   const successor = foldMemory(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     metaReview.id,
     {
       scope: "tidepool",
@@ -738,7 +738,7 @@ async function projectedBoard() {
 const approvedBehavior = (db: ReturnType<typeof openDb>, title: string, source?: { event_id: number }) => {
   const id = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "sandbox", path: "notes", title, text: "Keep notes short.", addressee: null, source, author: { activity: source ? "rca" : "human", name: "auditor" } },
     "board",
     at,
@@ -875,7 +875,7 @@ it("人間が書いた Behavior(出所 = 自身の作成 event)と Knowledge の
   const human = approvedBehavior(db, "Human");
   const knowledge = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "sandbox", path: "notes", title: "k", text: "x", source: { event_id: 6 }, author: { activity: "worker_verb", name: "tako" } },
     "worker",
     at,
@@ -1087,7 +1087,7 @@ it("scope・宛先・candidate で見えない無効化済みの id と存在し
   const behavior = (addressee: string) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "tidepool", path: "notes", title: `for ${addressee}`, text: "x", addressee, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
       "board",
       at,
@@ -1124,7 +1124,7 @@ it("search の memory_pulled は FTS の順位どおりの候補と、返さな�
   invalidateMemoryEntry(db, { entry_id: invalidated, reason: "capability" }, "human", "webui", at);
   const elsewhere = createBehaviorCandidate(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "tidepool", path: "notes", title: "tide for someone else", text: "tide tide tide", addressee: "someone-else", source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "board",
     at,
@@ -1237,7 +1237,7 @@ it("rebuild はエントリ表と FTS を events から作り直し、無効化�
 
 it("原文 original の列を持つ旧い FTS の店は、open 後の照合が作り直して event を残し、以後は原文の語で当たらない(#1052)", () => {
   const { db, reader } = board();
-  const { entry_id } = recordKnowledge(db, declared, humanEntryInput(db, toolchain), "webui", at);
+  const { entry_id } = recordKnowledge(db, fixtureMemoryWrites(declared), humanEntryInput(db, toolchain), "webui", at);
 
   // setup のみ: original 列を索引していた版(cjk-bigram-5)の店を模す
   db.exec(`DROP TABLE memory_fts; CREATE VIRTUAL TABLE memory_fts USING fts5(text, title, path, original, tokenize = "unicode61 tokenchars '_-.'")`);

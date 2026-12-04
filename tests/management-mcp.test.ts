@@ -21,6 +21,7 @@ import {
   WorkspaceConfirmationRequiredError,
   WorkspaceRegistryUnprotectError,
 } from "../src/workspace-create.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { FakeDraftClient, FakeGitHubClient } from "./fakes.js";
 import {
   api,
@@ -1317,7 +1318,7 @@ it("管理MCP の人間の書き込み5つの口は、原文を送って言語�
   // setup のみ: 事例の decision と、修正値で答える memory の提案 question
   const task = registerTask(t.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   const decision = logDecision(t.db, task, "split the migration into two commits", "deckhand", t.clock.now(), "worker");
-  const candidate_id = createBehaviorCandidate(t.db, t.declarations, { scope: null, path: "habits", title: "Split", text: "Split it.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "board", t.clock.now()).entry_id;
+  const candidate_id = createBehaviorCandidate(t.db, fixtureMemoryWrites(t.declarations), { scope: null, path: "habits", title: "Split", text: "Split it.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "board", t.clock.now()).entry_id;
   const { question_id } = proposeMemoryChange(t.db, t.declarations, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
   const original = { original_title: "分ける", original_text: "移行を分ける" };
   const annotation = { anchor: "whole", polarity: "imitate", text: "Split it.", original: "分ける" };

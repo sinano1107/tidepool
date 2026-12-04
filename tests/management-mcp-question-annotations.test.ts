@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createBehaviorCandidate } from "../src/memory.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
   bootTidepool,
@@ -87,7 +88,7 @@ it("pin した entry を移した memory の提案 question は list_board と g
   t = await bootTidepool();
   const candidate = createBehaviorCandidate(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     {
       scope: null,
       path: "habits/commits",

@@ -2,6 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { createBehaviorCandidate, recordKnowledge } from "../src/memory.js";
 import { registerTask } from "../src/tasks.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { api, bootTidepool, completeMemoryReviewViaMcp, HOUR, HUMAN_WEBUI, mcpClient, startFirstMetaReviewViaWebui, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
@@ -16,7 +17,7 @@ function material(tp: Tidepool, title: string) {
   tp.db.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = ?").run(id);
   recordKnowledge(
     tp.db,
-    tp.declarations,
+    fixtureMemoryWrites(tp.declarations),
     { scope: null, path: "build", title, text: `${title}.`, source: { event_id: 1 }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     tp.clock.now(),
@@ -105,7 +106,7 @@ it("同主題の open な提案 question があれば、meta-review が完了し
   expect((await api(t.baseUrl, "POST", "/api/settings/meta-review", { period_days: 1 })).status).toBe(200);
   const candidate = createBehaviorCandidate(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     { scope: null, path: "habits", title: "Split migrations", text: "Split migrations.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     t.clock.now(),

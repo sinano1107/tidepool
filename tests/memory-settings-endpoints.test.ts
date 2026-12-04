@@ -2,6 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { defineMemoryBranch, HUMAN_AUTHOR, previewCase, recordKnowledge } from "../src/memory.js";
 import { logDecision, registerTask } from "../src/tasks.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
 import { api, bootTidepool, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, managementMcpClient, registryOf, type Tidepool } from "./harness.js";
 import { makeRegistryAgentCheck } from "./registry-fixture.js";
@@ -66,7 +67,7 @@ function agentKnowledge(tp: Tidepool, title: string) {
   registerTask(tp.db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, tp.clock.now(), ...HUMAN_WEBUI);
   return recordKnowledge(
     tp.db,
-    tp.declarations,
+    fixtureMemoryWrites(tp.declarations),
     { scope: "tidepool", path: "build/tests", title, text: `${title}.`, source: { event_id: 1 }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     tp.clock.now(),
@@ -75,7 +76,7 @@ function agentKnowledge(tp: Tidepool, title: string) {
 
 /** 人間の approved の Knowledge を1つ(setup)—— 畳み・移動・復元の口が受ける(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
 const approvedKnowledge = (tp: Tidepool, title: string) =>
-  recordKnowledge(tp.db, tp.declarations, { scope: "tidepool", path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", tp.clock.now()).entry_id;
+  recordKnowledge(tp.db, fixtureMemoryWrites(tp.declarations), { scope: "tidepool", path: "build/tests", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", tp.clock.now()).entry_id;
 
 it("GET /api/settings/memory/entries は絞り込みを受け、原文の無い agent 由来のエントリは POST /api/translate の memory_entry で表示言語に訳せる(issue #593)", async () => {
   const translationClient = new FakeTranslationClient();
@@ -580,7 +581,7 @@ it("盤面全体のエントリを置く人間の口(書き込み4種別・1件�
   const decision = logDecision(t.db, task, "split the migration", "deckhand", t.clock.now(), "worker");
   const worker = { activity: "worker_verb" as const, name: "deckhand" };
   const leaf = (scope: string | null, path: string) =>
-    recordKnowledge(t.db, t.declarations, { scope, path, title: "t", text: "x", source: { event_id: decision }, author: worker }, "worker", t.clock.now()).entry_id;
+    recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope, path, title: "t", text: "x", source: { event_id: decision }, author: worker }, "worker", t.clock.now()).entry_id;
   const invalidated = leaf(null, "build/g");
   await api(t.baseUrl, "POST", `/api/settings/memory/entries/${invalidated}/invalidate`, { reason: "capability" });
   const moving = leaf("tidepool", "notes/one");

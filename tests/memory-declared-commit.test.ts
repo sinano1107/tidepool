@@ -20,6 +20,7 @@ import {
 } from "../src/memory.js";
 import { registerTask, type Task } from "../src/tasks.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeShallowWorkspace, makeWorkspace, recordTaskBranchCreated, seedOtherTaskBranch, seedTaskBranch } from "./harness.js";
 import { deletionReaders, openBoard, type RegisteredReef, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -53,7 +54,7 @@ async function reefBoard() {
   commitWork(path, "tide.csv", `tides of ${path}\n`);
   const reef = await registeredReef({ name: "reef", path });
   const write = (title = "Tide chart source") =>
-    recordKnowledge(db, currentDeclarations({ resolveWorkspace: reef.resolve }), humanEntryInput(db, { workspace: "reef", path: "tide", title, text: `${title}.` }), "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(currentDeclarations({ resolveWorkspace: reef.resolve })), humanEntryInput(db, { workspace: "reef", path: "tide", title, text: `${title}.` }), "webui", at).entry_id;
   const injected = (reader: Task) => buildMemoryInjection(db, reader, reef.resolve("reef"), "deckhand").entries.map((e) => e.id);
   return { db, task, reef, write, injected };
 }
@@ -69,7 +70,7 @@ async function recreate(db: Db, reef: RegisteredReef, between = () => {}): Promi
 const workerNote = (db: Db, declaration: Declaration, taskId: string) =>
   recordKnowledge(
     db,
-    registered(declaration),
+    fixtureMemoryWrites(registered(declaration)),
     { scope: declaration.name, path: "tide", title: "Worker tide note", text: "The worker read tides.csv.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     at,
@@ -81,7 +82,7 @@ function board() {
   const task = registerTask(db, { type: "work", title: "fix tide chart", purpose: "chart drifts", completion_criteria: "tests pass" }, at, ...HUMAN_WEBUI);
   /** 人間の直書き(task を持たない書き手)。 */
   const write = (declaration: Declaration, title = "Tide chart source") =>
-    recordKnowledge(db, registered(declaration), humanEntryInput(db, { workspace: "charts", path: "tide", title, text: `${title}: the chart reads tides.csv.` }), "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(registered(declaration)), humanEntryInput(db, { workspace: "charts", path: "tide", title, text: `${title}: the chart reads tides.csv.` }), "webui", at).entry_id;
   const injected = (declaration: Declaration) => buildMemoryInjection(db, task, declaration, "deckhand").entries.map((e) => e.id);
   const reader = { taskId: task.id, scope: "charts", agent: "deckhand" };
   const found = (declaration: Declaration) => searchMemory(db, registered(declaration), reader, { query: "tide" }, at).results.map((r) => r.id);
@@ -225,7 +226,7 @@ it("書き込みの門は repo の無い登録中の workspace の Definition �
 
   expect(() => define("A second definition.")).toThrow("branch tide is already defined in this scope");
   expect(() =>
-    recordKnowledge(db, registered(charts), humanEntryInput(db, { workspace: null, path: "tide/x", title: "Whole-board tide", text: "Tides everywhere." }), "webui", at),
+    recordKnowledge(db, fixtureMemoryWrites(registered(charts)), humanEntryInput(db, { workspace: null, path: "tide/x", title: "Whole-board tide", text: "Tides everywhere." }), "webui", at),
   ).toThrow(OneTreeError);
 });
 
@@ -251,7 +252,7 @@ it("git が答えられない宣言の下でも、書き込みの門は repo の
   const unanswerable = registered({ ...charts, branch: "trunk" });
 
   expect(() =>
-    recordKnowledge(db, unanswerable, humanEntryInput(db, { workspace: null, path: "tide/x", title: "Whole-board tide", text: "Tides everywhere." }), "webui", at),
+    recordKnowledge(db, fixtureMemoryWrites(unanswerable), humanEntryInput(db, { workspace: null, path: "tide/x", title: "Whole-board tide", text: "Tides everywhere." }), "webui", at),
   ).toThrow(OneTreeError);
   expect(() => restoreMemoryEntry(db, unanswerable, { entry_id: dropped, restorer: HUMAN_AUTHOR }, "webui", at)).toThrow(`branch tide is already defined in that scope by entry ${live}`);
 });
