@@ -235,15 +235,16 @@ it("改題されていないタイトルの書き手は issue の author であ�
   expect(expansion.texts[0]).toMatchObject({ part: "title", trusted: true });
 });
 
-// ADR 0451 決定6 / ADR 0454: 承認した版の印は編集の記録(本文は最後の編集者と編集時刻、タイトルは最後の改題)—— 文字では比べない
+// ADR 0451 決定6 の版への承認を、同じ秒の別の文にも通さないために hash を使う(#4200)。
 const EDITED = "2026-12-02T00:00:00Z";
 const awaiting = (expansion: ReturnType<typeof classifyIssueTrust>) =>
   Object.fromEntries(expansion.texts.filter(({ part }) => part !== "comment").map(({ part, awaiting_approval }) => [part, awaiting_approval]));
 
 it("承認した版のままなら、最後の編集者が信頼できない書き手でも承認待ちにならない", () => {
   const v1 = issue([], { stranger: "read" }, { author: "stranger", titleRenamed: { by: "stranger", at: EDITED }, editor: "stranger", lastEditedAt: EDITED });
+  const same = { ...v1, titleRenamed: { by: "stranger", at: EDITED } };
 
-  expect(awaiting(classifyIssueTrust(v1, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: false, body: false });
+  expect(awaiting(classifyIssueTrust(same, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: false, body: false });
 });
 
 it("承認の後に信頼できない書き手が本文を編集したら、本文だけが承認待ちになる", () => {
@@ -251,6 +252,20 @@ it("承認の後に信頼できない書き手が本文を編集したら、本�
   const v2 = { ...v1, body: "書き換えた", editor: "stranger", lastEditedAt: EDITED };
 
   expect(awaiting(classifyIssueTrust(v2, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: false, body: true });
+});
+
+it("同じ書き手が同じ秒に別の本文を書くと、本文だけが承認待ちになる", () => {
+  const v1 = issue([], { stranger: "read" }, { author: "stranger", editor: "stranger", lastEditedAt: EDITED });
+  const v2 = { ...v1, body: "同じ秒に書き換えた" };
+
+  expect(awaiting(classifyIssueTrust(v2, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: false, body: true });
+});
+
+it("同じ書き手が同じ秒に別のタイトルを書くと、タイトルだけが承認待ちになる", () => {
+  const v1 = issue([], { stranger: "read" }, { author: "stranger", titleRenamed: { by: "stranger", at: EDITED } });
+  const v2 = { ...v1, title: "同じ秒に改題した" };
+
+  expect(awaiting(classifyIssueTrust(v2, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: true, body: false });
 });
 
 it("承認の後に信頼できる書き手が編集した版は、印と違っても承認待ちにならない", () => {
@@ -267,11 +282,18 @@ it("印の無い task は未承認として扱い、信頼できない書き手�
   expect(awaiting(classifyIssueTrust(issue([]), facts()))).toEqual({ title: false, body: false });
 });
 
+it("本文の hash を持たない旧い承認の印では、改題前のタイトルも承認されない", () => {
+  const edited = issue([], { stranger: "read" }, { author: "stranger", editor: "owner", lastEditedAt: EDITED });
+  const legacy = { title: null, body: { by: "owner", at: EDITED } };
+
+  expect(awaiting(classifyIssueTrust(edited, facts({ approvedVersion: legacy })))).toEqual({ title: true, body: false });
+});
+
 // #4087 のコメント: lastEditedAt が null の本文は作成者を最後の編集者として扱う
 it("一度も編集されていない本文は作成者が書き手で、印もその作成者を持つ", () => {
   const v1 = issue([], { stranger: "read" }, { author: "stranger" });
 
-  expect(issueVersionOf(v1).body).toEqual({ by: "stranger", at: null });
+  expect(issueVersionOf(v1).body).toMatchObject({ by: "stranger", at: null });
   expect(classifyIssueTrust(v1, facts()).texts[1]).toMatchObject({ part: "body", by: "stranger", trusted: false });
 });
 
@@ -280,16 +302,24 @@ it("改題されていないタイトルの印は改題ありの印と別の値�
   const renamed = { ...v1, title: "別の題", titleRenamed: { by: "stranger", at: EDITED } };
 
   expect(issueVersionOf(v1).title).toBeNull();
-  expect(issueVersionOf(renamed).title).toEqual({ by: "stranger", at: EDITED });
+  expect(issueVersionOf(renamed).title).toMatchObject({ by: "stranger", at: EDITED });
   expect(awaiting(classifyIssueTrust(renamed, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: true, body: false });
 });
 
-// ADR 0454 と同じ穴を作らない: 承認した V1 の文字へ信頼できない書き手が書き戻しても、書き戻しは新しい編集である
+// ADR 0454 決定1 と同じく、編集の記録があるので承認済みの文への書き戻しは新しい版になる。
 it("承認した V1 → 信頼できる人間が V2 へ編集 → 信頼できない書き手が V1 の文字へ書き戻すと、タイトルも本文も承認待ちになる", () => {
-  const v1 = issue([], { stranger: "read" }, { author: "stranger" });
+  const firstEdit = "2026-12-01T00:00:00Z";
+  const v1 = issue([], { stranger: "read" }, { titleRenamed: { by: "stranger", at: firstEdit }, editor: "stranger", lastEditedAt: firstEdit });
   const v2 = { ...v1, title: "人間が直した題", body: "人間が直した本文", titleRenamed: { by: "owner", at: "2026-12-02T00:00:00Z" }, editor: "owner", lastEditedAt: "2026-12-02T00:00:00Z" };
   const reverted = { ...v2, title: v1.title, body: v1.body, titleRenamed: { by: "stranger", at: "2026-12-03T00:00:00Z" }, editor: "stranger", lastEditedAt: "2026-12-03T00:00:00Z" };
 
   expect(awaiting(classifyIssueTrust(v2, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: false, body: false });
   expect(awaiting(classifyIssueTrust(reverted, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: true, body: true });
+});
+
+it("同じ秒に同じ文を書き戻しても、書き手が違えば新しい版になる", () => {
+  const v1 = issue([], { stranger: "read", other: "read" }, { titleRenamed: { by: "stranger", at: EDITED }, editor: "stranger", lastEditedAt: EDITED });
+  const v2 = { ...v1, titleRenamed: { by: "other", at: EDITED }, editor: "other" };
+
+  expect(awaiting(classifyIssueTrust(v2, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: true, body: true });
 });

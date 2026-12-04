@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Db } from "./db.js";
 import { BOARD_APP_LOGIN, type Issue, type IssueReadRef, issueTextWriter, issueTitleWriter } from "./github.js";
 import type { IssueTextVerdict, IssueWriter } from "./issue-text-verdict.js";
@@ -21,17 +22,22 @@ export interface IssueTrustFacts {
   approvedVersion: IssueVersion | null;
 }
 
-/** ADR 0451 決定6: the title and body versions a human approved, told by the edit record —— never by the text, so an untrusted writer
- *  restoring an approved text's exact string is a new version (#4087 —— the hole ADR 0454 closed for instruction files). */
+/** ADR 0451 決定6: approval binds to the title and body versions read. #4200 adds text hashes to distinguish edits in the same second.
+ *  The edit record distinguishes a later restoration of identical text, as with instruction files in ADR 0454 決定1. */
 export interface IssueVersion {
   /** The title's latest rename; null when it was never renamed. */
-  title: { by: string | null; at: string } | null;
-  /** The body's last editor and edit time; an unedited body's writer is its author, with a null time. */
-  body: { by: string | null; at: string | null };
+  title: { by: string | null; at: string; hash?: string } | null;
+  /** The body's last editor and edit time; an unedited body's writer is its author, with a null time. Older records omit both hashes. */
+  body: { by: string | null; at: string | null; hash?: string };
 }
 
+const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
+
 export function issueVersionOf(issue: Issue): IssueVersion {
-  return { title: issue.titleRenamed ?? null, body: { by: issueTextWriter(issue), at: issue.lastEditedAt } };
+  return {
+    title: issue.titleRenamed ? { ...issue.titleRenamed, hash: textHash(issue.title) } : null,
+    body: { by: issueTextWriter(issue), at: issue.lastEditedAt, hash: textHash(issue.body) },
+  };
 }
 
 export interface IssueExpansion {
@@ -64,7 +70,7 @@ const OMITTED_WRITER: Record<UntrustedWriter, string> = {
  *  deferring to the content above, since an issue has no such field. */
 export function classifyIssueTrust(issue: Issue, facts: IssueTrustFacts): IssueExpansion {
   const version = issueVersionOf(issue);
-  const approved = facts.approvedVersion;
+  const approved = facts.approvedVersion?.body.hash === undefined ? null : facts.approvedVersion;
   // ADR 0451 決定6: a trusted writer's version passes; an untrusted one only as the version approved (no marker approves nothing)
   const issuePart = (part: "title" | "body", by: string | null, approved: boolean) => {
     const worker = by === BOARD_APP_LOGIN ? facts.workerVerbIssue : undefined;
@@ -103,8 +109,8 @@ function verdictOf(
   return { ...verdict, heading: writerOfPart(issue, verdict, worker) };
 }
 
-function sameEdit<T extends { by: string | null; at: string | null }>(a: T | null, b: T | null): boolean {
-  return a === null || b === null ? a === b : a.by === b.by && a.at === b.at;
+function sameEdit(a: IssueVersion["body"] | null, b: IssueVersion["body"] | null): boolean {
+  return a === null || b === null ? a === b : a.by === b.by && a.at === b.at && a.hash === b.hash;
 }
 
 /** The board's record decides a comment only while its author is still its writer —— someone else's edit makes it theirs. */

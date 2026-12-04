@@ -2074,8 +2074,10 @@ const ISSUE_VERSION_CANCEL = "cancel";
  *  that session's complete_task, and the pickup after it ends asks. A settled `task` gets none ("settled"): no answer could cancel it,
  *  and a held review would stop its landing (ADR 0451 決定10). The question names the reference and the writers, never the untrusted text
  *  —— its title and purpose reach agents through task history (ADR 0451 決定1); the task detail shows the text, marked. */
-export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expansion: IssueExpansion, now: Date): "stopped" | "settled" {
-  return db.transaction(() => {
+export function raiseIssueVersionQuestion(
+  db: Db, task: Task, issue: Issue, expansion: IssueExpansion, now: Date, onRaised?: () => void,
+): "stopped" | "settled" {
+  const result = db.transaction(() => {
     const status = getTask(db, task.id)?.status;
     if (status === undefined || isSettled(status)) return "settled";
     if (status !== "todo" || openIssueVersionQuestion(db, [task.id])) return "stopped";
@@ -2098,8 +2100,11 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
       now,
       "board",
     );
-    return "stopped";
+    return "raised";
   })();
+  if (result !== "raised") return result;
+  onRaised?.();
+  return "stopped";
 }
 
 /** The open issue version approval question on one of `taskIds`, if any. */

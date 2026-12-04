@@ -40,6 +40,7 @@ import {
 } from "./harness-containment.js";
 import { quarantineChecks } from "./human-verbs.js";
 import { requeueApprovedInstructionStops } from "./instruction-stop.js";
+import { IssueContentCache } from "./issue-view.js";
 import { createLanding } from "./landing.js";
 import { createManagementMcpRouter } from "./management-mcp.js";
 import { createMcpRouter, surfacedGitHubVerbs } from "./mcp.js";
@@ -644,6 +645,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     interviewerName,
     agentAdmin,
   };
+  const issueContent = new IssueContentCache(db);
   const scheduler = startScheduler({
     db,
     clock: options.clock,
@@ -660,6 +662,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     auditorName,
     interviewerName,
     github: options.github,
+    issueReadRecorded: issueContent.invalidate,
     issueViewVisible: (task, issueRepo) => surfacedGitHubVerbs(workerMcpScope, task, issueRepo).includes("gh_issue_view"),
     openaiUsage: options.openaiUsage,
     credentialAbsence: options.credentialAbsence,
@@ -780,6 +783,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     "/api",
     createApiRouter({
       db,
+      issueContent,
       clock: options.clock,
       pollNow,
       queueFailuresJson,
@@ -818,6 +822,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     "/admin-mcp",
     createManagementMcpRouter({
       db,
+      issueReadRecorded: issueContent.invalidate,
       clock: options.clock,
       pollNow,
       queueFailuresJson,

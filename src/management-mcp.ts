@@ -40,6 +40,7 @@ import {
   humanCompletionInputSchema,
   listMemoryEntriesForHuman,
   placeThroughHumanDoor,
+  type RegisterThroughHumanDoorDeps,
   registerThroughHumanDoor,
   retryInterviewThroughHumanDoor,
   type SubmitAnswerDeps,
@@ -165,6 +166,7 @@ export interface ManagementMcpDeps {
   workspace?: WorkspaceConfig;
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
   github?: GitHubClient;
+  issueReadRecorded?: RegisterThroughHumanDoorDeps["issueReadRecorded"];
   githubAuth?: GitHubAuth;
   landing: Landing;
   draftClient?: DraftClient;

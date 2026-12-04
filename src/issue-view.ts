@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { type GitHubClient, type Issue, IssueRepoMismatchError } from "./github.js";
+import { type GitHubClient, type Issue, type IssueReadRef, IssueRepoMismatchError } from "./github.js";
 import type { IssueExpansion, IssueTextVerdict } from "./issue-trust.js";
 import { type BoardTask, expandIssue, taskIssueRef } from "./tasks.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -25,22 +25,39 @@ export type LiveBoardTask = Live<BoardTask>;
 /** The UI-display use-moment of ADR 0016's live 参照, as a process-wide
  *  short-TTL cache: the board's GET endpoints poll every 15s, and every
  *  issue-backed row would otherwise hit GitHub on each poll. The UI is a
- *  convenience view (the canonical reads are spawn and the registration
- *  gate), so content up to a TTL old is fine. The fetch itself still goes
+ *  convenience view, so content up to a TTL old is fine between reads that
+ *  record an issue version. The fetch itself still goes
  *  through taskIssueRef — this class only decides *when* to fetch, never
  *  *what* a task's content source is. */
 const TTL_MS = 30_000;
 
+type IssueIdentity = Pick<IssueReadRef, "issueRepo" | "number">;
+const issueKey = ({ issueRepo, number }: IssueIdentity) => JSON.stringify([issueRepo, number]);
+
+interface WorkspaceIssueRead {
+  cached?: { issue: Issue; fetchedAt: number };
+  pending?: Promise<Issue>;
+}
+
+interface IssueReads {
+  workspaces: Map<string, WorkspaceIssueRead>;
+  invalidated: boolean;
+}
+
 export class IssueContentCache {
-  // keyed by checkout path, declared repo and issue number: the fetch reaches the declared repo (ADR 0378 決定1). The read is kept, not
-  // its expansion —— each task is classified against its own approved version at every present (ADR 0451 決定6)
-  private readonly entries = new Map<string, { issue: Issue; fetchedAt: number }>();
-  // one fetch per key at a time: overlapping polls (/tasks and /queue fire
-  // together, or several tasks reference the same issue) share the in-flight
-  // promise instead of each hitting GitHub
-  private readonly inFlight = new Map<string, Promise<Issue>>();
+  // Each workspace fetches from its declared repo (ADR 0378 決定1). Cache the read; each task's approval is distinct (ADR 0451 決定6).
+  private readonly entries = new Map<string, IssueReads>();
 
   constructor(private readonly db: Db) {}
+
+  /** A recorded approval read makes older display reads in every workspace for this issue obsolete (#4200). */
+  readonly invalidate = (ref: IssueIdentity): void => {
+    const key = issueKey(ref);
+    const reads = this.entries.get(key);
+    if (!reads) return;
+    reads.invalidated = true;
+    this.entries.delete(key);
+  };
 
   async present<T extends BoardTask>(
     task: T,
@@ -55,23 +72,27 @@ export class IssueContentCache {
     // ADR 0430 決定2: compared before the cache —— a task whose record does not match must not be served another task's entry
     const ref = taskIssueRef(this.db, task.id, task.github_issue_number, workspace);
     if (ref instanceof IssueRepoMismatchError) return unreadable(task, ref);
-    const key = JSON.stringify([workspace.path, workspace.repo, task.github_issue_number]);
-    const cached = this.entries.get(key);
+    const key = issueKey(ref);
+    const reads = this.entries.get(key) ?? { workspaces: new Map<string, WorkspaceIssueRead>(), invalidated: false };
+    this.entries.set(key, reads);
+    const workspaceKey = JSON.stringify([workspace.path, workspace.repo]);
+    const entry = reads.workspaces.get(workspaceKey) ?? {};
+    reads.workspaces.set(workspaceKey, entry);
+    const { cached } = entry;
     if (cached && now().getTime() - cached.fetchedAt < TTL_MS) {
       return liveRowOf(task, expandIssue(this.db, cached.issue, ref, task.id), "live", withThread);
     }
+    let fetch: Promise<Issue> | undefined;
     try {
-      let fetch = this.inFlight.get(key);
-      if (!fetch) {
-        fetch = github.getIssue(ref);
-        this.inFlight.set(key, fetch);
-      }
+      fetch = entry.pending ??= github.getIssue(ref);
       const issue = await fetch;
-      this.entries.set(key, { issue, fetchedAt: now().getTime() });
+      if (reads.invalidated) return this.present(task, github, resolveWorkspace, now, withThread);
+      entry.cached = { issue, fetchedAt: now().getTime() };
       return liveRowOf(task, expandIssue(this.db, issue, ref, task.id), "live", withThread);
     } catch (err) {
       // a re-registration in the read's await (ADR 0430 決定2) is not staleness
       if (err instanceof IssueRepoMismatchError) return unreadable(task, err);
+      if (reads.invalidated) return this.present(task, github, resolveWorkspace, now, withThread);
       // a failed refresh keeps the entry's fetchedAt, so every later poll
       // retries GitHub until one succeeds and flips the row back to live
       if (cached) return liveRowOf(task, expandIssue(this.db, cached.issue, ref, task.id), "stale", withThread);
@@ -79,7 +100,13 @@ export class IssueContentCache {
       // (fillContentPlaceholder) — surface that it's all there is
       return { ...task, issue_live_state: "unavailable" };
     } finally {
-      this.inFlight.delete(key);
+      if (entry.pending === fetch) {
+        entry.pending = undefined;
+        if (!entry.cached) {
+          reads.workspaces.delete(workspaceKey);
+          if (reads.workspaces.size === 0 && !reads.invalidated) this.entries.delete(key);
+        }
+      }
     }
   }
 }

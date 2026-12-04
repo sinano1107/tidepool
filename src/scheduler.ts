@@ -381,6 +381,7 @@ export function startScheduler(deps: {
    *  Absent → the gate is skipped and issue-backed tasks spawn with their
    *  "#N" placeholder (a board with no GitHub seam at all). */
   github?: GitHubClient;
+  issueReadRecorded?: (ref: IssueReadRef) => void;
   /** ADR 0451 決定4: whether the worker can explicitly read the issue in this repo. */
   issueViewVisible?: (task: Task, issueRepo: string) => boolean;
   /** ADR 0098 / issue #454: structured OpenAI subscription observation. */
@@ -444,6 +445,7 @@ export function startScheduler(deps: {
     auditorName = DEFAULT_AUDITOR_NAME,
     interviewerName = DEFAULT_INTERVIEWER_NAME,
     github,
+    issueReadRecorded,
     issueViewVisible,
     openaiUsage,
     credentialAbsence,
@@ -976,7 +978,7 @@ export function startScheduler(deps: {
     const readerWorkspace = derivedWorkspace(db, reader) ?? workspace?.name ?? null;
     const expansion = expandIssue(db, issue, ref, owner.id, issueViewVisible?.({ ...reader, workspace: readerWorkspace }, ref.issueRepo));
     if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
-    const stop = raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now());
+    const stop = raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now(), () => issueReadRecorded?.(ref));
     return stop === "settled" && settled ? settled() : { skip: "head" };
   }
 

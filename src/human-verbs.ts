@@ -38,7 +38,7 @@ import {
   registryAgentOf,
 } from "./execution-setting.js";
 import { assertGhVersion, GhVersionError, ghRefusalText } from "./gh-cli-version.js";
-import { type GitHubClient, IssueGoneError, UnreadCommentIdError } from "./github.js";
+import { type GitHubClient, IssueGoneError, type IssueReadRef, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import {
   type CodexWorkspaceCheck,
@@ -223,6 +223,7 @@ export interface RegisterThroughHumanDoorDeps {
   resolvesToBuiltIn?: (name: string) => boolean;
   draftClient?: DraftClient;
   github?: GitHubClient;
+  issueReadRecorded?: (ref: IssueReadRef) => void;
   workspace?: WorkspaceConfig;
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
   /** 分解の警告が親の作業台を読む基点(spec #3273 group C)。 */
@@ -599,7 +600,7 @@ export async function registerThroughHumanDoor(
     }
     assertAssigneeCanTake(deps, input.assignee, input.type);
     assertReviewersKnown(deps.agentRegistered, input.review_by);
-    let issueRepo: string | undefined;
+    let issueRef: IssueReadRef | undefined;
     let issueApproval: { version: IssueVersion; title: string } | undefined;
     let notice: string | undefined;
     if (input.github_issue_number !== undefined && input.workspace) {
@@ -608,13 +609,14 @@ export async function registerThroughHumanDoor(
       if (deps.github && resolve) {
         const workspace = resolve(input.workspace);
         // ADR 0430 決定1: the record is the repo this read goes to, taken here —— never re-resolved after the awaits below
-        issueRepo = issueRepoOf(workspace);
+        const issueRepo = issueRepoOf(workspace);
         if (issueRepo === undefined) {
           return { ok: false, failure: { kind: "issue_unavailable", error: `workspace ${input.workspace} declares no repo to read issue #${input.github_issue_number} from` } };
         }
+        issueRef = { workspace, number: input.github_issue_number, issueRepo };
         let issue;
         try {
-          issue = await deps.github.getIssue({ workspace, number: input.github_issue_number, issueRepo });
+          issue = await deps.github.getIssue(issueRef);
         } catch (err) {
           if (err instanceof IssueGoneError) throw new DomainError(err.message);
           return {
@@ -626,7 +628,7 @@ export async function registerThroughHumanDoor(
           };
         }
         // ADR 0451 決定6: the registration approves the version this one read fetched —— the version the gate inspects
-        const expansion = expandIssue(deps.db, issue, { issueRepo, number: input.github_issue_number });
+        const expansion = expandIssue(deps.db, issue, issueRef);
         issueApproval = { version: issueVersionOf(issue), title: issue.title };
         notice = untrustedWritersNotice(expansion);
         if (deps.draftClient) {
@@ -662,7 +664,8 @@ export async function registerThroughHumanDoor(
         }
       }
     }
-    const task = registerAsHuman(deps, { ...input, issue_repo: issueRepo, issue_approval: issueApproval }, now(), origin);
+    const task = registerAsHuman(deps, { ...input, issue_repo: issueRef?.issueRepo, issue_approval: issueApproval }, now(), origin);
+    if (issueRef) deps.issueReadRecorded?.(issueRef);
     deps.pollNow();
     const parent = issueBacked && task.parent_id ? getTask(deps.db, task.parent_id) : undefined;
     const warning = parent && notTakenInWarningOf(deps, parent);
