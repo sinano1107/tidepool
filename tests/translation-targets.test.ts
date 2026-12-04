@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { listTranslationUsage } from "../src/board-call-usage.js";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
@@ -21,7 +22,7 @@ import {
 import { getCachedTranslation, hashSource } from "../src/translation-cache.js";
 import { declared } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { completedWork, decomposeTaskViaWorker, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT } from "./harness.js";
+import { completedWork, decomposeTaskViaWorker, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let db: Db | undefined;
@@ -174,6 +175,17 @@ it("人間が書いた木の文脈は翻訳の対象にならず、何も撃た�
 
   await expect(translateTreeContext(db, client, completed.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);
   expect(client.calls).toEqual([]);
+});
+
+// 承認された指示の止まりは盤面の名義で worker の記録を閉じる(src/human-verbs.ts)—— 人間の承認は記録の書き手を人間にしない
+it("盤面の名義で閉じた worker の木の文脈は翻訳する", async () => {
+  const db = await freshDb();
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "tako" }, NOW, ...HUMAN_WEBUI);
+  const completed = completeTask(db, task, WORK_COMPLETION, BOARD_ACTOR_ID, NOW, "board");
+  const client = new FakeTranslationClient();
+
+  await expect(translateTreeContext(db, client, completed.id, "Japanese", () => NOW)).resolves.toMatchObject({ status: "translated" });
+  expect(client.calls).toEqual([{ fragments: ["checked against the completion criteria"], language: "Japanese" }]);
 });
 
 it("木の文脈を持たないタスクは TranslationTargetError を投げる", async () => {
