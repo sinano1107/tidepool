@@ -130,7 +130,7 @@ async function api(pathOrKey: string, bodyOrOpts?: unknown, method = 'POST'): Pr
 }
 
 // ADR 0063 決定1: the caller-side pacer. All 3 toggle sites (question card,
-// log skim, handoff) and the memory entries card route through this one
+// log skim, tree context) and the memory entries card route through this one
 // `translateTarget` definition, so
 // wrapping it here — not in the kit's `runTranslate` — is what makes "every
 // switch passes through the same gate" true without touching the kit. The
@@ -170,7 +170,7 @@ function paceTranslation(run: () => Promise<TpTranslation>, signal?: AbortSignal
 
 // display-time translation (issue #47 / ADR 0015): the one seam behind every
 // kit face's own `onTranslate` prop — { type: 'log_entries', event_ids } |
-// { type: 'question' | 'handoff', task_id }. The server resolves
+// { type: 'question' | 'tree_context', task_id }. The server resolves
 // cached/throttled/translated; this call never throws on a throttled
 // response (that's a 200), only on a genuine request/outage failure, which
 // each toggle's own catch renders inline. `signal` (ADR 0063 決定4) is
@@ -337,8 +337,9 @@ function mapData(
     ...toLogEntryShape(e, openSessionId),
     id: e.id, time: fmtTime(e.created_at), agentIcon: icons[e.actor_id],
     unread: e.unread,
-    handoffPresent: e.payload.kind === 'task_completed' && !!e.payload.handoff_present,
-    translatable: e.payload.kind !== 'task_completed' || e.payload.result !== null,
+    treeContextPresent: e.payload.kind === 'task_completed' && e.payload.tree_context_present,
+    // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
+    translatable: e.payload.kind !== 'task_completed' || (!TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null),
     workspace: e.workspace ?? null,
   }));
   // the queue is the todo order the slot walks, straight from /api/queue (ADR
@@ -1011,15 +1012,12 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
     setDrafting(true);
     try {
       const d = await api('POST /api/tasks/:id/complete/draft', { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
-      // The draft still returns the handoff form. Only fields with an equivalent are refreshed.
-      const drafted = {
-        completion_report: d.outcome ?? '',
-        dead_ends: d.dead_ends ?? '',
-        implicit_decisions: d.decision_refs ?? '',
-        known_issues: [d.known_issues, d.deliverables && `Deliverable locations: ${d.deliverables}`].filter(Boolean).join('\n\n'),
-      };
+      // 下書きが埋めた欄だけを写す —— 人間が打った欄を空の下書きで消さない
+      const drafted = Object.fromEntries(HUMAN_COMPLETION_FIELDS
+        .map(({ name }) => [name, name === 'completion_report' ? d.completion_report : d.tree_context?.[name]])
+        .filter(([, value]) => value));
       setFields((current) => ({ ...current, ...drafted }));
-      setMissing(Object.entries(drafted).filter(([, value]) => !value).map(([name]) => name));
+      setMissing(d.missing);
     } catch (err) {
       say('info', 'no draft — fill it in yourself', String((err as Error).message || err));
     }
@@ -1074,15 +1072,15 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }: {
         </Button>
       </Card>
       <Card style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* 警告は DS の hint(muted)でも error(coral)でもない — 埋まらなかった欄は
-            強制されないので危険色は誇張になる。kit のモックと同じ sun-4 で言う */}
-        {HUMAN_COMPLETION_FIELDS.map(({ name: field, title, required }) => (
+        {/* 警告は DS の hint(muted)でも error(coral)でもない — 送る前に埋めれば済むので
+            危険色は誇張になる。kit のモックと同じ sun-4 で言う */}
+        {HUMAN_COMPLETION_FIELDS.map(({ name: field, title }) => (
           <div key={field}>
             <Input label={title} multiline rows={2} value={fields[field] ?? ''}
               onChange={(e) => setFields((f) => ({ ...f, [field]: e.target.value }))} />
             {missing.includes(field) && !fields[field] && (
               <span style={{ display: 'block', marginTop: 5, fontSize: 'var(--text-xs)', color: 'var(--sun-4)' }}>
-                ⚠ the draft found nothing for this{requiresRecords && required ? '' : ' — optional'}
+                ⚠ the draft found nothing for this, and completing needs it
               </span>
             )}
           </div>
@@ -1507,12 +1505,12 @@ function App() {
     }
   };
 
-  // a completion entry unfolds its handoff doc in place — the log's link back
-  // to the deliverable (issue #5). a failed fetch surfaces in the expansion
-  // via the kit's catch, not as a silent no-op.
-  const loadHandoff = async (entry: TpLogEntry) => {
+  // a completion entry unfolds its tree context in place, under its stored
+  // titles (ADR 0453 決定4) — the log's link back to the deliverable (issue #5).
+  // a failed fetch surfaces in the expansion via the kit's catch, not as a silent no-op.
+  const loadTreeContext = async (entry: TpLogEntry) => {
     const task = await api('GET /api/tasks/:id', { params: { id: entry.taskId } });
-    return task.handoff_doc ?? '(no handoff doc)';
+    return TidepoolRules.renderTreeContext(task.tree_context) ?? '(no tree context)';
   };
 
   const register = async (fields: RegisterScreenFields) => {
@@ -1645,7 +1643,7 @@ function App() {
       <main className="tp-scroll" style={{ flex: 1, minHeight: 0, overflowY: tab === 'board' ? 'hidden' : 'auto', paddingBottom: tab === 'board' ? 56 : 76, boxSizing: 'border-box' }}>
         <div key={tab} className={tabDir === 'right' ? 'tp-tab-right' : 'tp-tab-left'} style={tab === 'board' ? { height: '100%' } : { minHeight: '100%' }}>
         {tab === 'triage' && (data.questions.length || unreadCount || data.scratchpad.length || data.triageActive
-          ? <TriageScreen data={data} onCommit={commitTriage} loadHandoff={loadHandoff}
+          ? <TriageScreen data={data} onCommit={commitTriage} loadTreeContext={loadTreeContext}
               onAnswer={answerNow} onObject={objectNow} onScratchAdd={scratchAdd} onDisplayed={reportDisplayed} loadPreview={loadPreview} loadLanding={loadLanding}
               onTranslate={onTranslateProp}
               onOpenMemoryEntry={(id: number) => { setMemoryFocus(id); setTab('settings'); }}

@@ -7,6 +7,7 @@
  *  キーにする。 */
 import type { Cause } from "./cause.js";
 import type { AdvisorCeiling } from "./claude-model-alias.js";
+import type { CompletionInput, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 
@@ -290,8 +291,8 @@ export interface WireContract {
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
     discards: Discard[];
     room_rca_choice?: RoomRcaChoice | null;
-    /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が handoff の
-     *  6欄と text C4 をタスクブランチを持つ人間担当の work にだけ出す。 */
+    /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が必須の記録と
+     *  text C4 をタスクブランチを持つ人間担当の work にだけ出す。 */
     has_task_branch: boolean;
     started: boolean;
     /** タスクブランチを持つ task だけ: 人間担当の work 自身の作業台の在り処(disk に無ければ null)。 */
@@ -301,7 +302,10 @@ export interface WireContract {
     completion_criteria: string;
     review_flag: number;
     review_by: string[] | null;
-    handoff_doc: string | null;
+    /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
+    completion_report: string | null;
+    tree_context: TreeContextField[] | null;
+    pr_body: string | null;
     /** Interview の root だけ: 面接室のホスト上の在り処(まだ開いていなければ null)と最新の出題の head(出題前は null)(ADR 0273 決定1・3)。 */
     interview_room?: string | null;
     posed_head?: string | null;
@@ -327,7 +331,7 @@ export interface WireContract {
       actor_id: string;
       /** 値集合の正本は src/events.ts の HUMAN_FACING_KINDS(移送は issue #352)。 */
       payload:
-        | { kind: "task_completed"; result: string | null; handoff_present: boolean }
+        | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean }
         | { kind: "decision_logged" | "premise_breached"; line: string }
         /** AI の記憶の書き込み(src/events.ts の memory_written): 作った・無効化したエントリの id。 */
         | { kind: "memory_written"; line: string; created: number[]; invalidated: number[] };
@@ -402,10 +406,8 @@ export interface WireContract {
     risk_flag?: boolean;
     review_flag?: boolean;
   };
-  /** 欄名の正本は src/tasks.ts の HANDOFF_FIELDS。 */
-  "POST /api/tasks/:id/complete/draft": Partial<
-    Record<"outcome" | "deliverables" | "decision_refs" | "dead_ends" | "resume_context" | "known_issues", string>
-  > & { missing: string[] };
+  /** 欄名の正本は src/completion-records.ts の TREE_CONTEXT_FIELDS。`missing` は完了が拒む欠けた名前。 */
+  "POST /api/tasks/:id/complete/draft": CompletionInput & { missing: string[] };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };

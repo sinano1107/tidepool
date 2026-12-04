@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke test: registers a real work task (registration itself
 # triggers pickup — see references/troubleshooting.md), waits for the default agent (tako) to run it via the real
-# `claude` CLI, and prints the handoff doc. Costs one real agent session.
+# `claude` CLI, and prints the completion report and the tree context. Costs one real agent session.
 #
 # The task can't be deleted afterward (events table is append-only by DB
 # trigger, on purpose). This script prefixes the title with
@@ -81,4 +81,4 @@ if [ "$status" = "todo" ] || [ "$status" = "in_progress" ]; then
 fi
 
 board_curl "$BOARD/api/tasks/$TASK_ID" \
-  | python3 -c 'import json,sys; d=json.load(sys.stdin); print("status:", d["status"]); print(); print(d["handoff_doc"] or "(no handoff doc)")'
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print("status:", d["status"]); print(); print(d["completion_report"] or "(no completion report)"); print(); print("\n\n".join("## " + f["title"] + "\n\n" + f["text"] for f in d["tree_context"] or []) or "(no tree context)")'

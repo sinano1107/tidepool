@@ -140,6 +140,8 @@ export interface Task {
   handoff_doc: string | null;
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
+  /** ADR 0453 決定6: 着地する根が書いた PR 本文。書いていなければ null。 */
+  pr_body: string | null;
   /** The PR opened for this task's completed work (issue #11), or null if
    *  none opened yet (no workspace/github configured, or the task carries no
    *  handoff-worthy change). Set once by recordPrOpened, never by the MCP
@@ -1616,6 +1618,7 @@ export function registerTask(
     handoff_doc: null,
     completion_report: null,
     tree_context: null,
+    pr_body: null,
     pr_number: null,
     question_items: input.question ?? null,
     question_answer: null,
@@ -1717,50 +1720,20 @@ export function registerTask(
 }
 
 
-export const HANDOFF_FIELDS = [
-  "outcome",
-  "deliverables",
-  "decision_refs",
-  "dead_ends",
-  "resume_context",
-  "known_issues",
-] as const;
-type HandoffField = (typeof HANDOFF_FIELDS)[number];
-export type HandoffDoc = Record<HandoffField, string>;
-
-const HANDOFF_HEADINGS: Record<HandoffField, string> = {
+const HANDOFF_HEADINGS = {
   outcome: "Outcome vs completion criteria",
-  deliverables: "Deliverable locations",
-  decision_refs: "Key decision-log references",
   dead_ends: "Dead ends tried",
-  resume_context: "Context needed to resume",
   known_issues: "Known issues not worth a task",
-};
+} as const;
 
-/** ADR 0453 決定4: 互換の見出しと本文を、保存した記録から描画と翻訳に同じ形で渡す。 */
-export function completionHandoffSections({ completion_report, tree_context }: CompletionRecords): Array<{ heading: string; body: string }> {
-  const sections = completion_report ? [{ heading: HANDOFF_HEADINGS.outcome, body: completion_report }] : [];
+/** 旧い handoff_doc の書き手だけが使う(#4148 で消える)。読み手は保存した記録を読む(ADR 0453 決定4)。 */
+function completionHandoffSections({ completion_report, tree_context }: CompletionRecords): Array<{ heading: string; body: string }> {
+  const sections: Array<{ heading: string; body: string }> = completion_report ? [{ heading: HANDOFF_HEADINGS.outcome, body: completion_report }] : [];
   for (const { name, title, text } of tree_context ?? []) {
     const heading = name === "dead_ends" || name === "known_issues" ? HANDOFF_HEADINGS[name] : title;
     sections.push({ heading, body: text });
   }
   return sections;
-}
-
-const HANDOFF_HEADING_SET: ReadonlySet<string> = new Set(Object.values(HANDOFF_HEADINGS));
-
-/** Legacy translation separates board-written headings from task text (ADR 0015). */
-export function splitHandoffMarkdown(doc: string): Array<{ heading: string; body: string }> {
-  const sections: Array<{ heading: string; body: string[] }> = [];
-  for (const line of doc.split("\n")) {
-    const heading = /^## (.+)$/.exec(line);
-    if (heading && HANDOFF_HEADING_SET.has(heading[1]!)) {
-      sections.push({ heading: heading[1]!, body: [] });
-    } else if (sections.length > 0) {
-      sections[sections.length - 1]!.body.push(line);
-    }
-  }
-  return sections.map((s) => ({ heading: s.heading, body: s.body.join("\n").trim() }));
 }
 
 /** Hand the queue head to a worker: in_progress + event, atomically. The
@@ -1842,10 +1815,18 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
   }
   if (isRca(db, task.id)) throw new DomainError("an RCA does not complete with complete_task: complete it with complete_rca");
   assertCompletionState(db, task);
+  if (task.assignee !== HUMAN_ACTOR_ID && task.type !== "work" && input.tree_context !== undefined) {
+    throw new DomainError("only a work task takes tree_context in complete_task");
+  }
+  const { records, missing } = checkCompletionRecords(db, task, input);
+  if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
+  return records;
+}
+
+/** ADR 0453 決定2: 書く記録と、完了が拒む欠けた名前。完了の扉と、何も保存しない起草の補助が同じこれを読む。 */
+export function checkCompletionRecords(db: Db, task: Task, input: CompletionInput = {}): { records: CompletionRecords; missing: string[] } {
   const human = task.assignee === HUMAN_ACTOR_ID;
-  const work = task.type === "work";
-  if (!human && !work && input.tree_context !== undefined) throw new DomainError("only a work task takes tree_context in complete_task");
-  const requiresTreeContext = work && (!human || hasTaskBranch(db, task.id));
+  const requiresTreeContext = task.type === "work" && (!human || hasTaskBranch(db, task.id));
   const { completion_report } = completionReportRecords(input.completion_report);
   const missing: string[] = [];
   const fields: TreeContextField[] = [];
@@ -1855,8 +1836,7 @@ export function assertCompletable(db: Db, task: Task, input: CompletionInput = {
     if (!whyBlank(text)) fields.push({ name, title, text: normalizeText(text) });
     else if (requiresTreeContext && required) missing.push(name);
   }
-  if (missing.length > 0) throw new DomainError(`completion requires: ${missing.join(", ")}`);
-  return { completion_report, tree_context: fields.length > 0 ? fields : null };
+  return { records: { completion_report, tree_context: fields.length > 0 ? fields : null }, missing };
 }
 
 function assertCompletionState(db: Db, task: Task): void {
@@ -4807,7 +4787,7 @@ export function hasUnfinishedChildren(db: Db, taskId: string): boolean {
  *  children, `held` from an ancestor's unanswered question. Presentation
  *  only — the stored status stays one of the four persisted values. `blocked`
  *  takes precedence when both apply: it names the more local reason. */
-export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof CompletionRecords | typeof storedRow> & {
+export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof CompletionRecords | "pr_body" | "handoff_doc" | typeof storedRow> & {
   /** 提案の段はいまの名前(issue #1436)。 */
   question_proposal: QuestionProposal<Tier> | null;
   /** Every integration review generated at completion is done (ADR 0111). */
@@ -4902,7 +4882,15 @@ export function presentTask(
     "tasks.id = @id",
   );
   // ADR 0374 決定2 / spec #3273: 完了の dialog はタスクブランチの有無と着手済みで出し分ける
-  return { ...toBoardTask(db, row!), has_task_branch: hasTaskBranch(db, task.id), started: hasStartedWork(db, task.id) };
+  return {
+    ...toBoardTask(db, row!),
+    // ADR 0453 決定1: 単体の読みだけが3つの記録を運ぶ —— 一覧の行には載せない
+    completion_report: row!.completion_report,
+    tree_context: parseJson<TreeContextField[]>(row!.tree_context),
+    pr_body: row!.pr_body,
+    has_task_branch: hasTaskBranch(db, task.id),
+    started: hasStartedWork(db, task.id),
+  };
 }
 
 /** Registration records the generated review set so independent audits and RCA
@@ -4996,7 +4984,7 @@ function boardRows(
 /** 提案の段は id で持つので、外へ見せる前にいまの名前へ引く(issue #1436)。 */
 function toBoardTask(db: Db, {
   tier_id: _tierId, review_tier_id: _reviewTierId, interview_waiting,
-  completion_report: _completionReport, tree_context: _treeContext, ...row
+  completion_report: _completionReport, tree_context: _treeContext, pr_body: _prBody, handoff_doc: _handoffDoc, ...row
 }: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);
   return {

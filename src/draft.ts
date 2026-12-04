@@ -1,8 +1,9 @@
 import { type BoardCallAnswer, recordedAnswer } from "./board-call-usage.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
+import type { CompletionInput } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { DeliveredIssue } from "./issue-trust.js";
-import type { HandoffDoc } from "./tasks.js";
+import { checkCompletionRecords, type Task } from "./tasks.js";
 
 /** Structured fields an LLM drafts from a free-text brain dump (issue #12).
  *  Every field here is a RegisterTaskInput field of the same name — the
@@ -33,13 +34,6 @@ export interface ChildDraftContext {
   decomposeReason?: string;
 }
 
-/** A partial subset of HandoffDoc's 6 fields, drafted by an LLM from a
- *  free-text/voice dump (issue #13). Never enforced — a human task's
- *  completion doc stays fully optional (completeTask's own exemption); this
- *  only saves typing, with missing fields surfaced as a warning by the
- *  caller (HANDOFF_FIELDS minus this object's keys), not by the client. */
-export type HandoffDraft = Partial<HandoffDoc>;
-
 /** The registration gate's verdict (issue #49 設計点4): can title / purpose /
  *  completion_criteria be derived from this issue? A failing verdict always
  *  carries what's missing plus a drafted issue comment that would fill the
@@ -61,7 +55,9 @@ export interface DraftClient {
    *  caller at each use — steers only the connective prose the model adds,
    *  never the fragments carried over from the dump. */
   draftTask(dump: string, language: string, context?: ChildDraftContext): Promise<BoardCallAnswer<TaskDraft>>;
-  draftHandoff(dump: string, language: string): Promise<BoardCallAnswer<HandoffDraft>>;
+  /** The completion records a human's dump covers: the completion report and the default tree-context fields, every one optional
+   *  — a field the dump does not cover is omitted, never invented. */
+  draftCompletion(dump: string, language: string): Promise<BoardCallAnswer<CompletionInput>>;
   inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>>;
 }
 
@@ -83,17 +79,20 @@ export async function draftTask(
   }
 }
 
-/** The handoff draft Board call for a human task (issue #13): one `handoff_draft` row, failures handled as draftTask's. */
-export async function draftHandoff(
+/** The completion draft Board call for a human task (issue #13 / ADR 0453 決定2): one `completion_draft` row, failures handled as
+ *  draftTask's. Nothing is saved; `missing` names what completion would refuse, from the check completion itself runs. */
+export async function draftCompletion(
   db: Db,
   client: DraftClient,
-  { dump, language, taskId }: { dump: string; language: string; taskId: string },
+  { dump, language, task }: { dump: string; language: string; task: Task },
   now: () => Date,
-): Promise<HandoffDraft> {
+): Promise<CompletionInput & { missing: string[] }> {
+  let draft: CompletionInput;
   try {
-    return await recordedAnswer(db, "handoff_draft", now, client.draftHandoff(dump, language));
+    draft = await recordedAnswer(db, "completion_draft", now, client.draftCompletion(dump, language));
   } catch (err) {
-    quarantineBoardCallRefusal(db, err, "handoff_draft", taskId, now());
+    quarantineBoardCallRefusal(db, err, "completion_draft", task.id, now());
     throw err;
   }
+  return { ...draft, missing: checkCompletionRecords(db, task, draft).missing };
 }

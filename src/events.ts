@@ -215,7 +215,7 @@ export type EventPayload =
   | { kind: "task_work_started" }
   | { kind: "task_moved"; after: string | null }
   // ADR 0453 決定1: 完了報告は判断ログが直接読み、木の文脈は task を読むときだけ取る。
-  // result と handoff_present は人間の面の旧い読み手(#4147)だけが使う。
+  // result と handoff_present は読み手が無い(#4148 で消える)。
   | { kind: "task_completed"; handoff_present: boolean; result: string | null; completion_report: string | null; tree_context_present: boolean }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)

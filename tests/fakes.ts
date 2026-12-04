@@ -19,10 +19,10 @@ import { type ClaudeWorkerOptions, type ExecFn, execThrough } from "../src/claud
 import type { Clock } from "../src/clock.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { CODEX_CLI_VERSION, CODEX_FEATURE_SNAPSHOT, CODEX_PROMPT_MARKER, createCodexCapabilityCheck } from "../src/codex-worker.js";
+import type { CompletionInput } from "../src/completion-records.js";
 import type {
   ChildDraftContext,
   DraftClient,
-  HandoffDraft,
   IssueInspection,
   TaskDraft,
 } from "../src/draft.js";
@@ -1106,17 +1106,17 @@ export class FakeDraftClient implements DraftClient {
   readonly dumps: string[] = [];
   readonly languages: string[] = [];
   readonly contexts: (ChildDraftContext | undefined)[] = [];
-  readonly handoffDumps: string[] = [];
-  readonly handoffLanguages: string[] = [];
+  readonly completionDumps: string[] = [];
+  readonly completionLanguages: string[] = [];
   readonly inspected: DeliveredIssue[] = [];
   private response: TaskDraft = {
     title: "drafted title",
     purpose: "drafted purpose",
     completion_criteria: "drafted completion criteria",
   };
-  private handoffResponse: HandoffDraft = {};
+  private completionResponse: CompletionInput = {};
   private failure: Error | null = null;
-  private handoffFailure: Error | null = null;
+  private completionFailure: Error | null = null;
   // default pass, so tests unrelated to the gate never need to script it
   private inspection: IssueInspection = { ok: true };
   private inspectionByTitle = new Map<string, IssueInspection>();
@@ -1133,11 +1133,11 @@ export class FakeDraftClient implements DraftClient {
     return { output: this.response, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
   }
 
-  async draftHandoff(dump: string, language: string): Promise<BoardCallAnswer<HandoffDraft>> {
-    this.handoffDumps.push(dump);
-    this.handoffLanguages.push(language);
-    if (this.handoffFailure) throw this.handoffFailure;
-    return { output: this.handoffResponse, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
+  async draftCompletion(dump: string, language: string): Promise<BoardCallAnswer<CompletionInput>> {
+    this.completionDumps.push(dump);
+    this.completionLanguages.push(language);
+    if (this.completionFailure) throw this.completionFailure;
+    return { output: this.completionResponse, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, setting: this.setting };
   }
 
   async inspectIssue(issue: DeliveredIssue): Promise<BoardCallAnswer<IssueInspection>> {
@@ -1150,8 +1150,8 @@ export class FakeDraftClient implements DraftClient {
     this.response = draft;
   }
 
-  scriptHandoffDraft(draft: HandoffDraft): void {
-    this.handoffResponse = draft;
+  scriptCompletionDraft(draft: CompletionInput): void {
+    this.completionResponse = draft;
   }
 
   /** Scripts the registration gate's verdict (issue #49 設計点4). */
@@ -1177,8 +1177,8 @@ export class FakeDraftClient implements DraftClient {
     this.failure = err;
   }
 
-  scriptHandoffFailure(err: Error): void {
-    this.handoffFailure = err;
+  scriptCompletionFailure(err: Error): void {
+    this.completionFailure = err;
   }
 }
 

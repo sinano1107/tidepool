@@ -28,6 +28,7 @@ var TidepoolRules = (() => {
     isSettled: () => isSettled,
     normalizeText: () => normalizeText,
     raisesCompletionReview: () => raisesCompletionReview,
+    renderTreeContext: () => renderTreeContext,
     reviewDesignationCarriesMeaning: () => reviewDesignationCarriesMeaning,
     reviewFlagCarriesMeaning: () => reviewFlagCarriesMeaning,
     whyAssigneeCannotTake: () => whyAssigneeCannotTake,
@@ -42,7 +43,8 @@ var TidepoolRules = (() => {
     whyInvalidSkillAllowlist: () => whyInvalidSkillAllowlist,
     whyNotPositiveInteger: () => whyNotPositiveInteger,
     whyReviewDesignationIsInert: () => whyReviewDesignationIsInert,
-    whyReviewFlagIsInert: () => whyReviewFlagIsInert
+    whyReviewFlagIsInert: () => whyReviewFlagIsInert,
+    writtenByHuman: () => writtenByHuman
   });
 
   // src/clock-time.ts
@@ -64,6 +66,11 @@ var TidepoolRules = (() => {
     { name: "known_issues", title: "Known issues", guide: "Issues that require no action but could mislead later work. Include the locations of deliverables outside the diff.", required: false },
     { name: "non_goals", title: "Non-goals", guide: "What you intentionally left out.", required: false }
   ];
+  function renderTreeContext(fields) {
+    return fields?.map(({ title, text }) => `## ${title}
+
+${text}`).join("\n\n") || null;
+  }
 
   // src/claude-model-alias.ts
   var FAMILIES = [
@@ -172,6 +179,7 @@ var TidepoolRules = (() => {
     const languages = new Set(copied.filter((c) => c?.text === text && c.title === title).map((c) => c.language));
     return languages.size === 1 ? [...languages][0] : current;
   }
+  var writtenByHuman = (actorId) => actorId === HUMAN_ACTOR_ID;
   function whyNotReviewableWork(t) {
     if (t.type !== "work") return "completion review fires for work tasks only";
     if (t.examinee) return "an Interview examinee's answer is evaluated only by its Interview's scoring";
@@ -854,9 +862,9 @@ const objectionBadge = (comments) => comments?.length > 1 ? comments.map((c) => 
 const toLogEntryShape = (e, openSessionId) => ({
   taskId: e.task_id,
   agent: e.actor_id,
-  human: e.actor_id === "human",
+  human: TidepoolRules.writtenByHuman(e.actor_id),
   kind: e.payload.kind === "task_completed" ? "completion" : "decision",
-  text: e.payload.kind === "task_completed" ? e.payload.result ?? "(no outcome recorded)" : e.payload.line,
+  text: e.payload.kind === "task_completed" ? e.payload.completion_report ?? "(no outcome recorded)" : e.payload.line,
   cause: e.cause ?? void 0,
   causeEntries: e.wrong_memory_entries ?? void 0,
   causeEvidence: e.evidence ?? void 0,
@@ -874,7 +882,7 @@ function commitPendingObjectionKeys(log, localObjections) {
     ...log.filter((l) => l.pendingObjections?.length).map((l) => String(l.id))
   ]);
 }
-function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenSettings }) {
+function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenSettings }) {
   const { Button, Input, LogEntry, Switch } = window.TidepoolDesignSystem_8a0ead;
   const generalQuestions = data.questions.filter((q) => !q.landing);
   const landingQuestions = data.questions.filter((q) => q.landing);
@@ -1020,34 +1028,34 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
     pendingScrollFix.current = container ? { scrollTop: container.scrollTop, scrollHeight: container.scrollHeight } : null;
     setRevealedRead((prev) => ({ ...prev, [groupKey]: (prev[groupKey] || 0) + LOG_READ_BATCH }));
   };
-  const [handoffOpen, setHandoffOpen] = React.useState({});
-  const handoffCache = React.useRef({});
-  const [handoffTranslateOn, setHandoffTranslateOn] = React.useState({});
-  const [handoffTranslations, setHandoffTranslations] = React.useState({});
-  const handoffTranslateRequested = React.useRef(/* @__PURE__ */ new Set());
+  const [treeContextOpen, setTreeContextOpen] = React.useState({});
+  const treeContextCache = React.useRef({});
+  const [treeContextTranslateOn, setTreeContextTranslateOn] = React.useState({});
+  const [treeContextTranslations, setTreeContextTranslations] = React.useState({});
+  const treeContextTranslateRequested = React.useRef(/* @__PURE__ */ new Set());
   const toggleObjecting = (k) => {
     setObjecting(objecting === k ? null : k);
     setDraft("");
   };
-  const toggleHandoff = async (k, entry) => {
-    if (handoffOpen[k]) {
-      setHandoffOpen((prev) => ({ ...prev, [k]: false }));
+  const toggleTreeContext = async (k, entry) => {
+    if (treeContextOpen[k]) {
+      setTreeContextOpen((prev) => ({ ...prev, [k]: false }));
       return;
     }
-    if (handoffCache.current[k] == null) {
+    if (treeContextCache.current[k] == null) {
       try {
-        handoffCache.current[k] = await loadHandoff(entry);
+        treeContextCache.current[k] = await loadTreeContext(entry);
       } catch {
-        handoffCache.current[k] = "(handoff doc failed to load)";
+        treeContextCache.current[k] = "(tree context failed to load)";
       }
     }
-    setHandoffOpen((prev) => ({ ...prev, [k]: true }));
+    setTreeContextOpen((prev) => ({ ...prev, [k]: true }));
   };
-  const setHandoffTranslate = (k, entry, next) => {
-    setHandoffTranslateOn((prev) => ({ ...prev, [k]: next }));
-    if (!next || !onTranslate || handoffTranslateRequested.current.has(k)) return;
-    handoffTranslateRequested.current.add(k);
-    runTranslate(onTranslate, { type: "handoff", task_id: entry.taskId }, (result) => setHandoffTranslations((prev) => ({ ...prev, [k]: result })));
+  const setTreeContextTranslate = (k, entry, next) => {
+    setTreeContextTranslateOn((prev) => ({ ...prev, [k]: next }));
+    if (!next || !onTranslate || treeContextTranslateRequested.current.has(k)) return;
+    treeContextTranslateRequested.current.add(k);
+    runTranslate(onTranslate, { type: "tree_context", task_id: entry.taskId }, (result) => setTreeContextTranslations((prev) => ({ ...prev, [k]: result })));
   };
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
   const nObjections = commitPendingObjectionKeys(data.log, objections).size;
@@ -1072,7 +1080,7 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
   return /* @__PURE__ */ React.createElement("div", { key: section, style: { padding: "20px 16px 28px" } }, /* @__PURE__ */ React.createElement("div", { className: "tp-rise", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--tide-4)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 } }, cur.step), /* @__PURE__ */ React.createElement("h1", { className: "tp-rise", style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: "var(--text-2xl)", fontWeight: 400, color: "var(--tide-5)", margin: "0 0 4px", lineHeight: 1.15, animationDelay: "60ms" } }, cur.title), /* @__PURE__ */ React.createElement("p", { className: "tp-rise", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 20px", animationDelay: "120ms" } }, cur.sub), section === S_QUESTIONS ? /* @__PURE__ */ React.createElement(TpSegmentGauge, { total: nQuestions, filled: answered }) : /* @__PURE__ */ React.createElement(TpWaterline, { progress }), /* @__PURE__ */ React.createElement("div", { style: { height: 20 } }), section === S_QUESTIONS && /* @__PURE__ */ React.createElement("div", null, generalQuestions.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { q, answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate, onOpenSettings })))), section === S_LOG && (() => {
     const renderLogRow = (l) => {
       const k = l.id;
-      const hasHandoff = l.kind === "completion" && l.handoffPresent;
+      const hasTreeContext = l.kind === "completion" && l.treeContextPresent;
       return /* @__PURE__ */ React.createElement("div", { key: k, "data-entry-id": l.unread ? l.id : void 0 }, /* @__PURE__ */ React.createElement(
         LogEntry,
         {
@@ -1088,10 +1096,10 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
           },
           active: objecting === k,
           onObject: () => toggleObjecting(k),
-          onExpand: hasHandoff ? () => toggleHandoff(k, l) : void 0,
+          onExpand: hasTreeContext ? () => toggleTreeContext(k, l) : void 0,
           onOpenMemoryEntry
         }
-      ), logTranslateOn && logTranslations[k] && logTranslations[k].status !== "throttled" && /* @__PURE__ */ React.createElement("div", { style: { padding: "2px 14px 10px", background: "var(--surface-recessed)" } }, logTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)" } }, logTranslations[k].text) : /* @__PURE__ */ React.createElement(TpTranslationNote, { result: logTranslations[k] })), handoffOpen[k] && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 14px 12px", background: "var(--surface-recessed)" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "handoff \u2014 ", l.taskId), onTranslate && /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: !!handoffTranslateOn[k], onChange: (next) => setHandoffTranslate(k, l, next), style: { marginLeft: "auto" } })), /* @__PURE__ */ React.createElement("pre", { style: { margin: 0, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-body)", overflowX: "auto" } }, handoffCache.current[k]), handoffTranslateOn[k] && handoffTranslations[k] && (handoffTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("pre", { style: { margin: "8px 0 0", paddingTop: 8, borderTop: "1px dashed var(--border-hairline)", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--tide-5)", overflowX: "auto" } }, handoffTranslations[k].doc) : /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: handoffTranslations[k] }))), objecting !== k && /* @__PURE__ */ React.createElement("button", { onClick: () => toggleObjecting(k), style: { background: "none", border: "none", color: "var(--coral-4)", fontSize: "var(--text-xs)", cursor: "pointer", padding: "8px 0 0", display: "block" } }, "object to this entry\u2026")), objecting === k && l.noWorkRepair && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px 0", background: "var(--coral-1)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "No repair task can land here: objecting raises only attribution and an RCA."), objecting === k && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px", background: "var(--coral-1)", display: "flex", gap: 8, alignItems: "flex-end" } }, /* @__PURE__ */ React.createElement(Input, { multiline: true, rows: 2, placeholder: "direction \u2014 steering, not rollback", value: draft, onChange: (e) => setDraft(e.target.value), style: { flex: 1 } }), /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: !!TidepoolRules.whyBlank(draft), onClick: async () => {
+      ), logTranslateOn && logTranslations[k] && logTranslations[k].status !== "throttled" && /* @__PURE__ */ React.createElement("div", { style: { padding: "2px 14px 10px", background: "var(--surface-recessed)" } }, logTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)" } }, logTranslations[k].text) : /* @__PURE__ */ React.createElement(TpTranslationNote, { result: logTranslations[k] })), treeContextOpen[k] && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 14px 12px", background: "var(--surface-recessed)" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "tree context \u2014 ", l.taskId), onTranslate && !l.human && /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: !!treeContextTranslateOn[k], onChange: (next) => setTreeContextTranslate(k, l, next), style: { marginLeft: "auto" } })), /* @__PURE__ */ React.createElement("pre", { style: { margin: 0, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-body)", overflowX: "auto" } }, treeContextCache.current[k]), treeContextTranslateOn[k] && treeContextTranslations[k] && (treeContextTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("pre", { style: { margin: "8px 0 0", paddingTop: 8, borderTop: "1px dashed var(--border-hairline)", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--tide-5)", overflowX: "auto" } }, treeContextTranslations[k].doc) : /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: treeContextTranslations[k] }))), objecting !== k && /* @__PURE__ */ React.createElement("button", { onClick: () => toggleObjecting(k), style: { background: "none", border: "none", color: "var(--coral-4)", fontSize: "var(--text-xs)", cursor: "pointer", padding: "8px 0 0", display: "block" } }, "object to this entry\u2026")), objecting === k && l.noWorkRepair && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px 0", background: "var(--coral-1)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "No repair task can land here: objecting raises only attribution and an RCA."), objecting === k && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px", background: "var(--coral-1)", display: "flex", gap: 8, alignItems: "flex-end" } }, /* @__PURE__ */ React.createElement(Input, { multiline: true, rows: 2, placeholder: "direction \u2014 steering, not rollback", value: draft, onChange: (e) => setDraft(e.target.value), style: { flex: 1 } }), /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: !!TidepoolRules.whyBlank(draft), onClick: async () => {
         try {
           await onObject(l, draft);
         } catch {
@@ -1101,7 +1109,7 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
         setObjecting(null);
       } }, "Object")));
     };
-    return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("p", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: "0 0 10px" } }, "tap an entry to object \xB7 use a completion\u2019s chevron to read its handoff"), onTranslate && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginBottom: 10 } }, logTranslateOn && logTranslateTotal > 0 && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, logTranslateDone, " / ", logTranslateTotal), logThrottled && /* @__PURE__ */ React.createElement(TpTranslationNote, { result: { status: "throttled" } }), /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: logTranslateOn, onChange: setLogTranslateOn })), fullyReadGroups.length > 0 && /* @__PURE__ */ React.createElement(
+    return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("p", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: "0 0 10px" } }, "tap an entry to object \xB7 use a completion\u2019s chevron to read its tree context"), onTranslate && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10, marginBottom: 10 } }, logTranslateOn && logTranslateTotal > 0 && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, logTranslateDone, " / ", logTranslateTotal), logThrottled && /* @__PURE__ */ React.createElement(TpTranslationNote, { result: { status: "throttled" } }), /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: logTranslateOn, onChange: setLogTranslateOn })), fullyReadGroups.length > 0 && /* @__PURE__ */ React.createElement(
       "button",
       {
         onClick: () => setShowFullyReadWorkspaces((v) => !v),
@@ -4428,8 +4436,9 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     time: fmtTime(e.created_at),
     agentIcon: icons[e.actor_id],
     unread: e.unread,
-    handoffPresent: e.payload.kind === "task_completed" && !!e.payload.handoff_present,
-    translatable: e.payload.kind !== "task_completed" || e.payload.result !== null,
+    treeContextPresent: e.payload.kind === "task_completed" && e.payload.tree_context_present,
+    // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
+    translatable: e.payload.kind !== "task_completed" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
   const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped").map((t) => ({
@@ -4872,14 +4881,9 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
     setDrafting(true);
     try {
       const d = await api("POST /api/tasks/:id/complete/draft", { params: { id: task.id }, body: { dump: TidepoolRules.normalizeText(dump) } });
-      const drafted = {
-        completion_report: d.outcome ?? "",
-        dead_ends: d.dead_ends ?? "",
-        implicit_decisions: d.decision_refs ?? "",
-        known_issues: [d.known_issues, d.deliverables && `Deliverable locations: ${d.deliverables}`].filter(Boolean).join("\n\n")
-      };
+      const drafted = Object.fromEntries(HUMAN_COMPLETION_FIELDS.map(({ name }) => [name, name === "completion_report" ? d.completion_report : d.tree_context?.[name]]).filter(([, value]) => value));
       setFields((current) => ({ ...current, ...drafted }));
-      setMissing(Object.entries(drafted).filter(([, value]) => !value).map(([name]) => name));
+      setMissing(d.missing);
     } catch (err) {
       say("info", "no draft \u2014 fill it in yourself", String(err.message || err));
     }
@@ -4920,7 +4924,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
         onChange: (e) => setDump(e.target.value),
         placeholder: "Paste your notes to draft the completion fields"
       }
-    ), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, disabled: !!TidepoolRules.whyBlank(dump) || drafting, onClick: draft }, drafting ? "Drafting\u2026" : "Draft completion")), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, HUMAN_COMPLETION_FIELDS.map(({ name: field, title, required }) => /* @__PURE__ */ React.createElement("div", { key: field }, /* @__PURE__ */ React.createElement(
+    ), /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "lg", full: true, disabled: !!TidepoolRules.whyBlank(dump) || drafting, onClick: draft }, drafting ? "Drafting\u2026" : "Draft completion")), /* @__PURE__ */ React.createElement(Card, { style: { display: "flex", flexDirection: "column", gap: 14 } }, HUMAN_COMPLETION_FIELDS.map(({ name: field, title }) => /* @__PURE__ */ React.createElement("div", { key: field }, /* @__PURE__ */ React.createElement(
       Input,
       {
         label: title,
@@ -4929,7 +4933,7 @@ function CompleteHumanTaskDialog({ task, onCompleted, onClose, say }) {
         value: fields[field] ?? "",
         onChange: (e) => setFields((f) => ({ ...f, [field]: e.target.value }))
       }
-    ), missing.includes(field) && !fields[field] && /* @__PURE__ */ React.createElement("span", { style: { display: "block", marginTop: 5, fontSize: "var(--text-xs)", color: "var(--sun-4)" } }, "\u26A0 the draft found nothing for this", requiresRecords && required ? "" : " \u2014 optional"))), review.flag && /* @__PURE__ */ React.createElement(Checkbox, { label: "Send to review individually", checked: reviewFlag, onChange: () => setReviewFlag(!reviewFlag) }), review.designation && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy }), /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) })), refusal && /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || requiresRecords && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? "")), onClick: submit }, "Done"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Not yet")))
+    ), missing.includes(field) && !fields[field] && /* @__PURE__ */ React.createElement("span", { style: { display: "block", marginTop: 5, fontSize: "var(--text-xs)", color: "var(--sun-4)" } }, "\u26A0 the draft found nothing for this, and completing needs it"))), review.flag && /* @__PURE__ */ React.createElement(Checkbox, { label: "Send to review individually", checked: reviewFlag, onChange: () => setReviewFlag(!reviewFlag) }), review.designation && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(ReviewerPicker, { candidates, value: reviewBy, onChange: setReviewBy }), /* @__PURE__ */ React.createElement(Select, { label: "Review tier", options: tierOptions(tiers, "(reviewer's tier, then board default)"), value: reviewTier, onChange: (e) => setReviewTier(e.target.value) })), refusal && /* @__PURE__ */ React.createElement(TpRefusal, { text: refusal }), /* @__PURE__ */ React.createElement(Button, { variant: "primary", size: "lg", full: true, disabled: busy || requiresRecords && HUMAN_COMPLETION_FIELDS.some(({ name, required }) => required && TidepoolRules.whyBlank(fields[name] ?? "")), onClick: submit }, "Done"), /* @__PURE__ */ React.createElement(Button, { variant: "ghost", size: "lg", full: true, disabled: busy, onClick: onClose }, "Not yet")))
   );
 }
 function App() {
@@ -5245,9 +5249,9 @@ function App() {
       say("danger", "reorder failed", String(err.message || err));
     }
   };
-  const loadHandoff = async (entry) => {
+  const loadTreeContext = async (entry) => {
     const task = await api("GET /api/tasks/:id", { params: { id: entry.taskId } });
-    return task.handoff_doc ?? "(no handoff doc)";
+    return TidepoolRules.renderTreeContext(task.tree_context) ?? "(no tree context)";
   };
   const register = async (fields) => {
     try {
@@ -5326,7 +5330,7 @@ function App() {
     {
       data,
       onCommit: commitTriage,
-      loadHandoff,
+      loadTreeContext,
       onAnswer: answerNow,
       onObject: objectNow,
       onScratchAdd: scratchAdd,

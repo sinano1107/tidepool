@@ -1,10 +1,16 @@
 import { expect, it } from "vitest";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
 import { openDb } from "../src/db.js";
-import { type ChildDraftContext, draftHandoff, draftTask } from "../src/draft.js";
+import { type ChildDraftContext, draftCompletion, draftTask } from "../src/draft.js";
+import { getTask, registerTask } from "../src/tasks.js";
 import { BOARD_CALL_USAGE, FakeDraftClient } from "./fakes.js";
+import { HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
 
 const now = new Date("2026-10-22T00:00:00.000Z");
+
+/** 人間担当の work(setup)。 */
+const humanWork = (db: ReturnType<typeof openDb>) =>
+  registerTask(db, { type: "work", title: "install the sensor", purpose: "p", completion_criteria: "c", assignee: "human" }, now, ...HUMAN_WEBUI);
 
 const CHILD: ChildDraftContext = { parentTitle: "build the toolchain", parentPurpose: "p", parentCompletionCriteria: "c", siblingTitles: [] };
 
@@ -12,7 +18,7 @@ const CHILD: ChildDraftContext = { parentTitle: "build the toolchain", parentPur
 const fire = {
   task_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftTask(db, client, { dump: "d", language: "English" }, () => now),
   child_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftTask(db, client, { dump: "d", language: "English", context: CHILD }, () => now),
-  handoff_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftHandoff(db, client, { dump: "d", language: "English", taskId: "T-1" }, () => now),
+  completion_draft: (db: ReturnType<typeof openDb>, client: FakeDraftClient) => draftCompletion(db, client, { dump: "d", language: "English", task: humanWork(db) }, () => now),
 };
 
 it.each(Object.keys(fire) as (keyof typeof fire)[])("%s の下書きは、撃った行でその用途の行を1つ残す(ADR 0299 決定1)", async (use) => {
@@ -29,9 +35,27 @@ it.each(Object.keys(fire) as (keyof typeof fire)[])("usage を報告して失敗
   const client = new FakeDraftClient();
   const failed = new BoardCallUsageError("answer did not match the schema", client.setting, BOARD_CALL_USAGE);
   client.scriptFailure(failed);
-  client.scriptHandoffFailure(failed);
+  client.scriptCompletionFailure(failed);
 
   await expect(fire[use](db, client)).rejects.toBe(failed);
 
   expect(listBoardCalls(db).map((row) => row.use)).toEqual([use]);
+});
+
+// ADR 0453 決定2・3: 起草の補助は完了報告と既定の欄を下書きし、完了が拒む欠けた名前を返す —— 何も保存しない
+it("完了の下書きは完了報告と既定の木の文脈の欄を返し、タスクブランチを持つ人間の work では欠けた必須の欄を missing に名指す", async () => {
+  const db = openDb(":memory:");
+  const task = humanWork(db);
+  recordTaskBranchCreated(db, task.id);
+  const client = new FakeDraftClient();
+  client.scriptCompletionDraft({ completion_report: "sensor mounted", tree_context: { dead_ends: "the glue did not hold", non_goals: "no wiring" } });
+
+  const draft = await draftCompletion(db, client, { dump: "mounted it", language: "English", task }, () => now);
+
+  expect(draft).toEqual({
+    completion_report: "sensor mounted",
+    tree_context: { dead_ends: "the glue did not hold", non_goals: "no wiring" },
+    missing: ["verification"],
+  });
+  expect(getTask(db, task.id)).toMatchObject({ status: "todo", completion_report: null, tree_context: null });
 });

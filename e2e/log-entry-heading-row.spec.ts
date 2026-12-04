@@ -59,7 +59,7 @@ test("スマホ幅で完了行の本文はシェブロンの列ぶんだけ狭�
   // landing 先の無い完了は PR 昇格失敗の question を出すので、ログまで進む
   await page.getByRole("button", { name: /Log skim/ }).click();
 
-  const expand = page.getByRole("button", { name: "Expand handoff" });
+  const expand = page.getByRole("button", { name: "Expand tree context" });
   const row = page.locator(".tp-log-entry").filter({ has: expand });
   const body = row.getByText("done —").locator("..");
   await expect(body).toBeVisible();

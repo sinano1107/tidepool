@@ -38,7 +38,7 @@ it("complete_task can finish a worker review with its completion report alone", 
       completion_report: "chose the SEN-0193 capacitive probe",
       tree_context_present: false,
     });
-    expect(done.handoff_doc).toContain("SEN-0193");
+    expect(done.completion_report).toContain("SEN-0193");
   } finally {
     await client.close();
   }

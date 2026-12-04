@@ -37,7 +37,7 @@ export interface LogEntryProps {
    *  "objecting…" marker become the Object affordance (a button, Enter/Space).
    *  The objection annotations sit outside it, so tapping them does nothing. */
   onObject?: () => void;
-  /** Completion handoff toggle, kept separate from the row's Object affordance. */
+  /** Completion tree-context toggle, kept separate from the row's Object affordance. */
   onExpand?: () => void;
   /** A `causeEntries` or `memoryEntries` link was followed; it never triggers the row's Object. */
   onOpenMemoryEntry?: (id: number) => void;

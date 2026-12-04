@@ -34,7 +34,10 @@ it.each(["HTTP", "management MCP"])("%s maps the human completion records and re
   }
 
   const done = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json;
-  expect(done).toMatchObject({ status: "done", handoff_doc: expect.stringContaining("Checked the workbench against the criteria.") });
+  expect(done).toMatchObject({
+    status: "done",
+    tree_context: [{ name: "verification", title: "Verification", text: "Checked the workbench against the criteria." }],
+  });
   const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${child.id}/events`);
   expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
     completion_report: "Finished the slice.",
@@ -101,5 +104,5 @@ it("何も block していない孤立した人間タスクはワンタップで
   const completed = await api(t.baseUrl, "POST", `/api/tasks/${orphan.id}/complete`, {});
   expect(completed.status).toBe(200);
   expect(completed.json.status).toBe("done");
-  expect(completed.json.handoff_doc).toBeNull();
+  expect(completed.json).toMatchObject({ completion_report: null, tree_context: null });
 });

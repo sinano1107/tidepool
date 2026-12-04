@@ -142,7 +142,7 @@ it starts.
   A work repair child stays on the row. The replaced roots add to the cost only: wall time, settlement and
   questions read the current root's tree. Below the table, one line each sums the run-level spend by Provider or
   Harness (ADR 0299 決定5): learning (Board calls `allocation_review` / `attribution` / `behavior_draft`, and the
-  meta-review, RCA and repair sessions), human surface (Board calls `task_draft` / `child_draft` / `handoff_draft` / `issue_inspection` /
+  meta-review, RCA and repair sessions), human surface (Board calls `task_draft` / `child_draft` / `completion_draft` / `issue_inspection` /
   `translation`), observation
   (`cli_auth_probe` / `model_probe`), and the unclassified sessions that fall in no exercise tree and no section.
   Unpriced calls and sessions are counted, never summed. Calls without usage and the usage TUI's startup quota

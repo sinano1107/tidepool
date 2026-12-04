@@ -26,8 +26,8 @@ export interface TranslationResult {
 export interface TranslationClient {
   /** fragments: one display target's text not yet in the cache, translated
    *  in one call (ADR 0296 決定4) — agent prose (a decision-log line, a
-   *  completion report, a question's purpose/item text, a handoff doc's
-   *  section bodies) or a human's own memory text (issue #593).
+   *  completion report, a question's purpose/item text, a tree context's
+   *  field texts) or a human's own memory text (issue #593).
    *  language: the target — the board's display language (issue #46), read
    *  fresh by the caller at each use, or "English" when a human's original
    *  becomes the canonical text. */

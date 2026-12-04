@@ -3,7 +3,7 @@ import { api, queueWork, type Tidepool } from "../tests/harness.js";
 import { expect, test } from "./fixtures.js";
 
 // 親を塞ぐ human タスクの完了(issue #13 / #301)。孤立行のワンタップは
-// your-tasks-completion.spec.ts が持ち、こちらはもう一方の扉 —— ハンドオフ下書きを
+// your-tasks-completion.spec.ts が持ち、こちらはもう一方の扉 —— 完了の下書きを
 // 挟む経路を押さえる。2つの扉の分岐がこのスライスの主題なので、両方に錘を置く。
 
 const ROOT = { type: "work", purpose: "p", completion_criteria: "c" } as const;
@@ -30,11 +30,9 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   page,
 }) => {
   const draftClient = new FakeDraftClient();
-  draftClient.scriptHandoffDraft({
-    outcome: "greenhouse watered — criteria met",
-    deliverables: "the greenhouse itself",
-    dead_ends: "the hose kinked at the spigot",
-    resume_context: "the spare hose lives in the shed",
+  draftClient.scriptCompletionDraft({
+    completion_report: "greenhouse watered — criteria met",
+    tree_context: { verification: "read the moisture meter", dead_ends: "the hose kinked at the spigot" },
   });
   const t = await boot({ draftClient });
   const parentId = await blockingTree(t);
@@ -50,24 +48,21 @@ test("親を塞ぐ human タスクの Done は完了ダイアログを開き、d
   await page.getByLabel("How did it go?").fill("watered it, the hose kinked");
   await page.getByRole("button", { name: "Draft completion" }).click();
 
-  await expect(page.getByLabel("Completion report")).toHaveValue(
-    "greenhouse watered — criteria met",
-  );
-  await expect(page.getByLabel("Implicit decisions")).toHaveValue("");
+  await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered — criteria met");
+  await expect(page.getByLabel("Verification")).toHaveValue("read the moisture meter");
   await expect(page.getByLabel("Dead ends")).toHaveValue("the hose kinked at the spigot");
-  await expect(page.getByLabel("Known issues")).toHaveValue("Deliverable locations: the greenhouse itself");
-  await expect(page.getByText("the draft found nothing for this")).toHaveCount(1);
+  await expect(page.getByLabel("Implicit decisions")).toHaveValue("");
+  // タスクブランチを持たない人間の task は記録を求めない —— 欠けた欄の警告は出ない
+  await expect(page.getByText("the draft found nothing for this")).toHaveCount(0);
 
+  // 下書きし直しは、下書きが埋めた欄だけを写し、人間が打った欄を消さない
   await page.getByLabel("Assumptions").fill("The watering schedule stays weekly.");
-  await page.getByLabel("Verification").fill("Read the moisture meter.");
-  draftClient.scriptHandoffDraft({ outcome: "greenhouse watered", resume_context: "the spare hose lives in the shed" });
+  draftClient.scriptCompletionDraft({ completion_report: "greenhouse watered" });
   await page.getByRole("button", { name: "Draft completion" }).click();
 
   await expect(page.getByLabel("Completion report")).toHaveValue("greenhouse watered");
-  await expect(page.getByLabel("Known issues")).toHaveValue("", { timeout: 3000 });
-  await expect(page.getByLabel("Dead ends")).toHaveValue("");
   await expect(page.getByLabel("Assumptions")).toHaveValue("The watering schedule stays weekly.");
-  await expect(page.getByLabel("Verification")).toHaveValue("Read the moisture meter.");
+  await expect(page.getByLabel("Verification")).toHaveValue("read the moisture meter");
 
   await page.getByRole("dialog").getByRole("button", { name: "Done" }).click();
   await expect(page.getByText(CHILD_TITLE)).toHaveCount(0);

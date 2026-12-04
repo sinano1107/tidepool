@@ -430,7 +430,7 @@ const SECTION_OF_USE = {
   behavior_draft: "learning",
   task_draft: "human_surface",
   child_draft: "human_surface",
-  handoff_draft: "human_surface",
+  completion_draft: "human_surface",
   issue_inspection: "human_surface",
   translation: "human_surface",
   cli_auth_probe: "observation",

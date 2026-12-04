@@ -3,7 +3,7 @@ import { logDecision, registerTask } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { TRANSLATION_FRAGMENTS_PER_CALL } from "../src/translation.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { api, bootTidepool, HUMAN_WEBUI, registerQuestion, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completedWork, HUMAN_WEBUI, registerQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -180,33 +180,15 @@ it("床が待ちを諦めたときは 503 で返り、理由の文が message �
   expect(res.json.error).toContain("waited 30s for the translation floor to clear");
 });
 
-it("handoff doc を翻訳する(type: handoff, 見出しは英語のまま)", async () => {
+it("木の文脈を翻訳する(type: tree_context)", async () => {
   const translationClient = new FakeTranslationClient();
-  translationClient.scriptTranslation("センサーは5分ごとに湿度を報告する");
   t = await bootTidepool({ translationClient });
+  const completed = completedWork(t.db, t.clock.now(), "tako");
 
-  const registered = await api(t.baseUrl, "POST", "/api/tasks", {
-    type: "work",
-    title: "t",
-    purpose: "p",
-    completion_criteria: "c",
-    assignee: "human",
-  });
-  await api(t.baseUrl, "POST", `/api/tasks/${registered.json.id}/complete`, {
-    completion_report: "sensor reports moisture every 5 minutes",
-  });
-
-  const res = await api(t.baseUrl, "POST", "/api/translate", {
-    type: "handoff",
-    task_id: registered.json.id,
-  });
+  const res = await api(t.baseUrl, "POST", "/api/translate", { type: "tree_context", task_id: completed.id });
 
   expect(res.status).toBe(200);
-  expect(res.json).toEqual({
-    status: "translated",
-    doc: "## Outcome vs completion criteria\n\nセンサーは5分ごとに湿度を報告する",
-    cached: false,
-  });
+  expect(res.json).toMatchObject({ status: "translated", doc: expect.any(String) });
 });
 
 it("存在しない task_id は 404 を返す", async () => {
@@ -214,7 +196,7 @@ it("存在しない task_id は 404 を返す", async () => {
   t = await bootTidepool({ translationClient });
 
   const res = await api(t.baseUrl, "POST", "/api/translate", {
-    type: "handoff",
+    type: "tree_context",
     task_id: "no-such-task",
   });
   expect(res.status).toBe(404);

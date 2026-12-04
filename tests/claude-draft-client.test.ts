@@ -89,7 +89,7 @@ describe("ClaudeDraftClient", () => {
 
     const expected = "Failed to authenticate: OAuth session expired and could not be refreshed";
     await expect(client.draftTask("dump", "English")).rejects.toThrow(expected);
-    await expect(client.draftHandoff("dump", "English")).rejects.toThrow(expected);
+    await expect(client.draftCompletion("dump", "English")).rejects.toThrow(expected);
     await expect(client.inspectIssue({ title: "t", body: "b", comments: [] })).rejects.toThrow(expected);
   });
 
@@ -260,7 +260,7 @@ describe("ClaudeDraftClient", () => {
     });
 
     await client.draftTask("set up the greenhouse sensor", "English");
-    await client.draftHandoff("mounted the sensor", "English");
+    await client.draftCompletion("mounted the sensor", "English");
     await client.inspectIssue({ title: "t", body: "b", comments: [] });
 
     expect(calls).toHaveLength(3);
@@ -436,7 +436,7 @@ describe("ClaudeDraftClient", () => {
     for (const { args } of calls) expect(args[args.indexOf("--system-prompt") + 1]).toBe(await boardCallSystemPrompt());
   });
 
-  it("draftTask / draftHandoff / inspectIssue は --safe-mode と --setting-sources \"\" を指定し、ボードの起動ディレクトリと host の設定の層を拾わない(ADR 0303 決定1)", async () => {
+  it("draftTask / draftCompletion / inspectIssue は --safe-mode と --setting-sources \"\" を指定し、ボードの起動ディレクトリと host の設定の層を拾わない(ADR 0303 決定1)", async () => {
     const calls: Array<{ args: string[]; input?: string }> = [];
     const client = new ClaudeDraftClient({
       db,
@@ -450,7 +450,7 @@ describe("ClaudeDraftClient", () => {
     });
 
     await client.draftTask("set up the greenhouse sensor", "English");
-    await client.draftHandoff("set up the greenhouse sensor", "English");
+    await client.draftCompletion("set up the greenhouse sensor", "English");
     await client.inspectIssue({ title: "t", body: "b", comments: [] });
 
     expect(calls).toHaveLength(3);

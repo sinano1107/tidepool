@@ -1,11 +1,13 @@
 import { BoardCallUsageError, recordBoardCall } from "./board-call-usage.js";
+import { renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
-import { getEvent } from "./events.js";
+import { getEvent, latestEventOfTask } from "./events.js";
 import { listMemoryEntries } from "./memory.js";
-import { completionHandoffSections, getTask, splitHandoffMarkdown } from "./tasks.js";
+import { getTask } from "./tasks.js";
 import { isAnthropicBoardCallBlocked } from "./throttle.js";
 import type { TranslationClient } from "./translate.js";
 import { getCachedTranslation, hashSource, saveTranslation } from "./translation-cache.js";
+import { writtenByHuman } from "./webui-rules.js";
 
 /** Raised when a translation request names a target that doesn't resolve to
  *  translatable source text — an unknown event id, an event that isn't a
@@ -88,10 +90,11 @@ function resolveLogEntrySource(db: Db, eventId: number): string {
   if (!event) throw new TranslationTargetError(`no event with id ${eventId}`);
   if (event.payload.kind === "decision_logged" || event.payload.kind === "premise_breached" || event.payload.kind === "memory_written") return event.payload.line;
   if (event.payload.kind === "task_completed") {
-    if (event.payload.result === null) {
+    if (event.payload.completion_report === null) {
       throw new TranslationTargetError(`event ${eventId} has no completion report text`);
     }
-    return event.payload.result;
+    refuseHumanWritten(event.actor_id, `event ${eventId}'s completion report`);
+    return event.payload.completion_report;
   }
   throw new TranslationTargetError(`event ${eventId} is not a decision-log entry`);
 }
@@ -141,26 +144,31 @@ export async function translateMemoryEntry(
   return { status: "translated", title, text, cached: outcome.cached };
 }
 
-export type TranslateHandoffOutcome =
+export type TranslateTreeContextOutcome =
   | { status: "translated"; doc: string; cached: boolean }
   | { status: "throttled" };
 
-/** ADR 0453 決定4: 完了記録は節ごとに本文だけを翻訳する。旧い task の handoff だけ見出しで分ける。 */
-export async function translateHandoff(
+/** ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない。 */
+function refuseHumanWritten(actorId: string | undefined, what: string): void {
+  if (actorId !== undefined && writtenByHuman(actorId)) throw new TranslationTargetError(`${what} was written by a human and is not translated`);
+}
+
+/** ADR 0453 決定4: 木の文脈は欄ごとに本文だけを訳し、保存した欄名をそのまま見出しに描く。 */
+export async function translateTreeContext(
   db: Db,
   client: TranslationClient,
   taskId: string,
   language: string,
   now: () => Date,
-): Promise<TranslateHandoffOutcome> {
+): Promise<TranslateTreeContextOutcome> {
   const task = getTask(db, taskId);
   if (!task) throw new TranslationTargetError(`no task with id ${taskId}`);
-  if (!task.handoff_doc) throw new TranslationTargetError(`task ${taskId} has no handoff doc`);
-  const storedSections = completionHandoffSections(task);
-  const sections = storedSections.length > 0 ? storedSections : splitHandoffMarkdown(task.handoff_doc);
-  const outcome = await translateFragments(db, client, sections.map((section) => section.body), language, now);
+  if (!task.tree_context) throw new TranslationTargetError(`task ${taskId} has no tree context`);
+  refuseHumanWritten(latestEventOfTask(db, taskId, "task_completed")?.actor_id, `task ${taskId}'s tree context`);
+  const fields = task.tree_context;
+  const outcome = await translateFragments(db, client, fields.map(({ text }) => text), language, now);
   if (outcome.status === "throttled") return outcome;
-  const doc = sections.map((section, i) => `## ${section.heading}\n\n${outcome.texts[i]}`).join("\n\n");
+  const doc = renderTreeContext(fields.map((field, i) => ({ ...field, text: outcome.texts[i]! })))!;
   return { status: "translated", doc, cached: outcome.cached };
 }
 
