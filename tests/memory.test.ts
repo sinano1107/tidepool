@@ -39,10 +39,10 @@ import {
   restoreMemoryEntry,
 } from "../src/memory.js";
 
-import { countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
+import { completeTask, countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { listLog } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { approveCandidateForTest, bundledObjection, divergeOldCompletionRecords, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -806,7 +806,7 @@ it.each([
   ["text が空白だけ", "decision", [{ anchor: "whole", polarity: "imitate", text: " " }]],
   ["quote が decision の逐語部分文字列でない", "decision", [whole, { anchor: { field: "decision", quote: "three commits" }, polarity: "avoid", text: "x" }]],
   ["quote の欄が空(steering 無し)", "decision", [{ anchor: { field: "steering", quote: "two" }, polarity: "avoid", text: "x" }]],
-  ["quote の欄が無い(handoff 無し)", "decision", [{ anchor: { field: "handoff", quote: "two" }, polarity: "avoid", text: "x" }]],
+  ["quote の欄が無い(木の文脈無し)", "decision", [{ anchor: { field: "tree_context", quote: "two" }, polarity: "avoid", text: "x" }]],
 ] as const)("Exemplar の%sは domain error で何も書かない(ADR 0153 決定3)", (_, source, annotations) => {
   const { db, task } = board();
   const registered = listEvents(db, task.id)[0]!.id;
@@ -831,6 +831,25 @@ it("worker_spawned を出所に持つ Exemplar の decision の quote はその 
 
   expect(() => exemplar(db, spawned, [{ anchor: { field: "steering", quote: "split" }, polarity: "avoid", text: "x" }])).toThrow(DomainError);
   const id = exemplar(db, spawned, [{ anchor: { field: "decision", quote: "two commits" }, polarity: "imitate", text: "Split it." }]);
+  expect(approvedMemoryEntries(db)).toMatchObject([{ id, source: { kind: "event", ref: spawned } }]);
+});
+
+it("Exemplar の tree_context / completion_report の anchor は、その session の完了の木の文脈を保存した欄名で描いたものと完了報告に逐語で含まれる quote だけを受け、含まれない quote は domain error で何も書かない(ADR 0153 決定3 / ADR 0453 決定4)", () => {
+  const { db, task } = board();
+  pickupTask(db, task, "deckhand", at);
+  // setup のみ: worker session の開始 event
+  const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, "deckhand", at, "worker");
+  divergeOldCompletionRecords(db, task.id);
+
+  for (const anchor of [{ field: "tree_context", quote: "## Verification" }, { field: "tree_context", quote: "stale handoff" }, { field: "completion_report", quote: "stale result" }]) {
+    expect(() => exemplar(db, spawned, [{ anchor, polarity: "avoid", text: "x" }])).toThrow(/the quote is not verbatim in the case's/);
+  }
+  expect(approvedMemoryEntries(db)).toEqual([]);
+  const id = exemplar(db, spawned, [
+    { anchor: { field: "tree_context", quote: "## Checked by hand" }, polarity: "imitate", text: "Say how it was checked." },
+    { anchor: { field: "completion_report", quote: "done as specified" }, polarity: "imitate", text: "Report against the criteria." },
+  ]);
   expect(approvedMemoryEntries(db)).toMatchObject([{ id, source: { kind: "event", ref: spawned } }]);
 });
 
@@ -1419,7 +1438,7 @@ it("Behavior の candidate への修正値の注釈は domain error で何も変
 
 it("case preview は帰責 event も描く —— RCA 起草の出所を継いだ Exemplar の candidate の case で、修正値の anchor はそこから選ぶ", () => {
   const { db, attributed } = exemplarProposal();
-  expect(previewCase(db, attributed)).toEqual({ decision: "split the migration into two commits", steering: ["redo it"], handoff: null, result: null });
+  expect(previewCase(db, attributed)).toEqual({ decision: "split the migration into two commits", steering: ["redo it"], tree_context: null, completion_report: null });
 });
 
 /** 移動(ADR 0162 決定4・5)の4種別のエントリ: 出所の違う Knowledge 2つ(worker の commit・人間の自身の宣言)、Definition、

@@ -16,7 +16,7 @@ import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
 import { commitTriage, entryObjections, listLog, raiseObjection, startTriage } from "../src/triage.js";
 
 import { whyAssigneeCannotTake, whyReviewDesignationIsInert, whyReviewFlagIsInert } from "../src/webui-rules.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, divergeOldCompletionRecords, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // Interview(GLOSSARY.md「Interview」/ ADR 0199)の domain 層の振る舞い。盤面境界の写像は interview-boundary.test.ts。
 
@@ -836,12 +836,13 @@ it("受験者の下の question は導出で reef を参照する1件として�
   expect(countUnsettledTasksReferencing(db, "workspace", "reef")).toBe(1);
 });
 
-it("Interview の root の history で、受験者は id を持ち、走った agent も model も持たない(伏せた handoff は agent / model を伏せ、id は伏せない —— ADR 0322 決定1)", () => {
+it("Interview の root の history で、受験者は id と完了報告と保存した欄名で描いた木の文脈を持ち、走った agent も model も持たない(伏せた完了報告と木の文脈は agent / model を伏せ、id は伏せない —— ADR 0322 決定1 / ADR 0453 決定4)", () => {
   const { db, root } = registerInterview();
   const [child] = ranChildren(db, root) as [Task];
+  divergeOldCompletionRecords(db, child.id);
   const [entry] = taskHistoryRows(db, root.id).map((row) => row.entry).filter((entry) => "children" in entry);
-  expect(entry).toEqual({ id: expect.any(Number), decision: expect.stringContaining(POSE.rubric), children: [expect.objectContaining({ id: child.id, title: POSE.title, handoff_doc: child.handoff_doc })] });
-  expect(Object.keys((entry as { children: object[] }).children[0]!).sort()).toEqual(["completion_criteria", "handoff_doc", "id", "purpose", "status", "title"]);
+  expect(entry).toEqual({ id: expect.any(Number), decision: expect.stringContaining(POSE.rubric), children: [expect.objectContaining({ id: child.id, title: POSE.title, completion_report: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED })] });
+  expect(Object.keys((entry as { children: object[] }).children[0]!).sort()).toEqual(["completion_criteria", "completion_report", "id", "purpose", "status", "title", "tree_context"]);
 });
 
 it("出題は判断ログの1件(型つきの欄つき)を入れ、監査の受理が対象ごとの受験者を一覧の順に入れ、root は blocked のまま —— 受験者は親も分解判断も持たず対象の行で root に結ばれ、全部同じ題・目的・完了基準、assignee 未指定、root の workspace、出題した root の agent 名義。root の子は監査だけ(ADR 0253 決定1・3 / ADR 0267 決定1・5 / ADR 0273 決定3)", () => {

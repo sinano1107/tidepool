@@ -112,7 +112,7 @@ it.each(["deleting unrelated files", undefined, null])("memory cases from attrib
   const cases = readMemory(b.db, declared, { taskId: b.task.id, scope: null, agent: "deckhand" }, { ids: [candidate, direct] }, at).entries.map((e) => e.case);
 
   expect(cases[0]).toEqual({
-    decision: "deleted the fixtures", steering: ["keep the fixtures"], handoff: null, result: null,
+    decision: "deleted the fixtures", steering: ["keep the fixtures"], tree_context: null, completion_report: null,
     ...(reason === null ? {} : { human_stop: { reason: reason ?? "not yet answered" } }),
   });
   expect(cases[1]).not.toHaveProperty("human_stop");

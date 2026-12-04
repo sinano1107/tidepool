@@ -5,9 +5,11 @@ import {
   api,
   bootTidepool,
   completeIntegrationReviews,
+  divergeOldCompletionRecords,
   HOUR,
   mcpClient,
   registerWork,
+  STORED_TREE_CONTEXT_RENDERED,
   sessionId,
   type Tidepool,
   WORK_COMPLETION,
@@ -206,56 +208,7 @@ it("history orders decisions, completion, and children outside decomposition by 
   }
 });
 
-it("a resumed parent history carries a done work child's full handoff document", async () => {
-  t = await bootTidepool();
-  const parent = await registerWork(t, "assemble the sailing directions");
-  await t.clock.advance(HOUR);
-
-  const parentClient = await mcpClient(t.mcpBaseUrl, parent.id);
-  await parentClient.callTool({
-    name: "decompose",
-    arguments: {
-      reason: "verify the entrance before assembling the directions",
-      children: [
-        {
-          title: "verify the entrance",
-          purpose: "establish the safe approach",
-          completion_criteria: "the approach is verified",
-        },
-      ],
-    },
-  });
-  await parentClient.close();
-
-  await t.clock.advance(HOUR);
-  const child = t.worker.started.at(-1)!;
-  const childClient = await mcpClient(t.mcpBaseUrl, child.id);
-  await childClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
-  await childClient.close();
-
-  await t.clock.advance(HOUR);
-  const resumedClient = await mcpClient(t.mcpBaseUrl, parent.id);
-  try {
-    const result: any = await resumedClient.callTool({ name: "get_current_task", arguments: {} });
-    const payload = JSON.parse(result.content[0].text);
-    expect(payload.history[0].children[0]).toEqual({
-      id: child.id,
-      title: "verify the entrance",
-      purpose: "establish the safe approach",
-      completion_criteria: "the approach is verified",
-      status: "done",
-      handoff_doc:
-        "## Outcome vs completion criteria\n\n" +
-        "done as specified\n\n" +
-        "## Verification\n\n" +
-        "checked against the completion criteria",
-    });
-  } finally {
-    await resumedClient.close();
-  }
-});
-
-it("a work child of a done parent receives the parent's handoff document", async () => {
+it("a work child of a done parent receives the parent's tree context rendered with the stored titles, and the parent's completion report in its history", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "publish the pilot book");
   await t.clock.advance(HOUR);
@@ -263,6 +216,7 @@ it("a work child of a done parent receives the parent's handoff document", async
   await parentClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await parentClient.close();
   await completeIntegrationReviews(t, parent.id);
+  divergeOldCompletionRecords(t.db, parent.id);
 
   const repair = registerTask(
     t.db,
@@ -283,8 +237,9 @@ it("a work child of a done parent receives the parent's handoff document", async
   try {
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
-    expect(payload.parent.handoff_doc).toContain("## Outcome vs completion criteria");
-    expect(payload.parent.handoff_doc).toContain(WORK_COMPLETION.completion_report);
+    expect(payload.parent.tree_context).toBe(STORED_TREE_CONTEXT_RENDERED);
+    expect(payload.parent).not.toHaveProperty("handoff_doc");
+    expect(payload.parent.history).toContainEqual({ id: expect.any(Number), completion: WORK_COMPLETION.completion_report });
   } finally {
     await client.close();
   }

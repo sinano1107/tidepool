@@ -792,7 +792,7 @@ it("after the second round the stop is read by its second judgment: the history'
   const [candidate] = listMemoryEntries(b.db, {});
   approveMemoryProposal(b.db, declared, { kind: "memory", op: "approve", candidate_id: candidate!.id, replaces: [] }, "approval", "webui", at);
   expect(readMemory(b.db, declared, { taskId: b.task.id, scope: "charts", agent: "deckhand" }, { ids: [candidate!.id] }, at).entries[0]?.case).toEqual({
-    decisions: ["deleted the fixtures"], handoff: null, result: null, human_stop: { reason: "deleting unrelated files" },
+    decisions: ["deleted the fixtures"], tree_context: null, completion_report: null, human_stop: { reason: "deleting unrelated files" },
   });
   expect(b.judged().map((j) => j.cause)).toEqual(["uncertain", "capability"]);
 });

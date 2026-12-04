@@ -228,9 +228,9 @@ it("session 単位の outcome は完了・exit・消費の正本への参照で�
 
   expect(episode.taskId).toBe("6b4c0b23-289e-4f9f-ade1-995fb27f3c0e");
   expect(episode.completed).toEqual({
-    result:
+    completionReport:
       "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-    handoffPresent: true,
+    treeContextPresent: true,
   });
   expect(episode.exitCode).toBe(0);
   expect(episode.signal).toBeNull();

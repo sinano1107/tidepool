@@ -78,7 +78,7 @@ it("decompose stamps each child with the registering worker and the decision it 
   }
 });
 
-/** Complete the slot task via MCP with a full work handoff. */
+/** Complete the slot task via MCP with a completion report and a tree context. */
 async function completeVia(t: Tidepool, taskId: string, deliverables = "the code") {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   const res: any = await client.callTool({

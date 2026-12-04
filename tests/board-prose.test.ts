@@ -45,7 +45,7 @@ it("分ける task の doctrine はバイト単位で不変(#695)", () => {
   );
 });
 
-it("分けない task の doctrine は decompose を指さず、1 session で完了して残りを handoff に書けと言う(ADR 0245 決定2)", () => {
+it("分けない task の doctrine は decompose を指さず、1 session で完了して残りを完了報告に書けと言う(ADR 0245 決定2 追記)", () => {
   for (const vocabulary of [CLAUDE, CODEX]) {
     const doctrine = boardDoctrine(vocabulary, NOT_SPLIT_SWAP);
     expect(doctrine).not.toContain("decompose");

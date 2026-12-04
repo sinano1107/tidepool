@@ -19,6 +19,7 @@ import {
   auditorRcaOn,
   bootTidepool,
   decomposeTaskViaWorker,
+  divergeOldCompletionRecords,
   examineeRootId,
   FIXTURE_SPAWNED_EVENT_ID,
   FIXTURE_TASK,
@@ -222,7 +223,7 @@ it("an answer during triage persists at once but reaches the queue only at commi
   expect(t.worker.started.map((x) => x.title)).toEqual(["parent work", "parent work"]);
 });
 
-/** Complete the slot task via MCP with a full work handoff. */
+/** Complete the slot task via MCP with a completion report and a tree context. */
 async function completeVia(t: Tidepool, taskId: string) {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   await client.callTool({
@@ -680,10 +681,11 @@ it("同一ログエントリへの2件目の異議は1件目を上書きせず�
   );
 });
 
-it("result が null の完了エントリへの異議には no outcome recorded を差し込む", async () => {
+it("完了報告が null の完了エントリへの異議には no outcome recorded を差し込む", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "完了報告なし", undefined, "human");
   await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {});
+  divergeOldCompletionRecords(t.db, task.id, null);
   const completed = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
     (entry: any) => entry.kind === "task_completed" && entry.task_id === task.id,
   );

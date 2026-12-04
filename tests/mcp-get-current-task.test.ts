@@ -30,7 +30,7 @@ it("get_current_task returns purpose and completion criteria over MCP", async ()
   }
 });
 
-it("親の兄弟の handoff 群が予算を超えると、get_current_task は予算分ずつ返し、next を追うと親の decision の子が欠けも重複もなく順に揃い、その後に task の history が続く。task と親の本体は最初の応答だけに載り、親の history を読み終えた続きには親の欄が載らない(ADR 0195)", async () => {
+it("親の兄弟の木の文脈の群が予算を超えると、get_current_task は予算分ずつ返し、next を追うと親の decision の子が欠けも重複もなく順に揃い、その後に task の history が続く。task と親の本体は最初の応答だけに載り、親の history を読み終えた続きには親の欄が載らない(ADR 0195)", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "toolchain");
   await t.clock.advance(HOUR); // parent picked up
@@ -42,11 +42,13 @@ it("親の兄弟の handoff 群が予算を超えると、get_current_task は�
   });
   await decomposeClient.close();
   await t.clock.advance(HOUR); // 子の1件目が slot に入る
-  // setup のみ: slot の子のほかの19件を handoff つきで終わったことにする
+  // setup のみ: slot の子のほかの19件を木の文脈つきで終わったことにする
   const children = ((await api(t.baseUrl, "GET", "/api/tasks")).json as any[]).filter((task) => task.parent_id === parent.id);
   const current = children.find((child) => child.status === "in_progress");
   for (const child of children.filter((c) => c.id !== current.id))
-    t.db.prepare("UPDATE tasks SET status = 'done', handoff_doc = ? WHERE id = ?").run(`${child.title} ${"潮".repeat(1_000)}`, child.id);
+    t.db
+      .prepare("UPDATE tasks SET status = 'done', tree_context = ? WHERE id = ?")
+      .run(JSON.stringify([{ name: "verification", title: child.title, text: "潮".repeat(1_000) }]), child.id);
 
   const client = await mcpClient(t.mcpBaseUrl, current.id);
   try {
@@ -70,7 +72,7 @@ it("親の兄弟の handoff 群が予算を超えると、get_current_task は�
   }
 });
 
-it("history の1件が予算を超える handoff を持つと、get_current_task はその欄を partial の切れで予算分ずつ返し、切れの欄をつなぐと handoff が逐語で戻る(ADR 0195 決定4)", async () => {
+it("後の兄弟が読む親の history の1件が予算を超える木の文脈を持つと、get_current_task はその欄を partial の切れで予算分ずつ返し、切れの欄をつなぐと保存した欄名で描いた木の文脈が逐語で戻る(ADR 0195 決定4 / ADR 0453 決定4)", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "toolchain");
   await t.clock.advance(HOUR); // parent picked up
@@ -81,12 +83,15 @@ it("history の1件が予算を超える handoff を持つと、get_current_task
   });
   await decomposeClient.close();
   await t.clock.advance(HOUR); // 子の1件目が slot に入る
-  // setup のみ: slot の子でない方を、1件で予算を超える handoff つきで終わったことにする
-  const handoff = `${"潮".repeat(14_000)} end`;
+  // setup のみ: slot の子でない方を、1件で予算を超える木の文脈つき(既定でない欄名)で終わったことにする
+  const text = `${"潮".repeat(14_000)} end`;
+  const rendered = `## Checked by hand\n\n${text}`;
   const children = ((await api(t.baseUrl, "GET", "/api/tasks")).json as any[]).filter((task) => task.parent_id === parent.id);
   const current = children.find((child) => child.status === "in_progress");
   const sibling = children.find((child) => child.id !== current.id);
-  t.db.prepare("UPDATE tasks SET status = 'done', handoff_doc = ? WHERE id = ?").run(handoff, sibling.id);
+  t.db
+    .prepare("UPDATE tasks SET status = 'done', tree_context = ? WHERE id = ?")
+    .run(JSON.stringify([{ name: "verification", title: "Checked by hand", text }]), sibling.id);
 
   const client = await mcpClient(t.mcpBaseUrl, current.id);
   try {
@@ -95,8 +100,8 @@ it("history の1件が予算を超える handoff を持つと、get_current_task
     for (const response of responses) expect(response.bytes).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
     const pieces = responses.filter((response) => response.payload.partial);
     expect(pieces.length).toBeGreaterThan(1);
-    for (const piece of pieces) expect(piece.payload.partial).toMatchObject({ field: "children.0.handoff_doc", field_bytes: Buffer.byteLength(handoff) });
-    expect(pieces.map((piece) => piece.payload.parent.history[0].children[0].handoff_doc).join("")).toBe(handoff);
+    for (const piece of pieces) expect(piece.payload.partial).toMatchObject({ field: "children.0.tree_context", field_bytes: Buffer.byteLength(rendered) });
+    expect(pieces.map((piece) => piece.payload.parent.history[0].children[0].tree_context).join("")).toBe(rendered);
   } finally {
     await client.close();
   }

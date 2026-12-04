@@ -3,6 +3,7 @@ import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { Cause } from "./cause.js";
+import { renderTreeContext } from "./completion-records.js";
 import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, MEMORY_PREPROCESS_VERSION } from "./db.js";
 import { type Declaration, type Declarations, type DeclaredSight, declaredSight, type Recorded, standingCommit } from "./declarations.js";
 import { getDisplayLanguage, SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
@@ -1295,10 +1296,11 @@ export const humanBehaviorSchema = humanKnowledgeSchema.extend({
   addressee: requiredTextSchema.nullable(),
   source_event_id: z.number().int().positive().optional(),
 }).strict();
-/** Exemplar の注釈(ADR 0153 決定1・3)。anchor は case 描画の欄に結ぶ —— `whole` か、欄(decision / steering / handoff /
- *  result)とその逐語部分文字列。text は英語の正文、original は人間の原文で、original_language はその申告(注釈ごと —— ADR 0230)。 */
+/** Exemplar の anchor が結べる case 描画の欄(ADR 0153 決定3 / ADR 0453 決定4)。schema・検査・verb の説明はこれから引く。 */
+export const ANCHOR_FIELDS = ["decision", "steering", "tree_context", "completion_report"] as const;
+/** Exemplar の注釈(ADR 0153 決定1・3)。anchor は case 描画の欄に結ぶ —— `whole` か、欄(ANCHOR_FIELDS)とその逐語部分文字列(tree_context は記録全体の描画、ADR 0453 決定4)。text は英語の正文、original は人間の原文で、original_language はその申告(注釈ごと —— ADR 0230)。 */
 export const exemplarAnnotationSchema = z.object({
-  anchor: z.union([z.literal("whole"), z.object({ field: z.enum(["decision", "steering", "handoff", "result"]), quote: requiredTextSchema })]),
+  anchor: z.union([z.literal("whole"), z.object({ field: z.enum(ANCHOR_FIELDS), quote: requiredTextSchema })]),
   polarity: z.enum(["imitate", "avoid"]),
   text: requiredTextSchema,
   original: z.string().transform(normalizeText).optional(),
@@ -1444,10 +1446,11 @@ function checkedAnnotations<T extends z.infer<typeof metaReviewAnnotationSchema>
   }
   const rendered = renderCase(db, source);
   if (!rendered) throw new DomainError(`an exemplar's source must be a case the board can render: ${source.kind} ${source.ref}`);
-  const fieldTexts: Record<"decision" | "steering" | "handoff" | "result", Array<string | null>> =
+  const { tree_context, completion_report } = rendered;
+  const fieldTexts: Record<(typeof ANCHOR_FIELDS)[number], Array<string | null>> =
     "decisions" in rendered
-      ? { decision: rendered.decisions, steering: [], handoff: [rendered.handoff], result: [rendered.result] }
-      : { decision: [rendered.decision], steering: rendered.steering, handoff: [rendered.handoff], result: [rendered.result] };
+      ? { decision: rendered.decisions, steering: [], tree_context: [tree_context], completion_report: [completion_report] }
+      : { decision: [rendered.decision], steering: rendered.steering, tree_context: [tree_context], completion_report: [completion_report] };
   for (const { anchor } of parsed.data) {
     if (anchor !== "whole" && !fieldTexts[anchor.field].some((text) => text?.includes(anchor.quote))) {
       throw new DomainError(`the quote is not verbatim in the case's ${anchor.field}: ${JSON.stringify(anchor.quote)}`);
@@ -1778,8 +1781,8 @@ function exemplarDetail(db: Db, row: EntryRow): string[] {
     ...("decisions" in rendered
       ? ["Decisions:", ...rendered.decisions.map((decision) => `- ${decision}`)]
       : [`Decision: ${rendered.decision}`, ...rendered.steering.map((steering) => `Steering: ${steering}`)]),
-    `Handoff: ${rendered.handoff ?? "(none)"}`,
-    `Result: ${rendered.result ?? "(none)"}`,
+    `Tree context: ${rendered.tree_context ?? "(none)"}`,
+    `Completion report: ${rendered.completion_report ?? "(none)"}`,
   ];
 }
 
@@ -2717,7 +2720,7 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
       objections: entryObjections(db, [id]).map((o) => o.comment),
       cause: judged.get(id)?.cause ?? null,
       wrong_memory_entries: judged.get(id)?.wrong_memory_entries ?? null,
-      completed: completed ? { result: completed.result, handoffPresent: completed.handoff_present } : null,
+      completed: completed ? { completion_report: completed.completion_report, tree_context_present: completed.tree_context_present } : null,
       pr_merged: mergedPr(db, entry.task_id),
       memory_entries_read: episode ? entriesReadBefore(episode, events, id) : null,
       memory_entries_seen: episode ? entriesSeenBefore(episode, events, id) : null,
@@ -2727,14 +2730,14 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
 
 /** case 描画(ADR 0153 決定3): 出所の decision なら本文・steering(event 順。帰責が出所ならその帰責の異議だけ、
  *  decision を直接指すなら entry への全異議)・
- *  Episode の handoff と result、出所の session なら decision 列・handoff・result(停止の帰責が出所なら止められた session のそれに停止の行)。transcript は含まない。 */
+ *  Episode の木の文脈(保存した欄名で描く、ADR 0453 決定4)と完了報告、出所の session なら decision 列・木の文脈・完了報告(停止の帰責が出所なら止められた session のそれに停止の行)。transcript は含まない。 */
 type MemoryCase =
-  | { decision: string; steering: string[]; handoff: string | null; result: string | null; human_stop?: { reason: string } }
-  | { decisions: string[]; handoff: string | null; result: string | null; human_stop?: { reason: string } };
+  | { decision: string; steering: string[]; tree_context: string | null; completion_report: string | null; human_stop?: { reason: string } }
+  | { decisions: string[]; tree_context: string | null; completion_report: string | null; human_stop?: { reason: string } };
 
 /** 出所から case を描く。帰責 event は異議された entry へ辿る。事例に辿れない出所(commit、自身の作成
  *  event など)は null。decision 種別の出所は書き手(meta-review)自身の推論で事例ではないので null —— RCA / Board call の
- *  起草の出所は帰責 event(issue #954)。handoff / result / decision 列は Episode の投影表でなく、anchor を含む session の窓
+ *  起草の出所は帰責 event(issue #954)。木の文脈 / 完了報告 / decision 列は Episode の投影表でなく、anchor を含む session の窓
  *  (`sessionOf`)の events から読む —— Harness にも投影の有無にも依らない(issue #960)。 */
 function renderCase(db: Db, source: MemorySource): MemoryCase | null {
   return renderCaseWithLineIds(db, source)?.rendered ?? null;
@@ -2752,7 +2755,7 @@ function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: Memory
     const decisions = session.events.filter(isDecisionLogEntry).filter((e) => e.kind === "decision_logged");
     return {
       rendered: {
-        decisions: decisions.map((e) => logRow(e).line), handoff: session.handoff, result: session.result,
+        decisions: decisions.map((e) => logRow(e).line), tree_context: session.tree_context, completion_report: session.completion_report,
         ...humanStopLine(db, stopped?.payload),
       },
       lineIds: decisions.map((e) => e.id),
@@ -2766,11 +2769,11 @@ function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: Memory
     event?.payload.kind === "objection_attributed"
       ? objectionsById(db, entryId, event.payload.objection_event_ids)
       : entryObjections(db, [entryId]);
-  const { handoff, result, stopped: sessionStop } = caseSession(db, entry);
+  const { tree_context, completion_report, stopped: sessionStop } = caseSession(db, entry);
   const stop = event?.payload.kind === "objection_attributed" ? sessionStop?.payload : undefined;
   return {
     rendered: {
-      decision: logRow(entry).line, steering: steering.map((s) => s.comment), handoff, result,
+      decision: logRow(entry).line, steering: steering.map((s) => s.comment), tree_context, completion_report,
       ...humanStopLine(db, stop),
     },
     lineIds: steering.map((s) => s.id),
@@ -2781,13 +2784,13 @@ function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: Memory
 const humanStopLine = (db: Db, stop: EventPayload | undefined) =>
   stop?.kind === "session_stopped_by_human" ? { human_stop: { reason: humanStopReason(db, stop) } } : {};
 
-/** anchor を含む worker session(`sessionOf`)の events(id 順)と、その窓の完了の handoff / result と人間の停止 ——
+/** anchor を含む worker session(`sessionOf`)の events(id 順)と、その窓の完了の木の文脈 / 完了報告と人間の停止 ——
  *  窓の外(session 無しに書かれた entry)なら空。 */
 function caseSession(
   db: Db,
   anchor: EventRow,
-): { events: EventRow[]; handoff: string | null; result: string | null; stopped?: EventRowOf<"session_stopped_by_human"> } {
-  const empty = { events: [], handoff: null, result: null };
+): { events: EventRow[]; tree_context: string | null; completion_report: string | null; stopped?: EventRowOf<"session_stopped_by_human"> } {
+  const empty = { events: [], tree_context: null, completion_report: null };
   if (anchor.task_id === null) return empty;
   const events = listEvents(db, anchor.task_id);
   const session = sessionOf(events, anchor);
@@ -2795,8 +2798,8 @@ function caseSession(
   const completed = session.completed?.payload;
   return {
     events: events.filter(session.inSession),
-    handoff: completed?.handoff_present ? (getTask(db, anchor.task_id)?.handoff_doc ?? null) : null,
-    result: completed?.result ?? null,
+    tree_context: completed?.tree_context_present ? renderTreeContext(getTask(db, anchor.task_id)?.tree_context ?? null) : null,
+    completion_report: completed?.completion_report ?? null,
     stopped: session.stopped,
   };
 }

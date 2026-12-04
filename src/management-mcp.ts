@@ -62,6 +62,7 @@ import {
   toolResult,
 } from "./mcp.js";
 import {
+  ANCHOR_FIELDS,
   changeMemorySettings,
   currentDeclarations,
   defineMemoryBranch,
@@ -366,7 +367,7 @@ export function readBudgeted<A extends Record<string, unknown>, R>(
   return domainResult(() => read(next === undefined ? { verb, args: args as unknown as A } : readNext<A>(verb, next)));
 }
 
-/** 書き込みの ack に載せる task の識別と状態(ADR 0195)。本文(purpose・完了基準・handoff など)は呼び手が持っているか get_task で読む。 */
+/** 書き込みの ack に載せる task の識別と状態(ADR 0195)。本文(purpose・完了基準・完了報告など)は呼び手が持っているか get_task で読む。 */
 const taskAck = ({ id, type, status, assignee, raw_assignee }: BoardTask) => ({ id, type, status, assignee, raw_assignee });
 const TASK_ACK_DESCRIPTION = "Returns the task's id, type, status, assignee and raw_assignee only; read the rest with get_task.";
 
@@ -926,7 +927,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     {
       description:
         "Render the case an exemplar can cite: event_id is a decision_logged event (its decision text, the steering of its objections, " +
-        "and its session's handoff and result) or a worker_spawned event (that session's decisions in order, handoff and result). An " +
+        "and its session's tree_context and completion_report) or a worker_spawned event (that session's decisions in order, tree_context and completion_report). An " +
         "objection_attributed event (the source an exemplar candidate may carry) renders its decision with only that attribution's steering. " +
         `steering and decisions come in event order. ${nextDescription("preview_case", "steering or decisions lines", "The rest of the case comes")}`,
       inputSchema: { event_id: z.number().int().positive().optional(), next: z.string().optional() },
@@ -955,7 +956,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         `omitted only with supersedes whose entries share one source, which the exemplar then keeps. ${supersedesEffect} annotations is a ` +
         "non-empty list; each has a polarity (imitate or avoid), an English text, an optional original (the human's own wording that the " +
         `English was made from, translated or cleaned up) with its original_language (${ORIGINAL_LANGUAGES}: the language the human wrote it in), and an ` +
-        "anchor: \"whole\" or { field, quote } where quote is a verbatim substring of that field (decision, steering, handoff or result) " +
+        `anchor: "whole" or { field, quote } where quote is a verbatim substring of that field (one of ${ANCHOR_FIELDS.join(", ")}) ` +
         "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.",
       inputSchema: humanExemplarSchema.shape,
     },
@@ -1209,7 +1210,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       description:
         "Place work in another workspace from a human task: registers a root in the named workspace that keeps task_id as its " +
         "origin, with the reason recorded as a decision on task_id. The root forks from its own workspace's protected branch " +
-        "and lands there; its worker reads task_id's text, handoff and history.",
+        "and lands there; its worker reads task_id's text, tree context and history.",
       inputSchema: {
         task_id: z.string(),
         reason: z.string(),

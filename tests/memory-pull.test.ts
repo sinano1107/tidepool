@@ -727,7 +727,7 @@ it("読み手が Interview の root のとき、browse・search・read の応答
 
 /** #386 のフィクスチャの session(worker_spawned 5、decision 6・7・8、完了 9)を投影した盤面と、その task の reader。 */
 async function projectedBoard() {
-  const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
   projectAndPersist(db, {
     workerSpawnedEventId: FIXTURE_SPAWNED_EVENT_ID,
     transcriptPath: writeFixtureTranscript(await tempDir("tidepool-case-"), `${FIXTURE_TASK}.${FIXTURE_SPAWNED_EVENT_ID}.stream.jsonl`),
@@ -758,8 +758,11 @@ const citedBehavior = (db: ReturnType<typeof openDb>, title: string, source_even
   ).entry_id;
 
 const FIXTURE_RESULT = "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.";
+/** フィクスチャの task の木の文脈(既定でない欄名)と、その描画の逐語。 */
+const FIXTURE_TREE_CONTEXT = [{ name: "verification", title: "Outcome", text: "Created notes.md." }];
+const FIXTURE_TREE_CONTEXT_RENDERED = "## Outcome\n\nCreated notes.md.";
 
-it("RCA が起草した Behavior の read は、帰責 event から辿った異議の decision 本文・その entry への異議の steering(event 順)・その session の handoff と result を case に持つ", async () => {
+it("RCA が起草した Behavior の read は、帰責 event から辿った異議の decision 本文・その entry への異議の steering(event 順)・その session の木の文脈(保存した欄名で描く)と完了報告を case に持つ", async () => {
   const { db, reader } = await projectedBoard();
   const objection = (entry_id: number, comment: string) =>
     appendEvent(db, { taskId: FIXTURE_TASK, actorId: "human", origin: "webui", payload: { kind: "objection_raised", entry_id, comment, session_id: 1 }, at });
@@ -774,17 +777,17 @@ it("RCA が起草した Behavior の read は、帰責 event から辿った異�
     at,
   });
   const id = approvedBehavior(db, "Cover the topic", { event_id: attributed });
-  // 完了 entry は decision マーカーを持たないので、その完了を記録した session から handoff / result を引く
+  // 完了 entry は decision マーカーを持たないので、その完了を記録した session から木の文脈 / 完了報告を引く
   const completion = approvedBehavior(db, "Report the outcome", { event_id: 9 });
 
   expect(readMemory(db, declared, reader, { ids: [id, completion] }, at).entries.map((e) => e.case)).toEqual([
     {
       decision: "kept the note to three bullets",
       steering: ["three bullets is too few", "cover the tide cycle too"],
-      handoff: "## Outcome\nCreated notes.md.",
-      result: FIXTURE_RESULT,
+      tree_context: FIXTURE_TREE_CONTEXT_RENDERED,
+      completion_report: FIXTURE_RESULT,
     },
-    { decision: `completion report: ${FIXTURE_RESULT}`, steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT },
+    { decision: `completion report: ${FIXTURE_RESULT}`, steering: [], tree_context: FIXTURE_TREE_CONTEXT_RENDERED, completion_report: FIXTURE_RESULT },
   ]);
 });
 
@@ -838,19 +841,19 @@ it("decision entry を直接出所に持つ Behavior の case の steering は�
   });
 });
 
-it("worker_spawned を出所に持つ Behavior の case は、その session の decision 列(event id 順)・handoff・result", async () => {
+it("worker_spawned を出所に持つ Behavior の case は、その session の decision 列(event id 順)・木の文脈・完了報告", async () => {
   const { db, reader } = await projectedBoard();
   const id = approvedBehavior(db, "Session", { event_id: FIXTURE_SPAWNED_EVENT_ID });
 
   expect(readMemory(db, declared, reader, { ids: [id] }, at).entries[0]?.case).toEqual({
     decisions: ["kept the note to three bullets", "kept the note to three bullets", "subagent reported notes.md word count as 62"],
-    handoff: "## Outcome\nCreated notes.md.",
-    result: FIXTURE_RESULT,
+    tree_context: FIXTURE_TREE_CONTEXT_RENDERED,
+    completion_report: FIXTURE_RESULT,
   });
 });
 
 it("停止の帰責を出所に持つ Behavior の case は、止められた session の decision 列と停止の行(理由)で、行動列は無い(ADR 0310 決定5)", () => {
-  const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", payload, at });
   const spawned = append(WORKER_SPAWNED);
   append({ kind: "decision_logged", line: "cleaned the parent directory" });
@@ -861,8 +864,8 @@ it("停止の帰責を出所に持つ Behavior の case は、止められた se
 
   expect(readMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids: [id] }, at).entries[0]?.case).toEqual({
     decisions: ["cleaned the parent directory"],
-    handoff: null,
-    result: null,
+    tree_context: null,
+    completion_report: null,
     human_stop: { reason: "deleting files outside the workspace" },
   });
 });
@@ -882,19 +885,19 @@ it("人間が書いた Behavior(出所 = 自身の作成 event)と Knowledge の
   expect(readMemory(db, declared, reader, { ids: [human, knowledge] }, at).entries.map((e) => e.case)).toEqual([null, null]);
 });
 
-it("episode 行の無い session の decision / 完了 entry の case も、events から その session の handoff と result を持つ", () => {
-  const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
+it("episode 行の無い session の decision / 完了 entry の case も、events から その session の木の文脈と完了報告を持つ", () => {
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
   const decision = citedBehavior(db, "Unprojected", 6);
   const completion = approvedBehavior(db, "Unprojected completion", { event_id: 9 });
 
   expect(readMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids: [decision, completion] }, at).entries.map((e) => e.case)).toEqual([
-    { decision: "kept the note to three bullets", steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT },
-    { decision: `completion report: ${FIXTURE_RESULT}`, steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT },
+    { decision: "kept the note to three bullets", steering: [], tree_context: FIXTURE_TREE_CONTEXT_RENDERED, completion_report: FIXTURE_RESULT },
+    { decision: `completion report: ${FIXTURE_RESULT}`, steering: [], tree_context: FIXTURE_TREE_CONTEXT_RENDERED, completion_report: FIXTURE_RESULT },
   ]);
 });
 
 it("episode 行の無い同じ task の複数 session は、それぞれの窓の decision(event id 順)と完了だけを case に持ち、前後の session と混ざらない", () => {
-  const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
   const append = (payload: TaskScopedPayload) => appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tako", origin: "worker", payload, at });
   // 2つ目の session: decision を書かずに exit
   const silent = append(WORKER_SPAWNED);
@@ -907,12 +910,12 @@ it("episode 行の無い同じ task の複数 session は、それぞれの窓�
   expect(readMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at).entries.map((e) => e.case)).toEqual([
     {
       decisions: ["kept the note to three bullets", "kept the note to three bullets", "subagent reported notes.md word count as 62"],
-      handoff: "## Outcome\nCreated notes.md.",
-      result: FIXTURE_RESULT,
+      tree_context: FIXTURE_TREE_CONTEXT_RENDERED,
+      completion_report: FIXTURE_RESULT,
     },
-    { decisions: [], handoff: null, result: null },
-    { decisions: ["retried with a shorter note"], handoff: null, result: null },
-    { decision: "retried with a shorter note", steering: [], handoff: null, result: null },
+    { decisions: [], tree_context: null, completion_report: null },
+    { decisions: ["retried with a shorter note"], tree_context: null, completion_report: null },
+    { decision: "retried with a shorter note", steering: [], tree_context: null, completion_report: null },
   ]);
 });
 
@@ -920,9 +923,9 @@ const fixtureExemplar = (db: ReturnType<typeof openDb>, source_event_id: number,
   recordExemplar(db, declared, humanEntryInput(db, { workspace: "sandbox", path: "notes", title: `Case ${source_event_id}`, addressee: null, source_event_id, annotations }), "webui", at).entry_id;
 
 it("Exemplar の read は annotations(原文を除く)と、出所の decision entry / session から描いた case を返す(ADR 0153 決定3)", () => {
-  const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
   const avoid = { anchor: { field: "decision", quote: "three bullets" }, polarity: "avoid", text: "Three bullets is too thin for a topic note." };
-  const fromSession = [{ anchor: { field: "handoff", quote: "Created notes.md" }, polarity: "imitate", text: "State the outcome first in the handoff." }];
+  const fromSession = [{ anchor: { field: "tree_context", quote: "Created notes.md" }, polarity: "imitate", text: "State the outcome first in the tree context." }];
   const ids = [fixtureExemplar(db, 6, [{ ...avoid, original: "3点では薄い" }]), fixtureExemplar(db, FIXTURE_SPAWNED_EVENT_ID, fromSession)];
 
   const { entries } = readMemory(db, declared, { taskId: FIXTURE_TASK, scope: "sandbox", agent: "tako" }, { ids }, at);
@@ -930,14 +933,14 @@ it("Exemplar の read は annotations(原文を除く)と、出所の decision e
   expect(entries[0]?.annotations).toEqual([avoid]);
   expect(entries).toMatchObject([
     {
-      case: { decision: "kept the note to three bullets", steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT },
+      case: { decision: "kept the note to three bullets", steering: [], tree_context: FIXTURE_TREE_CONTEXT_RENDERED, completion_report: FIXTURE_RESULT },
     },
     {
       annotations: fromSession,
       case: {
         decisions: ["kept the note to three bullets", "kept the note to three bullets", "subagent reported notes.md word count as 62"],
-        handoff: "## Outcome\nCreated notes.md.",
-        result: FIXTURE_RESULT,
+        tree_context: FIXTURE_TREE_CONTEXT_RENDERED,
+        completion_report: FIXTURE_RESULT,
       },
     },
   ]);
@@ -950,9 +953,9 @@ it("search_memory は Exemplar に注釈の text で当たる", () => {
 });
 
 it("case preview は事例に選べる event id(decision entry / session)の描画を返し、他の event は domain error", () => {
-  const db = seedFixtureBoard("## Outcome\nCreated notes.md.");
-  expect(previewCase(db, 6)).toEqual({ decision: "kept the note to three bullets", steering: [], handoff: "## Outcome\nCreated notes.md.", result: FIXTURE_RESULT });
-  expect(previewCase(db, FIXTURE_SPAWNED_EVENT_ID)).toMatchObject({ decisions: expect.any(Array), handoff: "## Outcome\nCreated notes.md." });
+  const db = seedFixtureBoard(FIXTURE_TREE_CONTEXT);
+  expect(previewCase(db, 6)).toEqual({ decision: "kept the note to three bullets", steering: [], tree_context: FIXTURE_TREE_CONTEXT_RENDERED, completion_report: FIXTURE_RESULT });
+  expect(previewCase(db, FIXTURE_SPAWNED_EVENT_ID)).toMatchObject({ decisions: expect.any(Array), tree_context: FIXTURE_TREE_CONTEXT_RENDERED });
   expect(() => previewCase(db, 9)).toThrow(DomainError);
 });
 

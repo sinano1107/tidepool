@@ -385,27 +385,27 @@ function joinPieces(pieces: any[], cutOf: (piece: any) => unknown) {
 }
 
 it("長い欄を2つ持つ item は、収まるまで長い順に欄を切り、切れごとに1つの欄の断片だけを載せてほかの切る欄を空にし emptied で名指す。next を追うとどの応答も予算以下で、各欄が逐語に戻り、後ろの item も届く", () => {
-  const handoff = "h".repeat(50_000);
-  const result = '潮"'.repeat(11_250); // 45,000 バイト
-  const items = [{ id: 2, case: { handoff, result }, kind: "exemplar" }, { id: 1, line: "after" }];
+  const treeContext = "h".repeat(50_000);
+  const completionReport = '潮"'.repeat(11_250); // 45,000 バイト
+  const items = [{ id: 2, case: { tree_context: treeContext, completion_report: completionReport }, kind: "exemplar" }, { id: 1, line: "after" }];
 
   const responses = followNext(items);
 
   for (const response of responses) expect(bytesOf(response)).toBeLessThanOrEqual(RESPONSE_BUDGET_BYTES);
   const pieces = responses.filter((response) => response.partial);
   for (const piece of pieces) {
-    const other = piece.partial.field === "case.handoff" ? "case.result" : "case.handoff";
+    const other = piece.partial.field === "case.tree_context" ? "case.completion_report" : "case.tree_context";
     expect(piece.partial).toEqual({ id: 2, field: piece.partial.field, field_bytes: Buffer.byteLength(fieldAt(items[0], piece.partial.field)), emptied: [other] });
     expect(fieldAt(piece.events[0], other)).toBe("");
     expect(piece.events[0].kind).toBe("exemplar");
   }
-  expect(joinPieces(pieces, (piece) => piece.events[0])).toEqual({ "case.handoff": handoff, "case.result": result });
+  expect(joinPieces(pieces, (piece) => piece.events[0])).toEqual({ "case.tree_context": treeContext, "case.completion_report": completionReport });
   expect(responses.flatMap((response) => (response.partial ? [] : response.events))).toEqual([items[1]]);
 });
 
 it("封筒だけで予算を超えるときは、item より先に封筒を切れで返す。封筒の切れの partial は id を持たず field は応答の根からの path で、item の列は空、remaining は item の全件数。封筒を読み終えると item が続く", () => {
-  const handoff = "潮".repeat(15_000); // 45,000 バイト
-  const envelope = { title: "t", parent: { handoff_doc: handoff } };
+  const treeContext = "潮".repeat(15_000); // 45,000 バイト
+  const envelope = { title: "t", parent: { tree_context: treeContext } };
   for (const items of [[{ id: 1, line: "small" }], []]) {
     const responses = followNext(items, envelope);
 
@@ -414,22 +414,22 @@ it("封筒だけで予算を超えるときは、item より先に封筒を切�
     expect(pieces.length).toBeGreaterThan(1);
     expect(responses.slice(0, pieces.length)).toEqual(pieces);
     for (const piece of pieces) {
-      expect(piece.partial).toEqual({ field: "parent.handoff_doc", field_bytes: Buffer.byteLength(handoff) });
+      expect(piece.partial).toEqual({ field: "parent.tree_context", field_bytes: Buffer.byteLength(treeContext) });
       expect(piece).toMatchObject({ title: "t", events: [] });
     }
     for (const piece of pieces.slice(0, -1)) expect(piece.remaining).toBe(items.length);
-    expect(joinPieces(pieces, (piece) => piece)).toEqual({ "parent.handoff_doc": handoff });
+    expect(joinPieces(pieces, (piece) => piece)).toEqual({ "parent.tree_context": treeContext });
     for (const response of responses.slice(pieces.length)) expect(response).not.toHaveProperty("title");
     expect(responses.flatMap((response) => response.events)).toEqual(items);
   }
 });
 
 it("切れの途中で、今読んでいない切る欄が書き換わると、続きは継ぎはぎを返さずに読み直せの error になる", () => {
-  const item = { id: 1, case: { handoff: "h".repeat(50_000), result: "r".repeat(45_000) } };
+  const item = { id: 1, case: { tree_context: "h".repeat(50_000), completion_report: "r".repeat(45_000) } };
   const response: any = packItems(queueRead, "tasks", [item]);
-  expect(response.partial.field).toBe("case.handoff");
+  expect(response.partial.field).toBe("case.tree_context");
 
-  expect(() => packItems(readNext("list_queue", response.next), "tasks", [{ id: 1, case: { ...item.case, result: "R".repeat(45_000) } }])).toThrow(LIST_CHANGED);
+  expect(() => packItems(readNext("list_queue", response.next), "tasks", [{ id: 1, case: { ...item.case, completion_report: "R".repeat(45_000) } }])).toThrow(LIST_CHANGED);
 });
 
 it("鍵で引き直す新しい順の履歴(get_task の形)でも、予算を超える封筒を切れで読み終えると、その後に event が届く", () => {
@@ -453,7 +453,7 @@ it("短い文字列の欄ばかりで予算を超える封筒は、欄を全部�
 
 it.each([
   { shape: "1欄 45,000 バイト", item: { id: 2, line: "潮".repeat(15_000) }, envelope: { purpose: "p".repeat(39_700) } },
-  { shape: "2欄 30,000 バイト ×2", item: { id: 2, case: { handoff: "h".repeat(30_000), result: "r".repeat(30_000) } }, envelope: { purpose: "p".repeat(39_500) } },
+  { shape: "2欄 30,000 バイト ×2", item: { id: 2, case: { tree_context: "h".repeat(30_000), completion_report: "r".repeat(30_000) } }, envelope: { purpose: "p".repeat(39_500) } },
   // 空の断片なら封筒の横で収まるが、1文字(制御文字は CallToolResult の中で7バイト)を載せると超える窓(issue #1700)
   ...[39_496, 39_497, 39_498].map((n) => ({ shape: `制御文字 9,000 字・封筒 ${n} 字`, item: { id: 2, line: "\u0001".repeat(9_000) }, envelope: { purpose: "p".repeat(n) } })),
 ])("封筒の横で先頭の item($shape)を切っても収まらないときは、最初の応答で封筒だけを返し、item はその後に封筒なしの切れで届く。next を追うとどの応答も予算以下で、各欄が逐語に戻り、後ろの item も届く(issue #1668)", ({ item, envelope }) => {
