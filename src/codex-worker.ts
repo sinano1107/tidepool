@@ -867,7 +867,7 @@ const hookScriptPath = (codexHome: string, name: string) => join(codexHome, "tid
  *  依らない —— session ごとの台帳はコマンドの引数で渡す。台帳の dir もここで作る。 */
 function installBoardHooks(codexHome: string): void {
   mkdirSync(join(codexHome, "tidepool-hooks"), { recursive: true });
-  mkdirSync(dirname(codexLedgerPath(codexHome, 0)), { recursive: true });
+  mkdirSync(dirname(codexLedgerPath(codexHome, "placeholder", "placeholder")), { recursive: true });
   for (const [name, text] of [["main-thread-mcp.mjs", MAIN_THREAD_HOOK], ["subagent-ledger.mjs", LEDGER_HOOK]] as const) {
     const path = hookScriptPath(codexHome, name);
     const staged = `${path}.${process.pid}.tmp`;
@@ -901,7 +901,7 @@ function boardHooks(codexHome: string, ledger: string): BoardHook[] {
 }
 
 /** preflight と検査の placeholder の宣言。この台帳を読む session は無い。 */
-const placeholderHooks = (codexHome: string) => boardHooks(codexHome, codexLedgerPath(codexHome, "placeholder"));
+const placeholderHooks = (codexHome: string) => boardHooks(codexHome, codexLedgerPath(codexHome, "placeholder", "placeholder"));
 
 /** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。 */
 function hookConfig(hooks: readonly BoardHook[]): string[] {
@@ -1693,7 +1693,7 @@ export class CodexWorker implements WorkerAdapter {
       allowedDomains: workspace.allowed_domains ?? [],
       readPaths: runPlaceReadPaths(place),
       executable: this.options.executable,
-      hooks: boardHooks(this.options.codexHome, codexLedgerPath(this.options.codexHome, sessionId)),
+      hooks: boardHooks(this.options.codexHome, codexLedgerPath(this.options.codexHome, task.id, sessionId)),
     };
     const taskTemp = realpathSync(mkdtempSync(join(tmpdir(), taskTempPrefix("codex", task.id))));
     // 削除の失敗で session の後始末を止めない(issue #705)

@@ -57,7 +57,7 @@ async function callThroughWait(taskId: string, verb: string, args: Record<string
 
 /** session の Codex の台帳に、hook が書くのと同じ形(hook の stdin を1行)の event を置く。台帳は盤面の Codex home の下。 */
 function ledgerHas(taskId: string, ...events: Record<string, unknown>[]): void {
-  const ledger = codexLedgerPath(join(t.dir, "codex"), sessionId(t.db, taskId));
+  const ledger = codexLedgerPath(join(t.dir, "codex"), taskId, sessionId(t.db, taskId));
   mkdirSync(dirname(ledger), { recursive: true });
   appendFileSync(ledger, events.map((event) => `${JSON.stringify({ session_id: "s", turn_id: "t", ...event })}\n`).join(""));
 }

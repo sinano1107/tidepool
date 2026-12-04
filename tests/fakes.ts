@@ -1625,7 +1625,7 @@ export const boardConfigRequirements = { supportsIndependentSpeedModes: true, re
  *  placeholder の台帳に書く子の操作の hook 4つ(ADR 0452 決定3)。command は宣言の文字列そのまま —— 台帳の hook は script と台帳を
  *  shell の単語として渡す(Codex は `$SHELL -lc` で走らせる)。 */
 export function boardHookRegistrations(codexHome: string) {
-  const ledger = `'${join(codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", "placeholder.jsonl")}'`;
+  const ledger = `'${join(codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", "placeholder.placeholder.jsonl")}'`;
   const registration = (event: string, matcher: string | null, command: string) => ({ event, matcher, enabled: true, source: "sessionFlags", command });
   return [
     registration("preToolUse", "mcp__tidepool__.*", join(codexHome, "tidepool-hooks", "main-thread-mcp.mjs")),

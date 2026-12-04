@@ -307,7 +307,7 @@ it.each([
   // ADR 0452 決定3: 子の操作を台帳に書く hook の欠けと余り
   ["hook (子の操作の PreToolUse が欠けた)", { hooks: BOARD_HOOKS.filter((hook) => !(hook.event === "preToolUse" && hook.matcher === "collaboration.*")) }],
   ["hook (SubagentStop が余った)", { hooks: [...BOARD_HOOKS, BOARD_HOOKS[4]!] }],
-  ["hook (別の session の台帳)", { hooks: BOARD_HOOKS.map((hook) => ({ ...hook, command: hook.command.replace("placeholder.jsonl", "7.jsonl") })) }],
+  ["hook (別の session の台帳)", { hooks: BOARD_HOOKS.map((hook) => ({ ...hook, command: hook.command.replace("placeholder.placeholder.jsonl", "task.7.jsonl") })) }],
   // 盤面の文面が user 層に届かなかった3つの形(ADR 0124 決定4): 鍵が無視された、
   // 別の層に載った、item の構造が変わった
   ["worker user prompt (空)", { workerPrompts: [] }],

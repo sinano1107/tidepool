@@ -793,7 +793,7 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain("features.hooks=true");
     // 盤面 verb の門(ADR 0130 決定1)と子の操作の台帳の hook(ADR 0452 決定3)は1つの PreToolUse の値に並ぶ —— 同じ key の `-c` は
     // 後のものが前のものを置き換える。台帳は session ごとで、hook のコマンドの引数で渡る
-    const record = `'${join(f.codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(f.codexHome, "tidepool-ledgers", `${sessionId(f.db, value.id)}.jsonl`)}'`;
+    const record = `'${join(f.codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`)}'`;
     const declared = (matcher: string | null) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(record)}}]}`;
     const configs = call.args.filter((_, index) => call.args[index - 1] === "-c");
     expect(configs.filter((entry) => entry.startsWith("hooks."))).toEqual([
@@ -2124,7 +2124,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const f = await fixture();
     const value = task(f.db, "codex-ledger-place");
     await f.start(value);
-    const ledger = join(f.codexHome, "tidepool-ledgers", `${sessionId(f.db, value.id)}.jsonl`);
+    const ledger = join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`);
     const configs = f.process.calls[0]!.args.filter((_, index, args) => args[index - 1] === "-c");
     const filesystem = configs.find((entry) => entry.startsWith("permissions.tidepool-work.filesystem="))!;
     const roots = configs.find((entry) => entry.startsWith("permissions.tidepool-work.workspace_roots="))!;

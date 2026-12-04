@@ -223,11 +223,10 @@ step 5, register two work tasks:
 2. The worker spawns a subagent that runs `sleep 60` and calls `complete_task` without waiting for
    it. The refusal must name `Subagents still running in this session: 1.`
 
-After task 1, read its ledger. It is the newest file under the board's Codex home, one hook input
-per line:
+After task 1, read its ledger, one hook input per line. `<task-id>` is task 1's id:
 
 ```bash
-limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cat "$(ls -t "$TIDEPOOL_HOME"/codex/tidepool-ledgers/*.jsonl | head -1)"'
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cat "$(ls -t "$TIDEPOOL_HOME"/codex/tidepool-ledgers/<task-id>.*.jsonl | head -1)"'
 ```
 
 The wait should show as a spawn `PreToolUse` and `PostToolUse`, then `SubagentStart` and

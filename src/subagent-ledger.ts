@@ -5,9 +5,10 @@ import { join } from "node:path";
 export type SubagentCount = { running: number } | { closed: string };
 
 /** Codex の session の台帳。盤面の Codex home の下で、worker の sandbox からは書けない(ADR 0452 決定5、#4119 の実測)。
- *  worker-logs の stream と同じく盤面は消さない。`session` は容器の id と同じ pickup の id。 */
-export function codexLedgerPath(codexHome: string, session: number | string): string {
-  return join(codexHome, "tidepool-ledgers", `${session}.jsonl`);
+ *  worker-logs の stream と同じく盤面は消さない。`sessionId` は容器の id と同じ pickup の id で、DB を作り直すと同じ値に戻る ——
+ *  Codex home は DB と別に残るので、transcript と同じく task の id と組にして別の session の台帳と重ねない。 */
+export function codexLedgerPath(codexHome: string, taskId: string, sessionId: number | string): string {
+  return join(codexHome, "tidepool-ledgers", `${taskId}.${sessionId}.jsonl`);
 }
 
 /** 台帳の中身。無い台帳は子の操作が無かったので空。ほかの読みの失敗はそのまま投げる。 */
@@ -69,5 +70,5 @@ export function runningCodexSubagents(ledger: string): SubagentCount {
 }
 
 /** 盤面の Codex home の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Codex の行)。 */
-export const codexSubagents = (codexHome: string) => (sessionId: number): SubagentCount =>
-  runningCodexSubagents(readLedger(codexLedgerPath(codexHome, sessionId)));
+export const codexSubagents = (codexHome: string) => (taskId: string, sessionId: number): SubagentCount =>
+  runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)));

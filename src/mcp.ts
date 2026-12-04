@@ -178,7 +178,7 @@ export interface McpDeps {
   containers?: ProcessContainers;
   /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。台帳を持つ Harness の session は、口が無ければ
    *  数えられないので回収される。 */
-  subagentLedgers?: Partial<Record<Harness, (sessionId: number) => SubagentCount>>;
+  subagentLedgers?: Partial<Record<Harness, (taskId: string, sessionId: number) => SubagentCount>>;
   pollNow: () => void;
   workspace?: WorkspaceConfig;
   /** Resolves a task's execution workspace against the registry (issue #26 /
@@ -622,7 +622,7 @@ function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: nu
   try {
     const count = deps.subagentLedgers?.[harness];
     if (!count) throw new Error(`the board has no ${harness} subagent ledger reader, so it cannot check that no subagent is still running`);
-    counted = count(sessionId);
+    counted = count(task.id, sessionId);
   } catch (err) {
     reclaimUnfixable(deps, task, verb, err);
   }
