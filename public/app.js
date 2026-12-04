@@ -43,7 +43,8 @@ var TidepoolRules = (() => {
     whyInvalidSkillAllowlist: () => whyInvalidSkillAllowlist,
     whyNotPositiveInteger: () => whyNotPositiveInteger,
     whyReviewDesignationIsInert: () => whyReviewDesignationIsInert,
-    whyReviewFlagIsInert: () => whyReviewFlagIsInert
+    whyReviewFlagIsInert: () => whyReviewFlagIsInert,
+    writtenByHuman: () => writtenByHuman
   });
 
   // src/clock-time.ts
@@ -178,6 +179,7 @@ ${text}`).join("\n\n") || null;
     const languages = new Set(copied.filter((c) => c?.text === text && c.title === title).map((c) => c.language));
     return languages.size === 1 ? [...languages][0] : current;
   }
+  var writtenByHuman = (actorId) => actorId === HUMAN_ACTOR_ID;
   function whyNotReviewableWork(t) {
     if (t.type !== "work") return "completion review fires for work tasks only";
     if (t.examinee) return "an Interview examinee's answer is evaluated only by its Interview's scoring";
@@ -860,7 +862,7 @@ const objectionBadge = (comments) => comments?.length > 1 ? comments.map((c) => 
 const toLogEntryShape = (e, openSessionId) => ({
   taskId: e.task_id,
   agent: e.actor_id,
-  human: e.actor_id === "human",
+  human: TidepoolRules.writtenByHuman(e.actor_id),
   kind: e.payload.kind === "task_completed" ? "completion" : "decision",
   text: e.payload.kind === "task_completed" ? e.payload.completion_report ?? "(no outcome recorded)" : e.payload.line,
   cause: e.cause ?? void 0,
@@ -1097,7 +1099,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
           onExpand: hasTreeContext ? () => toggleTreeContext(k, l) : void 0,
           onOpenMemoryEntry
         }
-      ), logTranslateOn && logTranslations[k] && logTranslations[k].status !== "throttled" && /* @__PURE__ */ React.createElement("div", { style: { padding: "2px 14px 10px", background: "var(--surface-recessed)" } }, logTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)" } }, logTranslations[k].text) : /* @__PURE__ */ React.createElement(TpTranslationNote, { result: logTranslations[k] })), treeContextOpen[k] && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 14px 12px", background: "var(--surface-recessed)" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "tree context \u2014 ", l.taskId), onTranslate && l.translatable && /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: !!treeContextTranslateOn[k], onChange: (next) => setTreeContextTranslate(k, l, next), style: { marginLeft: "auto" } })), /* @__PURE__ */ React.createElement("pre", { style: { margin: 0, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-body)", overflowX: "auto" } }, treeContextCache.current[k]), treeContextTranslateOn[k] && treeContextTranslations[k] && (treeContextTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("pre", { style: { margin: "8px 0 0", paddingTop: 8, borderTop: "1px dashed var(--border-hairline)", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--tide-5)", overflowX: "auto" } }, treeContextTranslations[k].doc) : /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: treeContextTranslations[k] }))), objecting !== k && /* @__PURE__ */ React.createElement("button", { onClick: () => toggleObjecting(k), style: { background: "none", border: "none", color: "var(--coral-4)", fontSize: "var(--text-xs)", cursor: "pointer", padding: "8px 0 0", display: "block" } }, "object to this entry\u2026")), objecting === k && l.noWorkRepair && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px 0", background: "var(--coral-1)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "No repair task can land here: objecting raises only attribution and an RCA."), objecting === k && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px", background: "var(--coral-1)", display: "flex", gap: 8, alignItems: "flex-end" } }, /* @__PURE__ */ React.createElement(Input, { multiline: true, rows: 2, placeholder: "direction \u2014 steering, not rollback", value: draft, onChange: (e) => setDraft(e.target.value), style: { flex: 1 } }), /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: !!TidepoolRules.whyBlank(draft), onClick: async () => {
+      ), logTranslateOn && logTranslations[k] && logTranslations[k].status !== "throttled" && /* @__PURE__ */ React.createElement("div", { style: { padding: "2px 14px 10px", background: "var(--surface-recessed)" } }, logTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)" } }, logTranslations[k].text) : /* @__PURE__ */ React.createElement(TpTranslationNote, { result: logTranslations[k] })), treeContextOpen[k] && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 14px 12px", background: "var(--surface-recessed)" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.08em" } }, "tree context \u2014 ", l.taskId), onTranslate && !l.human && /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: !!treeContextTranslateOn[k], onChange: (next) => setTreeContextTranslate(k, l, next), style: { marginLeft: "auto" } })), /* @__PURE__ */ React.createElement("pre", { style: { margin: 0, whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--text-body)", overflowX: "auto" } }, treeContextCache.current[k]), treeContextTranslateOn[k] && treeContextTranslations[k] && (treeContextTranslations[k].status === "translated" ? /* @__PURE__ */ React.createElement("pre", { style: { margin: "8px 0 0", paddingTop: 8, borderTop: "1px dashed var(--border-hairline)", whiteSpace: "pre-wrap", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", lineHeight: 1.6, color: "var(--tide-5)", overflowX: "auto" } }, treeContextTranslations[k].doc) : /* @__PURE__ */ React.createElement("div", { style: { marginTop: 8 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: treeContextTranslations[k] }))), objecting !== k && /* @__PURE__ */ React.createElement("button", { onClick: () => toggleObjecting(k), style: { background: "none", border: "none", color: "var(--coral-4)", fontSize: "var(--text-xs)", cursor: "pointer", padding: "8px 0 0", display: "block" } }, "object to this entry\u2026")), objecting === k && l.noWorkRepair && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px 0", background: "var(--coral-1)", fontSize: "var(--text-xs)", color: "var(--text-secondary)" } }, "No repair task can land here: objecting raises only attribution and an RCA."), objecting === k && /* @__PURE__ */ React.createElement("div", { style: { padding: "10px 12px", background: "var(--coral-1)", display: "flex", gap: 8, alignItems: "flex-end" } }, /* @__PURE__ */ React.createElement(Input, { multiline: true, rows: 2, placeholder: "direction \u2014 steering, not rollback", value: draft, onChange: (e) => setDraft(e.target.value), style: { flex: 1 } }), /* @__PURE__ */ React.createElement(Button, { variant: "danger", size: "sm", disabled: !!TidepoolRules.whyBlank(draft), onClick: async () => {
         try {
           await onObject(l, draft);
         } catch {
@@ -4435,8 +4437,8 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     agentIcon: icons[e.actor_id],
     unread: e.unread,
     treeContextPresent: e.payload.kind === "task_completed" && e.payload.tree_context_present,
-    // ADR 0015 精密化: 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
-    translatable: e.payload.kind !== "task_completed" || e.actor_id !== "human" && e.payload.completion_report !== null,
+    // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
+    translatable: e.payload.kind !== "task_completed" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
   const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped").map((t) => ({

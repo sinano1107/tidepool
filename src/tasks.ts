@@ -1722,10 +1722,7 @@ export function registerTask(
 
 const HANDOFF_HEADINGS = {
   outcome: "Outcome vs completion criteria",
-  deliverables: "Deliverable locations",
-  decision_refs: "Key decision-log references",
   dead_ends: "Dead ends tried",
-  resume_context: "Context needed to resume",
   known_issues: "Known issues not worth a task",
 } as const;
 

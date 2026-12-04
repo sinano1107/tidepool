@@ -5,7 +5,7 @@ import { api, bootTidepool, type Tidepool } from "./harness.js";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("POST /api/tasks/:id/complete/draft は自由文ダンプから完了の記録を下書きし、完了が拒む欠けた名前を返す。タスク自体は完了しない(issue #13 / ADR 0453)", async () => {
+it("POST /api/tasks/:id/complete/draft は下書きの記録と欠けた名前を返し、タスク自体は完了しない(issue #13 / ADR 0453)", async () => {
   const draftClient = new FakeDraftClient();
   draftClient.scriptCompletionDraft({
     completion_report: "sensor mounted and reading",
@@ -27,8 +27,8 @@ it("POST /api/tasks/:id/complete/draft は自由文ダンプから完了の記�
     dump: "mounted the sensor on the north wall",
   });
   expect(res.status).toBe(200);
-  // タスクブランチを持たない人間の task は記録を求めないので、欠けた名前は無い
-  expect(res.json).toEqual({ completion_report: "sensor mounted and reading", tree_context: { known_issues: "greenhouse, north wall" }, missing: [] });
+  // missing の中身は tests/draft.test.ts が言う —— ここは応答の写像だけ
+  expect(res.json).toMatchObject({ completion_report: "sensor mounted and reading", tree_context: { known_issues: "greenhouse, north wall" }, missing: expect.any(Array) });
 
   // 下書きは complete させない — 人間が確認/編集してから /complete を別途呼ぶ
   expect((await api(t.baseUrl, "GET", `/api/tasks/${human.id}`)).json.status).toBe("todo");

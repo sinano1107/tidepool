@@ -1,4 +1,3 @@
-import { HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BoardCallUsageError, recordBoardCall } from "./board-call-usage.js";
 import { renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -8,6 +7,7 @@ import { getTask } from "./tasks.js";
 import { isAnthropicBoardCallBlocked } from "./throttle.js";
 import type { TranslationClient } from "./translate.js";
 import { getCachedTranslation, hashSource, saveTranslation } from "./translation-cache.js";
+import { writtenByHuman } from "./webui-rules.js";
 
 /** Raised when a translation request names a target that doesn't resolve to
  *  translatable source text — an unknown event id, an event that isn't a
@@ -148,10 +148,9 @@ export type TranslateTreeContextOutcome =
   | { status: "translated"; doc: string; cached: boolean }
   | { status: "throttled" };
 
-/** ADR 0015 精密化: 人間が書いた完了の記録はペイロードで、訳さない —— 書いたのは完了の event の書き手。承認された指示の止まりは
- *  盤面の名義で worker の記録を閉じるので、ここに当たらない。 */
+/** ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない。 */
 function refuseHumanWritten(actorId: string | undefined, what: string): void {
-  if (actorId === HUMAN_ACTOR_ID) throw new TranslationTargetError(`${what} was written by a human and is not translated`);
+  if (actorId !== undefined && writtenByHuman(actorId)) throw new TranslationTargetError(`${what} was written by a human and is not translated`);
 }
 
 /** ADR 0453 決定4: 木の文脈は欄ごとに本文だけを訳し、保存した欄名をそのまま見出しに描く。 */

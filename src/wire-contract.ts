@@ -7,6 +7,7 @@
  *  キーにする。 */
 import type { Cause } from "./cause.js";
 import type { AdvisorCeiling } from "./claude-model-alias.js";
+import type { CompletionInput, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 
@@ -303,7 +304,7 @@ export interface WireContract {
     review_by: string[] | null;
     /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
     completion_report: string | null;
-    tree_context: Array<{ name: string; title: string; text: string }> | null;
+    tree_context: TreeContextField[] | null;
     pr_body: string | null;
     /** Interview の root だけ: 面接室のホスト上の在り処(まだ開いていなければ null)と最新の出題の head(出題前は null)(ADR 0273 決定1・3)。 */
     interview_room?: string | null;
@@ -406,7 +407,7 @@ export interface WireContract {
     review_flag?: boolean;
   };
   /** 欄名の正本は src/completion-records.ts の TREE_CONTEXT_FIELDS。`missing` は完了が拒む欠けた名前。 */
-  "POST /api/tasks/:id/complete/draft": { completion_report?: string; tree_context?: Record<string, string>; missing: string[] };
+  "POST /api/tasks/:id/complete/draft": CompletionInput & { missing: string[] };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };

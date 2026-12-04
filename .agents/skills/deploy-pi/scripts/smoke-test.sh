@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # End-to-end smoke test: registers a real work task (registration itself
 # triggers pickup — see references/troubleshooting.md), waits for the default agent (tako) to run it via the real
-# `claude` CLI, and prints the handoff doc. Costs one real agent session.
+# `claude` CLI, and prints the completion report and the tree context. Costs one real agent session.
 #
 # The task can't be deleted afterward (events table is append-only by DB
 # trigger, on purpose). This script prefixes the title with

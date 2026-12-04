@@ -928,14 +928,10 @@ const LANDING_NOTICE =
   "This PR was opened by the tidepool board after the task completed. The description above was written " +
   "before PR promotion, so it does not reflect landing state (push / PR / merge).";
 
-/** ADR 0453 決定6: 宣言が無いときの PR 本文の中身 —— 根自身の完了報告と、保存した欄名の木の文脈。 */
-export function renderedPrBodyContent({ completion_report, tree_context }: CompletionRecords): string {
-  const report = completion_report ? [{ name: "completion_report", title: "Completion report", text: completion_report }] : [];
-  return renderTreeContext([...report, ...(tree_context ?? [])]) ?? "";
-}
-
-/** ADR 0453 決定7: 中身 → 定型フッタ → `Closes #N` → 帰属の段落。中身は呼び手が渡す —— フッタから下は中身によらず同じ。 */
-export function composePrBody(content: string, task: Pick<Task, "id" | "github_issue_number">, author: VerbAuthor): string {
+/** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。 */
+function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & CompletionRecords, author: VerbAuthor): string {
+  const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
+  const content = renderTreeContext([...report, ...(task.tree_context ?? [])]);
   const footer = content ? `${content}\n\n${LANDING_NOTICE}` : LANDING_NOTICE;
   return withAttribution(task.github_issue_number == null ? footer : `${footer}\n\nCloses #${task.github_issue_number}`, author, task.id);
 }
@@ -2070,7 +2066,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
           const assignee = task.assignee ?? deps.defaultAgentName;
           const icons = (!isHumanAssigned(task) && deps.registryCandidates?.()?.icons) || {};
-          const body = composePrBody(renderedPrBodyContent(task), task, { name: assignee, ...(Object.hasOwn(icons, assignee) && { icon: icons[assignee] }) });
+          const body = composePrBody(task, { name: assignee, ...(Object.hasOwn(icons, assignee) && { icon: icons[assignee] }) });
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(sha, expected);
           if (refusal) return refusal;

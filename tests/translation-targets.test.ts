@@ -74,7 +74,7 @@ it("task_completed イベントの完了報告を解決して翻訳する", asyn
   expect(client.calls).toEqual([{ fragments: ["done as specified"], language: "Japanese" }]);
 });
 
-// ADR 0015 精密化: 人間が書いた記録はペイロードで、訳さない
+// ADR 0015 精密化(同日の追記): 人間が書いた記録はペイロードで、訳さない
 it("人間が書いた完了報告は翻訳の対象にならず、何も撃たない", async () => {
   const db = await freshDb();
   const completed = humanCompletion(db);

@@ -338,8 +338,8 @@ function mapData(
     id: e.id, time: fmtTime(e.created_at), agentIcon: icons[e.actor_id],
     unread: e.unread,
     treeContextPresent: e.payload.kind === 'task_completed' && e.payload.tree_context_present,
-    // ADR 0015 精密化: 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
-    translatable: e.payload.kind !== 'task_completed' || (e.actor_id !== 'human' && e.payload.completion_report !== null),
+    // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
+    translatable: e.payload.kind !== 'task_completed' || (!TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null),
     workspace: e.workspace ?? null,
   }));
   // the queue is the todo order the slot walks, straight from /api/queue (ADR

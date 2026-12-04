@@ -230,8 +230,8 @@ function LogEntry({ entry = {}, onObject, onExpand, onOpenMemoryEntry, active = 
       "button",
       {
         type: "button",
-        "aria-label": "Expand handoff",
-        title: "Expand handoff",
+        "aria-label": "Expand tree context",
+        title: "Expand tree context",
         onClick: onExpand,
         style: { padding: "2px 4px", border: "none", background: "none", color: "var(--text-secondary)", cursor: "pointer", fontSize: "var(--text-sm)", lineHeight: 1 }
       },

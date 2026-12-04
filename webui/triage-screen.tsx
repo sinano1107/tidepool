@@ -95,8 +95,7 @@ type TpLogEntry = NonNullable<import('../design-system/components/board/LogEntry
   unread: boolean;
   kind: 'completion' | 'decision';
   treeContextPresent: boolean;
-  /** 訳す原文があるか —— 本文の無い完了報告と人間が書いた完了の記録は log_entries に載せると chunk ごと 404 になる。完了の行では木の文脈の訳の
-   *  スイッチも同じこれで出す(agent の木の文脈は完了報告と揃って書かれる)。 */
+  /** 訳す原文があるか —— 本文の無い完了報告と人間が書いた完了の記録は log_entries に載せると chunk ごと 404 になる。 */
   translatable: boolean;
   workspace?: string | null;
   pendingObjections?: string[];
@@ -750,7 +749,7 @@ const objectionBadge = (comments?: string[] | null) =>
 // into commit-pending vs. already-bundled. No open session → all bundled.
 // biome-ignore lint/correctness/noUnusedVariables: used by webui/app.tsx and webui/settings-screen.tsx — one concatenated bundle
 const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], openSessionId: number | null) => ({
-  taskId: e.task_id, agent: e.actor_id, human: e.actor_id === 'human',
+  taskId: e.task_id, agent: e.actor_id, human: TidepoolRules.writtenByHuman(e.actor_id),
   kind: e.payload.kind === 'task_completed' ? 'completion' as const : 'decision' as const,
   text: e.payload.kind === 'task_completed' ? (e.payload.completion_report ?? '(no outcome recorded)') : e.payload.line,
   cause: e.cause ?? undefined,
@@ -1120,7 +1119,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
                 <div style={{ padding: '10px 14px 12px', background: 'var(--surface-recessed)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
                     <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>tree context — {l.taskId}</span>
-                    {onTranslate && l.translatable && (
+                    {onTranslate && !l.human && (
                       <Switch label="訳を添える" checked={!!treeContextTranslateOn[k]} onChange={(next) => setTreeContextTranslate(k, l, next)} style={{ marginLeft: 'auto' }} />
                     )}
                   </div>
