@@ -32,6 +32,7 @@ import {
   memoryListFilterSchema,
   memoryRepairKinds,
   memoryScope,
+  memoryWriteDeps,
   metaReviewAnnotationSchema,
   metaReviewInvalidationSchema,
   moveMemoryBranchByMetaReview,
@@ -1548,7 +1549,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
           "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
-          "(a commit hash). " +
+          "(a commit hash from this workspace's repository). " +
           BOARD_WRITE_LANGUAGE_RULE,
         // the schema stays permissive: the exactly-one-source invariant is
         // enforced inside the verb so callers get a domain error
@@ -1563,7 +1564,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         runVerb(deps, attributedTaskId, (task) =>
           recordKnowledge(
             deps.db,
-            currentDeclarations(deps),
+            memoryWriteDeps(currentDeclarations(deps)),
             {
               ...input,
               scope: memoryScope(deps, task),
@@ -1600,7 +1601,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       },
     },
     async (input) =>
-      runVerb(deps, attributedTaskId, (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now())),
+      runVerb(deps, attributedTaskId, (task) => proposeFromMaterial(deps.db, task.id, input, deps, attributedActorId(deps, task), deps.clock.now(), memoryWriteDeps(currentDeclarations(deps)))),
   );
 
   // ADR 0273 決定2・9: interview の root は routing の読み口と、根拠があれば根拠の history の読み口を持つ
@@ -1807,7 +1808,7 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         source: z.object({ event_id: z.number().int().optional(), commit: z.string().optional() }).optional(),
       },
     },
-    async (input) => run((repairer, now) => repairReplace(deps.db, currentDeclarations(deps), repairer, input, now)),
+    async (input) => run((repairer, now) => repairReplace(deps.db, memoryWriteDeps(currentDeclarations(deps)), repairer, input, now)),
   );
 }
 
@@ -2190,7 +2191,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
       },
     },
     async (input) =>
-      run((reader, now) => foldMemory(deps.db, currentDeclarations(deps), reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
+      run((reader, now) => foldMemory(deps.db, memoryWriteDeps(currentDeclarations(deps)), reader.taskId, { ...input, scope: input.scope && registeredScope(deps, input.scope), author: author(reader) }, "worker", now)),
   );
 
   registerMemoryMoves(server, deps, run, side);
@@ -2250,7 +2251,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         assertMemoryReferencesKnown(deps, { addressee: input.text?.addressee });
         return proposeMemoryChange(
           deps.db,
-          currentDeclarations(deps),
+          memoryWriteDeps(currentDeclarations(deps)),
           reader.taskId,
           { ...input, text: input.text && { ...input.text, scope: registeredScope(deps, input.text.scope) } },
           reader.agent,

@@ -1,6 +1,8 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
-import { bootTidepool, HOUR, HUMAN_WEBUI, mcpClient, memoryEntries, registerWork, type Tidepool } from "./harness.js";
+import { bootTidepool, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, mcpClient, memoryEntries, registerWork, type Tidepool } from "./harness.js";
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** worker MCP の `record_knowledge`(spec #586 E / issue #590)。検査と event の中身は
  *  ドメイン層(tests/memory.test.ts)が言うので、ここは写像だけ —— スコープ・書き手・
@@ -10,32 +12,55 @@ afterEach(() => t?.stop());
 
 const text = (result: any): string => result.content[0].text;
 
-it("record_knowledge は attributed task の workspace をスコープ、worker verb + agent 名を書き手にして書き、entry id を返す", async () => {
-  t = await bootTidepool();
+it("record_knowledge は task の workspace をスコープにして、着地済みの commit は record、未着地の commit は inference として書く", async () => {
+  const { workspace, publish } = await makeRemoteBackedWorkspace("charts");
+  const landed = git(workspace.path, "rev-parse", "refs/remotes/origin/main").slice(0, 10);
+  publish("remote.txt", "landed after the citation\n", "advance protected main");
+  git(workspace.path, "pull", "--ff-only");
+  git(workspace.path, "checkout", "-b", "topic");
+  commitWork(workspace.path, "tides.txt", "chart\n");
+  const unlanded = git(workspace.path, "rev-parse", "HEAD");
+  git(workspace.path, "checkout", "main");
+  t = await bootTidepool({ workspace });
   const task = await registerWork(t, "index the tide charts", "charts");
   await t.clock.advance(HOUR);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
-    const result = await client.callTool({
-      name: "record_knowledge",
-      arguments: {
-        path: "build/tests",
-        title: "Tests need Node 22",
-        text: "npm test fails on Node 24.",
-        source: { commit: "0a46a46" },
-      },
-    });
-    expect(result.isError).toBeFalsy();
-    const { entry_id } = JSON.parse(text(result));
-    expect(await memoryEntries(t, "?state=candidate")).toMatchObject([
-      {
+    for (const [commit, source_kind] of [[landed, "record"], [unlanded, "inference"]] as const) {
+      const result = await client.callTool({
+        name: "record_knowledge",
+        arguments: { path: "build/tests", title: `Build at ${commit}`, text: "npm test fails on Node 24.", source: { commit } },
+      });
+      expect(result.isError, text(result)).toBeFalsy();
+      const { entry_id } = JSON.parse(text(result));
+      expect(await memoryEntries(t, "?state=candidate")).toContainEqual(expect.objectContaining({
         id: entry_id,
         version: null,
         scope: "charts",
         author: { activity: "worker_verb", name: t.worker.id },
-      },
-    ]);
+        source_kind,
+      }));
+    }
+  } finally {
+    await client.close();
+  }
+});
+
+it("commit object の無い引用は、同名の branch があっても tool error で返る", async () => {
+  const workspace = await makeWorkspace("charts");
+  const commit = "abc123def45";
+  git(workspace.path, "branch", commit);
+  t = await bootTidepool({ workspace });
+  const task = await registerWork(t, "index the tide charts", "charts");
+  await t.clock.advance(HOUR);
+
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  try {
+    const missing = await client.callTool({ name: "record_knowledge", arguments: { path: "build/tests", title: "t", text: "x", source: { commit } } });
+    expect(missing.isError).toBe(true);
+    expect(text(missing)).toContain(`no commit ${commit}`);
+    expect(await memoryEntries(t)).toEqual([]);
   } finally {
     await client.close();
   }

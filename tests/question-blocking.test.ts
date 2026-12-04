@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { quarantineCliAuthForProvider } from "../src/cli-auth.js";
 import { createBehaviorCandidate } from "../src/memory.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { api, bootTidepool, HOUR, mcpClient, registerWork, startFirstMetaReviewViaWebui, type Tidepool } from "./harness.js";
 
 // question 行の `blocking` は、その question が塞いでいる親の id(塞がなければ null)。
@@ -21,7 +22,7 @@ it("付帯子の提案 question は親を持っても blocking が null", async 
   t = await bootTidepool();
   const { entry_id } = createBehaviorCandidate(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     {
       scope: null,
       path: "habits/commits",

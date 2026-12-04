@@ -20,7 +20,7 @@ import {
 } from "../src/memory.js";
 import { listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { examineeRootId, HUMAN_WEBUI, interviewExaminee } from "./harness.js";
 
 /** AI の Knowledge は candidate で始まり、承認前は書き手の親の部分木の視界にだけ入る(issue #4063 / ADR 0449 決定1・3・7)のドメイン層。
@@ -35,7 +35,7 @@ function board() {
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", ...(parent ? { parent_id: parent.id } : { workspace: "charts" }) }, at, ...HUMAN_WEBUI);
   /** writer の task として worker が record_knowledge で書く(text に読み手の task の文面の語を含めて、注入の関連 leaf に当たるようにする)。 */
   const write = (writer: Task | undefined, title = "Tide gauge quirk") =>
-    recordKnowledge(db, declared, { scope: "charts", path: "tides", title, text: "The tide gauge lags by one minute.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer?.id).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title, text: "The tide gauge lags by one minute.", source: { commit: "0a46a46" }, author: worker }, "worker", at, writer?.id).entry_id;
   const reader = (t: Task) => ({ taskId: t.id, scope: "charts", agent: "deckhand" });
   /** 読み口ごとに id が読み手に届くか: 注入(関連 leaf)・search・read・browse・Board call の起草の INDEX。 */
   const sees = (t: Task, id: number) => {
@@ -90,7 +90,7 @@ it("視界にある candidate は注入の行と read_memory の結果に「unap
   const writer = task("writer", parent);
   const sibling = task("sibling", parent);
   const id = write(writer);
-  const human = recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const human = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
   const section = buildMemoryInjection(db, { ...sibling, title: "tide gauge" }, declared("charts"), "deckhand").section!;
   const read = readMemory(db, declared, { taskId: sibling.id, scope: "charts", agent: "deckhand" }, { ids: [id, human] }, at);
@@ -114,7 +114,7 @@ it("注入の記録は視界にある candidate を版なし(未承認)で残し
   const writer = task("writer", parent);
   const sibling = task("sibling", parent);
   const id = write(writer);
-  const human = recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const human = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const reader = { taskId: sibling.id, scope: "charts", agent: "deckhand" };
 
   const injected = recordMemoryInjection(db, sibling.id, "deckhand", 1, buildMemoryInjection(db, { ...sibling, title: "tide gauge" }, declared("charts"), "deckhand"), at);
@@ -140,12 +140,12 @@ it("candidate を作った書き込みの行の文は、candidate であるこ�
   const parent = task("parent");
   const writer = task("writer", parent);
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", workspace: "charts", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
-  const human = (title: string) => recordKnowledge(db, declared, { scope: "charts", path: "tides", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const human = (title: string) => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const [a, b] = [human("Tide gauge lags"), human("Tide gauge is late")];
   const decision = logDecision(db, review, "the two notes say the same", "auditor", at, "worker");
 
   const [child, root] = [write(writer, "Child note"), write(parent, "Root note")];
-  const fold = foldMemory(db, declared, review.id, { scope: "charts", path: "tides", title: "Tide gauge delay", text: "Late.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  const fold = foldMemory(db, fixtureMemoryWrites(declared), review.id, { scope: "charts", path: "tides", title: "Tide gauge delay", text: "Late.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
   // 異議された meta-review の無効化を修理子が逆操作で戻す —— 復元の複製は元の書き手の candidate
   const dropped = invalidateMemoryByMetaReview(db, { entry_id: child, reason: "capability" }, "auditor", "worker", at, review.id);
   raiseObjection(db, dropped, "keep the note", at);
@@ -169,11 +169,11 @@ it("AI の candidate の supersedes が指す旧エントリは書いた時点�
   const writer = task("writer", parent);
   const sibling = task("sibling", parent);
   const cousin = task("cousin", task("uncle"));
-  const old = recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const old = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
   const successor = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "charts", path: "tides", title: "Tide gauge radar", text: "The tide gauge is a radar model.", source: { commit: "0a46a46" }, author: worker, supersedes: [old] },
     "worker",
     at,
@@ -205,10 +205,10 @@ it.each([
   const parent = task("parent");
   const writer = task("writer", parent);
   const sibling = task("sibling", parent);
-  const old = recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Tide gauge model", text: "Float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const old = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tide gauge model", text: "Float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const successor = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: "charts", path: "tides", title: "Tide gauge radar", text: "Radar model.", source: { commit: "0a46a46" }, author: worker, supersedes: [old] },
     "worker",
     at,
@@ -227,9 +227,9 @@ it("読み手に無い集合の candidate の置き換えはその読み手に�
   const { db } = board();
   const examinee = interviewExaminee(db, at);
   const posed = listEvents(db, examineeRootId(db, examinee.id)).find((e) => e.kind === "decision_logged")!.id;
-  const old = recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Tide gauge model", text: "Float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const old = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tide gauge model", text: "Float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   // 受験者の視界に入る candidate は本番では生まれない(ADR 0268 決定2)—— ドメインの書き込みで組む
-  recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Tide gauge radar", text: "Radar model.", source: { event_id: posed }, author: worker, supersedes: [old] }, "worker", at, examinee.id);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Tide gauge radar", text: "Radar model.", source: { event_id: posed }, author: worker, supersedes: [old] }, "worker", at, examinee.id);
 
   expect(browseMemory(db, declared, { taskId: examinee.id, scope: "charts", agent: "deckhand" }, { prefix: "tides" }, at).entries.map((e) => e.id)).toEqual([old]);
 });
@@ -246,7 +246,7 @@ it("candidate を作った書き込みの行に異議でき、記憶の修理子
 
   const replaced = repairReplace(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { taskId: repair.id, agent: "deckhand" },
     { entry_id: wrote, title: "Tide gauge timing", text: "The tide gauge is on time.", source: { commit: "1b57b57" } },
     at,
@@ -266,7 +266,7 @@ it("Interview の受験者の除外は部分木の視界と重なって効く �
   const posed = listEvents(db, examineeRootId(db, examinee.id)).find((e) => e.kind === "decision_logged")!.id;
   // 受験者は記憶を書かず(ADR 0268 決定2)子も持たないので、受験者に届く candidate は本番では生まれない —— 重なりはドメインの書き込みで組む
   const write = (title: string, source: { event_id: number } | { commit: string }) =>
-    recordKnowledge(db, declared, { scope: "charts", path: "tides", title, text: "The tide gauge lags.", source, author: worker }, "worker", at, examinee.id).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title, text: "The tide gauge lags.", source, author: worker }, "worker", at, examinee.id).entry_id;
   const [onCommit, onInterview] = [write("Tide gauge on a commit", { commit: "0a46a46" }), write("Tide gauge on the probe", { event_id: posed })];
 
   expect([onCommit, onInterview].map((id) => sees(examinee, id).read)).toEqual([true, false]);

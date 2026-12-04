@@ -3,6 +3,7 @@ import { appendEvent } from "../src/events.js";
 import { createBehaviorCandidate, proposeMemoryChange } from "../src/memory.js";
 import { registerTask } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import { api, bootTidepool, completeRoutingReviewViaMcp, divergedSession, HOUR, HUMAN_WEBUI, managementMcpClient, mcpClient, routingMaterialViaWebui, rowSession, startFirstMetaReviewViaWebui, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 /** routing の行の提案 question(issue #918 / ADR 0150 決定1・2)のサーバ境界: 提案 verb、付帯子としての question、回答での
@@ -182,13 +183,13 @@ it("effort「無い」は管理MCP の行の書き込みと修正値、worker MC
 function registerMemoryProposal(tp: Tidepool): string {
   const candidate = createBehaviorCandidate(
     tp.db,
-    tp.declarations,
+    fixtureMemoryWrites(tp.declarations),
     { scope: null, path: "habits", title: "Split migrations", text: "Split migrations.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
     "worker",
     tp.clock.now(),
   ).entry_id;
   const parent = registerTask(tp.db, { type: "work", title: "p", purpose: "p", completion_criteria: "c" }, tp.clock.now(), ...HUMAN_WEBUI);
-  return proposeMemoryChange(tp.db, tp.declarations, parent.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", tp.clock.now()).question_id;
+  return proposeMemoryChange(tp.db, fixtureMemoryWrites(tp.declarations), parent.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", tp.clock.now()).question_id;
 }
 
 it("reject で表は変わらず、コメントが回答に残る", async () => {

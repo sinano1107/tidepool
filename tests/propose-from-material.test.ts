@@ -10,7 +10,7 @@ import { proposeFromMaterial } from "../src/retrospective.js";
 import { derivedWorkspace, fillEmptyWorkspace, listChildren, logDecision, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { DECLARING_BOARD, declared } from "./declared.js";
+import { DECLARING_BOARD, declared, fixtureMemoryBoard } from "./declared.js";
 import { bundledObjection, decomposedChild, markPickedUp } from "./harness.js";
 
 /** RCA の起草 verb `propose_from_material` の門(issue #1077)と成功経路(issue #1092)のドメイン層。
@@ -100,7 +100,7 @@ it("学習に向かない cause・異議済みで未帰責のエントリ・宛�
     // 盤面(tidepool)の登録は agent の登録ではない
     [rca(db, "rca (auditor): by the board", byBoard).id, { material_id: byBoardEntry }, notAgent],
   ] as const) {
-    const propose = () => proposeFromMaterial(db, reviewId, { ...draft, ...args }, DECLARING_BOARD, "auditor", at);
+    const propose = () => proposeFromMaterial(db, reviewId, { ...draft, ...args }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
     expect(propose).toThrow(DomainError);
     expect(propose).toThrow(new DomainError(error));
   }
@@ -115,8 +115,8 @@ it("capability・preference は agent 登録の task でも entry の worker 宛
   const preferenceEntry = objected(db, mixed, "preference", "helmsman");
   const self = registerTask(db, { type: "review", title: "rca (self): mixed", purpose: "p", completion_criteria: "c", parent_id: mixed.id, opened_on_event_ids: material(db, mixed.id) }, at, HUMAN_ACTOR_ID, "webui").id;
 
-  const capabilityResult = proposeFromMaterial(db, self, { ...draft, material_id: capabilityEntry }, DECLARING_BOARD, "auditor", at);
-  const preferenceResult = proposeFromMaterial(db, self, { ...draft, material_id: preferenceEntry }, DECLARING_BOARD, "auditor", at);
+  const capabilityResult = proposeFromMaterial(db, self, { ...draft, material_id: capabilityEntry }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
+  const preferenceResult = proposeFromMaterial(db, self, { ...draft, material_id: preferenceEntry }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
   expect(capabilityResult.event_id).toBe(capabilityResult.memory_entry_id);
   expect(listMemoryEntries(db, {})).toEqual([
@@ -134,7 +134,7 @@ it("RCA の起草は親の workspace の今の宣言(registry が引く値)で�
   const entry = objected(db, mixed, "capability");
   const self = registerTask(db, { type: "review", title: "rca (self): mixed", purpose: "p", completion_criteria: "c", parent_id: mixed.id, opened_on_event_ids: material(db, mixed.id) }, at, HUMAN_ACTOR_ID, "webui").id;
 
-  const { memory_entry_id } = proposeFromMaterial(db, self, { ...draft, material_id: entry }, { resolveWorkspace: () => current }, "auditor", at);
+  const { memory_entry_id } = proposeFromMaterial(db, self, { ...draft, material_id: entry }, { resolveWorkspace: () => current }, "auditor", at, fixtureMemoryBoard({ resolveWorkspace: () => current }));
 
   expect(listMemoryEntries(db, {})).toEqual([expect.objectContaining({ id: memory_entry_id, scope: "charts", declared_repo: "sinano/charts-next" })]);
 });
@@ -144,7 +144,7 @@ it("RCA は記録が今の宣言と食い違う親(同じ名前を別の repo �
   const parent = task(db, "work", "mixed");
   const entry = objected(db, parent, "capability");
   const self = rca(db, "rca (self): mixed", parent).id;
-    const propose = (current: Declaration) => proposeFromMaterial(db, self, { ...draft, material_id: entry }, { resolveWorkspace: () => current }, "auditor", at);
+    const propose = (current: Declaration) => proposeFromMaterial(db, self, { ...draft, material_id: entry }, { resolveWorkspace: () => current }, "auditor", at, fixtureMemoryBoard({ resolveWorkspace: () => current }));
 
   expect(() => propose({ ...declared("charts"), repo: "sinano/charts-next" })).toThrow(
     `task ${parent.id} ran under an earlier registration of workspace charts (its record does not match the workspace's current declaration)`,
@@ -160,7 +160,7 @@ it("主題つきの親(meta-review)の行からの Behavior candidate は、盤�
   const entry = objected(db, review, "capability");
   const auditor = rca(db, "rca (auditor): memory meta-review", review);
 
-  const { memory_entry_id } = proposeFromMaterial(db, auditor.id, { ...draft, material_id: entry }, { workspace: declared("charts") }, "auditor", at);
+  const { memory_entry_id } = proposeFromMaterial(db, auditor.id, { ...draft, material_id: entry }, { workspace: declared("charts") }, "auditor", at, fixtureMemoryBoard({ workspace: declared("charts") }));
 
   expect(listMemoryEntries(db, {})).toEqual([expect.objectContaining({ id: memory_entry_id, kind: "behavior", state: "candidate", scope: null, addressee: "deckhand" })]);
 });
@@ -172,7 +172,7 @@ it("meta-review の系譜の行(主題の修理子の行・RCA の行・RCA の�
     registerTask(db, { type, title, purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, HUMAN_ACTOR_ID, "webui");
   const proposeOn = (objectedTask: Task) => {
     const entry = objected(db, objectedTask, "capability");
-    return proposeFromMaterial(db, rca(db, `rca (auditor): ${objectedTask.title}`, objectedTask).id, { ...draft, material_id: entry }, board, "auditor", at).memory_entry_id;
+    return proposeFromMaterial(db, rca(db, `rca (auditor): ${objectedTask.title}`, objectedTask).id, { ...draft, material_id: entry }, board, "auditor", at, fixtureMemoryBoard(board)).memory_entry_id;
   };
   const memoryReview = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, HUMAN_ACTOR_ID, "webui");
   const routingReview = registerTask(db, { type: "review", title: "routing meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "routing" }, at, HUMAN_ACTOR_ID, "webui");
@@ -203,9 +203,9 @@ it("agent 登録の task では task_ambiguity と missing_information(as: behav
   const auditor = rca(db, "rca (auditor): delegated", delegated);
   const decision = logDecision(db, auditor, "the fixture rule was never written down", "auditor", at, "worker");
 
-  const ambiguityResult = proposeFromMaterial(db, auditor.id, { ...draft, material_id: taskAmbiguityEntry }, DECLARING_BOARD, "auditor", at);
-  const behaviorResult = proposeFromMaterial(db, auditor.id, { ...draft, material_id: missingInformationEntry, as: "behavior" }, DECLARING_BOARD, "auditor", at);
-  const knowledgeResult = proposeFromMaterial(db, auditor.id, { ...draft, material_id: missingInformationEntry, as: "knowledge", based_on_decision: decision }, DECLARING_BOARD, "auditor", at);
+  const ambiguityResult = proposeFromMaterial(db, auditor.id, { ...draft, material_id: taskAmbiguityEntry }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
+  const behaviorResult = proposeFromMaterial(db, auditor.id, { ...draft, material_id: missingInformationEntry, as: "behavior" }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
+  const knowledgeResult = proposeFromMaterial(db, auditor.id, { ...draft, material_id: missingInformationEntry, as: "knowledge", based_on_decision: decision }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
   expect(listMemoryEntries(db, {})).toEqual([
     expect.objectContaining({ id: ambiguityResult.memory_entry_id, kind: "behavior", state: "candidate", addressee: "tako", cause: "task_ambiguity" }),
@@ -225,8 +225,8 @@ it("承認で実体化した子(Registrant は human)の task_ambiguity と miss
   const missingInformationEntry = objected(db, child, "missing_information");
   const auditor = rca(db, "rca (auditor): child", child).id;
 
-  const ambiguityResult = proposeFromMaterial(db, auditor, { ...draft, material_id: taskAmbiguityEntry }, DECLARING_BOARD, "auditor", at);
-  const behaviorResult = proposeFromMaterial(db, auditor, { ...draft, material_id: missingInformationEntry, as: "behavior" }, DECLARING_BOARD, "auditor", at);
+  const ambiguityResult = proposeFromMaterial(db, auditor, { ...draft, material_id: taskAmbiguityEntry }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
+  const behaviorResult = proposeFromMaterial(db, auditor, { ...draft, material_id: missingInformationEntry, as: "behavior" }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
   expect(listMemoryEntries(db, {})).toEqual([
     expect.objectContaining({ id: ambiguityResult.memory_entry_id, kind: "behavior", state: "candidate", addressee: "tako", cause: "task_ambiguity" }),
@@ -240,7 +240,7 @@ it("人間の分解の子の task_ambiguity は、文面の書き手が人間な
   const entry = objected(db, child, "task_ambiguity");
   const auditor = rca(db, "rca (auditor): child", child).id;
 
-  expect(() => proposeFromMaterial(db, auditor, { ...draft, material_id: entry }, DECLARING_BOARD, "auditor", at)).toThrow(
+  expect(() => proposeFromMaterial(db, auditor, { ...draft, material_id: entry }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD))).toThrow(
     new DomainError("the task's text was not written by an agent: there is no agent to address a behavior to"),
   );
   expect(listMemoryEntries(db, {})).toEqual([]);
@@ -265,8 +265,8 @@ it("RCA reviewer は自分の RCA が覆う異議群の判定から起草する 
   })!.id;
   const aJudgment = listEvents(db, parent.id).find((e) => e.payload.kind === "objection_attributed")!.id;
 
-  const result = proposeFromMaterial(db, aSelf, { ...draft, material_id: x }, DECLARING_BOARD, "auditor", at);
-  const outside = () => proposeFromMaterial(db, aSelf, { ...draft, material_id: y }, DECLARING_BOARD, "auditor", at);
+  const result = proposeFromMaterial(db, aSelf, { ...draft, material_id: x }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
+  const outside = () => proposeFromMaterial(db, aSelf, { ...draft, material_id: y }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
   expect(outside).toThrow(new DomainError(`entry ${y} is not in this review's material`));
   expect(listMemoryEntries(db, {})).toEqual([
@@ -291,7 +291,7 @@ it("premise_breached の宣言への異議エントリからも提案できる",
   const attribution = attribute(db, child.id, entry, "capability");
   const self = rca(db, "rca (self): A", child).id;
 
-  const result = proposeFromMaterial(db, self, { ...draft, material_id: entry }, DECLARING_BOARD, "auditor", at);
+  const result = proposeFromMaterial(db, self, { ...draft, material_id: entry }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
 
   expect(listMemoryEntries(db, {})).toEqual([
     expect.objectContaining({ id: result.memory_entry_id, kind: "behavior", state: "candidate", addressee: "deckhand", source: { kind: "event", ref: attribution } }),

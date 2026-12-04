@@ -31,7 +31,7 @@ import { workbenchPath } from "../src/workbench.js";
 import type { WorkerExit, WorkerExitClassification } from "../src/worker.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { announcePublishedRepo, assertRememberedRepo, withRememberedRepoCheck } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerSkillsFromDisk,
   answerSkillsList,
@@ -376,7 +376,7 @@ function writeRepairTask(db: ReturnType<typeof openDb>) {
   const at = new Date("2026-08-24T00:00:00.000Z");
   const objected = task(db, "wrote a note");
   const author = { activity: "worker_verb" as const, name: "codex-agent" };
-  const { event_id } = recordKnowledge(db, declared, { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
+  const { event_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
   raiseObjection(db, event_id, "undo it", at);
   commitTriage(db, at);
   // 束ねが立てた memory_repair(assignee は異議された task の列 codex-agent を写す)
@@ -1725,7 +1725,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     recordKnowledge(
       f.db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
       "webui",
       new Date("2026-08-24T00:00:00.000Z"),
@@ -1951,7 +1951,7 @@ describe("CodexWorker (ADR 0098)", () => {
     });
     recordKnowledge(
       f.db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "work", path: "board", title: "Board correctness", text: "Tests guard the board.", author: { activity: "human", name: "human" } },
       "webui",
       at,

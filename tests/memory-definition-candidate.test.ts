@@ -19,7 +19,7 @@ import {
 } from "../src/memory.js";
 import { listChildren, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { HUMAN_WEBUI } from "./harness.js";
 
 /** AI の Definition は candidate で始まり、承認前は書き手の親の部分木の INDEX にだけ出る(issue #4064 / ADR 0449 決定1・3・7)のドメイン層。
@@ -40,7 +40,7 @@ function board() {
   const defineByHuman = (text: string, path = "tides") => defineMemoryBranch(db, declared, { scope: "charts", path, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   /** 人間の leaf —— 枝を誰の INDEX にも作る。 */
   const leaf = (path = "tides") =>
-    recordKnowledge(db, declared, { scope: "charts", path, title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path, title: "Tide gauge model", text: "The tide gauge is a float model.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const reader = (t: Task) => ({ taskId: t.id, scope: "charts", agent: "deckhand" });
   /** 読み手に tides の枝がどう出るか: 注入の INDEX の行・Board call の起草の INDEX の行・browse_memory の枝。 */
   const branch = (t: Task) => {
@@ -182,7 +182,7 @@ it("記憶の修理子の Definition の置き換えは旧い定義をその場�
   commitTriage(db, at);
   const repair = listChildren(db, objected.id).find((c) => c.type === "memory_repair")!;
 
-  const replaced = repairReplace(db, declared, { taskId: repair.id, agent: "deckhand" }, { entry_id: wrote, text: "Tide gauge readings and their quirks." }, at).entry_id;
+  const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: wrote, text: "Tide gauge readings and their quirks." }, at).entry_id;
 
   expect(listMemoryEntries(db, { kind: "definition" }).map((e) => [e.id, e.state, e.invalidation_reason])).toMatchObject([
     [expect.any(Number), "approved", null],
@@ -234,7 +234,7 @@ it("修理子が盤面全体の candidate の定義を置き換えると、後�
   commitTriage(db, at);
   const repair = listChildren(db, review.id).find((c) => c.type === "memory_repair")!;
 
-  const replaced = repairReplace(db, declared, { taskId: repair.id, agent: "deckhand" }, { entry_id: lifted.entry_id, text: "What every workspace files about the tides." }, at);
+  const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: lifted.entry_id, text: "What every workspace files about the tides." }, at);
 
   expect(listLog(db).find((e) => e.id === replaced.event_id)?.payload).toMatchObject({
     line: `wrote definition #${replaced.entry_id} "What every workspace files about the tides." at tides (whole board) as a candidate to replace #${workspace} once approved: until a human approves it, only task ${review.id} and the tasks under it see it; folded #${lifted.entry_id} into #${replaced.entry_id}`,
@@ -247,7 +247,7 @@ it.each([
 ] as const)("盤面全体のエントリを置く path に workspace の candidate の定義があれば、一木の門の拒否は supersedes の出口を案内せず定義を落とす出口を言い、%sはそれを落として通せる", (_, drop) => {
   const { db, task, define } = board();
   const candidate = define(task("writer", task("parent")), "Tide gauge readings and their quirks.");
-  const place = () => recordKnowledge(db, declared, { scope: null, path: "tides/high", title: "High tide", text: "High tide.", author: HUMAN_AUTHOR }, "webui", at);
+  const place = () => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "tides/high", title: "High tide", text: "High tide.", author: HUMAN_AUTHOR }, "webui", at);
 
   expect(place).toThrow(
     `workspace definition ${candidate} at tides in scope charts: a workspace cannot define a path that holds whole-board entries at or under it — invalidate the unapproved workspace definition, rename the workspace branch with move_memory_branch, or choose another path`,

@@ -31,7 +31,7 @@ import {
 } from "../src/memory.js";
 import { entriesReadBefore, entriesSeenBefore, projectEpisode } from "../src/precedent.js";
 import { getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { answerQuestionViaWebui, attributedObjection, bundledObjection, episodeOfDecision, HUMAN_WEBUI, toolCall, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
@@ -47,7 +47,7 @@ function board() {
   const behavior = (fields: { title: string; scope?: string | null; addressee?: string | null; source?: number; path?: string }) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       {
         scope: fields.scope ?? null,
         path: fields.path ?? "habits",
@@ -62,7 +62,7 @@ function board() {
     ).entry_id;
   /** approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (scope: string | null, path: string) =>
-    recordKnowledge(db, declared, { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title: path, text: `${path}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const define = (scope: string | null, path: string) => defineMemoryBranch(db, declared, { scope, path, text: `What ${path} holds.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   return { db, task, decision, reader, behavior, knowledge, define };
 }
@@ -144,7 +144,7 @@ it("list_memory_candidates は kind で絞れる —— exemplar なら Exemplar
   const drafted = behavior({ title: "Short notes", source: attributed });
   const annotations = [{ anchor: "whole", polarity: "imitate", text: "Keep it this short." }];
   const text = { scope: null, path: "habits", title: "Short notes", addressee: null, kind: "exemplar" as const, annotations };
-  const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces: [drafted], based_on_decision: decision, rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "consolidate", text, replaces: [drafted], based_on_decision: decision, rationale: "r" }, "auditor", at);
   const exemplar = (getTask(db, question_id)!.question_proposal as { candidate_id: number }).candidate_id;
 
   const ids = (kind: "behavior" | "exemplar") => pullMemoryList(db, reader, "list_memory_candidates", { kind }, at).entries.map((e) => e.id);
@@ -155,7 +155,7 @@ it("list_memory_candidates は kind で絞れる —— exemplar なら Exemplar
 /** 提案 question を立て、回答(question_answered)と適用を人間の扉と同じ順で書く。 */
 function proposals() {
   const { db, task, decision, reader, behavior, knowledge } = board();
-  const propose = (input: Parameters<typeof proposeMemoryChange>[3]) => proposeMemoryChange(db, declared, task.id, input, "auditor", at).question_id;
+  const propose = (input: Parameters<typeof proposeMemoryChange>[3]) => proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, input, "auditor", at).question_id;
   const answer = (questionId: string, option: "approve" | "reject", rest: { comment?: string; amendment?: MemoryAmendment } = {}) => {
     const question = getTask(db, questionId)!;
     answerQuestionViaWebui(db, question, [option], at, { comment: rest.comment, amendment: rest.amendment });
@@ -348,7 +348,7 @@ it("read_memory_entries と list_memory_proposals も応答予算で切り、nex
   const { db, task, reader, behavior } = board();
   const ids = Array.from({ length: 20 }, (_, i) => behavior({ title: `tide ${i} ${"y".repeat(2_000)}` }));
   const proposed = ids.map((candidate_id) => {
-    const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
+    const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
     answerQuestionViaWebui(db, getTask(db, question_id)!, ["reject"], at, { comment: "c".repeat(2_000) });
     return question_id;
   });
@@ -568,7 +568,7 @@ it("read_memory_entries は別の workspace のエントリ・別の agent 宛�
   const candidate = behavior({ title: "Still a candidate" });
   const cited = recordKnowledge(
     db,
-    declared,
+    fixtureMemoryWrites(declared),
     { scope: null, path: "habits", title: "Short notes", text: "Notes are short.", source: { event_id: attributed }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     at,
@@ -801,7 +801,7 @@ it("search_memory_entries は後継なしで落とされたエントリ(capabili
 
 /** setup のみ: title と text を指定した approved の Knowledge(人間の書き込み —— ADR 0449 決定1)。 */
 const fact = (db: ReturnType<typeof openDb>, scope: string | null, title: string, text: string) =>
-  recordKnowledge(db, declared, { scope, path: "build", title, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path: "build", title, text, author: HUMAN_AUTHOR }, "webui", at).entry_id;
 
 it("言い換えのエントリの like は元のエントリを返す —— 同じ語の組を worker の search_memory(AND)で引くと元のエントリには当たらない(#1226 の実測)", () => {
   const { db, task, reader } = board();

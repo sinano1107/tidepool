@@ -258,20 +258,33 @@ export type WrittenRecord = { repo: string | null; commit: string | null };
 export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo">, protectedRef: string): (record: WrittenRecord) => boolean | undefined {
   const declared = recordedForm(declaration);
   let history: Set<string> | null | undefined;
-  const readHistory = () => {
-    try {
-      const tip = resolvedCommit(declaration, protectedRef, gitWithoutHistoryOverrides);
-      return tip === undefined ? null : new Set(gitWithoutHistoryOverrides(declaration.path, "rev-list", tip).split("\n"));
-    } catch {
-      return null;
-    }
-  };
   return ({ repo, commit }) => {
     if (repo !== null && declared !== null) return recordMatches(repo, declared);
     if (commit === null) return false;
-    if (history === undefined) history = readHistory();
+    if (history === undefined) history = protectedHistory(declaration, protectedRef);
     return history?.has(commit);
   };
+}
+
+function protectedHistory(place: { path: string }, protectedRef: string): Set<string> | null {
+  try {
+    const tip = resolvedCommit(place, protectedRef, gitWithoutHistoryOverrides);
+    return tip === undefined ? null : new Set(gitWithoutHistoryOverrides(place.path, "rev-list", tip).split("\n"));
+  } catch {
+    return null;
+  }
+}
+
+/** ADR 0449 決定2: a memory citation names a commit object ID or a unique prefix, even if a ref has the same name. */
+export function protectedCommitSource(place: { path: string }, protectedRef: string, prefix: string): "landed" | "unlanded" | "missing" | undefined {
+  try {
+    const sha = gitWithoutHistoryOverrides(place.path, "rev-parse", `--disambiguate=${prefix}`);
+    if (!sha || sha.includes("\n") || gitWithoutHistoryOverrides(place.path, "cat-file", "-t", sha) !== "commit") return "missing";
+    const history = protectedHistory(place, protectedRef);
+    return history === null ? undefined : history.has(sha) ? "landed" : "unlanded";
+  } catch {
+    return undefined;
+  }
 }
 
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */

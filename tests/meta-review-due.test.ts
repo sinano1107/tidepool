@@ -18,7 +18,7 @@ import {
 } from "../src/memory.js";
 import { type MetaReviewSubject, registerDueMetaReviews, registerMetaReview } from "../src/meta-review.js";
 import { getTask, listBoard, listChildren, logDecision, registerTask } from "../src/tasks.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { answerQuestionViaWebui, auditorRcaOn, failureQuestion, HUMAN_WEBUI, writerTask } from "./harness.js";
 
 
@@ -63,10 +63,10 @@ it("settings タブ / 管理MCP からの人間の行の直接編集は材料で
 const deckhand = { activity: "worker_verb" as const, name: "deckhand" };
 const metaReview = { activity: "meta_review" as const, name: "auditor" };
 const behavior = (db: Db, title: string) =>
-  createBehaviorCandidate(db, declared, { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: deckhand }, "worker", at)
+  createBehaviorCandidate(db, fixtureMemoryWrites(declared), { scope: null, path: "habits", title, text: `${title}.`, addressee: null, source: { commit: "0a46a46" }, author: deckhand }, "worker", at)
     .entry_id;
 const knowledge = (db: Db, title: string) =>
-  recordKnowledge(db, declared, { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: deckhand }, "worker", at).entry_id;
 
 it("memory の提案 question への回答(置換つき approve の superseded・invalidate の approve・reject)だけでは、次の memory meta-review を登録しない", () => {
   const db = openDb(":memory:");
@@ -98,7 +98,7 @@ it("memory meta-review の直接書き込み(define・fold・move・invalidate)�
   previousReview(db, "memory");
 
   defineMemoryByMetaReview(db, declared, { scope: null, path: "build", text: "How the board builds.", supersedes: [definition], author: metaReview }, "worker", at, writerTask(db));
-  foldMemory(db, declared, task.id, { scope: null, path: "build", title: "Folded", text: "Folded.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
+  foldMemory(db, fixtureMemoryWrites(declared), task.id, { scope: null, path: "build", title: "Folded", text: "Folded.", replaces: [a, b], based_on_decision: decision, author: metaReview }, "worker", at);
   moveMemoryByMetaReview(db, declared, { entry_id: moved, scope: null, path: "toolchain", mover: metaReview }, "worker", at, writerTask(db));
   invalidateMemoryByMetaReview(db, { entry_id: invalidated, reason: "environment" }, "auditor", "worker", at, writerTask(db));
   registerDueMetaReviews(db, afterPeriod);

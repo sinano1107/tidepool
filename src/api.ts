@@ -68,6 +68,7 @@ import {
   memoryListFilterSchema,
   memoryMoveSchema,
   memorySettingsChangeSchema,
+  memoryWriteDeps,
   moveMemory,
   moveMemoryBranch,
   OneTreeError,
@@ -1961,7 +1962,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return { id } satisfies WireContract["POST /api/settings/meta-review/first"];
     }),
   );
-  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
+  router.post("/settings/memory/knowledge", validatedWrite(humanKnowledgeSchema, (input) => recordKnowledge(db, memoryWriteDeps(currentDeclarations(memoryRefDeps)), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
   router.post("/settings/memory/definitions", validatedWrite(humanDefinitionSchema, (input) => defineMemoryBranch(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
   router.post("/settings/memory/behaviors", validatedWrite(humanBehaviorSchema, (input) => recordBehavior(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));
   router.post("/settings/memory/exemplars", validatedWrite(humanExemplarSchema, (input) => recordExemplar(db, currentDeclarations(memoryRefDeps), gatedHumanEntryInput(memoryRefDeps, input), "webui", clock.now())));

@@ -4,6 +4,7 @@ import { createBehaviorCandidate, defineMemoryBranch, HUMAN_AUTHOR, proposeMemor
 import { MEMORY_META_REVIEW_VERBS, WORKER_MEMORY_VERBS } from "../src/meta-review.js";
 import { nextDescription } from "../src/response-budget.js";
 import { registerTask } from "../src/tasks.js";
+import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
   bootTidepool,
@@ -48,7 +49,7 @@ async function boardWithMetaReview(agentRegistered?: (name: string) => boolean) 
     resolveWorkspace: defaultingTo(sandbox),
   });
   // 材料の approved の Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
-  const material = recordKnowledge(t.db, t.declarations, { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
+  const material = recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: "sandbox", path: "build", title: "Tests need Node 22", text: "Tests need Node 22.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
   await startFirstMetaReviewViaWebui(t, "memory");
   await t.clock.advance(HOUR);
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json as any[];
@@ -345,7 +346,7 @@ it("move_memory_branch の merge は domain に届き、移される定義を行
 
 it("fold_memory の successor_id は既にある後継に畳んで無効化の event id を返し、invalidate_memory は superseded も後継 id も tool error で断る(ADR 0161 決定2)", async () => {
   const { client, call, material } = await boardWithMetaReview();
-  const kept = recordKnowledge(t.db, t.declarations, { scope: "sandbox", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
+  const kept = recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: "sandbox", path: "build", title: "Node 22 only", text: "Tests run on Node 22 only.", author: HUMAN_AUTHOR }, "webui", t.clock.now()).entry_id;
   try {
     for (const args of [{ reason: "superseded", successor_id: kept }, { reason: "capability", successor_id: kept }]) {
       expect(await call("invalidate_memory", { entry_id: material, ...args })).toMatchObject({ isError: true });
@@ -402,7 +403,7 @@ it("read_memory_entries と件数で切っていた読み口は続き(next)だ�
     (_, i) =>
       createBehaviorCandidate(
         t.db,
-        t.declarations,
+        fixtureMemoryWrites(t.declarations),
         { scope: null, path: "habits", title: `tide ${i} ${"y".repeat(2_000)}`, text: "z".repeat(2_000), addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } },
         "worker",
         t.clock.now(),
@@ -410,7 +411,7 @@ it("read_memory_entries と件数で切っていた読み口は続き(next)だ�
   );
   const proposed: string[] = [];
   for (const candidate_id of candidates) {
-    const { question_id } = proposeMemoryChange(t.db, t.declarations, review.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
+    const { question_id } = proposeMemoryChange(t.db, fixtureMemoryWrites(t.declarations), review.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
     expect((await api(t.baseUrl, "POST", `/api/tasks/${question_id}/answer`, { answers: ["reject"], comment: "c".repeat(2_000) })).status).toBe(200);
     proposed.push(question_id);
   }
@@ -481,7 +482,7 @@ it("consolidate の新 candidate の宛先が registry に無ければ名前つ�
     const { event_id: decision } = (await call("log_decision", { line: "one rule is enough" })).body;
     // 1回ごとに置換対象の candidate を新しく作る —— open な提案 question が名指す entry は次の提案に使えない
     const consolidate = (addressee: string | null) => {
-      const replaced = createBehaviorCandidate(t.db, t.declarations, { ...candidate, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", t.clock.now()).entry_id;
+      const replaced = createBehaviorCandidate(t.db, fixtureMemoryWrites(t.declarations), { ...candidate, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", t.clock.now()).entry_id;
       return call("propose_memory_change", { op: "consolidate", text: { ...candidate, addressee }, replaces: [replaced], based_on_decision: decision, rationale: "Same rule." });
     };
 

@@ -10,6 +10,7 @@ import {
   HUMAN_AUTHOR,
   invalidateMemoryEntry,
   listMemoryEntries,
+  type MemoryWriteDeps,
   moveMemory,
   proposeMemoryChange,
   readMemory,
@@ -21,7 +22,7 @@ import {
 import { registerMetaReview } from "../src/meta-review.js";
 import { answerQuestion, escalateTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import { approveCandidateForTest, HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
 /** 出所の種別は誰が保証しているかの3値(issue #4065 / ADR 0449 決定2)のドメイン層。worker MCP の写像は tests/mcp-memory-pull.test.ts と
@@ -35,7 +36,7 @@ function board() {
     registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", ...(parent ? { parent_id: parent.id } : { workspace: "charts" }) }, at, ...HUMAN_WEBUI);
   /** writer の task として worker が record_knowledge で書く。 */
   const write = (writer: Task, source: { event_id: number } | { commit: string }, title = "Tide gauge quirk") =>
-    recordKnowledge(db, declared, { scope: "charts", path: "tides", title, text: "The tide gauge lags by one minute.", source, author: worker }, "worker", at, writer.id).entry_id;
+    recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title, text: "The tide gauge lags by one minute.", source, author: worker }, "worker", at, writer.id).entry_id;
   /** 読み手 reader の read_memory が返す出所の種別。 */
   const kindOf = (reader: Task, id: number) =>
     readMemory(db, declared, { taskId: reader.id, scope: "charts", agent: "deckhand" }, { ids: [id] }, at).entries.find((e) => e.id === id)?.source_kind;
@@ -45,7 +46,29 @@ function board() {
 /** worker が task に書いた記録(pickup の event)—— その task の系譜が書いたもの。 */
 const worked = (db: Db, t: Task) => markPickedUp(db, t.id, at);
 
-it("AI の event の出所は、系譜(書き手自身・祖先・子孫)の task が書いた記録なら inference、系譜の外の記録・人間が書いた記録なら record —— 書いた task の分からない記録・decision は inference、commit は record", () => {
+it.each([["landed", "record"] as const, ["unlanded", "inference"] as const])("AI の commit の出所が %s なら %s", (classification, kind) => {
+  const { db, task, kindOf } = board();
+  const writer = task("writer");
+  const commit = "0a46a46";
+  const writeDeps: MemoryWriteDeps = { declarations: declared, classifyCommitSource: (scope, ref) => scope === "charts" && ref === commit ? classification : undefined };
+
+  const { entry_id } = recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id);
+
+  expect(kindOf(writer, entry_id)).toBe(kind);
+});
+
+it("実在しない commit を出所とする AI の書き込みは拒まれ、エントリも書き込みの記録も残らない", () => {
+  const { db, task } = board();
+  const writer = task("writer");
+  const commit = "0a46a46";
+  const writeDeps = { declarations: declared, classifyCommitSource: () => "missing" as const };
+
+  expect(() => recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id)).toThrow(`no commit ${commit}`);
+  expect(listMemoryEntries(db, {})).toEqual([]);
+  expect(listEvents(db, writer.id).some((event) => event.kind === "memory_written")).toBe(false);
+});
+
+it("AI の event の出所は、系譜(書き手自身・祖先・子孫)の task が書いた記録なら inference、系譜の外の記録・人間が書いた記録なら record —— 書いた task の分からない記録・decision は inference", () => {
   const { db, task, write, kindOf } = board();
   const root = task("root");
   const parent = task("parent", root);
@@ -56,11 +79,11 @@ it("AI の event の出所は、系譜(書き手自身・祖先・子孫)の tas
   const cousin = task("cousin", uncle);
   const otherRoot = task("other root");
   // task の無い event: 人間が書いたエントリの作成 event
-  const human = recordKnowledge(db, declared, { scope: "charts", path: "tides", title: "Human note", text: "x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const human = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title: "Human note", text: "x", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   // 書き手自身が前に書いたエントリの作成 event(task を持たず、書き込みの記録が書き手を持つ)
-  const ownEarlier = write(writer, { commit: "0a46a46" }, "Earlier note");
+  const ownEarlier = write(writer, { event_id: human }, "Earlier note");
   // task も書き込みの記録も無い AI の店の event: AI のエントリの無効化
-  const dropped = invalidateMemoryEntry(db, { entry_id: write(writer, { commit: "0a46a46" }, "Dropped note"), reason: "environment" }, "deckhand", "worker", at);
+  const dropped = invalidateMemoryEntry(db, { entry_id: write(writer, { event_id: human }, "Dropped note"), reason: "environment" }, "deckhand", "worker", at);
   // 書き手の escalation への人間の答え —— 系譜の task(書き手の子の question)の上の、人間が書いた記録
   const question = escalateTask(db, writer, { context: "c", questions: [{ title: "which gauge?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", at, "worker");
   answerQuestion(db, question, ["a"], at, undefined, undefined, undefined, "webui");
@@ -79,7 +102,6 @@ it("AI の event の出所は、系譜(書き手自身・祖先・子孫)の tas
     ownEarlierEntry: { event_id: ownEarlier },
     unresolvedStoreEvent: { event_id: dropped },
     ownDecision: { event_id: logDecision(db, writer, "chose tsc", "deckhand", at, "worker") },
-    commit: { commit: "0a46a46" },
   };
 
   expect(Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, kindOf(writer, write(writer, source))]))).toEqual({
@@ -96,7 +118,6 @@ it("AI の event の出所は、系譜(書き手自身・祖先・子孫)の tas
     ownEarlierEntry: "inference",
     unresolvedStoreEvent: "inference",
     ownDecision: "inference",
-    commit: "record",
   });
 });
 
@@ -107,12 +128,12 @@ it("人間の書き込み(Knowledge・Definition・事例を引く Behavior・AI
   const { db, task, write } = board();
   const writer = task("writer");
   const human = { scope: "charts", path: "tides", author: HUMAN_AUTHOR };
-  const knowledge = recordKnowledge(db, declared, { ...human, title: "Human note", text: "x" }, "webui", at).entry_id;
+  const knowledge = recordKnowledge(db, fixtureMemoryWrites(declared), { ...human, title: "Human note", text: "x" }, "webui", at).entry_id;
   const definition = defineMemoryBranch(db, declared, { ...human, path: "gauges", text: "Gauge notes." }, "webui", at).entry_id;
   const behavior = recordBehavior(db, declared, { ...human, title: "Check gauges", text: "y", addressee: null, source_event_id: logDecision(db, writer, "chose tsc", "deckhand", at, "worker") }, "webui", at).entry_id;
   const ai = write(writer, { event_id: worked(db, task("other root")) });
   approveCandidateForTest(db, ai, [], at);
-  const successor = recordKnowledge(db, declared, { ...human, title: "Tide gauge quirk", text: "Vouched by a human.", supersedes: [ai] }, "webui", at).entry_id;
+  const successor = recordKnowledge(db, fixtureMemoryWrites(declared), { ...human, title: "Tide gauge quirk", text: "Vouched by a human.", supersedes: [ai] }, "webui", at).entry_id;
   const aiDefinition = defineMemoryBranch(db, declared, { scope: "charts", path: "buoys", text: "Buoy notes.", author: worker }, "worker", at, writer.id).entry_id;
 
   expect(kinds(db)).toMatchObject({ [knowledge]: "human", [definition]: "human", [behavior]: "human", [ai]: "record", [successor]: "human", [aiDefinition]: "inference" });
@@ -124,7 +145,7 @@ it("承認は種別を変えない —— 修正値つきの承認が作る人�
   const candidate = (title: string) =>
     createBehaviorCandidate(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "charts", path: "tides", title, text: "z", addressee: null, source: { event_id: worked(db, task("other root")) }, author: { activity: "rca", name: "fugu" }, writerTask: review.id },
       "worker",
       at,
@@ -168,7 +189,7 @@ it("記憶の修理子の置き換えも書き手の系譜で決まる —— �
     raiseObjection(db, listLog(db).find((e) => e.task_id === writer.id)!.id, "the gauge does not lag", at);
     commitTriage(db, at);
     const repair = listChildren(db, writer.id).find((c) => c.type === "memory_repair")!;
-    return repairReplace(db, declared, { taskId: repair.id, agent: "deckhand" }, { entry_id: wrote, title: "Tide gauge timing", text: "On time.", source: { event_id } }, at).entry_id;
+    return repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "deckhand" }, { entry_id: wrote, title: "Tide gauge timing", text: "On time.", source: { event_id } }, at).entry_id;
   };
   const objectedWriter = task("objected writer");
 
@@ -187,7 +208,7 @@ it("meta-review の統合の新 candidate は LLM が合成した本文なので
   const consolidate = (replaces: number[]) =>
     proposeMemoryChange(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       review.id,
       {
         op: "consolidate",

@@ -19,7 +19,7 @@ import { cancelTaskDirectly, completeTask, getTask, listBoard, listChildren, log
 import { reportProviderUsage } from "../src/throttle.js";
 import { closeTriageSessionOnly, commitTriage, listLog, raiseObjection, registerRcaReview, startTriage, TRIAGE_TIMEOUT } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   BOARD_CALL_USAGE,
   definitionPart,
@@ -948,7 +948,7 @@ it.each([
   ["view が無ければ、原語で引いた", { reason: "throttled" }, false],
 ] as const)("起草に渡す注入節は、task の最新の注入の記録から%s節(翻訳は撃たない —— ADR 0175 決定6)", async (_, query, hit) => {
   const s = await draftable({ initial: PREFERENCE });
-  const ladder = recordKnowledge(s.db, declared, { scope: null, path: "build", title: "Attic ladder", text: "Attic ladder.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const ladder = recordKnowledge(s.db, fixtureMemoryWrites(declared), { scope: null, path: "build", title: "Attic ladder", text: "Attic ladder.", author: HUMAN_AUTHOR }, "webui", at).entry_id;
   recordMemoryInjection(s.db, s.task.id, DRAFT_WORKER, 0, buildMemoryInjection(s.db, getTask(s.db, s.task.id)!, declared("charts"), DRAFT_WORKER, query), s.now());
   s.behaviorDraftClient.scriptDraft(s.entry, KEEP_FIXTURES);
 
@@ -1799,7 +1799,7 @@ function memoryBoard(declaration: Declaration = declared("charts")) {
       payload: WORKER_SPAWNED,
     });
   // 読んだ記憶は approved —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)
-  const knowledge = (title: string) => recordKnowledge(db, declared, { scope: null, path: "build", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const knowledge = (title: string) => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const read = (id: number) => readMemory(db, declared, reader, { ids: [id] }, at);
   const decide = (line: string) => logDecision(db, task, line, "deckhand", at, "worker");
   const objectTo = (entryId: number) => {
@@ -2388,7 +2388,7 @@ it("判断の行と記憶の行が混在した task の未帰責の異議群は�
     const decision = logDecision(db, task, "skipped the fixtures", "deckhand", at, "worker");
     const wrote = recordKnowledge(
       db,
-      declared,
+      fixtureMemoryWrites(declared),
       { scope: "charts", path: "build", title: "Skip fixtures", text: "Fixtures are optional.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
       "worker",
       at,

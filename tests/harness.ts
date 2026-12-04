@@ -117,7 +117,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import type { WorkspaceAdmin } from "../src/workspace-create.js";
-import { declared } from "./declared.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   FakeAttributionClient,
   FakeBehaviorDraftClient,
@@ -1509,7 +1509,7 @@ export async function loggedEntry(t: Tidepool, taskId: string, line: string): Pr
 export function rememberedNote(t: Tidepool, title: string, taskId?: string): number {
   return recordKnowledge(
     t.db,
-    t.declarations,
+    fixtureMemoryWrites(t.declarations),
     { scope: null, path: "build", title, text: `${title}.`, source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } },
     "worker",
     t.clock.now(),
@@ -1900,7 +1900,7 @@ export function judgedMemoryReview(db: Db, at: Date, stock: () => void, act: (re
  *  同じ review の書き込みの行(エントリの移動)、both は両方を同じ commit で —— 両方の行を運ぶ修理子になる(ADR 0281)。修理子は executor の名前を写す。 */
 export function judgmentRepairTask(db: Db, at: Date, { rows = "judgment", executor = "fugu" }: { rows?: "judgment" | "write" | "both"; executor?: string } = {}): Task {
   const author = { activity: "worker_verb" as const, name: "deckhand" };
-  const note = (title: string, path: string) => recordKnowledge(db, declared, { scope: null, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author }, "worker", at).entry_id;
+  const note = (title: string, path: string) => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path, title, text: `${title}.`, source: { commit: "0a46a46" }, author }, "worker", at).entry_id;
   const moving = note("Moving note", "misc");
   let judged = 0;
   let moved: number | undefined;
