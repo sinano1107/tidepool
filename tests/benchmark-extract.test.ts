@@ -479,8 +479,8 @@ it("harness の helper で組んだ盤面(task・判断ログ・meta-review の�
     },
     (review) => {
       invalidateMemoryByMetaReview(db, { entry_id: retired, reason: "environment" }, "fugu", "worker", AT, review.id);
-      proposeMemoryChange(db, fixtureMemoryWrites(declared), review.id, { op: "approve", candidate_id: candidate, rationale: "it keeps migrations reviewable" }, "fugu", AT);
-      const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), review.id, { op: "approve", candidate_id: staleCandidate, rationale: "r" }, "fugu", AT);
+      proposeMemoryChange(db, declared, review.id, { op: "approve", candidate_id: candidate, rationale: "it keeps migrations reviewable" }, "fugu", AT);
+      const { question_id } = proposeMemoryChange(db, declared, review.id, { op: "approve", candidate_id: staleCandidate, rationale: "r" }, "fugu", AT);
       stale = question_id;
       defineMemoryByMetaReview(db, declared, { scope: null, path: "build", text: "Build notes.", author: { activity: "meta_review", name: "fugu" } }, "worker", AT, review.id);
     },

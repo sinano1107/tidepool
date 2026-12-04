@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
-import { bootTidepool, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, mcpClient, memoryEntries, registerWork, type Tidepool } from "./harness.js";
+import { bootTidepool, callAsTask, checkoutOf, commitWork, expectReclaimed, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, mcpClient, memoryEntries, registerWork, sessionId, shimGit, type Tidepool } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -17,13 +17,12 @@ it("record_knowledge は task の workspace をスコープにして、着地済
   const landed = git(workspace.path, "rev-parse", "refs/remotes/origin/main").slice(0, 10);
   publish("remote.txt", "landed after the citation\n", "advance protected main");
   git(workspace.path, "pull", "--ff-only");
-  git(workspace.path, "checkout", "-b", "topic");
-  commitWork(workspace.path, "tides.txt", "chart\n");
-  const unlanded = git(workspace.path, "rev-parse", "HEAD");
-  git(workspace.path, "checkout", "main");
   t = await bootTidepool({ workspace });
   const task = await registerWork(t, "index the tide charts", "charts");
   await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  commitWork(checkout, "tides.txt", "chart\n");
+  const unlanded = git(checkout, "rev-parse", `refs/heads/task/${task.id}`);
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
@@ -42,6 +41,7 @@ it("record_knowledge は task の workspace をスコープにして、着地済
         source_kind,
       }));
     }
+    expect(git(workspace.path, "rev-parse", `--disambiguate=${unlanded}`)).toBe("");
   } finally {
     await client.close();
   }
@@ -60,10 +60,29 @@ it("commit object の無い引用は、同名の branch があっても tool err
     const missing = await client.callTool({ name: "record_knowledge", arguments: { path: "build/tests", title: "t", text: "x", source: { commit } } });
     expect(missing.isError).toBe(true);
     expect(text(missing)).toContain(`no commit ${commit}`);
-    expect(await memoryEntries(t)).toEqual([]);
   } finally {
     await client.close();
   }
+});
+
+it("保護ブランチの履歴を読めない record_knowledge は書き込みを巻き戻し、failure question を登録して session を回収する(ADR 0427 決定3)", async () => {
+  const workspace = await makeWorkspace("charts");
+  const commit = git(workspace.path, "rev-parse", "main");
+  t = await bootTidepool({ workspace });
+  const task = await registerWork(t, "index the tide charts", "charts");
+  await t.clock.advance(HOUR);
+  t.containers.hold(task.id);
+  const path = process.env.PATH;
+  const fragment = "protected history could not be read";
+  await shimGit({ fails: ["rev-list", fragment, workspace.path] });
+  const res = await callAsTask(t, task.id, "record_knowledge", { path: "build/tests", title: "t", text: "x", source: { commit } }).finally(() => {
+    process.env.PATH = path;
+  });
+
+  await expectReclaimed(t, {
+    verb: "record_knowledge", taskId: task.id, session: String(sessionId(t.db, task.id)), res, fragment, quarantined: workspace.name,
+    nothingRecorded: async () => expect(await memoryEntries(t)).toEqual([]),
+  });
 });
 
 it.each(["record_knowledge", "define_memory_branch"])("%s の説明は、書いたものがすぐ届く task を書き手ごとに言い(子は親の task とその下、根 —— 分解元つきの根も —— は自分とその下)、他の task には人間の承認後に届くと言い、木の語を使わない(ADR 0449 決定3)", async (verb) => {

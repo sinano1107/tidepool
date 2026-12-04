@@ -211,7 +211,7 @@ it("異議つき判断は窓の中に異議のある decision だけを list_pre
   const [early, inWindow, late] = [1, 2, 3].map((i) => objectedDecision(db, work, i));
   attributedObjection(db, work, early!, at);
   const previous = register(db, "memory", true);
-  const propose = (candidate_id: number) => proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id;
+  const propose = (candidate_id: number) => proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id;
   const answer = (questionId: string) => {
     const question = getTask(db, questionId)!;
     answerQuestionViaWebui(db, question, ["reject"], at, { comment: "Not ours." });
@@ -255,7 +255,7 @@ it("判断を要する項目は verb と同じ鍵で並ぶ: 窓で起草され�
   const previous = register(db, "memory", true);
   const drafted = candidate(db, "New habit");
   const written = knowledge(db, "notes");
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "approve", candidate_id: answered, rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: answered, rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
   rejectMemoryProposal(db, getTask(db, question)!.question_proposal as MemoryProposal, question, "webui", at);
   appendEvent(db, {
@@ -458,7 +458,7 @@ it("節を組んだ記録は task 帰属・agent 名義の meta_review_material_
   const written = knowledge(db, "tools/node");
   const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: human }, "webui", at).entry_id;
   const [drafted, rejected] = ["Drafted", "Rejected"].map((title) => candidate(db, title));
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "approve", candidate_id: rejected!, rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: rejected!, rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
   rejectMemoryProposal(db, getTask(db, question)!.question_proposal as MemoryProposal, question, "webui", at);
   const review = register(db, "memory");
@@ -498,7 +498,7 @@ it("決着した提案の部分の行も pin した本文の今の居場所 relo
   const db = openDb(":memory:");
   const previous = register(db, "memory", true);
   const moved = candidate(db, "Moved");
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "approve", candidate_id: moved, rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: moved, rationale: "r" }, "auditor", at).question_id;
   const copy = moveMemory(db, declared, { entry_id: moved, scope: null, path: "elsewhere", mover: human }, "webui", at).entry_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["defer"], at, { comment: "Later." });
   const review = register(db, "memory");
@@ -529,7 +529,7 @@ it("主題 memory の材料の節に載ったエントリは、その session �
   const written = knowledge(db, "tools/node");
   const definition = defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: human }, "webui", at).entry_id;
   const [drafted, rejected] = ["Drafted", "Rejected"].map((title) => candidate(db, title));
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "approve", candidate_id: rejected!, rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: rejected!, rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
   rejectMemoryProposal(db, getTask(db, question)!.question_proposal as MemoryProposal, question, "webui", at);
   const review = register(db, "memory");
@@ -595,7 +595,7 @@ it("reject で決着した consolidate の提案の replaces が名指す approv
   approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: replaced, replaces: [] }, "question-replaced", "webui", at);
   const previous = register(db, "memory", true);
   const successor = candidate(db, "Short notes");
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "consolidate", candidate_id: successor, replaces: [replaced], rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "consolidate", candidate_id: successor, replaces: [replaced], rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
   rejectMemoryProposal(db, getTask(db, question)!.question_proposal as MemoryProposal, question, "webui", at);
 
@@ -614,7 +614,7 @@ it("窓で承認された既存の後継への consolidate の replaces は supe
     approveMemoryProposal(db, declared, { kind: "memory", op: "approve", candidate_id: id, replaces: [] }, name, "webui", at);
   }
   const previous = register(db, "memory", true);
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "consolidate", successor_id: successor!, replaces: [replaced!], rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "consolidate", successor_id: successor!, replaces: [replaced!], rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["approve"], at);
   approveMemoryProposal(db, declared, getTask(db, question)!.question_proposal as MemoryProposal, question, "webui", at);
 
@@ -635,7 +635,7 @@ it("窓で reject された candidate と、cause memory の異議つき判断�
   defineMemoryBranch(db, declared, { scope: "tidepool", path: "tools", text: "Tools.", author: human }, "webui", at);
   const answered = candidate(db, "Answered");
   const previous = register(db, "memory", true);
-  const question = proposeMemoryChange(db, fixtureMemoryWrites(declared), previous, { op: "approve", candidate_id: answered, rationale: "r" }, "auditor", at).question_id;
+  const question = proposeMemoryChange(db, declared, previous, { op: "approve", candidate_id: answered, rationale: "r" }, "auditor", at).question_id;
   answerQuestionViaWebui(db, getTask(db, question)!, ["reject"], at, { comment: "No." });
   rejectMemoryProposal(db, getTask(db, question)!.question_proposal as MemoryProposal, question, "webui", at);
   appendEvent(db, {

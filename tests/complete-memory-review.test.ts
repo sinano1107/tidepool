@@ -116,7 +116,7 @@ it("注入された項目をそのまま left_as_is で渡しても、この ses
   const moved = knowledge(db, "drafts/x");
   const { review, injected } = injectedReview(db);
   invalidateMemoryByMetaReview(db, { entry_id: retired!, reason: "rejected" }, "auditor", "worker", at, review.id);
-  proposeMemoryChange(db, fixtureMemoryWrites(declared), review.id, { op: "approve", candidate_id: proposed!, rationale: "r" }, "auditor", at);
+  proposeMemoryChange(db, declared, review.id, { op: "approve", candidate_id: proposed!, rationale: "r" }, "auditor", at);
   moveMemoryByMetaReview(db, declared, { entry_id: moved, scope: "tidepool", path: "notes/x", mover: metaReview }, "worker", at, review.id);
   defineMemoryByMetaReview(db, declared, { scope: "tidepool", path: "notes", text: "Notes.", author: metaReview }, "worker", at, review.id);
 

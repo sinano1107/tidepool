@@ -102,12 +102,14 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
   };
 }
 
-export function memoryWriteDeps(declarations: Declarations): MemoryWriteDeps {
+export function memoryWriteDeps(declarations: Declarations, taskHasCommit?: (workspace: Declaration, prefix: string) => boolean): MemoryWriteDeps {
   return {
     declarations,
     classifyCommitSource: (scope, sha) => {
-      const workspace = scope === null ? undefined : declarations(scope);
-      return workspace && protectedCommitSource(workspace, exactProtectedBranchRef(workspace), sha);
+      if (scope === null) throw new DomainError("a commit source needs a workspace; cite a board event for whole-board memory");
+      const workspace = declarations(scope);
+      if (workspace === undefined) throw new Error(`cannot resolve workspace ${scope} to verify commit ${sha}`);
+      return protectedCommitSource(workspace, exactProtectedBranchRef(workspace), sha, taskHasCommit && (() => taskHasCommit(workspace, sha)));
     },
   };
 }
@@ -180,7 +182,7 @@ interface SourceInput {
 
 export type MemoryWriteDeps = {
   declarations: Declarations;
-  classifyCommitSource: (scope: string | null, commit: string) => "landed" | "unlanded" | "missing" | undefined;
+  classifyCommitSource: (scope: string | null, commit: string) => "landed" | "unlanded" | "missing";
 };
 
 interface EntryInput {
@@ -363,10 +365,10 @@ function createEntry(
   })();
 }
 
-/** ADR 0449 決定2: 着地した commit は保護ブランチの記録、未着地の commit は書き手側の記録。 */
-function commitSourceKind(scope: string | null, commit: string, classification: ReturnType<MemoryWriteDeps["classifyCommitSource"]>): SourceKind {
+/** #4066: 着地した commit は保護ブランチの記録、未着地の commit は書き手側の記録。 */
+function commitSourceKind(scope: string | null, commit: string, classification: ReturnType<MemoryWriteDeps["classifyCommitSource"]> | undefined): SourceKind {
   if (classification === "missing") throw new DomainError(`no commit ${commit} in ${scopeText(scope)}`);
-  if (classification === undefined) throw new DomainError(`cannot verify commit ${commit} against the protected branch in ${scopeText(scope)}`);
+  if (classification === undefined) throw new Error(`no commit source classifier for ${commit} in ${scopeText(scope)}`);
   return classification === "landed" ? "record" : "inference";
 }
 
@@ -1785,7 +1787,7 @@ function exemplarDetail(db: Db, row: EntryRow): string[] {
  *  consolidate の新 candidate と question は1 transaction。 */
 export function proposeMemoryChange(
   db: Db,
-  { declarations, classifyCommitSource }: MemoryWriteDeps,
+  declarations: Declarations,
   metaReviewId: string,
   input: {
     op: "approve" | "consolidate" | "invalidate";
@@ -1877,7 +1879,7 @@ export function proposeMemoryChange(
         } else {
           if (annotations !== undefined) throw new DomainError("only an exemplar takes annotations");
           const source = shared ?? { event_id: decision };
-          created = createEntry(db, declarations, { ...draft, classifyCommitSource, text: need(text, "text.text"), kind, state: "candidate", original: null, source, author }, "worker", now);
+          created = createEntry(db, declarations, { ...draft, text: need(text, "text.text"), kind, state: "candidate", original: null, source, author }, "worker", now);
         }
         proposal = { kind: "memory", op: "consolidate", candidate_id: created, replaces: pins };
         shown = requireEntry(db, created);

@@ -144,7 +144,7 @@ it("list_memory_candidates は kind で絞れる —— exemplar なら Exemplar
   const drafted = behavior({ title: "Short notes", source: attributed });
   const annotations = [{ anchor: "whole", polarity: "imitate", text: "Keep it this short." }];
   const text = { scope: null, path: "habits", title: "Short notes", addressee: null, kind: "exemplar" as const, annotations };
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "consolidate", text, replaces: [drafted], based_on_decision: decision, rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces: [drafted], based_on_decision: decision, rationale: "r" }, "auditor", at);
   const exemplar = (getTask(db, question_id)!.question_proposal as { candidate_id: number }).candidate_id;
 
   const ids = (kind: "behavior" | "exemplar") => pullMemoryList(db, reader, "list_memory_candidates", { kind }, at).entries.map((e) => e.id);
@@ -155,7 +155,7 @@ it("list_memory_candidates は kind で絞れる —— exemplar なら Exemplar
 /** 提案 question を立て、回答(question_answered)と適用を人間の扉と同じ順で書く。 */
 function proposals() {
   const { db, task, decision, reader, behavior, knowledge } = board();
-  const propose = (input: Parameters<typeof proposeMemoryChange>[3]) => proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, input, "auditor", at).question_id;
+  const propose = (input: Parameters<typeof proposeMemoryChange>[3]) => proposeMemoryChange(db, declared, task.id, input, "auditor", at).question_id;
   const answer = (questionId: string, option: "approve" | "reject", rest: { comment?: string; amendment?: MemoryAmendment } = {}) => {
     const question = getTask(db, questionId)!;
     answerQuestionViaWebui(db, question, [option], at, { comment: rest.comment, amendment: rest.amendment });
@@ -348,7 +348,7 @@ it("read_memory_entries と list_memory_proposals も応答予算で切り、nex
   const { db, task, reader, behavior } = board();
   const ids = Array.from({ length: 20 }, (_, i) => behavior({ title: `tide ${i} ${"y".repeat(2_000)}` }));
   const proposed = ids.map((candidate_id) => {
-    const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
+    const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
     answerQuestionViaWebui(db, getTask(db, question_id)!, ["reject"], at, { comment: "c".repeat(2_000) });
     return question_id;
   });

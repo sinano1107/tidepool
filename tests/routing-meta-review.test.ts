@@ -111,7 +111,7 @@ it("親 task の meta_review_subject が routing の open な提案 question が
     "worker",
     t.clock.now(),
   ).entry_id;
-  const { question_id } = proposeMemoryChange(t.db, fixtureMemoryWrites(t.declarations), first.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", t.clock.now());
+  const { question_id } = proposeMemoryChange(t.db, t.declarations, first.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", t.clock.now());
   expect((await completeRoutingReviewViaMcp(t, first.id)).isError).not.toBe(true);
 
   await routingMaterialViaWebui(t);

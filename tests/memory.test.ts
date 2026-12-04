@@ -655,7 +655,7 @@ it("直接編集で superseded になった approved Behavior を pin する ope
   const { db, task } = board();
   const write = (supersedes?: number[]) => recordBehavior(db, declared, { ...humanEntryInput(db, humanKnowledge), addressee: null, supersedes }, "webui", at).entry_id;
   const old = write();
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "invalidate", target_id: old, reason: "requirement_change", rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "invalidate", target_id: old, reason: "requirement_change", rationale: "r" }, "auditor", at);
 
   write([old]);
 
@@ -1160,7 +1160,7 @@ it("出所の揃わない統合が承認された Behavior(出所 = meta-review 
   ).entry_id;
   const text = { scope: null, path: "habits", title: "One concern per commit", text: "Keep each commit to one concern.", addressee: null };
   const based_on_decision = logDecision(db, task, "the split rules say the same thing", "auditor", at, "worker");
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "consolidate", text, replaces: [candidate(db, "Keep migrations apart"), other], based_on_decision, rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces: [candidate(db, "Keep migrations apart"), other], based_on_decision, rationale: "r" }, "auditor", at);
   const proposal = getTask(db, question_id)!.question_proposal as Parameters<typeof approveMemoryProposal>[2] & { candidate_id: number };
   approveMemoryProposal(db, declared, proposal, question_id, "webui", at);
 
@@ -1296,7 +1296,7 @@ function exemplarProposal() {
   );
   const { question_id } = proposeMemoryChange(
     db,
-    fixtureMemoryWrites(declared),
+    declared,
     task.id,
     {
       op: "consolidate",
@@ -2001,7 +2001,7 @@ it("watermark 再生と rebuild は4種別の supersedes と既にある後継�
 function movedCandidateProposal() {
   const { db, task } = board();
   const drafted = candidate(db, "Keep migrations apart");
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id: drafted, rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id: drafted, rationale: "r" }, "auditor", at);
   const moved = moveMemory(db, declared, { entry_id: drafted, scope: "tidepool", path: "habits/moved", mover: human }, "webui", at).entry_id;
   const tail = moveMemory(db, declared, { entry_id: moved, scope: null, path: "habits/again", mover: human }, "webui", at).entry_id;
   const proposal = getTask(db, question_id)!.question_proposal as MemoryProposal;
@@ -2039,8 +2039,8 @@ it("移した approved を pin する invalidate と既にある後継の consol
   };
   const move = (entry_id: number) => moveMemory(db, declared, { entry_id, scope: "tidepool", path: "habits/moved", mover: human }, "webui", at).entry_id;
   const [target, successor, replaced] = [approved("Stale rule"), approved("Kept rule"), approved("Covered rule")];
-  const invalidate = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "invalidate", target_id: target, reason: "environment", rationale: "r" }, "auditor", at).question_id;
-  const consolidate = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "consolidate", successor_id: successor, replaces: [replaced], rationale: "r" }, "auditor", at).question_id;
+  const invalidate = proposeMemoryChange(db, declared, task.id, { op: "invalidate", target_id: target, reason: "environment", rationale: "r" }, "auditor", at).question_id;
+  const consolidate = proposeMemoryChange(db, declared, task.id, { op: "consolidate", successor_id: successor, replaces: [replaced], rationale: "r" }, "auditor", at).question_id;
   const [targetTail, successorTail, replacedTail] = [target, successor, replaced].map(move) as [number, number, number];
 
   for (const id of [invalidate, consolidate]) approveMemoryProposal(db, declared, getTask(db, id)!.question_proposal as MemoryProposal, id, "webui", at);
@@ -2054,7 +2054,7 @@ it("移した後の複製が superseded になると、移す前の id を pin �
   const { db, task } = board();
   const write = (supersedes?: number[]) => recordBehavior(db, declared, { ...humanEntryInput(db, humanKnowledge), addressee: null, supersedes }, "webui", at).entry_id;
   const old = write();
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "invalidate", target_id: old, reason: "requirement_change", rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, declared, task.id, { op: "invalidate", target_id: old, reason: "requirement_change", rationale: "r" }, "auditor", at);
   const tail = moveMemory(db, declared, { entry_id: old, scope: null, path: "moved", mover: human }, "webui", at).entry_id;
 
   write([tail]);
@@ -2066,7 +2066,7 @@ it("移した後の複製が superseded になると、移す前の id を pin �
 it("移す前の id を pin する open な提案 question があれば、移した後の複製への提案は domain error(ADR 0162 決定6)", () => {
   const { db, task, tail } = movedCandidateProposal();
 
-  expect(() => proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id: tail, rationale: "r" }, "auditor", at)).toThrow(`memory entry ${tail} is already in an open proposal question`);
+  expect(() => proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id: tail, rationale: "r" }, "auditor", at)).toThrow(`memory entry ${tail} is already in an open proposal question`);
 });
 
 it("移動の注釈は移された pin ごとに旧 id と末尾の id・path・scope を持ち、移されていない pin と memory 以外の提案は載せない(ADR 0162 決定6)", () => {
@@ -2135,7 +2135,7 @@ const placingWholeBoard: Array<[string, (db: ReturnType<typeof openDb>, task: Re
       const replaces = [candidate(db, "Keep migrations apart", "tidepool")];
       const based_on_decision = logDecision(db, task, "one rule", "auditor", at, "worker");
       const text = { scope: null, path: "build/x", title: "One rule", text: "One rule.", addressee: null };
-      return () => proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "consolidate", text, replaces, based_on_decision, rationale: "r" }, "auditor", at);
+      return () => proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces, based_on_decision, rationale: "r" }, "auditor", at);
     },
   ],
   [

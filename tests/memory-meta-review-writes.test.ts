@@ -204,7 +204,7 @@ it.each([
     "open な提案 question の invalidate の target を盤面全体へ",
     (f: Rescoping) => {
       const target = f.approvedReplaced("Pin npm");
-      proposeMemoryChange(f.db, fixtureMemoryWrites(declared), f.task.id, { op: "invalidate", target_id: target, reason: "environment", rationale: "r" }, "auditor", at);
+      proposeMemoryChange(f.db, declared, f.task.id, { op: "invalidate", target_id: target, reason: "environment", rationale: "r" }, "auditor", at);
       return [target, null];
     },
     pinned,
@@ -424,7 +424,7 @@ it("meta-review の無効化は approved の Exemplar をどの理由でも doma
 it("invalidate の提案は approved の Exemplar も target に取り、見出しを kind で出し分け、approve で target を理由コードのまま後継なしで無効化する(ADR 0160 決定2)", () => {
   const { db, task, exemplar, behavior } = approvedPair();
   const invalidate = (target_id: number) =>
-    getTask(db, proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "invalidate", target_id, reason: "environment", rationale: "The CI no longer squashes." }, "auditor", at).question_id)!;
+    getTask(db, proposeMemoryChange(db, declared, task.id, { op: "invalidate", target_id, reason: "environment", rationale: "The CI no longer squashes." }, "auditor", at).question_id)!;
 
   const question = invalidate(exemplar);
   expect(question.question_items![0]!.detail).toContain(`Invalidate approved exemplar #${exemplar} (reason: environment).`);
@@ -461,7 +461,7 @@ function drafts() {
       db,
       proposeMemoryChange(
         db,
-        fixtureMemoryWrites(declared),
+        declared,
         task.id,
         {
           op: "consolidate",
@@ -554,7 +554,7 @@ it("memory の提案 question は approve / reject / defer の3択で推奨は a
   const { db, task, drafted } = drafts();
   const candidate_id = drafted("Split migrations", { commit: "0a46a46" });
 
-  const question = getTask(db, proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id)!;
+  const question = getTask(db, proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at).question_id)!;
 
   expect(question.question_items).toMatchObject([{ options: ["approve", "reject", "defer"], recommendation: "approve" }]);
   expect(question.question_items![0]!.detail).toMatch(
@@ -602,7 +602,7 @@ function approvedPair() {
   const behavior = consolidate([drafted("Pin Node", { commit: "0a46a46" })], { text: "Pin Node 22." });
   approveMemoryProposal(db, declared, behavior, "question-2", "webui", at);
   const propose = (input: Omit<Parameters<typeof proposeMemoryChange>[3], "op" | "rationale">) =>
-    getTask(db, proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "consolidate", rationale: "The same case as the kept one.", ...input }, "auditor", at).question_id)!;
+    getTask(db, proposeMemoryChange(db, declared, task.id, { op: "consolidate", rationale: "The same case as the kept one.", ...input }, "auditor", at).question_id)!;
   const replaced = (title: string) => drafted(title, { commit: "0a46a46" });
   const approvedReplaced = (title: string) => {
     const proposal = consolidate([replaced(title)], { scope: "tidepool", title, text: `${title}.` });
@@ -1007,9 +1007,9 @@ it("人間の面の定義の書き込みは、盤面全体の定義を workspace
 /** 提案の時点の拒否(issue #1034 / ADR 0107 決定3)。server boundary(tests/memory-proposal-question.test.ts)は tool error への
  *  写像だけを言う。各テストは欠陥だけを抜いた同じ呼び出しが通ることを対照に持つ —— 別の理由の domain error で緑にならないように。 */
 type Drafts = ReturnType<typeof drafts>;
-const approve = (f: Fixture) => (candidate_id: number) => proposeMemoryChange(f.db, fixtureMemoryWrites(declared), f.task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
+const approve = (f: Fixture) => (candidate_id: number) => proposeMemoryChange(f.db, declared, f.task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at);
 const invalidate = (f: Fixture) => (target_id: number) =>
-  proposeMemoryChange(f.db, fixtureMemoryWrites(declared), f.task.id, { op: "invalidate", target_id, reason: "environment", rationale: "r" }, "auditor", at);
+  proposeMemoryChange(f.db, declared, f.task.id, { op: "invalidate", target_id, reason: "environment", rationale: "r" }, "auditor", at);
 const replacing = (f: Drafts) => (id: number) => f.consolidate([id], { text: "One rule." });
 
 it.each([
@@ -1041,7 +1041,7 @@ it("consolidate の based_on_decision が decision_logged でない event か別
   const propose = (based_on_decision: number) =>
     proposeMemoryChange(
       db,
-      fixtureMemoryWrites(declared),
+      declared,
       task.id,
       { op: "consolidate", text: { scope: null, path: "habits", title: "One rule", text: "One rule.", addressee: null }, replaces, based_on_decision, rationale: "r" },
       "auditor",
@@ -1129,8 +1129,8 @@ it("op approve に consolidate の欄(replaces)を渡すと、黙って捨てず
   const { db, task, drafted } = drafts();
   const candidate_id = drafted("A", { commit: "0a46a46" });
 
-  expect(() => proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id, replaces: [999999], rationale: "r" }, "auditor", at)).toThrow(DomainError);
-  expect(proposeMemoryChange(db, fixtureMemoryWrites(declared), task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at)).toMatchObject({ question_id: expect.any(String) });
+  expect(() => proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id, replaces: [999999], rationale: "r" }, "auditor", at)).toThrow(DomainError);
+  expect(proposeMemoryChange(db, declared, task.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", at)).toMatchObject({ question_id: expect.any(String) });
 });
 
 it("op consolidate に invalidate の欄(target_id)を渡すと、candidate_id は両方の op の欄でも、今の op に無い欄として domain error で断る(ADR 0174 決定1)", () => {

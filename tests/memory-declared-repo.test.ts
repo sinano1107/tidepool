@@ -254,7 +254,7 @@ it("candidate の記録は作成の時点のもので、修正値つきの承認
   const { db } = board();
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
   const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(registered(first)), { scope: "charts", path: "habits", title: "Squash", text: "Squash.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(registered(reRepoed)), review.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", at);
+  const { question_id } = proposeMemoryChange(db, registered(reRepoed), review.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", at);
   const proposal = getTask(db, question_id)!.question_proposal as Parameters<typeof approveMemoryProposal>[2];
 
   const amended = approveMemoryProposal(db, registered(reRepoed), proposal, question_id, "webui", at, { title: "Squash before merge" });
@@ -271,7 +271,7 @@ it("meta-review の consolidate が起草する candidate は、渡された今�
   const replaces = [draft("Squash"), draft("Squash small")];
   const based_on_decision = logDecision(db, review, "the two say the same", "auditor", at, "worker");
 
-  proposeMemoryChange(db, fixtureMemoryWrites(current), review.id, { op: "consolidate", text: { scope: "charts", path: "habits", title: "One rule", text: "One rule.", addressee: null }, replaces, based_on_decision, rationale: "r" }, "auditor", at);
+  proposeMemoryChange(db, current, review.id, { op: "consolidate", text: { scope: "charts", path: "habits", title: "One rule", text: "One rule.", addressee: null }, replaces, based_on_decision, rationale: "r" }, "auditor", at);
 
   expect(listMemoryEntries(db, { state: "candidate" }).map((e) => [e.title, e.declared_repo])).toContainEqual(["One rule", "sinano/charts-next"]);
 });

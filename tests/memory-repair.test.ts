@@ -360,7 +360,7 @@ it("片側の verb の射程は広げない —— define_memory / fold_memory /
   const define = (path: string) => defineMemoryByMetaReview(db, declared, { scope: "charts", path, text: "Tides.", author }, "worker", at, repair.id);
   const decision = logDecision(db, repair, "the two say the same", "deckhand", at, "worker");
   const fold = (replaces: number[]) => foldMemory(db, fixtureMemoryWrites(declared), repair.id, { scope: "charts", path: "build", title: "Squash", text: "Always squash.", replaces, based_on_decision: decision, author }, "worker", at);
-  const approve = (candidate_id: number) => proposeMemoryChange(db, fixtureMemoryWrites(declared), repair.id, { op: "approve", candidate_id, rationale: "it holds" }, "deckhand", at);
+  const approve = (candidate_id: number) => proposeMemoryChange(db, declared, repair.id, { op: "approve", candidate_id, rationale: "it holds" }, "deckhand", at);
   const repairer = { taskId: repair.id, agent: "deckhand" };
 
   expect(entry(define("tides").entry_id)).toMatchObject({ kind: "definition", path: "tides", author });
@@ -370,7 +370,7 @@ it("片側の verb の射程は広げない —— define_memory / fold_memory /
   expect(approve(named.c)).toMatchObject({ question_id: expect.any(String) });
   expect(() => approve(otherCandidate)).toThrow(`memory entry #${otherCandidate} is not named by the objected judgment`);
   // invalidate は target、consolidate は replaces が変える対象 —— consolidate の後継(candidate_id)は行き先なので名指されていなくてよい
-  const propose = (input: Omit<Parameters<typeof proposeMemoryChange>[3], "rationale">) => proposeMemoryChange(db, fixtureMemoryWrites(declared), repair.id, { ...input, rationale: "it holds" }, "deckhand", at);
+  const propose = (input: Omit<Parameters<typeof proposeMemoryChange>[3], "rationale">) => proposeMemoryChange(db, declared, repair.id, { ...input, rationale: "it holds" }, "deckhand", at);
   expect(() => propose({ op: "invalidate", target_id: otherApproved, reason: "capability" })).toThrow(`memory entry #${otherApproved} is not named by the objected judgment`);
   expect(propose({ op: "invalidate", target_id: named.b, reason: "capability" })).toMatchObject({ question_id: expect.any(String) });
   expect(() => propose({ op: "consolidate", candidate_id: otherCandidate, replaces: [otherApproved] })).toThrow(`memory entry #${otherApproved} is not named by the objected judgment`);

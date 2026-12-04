@@ -148,7 +148,7 @@ it("盤面が登録した meta-review の下で開いている提案 question �
     "worker",
     NOW,
   ).entry_id;
-  const { question_id } = proposeMemoryChange(db, fixtureMemoryWrites(declared), review.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", NOW);
+  const { question_id } = proposeMemoryChange(db, declared, review.id, { op: "approve", candidate_id: candidate, rationale: "r" }, "auditor", NOW);
 
   cancelTaskDirectly(db, getTask(db, review.id)!, null, NOW, {}, "webui");
 

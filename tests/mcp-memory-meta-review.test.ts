@@ -411,7 +411,7 @@ it("read_memory_entries と件数で切っていた読み口は続き(next)だ�
   );
   const proposed: string[] = [];
   for (const candidate_id of candidates) {
-    const { question_id } = proposeMemoryChange(t.db, fixtureMemoryWrites(t.declarations), review.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
+    const { question_id } = proposeMemoryChange(t.db, t.declarations, review.id, { op: "approve", candidate_id, rationale: "r" }, "auditor", t.clock.now());
     expect((await api(t.baseUrl, "POST", `/api/tasks/${question_id}/answer`, { answers: ["reject"], comment: "c".repeat(2_000) })).status).toBe(200);
     proposed.push(question_id);
   }

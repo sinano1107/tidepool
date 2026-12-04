@@ -50,7 +50,7 @@ it.each([["landed", "record"] as const, ["unlanded", "inference"] as const])("AI
   const { db, task, kindOf } = board();
   const writer = task("writer");
   const commit = "0a46a46";
-  const writeDeps: MemoryWriteDeps = { declarations: declared, classifyCommitSource: (scope, ref) => scope === "charts" && ref === commit ? classification : undefined };
+  const writeDeps: MemoryWriteDeps = { declarations: declared, classifyCommitSource: (scope, ref) => scope === "charts" && ref === commit ? classification : "missing" };
 
   const { entry_id } = recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id);
 
@@ -208,7 +208,7 @@ it("meta-review の統合の新 candidate は LLM が合成した本文なので
   const consolidate = (replaces: number[]) =>
     proposeMemoryChange(
       db,
-      fixtureMemoryWrites(declared),
+      declared,
       review.id,
       {
         op: "consolidate",

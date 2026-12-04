@@ -261,30 +261,42 @@ export function recordMatcher(declaration: Pick<WorkspaceConfig, "path" | "repo"
   return ({ repo, commit }) => {
     if (repo !== null && declared !== null) return recordMatches(repo, declared);
     if (commit === null) return false;
-    if (history === undefined) history = protectedHistory(declaration, protectedRef);
+    if (history === undefined) {
+      try {
+        history = protectedHistory(declaration, protectedRef);
+      } catch {
+        history = null;
+      }
+    }
     return history?.has(commit);
   };
 }
 
-function protectedHistory(place: { path: string }, protectedRef: string): Set<string> | null {
+function protectedHistory(place: { path: string }, protectedRef: string): Set<string> {
   try {
     const tip = resolvedCommit(place, protectedRef, gitWithoutHistoryOverrides);
-    return tip === undefined ? null : new Set(gitWithoutHistoryOverrides(place.path, "rev-list", tip).split("\n"));
-  } catch {
-    return null;
+    if (tip === undefined) throw new Error("the ref does not resolve to a commit");
+    return new Set(gitWithoutHistoryOverrides(place.path, "rev-list", tip).split("\n"));
+  } catch (cause) {
+    const why = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`cannot read protected branch ${protectedRef} in ${place.path}: ${why}`, { cause });
   }
 }
 
-/** ADR 0449 決定2: a memory citation names a commit object ID or a unique prefix, even if a ref has the same name. */
-export function protectedCommitSource(place: { path: string }, protectedRef: string, prefix: string): "landed" | "unlanded" | "missing" | undefined {
-  try {
-    const sha = gitWithoutHistoryOverrides(place.path, "rev-parse", `--disambiguate=${prefix}`);
-    if (!sha || sha.includes("\n") || gitWithoutHistoryOverrides(place.path, "cat-file", "-t", sha) !== "commit") return "missing";
-    const history = protectedHistory(place, protectedRef);
-    return history === null ? undefined : history.has(sha) ? "landed" : "unlanded";
-  } catch {
-    return undefined;
-  }
+/** A citation is a commit ID or a unique object prefix. No matching objects yields undefined, ambiguity or a different object type yields null. */
+export function citedCommitObject(path: string, prefix: string, readGit = gitWithoutHistoryOverrides): string | null | undefined {
+  const sha = readGit(path, "rev-parse", `--disambiguate=${prefix}`);
+  if (!sha) return undefined;
+  return sha.includes("\n") || readGit(path, "cat-file", "-t", sha) !== "commit" ? null : sha;
+}
+
+/** #4066: the protected history determines whether the citation is an outside record. A verified task-only commit is unlanded. */
+export function protectedCommitSource(place: { path: string }, protectedRef: string, prefix: string, taskHasCommit?: () => boolean): "landed" | "unlanded" | "missing" {
+  const history = protectedHistory(place, protectedRef);
+  const sha = citedCommitObject(place.path, prefix);
+  if (sha === undefined && taskHasCommit?.()) return "unlanded";
+  if (!sha) return "missing";
+  return history.has(sha) ? "landed" : "unlanded";
 }
 
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */

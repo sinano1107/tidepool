@@ -29,6 +29,7 @@ import {
   invalidateMemoryByMetaReview,
   invalidationSchema,
   listPrecedents,
+  type MemoryWriteDeps,
   memoryListFilterSchema,
   memoryRepairKinds,
   memoryScope,
@@ -133,6 +134,7 @@ import {
   recordTaskCheckoutTip,
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
+  taskCheckoutHasCommit,
   taskForkSource,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
@@ -516,6 +518,35 @@ function reclaimUnfixable(deps: McpDeps, task: Task, verb: string, err: unknown,
     `${verb} hit a failure this task cannot fix, so the board ended this session. The failure: ${err instanceof Error ? err.message : String(err)}`,
     workspace,
   );
+}
+
+function runCommitMemoryWrite<R>(
+  deps: McpDeps,
+  taskId: string | null,
+  verb: "record_knowledge" | "replace_memory",
+  write: (task: Task, memory: MemoryWriteDeps) => Unstored<R>,
+) {
+  return runVerb(deps, taskId, (task) => {
+    let checkout: TaskCheckoutPlace | undefined;
+    const memory = memoryWriteDeps(currentDeclarations(deps), (workspace, prefix) => {
+      if (workspace.name !== (task.workspace ?? deps.workspace?.name)) return false;
+      const place = taskRunPlaceForBoard(deps.db, task, () => workspace);
+      if (place.namedPlace.path !== workspace.path) return false;
+      checkout = place;
+      return taskCheckoutHasCommit(place, task.id, prefix);
+    });
+    try {
+      return write(task, memory);
+    } catch (err) {
+      if (err instanceof DomainError) throw err;
+      if (checkout && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, checkout, err, `while verifying a commit source for ${verb}`);
+      if (err instanceof CheckoutUnreadableError) {
+        throw new DomainError(`${err.message} — restore your task branch and call ${verb} again, or cite a board event.`);
+      }
+      // ADR 0424 決定2・3: reclaim after the memory write transaction has rolled back. Teardown observes the resource failure.
+      reclaimUnfixable(deps, task, verb, err, checkout);
+    }
+  });
 }
 
 /** ADR 0424 決定2: 盤面に材料の注入の記録が無い meta-review は worker に直せない —— 回収する。domain の完了は同じ検査で拒むまま
@@ -1549,7 +1580,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "withdraw it. path is a \"/\"-separated hierarchy (e.g. build/tests). When you open a new branch, " +
           "define it first with define_memory_branch. source is exactly " +
           "one of {event_id} (a board event id, such as one log_decision returned) or {commit} " +
-          "(a commit hash from this workspace's repository). " +
+          "(a commit hash from this workspace's repository or your task branch). " +
           BOARD_WRITE_LANGUAGE_RULE,
         // the schema stays permissive: the exactly-one-source invariant is
         // enforced inside the verb so callers get a domain error
@@ -1561,10 +1592,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         },
       },
       async (input) =>
-        runVerb(deps, attributedTaskId, (task) =>
+        runCommitMemoryWrite(deps, attributedTaskId, "record_knowledge", (task, memory) =>
           recordKnowledge(
             deps.db,
-            memoryWriteDeps(currentDeclarations(deps)),
+            memory,
             {
               ...input,
               scope: memoryScope(deps, task),
@@ -1808,7 +1839,10 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         source: z.object({ event_id: z.number().int().optional(), commit: z.string().optional() }).optional(),
       },
     },
-    async (input) => run((repairer, now) => repairReplace(deps.db, memoryWriteDeps(currentDeclarations(deps)), repairer, input, now)),
+    async (input) =>
+      runCommitMemoryWrite(deps, attributedTaskId, "replace_memory", (task, memory) =>
+        repairReplace(deps.db, memory, { taskId: task.id, agent: attributedActorId(deps, task) }, input, deps.clock.now()),
+      ),
   );
 }
 
@@ -2251,7 +2285,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         assertMemoryReferencesKnown(deps, { addressee: input.text?.addressee });
         return proposeMemoryChange(
           deps.db,
-          memoryWriteDeps(currentDeclarations(deps)),
+          currentDeclarations(deps),
           reader.taskId,
           { ...input, text: input.text && { ...input.text, scope: registeredScope(deps, input.text.scope) } },
           reader.agent,
