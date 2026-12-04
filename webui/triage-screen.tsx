@@ -74,7 +74,7 @@ interface TpTriageQuestion extends TpQuestion {
 /** POST /api/translate の対象(ADR 0015)と、その答えの4状態。`translated` の
  *  中身は対象ごとに違う欄に載る —— 呼び手が自分の欄だけを読む。 */
 type TpTranslateTarget =
-  | { type: 'question' | 'handoff'; task_id: string }
+  | { type: 'question' | 'tree_context'; task_id: string }
   | { type: 'log_entries'; event_ids: number[] }
   | { type: 'memory_entry'; entry_id: number }
   | { type: 'to_english' | 'back_translation'; text: string };
@@ -94,8 +94,9 @@ type TpLogEntry = NonNullable<import('../design-system/components/board/LogEntry
   taskId: string;
   unread: boolean;
   kind: 'completion' | 'decision';
-  handoffPresent: boolean;
-  /** 訳す原文があるか —— 本文の無い完了報告は log_entries に載せると chunk ごと 404 になる。 */
+  treeContextPresent: boolean;
+  /** 訳す原文があるか —— 本文の無い完了報告と人間が書いた完了の記録は log_entries に載せると chunk ごと 404 になる。完了の行では木の文脈の訳の
+   *  スイッチも同じこれで出す(agent の木の文脈は完了報告と揃って書かれる)。 */
   translatable: boolean;
   workspace?: string | null;
   pendingObjections?: string[];
@@ -206,7 +207,7 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
 // Fires target through onTranslate and folds the outcome into setState as
 // one of this diff's 4 result shapes — {status: 'loading'|'throttled'|
 // 'error'|'translated', ...} — the one seam all 3 toggle sites (question
-// card, log skim, handoff expansion) route through, so the request/catch
+// card, log skim, tree-context expansion) route through, so the request/catch
 // shape is written once. `opts.signal` (ADR 0063 決定4) is optional — only
 // the log skim passes one, along with `opts.onAbort` to unwind its own
 // bookkeeping when a not-yet-sent request is cancelled instead of folding
@@ -751,7 +752,7 @@ const objectionBadge = (comments?: string[] | null) =>
 const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], openSessionId: number | null) => ({
   taskId: e.task_id, agent: e.actor_id, human: e.actor_id === 'human',
   kind: e.payload.kind === 'task_completed' ? 'completion' as const : 'decision' as const,
-  text: e.payload.kind === 'task_completed' ? (e.payload.result ?? '(no outcome recorded)') : e.payload.line,
+  text: e.payload.kind === 'task_completed' ? (e.payload.completion_report ?? '(no outcome recorded)') : e.payload.line,
   cause: e.cause ?? undefined,
   causeEntries: e.wrong_memory_entries ?? undefined,
   causeEvidence: e.evidence ?? undefined,
@@ -781,14 +782,14 @@ function commitPendingObjectionKeys(log: TpLogEntry[], localObjections: Record<s
 // staged S3 queue, loadLanding re-reads the landing questions' answerability.
 // onCommit always closes the flow.
 // biome-ignore lint/correctness/noUnusedVariables: rendered by webui/app.tsx — one concatenated bundle
-function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenSettings }: {
+function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onScratchAdd, onDisplayed, loadPreview, loadLanding, onTranslate, onOpenMemoryEntry, onOpenSettings }: {
   data: { questions: TpTriageQuestion[]; log: TpLogEntry[]; scratchpad?: TpScratchLine[] };
   onCommit: (
     answers: Record<string, string[]>,
     objections: Record<string, string[]>,
     scratch: { id: number; text: string; kind: string }[],
   ) => void;
-  loadHandoff: (entry: TpLogEntry) => Promise<string>;
+  loadTreeContext: (entry: TpLogEntry) => Promise<string>;
   onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string) => Promise<void>;
   onObject: (entry: TpLogEntry, comment: string) => Promise<void>;
   onScratchAdd: (text: string) => Promise<TpScratchLine>;
@@ -874,7 +875,7 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
     logListRef.current.querySelectorAll('[data-entry-id]').forEach((el) => io.observe(el));
     return () => io.disconnect();
   }, [section]);
-  // completion rows carry a handoff doc behind their own chevron. Row taps
+  // completion rows carry a tree context behind their own chevron. Row taps
   // always open the same objection path, regardless of entry kind. Per-entry
   // state below is keyed by the entry's own id, so a log refresh can't retarget
   // an objection at a different line, and grouping/reordering can't either.
@@ -1014,32 +1015,32 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
       : null;
     setRevealedRead((prev) => ({ ...prev, [groupKey]: (prev[groupKey] || 0) + LOG_READ_BATCH }));
   };
-  const [handoffOpen, setHandoffOpen] = React.useState<Record<number, boolean>>({});
-  const handoffCache = React.useRef<Record<number, string>>({});
-  // the handoff expansion's own toggle (one of the 3 switches ADR 0063's
+  const [treeContextOpen, setTreeContextOpen] = React.useState<Record<number, boolean>>({});
+  const treeContextCache = React.useRef<Record<number, string>>({});
+  // the tree-context expansion's own toggle (one of the 3 switches ADR 0063's
   // table enumerates, issue #47) — one instance per expanded entry (its own
-  // on/off + cached result), keyed the same as handoffOpen.
-  const [handoffTranslateOn, setHandoffTranslateOn] = React.useState<Record<number, boolean>>({});
-  const [handoffTranslations, setHandoffTranslations] = React.useState<Record<number, TpTranslation>>({});
-  const handoffTranslateRequested = React.useRef(new Set<number>());
+  // on/off + cached result), keyed the same as treeContextOpen.
+  const [treeContextTranslateOn, setTreeContextTranslateOn] = React.useState<Record<number, boolean>>({});
+  const [treeContextTranslations, setTreeContextTranslations] = React.useState<Record<number, TpTranslation>>({});
+  const treeContextTranslateRequested = React.useRef(new Set<number>());
   const toggleObjecting = (k: number) => { setObjecting(objecting === k ? null : k); setDraft(''); };
-  const toggleHandoff = async (k: number, entry: TpLogEntry) => {
-    if (handoffOpen[k]) { setHandoffOpen((prev) => ({ ...prev, [k]: false })); return; }
-    if (handoffCache.current[k] == null) {
+  const toggleTreeContext = async (k: number, entry: TpLogEntry) => {
+    if (treeContextOpen[k]) { setTreeContextOpen((prev) => ({ ...prev, [k]: false })); return; }
+    if (treeContextCache.current[k] == null) {
       try {
-        handoffCache.current[k] = await loadHandoff(entry);
+        treeContextCache.current[k] = await loadTreeContext(entry);
       } catch {
-        handoffCache.current[k] = '(handoff doc failed to load)';
+        treeContextCache.current[k] = '(tree context failed to load)';
       }
     }
-    setHandoffOpen((prev) => ({ ...prev, [k]: true }));
+    setTreeContextOpen((prev) => ({ ...prev, [k]: true }));
   };
-  const setHandoffTranslate = (k: number, entry: TpLogEntry, next: boolean) => {
-    setHandoffTranslateOn((prev) => ({ ...prev, [k]: next }));
-    if (!next || !onTranslate || handoffTranslateRequested.current.has(k)) return;
-    handoffTranslateRequested.current.add(k);
-    runTranslate(onTranslate, { type: 'handoff', task_id: entry.taskId }, (result) =>
-      setHandoffTranslations((prev) => ({ ...prev, [k]: result })));
+  const setTreeContextTranslate = (k: number, entry: TpLogEntry, next: boolean) => {
+    setTreeContextTranslateOn((prev) => ({ ...prev, [k]: next }));
+    if (!next || !onTranslate || treeContextTranslateRequested.current.has(k)) return;
+    treeContextTranslateRequested.current.add(k);
+    runTranslate(onTranslate, { type: 'tree_context', task_id: entry.taskId }, (result) =>
+      setTreeContextTranslations((prev) => ({ ...prev, [k]: result })));
   };
   const answered = generalQuestions.filter((q) => answers[q.id]).length;
   const nObjections = commitPendingObjectionKeys(data.log, objections).size;
@@ -1085,11 +1086,11 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
       )}
 
       {section === S_LOG && (() => {
-        // renders one entry row + its handoff/objection expansion — shared by
+        // renders one entry row + its tree-context/objection expansion — shared by
         // every group's revealed-read and unread rows below
         const renderLogRow = (l: TpLogEntry) => {
           const k = l.id;
-          const hasHandoff = l.kind === 'completion' && l.handoffPresent;
+          const hasTreeContext = l.kind === 'completion' && l.treeContextPresent;
           return (
             <div key={k} data-entry-id={l.unread ? l.id : undefined}>
               <LogEntry
@@ -1105,7 +1106,7 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
                 }}
                 active={objecting === k}
                 onObject={() => toggleObjecting(k)}
-                onExpand={hasHandoff ? () => toggleHandoff(k, l) : undefined}
+                onExpand={hasTreeContext ? () => toggleTreeContext(k, l) : undefined}
                 onOpenMemoryEntry={onOpenMemoryEntry}
               />
               {logTranslateOn && logTranslations[k] && logTranslations[k].status !== 'throttled' && (
@@ -1115,19 +1116,19 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
                     : <TpTranslationNote result={logTranslations[k]} />}
                 </div>
               )}
-              {handoffOpen[k] && (
+              {treeContextOpen[k] && (
                 <div style={{ padding: '10px 14px 12px', background: 'var(--surface-recessed)' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>handoff — {l.taskId}</span>
-                    {onTranslate && (
-                      <Switch label="訳を添える" checked={!!handoffTranslateOn[k]} onChange={(next) => setHandoffTranslate(k, l, next)} style={{ marginLeft: 'auto' }} />
+                    <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>tree context — {l.taskId}</span>
+                    {onTranslate && l.translatable && (
+                      <Switch label="訳を添える" checked={!!treeContextTranslateOn[k]} onChange={(next) => setTreeContextTranslate(k, l, next)} style={{ marginLeft: 'auto' }} />
                     )}
                   </div>
-                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', overflowX: 'auto' }}>{handoffCache.current[k]}</pre>
-                  {handoffTranslateOn[k] && handoffTranslations[k] && (
-                    handoffTranslations[k].status === 'translated'
-                      ? <pre style={{ margin: '8px 0 0', paddingTop: 8, borderTop: '1px dashed var(--border-hairline)', whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--tide-5)', overflowX: 'auto' }}>{handoffTranslations[k].doc}</pre>
-                      : <div style={{ marginTop: 8 }}><TpTranslationNote result={handoffTranslations[k]} /></div>
+                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', overflowX: 'auto' }}>{treeContextCache.current[k]}</pre>
+                  {treeContextTranslateOn[k] && treeContextTranslations[k] && (
+                    treeContextTranslations[k].status === 'translated'
+                      ? <pre style={{ margin: '8px 0 0', paddingTop: 8, borderTop: '1px dashed var(--border-hairline)', whiteSpace: 'pre-wrap', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--tide-5)', overflowX: 'auto' }}>{treeContextTranslations[k].doc}</pre>
+                      : <div style={{ marginTop: 8 }}><TpTranslationNote result={treeContextTranslations[k]} /></div>
                   )}
                   {objecting !== k && (
                     <button onClick={() => toggleObjecting(k)} style={{ background: 'none', border: 'none', color: 'var(--coral-4)', fontSize: 'var(--text-xs)', cursor: 'pointer', padding: '8px 0 0', display: 'block' }}>object to this entry…</button>
@@ -1156,7 +1157,7 @@ function TriageScreen({ data, onCommit, loadHandoff, onAnswer, onObject, onScrat
         return (
           <div>
             <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: '0 0 10px' }}>
-              tap an entry to object · use a completion’s chevron to read its handoff
+              tap an entry to object · use a completion’s chevron to read its tree context
             </p>
             {onTranslate && (
               <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 10, marginBottom: 10 }}>

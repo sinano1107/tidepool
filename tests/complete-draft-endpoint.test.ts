@@ -5,11 +5,11 @@ import { api, bootTidepool, type Tidepool } from "./harness.js";
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("POST /api/tasks/:id/complete/draft は自由文ダンプから6項目ハンドオフを下書きし、欠落項目を warning として返す。タスク自体は完了しない(issue #13)", async () => {
+it("POST /api/tasks/:id/complete/draft は自由文ダンプから完了の記録を下書きし、完了が拒む欠けた名前を返す。タスク自体は完了しない(issue #13 / ADR 0453)", async () => {
   const draftClient = new FakeDraftClient();
-  draftClient.scriptHandoffDraft({
-    outcome: "sensor mounted and reading",
-    deliverables: "greenhouse, north wall",
+  draftClient.scriptCompletionDraft({
+    completion_report: "sensor mounted and reading",
+    tree_context: { known_issues: "greenhouse, north wall" },
   });
   t = await bootTidepool({ draftClient });
 
@@ -27,15 +27,12 @@ it("POST /api/tasks/:id/complete/draft は自由文ダンプから6項目ハン�
     dump: "mounted the sensor on the north wall",
   });
   expect(res.status).toBe(200);
-  expect(res.json.outcome).toBe("sensor mounted and reading");
-  expect(res.json.deliverables).toBe("greenhouse, north wall");
-  expect(res.json.missing.sort()).toEqual(
-    ["decision_refs", "dead_ends", "resume_context", "known_issues"].sort(),
-  );
+  // タスクブランチを持たない人間の task は記録を求めないので、欠けた名前は無い
+  expect(res.json).toEqual({ completion_report: "sensor mounted and reading", tree_context: { known_issues: "greenhouse, north wall" }, missing: [] });
 
   // 下書きは complete させない — 人間が確認/編集してから /complete を別途呼ぶ
   expect((await api(t.baseUrl, "GET", `/api/tasks/${human.id}`)).json.status).toBe("todo");
-  expect(draftClient.handoffDumps).toEqual(["mounted the sensor on the north wall"]);
+  expect(draftClient.completionDumps).toEqual(["mounted the sensor on the north wall"]);
 });
 
 it("assignee が human 以外のタスクは /complete/draft を叩けない(issue #13 code review)", async () => {
@@ -55,12 +52,12 @@ it("assignee が human 以外のタスクは /complete/draft を叩けない(iss
     dump: "did the thing",
   });
   expect(res.status).toBe(409);
-  expect(draftClient.handoffDumps).toEqual([]);
+  expect(draftClient.completionDumps).toEqual([]);
 });
 
-it("draftClient は設定済みだが draftHandoff が失敗する場合も 503 を返す — 出力不能と同じシグナル(issue #13 code review, #12 の draftTask 障害フォールバックと対称)", async () => {
+it("draftClient は設定済みだが draftCompletion が失敗する場合も 503 を返す — 出力不能と同じシグナル(issue #13 code review, #12 の draftTask 障害フォールバックと対称)", async () => {
   const draftClient = new FakeDraftClient();
-  draftClient.scriptHandoffFailure(new Error("claude CLI timed out"));
+  draftClient.scriptCompletionFailure(new Error("claude CLI timed out"));
   t = await bootTidepool({ draftClient });
   const human = (
     await api(t.baseUrl, "POST", "/api/tasks", {

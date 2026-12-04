@@ -194,6 +194,8 @@ function initializeDb(db: Db): void {
       handoff_doc         TEXT,
       completion_report   TEXT,
       tree_context        TEXT,
+      -- ADR 0453 決定6: the landing root's declared PR body (#4151 writes it); null when none was written.
+      pr_body             TEXT,
       -- the PR opened for this task's completed work (issue #11), or null —
       -- no workspace/github configured, or nothing to hand off. Set once by
       -- recordPrOpened, never by the MCP layer directly.
@@ -578,8 +580,8 @@ function initializeDb(db: Db): void {
 
     -- display-time translation cache (issue #47 / ADR 0015): keyed by a hash
     -- of the source fragment (not an event id) so every translation target —
-    -- decision-log line, completion report, question purpose/item, handoff
-    -- doc section — shares one lookup shape regardless of whether its source
+    -- decision-log line, completion report, question purpose/item, tree-context
+    -- field — shares one lookup shape regardless of whether its source
     -- lives on an events row or a tasks row. Log entries are immutable
     -- (GLOSSARY.md: 記録は不滅・不変) so a cache hit never needs invalidating.
     -- It holds text only: usage belongs to the call, not to a fragment (ADR 0296 決定5).
@@ -598,7 +600,7 @@ function initializeDb(db: Db): void {
     -- concrete id that answered; a null effort is "none", a null cost is
     -- "not measurable" (Codex on ChatGPT auth returns none), never 0.
     CREATE TABLE IF NOT EXISTS board_calls (
-      use                   TEXT NOT NULL CHECK (use IN ('translation', 'task_draft', 'child_draft', 'handoff_draft',
+      use                   TEXT NOT NULL CHECK (use IN ('translation', 'task_draft', 'child_draft', 'completion_draft',
                               'issue_inspection', 'allocation_review', 'attribution', 'behavior_draft',
                               'cli_auth_probe', 'model_probe')),
       provider              TEXT NOT NULL CHECK (provider IN ('anthropic', 'openai', 'moonshot')),

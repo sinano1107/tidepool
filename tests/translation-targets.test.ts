@@ -12,16 +12,16 @@ import {
 } from "../src/tasks.js";
 import {
   TranslationTargetError,
-  translateHandoff,
   translateLogEntries,
   translateLogEntry,
   translateMemoryEntry,
   translateQuestion,
+  translateTreeContext,
 } from "../src/translation.js";
 import { getCachedTranslation, hashSource } from "../src/translation-cache.js";
 import { declared } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { decomposeTaskViaWorker, HUMAN_WEBUI } from "./harness.js";
+import { completedWork, decomposeTaskViaWorker, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let db: Db | undefined;
@@ -58,39 +58,30 @@ it("decision_logged イベントの line を解決して翻訳する", async () 
   expect(client.calls).toEqual([{ fragments: ["decided to use approach A"], language: "Japanese" }]);
 });
 
-it("task_completed イベントの result を解決して翻訳する", async () => {
+it("task_completed イベントの完了報告を解決して翻訳する", async () => {
   const db = await freshDb();
-  const task = registerTask(
-    db,
-    { type: "work", title: "t", purpose: "p", completion_criteria: "c" },
-    NOW,
-    "human",
-    "webui",
-  );
-  const completed = completeTask(
-    db,
-    task,
-    {
-      completion_report: "sensor reports moisture every 5 minutes",
-      tree_context: { verification: "checked reporting interval" },
-    },
-    "human",
-    NOW,
-    "worker",
-  );
+  const completed = completedWork(db, NOW, "tako");
+  divergeOldCompletionRecords(db, completed.id);
   const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
-  expect(event).toBeDefined();
 
   const client = new FakeTranslationClient();
-  client.scriptTranslation("センサーは5分ごとに湿度を報告する");
+  client.scriptTranslation("指定どおりに済んだ");
 
   const outcome = await translateLogEntry(db, client, event!.id, "Japanese", () => NOW);
 
-  expect(outcome).toEqual({
-    status: "translated",
-    text: "センサーは5分ごとに湿度を報告する",
-    cached: false,
-  });
+  expect(outcome).toEqual({ status: "translated", text: "指定どおりに済んだ", cached: false });
+  expect(client.calls).toEqual([{ fragments: ["done as specified"], language: "Japanese" }]);
+});
+
+// ADR 0015 精密化: 人間が書いた記録はペイロードで、訳さない
+it("人間が書いた完了報告は翻訳の対象にならず、何も撃たない", async () => {
+  const db = await freshDb();
+  const completed = humanCompletion(db);
+  const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
+  const client = new FakeTranslationClient();
+
+  await expect(translateLogEntry(db, client, event!.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);
+  expect(client.calls).toEqual([]);
 });
 
 it("premise_breached イベントの宣言の理由を解決して翻訳する", async () => {
@@ -149,88 +140,49 @@ it("存在しない event id は TranslationTargetError を投げる", async () 
   );
 });
 
-it("a historical handoff still translates under its recorded headings", async () => {
+function humanCompletion(db: Db) {
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "human" }, NOW, ...HUMAN_WEBUI);
+  return completeTask(db, task, { completion_report: "センサーを付けた", tree_context: { verification: "目で確かめた" } }, "human", NOW, "webui");
+}
+
+// ADR 0453 決定4: 欄ごとに本文だけを訳し、保存した欄名はそのまま
+it("木の文脈は保存した欄名を訳さず、欄の本文だけを1回の呼び出しで翻訳する", async () => {
   const db = await freshDb();
-  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  const note = "```sh\n## this is a shell comment\necho hi\n```";
-  db.prepare("UPDATE tasks SET handoff_doc = ? WHERE id = ?").run(
-    `## Outcome vs completion criteria\n\nsee the note below\n\n## Deliverable locations\n\n${note}`,
-    task.id,
-  );
+  const completed = completedWork(db, NOW, "tako");
+  divergeOldCompletionRecords(db, completed.id, [
+    ...STORED_TREE_CONTEXT,
+    { name: "known_issues", title: "Gotchas", text: "## not a heading\nflaky on slow disks" },
+  ]);
   const client = new FakeTranslationClient();
 
-  const translated = await translateHandoff(db, client, task.id, "Japanese", () => NOW);
+  const outcome = await translateTreeContext(db, client, completed.id, "Japanese", () => NOW);
 
-  expect(client.calls).toEqual([{ fragments: ["see the note below", note], language: "Japanese" }]);
-  expect(translated).toMatchObject({
-    doc: `## Outcome vs completion criteria\n\n[translated] see the note below\n\n## Deliverable locations\n\n[translated] ${note}`,
-  });
-});
-
-it("handoff doc の見出し行はモデルに渡さず英語のまま保持し、節の本文だけを1回の呼び出しで翻訳する", async () => {
-  const db = await freshDb();
-  const task = registerTask(
-    db,
-    { type: "work", title: "t", purpose: "p", completion_criteria: "c", assignee: "human" },
-    NOW,
-    ...HUMAN_WEBUI,
-  );
-  const report = "sensor reports moisture every 5 minutes\n\n```markdown\n## Verification\nsource example\n```";
-  const completed = completeTask(
-    db,
-    task,
-    {
-      completion_report: report,
-      tree_context: { verification: "src/sensor.ts" },
-    },
-    "human",
-    NOW,
-    "worker",
-  );
-
-  const client = new FakeTranslationClient();
-  client.scriptTranslation((source) =>
-    source === report
-      ? "センサーは5分ごとに湿度を報告する"
-      : "src/sensor.ts(訳文)",
-  );
-
-  const outcome = await translateHandoff(db, client, completed.id, "Japanese", () => NOW);
-
+  expect(client.calls).toEqual([
+    { fragments: ["checked against the completion criteria", "## not a heading\nflaky on slow disks"], language: "Japanese" },
+  ]);
   expect(outcome).toEqual({
     status: "translated",
-    doc:
-      "## Outcome vs completion criteria\n\nセンサーは5分ごとに湿度を報告する\n\n" +
-      "## Verification\n\nsrc/sensor.ts(訳文)",
+    doc: "## Checked by hand\n\n[translated] checked against the completion criteria\n\n## Gotchas\n\n[translated] ## not a heading\nflaky on slow disks",
     cached: false,
   });
-  // headings were never sent to the translation client (scaffolding — ADR
-  // 0015's precision addendum: handoff の見出し is board scaffolding, not
-  // agent prose)
-  expect(client.calls).toEqual([
-    { fragments: [report, "src/sensor.ts"], language: "Japanese" },
-  ]);
 });
 
-it("handoff_doc を持たないタスクは TranslationTargetError を投げる", async () => {
+it("人間が書いた木の文脈は翻訳の対象にならず、何も撃たない", async () => {
   const db = await freshDb();
-  const task = registerTask(
-    db,
-    {
-      type: "question",
-      title: "t",
-      purpose: "p",
-      completion_criteria: "c",
-      question: [{ title: "q", options: ["a", "b"], recommendation: "a" }],
-    },
-    NOW,
-    ...HUMAN_WEBUI,
-  );
+  const completed = humanCompletion(db);
   const client = new FakeTranslationClient();
 
-  await expect(translateHandoff(db, client, task.id, "Japanese", () => NOW)).rejects.toThrow(
-    TranslationTargetError,
-  );
+  await expect(translateTreeContext(db, client, completed.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);
+  expect(client.calls).toEqual([]);
+});
+
+it("木の文脈を持たないタスクは TranslationTargetError を投げる", async () => {
+  const db = await freshDb();
+  const completed = completedWork(db, NOW, "tako");
+  divergeOldCompletionRecords(db, completed.id, null);
+  const client = new FakeTranslationClient();
+
+  await expect(translateTreeContext(db, client, completed.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);
 });
 
 it("question の purpose と各 item の title/detail を1回の呼び出しで翻訳する(選択肢ラベルは対象外)", async () => {

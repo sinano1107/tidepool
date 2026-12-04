@@ -7,7 +7,7 @@ export type BoardCallUse =
   | "translation"
   | "task_draft"
   | "child_draft"
-  | "handoff_draft"
+  | "completion_draft"
   | "issue_inspection"
   | "allocation_review"
   | "attribution"

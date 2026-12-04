@@ -81,4 +81,4 @@ if [ "$status" = "todo" ] || [ "$status" = "in_progress" ]; then
 fi
 
 board_curl "$BOARD/api/tasks/$TASK_ID" \
-  | python3 -c 'import json,sys; d=json.load(sys.stdin); print("status:", d["status"]); print(); print(d["handoff_doc"] or "(no handoff doc)")'
+  | python3 -c 'import json,sys; d=json.load(sys.stdin); print("status:", d["status"]); print(); print(d["completion_report"] or "(no completion report)"); print(); print("\n\n".join("## " + f["title"] + "\n\n" + f["text"] for f in d["tree_context"] or []) or "(no tree context)")'

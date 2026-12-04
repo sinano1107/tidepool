@@ -82,7 +82,7 @@ it("/api/tasks/draft は盤面の表示言語設定を DraftClient.draftTask に
   expect(draftClient.languages).toEqual(["Japanese", "English"]);
 });
 
-it("/api/tasks/:id/complete/draft は盤面の表示言語設定を DraftClient.draftHandoff に渡す", async () => {
+it("/api/tasks/:id/complete/draft は盤面の表示言語設定を DraftClient.draftCompletion に渡す", async () => {
   const draftClient = new FakeDraftClient();
   t = await bootTidepool({ draftClient });
 
@@ -98,5 +98,5 @@ it("/api/tasks/:id/complete/draft は盤面の表示言語設定を DraftClient.
   await api(t.baseUrl, "POST", `/api/tasks/${task.json.id}/complete/draft`, {
     dump: "watered the tomatoes",
   });
-  expect(draftClient.handoffLanguages).toEqual(["English"]);
+  expect(draftClient.completionLanguages).toEqual(["English"]);
 });

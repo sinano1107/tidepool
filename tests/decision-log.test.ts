@@ -129,7 +129,7 @@ it("when every child is done the parent resumes and completes by decomposition",
   expect(res.isError ?? false).toBe(false);
   const done = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json;
   expect(done.status).toBe("done");
-  expect(done.handoff_doc).toContain("build the lexer");
+  expect(done.tree_context).toContainEqual(expect.objectContaining({ name: "known_issues", text: expect.stringContaining("build the lexer") }));
 });
 
 it("a task with an unfinished child cannot complete — completion criteria cover the whole", async () => {

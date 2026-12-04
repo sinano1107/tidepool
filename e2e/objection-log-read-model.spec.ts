@@ -164,9 +164,9 @@ test("行の Object 押下面に focus して Enter でも Space でも Object �
   }
 });
 
-test("完了エントリの Expand ボタンは handoff を開閉する(issue #1090)", async ({ boot, page }) => {
+test("完了エントリの Expand ボタンは木の文脈を開閉する(issue #1090)", async ({ boot, page }) => {
   const t = await boot();
-  const task = await registerWork(t, "handoff を開閉する e2e");
+  const task = await registerWork(t, "木の文脈を開閉する e2e");
   await t.clock.advance(HOUR);
   await completeViaMcp(t, task.id);
 
@@ -175,9 +175,10 @@ test("完了エントリの Expand ボタンは handoff を開閉する(issue #1
   await page.getByRole("button", { name: /Log skim/ }).click();
 
   const expand = page.getByRole("button", { name: "Expand handoff" });
-  const handoff = page.getByText(`handoff — ${task.id}`);
+  const treeContext = page.getByText(`tree context — ${task.id}`);
   await expand.click();
-  await expect(handoff).toBeVisible();
+  await expect(treeContext).toBeVisible();
+  await expect(page.getByText("## Verification")).toBeVisible();
   await expand.click();
-  await expect(handoff).toHaveCount(0);
+  await expect(treeContext).toHaveCount(0);
 });

@@ -19,6 +19,7 @@ function questionTask(overrides: Partial<Task> = {}): Task {
     parent_id: null,
     sort_key: 0,
     handoff_doc: null,
+    pr_body: null,
     pr_number: null,
     question_items: [
       { title: "workspace を quarantine 解除していい?", options: ["approve", "reject"], recommendation: "approve" },

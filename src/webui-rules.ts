@@ -1,5 +1,5 @@
 export { whyInvalidClockTime } from "./clock-time.js";
-export { TREE_CONTEXT_FIELDS } from "./completion-records.js";
+export { renderTreeContext, TREE_CONTEXT_FIELDS } from "./completion-records.js";
 export { EFFORT_LEVELS, whyInvalidEffort } from "./effort.js";
 export { whyInvalidOffset } from "./pace-offset-rule.js";
 export { whyNotPositiveInteger } from "./positive-integer.js";

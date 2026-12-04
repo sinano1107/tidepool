@@ -23,7 +23,7 @@ import {
   setDisplayLanguage,
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
-import { type ChildDraftContext, type DraftClient, draftHandoff, draftTask } from "./draft.js";
+import { type ChildDraftContext, type DraftClient, draftCompletion, draftTask } from "./draft.js";
 import { advanceLogCursor, getLogCursor, listEvents } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
@@ -122,7 +122,6 @@ import {
   DeletionConfirmationRequiredError,
 } from "./registry-write.js";
 import { RepoAccessMissingError, RepoCredentialError } from "./repo-access.js";
-import { whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { listFloorRows } from "./response-budget.js";
 import { attributeObjections, listHaltedRefires, markHaltedRefire, type RetrospectiveCallDeps, refireKeySchema } from "./retrospective.js";
@@ -139,7 +138,6 @@ import {
   directCancelDiscards,
   examineeCheckoutPath,
   getTask,
-  HANDOFF_FIELDS,
   interviewRoomPath,
   latestPosedProbe,
   listBoard,
@@ -160,12 +158,12 @@ import type { TranslationClient } from "./translate.js";
 import {
   TRANSLATION_FRAGMENTS_PER_CALL,
   TranslationTargetError,
-  translateHandoff,
   translateLogEntries,
   translateLogEntry,
   translateMemoryEntry,
   translateQuestion,
   translateSource,
+  translateTreeContext,
 } from "./translation.js";
 import {
   activeTriageSession,
@@ -523,7 +521,7 @@ const displayLanguageSchema = z.object({
 // the 3 UX surfaces (GLOSSARY.md's toggles) — triage log skim (log_entry,
 // any decision-log row by event id: a decision line, a completion report, a
 // premise breach, a memory write; log_entries is the skim's chunk of them,
-// ADR 0296 決定4), question card, handoff expansion — plus memory (issue
+// ADR 0296 決定4), question card, tree-context expansion — plus memory (issue
 // #593): an agent-written
 // entry's text for the settings list, and the write form's free text (a
 // human's original into English, and that English back into the display
@@ -534,7 +532,7 @@ const translateRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("log_entry"), event_id: z.number().int() }),
   z.object({ type: z.literal("log_entries"), event_ids: z.array(z.number().int()).max(TRANSLATION_FRAGMENTS_PER_CALL) }),
   z.object({ type: z.literal("question"), task_id: requiredTextSchema }),
-  z.object({ type: z.literal("handoff"), task_id: requiredTextSchema }),
+  z.object({ type: z.literal("tree_context"), task_id: requiredTextSchema }),
   z.object({ type: z.literal("memory_entry"), entry_id: z.number().int() }),
   z.object({ type: z.literal("to_english"), text: requiredTextSchema }),
   z.object({ type: z.literal("back_translation"), text: requiredTextSchema }),
@@ -1674,12 +1672,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     sendJson(res, result.value satisfies WireContract["POST /api/tasks/:id/take-in"]);
   });
 
-  // the handoff-draft route (issue #13): same propose-don't-commit shape as
-  // /tasks/draft — drafts the 6-field doc from a free-text/voice dump but
+  // the completion-draft route (issue #13 / ADR 0453 決定2): same propose-don't-commit shape as
+  // /tasks/draft — drafts the completion records from a free-text/voice dump but
   // never completes the task itself; the human reviews/edits, then calls
-  // /complete separately. `missing` names the fields the dump didn't cover
-  // (HANDOFF_FIELDS minus what the LLM filled in) as a warning only — the
-  // human task's completion never enforces them (completeTask's exemption).
+  // /complete separately. `missing` names what /complete would refuse for this task.
   // Gated to `assignee === human` (code review, issue #13), same reasoning
   // and same "not also blocking a parent" carve-out as /complete above.
   router.post("/tasks/:id/complete/draft", async (req, res) => {
@@ -1694,7 +1690,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     if (task.assignee !== HUMAN_ACTOR_ID) {
-      sendJson(res.status(409), { error: "only a human-assignee task can draft a handoff here" });
+      sendJson(res.status(409), { error: "only a human-assignee task can draft its completion here" });
       return;
     }
     if (!draftClient) {
@@ -1702,9 +1698,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     try {
-      const draft = await draftHandoff(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), taskId: task.id }, () => clock.now());
-      const missing = HANDOFF_FIELDS.filter((f) => draft[f] === undefined || whyBlank(draft[f]));
-      sendJson(res, { ...draft, missing } satisfies WireContract["POST /api/tasks/:id/complete/draft"]);
+      const draft = await draftCompletion(db, draftClient, { dump: parsed.data.dump, language: getDisplayLanguage(db), task }, () => clock.now());
+      sendJson(res, draft satisfies WireContract["POST /api/tasks/:id/complete/draft"]);
     } catch (err) {
       // same "any failure = unreachable" 503 fallback /tasks/draft uses
       // (AC3: a draft failure never blocks completion, only the assist)
@@ -1747,7 +1742,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       } else if (target.type === "question") {
         outcome = await translateQuestion(db, translationClient, target.task_id, language, () => clock.now());
       } else {
-        outcome = await translateHandoff(db, translationClient, target.task_id, language, () => clock.now());
+        outcome = await translateTreeContext(db, translationClient, target.task_id, language, () => clock.now());
       }
       sendJson(res, outcome satisfies WireContract["POST /api/translate"]);
     } catch (err) {

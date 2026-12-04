@@ -473,10 +473,10 @@ it("AI 下書きの3用途は、表の行で撃った Board call が断られる
   const refusal = "the anthropic provider refused the execution-setting row anthropic / claude-sonnet-5-5: API error 404 for this model id";
 
   const task = await api(t.baseUrl, "POST", "/api/tasks/draft", { dump: "draft this" });
-  const handoff = await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete/draft`, { dump: "mounted it" });
+  const completion = await api(t.baseUrl, "POST", `/api/tasks/${human.id}/complete/draft`, { dump: "mounted it" });
   const issue = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", github_issue_number: 189, workspace: "tidepool" });
 
-  expect([task, handoff, issue].map((r) => [r.status, r.json.error])).toEqual([
+  expect([task, completion, issue].map((r) => [r.status, r.json.error])).toEqual([
     [503, refusal],
     [503, refusal],
     [503, `${refusal} See server logs for full details.`],

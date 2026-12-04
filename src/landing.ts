@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
+import { type CompletionRecords, renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type TaskScopedPayload } from "./events.js";
@@ -924,15 +925,19 @@ export interface LandingDeps {
 type LandingFailureReason = Extract<LandingVerdict, { kind: "failed" }>["reason"];
 
 const LANDING_NOTICE =
-  "This PR was opened by the tidepool board after the task completed. The handoff doc " +
-  "above was written by the worker before PR promotion, so it does not reflect landing " +
-  "state (push / PR / merge).";
+  "This PR was opened by the tidepool board after the task completed. The description above was written " +
+  "before PR promotion, so it does not reflect landing state (push / PR / merge).";
 
-/** 帰属の段落(spec #4077 user story 14)は定型フッタの後、`Closes #N` の前に置く —— `Closes` を本文の最後の行のままにする。 */
-function prBody(task: Pick<Task, "id" | "handoff_doc" | "github_issue_number">, author: VerbAuthor): string {
-  const doc = task.handoff_doc ?? "";
-  const signed = withAttribution(doc ? `${doc}\n\n${LANDING_NOTICE}` : LANDING_NOTICE, author, task.id);
-  return task.github_issue_number == null ? signed : `${signed}\n\nCloses #${task.github_issue_number}`;
+/** ADR 0453 決定6: 宣言が無いときの PR 本文の中身 —— 根自身の完了報告と、保存した欄名の木の文脈。 */
+export function renderedPrBodyContent({ completion_report, tree_context }: CompletionRecords): string {
+  const report = completion_report ? [{ name: "completion_report", title: "Completion report", text: completion_report }] : [];
+  return renderTreeContext([...report, ...(tree_context ?? [])]) ?? "";
+}
+
+/** ADR 0453 決定7: 中身 → 定型フッタ → `Closes #N` → 帰属の段落。中身は呼び手が渡す —— フッタから下は中身によらず同じ。 */
+export function composePrBody(content: string, task: Pick<Task, "id" | "github_issue_number">, author: VerbAuthor): string {
+  const footer = content ? `${content}\n\n${LANDING_NOTICE}` : LANDING_NOTICE;
+  return withAttribution(task.github_issue_number == null ? footer : `${footer}\n\nCloses #${task.github_issue_number}`, author, task.id);
 }
 
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;
@@ -2065,7 +2070,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
           const assignee = task.assignee ?? deps.defaultAgentName;
           const icons = (!isHumanAssigned(task) && deps.registryCandidates?.()?.icons) || {};
-          const body = prBody(task, { name: assignee, ...(Object.hasOwn(icons, assignee) && { icon: icons[assignee] }) });
+          const body = composePrBody(renderedPrBodyContent(task), task, { name: assignee, ...(Object.hasOwn(icons, assignee) && { icon: icons[assignee] }) });
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(sha, expected);
           if (refusal) return refusal;

@@ -102,6 +102,7 @@ function makeTask(
     premise_breach_decision: null,
     sort_key: 1,
     handoff_doc: null,
+    pr_body: null,
     completion_report: null,
     tree_context: null,
     pr_number: null,
