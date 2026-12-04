@@ -1549,7 +1549,8 @@ async function answerReaderQuestion(reader: string, answers: string[], comment?:
 async function lastExaminee() {
   // 時限は見ない watchdog: 報告なき exit を failure question にする口だけを使う(ADR 0145)
   // reef は repo を宣言する —— 宣言の無い workspace の記憶はどの読み手にも出ないので、記憶の目印が出ないことの照合が空になる(ADR 0435 決定1)
-  t = await boot({ watchdog: { timeLimits: {}, grace: HOUR }, workspace: (await makeRemoteBackedWorkspace("reef")).workspace });
+  const { workspace } = await makeRemoteBackedWorkspace("reef");
+  t = await boot({ watchdog: { timeLimits: {}, grace: HOUR }, workspace });
   const root = (
     await api(t.baseUrl, "POST", "/api/tasks", {
       type: "interview",
@@ -1563,7 +1564,7 @@ async function lastExaminee() {
   await routingMaterialViaWebui(t);
   await startFirstMetaReviewViaWebui(t, "routing");
   await callAsTask(t, root.id, "log_decision", { line: `chose the parser probe over the lexer one ${ROOT_MARK}` });
-  const rootKnowledge = { path: "parser", title: `parser ${TREE_MEMORY}`, text: `the parser ${TREE_MEMORY}`, source: { commit: "0a46a46" } };
+  const rootKnowledge = { path: "parser", title: `parser ${TREE_MEMORY}`, text: `the parser ${TREE_MEMORY}`, source: { commit: git(workspace.path, "rev-parse", "refs/remotes/origin/main") } };
   const rootEntry = JSON.parse((await callAsTask(t, root.id, "record_knowledge", rootKnowledge)).content[0].text).entry_id;
   // root の書き込みは記憶の材料 —— 出題の後、root が slot を空ける前に初回の memory meta-review を起こし、監査の後ろに並べる
   const [done, cancelled, reader] = (await poseThroughAudit(t, root.id, SWEEP_POSE, async (taskId) => {
