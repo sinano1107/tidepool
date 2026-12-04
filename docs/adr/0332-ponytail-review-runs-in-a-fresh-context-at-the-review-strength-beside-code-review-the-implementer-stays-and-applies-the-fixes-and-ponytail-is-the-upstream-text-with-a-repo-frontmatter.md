@@ -1,5 +1,7 @@
 # ponytail-review は新しい context で review 強度で回し、implementer は残して修正も当て、ponytail 本体は上流の本文に repo の frontmatter だけを付けて使う
 
+**Status 追記: 盤面の実装レビューでは、決定4 の「review 役」は reviewer `same` の sub-agent(code-review の2軸と ponytail-review)、「親」は `same` である。`same` は完了報告を読むが review 役に渡さず、やらなかったこと・確かめていないことは自分で確かめるか起票する([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定4、2026-12-04、issue #4034)。**
+
 2026-10-31 の grilling(issue #2763)で決定。PR #2762 の skill 更新で、ponytail-review は over-engineering 専用の review から、
 正しさ・安全・負荷・テストまで見る review になった。ponytail 本体も上流で全面的に書き直された。`/code-review` の2軸
 (Standards = 規約と smell、Spec = 要求との一致)は、誤った結果・データ損失・競合・テストの欠落を探さない。そのため正しさを

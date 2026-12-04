@@ -45,7 +45,7 @@ file:line は #4034 のコメントに置く。
 11. **実環境の症状が主語の issue の確認の派生 issue(ADR 0126 決定2・3)は、`same` が立てる。** 元の issue を範囲の正本
     として読むのは `same` なので、「主語が症状か」を判断する材料が揃っている。登録時の印で盤面が立てる形は、
     付け忘れを検出できない点で指示文と変わらず、欄が1つ増えるだけなので採らない。ADR 0126 決定2 の主体
-    (`/implement-tidepool` の filing step)を、盤面の worker の側ではこれに置き換える。
+    (`/implement` の filing step。ADR 0126 の書かれた時点では `/implement-tidepool`)を、盤面の worker の側ではこれに置き換える。
 
 ## 退けた形
 
