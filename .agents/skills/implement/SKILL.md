@@ -57,8 +57,7 @@ Send the findings you decided to apply to the same implementation agent, continu
 
 Before opening the PR, gather everything the run surfaced, wherever it came from: the implementation agent's report (what it skipped or did not check included — check it yourself or file it as suspected), the review sub-agents' notes on what the diff did not cause, every review finding you left unapplied because it lies outside the issue, and what you noticed yourself — reading the issue and ADRs, deciding the seams, applying findings. Search the tracker for each and settle matches as `docs/agents/issue-tracker.md` says. Settle what is new:
 
-- **New, and observed** — `gh issue create --label needs-triage`, the body citing the originating issue and where the observation is (file, test, commit on this branch). It enters `/triage` like any other filed issue.
-- **New, but only suspected** — file it `needs-info`, saying what observation would settle it. An issue is not an observation (ADR 0102).
+- **New** — file it with the state label `docs/agents/triage-labels.md` gives (observed or only suspected), the body citing the originating issue.
 - **Not worth an issue** — say so in the PR, with a reason held to the same bar as a review finding.
 
 One more, and it comes from the originating issue rather than from the run: **its subject is a symptom observed in the real environment** ("the Codex route's worker cannot start", not "add a preflight row"). The change removes a suspected cause and merging will close the issue (ADR 0126), so file a confirmation issue, `needs-info`, naming the venue and the observation that would settle it. Merging is not that observation, and neither is a green suite — the symptom was observed outside both. When the run already filed an issue that blocks the venue check, say there that it carries the confirmation too, rather than opening a second row.
