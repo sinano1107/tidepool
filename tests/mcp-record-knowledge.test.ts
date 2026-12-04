@@ -74,7 +74,7 @@ it("保護ブランチの履歴を読めない record_knowledge は書き込み�
   t.containers.hold(task.id);
   const path = process.env.PATH;
   const fragment = "protected history could not be read";
-  await shimGit({ fails: ["rev-list", fragment, workspace.path] });
+  await shimGit({ fails: ["rev-list", fragment] });
   const res = await callAsTask(t, task.id, "record_knowledge", { path: "build/tests", title: "t", text: "x", source: { commit } }).finally(() => {
     process.env.PATH = path;
   });
