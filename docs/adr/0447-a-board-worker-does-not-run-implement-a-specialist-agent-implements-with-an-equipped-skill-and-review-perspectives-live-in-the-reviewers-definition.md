@@ -1,6 +1,6 @@
 # 盤面の worker は `/implement` を使わない —— 実装は専門の agent が装備した skill で書き、レビューの観点は reviewer の定義が持つ
 
-**Status 追記: 決定3 の「`agents/fugu.md` で差し替える」は、`review_by` で名指す専用の reviewer `same` に置き換わる —— Auditor のポインタは全 review 種に共通で、差し替えると実装レビューの本文が RCA・meta-review・出題の監査にも載る。([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md)、2026-12-04、issue #4034)。**
+**Status 追記: 決定3 の「`agents/fugu.md` で差し替える」(と派生の「`agents/fugu.md` の registry への作成」)は、`review_by` で名指す専用の reviewer `same` に置き換わる —— Auditor のポインタは全 review 種に共通で、差し替えると実装レビューの本文が RCA・meta-review・出題の監査にも載る。([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md)、2026-12-04、issue #4034)。**
 
 **Status 追記: 派生の「`/implement` がレビュー以外に持つ仕事」のうち、run で見つけたことの起票は #4034 でなく #4045 が持つ —— worker は盤面の GitHub の verb で起票する([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md)、2026-11-29)。**
 
