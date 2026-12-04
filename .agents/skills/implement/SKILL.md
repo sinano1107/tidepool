@@ -60,7 +60,7 @@ Before opening the PR, gather everything the run surfaced, wherever it came from
 - **New** — file it with the state label `docs/agents/triage-labels.md` gives (observed or only suspected), the body citing the originating issue.
 - **Not worth an issue** — say so in the PR, with a reason held to the same bar as a review finding.
 
-One more, and it comes from the originating issue rather than from the run: **its subject is a symptom observed in the real environment** ("the Codex route's worker cannot start", not "add a preflight row"). The change removes a suspected cause and merging will close the issue (ADR 0126), so file a confirmation issue, `needs-info`, naming the venue and the observation that would settle it. Merging is not that observation, and neither is a green suite — the symptom was observed outside both. When the run already filed an issue that blocks the venue check, say there that it carries the confirmation too, rather than opening a second row.
+One more, and it comes from the originating issue rather than from the run: **its subject is a symptom observed in the real environment** ("the Codex route's worker cannot start", not "add a preflight row"). The change removes a suspected cause and merging will close the issue (ADR 0126), so file a confirmation issue labelled as `docs/agents/triage-labels.md` says, naming the venue and the observation that would settle it. Merging is not that observation, and neither is a green suite — the symptom was observed outside both. When the run already filed an issue that blocks the venue check, say there that it carries the confirmation too, rather than opening a second row.
 
 ## The pull request
 
