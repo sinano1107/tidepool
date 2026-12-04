@@ -42,7 +42,7 @@ import {
 import { completeTask, countUnsettledAttachedChildren, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { listLog } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, bundledObjection, divergeOldCompletionRecords, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { approveCandidateForTest, bundledObjection, examineeRootId, HUMAN_WEBUI, interviewExaminee, QUIET_EXIT, rewriteTreeContext, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -840,11 +840,11 @@ it("Exemplar の tree_context / completion_report の anchor は、その sessio
   // setup のみ: worker session の開始 event
   const spawned = appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, "deckhand", at, "worker");
-  divergeOldCompletionRecords(db, task.id);
+  rewriteTreeContext(db, task.id);
 
-  for (const anchor of [{ field: "tree_context", quote: "## Verification" }, { field: "tree_context", quote: "stale handoff" }, { field: "completion_report", quote: "stale result" }]) {
-    expect(() => exemplar(db, spawned, [{ anchor, polarity: "avoid", text: "x" }])).toThrow(/the quote is not verbatim in the case's/);
-  }
+  expect(() => exemplar(db, spawned, [{ anchor: { field: "tree_context", quote: "## Verification" }, polarity: "avoid", text: "x" }])).toThrow(
+    /the quote is not verbatim in the case's/,
+  );
   expect(approvedMemoryEntries(db)).toEqual([]);
   const id = exemplar(db, spawned, [
     { anchor: { field: "tree_context", quote: "## Checked by hand" }, polarity: "imitate", text: "Say how it was checked." },

@@ -7,7 +7,6 @@ import {
   api,
   bootTidepool,
   checkoutOf,
-  divergeOldCompletionRecords,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -15,6 +14,7 @@ import {
   makeWorkspace,
   mcpClient,
   registerWork,
+  rewriteTreeContext,
   STORED_TREE_CONTEXT_RENDERED,
   type Tidepool,
   WORK_COMPLETION,
@@ -93,7 +93,7 @@ it("get_current_task の history に、完了済み work 子タスクの完了�
   const completeClient = await mcpClient(t.mcpBaseUrl, child.id);
   await completeClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await completeClient.close();
-  divergeOldCompletionRecords(t.db, child.id);
+  rewriteTreeContext(t.db, child.id);
 
   // the sole child settled — the parent unblocks and resumes on the next tick
   await t.clock.advance(HOUR);

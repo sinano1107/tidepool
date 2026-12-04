@@ -22,7 +22,7 @@ import {
 import { getCachedTranslation, hashSource } from "../src/translation-cache.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { FakeTranslationClient } from "./fakes.js";
-import { completedWork, decomposeTaskViaWorker, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT, WORK_COMPLETION } from "./harness.js";
+import { completedWork, decomposeTaskViaWorker, HUMAN_WEBUI, rewriteTreeContext, STORED_TREE_CONTEXT, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 let db: Db | undefined;
@@ -62,7 +62,7 @@ it("decision_logged イベントの line を解決して翻訳する", async () 
 it("task_completed イベントの完了報告を解決して翻訳する", async () => {
   const db = await freshDb();
   const completed = completedWork(db, NOW, "tako");
-  divergeOldCompletionRecords(db, completed.id);
+  rewriteTreeContext(db, completed.id);
   const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
 
   const client = new FakeTranslationClient();
@@ -150,7 +150,7 @@ function humanCompletion(db: Db) {
 it("木の文脈は保存した欄名を訳さず、欄の本文だけを1回の呼び出しで翻訳する", async () => {
   const db = await freshDb();
   const completed = completedWork(db, NOW, "tako");
-  divergeOldCompletionRecords(db, completed.id, [
+  rewriteTreeContext(db, completed.id, [
     ...STORED_TREE_CONTEXT,
     { name: "known_issues", title: "Gotchas", text: "## not a heading\nflaky on slow disks" },
   ]);
@@ -191,7 +191,7 @@ it("盤面の名義で閉じた worker の木の文脈は翻訳する", async ()
 it("木の文脈を持たないタスクは TranslationTargetError を投げる", async () => {
   const db = await freshDb();
   const completed = completedWork(db, NOW, "tako");
-  divergeOldCompletionRecords(db, completed.id, null);
+  rewriteTreeContext(db, completed.id, null);
   const client = new FakeTranslationClient();
 
   await expect(translateTreeContext(db, client, completed.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);

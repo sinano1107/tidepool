@@ -2526,7 +2526,7 @@ function throwHumanWorkRefusal(err: unknown): never {
 }
 
 /** ADR 0374 決定5〜7 / spec #3273 group C: 完了を伴わない取り込み(`take_in_work`)の、準備の後の同期区間 —— 作業台の tip を `task/<H>` へ
- *  取り込み、作業台を残してその branch を包む commit へ進め(`advanceKeptWorkbench`)、text C6 を返す。handoff も `done` も merge back も
+ *  取り込み、作業台を残してその branch を包む commit へ進め(`advanceKeptWorkbench`)、text C6 を返す。完了報告も `done` も merge back も
  *  無く、子孫の後始末が済んでいなくても拒まない。拒否(text C8・C2e・C2a・C2d、作りかけは ADR 0382 決定6 で C2e)は task に何も書かない。 */
 export function takeInHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date): string {
   const target = taskBranch(task.id);

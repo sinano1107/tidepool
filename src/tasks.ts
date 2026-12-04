@@ -137,14 +137,13 @@ export interface Task {
   /** 開いている前提の破綻が指す分解判断(ADR 0121)。閉じていれば null。 */
   premise_breach_decision: number | null;
   sort_key: number;
-  handoff_doc: string | null;
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
   /** ADR 0453 決定6: 着地する根が書いた PR 本文。書いていなければ null。 */
   pr_body: string | null;
   /** The PR opened for this task's completed work (issue #11), or null if
    *  none opened yet (no workspace/github configured, or the task carries no
-   *  handoff-worthy change). Set once by recordPrOpened, never by the MCP
+   *  change worth landing). Set once by recordPrOpened, never by the MCP
    *  layer directly. */
   pr_number: number | null;
   question_items: QuestionItem[] | null;
@@ -1270,13 +1269,13 @@ export function noReturnCause({ ancestor, kind }: NoReturnAncestor): string {
   return `the task branch of ${named} was lost when the lost refs were given up`;
 }
 
-/** ADR 0380 決定1 / ADR 0375 決定2: handoff だけ —— 失われた sha が、失われた event の直前の `task_branch_created` の作成時の sha と同じ。
+/** ADR 0380 決定1 / ADR 0375 決定2: 編集の無い側 —— 失われた sha が、失われた event の直前の `task_branch_created` の作成時の sha と同じ。
  *  作成時の sha を持たない `task_branch_created` は編集があった側。 */
 function lostAsCreated(db: Db, taskId: string, lost: { id: number; payload: { sha: string } }): boolean {
   return latestEventOfTask(db, taskId, "task_branch_created", lost.id)?.payload.sha === lost.payload.sha;
 }
 
-/** ADR 0380 決定1: 効いている失われた event `lost` を持つ done の work は、失われた sha が作成時の sha と同じ(handoff だけ)か、内容が
+/** ADR 0380 決定1: 効いている失われた event `lost` を持つ done の work は、失われた sha が作成時の sha と同じ(編集の無い側)か、内容が
  *  保護ブランチに届いた記録(ADR 0434 決定1: PR の merge の記録は数えない)を自身か数える祖先(`counted`)が持ち、その記録より前に完了していれば
  *  透明、それ以外は死んだ。記録だけで読む。
  *  ADR 0375 決定2: 作成時の sha を持たない `task_branch_created`(この event の前に作られたブランチ)は編集があった側。
@@ -1615,7 +1614,6 @@ export function registerTask(
     origin_decision: input.origin_decision ?? null,
     premise_breach_decision: null,
     sort_key: maxKey + 1,
-    handoff_doc: null,
     completion_report: null,
     tree_context: null,
     pr_body: null,
@@ -1653,13 +1651,13 @@ export function registerTask(
     }
     db.prepare(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
-         risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, handoff_doc, pr_number,
+         risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
          question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
-         @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @handoff_doc, @pr_number,
+         @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
@@ -1719,22 +1717,6 @@ export function registerTask(
   })();
 }
 
-
-const HANDOFF_HEADINGS = {
-  outcome: "Outcome vs completion criteria",
-  dead_ends: "Dead ends tried",
-  known_issues: "Known issues not worth a task",
-} as const;
-
-/** 旧い handoff_doc の書き手だけが使う(#4148 で消える)。読み手は保存した記録を読む(ADR 0453 決定4)。 */
-function completionHandoffSections({ completion_report, tree_context }: CompletionRecords): Array<{ heading: string; body: string }> {
-  const sections: Array<{ heading: string; body: string }> = completion_report ? [{ heading: HANDOFF_HEADINGS.outcome, body: completion_report }] : [];
-  for (const { name, title, text } of tree_context ?? []) {
-    const heading = name === "dead_ends" || name === "known_issues" ? HANDOFF_HEADINGS[name] : title;
-    sections.push({ heading, body: text });
-  }
-  return sections;
-}
 
 /** Hand the queue head to a worker: in_progress + event, atomically. The
  *  default reference ends here (ADR 0233): each name in `fill` — the caller's
@@ -1863,11 +1845,9 @@ export function finishTask(
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
     const { completion_report, tree_context } = records;
-    const handoffDoc = completionHandoffSections(records).map(({ heading, body }) => `## ${heading}\n\n${body}`).join("\n\n") || null;
-    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ?, handoff_doc = ? WHERE id = ?").run(
+    db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ? WHERE id = ?").run(
       completion_report,
       tree_context === null ? null : JSON.stringify(tree_context),
-      handoffDoc,
       task.id,
     );
     appendEvent(db, {
@@ -1876,8 +1856,6 @@ export function finishTask(
       origin,
       payload: {
         kind: "task_completed",
-        handoff_present: handoffDoc !== null,
-        result: completion_report,
         completion_report,
         tree_context_present: tree_context !== null,
       },
@@ -4787,7 +4765,7 @@ export function hasUnfinishedChildren(db: Db, taskId: string): boolean {
  *  children, `held` from an ancestor's unanswered question. Presentation
  *  only — the stored status stays one of the four persisted values. `blocked`
  *  takes precedence when both apply: it names the more local reason. */
-export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof CompletionRecords | "pr_body" | "handoff_doc" | typeof storedRow> & {
+export type BoardTask = Omit<Task, "status" | "question_proposal" | keyof CompletionRecords | "pr_body" | typeof storedRow> & {
   /** 提案の段はいまの名前(issue #1436)。 */
   question_proposal: QuestionProposal<Tier> | null;
   /** Every integration review generated at completion is done (ADR 0111). */
@@ -4984,7 +4962,7 @@ function boardRows(
 /** 提案の段は id で持つので、外へ見せる前にいまの名前へ引く(issue #1436)。 */
 function toBoardTask(db: Db, {
   tier_id: _tierId, review_tier_id: _reviewTierId, interview_waiting,
-  completion_report: _completionReport, tree_context: _treeContext, pr_body: _prBody, handoff_doc: _handoffDoc, ...row
+  completion_report: _completionReport, tree_context: _treeContext, pr_body: _prBody, ...row
 }: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);
   return {
@@ -5080,7 +5058,7 @@ export function listQueue(
  *  row is holding up — the ADR 0049 predicate applied to the row itself — or
  *  null when it holds up nobody. Presentation of this read口 only, not a column
  *  on `Task`: it decides which completion door the human surface opens (one tap
- *  vs. the handoff dialog). */
+ *  vs. the completion dialog). */
 type YourTask = BoardTask & { blocking: string | null };
 
 /** The your-tasks list (issue #13): every unsettled `human`-assignee task,

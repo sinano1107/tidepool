@@ -22,3 +22,7 @@ it("制約(Provider 制限・予算)は task 側の列として存在しない(A
   expect(columns).not.toContain("provider");
   expect(columns).not.toContain("budget");
 });
+
+it("新規盤面の tasks は handoff_doc 列を持たない —— 完了報告・木の文脈・PR 本文に分けた(ADR 0453 決定1)", () => {
+  expect(taskColumns(openDb(":memory:"))).not.toContain("handoff_doc");
+});

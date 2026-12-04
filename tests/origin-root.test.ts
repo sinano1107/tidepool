@@ -26,7 +26,6 @@ import {
   checkoutOf,
   completeIntegrationReviews,
   defaultingTo,
-  divergeOldCompletionRecords,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -35,6 +34,7 @@ import {
   makeWorkspace,
   managementMcpClient,
   mcpClient,
+  rewriteTreeContext,
   runNow,
   STORED_TREE_CONTEXT_RENDERED,
   seedTaskBranch,
@@ -180,7 +180,7 @@ it("work の分解元から置いた根は、分解元が完了して書いた�
   const originTask = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "origin-a", assignee: HUMAN_ACTOR_ID }, t.clock.now(), ...HUMAN_WEBUI);
   const root = placeInAnotherWorkspace(t.db, originTask, { reason: "the registry lives elsewhere", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
   completeTask(t.db, getTask(t.db, originTask.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, t.clock.now(), "webui");
-  divergeOldCompletionRecords(t.db, originTask.id);
+  rewriteTreeContext(t.db, originTask.id);
   await runNow(t, root.id);
   expect(t.worker.started.map((task) => task.id)).toEqual([root.id]);
 

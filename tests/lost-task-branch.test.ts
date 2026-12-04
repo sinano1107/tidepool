@@ -203,7 +203,7 @@ it("done の親のブランチが失われ子のブランチが残る: 編集の
   expect(lineageOf(b, child)).toEqual(NO_RETURN);
 });
 
-it("done の親のブランチが失われ子のブランチが残る: handoff だけの親(失われた sha = 作成時の sha)は透明で、子は次の数える祖先へ帰り、レビューも残る(ADR 0380 決定1・3、pin H7・H9)", async () => {
+it("done の親のブランチが失われ子のブランチが残る: 編集の無い親(失われた sha = 作成時の sha)は透明で、子は次の数える祖先へ帰り、レビューも残る(ADR 0380 決定1・3、pin H7・H9)", async () => {
   const b = await seededBoard("lost-parent-transparent");
   const grandparent = work(b, "grandparent");
   const parent = work(b, "parent", { parent_id: grandparent.id });
@@ -693,8 +693,8 @@ it.each(LANDING_SO_FAR)("PR の無い死んだ根の着地は give-up で終わ�
   expect(openLandingQuestions(b, root)).toEqual([]);
 });
 
-it("handoff だけの根(失われた sha = 作成時の sha)はレビューを残し、着地は終わりの記録なしに終わり、開いた着地の question は閉じ、行は何も出さない(ADR 0407 決定1・4、ADR 0380 決定1、pin H4)", async () => {
-  const b = await seededBoard("handoff-only-root");
+it("編集の無い根(失われた sha = 作成時の sha)はレビューを残し、着地は終わりの記録なしに終わり、開いた着地の question は閉じ、行は何も出さない(ADR 0407 決定1・4、ADR 0380 決定1、pin H4)", async () => {
+  const b = await seededBoard("unedited-root");
   const root = work(b, "root");
   seedThroughBoard(b, root.id, git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "created here, never edited"));
   completeTask(b.db, root, WORK_COMPLETION, "worker", b.clock.now(), "worker");
@@ -1614,7 +1614,7 @@ async function prRootWithUnpushedCommit(c: RemoteBoard): Promise<Task> {
 
 type LoseOnRemote = (c: RemoteBoard) => Promise<void>;
 
-const loseHandoffOnly: LoseOnRemote = async (c) => {
+const loseUnedited: LoseOnRemote = async (c) => {
   const task = landingWork(c.db, c.clock);
   const place = await prepareAtPickup(c.db, c.workspace, task);
   recordTaskCheckoutTip(c.db, place, task.id);
@@ -1635,7 +1635,7 @@ const loseTransparentByAncestor: LoseOnRemote = async (c) => {
 
 /** [形の名前, 盤面の名前, 失わせ方] —— #3582 の読み手の表の行。 */
 const LOST_SHAPES: Array<[string, string, LoseOnRemote]> = [
-  ["handoff だけ", "handoff-only", loseHandoffOnly],
+  ["編集の無い", "unedited", loseUnedited],
   ["死んだ", "dead", loseDead],
   ["祖先の記録で透明", "transparent-by-ancestor", loseTransparentByAncestor],
   ["PR open で push 前の commit あり", "pr-open-unpushed", async (c) => loseThroughBoard(c, await prRootWithUnpushedCommit(c))],
@@ -1671,7 +1671,7 @@ it.each(LOST_SHAPES)("失われた event が効いている done の work(%s)は
 });
 
 it.each([
-  ["handoff だけ", "handoff-only", loseHandoffOnly, null],
+  ["編集の無い", "unedited", loseUnedited, null],
   ["死んだ", "dead", loseDead, "branch_lost"],
   ["祖先の記録で透明", "transparent-by-ancestor", loseTransparentByAncestor, null],
 ] as const)("行の着地の状態: 失われた event が効いている done の work は、死んだときだけ `branch_lost` を出す(%s)(ADR 0407 帰結、ADR 0265 Status 追記)", async (_, slug, lose, expected) => {

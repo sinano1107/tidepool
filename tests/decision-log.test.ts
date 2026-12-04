@@ -182,9 +182,9 @@ it("a completion flows through the log as its own kind, carrying the one-line ou
   // completion apart from an ordinary decision line
   expect(log.entries.map((e: any) => e.kind)).toEqual(["decision_logged", "task_completed"]);
   const completion = log.entries[1];
-  expect(completion.task_id).toBe(task.id); // the link back to the handoff doc
+  expect(completion.task_id).toBe(task.id); // the link back to the task's completion records
   expect(completion.actor_id).toBe("fake-worker");
-  expect(completion.payload.result).toBe("criteria met");
+  expect(completion.payload.completion_report).toBe("criteria met");
 });
 
 it("the log keeps a read cursor that only ever advances", async () => {

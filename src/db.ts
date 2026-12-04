@@ -191,7 +191,6 @@ function initializeDb(db: Db): void {
       -- event id を持つ。閉じたら null。
       premise_breach_decision INTEGER,
       sort_key            REAL NOT NULL,
-      handoff_doc         TEXT,
       completion_report   TEXT,
       tree_context        TEXT,
       -- ADR 0453 決定6: the landing root's declared PR body (#4151 writes it); null when none was written.

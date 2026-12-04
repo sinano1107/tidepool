@@ -105,8 +105,6 @@
     "kind": "task_completed",
     "payload": {
       "kind": "task_completed",
-      "handoff_present": false,
-      "result": "stale result",
       "completion_report": "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
       "tree_context_present": true
     },

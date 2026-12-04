@@ -6,12 +6,12 @@ import {
   checkoutOf,
   commitWork,
   completeIntegrationReviews,
-  divergeOldCompletionRecords,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
   makeLandingWorkspace,
   mcpClient,
+  rewriteTreeContext,
   STORED_TREE_CONTEXT,
   type Tidepool,
 } from "./harness.js";
@@ -50,7 +50,7 @@ async function landRootAfterChild(issueNumber?: number) {
   const result = await client.callTool({ name: "complete_task", arguments: completion });
   expect(result.isError ?? false, JSON.stringify(result.content)).toBe(false);
   await client.close();
-  divergeOldCompletionRecords(t.db, root.id);
+  rewriteTreeContext(t.db, root.id);
   await completeIntegrationReviews(t, root.id);
 
   expect(t.github.requests).toHaveLength(1);
@@ -65,7 +65,6 @@ it("着地で開く PR の本文は、根自身の完了報告と保存した欄
     `## Completion report\n\ndone as specified\n\n${renderTreeContext(STORED_TREE_CONTEXT)}\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool`,
   );
   expect(body).not.toContain("child report marker");
-  expect(body).not.toContain("stale handoff doc");
 });
 
 it("issue の無い根の PR 本文は Closes の行を持たない", async () => {

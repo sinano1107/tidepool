@@ -2,10 +2,10 @@ import { afterEach, expect, it } from "vitest";
 import {
   api,
   bootTidepool,
-  divergeOldCompletionRecords,
   HOUR,
   mcpClient,
   queueWork,
+  rewriteTreeContext,
   STORED_TREE_CONTEXT_RENDERED,
   type Tidepool,
   WORK_COMPLETION,
@@ -29,7 +29,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   await client.callTool({ name: "log_decision", arguments: { line: "kept the API surface small" } });
   await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
-  divergeOldCompletionRecords(t.db, reviewed.id);
+  rewriteTreeContext(t.db, reviewed.id);
 
   const list = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   const review = list.find((x: any) => x.type === "review");

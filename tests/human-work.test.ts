@@ -129,7 +129,7 @@ async function expectReviewPickedUp(b: Board, reviewId: string) {
   }
 }
 
-it("a human root's handoff can be picked up for review without a parent pickup or worker spawn", async () => {
+it("a human root's completion can be picked up for review without a parent pickup or worker spawn", async () => {
   const b = await board("human-review-pickup");
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   expect((await startWork(b, root)).ok).toBe(true);

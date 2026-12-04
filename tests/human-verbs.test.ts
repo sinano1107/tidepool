@@ -1791,19 +1791,18 @@ it("人間の完了の扉は cancelled の task を拒否し、status も event 
   }).toEqual({ kind: "domain_error", status: "cancelled", completed: 0 });
 });
 
-it("人間の完了の扉は done の task の再完了を拒否し、handoff_doc を上書きしない", async () => {
+it("人間の完了の扉は done の task の再完了を拒否し、完了報告を上書きしない", async () => {
   db = openDb(":memory:");
   const task = registerHumanTask(db);
   await completeHumanTask(db, task.id, "signed");
-  const firstHandoff = getTask(db, task.id)?.handoff_doc;
 
   const result = await completeHumanTask(db, task.id, "signed again");
 
   expect({
     kind: result.ok ? "ok" : result.failure.kind,
-    handoff: getTask(db, task.id)?.handoff_doc,
+    completion_report: getTask(db, task.id)?.completion_report,
     completed: completedEvents(db, task.id).length,
-  }).toEqual({ kind: "domain_error", handoff: firstHandoff, completed: 1 });
+  }).toEqual({ kind: "domain_error", completion_report: "signed", completed: 1 });
 });
 
 it("人間の完了の扉は todo の人間担当 task を完了できる", async () => {

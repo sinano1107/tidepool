@@ -25,7 +25,7 @@ import {
 } from "../src/memory.js";
 import { completeTask, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { bundledObjection, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
+import { bundledObjection, HUMAN_WEBUI, rewriteTreeContext, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 /** meta-review の直接適用(issue #619 / ADR 0122 決定1)のドメイン層。verb への写像はサーバ境界
@@ -648,7 +648,7 @@ it("Exemplar の提案の detail の case は、出所の session の完了の�
   const spawned = appendEvent(db, { taskId: worked.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   logDecision(db, worked, "split the migration into two commits", "deckhand", at, "worker");
   completeTask(db, getTask(db, worked.id)!, WORK_COMPLETION, "deckhand", at, "worker");
-  divergeOldCompletionRecords(db, worked.id);
+  rewriteTreeContext(db, worked.id);
 
   const text = { scope: null, path: "habits", title: "Split the migration", addressee: null, kind: "exemplar", annotations } as never;
   const replaces = [drafted("Split migrations", { event_id: spawned })];

@@ -265,7 +265,7 @@ it("assignee の無い被レビュータスクの Executor は、最後の picku
   const write = (actorId: string, payload: TaskScopedPayload) =>
     appendEvent(db, { taskId: work.id, actorId, origin: "board", at, payload });
   write("worker-a", { kind: "task_picked_up" });
-  write("worker-b", { kind: "task_completed", handoff_present: true, result: null, completion_report: null, tree_context_present: false });
+  write("worker-b", { kind: "task_completed", completion_report: null, tree_context_present: false });
   write("worker-c", { kind: "task_picked_up" });
   const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
 
