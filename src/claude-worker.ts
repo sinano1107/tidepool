@@ -40,6 +40,7 @@ import {
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
+import { claudeLedgerPath } from "./subagent-ledger.js";
 import {
   carriesReadOnly,
   inInterviewRoomTree,
@@ -1186,6 +1187,8 @@ export const claudeMcpReachabilityThrough =
             taskTemp: dir,
             // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
             configDir,
+            // probe は subagent を起こさず、この台帳を読む門も無い
+            subagentLedger: join(dir, "probe.subagents.jsonl"),
             lib64: existsSync("/lib64"),
           }),
         ),
@@ -2013,6 +2016,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             allowedDomains: workspace.allowed_domains,
             taskTemp,
             configDir,
+            // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
+            subagentLedger: claudeLedgerPath(this.logDir, task.id, sessionId),
             lib64: existsSync("/lib64"),
             readPaths: runPlaceReadPaths(place),
             // ADR 0448 決定2・8: 指示の保守役と面接室の木には掛けない

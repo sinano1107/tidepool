@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { appendEvent } from "../src/events.js";
 import type { Harness } from "../src/registry.js";
-import { codexLedgerPath } from "../src/subagent-ledger.js";
+import { claudeLedgerPath, codexLedgerPath } from "../src/subagent-ledger.js";
 import { CHILD_THREAD, CODEX_BASELINE, claudeCommand, codexCommand, SESSION } from "./container-listings.js";
 import {
   api,
@@ -63,6 +63,11 @@ function ledgerHas(taskId: string, ...events: Record<string, unknown>[]): void {
 }
 const spawnedChild = { hook_event_name: "PostToolUse", tool_name: "collaborationspawn_agent", tool_input: { task_name: "a" }, tool_response: '{"task_name":"/root/a"}' };
 const childStopped = { hook_event_name: "SubagentStop", agent_id: "agent-1", agent_type: "default" };
+
+/** session の Claude の台帳に、hook が書くのと同じ形(hook の stdin を1行)の event を置く。台帳は盤面の worker-logs の下。 */
+function claudeLedgerHas(taskId: string, ...events: Record<string, unknown>[]): void {
+  appendFileSync(claudeLedgerPath(t.dir, taskId, sessionId(t.db, taskId)), events.map((event) => `${JSON.stringify({ session_id: "s", agent_type: "general-purpose", ...event })}\n`).join(""));
+}
 
 const eventsOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json;
 const statusOf = async (taskId: string) => (await api(t.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
@@ -320,4 +325,40 @@ it("Codex の台帳が読めなければ worker に直せないので、failure 
   const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
   await expectCompletionReclaimed(t, id, session, res, "EISDIR", ws.name);
+});
+
+it("容器が空でも、Claude の台帳に走っている子が居れば complete_task は拒まれ、拒否文は子の数を名指し、何も書かない", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "claude-code");
+  // 1つ目は待った子、2つ目は SendMessage で再開した後の Stop がまだ無い子
+  claudeLedgerHas(
+    id,
+    { hook_event_name: "SubagentStart", agent_id: "a1" },
+    { hook_event_name: "SubagentStop", agent_id: "a1" },
+    { hook_event_name: "SubagentStart", agent_id: "a2" },
+    { hook_event_name: "SubagentStop", agent_id: "a2" },
+    { hook_event_name: "SubagentStart", agent_id: "a2" },
+  );
+  const before = await eventsOf(id);
+
+  const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain("If you cannot, call escalate.");
+  expect(res.content[0].text).toContain("Subagents still running in this session: 1.");
+  expect(await eventsOf(id)).toEqual(before);
+  expect(await statusOf(id)).toBe("in_progress");
+});
+
+it("Claude の台帳の子がどれも終わっていれば complete_task は通る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+  const { id } = await working(t);
+  spawnedAs(id, "claude-code");
+  claudeLedgerHas(id, { hook_event_name: "SubagentStart", agent_id: "a1" }, { hook_event_name: "SubagentStop", agent_id: "a1" });
+
+  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError ?? false).toBe(false);
+  expect(await statusOf(id)).toBe("done");
 });

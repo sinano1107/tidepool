@@ -613,11 +613,11 @@ function runningProcesses(deps: McpDeps, task: Task, verb: string, sessionId: nu
   ];
 }
 
-/** 走っている subagent の節(ADR 0452 決定3)。台帳を数えるのは、台帳を持つ Harness の session だけ(今は Codex)。`worker_spawned` の
+/** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
  *  数えられなかった台帳は、待っても開かないので escalate を名指す。 */
 function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: number, harness: Harness | undefined): string[] {
-  if (harness !== "codex") return [];
+  if (!harness) return [];
   let counted: SubagentCount;
   try {
     const count = deps.subagentLedgers?.[harness];

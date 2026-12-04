@@ -82,3 +82,37 @@ function runningCodexSubagents(ledger: string): SubagentCount {
 /** 盤面の Codex home の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Codex の行)。 */
 export const codexSubagents = (codexHome: string) => (taskId: string, sessionId: number): SubagentCount =>
   runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)));
+
+/** Claude の session の台帳。盤面の worker-logs の下で、worker の sandbox からは書けない(ADR 0452 決定5 —— allowWrite は workspace と
+ *  task temp だけ)。stream と同じく残し、同じ dir の transcript(`<task>.<event id>.stream.jsonl`)と名前を分ける。 */
+export function claudeLedgerPath(logDir: string, taskId: string, sessionId: number): string {
+  return join(logDir, `${taskId}.${sessionId}.subagents.jsonl`);
+}
+
+/** Claude の走っている子 = 最後の event が `SubagentStart` の `agent_id` の数(ADR 0452 決定3)。`SendMessage` の再開は同じ `agent_id` の
+ *  Start → Stop をもう1組出す(#4119 の実測)。台帳に書くのは盤面が宣言した2つの hook だけなので、ほかの event・`agent_id` の無い
+ *  event・読めない行は版で出方が変わったものとして閉じる。 */
+function runningClaudeSubagents(ledger: string): SubagentCount {
+  const lines = ledger.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  const last = new Map<string, unknown>();
+  for (const [index, text] of lines.entries()) {
+    let event: { hook_event_name?: unknown; agent_id?: unknown };
+    try {
+      event = JSON.parse(text);
+    } catch {
+      return { closed: `an unreadable line ${index + 1} in the ledger` };
+    }
+    if (typeof event !== "object" || event === null) return { closed: `an unreadable line ${index + 1} in the ledger` };
+    if (event.hook_event_name !== "SubagentStart" && event.hook_event_name !== "SubagentStop") {
+      return { closed: `an unknown hook event ${String(event.hook_event_name).slice(0, 100)} in the ledger` };
+    }
+    if (typeof event.agent_id !== "string" || event.agent_id === "") return { closed: `a subagent event without an agent_id on line ${index + 1} of the ledger` };
+    last.set(event.agent_id, event.hook_event_name);
+  }
+  return { running: [...last.values()].filter((event) => event === "SubagentStart").length };
+}
+
+/** 盤面の worker-logs の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Claude の行)。 */
+export const claudeSubagents = (logDir: string) => (taskId: string, sessionId: number): SubagentCount =>
+  runningClaudeSubagents(readLedger(claudeLedgerPath(logDir, taskId, sessionId)));

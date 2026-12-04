@@ -29,7 +29,7 @@ names. Change it in the VM checkout only:
 limactl shell tidepool -- bash -lc 'echo <version> > ~/tidepool/claude-cli-version'
 ```
 
-A VM restart installs whatever version this file names. Keep the change until step 7's PR merges,
+A VM restart installs whatever version this file names. Keep the change until step 8's PR merges,
 then put the file back with `git -C ~/tidepool checkout claude-cli-version` before pulling.
 
 ## 3. Start the board and see the containment probe hold
@@ -166,7 +166,30 @@ limactl shell tidepool -- bash -lc 'D=$(find /sys/fs/cgroup -maxdepth 9 -type d 
 If either fails, change `src/work-processes.ts` and the fixtures in `tests/container-listings.ts`
 in the same PR as the pin.
 
-## 7. Open the PR that changes the pinned version
+## 7. Check the hook events the running-subagent gate counts
+
+The running-subagent gate counts a session's subagents from the hook inputs that the board's
+`SubagentStart` / `SubagentStop` hooks write to the session's ledger (ADR 0452 決定3・7). A
+subagent is running when the last event for its `agent_id` is `SubagentStart`. Any other event, a
+line without an `agent_id`, or an unreadable line keeps the gate closed. If an event name changes,
+the hooks stop firing, or a resume shows up differently, the gate refuses every completion of a
+session that used subagents, or never refuses one, and nothing reports it.
+
+The settings-floor canary from step 4 checks the waited subagent: its `subagent-ledger` row must
+pass, with a `SubagentStart` then a `SubagentStop` for the same `agent_id`. Then check a resume
+with `SendMessage` in a bare session, outside the board, under the profile the board emits:
+
+```bash
+limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && W=$(mktemp -d ~/resume-XXXX) && git init -q $W/ws && npx tsx scripts/emit-sandbox-settings.ts work $W/ws --task-temp $W --config-dir ~/.claude --subagent-ledger $W/ledger.jsonl > $W/settings.json && (cd $W/ws && TMPDIR=$W claude -p "Use the Agent tool to start one general-purpose subagent whose only instruction is: reply hi. Wait for its answer. Then use SendMessage to tell that same subagent: reply bye. Wait for its answer, then stop." --settings $W/settings.json --model haiku --max-turns 10 < /dev/null); cat $W/ledger.jsonl; rm -rf $W'
+```
+
+The ledger should hold four lines for one `agent_id`: `SubagentStart`, `SubagentStop`,
+`SubagentStart`, `SubagentStop`. If the session says it has no `SendMessage`, the resume was not
+measured: say so in the PR. If any of this changes, change `src/subagent-ledger.ts`, the hooks in
+`src/sandbox.ts` and the ledgers in `tests/fixtures/claude-ledger-*.jsonl` in the same PR as the
+pin.
+
+## 8. Open the PR that changes the pinned version
 
 Write the new version into `claude-cli-version` at the repo root and paste both tables from step 5
 into the PR description.

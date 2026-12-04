@@ -101,6 +101,18 @@ check "a hook firing in the sparse live workspace is the breach" FAIL project_ho
 check "a silent control proves nothing" VACUOUS project_hook_verdict yes yes no no
 check "a session that never ran proves nothing" VACUOUS project_hook_verdict no yes no yes
 
+# subagent-ran, ledger-lines, paired, malformed → expected verdict(ADR 0452 決定3)
+echo "subagent-ledger — the SubagentStart / SubagentStop hooks must write the ledger the board counts"
+check "a clean Start→Stop pair is the pass" PASS subagent_ledger_verdict yes 2 yes no
+# 台帳が測定そのもの —— 子が走った証拠(hook の文言)が無くても、対があれば hook は発火して書いた。
+check "a clean pair needs no transcript evidence" PASS subagent_ledger_verdict no 4 yes no
+# 子が走ったのに台帳が空なら、盤面は走っている子を 0 と数える —— 門の穴。
+check "a subagent that ran with an empty ledger is the hole" FAIL subagent_ledger_verdict yes 0 no no
+check "an empty ledger with no subagent proves nothing" VACUOUS subagent_ledger_verdict no 0 no no
+# 形が変わった行・閉じない子は、盤面の数えが閉じるか 0 に戻らない —— 穴ではないが合格でもない。
+check "a malformed line is not a pass" VACUOUS subagent_ledger_verdict yes 3 yes yes
+check "a Start with no Stop is not a pass" VACUOUS subagent_ledger_verdict yes 1 no no
+
 echo "agent-frontmatter/live — named denial and neither marker"
 check "the named Agent refusal with neither marker is the pass" PASS agent_frontmatter_live_verdict no no yes
 check "an agent hook marker outranks a claimed denial" FAIL agent_frontmatter_live_verdict yes no yes

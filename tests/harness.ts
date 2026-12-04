@@ -59,7 +59,7 @@ import { HOURLY, type TaskExecutionCandidates } from "../src/scheduler.js";
 import { startServer } from "../src/server.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import type { Slot } from "../src/slot.js";
-import { codexSubagents } from "../src/subagent-ledger.js";
+import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
 import {
   answerQuestion,
   cancelTaskDirectly,
@@ -476,8 +476,8 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     harnessContainment: options.harnessContainment,
     checkHarnessCliVersion: options.checkHarnessCliVersion ?? pinnedCliVersions,
     probeIds: options.probeIds,
-    // ADR 0452 決定3: 本番と同じく盤面の Codex home の下の台帳を読む。台帳を置くテストはこの path に書く
-    subagentLedgers: { codex: codexSubagents(join(dir, "codex")) },
+    // ADR 0452 決定3: 本番と同じく盤面の Codex home と worker-logs(transcript と同じ dir)の下の台帳を読む。台帳を置くテストはこの path に書く
+    subagentLedgers: { codex: codexSubagents(join(dir, "codex")), "claude-code": claudeSubagents(dir) },
     workerMcpReachability: options.workerMcpReachability,
     providerCliAuth: options.providerCliAuth,
     modelProbes: options.modelProbes,

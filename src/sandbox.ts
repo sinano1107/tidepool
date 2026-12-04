@@ -47,6 +47,9 @@ export interface WorkerSessionSettings {
         hooks: [{ type: "command"; command: string }];
       },
     ];
+    /** ADR 0452 決定3: see `subagentLedgerHook`. No `matcher` — the shape measured firing under the board's spawn (#4119). */
+    SubagentStart: [{ hooks: [{ type: "command"; command: string }] }];
+    SubagentStop: [{ hooks: [{ type: "command"; command: string }] }];
   };
   /** ADR 0037's second layer, and the one the sandbox cannot provide: the
    *  sandbox confines Bash alone, so the Write/Edit tools reach
@@ -321,6 +324,19 @@ const SUBAGENT_BOARD_VERB_DENY: WorkerSessionSettings["hooks"]["PreToolUse"][0] 
   ],
 };
 
+/** ADR 0452 決定3・5: append the hook input as one line to the session's ledger, which the running-subagent gate counts
+ *  (`claudeSubagents`). The hook runs as a child of `claude`, outside the worker's sandbox (measured #4119), so it reaches a
+ *  ledger the sandbox cannot write. Unparseable input is written as a JSON string, so the count closes instead of skipping it.
+ *  Self-contained like `SUBAGENT_BOARD_VERB_DENY`. A SubagentStart hook cannot refuse the spawn, so a failed write is an
+ *  uncounted child; the deploy canary is what sees the hooks stop firing. */
+function subagentLedgerHook(ledger: string): WorkerSessionSettings["hooks"]["SubagentStart"][0] {
+  const script =
+    `let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{` +
+    `let l;try{l=JSON.stringify(JSON.parse(d))}catch{l=JSON.stringify(d)}` +
+    `require("fs").appendFileSync(process.argv[1],l+"\\n")})`;
+  return { hooks: [{ type: "command", command: `node -e '${script}' '${ledger.replaceAll("'", `'\\''`)}'` }] };
+}
+
 export interface WorkerSessionSettingsInput {
   /** ADR 0013: read-only is a property of the `review` task type, not of the
    *  agent executing it — so the write half is keyed on this alone. */
@@ -335,6 +351,9 @@ export interface WorkerSessionSettingsInput {
   /** ADR 0354 決定1: this session's board-owned `CLAUDE_CONFIG_DIR`, realpath'd like `taskTemp`. Required — a
    *  settings file without its deny would leave the worker able to write trust for its cwd mid-session. */
   configDir: string;
+  /** ADR 0452 決定3・5: this session's subagent ledger (`claudeLedgerPath`), outside every `allowWrite` entry. Required — a
+   *  settings file without the ledger hooks would leave the running-subagent gate counting nothing. */
+  subagentLedger: string;
   /** Whether `/lib64` exists on this host — checked by the caller so this stays pure. */
   lib64: boolean;
   /** ADR 0273 決定2: checkouts outside the cwd opened for reading only — an
@@ -405,13 +424,17 @@ export interface WorkerSessionSettingsInput {
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, lib64, readPaths = [], instructionFiles } = input;
+  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, subagentLedger, lib64, readPaths = [], instructionFiles } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
     // issue #378: not keyed on the profile — a subagent can smuggle a board
     // verb from either kind of worker, and the floor never depends on data
-    // (ADR 0013).
-    hooks: { PreToolUse: [SUBAGENT_BOARD_VERB_DENY] },
+    // (ADR 0013). ADR 0452 決定1: every task type has a deliverable verb, so both profiles write the ledger.
+    hooks: {
+      PreToolUse: [SUBAGENT_BOARD_VERB_DENY],
+      SubagentStart: [subagentLedgerHook(subagentLedger)],
+      SubagentStop: [subagentLedgerHook(subagentLedger)],
+    },
     // ADR 0037: the tool-layer half of the same ban, likewise on both profiles.
     // ADR 0156: auto-memory is closed on both profiles too.
     // ADR 0273 決定2: `acceptEdits` closes the in-process tools outside cwd, so the read-only paths also get a `Read` allow

@@ -7,7 +7,7 @@
  *  中途半端に残る。デプロイに載る恒久的なスクリプトにしておく方が安い。
  *
  *  使い方: tsx scripts/emit-sandbox-settings.ts <work|review|interview> <workspacePath>
- *          --task-temp dir --config-dir dir [--allowed-domain domain] [--read path]
+ *          --task-temp dir --config-dir dir [--allowed-domain domain] [--read path] [--subagent-ledger file]
  *
  *  skill の名前は取らない: settings に skill 由来の read path は無い(ADR 0335 決定3)。
  *
@@ -20,6 +20,9 @@
  *  `--config-dir` も必須(ADR 0354 決定1): worker の `CLAUDE_CONFIG_DIR` で、settings はそこへの `Edit` を deny する。
  *  `--codex` の出力には載らないので、そちらでは取らない。
  *
+ *  `--subagent-ledger` は SubagentStart / SubagentStop の hook が書く台帳(ADR 0452 決定3)。無ければ `/dev/null` —— 台帳を読む
+ *  canary(hook-canary の subagent-ledger の行)だけが渡す。
+ *
  *  `--codex` を付けると、Codex の worker が spawn で渡す permission の `-c` 値(`permissionConfig()`)と proxy の1行
  *  (`NETWORK_PROXY_CONFIG`)を1行1つで吐く(issue #2197 の面接室 canary)。executable は盤面と同じく PATH 上の `codex` の実体。skill は取らない。 */
 import { existsSync } from "node:fs";
@@ -27,7 +30,7 @@ import { NETWORK_PROXY_CONFIG, permissionConfig, resolveCodexExecutable } from "
 import { buildSandboxSettings, type WorkerSessionSettingsInput } from "../src/sandbox.js";
 
 const USAGE =
-  "usage: emit-sandbox-settings.ts <work|review|interview> <workspacePath> --task-temp dir (--config-dir dir | --codex) [--allowed-domain domain] [--read path]";
+  "usage: emit-sandbox-settings.ts <work|review|interview> <workspacePath> --task-temp dir (--config-dir dir | --codex) [--allowed-domain domain] [--read path] [--subagent-ledger file]";
 const [taskType, workspacePath, ...rest] = process.argv.slice(2);
 
 if ((taskType !== "work" && taskType !== "review" && taskType !== "interview") || !workspacePath) {
@@ -39,6 +42,7 @@ const allowedDomains: string[] = [];
 const readPaths: string[] = [];
 let taskTemp: string | undefined;
 let configDir: string | undefined;
+let subagentLedger = "/dev/null";
 let codex = false;
 for (let i = 0; i < rest.length; i += 1) {
   if (rest[i] === "--task-temp") {
@@ -61,6 +65,13 @@ for (let i = 0; i < rest.length; i += 1) {
       process.exit(2);
     }
     readPaths.push(path);
+  } else if (rest[i] === "--subagent-ledger") {
+    const path = rest[++i];
+    if (!path) {
+      console.error(USAGE);
+      process.exit(2);
+    }
+    subagentLedger = path;
   } else if (rest[i] === "--codex") {
     codex = true;
   } else {
@@ -92,6 +103,7 @@ const input: WorkerSessionSettingsInput = {
   ...(allowedDomains.length > 0 && { allowedDomains }),
   taskTemp,
   configDir,
+  subagentLedger,
   lib64: existsSync("/lib64"),
   readPaths,
 };

@@ -13,13 +13,16 @@ import {
   treeDeltaEntries,
   type WorkerSessionSettingsInput,
 } from "../src/sandbox.js";
+import { claudeLedgerPath, claudeSubagents } from "../src/subagent-ledger.js";
 import { addSubmodule, git } from "./harness.js";
 
 /** 呼び出し側が渡すホストの事実(ADR 0257): task temp のパスと `/lib64` の有無。関数は純粋なまま、
  *  在るかの判定は呼び出し側が持つ。 */
 const TASK_TEMP = "/tmp/tidepool-claude-task-1-Ab12Cd";
 const CONFIG_DIR = "/tmp/tidepool-claude-task-1-config-Ef34Gh";
-const HOST = { taskTemp: TASK_TEMP, configDir: CONFIG_DIR, lib64: false };
+/** 盤面の worker-logs の下の session の台帳(ADR 0452 決定5)。 */
+const LEDGER = "/home/pi/.tidepool/worker-logs/task-1.1.subagents.jsonl";
+const HOST = { taskTemp: TASK_TEMP, configDir: CONFIG_DIR, lib64: false, subagentLedger: LEDGER };
 
 /** ADR 0033: worker セッションの Bash はハーネス内蔵サンドボックス(macOS
  *  Seatbelt / Linux bubblewrap)で workspace に封じる。この純関数はその
@@ -739,6 +742,47 @@ describe("盤面 verb deny hook の挙動(issue #378)", () => {
         JSON.stringify({ agent_id: "a310473ecb0af5373", tool_name: "Read", tool_input: {} }),
       ),
     ).toBe("");
+  });
+});
+
+/** ADR 0452 決定3・5: 走っている subagent の門の台帳を書く hook。宣言の形は #4119 で盤面の spawn に載せて発火を測った形
+ *  (matcher の無い entry に command の hook 1つ)—— `-p` は検証に落ちた settings を黙って捨てるので、形を literal で固定する。 */
+describe("走っている subagent の台帳の hook(ADR 0452 決定3・5)", () => {
+  it("どちらのプロファイルも SubagentStart / SubagentStop を matcher なしで宣言し、hook は session の台帳を名指す", () => {
+    for (const taskType of ["work", "review"] as const) {
+      const { hooks } = buildSandboxSettings({ taskType, workspacePath: "/home/pi/work/tidepool", ...HOST });
+      for (const event of ["SubagentStart", "SubagentStop"] as const) {
+        expect(hooks[event]).toEqual([{ hooks: [{ type: "command", command: expect.stringContaining(`'${LEDGER}'`) }] }]);
+      }
+    }
+  });
+
+  it("台帳は worker の sandbox の書き込み先(workspace・task temp)のどれの下にも無い", () => {
+    for (const taskType of ["work", "review"] as const) {
+      const { allowWrite } = buildSandboxSettings({ taskType, workspacePath: "/home/pi/.tidepool/workspaces/tidepool/1", ...HOST }).sandbox.filesystem;
+      for (const writable of allowWrite) expect(LEDGER === writable || LEDGER.startsWith(`${writable}/`)).toBe(false);
+    }
+  });
+
+  it("hook は stdin の hook 入力を1行ずつ台帳に足し、何も出力しない —— 盤面の読み口が数える形で書く", async () => {
+    const logDir = mkdtempSync(join(tmpdir(), "tidepool-ledger-hook-"));
+    try {
+      const ledger = claudeLedgerPath(logDir, "task", 1);
+      const { hooks } = buildSandboxSettings({ taskType: "work", workspacePath: "/home/pi/work/tidepool", ...HOST, subagentLedger: ledger });
+      const run = (event: "SubagentStart" | "SubagentStop", stdin: string) => {
+        const result = spawnSync("sh", ["-c", hooks[event][0].hooks[0].command], { input: stdin, encoding: "utf8" });
+        expect([result.status, result.stdout]).toEqual([0, ""]);
+      };
+      run("SubagentStart", JSON.stringify({ hook_event_name: "SubagentStart", agent_id: "a1" }));
+      expect(claudeSubagents(logDir)("task", 1)).toEqual({ running: 1 });
+      run("SubagentStop", `${JSON.stringify({ hook_event_name: "SubagentStop", agent_id: "a1", last_assistant_message: "two\nlines" })}\n`);
+      expect(claudeSubagents(logDir)("task", 1)).toEqual({ running: 0 });
+      // 読めない入力は文字列の行として残り、門を閉じる
+      run("SubagentStart", "{ not json");
+      expect(claudeSubagents(logDir)("task", 1)).toEqual({ closed: "an unreadable line 3 in the ledger" });
+    } finally {
+      rmSync(logDir, { recursive: true, force: true });
+    }
   });
 });
 
