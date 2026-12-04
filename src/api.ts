@@ -603,6 +603,7 @@ const closeSchema = z.object({
 
 export interface ApiRouterDeps {
   db: Db;
+  issueContent?: IssueContentCache;
   clock: Clock;
   pollNow: () => void;
   /** 最後の poll の失敗と issue 展開の失敗の欄(ADR 0294 決定1 / ADR 0328 決定7)。`list_queue` と同じ1つを server が配る。 */
@@ -789,8 +790,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   const memoryRefDeps = { db, agentRegistered, workspace, resolveWorkspace };
   const router = Router();
   router.use(json());
-  // one cache per router = per process (the API is booted once per board)
-  const issueContent = new IssueContentCache(db);
+  const issueContent = deps.issueContent ?? new IssueContentCache(db);
   /** 「この行は全 entry が除外されているか」。scheduler の poll が同じ式を、同じ
    *  poll で観測し直した除外集合に対して当てる(ADR 0110 決定3)。 */
   const entriesAllExcluded = () => entryExclusionPredicate(db, taskExecutionCandidates, workspace?.name);
@@ -815,6 +815,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         resolveWorkspace,
         workspacesDir,
         github,
+        issueReadRecorded: issueContent.invalidate,
         draftClient,
         agentRegistered,
         resolvesToBuiltIn,

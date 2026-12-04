@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { IssueVersion } from "../src/issue-trust.js";
-import { registerTask } from "../src/tasks.js";
+import { type IssueVersion, issueVersionOf } from "../src/issue-trust.js";
+import { cancelTaskDirectly, registerTask } from "../src/tasks.js";
 import { FakeDraftClient } from "./fakes.js";
 import {
   api,
@@ -10,6 +10,7 @@ import {
   HUMAN_WEBUI,
   humanDecomposeTaskViaWebui,
   makeIssueWorkspace,
+  managementMcpClient,
   mcpClient,
   questions,
   queueWork,
@@ -38,7 +39,7 @@ async function boot(draftClient?: FakeDraftClient) {
 
 /** 登録の扉が strangersIssue の V1(改題も編集も無い)を読んで承認した task —— 扉の登録は後ろの pickup を即座に撃つので、版を書き換えてから
  *  pickup させるテストは domain の登録を使う。扉が印を書くことは登録のテストが見る。 */
-const V1_APPROVED: IssueVersion = { title: null, body: { by: "stranger", at: null } };
+const V1_APPROVED = issueVersionOf({ ...strangersIssue, editor: null, lastEditedAt: null });
 const approvedTask = (number: number, version: IssueVersion = V1_APPROVED) =>
   registerTask(t.db, { type: "work", workspace: "tidepool", github_issue_number: number, issue_repo: issueRepo, issue_approval: { version, title: V1.title } }, t.clock.now(), ...HUMAN_WEBUI);
 
@@ -97,17 +98,18 @@ it("信頼できない書き手の issue の登録は、応答でその書き手
   expect(await openVersionQuestions()).toEqual([]);
 });
 
-// 登録の門の検査と承認の印は同じ1回の読み —— 人間は門が検査した版を承認し、検査の最中に付いた編集は承認しない
+// ADR 0451 決定6: 登録の門の検査と承認の印は同じ1回の読み。
 it("登録の門の検査の最中に信頼できない書き手が本文を編集しても、承認は検査した版にだけ掛かり、pickup は止まる", async () => {
+  const editedAt = "2026-12-02T00:00:00Z";
   class EditingDuringInspection extends FakeDraftClient {
     override async inspectIssue(issue: Parameters<FakeDraftClient["inspectIssue"]>[0]) {
-      t.github.scriptIssue(49, { ...strangersIssue, body: "検査の後に書き換えた", editor: "stranger", lastEditedAt: "2026-12-02T00:00:00Z" });
+      t.github.scriptIssue(49, strangerEdit("検査の間に書き換えた", editedAt));
       return super.inspectIssue(issue);
     }
   }
   const draftClient = new EditingDuringInspection();
   await boot(draftClient);
-  t.github.scriptIssue(49, strangersIssue);
+  t.github.scriptIssue(49, strangerEdit(V1.body, editedAt));
 
   await registerIssue(49);
   expect(draftClient.inspected.map(({ body }) => body)).toEqual(["再現手順: ..."]);
@@ -128,6 +130,71 @@ it("信頼できる書き手だけの issue の登録は、書き手を名指さ
 const strangerEdit = (body: string, at: string) => ({ ...strangersIssue, body, editor: "stranger", lastEditedAt: at });
 const statusOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json.status;
 const answer = (questionId: string, choice: string) => api(t.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers: [choice] });
+const issueBodyOf = async (taskId: string) => {
+  const { json } = await api(t.baseUrl, "GET", `/api/tasks/${taskId}`);
+  return json.issue_texts.find(({ part }: { part: string }) => part === "body").text;
+};
+
+it("hash を持たない旧い承認で登録された issue は、pickup で承認 question を立てる", async () => {
+  await boot();
+  t.github.scriptIssue(49, strangersIssue);
+  const task = approvedTask(49, { title: null, body: { by: "stranger", at: null } });
+
+  await t.clock.advance(HOUR);
+
+  expect(t.worker.started).toEqual([]);
+  expect((await openVersionQuestions()).map((q: any) => q.parent_id)).toEqual([task.id]);
+});
+
+it("spawn が版の承認 question を立てたら、issue の詳細はキャッシュの旧い本文を出さない", async () => {
+  await boot();
+  await t.clock.advance(HOUR - 1_000);
+  t.github.scriptIssue(49, strangersIssue);
+  const task = approvedTask(49);
+  expect(await issueBodyOf(task.id)).toBe(V1.body);
+  t.github.scriptIssue(49, strangerEdit("承認 question の本文", "2026-12-02T00:00:00Z"));
+
+  await t.clock.advance(1_000);
+
+  expect((await openVersionQuestions()).map((q: any) => q.parent_id)).toEqual([task.id]);
+  expect(await issueBodyOf(task.id)).toBe("承認 question の本文");
+});
+
+it("issue の登録後、同じ issue を別の checkout から見る task の詳細に旧い読みが戻らない", async () => {
+  ({ workspace, issue_repo: issueRepo } = await makeIssueWorkspace("tidepool"));
+  const other = { ...(await makeIssueWorkspace("observer")).workspace, repo: workspace.repo };
+  t = await bootTidepool({ workspace, resolveWorkspace: (name) => name === other.name ? other : workspace });
+  const previous = registerTask(t.db, { type: "work", workspace: other.name, assignee: "human", github_issue_number: 49, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
+  t.github.scriptIssue(49, strangersIssue);
+  const read = t.github.getIssue.bind(t.github);
+  let signalRead!: () => void;
+  let resumeRead!: () => void;
+  const readOldVersion = new Promise<void>((resolve) => { signalRead = resolve; });
+  const returnOldVersion = new Promise<void>((resolve) => { resumeRead = resolve; });
+  vi.spyOn(t.github, "getIssue").mockImplementationOnce(async (ref) => {
+    const issue = await read(ref);
+    signalRead();
+    await returnOldVersion;
+    return issue;
+  });
+  const pending = issueBodyOf(previous.id);
+  try {
+    await readOldVersion;
+    t.github.scriptIssue(49, strangerEdit("登録の門が読んだ本文", "2026-12-02T00:00:00Z"));
+    const client = await managementMcpClient(t.baseUrl);
+    try {
+      const result = await client.callTool({ name: "register_task", arguments: { type: "work", github_issue_number: 49, workspace: "tidepool" } });
+      expect(result.isError ?? false).toBe(false);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    resumeRead();
+  }
+
+  expect(await pending).toBe("登録の門が読んだ本文");
+  expect(await issueBodyOf(previous.id)).toBe("登録の門が読んだ本文");
+});
 
 /** 承認済みの issue つきの親と、親の文面を pickup で読む2つの子。 */
 async function parentWithChildren() {
@@ -179,8 +246,8 @@ it("「この版で進める」は question が見せた版だけを承認する
   await t.clock.advance(HOUR);
   const [shownV2] = await openVersionQuestions();
 
-  // question が開いている間の編集 —— 進める答えは見せた V2 にだけ掛かる
-  t.github.scriptIssue(49, strangerEdit("V3", "2026-12-03T00:00:00Z"));
+  // question が開いている間の同じ秒の編集 —— 進める答えは見せた V2 にだけ掛かる。
+  t.github.scriptIssue(49, strangerEdit("V3", "2026-12-02T00:00:00Z"));
   await answer(shownV2.id, "proceed with this version");
   await t.clock.advance(HOUR);
   expect(t.worker.started).toEqual([]);
@@ -228,14 +295,19 @@ it("分解して子を待つ親の issue を、走っている間に信頼でき
 });
 
 // ADR 0451 決定6: 人間が分解で足す issue つきの子も、直接でも risk の承認 question 経由でも、登録の扉の読みの版を承認する
-it.each([false, true])("人間が分解で足す信頼できない書き手の issue つきの子(risk_flag %s)は、その版のままなら pickup で spawn する", async (risk_flag) => {
+it.each([false, true])("issue つきの子の登録(risk_flag %s)は詳細を新しくし、その版のままなら pickup で spawn する", async (risk_flag) => {
   await boot();
   t.github.scriptIssue(49, strangersIssue);
+  const previous = approvedTask(49);
+  cancelTaskDirectly(t.db, previous, null, t.clock.now(), {}, "webui");
+  expect(await issueBodyOf(previous.id)).toBe(V1.body);
+  t.github.scriptIssue(49, strangerEdit("子の登録で読んだ本文", "2026-12-02T00:00:00Z"));
   const root = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, t.clock.now(), ...HUMAN_WEBUI);
   seedTaskBranch(t.db, workspace, root.id);
 
   const res = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", parent_id: root.id, decompose_reason: "split off the issue", github_issue_number: 49, workspace: "tidepool", risk_flag });
   expect(res.status).toBe(201);
+  expect(await issueBodyOf(previous.id)).toBe("子の登録で読んだ本文");
   if (risk_flag) {
     expect(res.json.type).toBe("question");
     expect((await answer(res.json.id, "approve")).status).toBe(200);
