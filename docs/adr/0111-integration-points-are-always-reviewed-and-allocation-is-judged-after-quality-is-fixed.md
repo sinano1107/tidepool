@@ -1,5 +1,7 @@
 # 統合点のレビューは必須、配分の評価は品質判定を固定した後に別の呼び出しで行う
 
+**Status 追記: 統合レビューの決定2 の「見届け」は、指摘1件ごとに直ったか・不採用の理由があるかを確かめ、修理の差分に指摘の外の変更が無いかを読むことで、3観点で一から見直す再レビューではない。食い違いは findings に書き、新しい修理子は立てない([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定6、2026-12-04、issue #4034)。**
+
 **Status 追記: 決定6 の handoff doc は、完了報告と木の文脈の2つの記録として読む([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定1、2026-12-02、issue #4141)。**
 
 **Status 追記: 追記2 の「registry diff が1種増える」は撤回 —— agent の既定ティアの引き下げは盤面設定の diff で、承認は回答と同じ transaction で盤面に書く。根拠の規則(床を agent の既定ティアが決めた episode)はそのまま([ADR 0410](0410-an-agents-default-tier-is-held-by-the-board-and-lowering-or-renaming-a-tier-writes-nothing-to-the-registry.md) 決定2・4、2026-11-24、issue #3758)。**
