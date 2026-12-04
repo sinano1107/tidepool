@@ -48,7 +48,7 @@ it("every state change is appended as a typed event, readable via the events API
   expect(pickedUp.origin).toBe("board");
   expect(completed.actor_id).toBe(t.worker.id);
   expect(completed.origin).toBe("worker");
-  expect(completed.payload.handoff_present).toBe(true);
+  expect(completed.payload.tree_context_present).toBe(true);
   // append-only trail: every event carries its task and a timestamp
   for (const e of events) {
     expect(e.task_id).toBe(task.id);

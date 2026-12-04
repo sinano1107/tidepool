@@ -27,7 +27,6 @@ import {
   commit,
   commitWork,
   completeMetaReviews,
-  divergeOldCompletionRecords,
   driftable,
   failGitCommits,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -44,6 +43,7 @@ import {
   questions,
   readFollowingNext,
   registerQuestion,
+  rewriteTreeContext,
   routingMaterialViaWebui,
   runNow,
   STAGING_FAILURES,
@@ -301,7 +301,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   appendEvent(t.db, { taskId: evidence.id, actorId: "tako", origin: "worker", at: t.clock.now(), payload: { kind: "memory_written", line: "wrote knowledge #1 \"lexer\" at build (whole board)", created: [1], invalidated: [] } });
   commitWork(checkoutOf(t.db, evidence.id), "lexer.txt", "lexer\n");
   await callAsTask(t, evidence.id, "complete_task", WORK_COMPLETION);
-  divergeOldCompletionRecords(t.db, evidence.id);
+  rewriteTreeContext(t.db, evidence.id);
   // 根拠の task には子(完了時レビュー)が立つ —— その行が返らないことを下で言う
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === evidence.id);
   expect(review.type).toBe("review");
@@ -1400,7 +1400,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect(completed.isError).toBeFalsy();
   const annotation = (await api(t.baseUrl, "GET", `/api/tasks/${childId}/events`)).json.find((e: any) => e.kind === "interview_scored");
   expect(annotation).toMatchObject({ payload: { verdict: "accepted" } });
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.find((e: any) => e.kind === "task_completed")).toMatchObject({ payload: { result: FINDINGS } });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.find((e: any) => e.kind === "task_completed")).toMatchObject({ payload: { completion_report: FINDINGS } });
 });
 
 it("採点した対象の段に行を足すと、その行の本番の pickup の shadow 行が Interview の種を運び、受験者の受理は実績に数えない —— list_routing_shadow に出る(ADR 0273 決定7)", async () => {
@@ -1541,7 +1541,7 @@ async function answerReaderQuestion(reader: string, answers: string[], comment?:
 
 /** 最後の受験者が読む盤面(ADR 0263 決定10 の sweep の状況、ADR 0267 決定7 で親の場面を外した形): 人間が書いた root の題・目的は
  *  「Interview」と目印を持ち、root は出題以外の目印つきの判断ログの行と question を持つ —— 受験者には親が無いので、どれも見えては
- *  ならない。兄弟の1つは目印つきの handoff で done、1つは「この対象は測らない」で cancel、最後の対象の
+ *  ならない。兄弟の1つは目印つきの完了報告と木の文脈で done、1つは「この対象は測らない」で cancel、最後の対象の
  *  受験者は failure を retry で再開し、escalate して答えを受けてから slot に居て、自分の history の長さで get_current_task が続き
  *  (ADR 0195)を持つ。`pulls` はその受験者が記憶の pull verb(browse・search・read)で root が書いた目印つきの Knowledge・
  *  人間が出題の event を出所に書いた目印つきの Exemplar(ADR 0264 決定3)を探した応答。`refusals` はその受験者が記憶を書く verb を

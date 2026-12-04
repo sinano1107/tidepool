@@ -2779,7 +2779,7 @@ it("判断の位置が置けない session では、session の skill の呼び�
 });
 
 it("完了の行への異議には session の呼び出しが全部、記憶の書き込みの行への異議にはその書き込みより前の呼び出しが届く(ADR 0325 決定3)", async () => {
-  const completion = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", handoff_present: true, result: "shipped", completion_report: "shipped", tree_context_present: false } }) });
+  const completion = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", completion_report: "shipped", tree_context_present: false } }) });
   const write = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_written", line: "wrote nothing", created: [], invalidated: [] } }) });
   for (const b of [completion, write]) {
     b.transcript([skillsInit(["deploy", "lint"]), ...skillCall(1, "deploy", "Run make deploy."), ...toolCall(2, "mcp__tidepool__record_knowledge", b.decision), ...skillCall(3, "lint", "Run make lint.")]);
@@ -2868,7 +2868,7 @@ it("Codex の session への異議でも skills は非 null で spawn 記録の2
   const b = await skillBoard({
     harness: "codex",
     skills: { workspace: ["deploy"], host: ["skill-creator"], permitted: ["deploy", "skill-creator"], paths: { deploy, "skill-creator": "/c/skills/.system/skill-creator/SKILL.md" } },
-    entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", handoff_present: true, result: "shipped", completion_report: "shipped", tree_context_present: false } }),
+    entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", completion_report: "shipped", tree_context_present: false } }),
   });
   b.transcript([
     JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: `/bin/bash -lc 'cat ${deploy}'`, aggregated_output: "Run make deploy.", exit_code: 0, status: "completed" } }),

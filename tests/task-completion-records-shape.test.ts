@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { presentTask } from "../src/tasks.js";
-import { api, bootTidepool, completedWork, divergeOldCompletionRecords, managementMcpClient, STORED_TREE_CONTEXT, type Tidepool } from "./harness.js";
+import { api, bootTidepool, completedWork, managementMcpClient, rewriteTreeContext, STORED_TREE_CONTEXT, type Tidepool } from "./harness.js";
 
 let t: Tidepool | undefined;
 afterEach(() => t?.stop());
@@ -10,7 +10,7 @@ afterEach(() => t?.stop());
 it("presentTask は3つの記録を運び、handoff_doc を運ばない", () => {
   const db = openDb(":memory:");
   const task = completedWork(db, new Date("2026-12-04T00:00:00Z"), "tako");
-  divergeOldCompletionRecords(db, task.id);
+  rewriteTreeContext(db, task.id);
   db.prepare("UPDATE tasks SET pr_body = 'declared body' WHERE id = ?").run(task.id);
 
   const shown = presentTask(db, task);

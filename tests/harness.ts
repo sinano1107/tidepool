@@ -981,14 +981,13 @@ export const initWithMcpServers = (mcpServers: unknown[]) => {
 
 /** #386 のフィクスチャをそのまま持つ盤面。events は id ごと写す(投影の結合は
  *  盤面が発行した event id の完全一致なので、採番が変わると意味が変わる)。
- *  workspace / assignee / 木の文脈は events には無いので tasks 行から解決される。フィクスチャの完了の旧い鍵
- *  (`result` / `handoff_present`、#4148 で消える)は新しい鍵から外してあり、handoff_doc も別の文にする(#4146)。 */
+ *  workspace / assignee / 木の文脈は events には無いので tasks 行から解決される。 */
 export function seedFixtureBoard(treeContext: TreeContextField[] | null = null): Db {
   const db = openDb(":memory:");
   const insertTask = db.prepare(
     `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
-       risk_flag, review_flag, sort_key, created_at, tree_context, handoff_doc)
-     VALUES (?, 'work', 'done', ?, ?, 'fixture', 'fixture', 'fixture', 0, 0, 1, '2026-08-20T05:50:48.374Z', ?, 'stale handoff doc')`,
+       risk_flag, review_flag, sort_key, created_at, tree_context)
+     VALUES (?, 'work', 'done', ?, ?, 'fixture', 'fixture', 'fixture', 0, 0, 1, '2026-08-20T05:50:48.374Z', ?)`,
   );
   insertTask.run(FIXTURE_TASK, "tako", "sandbox", treeContext && JSON.stringify(treeContext));
   insertTask.run(FIXTURE_OTHER_TASK, "tidepool", "sandbox", null);
@@ -2153,18 +2152,17 @@ export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", 
 /** STORED_TREE_CONTEXT の描画(期待値は描画器を通さない逐語)。 */
 export const STORED_TREE_CONTEXT_RENDERED = "## Checked by hand\n\nchecked against the completion criteria";
 
-/** setup: 完了した task の旧い記録(`handoff_doc`、`task_completed` の `result` / `handoff_present` —— #4148 で消える)を新しい記録から
- *  外し、木の文脈を `treeContext` で保存し直す。旧い記録を読む読み手だけが落ちる fixture にする(#4146)。events は append-only なので
- *  trigger を外して書き、戻す。 */
-export function divergeOldCompletionRecords(db: Db, taskId: string, treeContext: TreeContextField[] | null = STORED_TREE_CONTEXT): void {
-  db.prepare("UPDATE tasks SET tree_context = ?, handoff_doc = 'stale handoff doc' WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);
+/** setup: 完了した task の木の文脈を `treeContext`(既定は既定でない欄名)で保存し直し、`task_completed` の `tree_context_present` を
+ *  合わせる —— 読み手が宣言でなく保存した欄名を読むかを測る(ADR 0453 決定4)。events は append-only なので trigger を外して書き、戻す。 */
+export function rewriteTreeContext(db: Db, taskId: string, treeContext: TreeContextField[] | null = STORED_TREE_CONTEXT): void {
+  db.prepare("UPDATE tasks SET tree_context = ? WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);
   const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'events_no_update'").get() as { sql: string };
   db.exec("DROP TRIGGER events_no_update");
   try {
     db.prepare(
-      `UPDATE events SET payload = json_set(payload, '$.result', 'stale result', '$.handoff_present', json(?), '$.tree_context_present', json(?))
+      `UPDATE events SET payload = json_set(payload, '$.tree_context_present', json(?))
         WHERE task_id = ? AND kind = 'task_completed'`,
-    ).run(String(treeContext === null), String(treeContext !== null), taskId);
+    ).run(String(treeContext !== null), taskId);
   } finally {
     db.exec(sql);
   }

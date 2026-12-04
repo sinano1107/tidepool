@@ -19,7 +19,6 @@ import {
   auditorRcaOn,
   bootTidepool,
   decomposeTaskViaWorker,
-  divergeOldCompletionRecords,
   examineeRootId,
   FIXTURE_SPAWNED_EVENT_ID,
   FIXTURE_TASK,
@@ -35,6 +34,7 @@ import {
   queueWork,
   rcaFindings,
   registerWork,
+  rewriteTreeContext,
   seedFixtureBoard,
   settleReview,
   type Tidepool,
@@ -685,7 +685,7 @@ it("完了報告が null の完了エントリへの異議には no outcome reco
   t = await bootTidepool();
   const task = await registerWork(t, "完了報告なし", undefined, "human");
   await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {});
-  divergeOldCompletionRecords(t.db, task.id, null);
+  rewriteTreeContext(t.db, task.id, null);
   const completed = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
     (entry: any) => entry.kind === "task_completed" && entry.task_id === task.id,
   );

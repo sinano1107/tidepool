@@ -20,7 +20,7 @@ it.each([false, true])("cancelled の work は review_flag=%s でも完了でき
   expect({ task: getTask(db, task.id), events: listEvents(db, task.id), children: listChildren(db, task.id) }).toEqual(before);
 });
 
-it.each(["current", "stale"] as const)("done の work の再完了は %s snapshot でも拒まれ、完了 event・統合レビュー・最初の handoff を保つ(ADR 0304 決定2)", (snapshot) => {
+it.each(["current", "stale"] as const)("done の work の再完了は %s snapshot でも拒まれ、完了 event・統合レビュー・最初の完了報告を保つ(ADR 0304 決定2)", (snapshot) => {
   db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "completed work", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   const done = completeTask(db, task, WORK_COMPLETION, "deckhand", NOW, "worker");

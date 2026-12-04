@@ -97,7 +97,7 @@ function haltAllocationReviews(count: number) {
     const reviewed = queueWork(t, `reviewed ${i}`);
     appendEvent(t.db, { taskId: reviewed.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
     const review = registerTask(t.db, { type: "review", title: `review ${i}`, purpose: "p", completion_criteria: "c", parent_id: reviewed.id, integration_review: true }, at, "board", "board");
-    const completed = appendEvent(t.db, { taskId: review.id, actorId: "deckhand", origin: "board", at, payload: { kind: "task_completed", handoff_present: false, result: null, completion_report: null, tree_context_present: false } });
+    const completed = appendEvent(t.db, { taskId: review.id, actorId: "deckhand", origin: "board", at, payload: { kind: "task_completed", completion_report: null, tree_context_present: false } });
     for (let n = 0; n < 3; n++)
       appendEvent(t.db, {
         taskId: reviewed.id,

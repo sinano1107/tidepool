@@ -16,7 +16,7 @@ import { tierIdOf, tierNameOf, tierNames } from "../src/tier.js";
 import { commitTriage, entryObjections, listLog, raiseObjection, startTriage } from "../src/triage.js";
 
 import { whyAssigneeCannotTake, whyReviewDesignationIsInert, whyReviewFlagIsInert } from "../src/webui-rules.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, divergeOldCompletionRecords, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, POSED_HEAD, poseAccepted, rewriteTreeContext, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // Interview(GLOSSARY.md「Interview」/ ADR 0199)の domain 層の振る舞い。盤面境界の写像は interview-boundary.test.ts。
 
@@ -772,7 +772,7 @@ it("採点完了は done の子全部をちょうど1回ずつ採点すると、
   expect(completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker").status).toBe("done");
   const scoreOf = (task: Task) => listEvents(db, task.id).flatMap(({ payload }) => (payload.kind === "interview_scored" ? [payload.verdict] : []));
   expect([scoreOf(accepted), scoreOf(rejected)]).toEqual([["accepted"], ["rejected"]]);
-  expect(listEvents(db, root.id).find((event) => event.kind === "task_completed")!.payload).toMatchObject({ result: FINDINGS, completion_report: FINDINGS, tree_context_present: false });
+  expect(listEvents(db, root.id).find((event) => event.kind === "task_completed")!.payload).toMatchObject({ completion_report: FINDINGS, tree_context_present: false });
 });
 
 it("採点完了は欠け・重複・done でない子・他の root の子・完了報告無しを DomainError で拒み、採点も完了も入れない(ADR 0253 決定4)", () => {
@@ -839,7 +839,7 @@ it("受験者の下の question は導出で reef を参照する1件として�
 it("Interview の root の history で、受験者は id と完了報告と保存した欄名で描いた木の文脈を持ち、走った agent も model も持たない(伏せた完了報告と木の文脈は agent / model を伏せ、id は伏せない —— ADR 0322 決定1 / ADR 0453 決定4)", () => {
   const { db, root } = registerInterview();
   const [child] = ranChildren(db, root) as [Task];
-  divergeOldCompletionRecords(db, child.id);
+  rewriteTreeContext(db, child.id);
   const [entry] = taskHistoryRows(db, root.id).map((row) => row.entry).filter((entry) => "children" in entry);
   expect(entry).toEqual({ id: expect.any(Number), decision: expect.stringContaining(POSE.rubric), children: [expect.objectContaining({ id: child.id, title: POSE.title, completion_report: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED })] });
   expect(Object.keys((entry as { children: object[] }).children[0]!).sort()).toEqual(["completion_criteria", "completion_report", "id", "purpose", "status", "title", "tree_context"]);

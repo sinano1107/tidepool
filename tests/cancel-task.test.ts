@@ -59,7 +59,7 @@ it("直接 cancel は対象と未決着の子孫を一括で cancelled にし、
   const todoChild = await addChild(t, parent.id, "still open", "human");
   const grandchild = await addChild(t, todoChild.id, "grandchild", "human");
 
-  // settle one branch (a human-assignee task completes with no handoff required)
+  // settle one branch (a human-assignee task completes with no completion records required)
   await api(t.baseUrl, "POST", `/api/tasks/${doneChild.id}/complete`, WORK_COMPLETION);
 
   const res = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/cancel`, {});

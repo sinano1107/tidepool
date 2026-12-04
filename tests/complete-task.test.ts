@@ -57,9 +57,7 @@ it("complete_task stores a work task's completion report and ordered tree contex
     const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${first.id}/events`);
     expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
       completion_report: "Moisture reading live on dashboard, matches criteria.",
-      result: "Moisture reading live on dashboard, matches criteria.",
       tree_context_present: true,
-      handoff_present: true,
     });
   } finally {
     await client.close();
@@ -132,6 +130,21 @@ it.each([{},{ verification: " \n " }])("a work completion is refused when verifi
 
   expect(() => completeTask(db, task, { completion_report: "Implemented", tree_context }, "deckhand", at, "worker")).toThrow("completion requires: verification");
   expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("task_completed");
+});
+
+// ADR 0453 決定1 / #4148: 完了の event は完了報告と木の文脈の有無だけを運ぶ
+it("task_completed の payload は kind・完了報告・木の文脈の有無だけ", () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-02T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
+
+  completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker");
+
+  expect(listEvents(db, task.id).find((e) => e.kind === "task_completed")?.payload).toEqual({
+    kind: "task_completed",
+    completion_report: WORK_COMPLETION.completion_report,
+    tree_context_present: true,
+  });
 });
 
 it("完了時レビューは完了させた agent ではなく盤面の名義・経路で登録される(ADR 0194 決定3)", () => {

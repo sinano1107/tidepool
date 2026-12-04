@@ -199,7 +199,9 @@ it("required work completion records are trimmed before they are stored", () => 
     const task = registerTask(db, { type: "work", title: "task", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
     const records = { completion_report: " outcome\n", tree_context: { verification: " manual check ", known_issues: " known issues " } };
     completeTask(db, task, records, "worker", new Date(0), "worker");
-    expect(getTask(db, task.id)?.handoff_doc).toContain("## Outcome vs completion criteria\n\noutcome\n\n");
-    expect(getTask(db, task.id)?.handoff_doc).toMatch(/known issues$/);
+    expect(getTask(db, task.id)).toMatchObject({
+      completion_report: "outcome",
+      tree_context: [expect.objectContaining({ name: "verification", text: "manual check" }), expect.objectContaining({ name: "known_issues", text: "known issues" })],
+    });
   } finally { db.close(); }
 });

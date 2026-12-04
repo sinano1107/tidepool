@@ -948,7 +948,7 @@ function taskHasContentToLand(workspace: WorkspaceConfig, taskId: string, base =
 
 /** A PR promotion failure never rolls back completion or the tree rule (issue
  *  #19). It instead leaves a Tidepool-owned question whose retry points back
- *  to the completed task, where its branch and handoff still live. */
+ *  to the completed task, where its branch and completion records still live. */
 export function registerPrPromotionFailureQuestion(
   db: Db,
   task: Task,
