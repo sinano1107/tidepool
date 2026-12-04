@@ -28,7 +28,7 @@ Stay in this thread for all three:
 
 1. Read the issue, its resolving comments, and every ADR it references. `GLOSSARY.md` supplies the vocabulary for test names and interfaces.
 2. Create the branch: `issue-<n>-<slug>` — never commit wherever `HEAD` happens to be.
-3. Decide the seams the work will be tested at. Pick from the three seams ADR 0107 names, and state each behaviour at the lowest seam it shows at. The choice is yours: do not ask the user to confirm it. The seams travel in the dispatch prompt — `/tdd` writes tests only at the seams it is handed — and go in the pull request. Handing a criterion to an existing test instead is a claim, and ADR 0107 決定3 makes it the attractive one — break the implementation and watch the test you named go red before you name it. One that stays green was never the evidence.
+3. Decide the seams the work will be tested at. Pick from the three seams ADR 0107 names, and state each behaviour at the lowest seam it shows at. The choice is yours: do not ask the user to confirm it. The seams travel in the dispatch prompt — `/tdd` writes tests only at the seams it is handed — and go in the pull request.
 
 ## The implementation sub-agent
 
