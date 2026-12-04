@@ -4,14 +4,15 @@
  *
  *  サブスクリプションの認証が要るので CI では回さない(手順は docs/claude-cli-version-bump.md)。Codex は実際の CODEX_HOME の
  *  ログインで回し(`auth.json` を写すと単回使用の refresh token を分け合い、先に refresh した側以外のログインが切れる —— #2848)、
- *  `config.toml` と AGENTS.md は読まない。rollout は記録の置き場へ移し、CODEX_HOME に残さない。
+ *  `config.toml`・rules・AGENTS.md・memories は閉じる(CODEX_HOME の skills は閉じない)。この canary の rollout は記録の置き場へ
+ *  移して CODEX_HOME から消す —— state と log の DB には Codex 自身が行を足す。
  *
  *  使い方: npx tsx scripts/reader-cap-canary.ts
  *  (`serve <目印のファイル>` は子として立つ MCP の口で、人間は打たない) */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, copyFileSync, globSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { boardCallEnv, pinnedModelFlags } from "../src/claude-worker.js";
@@ -86,7 +87,7 @@ if (process.argv[2] === "serve") {
   writeFileSync(join(scratch, "claude.stream.jsonl"), claude.stdout);
 
   // Codex: 上限はモデルの metadata で決まる(ADR 0195 決定7)ので、盤面の種の openai 行のモデルを1行ずつ測る。
-  // worker と同じく --ignore-user-config と project_doc_max_bytes=0 で、ログインだけを CODEX_HOME から使う
+  // worker と同じ閉じ方(--ignore-user-config / --ignore-rules / project_doc_max_bytes=0 / memories)で、ログインだけを CODEX_HOME から使う
   const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
   const codexRows = SEED_EXECUTION_SETTINGS.filter((row) => row.provider === "openai").map(({ model }) => {
     const markersFile = join(scratch, `codex-${model}-markers.jsonl`);
@@ -102,7 +103,9 @@ if (process.argv[2] === "serve") {
         "read-only",
         "--skip-git-repo-check",
         "--ignore-user-config",
+        "--ignore-rules",
         "-c", "project_doc_max_bytes=0",
+        "-c", "features.memories=false",
         "-c",
         `mcp_servers.${CANARY_SERVER}.command=${JSON.stringify(server.command)}`,
         "-c",
@@ -114,7 +117,10 @@ if (process.argv[2] === "serve") {
       { ...process.env, CODEX_HOME: codexHome },
       promptInput(workerPromptRecord("codex", [], CODEX_PROMPT)).user,
     );
-    const created = globSync(join(codexHome, "sessions/**/rollout-*.jsonl")).find((path) => !before.has(path));
+    // 同じ CODEX_HOME の他の session の rollout を消さないよう、cwd(先頭の session_meta)がこの canary の scratch のものだけを拾う
+    const created = globSync(join(codexHome, "sessions/**/rollout-*.jsonl")).find(
+      (path) => !before.has(path) && readFileSync(path, "utf8").split("\n", 1)[0]!.includes(basename(scratch)),
+    );
     let rollout: string | undefined;
     if (created !== undefined) {
       rollout = join(scratch, `codex-${model}-rollout.jsonl`);
