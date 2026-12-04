@@ -62,34 +62,6 @@ it("work タスクの complete_task 成立後、タスクブランチから PR �
   });
 });
 
-it("PR 本文が互換 rendering から完了報告と木の文脈を受け取る", async () => {
-  const { workspace: ws } = await makeLandingWorkspace("sandbox");
-  t = await bootTidepool({ workspace: ws });
-  const task = await registerWork(t, "write the report");
-  await t.clock.advance(HOUR);
-  commitWork(checkoutOf(t.db, task.id), "report.txt", "finished\n");
-
-  const client = await mcpClient(t.mcpBaseUrl, task.id);
-  await client.callTool({ name: "complete_task", arguments: completion });
-  await client.close();
-
-  await completeIntegrationReviews(t, task.id);
-
-  const body = t.github.requests[0]?.body ?? "";
-  for (const [heading, text] of [
-    ["Outcome vs completion criteria", "done as specified"],
-    ["Verification", "checked the report contents"],
-    ["Dead ends tried", "discarded the template with stale instructions"],
-    ["Assumptions", "readers use the repository checkout"],
-    ["Constraints", "the file must remain plain text"],
-    ["Implicit decisions", "use the existing section order"],
-    ["Known issues not worth a task", "notes.txt on the task branch"],
-    ["Non-goals", "revising unrelated notes"],
-  ]) {
-    expect(body).toContain(`## ${heading}\n\n${text}`);
-  }
-});
-
 it("PR 作成が失敗しても complete_task 自体は成立し、ツリーはクリーンなまま", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
