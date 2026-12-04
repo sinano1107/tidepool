@@ -1,5 +1,7 @@
 # 盤面の worker は `/implement` を使わない —— 実装は専門の agent が装備した skill で書き、レビューの観点は reviewer の定義が持つ
 
+**Status 追記: 決定3 の「`agents/fugu.md` で差し替える」は、`review_by` で名指す専用の reviewer `same` に置き換わる —— Auditor のポインタは全 review 種に共通で、差し替えると実装レビューの本文が RCA・meta-review・出題の監査にも載る。派生の「#4039 の seam の変更は残す」も置き換わり、`tdd` は upstream のまま使う([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md)、2026-12-04、issue #4034)。**
+
 **Status 追記: 派生の「`/implement` がレビュー以外に持つ仕事」のうち、run で見つけたことの起票は #4034 でなく #4045 が持つ —— worker は盤面の GitHub の verb で起票する([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md)、2026-11-29)。**
 
 **Status 追記: 決定2 の第1案(装備)は、agent 定義の2つの列に置き換わる —— 解錠の列(`disable-model-invocation` の skill を、盤面所有の置き場から呼べる写しとして届ける)と注入の列(本文を spawn 時に盤面が prompt に入れる)。定義本文は skill を `{{skill:<名前>}}` で書き、盤面が Provider ごとの名前に展開する([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定7、2026-11-29、issue #4046)。**
