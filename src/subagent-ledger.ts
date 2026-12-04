@@ -26,6 +26,23 @@ function readLedger(path: string): string {
   }
 }
 
+const unreadableLine = (line: number): SubagentCount => ({ closed: `an unreadable line ${line} in the ledger` });
+
+/** 台帳の行(hook の入力を1行1つ)を JSON の object として読む。読めない行(JSON でない・object でない)は undefined —— 読み手は
+ *  飛ばさず、その行番号で閉じる(`unreadableLine`)。 */
+function ledgerEvents(ledger: string): Array<Record<string, unknown> | undefined> {
+  const lines = ledger.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  return lines.map((text) => {
+    try {
+      const event: unknown = JSON.parse(text);
+      return typeof event === "object" && event !== null ? (event as Record<string, unknown>) : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+}
+
 /** 式に入る子の操作の Post(v2 の道具名、#4119 の実測)。`wait_agent` は知っているが数に効かない。`list_agents` は測っていないが、
  *  rust-v0.163.0 の `core/src/tools/handlers/multi_agents_v2/list_agents.rs` で子の名前と状態を並べるだけなので数に効かない。
  *  `send_message` と v1 の名前(`spawn_agent`・`multi_agent_v1…`)は測っていないので知らない —— 閉じる。 */
@@ -42,24 +59,17 @@ const CODEX_CHILD_OPERATIONS = new Map<unknown, "start" | "neutral" | "interrupt
  *  入れ替わりは Post が Pre の 40ms 前に並ぶものだけで(Pre は数えない)、spawn の Post は `SubagentStart` の 0.8 秒以上前に出るので
  *  (#4119)、0 未満の途中は数え違いである。知らない子の操作・読めない行も飛ばさず閉じる。 */
 function runningCodexSubagents(ledger: string): SubagentCount {
-  const lines = ledger.split("\n");
-  if (lines.at(-1) === "") lines.pop();
   let running = 0;
   const belowZero = () => ({ closed: `a subagent count below zero (${running})` });
-  for (const [index, text] of lines.entries()) {
-    const unreadable = { closed: `an unreadable line ${index + 1} in the ledger` };
-    let event: { hook_event_name?: unknown; tool_name?: unknown; tool_response?: unknown };
-    try {
-      event = JSON.parse(text);
-    } catch {
-      return unreadable;
-    }
-    if (event?.hook_event_name === "SubagentStart") continue;
-    if (event?.hook_event_name === "SubagentStop") {
+  for (const [index, event] of ledgerEvents(ledger).entries()) {
+    const unreadable = unreadableLine(index + 1);
+    if (event === undefined) return unreadable;
+    if (event.hook_event_name === "SubagentStart") continue;
+    if (event.hook_event_name === "SubagentStop") {
       if (--running < 0) return belowZero();
       continue;
     }
-    if (event?.hook_event_name !== "PreToolUse" && event?.hook_event_name !== "PostToolUse") return unreadable;
+    if (event.hook_event_name !== "PreToolUse" && event.hook_event_name !== "PostToolUse") return unreadable;
     const operation = CODEX_CHILD_OPERATIONS.get(event.tool_name);
     if (operation === undefined) return { closed: `an unknown subagent operation ${String(event.tool_name).slice(0, 100)}` };
     if (event.hook_event_name === "PreToolUse" || operation === "neutral") continue;
@@ -82,3 +92,33 @@ function runningCodexSubagents(ledger: string): SubagentCount {
 /** 盤面の Codex home の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Codex の行)。 */
 export const codexSubagents = (codexHome: string) => (taskId: string, sessionId: number): SubagentCount =>
   runningCodexSubagents(readLedger(codexLedgerPath(codexHome, taskId, sessionId)));
+
+/** Claude の session の台帳。盤面の worker-logs の下で、worker の sandbox からは書けない(ADR 0452 決定5 —— allowWrite は workspace と
+ *  task temp だけ)。stream と同じく残し、同じ dir の transcript(`<task>.<event id>.stream.jsonl`)と名前を分ける。 */
+export function claudeLedgerPath(logDir: string, taskId: string, sessionId: number): string {
+  return join(logDir, `${taskId}.${sessionId}.subagents.jsonl`);
+}
+
+/** Claude の走っている子 = 最後の event が `SubagentStart` の `agent_id` の数(ADR 0452 決定3)。`SendMessage` の再開は同じ `agent_id` の
+ *  Start → Stop をもう1組出す(#4119 の実測)。台帳に書くのは盤面が宣言した2つの hook だけなので、ほかの event・`agent_id` の無い
+ *  event・読めない行は版で出方が変わったものとして閉じる。Start の無い Stop も閉じる: Start の書き損じなので、再開の Start も同じく
+ *  落ちうる —— 0 と数えて開けない(fail-closed)。 */
+function runningClaudeSubagents(ledger: string): SubagentCount {
+  const last = new Map<string, unknown>();
+  for (const [index, event] of ledgerEvents(ledger).entries()) {
+    if (event === undefined) return unreadableLine(index + 1);
+    if (event.hook_event_name !== "SubagentStart" && event.hook_event_name !== "SubagentStop") {
+      return { closed: `an unknown hook event ${String(event.hook_event_name).slice(0, 100)} in the ledger` };
+    }
+    if (typeof event.agent_id !== "string" || event.agent_id === "") return { closed: `a subagent event without an agent_id on line ${index + 1} of the ledger` };
+    if (event.hook_event_name === "SubagentStop" && last.get(event.agent_id) !== "SubagentStart") {
+      return { closed: `a SubagentStop without its SubagentStart on line ${index + 1} of the ledger` };
+    }
+    last.set(event.agent_id, event.hook_event_name);
+  }
+  return { running: [...last.values()].filter((event) => event === "SubagentStart").length };
+}
+
+/** 盤面の worker-logs の下の台帳から、session の走っている子を数える口(`McpDeps.subagentLedgers` の Claude の行)。 */
+export const claudeSubagents = (logDir: string) => (taskId: string, sessionId: number): SubagentCount =>
+  runningClaudeSubagents(readLedger(claudeLedgerPath(logDir, taskId, sessionId)));

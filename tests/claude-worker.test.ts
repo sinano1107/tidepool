@@ -44,6 +44,7 @@ import {
 } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
+import { claudeLedgerPath } from "../src/subagent-ledger.js";
 import { getTask, HUMAN_ROSTER_AGENT, interviewRoomPath, listBoard, nextSlotTask, pickupTask, poseProbe, registerTask, resolveTaskAgent, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
 import { acceptTeardownQuarantine, sessionInTeardown } from "../src/teardown.js";
 import { getProviderUsage, reportProviderUsage } from "../src/throttle.js";
@@ -1868,6 +1869,18 @@ describe("ClaudeCodeWorker", () => {
     expect(sandbox.failIfUnavailable).toBe(true);
     expect(sandbox.filesystem.denyRead).toEqual(["/"]);
     expect(sandbox.filesystem.allowRead).toContain(FIXTURE_WORKSPACE);
+  });
+
+  it("spawn した settings の台帳の hook は盤面の読み口が数える session の台帳を名指し、台帳は同じ settings の書き込み先の外にある(ADR 0452 決定3・5)", async () => {
+    const { start, calls, logDir, db } = await makeWorker();
+    start("task-sbx-ledger");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const settings = JSON.parse(readFileSync(calls[0]!.args[calls[0]!.args.indexOf("--settings") + 1]!, "utf8"));
+    const ledger = claudeLedgerPath(logDir, "task-sbx-ledger", sessionId(db, "task-sbx-ledger"));
+
+    for (const event of ["SubagentStart", "SubagentStop"]) expect(settings.hooks[event][0].hooks[0].command).toContain(`'${ledger}'`);
+    const allowWrite: string[] = settings.sandbox.filesystem.allowWrite;
+    expect(allowWrite.filter((writable) => ledger === writable || ledger.startsWith(`${writable}/`))).toEqual([]);
   });
 
   it.each([

@@ -83,7 +83,7 @@ it("Interview の root は追従後の休止位置とその履歴だけを複製
   expect(existsSync(join(read, ".git", "objects", "info", "alternates"))).toBe(false);
   git(read, "fsck", "--no-progress", "--no-dangling");
 
-  const sandbox = buildSandboxSettings({ taskType: "interview", workspacePath: place.path, readPaths: reads, taskTemp: "/tmp/t", configDir: "/tmp/c", lib64: false });
+  const sandbox = buildSandboxSettings({ taskType: "interview", workspacePath: place.path, readPaths: reads, taskTemp: "/tmp/t", configDir: "/tmp/c", subagentLedger: "/dev/null", lib64: false });
   expect(sandbox.sandbox.filesystem.allowRead).toContain(read);
   expect(sandbox.sandbox.filesystem.allowRead).not.toContain(named);
   expect(sandbox.sandbox.filesystem.allowRead).not.toContain(objectsOf(workspace));
@@ -801,7 +801,7 @@ it.each(["work", "review", "memory_repair"] as const)("%s の task の checkout 
   const reads = runPlaceReadPaths(place);
   expect(reads).toEqual([]);
 
-  const sandbox = buildSandboxSettings({ taskType: type, workspacePath: place.path, readPaths: reads, taskTemp: "/tmp/t", configDir: "/tmp/c", lib64: false });
+  const sandbox = buildSandboxSettings({ taskType: type, workspacePath: place.path, readPaths: reads, taskTemp: "/tmp/t", configDir: "/tmp/c", subagentLedger: "/dev/null", lib64: false });
   expect(sandbox.sandbox.filesystem.allowRead).toContain(place.path);
   expect(sandbox.sandbox.filesystem.allowRead).not.toContain(objects);
   expect(sandbox.sandbox.filesystem.allowWrite).toEqual(type === "work" ? [place.path, "/tmp/t"] : ["/tmp/t"]);
