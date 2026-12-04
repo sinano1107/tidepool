@@ -5,6 +5,7 @@ import type { Issue } from "../src/github.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import {
   completeTask,
+  escalateTask,
   expandIssue,
   getTask,
   listChildren,
@@ -18,7 +19,7 @@ import {
   type Task,
 } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
 
 /** issue の版の承認 question を待つ task の集合と、question の面(ADR 0451 決定6・#4087)を domain 層で述べる。 */
 const NOW = new Date("2026-12-03T00:00:00.000Z");
@@ -30,6 +31,8 @@ afterEach(() => db?.close());
 const editedByStranger: Issue = {
   title: "知らない人の題", body: "知らない人の本文", author: "stranger", editor: "stranger", lastEditedAt: "2026-12-02T00:00:00Z", comments: [], roles: { stranger: "read" },
 };
+const issueRef = { issueRepo: "acme/tidepool", number: 49 };
+const legacyVersion = { title: null, body: { by: "stranger", at: editedByStranger.lastEditedAt } };
 
 function ownerWithQuestion(status: Task["status"] = "todo"): Task {
   db = openDb(":memory:");
@@ -94,6 +97,38 @@ it("issue の版の承認 question の題と本文は、信頼できない書き
   expect(question.title).toBe("issue version awaits approval: #49");
   expect(`${question.title} ${question.purpose} ${JSON.stringify(question.question_items)}`).not.toMatch(/知らない人/);
   expect(question.purpose).toContain("title (written by stranger) and body (edited by stranger)");
+});
+
+it("保存済みの hash の無い版の question に進めると答えても、本文は承認待ちになる", () => {
+  const owner = ownerWithQuestion();
+  const question = escalateTask(db, owner, {
+    context: "approve this version",
+    questions: [{ title: "version approval", options: ["proceed with this version", "cancel"], recommendation: "cancel" }],
+    question_kind: { kind: "issue_version_approval", version: legacyVersion },
+  }, BOARD_ACTOR_ID, NOW, "board");
+
+  const answered = answerQuestionViaWebui(db, getTask(db, question.id)!, ["proceed with this version"], NOW);
+
+  expect(answered.status).toBe("done");
+  expect(expandIssue(db, editedByStranger, issueRef, owner.id).texts[1]).toMatchObject({ part: "body", awaiting_approval: true });
+});
+
+it("保存済みの hash の無い版を持つ risk question を承認すると、登録した子の issue 本文は承認待ちになる", () => {
+  db = openDb(":memory:");
+  const root = registerTask(db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, NOW, ...HUMAN_WEBUI);
+  recordTaskBranchCreated(db, root.id, undefined, "tidepool");
+  const question = registerTask(db, {
+    type: "work", parent_id: root.id, decompose_reason: "split off the issue", risk_flag: true,
+    workspace: "tidepool", github_issue_number: issueRef.number, issue_repo: issueRef.issueRepo,
+    issue_approval: { version: legacyVersion, title: editedByStranger.title },
+  }, NOW, ...HUMAN_WEBUI);
+
+  expect(question.type).toBe("question");
+  answerQuestionViaWebui(db, getTask(db, question.id)!, ["approve"], NOW);
+
+  const child = listChildren(db, root.id).find(({ type }) => type === "work")!;
+  expect(child.github_issue_number).toBe(issueRef.number);
+  expect(expandIssue(db, editedByStranger, issueRef, child.id).texts[1]).toMatchObject({ part: "body", awaiting_approval: true });
 });
 
 // ADR 0271 決定4: cancel の面は、その cancel が捨てる done の work を見せる

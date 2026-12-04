@@ -22,8 +22,8 @@ export interface IssueTrustFacts {
   approvedVersion: IssueVersion | null;
 }
 
-/** ADR 0451 決定6: the title and body versions a human approved, identified by the edit record and text hash. The edit record
- *  distinguishes a later restoration of identical text (the hole ADR 0454 closed for instruction files). */
+/** ADR 0451 決定6: approval binds to the title and body versions read. #4200 adds text hashes to distinguish edits in the same second.
+ *  The edit record distinguishes a later restoration of identical text, as with instruction files in ADR 0454 決定1. */
 export interface IssueVersion {
   /** The title's latest rename; null when it was never renamed. */
   title: { by: string | null; at: string; hash?: string } | null;

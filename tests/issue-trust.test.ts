@@ -235,7 +235,7 @@ it("改題されていないタイトルの書き手は issue の author であ�
   expect(expansion.texts[0]).toMatchObject({ part: "title", trusted: true });
 });
 
-// ADR 0451 決定6 / ADR 0454: 承認した版の印は、文字の hash と編集の記録を持つ。
+// ADR 0451 決定6 の版への承認を、同じ秒の別の文にも通さないために hash を使う(#4200)。
 const EDITED = "2026-12-02T00:00:00Z";
 const awaiting = (expansion: ReturnType<typeof classifyIssueTrust>) =>
   Object.fromEntries(expansion.texts.filter(({ part }) => part !== "comment").map(({ part, awaiting_approval }) => [part, awaiting_approval]));
@@ -306,7 +306,7 @@ it("改題されていないタイトルの印は改題ありの印と別の値�
   expect(awaiting(classifyIssueTrust(renamed, facts({ approvedVersion: issueVersionOf(v1) })))).toEqual({ title: true, body: false });
 });
 
-// ADR 0454 と同じ穴を作らない: 承認した V1 の文字へ信頼できない書き手が書き戻しても、書き戻しは新しい編集である
+// ADR 0454 決定1 と同じく、編集の記録があるので承認済みの文への書き戻しは新しい版になる。
 it("承認した V1 → 信頼できる人間が V2 へ編集 → 信頼できない書き手が V1 の文字へ書き戻すと、タイトルも本文も承認待ちになる", () => {
   const firstEdit = "2026-12-01T00:00:00Z";
   const v1 = issue([], { stranger: "read" }, { titleRenamed: { by: "stranger", at: firstEdit }, editor: "stranger", lastEditedAt: firstEdit });

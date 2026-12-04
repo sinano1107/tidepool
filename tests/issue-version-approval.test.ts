@@ -160,39 +160,22 @@ it("spawn が版の承認 question を立てたら、issue の詳細はキャッ
   expect(await issueBodyOf(task.id)).toBe("承認 question の本文");
 });
 
-it("issue の登録後、同じ issue を別の checkout から見る task の詳細に旧い読みが戻らない", async () => {
+it("管理 MCP の issue 登録は、同じ issue を別の checkout から見る task の詳細も新しくする", async () => {
   ({ workspace, issue_repo: issueRepo } = await makeIssueWorkspace("tidepool"));
   const other = { ...(await makeIssueWorkspace("observer")).workspace, repo: workspace.repo };
   t = await bootTidepool({ workspace, resolveWorkspace: (name) => name === other.name ? other : workspace });
   const previous = registerTask(t.db, { type: "work", workspace: other.name, assignee: "human", github_issue_number: 49, issue_repo: issueRepo }, t.clock.now(), ...HUMAN_WEBUI);
   t.github.scriptIssue(49, strangersIssue);
-  const read = t.github.getIssue.bind(t.github);
-  let signalRead!: () => void;
-  let resumeRead!: () => void;
-  const readOldVersion = new Promise<void>((resolve) => { signalRead = resolve; });
-  const returnOldVersion = new Promise<void>((resolve) => { resumeRead = resolve; });
-  vi.spyOn(t.github, "getIssue").mockImplementationOnce(async (ref) => {
-    const issue = await read(ref);
-    signalRead();
-    await returnOldVersion;
-    return issue;
-  });
-  const pending = issueBodyOf(previous.id);
+  expect(await issueBodyOf(previous.id)).toBe(V1.body);
+  t.github.scriptIssue(49, strangerEdit("登録の門が読んだ本文", "2026-12-02T00:00:00Z"));
+  const client = await managementMcpClient(t.baseUrl);
   try {
-    await readOldVersion;
-    t.github.scriptIssue(49, strangerEdit("登録の門が読んだ本文", "2026-12-02T00:00:00Z"));
-    const client = await managementMcpClient(t.baseUrl);
-    try {
-      const result = await client.callTool({ name: "register_task", arguments: { type: "work", github_issue_number: 49, workspace: "tidepool" } });
-      expect(result.isError ?? false).toBe(false);
-    } finally {
-      await client.close();
-    }
+    const result = await client.callTool({ name: "register_task", arguments: { type: "work", github_issue_number: 49, workspace: "tidepool" } });
+    expect(result.isError ?? false).toBe(false);
   } finally {
-    resumeRead();
+    await client.close();
   }
 
-  expect(await pending).toBe("登録の門が読んだ本文");
   expect(await issueBodyOf(previous.id)).toBe("登録の門が読んだ本文");
 });
 
@@ -246,7 +229,7 @@ it("「この版で進める」は question が見せた版だけを承認する
   await t.clock.advance(HOUR);
   const [shownV2] = await openVersionQuestions();
 
-  // question が開いている間の同じ秒の編集 —— 進める答えは見せた V2 にだけ掛かる。
+  // ADR 0451 決定6: 進める答えは V2 への承認。#4200: 同じ秒でも文が変われば別の版になる。
   t.github.scriptIssue(49, strangerEdit("V3", "2026-12-02T00:00:00Z"));
   await answer(shownV2.id, "proceed with this version");
   await t.clock.advance(HOUR);
@@ -317,6 +300,24 @@ it.each([false, true])("issue つきの子の登録(risk_flag %s)は詳細を新
   const child = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "work" && task.parent_id === root.id);
   expect(t.worker.started.map((started) => started.id)).toEqual([child.id]);
   expect(await openVersionQuestions()).toEqual([]);
+});
+
+it("risk の承認 question が開いている間に同じ秒で本文が変われば、承認で登録した子はその版の承認を待つ", async () => {
+  await boot();
+  const editedAt = "2026-12-02T00:00:00Z";
+  t.github.scriptIssue(49, strangerEdit("承認要求時の本文", editedAt));
+  const root = registerTask(t.db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "tidepool" }, t.clock.now(), ...HUMAN_WEBUI);
+  seedTaskBranch(t.db, workspace, root.id);
+  const request = await api(t.baseUrl, "POST", "/api/tasks", { type: "work", parent_id: root.id, decompose_reason: "split off the issue", github_issue_number: 49, workspace: "tidepool", risk_flag: true });
+  expect(request.json.type).toBe("question");
+
+  t.github.scriptIssue(49, strangerEdit("承認前に変わった本文", editedAt));
+  expect((await answer(request.json.id, "approve")).status).toBe(200);
+  await t.clock.advance(HOUR);
+
+  const child = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "work" && task.parent_id === root.id);
+  expect(t.worker.started).toEqual([]);
+  expect((await openVersionQuestions()).map((q: any) => q.parent_id)).toEqual([child.id]);
 });
 
 // ADR 0451 決定8: 止めた版は「承認待ち」—— 省いたコメントの「届いていない」とは別の印

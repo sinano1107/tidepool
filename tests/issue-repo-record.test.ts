@@ -5,7 +5,7 @@ import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import { IssueContentCache } from "../src/issue-view.js";
 import { getTask, listBoard, registerTask, taskIssueRef } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
-import { FakeGitHubClient } from "./fakes.js";
+import { awaitWindow, FakeGitHubClient } from "./fakes.js";
 import { answerQuestionViaWebui, HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
 
 const NOW = new Date("2026-11-29T00:00:00.000Z");
@@ -56,6 +56,35 @@ it("GitHub client が読みの中で記録との食い違いを拒めば、前�
   const later = () => new Date(NOW.getTime() + 60_000);
 
   expect(await cache.present(row, github, () => OLD, later)).toMatchObject({ issue_live_state: "unreadable", issue_reference: "acme/old#49" });
+});
+
+it("版を記録する前に始まった詳細の読みは、新しい表示を旧い版で上書きしない", async () => {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 49, issue_repo: "acme/old" }, NOW, ...HUMAN_WEBUI);
+  const row = listBoard(db).find(({ id }) => id === task.id)!;
+  const github = new FakeGitHubClient();
+  github.scriptIssue(49, { title: "old title", body: "body", comments: [] });
+  const cache = new IssueContentCache(db);
+  const gate = awaitWindow();
+  const getIssue = github.getIssue.bind(github);
+  github.getIssue = async (ref) => {
+    const issue = await getIssue(ref);
+    await gate.hold();
+    return issue;
+  };
+  const present = () => cache.present(row, github, () => OLD, () => NOW);
+  const pending = present();
+  try {
+    await gate.entered;
+    github.scriptIssue(49, { title: "new title", body: "body", comments: [] });
+    cache.invalidate({ issueRepo: "acme/old", number: 49 });
+    expect(await present()).toMatchObject({ title: "new title" });
+  } finally {
+    gate.open();
+  }
+
+  expect(await pending).toMatchObject({ title: "new title" });
+  expect(await present()).toMatchObject({ title: "new title" });
 });
 
 // ADR 0430 決定2: 記録が無ければ読まない(移行は書かない)—— 宣言が記録と同じ形を持っていても拒み、参照は番号だけ
