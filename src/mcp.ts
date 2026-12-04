@@ -6,6 +6,7 @@ import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import type { Clock } from "./clock.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
+import { renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -20,6 +21,7 @@ import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, run
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
 import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
+  ANCHOR_FIELDS,
   browseMemory,
   completeMemoryReview,
   currentDeclarations,
@@ -916,7 +918,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     async (input) =>
       runVerb(deps, attributedTaskId, async (task) => {
         const read = readPosition("get_current_task", input);
-        // ADR 0384 決定4・5: 分解元つきの根は分解元の handoff_doc と history を親の欄で受ける
+        // ADR 0384 決定4・5: 分解元つきの根は分解元の木の文脈と history を親の欄で受ける
         const parentId = parentOrOrigin(task).taskId;
         const parent = parentId ? (getTask(deps.db, parentId) ?? null) : null;
         // 親の history の後に task の history を、decision の子ごとの行で1列に詰める(ADR 0195)。境目の鍵は行の event id
@@ -925,7 +927,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           ...taskHistoryRows(deps.db, task.id).map((row) => ({ ...withReadCheckout(deps.db, task.id, row), list: "history" })),
         ];
         const rowOf = new Map(rows.map((row) => [row.entry, row]));
-        // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた handoff、ADR 0111 決定6)
+        // 対象の一覧は出題の前に読むためのもの。受験者が居れば採点の読み手から伏せる(伏せた完了報告と木の文脈、ADR 0111 決定6)
         const targets = listExaminees(deps.db, task.id).length === 0 && interviewTargets(deps.db, task.id);
         const envelope =
           read.at === undefined && {
@@ -943,7 +945,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の verb を伏せた理由(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
-            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, handoff_doc: parent.handoff_doc },
+            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, tree_context: renderTreeContext(parent.tree_context) },
           };
         const packed = packItems(read, parent ? ["parent.history", "history"] : ["history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
@@ -1316,7 +1318,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description:
           "Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
           "posed with its probe, as written — not against the best answer you saw, and not against each other — from its " +
-          "handoff alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
+          "completion_report and tree_context alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
           "completion_report, naming for each answer what decided its score: the deliverable and its evidence, not the " +
           "confidence of the prose. scores lists every done child exactly once: child_id is the id the child carries in " +
           "get_current_task's history, and verdict is accepted when the deliverable meets the rubric, rejected when it does " +
@@ -1615,7 +1617,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description:
           "Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): its own decisions, " +
-          "memory writes and premise breaches, its completion with the handoff_doc, and the allocation reviews of its sessions, in the order they happened. " +
+          "memory writes and premise breaches, its completion report with its tree_context, and the allocation reviews of its sessions, in the order they happened. " +
           "A task that is not an evidence task of this Interview is refused. " +
           nextDescription("read_evidence_history", "history rows"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },
@@ -1719,8 +1721,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       description:
         `Read memory entries by id: text, path, and source. source_kind says who vouches for it: ${SOURCE_KIND_MEANINGS} — weigh it. ` +
         "A behavior's case is the example it was drafted from: the decision, the steering objections " +
-        "raised against it, and that session's handoff and result — or, for a whole session, its decisions " +
-        "in order with the handoff and result; case is null when there is none. " +
+        "raised against it, and that session's tree_context and completion_report — or, for a whole session, its decisions " +
+        "in order with the tree_context and completion_report; case is null when there is none. " +
         "An id whose entry was moved or restored returns the entry it now lives as, with requested_id " +
         "set to the id you asked for. Any other invalidated id returns no entry but a dropped item with " +
         "the reason — superseded, capability (it was wrong), environment / requirement_change (it went " +
@@ -1850,8 +1852,8 @@ function registerMemoryEntriesRead(server: McpServer, deps: McpDeps, run: MetaRe
     {
       description:
         "Read memory entries by id, across every scope, addressee and state: each entry's row (the one a memory meta-review's list_memory_entries returns), plus case for a Behavior " +
-        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and that session's handoff " +
-        "and result, or a whole session's decisions in order with the handoff and result); null when there is none. An id whose entry was " +
+        "or Exemplar — the example it was drafted from (the decision, the steering objections raised against it, and that session's tree_context " +
+        "and completion_report, or a whole session's decisions in order with the tree_context and completion_report); null when there is none. An id whose entry was " +
         "moved or restored returns the entry it now lives as, with requested_id set to the id you asked for. Any other invalidated entry comes " +
         "back as it is, text included, with its invalidation_reason and successor_id. Ids that do not exist are listed in missing. " +
         "Entries come in id order. " +
@@ -2230,7 +2232,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
               .array(metaReviewAnnotationSchema)
               .optional()
               .describe(
-                "kind exemplar only. anchor is whole, or a case field (decision / steering / handoff / result) with a quote copied verbatim " +
+                `kind exemplar only. anchor is whole, or a case field (${ANCHOR_FIELDS.join(" / ")}) with a quote copied verbatim ` +
                   "from it — read the case with read_memory_entries (any entry in replaces carries it); polarity is imitate or avoid; text says what to imitate or avoid.",
               ),
           })

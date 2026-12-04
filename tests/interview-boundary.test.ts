@@ -27,6 +27,7 @@ import {
   commit,
   commitWork,
   completeMetaReviews,
+  divergeOldCompletionRecords,
   driftable,
   failGitCommits,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -46,6 +47,7 @@ import {
   routingMaterialViaWebui,
   runNow,
   STAGING_FAILURES,
+  STORED_TREE_CONTEXT_RENDERED,
   servedQuarantineQuestion,
   sessionId,
   shimGit,
@@ -289,7 +291,7 @@ it("管理 MCP の register_task に空の測る仕事を渡すと、root の ge
   expect(interview).not.toHaveProperty("measured_work");
 });
 
-it("根拠の history の読み口は根拠の task の判断・記憶の書き込み・完了の handoff・配分評価を history の行で返し、根拠でない task は拒む(ADR 0273 決定9)", async () => {
+it("根拠の history の読み口は根拠の task の判断・記憶の書き込み・完了報告と保存した欄名で描いた木の文脈・配分評価を history の行で返し、根拠でない task は拒む(ADR 0273 決定9)", async () => {
   t = await boot();
   const evidence = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
   const other = (await api(t.baseUrl, "POST", "/api/tasks", { type: "work", ...CHILD })).json;
@@ -299,6 +301,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   appendEvent(t.db, { taskId: evidence.id, actorId: "tako", origin: "worker", at: t.clock.now(), payload: { kind: "memory_written", line: "wrote knowledge #1 \"lexer\" at build (whole board)", created: [1], invalidated: [] } });
   commitWork(checkoutOf(t.db, evidence.id), "lexer.txt", "lexer\n");
   await callAsTask(t, evidence.id, "complete_task", WORK_COMPLETION);
+  divergeOldCompletionRecords(t.db, evidence.id);
   // 根拠の task には子(完了時レビュー)が立つ —— その行が返らないことを下で言う
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === evidence.id);
   expect(review.type).toBe("review");
@@ -314,7 +317,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   expect(JSON.parse(read.content[0].text).history).toEqual([
     { id: decided, decision: "chose a hand-written lexer" },
     { id: written, memory_written: "wrote knowledge #1 \"lexer\" at build (whole board)" },
-    { id: completed, completion: WORK_COMPLETION.completion_report, handoff_doc: expect.stringContaining(WORK_COMPLETION.completion_report) },
+    { id: completed, completion: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED },
     { id: reviewed, allocation_review: { allocation: "overpowered", cause: "capability", evidence: "a cheaper row would do" } },
   ]);
   const refused: any = await callAsTask(t, root.id, "read_evidence_history", { task_id: other.id });
@@ -1366,7 +1369,7 @@ it("盤面の行は root と受験者の実環境の名前(workspace)と root �
   expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json).toMatchObject({ interview_room: roomOf(root.id), posed_head: head });
 });
 
-it("出題で立った受験者は対象で spawn され、PR も完了時レビューも生まれず、統合復帰した root が伏せた handoff を採点完了で採点して完了する", async () => {
+it("出題で立った受験者は対象で spawn され、PR も完了時レビューも生まれず、統合復帰した root が伏せた完了報告と木の文脈を採点完了で採点して完了する", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   // ADR 0362 決定2: 受験者の fork 元は出題の head —— そこに在る settings は受験者の delta ではない
@@ -1387,7 +1390,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect(await questions(t)).toEqual([]);
   expect(t.github.requests).toEqual([]);
 
-  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた handoff)
+  // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた完了報告と木の文脈)
   await t.clock.advance(HOUR);
   expect(t.worker.started.at(-1)!.id).toBe(root.id);
   const scoringInput = (await callAsTask(t, root.id, "get_current_task", {})).content[0].text;

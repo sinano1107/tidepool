@@ -7,6 +7,7 @@ import {
   api,
   bootTidepool,
   checkoutOf,
+  divergeOldCompletionRecords,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -14,6 +15,7 @@ import {
   makeWorkspace,
   mcpClient,
   registerWork,
+  STORED_TREE_CONTEXT_RENDERED,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -71,7 +73,7 @@ it("get_current_task の history に、回答済み question 子タスクの ite
   }
 });
 
-it("get_current_task の history に、完了済み work 子タスクの handoff doc が全文含まれる(統合復帰)", async () => {
+it("get_current_task の history に、完了済み work 子タスクの完了報告と、保存した欄名で描いた木の文脈が含まれる(統合復帰)", async () => {
   t = await bootTidepool();
   const parent = await registerWork(t, "toolchain");
   await t.clock.advance(HOUR); // parent picked up
@@ -91,6 +93,7 @@ it("get_current_task の history に、完了済み work 子タスクの handoff
   const completeClient = await mcpClient(t.mcpBaseUrl, child.id);
   await completeClient.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await completeClient.close();
+  divergeOldCompletionRecords(t.db, child.id);
 
   // the sole child settled — the parent unblocks and resumes on the next tick
   await t.clock.advance(HOUR);
@@ -98,7 +101,6 @@ it("get_current_task の history に、完了済み work 子タスクの handoff
   try {
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
-    const doneChild = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json;
     expect(payload.history).toEqual([
       {
         id: expect.any(Number),
@@ -110,12 +112,12 @@ it("get_current_task の history に、完了済み work 子タスクの handoff
             purpose: "purpose",
             completion_criteria: "criteria",
             status: "done",
-            handoff_doc: doneChild.handoff_doc,
+            completion_report: WORK_COMPLETION.completion_report,
+            tree_context: STORED_TREE_CONTEXT_RENDERED,
           },
         ],
       },
     ]);
-    expect(payload.history[0].children[0].handoff_doc).toContain(WORK_COMPLETION.completion_report);
   } finally {
     await client.close();
   }

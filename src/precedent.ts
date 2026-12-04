@@ -179,7 +179,7 @@ export interface Episode {
   cliVersion: string | null;
   /** session 単位の outcome のうち、exit の時点で確定しているもの。あとから
    *  届く事実(PR merge、異議、表示済み)は投影に焼かず読み出し時に結ぶ。 */
-  completed: { result: string | null; handoffPresent: boolean } | null;
+  completed: { completionReport: string | null; treeContextPresent: boolean } | null;
   exitCode: number | null;
   signal: string | null;
   /** session 単位の消費の正本への参照(`worker_exited.usage`)。行動行にも
@@ -469,7 +469,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
     definitionVersion: spawned.payload.definition_version,
     extractorVersion: input.extractorVersion,
     cliVersion,
-    completed: completed ? { result: completed.payload.result, handoffPresent: completed.payload.handoff_present } : null,
+    completed: completed ? { completionReport: completed.payload.completion_report, treeContextPresent: completed.payload.tree_context_present } : null,
     exitCode: exitPayload?.exit_code ?? null,
     signal: exitPayload?.signal ?? null,
     workerExitedEventId: exited?.id ?? null,
@@ -617,7 +617,7 @@ export function projectAndPersist(
     const { changes, lastInsertRowid } = db
       .prepare(
         `INSERT INTO episodes (worker_spawned_event_id, extractor_version, task_id, workspace, agent,
-           registry_commit, definition_version, cli_version, completed_handoff, completed_result,
+           registry_commit, definition_version, cli_version, completed_tree_context_present, completed_completion_report,
            exit_code, signal, worker_exited_event_id, lines, unrecognized_format, skills_seen)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (worker_spawned_event_id, extractor_version) DO NOTHING`,
@@ -631,8 +631,8 @@ export function projectAndPersist(
         episode.registryCommit,
         episode.definitionVersion,
         episode.cliVersion,
-        episode.completed ? Number(episode.completed.handoffPresent) : null,
-        episode.completed?.result ?? null,
+        episode.completed ? Number(episode.completed.treeContextPresent) : null,
+        episode.completed?.completionReport ?? null,
         episode.exitCode,
         episode.signal,
         episode.workerExitedEventId,
@@ -892,9 +892,9 @@ export function listEpisodes(
     extractorVersion: row.extractor_version,
     cliVersion: row.cli_version,
     completed:
-      row.completed_handoff === null
+      row.completed_tree_context_present === null
         ? null
-        : { result: row.completed_result, handoffPresent: row.completed_handoff === 1 },
+        : { completionReport: row.completed_completion_report, treeContextPresent: row.completed_tree_context_present === 1 },
     exitCode: row.exit_code,
     signal: row.signal,
     workerExitedEventId: row.worker_exited_event_id,
@@ -1019,8 +1019,8 @@ interface EpisodeRow {
   registry_commit: string | null;
   definition_version: string | null;
   cli_version: string | null;
-  completed_handoff: number | null;
-  completed_result: string | null;
+  completed_tree_context_present: number | null;
+  completed_completion_report: string | null;
   exit_code: number | null;
   signal: string | null;
   worker_exited_event_id: number | null;

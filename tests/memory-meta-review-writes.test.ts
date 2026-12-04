@@ -23,9 +23,9 @@ import {
   recordKnowledge,
   rejectMemoryProposal,
 } from "../src/memory.js";
-import { getTask, logDecision, type MemoryProposal, registerTask } from "../src/tasks.js";
+import { completeTask, getTask, logDecision, type MemoryProposal, pickupTask, registerTask } from "../src/tasks.js";
 import { declared } from "./declared.js";
-import { bundledObjection, HUMAN_WEBUI, writerTask } from "./harness.js";
+import { bundledObjection, divergeOldCompletionRecords, HUMAN_WEBUI, STORED_TREE_CONTEXT_RENDERED, WORK_COMPLETION, WORKER_SPAWNED, writerTask } from "./harness.js";
 
 
 /** meta-review の直接適用(issue #619 / ADR 0122 決定1)のドメイン層。verb への写像はサーバ境界
@@ -639,6 +639,23 @@ it("consolidate の successor_id は既存の approved の Exemplar / Behavior �
   const intoBehavior = propose({ successor_id: behavior, replaces: [approvedReplaced("Pin npm")] }).question_items![0]!.detail;
   expect(intoBehavior).toContain(`Consolidate into existing behavior #${behavior}, replacing:`);
   expect(intoBehavior).toContain("Pin Node 22.");
+});
+
+it("Exemplar の提案の detail の case は、出所の session の完了の木の文脈を保存した欄名で描いたものと完了報告を載せる(ADR 0453 決定4)", () => {
+  const { db, task, decision, drafted } = drafts();
+  const worked = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
+  // setup のみ: worker session の開始 event と、その session の完了
+  const spawned = appendEvent(db, { taskId: worked.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  logDecision(db, worked, "split the migration into two commits", "deckhand", at, "worker");
+  completeTask(db, getTask(db, worked.id)!, WORK_COMPLETION, "deckhand", at, "worker");
+  divergeOldCompletionRecords(db, worked.id);
+
+  const text = { scope: null, path: "habits", title: "Split the migration", addressee: null, kind: "exemplar", annotations } as never;
+  const replaces = [drafted("Split migrations", { event_id: spawned })];
+  const proposed = proposeMemoryChange(db, declared, task.id, { op: "consolidate", text, replaces, based_on_decision: decision, rationale: "r" }, "auditor", at);
+  const { detail } = getTask(db, proposed.question_id)!.question_items![0]!;
+
+  expect(detail).toContain(`Tree context: ${STORED_TREE_CONTEXT_RENDERED}\nCompletion report: ${WORK_COMPLETION.completion_report}`);
 });
 
 it.each([

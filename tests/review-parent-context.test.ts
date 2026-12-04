@@ -2,9 +2,11 @@ import { afterEach, expect, it } from "vitest";
 import {
   api,
   bootTidepool,
+  divergeOldCompletionRecords,
   HOUR,
   mcpClient,
   queueWork,
+  STORED_TREE_CONTEXT_RENDERED,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -12,7 +14,7 @@ import {
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("review タスクの get_current_task に、親(レビュー対象)の history と handoff doc 全文が含まれる", async () => {
+it("review タスクの get_current_task に、親(レビュー対象)の history と、保存した欄名で描いた木の文脈が含まれる", async () => {
   t = await bootTidepool();
   const reviewed = (
     await api(t.baseUrl, "POST", "/api/tasks", {
@@ -27,6 +29,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   await client.callTool({ name: "log_decision", arguments: { line: "kept the API surface small" } });
   await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
   await client.close();
+  divergeOldCompletionRecords(t.db, reviewed.id);
 
   const list = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   const review = list.find((x: any) => x.type === "review");
@@ -37,9 +40,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   try {
     const result: any = await reviewClient.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
-    expect(payload.parent.handoff_doc).toBe(
-      (await api(t.baseUrl, "GET", `/api/tasks/${reviewed.id}`)).json.handoff_doc,
-    );
+    expect(payload.parent.tree_context).toBe(STORED_TREE_CONTEXT_RENDERED);
     expect(payload.parent.history[0]).toEqual({
       id: expect.any(Number),
       decision: "kept the API surface small",
@@ -52,7 +53,7 @@ it("review タスクの get_current_task に、親(レビュー対象)の histor
   }
 });
 
-it("review でない子にも親の history / handoff doc が同じ形で含まれる", async () => {
+it("review でない子にも親の history / 木の文脈が同じ形で含まれる", async () => {
   t = await bootTidepool();
   // 扉を通すと登録の契機(ADR 0119 決定2)で親が slot に入り、人間 decompose できなくなる
   const parent = queueWork(t, "parent 3");
@@ -73,7 +74,7 @@ it("review でない子にも親の history / handoff doc が同じ形で含ま�
     const result: any = await client.callTool({ name: "get_current_task", arguments: {} });
     const payload = JSON.parse(result.content[0].text);
     expect(payload.parent.decision_log).toBeUndefined();
-    expect(payload.parent.handoff_doc).toBeNull();
+    expect(payload.parent.tree_context).toBeNull();
     expect(payload.parent.history).toEqual([
       {
         id: expect.any(Number),

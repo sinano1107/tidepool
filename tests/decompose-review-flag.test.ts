@@ -34,7 +34,7 @@ afterEach(async () => {
   await t?.stop();
 });
 
-/** Complete the slot task via MCP with a full work handoff. */
+/** Complete the slot task via MCP with a completion report and a tree context. */
 async function completeVia(t: Tidepool, taskId: string) {
   const client = await mcpClient(t.mcpBaseUrl, taskId);
   await client.callTool({

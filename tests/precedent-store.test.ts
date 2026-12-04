@@ -160,9 +160,9 @@ it("decision マーカーの outcome は読み出し時に entry_id で結ばれ
   ]);
   expect(episode!.prMerged).toBe(42);
   expect(episode!.completed).toEqual({
-    result:
+    completionReport:
       "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-    handoffPresent: true,
+    treeContextPresent: true,
   });
   expect(episode!.exitCode).toBe(0);
 });
@@ -236,9 +236,9 @@ it("list_precedents は異議つき decision を cause・outcome・読んだ / �
         cause: "preference",
         wrong_memory_entries: null,
         completed: {
-          result:
+          completion_report:
             "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
-          handoffPresent: true,
+          tree_context_present: true,
         },
         pr_merged: null,
         memory_entries_read: [],
