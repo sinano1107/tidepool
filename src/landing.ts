@@ -762,7 +762,7 @@ export function landingState(db: Db, task: Pick<Task, "id" | "type" | "workspace
   if (isQueuedForAutoMerge(db, task.id)) return "auto_merge_queue";
   if (db.prepare("SELECT 1 FROM tasks WHERE type = 'question' AND status = 'todo' AND question_pending_merge_task_id = ?").get(task.id)) return "merge_question";
   if (latestEventOfTask(db, task.id, "landing_finished")) return "landed";
-  // ADR 0407 帰結: ブランチを失って終わった死んだ work —— 根かどうかを問わない。handoff だけと透明は成果を失っていない(ADR 0265 Status 追記)
+  // ADR 0407 帰結: ブランチを失って終わった死んだ work —— 根かどうかを問わない。編集の無い(失われた sha = 作成時の sha)ものと透明は成果を失っていない(ADR 0265 Status 追記)
   if (lostWorkIsDead(db, task)) return "branch_lost";
   // ADR 0421 決定2: 削除の扉が着地を終えた task —— PR を持てば PR は GitHub に残る
   if (latestEventOfTask(db, task.id, "landing_ended_workspace_deleted")) return "workspace_deleted";

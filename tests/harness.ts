@@ -2152,7 +2152,7 @@ export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", 
 /** STORED_TREE_CONTEXT の描画(期待値は描画器を通さない逐語)。 */
 export const STORED_TREE_CONTEXT_RENDERED = "## Checked by hand\n\nchecked against the completion criteria";
 
-/** setup: 完了した task の木の文脈を `treeContext`(既定は既定でない欄名)で保存し直し、`task_completed` の `tree_context_present` を
+/** setup: 完了した task の木の文脈を `treeContext` で保存し直し(既定の STORED_TREE_CONTEXT は欄名が既定の宣言と違う)、`task_completed` の `tree_context_present` を
  *  合わせる —— 読み手が宣言でなく保存した欄名を読むかを測る(ADR 0453 決定4)。events は append-only なので trigger を外して書き、戻す。 */
 export function rewriteTreeContext(db: Db, taskId: string, treeContext: TreeContextField[] | null = STORED_TREE_CONTEXT): void {
   db.prepare("UPDATE tasks SET tree_context = ? WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);

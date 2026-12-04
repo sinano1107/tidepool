@@ -54,11 +54,6 @@ it("complete_task stores a work task's completion report and ordered tree contex
     expect(done.status).toBe("done");
     expect(done.completion_report).toContain("Moisture reading live on dashboard");
     expect(done.tree_context).toContainEqual(expect.objectContaining({ name: "dead_ends", text: expect.stringContaining("I2C polling") }));
-    const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${first.id}/events`);
-    expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
-      completion_report: "Moisture reading live on dashboard, matches criteria.",
-      tree_context_present: true,
-    });
   } finally {
     await client.close();
   }

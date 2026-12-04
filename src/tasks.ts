@@ -1269,13 +1269,13 @@ export function noReturnCause({ ancestor, kind }: NoReturnAncestor): string {
   return `the task branch of ${named} was lost when the lost refs were given up`;
 }
 
-/** ADR 0380 決定1 / ADR 0375 決定2: handoff だけ —— 失われた sha が、失われた event の直前の `task_branch_created` の作成時の sha と同じ。
+/** ADR 0380 決定1 / ADR 0375 決定2: 編集の無い側 —— 失われた sha が、失われた event の直前の `task_branch_created` の作成時の sha と同じ。
  *  作成時の sha を持たない `task_branch_created` は編集があった側。 */
 function lostAsCreated(db: Db, taskId: string, lost: { id: number; payload: { sha: string } }): boolean {
   return latestEventOfTask(db, taskId, "task_branch_created", lost.id)?.payload.sha === lost.payload.sha;
 }
 
-/** ADR 0380 決定1: 効いている失われた event `lost` を持つ done の work は、失われた sha が作成時の sha と同じ(handoff だけ)か、内容が
+/** ADR 0380 決定1: 効いている失われた event `lost` を持つ done の work は、失われた sha が作成時の sha と同じ(編集の無い側)か、内容が
  *  保護ブランチに届いた記録(ADR 0434 決定1: PR の merge の記録は数えない)を自身か数える祖先(`counted`)が持ち、その記録より前に完了していれば
  *  透明、それ以外は死んだ。記録だけで読む。
  *  ADR 0375 決定2: 作成時の sha を持たない `task_branch_created`(この event の前に作られたブランチ)は編集があった側。
