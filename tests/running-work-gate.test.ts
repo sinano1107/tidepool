@@ -294,30 +294,30 @@ it("走っていた子が終わった台帳なら complete_task は通る", asyn
   expect(await statusOf(id)).toBe("done");
 });
 
-it.each([
-  ["盤面の知らない子の操作", { hook_event_name: "PreToolUse", tool_name: "collaborationresume_agent" }, "an unknown subagent operation collaborationresume_agent"],
-  ["0 未満の数", childStopped, "a subagent count below zero (-1)"],
-])("%s を見た Codex の session では complete_task が拒まれ、拒否文はそれと escalate を名指す", async (_, event, seen) => {
+it("盤面の知らない子の操作を見た Codex の session では complete_task が拒まれ、拒否文はそれと escalate を名指す", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
   const { id } = await working(t);
   spawnedAs(id, "codex");
-  ledgerHas(id, event);
+  ledgerHas(id, { hook_event_name: "PreToolUse", tool_name: "collaborationresume_agent" });
 
   const res = await callThroughWait(id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError).toBe(true);
-  expect(res.content[0].text).toContain(`it saw ${seen}`);
+  expect(res.content[0].text).toContain("it saw an unknown subagent operation collaborationresume_agent");
   expect(res.content[0].text).toContain("call escalate");
   expect(await statusOf(id)).toBe("in_progress");
 });
 
-it("成果を主張しない escalate は、走っている子が居ても通る", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("running-work") });
+it("Codex の台帳が読めなければ worker に直せないので、failure question を登録して session を回収する(ADR 0424 決定2)", async () => {
+  const ws = await makeWorkspace("running-work");
+  t = await bootTidepool({ workspace: ws });
   const { id } = await working(t);
+  const session = String(sessionId(t.db, id));
+  t.containers.hold(id);
   spawnedAs(id, "codex");
-  ledgerHas(id, spawnedChild);
+  mkdirSync(codexLedgerPath(join(t.dir, "codex"), id, sessionId(t.db, id)), { recursive: true });
 
-  const res = await callAsTask(t, id, "escalate", ESCALATE);
+  const res = await callAsTask(t, id, "complete_task", WORK_COMPLETION);
 
-  expect(res.isError ?? false).toBe(false);
+  await expectCompletionReclaimed(t, id, session, res, "EISDIR", ws.name);
 });

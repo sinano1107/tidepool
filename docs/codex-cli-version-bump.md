@@ -211,8 +211,10 @@ The running-subagent gate counts a session's subagents from the hook events the 
 to the session's ledger (ADR 0452 決定3・7). It counts the `PostToolUse` of
 `collaborationspawn_agent` and `collaborationfollowup_task`, minus `SubagentStop`, minus the
 `PostToolUse` of `collaborationinterrupt_agent` whose response has `previous_status: "running"`.
-`collaborationwait_agent` is known and does not count. Any other child-operation tool name keeps the
-gate closed. If an event name, a tool name, or the way resume or interrupt shows up changes, the gate
+`collaborationwait_agent` and `collaborationlist_agents` are known and do not count. Any other
+child-operation tool name keeps the gate closed. That includes `collaborationsend_message`, which is
+not counted yet because it has never been measured, and the v1 names (`spawn_agent` and
+`multi_agent_v1…`), which the hooks also record so that they close the gate. If an event name, a tool name, or the way resume or interrupt shows up changes, the gate
 refuses every completion of a session that used subagents, or never refuses one. On the board from
 step 5, register two work tasks:
 
@@ -233,7 +235,10 @@ The wait should show as a spawn `PreToolUse` and `PostToolUse`, then `SubagentSt
 `SubagentStop`. The resume should show as a `followup_task` `PostToolUse` and a `SubagentStop`, with
 no `SubagentStart`. The interrupt should show as an `interrupt_agent` `PostToolUse` whose
 `tool_response` is the string `{"previous_status":"running"}`, with no `SubagentStop`. The failed
-start should show as a spawn `PreToolUse` only. If any of this changes, change
+start should show as a spawn `PreToolUse` only. `list_agents` has never been measured: it is known
+because the source only lists the subagents and their status. Re-read
+`core/src/tools/handlers/multi_agents_v2/list_agents.rs` at the new tag, and the child-management tool
+names in `core/src/tools/spec_plan.rs`, for a name or a behaviour that changed. If any of this changes, change
 `src/subagent-ledger.ts` and the ledgers in `tests/fixtures/codex-ledger-*.jsonl` in the same PR as
 the pin. The containment preflight in step 5 already checks how the hooks are registered.
 

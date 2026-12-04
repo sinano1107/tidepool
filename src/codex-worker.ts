@@ -61,7 +61,7 @@ import { loadRegistryOrStop } from "./registry-unreadable.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
-import { codexLedgerPath } from "./subagent-ledger.js";
+import { codexLedgerDir, codexLedgerPath } from "./subagent-ledger.js";
 
 import { carriesReadOnly, isSubjectReaderRca, metaReviewSubjectOf, type PickupStopped, resolveTaskAgent, type Task, type TaskVerbSwap, taskVerbSwap } from "./tasks.js";
 import { liveSession, type TeardownAction } from "./teardown.js";
@@ -106,8 +106,12 @@ const BOARD_VERBS = [
 export const CODEX_CLI_VERSION = CODEX_APP_SERVER_VERSION;
 /** 盤面 verb を選ぶ matcher。spawn の設定と preflight の期待値は同じここから来る。 */
 const BOARD_HOOK_MATCHER = "mcp__tidepool__.*";
-/** 子の操作だけを選ぶ matcher(ADR 0452 決定3)。#4119 の実測で Bash・MCP verb には出なかった。 */
-const CHILD_OPERATION_MATCHER = "collaboration.*";
+/** 子の操作だけを選ぶ matcher(ADR 0452 決定3)。`collaboration` で始まる v2 の名前(#4119 の実測で Bash・MCP verb には出なかった)と、
+ *  v1 の名前 —— rust-v0.163.0 では v1 の spawn は `spawn_agent`(`core/src/tools/registry.rs` の `function_hook_tool_name`)、ほかは
+ *  名前空間 `multi_agent_v1` を前に付けた名前(`core/src/tools/mod.rs` の `flat_tool_name`)。v1 は数え方が測られていないので、台帳に
+ *  届けて知らない操作として門を閉じる。Codex は `|` 以外の記号を含む matcher を端を固定しない正規表現として読む
+ *  (`hooks/src/engine/matcher.rs`)ので、両端を固定する。 */
+const CHILD_OPERATION_MATCHER = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
 /** Short placement-only probe: debug prompt-input does not read stdin. Exec workers do (ADR 0326). */
 export const CODEX_PROMPT_MARKER = promptInput(workerPromptRecord("codex", [
   { part: "protocol", text: "tidepool-containment-probe: board context" },
@@ -867,7 +871,7 @@ const hookScriptPath = (codexHome: string, name: string) => join(codexHome, "tid
  *  依らない —— session ごとの台帳はコマンドの引数で渡す。台帳の dir もここで作る。 */
 function installBoardHooks(codexHome: string): void {
   mkdirSync(join(codexHome, "tidepool-hooks"), { recursive: true });
-  mkdirSync(dirname(codexLedgerPath(codexHome, "placeholder", "placeholder")), { recursive: true });
+  mkdirSync(codexLedgerDir(codexHome), { recursive: true });
   for (const [name, text] of [["main-thread-mcp.mjs", MAIN_THREAD_HOOK], ["subagent-ledger.mjs", LEDGER_HOOK]] as const) {
     const path = hookScriptPath(codexHome, name);
     const staged = `${path}.${process.pid}.tmp`;
@@ -890,18 +894,18 @@ const shellWord = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 /** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)と、
  *  子の操作を session の台帳に書く hook(ADR 0452 決定3)。 */
 function boardHooks(codexHome: string, ledger: string): BoardHook[] {
-  const record = `${shellWord(hookScriptPath(codexHome, "subagent-ledger.mjs"))} ${shellWord(ledger)}`;
+  const ledgerCommand = `${shellWord(hookScriptPath(codexHome, "subagent-ledger.mjs"))} ${shellWord(ledger)}`;
   return [
     { event: "PreToolUse", matcher: BOARD_HOOK_MATCHER, command: hookScriptPath(codexHome, "main-thread-mcp.mjs") },
-    { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: record },
-    { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: record },
-    { event: "SubagentStart", matcher: null, command: record },
-    { event: "SubagentStop", matcher: null, command: record },
+    { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand },
+    { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand },
+    { event: "SubagentStart", matcher: null, command: ledgerCommand },
+    { event: "SubagentStop", matcher: null, command: ledgerCommand },
   ];
 }
 
 /** preflight と検査の placeholder の宣言。この台帳を読む session は無い。 */
-const placeholderHooks = (codexHome: string) => boardHooks(codexHome, codexLedgerPath(codexHome, "placeholder", "placeholder"));
+const placeholderHooks = (codexHome: string) => boardHooks(codexHome, join(codexLedgerDir(codexHome), "placeholder.jsonl"));
 
 /** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。 */
 function hookConfig(hooks: readonly BoardHook[]): string[] {

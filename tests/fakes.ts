@@ -1625,12 +1625,14 @@ export const boardConfigRequirements = { supportsIndependentSpeedModes: true, re
  *  placeholder の台帳に書く子の操作の hook 4つ(ADR 0452 決定3)。command は宣言の文字列そのまま —— 台帳の hook は script と台帳を
  *  shell の単語として渡す(Codex は `$SHELL -lc` で走らせる)。 */
 export function boardHookRegistrations(codexHome: string) {
-  const ledger = `'${join(codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", "placeholder.placeholder.jsonl")}'`;
+  // v2 の子の操作と、v1 の子の操作(閉じるために台帳へ届ける)。Codex の matcher は正規表現で、端を固定しない
+  const CHILD_OPERATIONS = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
+  const ledger = `'${join(codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", "placeholder.jsonl")}'`;
   const registration = (event: string, matcher: string | null, command: string) => ({ event, matcher, enabled: true, source: "sessionFlags", command });
   return [
     registration("preToolUse", "mcp__tidepool__.*", join(codexHome, "tidepool-hooks", "main-thread-mcp.mjs")),
-    registration("preToolUse", "collaboration.*", ledger),
-    registration("postToolUse", "collaboration.*", ledger),
+    registration("preToolUse", CHILD_OPERATIONS, ledger),
+    registration("postToolUse", CHILD_OPERATIONS, ledger),
     registration("subagentStart", null, ledger),
     registration("subagentStop", null, ledger),
   ];

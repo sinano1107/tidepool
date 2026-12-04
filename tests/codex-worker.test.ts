@@ -797,8 +797,8 @@ describe("CodexWorker (ADR 0098)", () => {
     const declared = (matcher: string | null) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(record)}}]}`;
     const configs = call.args.filter((_, index) => call.args[index - 1] === "-c");
     expect(configs.filter((entry) => entry.startsWith("hooks."))).toEqual([
-      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("collaboration.*")}]`,
-      `hooks.PostToolUse=[${declared("collaboration.*")}]`,
+      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")}]`,
+      `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")}]`,
       `hooks.SubagentStart=[${declared(null)}]`,
       `hooks.SubagentStop=[${declared(null)}]`,
     ]);
