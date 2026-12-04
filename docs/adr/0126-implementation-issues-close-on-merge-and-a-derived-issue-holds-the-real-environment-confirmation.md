@@ -1,5 +1,7 @@
 # 実装 issue は merge で閉じ、実環境の症状が消えたことの確認は派生 issue が持つ
 
+**Status 追記: 盤面の worker が実装する issue では、決定2 の確認の派生 issue を立てるのは実装レビューの reviewer `same` である([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定11、2026-12-04、issue #4034)。**
+
 2026-09-17、#598 / #645 の実機 venue 確認のあとで決定。どちらの issue も PR の `Closes #<n>` により
 merge と同時に閉じており、`docs/agents/workflow.md` の「Closing the originating issue」が要求していた
 venue 確認の前だった。規則と実態の食い違いは、#645 が閉じたあとも Codex route の worker が1本も
