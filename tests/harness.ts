@@ -28,6 +28,7 @@ import { ClaudeCodeWorker, moonshotKeyAbsence } from "../src/claude-worker.js";
 import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
+import type { TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import type { DraftClient } from "../src/draft.js";
@@ -980,15 +981,16 @@ export const initWithMcpServers = (mcpServers: unknown[]) => {
 
 /** #386 のフィクスチャをそのまま持つ盤面。events は id ごと写す(投影の結合は
  *  盤面が発行した event id の完全一致なので、採番が変わると意味が変わる)。
- *  workspace / assignee / handoff は events には無いので tasks 行から解決される。 */
-export function seedFixtureBoard(handoffDoc: string | null = null): Db {
+ *  workspace / assignee / 木の文脈は events には無いので tasks 行から解決される。フィクスチャの完了の旧い鍵
+ *  (`result` / `handoff_present`、#4148 で消える)は新しい鍵から外してあり、handoff_doc も別の文にする(#4146)。 */
+export function seedFixtureBoard(treeContext: TreeContextField[] | null = null): Db {
   const db = openDb(":memory:");
   const insertTask = db.prepare(
     `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
-       risk_flag, review_flag, sort_key, created_at, handoff_doc)
-     VALUES (?, 'work', 'done', ?, ?, 'fixture', 'fixture', 'fixture', 0, 0, 1, '2026-08-20T05:50:48.374Z', ?)`,
+       risk_flag, review_flag, sort_key, created_at, tree_context, handoff_doc)
+     VALUES (?, 'work', 'done', ?, ?, 'fixture', 'fixture', 'fixture', 0, 0, 1, '2026-08-20T05:50:48.374Z', ?, 'stale handoff doc')`,
   );
-  insertTask.run(FIXTURE_TASK, "tako", "sandbox", handoffDoc);
+  insertTask.run(FIXTURE_TASK, "tako", "sandbox", treeContext && JSON.stringify(treeContext));
   insertTask.run(FIXTURE_OTHER_TASK, "tidepool", "sandbox", null);
   const insertEvent = db.prepare(
     "INSERT INTO events (id, task_id, actor_id, origin, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -2145,6 +2147,25 @@ export const WORK_COMPLETION = {
   ...REPORT_ONLY_COMPLETION,
   tree_context: { verification: "checked against the completion criteria" },
 };
+
+/** WORK_COMPLETION の木の文脈を、既定でない欄名で保存し直したもの —— 読み手が保存した欄名を描くかを測る(ADR 0453 決定4)。 */
+export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", title: "Checked by hand", text: "checked against the completion criteria" }];
+/** STORED_TREE_CONTEXT の描画(期待値は描画器を通さない逐語)。 */
+export const STORED_TREE_CONTEXT_RENDERED = "## Checked by hand\n\nchecked against the completion criteria";
+
+/** setup: 完了した task の旧い記録(`handoff_doc`、`task_completed` の `result` / `handoff_present` —— #4148 で消える)を新しい記録から
+ *  外し、木の文脈を `treeContext` で保存し直す。旧い記録を読む読み手だけが落ちる fixture にする(#4146)。events は append-only なので
+ *  trigger を外して書き、戻す。 */
+export function divergeOldCompletionRecords(db: Db, taskId: string, treeContext: TreeContextField[] | null = STORED_TREE_CONTEXT): void {
+  db.prepare("UPDATE tasks SET tree_context = ?, handoff_doc = 'stale handoff doc' WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);
+  const { sql } = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'events_no_update'").get() as { sql: string };
+  db.exec("DROP TRIGGER events_no_update");
+  db.prepare(
+    `UPDATE events SET payload = json_set(payload, '$.result', 'stale result', '$.handoff_present', json(?), '$.tree_context_present', json(?))
+      WHERE task_id = ? AND kind = 'task_completed'`,
+  ).run(String(treeContext === null), String(treeContext !== null), taskId);
+  db.exec(sql);
+}
 
 /** 盤面の完了時レビューをすべて決着させる —— 着地の門を、fixture の子だけが閉じる形にする。 */
 export function settleReviews(db: Db, now: Date): void {

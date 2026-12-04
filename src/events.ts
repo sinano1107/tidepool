@@ -196,7 +196,7 @@ export type EventPayload =
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
   | { kind: "decision_logged"; line: string; interview_probe?: undefined; head?: undefined; judgment?: Judgment }
   | { kind: "decision_logged"; line: string; interview_probe: InterviewProbe; head: string; judgment?: undefined }
-  // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた handoff を rubric で採点した結果。task_id は
+  // Interview の採点(ADR 0111 決定6 / ADR 0253 決定4 / ADR 0181 決定4): interview の root が統合復帰で、伏せた完了報告と木の文脈を rubric で採点した結果。task_id は
   // 採点された受験者、worker は root の agent。root が done なら、学習器は受理をその対象と root の段の種に読む(ADR 0273 決定7、loadSeeds)。
   | { kind: "interview_scored"; verdict: InterviewVerdict }
   // Interview の監査(ADR 0273 決定3・4): 監査 review が出題を受理したか却下したかと findings。task_id は監査 review
@@ -215,7 +215,7 @@ export type EventPayload =
   | { kind: "task_work_started" }
   | { kind: "task_moved"; after: string | null }
   // ADR 0453 決定1: 完了報告は判断ログが直接読み、木の文脈は task を読むときだけ取る。
-  // result と handoff_present は旧い読み手が使う。
+  // result と handoff_present は人間の面の旧い読み手(#4147)だけが使う。
   | { kind: "task_completed"; handoff_present: boolean; result: string | null; completion_report: string | null; tree_context_present: boolean }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)

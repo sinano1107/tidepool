@@ -168,25 +168,27 @@ it("issue つきの計画の work から置いた根は、自分の pickup で�
 
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
-    id: originTask.id, title: "plan at pickup", purpose: "## body (written by maintainer)\n\nthe plan", issue: { number: 49, state: "open" }, handoff_doc: null,
+    id: originTask.id, title: "plan at pickup", purpose: "## body (written by maintainer)\n\nthe plan", issue: { number: 49, state: "open" }, tree_context: null,
     history: [{ decision: "the registry lives elsewhere", children: [] }],
   });
 });
 
-it("付帯子の review から置いた根も、分解元の文面・handoff_doc・history を parent に受ける(ADR 0384 決定5)", async () => {
+it("付帯子の review から置いた根も、分解元の文面・保存した欄名で描いた木の文脈・history を parent に受ける(ADR 0384 決定5 / ADR 0453 決定4)", async () => {
   const t = await twoWorkspaces();
   const done = registerTask(t.db, { type: "work", title: "shipped work", purpose: "p", completion_criteria: "c" }, t.clock.now(), ...HUMAN_WEBUI);
   pickupTask(t.db, done, "fake-worker", t.clock.now());
   t.db.prepare("UPDATE tasks SET status = 'done' WHERE id = ?").run(done.id);
   const review = registerTask(t.db, { type: "review", title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", parent_id: done.id }, t.clock.now(), ...HUMAN_WEBUI);
   const root = placeInAnotherWorkspace(t.db, review, { reason: "the fix belongs to the registry", root: { ...ROOT, workspace: "root-b" } }, t.clock.now(), "webui");
-  t.db.prepare("UPDATE tasks SET handoff_doc = 'the review so far' WHERE id = ?").run(review.id);
+  t.db
+    .prepare("UPDATE tasks SET handoff_doc = 'stale handoff doc', tree_context = ? WHERE id = ?")
+    .run(JSON.stringify([{ name: "verification", title: "Review notes", text: "the review so far" }]), review.id);
   await runNow(t, root.id);
   expect(t.worker.started.map((task) => task.id)).toEqual([root.id]);
 
   const { parent } = await context(root.id);
   expect(parent).toMatchObject({
-    id: review.id, title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", handoff_doc: "the review so far",
+    id: review.id, title: "review the shipped work", purpose: "find what is missing", completion_criteria: "reviewed", tree_context: "## Review notes\n\nthe review so far",
     history: [{ decision: "the fix belongs to the registry", children: [] }],
   });
 });

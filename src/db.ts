@@ -668,10 +668,10 @@ function initializeDb(db: Db): void {
       -- transcript を書いた CLI の版(Claude は init 行、Codex は worker_spawned.cli_version)。未知行の増減が投影器の変更か
       -- CLI の変更かを分ける唯一の手がかり(ADR 0083 追記 2 決定7)。
       cli_version             TEXT,
-      -- 完了の outcome。null = この session では完了していない(handoff の
-      -- 有無と result の有無は別なので、完了したかどうかは handoff 列で見る)。
-      completed_handoff       INTEGER,
-      completed_result        TEXT,
+      -- 完了の outcome。null = この session では完了していない(木の文脈の
+      -- 有無と完了報告の有無は別なので、完了したかどうかは木の文脈の有無の列で見る)。
+      completed_tree_context_present INTEGER,
+      completed_completion_report    TEXT,
       exit_code               INTEGER,
       signal                  TEXT,
       -- session 単位の消費の正本への参照。トークンは写さない(ADR 0083 追記 2)。

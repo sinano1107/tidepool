@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
-import { type CompletionInput, type CompletionRecords, completionReportRecords, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
+import { type CompletionInput, type CompletionRecords, completionReportRecords, renderTreeContext, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
@@ -5133,14 +5133,16 @@ export function latestChild(db: Db, parentId: string): Task | undefined {
 }
 
 /** The type-specific fields a settled child contributes to history: a done
- *  question's answer, a done work's handoff doc verbatim, or why a cancelled
+ *  question's answer, a done work's completion report and rendered tree context, or why a cancelled
  *  child was cancelled (exactly one `origin_*` key). HistoryChildContext
  *  inherits this shape so replacing the old settled-only bundle cannot drop
  *  a field. */
 interface SettledChildContext {
   title: string;
   status: "done" | "cancelled";
-  handoff_doc?: string | null;
+  completion_report?: string | null;
+  /** ADR 0453 決定4: 保存した欄名で描いた木の文脈(`renderTreeContext`)。 */
+  tree_context?: string | null;
   /** A done question's bundle (issue #30), one per item, in item order. */
   items?: QuestionItem[];
   answer?: string[] | null;
@@ -5185,7 +5187,7 @@ function logHistoryEntry({ id, payload }: DecisionLogEntry): LogHistoryEntry {
     case "decision_logged":
       return { id, decision: payload.line };
     case "task_completed":
-      return { id, completion: payload.result };
+      return { id, completion: payload.completion_report };
     case "memory_written":
       return { id, memory_written: payload.line };
     case "premise_breached":
@@ -5229,24 +5231,24 @@ export function joinHistory(rows: readonly Omit<HistoryRow, "id">[]): TaskHistor
   return out;
 }
 
-/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行(完了は handoff つき)・配分評価の行を event の順に。子や
+/** 根拠の task の history(ADR 0273 決定9): その task 自身の判断ログの行(完了は描いた木の文脈つき)・配分評価の行を event の順に。子や
  *  受験者の行は載せない。Interview の根拠でない task は拒む。 */
 export function evidenceHistoryRows(db: Db, rootId: string, taskId: string) {
   const evidence = interviewFields(db, rootId)?.evidence_task_ids ?? [];
   if (!evidence.includes(taskId)) throw new DomainError(`${taskId} is not an evidence task of this Interview — one of ${evidence.join(", ")}`);
-  const { handoff_doc } = getTask(db, taskId)!;
+  const tree_context = renderTreeContext(getTask(db, taskId)!.tree_context);
   return listEvents(db, taskId).flatMap((event): Array<{ id: number; entry: object }> => {
     const { id, payload } = event;
     if (isDecisionLogEntry(event)) {
       const entry = logHistoryEntry(event);
-      return [{ id, entry: "completion" in entry ? { ...entry, handoff_doc } : entry }];
+      return [{ id, entry: "completion" in entry ? { ...entry, tree_context } : entry }];
     }
     if (payload.kind === "allocation_reviewed") return [{ id, entry: { id, allocation_review: { allocation: payload.allocation, cause: payload.cause, evidence: payload.evidence } } }];
     return [];
   });
 }
 
-/** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の handoff 群が応答予算を超えても続きで読めるように)。
+/** 1つの task の worker が読む history(event の順)を、decision の子ごとに分けた行の列(ADR 0195: 兄弟の木の文脈の群が応答予算を超えても続きで読めるように)。
  *  子を持つ decision は子1件ごとに `{ decision, children: [子] }` の行になり、`id` はその子の登録 event。子の無い decision・完了・
  *  分解外の子・retry が登録した Interview の root の `retry_of`(ADR 0248 決定3)は1行で、`id` はそれぞれの event。`readingChildId` は親の
  *  history を読む子: その子に `you` を付ける。受験者自身の history の failure と escalation の question は、盤面が人間に足した
@@ -5300,11 +5302,11 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
       completion_criteria: child.completion_criteria,
       status: presentTask(db, child).status,
       ...(child.id === readingChildId && { you: true as const }),
-      // 誰がどの model で走ったかは載せない(伏せた handoff は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
+      // 誰がどの model で走ったかは載せない(伏せた完了の記録は agent / model を伏せる、ADR 0111 決定6)。id は伏せない(ADR 0322 決定1)
       id: child.id,
       ...(child.premise_breach_decision !== null && { premise_breach: premiseBreachReason(db, child.id) }),
       ...(child.status === "done" && child.type === "work"
-        ? { handoff_doc: child.handoff_doc }
+        ? { completion_report: child.completion_report, tree_context: renderTreeContext(child.tree_context) }
         : {}),
       // 監査の受理 / 却下と findings(ADR 0273 決定3): 却下された root はこれを読んで出題し直す
       ...auditVerdict(db, child.id),
@@ -5373,7 +5375,7 @@ function cancelOrigin(
   // ADR 0385 決定3: 面接室の Quarantine への回答が倒した RCA の配下は、欠けていた出題の head も見せる
   if ("missing_head" in payload) return { origin_question: { title: question.title, ...answer, missing_head: payload.missing_head } };
   if (!REFUSED_TARGET_KINDS.includes(question.question_quarantine_kind ?? "")) return { origin_question: { title: question.title, ...answer } };
-  // 断られた対象の question の題は model を名指すので、統合復帰の history には伏せた文と証拠の種類だけを見せる(伏せた handoff、
+  // 断られた対象の question の題は model を名指すので、統合復帰の history には伏せた文と証拠の種類だけを見せる(伏せた完了の記録、
   // ADR 0111 決定6 / ADR 0199 決定4)。別の子の拒否で開いた question に spawn 前から止められた子には自身の証拠が無い
   const cause = latestEventOfTask(db, taskId, "target_refused")?.payload.cause;
   return { origin_question: { title: "the provider refused this child's Interview target", ...answer, ...(cause && { cause }) } };

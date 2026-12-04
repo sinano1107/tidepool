@@ -1691,8 +1691,8 @@ function MemoryCasePicker({ workspace, value, onChange, onQuote }: {
     // a session case's decisions quote as field `decision` (recordExemplar); array fields render one element per item
     const fields: [string, (string | null)[]][] = rendered === null || typeof rendered === 'string' ? []
       : 'decisions' in rendered
-        ? [['decision', rendered.decisions], ['handoff', [rendered.handoff]], ['result', [rendered.result]]]
-        : [['decision', [rendered.decision]], ['steering', rendered.steering], ['handoff', [rendered.handoff]], ['result', [rendered.result]]];
+        ? [['decision', rendered.decisions], ['tree_context', [rendered.tree_context]], ['completion_report', [rendered.completion_report]]]
+        : [['decision', [rendered.decision]], ['steering', rendered.steering], ['tree_context', [rendered.tree_context]], ['completion_report', [rendered.completion_report]]];
     return (
       <div ref={caseBox} data-testid="memory-case" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
