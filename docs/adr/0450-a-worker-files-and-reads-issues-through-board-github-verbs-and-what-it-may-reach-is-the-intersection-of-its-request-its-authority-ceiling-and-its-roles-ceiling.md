@@ -1,5 +1,7 @@
 # worker は盤面の GitHub の verb で issue を読み・起票する —— 届く範囲は、agent 定義の要求・authority の外向きの上限・役の上限の交わり
 
+**Status 追記: 決定5 の「registry の reviewer(`agents/fugu.md`、#4034)」は、`review_by` で名指す専用の reviewer `same` に置き換わった。fugu は組み込みのまま差し替えない([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定1、2026-12-04)。**
+
 **Status 追記: 決定6 の「worker のコメントは除かない」は ADR 0451 決定3・4 で改訂 —— worker の verb が書いたコメントは信頼できない書き手の文として purpose から省き、省いたことを URL と書き手の種別で1行告げる。書き手の見出しは残る(2026-11-29、issue #4074)。**
 
 2026-11-29 の grilling(issue #4045)で決定。#4045 は「門の1周で worker が `/implement` の起票・PR・CI 待ちの段で止まる」疑いだったが、
