@@ -41,6 +41,7 @@ const PROMPT_PARTS = {
   protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope", "protocol: audit findings"],
   task_diff: ["task_diff: start", "task_diff: none"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
+  declined_children: ["declined_children"],
   review_instruction_replacement: ["review_instruction_replacement"],
   historical_definition: ["historical_definition: recorded", "historical_definition: missing"],
   memory: ["memory: index", "memory: meta-review guidance"],
@@ -114,6 +115,8 @@ async function renderWorkerProse() {
     const verbs = taskVerbSwap(db, task.id);
     const split = verbs.withheld.includes("decompose") ? (verbs.added.includes("pose_probe") && !verbs.probeAccepted ? "pose probe" : "not split") : "split";
     for (const [harness, vocabulary] of Object.entries(VOCABULARIES)) add(`doctrine: ${split}`, `${reader} (${harness}): doctrine`, boardDoctrine(vocabulary, verbs));
+    // 宛先の question への「登録しない」は次の spawn にだけ届く(ADR 0459 決定6)—— work の読み手の spawn の前に刻む
+    if (reader === "work") appendEvent(db, { taskId: task.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "child_registration_declined", title: "child", question_id: "q1" } });
     const memory = buildMemoryInjection(db, task, null, "deckhand");
     const material = buildMetaReviewMaterial(db, task.id, declared, Object.values(registry.agents));
     const parts = boardProse({
