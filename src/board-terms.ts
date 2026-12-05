@@ -1,0 +1,103 @@
+/** 盤面の語の出所(ADR 0438 決定3): 語ごとに1か所、読み手へ運ぶ英語の定義の文と、それが当たる GLOSSARY.md の語。
+ *  語を使う文はここから定義を挿す。GLOSSARY.md とは機械的に結ばない —— `glossary` は照合の宛先で、定義の写しではない。
+ *  定義の文は句点を持たず、挿す側が文の形に合わせる。ここに載るのは、読み手の行為の選択に意味が要る語だけ(ADR 0438 決定2)。 */
+export const BOARD_TERMS = {
+  /** session を指さない汎用の文(ADR 0324 決定3)—— 起草の入力に tier は無い(#3935)。 */
+  tier: {
+    glossary: "Tier",
+    definition:
+      "A tier is one step in the board's ordered list of required quality levels: a task declares the quality it needs by naming a tier, and runs on a model and effort the board files under that tier",
+  },
+  settled: { glossary: "Settled", definition: "A task has settled once it is done or cancelled; until then it is unsettled" },
+  objection: {
+    glossary: "Objection",
+    definition: "An objection is a human's challenge to one row of a worker's decision log, with a steering comment saying which way it should have gone",
+  },
+  /** cause の値の出所(#3977): 値を選ぶ読み手(記憶を落とす理由・帰責の行を読む review)に運ぶ。 */
+  attribution: {
+    glossary: "Attribution",
+    definition:
+      "An attribution is the board's judgment of what caused a human's challenge to a decision-log row, or a human stop, as one cause: capability (the worker's own judgment fell short), " +
+      "task_ambiguity or missing_information (the task's framing left room for misreading, or omitted a fact the worker needed), " +
+      "environment (board tooling, network or sandbox trouble, or an upstream change, while the worker's judgment was sound), " +
+      "preference (the human's taste where the worker's choice was equally valid), requirement_change (a requirement changed or added after the fact), " +
+      "memory, agent_definition or workspace_document (a memory entry, the agent's definition, or a document in the workspace the worker followed was itself wrong), " +
+      "or uncertain (the evidence does not decide it)",
+  },
+  behavior: { glossary: "Behavior", definition: "A Behavior is a memory entry saying how an agent should act from now on; it takes effect only once a human approves it" },
+  exemplar: {
+    glossary: "Exemplar",
+    definition: "An Exemplar is a memory entry that keeps one concrete past case, annotated with quotes from it, whose quality is worth reusing; like a Behavior it takes effect only once a human approves it",
+  },
+  knowledge: { glossary: "Knowledge", definition: "A Knowledge entry is a memory entry recording a fact, with its source" },
+  definition: {
+    glossary: "Definition",
+    definition: "In memory, a Definition is the entry that says what is filed under one branch; elsewhere a definition is the plain thing (an agent's definition is its own text)",
+  },
+  seen: {
+    glossary: "seen",
+    definition: "A memory entry was seen when it reached the worker only as a pointer (an index line, or an id a list or search returned), and read when the worker read its text",
+  },
+  /** ADR 0324 決定3 の authority の文(`agent_definition.authority` の欄の record がここから挿す)。 */
+  authority: { glossary: "Authority", definition: "A worker's authority is what it may decide and do on its own; a decision outside it is escalated instead" },
+  /** ADR 0324 決定3 の roster の文(`agent_definition.roster` の欄の record がここから挿す)。 */
+  roster: { glossary: "Roster", definition: "The Roster is the workers an agent could delegate to, one line each — a name and when that worker suits as a delegate" },
+  toolchain: {
+    glossary: "Toolchain",
+    definition:
+      "The toolchain is the language runtimes and package managers (and where they write, such as caches) a worker uses to build, test and resolve dependencies; it belongs to the host the worker runs on, not to the workspace, and the workspace's dependencies are not part of it",
+  },
+  slot: { glossary: "Slot", definition: "The slot is the board's single place a worker session runs; freeing it ends this session and lets the board pick up the next task" },
+  quarantine: {
+    glossary: "Quarantine",
+    definition:
+      "A quarantine stops one resource the board found it cannot run (an agent, a workspace, a model row and the like) behind an open question for a human; work that needs it waits while the rest of the board keeps running",
+  },
+  premiseBreach: {
+    glossary: "Premise breach",
+    definition:
+      "A premise breach is a child task's declaration that the decomposition decision it rests on has turned out to be false; that decision's author judges it — the parent agent, or the human when a human made the decision",
+  },
+  riskFlag: {
+    glossary: "Risk flag",
+    definition: "The risk flag declares that a task has external effects that cannot be undone; flagging a child whose parent is not flagged needs a human's approval",
+  },
+  reviewFlag: {
+    glossary: "Review flag",
+    definition: "The review flag sends a child that is not a root to its own completion review without waiting for the integration point; a root is always reviewed",
+  },
+  attachedChild: { glossary: "Attached child", definition: "An attached child is a child attached to a task's result after the fact (such as a review), not one the task waits on" },
+  builtInAgent: { glossary: "Built-in agent", definition: "A built-in agent is one whose definition lives in board code rather than in the registry" },
+  boardCall: {
+    glossary: "Board call",
+    definition: "A Board call is a one-shot model call the board makes for its own work (drafting, judging, translating); it is not a worker session",
+  },
+  modelSwap: {
+    glossary: "Model swap",
+    definition: "A model swap is the CLI replacing the model the board pinned with another one mid-session, typically after the provider refused content",
+  },
+  advisor: { glossary: "Advisor", definition: "The advisor is a stronger model a worker session may consult mid-task; it only advises and never acts" },
+  metaReview: {
+    glossary: "Meta-review",
+    definition:
+      "A meta-review is a periodic review task the board registers to judge, from the log since the previous one, either its memory store (memory) or how it routes work to execution settings (routing), proposing changes for a human to approve",
+  },
+  interview: {
+    glossary: "Interview",
+    definition:
+      "An Interview is a measurement task: its root poses one probe, the board runs it once on each target model and effort, and the root scores the answers against its rubric, with no production work at stake",
+  },
+  learner: {
+    glossary: "Learner",
+    definition:
+      "The learner is the board's statistical recommender: at each pickup it records, in shadow, the cell (provider, model, effort) it would have chosen beside the cell that actually ran, and it chooses cells only once promoted — the board's periodic routing review proposes that and a human approves it",
+  },
+} as const satisfies Record<string, { glossary: string; definition: string }>;
+
+export type BoardTerm = keyof typeof BOARD_TERMS;
+
+/** 名指した語の定義を出所から、1語1文で並べる(ADR 0438 決定3)。挿す語は文の書き手が選ぶ —— 文を走査して足さない(同 退けた形)。 */
+export const definitionsOf = (...terms: BoardTerm[]) => terms.map((term) => `${BOARD_TERMS[term].definition}.`).join(" ");
+
+/** 文の後ろに、名指した語の定義を挿す。 */
+export const withDefinitions = (text: string, ...terms: BoardTerm[]) => (terms.length === 0 ? text : `${text} ${definitionsOf(...terms)}`);

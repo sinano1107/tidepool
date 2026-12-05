@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { openDb } from "../src/db.js";
 import { getEvent, listEvents } from "../src/events.js";
 import {
@@ -69,7 +70,7 @@ it("注入節は全階層の INDEX(枝の名前 + 定義、未定義は (undefin
         "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
         "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
         "rest. Relevant entries are pointers ranked by relevance, without their text: read the ones that bear on " +
-        "your task with read_memory before acting.",
+        `your task with read_memory before acting. ${definitionsOf("definition")}`,
       "",
       "### Index",
       "",
@@ -252,7 +253,7 @@ it("主題つきの meta-review には INDEX の代わりに指針の節が付�
         "## Guidance",
         "",
         "Approved board-wide behaviors and exemplars addressed to you. Read the ones that bear on your judgments with " +
-          "read_memory_entries before acting on them.",
+          `read_memory_entries before acting on them. ${BOARD_TERMS.behavior.definition}. ${BOARD_TERMS.exemplar.definition}.`,
         "",
         `- #${mine} behavior Fold duplicates first (path: review)`,
         `- #${everyone} behavior Cite the precedent (path: review)`,

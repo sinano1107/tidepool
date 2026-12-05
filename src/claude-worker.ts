@@ -464,6 +464,13 @@ const BACKGROUND_TASKS_DISABLE_ENV = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
  *  2.1.332 で測った: この上限なら11分の前面コマンドが完走し、10分の stream idle timeout にも当たらない。 */
 const BASH_MAX_TIMEOUT_MS = 60 * 60_000;
 
+/** MCP の tool の説明の上限(#3977)。固定版 2.1.286 の CLI は tool の説明と server の instructions を
+ *  `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`(1 以上の整数、未設定は 2048)文字で切り「… [truncated]」を付ける(binary の読み)。
+ *  盤面の語の定義を末尾に運ぶ説明(ADR 0438 決定3)は 2048 を超えるので、切られない上限を渡す —— 切られると定義と
+ *  BOARD_WRITE_LANGUAGE_RULE が読み手に届かない。 */
+const MCP_DESCRIPTION_LENGTH_ENV = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
+const MCP_DESCRIPTION_LENGTH = 16_384;
+
 /** Board call と Moonshot の認証 probe は worker session ではないので advisor を持たず(ADR 0044)、CLI は自分で更新しない
  *  (ADR 0186 決定4)。 */
 const BOARD_CLI_CLOSED = { [ADVISOR_DISABLE_ENV]: "1", [AUTOUPDATER_DISABLE_ENV]: "1" } as const;
@@ -674,6 +681,9 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *  8. `BASH_MAX_TIMEOUT_MS` at 60 minutes, so a foreground command can run
  *     past the CLI's default 10-minute cap now that it cannot go to the
  *     background (#4035).
+ *  9. `MCP_DESCRIPTION_LENGTH_ENV` above the longest worker tool description:
+ *     the CLI cuts a tool description at 2048 characters by default, which
+ *     would drop the board-term definitions its tail carries (#3977).
  *
  *  Not in the enumeration, so whatever the host exports never arrives: the
  *  refusal-swap stoppers (a refusal's same-model retry and model swap stay
@@ -709,6 +719,7 @@ export function workerSpawnEnv(
     [AUTOUPDATER_DISABLE_ENV]: "1",
     [BACKGROUND_TASKS_DISABLE_ENV]: "1",
     BASH_MAX_TIMEOUT_MS: String(BASH_MAX_TIMEOUT_MS),
+    [MCP_DESCRIPTION_LENGTH_ENV]: String(MCP_DESCRIPTION_LENGTH),
     ...(advisor === undefined ? { [ADVISOR_DISABLE_ENV]: "1" } : {}),
     // ADR 0293 / ADR 0037 機構2: the sandbox's settings stub must not clear the task checkout's sparse S bit.
     GIT_CONFIG_COUNT: "1",

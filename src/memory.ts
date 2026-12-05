@@ -2,6 +2,7 @@ import { createRequire } from "node:module";
 import { countTokens } from "gpt-tokenizer/encoding/o200k_base";
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { renderTreeContext } from "./completion-records.js";
 import { type Db, MEMORY_FTS_DDL, MEMORY_FTS_TOKEN_CLASS, MEMORY_FTS_TOKENIZER, MEMORY_PREPROCESS_VERSION } from "./db.js";
@@ -2938,7 +2939,7 @@ const INJECTION_PREAMBLE =
   "line is a branch and its definition — what is filed under it, or (undefined) — and a closing line, when " +
   "present, counts the relevant entries omitted and the depth the index is shown to; browse or search for the " +
   "rest. Relevant entries are pointers ranked by relevance, without their text: read the ones that bear on " +
-  "your task with read_memory before acting.";
+  `your task with read_memory before acting. ${definitionsOf("definition")}`;
 
 /** 関連 leaf を何で引くか(ADR 0175 決定5)。無ければ訳す対象外で、task の原語で引く。 */
 export type InjectionQuery = NonNullable<Extract<EventPayload, { kind: "memory_injected" }>["query"]>;
@@ -2988,9 +2989,12 @@ function indexSight(db: Db, taskId: string, workspace: Declaration | null, agent
   return readerSight(db, declaredOnly(workspace), { taskId, scope: workspace?.name ?? null, agent });
 }
 
-const GUIDANCE_PREAMBLE =
+const GUIDANCE_PREAMBLE = withDefinitions(
   "Approved board-wide behaviors and exemplars addressed to you. Read the ones that bear on your judgments with " +
-  "read_memory_entries before acting on them.";
+    "read_memory_entries before acting on them.",
+  "behavior",
+  "exemplar",
+);
 
 /** 主題つきの meta-review の指針の節(ADR 0279 決定2): 盤面全体(scope null)の読み手の視界の3段目にある approved な Behavior /
  *  Exemplar(走る agent 宛てか全員宛て)を id 順に、本文なしの行で。上限は worker の注入と同じ盤面設定で、行を下から落とす。 */
@@ -3238,8 +3242,8 @@ function memoryMaterial(db: Db, window: Required<MetaReviewWindow>, hidden: Set<
     ["Store changes", ...storeChangesPart],
     ["Live candidates", "Rows of list_memory_candidates: every candidate not invalidated, whenever it was drafted.", parts.candidates, "no live candidates"],
     ...partEntries(attributions),
-    ["Settled proposals", "Rows of list_memory_proposals answered or settled as stale in this window.", parts.proposals, "no settled proposals"],
-    ["Branches", "Rows of list_memory_branches: the whole tree.", parts.branches, "no branches"],
+    ["Settled proposals", withDefinitions("Rows of list_memory_proposals answered or settled as stale in this window.", "settled"), parts.proposals, "no settled proposals"],
+    ["Branches", withDefinitions("Rows of list_memory_branches: the whole tree.", "definition"), parts.branches, "no branches"],
     [
       "Items to judge",
       "The items this cycle needs a judgment on, keyed as complete_memory_review takes them: candidates drafted in this window, the candidates " +

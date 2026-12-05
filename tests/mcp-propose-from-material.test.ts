@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
 import { registerTask } from "../src/tasks.js";
@@ -100,7 +101,7 @@ it("propose_from_material の説明は、段の定義の置き場の規則を段
   const worker = await mcpClient(t.mcpBaseUrl, self.id);
   try {
     const tool = (await worker.listTools()).tools.find((x) => x.name === "propose_from_material")!;
-    expect(tool.description).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
+    expect(tool.description).toContain(`${BOARD_TERMS.tier.definition}. A tier's definition is not a Behavior`);
     expect(tool.description).toContain(
       "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it.",
     );

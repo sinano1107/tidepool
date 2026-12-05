@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
+import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, type TaskDiffRecord } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
@@ -55,10 +56,14 @@ const POSED = { withheld: ["decompose", "redecompose", "complete_task"] as const
 
 it("分ける task の doctrine はバイト単位で不変(#695)", () => {
   expect(boardDoctrine(CLAUDE, SPLIT)).toBe(
-    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\nThe Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
+    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
+      `${BOARD_TERMS.authority.definition}.\n\n` +
+      "The Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
   expect(boardDoctrine(CODEX, SPLIT)).toBe(
-    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\nA subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
+    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
+      `${BOARD_TERMS.authority.definition}.\n\n` +
+      "A subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
 });
 
@@ -129,9 +134,15 @@ it.each([
   [
     "memory_repair",
     MEMORY_REPAIR_NOTICE,
-    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.",
+    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory. " +
+      definitionsOf("metaReview"),
   ],
-  ["routing_repair", ROUTING_REPAIR_NOTICE, "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names."],
+  [
+    "routing_repair",
+    ROUTING_REPAIR_NOTICE,
+    "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names. " +
+      definitionsOf("metaReview"),
+  ],
 ] as const)("%s の修理の1行は射程を言い、伏せた verb(分解・委譲・新規の記憶の書き込み)に触れない(#2512 / ADR 0438 決定1)", (_, notice, text) => {
   expect(notice).toBe(text);
   expect(notice).not.toMatch(/cannot|decompose|delegate/);
@@ -148,8 +159,8 @@ it("authority の部分は出所の印を持つ —— 修理子は repair、Ros
   const authorityOf = (task: Task) => boardProse(reviewInput(db, dirs, task, spawn(db, task, at))).find((part) => part.part === "authority");
 
   expect([authorityOf(repair), authorityOf(rca), authorityOf(audit)]).toEqual([
-    { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}`, source: "repair" },
-    { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_ROSTER_LINE}`, source: "reviewer" },
+    { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}\n\n${BOARD_TERMS.authority.definition}.`, source: "repair" },
+    { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.`, source: "reviewer" },
     undefined,
   ]);
 });
@@ -298,7 +309,7 @@ it("停止の self RCA の記録が読めなければ、stop id の見出しと�
 
   expect(history).toBe(
     `\n\n## Definition under review (as recorded at your spawn) — stop ${stop.id}\n\n` +
-      `No recorded definition could be read for your stop ${stop.id} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+      `No recorded definition could be read for your stop ${stop.id} (missing session record) — the text that shaped the decision now under review is not available as evidence. ${definitionsOf("definition")}`,
   );
 });
 
@@ -348,7 +359,7 @@ it.each(REPAIR_NOTICES)("%s の task への self RCA の当時版は、Authority
 
   const history = await selfRcaHistory(db, repair, at);
 
-  expect(history).toContain(`The Authority below is the board's repair notice.\n\n${fenced(`## Authority\n\n${notice}`)}`);
+  expect(history).toContain(`The Authority below is the board's repair notice.\n\n${fenced(`## Authority\n\n${notice}\n\n${BOARD_TERMS.authority.definition}.`)}`);
   expect(history).not.toContain("## Roster");
 });
 
@@ -447,7 +458,7 @@ it("異議されたどの entry の spawn の記録も無ければ、self RCA �
   const history = parts.find((part) => part.part === "historical_definition")?.text;
   expect(history).toBe(
     "\n\n## Definition under review (as recorded at your spawn)\n\n" +
-      `No recorded definition could be read for your objected entry ${entryId} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+      `No recorded definition could be read for your objected entry ${entryId} (missing session record) — the text that shaped the decision now under review is not available as evidence. ${definitionsOf("definition")}`,
   );
   expect(history).not.toContain("Read it as evidence");
   expect(history).not.toContain("```");
@@ -680,7 +691,7 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 
   const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
 
-  expect(prose).toContain(`## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${DECKHAND_ROSTER}`);
+  expect(prose).toContain(`## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.\n\n${DECKHAND_ROSTER}`);
 });
 
 it.each<[string, (db: Db, at: Date) => Task]>([
@@ -740,7 +751,7 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 /** 独立監査に盤面が足す1行(ADR 0461 決定3)。 */
 const AUDIT_FINDINGS =
   "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
-  "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks.";
+  `finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks. ${definitionsOf("settled")}`;
 
 it.each<[string, (db: Db, at: Date) => Task, string]>([
   ["親を名指した人間の review 子", humanReviewChild, REVIEW_SCOPE],
@@ -796,7 +807,7 @@ it("祖先の work の cancel の前に spawn した RCA への self RCA の当�
 
   expect(history).toContain(
     "The Authority below is the board's fixed reviewer authority. It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-      `${fenced(`## Authority\n\n${REVIEWER_ROSTER_LINE}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
+      `${fenced(`## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
   );
   expect(history).not.toContain("the same text as your own");
 });
@@ -932,7 +943,7 @@ it.each<[string, TaskDiffRecord, string]>([
   ["見届けで始点がある", { task: "t-1", repair_tip: "r", start: "s" }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them."],
   ["読む task がブランチを持たない", { task: "t-1", none: "no_branch" }, "Your checkout has no ref where the changes start: task t-1, whose changes it reads, has no branch."],
   ["読む task が fork 元と履歴を共有しない", { task: "t-1", none: "no_shared_history" }, "Your checkout has no ref where the changes start: the branch of task t-1 shares no history with its fork source."],
-  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, "Your checkout has no ref where the changes start: repair task t-2 settled without completing."],
+  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, `Your checkout has no ref where the changes start: repair task t-2 settled without completing. ${definitionsOf("settled")}`],
 ])("%s checkout の spawn の文面は task_diff の部分に、checkout の事実を英語で述べ skill を名指さない1文を持つ(ADR 0457 決定4)", async (_, diff, sentence) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");

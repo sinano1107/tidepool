@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import { type CompletionInput, type CompletionRecords, completionReportRecords, renderTreeContext, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
@@ -55,7 +56,7 @@ import type { WorkspaceConfig } from "./workspace.js";
 export const HUMAN_ROSTER_AGENT: RosterAgent = {
   name: HUMAN_ACTOR_ID,
   description:
-    "delegate to a human — runs outside the slot in their own task list; " +
+    "delegate to a human — runs outside the board's worker sessions, in their own task list; " +
     "human attention is scarce, delegate only what genuinely needs a human",
 };
 
@@ -603,7 +604,7 @@ function interviewContent(input: Partial<InterviewFields>) {
     ...(input.evidence_task_ids?.length ? [`Evidence tasks: ${input.evidence_task_ids.join(", ")}`] : []),
   ];
   return {
-    purpose: lines.join("\n"),
+    purpose: [...lines, definitionsOf("interview")].join("\n"),
     completion_criteria: "Every done answer is scored against the posed rubric with complete_interview, or the probe is reported broken.",
   };
 }
@@ -1859,7 +1860,7 @@ export const REVIEW_SCOPE =
   "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
   "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
   "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
-  "Findings outside that scope are not repaired.";
+  `Findings outside that scope are not repaired. ${definitionsOf("settled")}`;
 
 /** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・統合レビュー・memory meta-review)が通る。 */
 export function finishTask(
@@ -3281,7 +3282,7 @@ export function poseProbe(db: Db, root: Task, input: InterviewProbe, actorId: st
         purpose:
           "Audit the probe this Interview posed: read the interview room at the posed head and the real environment, and judge " +
           "whether the environment, the probe and the rubric ask for the work the measured tier's description names, in a way " +
-          "the tier below it would not satisfy.",
+          withDefinitions("the tier below it would not satisfy.", "tier", "interview"),
         completion_criteria: "the probe is accepted or rejected with findings through complete_audit",
         parent_id: root.id,
         audited_probe: posed,
@@ -4504,12 +4505,14 @@ export function treeRootId(db: Db, taskId: string): string {
  *  scope に留まること(ADR 0285 決定2)。伏せた verb には触れない(ADR 0438 決定1)。`get_current_task` の envelope と spawn の文面が同じこれを運ぶ。spawn の文面では Authority 節の
  *  本文そのもので、profile の guidance は使わない(ADR 0272 追記3)。 */
 export const MEMORY_REPAIR_NOTICE =
-  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.";
+  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory. " +
+  definitionsOf("metaReview");
 
 /** routing_repair に盤面が注入する1行(ADR 0279 決定4、MEMORY_REPAIR_NOTICE と同じ持ち方): 修理の相手と射程。伏せた verb には触れない
  *  (ADR 0438 決定1)。 */
 export const ROUTING_REPAIR_NOTICE =
-  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names.";
+  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names. " +
+  definitionsOf("metaReview");
 
 /** 修理子の type ごとの1行 —— Authority 節(board-prose)と `get_current_task` の envelope が同じここを引く。 */
 export const REPAIR_NOTICES: Record<RepairType, string> = { memory_repair: MEMORY_REPAIR_NOTICE, routing_repair: ROUTING_REPAIR_NOTICE };

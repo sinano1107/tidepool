@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { definitionsOf } from "../src/board-terms.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import {
@@ -44,7 +45,7 @@ const SCOPE =
   "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
   "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
   "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
-  "Findings outside that scope are not repaired.";
+  `Findings outside that scope are not repaired. ${definitionsOf("settled")}`;
 
 it("統合レビューの purpose と完了基準は範囲の原則と見届けで閉じることを言い、床が担保する読み取り専用を言い直さない(ADR 0461 決定2・4 / ADR 0438 決定1)", () => {
   const { review } = reviewed();

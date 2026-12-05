@@ -187,7 +187,7 @@ _Avoid_: 異議の重み、severity、worker evaluation、session への異議(�
 
 ## Worker(ワーカー)
 
-タスクの assignee になれる主体。人間とエージェントの総称。エージェント = ベース AI + skills + instructions + authority profile。skills は使ってよい参照の集合で(Skill allowlist 参照)、skill の本文の持ち主は worker ではなく workspace かハーネス —— 文面どおりに従って外れた判断の帰責は `workspace_document` か `environment` であって worker の落ち度ではなく、読み違えは `capability`(ADR 0291 / ADR 0325)。人間は全権限を持つ worker。
+タスクの assignee になれる主体。人間とエージェントの総称。エージェント = ベース AI + skills + instructions + authority profile。**Authority**(権限)は worker が自分で決めて行ってよいことの範囲で、その外の判断は escalate する —— spawn の文面の Authority 節が運ぶ(authority profile の guidance、review と修理子は盤面の定数の文)。skills は使ってよい参照の集合で(Skill allowlist 参照)、skill の本文の持ち主は worker ではなく workspace かハーネス —— 文面どおりに従って外れた判断の帰責は `workspace_document` か `environment` であって worker の落ち度ではなく、読み違えは `capability`(ADR 0291 / ADR 0325)。人間は全権限を持つ worker。
 
 ## 道具立て(Toolchain)
 

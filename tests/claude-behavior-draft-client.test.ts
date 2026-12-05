@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
 import { type BehaviorDraftInput, behaviorDraftInputFields, type StopBehaviorDraftInput, stopBehaviorDraftInputFields } from "../src/retrospective.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
@@ -56,12 +57,12 @@ it("draft は表の行の model / effort をピン留めし、空のツール面
   expect(prompt).toContain("how command-line flags are named");
   // 起草も judge と同じ当時版と盤面の文を読む(ADR 0314 決定4)
   expect(prompt).toContain("the worker's agent definition as it stood then (agent_definition: its body, authority and roster");
-  expect(prompt).toContain("(board_text: the board's doctrine, protocol and any further section it was given (such as Interview discipline), as given at its spawn)");
+  expect(prompt).toContain("(board_text: the board's doctrine, protocol and any further section it was given, as given at its spawn)");
   expect(prompt).not.toContain("Interview root");
   // 起草の入力に tier は無いので、tier の半文は session を指さない汎用の文(#3935)
-  expect(prompt).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
+  expect(prompt).toContain(`${BOARD_TERMS.tier.definition}. A tier's definition is not a Behavior`);
   expect(prompt).not.toContain("this session ran at");
-  expect(prompt!.split("A tier is the quality floor a session runs at. A tier's definition is not a Behavior")).toHaveLength(2);
+  expect(prompt!.split(`${BOARD_TERMS.tier.definition}. A tier's definition is not a Behavior`)).toHaveLength(2);
   // 起草も judge と同じく読んだ記憶と書き込みの本文の欄を説明する(#2621)
   expect(prompt).toContain("the memory entries the worker read before the decision (memory_read)");
   expect(prompt).toContain("When the input carries written, the objected entry is a memory write the worker applied directly");

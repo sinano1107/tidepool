@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
 import { TIER_DEFINITION_RULE } from "./meta-review.js";
@@ -42,13 +43,13 @@ function buildPrompt(input: BehaviorDraftInput): string {
   const f = behaviorDraftInputFields(input);
   const when = explain(input, {
     written: ` ${f.written}`,
-    rca_findings: ` When the input carries rca_findings, the task's root-cause reviews have settled: draft from what they found. ${f.rca_findings}`,
+    rca_findings: ` ${withDefinitions("When the input carries rca_findings, the task's root-cause reviews have settled: draft from what they found.", "settled")} ${f.rca_findings}`,
     human_stop: ` ${f.human_stop}`,
   });
   return (
     "You draft agent memory for a work-tracking board. A human objected to one entry of a worker's " +
     "decision log and left steering comments; the objection's cause says an agent should behave " +
-    "differently from now on. Draft ONE behavior rule — a standing instruction a human will approve " +
+    `${withDefinitions("differently from now on.", "objection")} Draft ONE behavior rule — a standing instruction a human will approve ` +
     `later — from ${f.entry}, ${f.steering}, ${f.memory_read}, ${spawnTextFields(input, f)}, and ` +
     `decision_log. ${f.entry_id}${when.written} ${f.decision_log}${when.rca_findings} ${f.actor} ${responseFields(input, "the worker who wrote the entry", f.index)}` +
     `${when.human_stop}\n\n` +
@@ -62,12 +63,12 @@ function buildStopPrompt(input: StopBehaviorDraftInput): string {
   const f = stopBehaviorDraftInputFields(input);
   const when = explain(input, {
     actions_null: "; actions is null when the sequence could not be read",
-    rca_findings: " When the input carries rca_findings, the root-cause reviews of the stop have settled: draft from what they found.",
+    rca_findings: ` ${withDefinitions("When the input carries rca_findings, the root-cause reviews of the stop have settled: draft from what they found.", "settled")}`,
   });
   const rcaFindingsField = explain(input, { rca_findings: ` ${f.rca_findings}` }).rca_findings;
   return (
     `You draft agent memory for a work-tracking board. A human stopped a running worker session; ${f.human_stop}, ` +
-    "and the stop's attribution says an agent should behave differently from now on. Draft ONE " +
+    `and the stop's attribution says an agent should behave differently from now on. ${definitionsOf("attribution")} Draft ONE ` +
     "behavior rule — a standing instruction a human will approve later — from that testimony weighed against what the worker " +
     `actually did: decision_log, ${f.memory_read}, ${spawnTextFields(input, f)}, and ${f.actions}${when.actions_null}.${when.rca_findings} ` +
     `${f.decision_log}${rcaFindingsField} ${responseFields(input, "the worker who ran the session", f.index)}\n\n` +
@@ -78,7 +79,7 @@ function buildStopPrompt(input: StopBehaviorDraftInput): string {
 /** The fields both questions share; `workerPhrase` says whose rule addressee "worker" means, and `index` is the input's own
  *  description of its index. The index is named only when the input holds one (ADR 0432 決定4). */
 const responseFields = (input: BehaviorDraftInput | StopBehaviorDraftInput, workerPhrase: string, index: string) =>
-  "Respond with ONLY a single JSON object (no markdown fences, no prose) " +
+  `${definitionsOf("definition")} Respond with ONLY a single JSON object (no markdown fences, no prose) ` +
   'with these fields: "path" (string — a "/"-separated hierarchy in English, such as build/tests' +
   `${explain(input, { index: "; place it under an existing branch of the index when one fits" }).index}), ` +
   '"title" (string — a short name for the rule, in English), "text" (string — the rule itself, in English, ' +
