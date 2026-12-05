@@ -2,7 +2,7 @@ import { AgentChip } from './AgentChip.jsx';
 import { IdChip } from './IdChip.jsx';
 import { RiskFlag } from './RiskFlag.jsx';
 
-export function QueueItem({ position, task = {}, skipped = false, skipReason, frontInserted = false, flash = false, isHead = false, draggable = false, onFront, style }) {
+export function QueueItem({ position, task = {}, skipped = false, skipReason, heldReason, frontInserted = false, flash = false, isHead = false, draggable = false, onFront, style }) {
   const { id, title, assignee, assigneeIcon } = task;
   // hover styling lives in CSS (.tp-queue-item) — JS mouseenter state gets stuck
   // when rows are reordered under a stationary pointer.
@@ -16,7 +16,7 @@ export function QueueItem({ position, task = {}, skipped = false, skipReason, fr
         border: skipped ? '1px dashed var(--rock-3)' : 'none',
         boxShadow: skipped ? 'none' : 'var(--shadow-card)',
         borderRadius: 'var(--radius-full)',
-        opacity: skipped ? 0.65 : 1,
+        opacity: skipped || heldReason ? 0.65 : 1,
         ...style,
       }}
     >
@@ -54,6 +54,12 @@ export function QueueItem({ position, task = {}, skipped = false, skipReason, fr
       {skipped && (
         <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--status-skipped-fg)' }}>
           {skipReason ? `skipped · ${skipReason}` : 'skipped'}
+        </span>
+      )}
+      {/* a held row waits on an ancestor's open question, not on its own resource: solid edge, its own label on the same second line */}
+      {!skipped && heldReason && (
+        <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--status-skipped-fg)' }}>
+          {`held · ${heldReason}`}
         </span>
       )}
     </div>
