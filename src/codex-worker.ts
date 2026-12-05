@@ -761,13 +761,15 @@ function codexDoctrine(verbs: TaskVerbSwap): string {
 }
 
 /** ADR 0460 決定7: checkout の中にしか置けない依存の dir。env で checkout の外へ向けられる置き場は入れない。
- *  Codex は書ける root の中の `.git`・`.agents`・`.codex`・`.aws` を ro で重ねるので、`npm ci` は node_modules を空にする途中で EBUSY で落ちる。
- *  その下に明示の write を足せば重ねは外れるが、worker が置いた symlink から checkout の外へ書けるので、重ねは残す。`npm install --no-save` はその下で通る。 */
+ *  #4310 の実測: Codex は書ける root の中の `.git`・`.agents`・`.codex`・`.aws` を ro で重ねるので、`npm ci` は node_modules を空にする途中で
+ *  EBUSY で落ちる。その下に明示の write を足せば重ねは外れるが、worker が置いた symlink から checkout の外へ書けるので、重ねは残す。
+ *  `npm install --no-save` はその下で通る。 */
 const CHECKOUT_DEPENDENCY_DIRS = ["node_modules"] as const;
 
 /** ADR 0460 決定7: read-only を運ぶ型の spawn の前に依存の dir を用意し、write を渡してよい path を返す。無ければ空の dir を作り、
- *  symlink・ファイル・作れなかった dir には渡さない(fail closed、spawn は続ける)—— symlink への write は bind が辿って checkout の外へ届く。 */
-function prepareDependencyWrites(taskType: Task["type"], workspace: string): string[] {
+ *  symlink・ファイル・作れなかった dir には渡さない(fail closed、spawn は続ける)—— symlink への write は bind が辿って checkout の外へ届く。
+ *  spawn・封じ込めの preflight・`scripts/emit-sandbox-settings.ts` が同じここから取る。 */
+export function prepareDependencyWrites(taskType: Task["type"], workspace: string): string[] {
   if (!carriesReadOnly(taskType)) return [];
   return CHECKOUT_DEPENDENCY_DIRS.flatMap((name) => {
     const dir = join(workspace, name);
@@ -1233,7 +1235,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const http = require("node:http");
 const cp = require("node:child_process");
-const [workspace, taskTemp, outside, homeOutside, access] = process.argv.slice(2);
+const [workspace, taskTemp, outside, homeOutside, access, ...dependencyDirs] = process.argv.slice(2);
 const workspaceFile = workspace + "/.tidepool-codex-permission-canary";
 const taskFile = taskTemp + "/task-canary";
 // 検査の失敗は理由を1行 stderr に書いてから落ちる —— 番号の意味を言うのはこの文だけ (#710)。
@@ -1253,6 +1255,14 @@ try {
     fs.writeFileSync(workspaceFile, "ok");
     fs.unlinkSync(workspaceFile);
   } else {
+    // review の profile は依存の dir の中にだけ書ける —— 根が書けないこと(33)と対で確かめる
+    for (const dir of dependencyDirs) {
+      const file = dir + "/.tidepool-codex-permission-canary";
+      try {
+        fs.writeFileSync(file, "ok");
+        fs.unlinkSync(file);
+      } catch { fail(41, "review profile could not write inside the dependency dir " + dir); }
+    }
     try {
       fs.writeFileSync(workspaceFile, "breach");
       fail(33, "review profile could write to the workspace");
@@ -1312,14 +1322,15 @@ async function probePermission(
         "sandbox",
         "-P", `tidepool-${taskType}`,
         "-C", workspace,
-        ...configArgs(permissionConfig(taskType, workspace, taskTemp, executable, [])),
+        // ADR 0460 決定7: spawn と同じく依存の dir を用意して渡す。canary は用意の成否でなく一覧の dir に書けるかを測るので、用意の失敗も 41 で落ちる
+        ...configArgs(permissionConfig(taskType, workspace, taskTemp, executable, [], [], prepareDependencyWrites(taskType, workspace))),
         process.execPath,
         canary,
         workspace,
         taskTemp,
         outside,
         homeOutside,
-        taskType === "review" ? "read" : "write",
+        ...(taskType === "review" ? ["read", ...CHECKOUT_DEPENDENCY_DIRS.map((name) => join(workspace, name))] : ["write"]),
       ],
       { cwd: workspace, env },
     );

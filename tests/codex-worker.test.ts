@@ -8,7 +8,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine, fenced } from "../src/board-prose.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
-import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
+import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, configArgs, createCodexWorkspaceCheck, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type TaskDiffRecord } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -311,6 +311,17 @@ function task(db: ReturnType<typeof openDb>, title = "codex-task") {
     title,
     purpose: "keep the board correct",
     completion_criteria: "the focused tests pass",
+  }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
+}
+
+function reviewTask(db: ReturnType<typeof openDb>) {
+  return registerTask(db, {
+    type: "review",
+    assignee: "codex-agent",
+    workspace: "work",
+    title: "codex-review",
+    purpose: "read the diff",
+    completion_criteria: "findings are filed",
   }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
 }
 
@@ -919,23 +930,15 @@ describe("CodexWorker (ADR 0098)", () => {
 
   // ADR 0460 決定7: 依存の dir の write は read-only を運ぶ型の profile にだけ載り、work は今までと同じ
   it("permissionConfig は read-only を運ぶ型にだけ盤面が確かめた依存の dir の write を載せ、checkout の残りは read のまま、work の出力は変えない(ADR 0460 決定7)", () => {
-    const ws = "/w/checkout";
-    const rows = (type: Task["type"], dependencyWrites?: string[]) =>
-      permissionConfig(type, ws, "/t", "/usr/bin/codex", [], [], dependencyWrites).find((line) => line.includes(".filesystem="))!;
+    const filesystemOf = (type: Task["type"], profile: string, dependencyWrites?: string[]) =>
+      filesystem(configArgs(permissionConfig(type, "/w/checkout", "/t", "/usr/bin/codex", [], [], dependencyWrites)), profile);
     for (const type of ["review", "memory_repair", "routing_repair"] as const) {
-      expect(rows(type, ["/w/checkout/node_modules"])).toContain('"/w/checkout"="read","/w/checkout/node_modules"="write","/t"="write"');
-      expect(rows(type, ["/w/checkout/node_modules"])).not.toContain("/w/checkout/node_modules/");
+      expect(filesystemOf(type, "tidepool-review", ["/w/checkout/node_modules"])).toContain('"/w/checkout"="read","/w/checkout/node_modules"="write","/t"="write"');
+      expect(filesystemOf(type, "tidepool-review", ["/w/checkout/node_modules"])).not.toContain("/w/checkout/node_modules/");
     }
-    expect(rows("work", ["/w/checkout/node_modules"])).toBe(rows("work"));
-    expect(rows("work")).not.toContain("node_modules");
+    expect(filesystemOf("work", "tidepool-work", ["/w/checkout/node_modules"])).toBe(filesystemOf("work", "tidepool-work"));
+    expect(filesystemOf("work", "tidepool-work")).not.toContain("node_modules");
   });
-
-  const reviewTask = (db: ReturnType<typeof openDb>) => registerTask(
-    db,
-    { type: "review", assignee: "codex-agent", workspace: "work", title: "codex-review", purpose: "read the diff", completion_criteria: "findings are filed" },
-    new Date("2026-08-24T00:00:00.000Z"),
-    ...HUMAN_WEBUI,
-  );
 
   // #4310 の実測: checkout は pickup ごとに作られるので、無い node_modules は盤面が作らなければ依存を入れられない。
   // node_modules の下の行は出さない —— 下に明示の write があると、worker が置いた symlink から checkout の外へ書ける
@@ -945,10 +948,10 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const modules = join(f.workspace, "node_modules");
     expect(readdirSync(modules)).toEqual([]);
-    const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
-    expect(rows).toContain(`${JSON.stringify(f.workspace)}="read",${JSON.stringify(modules)}="write"`);
-    expect(rows).not.toContain(`${modules}/`);
-    expect(f.appServer[1]!.spec.args.join("\n")).toContain(rows);
+    const spawned = filesystem(f.process.calls[0]!.args, "tidepool-review");
+    expect(spawned).toContain(`${JSON.stringify(modules)}="write"`);
+    expect(spawned).not.toContain(`${modules}/`);
+    expect(f.appServer[1]!.spec.args.join("\n")).toContain(spawned);
   });
 
   it("実体の dir の node_modules は中身ごとそのまま write を受け、中に重ねの名前があってもその下の行は出さない(ADR 0460 決定7)", async () => {
@@ -959,9 +962,9 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(reviewTask(f.db));
 
     expect(readFileSync(join(modules, "kept.js"), "utf8")).toBe("kept\n");
-    const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
-    expect(rows).toContain(`${JSON.stringify(modules)}="write"`);
-    expect(rows).not.toContain(`${modules}/`);
+    const spawned = filesystem(f.process.calls[0]!.args, "tidepool-review");
+    expect(spawned).toContain(`${JSON.stringify(modules)}="write"`);
+    expect(spawned).not.toContain(`${modules}/`);
   });
 
   // PR は node_modules を symlink として commit できる。write を渡すと bind が辿って外の実体に書ける(#4310 の実測)
@@ -975,10 +978,21 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(readlinkSync(modules)).toBe(outside);
     expect(readdirSync(outside)).toEqual([]);
     expect(f.process.calls).toHaveLength(1);
-    const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
+    const spawned = filesystem(f.process.calls[0]!.args, "tidepool-review");
     // 引用符で閉じない path で見る —— node_modules の行もその下の行も無い
-    expect(rows).not.toContain(modules);
-    expect(rows).not.toContain(outside);
+    expect(spawned).not.toContain(modules);
+    expect(spawned).not.toContain(outside);
+  });
+
+  it("node_modules がファイルなら、置き換えも write もせずに spawn する(ADR 0460 決定7)", async () => {
+    const f = await fixture();
+    const modules = join(f.workspace, "node_modules");
+    await writeFile(modules, "a file\n");
+    await f.start(reviewTask(f.db));
+
+    expect(readFileSync(modules, "utf8")).toBe("a file\n");
+    expect(f.process.calls).toHaveLength(1);
+    expect(filesystem(f.process.calls[0]!.args, "tidepool-review")).not.toContain(modules);
   });
 
   it("work の spawn は node_modules を作らない(ADR 0460 決定7)", async () => {
