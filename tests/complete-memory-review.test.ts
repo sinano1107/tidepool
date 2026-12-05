@@ -61,7 +61,7 @@ function cycle(db = openDb(":memory:")) {
 it("memory meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_memory_review を足す —— 帰り先の無い系譜(ADR 0301 決定3)", () => {
   const { db, review } = cycle();
 
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_memory_review"] });
+  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "propose_from_material"], added: ["complete_memory_review"] });
 });
 
 it("memory meta-review も、その判断の行への異議から立った RCA も分解できない —— verb を伏せ、worker の decompose も人間の decompose も直接の work の登録も系譜のルートを名指して拒み、何も登録しない(#2505 測定 G / ADR 0301 決定3)", () => {

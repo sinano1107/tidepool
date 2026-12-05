@@ -66,7 +66,7 @@ it("人間の根の PR 本文の帰属の段落は human と task を名指し�
 
   await convergeOn(landing, root.id);
 
-  expect(github.requests[0]?.body.endsWith(`\n\nhuman · task ${root.id} · tidepool`)).toBe(true);
+  expect(github.requests[0]?.body.endsWith(`\n\nhuman · task ${root.id} · tidepool\n\nOpened by the tidepool board.`)).toBe(true);
 });
 
 it("盤面が記録していない PR が task/<H> の head に在れば、その PR にも merge question が立つ(pin C16)", async () => {

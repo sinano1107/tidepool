@@ -125,7 +125,8 @@ it("list_agents は review タスクでは、reviewer の assignable_to が空�
 });
 
 it("decompose の assignee フィールドの説明文が roster(system prompt)と list_agents への導線になっている(issue #43 / ADR 0014)", async () => {
-  t = await bootTidepool();
+  // Roster の節を持つ読み手(ADR 0438 決定1 —— 節の無い読み手には節を指さない)
+  t = await bootTidepool({ listAgents: () => [{ name: "navigator", description: "Navigation specialist" }], resolveAuthority: () => NAVIGATOR_AUTHORITY });
   const task = (
     await api(t.baseUrl, "POST", "/api/tasks", {
       type: "work",
@@ -147,4 +148,32 @@ it("decompose の assignee フィールドの説明文が roster(system prompt)�
   } finally {
     await client.close();
   }
+});
+
+/** Roster の節を指す2文(ADR 0438 決定1): 節が注入される読み手にだけ出る。 */
+const ROSTER_POINTERS = { list_agents: "Your system prompt's own Roster section", assignee: "Your own system prompt's Roster section" };
+
+it("list_agents と decompose の assignee は、Roster の節を持つ読み手にだけ節を指す(どの読み手が節を持つかは domain 層の rosterOf —— tests/board-prose.test.ts、ADR 0438 決定1)", async () => {
+  t = await bootTidepool({
+    listAgents: () => [{ name: "navigator", description: "Navigation specialist" }],
+    resolveAuthority: (assignee) => (assignee === "loner" ? { name: "solo", outward_ceiling: "read", guidance: "work alone" } : NAVIGATOR_AUTHORITY),
+  });
+  const at = t.clock.now();
+  const work = registerTask(t.db, { type: "work", title: "chart a course", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const loner = registerTask(t.db, { type: "work", title: "alone", purpose: "p", completion_criteria: "c", assignee: "loner" }, at, ...HUMAN_WEBUI);
+  const pointers = async (taskId: string) => {
+    const client = await mcpClient(t.mcpBaseUrl, taskId);
+    try {
+      const { tools } = await client.listTools();
+      const listAgents = tools.find((tool) => tool.name === "list_agents")!.description!;
+      const decompose = tools.find((tool) => tool.name === "decompose")!;
+      const assignee: string = (decompose.inputSchema as any).properties.children.items.properties.assignee.description;
+      return { list_agents: listAgents.includes(ROSTER_POINTERS.list_agents), assignee: assignee?.includes(ROSTER_POINTERS.assignee) };
+    } finally {
+      await client.close();
+    }
+  };
+
+  expect(await pointers(work.id)).toEqual({ list_agents: true, assignee: true });
+  expect(await pointers(loner.id)).toEqual({ list_agents: false, assignee: false });
 });

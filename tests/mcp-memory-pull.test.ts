@@ -206,3 +206,26 @@ it("browse_memory / search_memory / read_memory は続き(next)だけを受け�
     await client.close();
   }
 });
+
+it("search_memory の説明は、Memory の節が注入される読み手(視界に記憶がある)にだけ節の INDEX を指す(#2512 / ADR 0438 決定1)", { timeout: GIT_FIXTURE_TEST_TIMEOUT }, async () => {
+  t = await chartsBoard();
+  const task = await registerWork(t, "index the tide charts", "charts");
+  const pointsAtMemorySection = async () => {
+    const client = await mcpClient(t.mcpBaseUrl, task.id);
+    try {
+      return (await client.listTools()).tools.find((tool) => tool.name === "search_memory")!.description!.includes("the index in your Memory section");
+    } finally {
+      await client.close();
+    }
+  };
+
+  expect(await pointsAtMemorySection()).toBe(false);
+  recordKnowledge(
+    t.db,
+    fixtureMemoryWrites(t.declarations),
+    { scope: "charts", path: "build/tests", title: "Tests need Node 22", text: "npm test fails on Node 24.", author: { activity: "human", name: "human" } },
+    "webui",
+    t.clock.now(),
+  );
+  expect(await pointsAtMemorySection()).toBe(true);
+});

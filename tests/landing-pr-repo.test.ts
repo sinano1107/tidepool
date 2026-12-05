@@ -115,6 +115,31 @@ it("無人 merge の観測は登録し直した repo の同じ番号の PR を�
   expectStopped(fixture);
 });
 
+// ADR 0456 決定3: 食い違いの question であることは記録が持ち、tick と収束の2つの書き手が同じ記録を読み書きする
+it("収束が立てた食い違いの question が開いている根に、tick は2問目を立てない", async () => {
+  const { db, root, landing, move } = await reefWithPr("auto_if_ci_green");
+  await move();
+  await landing.converge();
+  expect(promotionFailures(db, root.id)).toHaveLength(1);
+
+  await landing.tick("auto_merge");
+
+  expect(promotionFailures(db, root.id)).toHaveLength(1);
+});
+
+it("食い違いの question が開いている間は、食い違いの中身が変わっても tick は2問目を立てない", async () => {
+  const fixture = await reefWithPr("auto_if_ci_green");
+  const { db, reef, landing, move } = fixture;
+  await move();
+  await landing.tick("auto_merge");
+  const { workspace: third } = await makeLandingWorkspace("reef-third");
+  await reDeclareOutsideDoor(db, reef, third);
+
+  await landing.tick("auto_merge");
+
+  expectStopped(fixture);
+});
+
 // ADR 0399 決定5 の追記(#3791): tick は workspace の Quarantine 単独では止まらない(ADR 0370 決定1)ので、その根を止めているのは食い違いで、
 // 信号はこの question しか持たない —— ADR 0241 決定6 の「重ねない」の対象ではない。伏せると tick はその根だけを黙って読まなくなる
 const openStops = {

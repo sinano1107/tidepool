@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createBehaviorCandidate } from "../src/memory.js";
+import { listChildren, registerFailureQuestion } from "../src/tasks.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import {
   api,
@@ -10,6 +11,7 @@ import {
   completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
+  interviewExaminee,
   makeWorkspace,
   managementMcpClient,
   mcpClient,
@@ -21,14 +23,14 @@ import {
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 // 管理MCP の各口は、対応する HTTP の口と同じ注釈を持つ(issue #1179・#1304): `list_board` は `GET /api/tasks` と、
-// `get_task` は `GET /api/tasks/:id` と同じ6つ(landing・approval・moved・blocking・needs_comment・free_text)。注釈の値そのものは HTTP 側のテスト
-// (#757・ADR 0162 決定6・ADR 0092 決定4・ADR 0179 決定4・#1309)が言うので、ここは HTTP の同じ行との一致だけを言う。
+// `get_task` は `GET /api/tasks/:id` と同じ8つ(landing・approval・moved・blocking・needs_comment・free_text・only_this_target・cancel_may_end_interview)。注釈の値そのものは HTTP 側のテスト
+// (#757・ADR 0162 決定6・ADR 0092 決定4・ADR 0179 決定4・#1309)と domain 層のテスト(ADR 0456 決定2)が言うので、ここは HTTP の同じ行との一致だけを言う。
 // 各テストの値の assert は、fixture が狙ったケース(承認・移動・着地・通常)になっていることの確認である。
 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text"] as const;
+const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text", "only_this_target", "cancel_may_end_interview"] as const;
 
 /** 同じ task を HTTP の一覧・単体ビューと管理MCP の list_board・get_task から読む。
  *  MCP の読取は DB を変えない — 共有 connection を read-only にしてから読む。 */
@@ -49,7 +51,7 @@ async function readFourWays(t: Tidepool, taskId: string) {
   }
 }
 
-/** 一覧の口どうし・単体の口どうしで、6つの注釈が同じ値。 */
+/** 一覧の口どうし・単体の口どうしで、8つの注釈が同じ値。 */
 function expectSameAnnotations(read: Awaited<ReturnType<typeof readFourWays>>) {
   for (const key of ANNOTATIONS) {
     expect(read.mcpRow).toHaveProperty(key);
@@ -161,7 +163,19 @@ it("通常の escalate question は list_board と get_task で approval: null�
   for (const view of [read.mcpRow, read.mcpSingle]) expect(view).toMatchObject({ approval: null, moved: [] });
 });
 
-it("question でないタスクは list_board にも get_task にも6つの注釈のキーを持たない", async () => {
+it("受験者の failure question は list_board と get_task で HTTP と同じ only_this_target と cancel_may_end_interview を持つ", async () => {
+  t = await bootTidepool();
+  const examinee = interviewExaminee(t.db, t.clock.now());
+  registerFailureQuestion(t.db, examinee, "worker timed out", "The worker exceeded its time limit.", t.clock.now());
+  const question = listChildren(t.db, examinee.id)[0]!;
+
+  const read = await readFourWays(t, question.id);
+
+  expectSameAnnotations(read);
+  expect(read.mcpRow).toMatchObject({ only_this_target: true, cancel_may_end_interview: true });
+});
+
+it("question でないタスクは list_board にも get_task にも8つの注釈のキーを持たない", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "plain work");
 

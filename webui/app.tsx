@@ -230,7 +230,7 @@ function liveTitle(t: Pick<import('../src/wire-contract').QueueTask, 'title' | '
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
-  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice'>>,
+  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview'>>,
   icons: AppIcons,
 ): TpQuestion {
   // who issued the question — the board itself (issue #261) or an agent
@@ -251,6 +251,11 @@ function toQuestionCardShape(
     // 面接室の Quarantine に表示のたびに添える RCA を倒す選択肢(ADR 0385 決定5): 説明は本文の後に、選択肢は1つめの項目の末尾に、
     // 捨てられる done の work はその脇に —— 保存された選択肢には無い
     context: q.room_rca_choice ? `${q.purpose}\n\n${q.room_rca_choice.description}` : q.purpose,
+    // ADR 0456 決定1・2: 人間にだけ見せる Interview の文は purpose に無く、盤面の注釈から英語の固定の文で示す(翻訳に回さない)
+    interviewNotice: [
+      ...(q.cancel_may_end_interview ? ['If no other target of this Interview is done or still unsettled, the Interview ends too.'] : []),
+      ...(q.only_this_target ? ['The answer and comment reach only this target of the Interview.'] : []),
+    ],
     // 1-4 items, each with its own title/detail/options (issue #30) — a
     // single-item bundle is the degenerate, most common case
     items: (q.question_items ?? []).map((item, i) => ({

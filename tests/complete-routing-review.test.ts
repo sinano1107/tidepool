@@ -40,7 +40,7 @@ const complete = (db: Db, review: Task, judgments: Parameters<typeof completeRou
 it("routing meta-review の verb の差し替えは complete_task と分解の verb を伏せ complete_routing_review を足す —— 帰り先の無い系譜(ADR 0301 決定3)", () => {
   const { db, review } = cycle();
 
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_routing_review"] });
+  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task", "propose_from_material"], added: ["complete_routing_review"] });
 });
 
 it.each([

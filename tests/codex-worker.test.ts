@@ -18,7 +18,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, listEpisodes, projectionPending } from "../src/precedent.js";
 import { type ContainerSpawn, ProcessContainers } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
-import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
+import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeTask, examineeCheckoutPath, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
@@ -1570,11 +1570,10 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(metaReviewTask(f.db));
 
     const base = ["get_current_task", "list_agents", "complete_task", "log_decision", "decompose", "escalate", "declare_premise_breach", "continue_decomposition", "redecompose"];
-    expect(enabledTools(f.process.calls[0]!.args)).toEqual([...base, "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material"]);
+    expect(enabledTools(f.process.calls[0]!.args)).toEqual([...base, "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory"]);
     expect(enabledTools(f.process.calls[1]!.args)).toEqual([
       // meta-review は帰り先の無い系譜で、分解の verb も伏せる(ADR 0301 決定3)
       ...base.filter((verb) => !["complete_task", "decompose", "redecompose"].includes(verb)),
-      "propose_from_material",
       "list_memory_candidates",
       "list_precedents",
       "list_memory_entries",
@@ -1921,7 +1920,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const review = boardText(f.process.calls[1]!.args);
     expect(review).toContain(
-      `## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
+      "## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine",
     );
     expect(review).not.toContain("Prefer reversible actions.");
   });

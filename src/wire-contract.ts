@@ -267,6 +267,10 @@ export interface WireContract {
       /** question 行だけ: failure / premise-breach question の cancel option が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
       discards?: Discard[];
       room_rca_choice?: RoomRcaChoice | null;
+      /** 親が受験者の question: 答えとコメントはこの対象にだけ届く(ADR 0456 決定2)。 */
+      only_this_target?: boolean;
+      /** 親が受験者で cancel option を持つ question: 他の対象が残らなければ Interview も終わる(ADR 0456 決定2)。 */
+      cancel_may_end_interview?: boolean;
       /** question でない行だけ: 着地の状態(question 行の `landing` 注釈とは別物)。 */
       landing_state?: LandingState | null;
     }
@@ -291,6 +295,8 @@ export interface WireContract {
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
     discards: Discard[];
     room_rca_choice?: RoomRcaChoice | null;
+    only_this_target?: boolean;
+    cancel_may_end_interview?: boolean;
     /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が必須の記録と
      *  text C4 をタスクブランチを持つ人間担当の work にだけ出す。 */
     has_task_branch: boolean;

@@ -179,6 +179,9 @@ export interface Task {
   /** System-internal only (issue #66): the completed work task whose failed
    *  PR promotion this failure question can retry. */
   question_pending_pr_promotion_task_id: string | null;
+  /** ADR 0456 決定3: 1 when the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5), else null —
+   *  never 0, because questionKindOf derives the question kind from which columns are non-null. */
+  question_pr_promotion_repo_mismatch: 1 | null;
   question_landing_tip: string | null;
   question_pr_merge_outside_sha: string | null;
   question_pr_merge_outside_kind: NonNullable<PrMergeQuestionContent["outside"]>["kind"] | null;
@@ -805,24 +808,30 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  主題ごとの complete_memory_review / complete_routing_review を足し、RCA は complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。 */
 export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
+  const swap = verbSwapOf(db, taskId);
+  // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
+  return isRca(db, taskId) ? swap : { ...swap, withheld: [...swap.withheld, "propose_from_material"] };
+}
+
+function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
   const task = getTask(db, taskId);
   if (task?.type === "memory_repair") {
     // 行の主題を持つ修理子は親の主題の読み手で、worker の pull verb も持たない(ADR 0283 決定3)
     const pulls = lineageSubjectOf(db, taskId) === null ? [] : WORKER_PULL_VERBS;
     return { withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...pulls], added: [] };
   }
-  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS, "propose_from_material"], added: [] };
+  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS], added: [] };
   if (task?.interview_target_id != null) return { withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] };
   // Interview の監査(ADR 0273 決定3・4): review の読み系と、受理 / 却下の専用の完了 verb
   if (task && auditedPosedEventId(db, task.id) !== undefined) {
     return {
-      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "list_agents"],
+      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents"],
       added: ["complete_audit"],
     };
   }
   if (task?.type === "interview") {
     return {
-      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition", "propose_from_material"],
+      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition"],
       added: [
         "pose_probe",
         "complete_interview",
@@ -1653,13 +1662,13 @@ export function registerTask(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
          risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
-         question_pending_child, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_quarantine_kind,
+         question_pending_child, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
          question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
-         @question_pending_child, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_quarantine_kind,
+         @question_pending_child, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
          @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
@@ -1876,9 +1885,9 @@ export function finishTask(
             assignee,
             review_tier: review_tier ?? undefined,
             title: `review: ${task.title}`,
-            purpose: `read-only review of "${task.title}"'s deliverable against its completion criteria`,
-            completion_criteria:
-              "findings are read-only — issues land as repair tasks for the original assignee",
+            // ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない(#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
+            purpose: `review of "${task.title}"'s deliverable against its completion criteria`,
+            completion_criteria: "issues land as repair tasks for the original assignee",
             parent_id: task.id,
           },
           now,
@@ -1982,15 +1991,13 @@ export function escalateTask(
   origin: EventOrigin,
 ): Task {
   let question: Task;
-  // 受験者の failure と escalation の答えとコメントはその対象にだけ届く、と人間に言う(ADR 0263 決定9)
-  const onlyThisTarget = parent.interview_target_id !== null;
   db.transaction(() => {
     question = registerTask(
       db,
       {
         type: "question",
         title: input.questions[0]!.title,
-        purpose: onlyThisTarget ? `${input.context}${ONLY_THIS_TARGET_NOTICE}` : input.context,
+        purpose: input.context,
         completion_criteria: "a human answer is recorded",
         parent_id: parent.id,
         question: input.questions,
@@ -3134,17 +3141,11 @@ function resolvePremiseBreach(
   });
 }
 
-const INTERVIEW_FAILURE_END_CONSEQUENCE = "If no other target of this Interview is done or still unsettled, the Interview ends too.";
-/** 受験者の failure と escalation の question の context の末尾に盤面が足す、人間だけが読む文(ADR 0263 決定9)。受験者の history は外す。 */
-const ONLY_THIS_TARGET_NOTICE = "\n\nThe answer and comment reach only this target of the Interview.";
-
 /** Canonical English abandon consequence baked into failure questions
  *  (ADR 0015 / 0048) and breach questions (ADR 0121). It states the decision-discard
- *  rule and count only when unfinished same-decision siblings are in the abandon scope; an Interview examinee's
- *  wording says instead that the Interview may end (ADR 0247). */
+ *  rule and count only when unfinished same-decision siblings are in the abandon scope. An examinee has none; that the
+ *  Interview may end too is shown only to humans by the surfaces that read the question (ADR 0456 決定1). */
 export function abandonConsequence(db: Db, task: Task, option = "abandon"): string {
-  // ADR 0247 決定1: 受験者の abandon は Interview を終えうる。他の対象の行方を登録時に知らないので条件付き
-  if (task.interview_target_id !== null) return `"${option}" cancels this task and its remaining work. ${INTERVIEW_FAILURE_END_CONSEQUENCE}`;
   // derived from the cancel/held scope so the wording cannot drift
   const siblingCount = abandonScopeIds(db, task.id).filter((id) => id !== task.id).length;
   const siblings = `${siblingCount} unfinished ${siblingCount === 1 ? "sibling" : "siblings"} from the same decomposition decision`;
@@ -4410,16 +4411,16 @@ export function treeRootId(db: Db, taskId: string): string {
   return db.prepare(`${ancestorsSql("?")} SELECT id FROM ancestors WHERE id IS NOT NULL ORDER BY depth DESC LIMIT 1`).pluck().get(taskId) as string | undefined ?? taskId;
 }
 
-/** memory_repair に盤面が注入する1行(ADR 0272 決定3 / ADR 0281): 伏せた verb の理由と、書き込みの行・判断の行の射程と、書き込みが対象の
- *  scope に留まること(ADR 0285 決定2)。`get_current_task` の envelope と spawn の文面が同じこれを運ぶ。spawn の文面では Authority 節の
+/** memory_repair に盤面が注入する1行(ADR 0272 決定3 / ADR 0281): 書き込みの行・判断の行の射程と、書き込みが対象の
+ *  scope に留まること(ADR 0285 決定2)。伏せた verb には触れない(ADR 0438 決定1)。`get_current_task` の envelope と spawn の文面が同じこれを運ぶ。spawn の文面では Authority 節の
  *  本文そのもので、profile の guidance は使わない(ADR 0272 追記3)。 */
 export const MEMORY_REPAIR_NOTICE =
-  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, so it cannot decompose or write memory outside them, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.";
+  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.";
 
-/** routing_repair に盤面が注入する1行(ADR 0279 決定4、MEMORY_REPAIR_NOTICE と同じ持ち方): 修理の相手と伏せた verb の理由。記憶は
- *  書けないが、指針の節の id 読みは持つ(ADR 0283 決定3)ので「記憶の verb を使えない」とは言わない。 */
+/** routing_repair に盤面が注入する1行(ADR 0279 決定4、MEMORY_REPAIR_NOTICE と同じ持ち方): 修理の相手と射程。伏せた verb には触れない
+ *  (ADR 0438 決定1)。 */
 export const ROUTING_REPAIR_NOTICE =
-  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names, so it cannot decompose, delegate or write memory.";
+  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names.";
 
 /** 修理子の type ごとの1行 —— Authority 節(board-prose)と `get_current_task` の envelope が同じここを引く。 */
 export const REPAIR_NOTICES: Record<RepairType, string> = { memory_repair: MEMORY_REPAIR_NOTICE, routing_repair: ROUTING_REPAIR_NOTICE };
@@ -5254,7 +5255,6 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     const { kind: _, ...retry_of } = retried.payload;
     timeline.push({ eventId: retried.id, kind: "entry", value: { id: retried.id, retry_of } });
   }
-  const examinee = getTask(db, taskId)?.interview_target_id != null;
   const events = listEvents(db, taskId);
   const judgments = stopJudgments(events);
   for (const event of events) {
@@ -5270,7 +5270,7 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
     const based_on_decision = child.interview_target_id === null ? registered.payload.based_on_decision : posed;
     const context: HistoryChildContext = {
       title: child.title,
-      purpose: examinee ? examineePurpose(child) : child.purpose,
+      purpose: child.purpose,
       completion_criteria: child.completion_criteria,
       status: presentTask(db, child).status,
       ...(child.id === readingChildId && { you: true as const }),
@@ -5314,14 +5314,6 @@ export function taskHistoryRows(db: Db, taskId: string, readingChildId?: string)
         .sort((a, b) => a.eventId - b.eventId)
         .map(({ eventId, child }) => ({ id: eventId, decision: item.eventId, entry: { id, decision, children: [child] } }));
     });
-}
-
-/** 受験者が読む自分の question の purpose: 盤面が人間に足した文(この対象にだけ届く、failure の Interview の帰結)だけを末尾から外す。 */
-function examineePurpose({ purpose, question_cancel_option }: Task): string {
-  if (purpose.endsWith(ONLY_THIS_TARGET_NOTICE)) purpose = purpose.slice(0, -ONLY_THIS_TARGET_NOTICE.length);
-  return question_cancel_option !== null && purpose.endsWith(` ${INTERVIEW_FAILURE_END_CONSEQUENCE}`)
-    ? purpose.slice(0, -INTERVIEW_FAILURE_END_CONSEQUENCE.length - 1)
-    : purpose;
 }
 
 /** A cancelled task's `task_cancelled` event names the abandon question that

@@ -1213,7 +1213,8 @@ export function proposeFromMaterial(
 ): { memory_entry_id: number; event_id: number } {
   const { material_id, as, based_on_decision, ...fields } = input;
   const task = getTask(db, reviewId);
-  if (task?.type !== "review" || task.parent_id === null) {
+  // 門は RCA か(taskVerbSwap の伏せと同じ isRca —— ADR 0438 決定1)。親の検査は型を絞るだけ(RCA は異議・停止された task の子に立つ)
+  if (!isRca(db, reviewId) || task?.parent_id == null) {
     throw new DomainError("propose_from_material is only for a review of an objected or stopped task");
   }
   const { worker, attribution } = learnedFrom(db, task, material_id);

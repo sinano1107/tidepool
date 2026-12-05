@@ -1,5 +1,7 @@
 # 子の `parent` の文面は子自身の pickup で凍結し、RCA 子は材料の session が spawn で受け取った文面を記録から読む
 
+**Status 追記: 親が統合レビュー(完了時レビュー)の子は、`parent` の文面にレビュー対象の頼まれたこと(issue があれば信頼の門を通した issue、無ければ purpose と完了基準)も受け取る。子自身の pickup で読む線は変わらない([ADR 0458](0458-a-child-under-an-integration-review-receives-what-the-reviewed-task-was-asked-and-an-issue-version-question-is-a-child-of-the-issue-backed-task-that-holds-its-readers.md)、2026-12-05、issue #4247)。**
+
 **Status 追記: 決定5 の「親の計画が死んだなら cancel の cascade が倒し」は、付帯子とその子孫や work でない type を分解元に持つ根には当たらない —— 根は分解元の文面を凍結して読むが、分解元の cancel は届かず、根は自分の木として決着する ([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定5、2026-11-20、issue #1796)。**
 
 **Status 追記: 決定5 の「一時的失敗はその cycle の pickup を skip」は poll 全体ではなく、pickup で GitHub を読む task の集合の除外として読む(ADR 0328 決定2、2026-10-30、issue #2704)。**

@@ -18,7 +18,12 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
   approval: [{ kind: "approval", pending_child: { title: "B", purpose: "p", completion_criteria: "c", risk_flag: true } }],
   pr_merge: [{ kind: "pr_merge", task_id: "t-0", pr: 12, tip: null, outside: null, missingBranches: null, reason: "pr_opened" }],
   local_merge: [{ kind: "local_merge", task_id: "t-1", tip: null }],
-  pr_promotion_retry: [{ kind: "pr_promotion_retry", task_id: "t-2", tip: null }],
+  pr_promotion_retry: [
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: null },
+    // 食い違いの記録は tick(tip なし)と収束(tip あり)の両方が書く(ADR 0456 決定3)
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: null, repo_mismatch: true },
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: "c".repeat(40), repo_mismatch: true },
+  ],
   proposal: [{ kind: "proposal", proposal: { kind: "memory", op: "approve", candidate_id: 1, replaces: [] } }],
   quarantine: [
     { kind: "quarantine", quarantine: "agent", value: "navigator" },

@@ -38,11 +38,21 @@ function repairs(db: ReturnType<typeof openDb>, review: Task, count: number): Ta
   );
 }
 
+it("統合レビューの purpose と完了基準は修理の宛先を言い、床が担保する読み取り専用を言い直さない(#2512 / ADR 0438 決定1)", () => {
+  const { review } = reviewed();
+
+  expect(review).toMatchObject({
+    purpose: `review of "ship"'s deliverable against its completion criteria`,
+    completion_criteria: "issues land as repair tasks for the original assignee",
+  });
+});
+
 it("統合レビューの verb の差し替えは complete_task を伏せ complete_integration_review を足し、人間が立てた review 子は差し替えない", () => {
   const { db, review, humanReview } = reviewed();
 
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["complete_task"], added: ["complete_integration_review"] });
-  expect(taskVerbSwap(db, humanReview.id)).toEqual({ withheld: [], added: [] });
+  // 起草 verb は RCA にだけ見える(ADR 0438 決定1)—— 統合レビューも人間が立てた review 子も持たない
+  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["complete_task", "propose_from_material"], added: ["complete_integration_review"] });
+  expect(taskVerbSwap(db, humanReview.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
 });
 
 it.each([

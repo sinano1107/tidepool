@@ -180,7 +180,6 @@ import {
   interviewRole,
   interviewRoomPath,
   interviewRootIdOf,
-  issueRefPlaceholder,
   keepsCheckoutAsRecord,
   landedForLineage,
   type NoReturnAncestor,
@@ -4583,14 +4582,11 @@ function taskCheckoutChanges(db: Db, place: TaskCheckoutPlace, taskId: string, {
  *  WIP が残るのは完了**以外**の解放だけなので、履歴を読む人間には「どのタスクの
  *  途中なのか」が id だけでは足りない。本文の起草はしない(盤面は LLM を焚かない)。
  *
- *  issue-backed タスクの stored title は `#N` プレースホルダのままである(本物は
- *  issue の展開(`expandIssue`)が使用の瞬間に解決する)。ここは同期の機械処理なので
- *  GitHub を叩かず、プレースホルダのときは素の形に落ちる。 */
+ *  issue-backed タスクは title を持たない(本物は issue の展開(`expandIssue`)が使用の
+ *  瞬間に解決する)。ここは同期の機械処理なので GitHub を叩かず、素の形に落ちる。 */
 function wipSubject(task: Task): string {
   const bare = `WIP: task ${task.id}`;
-  const placeholder =
-    task.github_issue_number !== null && task.title === issueRefPlaceholder(task.github_issue_number);
-  return placeholder ? bare : `${bare} — ${task.title}`;
+  return task.github_issue_number !== null ? bare : `${bare} — ${task.title}`;
 }
 
 /** ADR 0350 決定1: 完了の門は work タスクに掛かり、workspace の Quarantine では変わらない。

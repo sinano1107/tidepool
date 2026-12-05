@@ -31,10 +31,11 @@ jobs:
         include:
           - { os: ubuntu-latest, shard: 1/2 }
           - { os: ubuntu-latest, shard: 2/2 }
-          - { os: macos-latest, shard: 1/4 }
-          - { os: macos-latest, shard: 2/4 }
-          - { os: macos-latest, shard: 3/4 }
-          - { os: macos-latest, shard: 4/4 }
+          - { os: macos-latest, shard: 1/5 }
+          - { os: macos-latest, shard: 2/5 }
+          - { os: macos-latest, shard: 3/5 }
+          - { os: macos-latest, shard: 4/5 }
+          - { os: macos-latest, shard: 5/5 }
     runs-on: ${{ matrix.os }}
     # 既定の 360 分で回り続けさせない。vitest 自身の上限(scripts/test-lock.ts、20 分)に npm ci 等を足した壁
     timeout-minutes: 30

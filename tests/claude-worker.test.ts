@@ -36,7 +36,6 @@ import { ProcessContainers, type PtyFn } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues } from "../src/quarantine.js";
 import {
   loadRegistry,
-  REVIEWER_AUTHORITY_PROFILE,
   type Registry,
   type RegistryMode,
   refreshRegistry,
@@ -125,6 +124,7 @@ function makeTask(
     question_quarantine_kind: null,
     question_quarantine_value: null,
     question_intake_workspace: null,
+    question_pr_promotion_repo_mismatch: null,
     question_cli_auth_expiry: null,
     question_instruction_stop: null,
     question_issue_version: null,
@@ -186,7 +186,9 @@ function pickedSetting(
 const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.";
 
 /** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
-const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}`, source: "reviewer" };
+/** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
+const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
+const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
  *  spawned (recording `system` as its prompt), logged one decision, and a human objected to it. */
@@ -755,10 +757,8 @@ describe("ClaudeCodeWorker", () => {
 
     const args = calls[0]!.args;
     const systemPrompt = systemText(args);
-    expect(systemPrompt).toContain(
-      "You are reviewing read-only. Never fix directly — findings become repair tasks.\n" +
-        "Assign a repair to the worker in your roster: they executed the task you are reviewing.",
-    );
+    // 親の無い review は Roster の節を持たないので、roster を指す行は落ちる(ADR 0438 決定1)
+    expect(systemPrompt).toContain("## Authority\n\nFindings become repair tasks.\n\n");
     expect(systemPrompt).not.toContain(registryGuidance);
   });
 
@@ -3999,6 +3999,8 @@ describe("ClaudeCodeWorker", () => {
     const { worker, setting, calls, db, logDir } = await makeWorker();
     insertTask(db, makeTask("reviewed-10", null, "lookout", "work"));
     insertTask(db, { ...makeTask("objected-10", null, "deckhand", "review"), parent_id: "reviewed-10" });
+    // RCA 自身の Authority が roster を指す行を持つのは Roster の節(被レビュー task の実行者)があるときだけ(ADR 0438 決定1)
+    appendEvent(db, { taskId: "objected-10", actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at: new FakeClock().now() });
     objectDecisionAt(db, logDir, "objected-10", "deckhand", [
       definitionPart(DECKHAND_BODY),
       REVIEWER_AUTHORITY_PART,
@@ -4015,7 +4017,7 @@ describe("ClaudeCodeWorker", () => {
     expect(prompt).toContain(
       "The Authority below is the board's fixed reviewer authority — the same text as your own Authority above. " +
         "It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-        `${fenced(`## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
+        `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
     );
     expect(prompt).not.toContain("Prefer reversible actions.");
   });
