@@ -3967,7 +3967,7 @@ function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { op
 }
 
 /** 宛先の question(ADR 0459 決定5)を `parent` の子として、保留中の子の分解判断に乗せて立てる —— 承認 question と同じ置き場で、親はこれを
- *  待つ(走っている親の完了を止める、ADR 0458 決定5)。名義は子を求めた者(承認 question と同じ、ADR 0194)。保留中の子の `approval_reasons` は
+ *  待つ(分解判断に乗る子は待たれる子で、親の完了を止める —— ADR 0049)。名義は子を求めた者(承認 question と同じ、ADR 0194)。保留中の子の `approval_reasons` は
  *  同じ子が承認を要した理由で、本文に並べ、答えの名前での登録がその承認を兼ねる。候補は持たない(表示と回答の時点で registry から読む)。 */
 function raiseRecipientQuestion(
   db: Db,

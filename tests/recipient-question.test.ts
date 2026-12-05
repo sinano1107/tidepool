@@ -89,7 +89,7 @@ it("registry が読めない間は、宛先の question の候補は空で、ど
   expect(() => answer(db, question, "deckhand", { ...REGISTRY, ...unreadable })).toThrow(/not among this question's candidates/);
 });
 
-it("宛先の question は分解した親の子として親を塞ぎ、答えるまで親は完了できない(ADR 0459 決定5 / ADR 0458 決定5)", () => {
+it("宛先の question は分解した親の子として親を塞ぎ、答えるまで親は完了できない(ADR 0459 決定5 / ADR 0049)", () => {
   const { db, work, question } = recipientQuestion();
 
   expect(questionBlocking(db, question.id)).toBe(work.id);
