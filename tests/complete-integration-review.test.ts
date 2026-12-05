@@ -12,7 +12,7 @@ import {
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, recordTaskBranchCreated, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 /** 統合レビューは complete_integration_review で終わる(ADR 0278 決定1〜5 の統合レビュー、issue #2281)。 */
 
@@ -42,13 +42,24 @@ it("統合レビューの purpose と完了基準は範囲の原則と見届け�
   const { review } = reviewed();
 
   expect(review).toMatchObject({
-    purpose: `review of "ship"'s deliverable, held to what the reviewed task was asked to do`,
+    purpose: `review of "ship"'s deliverable, held to what it was asked to do`,
     completion_criteria:
       "This review's scope is what the reviewed task was asked to do: its issue if it references one, otherwise its purpose and completion criteria. " +
       "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
       "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
       "Findings outside that scope are not repaired.",
   });
+});
+
+it("修理子の統合レビューの purpose は、範囲として直近の親でなく統合レビューの段をたどったレビュー対象を名指す(ADR 0461 決定2 / ADR 0458)", () => {
+  const { db, review } = reviewed();
+  const [fixer] = humanDecomposeTaskViaWebui(db, review, { reason: "the review found a gap", children: [{ title: "fix the gap", purpose: "p", completion_criteria: "c", review_flag: true }] }, NOW);
+  recordTaskBranchCreated(db, fixer!.id);
+  completeTask(db, getTask(db, fixer!.id)!, WORK_COMPLETION, "reef-crab", NOW, "worker");
+
+  const nested = listChildren(db, fixer!.id).find((child) => child.type === "review")!;
+
+  expect(nested.purpose).toBe(`review of "fix the gap"'s deliverable, held to what "ship" was asked to do`);
 });
 
 it("統合レビューの verb の差し替えは complete_task を伏せ complete_integration_review を足し、人間が立てた review 子は差し替えない", () => {

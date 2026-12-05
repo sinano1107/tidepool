@@ -1885,6 +1885,8 @@ export function finishTask(
     if (raisesCompletionReview({
       ...task, examinee: task.interview_target_id !== null, has_task_branch: human && hasTaskBranch(db, task.id), review_flag,
     })) {
+      // ADR 0461 決定2 / ADR 0458: 修理子の統合レビューの範囲は直近の親でなく、統合レビューの段をたどったレビュー対象の頼まれたこと
+      const target = reviewTargetOf(db, task);
       for (const assignee of review_by?.length ? review_by : [undefined]) {
         registerTask(
           db,
@@ -1896,7 +1898,7 @@ export function finishTask(
             title: `review: ${task.title}`,
             // ADR 0461 決定2: 範囲の原則で書く。ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない
             // (#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
-            purpose: `review of "${task.title}"'s deliverable, held to what the reviewed task was asked to do`,
+            purpose: `review of "${task.title}"'s deliverable, held to what ${target ? `"${target.title}"` : "it"} was asked to do`,
             completion_criteria: REVIEW_SCOPE,
             parent_id: task.id,
           },
