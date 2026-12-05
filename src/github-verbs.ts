@@ -4,6 +4,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { type GitHubClient, IssueGoneError, IssueRepoMismatchError, type IssueSearch, UnknownLabelError, UnreadCommentIdError, UnreadIssueUrlError } from "./github.js";
 import { recordedForm } from "./github-auth.js";
+import { GITHUB_BODY_MAX } from "./github-body.js";
 import type { AuthorityProfile, GitHubVerb } from "./registry.js";
 import { parseGitHubRepo } from "./repo-access.js";
 import { whyBlank } from "./required-text.js";
@@ -63,20 +64,12 @@ export function attribution(author: VerbAuthor, taskId: string): string {
   return `${author.icon ? `${author.icon} ` : ""}${author.name} · task ${taskId} · tidepool`;
 }
 
-/** GitHub が issue とコメントの本文に取る字数の上限(#3273 の実測: `Body is too long (maximum is 65536 characters)`)。 */
-export const GITHUB_BODY_MAX = 65536;
-
-/** 本文の字数。code point で数える: GitHub が何で数えるかは測っていない。 */
-export function bodyLength(text: string): number {
-  return [...text].length;
-}
-
 /** 帰属の段落を足した本文。足して上限を超えるなら、worker が使える字数を告げて拒む —— 本文を縮めれば通る失敗(ADR 0424 決定1)。
- */
+ *  字数は code point で数える: GitHub が何で数えるかは測っていない。 */
 function signedBody(body: string, author: VerbAuthor, taskId: string): string {
   const signed = `${body}\n\n${attribution(author, taskId)}`;
-  const length = bodyLength(signed);
-  const appended = length - bodyLength(body);
+  const length = [...signed].length;
+  const appended = length - [...body].length;
   if (length > GITHUB_BODY_MAX) {
     throw new DomainError(
       `the body is too long: GitHub takes at most ${GITHUB_BODY_MAX} characters and the board appends ${appended} characters naming you and this task, so pass at most ${GITHUB_BODY_MAX - appended} characters`,

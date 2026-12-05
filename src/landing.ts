@@ -929,12 +929,16 @@ const LANDING_NOTICE =
   "This PR was opened by the tidepool board after the task completed. The description above was written " +
   "before PR promotion, so it does not reflect landing state (push / PR / merge).";
 
-/** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。 */
+/** ADR 0396 決定5: 作者が人間になる PR を、人間が手で開いた PR と見分ける手がかり。 */
+const PR_OPENED_BY = "Opened by the tidepool board.";
+
+/** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
 function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & CompletionRecords, author: VerbAuthor): string {
   const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
+  const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
   return composeGitHubBody({
     content: renderTreeContext([...report, ...(task.tree_context ?? [])]),
-    trailer: [LANDING_NOTICE, ...(task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`]), attribution(author, task.id)],
+    trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
     taskId: task.id,
   });
 }

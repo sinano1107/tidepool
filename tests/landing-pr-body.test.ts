@@ -58,12 +58,12 @@ async function landRootAfterChild(issueNumber?: number, report = completion.comp
   return { root, body: t.github.requests[0]?.body ?? "" };
 }
 
-// ADR 0453 決定6・7: 根自身の保存した記録 → 定型フッタ → `Closes #N` → 帰属の段落。根より先に完了した子の完了報告は載らない
+// ADR 0453 決定6・7: 根自身の保存した記録 → 定型フッタ → `Closes #N` → 帰属の段落(ADR 0396 決定5 の印が最後)。根より先に完了した子の完了報告は載らない
 it("着地で開く PR の本文は、根自身の完了報告と保存した欄名の木の文脈、定型フッタ、Closes、帰属の段落の順に並ぶ", async () => {
   const { root, body } = await landRootAfterChild(49);
 
   expect(body).toBe(
-    `## Completion report\n\ndone as specified\n\n${renderTreeContext(STORED_TREE_CONTEXT)}\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool`,
+    `## Completion report\n\ndone as specified\n\n${renderTreeContext(STORED_TREE_CONTEXT)}\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool\n\nOpened by the tidepool board.`,
   );
   expect(body).not.toContain("child report marker");
 });
@@ -74,10 +74,10 @@ it("issue の無い根の PR 本文は Closes の行を持たない", async () =
   expect(body).not.toContain("Closes");
 });
 
-// ADR 0453 決定7 / ADR 0445 テスト3: agent の書いた閉じるキーワードと @ は code span で GitHub に届き、盤面の Closes は素のまま
-it("根の完了報告の Closes・他 repo の fixes・@ は code span に包まれて PR 本文に届き、盤面の Closes #49 は素で残る", async () => {
+// #4149 / spec #4144: agent の書いた参照と @ は <code> に包まれて GitHub に届き、盤面の Closes は素のまま
+it("根の完了報告の参照・他 repo の参照・@ は <code> に包まれて PR 本文に届き、盤面の Closes #49 は素で残る", async () => {
   const { body } = await landRootAfterChild(49, "Closes #12, fixes owner/repo#3, thanks @someone");
 
-  expect(body).toContain("`Closes #12`, `fixes owner/repo#3`, thanks `@someone`");
+  expect(body).toContain("Closes <code>#12</code>, fixes <code>owner/repo#3</code>, thanks <code>@someone</code>");
   expect(body).toContain(`${NOTICE}\n\nCloses #49\n\n`);
 });

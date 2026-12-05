@@ -108,7 +108,8 @@ async function fakeGitHubApi(
   return api;
 }
 
-// ADR 0396 決定1・4・5: 作成は人間の user token で REST の POST pulls だけを撃つ —— push は呼び手が先に撃つ(ADR 0243)
+// ADR 0396 決定1・4: 作成は人間の user token で REST の POST pulls だけを撃つ —— push は呼び手が先に撃つ(ADR 0243)。
+// 本文は渡されたまま送る: 上限は組んだときに測った長さで守る(#4149、ADR 0396 決定5 の印は組む側が足す)
 it.each([
   ["宣言した出元 repo", "Reef-Org/widget", "reef-org:task/abc"],
 ])("PR の作成は user token で POST pulls を1回だけ撃ち、head は%sの owner:branch にする", async (_, head_repo, head) => {
@@ -128,7 +129,7 @@ it.each([
     method: "POST",
     path: "/repos/acme/widget/pulls",
     bearer: "gho_user",
-    body: { head, base: "main", title: "ship it", body: "the body\n\nOpened by the tidepool board.", maintainer_can_modify: false },
+    body: { head, base: "main", title: "ship it", body: "the body", maintainer_can_modify: false },
   }]);
 });
 

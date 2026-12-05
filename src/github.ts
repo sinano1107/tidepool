@@ -418,9 +418,6 @@ export interface RepoSlug {
   name: string;
 }
 
-/** ADR 0396 決定5: 作者が人間になる PR を、人間が手で開いた PR と見分ける手がかり。 */
-const PR_OPENED_BY = "Opened by the tidepool board.";
-
 /** The declared GitHub repo, read from the rechecked declaration (ADR 0378 決定1); `call` names what cannot run without it. */
 function declaredRepo(workspace: WorkspaceConfig, call: string): RepoSlug {
   const repo = workspaceNetworkDestination(workspace)?.github;
@@ -678,7 +675,8 @@ export class GhCliClient implements GitHubClient {
           head: prHead,
           base: input.base,
           title: input.title,
-          body: `${input.body}\n\n${PR_OPENED_BY}`,
+          // 組んだ本文をそのまま送る —— 上限は組むときに測った長さで守る(#4149)
+          body: input.body,
           // ADR 0396 決定4: 宣言の repo の maintainer に PR の head への push を開かない
           maintainer_can_modify: false,
         }),
