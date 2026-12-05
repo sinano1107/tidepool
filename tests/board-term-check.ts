@@ -108,6 +108,9 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
   recordHumanStop(db, stopped.id, "wrong approach", at, "webui");
   const stop = listEvents(db, stopped.id).find((event) => event.kind === "session_stopped_by_human")!;
   const stopRca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: stopped.id, assignee: "deckhand", opened_on_event_ids: [stop.id] }, at, ...HUMAN_WEBUI);
+  // 盤面が purpose と完了基準を書かない review(ADR 0461 決定3): 人間が親を名指した review 子と、親の無い独立監査
+  const reviewChild = registerTask(db, { type: "review", title: "look again", purpose: "p", completion_criteria: "c", parent_id: shipped.id }, at, ...HUMAN_WEBUI);
+  const independentAudit = pickupTask(db, registerTask(db, { type: "review", title: "audit", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
   const memoryRepair = judgmentRepairTask(db, at, { rows: "both" });
   // 差分の始点が無い checkout(ADR 0457 決定4): 修理が完了せずに決着した
   appendEvent(db, { taskId: memoryRepair.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/repair", task_diff: { task: shipped.id, none: "repair_not_completed" } } });
@@ -124,6 +127,8 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
     ["audit", poseProbe(db, interview(), probe, "auditor", at, "worker", POSED_HEAD)],
     ["auditor rca", auditorRcaOn(db, work("objected"), at)],
     ["stop rca", stopRca],
+    ["review child", reviewChild],
+    ["independent audit", independentAudit],
     ["memory_repair", memoryRepair],
     ["routing_repair", routingRepair],
     ["memory meta-review", metaReview("memory")],

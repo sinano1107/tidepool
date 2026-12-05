@@ -194,10 +194,8 @@ it("history orders decisions, completion, and children outside decomposition by 
         child_outside_the_decomposition: {
           id: review.id,
           title: "review: publish the harbor chart",
-          purpose:
-            'review of "publish the harbor chart"\'s deliverable against its completion criteria',
-          completion_criteria:
-            "issues land as repair tasks for the original assignee",
+          purpose: review.purpose,
+          completion_criteria: review.completion_criteria,
           status: "in_progress",
           you: true,
         },

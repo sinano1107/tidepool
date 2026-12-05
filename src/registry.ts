@@ -128,9 +128,10 @@ export const REVIEWER_ROSTER_LINE = withDefinitions("Assign a repair to the work
 
 /** The reviewer profile (ADR 0013 / issue #15 layer 2): read-only is a
  *  property of the `review` (and `interview`) task type, not of whoever
- *  executes it. Its `guidance` and `assignable_to: []` are the review side's
- *  role ceilings in role.ts, applied per field over the executor's own profile
- *  (ADR 0450 決定5, restating ADR 0013's override), and it is the built-in
+ *  executes it. Its `assignable_to: []` is the review side's role ceiling in
+ *  role.ts, applied per field over the executor's own profile (ADR 0450 決定5,
+ *  restating ADR 0013's override); its `guidance` is empty, as the review side's
+ *  guidance ceiling is (ADR 0461 決定1), and it is the built-in
  *  agents' own profile (agent.ts). The repair types carry their own role text:
  *  their `## Authority` is their `REPAIR_NOTICES` line with no roster, ADR 0272 追記3 / ADR 0279 決定4. A code constant,
  *  not a registry entry, so the enforcement floor itself sits outside what
@@ -145,8 +146,9 @@ export const REVIEWER_ROSTER_LINE = withDefinitions("Assign a repair to the work
  *  principle, adapter-side enforcement primitive (ADR 0005). */
 export const REVIEWER_AUTHORITY_PROFILE: AuthorityProfile = {
   name: "reviewer",
-  // ADR 0438 決定1: 読み取り専用は床が担保する(道具を外し書き込みを拒む)ので言い直さない。修理の宛先の行は Roster 節と一緒に board-prose が足す
-  guidance: "Findings become repair tasks.",
+  // ADR 0461 決定1: 指摘の扱いは review の purpose と完了基準が言い、修理の宛先の行は Roster 節と一緒に board-prose が足す。
+  // 読み取り専用は床が担保する(ADR 0438 決定1)ので言い直さない
+  guidance: "",
   assignable_to: [],
   // ADR 0450 決定5: 組み込み agent の profile でもあり、交わりの入力として最も狭い値を持つ
   outward_ceiling: "read",

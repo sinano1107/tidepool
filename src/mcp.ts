@@ -1257,12 +1257,16 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     server.registerTool(
       "complete_integration_review",
       {
-        description: withDefinitions("Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
-          "is always required. If you filed what you found as repair tasks with decompose, the board records the review as " +
-          "repaired, naming those repair tasks and their statuses: call this once every repair task has settled (an unsettled " +
-          "one is refused), and nothing_to_repair is then not needed — passing it is harmless. If you filed no repair task, pass " +
-          "nothing_to_repair: true to say the deliverable has nothing to repair; without it the call is refused and nothing is recorded. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled"),
+        description: withDefinitions(
+          "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
+            "is always required. If you filed the findings within the review's scope as a repair task with decompose, the board records " +
+            "the review as repaired, naming your repair tasks and their statuses: call this once every repair task has settled (an unsettled " +
+            "one is refused), and nothing_to_repair is then not needed — passing it is harmless. If you filed no repair task, pass " +
+            "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
+            "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +
+            BOARD_WRITE_LANGUAGE_RULE,
+          "settled",
+        ),
         inputSchema: { findings: requiredTextSchema, nothing_to_repair: z.literal(true).optional() },
       },
       completing("complete_integration_review", completeIntegrationReview),

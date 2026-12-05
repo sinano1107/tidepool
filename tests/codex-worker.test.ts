@@ -1609,8 +1609,10 @@ describe("CodexWorker (ADR 0098)", () => {
     for (const [i, value] of [work, review].entries()) {
       const args = f.process.calls[i]!.args;
       const developer = boardText(args);
+      // 親の無い review は Authority 節を持たない(ADR 0461 決定1)—— 盤面の文の目印は work の Authority と review の Rules of the road の1行
+      const boardMarker = value === work ? "## Authority" : "Findings of this audit become repair tasks";
       expect(developer).toContain("You are the Codex worker.");
-      expect(developer).toContain("## Authority");
+      expect(developer).toContain(boardMarker);
       expect(developer).toContain("Board verbs (the tidepool MCP tools) are main-thread only");
       expect(developer).toContain('Spawn subagents with fork_turns: "none"; this session keeps no rollout, so forking the parent thread\'s history always fails.');
       expect(developer).toContain("declare a premise breach");
@@ -1625,7 +1627,7 @@ describe("CodexWorker (ADR 0098)", () => {
       expect(prompt).toContain(`Purpose: ${value.purpose}`);
       expect(prompt).toContain(`Completion criteria: ${value.completion_criteria}`);
       expect(prompt.startsWith(developer + "\n\n--- Task ---\n\n")).toBe(true);
-      expect(prompt).toContain("## Authority");
+      expect(prompt).toContain(boardMarker);
     }
   });
 
@@ -1932,7 +1934,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const review = boardText(f.process.calls[1]!.args);
     expect(review).toContain(
-      `## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.\n\n${BOARD_TERMS.authority.definition}.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
+      `## Authority\n\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.\n\n${BOARD_TERMS.authority.definition}.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
     );
     expect(review).not.toContain("Prefer reversible actions.");
   });

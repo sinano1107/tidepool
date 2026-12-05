@@ -38,7 +38,7 @@ const PROMPT_PARTS = {
   authority: ["authority: reviewer", "authority: repair"],
   doctrine: ["doctrine: split", "doctrine: not split", "doctrine: pose probe"],
   interview_discipline: ["interview_discipline"],
-  protocol: ["protocol: github verbs", "protocol: no github verbs"],
+  protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope", "protocol: audit findings"],
   task_diff: ["task_diff: start", "task_diff: none"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   review_instruction_replacement: ["review_instruction_replacement"],
@@ -76,11 +76,15 @@ function verbResponses(): Record<string, string> {
 const { variants, rendered, add } = variantSet();
 
 /** 部分の中の分岐を部品の名前に写す。 */
-const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: string) => string>> = {
+const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: string) => string | string[]>> = {
   authority: (part) => `authority: ${"source" in part ? part.source : ""}`,
   historical_definition: (_, reader) => `historical_definition: ${reader.startsWith("recorded") ? "recorded" : "missing"}`,
   memory: (part) => (part.text.includes("## Guidance") ? "memory: meta-review guidance" : "memory: index"),
-  protocol: (part) => `protocol: ${part.text.includes("`gh_*` tools") ? "github verbs" : "no github verbs"}`,
+  protocol: (part) => [
+    `protocol: ${part.text.includes("`gh_*` tools") ? "github verbs" : "no github verbs"}`,
+    ...(part.text.includes("This review's scope") ? ["protocol: review scope"] : []),
+    ...(part.text.includes("Findings of this audit") ? ["protocol: audit findings"] : []),
+  ],
   task_diff: (part) => `task_diff: ${part.text.includes("no ref where the changes start") ? "none" : "start"}`,
   meta_review_material: (_, reader) => `meta_review_material: ${reader.split(" ")[0]}`,
 };
@@ -132,7 +136,8 @@ async function renderWorkerProse() {
       // doctrine は上で adapter の語ごとに描く。profile の Authority は registry の文(ADR 0438 決定4)
       if (!NOT_BOARD_WRITTEN.has(part.part) && part.part !== "doctrine" && !(part.part === "authority" && part.source === "profile"))
         // 材料の JSON の行は記録の値で、盤面が書いた文ではない(ADR 0438 決定4)
-        add(PART_KIND[part.part]?.(part, reader) ?? part.part, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
+        for (const kind of [PART_KIND[part.part]?.(part, reader) ?? part.part].flat())
+          add(kind, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
     add("task prompt", `${reader}: task prompt`, taskPrompt(task));
   }
 }
