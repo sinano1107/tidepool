@@ -673,6 +673,8 @@ _Avoid_: 実験(docs/experiments の名)、trial
 
 **回答は、書き込みの時点で question が開いているときだけ残る**(2026-10-20 の grilling、issue #1821 / ADR 0288)—— 回答の検査や執行を待つ間に盤面が同じ question を観測で閉じていれば、閉じた question の上に決定は残らず、人間には観測で閉じた印が返る(別の回答や cancel で閉じていれば拒否)。盤面が merge を執行中の PR の merge question は、`merge` も `hold` も「いま merge 中」として拒む。先に済んだ外への効果(registry への commit)の記録は、回答が残るかに依らず残る。
 
+**question の purpose は問う側の文だけを持つ**(2026-12-05 の grilling、issue #4224 / ADR 0456)—— 盤面が足す文(abandon の帰結、受験者の question の「この対象にだけ届く」注記)は持たず、読む時点で組まれる。人間と受験者以外の agent は組んだ全文を読み、受験者は組まない形を読む。
+
 ## Confirmation question(確認型 question)
 
 設問が1つだけで、かつその選択肢も1つしかない question(= 長さ1かつ1択)。選択を求めるのではなく、人間の作業完了の確認を求める。盤面(Tidepool 名義)だけが登録できる — エージェントの question は常に2〜4択であり、形式的な確認で人間を呼ぶ道は開かない。v1 の用途は quarantine の解除確認のみ(workspace の Quarantine は常設の選択肢を3つ持つので、この形ではない —— Quarantine 参照、ADR 0373 決定2)。例外は起動時の照合が立てる effort の Quarantine で、表の編集だけで決着するので設問を持たない(長さ0 —— issue #1659)。

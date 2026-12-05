@@ -1,5 +1,7 @@
 # 受験者は本番の work と同じ面を読み、伏せる・揃えるのは「測られていると知らせるもの」と「対象どうしの条件をそろえないもの」だけにする
 
+**Status 追記: 決定9 の「この対象にだけ届く」は question の purpose に保存せず、人間が読む時点で組む。受験者の history は組まない形を読む([ADR 0456](0456-a-questions-purpose-stores-only-the-askers-words-and-the-sentences-the-board-adds-are-composed-when-read.md) 決定1、2026-12-05、issue #4224)。**
+
 **Status 追記: 伏せるものに1行足す —— 受験者には盤面の GitHub の verb を出さない。受験者の workspace は実環境の名前で、宛先が本物の repo に解決され、面接室の匿名化が崩れるため。宛先を面接室の写しに差し替えれば本番と同じ面に戻せる。受験者の代理 MCP の役の上限も既定で `read` —— 書き込みは本番の店(context-vault など)を測定のごみで汚す。人間が盤面設定で開けられる([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
 
 **Status 追記: 決定5 の「決着した pin の子のブランチの ref を外す」は [ADR 0276](0276-an-interview-examinee-solves-in-its-own-checkout-fetched-from-the-posed-head-and-a-settled-examinees-checkout-stays-as-the-record.md) で要らなくなった(2026-10-19)—— 受験者は出題の head から fetch した自分の checkout で解き、兄弟の checkout は床の外にある。決定6 の「出題が記録した head から分岐する」はそのまま(分岐の形が fetch になる)。**
