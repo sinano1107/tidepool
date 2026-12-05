@@ -179,7 +179,8 @@ export interface Task {
   /** System-internal only (issue #66): the completed work task whose failed
    *  PR promotion this failure question can retry. */
   question_pending_pr_promotion_task_id: string | null;
-  /** ADR 0456 決定3: 1 when the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5), else null. */
+  /** ADR 0456 決定3: 1 when the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5), else null —
+   *  never 0, because questionKindOf derives the question kind from which columns are non-null. */
   question_pr_promotion_repo_mismatch: 1 | null;
   question_landing_tip: string | null;
   question_pr_merge_outside_sha: string | null;

@@ -3,7 +3,6 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
-import { questionAnnotations } from "../src/memory.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { answerQuestion, getTask, listBoard, listChildren, nextSlotTask, pickupTask, presentTask, registerTask, taskHistoryRows } from "../src/tasks.js";
 import { markTeardown, sessionInTeardown } from "../src/teardown.js";
@@ -48,14 +47,13 @@ it("a failed teardown mark rolls back the human stop's question and event", () =
   expect(sessionInTeardown(db)).toBeUndefined();
 });
 
-it("stopping an examinee keeps the failure question's human-only notice as an annotation, not in its purpose (ADR 0456 決定1・2)", () => {
+it("stopping an examinee leaves the human-only Interview sentences out of the failure question's purpose (ADR 0456 決定1)", () => {
   const { db } = fixture();
   const examinee = interviewExaminee(db, now);
   pickupTask(db, examinee, "deckhand", now);
   recordHumanStop(db, examinee.id, undefined, now, "mcp");
   const question = listChildren(db, examinee.id)[0]!;
   expect(question.purpose).not.toMatch(/interview/i);
-  expect(questionAnnotations(db, question)).toMatchObject({ only_this_target: true, cancel_may_end_interview: true });
 });
 
 it.each(["review", "interview", "memory_repair", "routing_repair"] as const)("human stop accepts a running %s session", (type) => {

@@ -248,6 +248,7 @@ function initializeDb(db: Db): void {
       -- "retry"; never set through MCP or the JSON API.
       question_pending_pr_promotion_task_id TEXT,
       -- ADR 0456 決定3: the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5); 1 or NULL.
+      -- 1-or-NULL, not NOT NULL DEFAULT 0: questionKindOf derives the question kind from which columns are non-null.
       question_pr_promotion_repo_mismatch INTEGER CHECK (question_pr_promotion_repo_mismatch = 1),
       -- ADR 0394 決定1: 着地の question を立てた時点に問うた内容。
       question_landing_tip TEXT,
