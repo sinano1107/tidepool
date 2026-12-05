@@ -5,7 +5,7 @@
 統合レビューの完了基準 "issues land as repair tasks for the original assignee" と purpose "…against its completion criteria" も同じ前提で書かれていて、
 ADR 0455 決定5(範囲は「レビュー対象の task が頼まれたこと」で、範囲外は修理にしない)と食い違っていた。
 Authority 節は役(GLOSSARY.md「役(Role)」)ごとに文を引くので、統合レビュー・RCA・独立監査の区別を持たない。そのため、Authority 節の文を
-どう書き直しても、review の種類ごとには分けられない。現状の調べと file:line は #4263 のコメントに置く。
+どう書き直しても、review の種類ごとには分けられない。現状の調べは #4263 のコメントに置く。
 
 ## 決定
 
