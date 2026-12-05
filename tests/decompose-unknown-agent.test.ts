@@ -37,6 +37,24 @@ it("registry に存在しない agent 名を指定した decompose の子は、�
   expect(board.find((x: any) => x.id === parent.id).status).toBe("in_progress");
 });
 
+// ADR 0459 決定5: worker の decompose も写した担い手の名前を同じ門に掛ける —— 盤面が registry を渡していることの釘(domain の拒否は lineage-carrier.test.ts)
+it("担当を省いた decompose の子に写す担い手が registry で解決できなければ、名前と理由つきの tool error で差し戻され、何も登録されない", async () => {
+  t = await bootTidepool({ agentRegistered: (name) => name === "deckhand" });
+  const parent = await registerWork(t, "parent");
+  await t.clock.advance(HOUR); // parent picked up by the default agent, which the registry no longer resolves
+
+  const client = await mcpClient(t.mcpBaseUrl, parent.id);
+  const res: any = await client.callTool({
+    name: "decompose",
+    arguments: { reason: "split", children: [{ title: "no assignee named", purpose: "apply the change", completion_criteria: "change applied" }] },
+  });
+  await client.close();
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toMatch(/copied from the lineage.*unknown agent/);
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((x: any) => x.parent_id === parent.id)).toEqual([]);
+});
+
 it("registry に存在する agent 名を指定した decompose の子は、authority が許す限り通常どおり登録される", async () => {
   t = await bootTidepool({ agentRegistered: (name) => ["deckhand", "navigator"].includes(name) });
   const parent = await registerWork(t, "parent");
