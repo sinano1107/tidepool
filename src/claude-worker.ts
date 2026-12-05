@@ -454,7 +454,8 @@ const AUTOUPDATER_DISABLE_ENV = "DISABLE_AUTOUPDATER";
 /** worker の CLI が管理するバックグラウンド task を閉じる env(#4035)。`ADVISOR_DISABLE_ENV` と同じ理由で
  *  1か所に名付ける。2.1.332 で測った: 閉じないと subagent が起こしたバックグラウンド Bash が subagent の
  *  ターンの終わりで切られ、それでも `result: success` で終わる。閉じると Bash と Task の
- *  `run_in_background` が schema から消え、init 行の `tools` は変わらない。 */
+ *  `run_in_background` が schema から消え、init 行の `tools` は変わらない。
+ *  外すと async の Task が戻り、走っている subagent の門(ADR 0452 決定3)が台帳の hook だけを頼る。外す前に #4229、外したら #4280 の版上げの検査も外す。 */
 const BACKGROUND_TASKS_DISABLE_ENV = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
 
 /** 前面の Bash 1回の上限(#4035)。CLI の既定の上限は10分で、背景 task を閉じた worker では10分を超える
