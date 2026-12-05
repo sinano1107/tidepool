@@ -3,10 +3,28 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
+import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, type TaskDiffRecord } from "../src/events.js";
-import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
-import { cancelTaskDirectly, completeAudit, completeTask, getTask, listExaminees, logDecision, MEMORY_REPAIR_NOTICE, pickupTask, poseProbe, ROUTING_REPAIR_NOTICE, registerTask, type Task, taskVerbSwap, whyNoReturnDestination } from "../src/tasks.js";
+import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
+import {
+  cancelTaskDirectly,
+  completeAudit,
+  completeTask,
+  getTask,
+  listChildren,
+  listExaminees,
+  logDecision,
+  MEMORY_REPAIR_NOTICE,
+  pickupTask,
+  poseProbe,
+  REVIEW_SCOPE,
+  ROUTING_REPAIR_NOTICE,
+  registerTask,
+  type Task,
+  taskVerbSwap,
+  whyNoReturnDestination,
+} from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
 import { auditorRcaOn, decomposeTaskViaWorker, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
@@ -38,10 +56,14 @@ const POSED = { withheld: ["decompose", "redecompose", "complete_task"] as const
 
 it("分ける task の doctrine はバイト単位で不変(#695)", () => {
   expect(boardDoctrine(CLAUDE, SPLIT)).toBe(
-    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\nThe Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
+    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
+      `${BOARD_TERMS.authority.definition}.\n\n` +
+      "The Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
   expect(boardDoctrine(CODEX, SPLIT)).toBe(
-    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\nA subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
+    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
+      `${BOARD_TERMS.authority.definition}.\n\n` +
+      "A subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
 });
 
@@ -112,35 +134,35 @@ it.each([
   [
     "memory_repair",
     MEMORY_REPAIR_NOTICE,
-    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.",
+    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory. " +
+      definitionsOf("metaReview"),
   ],
-  ["routing_repair", ROUTING_REPAIR_NOTICE, "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names."],
+  [
+    "routing_repair",
+    ROUTING_REPAIR_NOTICE,
+    "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names. " +
+      definitionsOf("metaReview"),
+  ],
 ] as const)("%s の修理の1行は射程を言い、伏せた verb(分解・委譲・新規の記憶の書き込み)に触れない(#2512 / ADR 0438 決定1)", (_, notice, text) => {
   expect(notice).toBe(text);
   expect(notice).not.toMatch(/cannot|decompose|delegate/);
 });
 
-it("authority の部分は出所の印を持つ —— 修理子は repair、帰り先のある review は reviewer で、どちらも profile 名を持たない(ADR 0314 決定5)", async () => {
+it("authority の部分は出所の印を持つ —— 修理子は repair、Roster 節を持つ review は reviewer で、どちらも profile 名を持たない。Roster 節の無い独立監査は authority の部分を持たない(ADR 0314 決定5 / ADR 0461 決定1)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
   const dirs = await boardDirs();
   const root = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const repair = registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: root.id }, at, ...HUMAN_WEBUI);
   const audit = independentAudit(db, at);
+  const rca = rcaOf(db, audit, at);
   const authorityOf = (task: Task) => boardProse(reviewInput(db, dirs, task, spawn(db, task, at))).find((part) => part.part === "authority");
 
-  expect([authorityOf(repair), authorityOf(audit)]).toEqual([
-    { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}`, source: "repair" },
-    // 独立監査は Roster の節を持たないので roster を指す行は落ちる(ADR 0438 決定1)
-    { part: "authority", text: "\n\n## Authority\n\nFindings become repair tasks.", source: "reviewer" },
+  expect([authorityOf(repair), authorityOf(rca), authorityOf(audit)]).toEqual([
+    { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}\n\n${BOARD_TERMS.authority.definition}.`, source: "repair" },
+    { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.`, source: "reviewer" },
+    undefined,
   ]);
-});
-
-it.each(REPAIR_NOTICES)("profile が reviewer 定数でも、%s の Authority 節は修理の1行だけ(ADR 0272 追記3 / ADR 0279 決定4)", async (type, notice) => {
-  const prose = await repairProse(REVIEWER_AUTHORITY_PROFILE, type);
-
-  expect(prose).toContain(`## Authority\n\n${notice}\n\n`);
-  expect(prose).not.toContain(REVIEWER_AUTHORITY_PROFILE.guidance);
 });
 
 /** `objected` の `worker` の判断の行への異議の RCA(`assignee` を渡せば self RCA)—— 帰り先の無い系譜(Interview の root)にも立つ(ADR 0301 決定2)。 */
@@ -287,7 +309,7 @@ it("停止の self RCA の記録が読めなければ、stop id の見出しと�
 
   expect(history).toBe(
     `\n\n## Definition under review (as recorded at your spawn) — stop ${stop.id}\n\n` +
-      `No recorded definition could be read for your stop ${stop.id} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+      `No recorded definition could be read for your stop ${stop.id} (missing session record) — the text that shaped the decision now under review is not available as evidence. ${definitionsOf("definition")}`,
   );
 });
 
@@ -337,7 +359,7 @@ it.each(REPAIR_NOTICES)("%s の task への self RCA の当時版は、Authority
 
   const history = await selfRcaHistory(db, repair, at);
 
-  expect(history).toContain(`The Authority below is the board's repair notice.\n\n${fenced(`## Authority\n\n${notice}`)}`);
+  expect(history).toContain(`The Authority below is the board's repair notice.\n\n${fenced(`## Authority\n\n${notice}\n\n${BOARD_TERMS.authority.definition}.`)}`);
   expect(history).not.toContain("## Roster");
 });
 
@@ -436,7 +458,7 @@ it("異議されたどの entry の spawn の記録も無ければ、self RCA �
   const history = parts.find((part) => part.part === "historical_definition")?.text;
   expect(history).toBe(
     "\n\n## Definition under review (as recorded at your spawn)\n\n" +
-      `No recorded definition could be read for your objected entry ${entryId} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+      `No recorded definition could be read for your objected entry ${entryId} (missing session record) — the text that shaped the decision now under review is not available as evidence. ${definitionsOf("definition")}`,
   );
   expect(history).not.toContain("Read it as evidence");
   expect(history).not.toContain("```");
@@ -651,7 +673,6 @@ it.each(WITHOUT_DESTINATION)("%s の spawn の文面には Authority 節も Rost
 
   expect(prose).not.toContain("## Authority");
   expect(prose).not.toContain("## Roster");
-  expect(prose).not.toContain(REVIEWER_AUTHORITY_PROFILE.guidance);
 });
 
 /** 独立監査(主題の無いルートの review)を deckhand が pickup したもの。 */
@@ -659,23 +680,10 @@ const independentAudit = (db: Db, at: Date) =>
   pickupTask(db, registerTask(db, { type: "review", title: "audit", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
 const DECKHAND_ROSTER = "## Roster\n\ndeckhand — General work agent for the tidepool board";
 
-/** Roster の節を持つ reviewer の Authority —— 修理の宛先の行は節と一緒に足る(ADR 0438 決定1)。読み取り専用の言い直しは無い。 */
-const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
-
-it.each<[string, (db: Db, at: Date) => Task, string, string]>([
-  ["完了時レビュー", (db, at) => registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board"), DECKHAND_ROSTER, REVIEWER_WITH_ROSTER],
-  ["独立監査", (db, at) => independentAudit(db, at), "## Board doctrine", "Findings become repair tasks."],
-  ["独立監査の RCA", (db, at) => rcaOf(db, independentAudit(db, at), at), DECKHAND_ROSTER, REVIEWER_WITH_ROSTER],
-  [
-    "実行者が組み込みの Auditor の review への RCA",
-    (db, at) => {
-      const review = registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board");
-      return rcaOf(db, pickupTask(db, review, "fugu", at)!, at, "fugu");
-    },
-    "## Board doctrine",
-    "Findings become repair tasks.",
-  ],
-])("帰り先のある系譜の %s の spawn の文面は reviewer の文を持ち、roster を指す行と Roster の節は節が組まれるときだけ持つ(ADR 0301 決定5 / ADR 0438 決定1)", async (_, make, next, guidance) => {
+it.each<[string, (db: Db, at: Date) => Task]>([
+  ["完了時レビュー", (db, at) => registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board")],
+  ["独立監査の RCA", (db, at) => rcaOf(db, independentAudit(db, at), at)],
+])("帰り先のある系譜の %s の spawn の文面は、Authority 節が roster を指す行だけで Roster 節が続く(ADR 0461 決定1 / ADR 0438 決定1)", async (_, make) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-23T00:00:00.000Z");
   const task = make(db, at);
@@ -683,7 +691,97 @@ it.each<[string, (db: Db, at: Date) => Task, string, string]>([
 
   const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
 
-  expect(prose).toContain(`## Authority\n\n${guidance}\n\n${next}`);
+  expect(prose).toContain(`## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.\n\n${DECKHAND_ROSTER}`);
+});
+
+it.each<[string, (db: Db, at: Date) => Task]>([
+  ["独立監査", (db, at) => independentAudit(db, at)],
+  [
+    "実行者が組み込みの Auditor の review への RCA",
+    (db, at) => {
+      const review = registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board");
+      return rcaOf(db, pickupTask(db, review, "fugu", at)!, at, "fugu");
+    },
+  ],
+])("帰り先のある系譜でも Roster 節の組まれない %s の spawn の文面は Authority 節を持たない(ADR 0461 決定1)", async (_, make) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-23T00:00:00.000Z");
+  const task = make(db, at);
+  expect(whyNoReturnDestination(db, task.id)).toBeUndefined();
+
+  const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
+
+  expect(prose).not.toContain("## Authority");
+  expect(prose).not.toContain("## Roster");
+});
+
+/** 完了した root work に盤面が立てた統合レビュー。 */
+function integrationReview(db: Db, at: Date): Task {
+  const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
+  return listChildren(db, work.id).find((child) => child.type === "review")!;
+}
+
+/** 人間が完了した work を名指して立てた review 子。 */
+function humanReviewChild(db: Db, at: Date): Task {
+  const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const done = completeTask(db, pickupTask(db, work, "deckhand", at, { assignee: "deckhand" })!, WORK_COMPLETION, "deckhand", at, "worker");
+  return registerTask(db, { type: "review", title: "look again", purpose: "p", completion_criteria: "c", parent_id: done.id }, at, ...HUMAN_WEBUI);
+}
+
+const EXECUTOR_GUIDANCE = "Executor profile guidance must not reach a review.";
+
+it.each<[string, (db: Db, at: Date) => Task]>([
+  ["統合レビュー", integrationReview],
+  ["RCA", (db, at) => rcaUnderWork(db, at).rca],
+  ["独立監査", independentAudit],
+  ["Interview の root", interviewRoot],
+  ["出題の監査", (db, at) => poseProbe(db, interviewRoot(db, at), PROBE, "suzumedai", at, "worker", "0".repeat(40))],
+])("executor の profile に guidance があっても、%s の spawn の文面にその文は出ない(ADR 0461 決定1)", async (_, make) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = make(db, at);
+  const profile: AuthorityProfile = { name: "standard", guidance: EXECUTOR_GUIDANCE, assignable_to: ["*"], outward_ceiling: "read" };
+
+  const prose = joined({ ...reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")), profile });
+
+  expect(prose).not.toContain(EXECUTOR_GUIDANCE);
+});
+
+/** 独立監査に盤面が足す1行(ADR 0461 決定3)。 */
+const AUDIT_FINDINGS =
+  "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
+  `finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks. ${definitionsOf("settled")}`;
+
+it.each<[string, (db: Db, at: Date) => Task, string]>([
+  ["親を名指した人間の review 子", humanReviewChild, REVIEW_SCOPE],
+  ["親の無い独立監査", independentAudit, AUDIT_FINDINGS],
+])("%s の spawn の文面は、盤面が足す指摘の扱いの1行を Rules of the road の中、自タスク外の発見の1文の前に持つ(ADR 0461 決定3)", async (_, make, line) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = make(db, at);
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+  expect(parts.find((part) => part.part === "protocol")?.text).toContain(`${line} A finding outside your task's scope is not your task`);
+  expect(parts.find((part) => part.part === "authority")?.text ?? "").not.toContain(line);
+});
+
+it.each<[string, (db: Db, at: Date) => Task]>([
+  ["統合レビュー", integrationReview],
+  ["RCA", (db, at) => rcaUnderWork(db, at).rca],
+  ["memory の meta-review", (db, at) => registerTask(db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI)],
+  ["Interview の root", interviewRoot],
+  ["出題の監査", (db, at) => poseProbe(db, interviewRoot(db, at), PROBE, "suzumedai", at, "worker", "0".repeat(40))],
+])("%s の spawn の文面には、盤面が足す指摘の扱いの1行が無い(ADR 0461 決定2・3)", async (_, make) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = make(db, at);
+
+  const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
+
+  expect(prose).not.toContain(REVIEW_SCOPE);
+  expect(prose).not.toContain(AUDIT_FINDINGS);
 });
 
 it("Interview の root への self RCA の当時版は、root の当時の文面に Authority 節も Roster 節も無かったことを写し、「同じ文」と指さない(ADR 0301 決定5)", async () => {
@@ -709,7 +807,7 @@ it("祖先の work の cancel の前に spawn した RCA への self RCA の当�
 
   expect(history).toContain(
     "The Authority below is the board's fixed reviewer authority. It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-      `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
+      `${fenced(`## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
   );
   expect(history).not.toContain("the same text as your own");
 });
@@ -845,7 +943,7 @@ it.each<[string, TaskDiffRecord, string]>([
   ["見届けで始点がある", { task: "t-1", repair_tip: "r", start: "s" }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them."],
   ["読む task がブランチを持たない", { task: "t-1", none: "no_branch" }, "Your checkout has no ref where the changes start: task t-1, whose changes it reads, has no branch."],
   ["読む task が fork 元と履歴を共有しない", { task: "t-1", none: "no_shared_history" }, "Your checkout has no ref where the changes start: the branch of task t-1 shares no history with its fork source."],
-  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, "Your checkout has no ref where the changes start: repair task t-2 settled without completing."],
+  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, `Your checkout has no ref where the changes start: repair task t-2 settled without completing. ${definitionsOf("settled")}`],
 ])("%s checkout の spawn の文面は task_diff の部分に、checkout の事実を英語で述べ skill を名指さない1文を持つ(ADR 0457 決定4)", async (_, diff, sentence) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");

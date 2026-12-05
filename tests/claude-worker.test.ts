@@ -9,6 +9,7 @@ import { agentNeedsHuman } from "../src/agent.js";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { boardHalts } from "../src/board-halt.js";
 import { boardDoctrine, fenced, type PromptPart } from "../src/board-prose.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import {
   agentGitIdentityEnv,
@@ -36,6 +37,7 @@ import { ProcessContainers, type PtyFn } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues } from "../src/quarantine.js";
 import {
   loadRegistry,
+  REVIEWER_ROSTER_LINE,
   type Registry,
   type RegistryMode,
   refreshRegistry,
@@ -186,10 +188,8 @@ function pickedSetting(
 /** The registry fixture's deckhand body — what a spawn of deckhand records as its `definition` part. */
 const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.";
 
-/** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
-/** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
-const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
-const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
+/** Roster の節を持った review の spawn が記録する reviewer の Authority の部分(ADR 0314 決定5)—— 修理の宛先の行だけ(ADR 0461 決定1 / ADR 0438 決定1)。 */
+const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
  *  spawned (recording `system` as its prompt), logged one decision, and a human objected to it. */
@@ -687,7 +687,7 @@ describe("ClaudeCodeWorker", () => {
     const systemPrompt = systemText(args);
     expect(systemPrompt).toContain("navigator — Navigation specialist");
     expect(systemPrompt).toContain(
-      "human — delegate to a human — runs outside the slot in their own task list; " +
+      "human — delegate to a human — runs outside the board's worker sessions, in their own task list; " +
         "human attention is scarce, delegate only what genuinely needs a human",
     );
     // 明示リストに無い deckhand 自身は roster に現れない
@@ -746,7 +746,7 @@ describe("ClaudeCodeWorker", () => {
     expect(systemPrompt).not.toContain("You are Deckhand");
   });
 
-  it("review タスクの system prompt は task-type 固定の authority guidance を使い、registry profile の guidance を使わない(ADR 0056 / issue #249)", async () => {
+  it("review タスクの system prompt は registry profile の guidance を使わない —— 親の無い review は Authority 節を持たない(ADR 0056 / issue #249 / ADR 0461 決定1)", async () => {
     const registryGuidance = "Registry authority guidance must not appear in a review.";
     const { start, calls } = await makeWorker({
       "authority/standard.yaml":
@@ -758,8 +758,8 @@ describe("ClaudeCodeWorker", () => {
 
     const args = calls[0]!.args;
     const systemPrompt = systemText(args);
-    // 親の無い review は Roster の節を持たないので、roster を指す行は落ちる(ADR 0438 決定1)
-    expect(systemPrompt).toContain("## Authority\n\nFindings become repair tasks.\n\n");
+    // 親の無い review は Roster の節を持たず、reviewer の Authority は roster を指す行だけなので節ごと無い(ADR 0461 決定1)
+    expect(systemPrompt).not.toContain("## Authority");
     expect(systemPrompt).not.toContain(registryGuidance);
   });
 
@@ -4031,7 +4031,7 @@ describe("ClaudeCodeWorker", () => {
     expect(prompt).toContain(
       "The Authority below is the board's fixed reviewer authority — the same text as your own Authority above. " +
         "It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-        `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
+        `${fenced(`## Authority\n\n${REVIEWER_ROSTER_LINE}\n\n${BOARD_TERMS.authority.definition}.`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
     );
     expect(prompt).not.toContain("Prefer reversible actions.");
   });
@@ -5074,6 +5074,7 @@ You are Kipper, the tidepool board's Kimi work agent.
       DISABLE_AUTOUPDATER: "1",
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
       BASH_MAX_TIMEOUT_MS: "3600000",
+      CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
       CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "sparse.expectFilesOutsideOfPatterns",
@@ -5124,6 +5125,7 @@ You are Kipper, the tidepool board's Kimi work agent.
       DISABLE_AUTOUPDATER: "1",
       CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
       BASH_MAX_TIMEOUT_MS: "3600000",
+      CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: "16384",
       CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
       GIT_CONFIG_COUNT: "1",
       GIT_CONFIG_KEY_0: "sparse.expectFilesOutsideOfPatterns",

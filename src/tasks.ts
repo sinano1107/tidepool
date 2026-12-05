@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
 import { type AssigneeDeps, assertAssigneeCanTake, whyAssigneeRefused } from "./assignee.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import { type CompletionInput, type CompletionRecords, completionReportRecords, renderTreeContext, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
@@ -57,7 +58,7 @@ import type { WorkspaceConfig } from "./workspace.js";
 export const HUMAN_ROSTER_AGENT: RosterAgent = {
   name: HUMAN_ACTOR_ID,
   description:
-    "delegate to a human — runs outside the slot in their own task list; " +
+    "delegate to a human — runs outside the board's worker sessions, in their own task list; " +
     "human attention is scarce, delegate only what genuinely needs a human",
 };
 
@@ -611,7 +612,7 @@ function interviewContent(input: Partial<InterviewFields>) {
     ...(input.evidence_task_ids?.length ? [`Evidence tasks: ${input.evidence_task_ids.join(", ")}`] : []),
   ];
   return {
-    purpose: lines.join("\n"),
+    purpose: [...lines, definitionsOf("interview")].join("\n"),
     completion_criteria: "Every done answer is scored against the posed rubric with complete_interview, or the probe is reported broken.",
   };
 }
@@ -1865,6 +1866,17 @@ function assertCompletionState(db: Db, task: Task): void {
   }
 }
 
+/** 範囲の原則(ADR 0455 決定5・6): 統合レビューの完了基準で、盤面が親を名指した review 子の文面に足す1行(ADR 0461 決定2〜4)。
+ *  完了基準は登録時に固定され初回の session も見届けの session も読むので、review 全体の終わり方として書く。修理子が完了せずに
+ *  決着したときの扱い(#4274)は決めない。範囲は get_current_task の parent.reviewed_task_request があればそれ(入れ子の統合レビュー、
+ *  ADR 0458)、無ければ親 —— 最初の統合レビューと人間の review 子では対象が親自身なので欄は無い(`reviewTargetOf`)。 */
+export const REVIEW_SCOPE =
+  "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
+  "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
+  "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
+  "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
+  `Findings outside that scope are not repaired. ${definitionsOf("settled")}`;
+
 /** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・統合レビュー・memory meta-review)が通る。 */
 export function finishTask(
   db: Db,
@@ -1901,6 +1913,8 @@ export function finishTask(
     if (raisesCompletionReview({
       ...task, examinee: task.interview_target_id !== null, has_task_branch: human && hasTaskBranch(db, task.id), review_flag,
     })) {
+      // ADR 0461 決定2 / ADR 0458: 修理子の統合レビューの範囲は直近の親でなく、統合レビューの段をたどったレビュー対象の頼まれたこと
+      const target = reviewTargetOf(db, task);
       for (const assignee of review_by?.length ? review_by : [undefined]) {
         registerTask(
           db,
@@ -1910,9 +1924,10 @@ export function finishTask(
             assignee,
             review_tier: review_tier ?? undefined,
             title: `review: ${task.title}`,
-            // ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない(#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
-            purpose: `review of "${task.title}"'s deliverable against its completion criteria`,
-            completion_criteria: "issues land as repair tasks for the original assignee",
+            // ADR 0461 決定2: 範囲の原則で書く。ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない
+            // (#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
+            purpose: `review of "${task.title}"'s deliverable, held to what ${target ? `"${target.title}"` : "it"} was asked to do`,
+            completion_criteria: REVIEW_SCOPE,
             parent_id: task.id,
           },
           now,
@@ -3265,7 +3280,11 @@ export function completeIntegrationReview(
   findings = normalizeText(findings);
   const repairs = repairChildren(db, review.id);
   if (!repairs.length && !nothing_to_repair) {
-    throw new DomainError("this review filed no repair task: pass nothing_to_repair: true if the deliverable has nothing to repair, or file the findings as repair tasks with decompose first");
+    // ADR 0461 決定5: nothing_to_repair は「範囲内に直すものが無い」—— 範囲外の指摘だけなら findings に書いて閉じる
+    throw new DomainError(
+      "this review filed no repair task: pass nothing_to_repair: true if nothing within the review's scope needs repair " +
+        "(findings outside it go in findings only), or first file the findings within it as one repair task with decompose",
+    );
   }
   const value = repairs.length ? "repaired" : "nothing_to_repair";
   const deliverable = review.parent_id!;
@@ -3317,7 +3336,7 @@ export function poseProbe(db: Db, root: Task, input: InterviewProbe, actorId: st
         purpose:
           "Audit the probe this Interview posed: read the interview room at the posed head and the real environment, and judge " +
           "whether the environment, the probe and the rubric ask for the work the measured tier's description names, in a way " +
-          "the tier below it would not satisfy.",
+          withDefinitions("the tier below it would not satisfy.", "tier", "interview"),
         completion_criteria: "the probe is accepted or rejected with findings through complete_audit",
         parent_id: root.id,
         audited_probe: posed,
@@ -4613,12 +4632,14 @@ export function treeRootId(db: Db, taskId: string): string {
  *  scope に留まること(ADR 0285 決定2)。伏せた verb には触れない(ADR 0438 決定1)。`get_current_task` の envelope と spawn の文面が同じこれを運ぶ。spawn の文面では Authority 節の
  *  本文そのもので、profile の guidance は使わない(ADR 0272 追記3)。 */
 export const MEMORY_REPAIR_NOTICE =
-  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.";
+  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory. " +
+  definitionsOf("metaReview");
 
 /** routing_repair に盤面が注入する1行(ADR 0279 決定4、MEMORY_REPAIR_NOTICE と同じ持ち方): 修理の相手と射程。伏せた verb には触れない
  *  (ADR 0438 決定1)。 */
 export const ROUTING_REPAIR_NOTICE =
-  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names.";
+  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names. " +
+  definitionsOf("metaReview");
 
 /** 修理子の type ごとの1行 —— Authority 節(board-prose)と `get_current_task` の envelope が同じここを引く。 */
 export const REPAIR_NOTICES: Record<RepairType, string> = { memory_repair: MEMORY_REPAIR_NOTICE, routing_repair: ROUTING_REPAIR_NOTICE };
@@ -5162,7 +5183,7 @@ export function integrationReviewSql(taskId: string): string {
   return `EXISTS (SELECT 1 FROM ${INTEGRATION_REVIEW_FROM} WHERE review.id = ${taskId} AND ${INTEGRATION_REVIEW_MARK})`;
 }
 
-function isIntegrationReview(db: Db, taskId: string): boolean {
+export function isIntegrationReview(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT ${integrationReviewSql("?")}`).pluck().get(taskId) === 1;
 }
 

@@ -1,4 +1,5 @@
 import { type AgentView, agentViewProviders } from "./agent-create.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Db } from "./db.js";
 import { type Declarations, NO_DECLARATIONS } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
@@ -461,7 +462,8 @@ export function routingMaterial<P extends { decision_event_id: number }, S exten
   // 材料の kind が描く部分(ADR 0312 決定1): kind を足して部分を書かなければ、ここで compile が落ちる。節の順はこの写像の順
   const material = {
     "Diverged shadow rows": [
-      `Rows of list_routing_shadow, without their outcome, for the pickups in this window where the learner's recommendation and the cell that ran differ. ${parts.shadow_rows} shadow ` +
+      `${definitionsOf("learner", "tier", "interview")} ` +
+        `Rows of list_routing_shadow, without their outcome, for the pickups in this window where the learner's recommendation and the cell that ran differ. ${parts.shadow_rows} shadow ` +
         `rows were written in this window, ${parts.shadow_rows_multi_candidate} of them with two or more candidates; both counts include matched rows, ` +
         "and a row with one candidate always matches. Track records count production sessions only. A record's seed, when not null, is an accepted score of a done Interview or a row a human added as observed: it makes the cell observed in that tier and weighs one accepted session in place of the table's prior. " +
         "A session's outcome is not settled at its pickup: read a row's outcome with list_routing_shadow. A null worker_spawned_event_id means the pickup has not reached a spawn yet or never started a worker. " +
@@ -488,7 +490,7 @@ export function routingMaterial<P extends { decision_event_id: number }, S exten
       "no settings",
     ],
     ...partEntries(material),
-    ["Settled proposals", "Proposals of read_routing_settings answered or settled as observed in this window.", parts.proposals, "no settled proposals"],
+    ["Settled proposals", withDefinitions("Proposals of read_routing_settings answered or settled as observed in this window.", "settled"), parts.proposals, "no settled proposals"],
     [
       "Items to judge",
       "The objects this cycle needs a judgment on, keyed as complete_routing_review takes them: the rows that ran in the diverged shadow rows, the " +

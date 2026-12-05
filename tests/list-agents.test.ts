@@ -76,7 +76,7 @@ it("list_agents は registry に定義の無い human も、direct/needs_approva
     expect(payload.agents).toContainEqual({
       name: "human",
       description:
-        "delegate to a human — runs outside the slot in their own task list; " +
+        "delegate to a human — runs outside the board's worker sessions, in their own task list; " +
         "human attention is scarce, delegate only what genuinely needs a human",
       status: "direct",
     });

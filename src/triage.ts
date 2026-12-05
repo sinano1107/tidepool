@@ -3,6 +3,7 @@ import {
   HUMAN_ACTOR_ID,
 } from "./actor-id.js";
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -229,6 +230,11 @@ export function objectionsById(db: Db, entryId: number, ids: number[]): Objectio
  * purposes never pass it — their findings are the second round's evidence.
  * `entryIds: true` is the RCA's alone: each quote names its entry, the ids
  * `complete_rca`'s findings must cover (ADR 0278 決定3 の項目の注入). */
+/** 修理子の purpose は異議された行と題を引用する —— 引用が学習器や meta-review を名指すときだけ、その語の定義を運ぶ(ADR 0438 決定3: 語を使う文が運ぶ)。 */
+function repairPurpose(purpose: string): string {
+  return withDefinitions(purpose, ...(/meta-review/i.test(purpose) ? (["metaReview"] as const) : []), ...(/\blearner\b/.test(purpose) ? (["learner"] as const) : []));
+}
+
 function renderObjectionPairs(
   purposeIntro: string,
   pairs: ObjectionPair[],
@@ -247,7 +253,9 @@ function renderObjectionPairs(
         const quoted = entryIds ? `entry ${row.id}: ${row.line}` : row.line;
         return `> ${quoted}\n${pair.comments.map((comment) => `- ${comment}`).join("\n")}${judged}`;
       })
-      .join("\n\n")
+      .join("\n\n") +
+    // 判定の行(board judged)は cause の値を名指す
+    `\n\n${definitionsOf("objection", ...(judgments?.size ? (["attribution"] as const) : []))}`
   );
 }
 
@@ -310,7 +318,7 @@ export function registerRcaReview(
       type: "review",
       ...spec,
       completion_criteria:
-        "root cause lands as a concrete diff (instruction/authority/template change) — no prose reflection",
+        withDefinitions("root cause lands as a concrete diff (instruction/authority/template change) — no prose reflection.", "authority"),
       parent_id: taskId,
     },
     now,
@@ -438,11 +446,7 @@ function bundleObjections(
         {
           type,
           title: `${titlePrefix}: ${objected.title}`,
-          purpose: renderObjectionPairs(
-            `objections raised against ${rows} of "${objected.title}"`,
-            group,
-            { judgments: acceptedJudgments },
-          ),
+          purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
           completion_criteria: "every objection direction above is addressed",
           parent_id: taskId,
           assignee,

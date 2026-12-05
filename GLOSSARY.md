@@ -187,7 +187,7 @@ _Avoid_: 異議の重み、severity、worker evaluation、session への異議(�
 
 ## Worker(ワーカー)
 
-タスクの assignee になれる主体。人間とエージェントの総称。エージェント = ベース AI + skills + instructions + authority profile。skills は使ってよい参照の集合で(Skill allowlist 参照)、skill の本文の持ち主は worker ではなく workspace かハーネス —— 文面どおりに従って外れた判断の帰責は `workspace_document` か `environment` であって worker の落ち度ではなく、読み違えは `capability`(ADR 0291 / ADR 0325)。人間は全権限を持つ worker。
+タスクの assignee になれる主体。人間とエージェントの総称。エージェント = ベース AI + skills + instructions + authority profile。**Authority**(権限)は worker が自分で決めて行ってよいことの範囲で、その外の判断は escalate する —— spawn の文面の Authority 節が運ぶ(authority profile の guidance、review と修理子は盤面の定数の文)。skills は使ってよい参照の集合で(Skill allowlist 参照)、skill の本文の持ち主は worker ではなく workspace かハーネス —— 文面どおりに従って外れた判断の帰責は `workspace_document` か `environment` であって worker の落ち度ではなく、読み違えは `capability`(ADR 0291 / ADR 0325)。人間は全権限を持つ worker。
 
 ## 道具立て(Toolchain)
 
@@ -703,7 +703,7 @@ workspace は issue の repo を指すので登録時に必須。木の固定さ
 
 UI の live 展開には鮮度があり、**issue_live_state**(live / stale / unavailable / unreadable)が運ぶ: live は直近に取得した内容を表示中、stale は再取得に失敗して最後に成功した内容を表示中、unavailable は一度も取得に成功しておらず「#N」プレースホルダーしかない状態。記録の repo が今の宣言と食い違う(記録が無い)参照は鮮度の問題ではなく unreadable で、取得を試みずに記録の repo と番号(`owner/name#N`、記録が無ければ `#N`)を見せる(ADR 0430)。便宜ビューの鮮度表示であって、正準の読み取り(spawn・登録ゲート)には現れない。
 
-完了の逆方向は GitHub ネイティブの機構に委ねる: issue 参照タスクの PR 本文には `Closes #N` が自動付与され、merge が issue を閉じる。PR を伴わない完了と cancel は issue に触れない(計画の破棄は盤面の事情であり、問題自体が消えたわけではない)。
+完了の逆方向は GitHub ネイティブの機構に委ねる: issue 参照タスクの PR 本文には `Closes #N` が自動付与され、merge が issue を閉じる。着地が閉じる issue はこの根の issue だけである(参照が残った commit を名指された人間が、それでも merge と答えた場合を除く)。agent が書いた PR 本文・PR title・commit message の中の参照は、効かない形にしてから GitHub に届ける(2026-12-05 の grilling、issue #4266 / ADR 0462 —— 旧・PR 本文だけを包み、commit message の `Closes #M` が関係ない issue を閉じた)。PR を伴わない完了と cancel は issue に触れない(計画の破棄は盤面の事情であり、問題自体が消えたわけではない)。
 
 ## GitHub identity(GitHub 身元)
 

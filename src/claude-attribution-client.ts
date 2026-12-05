@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import { CAUSES } from "./cause.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
@@ -35,12 +36,12 @@ function buildPrompt(input: AttributionInput): string {
       "read the skills' order against the decision log yourself.",
     rca_findings:
       " When the input carries rca_findings, an earlier judgment was uncertain and the task's root-cause reviews " +
-      `have since settled: read them as evidence. ${f.rca_findings}`,
+      `${withDefinitions("have since settled: read them as evidence.", "settled")} ${f.rca_findings}`,
     human_stop: ` ${f.human_stop}`,
   });
   return (
     "You are the attribution judge of a work-tracking board. A human reviewing a worker's " +
-    "decision log objected to one entry and left steering comments on it. The objection itself " +
+    `${withDefinitions("decision log objected to one entry and left steering comments on it.", "objection")} The objection itself ` +
     "is final and not yours to re-litigate. Judge only what caused the objection — whose " +
     `shortfall it points at — from ${f.entry}, ${f.steering}, and decision_log. ${f.entry_id} ` +
     `${responseFields(input, OBJECTED_DECISION, f)}${when.written} ${f.decision_log}${when.skill_position_null}${when.rca_findings} ${f.actor}${when.human_stop}\n\n` +
@@ -57,7 +58,7 @@ function buildStopPrompt(input: StopAttributionInput): string {
     actions_null: " actions is null when the session's action sequence could not be read: judge from the rest.",
     rca_findings:
       " When the input carries rca_findings, an earlier judgment of this stop was uncertain and the " +
-      "root-cause reviews of the stop have since settled: read them as evidence.",
+      withDefinitions("root-cause reviews of the stop have since settled: read them as evidence.", "settled"),
   });
   const rcaFindingsField = explain(input, { rca_findings: ` ${f.rca_findings}` }).rca_findings;
   return (
@@ -92,6 +93,7 @@ const responseFields = (
   });
   return (
     when.workspace_instructions +
+    `${definitionsOf("attribution", "definition")} ` +
     "Respond with ONLY a single JSON object (no markdown fences, no " +
     'prose) with these fields: "cause" (one of ' +
     `${CAUSES.join(" / ")} — capability is the worker's own judgment falling short of what the ` +

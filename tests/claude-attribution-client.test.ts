@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
 import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
 import {
@@ -203,18 +204,18 @@ it("prompt は agent_definition と workspace_document を説明し、盤面の�
   expect(prompt).toContain(`agent_definition is when ${attributionInputFields(builtin).agent_definition} was itself wrong`);
   expect(prompt).toContain("the worker's agent definition as it stood then (agent_definition: its body, authority and roster as given at its spawn — ");
   expect(prompt).toContain(
-    "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
+    `authority (the Authority section. ${BOARD_TERMS.authority.definition}; null when the worker was given none)`,
   );
   expect(prompt).toContain(
-    "roster (the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate; null when the worker was given none)",
+    `roster (the Roster section. ${BOARD_TERMS.roster.definition}; null when the worker was given none)`,
   );
   expect(prompt).toContain(
-    "authority.source (where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own Authority for review and interview tasks, repair when it is the board's own notice for a memory or routing repair task)",
+    "authority.source (where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own fixed reviewer Authority, repair when it is the board's own notice for a memory or routing repair task)",
   );
   expect(prompt).toContain("workspace_document is when a document placed in the task's workspace (AGENTS.md, a README) was itself wrong");
   expect(prompt).toContain("only when the decision log cites that document");
   expect(prompt).toContain(
-    "following the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given (such as Interview discipline), as given at its spawn) as written is environment, while misreading that text is capability",
+    "following the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given, as given at its spawn) as written is environment, while misreading that text is capability",
   );
   expect(prompt).not.toContain("Interview root");
 });
@@ -485,14 +486,14 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   ),
   [
     "authority の null",
-    "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
+    `authority (the Authority section. ${BOARD_TERMS.authority.definition}; null when the worker was given none)`,
     definition({ authority: null }),
     definition({}),
     ALL,
   ],
   [
     "roster の null",
-    "roster (the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate; null when the worker was given none)",
+    `roster (the Roster section. ${BOARD_TERMS.roster.definition}; null when the worker was given none)`,
     definition({ roster: null }),
     definition({}),
     ALL,

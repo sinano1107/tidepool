@@ -1,5 +1,5 @@
 import type { Db } from "./db.js";
-import { type AuthorityProfile, GITHUB_VERB_CLASSES, type GitHubVerb, OUTWARD_CEILING_VALUES, type OutwardCeiling, REVIEWER_AUTHORITY_PROFILE } from "./registry.js";
+import { type AuthorityProfile, GITHUB_VERB_CLASSES, type GitHubVerb, OUTWARD_CEILING_VALUES, type OutwardCeiling } from "./registry.js";
 import { auditedPosedEventId, interviewRole, REPAIR_NOTICES, type Task, type TaskType } from "./tasks.js";
 
 /** 盤面が上限を掛ける単位としての task の区分(GLOSSARY.md「役(Role)」、ADR 0450 決定5)。type から引くが type と同じではない。 */
@@ -18,9 +18,10 @@ const GITHUB_VERB_CEILING_ORDER: readonly GitHubVerbCeiling[] = ["none", ...OUTW
 const ROLE_CEILINGS: Record<Role, { guidance?: string; assignable_to?: string[]; noMerge?: true; githubVerb: GitHubVerbCeiling }> = {
   work: { githubVerb: "workspace_or_host_write" },
   // ADR 0013: review の分解の宛先は空。Executor と担い手(ADR 0459 決定4)への修理だけは assigneeNeedsApproval が例外にする(ADR 0056: profile に焼かない)
-  review: { guidance: REVIEWER_AUTHORITY_PROFILE.guidance, assignable_to: [], noMerge: true, githubVerb: "external_write" },
-  interview_root: { guidance: REVIEWER_AUTHORITY_PROFILE.guidance, assignable_to: [], noMerge: true, githubVerb: "read" },
-  probe_audit: { guidance: REVIEWER_AUTHORITY_PROFILE.guidance, assignable_to: [], noMerge: true, githubVerb: "read" },
+  // ADR 0461 決定1: 指摘の扱いは review の purpose と完了基準が言う —— guidance は空文字で上限を掛け、executor の profile の文を通さない
+  review: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "external_write" },
+  interview_root: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "read" },
+  probe_audit: { guidance: "", assignable_to: [], noMerge: true, githubVerb: "read" },
   examinee: { githubVerb: "none" },
   memory_repair: { guidance: REPAIR_NOTICES.memory_repair, githubVerb: "none" },
   routing_repair: { guidance: REPAIR_NOTICES.routing_repair, githubVerb: "none" },

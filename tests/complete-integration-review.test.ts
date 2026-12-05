@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { definitionsOf } from "../src/board-terms.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import {
@@ -12,7 +13,7 @@ import {
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, recordTaskBranchCreated, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 /** 統合レビューは complete_integration_review で終わる(ADR 0278 決定1〜5 の統合レビュー、issue #2281)。 */
 
@@ -38,13 +39,32 @@ function repairs(db: ReturnType<typeof openDb>, review: Task, count: number): Ta
   );
 }
 
-it("統合レビューの purpose と完了基準は修理の宛先を言い、床が担保する読み取り専用を言い直さない(#2512 / ADR 0438 決定1)", () => {
+/** 統合レビューの完了基準 —— 範囲は reviewed_task_request があればそれ、無ければ親(ADR 0461 決定2・4 / ADR 0458)。 */
+const SCOPE =
+  "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
+  "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
+  "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
+  "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
+  `Findings outside that scope are not repaired. ${definitionsOf("settled")}`;
+
+it("統合レビューの purpose と完了基準は範囲の原則と見届けで閉じることを言い、床が担保する読み取り専用を言い直さない(ADR 0461 決定2・4 / ADR 0438 決定1)", () => {
   const { review } = reviewed();
 
   expect(review).toMatchObject({
-    purpose: `review of "ship"'s deliverable against its completion criteria`,
-    completion_criteria: "issues land as repair tasks for the original assignee",
+    purpose: `review of "ship"'s deliverable, held to what it was asked to do`,
+    completion_criteria: SCOPE,
   });
+});
+
+it("修理子の統合レビューの purpose は、範囲として直近の親でなく統合レビューの段をたどったレビュー対象を名指し、完了基準は同じ範囲の文を持つ(ADR 0461 決定2 / ADR 0458)", () => {
+  const { db, review } = reviewed();
+  const [fixer] = humanDecomposeTaskViaWebui(db, review, { reason: "the review found a gap", children: [{ title: "fix the gap", purpose: "p", completion_criteria: "c", review_flag: true }] }, NOW);
+  recordTaskBranchCreated(db, fixer!.id);
+  completeTask(db, getTask(db, fixer!.id)!, WORK_COMPLETION, "reef-crab", NOW, "worker");
+
+  const nested = listChildren(db, fixer!.id).find((child) => child.type === "review")!;
+
+  expect(nested).toMatchObject({ purpose: `review of "fix the gap"'s deliverable, held to what "ship" was asked to do`, completion_criteria: SCOPE });
 });
 
 it("統合レビューの verb の差し替えは complete_task を伏せ complete_integration_review を足し、人間が立てた review 子は差し替えない", () => {
@@ -67,11 +87,14 @@ it.each([
   expect(getTask(db, review.id)!.status).toBe("todo");
 });
 
-it("修理子が無く nothing_to_repair も無い完了は拒まれ、何も記録されない", () => {
+it("修理子が無く nothing_to_repair も無い完了は、nothing_to_repair を範囲内の意味で言う文で拒まれ、何も記録されない(ADR 0461 決定5)", () => {
   const { db, review } = reviewed();
   const before = listEvents(db, review.id).length;
 
-  expect(() => completeIntegrationReview(db, review, { findings: FINDINGS }, "fugu", NOW, "worker")).toThrow("nothing_to_repair");
+  expect(() => completeIntegrationReview(db, review, { findings: FINDINGS }, "fugu", NOW, "worker")).toThrow(
+    "this review filed no repair task: pass nothing_to_repair: true if nothing within the review's scope needs repair " +
+      "(findings outside it go in findings only), or first file the findings within it as one repair task with decompose",
+  );
   expect(listEvents(db, review.id)).toHaveLength(before);
   expect(getTask(db, review.id)!.status).toBe("todo");
 });
@@ -152,14 +175,24 @@ it("統合レビューでない task と空の findings は拒まれる", () => 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-it("接続した統合レビューの tool 一覧には complete_integration_review があり complete_task は無い", async () => {
+it("接続した統合レビューの tool 一覧には complete_integration_review があり complete_task は無く、その説明は nothing_to_repair を範囲内の意味で言う(ADR 0461 決定5)", async () => {
   t = await bootTidepool();
   const { review } = reviewed(t.db);
   const client = await mcpClient(t.mcpBaseUrl, review.id);
   try {
-    const names = (await client.listTools()).tools.map((tool) => tool.name);
+    const { tools } = await client.listTools();
+    const names = tools.map((tool) => tool.name);
     expect(names).toContain("complete_integration_review");
     expect(names).not.toContain("complete_task");
+    const description = tools.find((tool) => tool.name === "complete_integration_review")!.description;
+    expect(description).toContain(
+      "If you filed the findings within the review's scope as a repair task with decompose, the board records the review as repaired, " +
+        "naming your repair tasks and their statuses: call this once every repair task has settled",
+    );
+    expect(description).toContain(
+      "If you filed no repair task, pass nothing_to_repair: true to say nothing within the review's scope needs repair; " +
+        "a review whose findings all fall outside that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded.",
+    );
   } finally {
     await client.close();
   }

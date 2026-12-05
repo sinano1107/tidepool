@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BoardCallAnswer } from "./board-call-usage.js";
+import { definitionsOf } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
 import { type CompletionInput, TREE_CONTEXT_FIELDS } from "./completion-records.js";
@@ -97,7 +98,7 @@ function buildPrompt(
     "You are drafting a task registration from a free-text brain dump for a work-tracking board. " +
     "Respond with ONLY a single JSON object (no markdown fences, no prose) with these fields: " +
     `title, purpose, completion_criteria (all required strings), and optionally ${named.join(", ")} ` +
-    "(strings), risk_flag, review_flag (booleans).";
+    `(strings), risk_flag, review_flag (booleans). ${definitionsOf("riskFlag", "reviewFlag")}`;
   const candidateGuidance = candidates
     ? // 下書きは work のフォームを埋める(ADR 0235 決定2)
       `Known assignees: ${assigneesThatCanTake(candidates, "work").join(", ")}. ` +

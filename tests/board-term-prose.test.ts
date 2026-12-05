@@ -1,0 +1,227 @@
+import { expect, it } from "vitest";
+import { boardDoctrine, boardProse, type PromptPart, taskPrompt } from "../src/board-prose.js";
+import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
+import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
+import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
+import { ClaudeDraftClient } from "../src/claude-draft-client.js";
+import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
+import type { ExecFn } from "../src/claude-worker.js";
+import { openDb } from "../src/db.js";
+import { appendEvent } from "../src/events.js";
+import type { InstructionStop } from "../src/instruction-files.js";
+import { instructionReassignText, instructionReworkText } from "../src/instruction-stop.js";
+import { MANAGEMENT_MCP_INSTRUCTIONS } from "../src/management-mcp.js";
+import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js";
+import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
+import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
+import { CHILD_TAKES_NO_WORKSPACE, HUMAN_ROSTER_AGENT, logDecision, pickupTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { NO_WORKBENCH } from "../src/workspace.js";
+import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
+import { declared } from "./declared.js";
+import { definitionPart, recordPrompt } from "./fakes.js";
+import { HUMAN_WEBUI, WORKER_SPAWNED } from "./harness.js";
+import { makeRegistry } from "./registry-fixture.js";
+import { tempDir } from "./temp-dir.js";
+
+/** 盤面の語の守り(ADR 0438 決定6)のうち、export された関数が組む文: worker の system prompt の盤面の部分・task prompt・
+ *  Board call の prompt・management MCP の instructions・定数から組む verb の応答と拒否の文。tool の説明は
+ *  tests/board-term-tools-boundary.test.ts(tools/list でしか描けない)。Codex は同じ文を描く(ADR 0157)。 */
+
+const AT = new Date("2026-12-01T00:00:00.000Z");
+const VOCABULARIES = { claude: { delegate: "the Agent tool", workflow: true }, codex: { delegate: "a subagent", workflow: false } };
+/** boardProse の部分ごとの扱い(テスト3 の分母): 描く部品の名前の列か、描かない理由。部分の種類が増えると compile で落ちる。
+ *  部品の中の分岐は読み手の一覧で拾う(ADR 0438 帰結: 漏れは見つかったら足す)。 */
+const PROMPT_PARTS = {
+  definition: "the registry's agent definition body: not board-written (ADR 0438 決定4)",
+  injected_skill: "an injected skill's body: not board-written (ADR 0438 決定4)",
+  roster: "registry descriptions: not board-written (ADR 0438 決定4; the human line is rendered as roster: human)",
+  authority: ["authority: reviewer", "authority: repair"],
+  doctrine: ["doctrine: split", "doctrine: not split", "doctrine: pose probe"],
+  interview_discipline: ["interview_discipline"],
+  protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope", "protocol: audit findings"],
+  task_diff: ["task_diff: start", "task_diff: none"],
+  instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
+  review_instruction_replacement: ["review_instruction_replacement"],
+  historical_definition: ["historical_definition: recorded", "historical_definition: missing"],
+  memory: ["memory: index", "memory: meta-review guidance"],
+  meta_review_material: ["meta_review_material: memory", "meta_review_material: routing"],
+} satisfies Record<PromptPart["part"], string | readonly string[]>;
+const NOT_BOARD_WRITTEN = new Set(Object.entries(PROMPT_PARTS).flatMap(([part, kinds]) => (typeof kinds === "string" ? [part] : [])));
+
+/** 盤面の文の部品(テスト3 の分母)。 */
+const PARTS = [
+  ...Object.values(PROMPT_PARTS).flatMap((kinds) => (typeof kinds === "string" ? [] : kinds)),
+  "roster: human",
+  "task prompt",
+  "board call: attribution",
+  "board call: stop attribution",
+  "board call: behavior draft",
+  "board call: stop behavior draft",
+  "board call: allocation review",
+  "board call: task draft",
+  "board call: child draft",
+  "board call: completion draft",
+  "board call: issue inspection",
+  "board call: translation",
+  "management instructions",
+  ...Object.keys(verbResponses()).map((name) => `verb response: ${name}`),
+];
+
+/** 定数から組む verb の応答と拒否の文のうち、export された定数(#3977 の spec)。module の中の定数は、それを返す verb を
+ *  tests/board-term-tools-boundary.test.ts が呼んで描く —— テストのためだけには export しない(ADR 0107 決定5)。 */
+function verbResponses(): Record<string, string> {
+  return { CHILD_TAKES_NO_WORKSPACE, NO_WORKBENCH };
+}
+
+const { variants, rendered, add } = variantSet();
+
+/** 部分の中の分岐を部品の名前に写す。 */
+const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: string) => string | string[]>> = {
+  authority: (part) => `authority: ${"source" in part ? part.source : ""}`,
+  historical_definition: (_, reader) => `historical_definition: ${reader.startsWith("recorded") ? "recorded" : "missing"}`,
+  memory: (part) => (part.text.includes("## Guidance") ? "memory: meta-review guidance" : "memory: index"),
+  protocol: (part) => [
+    `protocol: ${part.text.includes("`gh_*` tools") ? "github verbs" : "no github verbs"}`,
+    ...(part.text.includes("This review's scope") ? ["protocol: review scope"] : []),
+    ...(part.text.includes("Findings of this audit") ? ["protocol: audit findings"] : []),
+  ],
+  task_diff: (part) => `task_diff: ${part.text.includes("no ref where the changes start") ? "none" : "start"}`,
+  meta_review_material: (_, reader) => `meta_review_material: ${reader.split(" ")[0]}`,
+};
+
+/** 読み手ごとの system prompt の盤面の部分と task prompt —— adapter と同じ入力で boardProse を組む。 */
+async function renderWorkerProse() {
+  const db = openDb(":memory:");
+  const registryDir = await makeRegistry();
+  const registry = loadRegistry(registryDir, "purely-local");
+  const recordDir = await tempDir("tidepool-records-");
+  // self RCA: 異議された session の prompt を記録したものと、記録の無いもの(ADR 0314 決定1 / ADR 0020)
+  const selfRca = (recorded: boolean) => {
+    const objected = pickupTask(db, registerTask(db, { type: "work", title: recorded ? "recorded" : "unrecorded", purpose: "p", completion_criteria: "c" }, AT, ...HUMAN_WEBUI), "deckhand", AT, { assignee: "deckhand" })!;
+    const spawned = appendEvent(db, { taskId: objected.id, actorId: "deckhand", origin: "board", at: AT, payload: WORKER_SPAWNED });
+    if (recorded)
+      recordPrompt(recordDir, objected.id, spawned, [
+        definitionPart("You index tide charts."),
+        { part: "authority", text: "\n\n## Authority\n\nAsk before deleting.", source: "profile", profile: "standard" },
+        { part: "roster", text: "\n\n## Roster\n\nreef-crab — crab" },
+      ]);
+    const entry = logDecision(db, objected, "kept the old index", "deckhand", AT, "worker");
+    const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: 0 } });
+    return registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: [objection] }, AT, ...HUMAN_WEBUI);
+  };
+  const readers: Array<[string, Task]> = [...boardReaders(db, AT), ["recorded self rca", selfRca(true)], ["unrecorded self rca", selfRca(false)]];
+  for (const [reader, task] of readers) {
+    const verbs = taskVerbSwap(db, task.id);
+    const split = verbs.withheld.includes("decompose") ? (verbs.added.includes("pose_probe") && !verbs.probeAccepted ? "pose probe" : "not split") : "split";
+    for (const [harness, vocabulary] of Object.entries(VOCABULARIES)) add(`doctrine: ${split}`, `${reader} (${harness}): doctrine`, boardDoctrine(vocabulary, verbs));
+    const memory = buildMemoryInjection(db, task, null, "deckhand");
+    const material = buildMetaReviewMaterial(db, task.id, declared, Object.values(registry.agents));
+    const parts = boardProse({
+      db,
+      recordDir,
+      registry,
+      task,
+      spawnedEventId: appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: WORKER_SPAWNED }),
+      definition: { systemPrompt: "", version: "0.0.0" },
+      profile: REVIEWER_AUTHORITY_PROFILE,
+      doctrine: "",
+      allowedDomains: reader === "work" ? ["example.com"] : undefined,
+      // GitHub の verb が面に出る session の文と出ない session の文(ADR 0455 決定7)
+      githubVerbs: reader === "work" ? ["gh_issue_list"] : [],
+      verbs,
+      memory: { section: memory?.section ?? null },
+      material: material && { section: material.section },
+    });
+    for (const part of parts)
+      // doctrine は上で adapter の語ごとに描く。profile の Authority は registry の文(ADR 0438 決定4)
+      if (!NOT_BOARD_WRITTEN.has(part.part) && part.part !== "doctrine" && !(part.part === "authority" && part.source === "profile"))
+        // 材料の JSON の行は記録の値で、盤面が書いた文ではない(ADR 0438 決定4)
+        for (const kind of [PART_KIND[part.part]?.(part, reader) ?? part.part].flat())
+          add(kind, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
+    add("task prompt", `${reader}: task prompt`, taskPrompt(task));
+  }
+}
+
+/** Board call の prompt —— 組み立ては client の中なので、注入した exec が受けた引数と stdin を写す。 */
+async function renderBoardCalls() {
+  const captured: string[] = [];
+  const exec: ExecFn = async (_command, args, _env, input) => {
+    captured.push([...args, input ?? ""].join("\n"));
+    throw new Error("captured");
+  };
+  const capture = async (variant: string, call: () => Promise<unknown>) => {
+    captured.length = 0;
+    await call().catch(() => undefined);
+    // 入力の JSON は入力の中身で、盤面の文ではない(ADR 0324 決定3)
+    add(variant.split(",")[0]!.replace(/ \(full\)$/, ""), variant, captured.join("\n").split("\n\nInput:\n")[0]!);
+  };
+  const setting = { provider: "anthropic" as const, model: "fable", effort: "high" };
+  const rows = [{ id: 7, line: "chose plan B" }, { id: 8, line: "completion report: shipped plan B" }];
+  const skills = {
+    skills: { workspace: ["w"], host: ["a"] },
+    skills_followed: [
+      { name: "a", position: null, tool: "Skill", args: "a", text: null },
+      { name: "a", position: 2, tool: "command_execution", args: "cat .agents/skills/a/SKILL.md", text: "x" },
+    ],
+  };
+  const findings = [
+    { review: "self" as const, task_id: "r1", actor: "deckhand", entries: [{ id: 10, line: "no_act: entries 7 — misread the plan" }] },
+    { review: "auditor" as const, task_id: "r2", entries: [{ id: 11, line: "no_act: entries 7 — plan A was not written down" }] },
+  ];
+  const definitions: AttributionInput["agent_definition"][] = [
+    null,
+    { registry_commit: "c0ffee", builtin: false, body: "b", authority: { source: "profile", profile: "standard", text: "a" }, roster: "reef-crab — crab" },
+    { registry_commit: "c0ffee", builtin: true, body: "", authority: { source: "reviewer", text: "a" }, roster: null },
+    { registry_commit: "c0ffee", builtin: false, body: "b", authority: { source: "repair", text: "a" }, roster: null },
+    { registry_commit: "c0ffee", builtin: false, body: "b", authority: null, roster: null },
+  ];
+  const base = { decision_log: rows, memory_read: [], board_text: [], task: null, skills: null, skills_followed: null };
+  const full = { memory_read: [{ id: 3, kind: "knowledge", title: "t", text: "x" }], board_text: ["## Board doctrine"], task: "do it", ...skills, rca_findings: findings, workspace_instructions: "w" };
+  const attribution = new ClaudeAttributionClient({ exec });
+  const behavior = new ClaudeBehaviorDraftClient({ exec });
+  for (const agent_definition of definitions) {
+    const objection: AttributionInput = { ...base, entry_id: 7, entry: rows[0]!, actor: "deckhand", steering: ["plan A"], agent_definition };
+    const stop: StopAttributionInput = { ...base, human_stop: { reason: "r" }, agent_definition, actions: null };
+    for (const [suffix, extra] of [["", {}], [" (full)", full]] as const) {
+      const label = `${agent_definition === null ? "no definition" : (agent_definition.authority?.source ?? "no authority")}${suffix}`;
+      const actions = { calls: [{ index: 0, tool: "Bash", args: null, failed: true }], decisions: [{ id: 7, position: null, line: "chose plan B" }] };
+      await capture(`board call: attribution, ${label}`, () => attribution.judge({ ...objection, ...extra, ...(suffix && { human_stop: { reason: "r" }, written: [] }) }, setting));
+      await capture(`board call: stop attribution, ${label}`, () => attribution.judgeStop({ ...stop, ...extra, ...(suffix && { actions }) }, setting));
+      await capture(`board call: behavior draft, ${label}`, () => behavior.draft({ ...objection, ...extra, index: suffix ? "## Memory" : null }, setting));
+      await capture(`board call: stop behavior draft, ${label}`, () => behavior.draftFromStop({ ...stop, ...extra, index: suffix ? "## Memory" : null }, setting));
+    }
+  }
+  const allocation = new ClaudeAllocationClient({ exec });
+  const allocationInput = { verdict: "accepted", findings: "fine", setting: { provider: "anthropic" as const, model: "sonnet", effort: "high", advisor: null, source: { tier: "board" as const, provider: "only" as const } }, tier: "economy", usage: null };
+  await capture("board call: allocation review", () => allocation.judge({ ...allocationInput, output_observations: null, actions: null }, setting));
+  await capture("board call: allocation review (full)", () =>
+    allocation.judge({ ...allocationInput, output_observations: { model_swaps: [], refusals: [], advisor: null }, actions: { advisor_consultations: 1, compactions: 0, commits: 2 } } as never, setting),
+  );
+  const draft = new ClaudeDraftClient({ db: openDb(":memory:"), exec, candidates: { assignees: ["deckhand", "fugu"], builtIns: ["fugu"], workspaces: ["charts"], icons: {} } });
+  await capture("board call: task draft", () => draft.draftTask("fix the parser", "English"));
+  await capture("board call: child draft", () => draft.draftTask("fix the parser", "Japanese", { parentTitle: "p", parentPurpose: "p", parentCompletionCriteria: "c", siblingTitles: ["s"], decomposeReason: "r" }));
+  await capture("board call: completion draft", () => draft.draftCompletion("shipped it", "English"));
+  await capture("board call: issue inspection", () => draft.inspectIssue({ number: 1, title: "t", body: "b", url: "u", comments: [] } as never));
+  await capture("board call: translation", () => new ClaudeTranslationClient({ exec }).translate(["a line"], "Japanese"));
+}
+
+const renderAll = once(async () => {
+    await renderWorkerProse();
+    await renderBoardCalls();
+    add("roster: human", "roster: human", HUMAN_ROSTER_AGENT.description);
+    const stop = { entries: [{ path: "AGENTS.md", version: "1", commit: "c0ffee" }], moves: [] } as unknown as InstructionStop;
+    add("instruction_rework: rework", "instruction_rework: rework", instructionReworkText(stop, "keep the guide"));
+    add("instruction_rework: reassign", "instruction_rework: reassign", instructionReassignText(stop, { id: "t1", title: "child" }, "- keeper", undefined));
+    add("management instructions", "management instructions", MANAGEMENT_MCP_INSTRUCTIONS);
+    for (const [name, text] of Object.entries(verbResponses())) add(`verb response: ${name}`, `verb response: ${name}`, text);
+});
+
+it("テスト3: 描画した文の和は、盤面の文の部品をすべて1回以上含む", async () => {
+  await renderAll();
+  expect(PARTS.filter((part) => !rendered.has(part))).toEqual([]);
+});
+
+it("テスト2: 盤面の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
+  await renderAll();
+  expect(leaks(variants)).toEqual([]);
+});

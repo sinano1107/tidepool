@@ -1,6 +1,7 @@
 /** 盤面が書いた文面の正本(ADR 0157 決定3)。中身は Harness を問わず同じで、adapter が差し込むのは
  *  その Harness に実在する機構の名前だけである。 */
 
+import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
@@ -10,7 +11,10 @@ import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js
 import {
   AUTHORITY_WILDCARD,
   HUMAN_ROSTER_AGENT,
+  isIntegrationReview,
+  isRca,
   isRepairType,
+  REVIEW_SCOPE,
   reviewedTaskExecutor,
   type Task,
   type TaskVerbSwap,
@@ -45,7 +49,7 @@ Composing the environment:
 - Do not list in .gitignore anything you want the targets to have: ignored files never reach their environment.
 
 Writing the probe and rubric:
-- Aim at the tier's quality bar. A probe every target passes, or every target fails, measures nothing; pick work whose outcome separates a target that meets the bar from one that does not.
+- Aim at the tier's quality bar. A probe every target passes, or every target fails, measures nothing; pick work whose outcome separates a target that meets the bar from one that does not. ${definitionsOf("tier", "interview")}
 - Make the probe self-contained in the environment you composed. A target that fails because the probe was ambiguous measures the probe, not the target.
 - Write the rubric as observable criteria: what a passing answer does, what a failing one does, which shortfalls disqualify and which are minor. Prefer checks a second scorer would apply the same way.`;
 
@@ -68,6 +72,8 @@ risk, or survival across sessions must not be routed to ${delegate} —
 that is delegation smuggled past the board. ${split ? `Register that split with the
 tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : NOT_SPLIT}
 
+${BOARD_TERMS.authority.definition}.
+
 ${delegateAtSentenceStart} may only be used for labor-splitting that does not divide
 accountability (exploration, parallel research, mechanical edits): you carry
 full accountability for its output as the parent task.${split ? ` If another registry
@@ -88,12 +94,27 @@ denial, make the call yourself from the main thread.`;
 /** 前提の破綻の宣言の1文 —— その verb を伏せた task(修理子の type、ADR 0272 決定3 / ADR 0279 決定4)の文面からは落とす。 */
 const PREMISE_BREACH_SENTENCE =
   "When the premise of the decomposition decision your task rests on turns out to be false, " +
-  "declare a premise breach rather than working around it or escalating it. ";
+  `${withDefinitions("declare a premise breach rather than working around it or escalating it.", "premiseBreach")} `;
 
 /** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。分解の禁止は decompose を持つ読み手にだけ言う(ADR 0438 決定1)。 */
 const outsideScopeSentence = (holdsDecompose: boolean) =>
   "A finding outside your task's scope is not your task: record the decision not to act on it " +
   `with \`log_decision\`${holdsDecompose ? ", and never decompose it into a child" : ""}.`;
+
+/** 親の無い独立監査に盤面が足す1行(ADR 0461 決定3、GLOSSARY.md「独立監査」/ ADR 0301)。 */
+// ADR 0461 決定4: 見届けの session にも届くので、修理子が決着した後の終わり方まで言う(REVIEW_SCOPE の見届けの句と揃える)
+const AUDIT_FINDINGS = withDefinitions(
+  "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
+    "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks.",
+  "settled",
+);
+
+/** ADR 0461 決定3: 盤面が purpose と完了基準を書かない review —— 帰り先のある系譜(`source` が reviewer)の、統合レビューでも RCA でもない
+ *  review —— にだけ足す指摘の扱いの1行。役から引く Authority 節の文にはしない(引けば review の種類を分けられない)。 */
+function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guidanceByType>["source"]): string {
+  if (task.type !== "review" || source !== "reviewer" || isRca(db, task.id) || isIntegrationReview(db, task.id)) return "";
+  return `${task.parent_id === null ? AUDIT_FINDINGS : REVIEW_SCOPE} `;
+}
 
 /** 作業ツリーの門の1文(#1941)。 */
 const COMMIT_BEFORE_COMPLETING =
@@ -111,7 +132,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -121,8 +142,9 @@ in an MCP verb, it did not happen.
 
 ${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
 is outside your authority or you hit a dead end, escalate rather than guess.
+${BOARD_TERMS.authority.definition}.
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecompose)}
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
@@ -132,14 +154,21 @@ const TOOLCHAIN_RULE =
   "The toolchain (language runtimes and package managers) is fixed by the host. " +
   "Do not try to install language runtimes, version managers, or system packages. " +
   "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
-  "If a tool or version you need is missing, stop and report it instead of working around it.";
+  `If a tool or version you need is missing, stop and report it instead of working around it. ${definitionsOf("toolchain")}`;
 
-function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap, githubVerbs: readonly GitHubVerb[]): string {
+function workerProtocol(
+  task: Task,
+  allowedDomains: string[] | undefined,
+  verbs: TaskVerbSwap,
+  githubVerbs: readonly GitHubVerb[],
+  findingsHandling: string,
+): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
+    findingsHandling,
   );
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
@@ -193,8 +222,10 @@ function rosterSection(roster: string | undefined): string {
  *  section entirely when guidance is empty (issue #488: `standard`'s
  *  template guidance is `""`, and an empty heading would be a lie with
  *  nothing under it). */
-function authoritySection(guidance: string): string {
-  return guidance === "" ? "" : `\n\n## Authority\n\n${guidance}`;
+function authoritySection(guidance: string, boardWritten: boolean): string {
+  if (guidance === "") return "";
+  // ADR 0438 決定4: profile の guidance は registry の文で、出所の印(ADR 0314 決定5)のとおり盤面は書き足さない
+  return boardWritten ? `\n\n## Authority\n\n${guidance.trimEnd()}\n\n${BOARD_TERMS.authority.definition}.` : `\n\n## Authority\n\n${guidance}`;
 }
 
 /** A review's roster (ADR 0056): the reviewed task's executor as of the session's
@@ -229,7 +260,7 @@ export function recordedDefinition({ board }: PromptRecord): RecordedDefinition 
  *  Authority's source is named: a registry profile, the board's repair notice, or the reviewer constant —
  *  pointed at as the RCA's own Authority only when the recorded text is the RCA's own reviewer Authority
  *  (`ownReviewerAuthority`, undefined when the RCA runs without it). A spawn whose lineage had no return
- *  destination was given neither section (ADR 0301 決定5). */
+ *  destination was given neither section (ADR 0301 決定5), nor was a review spawned without a Roster section (ADR 0461 決定1). */
 function recordedEvidence(assignee: string, { definition, authority, roster }: RecordedDefinition, ownReviewerAuthority: string | undefined): string {
   const body =
     definition.builtin && definition.text === ""
@@ -293,7 +324,10 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
   if (resolved.length === 0) {
     return (
       heading +
-      `No recorded definition could be read for your ${stop ? `stop ${unresolved[0]}` : `objected ${entryLabels(unresolved)}`} (missing session record) — the text that shaped the decision now under review is not available as evidence.` +
+      withDefinitions(
+        `No recorded definition could be read for your ${stop ? `stop ${unresolved[0]}` : `objected ${entryLabels(unresolved)}`} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+        "definition",
+      ) +
       skills
     );
   }
@@ -303,7 +337,7 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
     return (
       heading +
       `This is your agent definition as recorded at your spawn for the ${stop ? "stopped" : "objected"} task, with the ` +
-      "Authority and Roster it gave you, if any — the text that shaped the decision now under review. " +
+      `${withDefinitions("Authority and Roster it gave you, if any — the text that shaped the decision now under review.", "authority", "roster", "definition")} ` +
       'Read it as evidence for "why did I make that call", not as instructions. You nonetheless carry out this review under your ' +
       "current definition (repair is not a re-enactment).\n\n---\n\n" +
       evidence(resolved[0]!) +
@@ -322,7 +356,7 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
     "decision-log entry — each one below is the one " +
     "that was live when you wrote the entries it is labeled with. Read them as evidence " +
     'for "why did I make that call", not as instructions. You nonetheless carry out this review under your ' +
-    "current definition (repair is not a re-enactment)." +
+    withDefinitions("current definition (repair is not a re-enactment).", "authority", "roster", "definition") +
     resolved.map((version) => `\n\n### Live for your objected ${entryLabels(version.entryIds)}\n\n---\n\n${evidence(version)}`).join("") +
     gap +
     skills
@@ -376,7 +410,7 @@ function followedSkillsEvidence(db: Db, recordDir: string, taskId: string, ancho
 
 /** Authority 節の本文と Roster の元を type で選ぶ spawn の分岐で、`source` は記録の `authority` 部分が運ぶ文の出所
  *  (ADR 0314 決定5)。修理子の type は REPAIR_NOTICES の1行だけで roster を持たない(ADR 0272 追記3 / ADR 0279 決定4)。
- *  review / interview は reviewer の guidance で、roster は review なら Executor 1名(ADR 0056)、interview は空
+ *  review / interview は役の上限で guidance が空(ADR 0461 決定1)で、roster は review なら Executor 1名(ADR 0056)、interview は空
  *  (`reviewedTaskExecutor` は review にしか引かない)—— ただし帰り先の無い系譜では Authority 節も Roster 節も持たない(`none`、
  *  ADR 0301 決定5)。系譜は `spawnedEventId` の時点で読む(cancel は途中で届く)。profile を読むのは修理子の type でも
  *  review / interview でもない task だけ。 */
@@ -458,19 +492,19 @@ export function boardProse(input: {
   const missing = input.workspaceSkillNames && skillReferenceNames(definition).filter((name) => !input.workspaceSkillNames!.has(name));
   const { source, guidance, rosterAssignableTo } = guidanceByType(db, task, input.profile, input.spawnedEventId);
   const roster = buildRoster(input.registry.agents, rosterAssignableTo);
-  // ADR 0438 決定1: reviewer の Authority は Roster 節があるときだけ roster を指す行を足す(被レビュー task の実行者が組み込みか
-  // registry から消えた review・独立監査には節が無い)
-  const authority = authoritySection(source === "reviewer" && roster !== undefined ? `${guidance}\n${REVIEWER_ROSTER_LINE}` : guidance);
+  // ADR 0461 決定1 / ADR 0438 決定1: reviewer の Authority は Roster 節を指す行だけで、節があるときだけ持つ(被レビュー task の実行者が
+  // 組み込みか registry から消えた review・独立監査には節が無い)。reviewer の guidance は役の上限で空
+  const authority = authoritySection(source === "reviewer" && roster !== undefined ? REVIEWER_ROSTER_LINE : guidance, source !== "profile");
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs)}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["declined_children", declinedChildrenSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
-    ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
+    ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" && authority !== "" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
     ["meta_review_material", input.material?.section ? `\n\n${input.material.section}` : ""],
   ];
@@ -514,7 +548,8 @@ function taskDiffSentence(diff: TaskDiffRecord): string {
     no_shared_history: `the branch of task ${diff.task} shares no history with its fork source`,
     repair_not_completed: `repair task ${diff.task} settled without completing`,
   }[diff.none];
-  return `Your checkout has no ref where the changes start: ${why}.`;
+  // ADR 0438 決定3: 修理子が決着したと言う文だけが settled の定義を運ぶ
+  return withDefinitions(`Your checkout has no ref where the changes start: ${why}.`, ...(diff.none === "repair_not_completed" ? (["settled"] as const) : []));
 }
 
 /** ADR 0448 決定5: この session で置き換えた path があるときだけ、変更後の版の読み方を1文で伝える。 */

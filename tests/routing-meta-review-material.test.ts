@@ -451,7 +451,7 @@ it("routing meta-review の purpose は材料の節とその8つの部分を名�
   expect(review.purpose).toContain(
     "This cycle's material is in your prompt, in the Routing meta-review material section: the current table and settings, the shadow rows " +
       "since the previous routing meta-review where the learner's recommendation diverged from what ran, the allocation reviews since then, " +
-      "the cells first seen and the rows humans changed since then, the decisions whose objections were attributed since then, " +
+      "the cells first observed and the rows humans changed since then, the decisions whose objections were attributed since then, " +
       "the human stops attributed since then, the routing proposals answered or settled since then, and the items to judge.",
   );
   expect(review.purpose).toContain(
