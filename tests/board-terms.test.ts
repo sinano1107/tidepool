@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { BOARD_TERMS } from "../src/board-terms.js";
-import { GLOSSARY_TERMS, glossaryTerms, termPattern } from "./board-term-check.js";
+import { GLOSSARY_TERMS, glossaryTerms, TERM_EXCEPTIONS, termPattern } from "./board-term-check.js";
 
 it("照合する語は見出しの英語の側(日英どちらの順でも)と、太字で定義された英語の語だけを取る", () => {
   const md = [
@@ -28,4 +28,8 @@ it("照合は大文字小文字を区別せず派生形を含め、snake_case �
 it("テスト1: 語の出所の各語は GLOSSARY.md の見出しの語か、太字で定義された英語の語に当たる(ADR 0438 決定6)", () => {
   const missing = Object.entries(BOARD_TERMS).filter(([, { glossary }]) => !GLOSSARY_TERMS.has(glossary));
   expect(missing).toEqual([]);
+});
+
+it("出所に定義を持つ語は例外の一覧に載らない —— 載ると照合が例外を先に読み、定義の漏れを見逃す", () => {
+  expect(Object.values(BOARD_TERMS).filter(({ glossary }) => glossary in TERM_EXCEPTIONS)).toEqual([]);
 });

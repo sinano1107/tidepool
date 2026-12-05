@@ -16,7 +16,9 @@ function englishSides(phrase: string): string[] {
 export function glossaryTerms(markdown: string): Set<string> {
   const headings = [...markdown.matchAll(/^## (.+)$/gm)].map((m) => m[1]!.trim());
   const bold = [...markdown.matchAll(/\*\*([^*\n]+)\*\*/g)].map((m) => m[1]!.trim());
-  return new Set([...headings, ...bold].flatMap(englishSides));
+  // 見出しと太字で大文字小文字だけ違う語(Workspace / workspace)は1語 —— 照合は大文字小文字を区別しない
+  const terms = new Map([...headings, ...bold].flatMap(englishSides).map((term) => [term.toLowerCase(), term] as const).reverse());
+  return new Set(terms.values());
 }
 
 export const GLOSSARY_TERMS = glossaryTerms(readFileSync(new URL("../GLOSSARY.md", import.meta.url), "utf8"));
@@ -43,3 +45,6 @@ export function undefinedTerms(text: string, exceptions: Readonly<Record<string,
     return definition === undefined || !prose.includes(definition);
   });
 }
+
+/** 例外の一覧(ADR 0438 決定2): 入力の中身が意味を語る語(c)と、平叙の英語として使う語(d)。語ごとに理由の1行。 */
+export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {};
