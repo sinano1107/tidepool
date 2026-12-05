@@ -194,9 +194,9 @@ it("history orders decisions, completion, and children outside decomposition by 
           id: review.id,
           title: "review: publish the harbor chart",
           purpose:
-            'read-only review of "publish the harbor chart"\'s deliverable against its completion criteria',
+            'review of "publish the harbor chart"\'s deliverable against its completion criteria',
           completion_criteria:
-            "findings are read-only — issues land as repair tasks for the original assignee",
+            "issues land as repair tasks for the original assignee",
           status: "in_progress",
           you: true,
         },

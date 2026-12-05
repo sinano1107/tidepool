@@ -2973,6 +2973,12 @@ export function buildMemoryInjection(
   return lineageSubjectOf(db, task.id) === null ? memoryIndex(db, task, workspace, agent, query) : metaReviewGuidance(db, task.id, agent);
 }
 
+/** spawn の注入が Memory 節を組む読み手か —— 行の主題を持たず(buildMemoryInjection の分岐)、視界に記憶がある(memoryIndex は視界が空なら
+ *  節を組まない)。search_memory の説明が節を指すか(ADR 0438 決定1)がここを読む。 */
+export function injectsMemoryIndex(db: Db, declarations: Declarations, reader: MemoryReader): boolean {
+  return lineageSubjectOf(db, reader.taskId) === null && visibleEntries(db, readerSight(db, declarations, reader)).length > 0;
+}
+
 const GUIDANCE_PREAMBLE =
   "Approved board-wide behaviors and exemplars addressed to you. Read the ones that bear on your judgments with " +
   "read_memory_entries before acting on them.";

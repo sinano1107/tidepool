@@ -122,6 +122,9 @@ export interface AuthorityProfile {
   outward_ceiling: OutwardCeiling;
 }
 
+/** reviewer の Authority の Roster 節を指す行 —— 節が組まれない読み手の Authority からは落とす(board-prose、ADR 0438 決定1)。 */
+export const REVIEWER_ROSTER_LINE = "Assign a repair to the worker in your roster: they executed the task you are reviewing.";
+
 /** The reviewer profile (ADR 0013 / issue #15 layer 2): read-only is a
  *  property of the `review` (and `interview`) task type, not of whoever
  *  executes it. Its `guidance` and `assignable_to: []` are the review side's
@@ -141,9 +144,8 @@ export interface AuthorityProfile {
  *  principle, adapter-side enforcement primitive (ADR 0005). */
 export const REVIEWER_AUTHORITY_PROFILE: AuthorityProfile = {
   name: "reviewer",
-  guidance:
-    "You are reviewing read-only. Never fix directly — findings become repair tasks.\n" +
-    "Assign a repair to the worker in your roster: they executed the task you are reviewing.",
+  // ADR 0438 決定1: 読み取り専用は床が担保する(道具を外し書き込みを拒む)ので言い直さず、修理の宛先だけを言う
+  guidance: `Findings become repair tasks.\n${REVIEWER_ROSTER_LINE}`,
   assignable_to: [],
   // ADR 0450 決定5: 組み込み agent の profile でもあり、交わりの入力として最も狭い値を持つ
   outward_ceiling: "read",

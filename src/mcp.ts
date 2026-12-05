@@ -4,6 +4,7 @@ import type { Router } from "express";
 import { z } from "zod";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
+import { rosterOf } from "./board-prose.js";
 import type { Clock } from "./clock.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { renderTreeContext } from "./completion-records.js";
@@ -28,6 +29,7 @@ import {
   defineMemoryBranch,
   defineMemoryByMetaReview,
   foldMemory,
+  injectsMemoryIndex,
   invalidateMemoryByMetaReview,
   invalidationSchema,
   listPrecedents,
@@ -306,6 +308,24 @@ function attributedProfileOrQuarantine(deps: McpDeps, task: Task): AuthorityProf
         "You do not need to escalate about this.",
     );
   }
+}
+
+/** この読み手の spawn の文面に Roster 節があるか(board-prose の rosterOf)。材料が読めなければ節なしと読む(surfacedGitHubVerbs と同じく
+ *  並べる要求そのものは落とさない)。 */
+function hasRosterSection(deps: McpDeps, task: Task | undefined): boolean {
+  if (!task || task.type === "question") return false;
+  try {
+    const agents = Object.fromEntries((deps.listAgents?.() ?? []).map((agent) => [agent.name, agent]));
+    return rosterOf(deps.db, task, agents, attributedProfile(deps, task)) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** この読み手の spawn の注入に Memory 節があるか(memory.ts の injectsMemoryIndex —— 視界は spawn と同じ task の workspace)。 */
+function hasMemorySection(deps: McpDeps, task: Task | undefined): boolean {
+  if (!task || task.type === "question") return false;
+  return injectsMemoryIndex(deps.db, currentDeclarations(deps), { taskId: task.id, scope: task.workspace ?? deps.workspace?.name ?? null, agent: attributedActorId(deps, task) });
 }
 
 /** 帰属する agent の profile —— `resolveAuthority` があればそれ、無ければ盤面の固定の `authority`(`taskEffectiveAuthority` と同じ引き方)。 */
@@ -844,8 +864,8 @@ export const JUDGED_AFTER_THE_EDIT =
   "applied, stored values otherwise — so an edit that would leave a stored review_flag or review_by with no " +
   "effect (dropping a child's flags, or assigning human) is refused.";
 
-/** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。 */
-function decomposeChildrenSchema(db: Db) {
+/** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。Roster の節は持つ読み手にだけ指す(ADR 0438 決定1)。 */
+function decomposeChildrenSchema(db: Db, roster = false) {
   const tierDescriptions = tierFieldDescriptions(db);
   return z.array(
     z.strictObject({
@@ -857,8 +877,9 @@ function decomposeChildrenSchema(db: Db) {
         .string()
         .optional()
         .describe(
-          "Who to delegate to. Your own system prompt's Roster section lists who " +
-            "you can assign directly; call list_agents for the full board.",
+          roster
+            ? "Who to delegate to. Your own system prompt's Roster section lists who you can assign directly; call list_agents for the full board."
+            : "Who to delegate to. Call list_agents for the full board.",
         ),
       place_in_workspace: requiredTextSchema.optional().describe(
         "Place this work as a separate root in the named workspace. A human must approve it before the root is registered.",
@@ -906,6 +927,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const { withheld, added } = attributedTaskId === null ? { withheld: [], added: [] } : taskVerbSwap(deps.db, attributedTaskId);
   // ADR 0310 決定4: 材料が停止の RCA の verb の文は材料の停止を指す
   const stopRca = attributedTaskId !== null && materialStop(deps.db, attributedTaskId) !== undefined;
+  // ADR 0438 決定1: 読み手の持つ節を指す文は、spawn の文面と同じ組み方で節が組まれる読み手にだけ出す。説明は tools/list でしか読まれないので、
+  // 材料(registry)は tools/list の要求でだけ読む(registeredGitHubVerbs と同じ)
+  const listing = attributedTaskId !== null && [body].flat().some((message) => (message as { method?: unknown } | null)?.method === "tools/list");
+  const roster = listing && hasRosterSection(deps, getTask(deps.db, attributedTaskId));
+  const memorySection = listing && hasMemorySection(deps, getTask(deps.db, attributedTaskId));
   /** `done` へ決着させる種別ごとの完了の verb の handler(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
    *  `before` は記録の transaction の外で走り(回収の書き込みを巻き戻さない)、その値を `complete` が受ける。`reclaimAs` は
    *  `runReleasingVerb` のそれ(記録の transaction の型の無い throw を回収する)。どれも成果を記録する verb で、`name` が印(ADR 0452 決定1)。 */
@@ -974,7 +1000,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             ...stopMaterialActions(deps.db, task.id),
             // ADR 0322 決定4: purpose の散文が名指す材料の id を、complete_rca の引数と同じ名前で
             ...(isRca(deps.db, task.id) && { material: rcaMaterial(deps.db, task.id) }),
-            // ADR 0272 決定3 / ADR 0279 決定4: 修理子の verb を伏せた理由(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
+            // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
             parent: parent && { id: parent.id, ...deps.slot.parentBriefing, tree_context: renderTreeContext(parent.tree_context) },
@@ -996,11 +1022,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   if (!withheld.includes("list_agents")) server.registerTool(
     "list_agents",
     {
-      description:
-        "List every agent you could delegate to, plus human — the pull half of the roster. " +
-        "Your system prompt's own Roster section already lists who you can delegate to " +
-        "directly; call this only to see the full board, with each entry marked " +
-        '"direct" or "needs_approval" (converts to a human approval question).',
+      description: roster
+        ? "List every agent you could delegate to, plus human — the pull half of the roster. " +
+          "Your system prompt's own Roster section already lists who you can delegate to " +
+          "directly; call this only to see the full board, with each entry marked " +
+          '"direct" or "needs_approval" (converts to a human approval question).'
+        : 'List every agent you could delegate to, plus human, with each entry marked "direct" or "needs_approval" (converts to a human approval question).',
     },
     async () =>
       runVerb(deps, attributedTaskId, (task) => {
@@ -1106,7 +1133,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: z.strictObject({
           reason: requiredTextSchema,
-          children: decomposeChildrenSchema(deps.db),
+          children: decomposeChildrenSchema(deps.db, roster),
         }),
       },
       async (input) =>
@@ -1553,7 +1580,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "decomposes the remaining work exactly as decompose does, and frees the slot. Only " +
           "while a child of this task has an open premise breach. " +
           BOARD_WRITE_LANGUAGE_RULE,
-        inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db) }),
+        inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, roster) }),
       },
       async (input) =>
         runReleasingVerb(deps, attributedTaskId, null, (task) => {
@@ -1611,13 +1638,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
+  // ADR 0438 決定1: 床が拒む読み手からは伏せる(taskVerbSwap)ので、説明は「review だけ」と言い直さない
   if (!withheld.includes("propose_from_material")) server.registerTool(
     "propose_from_material",
     {
       description:
         (stopRca
-          ? "Review only: turn your finding about the human stop your review was opened on into memory — pass that stop's id (its material) as material_id. The board derives the entry kind and addressee from the cause attributed to that stop, "
-          : "Review only: turn your finding about an objected entry into memory — pass as material_id one of the objected entries your review was opened on (its material). The board derives the entry kind and addressee from the cause attributed to those objections, ") +
+          ? "Turn your finding about the human stop your review was opened on into memory — pass that stop's id (its material) as material_id. The board derives the entry kind and addressee from the cause attributed to that stop, "
+          : "Turn your finding about an objected entry into memory — pass as material_id one of the objected entries your review was opened on (its material). The board derives the entry kind and addressee from the cause attributed to those objections, ") +
         "except for a missing_information cause, where you pass as (behavior or knowledge) and must not otherwise. " +
         "With as knowledge, pass based_on_decision (the event id log_decision returned for your reasoning), and not otherwise; it becomes the knowledge entry's source, an inference. " +
         `A knowledge entry ${unapprovedSight(writerRoot)}. ` +
@@ -1740,7 +1768,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "Search the board's memory for this workspace by full-text query; results are " +
         "{id, title, path} in rank order. Entries are " +
         "searched by their English text; query in English. Read an entry's text with read_memory. " +
-        "Definitions are not searched; the index in your Memory section and browse_memory carry them. " +
+        (memorySection ? "Definitions are not searched; the index in your Memory section and browse_memory carry them. " : "Definitions are not searched; browse_memory carries them. ") +
         nextDescription("search_memory", "results"),
       inputSchema: { query: requiredTextSchema.optional(), next },
     },

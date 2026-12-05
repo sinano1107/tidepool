@@ -4,21 +4,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Cause } from "../src/cause.js";
-import { registerTask } from "../src/tasks.js";
+import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
+import { completeAudit, listExaminees, pickupTask, poseProbe, registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { FakeAttributionClient } from "./fakes.js";
 import {
   api,
+  auditorRcaOn,
   bootTidepool,
   completeIntegrationReviews,
   completeViaMcp,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
+  HUMAN_WEBUI,
   initWorkspaceCheckout,
   loggedEntry,
   managementMcpClient,
   mcpClient,
   memoryEntries,
+  POSED_HEAD,
   propose,
   registerWork,
   runNow,
@@ -102,17 +106,54 @@ it("propose_from_material の説明は、段の定義の置き場の規則を段
       "A knowledge entry starts unapproved: it reaches your parent task and the tasks under it right away, and every other task only after a human approves it.",
     );
     expect(tool.description).not.toMatch(/subtree|tree|sibling|cousin/);
+    // 英語ルールの釘(ADR 0015 2026-08-21 追補)は、起草 verb が見える読み手で言う —— work の task には出ない(ADR 0438 決定1)
+    expect(tool.description).toContain(BOARD_WRITE_LANGUAGE_RULE);
+    // 見える読み手は床が通す review だけなので、「review だけ」の言い直しは無い(ADR 0438 決定1)
+    expect(tool.description).toMatch(/^Turn your finding about an objected entry into memory/);
+    expect(tool.description).not.toContain("Review only");
   } finally {
     await worker.close();
   }
 });
 
+it("propose_from_material は床が拒む読み手(work・Interview の受験者・memory_repair・meta-review)の tools/list に出ず、親を持つ review(RCA)には出る(#2201 / ADR 0438 決定1)", async () => {
+  t = await bootTidepool({ workspace: charts });
+  const at = t.clock.now();
+  const work = registerTask(t.db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
+  const root = pickupTask(
+    t.db,
+    registerTask(t.db, { type: "interview", title: "i", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, ...HUMAN_WEBUI),
+    "suzumedai",
+    at,
+    { assignee: "suzumedai" },
+  )!;
+  completeAudit(t.db, poseProbe(t.db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "suzumedai", at, "worker", POSED_HEAD), { verdict: "accepted", findings: "ok" }, "fugu", at, "worker");
+  const [examinee] = listExaminees(t.db, root.id);
+  const repair = registerTask(t.db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
+  const metaReview = registerTask(t.db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  const rca = auditorRcaOn(t.db, work, at);
+  const sees = async (taskId: string) => {
+    const client = await mcpClient(t.mcpBaseUrl, taskId);
+    try {
+      return (await client.listTools()).tools.some((tool) => tool.name === "propose_from_material");
+    } finally {
+      await client.close();
+    }
+  };
+
+  for (const reader of [work, examinee!, repair, metaReview]) expect(await sees(reader.id), reader.title).toBe(false);
+  expect(await sees(rca.id)).toBe(true);
+});
+
 it("propose_from_material の拒否は tool error として返る(何を断るかは domain 層 —— tests/propose-from-material.test.ts が言う)", async () => {
   t = await bootTidepool();
-  const work = await registerWork(t, "not a review", "charts");
+  const work = await registerWork(t, "objected", "charts");
+  // 起草 verb を持つ読み手(親を持つ review)が材料に無い id を渡す —— 床の拒否の読み手は verb を持たない(ADR 0438 決定1)
+  const rca = auditorRcaOn(t.db, work, t.clock.now());
+  await runNow(t, rca.id);
   await t.clock.advance(HOUR); // picked up into the slot
 
-  expect(await propose(t, work.id, { material_id: 999_999 })).toMatchObject({ isError: true, content: [{ text: expect.any(String) }] });
+  expect(await propose(t, rca.id, { material_id: 999_999 })).toMatchObject({ isError: true, content: [{ text: expect.any(String) }] });
 });
 
 it("auditor RCA では author = RCA task の agent 名(auditorName の盤面)になり、settings の HTTP 一覧と管理MCP 一覧が同じ行を author の活動と cause つきで返す", async () => {

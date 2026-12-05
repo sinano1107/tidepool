@@ -755,10 +755,8 @@ describe("ClaudeCodeWorker", () => {
 
     const args = calls[0]!.args;
     const systemPrompt = systemText(args);
-    expect(systemPrompt).toContain(
-      "You are reviewing read-only. Never fix directly — findings become repair tasks.\n" +
-        "Assign a repair to the worker in your roster: they executed the task you are reviewing.",
-    );
+    // 親の無い review は Roster の節を持たないので、roster を指す行は落ちる(ADR 0438 決定1)
+    expect(systemPrompt).toContain("## Authority\n\nFindings become repair tasks.\n\n");
     expect(systemPrompt).not.toContain(registryGuidance);
   });
 

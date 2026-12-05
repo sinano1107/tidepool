@@ -141,7 +141,7 @@ it("受験者は分解の verb と記憶を書く verb を伏せ、root の verb
   const before = verbs();
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   expect(verbs()).toEqual(before);
-  expect(taskVerbSwap(db, child!.id)).toEqual({ withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] });
+  expect(taskVerbSwap(db, child!.id)).toEqual({ withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch", "propose_from_material"], added: [] });
 });
 
 it("Interview の root は作り直せない —— 出題済みの root の redecompose は拒まれ、受験者は cancel されず何も登録されない(ADR 0245 決定3)", () => {
@@ -226,7 +226,7 @@ it("Interview でない task は、子を全部 abandon されて起きたあと
     { id: child!.id, status: "cancelled" },
     { id: again!.id, status: "todo" },
   ]);
-  expect(taskVerbSwap(db, plain.id)).toEqual({ withheld: [], added: [] });
+  expect(taskVerbSwap(db, plain.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
 });
 
 /** 対象2つの Interview の root が出題し、対象ごとの受験者2人が立つ。 */

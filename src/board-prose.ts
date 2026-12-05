@@ -4,7 +4,7 @@
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
-import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, type Registry, type RosterAgent } from "./registry.js";
+import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {
@@ -17,6 +17,7 @@ import {
   whyNoReturnDestination,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
+import { completionTreeGateApplies } from "./workspace.js";
 
 /** doctrine の Harness の語のスロット(ADR 0157 決定3)。「委譲先の語」と「Workflow 段落の有無」の2つだけ。
  *  task ごとに変わるのは別の引数 `verbs`(task ごとの verb の差し替え —— ADR 0245 決定2 / ADR 0253 決定5)で、Harness の語ではない。 */
@@ -89,10 +90,14 @@ const PREMISE_BREACH_SENTENCE =
   "When the premise of the decomposition decision your task rests on turns out to be false, " +
   "declare a premise breach rather than working around it or escalating it. ";
 
-/** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。 */
-const OUTSIDE_SCOPE_SENTENCE =
+/** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。分解の禁止は decompose を持つ読み手にだけ言う(ADR 0438 決定1)。 */
+const outsideScopeSentence = (split: boolean) =>
   "A finding outside your task's scope is not your task: record the decision not to act on it " +
-  "with `log_decision`, and never decompose it into a child.";
+  `with \`log_decision\`${split ? ", and never decompose it into a child" : ""}.`;
+
+/** 作業ツリーの門の1文(#1941)。 */
+const COMMIT_BEFORE_COMPLETING =
+  "Commit your work before completing: `complete_task` refuses a dirty tree, and the commit body is where you say what changed and why.";
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —
@@ -106,7 +111,7 @@ const OUTSIDE_SCOPE_SENTENCE =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, split: boolean) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -114,17 +119,20 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-Commit your work before completing: \`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why.
-
-Escalating is never wrong; guessing outside your authority is. When a decision
+${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
 is outside your authority or you hit a dead end, escalate rather than guess.
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${OUTSIDE_SCOPE_SENTENCE}
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(split)}
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
-function workerProtocol(allowedDomains: string[] | undefined, verbs: TaskVerbSwap): string {
-  const protocol = workerProtocolText(!verbs.withheld.includes("declare_premise_breach"));
+function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap): string {
+  // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
+  const protocol = workerProtocolText(
+    !verbs.withheld.includes("declare_premise_breach"),
+    !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
+    !verbs.withheld.includes("decompose"),
+  );
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
@@ -181,7 +189,7 @@ function authoritySection(guidance: string): string {
 
 /** A review's roster (ADR 0056): the reviewed task's executor as of the session's
  *  spawn `spawnedEventId` (ADR 0295), the one name its repairs may always target. */
-function reviewAssignableTo(db: Db, review: Task, spawnedEventId: number): string[] {
+function reviewAssignableTo(db: Db, review: Task, spawnedEventId: number | undefined): string[] {
   const executor = reviewedTaskExecutor(db, review, spawnedEventId);
   return executor !== undefined ? [executor] : (REVIEWER_AUTHORITY_PROFILE.assignable_to ?? []);
 }
@@ -365,9 +373,9 @@ function followedSkillsEvidence(db: Db, recordDir: string, taskId: string, ancho
 function guidanceByType(
   db: Db,
   task: Task,
-  profile: AuthorityProfile,
-  /** Roster を描いた session の spawn —— review の Executor と系譜の時点(ADR 0295 決定3 / ADR 0301 決定5)。 */
-  spawnedEventId: number,
+  profile: AuthorityProfile | undefined,
+  /** Roster を描いた session の spawn —— review の Executor と系譜の時点(ADR 0295 決定3 / ADR 0301 決定5)。省略は最新の spawn と今の系譜。 */
+  spawnedEventId: number | undefined,
 ): { source: "repair" | "reviewer" | "none" | "profile"; guidance: string; rosterAssignableTo: string[] | undefined } {
   // ADR 0450 決定5: 役は profile を置き換えず欄ごとに上限を掛け、guidance だけ役の文に差し替わる
   const { guidance, assignable_to } = effectiveAuthority(profile, roleOfTask(db, task));
@@ -377,6 +385,18 @@ function guidanceByType(
       ? { source: "reviewer", guidance, rosterAssignableTo: reviewAssignableTo(db, task, spawnedEventId) }
       : { source: "none", guidance: "", rosterAssignableTo: undefined };
   return { source: "profile", guidance, rosterAssignableTo: assignable_to };
+}
+
+/** spawn の文面の Roster 節の行(節を持たない読み手は undefined)—— boardProse と、worker MCP の list_agents / decompose の
+ *  説明が節を指すか(ADR 0438 決定1)が同じここを読む。`spawnedEventId` の省略は最新の spawn と今の系譜。 */
+export function rosterOf(
+  db: Db,
+  task: Task,
+  registryAgents: Record<string, RosterAgent & { builtin?: true }>,
+  profile: AuthorityProfile | undefined,
+  spawnedEventId?: number,
+): string | undefined {
+  return buildRoster(registryAgents, guidanceByType(db, task, profile, spawnedEventId).rosterAssignableTo);
 }
 
 /** 盤面が書いた文面の持ち主つきの部分(ADR 0313 決定2)。`text` は自分の区切り(先頭の空行や見出し)を含み、順に空文字で
@@ -424,13 +444,15 @@ export function boardProse(input: {
   // ADR 0448 決定7: テンプレートはこの spawn の定義本文だけで展開する。
   const definition = input.definition.systemPrompt;
   const missing = input.workspaceSkillNames && skillReferenceNames(definition).filter((name) => !input.workspaceSkillNames!.has(name));
-  const { source, guidance, rosterAssignableTo } = guidanceByType(db, task, input.profile, input.spawnedEventId);
-  const authority = authoritySection(guidance);
+  const { source, guidance } = guidanceByType(db, task, input.profile, input.spawnedEventId);
+  const roster = rosterOf(db, task, input.registry.agents, input.profile, input.spawnedEventId);
+  // ADR 0438 決定1: Roster 節が組まれない review(被レビュー task の実行者が組み込みか registry から消えた)の Authority は roster を指さない
+  const authority = authoritySection(source === "reviewer" && roster === undefined ? guidance.replace(`\n${REVIEWER_ROSTER_LINE}`, "") : guidance);
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
-    ["roster", rosterSection(buildRoster(input.registry.agents, rosterAssignableTo))],
+    ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(input.allowedDomains, input.verbs)}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs)}`],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
