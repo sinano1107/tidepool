@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
+import { workerSpawnEnv } from "../src/claude-worker.js";
 import type { AuthorityProfile } from "../src/registry.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
@@ -37,6 +38,8 @@ function registeredNames(file: string): string[] {
 }
 
 const { variants, add } = variantSet();
+/** worker の tool ごとの説明の最大の長さ(欄の説明を除く) —— Claude CLI が説明を切る上限と比べる。 */
+const descriptionLengths = new Map<string, number>();
 const worker = new Set<string>();
 const management = new Set<string>();
 let t: Tidepool;
@@ -45,6 +48,7 @@ async function render(names: Set<string>, reader: string, client: Client) {
   try {
     for (const tool of (await client.listTools()).tools) {
       names.add(tool.name);
+      if (names === worker) descriptionLengths.set(tool.name, Math.max(descriptionLengths.get(tool.name) ?? 0, tool.description?.length ?? 0));
       add(tool.name, `${reader}: ${tool.name}`, toolText(tool));
     }
   } finally {
@@ -82,4 +86,10 @@ it("テスト3: 描画した tool の和は、worker MCP と management MCP に�
 it("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
   await renderAll();
   expect(leaks(variants)).toEqual([]);
+});
+
+it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説明の上限より短い —— 末尾の定義が切られない(#3977)", async () => {
+  await renderAll();
+  const cap = Number(workerSpawnEnv(undefined, { provider: "anthropic" } as Parameters<typeof workerSpawnEnv>[1], "/tmp", "/tmp").CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
+  expect([...descriptionLengths].filter(([, length]) => length >= cap)).toEqual([]);
 });
