@@ -980,8 +980,9 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(readdirSync(outside)).toEqual([]);
     expect(f.process.calls).toHaveLength(1);
     const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
-    expect(rows).not.toContain(JSON.stringify(modules));
-    expect(rows).not.toContain(JSON.stringify(outside));
+    // 引用符で閉じない path で見る —— node_modules の行も、その下の重ねを外す4行も無い
+    expect(rows).not.toContain(modules);
+    expect(rows).not.toContain(outside);
   });
 
   it("work の spawn は node_modules を作らない(ADR 0460 決定7)", async () => {
