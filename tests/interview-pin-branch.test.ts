@@ -273,7 +273,8 @@ it("出題の後、head は面接室で引けて keep-around から到達でき�
   expect(checkout.startsWith(`${room.path}/`)).toBe(false);
   expect(existsSync(join(checkout, ".git", "objects", "info", "alternates"))).toBe(false);
   expect(git(checkout, "log", "--all", "--format=%s").split("\n")).toEqual(["Add the project files", "Initial commit"]);
-  expect(git(checkout, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/heads/task/${first.id} ${head}`);
+  // ADR 0457 決定2・3: 差分の始点は出題の head と tip の merge-base —— 面接室の在り処も兄弟の答案も運ばない
+  expect(git(checkout, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/board/diff-start ${head}\nrefs/heads/task/${first.id} ${head}`);
   expect(git(checkout, "symbolic-ref", "HEAD")).toBe(`refs/heads/task/${first.id}`);
   expect(git(checkout, "status", "--porcelain")).toBe("");
   expect(readdirSync(checkout).sort()).toEqual([".git", "probe.txt"]);
@@ -353,7 +354,7 @@ it("root が .gitignore で外したものも先の受験者の ignored の生�
 // WIP が面接室のタスクブランチに着いて checkout は消え、再開はその tip から作り直す
 it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に着けて checkout を消し、再開はその tip から checkout を作り直して WIP の中身を持つ —— 兄弟のブランチは見えない(ADR 0356 決定2)", async () => {
   const db = openDb(":memory:");
-  const { root, room, examinees, base } = await posedInRoom(db);
+  const { root, room, head, examinees, base } = await posedInRoom(db);
   const [examinee, sibling] = examinees as [Task, Task];
   const place = await pickUp(db, examinee, room, base);
   commitWork(place.path, "answer.txt", "a committed step\n");
@@ -378,7 +379,8 @@ it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に
   expect(git(resumed.path, "rev-parse", "HEAD")).toBe(wip);
   expect(readFileSync(join(resumed.path, "wip.txt"), "utf8")).toBe("half an answer\n");
   expect(git(resumed.path, "status", "--porcelain")).toBe("");
-  expect(git(siblingPlace.path, "for-each-ref", "--format=%(refname)")).toBe(`refs/heads/task/${sibling.id}`);
+  expect(git(resumed.path, "rev-parse", "refs/board/diff-start")).toBe(head);
+  expect(git(siblingPlace.path, "for-each-ref", "--format=%(refname)")).toBe(`refs/board/diff-start\nrefs/heads/task/${sibling.id}`);
   expect(() => git(siblingPlace.path, "cat-file", "-e", `${wip}^{commit}`)).toThrow();
   db.close();
 });

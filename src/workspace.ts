@@ -31,7 +31,19 @@ import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { type Declaration, standingCommit } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
-import { appendEvent, type EventOrigin, type IntakeEntry, type KeptValue, latestEventOfTask, pickupSpawn, type ReadCheckout, type ResourceStop, type TaskCheckoutWriteObservation } from "./events.js";
+import {
+  appendEvent,
+  type EventOrigin,
+  type IntakeEntry,
+  type KeptValue,
+  latestEventOfTask,
+  pickupSpawn,
+  type ReadCheckout,
+  type ResourceStop,
+  TASK_DIFF_START_REF,
+  type TaskCheckoutWriteObservation,
+  type TaskDiffRecord,
+} from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
   boardReadTree,
@@ -153,6 +165,7 @@ import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
+  auditedPosedEventId,
   carriesReadOnly,
   countedAncestors,
   derivedWorkspace,
@@ -167,9 +180,11 @@ import {
   interviewRole,
   interviewRoomPath,
   interviewRootIdOf,
+  isRca,
   issueRefPlaceholder,
   keepsCheckoutAsRecord,
   landedForLineage,
+  listChildren,
   type NoReturnAncestor,
   nearestFilledAncestor,
   noReturnAncestors,
@@ -734,6 +749,7 @@ function openTaskCheckout(
   let path: string;
   let reads: ReadCheckout[];
   let realEnvironment: ReadCheckout | undefined;
+  let diff: TaskDiffRecord | undefined;
   try {
     try {
       path = makeCheckout({ at, named, source, branch, description });
@@ -757,6 +773,7 @@ function openTaskCheckout(
       fixing.checkBeforeFixing(path);
     }
     fixing.fix(forkSource);
+    diff = openedTaskDiff(db, named, task, path, now);
   } catch (err) {
     // 作りかけも番地で消す(読み専用の checkout は fetch の前に番地を作る)
     for (const copy of copies) {
@@ -775,8 +792,61 @@ function openTaskCheckout(
       ...(completionTreeGateApplies(task) && { completion_gate: "recorded_tip" as const }),
       ...(reads.length > 0 && { reads }),
       ...(realEnvironment && { real_environment: realEnvironment }),
+      ...(diff && { task_diff: diff }),
     },
   });
+}
+
+/** ADR 0457 決定1: checkout が差分を読む task(`read`)。work は自分。差分を読む review(完了時レビューと人間が親を名指した review 子 ——
+ *  RCA・meta-review・出題の監査・親の無い独立監査ではない)は、修理子が完了していればそれ、まだ無ければ親。修理子が完了せずに決着していれば
+ *  読む task は無く、その修理子だけを返す。ほかの役は undefined。 */
+function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
+  if (task.type === "work") return { read: task };
+  if (task.type !== "review" || task.parent_id === null || task.meta_review_subject !== null || isRca(db, task.id) || auditedPosedEventId(db, task.id) !== undefined) return undefined;
+  // shortcut: 修理子は1つ(ADR 0455 決定6)として盤面の順で最後の work を読む —— 2つ目を立てる review が出たら選び方を決める
+  const repair = listChildren(db, task.id).filter((child) => child.type === "work").at(-1);
+  if (repair?.status === "done") return { read: repair };
+  if (repair?.status === "cancelled") return { notCompleted: repair };
+  return { read: getTask(db, task.parent_id)! };
+}
+
+/** ADR 0457 決定3: 見届けの review が読む、完了してブランチを持つ修理子 —— checkout の HEAD はその tip。 */
+function inspectedRepair(db: Db, named: WorkspaceConfig, task: Task): Task | undefined {
+  if (task.type !== "review") return undefined;
+  const reading = taskReadForDiff(db, task);
+  return reading && "read" in reading && reading.read.parent_id === task.id && taskBranchExists(named, reading.read.id) ? reading.read : undefined;
+}
+
+/** ADR 0457 決定3: 読む task を持つ checkout に、HEAD に対して取った差分の始点を ref で置き、開いた event の記録を返す。checkout は今作った
+ *  盤面の複製で、始点は HEAD の祖先なので fetch は要らない(ADR 0411)。 */
+function openedTaskDiff(db: Db, named: WorkspaceConfig, task: Task, checkout: string, now: Date): TaskDiffRecord | undefined {
+  const reading = taskReadForDiff(db, task);
+  if (!reading) return undefined;
+  if ("notCompleted" in reading) return { task: reading.notCompleted.id, none: "repair_not_completed" };
+  const { read } = reading;
+  if (!taskBranchExists(named, read.id)) return { task: read.id, none: "no_branch" };
+  const head = git(checkout, "rev-parse", "--verify", "HEAD");
+  const { start } = taskDiff(db, named, read, () => now, head);
+  // shortcut: fork 元と履歴を共有しない tip(完了の門は積み直せと拒む)には始点も文も置かない —— worker が当て推量に困る例が出たら理由を足す
+  if (start === undefined) return undefined;
+  git(checkout, "update-ref", TASK_DIFF_START_REF, start);
+  return { task: read.id, head, start };
+}
+
+/** ADR 0457 決定2: task の差分 —— 始点は fork 元と `head`(既定はその task のブランチの tip)の merge-base で、履歴を共有しなければ undefined。
+ *  fork 元は完了していなければその場で解き、完了していれば完了の記録の凍った値。完了の門と checkout が同じこれを読む。 */
+export function taskDiff(
+  db: Db,
+  named: WorkspaceConfig,
+  task: Task,
+  now: () => Date,
+  head = git(named.path, "rev-parse", "--verify", `refs/heads/${taskBranch(task.id)}`),
+): { head: string; forkSource: string; start: string | undefined } {
+  const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
+  const forkSource = frozen ?? taskForkSource(db, named, task, now);
+  let start: string | undefined;
+  gitAnswers(() => (start = git(named.path, "--no-replace-objects", "merge-base", forkSource, head)));
+  return { head, forkSource, start };
 }
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
@@ -2432,7 +2502,7 @@ const workbenchGone = (at: string, target: string, verb: string) =>
  *  拒否は task に何も書かない。`done` の後の merge back の失敗は積み残しで、後始末と同じく workspace の Quarantine を立てる。`done` では
  *  作業台を消す —— 読んだ後に tip が動いていれば残し、text C7 を返す。消せなければそう言う文を返す。ディレクトリがもう無ければ、消せたときと同じく
  *  文を返さない。 */
-export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: () => void): string | undefined {
+export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string) => void): string | undefined {
   const target = taskBranch(task.id);
   const ref = `refs/heads/${target}`;
   const at = workbenchAt(named, base, target);
@@ -2473,7 +2543,8 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   } catch (err) {
     throwHumanWorkRefusal(err);
   }
-  finish();
+  // ADR 0457 決定2: 完了の記録が凍らせる fork 元は、帰り先へ merge back する前に解く —— 戻した後は H 自身を含む
+  finish(taskForkSource(db, named, task, () => now));
   if (lineage) {
     try {
       mergeBackInto(db, named, base, lineage, task.id, "release");
@@ -3273,7 +3344,12 @@ function roomCopySource(db: Db, room: WorkspaceConfig, task: Task): Omit<CopySou
 
 function copySourceBeforeFixing(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, defaultWorkspaceName: string | undefined): CopySource {
   const own = taskBranch(task.id);
-  if (taskBranchExists(named, task.id)) return { source: `refs/heads/${own}`, branch: own };
+  if (taskBranchExists(named, task.id)) {
+    // ADR 0457 決定3: 見届けの HEAD は修理子の tip —— checkout の `task/<review>` に引くが、解放は名前の場所の `task/<review>` を動かさない
+    const repair = inspectedRepair(db, named, task);
+    const branch = repair ? taskBranch(repair.id) : own;
+    return { source: `refs/heads/${branch}`, branch };
+  }
   const { branch, sha } = lineageForkSource(db, named, task, now, { defaultWorkspaceName });
   return { source: sha, branch, forkSource: sha };
 }
@@ -4934,7 +5010,11 @@ function bringTaskCheckout(
       const refuse = (branches: string[]): never => {
         throw new OtherTaskCommitsError(`the tip of the task checkout contains commits of ${branches.join(", ")}, so the board did not write ${taskRef} from it — the board carries a task's work itself.`);
       };
-      wipTip = receiveWorkerTip(db, place, task, evacuationBaseRef, { range: "every task", refuse }, ({ tip, verified }) => {
+      // ADR 0457 決定3: 見届けの checkout は修理子の tip に立つ —— その tip を `task/<review>` へ運ばない(ADR 0053: review は独自の commit を持たない)
+      const opened = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload;
+      const diff = opened?.path === checkout ? opened.task_diff : undefined;
+      const inspected = diff && "head" in diff && diff.task !== task.id && diff.task !== task.parent_id ? diff.head : undefined;
+      wipTip = receiveWorkerTip(db, place, task, inspected ?? evacuationBaseRef, { range: "every task", refuse }, ({ tip, verified }) => {
         // ADR 0448 決定5: 盤面の置き換えを、失敗・再起動の解放でも WIP として運ばない。
         if (task.type === "review") {
           const replacement = latestEventOfTask(db, task.id, "review_instruction_replacement")?.payload;
@@ -4961,6 +5041,12 @@ function bringTaskCheckout(
           return head;
         }, exclude, ahead ? { ref: base, at: namedPlace.path } : undefined);
       });
+      if (inspected !== undefined) {
+        if (wipTip !== inspected) {
+          throw new ReviewWorktreeConflictError(`the board kept the review checkout at ${checkout} because it holds changes over the repair's tip ${inspected}, and a review has no commits of its own`);
+        }
+        wipTip = undefined;
+      }
     }
   } catch (err) {
     // ADR 0417 決定4 / ADR 0448 決定5: 決着済みでも checkout に後から書いた成果があれば唯一の写しを消さない。

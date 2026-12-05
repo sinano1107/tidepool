@@ -2,7 +2,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { boardDoctrine, boardProse, fenced } from "../src/board-prose.js";
+import { boardDoctrine, boardProse, fenced, taskDiffSentence } from "../src/board-prose.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
@@ -772,4 +772,29 @@ it("self RCA の当時版は historical_definition の部分 —— protocol の
   expect(parts.at(-1)!.text).toMatch(/^\n\n## Definition under review/);
   // RCA は registry の hash を読む手段を持たない(issue #1741)—— 記録した commit は証拠に出さない
   expect(parts.at(-1)!.text).not.toContain(loadRegistry(dirs.registryDir, "purely-local").commit.slice(0, 7));
+});
+
+it("差分の始点の1文は checkout の事実を英語で述べ、skill を名指さず、始点が無ければ理由を言う(ADR 0457 決定4)", () => {
+  expect(taskDiffSentence({ task: "t-1", head: "h", start: "s" })).toBe(
+    "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them.",
+  );
+  expect(taskDiffSentence({ task: "t-1", none: "no_branch" })).toBe("Your checkout has no ref where the changes start: task t-1, whose changes it reads, has no branch.");
+  expect(taskDiffSentence({ task: "t-2", none: "repair_not_completed" })).toBe("Your checkout has no ref where the changes start: repair task t-2 settled without completing.");
+});
+
+it("差分の始点の1文は、この session の checkout が差分を読む task を持つときだけ task_diff の部分に載り、読む task の無い RCA の文面には無い(ADR 0457 決定4)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-26T00:00:00.000Z");
+  const dirs = await boardDirs();
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+  const diff = { task: work.id, head: "h", start: "s" };
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/work", task_diff: diff } });
+  const rca = rcaOf(db, work, at);
+  appendEvent(db, { taskId: rca.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/rca" } });
+
+  const workParts = boardProse(reviewInput(db, dirs, work, spawn(db, work, at)));
+  const rcaParts = boardProse(reviewInput(db, dirs, rca, spawn(db, rca, at)));
+
+  expect(workParts.filter((part) => part.part === "task_diff")).toEqual([{ part: "task_diff", text: `\n\n${taskDiffSentence(diff)}` }]);
+  expect(rcaParts.map((part) => part.part)).not.toContain("task_diff");
 });

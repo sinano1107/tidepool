@@ -8,7 +8,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { agentNeedsHuman } from "../src/agent.js";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { boardHalts } from "../src/board-halt.js";
-import { boardDoctrine, fenced, type PromptPart } from "../src/board-prose.js";
+import { boardDoctrine, fenced, type PromptPart, taskDiffSentence } from "../src/board-prose.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import {
   agentGitIdentityEnv,
@@ -26,7 +26,7 @@ import {
 } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
-import { appendEvent, type EventPayload, listEvents } from "../src/events.js";
+import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
@@ -2212,6 +2212,18 @@ describe("ClaudeCodeWorker", () => {
     await Promise.resolve();
     expect(readFileSync(join(ws.path, ".claude", "settings.json"), "utf8")).toBe(body);
     expect(workspaceNeedsHuman(db, "tidepool")).toBe(false);
+  });
+
+  it("task の checkout が差分を読む task を持てば、Claude の spawn の system prompt に差分の始点の1文が載る(ADR 0457 決定4)", async () => {
+    const ws = await makeWorkspace("task-diff-sentence");
+    const { startInCheckout, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` });
+
+    const { task } = await startInCheckout("task-diff-sentence", ws.path);
+
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const diff = latestEventOfTask(db, task.id, "task_checkout_opened")!.payload.task_diff!;
+    expect(diff).toMatchObject({ task: task.id });
+    expect(systemText(calls[0]!.args)).toContain(`\n\n${taskDiffSentence(diff)}`);
   });
 
   it("保護ブランチの .claude が隠せない形なら、起動の経路で組を止めて作業台を開き、理由は text B8 でその在り処を言う(ADR 0373 決定9)", async () => {

@@ -548,6 +548,19 @@ it("タスクブランチを持つ H の完了は作業台の tip を包む comm
   expect(existsSync(path)).toBe(false);
 });
 
+it("人間担当の work の完了の記録は、親のブランチへ merge back する前に解いた fork 元を持つ(ADR 0457 決定2)", async () => {
+  const b = await board("complete-frozen-fork-source");
+  const root = work(b, "plan");
+  const h = work(b, "write it myself", { parent_id: root.id, assignee: HUMAN_ACTOR_ID });
+  await startedWithCommit(b, h);
+  const cut = git(b.ws.path, "rev-parse", `task/${root.id}`);
+
+  expect((await complete(b, h)).ok).toBe(true);
+
+  expect(git(b.ws.path, "show", `task/${root.id}:mine.txt`)).toBe("mine");
+  expect(latestEventOfTask(b.db, h.id, "task_completed")?.payload).toMatchObject({ fork_source: cut });
+});
+
 it("tip が task/<H> と同じなら取り込まずに完了する —— 包む commit も workbench_taken_in も無い", async () => {
   const b = await board("complete-nothing-new");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });

@@ -1844,7 +1844,7 @@ export function finishTask(
   db.transaction(() => {
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
-    const { completion_report, tree_context } = records;
+    const { completion_report, tree_context, fork_source } = records;
     db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ? WHERE id = ?").run(
       completion_report,
       tree_context === null ? null : JSON.stringify(tree_context),
@@ -1858,6 +1858,7 @@ export function finishTask(
         kind: "task_completed",
         completion_report,
         tree_context_present: tree_context !== null,
+        ...(fork_source !== undefined && { fork_source }),
       },
       at: now,
     });

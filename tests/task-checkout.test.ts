@@ -2,14 +2,15 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
-import { listEvents } from "../src/events.js";
+import { latestEventOfTask, listEvents } from "../src/events.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, getTask, listChildren, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import {
   CheckoutHostError,
   holdsBaseline,
@@ -18,10 +19,12 @@ import {
   PickupGateError,
   pickupGate,
   RefsMovedError,
+  type RunPlace,
   recordTaskCheckoutTip,
   redoOwedReleases,
   releaseWorkspace,
   runPlaceReadPaths,
+  taskDiff,
   taskForkSource,
   type WorkspaceConfig,
 } from "../src/workspace.js";
@@ -244,7 +247,10 @@ it("pickup は規約の番地(基点 / task id / pickup の event id)に task �
   expect(git(named.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
   expect(git(named.path, "status", "--porcelain")).toBe("");
   const opened = listEvents(db, task.id).filter((e) => e.kind === "task_checkout_opened");
-  expect(opened.map((e) => e.payload)).toEqual([{ kind: "task_checkout_opened", path: place.path, completion_gate: "recorded_tip" }]);
+  const main = git(named.path, "rev-parse", "main");
+  expect(opened.map((e) => e.payload)).toEqual([
+    { kind: "task_checkout_opened", path: place.path, completion_gate: "recorded_tip", task_diff: { task: task.id, head: main, start: main } },
+  ]);
 });
 
 it("worker の .git/config の filter.clean は解放で走らず、WIP は未 commit の内容を持つ(ADR 0356 決定3)", async () => {
@@ -747,6 +753,185 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
 
   const resumed = await prepareAtPickup(db, named, getTask(db, parent.id)!);
   expect(git(resumed.path, "rev-parse", "HEAD")).toBe(advanced);
+});
+
+/** task の checkout の差分の始点(ADR 0457 決定3)—— 無ければ undefined。 */
+const diffStart = (checkout: string): string | undefined => git(checkout, "for-each-ref", "--format=%(objectname)", "refs/board/diff-start") || undefined;
+
+/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、帰り先へ merge back する。 */
+function completeAndReturn(place: RunPlace, task: Task): void {
+  const forkSource = recordTaskCheckoutTip(db, place, task.id, (tip) => taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource);
+  finishTask(db, task, { ...assertCompletable(db, task, WORK_COMPLETION), fork_source: forkSource }, "worker", NOW, "worker");
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, true, undefined, undefined, true);
+}
+
+const openedDiff = (taskId: string) => latestEventOfTask(db, taskId, "task_checkout_opened")!.payload.task_diff;
+const registerReview = (parent: Task, integration = false) =>
+  registerTask(db, { type: "review", title: "review", purpose: "why", completion_criteria: "done", parent_id: parent.id, ...(integration && { integration_review: true }) }, NOW, ...HUMAN_WEBUI);
+const failedReleases = (taskId: string) => listEvents(db, taskId).filter((e) => e.kind === "task_checkout_release_failed");
+
+it("work の task の checkout は fork 元と tip の merge-base を refs/heads/ の外の差分の始点に持ち、再 pickup ではその時点の fork 元と子の取り込みを含む HEAD から解き直す —— 根も子も(ADR 0457 決定2・3)", async () => {
+  const named = await makeWorkspace("task-diff-start-work");
+  db = openDb(":memory:");
+  const root = register();
+  const rootPlace = await prepareAtPickup(db, named, root);
+  expect(diffStart(rootPlace.path)).toBe(git(named.path, "rev-parse", "main"));
+  expect(git(rootPlace.path, "for-each-ref", "--format=%(refname)", "refs/heads/")).toBe(`refs/heads/task/${root.id}`);
+  commitWork(rootPlace.path, "root.txt", "root\n");
+  releaseWorkspace(db, rootPlace, root, NOW);
+  const cut = git(named.path, "rev-parse", `task/${root.id}`);
+
+  const child = register("work", root.id);
+  const childPlace = await prepareAtPickup(db, named, child);
+  expect(diffStart(childPlace.path)).toBe(cut);
+  commitWork(childPlace.path, "child.txt", "child\n");
+  releaseWorkspace(db, childPlace, child, NOW);
+  // 兄弟が戻って fork 元(根のブランチ)が進む —— 再 pickup の始点は今の fork 元と tip の merge-base で、fork 元そのものではない
+  const sibling = register("work", root.id);
+  const siblingPlace = await prepareAtPickup(db, named, sibling);
+  commitWork(siblingPlace.path, "sibling.txt", "sibling\n");
+  completeAndReturn(siblingPlace, sibling);
+
+  const resumedChild = await prepareAtPickup(db, named, getTask(db, child.id)!);
+  expect(diffStart(resumedChild.path)).toBe(cut);
+  completeAndReturn(resumedChild, getTask(db, child.id)!);
+
+  const resumedRoot = await prepareAtPickup(db, named, getTask(db, root.id)!);
+  expect(git(resumedRoot.path, "diff", "--name-only", "refs/board/diff-start...HEAD").split("\n")).toEqual(["child.txt", "root.txt", "sibling.txt"]);
+  // 解放は始点の ref を名前の場所へ持ち帰らず、完了の観測も始点の ref を報告後の書き込みに数えない
+  expect(git(named.path, "for-each-ref", "refs/board/")).toBe("");
+  expect(listEvents(db, child.id).map((e) => e.kind)).not.toContain("task_checkout_written_after_completion");
+});
+
+it.each([false, true])("完了した親を読む review(完了時レビュー=%s)は親の差分の始点を始点に、親の tip を HEAD に持ち —— 親が親のブランチへ戻った後でも —— 解放は始点の ref を持ち帰らない(ADR 0457 決定1〜3)", async (integration) => {
+  const named = await makeWorkspace(`task-diff-review-${integration}`);
+  db = openDb(":memory:");
+  const root = register();
+  releaseWorkspace(db, await prepareAtPickup(db, named, root), root, NOW);
+  const cut = git(named.path, "rev-parse", `task/${root.id}`);
+  const parent = register("work", root.id);
+  const parentPlace = await prepareAtPickup(db, named, parent);
+  commitWork(parentPlace.path, "parent.txt", "parent\n");
+  const parentTip = git(parentPlace.path, "rev-parse", "HEAD");
+  completeAndReturn(parentPlace, parent);
+
+  const review = registerReview(parent, integration);
+  const place = await prepareAtPickup(db, named, review);
+
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(parentTip);
+  expect(diffStart(place.path)).toBe(cut);
+  expect(openedDiff(review.id)).toEqual({ task: parent.id, head: parentTip, start: cut });
+  // 戻した後にその場で解く fork 元は親自身を含む —— 差分は完了の記録の凍った値から空でなく解ける
+  const done = getTask(db, parent.id)!;
+  expect(taskForkSource(db, named, done, () => NOW)).not.toBe(cut);
+  expect(taskDiff(db, named, done, () => NOW)).toEqual({ head: parentTip, forkSource: cut, start: cut });
+  releaseWorkspace(db, place, review, NOW);
+  expect(git(named.path, "for-each-ref", "refs/board/")).toBe("");
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+it("完了していない親に立てた review 子の始点は、親の今の fork 元と HEAD の merge-base(ADR 0457 決定1・2)", async () => {
+  const named = await makeWorkspace("task-diff-review-running-parent");
+  db = openDb(":memory:");
+  const parent = register();
+  const parentPlace = await prepareAtPickup(db, named, parent);
+  commitWork(parentPlace.path, "parent.txt", "parent\n");
+  releaseWorkspace(db, parentPlace, parent, NOW);
+
+  const review = registerReview(parent);
+  const place = await prepareAtPickup(db, named, review);
+
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(git(named.path, "rev-parse", `task/${parent.id}`));
+  expect(diffStart(place.path)).toBe(git(named.path, "rev-parse", "main"));
+});
+
+it("見届けの review は修理子の tip を HEAD に、修理子の差分の始点を始点に持ち、解放は task/<review> を動かさない —— 再開した別の review の HEAD は最初の pickup の時点から動かない(修理が W のブランチへ戻る系譜、ADR 0457 決定1・3)", async () => {
+  const named = await makeWorkspace("task-diff-inspection-own");
+  db = openDb(":memory:");
+  const work = register();
+  const workPlace = await prepareAtPickup(db, named, work);
+  commitWork(workPlace.path, "work.txt", "work\n");
+  completeAndReturn(workPlace, work);
+  const reviewed = git(named.path, "rev-parse", `task/${work.id}`);
+  const [inspecting, resumed] = [registerReview(work), registerReview(work)];
+  releaseWorkspace(db, await prepareAtPickup(db, named, resumed), resumed, NOW);
+  releaseWorkspace(db, await prepareAtPickup(db, named, inspecting), inspecting, NOW);
+  const repair = register("work", inspecting.id);
+  const repairPlace = await prepareAtPickup(db, named, repair);
+  expect(git(repairPlace.path, "rev-parse", "HEAD")).toBe(reviewed);
+  commitWork(repairPlace.path, "repair.txt", "repair\n");
+  const repairTip = git(repairPlace.path, "rev-parse", "HEAD");
+  completeAndReturn(repairPlace, repair);
+  expect(git(named.path, "show", `task/${work.id}:repair.txt`)).toBe("repair");
+
+  const again = await prepareAtPickup(db, named, getTask(db, resumed.id)!);
+  expect(git(again.path, "rev-parse", "HEAD")).toBe(reviewed);
+  expect(diffStart(again.path)).toBe(git(named.path, "rev-parse", "main"));
+
+  const place = await prepareAtPickup(db, named, getTask(db, inspecting.id)!);
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(repairTip);
+  expect(diffStart(place.path)).toBe(reviewed);
+  expect(openedDiff(inspecting.id)).toEqual({ task: repair.id, head: repairTip, start: reviewed });
+  releaseWorkspace(db, place, getTask(db, inspecting.id)!, NOW);
+  expect(git(named.path, "rev-parse", `task/${inspecting.id}`)).toBe(reviewed);
+  expect(failedReleases(inspecting.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("W に未決着の親 P がいて修理が P のブランチへ戻る系譜でも、見届けの HEAD は修理子の tip、始点は修理子の差分の始点で、解放は task/<review> を動かさない(ADR 0457 決定1・3)", async () => {
+  const named = await makeWorkspace("task-diff-inspection-parent");
+  db = openDb(":memory:");
+  const root = register();
+  releaseWorkspace(db, await prepareAtPickup(db, named, root), root, NOW);
+  const work = register("work", root.id);
+  const workPlace = await prepareAtPickup(db, named, work);
+  commitWork(workPlace.path, "work.txt", "work\n");
+  completeAndReturn(workPlace, work);
+  const reviewed = git(named.path, "rev-parse", `task/${work.id}`);
+  const review = registerReview(work);
+  releaseWorkspace(db, await prepareAtPickup(db, named, review), review, NOW);
+  const repair = register("work", review.id);
+  const repairPlace = await prepareAtPickup(db, named, repair);
+  const repairCut = git(repairPlace.path, "rev-parse", "HEAD");
+  commitWork(repairPlace.path, "repair.txt", "repair\n");
+  const repairTip = git(repairPlace.path, "rev-parse", "HEAD");
+  completeAndReturn(repairPlace, repair);
+  expect(git(named.path, "show", `task/${root.id}:repair.txt`)).toBe("repair");
+  expect(() => git(named.path, "show", `task/${work.id}:repair.txt`)).toThrow();
+
+  const place = await prepareAtPickup(db, named, getTask(db, review.id)!);
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(repairTip);
+  expect(diffStart(place.path)).toBe(repairCut);
+  releaseWorkspace(db, place, getTask(db, review.id)!, NOW);
+  expect(git(named.path, "rev-parse", `task/${review.id}`)).toBe(reviewed);
+  expect(failedReleases(review.id)).toEqual([]);
+});
+
+it("読む task を持たない役と、読む task がブランチを持たない review と、修理子が完了せずに決着した後の review には差分の始点の ref が無い(ADR 0457 決定1・3)", async () => {
+  const { named, place: repairPlace, task: memoryRepair } = await pickedUp("task-diff-none", "memory_repair");
+  expect(diffStart(repairPlace.path)).toBeUndefined();
+  expect(openedDiff(memoryRepair.id)).toBeUndefined();
+
+  // タスクブランチを持たずに完了した人間担当の work
+  const humanWork = registerTask(db, { type: "work", title: "by hand", purpose: "why", completion_criteria: "done", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, humanWork, {}, HUMAN_ACTOR_ID, NOW, "webui");
+  const branchless = registerReview(humanWork);
+  const branchlessPlace = await prepareAtPickup(db, named, branchless);
+  expect(diffStart(branchlessPlace.path)).toBeUndefined();
+  expect(openedDiff(branchless.id)).toEqual({ task: humanWork.id, none: "no_branch" });
+
+  const work = register();
+  const workPlace = await prepareAtPickup(db, named, work);
+  commitWork(workPlace.path, "work.txt", "work\n");
+  completeAndReturn(workPlace, work);
+  const review = registerReview(work);
+  releaseWorkspace(db, await prepareAtPickup(db, named, review), review, NOW);
+  const repair = register("work", review.id);
+  cancelTaskDirectly(db, repair, null, NOW, {}, "webui");
+  const place = await prepareAtPickup(db, named, getTask(db, review.id)!);
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(git(named.path, "rev-parse", `task/${work.id}`));
+  expect(diffStart(place.path)).toBeUndefined();
+  expect(openedDiff(review.id)).toEqual({ task: repair.id, none: "repair_not_completed" });
 });
 
 it("削除の途中で落ちた解放の再実行は記録から削除だけを撃つ —— 半分消えた tree から2つ目の WIP を積まず、済んだ後の再実行は何もしない(ADR 0356 決定2 / ADR 0345)", async () => {
