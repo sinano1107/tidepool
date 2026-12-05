@@ -1,5 +1,7 @@
 # 採点できる答案が残らない Interview は人間の答えと同時に終わり、root は採点を終えるまで完了できない
 
+**Status 追記: 決定1 の「他の対象が残っていなければ Interview も終わる」は question の文(purpose)に書かず、回答の画面が示す([ADR 0456](0456-a-questions-purpose-reads-the-same-for-every-reader-and-the-interview-text-only-humans-see-is-shown-by-the-answer-screen.md) 決定1・2、2026-12-05、issue #4224)。**
+
 2026-10-14 の grilling(issue #1892)で決定。ADR 0245 で分解済みの Interview の root は `decompose` を失い、起きた root に
 残る手は採点・完了・escalate だけになった。ところが done の pin の子が1つも無いまま root が起きる経路が3つ残っていた
 (全対象の failure question を abandon、全対象の承認 question を reject、前提の破綻の question を abandon)。そこで起きた
