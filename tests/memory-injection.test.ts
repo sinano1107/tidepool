@@ -9,6 +9,7 @@ import {
   defineMemoryBranch,
   HUMAN_AUTHOR,
   humanEntryInput,
+  injectsMemoryIndex,
   invalidateMemoryEntry,
   readMemory,
   readMemorySettings,
@@ -21,7 +22,7 @@ import {
 } from "../src/memory.js";
 
 
-import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
+import { getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { approveCandidateForTest, examineeRootId, HUMAN_WEBUI, interviewExaminee, POSED_HEAD, poseAccepted } from "./harness.js";
@@ -555,4 +556,22 @@ it("読み手が Interview の root のとき、受験者の視界に無いエ�
   expect(injection.section).toContain(`- #${cited} parser cited (path: parser, source: inference)${MARK}${UNAPPROVED}`);
   expect(injection.section).toContain(`- #${rootNote} parser probe note (path: probes, source: record)${MARK}${UNAPPROVED}`);
   for (const reader of [task, examinee]) expect(buildMemoryInjection(db, reader, declared("tidepool"), "deckhand").section).not.toContain("not shown to examinees");
+});
+
+it("injectsMemoryIndex(search_memory の説明が Memory 節を指すかの読み口)は spawn の注入が Memory 節を組む読み手でだけ真 —— 視界に記憶の無い worker・meta-review・行の主題を持つ修理子は偽(#2512 / ADR 0438 決定1)", () => {
+  const { db, task, record } = board();
+  const workspace = declared("tidepool");
+  const metaReview = registerTask(db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  const subjectRepair = registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: metaReview.id }, at, ...HUMAN_WEBUI);
+  const section = (reader: Task) => buildMemoryInjection(db, reader, workspace, "deckhand").section ?? "";
+
+  expect(injectsMemoryIndex(db, task, workspace, "deckhand")).toBe(false);
+  expect(section(task)).toBe("");
+  record({ title: "Chart source" });
+  expect(injectsMemoryIndex(db, task, workspace, "deckhand")).toBe(true);
+  expect(section(task)).toMatch(/^## Memory\n/);
+  for (const reader of [metaReview, subjectRepair]) {
+    expect(injectsMemoryIndex(db, reader, workspace, "deckhand"), reader.title).toBe(false);
+    expect(section(reader), reader.title).not.toMatch(/^## Memory\n/);
+  }
 });

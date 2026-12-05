@@ -2,14 +2,14 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { boardDoctrine, boardProse, fenced } from "../src/board-prose.js";
+import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { cancelTaskDirectly, completeAudit, completeTask, getTask, listExaminees, logDecision, MEMORY_REPAIR_NOTICE, pickupTask, poseProbe, ROUTING_REPAIR_NOTICE, registerTask, type Task, taskVerbSwap, whyNoReturnDestination } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { decomposeTaskViaWorker, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { auditorRcaOn, decomposeTaskViaWorker, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -107,6 +107,18 @@ it.each(REPAIR_NOTICES)("%s の spawn の文面は Authority 節が修理の1行
   expect(prose).not.toContain("premise breach");
 });
 
+it.each([
+  [
+    "memory_repair",
+    MEMORY_REPAIR_NOTICE,
+    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.",
+  ],
+  ["routing_repair", ROUTING_REPAIR_NOTICE, "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names."],
+] as const)("%s の修理の1行は射程を言い、伏せた verb(分解・委譲・新規の記憶の書き込み)に触れない(#2512 / ADR 0438 決定1)", (_, notice, text) => {
+  expect(notice).toBe(text);
+  expect(notice).not.toMatch(/cannot|decompose|delegate/);
+});
+
 it("authority の部分は出所の印を持つ —— 修理子は repair、帰り先のある review は reviewer で、どちらも profile 名を持たない(ADR 0314 決定5)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
@@ -118,7 +130,8 @@ it("authority の部分は出所の印を持つ —— 修理子は repair、帰
 
   expect([authorityOf(repair), authorityOf(audit)]).toEqual([
     { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}`, source: "repair" },
-    { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}`, source: "reviewer" },
+    // 独立監査は Roster の節を持たないので roster を指す行は落ちる(ADR 0438 決定1)
+    { part: "authority", text: "\n\n## Authority\n\nFindings become repair tasks.", source: "reviewer" },
   ]);
 });
 
@@ -627,18 +640,31 @@ const independentAudit = (db: Db, at: Date) =>
   pickupTask(db, registerTask(db, { type: "review", title: "audit", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
 const DECKHAND_ROSTER = "## Roster\n\ndeckhand — General work agent for the tidepool board";
 
-it.each<[string, (db: Db, at: Date) => Task, string]>([
-  ["完了時レビュー", (db, at) => registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board"), DECKHAND_ROSTER],
-  ["独立監査", (db, at) => independentAudit(db, at), "## Board doctrine"],
-  ["独立監査の RCA", (db, at) => rcaOf(db, independentAudit(db, at), at), DECKHAND_ROSTER],
-])("帰り先のある系譜の %s の spawn の文面は今どおり reviewer の文と Roster を持つ(ADR 0301 決定5)", async (_, make, next) => {
+/** Roster の節を持つ reviewer の Authority —— 修理の宛先の行は節と一緒に足る(ADR 0438 決定1)。読み取り専用の言い直しは無い。 */
+const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
+
+it.each<[string, (db: Db, at: Date) => Task, string, string]>([
+  ["完了時レビュー", (db, at) => registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board"), DECKHAND_ROSTER, REVIEWER_WITH_ROSTER],
+  ["独立監査", (db, at) => independentAudit(db, at), "## Board doctrine", "Findings become repair tasks."],
+  ["独立監査の RCA", (db, at) => rcaOf(db, independentAudit(db, at), at), DECKHAND_ROSTER, REVIEWER_WITH_ROSTER],
+  [
+    "実行者が組み込みの Auditor の review への RCA",
+    (db, at) => {
+      const review = registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board");
+      return rcaOf(db, pickupTask(db, review, "fugu", at)!, at, "fugu");
+    },
+    "## Board doctrine",
+    "Findings become repair tasks.",
+  ],
+])("帰り先のある系譜の %s の spawn の文面は reviewer の文を持ち、roster を指す行と Roster の節は節が組まれるときだけ持つ(ADR 0301 決定5 / ADR 0438 決定1)", async (_, make, next, guidance) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-23T00:00:00.000Z");
   const task = make(db, at);
+  expect(whyNoReturnDestination(db, task.id)).toBeUndefined();
 
   const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
 
-  expect(prose).toContain(`## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}\n\n${next}`);
+  expect(prose).toContain(`## Authority\n\n${guidance}\n\n${next}`);
 });
 
 it("Interview の root への self RCA の当時版は、root の当時の文面に Authority 節も Roster 節も無かったことを写し、「同じ文」と指さない(ADR 0301 決定5)", async () => {
@@ -664,7 +690,7 @@ it("祖先の work の cancel の前に spawn した RCA への self RCA の当�
 
   expect(history).toContain(
     "The Authority below is the board's fixed reviewer authority. It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-      `${fenced(`## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
+      `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
   );
   expect(history).not.toContain("the same text as your own");
 });
@@ -772,4 +798,100 @@ it("self RCA の当時版は historical_definition の部分 —— protocol の
   expect(parts.at(-1)!.text).toMatch(/^\n\n## Definition under review/);
   // RCA は registry の hash を読む手段を持たない(issue #1741)—— 記録した commit は証拠に出さない
   expect(parts.at(-1)!.text).not.toContain(loadRegistry(dirs.registryDir, "purely-local").commit.slice(0, 7));
+});
+
+/** rules of the road の作業ツリーの1文(#1941 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */
+const DIRTY_TREE_SENTENCE = "Commit your work before completing: `complete_task` refuses a dirty tree";
+const examineeOf = (db: Db, at: Date) => {
+  const root = interviewRoot(db, at);
+  completeAudit(db, poseProbe(db, root, PROBE, "suzumedai", at, "worker", "0".repeat(40)), { verdict: "accepted", findings: "ok" }, "fugu", at, "worker");
+  return listExaminees(db, root.id)[0]!;
+};
+
+it.each<[string, (db: Db, at: Date) => Task]>([
+  ["work", (db, at) => registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI)],
+  ["Interview の受験者", examineeOf],
+])("%s の rules of the road は complete_task の作業ツリーの1文を持つ(#1941 / ADR 0438 決定1)", async (_, make) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = make(db, at);
+
+  expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toContain(DIRTY_TREE_SENTENCE);
+});
+
+it.each<[string, (db: Db, at: Date) => Task]>([
+  ["RCA", (db, at) => rcaUnderWork(db, at).rca],
+  ["統合レビュー", (db, at) => registerTask(db, { type: "review", integration_review: true, title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board")],
+  ["独立監査", independentAudit],
+  ["出題の監査", (db, at) => poseProbe(db, interviewRoot(db, at), PROBE, "suzumedai", at, "worker", "0".repeat(40))],
+  ["Interview の root", interviewRoot],
+  ["memory の meta-review", (db, at) => registerTask(db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI)],
+  ["routing の meta-review", (db, at) => registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", meta_review_subject: "routing" }, at, ...HUMAN_WEBUI)],
+  [
+    "memory_repair",
+    (db, at) => {
+      const parent = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+      return registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, ...HUMAN_WEBUI);
+    },
+  ],
+])("%s の rules of the road は complete_task の作業ツリーの1文を持たない —— complete_task が無いか、作業ツリーの門が掛からない(#1941 / ADR 0438 決定1)", async (_, make) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = make(db, at);
+
+  const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at));
+
+  expect(prose).toContain("## Rules of the road");
+  expect(prose).not.toContain(DIRTY_TREE_SENTENCE);
+});
+
+/** 自タスク外の発見の1文(ADR 0121)の、分解に触れる後半(ADR 0438 決定1)。 */
+const OUTSIDE_SCOPE = "A finding outside your task's scope is not your task: record the decision not to act on it with `log_decision`";
+const NEVER_DECOMPOSE = "never decompose it into a child";
+
+it("自タスク外の発見の1文は、decompose を持つ読み手にだけ分解を禁じ、decompose を伏せた読み手には log_decision の半分だけを言う(#2512 / ADR 0438 決定1)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const dirs = await boardDirs();
+  const proseOf = (task: Task) => reviewProse(db, dirs, task, spawn(db, task, at));
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const withheld = [
+    examineeOf(db, at),
+    interviewRoot(db, at),
+    registerTask(db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI),
+    registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI),
+  ];
+
+  expect(proseOf(work)).toContain(`${OUTSIDE_SCOPE}, and ${NEVER_DECOMPOSE}.`);
+  for (const task of withheld) {
+    expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
+    expect(proseOf(task)).toContain(`${OUTSIDE_SCOPE}.`);
+    expect(proseOf(task)).not.toContain(NEVER_DECOMPOSE);
+  }
+});
+
+/** 宛先を持つ profile と持たない profile(rosterOf の読み手の profile)。 */
+const DELEGATING: AuthorityProfile = { name: "standard", guidance: "Prefer reversible actions.", assignable_to: ["*"], outward_ceiling: "read" };
+const SOLO: AuthorityProfile = { name: "solo", guidance: "Work alone.", outward_ceiling: "read" };
+
+it("rosterOf(worker MCP の list_agents / decompose の説明が節を指すかの読み口)は spawn の文面と同じく、Roster の節が組まれる読み手にだけ行を返す —— 宛先の無い profile の work・memory_repair・meta-review・主題つきの RCA・帰り先の無い review には返さない(#2512 / ADR 0438 決定1)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const registry = loadRegistry(await makeRegistry(), "purely-local");
+  const rosterFor = (task: Task, profile: AuthorityProfile = DELEGATING) => rosterOf(db, task, registry.agents, profile);
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const metaReview = registerTask(db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  const completionReview = registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board");
+
+  expect(rosterFor(work)).toContain("deckhand — General work agent for the tidepool board");
+  expect(rosterFor(completionReview)).toBe("deckhand — General work agent for the tidepool board");
+  for (const [name, task, profile] of [
+    ["宛先の無い profile の work", work, SOLO],
+    ["memory_repair", registerTask(db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI), DELEGATING],
+    ["meta-review", metaReview, DELEGATING],
+    ["主題つきの RCA", auditorRcaOn(db, metaReview, at, "fugu"), DELEGATING],
+    ...WITHOUT_DESTINATION.slice(0, 2).map(([title, make]) => [title, make(db, at), DELEGATING] as const),
+  ] as const) {
+    expect(rosterFor(task, profile), name).toBeUndefined();
+  }
 });

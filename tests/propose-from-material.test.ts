@@ -7,11 +7,11 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, objectionBundles } from "../src/events.js";
 import { listMemoryEntries, readMemory } from "../src/memory.js";
 import { proposeFromMaterial } from "../src/retrospective.js";
-import { derivedWorkspace, fillEmptyWorkspace, listChildren, logDecision, registerTask, type Task, type TaskType } from "../src/tasks.js";
+import { completeAudit, completeTask, derivedWorkspace, fillEmptyWorkspace, listBoard, listChildren, listExaminees, logDecision, pickupTask, poseProbe, registerTask, type Task, type TaskType, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
 import { DECLARING_BOARD, declared, fixtureMemoryBoard } from "./declared.js";
-import { bundledObjection, decomposedChild, markPickedUp } from "./harness.js";
+import { auditorRcaOn, bundledObjection, decomposedChild, markPickedUp, POSED_HEAD, WORK_COMPLETION } from "./harness.js";
 
 /** RCA の起草 verb `propose_from_material` の門(issue #1077)と成功経路(issue #1092)のドメイン層。
  *  tool error への写像はサーバ境界(tests/mcp-propose-from-material.test.ts)が言う。 */
@@ -296,4 +296,46 @@ it("premise_breached の宣言への異議エントリからも提案できる",
   expect(listMemoryEntries(db, {})).toEqual([
     expect.objectContaining({ id: result.memory_entry_id, kind: "behavior", state: "candidate", addressee: "deckhand", source: { kind: "event", ref: attribution } }),
   ]);
+});
+
+it("propose_from_material は RCA にだけ見え、床が通すのも RCA だけ —— 統合レビュー・人間が立てた review 子・出題の監査・work・受験者・修理子・meta-review・Interview の root からは taskVerbSwap が伏せ、床も拒む(#2201 / ADR 0438 決定1)", () => {
+  const db = openDb(":memory:");
+  const work = task(db, "work", "w");
+  const capability = objected(db, work, "capability");
+  const self = rca(db, "rca (self): w", work);
+  const metaReview = registerTask(db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, HUMAN_ACTOR_ID, "webui");
+  const metaReviewRca = auditorRcaOn(db, metaReview, at, "fugu");
+  completeTask(db, pickupTask(db, task(db, "work", "shipped"), "deckhand", at)!, WORK_COMPLETION, "deckhand", at, "worker");
+  const integration = listBoard(db).find((t) => t.title === "review: shipped")!;
+  const root = pickupTask(
+    db,
+    registerTask(db, { type: "interview", title: "i", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, HUMAN_ACTOR_ID, "webui"),
+    "suzumedai",
+    at,
+    { assignee: "suzumedai" },
+  )!;
+  const audit = poseProbe(db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "suzumedai", at, "worker", POSED_HEAD);
+  completeAudit(db, audit, { verdict: "accepted", findings: "ok" }, "fugu", at, "worker");
+  const withheld = [
+    work,
+    integration,
+    task(db, "review", "look again", HUMAN_ACTOR_ID, work.id),
+    audit,
+    listExaminees(db, root.id)[0]!,
+    root,
+    task(db, "memory_repair", "repair", HUMAN_ACTOR_ID, work.id),
+    task(db, "routing_repair", "routing repair", HUMAN_ACTOR_ID, work.id),
+    metaReview,
+  ];
+  const floor = "propose_from_material is only for a review of an objected or stopped task";
+  const propose = (reviewId: string) => () => proposeFromMaterial(db, reviewId, { ...draft, material_id: capability }, DECLARING_BOARD, "auditor", at, fixtureMemoryBoard(DECLARING_BOARD));
+
+  for (const reader of withheld) {
+    expect(taskVerbSwap(db, reader.id).withheld, reader.title).toContain("propose_from_material");
+    expect(propose(reader.id), reader.title).toThrow(new DomainError(floor));
+  }
+  for (const reader of [self, metaReviewRca]) {
+    expect(taskVerbSwap(db, reader.id).withheld, reader.title).not.toContain("propose_from_material");
+    expect(propose(reader.id), reader.title).not.toThrow(new DomainError(floor));
+  }
 });

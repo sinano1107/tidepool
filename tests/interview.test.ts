@@ -142,7 +142,7 @@ it("受験者は分解の verb と記憶を書く verb を伏せ、root の verb
   const before = verbs();
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   expect(verbs()).toEqual(before);
-  expect(taskVerbSwap(db, child!.id)).toEqual({ withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] });
+  expect(taskVerbSwap(db, child!.id)).toEqual({ withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch", "propose_from_material"], added: [] });
 });
 
 it("Interview の root は作り直せない —— 出題済みの root の redecompose は拒まれ、受験者は cancel されず何も登録されない(ADR 0245 決定3)", () => {
@@ -227,7 +227,7 @@ it("Interview でない task は、子を全部 abandon されて起きたあと
     { id: child!.id, status: "cancelled" },
     { id: again!.id, status: "todo" },
   ]);
-  expect(taskVerbSwap(db, plain.id)).toEqual({ withheld: [], added: [] });
+  expect(taskVerbSwap(db, plain.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
 });
 
 /** 対象2つの Interview の root が出題し、対象ごとの受験者2人が立つ。 */
@@ -911,7 +911,7 @@ it("出題は監査 review を root の付帯子として盤面名義で立て(a
   expect(presentTask(db, getTask(db, root.id)!)).toMatchObject({ status: "blocked", interview_waiting: "audit" });
   expect(nextSlotTask(db)?.id).toBe(audit.id);
   expect(taskVerbSwap(db, audit.id)).toEqual({
-    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "list_agents"],
+    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "propose_from_material"],
     added: ["complete_audit"],
   });
   audited(db, audit, "accepted");

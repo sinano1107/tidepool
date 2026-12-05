@@ -808,24 +808,30 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  主題ごとの complete_memory_review / complete_routing_review を足し、RCA は complete_rca を足す —— どれも帰り先の無い系譜で走りうるので、分解の verb の伏せと重ねる。
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。 */
 export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
+  const swap = verbSwapOf(db, taskId);
+  // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
+  return isRca(db, taskId) ? swap : { ...swap, withheld: [...swap.withheld, "propose_from_material"] };
+}
+
+function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
   const task = getTask(db, taskId);
   if (task?.type === "memory_repair") {
     // 行の主題を持つ修理子は親の主題の読み手で、worker の pull verb も持たない(ADR 0283 決定3)
     const pulls = lineageSubjectOf(db, taskId) === null ? [] : WORKER_PULL_VERBS;
     return { withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...pulls], added: [] };
   }
-  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS, "propose_from_material"], added: [] };
+  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS], added: [] };
   if (task?.interview_target_id != null) return { withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] };
   // Interview の監査(ADR 0273 決定3・4): review の読み系と、受理 / 却下の専用の完了 verb
   if (task && auditedPosedEventId(db, task.id) !== undefined) {
     return {
-      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "list_agents"],
+      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents"],
       added: ["complete_audit"],
     };
   }
   if (task?.type === "interview") {
     return {
-      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition", "propose_from_material"],
+      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition"],
       added: [
         "pose_probe",
         "complete_interview",
@@ -1878,9 +1884,9 @@ export function finishTask(
             assignee,
             review_tier: review_tier ?? undefined,
             title: `review: ${task.title}`,
-            purpose: `read-only review of "${task.title}"'s deliverable against its completion criteria`,
-            completion_criteria:
-              "findings are read-only — issues land as repair tasks for the original assignee",
+            // ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない(#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
+            purpose: `review of "${task.title}"'s deliverable against its completion criteria`,
+            completion_criteria: "issues land as repair tasks for the original assignee",
             parent_id: task.id,
           },
           now,
@@ -4404,16 +4410,16 @@ export function treeRootId(db: Db, taskId: string): string {
   return db.prepare(`${ancestorsSql("?")} SELECT id FROM ancestors WHERE id IS NOT NULL ORDER BY depth DESC LIMIT 1`).pluck().get(taskId) as string | undefined ?? taskId;
 }
 
-/** memory_repair に盤面が注入する1行(ADR 0272 決定3 / ADR 0281): 伏せた verb の理由と、書き込みの行・判断の行の射程と、書き込みが対象の
- *  scope に留まること(ADR 0285 決定2)。`get_current_task` の envelope と spawn の文面が同じこれを運ぶ。spawn の文面では Authority 節の
+/** memory_repair に盤面が注入する1行(ADR 0272 決定3 / ADR 0281): 書き込みの行・判断の行の射程と、書き込みが対象の
+ *  scope に留まること(ADR 0285 決定2)。伏せた verb には触れない(ADR 0438 決定1)。`get_current_task` の envelope と spawn の文面が同じこれを運ぶ。spawn の文面では Authority 節の
  *  本文そのもので、profile の guidance は使わない(ADR 0272 追記3)。 */
 export const MEMORY_REPAIR_NOTICE =
-  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, so it cannot decompose or write memory outside them, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.";
+  "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.";
 
-/** routing_repair に盤面が注入する1行(ADR 0279 決定4、MEMORY_REPAIR_NOTICE と同じ持ち方): 修理の相手と伏せた verb の理由。記憶は
- *  書けないが、指針の節の id 読みは持つ(ADR 0283 決定3)ので「記憶の verb を使えない」とは言わない。 */
+/** routing_repair に盤面が注入する1行(ADR 0279 決定4、MEMORY_REPAIR_NOTICE と同じ持ち方): 修理の相手と射程。伏せた verb には触れない
+ *  (ADR 0438 決定1)。 */
 export const ROUTING_REPAIR_NOTICE =
-  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names, so it cannot decompose, delegate or write memory.";
+  "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names.";
 
 /** 修理子の type ごとの1行 —— Authority 節(board-prose)と `get_current_task` の envelope が同じここを引く。 */
 export const REPAIR_NOTICES: Record<RepairType, string> = { memory_repair: MEMORY_REPAIR_NOTICE, routing_repair: ROUTING_REPAIR_NOTICE };

@@ -2977,6 +2977,17 @@ export function buildMemoryInjection(
   return lineageSubjectOf(db, task.id) === null ? memoryIndex(db, task, workspace, agent, query) : metaReviewGuidance(db, task.id, agent);
 }
 
+/** spawn の注入が Memory 節を組む読み手か —— 行の主題を持たず(buildMemoryInjection の分岐)、INDEX の視界(indexSight —— memoryIndex と同じ)に
+ *  記憶がある(memoryIndex は視界が空なら節を組まない)。引数は buildMemoryInjection と同じ。search_memory の説明が節を指すか(ADR 0438 決定1)がここを読む。 */
+export function injectsMemoryIndex(db: Db, task: Pick<Task, "id">, workspace: Declaration | null, agent: string): boolean {
+  return lineageSubjectOf(db, task.id) === null && visibleEntries(db, indexSight(db, task.id, workspace, agent)).length > 0;
+}
+
+/** INDEX の読み手の視界: 走る workspace の宣言だけを見て、scope はその名前(無ければ盤面全体)。memoryIndex と injectsMemoryIndex が読む。 */
+function indexSight(db: Db, taskId: string, workspace: Declaration | null, agent: string): ReaderSight {
+  return readerSight(db, declaredOnly(workspace), { taskId, scope: workspace?.name ?? null, agent });
+}
+
 const GUIDANCE_PREAMBLE =
   "Approved board-wide behaviors and exemplars addressed to you. Read the ones that bear on your judgments with " +
   "read_memory_entries before acting on them.";
@@ -3035,7 +3046,7 @@ export function memoryIndex(
   return db.transaction(() => {
     const watermark = memoryWatermark(db);
     const none = { query, section: null, watermark, entries: [], tokens: 0, index_depth: 0, index_max_depth: 0, omitted: 0 };
-    const sight = readerSight(db, declaredOnly(workspace), { taskId: task.id, scope: workspace?.name ?? null, agent });
+    const sight = indexSight(db, task.id, workspace, agent);
     const visible = visibleEntries(db, sight);
     if (visible.length === 0) return none;
     const tree = (prefix: string, depth: number): Array<IndexBranch & { depth: number }> =>

@@ -706,17 +706,17 @@ it("task ごとの verb の差し替えは、cancelled の work の祖先を挟�
   for (const rca of underCancel) expect(taskVerbSwap(db, rca.id)).toEqual({ withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_rca"] });
   const { parent, done, review } = doneSiblingOfFailed(db);
   // cancelled の task 自身も、その子に帰り先が無いので分解の verb を伏せる(ADR 0301 決定1)
-  for (const task of [target, cancelled]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["decompose", "redecompose"], added: [] });
-  for (const task of [parent, done]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: [], added: [] });
+  for (const task of [target, cancelled]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["decompose", "redecompose", "propose_from_material"], added: [] });
+  for (const task of [parent, done]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
   // 生きた系譜の統合レビューは分解の verb を伏せず、自分の完了の差し替え(ADR 0278 決定1)だけを持つ
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["complete_task"], added: ["complete_integration_review"] });
+  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["complete_task", "propose_from_material"], added: ["complete_integration_review"] });
 });
 
 it("task ごとの verb の差し替えは、memory_repair で分解の verb と新規の記憶の書き込みの verb を伏せ、祖先の cancel の下でも同じ6本 —— 修理の射程は異議された書き込みが触ったエントリに限る(ADR 0272 決定3)", () => {
   db = openDb(":memory:");
   const { target, child } = doneChildrenWithAttachments(db);
   const memoryRepair = registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: child.id }, NOW, ...HUMAN_WEBUI);
-  const withheld = ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch"];
+  const withheld = ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material"];
   expect(taskVerbSwap(db, memoryRepair.id)).toEqual({ withheld, added: [] });
 
   cancelTaskDirectly(db, target, null, NOW, {}, "webui");
@@ -730,7 +730,7 @@ it("task ごとの verb の差し替えは、meta-review の下の memory_repair
   const memoryRepair = registerTask(db, { type: "memory_repair", title: "memory repair", purpose: "p", completion_criteria: "c", parent_id: review.id }, NOW, ...HUMAN_WEBUI);
 
   expect(taskVerbSwap(db, memoryRepair.id)).toEqual({
-    withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory"],
+    withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "browse_memory", "search_memory", "read_memory", "propose_from_material"],
     added: [],
   });
 });
