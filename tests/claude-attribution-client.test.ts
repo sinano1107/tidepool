@@ -204,7 +204,7 @@ it("prompt は agent_definition と workspace_document を説明し、盤面の�
   expect(prompt).toContain(`agent_definition is when ${attributionInputFields(builtin).agent_definition} was itself wrong`);
   expect(prompt).toContain("the worker's agent definition as it stood then (agent_definition: its body, authority and roster as given at its spawn — ");
   expect(prompt).toContain(
-    "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
+    `authority (the Authority section. ${BOARD_TERMS.authority.definition}; null when the worker was given none)`,
   );
   expect(prompt).toContain(
     `roster (the Roster section. ${BOARD_TERMS.roster.definition}; null when the worker was given none)`,
@@ -486,7 +486,7 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   ),
   [
     "authority の null",
-    "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
+    `authority (the Authority section. ${BOARD_TERMS.authority.definition}; null when the worker was given none)`,
     definition({ authority: null }),
     definition({}),
     ALL,

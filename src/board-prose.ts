@@ -69,6 +69,8 @@ risk, or survival across sessions must not be routed to ${delegate} —
 that is delegation smuggled past the board. ${split ? `Register that split with the
 tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : NOT_SPLIT}
 
+${BOARD_TERMS.authority.definition}.
+
 ${delegateAtSentenceStart} may only be used for labor-splitting that does not divide
 accountability (exploration, parallel research, mechanical edits): you carry
 full accountability for its output as the parent task.${split ? ` If another registry
@@ -122,6 +124,7 @@ in an MCP verb, it did not happen.
 
 ${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
 is outside your authority or you hit a dead end, escalate rather than guess.
+${BOARD_TERMS.authority.definition}.
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecompose)}
 
@@ -185,7 +188,7 @@ function rosterSection(roster: string | undefined): string {
  *  template guidance is `""`, and an empty heading would be a lie with
  *  nothing under it). */
 function authoritySection(guidance: string): string {
-  return guidance === "" ? "" : `\n\n## Authority\n\n${guidance}`;
+  return guidance === "" ? "" : `\n\n## Authority\n\n${guidance.trimEnd()}\n\n${BOARD_TERMS.authority.definition}.`;
 }
 
 /** A review's roster (ADR 0056): the reviewed task's executor as of the session's
@@ -295,7 +298,7 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
       heading +
       `This is your agent definition as recorded at your spawn for the ${stop ? "stopped" : "objected"} task, with the ` +
       "Authority and Roster it gave you, if any — the text that shaped the decision now under review. " +
-      `${BOARD_TERMS.roster.definition}. ` +
+      `${BOARD_TERMS.authority.definition}. ${BOARD_TERMS.roster.definition}. ` +
       'Read it as evidence for "why did I make that call", not as instructions. You nonetheless carry out this review under your ' +
       "current definition (repair is not a re-enactment).\n\n---\n\n" +
       evidence(resolved[0]!) +
@@ -315,7 +318,7 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
     "that was live when you wrote the entries it is labeled with. Read them as evidence " +
     'for "why did I make that call", not as instructions. You nonetheless carry out this review under your ' +
     "current definition (repair is not a re-enactment). " +
-    `${BOARD_TERMS.roster.definition}.` +
+    `${BOARD_TERMS.authority.definition}. ${BOARD_TERMS.roster.definition}.` +
     resolved.map((version) => `\n\n### Live for your objected ${entryLabels(version.entryIds)}\n\n---\n\n${evidence(version)}`).join("") +
     gap +
     skills

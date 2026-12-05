@@ -312,7 +312,7 @@ export function registerRcaReview(
       type: "review",
       ...spec,
       completion_criteria:
-        "root cause lands as a concrete diff (instruction/authority/template change) — no prose reflection",
+        `root cause lands as a concrete diff (instruction/authority/template change) — no prose reflection. ${BOARD_TERMS.authority.definition}.`,
       parent_id: taskId,
     },
     now,

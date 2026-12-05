@@ -39,10 +39,14 @@ const POSED = { withheld: ["decompose", "redecompose", "complete_task"] as const
 
 it("分ける task の doctrine はバイト単位で不変(#695)", () => {
   expect(boardDoctrine(CLAUDE, SPLIT)).toBe(
-    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\nThe Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
+    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to the Agent tool —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
+      `${BOARD_TERMS.authority.definition}.\n\n` +
+      "The Agent tool may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not the Agent\ntool.\n\nThe Workflow tool is off-limits in task sessions: a workflow script is a\ndecompose plan that never reached the board. If you find yourself wanting to\nwrite one, register that split with the tidepool MCP's decompose instead.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
   expect(boardDoctrine(CODEX, SPLIT)).toBe(
-    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\nA subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
+    "## Board doctrine\n\nWork that needs independent completion criteria, separate authority, its own\nrisk, or survival across sessions must not be routed to a subagent —\nthat is delegation smuggled past the board. Register that split with the\ntidepool MCP's decompose instead.\n\n" +
+      `${BOARD_TERMS.authority.definition}.\n\n` +
+      "A subagent may only be used for labor-splitting that does not divide\naccountability (exploration, parallel research, mechanical edits): you carry\nfull accountability for its output as the parent task. If another registry\nagent's capability is needed, use decompose with an assignee, not a\nsubagent.\n\nBoard verbs (the tidepool MCP tools) are main-thread only: a subagent's call\nis denied by the harness, not by an attacker. If a subagent reports that\ndenial, make the call yourself from the main thread.",
   );
 });
 
@@ -130,9 +134,9 @@ it("authority の部分は出所の印を持つ —— 修理子は repair、帰
   const authorityOf = (task: Task) => boardProse(reviewInput(db, dirs, task, spawn(db, task, at))).find((part) => part.part === "authority");
 
   expect([authorityOf(repair), authorityOf(audit)]).toEqual([
-    { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}`, source: "repair" },
+    { part: "authority", text: `\n\n## Authority\n\n${MEMORY_REPAIR_NOTICE}\n\n${BOARD_TERMS.authority.definition}.`, source: "repair" },
     // 独立監査は Roster の節を持たないので roster を指す行は落ちる(ADR 0438 決定1)
-    { part: "authority", text: "\n\n## Authority\n\nFindings become repair tasks.", source: "reviewer" },
+    { part: "authority", text: `\n\n## Authority\n\nFindings become repair tasks.\n\n${BOARD_TERMS.authority.definition}.`, source: "reviewer" },
   ]);
 });
 
@@ -249,7 +253,7 @@ it.each(["claude-code", "codex"] as const)("%s: 停止のself RCAは記録の定
 
   expect(history).toContain(`## Definition under review (as recorded at your spawn) — stop ${stop.id}`);
   expect(history).toContain(fenced("You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs."));
-  expect(history).toContain(fenced("## Authority\n\nPrefer reversible actions. Anything irreversible is outside your authority.\n"));
+  expect(history).toContain(fenced(`## Authority\n\nPrefer reversible actions. Anything irreversible is outside your authority.\n\n${BOARD_TERMS.authority.definition}.`));
   expect(history).toContain("## Roster");
   expect(history).toContain("deckhand — General work agent for the tidepool board");
 });
@@ -319,7 +323,7 @@ it.each(REPAIR_NOTICES)("%s の task への self RCA の当時版は、Authority
 
   const history = await selfRcaHistory(db, repair, at);
 
-  expect(history).toContain(`The Authority below is the board's repair notice.\n\n${fenced(`## Authority\n\n${notice}`)}`);
+  expect(history).toContain(`The Authority below is the board's repair notice.\n\n${fenced(`## Authority\n\n${notice}\n\n${BOARD_TERMS.authority.definition}.`)}`);
   expect(history).not.toContain("## Roster");
 });
 
@@ -665,7 +669,7 @@ it.each<[string, (db: Db, at: Date) => Task, string, string]>([
 
   const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
 
-  expect(prose).toContain(`## Authority\n\n${guidance}\n\n${next}`);
+  expect(prose).toContain(`## Authority\n\n${guidance}\n\n${BOARD_TERMS.authority.definition}.\n\n${next}`);
 });
 
 it("Interview の root への self RCA の当時版は、root の当時の文面に Authority 節も Roster 節も無かったことを写し、「同じ文」と指さない(ADR 0301 決定5)", async () => {
@@ -691,7 +695,7 @@ it("祖先の work の cancel の前に spawn した RCA への self RCA の当�
 
   expect(history).toContain(
     "The Authority below is the board's fixed reviewer authority. It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-      `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
+      `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}\n\n${BOARD_TERMS.authority.definition}.`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
   );
   expect(history).not.toContain("the same text as your own");
 });
@@ -762,7 +766,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
 
   expect(parts.map((part) => part.part)).toEqual(["definition", "authority", "roster", "doctrine", "protocol", "memory", "meta_review_material"]);
   expect(parts[0]).toEqual({ part: "definition", text: "You are Deckhand.", builtin: false, registry_commit: registry.commit, definition_version: "0.3.1" });
-  expect(parts[1]).toEqual({ part: "authority", text: "\n\n## Authority\n\nPrefer reversible actions.", source: "profile", profile: "standard" });
+  expect(parts[1]).toEqual({ part: "authority", text: `\n\n## Authority\n\nPrefer reversible actions.\n\n${BOARD_TERMS.authority.definition}.`, source: "profile", profile: "standard" });
   expect(parts[2]!.text).toMatch(/^\n\n## Roster\n\n/);
   expect(parts[3]).toEqual({ part: "doctrine", text: "\n\n## Board doctrine\n\nStay on the board." });
   expect(parts.slice(5)).toEqual([

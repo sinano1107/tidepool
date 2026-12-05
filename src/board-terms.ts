@@ -15,6 +15,8 @@ export const BOARD_TERMS = {
     definition: "An Exemplar is a memory entry that keeps one concrete past case, annotated with quotes from it, whose quality is worth reusing; like a Behavior it takes effect only once a human approves it",
   },
   knowledge: { glossary: "Knowledge", definition: "A Knowledge entry is a memory entry recording a fact, with its source" },
+  /** ADR 0324 決定3 の authority の文(`agent_definition.authority` の欄の record がここから挿す)。 */
+  authority: { glossary: "Authority", definition: "A worker's authority is what it may decide and do on its own; a decision outside it is escalated instead" },
   /** ADR 0324 決定3 の roster の文(`agent_definition.roster` の欄の record がここから挿す)。 */
   roster: { glossary: "Roster", definition: "The Roster is the workers an agent could delegate to, one line each — a name and when that worker suits as a delegate" },
   premiseBreach: {

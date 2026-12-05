@@ -1907,7 +1907,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const review = boardText(f.process.calls[1]!.args);
     expect(review).toContain(
-      `## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
+      `## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.\n\n${BOARD_TERMS.authority.definition}.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
     );
     expect(review).not.toContain("Prefer reversible actions.");
   });

@@ -189,7 +189,7 @@ const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent
 /** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
 /** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
 const REVIEWER_WITH_ROSTER = `Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.`;
-const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
+const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}\n\n${BOARD_TERMS.authority.definition}.`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
  *  spawned (recording `system` as its prompt), logged one decision, and a human objected to it. */

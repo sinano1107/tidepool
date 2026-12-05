@@ -220,7 +220,7 @@ const AGENT_DEFINITION_FIELDS = {
     "the commit it was read at of the registry — the git repository, separate from the board, that holds agent definitions and authority profiles",
   builtin: "true when the board built the definition in rather than reading it from the registry",
   body: "the definition's own text",
-  authority: "the Authority section: what the worker may decide and do on its own and what it must escalate instead",
+  authority: `the Authority section. ${BOARD_TERMS.authority.definition}`,
   roster: `the Roster section. ${BOARD_TERMS.roster.definition}`,
 } satisfies Record<keyof AgentDefinitionThen, string>;
 

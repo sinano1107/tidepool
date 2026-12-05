@@ -1106,10 +1106,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   server.registerTool(
     "log_decision",
     {
-      description:
-        "Record an in-authority decision as one log line and keep working. " +
+      description: withDefinitions("Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
-        BOARD_WRITE_LANGUAGE_RULE,
+        BOARD_WRITE_LANGUAGE_RULE, "authority"),
       inputSchema: { line: requiredTextSchema },
     },
     async ({ line }) =>
@@ -1418,12 +1417,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   server.registerTool(
     "escalate",
     {
-      description:
-        "Escalate a decision outside your authority (or an execution dead end): " +
+      description: withDefinitions("Escalate a decision outside your authority (or an execution dead end): " +
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
         "a recommendation) sharing one context, blocks the current task on it, and " +
         "frees the slot. A human answers every item in one atomic submission. " +
-        BOARD_WRITE_LANGUAGE_RULE,
+        BOARD_WRITE_LANGUAGE_RULE, "authority"),
       // the schema stays permissive: item-count, option-count, and
       // recommendation invariants are enforced inside the verb so callers get
       // a domain error

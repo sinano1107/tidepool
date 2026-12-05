@@ -11,7 +11,7 @@ import {
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { boardHalts } from "./board-halt.js";
 import type { BoardState } from "./board-state.js";
-import { withDefinitions } from "./board-terms.js";
+import { BOARD_TERMS, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
@@ -304,7 +304,7 @@ decision workers make in an append-only decision log. When a worker is
 uncertain, it escalates by raising a question task, which only a human may
 answer. A git-versioned registry defines agents (worker definitions),
 authority profiles (what an agent may do), and workspaces (the repositories
-workers operate on).
+workers operate on). ${BOARD_TERMS.authority.definition}.
 
 You are connected to the Management MCP: a human-facing control surface equal
 in rank to the WebUI. You operate it as an extension of the human you are in
@@ -651,6 +651,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "(absent: it runs on the board's default tier); orphan_tiers are default tiers the board still holds for names no longer in the registry, " +
         "removable with change_execution_settings (`agent_tier` with tier null).",
         "tier",
+        "authority",
       ),
     },
     async () => {
@@ -686,7 +687,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "create_profile",
     {
-      description: "Create an authority profile in the human-managed registry.",
+      description: withDefinitions("Create an authority profile in the human-managed registry.", "authority"),
       inputSchema: authorityProfileSchema.extend({ name: requiredTextSchema }),
     },
     async (input) => {
@@ -701,7 +702,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   );
   server.registerTool(
     "list_profiles",
-    { description: "List authority profiles in the human-managed registry." },
+    { description: withDefinitions("List authority profiles in the human-managed registry.", "authority") },
     async () => {
       if (!deps.profileAdmin?.list) return toolError("profile administration is not configured");
       try {
@@ -714,8 +715,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "update_profile",
     {
-      description:
-        "Update an authority profile in the human-managed registry. Fields omitted from the request are left unchanged.",
+      description: withDefinitions("Update an authority profile in the human-managed registry. Fields omitted from the request are left unchanged.", "authority"),
       // 部分パッチ(issue #266 / ADR 0086)— create 扉は全フィールド必須のまま
       inputSchema: authorityProfileSchema.partial().extend({ name: requiredTextSchema }),
     },
