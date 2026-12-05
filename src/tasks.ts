@@ -4906,7 +4906,7 @@ export function acceptedSql(taskId: string): string {
 }
 
 /** 統合レビューか(ADR 0278 決定1): 受理の導出(`acceptedSql`)と同じ印を読む。 */
-function integrationReviewSql(taskId: string): string {
+export function integrationReviewSql(taskId: string): string {
   return `EXISTS (SELECT 1 FROM ${INTEGRATION_REVIEW_FROM} WHERE review.id = ${taskId} AND ${INTEGRATION_REVIEW_MARK})`;
 }
 

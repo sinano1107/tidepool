@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { BOARD_ACTOR_ID } from "./actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
 import { type CompletionRecords, renderTreeContext } from "./completion-records.js";
@@ -9,7 +9,7 @@ import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { git, isAncestor, resolvedCommit } from "./git.js";
-import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead } from "./github.js";
+import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
@@ -33,7 +33,9 @@ import {
   doneTaskIdsInWorkspace,
   END_LANDING_OPTION,
   getTask,
+  integrationReviewSql,
   isHumanAssigned,
+  issueRepoOf,
   landingEnded,
   landingEndedSql,
   landingSurface,
@@ -934,13 +936,50 @@ const PR_OPENED_BY = "Opened by the tidepool board.";
 
 /** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
 function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & CompletionRecords, author: VerbAuthor): string {
-  const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
   const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
   return composeGitHubBody({
-    content: renderTreeContext([...report, ...(task.tree_context ?? [])]),
+    content: renderCompletion(task),
     trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
     taskId: task.id,
   });
+}
+
+function renderCompletion(task: CompletionRecords): string | null {
+  const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
+  return renderTreeContext([...report, ...(task.tree_context ?? [])]);
+}
+
+/** #4152 / ADR 0453 決定7: PR 本文の後に根のブランチへ入った task を1つのコメントに —— task ごとの見出しと記録、帰属の段落は上限で切られない
+ *  末尾に task の順で。切れたときの印は根を名指す。 */
+export function composeLaterWorkComment(
+  rootId: string,
+  entries: Array<{ task: Pick<Task, "id" | "title"> & CompletionRecords; author: VerbAuthor }>,
+): string {
+  return composeGitHubBody({
+    content: entries.map(({ task }) => [`# ${task.title} (task ${task.id})`, renderCompletion(task)].filter(Boolean).join("\n\n")).join("\n\n"),
+    trailer: entries.map(({ task, author }) => attribution(author, task.id)),
+    taskId: rootId,
+  });
+}
+
+/** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(完了報告が findings、
+ *  ADR 0455 決定6)のうち、まだ PR に載せていないもの —— 完了の順。「後」は event id で比べる(時刻は同じでありうる)。RCA と人間向けの review は
+ *  載せない。author は完了を記録した名義(review の空の assignee は Auditor、人間は human)。 */
+function laterWorkToPost(db: Db, rootId: string): Array<{ id: string; author: string }> {
+  return db
+    .prepare(
+      `${subtreeSql("@root")}
+       SELECT t.id, completed.actor_id AS author FROM tasks t
+         JOIN events completed ON completed.id = (SELECT MAX(id) FROM events WHERE task_id = t.id AND kind = 'task_completed')
+        WHERE t.id IN (SELECT id FROM subtree) AND t.id <> @root AND t.status = 'done'
+          AND (t.type = 'work' OR ${integrationReviewSql("t.id")})
+          AND completed.id > (SELECT MAX(id) FROM events WHERE task_id = @root AND kind = 'task_completed')
+          AND t.id NOT IN (
+            SELECT posted.value FROM events e, json_each(e.payload, '$.task_ids') posted WHERE e.task_id = @root AND e.kind = 'pr_comment_posted'
+          )
+        ORDER BY completed.id`,
+    )
+    .all({ root: rootId }) as Array<{ id: string; author: string }>;
 }
 
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;
@@ -1568,6 +1607,47 @@ export function createLanding(deps: LandingDeps): Landing {
     })();
   const recordBoardFact = (taskId: string, payload: TaskScopedPayload) =>
     appendEvent(deps.db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: deps.clock.now() });
+  /** #4152 / ADR 0453 決定7: PR が開いている根に、まだ載せていない後の task を1つのコメントで足す。載せるものが無ければ GitHub を呼ばない。
+   *  投げない —— 失敗は着地も merge も止めず、記録して次の収束が撃ち直す。理由も集合も同じ失敗は回ごとに重ねて刻まない。 */
+  const commentLaterWork = async (task: Task, prNumber: number): Promise<void> => {
+    let taskIds: string[] = [];
+    try {
+      const pending = laterWorkToPost(deps.db, task.id);
+      if (pending.length === 0 || !deps.github) return;
+      taskIds = pending.map(({ id }) => id);
+      const icons = deps.registryCandidates?.()?.icons ?? {};
+      const body = composeLaterWorkComment(
+        task.id,
+        pending.map(({ id, author }) => ({
+          task: getTask(deps.db, id)!,
+          author: { name: author, ...(author !== HUMAN_ACTOR_ID && Object.hasOwn(icons, author) && { icon: icons[author] }) },
+        })),
+      );
+      const resolved = quietlyResolved(task);
+      if (!resolved) throw new Error(`workspace ${task.workspace ?? "(default)"} is not resolvable`);
+      // ADR 0399 決定3: 根の記録と今の宣言を比べた宣言の repo —— PR の base(`gh issue comment` は PR の番号にも書く)
+      const workspace = checkedRoot(resolved, task.id);
+      // ADR 0405: 外への書き込みの記録は GitHub が受けた後に刻む —— 間で落ちればコメントは重なりうるが、落ちはしない
+      const posted = (commentId: number | null) =>
+        recordBoardFact(task.id, { kind: "pr_comment_posted", pr_number: prNumber, task_ids: taskIds, comment_id: commentId });
+      try {
+        posted((await deps.github.addIssueComment({ workspace, number: prNumber, issueRepo: issueRepoOf(workspace)! }, body)).id);
+      } catch (error) {
+        // ADR 0451 決定2: id を読めなかっただけで、コメントは GitHub に載った
+        if (!(error instanceof UnreadCommentIdError)) throw error;
+        posted(null);
+      }
+    } catch (error) {
+      try {
+        const reason = error instanceof Error ? error.message : String(error);
+        const last = latestEventOfTask(deps.db, task.id, "pr_comment_failed");
+        if (last?.payload.reason === reason && last.payload.task_ids.join() === taskIds.join()) return;
+        recordBoardFact(task.id, { kind: "pr_comment_failed", pr_number: prNumber, task_ids: taskIds, reason });
+      } catch (recordError) {
+        console.error(`[landing] could not record the failed PR comment of root ${task.id}:`, recordError);
+      }
+    }
+  };
   /** PR の根の着地は終わった —— 事実を根拠つきで1回刻み、以後この根は候補に入らない(ADR 0241 決定1 / ADR 0265 決定3)。 */
   const finishLanding = (
     task: Task,
@@ -2173,6 +2253,10 @@ export function createLanding(deps: LandingDeps): Landing {
           verdict = root && (await landRoot(root, answering, outcome));
         } finally {
           if (landingWorkspace) landingIn.delete(landingWorkspace);
+        }
+        // #4152: 開いている PR の根にだけ、印も着地中の印も放した後に —— コメントの await が人間の merge 回答を拒ませない
+        if (verdict?.kind === "up_to_date" || (verdict?.kind === "landed" && (verdict.form === "pull_request_opened" || verdict.form === "open_pull_request_updated"))) {
+          await commentLaterWork(root!.task, verdict.prNumber!);
         }
         if (verdict) record(verdict);
       } catch (error) {
