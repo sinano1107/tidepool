@@ -113,6 +113,7 @@ function makeTask(
     question_breached_decision: null,
     question_broken_probe_reason: null,
     question_pending_child: null,
+    question_recipient_reason: null,
     question_proposal: null,
     question_pending_merge_pr: null,
     question_pending_merge_task_id: null,

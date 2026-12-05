@@ -1,6 +1,6 @@
 import { INSTRUCTION_STOP_POLICY, type InstructionStop } from "./instruction-files.js";
 import type { IssueVersion } from "./issue-trust.js";
-import type { PendingChildSpec, QuestionProposal, Task, TierRef } from "./tasks.js";
+import type { PendingChildSpec, QuestionProposal, RecipientReason, Task, TierRef } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
 export type PrMergeReason = "pr_opened" | "surface_changed" | "outside_head" | "ci_red" | "ci_unreported" | "merge_failed";
@@ -24,6 +24,9 @@ export type QuestionKind<T extends TierRef = TierId> =
   | { kind: "broken_probe"; reason: string }
   /** decomposeTask の承認 question(issue #11)。approve で pending_child を実体化する。 */
   | { kind: "approval"; pending_child: PendingChildSpec }
+  /** 宛先の question(ADR 0459 決定5): 写した担い手が門を通らない(または祖先がまだ実行されていない)保留中の子、または承認の時点で担当(写した
+   *  名前も明示した名前も)が門を通らなくなった承認待ちの子(#4300)。答えは宛先の名前か「登録しない」。 */
+  | { kind: "recipient"; pending_child: PendingChildSpec; reason: RecipientReason }
   /** ADR 0394 決定1: PR 番号と、その merge question が立った時点で問うた内容。task_id は問うた根(ADR 0399 決定2)。 */
   | ({ kind: "pr_merge"; task_id: string } & PrMergeQuestionContent)
   /** landing.ts(ADR 0053): task_id はローカルだけのブランチが merge / hold を待つ完了済みの task。 */
@@ -50,6 +53,7 @@ const COLUMNS = [
   "question_breached_decision",
   "question_broken_probe_reason",
   "question_pending_child",
+  "question_recipient_reason",
   "question_proposal",
   "question_pending_merge_pr",
   "question_pending_merge_task_id",
@@ -89,6 +93,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
       return { ...none, question_broken_probe_reason: kind.reason };
     case "approval":
       return { ...none, question_pending_child: kind.pending_child };
+    case "recipient":
+      return { ...none, question_pending_child: kind.pending_child, question_recipient_reason: kind.reason };
     case "pr_merge":
       return {
         ...none,
@@ -137,6 +143,8 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       return { kind: "broken_probe", reason: q.question_broken_probe_reason! };
     case "question_pending_child":
       return { kind: "approval", pending_child: q.question_pending_child! };
+    case "question_pending_child + question_recipient_reason":
+      return { kind: "recipient", pending_child: q.question_pending_child!, reason: q.question_recipient_reason! };
     case "question_proposal":
       return { kind: "proposal", proposal: q.question_proposal! };
     case "question_pending_merge_pr + question_pending_merge_task_id + question_pr_merge_reason":

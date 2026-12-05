@@ -109,6 +109,11 @@ export function whyAssigneeCannotTake(name: string, type: string, resolvesToBuil
     : undefined;
 }
 
+/** registry の候補のうち、その type の assignee に取れる名前 —— 登録 form・下書き・宛先の question が同じ規則で並べる(ADR 0235 決定3)。 */
+export function assigneesThatCanTake(candidates: { assignees: string[]; builtIns: string[] }, type: string): string[] {
+  return candidates.assignees.filter((name) => whyAssigneeCannotTake(name, type, candidates.builtIns.includes(name)) === undefined);
+}
+
 /** workspace を選べるのは根だけで、親を持つ task は type を問わず workspace の欄を持たない(ADR 0384 決定1)。
  *  人間の登録・分解・Edit の門と、WebUI の Edit 画面の Workspace 欄の出し分けが同じ関数を呼ぶ。 */
 export const hasWorkspaceField = (t: Pick<ReviewSubject, "parent_id">): boolean => !t.parent_id;

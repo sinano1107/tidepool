@@ -840,6 +840,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       interviewerName,
       agentRegistered: options.agentRegistered,
       resolvesToBuiltIn: options.resolvesToBuiltIn,
+      registryCandidates: options.registryCandidates,
       reclaim,
       stopSession,
       quarantineChecks: checks,

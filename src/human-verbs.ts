@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
-import { assertAssigneeCanTake } from "./assignee.js";
+import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
 import {
@@ -137,6 +137,7 @@ import {
   placeInAnotherWorkspace,
   presentTask,
   QuestionClosedError,
+  type RecipientRegistry,
   type RegisterTaskInput,
   registerTask,
   resolveTaskAgent,
@@ -683,7 +684,8 @@ export async function registerThroughHumanDoor(
   }
 }
 
-export interface SubmitAnswerDeps {
+/** 宛先の question の名前と承認で実体化する子の担当は、`AssigneeDeps` の門と `RecipientRegistry` の候補で照らす(ADR 0459 決定5)。 */
+export interface SubmitAnswerDeps extends AssigneeDeps, RecipientRegistry {
   db: Db;
   pollNow: () => void;
   workspace?: WorkspaceConfig;
@@ -2227,6 +2229,7 @@ export async function submitAnswer(
       case "premise_breach":
       case "broken_probe":
       case "approval":
+      case "recipient":
       case "stop_reason":
       case "cli_auth_expiry_warning":
       case "issue_version_approval":
@@ -2253,6 +2256,7 @@ export async function submitAnswer(
         amended,
         origin,
         deps.taskExecutionCandidates && { candidates: deps.taskExecutionCandidates, agentName: deps.defaultAgentName },
+        deps,
       );
       afterAnswer?.();
       if (rootRecord) {

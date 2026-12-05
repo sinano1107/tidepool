@@ -92,6 +92,12 @@ export const BOARD_TERMS = {
     definition:
       "The learner is the board's statistical recommender: at each pickup it records, in shadow, the cell (provider, model, effort) it would have chosen beside the cell that actually ran, and it chooses cells only once promoted — the board's periodic routing review proposes that and a human approves it",
   },
+  /** 管理MCP の question の注釈が名指す(ADR 0459 決定5、#4300)。 */
+  recipientQuestion: {
+    glossary: "recipient question",
+    definition:
+      "A recipient question asks a human who takes a child task the board did not register because its assignee cannot take it — a name copied from the lineage, or at approval an explicitly named one; answering with one of the current candidates registers the child with that assignee, and declining registers nothing",
+  },
 } as const satisfies Record<string, { glossary: string; definition: string }>;
 
 export type BoardTerm = keyof typeof BOARD_TERMS;
