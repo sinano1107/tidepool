@@ -956,12 +956,11 @@ describe("ClaudeCodeWorker", () => {
     expect(listEvents(db, "task-github-hidden").find((e) => e.kind === "worker_spawned")?.payload).toMatchObject({
       github_verbs_hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason: "no_declared_repo" },
     });
-    // ADR 0455 決定7: 伏せた session の規則の節は gh の認証の無さだけを言い、無い tool を指さない(issue #4255)
-    expect(systemText(calls[0]!.args)).toContain("The `gh` CLI has no GitHub authentication in this environment.");
+    // ADR 0455 決定7: 面に出ない session の文は gh_* を指さない —— 文面は board-prose.test.ts が釘にする(issue #4255)
     expect(systemText(calls[0]!.args)).not.toContain("gh_*");
   });
 
-  it("GitHub の verb が面に出る agent の規則の節は、gh CLI に認証が無いことと gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
+  it("GitHub の verb が面に出る agent の規則の節は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
     const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_verbs:\n  - gh_issue_view\n");
     const { calls, start } = await makeWorker(
       { "agents/navigator.md": reader, "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: https://github.com/acme/widget.git\n` },
@@ -969,7 +968,7 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-github-surfaced", null, "navigator");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(systemText(calls[0]!.args)).toContain("The `gh` CLI has no GitHub authentication in this environment. Reach GitHub through the `gh_*` tools.");
+    expect(systemText(calls[0]!.args)).toContain("gh_*");
   });
 
   it("worker_spawned イベントの actor_id は解決済みの assignee になる(コンストラクタの既定 agent 固定ではない)", async () => {

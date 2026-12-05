@@ -136,10 +136,8 @@ function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs:
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
-  // ADR 0455 決定7 / ADR 0450: worker は gh の資格情報を持たない —— repo の文書の「gh を使え」に従って詰まらないよう事実を言い、無い tool は指さない
-  const gh = githubVerbs.length > 0
-    ? "The `gh` CLI has no GitHub authentication in this environment. Reach GitHub through the `gh_*` tools."
-    : "The `gh` CLI has no GitHub authentication in this environment.";
+  // ADR 0455 決定7。worker に gh の資格情報を渡す案は ADR 0450 で却下 —— 事実を言い、面に出ない tool は指さない
+  const gh = `The \`gh\` CLI has no GitHub authentication in this environment.${githubVerbs.length > 0 ? " Reach GitHub through the `gh_*` tools." : ""}`;
   return `${protocol}\n\n${network}\n\n${gh}`;
 }
 
