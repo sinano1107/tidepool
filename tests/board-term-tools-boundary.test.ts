@@ -132,7 +132,7 @@ it("テスト3: 描画した tool の和は、worker MCP と management MCP に�
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
 });
 
-it.skip("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
+it("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
   await renderAll();
   const leaks = [...variants].flatMap(([variant, text]) => {
     const terms = undefinedTerms(text, TERM_EXCEPTIONS);

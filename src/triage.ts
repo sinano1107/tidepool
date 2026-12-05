@@ -3,6 +3,7 @@ import {
   HUMAN_ACTOR_ID,
 } from "./actor-id.js";
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
+import { BOARD_TERMS } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -247,7 +248,8 @@ function renderObjectionPairs(
         const quoted = entryIds ? `entry ${row.id}: ${row.line}` : row.line;
         return `> ${quoted}\n${pair.comments.map((comment) => `- ${comment}`).join("\n")}${judged}`;
       })
-      .join("\n\n")
+      .join("\n\n") +
+    `\n\n${BOARD_TERMS.objection.definition}.`
   );
 }
 
@@ -438,11 +440,10 @@ function bundleObjections(
         {
           type,
           title: `${titlePrefix}: ${objected.title}`,
-          purpose: renderObjectionPairs(
-            `objections raised against ${rows} of "${objected.title}"`,
-            group,
-            { judgments: acceptedJudgments },
-          ),
+          // routing の判断の行は学習器を対象に持ちうる(ADR 0438 決定2: 行為の選択に意味が要る)
+          purpose:
+            renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments }) +
+            (type === "routing_repair" ? ` ${BOARD_TERMS.learner.definition}.` : ""),
           completion_criteria: "every objection direction above is addressed",
           parent_id: taskId,
           assignee,

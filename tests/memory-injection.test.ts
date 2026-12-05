@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { openDb } from "../src/db.js";
 import { getEvent, listEvents } from "../src/events.js";
 import {
@@ -252,7 +253,7 @@ it("主題つきの meta-review には INDEX の代わりに指針の節が付�
         "## Guidance",
         "",
         "Approved board-wide behaviors and exemplars addressed to you. Read the ones that bear on your judgments with " +
-          "read_memory_entries before acting on them.",
+          `read_memory_entries before acting on them. ${BOARD_TERMS.behavior.definition}. ${BOARD_TERMS.exemplar.definition}.`,
         "",
         `- #${mine} behavior Fold duplicates first (path: review)`,
         `- #${everyone} behavior Cite the precedent (path: review)`,

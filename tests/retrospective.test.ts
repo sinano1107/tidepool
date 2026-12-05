@@ -4,6 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
 import { type Db, openDb } from "../src/db.js";
@@ -200,15 +201,15 @@ it.each(["capability", "task_ambiguity", "missing_information"] as const)(
   expect(repair.purpose).toBe(
     'objections raised against decisions of "mixed":\n\n' +
       "> named the flag --dry\n- call it --dry-run\nboard judged: preference — spelling\n\n" +
-      `> skipped the fixtures\n- bring the fixtures back\nboard judged: ${rcaCause} — the fixtures were required`,
+      `> skipped the fixtures\n- bring the fixtures back\nboard judged: ${rcaCause} — the fixtures were required` + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
   expect(kids.find((x: any) => x.title === "rca (self): mixed").purpose).toBe(
     'objections raised against decisions fake-worker made on "mixed":\n\n' +
-      `> entry ${entries[1].id}: skipped the fixtures\n- bring the fixtures back`,
+      `> entry ${entries[1].id}: skipped the fixtures\n- bring the fixtures back` + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
   expect(kids.find((x: any) => x.title === "rca (auditor): mixed").purpose).toBe(
     'objections raised against decisions of "mixed":\n\n' +
-      `> entry ${entries[1].id}: skipped the fixtures\n- bring the fixtures back`,
+      `> entry ${entries[1].id}: skipped the fixtures\n- bring the fixtures back` + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
   expect((await attributions(t, task.id)).map((e: any) => [e.payload.entry_id, e.payload.cause])).toEqual([
     [entries[0].id, "preference"],
@@ -733,7 +734,7 @@ it("discards an initial judgment when another objection joins the bundle while t
   const kids = listChildren(db, task.id);
   expect(kids.map((child) => child.title).sort()).toEqual(["rca (auditor): t", "rca (self): t", "repair: t"]);
   expect(kids.find((child) => child.type === "work")?.purpose).toBe(
-    'objections raised against decisions of "t":\n\n> named the flag --dry\n- use --dry-run\n- keep the flag in CI',
+    'objections raised against decisions of "t":\n\n> named the flag --dry\n- use --dry-run\n- keep the flag in CI' + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
 });
 

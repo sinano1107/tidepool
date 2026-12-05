@@ -1,5 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
@@ -627,7 +628,7 @@ it("異議されたエントリを event id 順の対として修理タスクへ
       "- 古い判断を見直す\n" +
       "\n" +
       "> 後の判断\n" +
-      "- 後の判断を見直す",
+      "- 後の判断を見直す" + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
 
   const selfReview = board.find(
@@ -643,8 +644,8 @@ it("異議されたエントリを event id 順の対として修理タスクへ
     "\n" +
     `> entry ${laterDecision.id}: 後の判断\n` +
     "- 後の判断を見直す";
-  expect(selfReview.purpose).toBe(`objections raised against decisions fake-worker made on "対の修理":\n\n${rcaPairs}`);
-  expect(auditorReview.purpose).toBe(`objections raised against decisions of "対の修理":\n\n${rcaPairs}`);
+  expect(selfReview.purpose).toBe(`objections raised against decisions fake-worker made on "対の修理":\n\n${rcaPairs}` + `\n\n${BOARD_TERMS.objection.definition}.`);
+  expect(auditorReview.purpose).toBe(`objections raised against decisions of "対の修理":\n\n${rcaPairs}` + `\n\n${BOARD_TERMS.objection.definition}.`);
 });
 
 it("同一ログエントリへの2件目の異議は1件目を上書きせず、修理タスクと self/auditor RCA の purpose に両方とも並ぶ(issue #251)", async () => {
@@ -668,16 +669,16 @@ it("同一ログエントリへの2件目の異議は1件目を上書きせず�
   const expectedPair = "> 一度きりの判断\n- 1件目の方向コメント\n- 2件目の方向コメント";
   const repair = board.find((entry: any) => entry.title === "repair: 二重の異議");
   expect(repair.purpose).toBe(
-    'objections raised against decisions of "二重の異議":\n\n' + expectedPair,
+    'objections raised against decisions of "二重の異議":\n\n' + expectedPair + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
   const selfReview = board.find((entry: any) => entry.title === "rca (self): 二重の異議");
   const rcaPair = `> entry ${decision.id}: 一度きりの判断\n- 1件目の方向コメント\n- 2件目の方向コメント`;
   expect(selfReview.purpose).toBe(
-    'objections raised against decisions fake-worker made on "二重の異議":\n\n' + rcaPair,
+    'objections raised against decisions fake-worker made on "二重の異議":\n\n' + rcaPair + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
   const auditorReview = board.find((entry: any) => entry.title === "rca (auditor): 二重の異議");
   expect(auditorReview.purpose).toBe(
-    'objections raised against decisions of "二重の異議":\n\n' + rcaPair,
+    'objections raised against decisions of "二重の異議":\n\n' + rcaPair + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
 });
 
@@ -1114,15 +1115,15 @@ it("修理の purpose は判定のある対の steering の後に board judged �
       "> retried the fetch\n- redo it\nboard judged: environment — the registry was down\n\n" +
       "> guessed the schema\n- redo it\nboard judged: capability — guessed past the missing schema\n\n" +
       "> picked a name\n- redo it\n\n" +
-      "> skipped the lint\n- redo it",
+      "> skipped the lint\n- redo it" + `\n\n${BOARD_TERMS.objection.definition}.`,
   );
   // RCA の findings は第2回の帰責の証拠 —— 初回の判定を見せない(循環)
   const rcaPairs =
     `> entry ${guessed}: guessed the schema\n- redo it\n\n` +
     `> entry ${unsure}: picked a name\n- redo it\n\n` +
     `> entry ${unjudged}: skipped the lint\n- redo it`;
-  expect(purposes["rca (self): t deckhand"]).toBe(`objections raised against decisions deckhand made on "t":\n\n${rcaPairs}`);
-  expect(purposes["rca (auditor): t null"]).toBe(`objections raised against decisions of "t":\n\n${rcaPairs}`);
+  expect(purposes["rca (self): t deckhand"]).toBe(`objections raised against decisions deckhand made on "t":\n\n${rcaPairs}` + `\n\n${BOARD_TERMS.objection.definition}.`);
+  expect(purposes["rca (auditor): t null"]).toBe(`objections raised against decisions of "t":\n\n${rcaPairs}` + `\n\n${BOARD_TERMS.objection.definition}.`);
 });
 
 it.each([

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
+import { BOARD_TERMS } from "./board-terms.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
 import type { ExecFn } from "./claude-worker.js";
 import { TIER_DEFINITION_RULE } from "./meta-review.js";
@@ -42,13 +43,13 @@ function buildPrompt(input: BehaviorDraftInput): string {
   const f = behaviorDraftInputFields(input);
   const when = explain(input, {
     written: ` ${f.written}`,
-    rca_findings: ` When the input carries rca_findings, the task's root-cause reviews have settled: draft from what they found. ${f.rca_findings}`,
+    rca_findings: ` When the input carries rca_findings, the task's root-cause reviews have settled: draft from what they found. ${BOARD_TERMS.settled.definition}. ${f.rca_findings}`,
     human_stop: ` ${f.human_stop}`,
   });
   return (
     "You draft agent memory for a work-tracking board. A human objected to one entry of a worker's " +
     "decision log and left steering comments; the objection's cause says an agent should behave " +
-    "differently from now on. Draft ONE behavior rule — a standing instruction a human will approve " +
+    `differently from now on. ${BOARD_TERMS.objection.definition}. Draft ONE behavior rule — a standing instruction a human will approve ` +
     `later — from ${f.entry}, ${f.steering}, ${f.memory_read}, ${spawnTextFields(input, f)}, and ` +
     `decision_log. ${f.entry_id}${when.written} ${f.decision_log}${when.rca_findings} ${f.actor} ${responseFields(input, "the worker who wrote the entry", f.index)}` +
     `${when.human_stop}\n\n` +
@@ -62,7 +63,7 @@ function buildStopPrompt(input: StopBehaviorDraftInput): string {
   const f = stopBehaviorDraftInputFields(input);
   const when = explain(input, {
     actions_null: "; actions is null when the sequence could not be read",
-    rca_findings: " When the input carries rca_findings, the root-cause reviews of the stop have settled: draft from what they found.",
+    rca_findings: ` When the input carries rca_findings, the root-cause reviews of the stop have settled: draft from what they found. ${BOARD_TERMS.settled.definition}.`,
   });
   const rcaFindingsField = explain(input, { rca_findings: ` ${f.rca_findings}` }).rca_findings;
   return (

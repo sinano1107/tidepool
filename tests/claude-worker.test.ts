@@ -9,6 +9,7 @@ import { agentNeedsHuman } from "../src/agent.js";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { boardHalts } from "../src/board-halt.js";
 import { boardDoctrine, fenced, type PromptPart } from "../src/board-prose.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import {
   agentGitIdentityEnv,
@@ -187,7 +188,7 @@ const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent
 
 /** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
 /** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
-const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
+const REVIEWER_WITH_ROSTER = `Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.`;
 const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`

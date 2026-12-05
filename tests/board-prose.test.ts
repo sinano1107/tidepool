@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
@@ -641,7 +642,7 @@ const independentAudit = (db: Db, at: Date) =>
 const DECKHAND_ROSTER = "## Roster\n\ndeckhand — General work agent for the tidepool board";
 
 /** Roster の節を持つ reviewer の Authority —— 修理の宛先の行は節と一緒に足る(ADR 0438 決定1)。読み取り専用の言い直しは無い。 */
-const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
+const REVIEWER_WITH_ROSTER = `Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.`;
 
 it.each<[string, (db: Db, at: Date) => Task, string, string]>([
   ["完了時レビュー", (db, at) => registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board"), DECKHAND_ROSTER, REVIEWER_WITH_ROSTER],

@@ -168,7 +168,8 @@ async function renderWorkerProse() {
     for (const part of parts)
       // doctrine は上で adapter の語ごとに描く。profile の Authority は registry の文
       if (!NOT_BOARD_WRITTEN.has(part.part) && part.part !== "doctrine" && !(part.part === "authority" && part.source === "profile"))
-        add(PART_KIND[part.part]?.(part, reader) ?? part.part, `${reader}: ${part.part}`, part.text);
+        // 材料の JSON の行は記録の値で、盤面の文ではない
+        add(PART_KIND[part.part]?.(part, reader) ?? part.part, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
     add("task prompt", `${reader}: task prompt`, taskPrompt(task));
   }
 }
@@ -183,7 +184,8 @@ async function renderBoardCalls() {
   const capture = async (variant: string, call: () => Promise<unknown>) => {
     captured.length = 0;
     await call().catch(() => undefined);
-    add(variant.split(",")[0]!.replace(/ \(full\)$/, ""), variant, captured.join("\n"));
+    // 入力の JSON は入力の中身で、盤面の文ではない(ADR 0324 決定3)
+    add(variant.split(",")[0]!.replace(/ \(full\)$/, ""), variant, captured.join("\n").split("\n\nInput:\n")[0]!);
   };
   const setting = { provider: "anthropic" as const, model: "fable", effort: "high" };
   const rows = [{ id: 7, line: "chose plan B" }, { id: 8, line: "completion report: shipped plan B" }];
@@ -255,7 +257,7 @@ it("テスト3: 描画した文の和は、盤面の文の部品をすべて1回
   expect(PARTS.filter((part) => !rendered.has(part))).toEqual([]);
 });
 
-it.skip("テスト2: 盤面の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
+it("テスト2: 盤面の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
   await renderAll();
   const leaks = [...variants].flatMap(([variant, text]) => {
     const terms = undefinedTerms(text, TERM_EXCEPTIONS);

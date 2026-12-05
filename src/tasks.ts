@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
+import { BOARD_TERMS } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import { type CompletionInput, type CompletionRecords, completionReportRecords, renderTreeContext, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
@@ -3264,7 +3265,7 @@ export function poseProbe(db: Db, root: Task, input: InterviewProbe, actorId: st
         purpose:
           "Audit the probe this Interview posed: read the interview room at the posed head and the real environment, and judge " +
           "whether the environment, the probe and the rubric ask for the work the measured tier's description names, in a way " +
-          "the tier below it would not satisfy.",
+          `the tier below it would not satisfy. ${BOARD_TERMS.tier.definition}.`,
         completion_criteria: "the probe is accepted or rejected with findings through complete_audit",
         parent_id: root.id,
         audited_probe: posed,

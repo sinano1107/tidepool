@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine, fenced } from "../src/board-prose.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
@@ -1906,7 +1907,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const review = boardText(f.process.calls[1]!.args);
     expect(review).toContain(
-      "## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine",
+      `## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
     );
     expect(review).not.toContain("Prefer reversible actions.");
   });

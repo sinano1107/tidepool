@@ -3,6 +3,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, isNonAgentActorId } from "./actor-id.js
 import { type AllocationClient, type AllocationTarget, allocationInput, allocationTargets } from "./allocation-review.js";
 import { type BoardCallAnswer, type BoardCallSetting, type QuarantinableBoardCallUse, recordedAnswer } from "./board-call-usage.js";
 import { BOARD_TEXT_PARTS, type RecordedDefinition, recordedDefinition } from "./board-prose.js";
+import { BOARD_TERMS } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { quarantineBoardCallRefusal } from "./cli-auth.js";
 import { completionReportRecords } from "./completion-records.js";
@@ -220,7 +221,7 @@ const AGENT_DEFINITION_FIELDS = {
   builtin: "true when the board built the definition in rather than reading it from the registry",
   body: "the definition's own text",
   authority: "the Authority section: what the worker may decide and do on its own and what it must escalate instead",
-  roster: "the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate",
+  roster: `the Roster section. ${BOARD_TERMS.roster.definition}`,
 } satisfies Record<keyof AgentDefinitionThen, string>;
 
 /** 当時版の欄の説明。null の意味は欄が null のときだけ、`authority.profile` は source が profile のときだけ出す(ADR 0432 決定4)。 */

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { DEFAULT_AUDITOR_NAME } from "../src/defaults.js";
 import { createBehaviorCandidate, defineMemoryBranch, HUMAN_AUTHOR, proposeMemoryChange, recordKnowledge } from "../src/memory.js";
 import { MEMORY_META_REVIEW_VERBS, WORKER_MEMORY_VERBS } from "../src/meta-review.js";
@@ -185,7 +186,7 @@ it("read_memory_entries は主題 memory の接続に出て管理MCP には出�
         "and the other fields being cut come as empty strings named in `partial.emptied`. " +
         "When what comes on the first response only is itself too large, it comes first in pieces the same way, before any entries: " +
         "those pieces' `partial` has no `id`, its `field` is the path from the response root, the lists are empty, and `remaining` counts all the entries. " +
-        'If the list changes under the read, the call fails with "the list changed since the first read_memory_entries call: call read_memory_entries again without next to read it from the start"; read again from the start.',
+        'If the list changes under the read, the call fails with "the list changed since the first read_memory_entries call: call read_memory_entries again without next to read it from the start"; read again from the start.' + ` ${BOARD_TERMS.objection.definition}.` + ` ${BOARD_TERMS.behavior.definition}.` + ` ${BOARD_TERMS.exemplar.definition}.`,
     );
     expect((await management.listTools()).tools.map((tool) => tool.name)).not.toContain("read_memory_entries");
     expect(await call("read_memory_entries", { ids: [material, 9999] })).toMatchObject({
@@ -225,7 +226,7 @@ it("search_memory_entries は主題 memory の接続に出て、主題 routing �
         "empty when the item is itself a string; and `field_bytes`, the field's full size in UTF-8 bytes): join that field across the pieces to get it verbatim. " +
         "When cutting one field is not enough, the longest string fields are cut in turn: each piece carries one field's text, " +
         "and the other fields being cut come as empty strings named in `partial.emptied`. " +
-        'If the list changes under the read, the call fails with "the list changed since the first search_memory_entries call: call search_memory_entries again without next to read it from the start"; read again from the start.',
+        'If the list changes under the read, the call fails with "the list changed since the first search_memory_entries call: call search_memory_entries again without next to read it from the start"; read again from the start.' + ` ${BOARD_TERMS.behavior.definition}.` + ` ${BOARD_TERMS.exemplar.definition}.` + ` ${BOARD_TERMS.knowledge.definition}.`,
     );
     for (const other of [management, routingClient]) {
       expect((await other.listTools()).tools.map((tool) => tool.name)).not.toContain("search_memory_entries");

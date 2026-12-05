@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
 import { ClaudeBehaviorDraftClient } from "../src/claude-behavior-draft-client.js";
 import {
@@ -206,7 +207,7 @@ it("prompt は agent_definition と workspace_document を説明し、盤面の�
     "authority (the Authority section: what the worker may decide and do on its own and what it must escalate instead; null when the worker was given none)",
   );
   expect(prompt).toContain(
-    "roster (the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate; null when the worker was given none)",
+    `roster (the Roster section. ${BOARD_TERMS.roster.definition}; null when the worker was given none)`,
   );
   expect(prompt).toContain(
     "authority.source (where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own Authority for review and interview tasks, repair when it is the board's own notice for a memory or routing repair task)",
@@ -492,7 +493,7 @@ it.each<[string, string, Variant, Variant, PromptName[]]>([
   ],
   [
     "roster の null",
-    "roster (the Roster section: the workers it could delegate to, one line each — a name and when that worker suits as a delegate; null when the worker was given none)",
+    `roster (the Roster section. ${BOARD_TERMS.roster.definition}; null when the worker was given none)`,
     definition({ roster: null }),
     definition({}),
     ALL,

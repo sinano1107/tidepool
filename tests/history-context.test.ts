@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { registerTask } from "../src/tasks.js";
 import {
   api,
@@ -269,7 +270,7 @@ it("get_current_task describes how to read history in English: its entries, its 
         "and the other fields being cut come as empty strings named in `partial.emptied`. " +
         "When what comes on the first response only is itself too large, it comes first in pieces the same way, before any history rows: " +
         "those pieces' `partial` has no `id`, its `field` is the path from the response root, the lists are empty, and `remaining` counts all the history rows. " +
-        'If the list changes under the read, the call fails with "the list changed since the first get_current_task call: call get_current_task again without next to read it from the start"; read again from the start.',
+        'If the list changes under the read, the call fails with "the list changed since the first get_current_task call: call get_current_task again without next to read it from the start"; read again from the start.' + ` ${BOARD_TERMS.objection.definition}.`,
     );
   } finally {
     await client.close();

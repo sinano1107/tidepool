@@ -5,6 +5,7 @@ import { parse as parseTwemoji } from "@twemoji/parser";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { isNonAgentActorId } from "./actor-id.js";
+import { withDefinitions } from "./board-terms.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { git, gitBytesWithInput } from "./git.js";
 import {
@@ -123,7 +124,7 @@ export interface AuthorityProfile {
 }
 
 /** reviewer の Authority の Roster 節を指す行 —— board-prose が Roster 節を持つ読み手の Authority にだけ足す(ADR 0438 決定1)。 */
-export const REVIEWER_ROSTER_LINE = "Assign a repair to the worker in your roster: they executed the task you are reviewing.";
+export const REVIEWER_ROSTER_LINE = withDefinitions("Assign a repair to the worker in your roster: they executed the task you are reviewing.", "roster");
 
 /** The reviewer profile (ADR 0013 / issue #15 layer 2): read-only is a
  *  property of the `review` (and `interview`) task type, not of whoever

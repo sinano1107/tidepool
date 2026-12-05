@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
-import { BOARD_TERMS } from "./board-terms.js";
+import { BOARD_TERMS, withDefinitions } from "./board-terms.js";
 import { completionReportRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -58,7 +58,8 @@ export const PROMOTION_RULE =
  *  先頭に tier の定義を持つ —— 規則を読む側が tier が何かも一緒に読む(#3973)。 */
 export const TIER_DEFINITION_RULE =
   `${BOARD_TERMS.tier.definition}. ` +
-  "A tier's definition is not a Behavior: it belongs in the tier's description. A habit of declaring tiers specific to one workspace or writer may be a Behavior.";
+  "A tier's definition is not a Behavior: it belongs in the tier's description. A habit of declaring tiers specific to one workspace or writer may be a Behavior. " +
+  `${BOARD_TERMS.behavior.definition}.`;
 
 /** 材料の述語の1組(ADR 0312 決定1): due が数え節が読む event の where(`events` の行の SQL、行を受け取る読み手の主題もここ)と、
  *  その行を描く節の部分の見出し。 */
@@ -129,7 +130,13 @@ export const META_REVIEW_SUBJECTS = {
         "When you propose a past proposal again, use the tail_id for each entry its relocated lists: that entry was moved or restored. " +
         "A consolidation that went stale or was deferred keeps its candidate: propose it again with candidate_id and the replaces you now judge right, " +
         "or approve the Behavior or Exemplar candidate alone to leave the entries it would have replaced in place. " +
-        "Where a human amended a candidate when approving it (a superseded candidate whose invalidated_by is a question and whose successor a human wrote — not one you folded into an existing entry), draft closer to the human's wording.",
+        withDefinitions(
+          "Where a human amended a candidate when approving it (a superseded candidate whose invalidated_by is a question and whose successor a human wrote — not one you folded into an existing entry), draft closer to the human's wording.",
+          "objection",
+          "settled",
+          "exemplar",
+          "knowledge",
+        ),
       completion_criteria:
         "every item to judge in this cycle's material is either proposed, retired, folded, moved, applied (Knowledge / Definitions), or listed as left as is in complete_memory_review",
     },
@@ -175,7 +182,14 @@ export const META_REVIEW_SUBJECTS = {
         "tier's description draws the wrong work across workspaces and writers, propose rewriting that description; a habit of one workspace or writer is a Behavior, not the tier's definition. The section holds only the proposals " +
         "settled since the previous meta-review: before you propose a change to a row, the learner flag, an agent's tier or a tier's description, read the " +
         "earlier proposals on it, with their answers, amendments and comments, with read_routing_settings. Do not re-propose what was " +
-        "amended. A rejected proposal always carries the human's reason in its comment: propose it again only when that reason no longer holds.",
+        withDefinitions(
+          "amended. A rejected proposal always carries the human's reason in its comment: propose it again only when that reason no longer holds.",
+          "objection",
+          "settled",
+          "learner",
+          "tier",
+          "behavior",
+        ),
       completion_criteria:
         "every item to judge in this cycle's material is either proposed on or listed as no_change in complete_routing_review, and each change the evidence supports is proposed",
     },
@@ -246,7 +260,8 @@ export function materialSection(subject: MetaReviewSubject, window: Required<Met
     `## ${META_REVIEW_SUBJECTS[subject].task.title} material`,
     "",
     `This cycle's material, gathered by the board when this session started: changes after event ${window.after} up to and including event ` +
-      `${window.upTo} — the registrations of the previous completed ${subject} meta-review and of this one. Each row is one JSON object with the fields of the read verb named under its heading.`,
+      `${window.upTo} — the registrations of the previous completed ${subject} meta-review and of this one. Each row is one JSON object with the fields of the read verb named under its heading. ` +
+      `${BOARD_TERMS.objection.definition}. ${BOARD_TERMS.premiseBreach.definition}.`,
     ...parts.flatMap(([heading, note, rows, empty]) => ["", `### ${heading}`, "", note, ...(rows.length === 0 ? [`(${empty})`] : rows.map((row) => JSON.stringify(row)))]),
   ].join("\n");
 }
