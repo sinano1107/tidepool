@@ -14,6 +14,7 @@ head ではない commit に書いた場合も、PR title が既定の merge com
 2. **commit message は、commit を作る時点で書き換えて通す。** 盤面は worker の checkout に `commit-msg` hook を置き、参照を backtick で包ませてから commit を通す。
    拒んで打ち直させることはしない。打ち直しは agent に要らないトークンを使わせるからである。包んだことは agent に知らせる。
    worker への指示文でも「書かない」と伝える。hook は、その取りこぼしを拾う役である。
+   hook 自体が失敗したとき(インタプリタが無いなど)は、message を変えずに commit を通す。hook が塞ぐと agent はどの commit も作れなくなるので、守りは決定3 の門に任せる。
 3. **hook を通らずに入った参照は、`complete_task` で拒む。** 検めるのは、agent が書いた commit のうち、まだ保護ブランチに無いものだけである。
    人間が書いた commit は意図した文なので検めない。着地済みの commit は、効き目がもう出ているので検めない。
    「包まれている」は、参照の直前と直後が backtick であることで判定し、hook が出す形と一致させる。
@@ -31,4 +32,5 @@ head ではない commit に書いた場合も、PR title が既定の merge com
 
 - 盤面が閉じる issue は、PR 本文の `Closes #N` が指す根の issue だけになる。
 - 人間が GitHub の画面で merge したときは、決定4 は効かない。それでも決定1〜3 によって、commit message と PR title の参照はすでに包まれている。
+- hook が sandbox の中で実行されない場合は、決定2 の hook を置かず、指示文と決定3 の2段になる。実行されるかは実装の受け入れで測る(#4266)。
 - 祖先が盤面の外で squash されると、着地済みの commit が到達できない形で差分に混ざり、決定3 の「まだ保護ブランチに無い」の判定をすり抜ける。直す場所は #4269 である。
