@@ -1,6 +1,6 @@
 # task は自分の中身が向かう repo を覚え、根を指す記録は根の id で持ち、食い違った根だけを止める
 
-**Status 追記: 決定5 の食い違いの question は、食い違いで立ったことを構造で記録し、根ごとに開いている間は中身が変わっても2問目を立てない([ADR 0456](0456-a-questions-purpose-reads-the-same-for-every-reader-and-the-interview-text-only-humans-see-is-shown-by-the-answer-screen.md) 決定3、2026-12-05、issue #4224)。**
+**Status 追記: 決定5 の食い違いの question は、食い違いの中身を構造で保存して比べ、同じなら立てず、変わっていれば merge の question と同じく立て直す([ADR 0456](0456-a-questions-purpose-reads-the-same-for-every-reader-and-the-interview-text-only-humans-see-is-shown-where-a-human-reads-the-question.md) 決定3、2026-12-05、issue #4224)。**
 
 **Status 追記: 決定5 の「PR の無い根」と決定6 の「終えられるのは PR を記録した根だけ」は、PR 番号の記録で読まない —— 番号が無くても出元 repo の記録があれば PR を持ちうる根で、番号のある根と同じ選択肢の組を持ち、食い違えば断念は出ない。その根の「この根の着地を終える」も下の子を塞ぐ。組の判定は question を立てる時点と断念の回答を受ける時点の両方で読む([ADR 0431](0431-a-root-without-a-pr-number-that-pushed-to-its-head-repo-may-have-a-pr-and-its-promotion-is-abandoned-only-after-a-search-finds-none.md) 決定1・2・4・5、2026-11-27、issue #3887)。**
 

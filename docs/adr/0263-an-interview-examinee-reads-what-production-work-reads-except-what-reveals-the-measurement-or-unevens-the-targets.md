@@ -1,6 +1,6 @@
 # 受験者は本番の work と同じ面を読み、伏せる・揃えるのは「測られていると知らせるもの」と「対象どうしの条件をそろえないもの」だけにする
 
-**Status 追記: 決定9 の「この対象にだけ届く」は、親が受験者であるすべての question の回答の画面が示し、question の purpose には入れない。受験者は自分の question の purpose をそのまま読む([ADR 0456](0456-a-questions-purpose-reads-the-same-for-every-reader-and-the-interview-text-only-humans-see-is-shown-by-the-answer-screen.md) 決定1・2、2026-12-05、issue #4224)。**
+**Status 追記: 決定9 の「この対象にだけ届く」は、親が受験者であるすべての question について人間が question を読む面(回答の画面・管理 MCP の question)が示し、question の purpose には入れない。受験者は自分の question の purpose をそのまま読む([ADR 0456](0456-a-questions-purpose-reads-the-same-for-every-reader-and-the-interview-text-only-humans-see-is-shown-where-a-human-reads-the-question.md) 決定1・2、2026-12-05、issue #4224)。**
 
 **Status 追記: 伏せるものに1行足す —— 受験者には盤面の GitHub の verb を出さない。受験者の workspace は実環境の名前で、宛先が本物の repo に解決され、面接室の匿名化が崩れるため。宛先を面接室の写しに差し替えれば本番と同じ面に戻せる。受験者の代理 MCP の役の上限も既定で `read` —— 書き込みは本番の店(context-vault など)を測定のごみで汚す。人間が盤面設定で開けられる([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
 

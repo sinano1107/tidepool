@@ -673,7 +673,7 @@ _Avoid_: 実験(docs/experiments の名)、trial
 
 **回答は、書き込みの時点で question が開いているときだけ残る**(2026-10-20 の grilling、issue #1821 / ADR 0288)—— 回答の検査や執行を待つ間に盤面が同じ question を観測で閉じていれば、閉じた question の上に決定は残らず、人間には観測で閉じた印が返る(別の回答や cancel で閉じていれば拒否)。盤面が merge を執行中の PR の merge question は、`merge` も `hold` も「いま merge 中」として拒む。先に済んだ外への効果(registry への commit)の記録は、回答が残るかに依らず残る。
 
-**question の purpose は全読み手が同じ文を読む**(2026-12-05 の grilling、issue #4224 / ADR 0456)—— 受験者の question で人間にだけ見せる文(答えとコメントはこの対象にだけ届く、他の対象が残らなければ Interview も終わる)は purpose に入れず、回答の画面が示す。
+**question の purpose は全読み手が同じ文を読む**(2026-12-05 の grilling、issue #4224 / ADR 0456)—— 受験者の question で人間にだけ見せる文(答えとコメントはこの対象にだけ届く、他の対象が残らなければ Interview も終わる)は purpose に入れず、人間が question を読む面(回答の画面・管理 MCP の question)が示す。
 
 ## Confirmation question(確認型 question)
 
