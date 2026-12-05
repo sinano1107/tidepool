@@ -11,8 +11,9 @@ import { GhVersionError } from "./gh-cli-version.js";
 import { git, isAncestor, resolvedCommit } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
+import { composeGitHubBody } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
-import { type VerbAuthor, withAttribution } from "./github-verbs.js";
+import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
@@ -931,9 +932,11 @@ const LANDING_NOTICE =
 /** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。 */
 function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & CompletionRecords, author: VerbAuthor): string {
   const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
-  const content = renderTreeContext([...report, ...(task.tree_context ?? [])]);
-  const footer = content ? `${content}\n\n${LANDING_NOTICE}` : LANDING_NOTICE;
-  return withAttribution(task.github_issue_number == null ? footer : `${footer}\n\nCloses #${task.github_issue_number}`, author, task.id);
+  return composeGitHubBody({
+    content: renderTreeContext([...report, ...(task.tree_context ?? [])]),
+    trailer: [LANDING_NOTICE, ...(task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`]), attribution(author, task.id)],
+    taskId: task.id,
+  });
 }
 
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;
