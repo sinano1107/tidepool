@@ -141,7 +141,8 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
 
   const question = await stopOf(child.id);
   expect(question.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);
-  expect(question.question_instruction_stop.completion_records).toEqual({ completion_report: report, tree_context: context });
+  // ADR 0457 決定2: 門が判じた fork 元(子の走行中に進んだ親のブランチの値)も、approve がそのまま書く記録に載る
+  expect(question.question_instruction_stop.completion_records).toEqual({ completion_report: report, tree_context: context, fork_source: parentTip });
   expect((await answer(question.id, ["approve"])).status).toBe(200);
 
   expect((await taskOf(child.id)).status).toBe("done");

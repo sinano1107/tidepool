@@ -1853,7 +1853,7 @@ export function finishTask(
   db.transaction(() => {
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
-    const { completion_report, tree_context } = records;
+    const { completion_report, tree_context, fork_source } = records;
     db.prepare("UPDATE tasks SET status = 'done', completion_report = ?, tree_context = ? WHERE id = ?").run(
       completion_report,
       tree_context === null ? null : JSON.stringify(tree_context),
@@ -1867,6 +1867,7 @@ export function finishTask(
         kind: "task_completed",
         completion_report,
         tree_context_present: tree_context !== null,
+        ...(fork_source !== undefined && { fork_source }),
       },
       at: now,
     });
@@ -4485,8 +4486,13 @@ function dependsOnBranch(task: { type: Task["type"]; rca: boolean; audit: boolea
  *  review は系譜に透明なので `noReturnAncestor` が当たらず、出口は cancel。登録の床の (c) の項だけを読む: 根の種類の項は受験者の木のように
  *  初めから帰り先の無い系譜で、cancel の項は cascade が倒す。 */
 export function settledNoReturnAncestorOfReview(db: Db, task: Task): NoReturnAncestor | undefined {
-  if (task.type !== "review" || task.parent_id === null || isRca(db, task.id) || auditedPosedEventId(db, task.id) !== undefined) return undefined;
-  return settledNoReturnAncestorOfChild(db, task.parent_id);
+  return branchDependentReview(db, task) ? settledNoReturnAncestorOfChild(db, task.parent_id) : undefined;
+}
+
+/** 宛先がブランチに依存する review(ADR 0301 決定2 の表の1列目)—— 完了時レビュー・統合レビュー・人間が親を名指した review 子で、親の成果を読む。
+ *  RCA と出題の監査は外れ、親の無い review(独立監査・meta-review)は読む成果を持たない。差分を読む review(ADR 0457 決定1)も同じこれ。 */
+export function branchDependentReview(db: Db, task: Task): task is Task & { parent_id: string } {
+  return task.type === "review" && task.parent_id !== null && !isRca(db, task.id) && auditedPosedEventId(db, task.id) === undefined;
 }
 
 /** ADR 0301 決定2・3: 帰り先の無い親の下に、宛先がブランチに依存する task は生えない(扉を問わず)。 */

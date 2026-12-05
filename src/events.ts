@@ -215,7 +215,8 @@ export type EventPayload =
   | { kind: "task_work_started" }
   | { kind: "task_moved"; after: string | null }
   // ADR 0453 決定1: 完了報告は判断ログが直接読み、木の文脈は task を読むときだけ取る。
-  | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean }
+  // fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、task の差分の始点を凍らせる(ADR 0457 決定2)
+  | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean; fork_source?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
@@ -236,7 +237,8 @@ export type EventPayload =
   | { kind: "interview_room_opened"; path: string }
   // ADR 0356 決定1・2: 盤面が worker の形で走る task の pickup ごとに task の checkout を作った —— path はその在り処(番地の鍵は pickup の event id)
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
-  | { kind: "task_checkout_opened"; path: string; completion_gate?: "recorded_tip"; reads?: ReadCheckout[]; real_environment?: ReadCheckout }
+  // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
+  | { kind: "task_checkout_opened"; path: string; completion_gate?: "recorded_tip"; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた —— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }
@@ -875,6 +877,14 @@ export type Judgment =
 /** Interview の監査の判定(ADR 0273 決定3・4): 受理 / 却下と findings。監査の verb・event・root の history が同じこの形を持つ。 */
 /** 読み専用の checkout(ADR 0361 決定1): 読む面接室の名前(root id)と、盤面がその session に作った checkout の在り処。 */
 export type ReadCheckout = { name: string; path: string };
+
+/** task の checkout が持つ差分の始点の ref(ADR 0457 決定3)—— branch の名前空間の外に置き、worker がその上に commit しない。 */
+export const TASK_DIFF_START_REF = "refs/board/diff-start";
+
+/** checkout が差分を読む task(ADR 0457 決定1〜4): `start` は始点の commit。始点が無ければ理由 —— 読む task がブランチを持たない(`no_branch`)、
+ *  fork 元と履歴を共有しない(`no_shared_history`)、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。`repair_tip` は見届けの
+ *  checkout が立つ修理子の tip —— 解放はこれを `task/<review>` へ運ばない。 */
+export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
 
 export interface AuditVerdict {
   verdict: InterviewVerdict;

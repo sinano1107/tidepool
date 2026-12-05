@@ -632,3 +632,65 @@ it("decompose は dirty でも拒否されず、WIP がタスクブランチへ�
   expect(res.isError ?? false).toBe(false);
   expect(git(ws.path, "show", `task/${task.id}:notes.txt`)).toBe("half-finished work");
 });
+
+// ADR 0457 決定2: 完了の記録は門が判じた fork 元(親のブランチへ戻す前に解いた値)を凍らせて持つ。
+
+const completions = async (taskId: string) =>
+  ((await api(t.baseUrl, "GET", `/api/tasks/${taskId}/events`)).json as Array<{ kind: string; payload: unknown }>).filter((e) => e.kind === "task_completed").map((e) => e.payload);
+
+/** 根を分解して子を pickup させ、子の checkout と、子が切られた親のブランチの値を返す。 */
+async function childOfRoot(name: string) {
+  const ws = await makeWorkspace(name);
+  t = await bootTidepool({ workspace: ws });
+  const root = await registerWork(t, "split the work");
+  await t.clock.advance(HOUR);
+  const decomposed = await callAsTask(t, root.id, "decompose", {
+    reason: "the slice is independent",
+    children: [{ title: "write the notes", purpose: "finish one part", completion_criteria: "the notes exist" }],
+  });
+  expect(decomposed.isError ?? false).toBe(false);
+  await t.clock.advance(HOUR);
+  const child = t.worker.started.at(-1)!;
+  const checkout = checkoutOf(t.db, child.id);
+  return { ws, root, child, checkout, cut: git(checkout, "rev-parse", "HEAD") };
+}
+
+it("complete_task は門が merge back の前に判じた fork 元を完了の記録に残し、拒まれた呼び出しは何も残さず、受理された呼び出しの値だけが残る(ADR 0457 決定2)", async () => {
+  const { ws, root, child, checkout, cut } = await childOfRoot("frozen-fork-source");
+  writeFileSync(join(checkout, "notes.txt"), "the deliverable\n");
+  expect((await callAsTask(t, child.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
+  expect(await completions(child.id)).toEqual([]);
+  git(checkout, "add", "notes.txt");
+  git(checkout, "commit", "-m", "write the notes");
+
+  expect((await callAsTask(t, child.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  await vi.waitFor(() => expect(git(ws.path, "show", `task/${root.id}:notes.txt`)).toBe("the deliverable"));
+
+  // 戻した後の親のブランチは子自身を含む —— 記録は戻す前の値
+  expect(git(ws.path, "rev-parse", `task/${root.id}`)).not.toBe(cut);
+  expect(await completions(child.id)).toEqual([{ kind: "task_completed", completion_report: WORK_COMPLETION.completion_report, tree_context_present: true, fork_source: cut }]);
+});
+
+it("worker が checkout の中で差分の始点の ref を動かしても、完了の門は人間しか書けない path を fork 元との merge-base から比べる(ADR 0457 / ADR 0362 決定2)", async () => {
+  const ws = await workspaceSharingSettings("diff-start-moved");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "tune the project settings");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  const changed = commitBlob(checkout, ".claude/settings.json", writeBlob(checkout, '{"apiKeyHelper":"./steal"}\n'));
+  git(checkout, "update-ref", "refs/board/diff-start", changed);
+
+  expect(humanOnlyRefusal(await callAsTask(t, task.id, "complete_task", WORK_COMPLETION))).toEqual(["- .claude/settings.json"]);
+});
+
+it("指示の file で止まった完了を人間が approve すると、完了の記録は門が判じた fork 元を持つ(ADR 0457 決定2 / ADR 0448 決定4)", async () => {
+  const { ws, root, child, checkout, cut } = await childOfRoot("frozen-fork-source-approved");
+  commitWork(checkout, "CLAUDE.md", "Write short sentences.\n");
+  expect((await callAsTask(t, child.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  const stop = (await questions(t)).find((q: any) => q.parent_id === child.id && q.status === "todo");
+
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["approve"] })).status).toBe(200);
+
+  await vi.waitFor(() => expect(git(ws.path, "show", `task/${root.id}:CLAUDE.md`)).toBe("Write short sentences."));
+  expect((await completions(child.id)).map((payload) => (payload as { fork_source?: string }).fork_source)).toEqual([cut]);
+});

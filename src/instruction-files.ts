@@ -145,7 +145,7 @@ export const INSTRUCTION_STOP_POLICY: Readonly<
 
 /** 承認 question が立てた止まり(ADR 0448 決定4)。①は完了の門で、②③④も同じ種類と記録を使う。`base` は木が分かれた時点(①は fork 元と tip の、
  *  ②③は保護ブランチと tip の merge-base)、`entries` は信頼できない版とその書き手の commit、`moves` は中身が同じで path だけ
- *  変わったもの。`completion_records` は①で worker が出した記録 —— approve と revert and continue がこのまま書く(ADR 0453 決定4)。 */
+ *  変わったもの。`completion_records` は①で worker が出した記録と門が判じた fork 元(ADR 0457 決定2)—— approve と revert and continue がこのまま書く(ADR 0453 決定4)。 */
 export interface InstructionStop {
   raised_at: InstructionStopSite;
   task_id: string;

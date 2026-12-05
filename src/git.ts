@@ -461,7 +461,7 @@ export function diffTreeEntries(repo: string, from: string, to: string, { mergeB
 
 /** ADR 0365 決定2: base から gitlink を足した・進めた path —— 参照先は別 repo の commit で、記録は持てない。diff-tree は変わった entry
  *  しか出さないので、行き先が gitlink の行がちょうど「足す」と「進める」。消す・blob や tree に置き換える行は行き先が gitlink でない。 */
-export function gitlinkChanges(delta: TreeDeltaEntry[]): string[] {
+export function gitlinkChanges(delta: readonly TreeDeltaEntry[]): string[] {
   return delta.filter(({ dstMode }) => dstMode === GITLINK_MODE).map(({ path }) => path);
 }
 

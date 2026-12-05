@@ -27,6 +27,8 @@ export interface CompletionInput {
 export interface CompletionRecords {
   completion_report: string | null;
   tree_context: TreeContextField[] | null;
+  /** work の完了の門が判じた fork 元(ADR 0457 決定2)—— worker が書く欄ではない。 */
+  fork_source?: string;
 }
 
 export function completionReportRecords(report: string | undefined): CompletionRecords {

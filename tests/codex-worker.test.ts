@@ -10,7 +10,7 @@ import { boardDoctrine, fenced } from "../src/board-prose.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
-import { appendEvent, type EventPayload, listEvents, listEventsOfKinds } from "../src/events.js";
+import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type TaskDiffRecord } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
@@ -513,6 +513,7 @@ async function fixture(
     board,
     exitBoard,
     taskCheckout,
+    taskDiff,
     repo,
     githubIdentity,
   }: {
@@ -522,6 +523,8 @@ async function fixture(
     repo?: string;
     /** 名前の場所と別の task の checkout。無ければ task の checkout は名前の場所に重なる。 */
     taskCheckout?: string;
+    /** `taskCheckout` を開いた event が記録する、差分を読む task(ADR 0457 決定3)。 */
+    taskDiff?: TaskDiffRecord;
     /** 盤面の本物の一撃をそのまま繋ぐ(spawn_failed の書き込みを一撃に渡す形)。無ければ `onSpawnFailed` は書き込みの後に呼ぶ観測。 */
     board?: CodexWorkerOptions["onSpawnFailed"];
     /** 本物の watchdog の exit の一撃をそのまま繋ぐ(束の書く step は watchdog が撃つ)。無ければ `onWorkerExited` は step を撃ってから呼ぶ観測。 */
@@ -604,7 +607,9 @@ You are the Codex worker.`,
   // scheduler が pickup の瞬間に選ぶ実行設定(除外なし)を渡す
   const agent = loadRegistry(registry, "purely-local").agents["codex-agent"]!;
   const start = (value: Task, query?: InjectionQuery) => {
-    if (taskCheckout) appendEvent(db, { taskId: value.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: taskCheckout }, at: new Date(0) });
+    if (taskCheckout) {
+      appendEvent(db, { taskId: value.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: taskCheckout, ...(taskDiff && { task_diff: taskDiff }) }, at: new Date(0) });
+    }
     else recordCheckoutAtWorkspace(db, value, { dir: registry, mode: "purely-local" }, "work", tmpdir());
     const started = worker.start(value, sessionId(db, value.id), executionSettingsFor(db, agent, value)[0]!, query);
     return started?.then(() => {
@@ -620,6 +625,15 @@ You are the Codex worker.`,
 }
 
 describe("CodexWorker (ADR 0098)", () => {
+  it("task の checkout が差分を読む task を持てば、Codex の spawn の文面に差分の始点の1文が載る(ADR 0457 決定4)", async () => {
+    const taskDiff = { task: "t-read", start: "s" };
+    const f = await fixture(undefined, undefined, undefined, undefined, { taskCheckout: await taskCheckoutWithSkill(), taskDiff });
+
+    await f.start(task(f.db));
+
+    expect(boardText(f.process.calls[0]!.args)).toContain("\n\nIn your checkout, the changes of task t-read run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them.");
+  });
+
   it("Codex は root の AGENTS.override.md があれば AGENTS.md に優先する(#4058)", async () => {
     const f = await fixture();
     await writeFile(join(f.workspace, "AGENTS.md"), "Public instructions.\n");
