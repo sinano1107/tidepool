@@ -418,6 +418,31 @@ function QueueScreen({ data, paused, onTogglePause, spendDown, onSpendDown, onFr
 }
 
 // webui/triage-screen.tsx
+function TpOptionDescription({ text }) {
+  if (!text) return null;
+  return /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, text);
+}
+function optionButtonStyle(picked, locked, off) {
+  return {
+    display: "flex",
+    alignItems: "center",
+    gap: 8,
+    textAlign: "left",
+    fontFamily: "var(--font-ui)",
+    fontSize: "var(--text-sm)",
+    fontWeight: picked ? 600 : 400,
+    color: picked ? "#fff" : "var(--text-body)",
+    background: picked ? "var(--tide-4)" : "var(--surface-recessed)",
+    border: "none",
+    boxShadow: picked ? "var(--shadow-primary)" : "none",
+    borderRadius: "var(--radius-full)",
+    padding: "11px 18px",
+    minHeight: 44,
+    cursor: locked || off ? "default" : "pointer",
+    opacity: locked && !picked || off ? 0.45 : 1,
+    transition: "background var(--duration-quick) var(--ease-tidal)"
+  };
+}
 function TpDiscards({ discards }) {
   if (discards.length === 0) return null;
   return /* @__PURE__ */ React.createElement("div", { "data-testid": "discards", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", padding: "0 4px" } }, "discards the done work of:", /* @__PURE__ */ React.createElement("ul", { style: { margin: "2px 0 0", paddingLeft: 18 } }, discards.map((d) => /* @__PURE__ */ React.createElement("li", { key: d.id }, /* @__PURE__ */ React.createElement("a", { href: `/api/tasks/${d.id}`, target: "_blank", rel: "noreferrer", style: { color: "var(--tide-4)" } }, d.title)))));
@@ -430,41 +455,26 @@ function TpSegmentGauge({ total, filled }) {
   return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 5 } }, Array.from({ length: total }).map((_, i) => /* @__PURE__ */ React.createElement("div", { key: i, style: { flex: 1, height: 6, borderRadius: 999, background: i < filled ? "var(--tide-4)" : "var(--tide-2)", transition: "background var(--duration-calm) var(--ease-tidal)" } })));
 }
 function TpQuestionItemPicker({ item, value, locked, freeText, onChange, translated, disabled = [] }) {
-  const { Input, Button } = window.TidepoolDesignSystem_8a0ead;
+  const { Input, Button, Select } = window.TidepoolDesignSystem_8a0ead;
+  const [recipientName, setRecipientName] = React.useState(item.recipient?.candidates[0] ?? "");
   const [override, setOverride] = React.useState(false);
   const [overrideText, setOverrideText] = React.useState("");
   const [answerText, setAnswerText] = React.useState("");
-  return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-md)", fontWeight: "var(--weight-semibold)", color: "var(--text-heading)", marginBottom: item.detail ? 3 : 8, whiteSpace: "pre-wrap" } }, item.title), translated && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)", marginBottom: item.detail ? 3 : 8, whiteSpace: "pre-wrap" } }, translated.title), item.detail && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 8, whiteSpace: "pre-wrap" } }, item.detail), translated && item.detail && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--tide-5)", marginBottom: 8, whiteSpace: "pre-wrap" } }, translated.detail), item.movedNote && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--sun-4)", marginBottom: 8, whiteSpace: "pre-wrap" } }, item.movedNote), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, item.options.map((o) => {
+  return /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-md)", fontWeight: "var(--weight-semibold)", color: "var(--text-heading)", marginBottom: item.detail ? 3 : 8, whiteSpace: "pre-wrap" } }, item.title), translated && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)", marginBottom: item.detail ? 3 : 8, whiteSpace: "pre-wrap" } }, translated.title), item.detail && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", marginBottom: 8, whiteSpace: "pre-wrap" } }, item.detail), translated && item.detail && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--tide-5)", marginBottom: 8, whiteSpace: "pre-wrap" } }, translated.detail), item.movedNote && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--sun-4)", marginBottom: 8, whiteSpace: "pre-wrap" } }, item.movedNote), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, item.recipient && !locked && recipientName && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(
+    Select,
+    {
+      label: "Assignee",
+      options: item.recipient.candidates,
+      value: recipientName,
+      onChange: (e) => {
+        if (value === recipientName) onChange(e.target.value);
+        setRecipientName(e.target.value);
+      }
+    }
+  ), /* @__PURE__ */ React.createElement("button", { onClick: () => onChange(value === recipientName ? null : recipientName), style: optionButtonStyle(value === recipientName, false, false) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, "register with ", recipientName)), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: item.recipient.description })), item.options.map((o) => {
     const picked = value === o.label;
     const off = disabled.includes(o.label);
-    return /* @__PURE__ */ React.createElement(React.Fragment, { key: o.label }, /* @__PURE__ */ React.createElement(
-      "button",
-      {
-        disabled: off,
-        onClick: () => !locked && onChange(picked ? null : o.label),
-        style: {
-          display: "flex",
-          alignItems: "center",
-          gap: 8,
-          textAlign: "left",
-          fontFamily: "var(--font-ui)",
-          fontSize: "var(--text-sm)",
-          fontWeight: picked ? 600 : 400,
-          color: picked ? "#fff" : "var(--text-body)",
-          background: picked ? "var(--tide-4)" : "var(--surface-recessed)",
-          border: "none",
-          boxShadow: picked ? "var(--shadow-primary)" : "none",
-          borderRadius: "var(--radius-full)",
-          padding: "11px 18px",
-          minHeight: 44,
-          cursor: locked || off ? "default" : "pointer",
-          opacity: locked && !picked || off ? 0.45 : 1,
-          transition: "background var(--duration-quick) var(--ease-tidal)"
-        }
-      },
-      /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, o.label),
-      o.recommended && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: picked ? "var(--tide-2)" : "var(--tide-4)" } }, "recommended")
-    ), o.discards && /* @__PURE__ */ React.createElement(TpDiscards, { discards: o.discards }));
+    return /* @__PURE__ */ React.createElement(React.Fragment, { key: o.label }, /* @__PURE__ */ React.createElement("button", { disabled: off, onClick: () => !locked && onChange(picked ? null : o.label), style: optionButtonStyle(picked, locked, off) }, /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }, o.label), o.recommended && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: picked ? "var(--tide-2)" : "var(--tide-4)" } }, "recommended")), /* @__PURE__ */ React.createElement(TpOptionDescription, { text: o.description }), o.discards && /* @__PURE__ */ React.createElement(TpDiscards, { discards: o.discards }));
   }), locked && value && !item.options.some((o) => o.label === value) && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "#fff", background: "var(--tide-4)", borderRadius: "var(--radius-full)", padding: "11px 18px", boxShadow: "var(--shadow-primary)" } }, value), locked || !freeText ? null : item.options.length === 0 ? /* @__PURE__ */ React.createElement(
     Input,
     {
@@ -4384,9 +4394,11 @@ ${q.room_rca_choice.description}` : q.purpose,
       ...movedNote && { movedNote },
       // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)
       options: [
-        ...item.options.map((o) => ({ label: o, recommended: o === item.recommendation, ...o === q.question_cancel_option && { discards: q.discards ?? [] } })),
+        ...item.options.map((o) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...o === q.question_cancel_option && { discards: q.discards ?? [] } })),
         ...i === 0 && q.room_rca_choice ? [{ label: q.room_rca_choice.option, recommended: false, discards: q.room_rca_choice.discards }] : []
-      ]
+      ],
+      // 宛先の question のセレクトボックス(ADR 0459 決定5)—— 候補は盤面が表示の時点の registry から読む
+      ...i === 0 && q.recipient && { recipient: q.recipient }
     })),
     // 承認 question(決裁権外の子の登録)と、approve で親の risk が上がるかは
     // 盤面の `approval` 注釈が答える(issue #757)— ここは描画の形に写すだけ

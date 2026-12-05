@@ -233,6 +233,12 @@ export interface RoomRcaChoice {
   discards: Discard[];
 }
 
+/** 宛先の question の注釈(ADR 0459 決定5・8, src/tasks.ts の recipientAnnotation): 表示の時点の候補(既定 agent が先頭で初期値)とセレクトボックスの説明。 */
+interface RecipientAnnotation {
+  candidates: string[];
+  description: string;
+}
+
 /** memory の提案 question の移動の注釈(ADR 0162 決定6, src/memory.ts の movedPins)。移された pin ごとに旧 id と `path_moved` の
  *  鎖の末尾の id・path・scope。question 行にだけ載り、移された pin が無ければ空。 */
 interface MovedPin {
@@ -267,6 +273,9 @@ export interface WireContract {
       /** question 行だけ: failure / premise-breach question の cancel option が捨てる done の work(ADR 0271 決定4)。それ以外は空。 */
       discards?: Discard[];
       room_rca_choice?: RoomRcaChoice | null;
+      /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 選択肢 → 答えると何が起き、次に誰が動くか。 */
+      option_descriptions?: Record<string, string>;
+      recipient?: RecipientAnnotation | null;
       /** 親が受験者の question: 答えとコメントはこの対象にだけ届く(ADR 0456 決定2)。 */
       only_this_target?: boolean;
       /** 親が受験者で cancel option を持つ question: 他の対象が残らなければ Interview も終わる(ADR 0456 決定2)。 */
@@ -295,6 +304,8 @@ export interface WireContract {
     /** question 行は cancel option の、それ以外はその task の直接 cancel の、捨てられる done の work(ADR 0271 決定4)。 */
     discards: Discard[];
     room_rca_choice?: RoomRcaChoice | null;
+    option_descriptions?: Record<string, string>;
+    recipient?: RecipientAnnotation | null;
     only_this_target?: boolean;
     cancel_may_end_interview?: boolean;
     /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が必須の記録と

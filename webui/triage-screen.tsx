@@ -12,8 +12,31 @@ interface TpQuestionItem {
   detail?: string | null;
   /** memory の提案 question で移された pin の今の置き場(ADR 0162 決定6)—— detail の下に出す。 */
   movedNote?: string;
-  /** `discards`: cancel option の脇に出す、捨てられる done の work(ADR 0271 決定4)。 */
-  options: { label: string; recommended: boolean; discards?: TpDiscard[] }[];
+  /** `discards`: cancel option の脇に出す、捨てられる done の work(ADR 0271 決定4)。`description`: 盤面の `option_descriptions`(ADR 0459 決定8)。 */
+  options: { label: string; recommended: boolean; discards?: TpDiscard[]; description?: string }[];
+  /** 宛先の question の候補と説明 —— 盤面の `recipient` 注釈(ADR 0459 決定5)。 */
+  recipient?: { candidates: string[]; description: string };
+}
+
+// 選択肢の下の1行の説明(ADR 0459 決定8): 答えると何が起き、次に誰が動くか
+function TpOptionDescription({ text }: { text?: string }) {
+  if (!text) return null;
+  return <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', padding: '0 4px' }}>{text}</div>;
+}
+
+function optionButtonStyle(picked: boolean, locked: boolean, off: boolean): React.CSSProperties {
+  return {
+    display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left',
+    fontFamily: 'var(--font-ui)', fontSize: 'var(--text-sm)', fontWeight: picked ? 600 : 400,
+    color: picked ? '#fff' : 'var(--text-body)',
+    background: picked ? 'var(--tide-4)' : 'var(--surface-recessed)',
+    border: 'none',
+    boxShadow: picked ? 'var(--shadow-primary)' : 'none',
+    borderRadius: 'var(--radius-full)', padding: '11px 18px', minHeight: 44,
+    cursor: locked || off ? 'default' : 'pointer',
+    opacity: (locked && !picked) || off ? 0.45 : 1,
+    transition: 'background var(--duration-quick) var(--ease-tidal)',
+  };
 }
 /** cancel で成果が捨てられる done の work(盤面の `discards`、ADR 0271 決定4)。 */
 type TpDiscard = { id: string; title: string };
@@ -150,7 +173,9 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
   onChange: (value: string | null) => void;
   translated?: { title: string; detail?: string } | null;
 }) {
-  const { Input, Button } = window.TidepoolDesignSystem_8a0ead;
+  const { Input, Button, Select } = window.TidepoolDesignSystem_8a0ead;
+  // 宛先の question のセレクトボックスは盤面が先頭に置いた既定 agent から始まる(ADR 0459 決定5)
+  const [recipientName, setRecipientName] = React.useState(item.recipient?.candidates[0] ?? '');
   const [override, setOverride] = React.useState(false);
   const [overrideText, setOverrideText] = React.useState('');
   const [answerText, setAnswerText] = React.useState('');
@@ -162,27 +187,26 @@ function TpQuestionItemPicker({ item, value, locked, freeText, onChange, transla
       {translated && item.detail && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--tide-5)', marginBottom: 8, whiteSpace: 'pre-wrap' }}>{translated.detail}</div>}
       {item.movedNote && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--sun-4)', marginBottom: 8, whiteSpace: 'pre-wrap' }}>{item.movedNote}</div>}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        {item.recipient && !locked && recipientName && (
+          <>
+            <Select label="Assignee" options={item.recipient.candidates} value={recipientName}
+              onChange={(e) => { if (value === recipientName) onChange(e.target.value); setRecipientName(e.target.value); }} />
+            <button onClick={() => onChange(value === recipientName ? null : recipientName)} style={optionButtonStyle(value === recipientName, false, false)}>
+              <span style={{ flex: 1 }}>register with {recipientName}</span>
+            </button>
+            <TpOptionDescription text={item.recipient.description} />
+          </>
+        )}
         {item.options.map((o) => {
           const picked = value === o.label;
           const off = disabled.includes(o.label);
           return (
             <React.Fragment key={o.label}>
-            <button disabled={off} onClick={() => !locked && onChange(picked ? null : o.label)}
-              style={{
-                display: 'flex', alignItems: 'center', gap: 8, textAlign: 'left',
-                fontFamily: 'var(--font-ui)', fontSize: 'var(--text-sm)', fontWeight: picked ? 600 : 400,
-                color: picked ? '#fff' : 'var(--text-body)',
-                background: picked ? 'var(--tide-4)' : 'var(--surface-recessed)',
-                border: 'none',
-                boxShadow: picked ? 'var(--shadow-primary)' : 'none',
-                borderRadius: 'var(--radius-full)', padding: '11px 18px', minHeight: 44,
-                cursor: locked || off ? 'default' : 'pointer',
-                opacity: (locked && !picked) || off ? 0.45 : 1,
-                transition: 'background var(--duration-quick) var(--ease-tidal)',
-              }}>
+            <button disabled={off} onClick={() => !locked && onChange(picked ? null : o.label)} style={optionButtonStyle(picked, locked, off)}>
               <span style={{ flex: 1 }}>{o.label}</span>
               {o.recommended && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: picked ? 'var(--tide-2)' : 'var(--tide-4)' }}>recommended</span>}
             </button>
+            <TpOptionDescription text={o.description} />
             {o.discards && <TpDiscards discards={o.discards} />}
             </React.Fragment>
           );

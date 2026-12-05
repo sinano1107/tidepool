@@ -192,9 +192,9 @@ export function answerQuestionViaWebui(
   question: Task,
   answers: string[],
   now: Date,
-  { comment, amendment, runnable }: { comment?: string; amendment?: Parameters<typeof answerQuestion>[6]; runnable?: Parameters<typeof answerQuestion>[8] } = {},
+  { comment, amendment, runnable, assigneeDeps }: { comment?: string; amendment?: Parameters<typeof answerQuestion>[6]; runnable?: Parameters<typeof answerQuestion>[8]; assigneeDeps?: Parameters<typeof answerQuestion>[9] } = {},
 ): Task {
-  return answerQuestion(db, question, answers, now, undefined, comment, amendment, "webui", runnable);
+  return answerQuestion(db, question, answers, now, undefined, comment, amendment, "webui", runnable, assigneeDeps);
 }
 
 /** worker として分解する。保護 workspace は無い。worker は走っている task だけを分解するので(ADR 0459 決定3)、一度も走っていない

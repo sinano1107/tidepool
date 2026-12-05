@@ -417,7 +417,7 @@ export type PromptPart =
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | { part: "injected_skill"; text: string; workspace: string; name: string; path: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "instruction_rework" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -468,6 +468,7 @@ export function boardProse(input: {
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs)}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
+    ["declined_children", declinedChildrenSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
@@ -528,9 +529,21 @@ function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEven
 /** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その答えが起こす session —— 答えの後の最初の spawn —— に注入する(history
  *  から引かせない)。spawn の前に答えが重なれば(③の rework の後に親の②の rework)、どれも古い順に。 */
 function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number): string {
+  return eventsSincePreviousSpawn(db, taskId, spawnedEventId).flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
+}
+
+/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後の最初の spawn に事実だけを伝える。 */
+function declinedChildrenSection(db: Db, taskId: string, spawnedEventId: number): string {
+  return eventsSincePreviousSpawn(db, taskId, spawnedEventId)
+    .flatMap((e) => (e.payload.kind === "child_registration_declined" ? [`\n\nA human declined to register the child ${JSON.stringify(e.payload.title)} (question ${e.payload.question_id}).`] : []))
+    .join("");
+}
+
+/** この spawn と1つ前の spawn の間の event(古い順)。 */
+function eventsSincePreviousSpawn(db: Db, taskId: string, spawnedEventId: number) {
   const events = listEvents(db, taskId);
   const previousSpawn = events.filter((e) => e.kind === "worker_spawned" && e.id < spawnedEventId).at(-1)?.id ?? 0;
-  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" && e.id > previousSpawn && e.id < spawnedEventId ? [`\n\n${e.payload.text}`] : [])).join("");
+  return events.filter((e) => e.id > previousSpawn && e.id < spawnedEventId);
 }
 
 /** user turn に残るのは、その task に固有の指示だけ(ADR 0124 決定1)。両 Harness が同じ文で組む —— 記録した prompt の

@@ -1613,6 +1613,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
           agentAdmin,
           resolveAuthority,
           agentRegistered,
+          resolvesToBuiltIn,
           defaultAgentName,
           auditorName,
           interviewerName,
@@ -2293,12 +2294,14 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   // ADR 0092 決定4: question 行は「一般 question」と「着地 question」に分かれて出る。
   // 着地 question は `landing` を持ち、その `blocked_by` が回答可否そのもの — 判定は
   // ここ(盤面)で行い、WebUI は描画だけを担う。
+  // 宛先の question の候補は読むたびに registry から(ADR 0459 決定5)
+  const recipientRegistry = () => ({ candidates: registryCandidates?.(), defaultAgentName });
   router.get("/tasks", async (_req, res) => {
     const board = await presentLive(listBoard(db, defaultAgentName, auditorName, interviewerName));
     sendJson(
       res,
       board.map((task) =>
-        task.type === "question" ? { ...task, ...questionAnnotations(db, task) } : { ...task, landing_state: landingState(db, task) },
+        task.type === "question" ? { ...task, ...questionAnnotations(db, task, recipientRegistry()) } : { ...task, landing_state: landingState(db, task) },
       ) satisfies WireContract["GET /api/tasks"],
     );
   });
@@ -2360,7 +2363,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       // ADR 0384 決定3: 分解元の側から、ここから別の workspace に置いた根を辿る(根の側は origin_task_id)
       placed_roots: placedRoots(db, task.id),
       ...(task.type === "question"
-        ? questionAnnotations(db, task)
+        ? questionAnnotations(db, task, recipientRegistry())
         : { landing_state: landingState(db, task), discards: directCancelDiscards(db, task, blockingRoot) }),
       // ADR 0413 決定3: 塞ぐ根の理由は、保存された status が todo の task に返す(キューは todo / skipped と見える行に当てる)。キューに載らない
       // 人間担当の task は走らせる側が盤面でないので返さない(`listQueue` と同じ線)。question には述語が当たらない

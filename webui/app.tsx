@@ -230,7 +230,7 @@ function liveTitle(t: Pick<import('../src/wire-contract').QueueTask, 'title' | '
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
-  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview'>>,
+  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient'>>,
   icons: AppIcons,
 ): TpQuestion {
   // who issued the question — the board itself (issue #261) or an agent
@@ -262,9 +262,11 @@ function toQuestionCardShape(
       title: item.title, detail: item.detail, ...(movedNote && { movedNote }),
       // cancel option の脇に、捨てられる done の work(ADR 0271 決定4)
       options: [
-        ...item.options.map((o: string) => ({ label: o, recommended: o === item.recommendation, ...(o === q.question_cancel_option && { discards: q.discards ?? [] }) })),
+        ...item.options.map((o: string) => ({ label: o, recommended: o === item.recommendation, description: q.option_descriptions?.[o], ...(o === q.question_cancel_option && { discards: q.discards ?? [] }) })),
         ...(i === 0 && q.room_rca_choice ? [{ label: q.room_rca_choice.option, recommended: false, discards: q.room_rca_choice.discards }] : []),
       ],
+      // 宛先の question のセレクトボックス(ADR 0459 決定5)—— 候補は盤面が表示の時点の registry から読む
+      ...(i === 0 && q.recipient && { recipient: q.recipient }),
     })),
     // 承認 question(決裁権外の子の登録)と、approve で親の risk が上がるかは
     // 盤面の `approval` 注釈が答える(issue #757)— ここは描画の形に写すだけ

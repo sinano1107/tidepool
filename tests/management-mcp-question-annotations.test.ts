@@ -30,7 +30,7 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text", "only_this_target", "cancel_may_end_interview"] as const;
+const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text", "only_this_target", "cancel_may_end_interview", "option_descriptions", "recipient"] as const;
 
 /** 同じ task を HTTP の一覧・単体ビューと管理MCP の list_board・get_task から読む。
  *  MCP の読取は DB を変えない — 共有 connection を read-only にしてから読む。 */
@@ -173,6 +173,42 @@ it("受験者の failure question は list_board と get_task で HTTP と同じ
 
   expectSameAnnotations(read);
   expect(read.mcpRow).toMatchObject({ only_this_target: true, cancel_may_end_interview: true });
+});
+
+// ADR 0459 決定5・8 / #4300: 候補と説明の値は domain 層(recipient-question.test.ts)が言う —— ここは4つの読みに載ることと、answer_question の写像だけ
+it("宛先の question は list_board と get_task で HTTP と同じ候補と選択肢の説明を持ち、管理MCP の answer_question は今の候補と「登録しない」を受け、候補の外を tool error で拒む", async () => {
+  // 既定 agent(deckhand)が registry から消えている —— 分解の子に写す担い手が門を通らない
+  t = await bootTidepool({
+    agentRegistered: (name) => name === "navigator",
+    registryCandidates: { assignees: ["navigator", "human"], builtIns: [], workspaces: [], icons: {} },
+  });
+  const parent = await registerWork(t, "parent");
+  await t.clock.advance(HOUR);
+  const worker = await mcpClient(t.mcpBaseUrl, parent.id);
+  await worker.callTool({
+    name: "decompose",
+    arguments: { reason: "split", children: ["one", "two"].map((title) => ({ title, purpose: "p", completion_criteria: "c" })) },
+  });
+  await worker.close();
+  const [first, second] = listChildren(t.db, parent.id);
+
+  const read = await readFourWays(t, first!.id);
+  expectSameAnnotations(read);
+  expect(read.mcpRow.recipient.candidates).toEqual(["navigator", "human"]);
+  expect(Object.keys(read.mcpRow.option_descriptions)).toEqual(["Don't register this child"]);
+
+  t.db.pragma("query_only = OFF");
+  const admin = await managementMcpClient(t.baseUrl);
+  const answer = (task_id: string, name: string): Promise<any> => admin.callTool({ name: "answer_question", arguments: { task_id, answers: [name] } });
+  try {
+    expect((await answer(first!.id, "ghost")).isError).toBe(true);
+    expect((await answer(first!.id, "navigator")).isError ?? false).toBe(false);
+    expect((await answer(second!.id, "Don't register this child")).isError ?? false).toBe(false);
+  } finally {
+    await admin.close();
+  }
+  const board = (await api(t.baseUrl, "GET", "/api/tasks")).json as any[];
+  expect(board.filter((x) => x.parent_id === parent.id && x.type === "work").map(({ title, assignee }) => [title, assignee])).toEqual([["one", "navigator"]]);
 });
 
 it("question でないタスクは list_board にも get_task にも8つの注釈のキーを持たない", async () => {

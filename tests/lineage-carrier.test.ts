@@ -3,6 +3,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { decomposeThroughHumanDoor, registerThroughHumanDoor } from "../src/human-verbs.js";
+import { questionKindOf } from "../src/question-kind.js";
 import { REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import {
   assigneeNeedsApproval,
@@ -151,16 +152,25 @@ it("人間の扉(分解・issue の子の登録)は、写した名前が assigne
   expect(listChildren(db, work.id)).toEqual([]);
 });
 
-it("agent の分解は、写した名前が assignee の門を通らなければ question も既定への落下もせずに拒む(ADR 0459 決定5 —— #4300 が宛先の question に置き換える)", () => {
+it("agent の分解は、写した名前が assignee の門を通らなければ子を登録せず、写せなかった名前と門の文言を理由に持つ宛先の question を立てる —— 名指した兄弟はそのまま登録される(ADR 0459 決定5、#4300 が #4299 の拒否を置き換えた)", () => {
   const { db, seed } = board();
   const work = seed({ type: "work", title: "implement" });
   markPickedUp(db, work.id, NOW, "kani");
 
-  expect(() => decomposeTask(db, work, { reason: "split", children: [SLICE] }, "kani", NOW, undefined, undefined, "worker", {
+  const children = decomposeTask(db, work, { reason: "split", children: [SLICE, { title: "named", ...CONTENT, assignee: "deckhand" }] }, "kani", NOW, undefined, undefined, "worker", {
     agentRegistered: () => true,
     resolvesToBuiltIn: (name) => name === "kani",
-  })).toThrow(/copied from the lineage.*kani.*built-in agent/);
-  expect(listChildren(db, work.id)).toEqual([]);
+  });
+
+  expect(children.map(({ title, assignee }) => [title, assignee])).toEqual([["named", "deckhand"]]);
+  const question = listChildren(db, work.id).find((child) => child.type === "question")!;
+  expect(questionKindOf(question)).toEqual({
+    kind: "recipient",
+    pending_child: expect.objectContaining({ title: "slice" }),
+    reason: { name: "kani", message: expect.stringMatching(/built-in agent/) },
+  });
+  expect(question.question_pending_child).not.toHaveProperty("assignee");
+  expect(question.purpose).toMatch(/kani.*built-in agent/);
 });
 
 it("写した human で review の欄が効かなくなる拒否は、human を系譜から写したことと祖先を言い、agent を名指せと言う(分解・issue の子)", () => {
