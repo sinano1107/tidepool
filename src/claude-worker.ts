@@ -1986,6 +1986,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
         doctrine: boardDoctrine({ delegate: "the Agent tool", workflow: true }, verbs),
         verbs,
+        githubVerbs: github.verbs,
         allowedDomains: workspace.allowed_domains,
         memory,
         material,

@@ -92,6 +92,7 @@ async function repairProse(profile: AuthorityProfile, type: "memory_repair" | "r
     profile,
     doctrine: boardDoctrine(CLAUDE, verbs),
     verbs,
+    githubVerbs: [],
     allowedDomains: undefined,
     memory: NO_MEMORY,
     material: null,
@@ -189,6 +190,7 @@ function recordedSpawn(
     profile: registry.authority[definition.authority] ?? REVIEWER_AUTHORITY_PROFILE,
     doctrine: boardDoctrine(CLAUDE, verbs),
     verbs,
+    githubVerbs: [],
     allowedDomains: undefined,
     memory: NO_MEMORY,
     material: null,
@@ -227,6 +229,7 @@ function reviewInput(db: Db, { registryDir, recordDir }: BoardDirs, task: Task, 
     profile: REVIEWER_AUTHORITY_PROFILE,
     doctrine: boardDoctrine(CLAUDE, verbs),
     verbs,
+    githubVerbs: [],
     allowedDomains: undefined,
     memory: NO_MEMORY,
     material: null,
@@ -243,6 +246,22 @@ it("expands skill references in the agent definition only and records missing ch
 
   expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and tdd", missing_skill_references: ["tdd"] });
   expect(parts.find(({ part }) => part === "doctrine")?.text).toContain(reference);
+});
+
+const GH_UNAUTHENTICATED = "The `gh` CLI has no GitHub authentication in this environment.";
+const GH_THROUGH_VERBS = `${GH_UNAUTHENTICATED} Reach GitHub through the \`gh_*\` tools.`;
+
+it("規則の節は gh CLI が認証を持たないと言い、GitHub の verb が面に出る session にだけ gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00Z");
+  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at));
+  const protocol = (githubVerbs: Parameters<typeof boardProse>[0]["githubVerbs"]) => boardProse({ ...input, githubVerbs }).find(({ part }) => part === "protocol")!.text;
+
+  expect(protocol(["gh_issue_view"])).toContain(GH_THROUGH_VERBS);
+  const hidden = protocol([]);
+  expect(hidden).toContain(GH_UNAUTHENTICATED);
+  expect(hidden).not.toContain("gh_*");
 });
 
 it.each(["claude-code", "codex"] as const)("%s: 停止のself RCAは記録の定義・Authority・Rosterをstop id付きで読む(ADR 0326)", async (harness) => {
@@ -765,6 +784,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
     profile: { name: "standard", guidance: "Prefer reversible actions.", assignable_to: ["*"], outward_ceiling: "read" },
     doctrine: "## Board doctrine\n\nStay on the board.",
     verbs,
+    githubVerbs: [],
     allowedDomains: undefined,
     memory: { section: "## Memory\n\nThe tide is high." },
     material: { section: "## Routing meta-review material\n\nThree routes." },
