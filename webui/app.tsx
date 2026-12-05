@@ -289,9 +289,10 @@ function toQuestionCardShape(
     freeText: q.free_text ?? true,
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
     ...((q.question_quarantine_kind === 'tableRow' || q.question_quarantine_kind === 'tableRowEffort') && { opensSettings: true }),
+    // 宛先の question は承認を畳む(ADR 0459 決定5)—— 承認の印は付けず、名前での登録が親の risk を上げることだけを注記する
     ...(q.approval && {
-      kind: 'approval',
-      ...(q.approval.raises_parent_risk && { note: `approving raises ${q.parent_id} risk (upward propagation)` }),
+      ...(!q.recipient && { kind: 'approval' as const }),
+      ...(q.approval.raises_parent_risk && { note: `${q.recipient ? 'registering it' : 'approving'} raises ${q.parent_id} risk (upward propagation)` }),
     }),
   };
 }

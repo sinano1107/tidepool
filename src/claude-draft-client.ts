@@ -9,7 +9,7 @@ import { boardDefaultTier } from "./execution-setting.js";
 import type { DeliveredIssue } from "./issue-trust.js";
 import type { RegistryCandidates } from "./registry.js";
 import { boardCallRow } from "./throttle.js";
-import { whyAssigneeCannotTake } from "./webui-rules.js";
+import { assigneesThatCanTake } from "./webui-rules.js";
 
 // mirrors TaskDraft (src/draft.ts): the model's response is untrusted input,
 // so every field is validated before it's allowed to reach the API layer
@@ -100,7 +100,7 @@ function buildPrompt(
     "(strings), risk_flag, review_flag (booleans).";
   const candidateGuidance = candidates
     ? // 下書きは work のフォームを埋める(ADR 0235 決定2)
-      `Known assignees: ${candidates.assignees.filter((name) => !whyAssigneeCannotTake(name, "work", candidates.builtIns.includes(name))).join(", ")}. ` +
+      `Known assignees: ${assigneesThatCanTake(candidates, "work").join(", ")}. ` +
       (childContext ? "" : `Known workspaces: ${candidates.workspaces.join(", ")}. `) +
       `When suggesting ${named.join("/")}, only propose names from these lists.`
     : "";

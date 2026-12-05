@@ -37,12 +37,12 @@ import { exactProtectedBranchRef, protectedBranch } from "./pickup-predicates.js
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { displayedEntries, entriesReadBefore, entriesSeenBefore, episodesOfMarkers, mergedPr } from "./precedent.js";
 import { roomRcaChoice } from "./quarantine.js";
-import type { Registry, RegistryCandidates } from "./registry.js";
+import type { Registry } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
-import { ancestorsSql, approvalAnnotation, type BoardTask, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, optionDescriptions, type QuestionProposal, questionBlocking, questionCancelDiscards, recipientAnnotation, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
+import { ancestorsSql, approvalAnnotation, type BoardTask, derivedWorkspace, getTask, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, optionDescriptions, type QuestionProposal, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
@@ -1650,7 +1650,7 @@ export function questionAnnotations(
   db: Db,
   task: Task | BoardTask,
   /** 宛先の question の候補を読む registry(ADR 0459 決定5)。Absent → registry の無い盤面の候補。 */
-  registry: { candidates?: RegistryCandidates; defaultAgentName?: string } = {},
+  registry: RecipientRegistry = {},
 ) {
   // ADR 0456 決定2: 人間にだけ見せる Interview の文は、親が受験者という事実から示す —— purpose には入れない
   const examineeParent = task.parent_id !== null && getTask(db, task.parent_id)?.interview_target_id != null;

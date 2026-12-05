@@ -22,6 +22,7 @@ var TidepoolRules = (() => {
   __export(webui_rules_exports, {
     EFFORT_LEVELS: () => EFFORT_LEVELS,
     TREE_CONTEXT_FIELDS: () => TREE_CONTEXT_FIELDS,
+    assigneesThatCanTake: () => assigneesThatCanTake,
     copiedOriginalLanguage: () => copiedOriginalLanguage,
     hasWorkspaceField: () => hasWorkspaceField,
     humanCompletionReviewFields: () => humanCompletionReviewFields,
@@ -217,6 +218,9 @@ ${text}`).join("\n\n") || null;
   }
   function whyAssigneeCannotTake(name, type, resolvesToBuiltIn) {
     return (type === "work" || type === "question") && resolvesToBuiltIn ? `agent ${name} is the built-in agent, which runs only reviews, Interviews, memory repairs and routing repairs` : void 0;
+  }
+  function assigneesThatCanTake(candidates, type) {
+    return candidates.assignees.filter((name) => whyAssigneeCannotTake(name, type, candidates.builtIns.includes(name)) === void 0);
   }
   var hasWorkspaceField = (t) => !t.parent_id;
   var reviewDesignationCarriesMeaning = (t) => whyReviewDesignationIsInert(t) === void 0;
@@ -4423,9 +4427,10 @@ ${q.room_rca_choice.description}` : q.purpose,
     freeText: q.free_text ?? true,
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
     ...(q.question_quarantine_kind === "tableRow" || q.question_quarantine_kind === "tableRowEffort") && { opensSettings: true },
+    // 宛先の question は承認を畳む(ADR 0459 決定5)—— 承認の印は付けず、名前での登録が親の risk を上げることだけを注記する
     ...q.approval && {
-      kind: "approval",
-      ...q.approval.raises_parent_risk && { note: `approving raises ${q.parent_id} risk (upward propagation)` }
+      ...!q.recipient && { kind: "approval" },
+      ...q.approval.raises_parent_risk && { note: `${q.recipient ? "registering it" : "approving"} raises ${q.parent_id} risk (upward propagation)` }
     }
   };
 }

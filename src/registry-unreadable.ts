@@ -4,6 +4,9 @@ import type { Db } from "./db.js";
 import { git } from "./git.js";
 import { openQuarantineQuestion, quarantineUnlessClear, registerQuarantine } from "./quarantine.js";
 import { loadRegistry, type Registry, type RegistryAvailabilityCheck, type RegistrySource, registryRef } from "./registry.js";
+import { RegistryUnreadableError } from "./registry-unreadable-error.js";
+
+export { RegistryUnreadableError } from "./registry-unreadable-error.js";
 
 /** Candidate-time fail-closed gate. The open Confirmation question is the durable
  *  half of this board-wide quarantine: it short-circuits the live check so repair
@@ -39,15 +42,6 @@ export function registryUnreadableOpen(db: Db): boolean {
   }
 }
 
-/** 盤面の registry の読み込み(YAML・schema・git・所属の印)の失敗の1つの型。文は止まりを名指し、`reason` は読み込みの失敗そのもの。 */
-export class RegistryUnreadableError extends Error {
-  readonly reason: string;
-  constructor(cause: unknown) {
-    const reason = `the board could not read the registry: ${cause instanceof Error ? cause.message : String(cause)}`;
-    super(`${reason}; pickup and landing are stopped until the registry question is answered`, { cause });
-    this.reason = reason;
-  }
-}
 
 /** 盤面の registry を読む1点(ADR 0403 決定5): 読めなければ `registryUnreadable` を立ててから投げる —— 呼び手は何もしない。
  *  開いていれば重ねない(`registerQuarantine` は冪等)。名前ごとの解決の失敗はここを通らない。止まりは拒否の前に書く記録で、

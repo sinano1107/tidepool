@@ -3,7 +3,7 @@ import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { verifyAgentRepaired } from "./agent.js";
 import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-create.js";
-import { assertAssigneeCanTake } from "./assignee.js";
+import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
 import {
@@ -137,6 +137,7 @@ import {
   placeInAnotherWorkspace,
   presentTask,
   QuestionClosedError,
+  type RecipientRegistry,
   type RegisterTaskInput,
   registerTask,
   resolveTaskAgent,
@@ -683,7 +684,8 @@ export async function registerThroughHumanDoor(
   }
 }
 
-export interface SubmitAnswerDeps {
+/** 宛先の question の名前と承認で実体化する子の担当は、`AssigneeDeps` の門と `RecipientRegistry` の候補で照らす(ADR 0459 決定5)。 */
+export interface SubmitAnswerDeps extends AssigneeDeps, RecipientRegistry {
   db: Db;
   pollNow: () => void;
   workspace?: WorkspaceConfig;
@@ -706,10 +708,8 @@ export interface SubmitAnswerDeps {
   agentAdmin?: Partial<Pick<AgentAdmin, "list">>;
   /** task の agent の決裁権(ADR 0012): ③の rework が親の `assignable_to` の内外で保守役を並べる(ADR 0448 決定4)。Absent → 決裁権を制限しない。 */
   resolveAuthority?: (assignee: string | null, taskType: TaskType) => AuthorityProfile | undefined;
-  /** memory の提案の approve が candidate の宛先を照合する(ADR 0173 決定2)。宛先の question の名前と承認で実体化する子の担当も
-   *  これと `resolvesToBuiltIn` で照らす(ADR 0459 決定5)。Absent → registry の無い盤面。 */
+  /** memory の提案の approve が candidate の宛先を照合する(ADR 0173 決定2)。Absent → registry の無い盤面。 */
   agentRegistered?: (name: string) => boolean;
-  resolvesToBuiltIn?: (name: string) => boolean;
   defaultAgentName?: string;
   auditorName?: string;
   interviewerName?: string;
@@ -2256,7 +2256,7 @@ export async function submitAnswer(
         amended,
         origin,
         deps.taskExecutionCandidates && { candidates: deps.taskExecutionCandidates, agentName: deps.defaultAgentName },
-        { agentRegistered: deps.agentRegistered, resolvesToBuiltIn: deps.resolvesToBuiltIn },
+        deps,
       );
       afterAnswer?.();
       if (rootRecord) {

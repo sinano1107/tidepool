@@ -23,7 +23,7 @@ import {
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 // 管理MCP の各口は、対応する HTTP の口と同じ注釈を持つ(issue #1179・#1304): `list_board` は `GET /api/tasks` と、
-// `get_task` は `GET /api/tasks/:id` と同じ8つ(landing・approval・moved・blocking・needs_comment・free_text・only_this_target・cancel_may_end_interview)。注釈の値そのものは HTTP 側のテスト
+// `get_task` は `GET /api/tasks/:id` と同じ注釈(ANNOTATIONS)。注釈の値そのものは HTTP 側のテスト
 // (#757・ADR 0162 決定6・ADR 0092 決定4・ADR 0179 決定4・#1309)と domain 層のテスト(ADR 0456 決定2)が言うので、ここは HTTP の同じ行との一致だけを言う。
 // 各テストの値の assert は、fixture が狙ったケース(承認・移動・着地・通常)になっていることの確認である。
 
@@ -51,7 +51,7 @@ async function readFourWays(t: Tidepool, taskId: string) {
   }
 }
 
-/** 一覧の口どうし・単体の口どうしで、8つの注釈が同じ値。 */
+/** 一覧の口どうし・単体の口どうしで、注釈が同じ値。 */
 function expectSameAnnotations(read: Awaited<ReturnType<typeof readFourWays>>) {
   for (const key of ANNOTATIONS) {
     expect(read.mcpRow).toHaveProperty(key);
@@ -203,7 +203,7 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   const answer = (task_id: string, name: string): Promise<any> => admin.callTool({ name: "answer_question", arguments: { task_id, answers: [name] } });
   try {
     expect((await answer(first!.id, "ghost")).isError).toBe(true);
-    expect((await answer(first!.id, "fugu")).content[0].text).toContain("built-in agent");
+    expect((await answer(first!.id, "fugu")).isError).toBe(true);
     expect((await answer(first!.id, "navigator")).isError ?? false).toBe(false);
     expect((await answer(second!.id, "Don't register this child")).isError ?? false).toBe(false);
   } finally {
@@ -213,7 +213,7 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   expect(board.filter((x) => x.parent_id === parent.id && x.type === "work").map(({ title, assignee }) => [title, assignee])).toEqual([["one", "navigator"]]);
 });
 
-it("question でないタスクは list_board にも get_task にも8つの注釈のキーを持たない", async () => {
+it("question でないタスクは list_board にも get_task にも注釈のキーを持たない", async () => {
   t = await bootTidepool();
   const task = await registerWork(t, "plain work");
 

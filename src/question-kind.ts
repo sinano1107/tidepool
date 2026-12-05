@@ -24,7 +24,8 @@ export type QuestionKind<T extends TierRef = TierId> =
   | { kind: "broken_probe"; reason: string }
   /** decomposeTask の承認 question(issue #11)。approve で pending_child を実体化する。 */
   | { kind: "approval"; pending_child: PendingChildSpec }
-  /** 宛先の question(ADR 0459 決定5): 写した担い手が門を通らない(または祖先がまだ実行されていない)保留中の子。答えは宛先の名前か「登録しない」。 */
+  /** 宛先の question(ADR 0459 決定5): 写した担い手が門を通らない(または祖先がまだ実行されていない)保留中の子、または承認の時点で担当(写した
+   *  名前も明示した名前も)が門を通らなくなった承認待ちの子(#4300)。答えは宛先の名前か「登録しない」。 */
   | { kind: "recipient"; pending_child: PendingChildSpec; reason: RecipientReason }
   /** ADR 0394 決定1: PR 番号と、その merge question が立った時点で問うた内容。task_id は問うた根(ADR 0399 決定2)。 */
   | ({ kind: "pr_merge"; task_id: string } & PrMergeQuestionContent)

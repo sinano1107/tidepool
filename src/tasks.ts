@@ -20,16 +20,17 @@ import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionColumns, questionKindOf } from "./question-kind.js";
 import type { MergeDial, RegistryCandidates, RosterAgent } from "./registry.js";
+import { RegistryUnreadableError } from "./registry-unreadable-error.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import { isSettled, type TaskStatus, unsettledSql } from "./task-status.js";
 import { assertKnownTier, liveTierId, PRIORITIES, type Priority, proposalTierNames, type Tier, type TierId, tierNames } from "./tier.js";
 import {
+  assigneesThatCanTake,
   hasWorkspaceField,
   humanCompletionReviewFields,
   type ReviewSubject,
   raisesCompletionReview,
-  whyAssigneeCannotTake,
   whyExecutionRequestIsInert,
   whyReviewDesignationIsInert,
   whyReviewFlagIsInert,
@@ -344,6 +345,8 @@ export type PendingChildSpec = (
   assignee?: string;
   /** ADR 0459 決定1: `assignee` was copied from the lineage — the approved child's registration records it, not an explicit choice. */
   assignee_from_lineage?: LineageCopy;
+  /** Why the child needs a human's approval —— a recipient question raised for it, at decomposition or at approval, lists them (#4300). */
+  approval_reasons?: string[];
   /** ADR 0384 決定3: the target workspace of an approved root placement. */
   workspace?: string;
   /** The review flag originally requested at decompose time, honored as-is
@@ -1483,12 +1486,16 @@ function assertReviewFieldsTakeEffect(
   reviewBy: string[] | null | undefined,
   reviewTier?: string,
 ): void {
-  const refuse = (field: string, reason: string | undefined): void => {
-    if (reason) throw new DomainError(`${field} would have no effect — ${reason}`);
-  };
-  if (state.review_flag) refuse("review_flag", whyReviewFlagIsInert(state));
-  if (reviewBy?.length) refuse("review_by", whyReviewDesignationIsInert(state));
-  if (reviewTier !== undefined && state.type !== "review" && state.type !== "interview") refuse("review_tier", whyReviewDesignationIsInert(state));
+  const why = whyReviewFieldsHaveNoEffect(state, reviewBy, reviewTier);
+  if (why) throw new DomainError(why);
+}
+
+/** 登録の門が review の欄を拒む理由 —— 宛先の question の候補が human を外す判定も同じこれを読む(ADR 0459 決定5)。 */
+function whyReviewFieldsHaveNoEffect(state: ReviewSubject, reviewBy: string[] | null | undefined, reviewTier?: string): string | undefined {
+  const inert = (field: string, reason: string | undefined) => reason && `${field} would have no effect — ${reason}`;
+  return (state.review_flag ? inert("review_flag", whyReviewFlagIsInert(state)) : undefined) ??
+    (reviewBy?.length ? inert("review_by", whyReviewDesignationIsInert(state)) : undefined) ??
+    (reviewTier !== undefined && state.type !== "review" && state.type !== "interview" ? inert("review_tier", whyReviewDesignationIsInert(state)) : undefined);
 }
 
 /** review_by is a set of names: naming the same reviewer twice is refused, not silently folded (GLOSSARY.md "Review", #1512). */
@@ -1584,8 +1591,8 @@ export function registerTask(
     if (rootIsFixed && root.workspace === issueWorkspace && derivedWorkspace(db, issueParent) === issueWorkspace) {
       input.workspace = undefined;
       // ADR 0459 決定1: 子になる issue だけに担い手を写す。承認から実体化する子は、写した名前を承認待ちの子に持っている
-      const gated = input.based_on_decision === undefined && input.assignee === undefined ? gatedLineageCopy(db, issueParent, actorId, assigneeDeps, false) : undefined;
-      if (gated && "copy" in gated) input = { ...input, assignee: gated.copy.name, assignee_from_lineage: gated.copy };
+      const gated = input.based_on_decision === undefined && input.assignee === undefined ? gatedLineageCopy(db, issueParent, actorId, assigneeDeps, { onRefusal: "throw" }) : undefined;
+      if (gated?.kind === "copied") input = { ...input, assignee: gated.copy.name, assignee_from_lineage: gated.copy };
     } else if (input.based_on_decision !== undefined) {
       throw new DomainError("the issue workspace no longer matches the fixed tree — reject this approval and register the issue again");
     } else {
@@ -2372,7 +2379,7 @@ export function fellLostBranchAttachments(db: Db, lostIds: string[], questionId:
     .all({ roots: JSON.stringify(lostIds) }) as Array<TaskRow & { rca: number; audit: number }>;
   const felled = rows.filter(
     (row) =>
-      dependsOnBranch({ type: row.type, rca: row.rca === 1, audit: row.audit === 1, approval: row.question_pending_child !== null }) &&
+      dependsOnBranch({ type: row.type, rca: row.rca === 1, audit: row.audit === 1, pendingChild: row.question_pending_child !== null }) &&
       settledNoReturnAncestorCountedBy(db, row, { lostOnly: true }) !== undefined,
   );
   cancelUnsettledSubtree(db, felled.map(({ id }) => id), BOARD_ACTOR_ID, now, { kind: "task_cancelled", origin_question_id: questionId }, "board");
@@ -2408,10 +2415,10 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
          SELECT c.id, w.id FROM tasks c LEFT JOIN interview_targets it ON it.id = c.interview_target_id
            JOIN walk w ON w.id = ${throughExaminees ? "COALESCE(c.parent_id, it.task_id)" : "c.parent_id"})
        SELECT t.id, w.up, t.type, t.status, ${survivesParentCancelSql("t")} AS survives, ${rcaSql("t")} AS rca, ${isAuditSql("t.id")} AS audit,
-         t.question_pending_child IS NOT NULL AS approval
+         t.question_pending_child IS NOT NULL AS pending_child
        FROM walk w JOIN tasks t ON t.id = w.id`,
     )
-    .all({ roots: JSON.stringify(rootIds) }) as Array<{ id: string; up: string | null; type: Task["type"]; status: TaskStatus; survives: number; rca: number; audit: number; approval: number }>;
+    .all({ roots: JSON.stringify(rootIds) }) as Array<{ id: string; up: string | null; type: Task["type"]; status: TaskStatus; survives: number; rca: number; audit: number; pending_child: number }>;
   const below = new Map<string | null, typeof rows>();
   for (const row of rows) below.set(row.up, [...(below.get(row.up) ?? []), row]);
   const felled: Felled[] = [];
@@ -2420,7 +2427,7 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
     if (falls) felled.push({ id: row.id, type: row.type, status: row.status, underCancelled });
     const workGone = workGoneAbove || (row.type === "work" && (cancelled || (falls && !isSettled(row.status))));
     for (const child of below.get(row.id) ?? []) {
-      const branch = { type: child.type, rca: child.rca === 1, audit: child.audit === 1, approval: child.approval === 1 };
+      const branch = { type: child.type, rca: child.rca === 1, audit: child.audit === 1, pendingChild: child.pending_child === 1 };
       const childFalls = falls ? child.survives === 0 : (noReturnAbove || cancelled || workGone) && dependsOnBranch(branch);
       walk(child, childFalls, noReturnAbove, workGone, underCancelled || cancelled);
     }
@@ -2688,8 +2695,8 @@ export function answerQuestion(
   origin: EventOrigin,
   /** retry が写す対象を既定 agent が走らせられるかの判定の口(ADR 0253 決定3)。Absent → 登録の扉と同じく検査しない。 */
   runnable?: { candidates: TaskExecutionCandidates; agentName?: string },
-  /** 宛先の question の名前と、承認で実体化する子の担当を照らす registry(ADR 0459 決定5)。Absent → 登録の扉と同じく検査しない。 */
-  assigneeDeps: AssigneeDeps = {},
+  /** 宛先の question の名前と、承認で実体化する子の担当を照らす registry(ADR 0459 決定5)。Absent → 門は検査せず、候補は registry の無い盤面のもの。 */
+  registry: AssigneeDeps & RecipientRegistry = {},
 ): Task {
   answers = assertAnswerable(question, answers, comment);
   const items = question.question_items!;
@@ -2779,26 +2786,30 @@ export function answerQuestion(
           // #4300: 承認は承認の時点の registry で担当を照らし直す —— 写した名前にも明示した名前にも。通らなければ実体化せず、名前と門の文言で
           // 宛先の question に倒す。fail-closed: 承認が消えた agent を名指す子を実体化してはならず、黙った既定への落下は ADR 0459 決定5 が禁じる
           const { assignee, assignee_from_lineage: _copied, ...pending } = kind.pending_child;
-          const refusal = whyAssigneeRefused(assigneeDeps, assignee, "work");
+          const refusal = whyAssigneeRefused(registry, assignee, "work");
           if (refusal === undefined) materializePendingChild(db, question, kind.pending_child, now, origin);
           else {
             const decision = pending.based_on_decision ?? question.based_on_decision!;
-            raiseRecipientQuestion(db, getTask(db, question.parent_id!)!, { ...pending, based_on_decision: decision }, { name: assignee!, message: refusal, from_lineage: kind.pending_child.assignee_from_lineage !== undefined }, [], getRegistrant(db, question.id), now, origin);
+            const reason = { name: assignee!, message: refusal, from_lineage: kind.pending_child.assignee_from_lineage !== undefined };
+            raiseRecipientQuestion(db, getTask(db, question.parent_id!)!, { ...pending, based_on_decision: decision }, reason, getRegistrant(db, question.id), now, origin);
           }
         }
         unblockTarget = blockedParent();
         break;
       }
       case "recipient": {
-        // ADR 0459 決定5: 名前の答えは今の registry の候補(登録 form と同じ「その type を取れる」規則)だけ —— 消えた agent は拒み、回答ごと巻き戻る。
-        // 「登録しない」は何も登録せず、親の次の spawn にその事実を注入させる —— 人間が担う親には注入の口が無く、答えたのは本人(決定6)
+        // ADR 0459 決定5: 名前の答えは門を通り、表示と同じ読みの今の候補にある名前だけ —— 消えた agent も registry の無い盤面の任意の名前も拒み、
+        // 回答ごと巻き戻る。「登録しない」は何も登録せず、親の次の spawn にその事実を注入させる —— 人間が担う親には注入の口が無く、答えたのは本人(決定6)
         const parent = getTask(db, question.parent_id!)!;
-        if (answer !== items[0]!.options[0]) {
-          assertAssigneeCanTake(assigneeDeps, answer, "work");
-          const { assignee_from_lineage: _copied, ...pending } = kind.pending_child;
-          materializePendingChild(db, question, { ...pending, assignee: answer }, now, origin);
+        if (answer !== recipientDecline(db, parent, kind.pending_child).option) {
+          assertAssigneeCanTake(registry, answer, "work");
+          const candidates = recipientCandidates(question, kind.pending_child, registry);
+          if (!candidates.includes(answer)) {
+            throw new DomainError(`${answer} is not among this question's candidates: ${candidates.join(", ") || "none, because the registry could not be read"}`);
+          }
+          materializePendingChild(db, question, { ...kind.pending_child, assignee: answer }, now, origin);
         } else if (!isHumanAssigned(parent)) {
-          const title = kind.pending_child.issue_ref ? issueRefPlaceholder(kind.pending_child.issue_ref.number) : kind.pending_child.title;
+          const { title } = pendingChildText(kind.pending_child);
           appendEvent(db, { taskId: parent.id, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "child_registration_declined", title, question_id: question.id }, at: now });
         }
         unblockTarget = blockedParent();
@@ -2861,7 +2872,7 @@ export function answerQuestion(
 /** 承認 question の approve と宛先の question の名前の答えが、保留中の子を人間名義で実体化する(issue #11)—— 子が親の risk を越えるときだけ
  *  親の risk を上げる(上方伝播)。 */
 function materializePendingChild(db: Db, question: Task, pendingChild: PendingChildSpec, now: Date, origin: EventOrigin): void {
-  const { workspace, based_on_decision, issue_ref, ...pending } = pendingChild;
+  const { workspace, based_on_decision, issue_ref, approval_reasons: _reasons, ...pending } = pendingChild;
   const parent = getTask(db, question.parent_id!)!;
   const decision = based_on_decision ?? question.based_on_decision;
   if ((workspace !== undefined || issue_ref) && decision === null) throw new DomainError("approval requires its decomposition decision");
@@ -3820,6 +3831,12 @@ function executionEvent(db: Db, taskId: string, before?: number) {
  *  明示した名前もある、#4300)—— またはまだ実行されていない祖先(名前は無い —— 異議の束ね、#4301)。 */
 export type RecipientReason = { name: string; message: string; from_lineage: boolean } | { not_executed: true };
 
+/** 宛先の question の候補を読む registry(ADR 0459 決定5)—— 読むのは宛先の question のときだけなので、provider のまま渡す。 */
+export interface RecipientRegistry {
+  registryCandidates?: () => RegistryCandidates | undefined;
+  defaultAgentName?: string;
+}
+
 /** 担い手(ADR 0459 決定1〜3): 書き込む子に名前を写す祖先の Executor、祖先が無い、祖先がまだ実行されていない、の3通り。 */
 type LineageCarrier =
   | { kind: "executor"; name: string; ancestor_id: string }
@@ -3886,8 +3903,14 @@ function assertReviewFieldsTakeEffectWithCopy(
 
 /** `parent` の下に担当を省いて登録する work の子に写す名前を、registry の門に掛けてから返す(ADR 0459 決定1・3・5)。祖先が無ければ
  *  写さない。祖先が未実行なら、人間の扉では既定への参照のまま —— agent の登録では祖先は実行済みのはずなので投げる(決定3)。門を通らない
- *  名前は、人間の扉(`ask` が false)では DomainError で拒み、agent の分解では宛先の question の理由として返す(決定5)。 */
-function gatedLineageCopy(db: Db, parent: Task, actorId: string, assigneeDeps: AssigneeDeps, ask: boolean): { copy: LineageCopy } | { refused: RecipientReason } | undefined {
+ *  名前は、人間の扉(`throw`)では DomainError で拒み、agent の分解(`ask`)では宛先の question の理由として返す(決定5)。 */
+function gatedLineageCopy(
+  db: Db,
+  parent: Task,
+  actorId: string,
+  assigneeDeps: AssigneeDeps,
+  { onRefusal }: { onRefusal: "throw" | "ask" },
+): { kind: "copied"; copy: LineageCopy } | { kind: "refused"; reason: RecipientReason } | undefined {
   const carrier = lineageCarrier(db, parent);
   if (carrier.kind === "none") return undefined;
   if (carrier.kind === "unexecuted") {
@@ -3897,36 +3920,50 @@ function gatedLineageCopy(db: Db, parent: Task, actorId: string, assigneeDeps: A
   }
   // ADR 0459 決定5: 写した名前も人間の登録と同じ門を通す —— 既定に落とさない
   const message = whyAssigneeRefused(assigneeDeps, carrier.name, "work");
-  if (message === undefined) return { copy: { name: carrier.name, ancestor_id: carrier.ancestor_id } };
-  if (ask) return { refused: { name: carrier.name, message, from_lineage: true } };
+  if (message === undefined) return { kind: "copied", copy: { name: carrier.name, ancestor_id: carrier.ancestor_id } };
+  if (onRefusal === "ask") return { kind: "refused", reason: { name: carrier.name, message, from_lineage: true } };
   throw new DomainError(`the assignee copied from the lineage, ${carrier.name}, cannot take this child: ${message} — name the assignee explicitly`);
 }
 
-/** 宛先の question の「登録しない」の肢(ADR 0459 決定6): review の子は修理、それ以外は子。 */
-function declineOption(parent: Pick<Task, "type">): string {
-  return parent.type === "review" ? "Don't register this repair" : "Don't register this child";
+/** 保留中の子の題(issue の参照なら `#N`)と、question の本文に添える文脈。 */
+function pendingChildText(pending: PendingChildSpec): { title: string; context: string } {
+  return pending.issue_ref
+    ? { title: issueRefPlaceholder(pending.issue_ref.number), context: `The issue is in workspace "${pending.issue_ref.workspace}".` }
+    : { title: pending.title, context: pending.purpose };
+}
+
+/** 宛先の question の「登録しない」の肢とその1行(ADR 0459 決定6・8)—— 親が review なら修理、根の配置なら根、それ以外は子。1行は読む時点の
+ *  親から組む: 人間が担う親は本人に残り、そうでなければ親を取り直す者(ADR 0292: pickup の後の担当は動かない —— 列が空なら pickup した者)。 */
+function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { option: string; description: string } {
+  const what = parent.type === "review" ? "repair" : pending.workspace !== undefined ? "root" : "child";
+  const option = `Don't register this ${what}`;
+  if (isHumanAssigned(parent)) return { option, description: `Registers nothing. "${parent.title}" stays with you; you decide what to register next.` };
+  const agent = parent.assignee ?? latestEventOfTask(db, parent.id, "task_picked_up")?.actor_id ?? "the default agent";
+  return {
+    option,
+    description: what === "repair"
+      ? `${agent} replans. Naming anyone other than the executor comes back to you for approval.`
+      : `${agent} picks up "${parent.title}" again and replans without it. It may register the same work again within its own authority — to stop the work, cancel "${parent.title}".`,
+  };
 }
 
 /** 宛先の question(ADR 0459 決定5)を `parent` の子として、保留中の子の分解判断に乗せて立てる —— 承認 question と同じ置き場で、親はこれを
- *  待つ(走っている親の完了を止める、ADR 0458 決定5)。名義は子を求めた者(承認 question と同じ、ADR 0194)。`approvalReasons` は
- *  同じ子が承認 question になったはずの理由で、答えの名前での登録がその承認を兼ねる。候補は持たない(表示と回答の時点で registry から読む)。
- *  異議の束ね(#4301)も「まだ実行されていない」の理由でここを呼ぶ。 */
-export function raiseRecipientQuestion(
+ *  待つ(走っている親の完了を止める、ADR 0458 決定5)。名義は子を求めた者(承認 question と同じ、ADR 0194)。保留中の子の `approval_reasons` は
+ *  同じ子が承認を要した理由で、本文に並べ、答えの名前での登録がその承認を兼ねる。候補は持たない(表示と回答の時点で registry から読む)。 */
+function raiseRecipientQuestion(
   db: Db,
   parent: Task,
   pending: PendingChildSpec & { based_on_decision: number },
   reason: RecipientReason,
-  approvalReasons: string[],
   actorId: string,
   now: Date,
   origin: EventOrigin,
 ): Task {
-  const childTitle = pending.issue_ref ? issueRefPlaceholder(pending.issue_ref.number) : pending.title;
-  const context = pending.issue_ref ? `The issue is in workspace "${pending.issue_ref.workspace}".` : pending.purpose;
+  const { title: childTitle, context } = pendingChildText(pending);
   const why = "name" in reason
     ? `${reason.from_lineage ? "the assignee copied from the lineage" : "its assignee"}, ${reason.name}, cannot take it: ${reason.message}`
     : "the lineage ancestor that would take it has not run yet";
-  const also = approvalReasons.length > 0 ? `; it also ${approvalReasons.join("; ")}` : "";
+  const also = pending.approval_reasons?.length ? `; it also ${pending.approval_reasons.join("; ")}` : "";
   const title = `choose who takes: ${childTitle}`;
   return registerTask(db, {
     type: "question",
@@ -3934,7 +3971,7 @@ export function raiseRecipientQuestion(
     purpose: `"${childTitle}" was not registered: ${why}${also}. Choose its assignee to register it, or do not register it. ${context}`,
     completion_criteria: "a human chooses the assignee or declines the registration",
     parent_id: parent.id,
-    question: [{ title, options: [declineOption(parent)] }],
+    question: [{ title, options: [recipientDecline(db, parent, pending).option] }],
     question_kind: { kind: "recipient", pending_child: pending, reason },
     based_on_decision: pending.based_on_decision,
   }, now, actorId, origin);
@@ -3950,8 +3987,7 @@ function registerChildApproval(
   origin: EventOrigin,
 ): Task {
   const action = pending.workspace === undefined ? "child registration" : "root placement";
-  const childTitle = pending.issue_ref ? issueRefPlaceholder(pending.issue_ref.number) : pending.title;
-  const context = pending.issue_ref ? `The issue is in workspace "${pending.issue_ref.workspace}".` : pending.purpose;
+  const { title: childTitle, context } = pendingChildText(pending);
   const title = `authorize ${action}: ${childTitle}`;
   return registerTask(db, {
     type: "question",
@@ -3960,7 +3996,7 @@ function registerChildApproval(
     completion_criteria: `a human approves or rejects the ${action}`,
     parent_id: parent.id,
     question: [{ title, options: [...PENDING_CHILD_OPTIONS], recommendation: "approve" }],
-    question_kind: { kind: "approval", pending_child: pending },
+    question_kind: { kind: "approval", pending_child: { ...pending, approval_reasons: reasons } },
     based_on_decision: pending.based_on_decision,
   }, now, actorId, origin);
 }
@@ -3997,10 +4033,10 @@ export function decomposeTask(
   }
   // ADR 0459 決定1: 担当を省いた子に担い手を写す。別の workspace への配置は根で、担い手を持たない
   const omitted = input.children.map((child) => child.place_in_workspace === undefined && child.assignee === undefined);
-  const gated = omitted.includes(true) ? gatedLineageCopy(db, parent, actorId, assigneeDeps, actorId !== HUMAN_ACTOR_ID) : undefined;
-  const copy = gated && "copy" in gated ? gated.copy : undefined;
+  const gated = omitted.includes(true) ? gatedLineageCopy(db, parent, actorId, assigneeDeps, { onRefusal: actorId === HUMAN_ACTOR_ID ? "throw" : "ask" }) : undefined;
+  const copy = gated?.kind === "copied" ? gated.copy : undefined;
   // ADR 0459 決定5: 写せなかった子は登録せず、宛先の question にする
-  const refused = (i: number) => (gated && "refused" in gated && omitted[i] ? gated.refused : undefined);
+  const refused = (i: number) => (gated?.kind === "refused" && omitted[i] ? gated.reason : undefined);
   input = {
     ...input,
     children: input.children.map((child, i) => {
@@ -4058,10 +4094,11 @@ export function decomposeTask(
           reasons.push(`assigns review to "${reviewer}", outside ${actorId}'s assignable_to`);
         }
       }
-      // 宛先の question が他の承認理由を畳む —— 名前での回答が承認を兼ね、理由は question の本文に並ぶ
+      // ADR 0459 決定5: 宛先の question が他の承認理由を畳む —— 名前での回答が承認を兼ね、理由は question の本文に並ぶ
       const recipientReason = refused(i);
       if (recipientReason) {
-        raiseRecipientQuestion(db, parent, { ...child, based_on_decision: decisionId }, recipientReason, reasons, actorId, now, origin);
+        const pending = { ...child, based_on_decision: decisionId, ...(reasons.length > 0 && { approval_reasons: reasons }) };
+        raiseRecipientQuestion(db, parent, pending, recipientReason, actorId, now, origin);
         continue;
       }
       // ADR 0372 決定1: 省略した workspace は空のままにし、pickup 前の親の Edit や既定の差し替えを反映する
@@ -4638,14 +4675,14 @@ export function whyNoReturnDestination(db: Db, parentId: string, asOfEventId?: n
 
 /** 宛先がブランチに依存する task か(ADR 0301 決定2 の表の1列目): work、完了時レビュー・統合レビュー・人間の review 子(review の
  *  うち RCA と出題の監査以外のすべて)、承認すると work を立てる question。帰り先の無い系譜には立たない。 */
-function dependsOnBranch(task: { type: Task["type"]; rca: boolean; audit: boolean; approval: boolean }): boolean {
+function dependsOnBranch(task: { type: Task["type"]; rca: boolean; audit: boolean; pendingChild: boolean }): boolean {
   switch (task.type) {
     case "work":
       return true;
     case "review":
       return !task.rca && !task.audit;
     case "question":
-      return task.approval;
+      return task.pendingChild;
     default:
       return false;
   }
@@ -4666,7 +4703,7 @@ export function branchDependentReview(db: Db, task: Task): task is Task & { pare
 
 /** ADR 0301 決定2・3: 帰り先の無い親の下に、宛先がブランチに依存する task は生えない(扉を問わず)。 */
 function assertReturnDestination(db: Db, input: Pick<RegisterTaskInput, "type" | "parent_id" | "opened_on_event_ids" | "audited_probe" | "question_kind">): void {
-  const branch = { type: input.type, rca: !!input.opened_on_event_ids?.length, audit: input.audited_probe !== undefined, approval: input.question_kind?.kind === "approval" || input.question_kind?.kind === "recipient" };
+  const branch = { type: input.type, rca: !!input.opened_on_event_ids?.length, audit: input.audited_probe !== undefined, pendingChild: input.question_kind?.kind === "approval" || input.question_kind?.kind === "recipient" };
   if (input.parent_id === undefined || !dependsOnBranch(branch)) return;
   const reason = whyNoReturnDestination(db, input.parent_id);
   if (reason) throw new DomainError(`no ${input.type} task grows here: ${reason}`);
@@ -4996,8 +5033,8 @@ export function approvalAnnotation(
   const kind = questionKindOf(task);
   switch (kind.kind) {
     case "approval":
-      return { raises_parent_risk: raisesParentRisk(kind.pending_child, getTask(db, task.parent_id!)!) };
     case "recipient":
+      return { raises_parent_risk: raisesParentRisk(kind.pending_child, getTask(db, task.parent_id!)!) };
     case "escalation":
     case "failure":
     case "premise_breach":
@@ -5016,36 +5053,37 @@ export function approvalAnnotation(
   }
 }
 
-/** 宛先の question のセレクトボックス(ADR 0459 決定5・8): 表示の時点の registry の候補 —— 登録 form と同じ「その type を取れる」規則
- *  (ADR 0235 決定3)で、既定 agent を先頭(初期値)に置く —— と、その1行の説明。registry の無い盤面は既定 agent と human。
- *  宛先の question でなければ null。 */
-export function recipientAnnotation(
-  task: QuestionColumns<TierRef>,
-  { candidates, defaultAgentName }: { candidates?: RegistryCandidates; defaultAgentName?: string },
-): { candidates: string[]; description: string } | null {
-  if (questionKindOf(task).kind !== "recipient") return null;
-  const names = candidates
-    ? candidates.assignees.filter((name) => !whyAssigneeCannotTake(name, "work", candidates.builtIns.includes(name)))
-    : [...(defaultAgentName === undefined ? [] : [defaultAgentName]), HUMAN_ACTOR_ID];
-  return {
-    candidates: [...names.filter((name) => name === defaultAgentName), ...names.filter((name) => name !== defaultAgentName)],
-    description: "Registers it with the assignee you choose.",
-  };
+/** 宛先の question の候補(ADR 0459 決定5): 読む時点の registry から登録 form と同じ「work を取れる」規則で並べ、既定 agent を先頭(初期値)に
+ *  置く。human は、保留中の子の review の欄が human では効かない(登録の門が拒む)なら外す。registry の無い盤面は既定 agent と human。registry が
+ *  読めなければ空 —— 表示は落とさず、答えは全部拒まれる。表示の注釈と答えの門が同じこれを読む。 */
+function recipientCandidates(question: Pick<Task, "parent_id">, pending: PendingChildSpec, { registryCandidates, defaultAgentName }: RecipientRegistry): string[] {
+  let candidates: RegistryCandidates | undefined;
+  try {
+    candidates = registryCandidates?.();
+  } catch (err) {
+    if (err instanceof RegistryUnreadableError) return [];
+    throw err;
+  }
+  const human = { type: "work", parent_id: pending.workspace === undefined ? question.parent_id : null, assignee: HUMAN_ACTOR_ID, review_flag: pending.review_flag, risk_flag: pending.risk_flag };
+  const names = (candidates ? assigneesThatCanTake(candidates, "work") : [...(defaultAgentName === undefined ? [] : [defaultAgentName]), HUMAN_ACTOR_ID])
+    .filter((name) => name !== HUMAN_ACTOR_ID || whyReviewFieldsHaveNoEffect(human, pending.review_by, pending.review_tier) === undefined);
+  return [...names.filter((name) => name === defaultAgentName), ...names.filter((name) => name !== defaultAgentName)];
 }
 
-/** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか —— 読む時点の親から組む。埋めるのは宛先の question の
- *  「登録しない」だけ(他の question は #4291)。人間が担う親には取り直す agent がいないので書かない。 */
-export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id" | "question_items">): Record<string, string> {
-  if (questionKindOf(task).kind !== "recipient") return {};
-  const parent = getTask(db, task.parent_id!)!;
-  if (isHumanAssigned(parent)) return {};
-  // ADR 0292: pickup の後の担当は動かない —— 列が空なら pickup した者が取り直す
-  const agent = parent.assignee ?? latestEventOfTask(db, parent.id, "task_picked_up")?.actor_id ?? "the default agent";
-  return {
-    [task.question_items![0]!.options[0]!]: parent.type === "review"
-      ? `${agent} replans. Naming anyone other than the executor comes back to you for approval.`
-      : `${agent} picks up "${parent.title}" again and replans without it. It may register the same work again within its own authority — to stop the work, cancel "${parent.title}".`,
-  };
+/** 宛先の question のセレクトボックス(ADR 0459 決定5・8): 候補とその1行の説明。宛先の question でなければ registry を読まずに null。 */
+export function recipientAnnotation(task: QuestionColumns<TierRef> & Pick<Task, "parent_id">, registry: RecipientRegistry): { candidates: string[]; description: string } | null {
+  const kind = questionKindOf(task);
+  if (kind.kind !== "recipient") return null;
+  return { candidates: recipientCandidates(task, kind.pending_child, registry), description: "Registers it with the assignee you choose." };
+}
+
+/** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」だけ(他の
+ *  question は #4291)。 */
+export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id">): Record<string, string> {
+  const kind = questionKindOf(task);
+  if (kind.kind !== "recipient") return {};
+  const { option, description } = recipientDecline(db, getTask(db, task.parent_id!)!, kind.pending_child);
+  return { [option]: description };
 }
 
 /** question が塞いでいる親の id、塞がなければ null(issue #935)— `listYourTasks` の
