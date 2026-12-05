@@ -197,7 +197,8 @@ export function answerQuestionViaWebui(
   return answerQuestion(db, question, answers, now, undefined, comment, amendment, "webui", runnable);
 }
 
-/** worker として分解する。保護 workspace は無い。 */
+/** worker として分解する。保護 workspace は無い。worker は走っている task だけを分解するので(ADR 0459 決定3)、一度も走っていない
+ *  親の setup では、分解する worker がその親を pickup した形にしてから分解する。 */
 export function decomposeTaskViaWorker(
   db: Db,
   parent: Task,
@@ -206,7 +207,9 @@ export function decomposeTaskViaWorker(
   now: Date,
   { authority }: { authority?: Parameters<typeof decomposeTask>[5] } = {},
 ): Task[] {
-  return decomposeTask(db, parent, input, actorId, now, authority, undefined, "worker");
+  const ran = (["task_picked_up", "task_completed", "task_work_started"] as const).some((kind) => latestEventOfTask(db, parent.id, kind));
+  if (!ran) markPickedUp(db, parent.id, now, actorId);
+  return decomposeTask(db, parent, input, actorId, now, authority, undefined, "worker", {});
 }
 
 /** 人間が webui から分解する。保護 workspace は無い。 */
@@ -216,7 +219,7 @@ export function humanDecomposeTaskViaWebui(
   input: Parameters<typeof humanDecomposeTask>[2],
   now: Date,
 ): Task[] {
-  return humanDecomposeTask(db, parent, input, now, "webui");
+  return humanDecomposeTask(db, parent, input, now, "webui", {});
 }
 
 export interface Tidepool {
@@ -2359,7 +2362,7 @@ export function decomposedChild(db: Db, parent: Task, title: string, decomposer:
   const viaApproval = decomposer !== HUMAN_ACTOR_ID;
   const child = { title, purpose: "p", completion_criteria: "c", tier, assignee: viaApproval ? "deckhand" : undefined };
   const authority = viaApproval ? { assignable_to: [] } : undefined;
-  decomposeTask(db, parent, { reason: "split it", children: [child] }, decomposer, now, authority, undefined, viaApproval ? "worker" : "webui");
+  decomposeTask(db, parent, { reason: "split it", children: [child] }, decomposer, now, authority, undefined, viaApproval ? "worker" : "webui", {});
   if (viaApproval) {
     const question = listChildren(db, parent.id).find((x) => x.type === "question")!;
     answerQuestionViaWebui(db, question, ["approve"], now);

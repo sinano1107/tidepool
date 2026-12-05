@@ -430,7 +430,8 @@ it("保守役の task の②を戻す先は誰にとっても信頼できる版 
   const maintainer = await registerWork(t, "update the guide", undefined, "kelp");
   await t.clock.advance(HOUR);
   commitWork(checkoutOf(t.db, maintainer.id), "GUIDE.md", "The maintainer's guide.\n");
-  await decompose(maintainer.id, [{ title: "polish the guide" }]);
+  // ADR 0459 決定1: 省くと保守役(担い手)が取る —— この盤面は保守役でない子を名指す
+  await decompose(maintainer.id, [{ title: "polish the guide", assignee: "tako" }]);
   const child = t.worker.started.at(-1)!;
   commitWork(checkoutOf(t.db, child.id), "GUIDE.md", "The child's guide.\n");
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
@@ -583,7 +584,10 @@ it("完了時レビューは保守役の版も直前の信頼できる版に置�
   expect(git(reviewCheckout, "show", ":CLAUDE.md")).toBe("Use the maintainer's new style guide.");
   expect(git(reviewCheckout, "rev-parse", "HEAD")).toBe(tip);
 
-  await decompose(review.id, [{ title: "repair the rules" }]);
+  // ADR 0459 決定1: 省くと保守役(レビュー対象の Executor)が取る —— 保守役でない修理子は名指して承認する
+  await decompose(review.id, [{ title: "repair the rules", assignee: "tako" }]);
+  expect((await answer((await stopOf(review.id)).id, ["approve"])).status).toBe(200);
+  await t.clock.advance(HOUR);
   const [repair] = await childrenOf(review.id);
   expect(spawnsOf(repair.id)).toBe(0);
   expect((await stopOf(repair.id)).question_instruction_stop.raised_at).toBe("spawn_line_ancestor");
