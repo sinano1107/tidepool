@@ -186,9 +186,9 @@ function pickedSetting(
 /** The registry fixture's deckhand body — what a spawn of deckhand records as its `definition` part. */
 const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.";
 
-/** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
 /** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
 const REVIEWER_WITH_ROSTER = `Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing. ${BOARD_TERMS.roster.definition}.`;
+/** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
 const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}\n\n${BOARD_TERMS.authority.definition}.`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
@@ -687,7 +687,7 @@ describe("ClaudeCodeWorker", () => {
     const systemPrompt = systemText(args);
     expect(systemPrompt).toContain("navigator — Navigation specialist");
     expect(systemPrompt).toContain(
-      "human — delegate to a human — runs outside the slot in their own task list; " +
+      "human — delegate to a human — runs outside the board's worker sessions, in their own task list; " +
         "human attention is scarce, delegate only what genuinely needs a human",
     );
     // 明示リストに無い deckhand 自身は roster に現れない
@@ -4007,7 +4007,7 @@ describe("ClaudeCodeWorker", () => {
     expect(prompt).toContain(
       "The Authority below is the board's fixed reviewer authority — the same text as your own Authority above. " +
         "It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-        `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
+        `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}\n\n${BOARD_TERMS.authority.definition}.`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
     );
     expect(prompt).not.toContain("Prefer reversible actions.");
   });

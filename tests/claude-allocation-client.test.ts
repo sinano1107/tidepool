@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { AllocationReviewInput } from "../src/allocation-review.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
 
@@ -46,7 +47,7 @@ it("judge は表の行の model / effort をピン留めし、空のツール面
   expect(prompt).toContain("accepted");
   expect(prompt).toContain('"model": "sonnet"');
   expect(prompt).toContain('"tier": "economy"');
-  expect(prompt).toContain("A tier is the quality floor a session runs at; tier is the one this session ran at, and setting.source.tier identifies who set that floor.");
+  expect(prompt).toContain(`${BOARD_TERMS.tier.definition}; tier is the one this session ran at. setting.source says who chose each part of the setting`);
   // cause の memory は配分評価の入力に読んだ記憶が無いので載せない(ADR 0166 決定1)
   expect(prompt).toContain('"cause" (one of capability / task_ambiguity / missing_information / environment / preference / requirement_change / uncertain —');
   // environment は worker の外側の事情で、線は判断の妥当性(ADR 0213 決定1)

@@ -165,14 +165,14 @@ export const MEMORY_BRANCHES_DESCRIPTION =
  *  —— 不変条件は attribution の門・完了経路の検査・強制回収が持ち、この一文が守るのは
  *  トークンだけである(締めのターンだけは機械で殺せないことが実測で確定している)。
  *  3経路で1つの定数を共有する。 */
-const SESSION_OVER_NOTICE =
+export const SESSION_OVER_NOTICE =
   "Session over. End your turn now: no further tool calls, no file edits, no closing " +
   "summary. Nothing reads anything you produce after this point, and the board is " +
   "waiting for this session's processes to exit before it releases the workspace.";
 
 /** 後始末に入った session からの以降の呼び出しに返すもの(ADR 0109 決定6)。失敗として
  *  読ませると別の手を試されるので、上の一文と同じことを言わせる。 */
-const SESSION_OVER_TOOL_ERROR =
+export const SESSION_OVER_TOOL_ERROR =
   "this session is over; stop and end your turn — no further tool calls, no file edits, " +
   "no closing summary. Nothing reads anything you produce after this point.";
 
@@ -805,7 +805,7 @@ function auditedProbeEnvelope(deps: McpDeps, task: Task) {
 }
 
 /** 走れない対象の pose_probe の failure question に載せる直し方(人間の扉の retry の文と同じ形、tasks.ts の broken_probe)。 */
-const UNRUNNABLE_TARGET_REMEDY = ' — fix the default agent\'s entry and answer "retry", or answer "abandon"';
+export const UNRUNNABLE_TARGET_REMEDY = ' — fix the default agent\'s entry and answer "retry", or answer "abandon"';
 
 /** 応答予算で読む読み口の続き(ADR 0195)。 */
 const next = z.string().optional().describe("The next string from a previous response of this verb; pass it alone.");
@@ -938,6 +938,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     ? getTask(deps.db, attributedTaskId)
     : undefined;
   const hasRoster = hasRosterSection(deps, listed);
+  // ADR 0438 決定3: Roster の節を指す文(list_agents / decompose / redecompose)だけが Roster の定義を運ぶ
+  const rosterTerm = hasRoster ? (["roster"] as const) : [];
   const hasMemory = hasMemorySection(deps, listed);
   /** `done` へ決着させる種別ごとの完了の verb の handler(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
    *  `before` は記録の transaction の外で走り(回収の書き込みを巻き戻さない)、その値を `complete` が受ける。`reclaimAs` は
@@ -972,11 +974,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "in chronological order. A decision's children are the tasks registered based on that " +
         "decision. A child_outside_the_decomposition is based on no decomposition decision, " +
         "such as a repair task from a human objection, this task's own escalation, or a " +
-        "watchdog failure question. " +
+        "failure question the board raised when a session failed. " +
         "A history is read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then this task's. A decision whose children continue into the next response repeats its " +
         "line there, and once the parent's rows are all read a response carries no parent. " +
-        nextDescription("get_current_task", "history rows", "The task and the parent's other fields come"), "objection"),
+        nextDescription("get_current_task", "history rows", "The task and the parent's other fields come"), "objection", "slot"),
       inputSchema: { next },
     },
     async (input) =>
@@ -1034,7 +1036,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             ? " — the pull half of the roster. Your system prompt's own Roster section already lists who you can delegate to directly; call this only to see the full board"
             : "") +
           ', with each entry marked "direct" or "needs_approval" (converts to a human approval question).',
-        ...(hasRoster ? (["roster"] as const) : []),
+        ...rosterTerm,
       ),
     },
     async () =>
@@ -1136,7 +1138,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "that should run as a separate root in another workspace after human approval. Once every child " +
           "settles, the task becomes pickable again in normal queue order to " +
           "integrate and complete for real. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", ...(hasRoster ? (["roster"] as const) : [])),
+          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", ...rosterTerm, "slot", "reviewFlag", "riskFlag"),
         inputSchema: z.strictObject({
           reason: requiredTextSchema,
           children: decomposeChildrenSchema(deps.db, hasRoster),
@@ -1168,7 +1170,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "audit rejects it, you resume with its findings in your history and pose again. Once answer tasks are registered the probe " +
           "is not posed again. The answer tasks never read the rubric. If a target cannot run as the default agent, the board ends this session " +
           "and asks a human. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled"),
+          BOARD_WRITE_LANGUAGE_RULE, "settled", "interview", "slot"),
         inputSchema: {
           title: requiredTextSchema,
           probe: requiredTextSchema,
@@ -1240,7 +1242,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "rubric ask for the work the measured tier's description names in a way the tier below it would not satisfy, rejected " +
           "otherwise, and findings says why. On accepted the board registers one answer task per target; on rejected the " +
           "Interview's root resumes with your findings and poses again. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier"),
+          BOARD_WRITE_LANGUAGE_RULE, "tier", "interview"),
         inputSchema: { verdict: z.enum(INTERVIEW_VERDICTS), findings: requiredTextSchema },
       },
       completing("complete_audit", completeAudit),
@@ -1281,7 +1283,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "it is accepted and records nothing. " +
           "A missing item is refused as unjudged, and an entry or branch not on the injected list — even one you wrote in this session — " +
           "is refused; each is named by id, or by path and scope, and nothing is recorded. You may also write an overall completion_report. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled"),
+          BOARD_WRITE_LANGUAGE_RULE, "settled", "definition", "metaReview"),
         inputSchema: {
           judgments: z.array(
             z.union([
@@ -1311,7 +1313,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "reason; the board records one decision line per item. Listing an item already judged is harmless: it is accepted and records " +
           "nothing. A missing item is refused as unjudged, and an object not on the injected list is refused; each is named, and nothing is " +
           "recorded. You may also write an overall completion_report. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "learner"),
+          BOARD_WRITE_LANGUAGE_RULE, "tier", "learner", "metaReview", "interview"),
         inputSchema: {
           judgments: z.array(
             z.union([
@@ -1360,7 +1362,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "Only a finding " +
           "without an act needs no_act: true, and without it the call is refused; on a finding with an act it is harmless and records " +
           "nothing. You may also write an overall completion_report. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled"),
+          BOARD_WRITE_LANGUAGE_RULE, ...(withheld.includes("decompose") ? [] : (["settled"] as const))),
         inputSchema: {
           findings: z.array(z.strictObject({ material: z.array(z.number().int()), root_cause: requiredTextSchema, no_act: z.literal(true).optional() })),
           completion_report: z.string().optional(),
@@ -1383,7 +1385,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "not. A child still unsettled, a missing, repeated, unknown or not-done child, or a missing verdict is refused " +
           "and nothing is recorded. Do not bend the rubric after reading the answers: if they show the probe or rubric " +
           "itself was broken, report it with report_broken_probe instead of scoring them. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled"),
+          BOARD_WRITE_LANGUAGE_RULE, "settled", "interview"),
         inputSchema: {
           scores: z.array(z.object({ child_id: requiredTextSchema, verdict: z.enum(INTERVIEW_VERDICTS) })),
           completion_report: z.string().optional(),
@@ -1398,12 +1400,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "report_broken_probe",
       {
         description:
-          "Report that this Interview's probe was broken, instead of scoring the answers: give the reason and recommend " +
+          withDefinitions("Report that this Interview's probe was broken, instead of scoring the answers: give the reason and recommend " +
           "abandon (end this Interview) or retry (end it and register a new Interview with the same targets and purpose, " +
           "whose root reads your reason). The board registers a continue / abandon / retry question for the human with your " +
           "reason, the posed probe and rubric and the done children's ids, blocks this task until the human answers, and " +
           "frees the slot. On continue you resume and score with complete_interview. You report once per Interview. " +
-          BOARD_WRITE_LANGUAGE_RULE,
+          BOARD_WRITE_LANGUAGE_RULE, "interview", "slot"),
         inputSchema: { reason: requiredTextSchema, recommendation: z.enum(["abandon", "retry"]) },
       },
       async (input) =>
@@ -1421,7 +1423,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
         "a recommendation) sharing one context, blocks the current task on it, and " +
         "frees the slot. A human answers every item in one atomic submission. " +
-        BOARD_WRITE_LANGUAGE_RULE, "authority"),
+        BOARD_WRITE_LANGUAGE_RULE, "authority", "slot"),
       // the schema stays permissive: item-count, option-count, and
       // recommendation invariants are enforced inside the verb so callers get
       // a domain error
@@ -1535,7 +1537,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "continue / abandon question for the human. This task stays unsettled and the slot is " +
           "freed — commit your work first. A root task or a child outside a decomposition " +
           "decision escalates instead. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled"),
+          BOARD_WRITE_LANGUAGE_RULE, "settled", "slot"),
         inputSchema: { reason: requiredTextSchema },
       },
       async ({ reason }) =>
@@ -1555,7 +1557,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "the held children, blocks this task again, and frees the slot. Your continue is final " +
           "for this premise — a repeat breach goes to the human. Only while a child of this task " +
           "has an open premise breach; then plain decompose and complete_task are refused. " +
-          BOARD_WRITE_LANGUAGE_RULE, "premiseBreach"),
+          BOARD_WRITE_LANGUAGE_RULE, "premiseBreach", "slot"),
         inputSchema: { line: requiredTextSchema },
       },
       async ({ line }) =>
@@ -1574,7 +1576,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "cancels every unsettled child of the breached decision (done children stay), then " +
           "decomposes the remaining work exactly as decompose does, and frees the slot. Only " +
           "while a child of this task has an open premise breach. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", "premiseBreach", ...(hasRoster ? (["roster"] as const) : [])),
+          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", "premiseBreach", ...rosterTerm, "slot", "reviewFlag", "riskFlag"),
         inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
       },
       async (input) =>
@@ -1643,9 +1645,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "except for a missing_information cause, where you pass as (behavior or knowledge) and must not otherwise. " +
         "With as knowledge, pass based_on_decision (the event id log_decision returned for your reasoning), and not otherwise; it becomes the knowledge entry's source, an inference. " +
         `A knowledge entry ${unapprovedSight(writerRoot)}. ` +
-        `A behavior is a candidate a human approves later. ${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
+        `${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
         "The board records the write on your review with the material it came from, and complete_rca lists it on the finding that holds that material. " +
-        BOARD_WRITE_LANGUAGE_RULE, "objection", "knowledge"),
+        BOARD_WRITE_LANGUAGE_RULE, ...(stopRca ? [] : (["objection"] as const)), "knowledge", "attribution", "definition"),
       inputSchema: {
         material_id: z.number().int(),
         path: requiredTextSchema,
@@ -1672,7 +1674,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): its own decisions, " +
           "memory writes and premise breaches, its completion report with its tree_context, and the allocation reviews of its sessions, in the order they happened. " +
           "A task that is not an evidence task of this Interview is refused. " +
-          nextDescription("read_evidence_history", "history rows"), "premiseBreach"),
+          nextDescription("read_evidence_history", "history rows"), "premiseBreach", "interview"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },
       },
       async (input) =>
@@ -1743,12 +1745,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     "browse_memory",
     {
       description:
-        "Browse the board's memory index for this workspace: the direct children of a path " +
+        withDefinitions("Browse the board's memory index for this workspace: the direct children of a path " +
         "prefix — children (a deeper prefix you can browse next, with its one-line definition of what is " +
         "filed under it, or null if undefined), and entries (id + title) filed at that " +
         "path. Omit prefix for the top level. Read an entry's text with read_memory. " +
         "Children come first, by name, then entries, by id. " +
-        nextDescription("browse_memory", "children and entries"),
+        nextDescription("browse_memory", "children and entries"), "definition"),
       inputSchema: { prefix: z.string().optional(), next },
     },
     async (input) => runVerb(deps, attributedTaskId, (task) => browseMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
@@ -1758,11 +1760,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     "search_memory",
     {
       description:
-        "Search the board's memory for this workspace by full-text query; results are " +
+        withDefinitions("Search the board's memory for this workspace by full-text query; results are " +
         "{id, title, path} in rank order. Entries are " +
         "searched by their English text; query in English. Read an entry's text with read_memory. " +
         `Definitions are not searched; ${hasMemory ? "the index in your Memory section and browse_memory carry" : "browse_memory carries"} them. ` +
-        nextDescription("search_memory", "results"),
+        nextDescription("search_memory", "results"), "definition"),
       inputSchema: { query: requiredTextSchema.optional(), next },
     },
     async (input) => runVerb(deps, attributedTaskId, (task) => searchMemory(deps.db, currentDeclarations(deps), reader(task), input, deps.clock.now())),
@@ -1837,9 +1839,9 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
     "restore_memory_branch",
     {
       description:
-        "Repair only: undo the objected memory write's branch move in one step. Every entry that write moved and that now lives at path or under it " +
+        withDefinitions("Repair only: undo the objected memory write's branch move in one step. Every entry that write moved and that now lives at path or under it " +
         "in scope (null for the whole board) goes back to the scope and path it had before that write, Definitions included; entries that arrived " +
-        "under path later stay. Returns how many entries were moved back.",
+        "under path later stay. Returns how many entries were moved back.", "definition"),
       inputSchema: { scope: requiredTextSchema.nullable(), path: requiredTextSchema },
     },
     async (input) => run((repairer, now) => repairMoveBranchBack(deps.db, currentDeclarations(deps), repairer, input, now)),
@@ -1852,7 +1854,7 @@ function registerMemoryRepairVerbs(server: McpServer, deps: McpDeps, attributedT
         "A Knowledge entry takes title, text and source, exactly one of {event_id} (a board event id, such as one log_decision returned) or {commit}; a Definition takes text only, one line. " +
         "Behaviors and Exemplars are not replaced here. " +
         scope +
-        BOARD_WRITE_LANGUAGE_RULE, "behavior", "exemplar", "knowledge"),
+        BOARD_WRITE_LANGUAGE_RULE, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: {
         entry_id: z.number().int(),
         title: requiredTextSchema.optional(),
@@ -1910,7 +1912,7 @@ function registerMemoryEntriesRead(server: McpServer, deps: McpDeps, run: MetaRe
         "moved or restored returns the entry it now lives as, with requested_id set to the id you asked for. Any other invalidated entry comes " +
         "back as it is, text included, with its invalidation_reason and successor_id. Ids that do not exist are listed in missing. " +
         "Entries come in id order. " +
-        nextDescription("read_memory_entries", "entries", "`missing` comes"), "objection", "behavior", "exemplar"),
+        nextDescription("read_memory_entries", "entries", "`missing` comes"), "objection", "behavior", "exemplar", "metaReview"),
       inputSchema: { ids: z.array(z.number().int()).min(1).optional(), next },
     },
     async (input) => run((reader, now) => readMemoryEntries(deps.db, reader, input, now)),
@@ -1929,7 +1931,7 @@ function registerPrecedentRead(server: McpServer, deps: McpDeps, run: MetaReview
         "Rows are limited to your subject: a routing meta-review or routing repair sees the rows of routing meta-reviews and their children, a memory meta-review " +
         "or memory repair every other row, and an Interview all of them. " +
         "Defaults to objections since the previous completed meta-review of your subject (for an Interview or a repair, the board's start); pass since_watermark (an event id) to look further back. " +
-        nextDescription("list_precedents", "precedents"), "objection", "premiseBreach"),
+        nextDescription("list_precedents", "precedents"), "objection", "premiseBreach", "seen", "metaReview", "interview"),
       inputSchema: { since_watermark: z.number().int().min(0).optional(), next },
     },
     async (input) => run((reader, now) => listPrecedents(deps.db, reader, input, now)),
@@ -1952,13 +1954,13 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
     "list_routing_shadow",
     {
       description: withDefinitions("List the learner's shadow rows: for each work pickup, the cell the learner recommended, the cell that actually ran " +
-        "and the selector's source, with that session's worker_spawned_event_id, workspace, agent, tier (the tier it ran in; tier_retired marks a deleted tier) " +
+        "and who chose the cell that ran (its source), with that session's worker_spawned_event_id, workspace, agent, tier (the tier it ran in; tier_retired marks a deleted tier) " +
         "and outcome (accepted / rejected / excluded, cost, duration), each of these null when the pickup opened no session, and writer (always present), the writer of the task's text (human for a human). " +
         "recommended_record and actual_record are the two cells' track records as of that pickup (accepted and rejected, board and " +
         "workspace stage, production sessions only — Interview examinees are not counted — and seed: null, or the kind (interview: an accepted score of a done Interview; human: a row added as observed) and event_id of the seed that stands in for the table's prior for that cell and tier), and candidates is how many rows the pickup could choose from after exclusions — with one, the two cells always match. " +
         "diverged marks rows where the two cells differ; diverged_only returns only those. When source.provider is learner, the " +
         "learner was promoted and chose what ran, and recommended is what the table would have chosen instead. Rows come oldest first. " +
-        nextDescription("list_routing_shadow", "rows"), "tier", "learner"),
+        nextDescription("list_routing_shadow", "rows"), "tier", "learner", "metaReview", "interview"),
       inputSchema: { since_watermark, diverged_only: z.boolean().optional(), next },
     },
     async (input) => run((reader) => listRoutingShadow(deps.db, declarationsOrReclaim(deps, getTask(deps.db, reader.taskId)!, "list_routing_shadow"), reader.taskId, input)),
@@ -1971,7 +1973,7 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
         "(none when the task has none), writer of the task's text (human for a human), allocation and cause, with judged_by_same_model counting those whose judge ran on the worker's own model. tier is the tier " +
         "the session ran in, whatever its tier source; tier_retired marks a deleted tier, counted apart from a live tier of the same name. " +
         "Unevaluated annotations are not counted. " +
-        nextDescription("list_allocations", "allocations"), "tier"),
+        nextDescription("list_allocations", "allocations"), "tier", "metaReview", "interview"),
       inputSchema: { since_watermark, next },
     },
     async (input) => run((reader) => listAllocations(deps.db, declarationsOrReclaim(deps, getTask(deps.db, reader.taskId)!, "list_allocations"), reader.taskId, input)),
@@ -1989,7 +1991,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
         "(a seeded cell with no production session yet has first_observed_event_id null and advisor null), and the " +
         "execution-setting table rows humans wrote since then (an edit also carries the key of the row it replaced; a row added as observed carries seed with the human's rationale). " +
         "Each cell carries seeds: the tiers where it has a seed standing in for the table's prior, whether or not the table has a row for it, with the seed's kind (interview / human) and event_id; tier_retired marks a tier since deleted. " +
-        nextDescription("list_routing_cells", "cells", "The rows come in full"), "tier"),
+        nextDescription("list_routing_cells", "cells", "The rows come in full"), "tier", "metaReview", "interview", "advisor"),
       inputSchema: { since_watermark, next },
     },
     async (input) => run((reader) => listRoutingCells(deps.db, reader.taskId, input)),
@@ -2005,7 +2007,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
         "human's amendment and comment, or why the board settled it as observed (the pinned row, learner flag, agent tier or tier description " +
         "changed, an Interview proposal's evidence row changed or a table row now matches its target, or what it pinned is gone: the row deleted or its effort changed, the tier deleted, or the agent no longer in the registry). " +
         "Proposals come oldest first. " +
-        nextDescription("read_routing_settings", "proposals", "The table and settings come"), "tier", "settled", "learner"),
+        nextDescription("read_routing_settings", "proposals", "The table and settings come"), "tier", "settled", "learner", "metaReview", "interview", "boardCall", "advisor"),
       inputSchema: { next },
     },
     async (input) => run(() => readRoutingSettings(deps.db, input)),
@@ -2024,7 +2026,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
         "you cite, the count and both cells' track records, and the diverged pickups since the learner flag last changed that you did not cite. op agent_tier lowers a non-built-in " +
         "agent's default tier by exactly one step (an agent with no default tier runs on the board's default tier): agent names it, " +
         "to is the tier one step below, and evidence lists the worker_spawned event ids of that agent's production sessions whose tier came " +
-        "from its default tier; it is refused when the execution-setting table has no runnable row (one not under a row quarantine) at the target tier for any of the agent's providers. The " +
+        "from its default tier; it is refused when the execution-setting table has no runnable row (one the board has not stopped) at the target tier for any of the agent's providers. The " +
         "human may amend to with any lower tier when approving, and approval sets it as the agent's default tier on the board. op tier_description rewrites " +
         "the description of one of the board's tiers (tier) to description, one line: a tier's description defines it for everyone who requests it, " +
         "so propose it when requests for that tier across workspaces or writers show its definition is off. evidence lists the worker_spawned event ids " +
@@ -2044,7 +2046,7 @@ function registerRoutingMetaReviewVerbs(server: McpServer, deps: McpDeps, run: M
         "allocation reviews, and the sessions of the same kind you did not cite; an evidence id outside those sessions is refused with the reason. " +
         "rationale is your reading of the evidence and is shown with the diff. The board applies the answer itself, so you can complete " +
         "this task without waiting for it. Returns the question id. " +
-        BOARD_WRITE_LANGUAGE_RULE, "tier", "learner"),
+        BOARD_WRITE_LANGUAGE_RULE, "tier", "learner", "definition", "interview", "builtInAgent"),
       inputSchema: {
         op: z.enum(["row", "promote", "demote", "agent_tier", "tier_description", "add_tier", "interview"]),
         row: rowKey.optional().describe("op row and add_tier only."),
@@ -2110,18 +2112,20 @@ const memoryScopeSchema = requiredTextSchema.nullable().describe("A registry wor
 /** 主題 memory の専用 verb(issue #619)。判断の行を運ぶ記憶の修理子も同じ組を持つ(ADR 0279 決定3)。 */
 function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: MetaReviewRun, side = META_REVIEW_SIDE): void {
   const author = (reader: { agent: string }) => ({ activity: side.activity, name: reader.agent });
+  // ADR 0438 決定3: meta-review を名指すのは修理子の射程の文(side.reach)だけ
+  const reachTerms = /meta-review/.test(side.reach) ? (["metaReview"] as const) : [];
   const scope = memoryScopeSchema;
 
   server.registerTool(
     "list_memory_candidates",
     {
       description:
-        "List memory candidates with their cause, author, and source. include_invalidated adds invalidated " +
+        withDefinitions("List memory candidates with their cause, author, and source. include_invalidated adds invalidated " +
         "candidates with their invalidation reason, successor, and invalidated_by: question_id when a human answered a proposal " +
         "(read its comment in list_memory_proposals), activity when a meta-review retired or replaced it, worker otherwise. A candidate superseded " +
           "by a successor a human wrote was approved with the human's amendment, or replaced by a consolidation the human amended; successor " +
           "shows the wording they approved instead. Candidates come in id order. " +
-        nextDescription("list_memory_candidates", "candidates"),
+        nextDescription("list_memory_candidates", "candidates"), "metaReview", "attribution"),
       inputSchema: { include_invalidated: z.boolean().optional(), kind: z.enum(["behavior", "exemplar"]).optional(), next },
     },
     async (input) => run((reader, now) => pullMemoryList(deps.db, reader, "list_memory_candidates", input, now)),
@@ -2148,7 +2152,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
 
   server.registerTool(
     "list_memory_branches",
-    { description: `${MEMORY_BRANCHES_DESCRIPTION} ${nextDescription("list_memory_branches", "branches")}`, inputSchema: { next } },
+    { description: withDefinitions(`${MEMORY_BRANCHES_DESCRIPTION} ${nextDescription("list_memory_branches", "branches")}`, "definition"), inputSchema: { next } },
     async (input) => run((reader, now) => pullMemoryBranches(deps.db, reader, input, now)),
   );
 
@@ -2174,7 +2178,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         "or were dropped without a successor, with the reason. Pass query (free text; terms are OR-ed and ranked) or like (an entry id: searches " +
         "with that entry's own title and text, excluding the entry itself). Returns pointers only — read the text with read_memory_entries. " +
         "Definitions are not searched: the branch list carries them. Results come in rank order. " +
-        nextDescription("search_memory_entries", "results"), "behavior", "exemplar", "knowledge"),
+        nextDescription("search_memory_entries", "results"), "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: { query: requiredTextSchema.optional(), like: z.number().int().optional(), next },
     },
     async (input) => run((reader, now) => searchMemoryEntries(deps.db, reader, input, now)),
@@ -2184,7 +2188,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
     "define_memory",
     {
       description:
-        "Draft or revise a branch definition in the given scope: one line declaring what is filed under the path. " +
+        withDefinitions("Draft or revise a branch definition in the given scope: one line declaring what is filed under the path. " +
         `The definition ${newTextSight(side)}; the definitions it replaces — the one already at this path in this scope, and those in ` +
         "supersedes — stay until then. supersedes lists definitions at this path only; a " +
         "definition at another path is refused. To rename a branch or merge two, use move_memory_branch, then revise the " +
@@ -2193,7 +2197,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         "A workspace definition is refused at a path that holds whole-board entries at or under it, and a whole-board entry is refused at or under a path a workspace defines. " +
         "To clear the way, write a whole-board definition at the workspace definition's path with supersedes (an unapproved workspace definition cannot be replaced: invalidate it instead), " +
         "or rename the workspace branch with move_memory_branch. " +
-        BOARD_WRITE_LANGUAGE_RULE + side.reach,
+        BOARD_WRITE_LANGUAGE_RULE + side.reach, "definition", ...reachTerms),
       inputSchema: { scope, path: requiredTextSchema, definition: requiredTextSchema, supersedes: z.array(z.number().int()).min(1).optional() },
     },
     async (input) =>
@@ -2224,7 +2228,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         "stay until a human approves it; or successor_id, an existing " +
         "approved entry: Knowledge into Knowledge, Behavior and Exemplar candidates into an approved Behavior or Exemplar — each entry in replaces is invalidated as superseded by it. The successor must cover every entry in replaces: its scope is whole-board or the same scope, and its addressee " +
         "is every agent or the same agent. An approved Behavior or Exemplar cannot be replaced here — propose a consolidate instead. " +
-        BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar", "knowledge"),
+        BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar", "knowledge", ...reachTerms),
       inputSchema: {
         replaces: z.array(z.number().int()),
         successor_id: z.number().int().optional(),
@@ -2259,7 +2263,7 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
         PROMOTION_RULE +
         " " +
         "The board applies the answer itself, so you can complete this task without waiting for it. Returns the question id. " +
-        BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar"),
+        BOARD_WRITE_LANGUAGE_RULE + side.reach, "behavior", "exemplar", ...reachTerms),
       inputSchema: {
         op: z.enum(["approve", "consolidate", "invalidate"]),
         candidate_id: z.number().int().optional(),
@@ -2309,6 +2313,8 @@ function registerMemoryMetaReviewVerbs(server: McpServer, deps: McpDeps, run: Me
  *  どちらの規則で動くかは domain が対象で決める。 */
 function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRun, side: MemoryWriteSide): void {
   const author = (reader: { agent: string }) => ({ activity: side.activity, name: reader.agent });
+  // ADR 0438 決定3: meta-review を名指すのは修理子の射程の文(side.reach)だけ
+  const reachTerms = /meta-review/.test(side.reach) ? (["metaReview"] as const) : [];
   const scope = memoryScopeSchema;
 
   server.registerTool(
@@ -2318,7 +2324,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
         "source, author, state and approval included — into a new entry and invalidates the old one as path_moved. Any kind, " +
         "approved or candidate. scope is the entry's own scope or null (whole-board). Refused: narrowing to a workspace or " +
         "moving between workspaces; changing the scope of an approved Behavior or Exemplar, or of an entry an open proposal " +
-        "question names; changing a Definition's path (use move_memory_branch)." + side.reach, "behavior", "exemplar"),
+        "question names; changing a Definition's path (use move_memory_branch)." + side.reach, "behavior", "exemplar", "definition", ...reachTerms),
       inputSchema: { entry_id: z.number().int(), scope, path: requiredTextSchema },
     },
     async (input) =>
@@ -2336,7 +2342,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
         "refused and names every such pair. To merge, pass merge: true: each of those Definitions is folded into the one " +
         "already there (superseded — the destination's wording stays; revise it in place with " + (side.judges ? "define_memory" : "replace_memory") + " before or " +
         "after) and everything else moves. merge: true is refused when no such pair exists. Returns moved and folded (how " +
-        "many entries were moved and how many Definitions were folded) with to_scope and to_path." + side.reach, "behavior", "exemplar"),
+        "many entries were moved and how many Definitions were folded) with to_scope and to_path." + side.reach, "behavior", "exemplar", "definition", ...reachTerms),
       inputSchema: { scope, path: requiredTextSchema, to_scope: scope, to_path: requiredTextSchema, merge: z.boolean().optional() },
     },
     // 照合は行き先の scope だけ —— 移動元は行を引くだけ(人間の面の枝ごとの移動と同じ、ADR 0173 決定2)
@@ -2356,7 +2362,7 @@ function registerMemoryMoves(server: McpServer, deps: McpDeps, run: MetaReviewRu
           ? "To replace an entry, use fold_memory, define_memory's supersedes, move_memory or move_memory_branch. " +
             "An approved Behavior or Exemplar cannot be invalidated here — propose it instead."
           : "To replace an entry, use replace_memory, move_memory or move_memory_branch.") +
-        side.reach, "behavior", "exemplar", "knowledge"),
+        side.reach, "behavior", "exemplar", "knowledge", "definition", ...reachTerms, "attribution"),
       inputSchema: metaReviewInvalidationSchema.extend({ entry_id: z.number().int() }),
     },
     async (input) => run((reader, now) => ({ event_id: invalidateMemoryByMetaReview(deps.db, input, reader.agent, "worker", now, reader.taskId) })),

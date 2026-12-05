@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, type PromptPart, taskPrompt } from "../src/board-prose.js";
 import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
@@ -12,16 +11,17 @@ import { appendEvent } from "../src/events.js";
 import type { InstructionStop } from "../src/instruction-files.js";
 import { instructionReassignText, instructionReworkText } from "../src/instruction-stop.js";
 import { MANAGEMENT_MCP_INSTRUCTIONS } from "../src/management-mcp.js";
-import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, recordBehavior, recordKnowledge } from "../src/memory.js";
-import { registerMetaReview } from "../src/meta-review.js";
+import { SESSION_OVER_NOTICE, SESSION_OVER_TOOL_ERROR, UNRUNNABLE_TARGET_REMEDY } from "../src/mcp.js";
+import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
+import { MALFORMED_NEXT } from "../src/response-budget.js";
 import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
-import { CHILD_TAKES_NO_WORKSPACE, completeTask, getTask, HUMAN_ROSTER_AGENT, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import { CHILD_TAKES_NO_WORKSPACE, HUMAN_ROSTER_AGENT, logDecision, pickupTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { NO_WORKBENCH } from "../src/workspace.js";
-import { TERM_EXCEPTIONS, undefinedTerms } from "./board-term-check.js";
-import { declared, fixtureMemoryWrites } from "./declared.js";
+import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
+import { declared } from "./declared.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { auditorRcaOn, HUMAN_WEBUI, interviewExaminee, judgmentRepairTask, POSED_HEAD, poseAccepted, routingJudgmentRepairTask, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { HUMAN_WEBUI, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -35,8 +35,8 @@ const VOCABULARIES = { claude: { delegate: "the Agent tool", workflow: true }, c
  *  部品の中の分岐は読み手の一覧で拾う(ADR 0438 帰結: 漏れは見つかったら足す)。 */
 const PROMPT_PARTS = {
   definition: "the registry's agent definition body: not board-written (ADR 0438 決定4)",
-  injected_skill: "an injected skill's body: not board-written",
-  roster: "registry descriptions: not board-written (the human line is rendered as roster: human)",
+  injected_skill: "an injected skill's body: not board-written (ADR 0438 決定4)",
+  roster: "registry descriptions: not board-written (ADR 0438 決定4; the human line is rendered as roster: human)",
   authority: ["authority: reviewer", "authority: repair"],
   doctrine: ["doctrine: split", "doctrine: not split", "doctrine: pose probe"],
   interview_discipline: ["interview_discipline"],
@@ -65,17 +65,15 @@ const PARTS = [
   "board call: issue inspection",
   "board call: translation",
   "management instructions",
-  "verb response",
+  ...Object.keys(verbResponses()).map((name) => `verb response: ${name}`),
 ];
 
-const variants = new Map<string, string>();
-const rendered = new Set<string>();
-/** `part` は PARTS の部品、`variant` はその文の出どころ(読み手と部分)。同じ文は1度だけ照合する。 */
-const add = (part: string, variant: string, text: string) => {
-  if (text.trim() === "") return;
-  rendered.add(part);
-  if (![...variants.values()].includes(text)) variants.set(variant, text);
-};
+/** 定数から組む verb の応答と拒否の文(#3977 の spec)。 */
+function verbResponses(): Record<string, string> {
+  return { SESSION_OVER_NOTICE, SESSION_OVER_TOOL_ERROR, UNRUNNABLE_TARGET_REMEDY, MALFORMED_NEXT, CHILD_TAKES_NO_WORKSPACE, NO_WORKBENCH };
+}
+
+const { variants, rendered, add } = variantSet();
 
 /** 部分の中の分岐を部品の名前に写す。 */
 const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: string) => string>> = {
@@ -91,27 +89,9 @@ async function renderWorkerProse() {
   const registryDir = await makeRegistry();
   const registry = loadRegistry(registryDir, "purely-local");
   const recordDir = await tempDir("tidepool-records-");
-  const work = (title: string) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, AT, ...HUMAN_WEBUI);
-  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title: "Run the tests", text: "Run the tests.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", AT);
-  recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: null }), "webui", AT);
-
-  const shipped = work("shipped");
-  completeTask(db, shipped, WORK_COMPLETION, "reef-crab", AT, "worker");
-  const integration = listChildren(db, shipped.id).find((child) => child.type === "review")!;
-  // 置き換えた指示の file を読む review(ADR 0448 決定5): この session の checkout に置き換えの記録がある
-  for (const payload of [
-    { kind: "task_checkout_opened" as const, path: "/checkout" },
-    { kind: "review_instruction_replacement" as const, checkout: "/checkout", tip: "0".repeat(40), versions: [{ path: "AGENTS.md", version: "1" }] },
-  ])
-    appendEvent(db, { taskId: integration.id, actorId: BOARD_ACTOR_ID, origin: "board", at: AT, payload: payload as never });
-  const interview = (fields = {}) =>
-    registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }], ...fields }, AT, ...HUMAN_WEBUI);
-  const probe = { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" };
-  const posedRoot = interview();
-  poseAccepted(db, posedRoot, probe, "auditor", AT, "worker", POSED_HEAD);
   // self RCA: 異議された session の prompt を記録したものと、記録の無いもの(ADR 0314 決定1 / ADR 0020)
   const selfRca = (recorded: boolean) => {
-    const objected = pickupTask(db, work(recorded ? "recorded" : "unrecorded"), "deckhand", AT, { assignee: "deckhand" })!;
+    const objected = pickupTask(db, registerTask(db, { type: "work", title: recorded ? "recorded" : "unrecorded", purpose: "p", completion_criteria: "c" }, AT, ...HUMAN_WEBUI), "deckhand", AT, { assignee: "deckhand" })!;
     const spawned = appendEvent(db, { taskId: objected.id, actorId: "deckhand", origin: "board", at: AT, payload: WORKER_SPAWNED });
     if (recorded)
       recordPrompt(recordDir, objected.id, spawned, [
@@ -123,28 +103,7 @@ async function renderWorkerProse() {
     const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: 0 } });
     return registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: [objection] }, AT, ...HUMAN_WEBUI);
   };
-  // 修理子の fixture は前の周期の meta-review を閉じるので、先に作る
-  const memoryRepair = judgmentRepairTask(db, AT, { rows: "both" });
-  const routingRepair = routingJudgmentRepairTask(db, AT);
-  registerMetaReview(db, "memory", AT);
-  registerMetaReview(db, "routing", AT);
-  const metaReview = (subject: string) => getTask(db, listBoard(db).find((task) => task.meta_review_subject === subject && task.status === "todo")!.id)!;
-
-  const readers: Array<[string, Task]> = [
-    ["work", work("ship")],
-    ["integration review", integration],
-    ["interview root", interview()],
-    ["posed interview root", posedRoot],
-    ["examinee", interviewExaminee(db, AT)],
-    ["audit", poseProbe(db, interview(), probe, "auditor", AT, "worker", POSED_HEAD)],
-    ["auditor rca", auditorRcaOn(db, work("objected"), AT)],
-    ["recorded self rca", selfRca(true)],
-    ["unrecorded self rca", selfRca(false)],
-    ["memory_repair", memoryRepair],
-    ["routing_repair", routingRepair],
-    ["memory meta-review", metaReview("memory")],
-    ["routing meta-review", metaReview("routing")],
-  ];
+  const readers: Array<[string, Task]> = [...boardReaders(db, AT), ["recorded self rca", selfRca(true)], ["unrecorded self rca", selfRca(false)]];
   for (const [reader, task] of readers) {
     const verbs = taskVerbSwap(db, task.id);
     const split = verbs.withheld.includes("decompose") ? (verbs.added.includes("pose_probe") && !verbs.probeAccepted ? "pose probe" : "not split") : "split";
@@ -166,9 +125,9 @@ async function renderWorkerProse() {
       material: material && { section: material.section },
     });
     for (const part of parts)
-      // doctrine は上で adapter の語ごとに描く。profile の Authority は registry の文
+      // doctrine は上で adapter の語ごとに描く。profile の Authority は registry の文(ADR 0438 決定4)
       if (!NOT_BOARD_WRITTEN.has(part.part) && part.part !== "doctrine" && !(part.part === "authority" && part.source === "profile"))
-        // 材料の JSON の行は記録の値で、盤面の文ではない
+        // 材料の JSON の行は記録の値で、盤面が書いた文ではない(ADR 0438 決定4)
         add(PART_KIND[part.part]?.(part, reader) ?? part.part, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
     add("task prompt", `${reader}: task prompt`, taskPrompt(task));
   }
@@ -215,7 +174,7 @@ async function renderBoardCalls() {
     const objection: AttributionInput = { ...base, entry_id: 7, entry: rows[0]!, actor: "deckhand", steering: ["plan A"], agent_definition };
     const stop: StopAttributionInput = { ...base, human_stop: { reason: "r" }, agent_definition, actions: null };
     for (const [suffix, extra] of [["", {}], [" (full)", full]] as const) {
-      const label = `${agent_definition?.authority?.source ?? "no authority"}${suffix}`;
+      const label = `${agent_definition === null ? "no definition" : (agent_definition.authority?.source ?? "no authority")}${suffix}`;
       const actions = { calls: [{ index: 0, tool: "Bash", args: null, failed: true }], decisions: [{ id: 7, position: null, line: "chose plan B" }] };
       await capture(`board call: attribution, ${label}`, () => attribution.judge({ ...objection, ...extra, ...(suffix && { human_stop: { reason: "r" }, written: [] }) }, setting));
       await capture(`board call: stop attribution, ${label}`, () => attribution.judgeStop({ ...stop, ...extra, ...(suffix && { actions }) }, setting));
@@ -237,10 +196,7 @@ async function renderBoardCalls() {
   await capture("board call: translation", () => new ClaudeTranslationClient({ exec }).translate(["a line"], "Japanese"));
 }
 
-/** 2つのテストが同じ描画を読む(tempDir は test の中でしか呼べない)。 */
-let rendering: Promise<void> | undefined;
-const renderAll = () =>
-  (rendering ??= (async () => {
+const renderAll = once(async () => {
     await renderWorkerProse();
     await renderBoardCalls();
     add("roster: human", "roster: human", HUMAN_ROSTER_AGENT.description);
@@ -248,9 +204,8 @@ const renderAll = () =>
     add("instruction_rework: rework", "instruction_rework: rework", instructionReworkText(stop, "keep the guide"));
     add("instruction_rework: reassign", "instruction_rework: reassign", instructionReassignText(stop, { id: "t1", title: "child" }, "- keeper", undefined));
     add("management instructions", "management instructions", MANAGEMENT_MCP_INSTRUCTIONS);
-    add("verb response", "verb response: CHILD_TAKES_NO_WORKSPACE", CHILD_TAKES_NO_WORKSPACE);
-    add("verb response", "verb response: NO_WORKBENCH", NO_WORKBENCH);
-  })());
+    for (const [name, text] of Object.entries(verbResponses())) add(`verb response: ${name}`, `verb response: ${name}`, text);
+});
 
 it("テスト3: 描画した文の和は、盤面の文の部品をすべて1回以上含む", async () => {
   await renderAll();
@@ -259,9 +214,5 @@ it("テスト3: 描画した文の和は、盤面の文の部品をすべて1回
 
 it("テスト2: 盤面の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {
   await renderAll();
-  const leaks = [...variants].flatMap(([variant, text]) => {
-    const terms = undefinedTerms(text, TERM_EXCEPTIONS);
-    return terms.length === 0 ? [] : [`${variant}: ${terms.join(", ")}`];
-  });
-  expect(leaks).toEqual([]);
+  expect(leaks(variants)).toEqual([]);
 });

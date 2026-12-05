@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_TERMS } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEventsOfKinds, type TaskScopedPayload } from "../src/events.js";
@@ -441,5 +442,5 @@ it("同じ停止の初回 uncertain と第2回の判定が同じ窓にあれば�
 });
 
 it("memory meta-review の purpose は、段の定義の置き場の規則を段が何かの半文と続けて載せる(#3973)", () => {
-  expect(META_REVIEW_SUBJECTS.memory.task.purpose).toContain("A tier is the quality floor a session runs at. A tier's definition is not a Behavior");
+  expect(META_REVIEW_SUBJECTS.memory.task.purpose).toContain(`${BOARD_TERMS.tier.definition}. A tier's definition is not a Behavior`);
 });

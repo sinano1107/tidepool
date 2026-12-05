@@ -58,7 +58,7 @@ function fitEnd(buf: Buffer, from: number, fits: (end: number) => boolean): numb
   return charBoundary(buf, lo);
 }
 
-const MALFORMED_NEXT = "next is malformed: pass the next string exactly as a previous response returned it";
+export const MALFORMED_NEXT = "next is malformed: pass the next string exactly as a previous response returned it";
 /** 読む間に既読の範囲が変わった続きの error(ADR 0195 追記 #1399)。 */
 const listChanged = (verb: string) => `the list changed since the first ${verb} call: call ${verb} again without next to read it from the start`;
 const digestOf = (text: string) => createHash("sha256").update(text).digest("base64url");

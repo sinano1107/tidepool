@@ -11,7 +11,7 @@ import {
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { boardHalts } from "./board-halt.js";
 import type { BoardState } from "./board-state.js";
-import { BOARD_TERMS, withDefinitions } from "./board-terms.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
@@ -304,7 +304,7 @@ decision workers make in an append-only decision log. When a worker is
 uncertain, it escalates by raising a question task, which only a human may
 answer. A git-versioned registry defines agents (worker definitions),
 authority profiles (what an agent may do), and workspaces (the repositories
-workers operate on). ${BOARD_TERMS.authority.definition}.
+workers operate on). ${definitionsOf("authority", "definition")}
 
 You are connected to the Management MCP: a human-facing control surface equal
 in rank to the WebUI. You operate it as an extension of the human you are in
@@ -321,10 +321,10 @@ WebUI themselves. This implies:
   carry a dangerous value (unattended merge, a wildcard, unprotecting, a
   non-empty allowlist, setting a workspace's head repo) are rejected here outright — confirm and save those in
   the WebUI's settings screen instead.
-- Reading the decision log here does NOT mark it as seen by the human. The
+- Reading the decision log here does NOT mark it as read by the human. The
   board's unread cursor advances only in the WebUI. If the human relies on
   you for log awareness, relay what you read; the same entries will still
-  appear in their next triage session.`;
+  appear the next time they skim the log in the WebUI.`;
 
 const QUESTION_ANNOTATIONS_DESCRIPTION =
   "A question also carries `landing` (null for a general question; for a landing question, `blocked_by` says why a `merge` answer would be rejected right now — `attached_children` or `objections` — or null when it would be accepted), `approval` (for a child-approval question, whether approving raises the parent's risk; otherwise null), `blocking` (the id of the parent task it holds up, or null), `moved` (for a memory proposal, one element per pinned entry moved since the proposal was shown: `id` is the entry as pinned, `tail_id` is where it lives now with its current `path` / `scope`, and an answer applies to `tail_id`), `needs_comment` (the answers that `answer_question` refuses without a non-blank comment; empty when every answer takes an optional one), `free_text` (false when an answer must match one of the item's options verbatim; true when free text is accepted), `discards` (for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty), `only_this_target` (true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false), and `cancel_may_end_interview` (true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false). A non-question task carries none of these; it carries `discards` instead: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded.";
@@ -386,7 +386,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "list_board",
     {
-      description: withDefinitions(`List the current task board as \`tasks\`, in board order. ${nextDescription("list_board", "tasks")} ${QUESTION_ANNOTATIONS_DESCRIPTION}`, "settled", "objection", "premiseBreach"),
+      description: withDefinitions(`List the current task board as \`tasks\`, in board order. ${nextDescription("list_board", "tasks")} ${QUESTION_ANNOTATIONS_DESCRIPTION}`, "settled", "objection", "premiseBreach", "interview", "boardCall", "attachedChild"),
       inputSchema: { next: z.string().optional() },
     },
     async (input) =>
@@ -460,7 +460,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "get_task",
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
-        QUESTION_ANNOTATIONS_DESCRIPTION, "settled", "objection", "premiseBreach"),
+        QUESTION_ANNOTATIONS_DESCRIPTION, "settled", "objection", "premiseBreach", "interview", "attachedChild"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },
     async (input) =>
@@ -482,7 +482,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "read_decision_log",
     {
-      description: withDefinitions("Read the decision log without marking it seen, newest first (entry id descending). Each entry carries every objection ever " +
+      description: withDefinitions("Read the decision log without marking it read, newest first (entry id descending). Each entry carries every objection ever " +
         "raised against it (bundled and still commit-pending alike). `cursor` is the human's unread cursor, unrelated to `next`. " +
         nextDescription("read_decision_log", "entries", "`cursor` comes", decisionLogResumesByKey), "objection"),
       inputSchema: { next: z.string().optional() },
@@ -499,7 +499,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       // landing place has to be readable before (the description) and after
       // (the result) — the WebUI's "see it, then decide" has no MCP shape.
       description:
-        "Create a workspace in the human-managed registry. clone / create land at <workspaces dir>/<name> — read list_workspaces first for that directory and whether it is configured or the default. register goes through with advisory warnings. The result includes those warnings and, for working-tree concerns, where the clone entrance would have landed if available.",
+        "Create a workspace in the human-managed registry. clone / create land at <workspaces dir>/<name> — read list_workspaces first for that directory and whether it is configured or the default. register goes through, with warnings that do not block it. The result includes those warnings and, for working-tree concerns, where the clone entrance would have landed if available.",
       inputSchema: createWorkspaceSchema,
     },
     async (args) => {
@@ -745,8 +745,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "and agentTiers — each agent's default tier, including names no longer in the registry.",
         "tier",
         "behavior",
-        "learner",
-      ),
+        "learner", "metaReview", "boardCall", "attribution", "advisor", "quarantine"),
     },
     async () => toolResult(readExecutionSettingsWithQuarantine(deps.db)),
   );
@@ -770,7 +769,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "(a tier name from the board's list — the tier of tasks that request none and whose agent has no default tier, and of the board's drafts), or `judgement_tier` " +
         "(a tier name from the board's list — the tier the board's own judgement runs on: retrospective Board calls resolve on its anthropic row, and periodic meta-reviews request it), " +
         "or demote the learner (`learner_promoted: false` — promotion only comes from approving a routing meta-review's proposal). " +
-        "Takes effect at the next pickup or Board call.", "tier", "settled", "learner"),
+        "Takes effect at the next pickup or Board call.", "tier", "settled", "learner", "metaReview", "boardCall", "builtInAgent", "advisor"),
       inputSchema: { change: executionSettingsChangeSchema },
     },
     async ({ change }) => {
@@ -807,7 +806,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "read_meta_review_settings",
     {
       description:
-        "Read the board's periodic meta-review settings: period_days, the minimum number of days between two periodic meta-reviews of the same subject (memory or routing).",
+        withDefinitions("Read the board's periodic meta-review settings: period_days, the minimum number of days between two periodic meta-reviews of the same subject (memory or routing).", "metaReview"),
     },
     async () => toolResult(readMetaReviewSettings(deps.db)),
   );
@@ -815,7 +814,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "change_meta_review_settings",
     {
       description:
-        "Change the board's periodic meta-review settings as the human. period_days: a positive integer, the minimum days between periodic meta-reviews of the same subject (memory or routing).",
+        withDefinitions("Change the board's periodic meta-review settings as the human. period_days: a positive integer, the minimum days between periodic meta-reviews of the same subject (memory or routing).", "metaReview"),
       inputSchema: metaReviewSettingsChangeSchema.shape,
     },
     async (change) => {
@@ -827,10 +826,10 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "read_meta_review_status",
     {
       description:
-        "Read, per subject (memory and routing), where its meta-reviews stand. The period only registers a subject's meta-reviews after its first " +
+        withDefinitions("Read, per subject (memory and routing), where its meta-reviews stand. The period only registers a subject's meta-reviews after its first " +
         "meta-review, which the human starts with start_first_meta_review once the material looks enough to judge from. Before that: material, the " +
         "number of the subject's events since the board started that open a review, and first_material_at. After it: last_registered_at, next_earliest_at " +
-        "(when the period can register the next one), and material_since, the number of events since the last registration that open the next one.",
+        "(when the period can register the next one), and material_since, the number of events since the last registration that open the next one.", "metaReview"),
     },
     async () => toolResult(readMetaReviewStatus(deps.db)),
   );
@@ -839,7 +838,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     {
       description: withDefinitions("Start the first meta-review of a subject (memory or routing) as the human; from then on the period registers the next ones. " +
         "Refused when a meta-review of the subject was ever registered (cancelled ones included), when the subject has no material, or while an " +
-        "unsettled task or proposal question of the subject is open. Returns the id of the registered meta-review.", "settled"),
+        "unsettled task or proposal question of the subject is open. Returns the id of the registered meta-review.", "settled", "metaReview"),
       inputSchema: firstMetaReviewSchema.shape,
     },
     async ({ subject }) =>
@@ -881,8 +880,8 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "list_memory_branches",
     {
       description:
-        `${MEMORY_BRANCHES_DESCRIPTION} Each Definition carries the human's original wording (original) when it has one. ` +
-        nextDescription("list_memory_branches", "branches"),
+        withDefinitions(`${MEMORY_BRANCHES_DESCRIPTION} Each Definition carries the human's original wording (original) when it has one. ` +
+        nextDescription("list_memory_branches", "branches"), "definition"),
       inputSchema: { next: z.string().optional() },
     },
     // 枝の行は id を持たない —— 続きの境目は path(木の中で1行1つ)
@@ -892,7 +891,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "record_knowledge",
     {
       description: withDefinitions(`Record a Knowledge entry: what you know, filed under path (a "/"-separated hierarchy such as build/tests). title and text are the ` +
-        `English canonical wording; original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge"),
+        `English canonical wording; original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanKnowledgeSchema.shape,
     },
     async (input) => domainResult(() => recordKnowledge(deps.db, memoryWriteDeps(currentDeclarations(deps)), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
@@ -906,7 +905,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "refused at a path that holds whole-board entries at or under it, and a whole-board entry at or under a path a workspace " +
         "defines: to clear the way, write a whole-board definition at that path with the workspace definitions in supersedes. text is the English " +
         "canonical line; original_text is optional. " +
-        `${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge"),
+        `${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanDefinitionSchema.shape,
     },
     async (input) => domainResult(() => defineMemoryBranch(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
@@ -918,7 +917,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "To edit an approved behavior, pass [its id] as supersedes. source_event_id optionally cites the episode the rule comes from: a " +
         "decision_logged or worker_spawned event id; without it the entry keeps the cited source the superseded entries share (one " +
         "superseded entry always shares its own), and cites none otherwise. title and text are the English canonical wording; " +
-        `original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge"),
+        `original_title and original_text go together (both or neither). ${supersedesEffect} ${writtenAs}`, "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanBehaviorSchema.shape,
     },
     async (input) => domainResult(() => recordBehavior(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
@@ -929,7 +928,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
       description: withDefinitions("Render the case an exemplar can cite: event_id is a decision_logged event (its decision text, the steering of its objections, " +
         "and its session's tree_context and completion_report) or a worker_spawned event (that session's decisions in order, tree_context and completion_report). An " +
         "objection_attributed event (the source an exemplar candidate may carry) renders its decision with only that attribution's steering. " +
-        `steering and decisions come in event order. ${nextDescription("preview_case", "steering or decisions lines", "The rest of the case comes")}`, "objection", "behavior", "exemplar"),
+        `steering and decisions come in event order. ${nextDescription("preview_case", "steering or decisions lines", "The rest of the case comes")}`, "objection", "exemplar", "attribution"),
       inputSchema: { event_id: z.number().int().positive().optional(), next: z.string().optional() },
     },
     async (input) =>
@@ -956,7 +955,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "non-empty list; each has a polarity (imitate or avoid), an English text, an optional original (the human's own wording that the " +
         `English was made from, translated or cleaned up) with its original_language (${ORIGINAL_LANGUAGES}: the language the human wrote it in), and an ` +
         `anchor: "whole" or { field, quote } where quote is a verbatim substring of that field (one of ${ANCHOR_FIELDS.join(", ")}) ` +
-        "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.", "behavior", "exemplar", "knowledge"),
+        "of the rendered case. title is the English one-line label. Written as the human, approved at once. workspace null = the whole board.", "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: humanExemplarSchema.shape,
     },
     async (input) => domainResult(() => recordExemplar(deps.db, currentDeclarations(deps), gatedHumanEntryInput(deps, requireOriginalLanguage(input)), "mcp", deps.clock.now())),
@@ -968,7 +967,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "by it and nothing new is written. Behavior and Exemplar entries fold into each other; Knowledge only into Knowledge and " +
         "a Definition only into the Definition at the same path in another workspace (merge branches at different paths with " +
         "move_memory_branch). replaces may hold candidates as well as approved entries: a candidate an approved entry " +
-        "already covers retires pointing at it. To replace entries with one you write now, pass them as supersedes on the write.", "behavior", "exemplar", "knowledge"),
+        "already covers retires pointing at it. To replace entries with one you write now, pass them as supersedes on the write.", "behavior", "exemplar", "knowledge", "definition"),
       inputSchema: memoryFoldSchema.shape,
     },
     async (input) => domainResult(() => foldMemoryEntries(deps.db, currentDeclarations(deps), { ...input, author: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
@@ -994,9 +993,9 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "move_memory_entry",
     {
       description:
-        "Move one live memory entry (any kind, approved or candidate) to another workspace and path. workspace null = the whole board. " +
+        withDefinitions("Move one live memory entry (any kind, approved or candidate) to another workspace and path. workspace null = the whole board. " +
         "A Definition cannot move onto a path that already has a live Definition in that workspace: fold it into that one with " +
-        `fold_memory_entries instead. ${moveEffect}`,
+        `fold_memory_entries instead. ${moveEffect}`, "definition"),
       inputSchema: memoryMoveSchema.extend({ entry_id: z.number().int().positive() }).shape,
     },
     async ({ entry_id, workspace, path }) =>
@@ -1009,14 +1008,14 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "move_memory_branch",
     {
       description:
-        "Move a whole branch: every live entry in workspace (null = the whole board) whose path is path or under path/ moves to " +
+        withDefinitions("Move a whole branch: every live entry in workspace (null = the whole board) whose path is path or under path/ moves to " +
         "to_workspace, with path's prefix replaced by to_path, in one step. Invalidated entries stay where they are. Moving a " +
         "whole-board branch to another whole-board path also carries every workspace's entries under path, each staying in its " +
         "workspace. When a moved Definition would land on a path already defined in its workspace, the move is refused and names " +
         "every such pair; pass merge: true to fold each of them into the Definition already there (the destination's wording " +
         "stays) and move the rest. merge: true is refused when no such pair exists. Returns moved and folded (how many entries " +
         "were moved and how many Definitions were folded) with to_workspace and to_path; read the moved entries with " +
-        `list_memory_entries. ${moveEffect}`,
+        `list_memory_entries. ${moveEffect}`, "definition"),
       inputSchema: memoryBranchMoveSchema.shape,
     },
     // 門は行き先だけ —— 移動元が消えた workspace の孤立を生きた置き場へ移せるように(ADR 0173 決定2)
@@ -1031,11 +1030,11 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "restore_memory_entry",
     {
       description:
-        "Restore an invalidated memory entry (any kind): the board copies its body — title, text, originals, addressee, annotations, " +
+        withDefinitions("Restore an invalidated memory entry (any kind): the board copies its body — title, text, originals, addressee, annotations, " +
         "source, author and state — into a new entry at the same workspace and path; the old entry stays invalidated and you are recorded " +
         "as the one who restored it. An approved copy gets a new version. Refused for an entry invalidated as path_moved (move its copy " +
         "back, or restore the copy), while its successor — followed through any moves — is still live (invalidate that first), and for " +
-        "a Definition whose branch already has a live Definition in that workspace.",
+        "a Definition whose branch already has a live Definition in that workspace.", "definition"),
       inputSchema: { entry_id: z.number().int().positive() },
     },
     async ({ entry_id }) => domainResult(() => restoreMemoryEntry(deps.db, currentDeclarations(deps), { entry_id, restorer: HUMAN_AUTHOR }, "mcp", deps.clock.now())),
@@ -1045,13 +1044,13 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     {
       description: withDefinitions("List the retrospective Board calls the board stopped refiring after 3 failed calls since the last retry: allocation reviews " +
         "(refire allocation, target = the review's task_completed event id), Behavior drafts (refire draft, target = the attribution event id — an objection's or a stop's), " +
-        "second-round attributions (refire second_round, target = the id of the first objection event of the bundle — the objections one " +
-        "triage session raised against the entry) and stop attributions (refire stop_attribution, target = the human stop event id). " +
+        "second-round attributions (refire second_round, target = the id of the first objection event of the bundle — the objections " +
+        "raised against the entry in one sitting of the log) and stop attributions (refire stop_attribution, target = the human stop event id). " +
         "An allocation row shows the review and the reviewed task; a second-round row and a draft from an objection show " +
         "the objected entry, its task, cause (the latest bundle's judgment; null = unattributed) and round; a stop attribution row shows " +
         "the stopped task and the stop reason, and a draft from a stop shows the stop reason, its task and the stop attribution's cause and round. Every row shows the last failure's " +
         "reason and time. Rows come as `halted`: draft and second-round rows first, in the order of the objections they answer, " +
-        `then allocation reviews in the order the reviews completed, then stop attributions and drafts from them in the order of the stops. ${nextDescription("list_halted_refires", "rows")}`, "objection", "behavior"),
+        `then allocation reviews in the order the reviews completed, then stop attributions and drafts from them in the order of the stops. ${nextDescription("list_halted_refires", "rows")}`, "objection", "behavior", "boardCall", "attribution"),
       inputSchema: { next: z.string().optional() },
     },
     // 行は id を持たない —— 続きの境目は refire と target の鍵(Retry / Dismiss が行を指すのと同じ)
@@ -1065,7 +1064,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     {
       description: withDefinitions("Retry a halted refire (allocation review, Behavior draft, second-round attribution or stop attribution): the board fires it again at the next " +
         "pickup poll, up to 3 more failed calls. " +
-        "Key it as list_halted_refires does (second_round: target = the bundle's first objection event id). Refused for anything not currently in list_halted_refires.", "objection", "behavior"),
+        "Key it as list_halted_refires does (second_round: target = the bundle's first objection event id). Refused for anything not currently in list_halted_refires.", "objection", "behavior", "attribution"),
       inputSchema: refireKeySchema.shape,
     },
     async (key) => domainResult(() => ({ event_id: markHaltedRefire(deps.db, "refire_retried", key, "mcp", deps.clock.now()) })),
@@ -1121,7 +1120,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     {
       description: withDefinitions("Retry a posed, unsettled Interview root: cancel it as cancel_task does (its unsettled examinees and their questions too), then register " +
         "a new Interview with the same targets (minus those dropped as not measured), title, hypothesis, measured work, evidence tasks, tier, review tier, workspace and assignee, " +
-        `whose root sees the old root, its probe and rubric, and your comment. The task returned is the new root. ${TASK_ACK_DESCRIPTION}`, "tier", "settled"),
+        `whose root sees the old root, its probe and rubric, and your comment. The task returned is the new root. ${TASK_ACK_DESCRIPTION}`, "tier", "settled", "interview"),
       inputSchema: { task_id: z.string(), comment: requiredTextSchema.optional() },
     },
     async ({ task_id, comment }) => {
@@ -1132,7 +1131,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "edit_task",
     {
-      description: "Edit the unconsumed fields of a human-authored task.",
+      description: withDefinitions("Edit the unconsumed fields of a human-authored task.", "reviewFlag", "riskFlag"),
       inputSchema: {
         task_id: z.string(),
         title: z.string().optional(),
@@ -1163,7 +1162,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     {
       description: withDefinitions("Split a human task into child tasks in one recorded decision. Children run in the parent's workspace; " +
         "to place work in another workspace, use place_task. Children fork from the parent's task branch; " +
-        "`warning` says when the parent's workbench holds commits not taken in yet (take_in_work).", "tier"),
+        "`warning` says when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "reviewFlag", "riskFlag"),
       inputSchema: {
         task_id: z.string(),
         reason: z.string(),
@@ -1230,7 +1229,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "requires completion_report and tree_context.verification, takes its workbench in and deletes the workbench. " +
         "A root or risk-flag child with a task branch raises a completion review. Set review_flag on another child with a task branch to review it individually. " +
         "When a review will be raised, review_by names one reviewer per review (omitted: the board's default reviewer agent) and review_tier requests its tier. " +
-        `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier"),
+        `${TASK_ACK_DESCRIPTION} A completion that kept the workbench also returns its notice.`, "tier", "reviewFlag", "riskFlag"),
       inputSchema: humanCompletionInputSchema.extend({ task_id: z.string() }),
     },
     async ({ task_id, ...input }) => {
@@ -1308,7 +1307,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "each target without staking production work on it. An Interview takes title, hypothesis, tier (the tier it measures) and " +
         "interview_targets, and optionally measured_work, evidence_task_ids, review_tier, workspace (the real environment its root reads) " +
         `and assignee (the board's Interviewer when omitted); it takes no purpose or completion_criteria. ${TASK_ACK_DESCRIPTION} ` +
-        "A child registered with parent_id also returns `warning` when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "settled"),
+        "A child registered with parent_id also returns `warning` when the parent's workbench holds commits not taken in yet (take_in_work).", "tier", "settled", "interview", "reviewFlag", "riskFlag"),
       inputSchema: {
         type: z.string(),
         title: z.string().optional(),
@@ -1371,7 +1370,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         "addressee and/or annotations (the whole list, each quote verbatim in its case — see preview_case; an annotation's original needs its " +
         "own original_language) instead of text and originals. An amended " +
         "memory approval is written as your own approved entry and supersedes the candidate. The answers in the question's needs_comment require a " +
-        "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment.", "tier", "behavior", "exemplar"),
+        "non-blank comment: why for a reject on any proposal or approval question, what is still undecided for a defer on a memory proposal. Every other answer takes an optional comment.", "tier", "exemplar", "interview"),
       inputSchema: answerInputSchema.extend({ task_id: z.string() }),
     },
     async ({ task_id, answers, comment, amendment }) => {

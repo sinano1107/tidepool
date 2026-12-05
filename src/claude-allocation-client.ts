@@ -6,10 +6,12 @@ import {
   type AllocationReviewInput,
 } from "./allocation-review.js";
 import type { BoardCallAnswer, BoardCallSetting } from "./board-call-usage.js";
-import { BOARD_TERMS } from "./board-terms.js";
+import { BOARD_TERMS, definitionsOf } from "./board-terms.js";
 import { CAUSES } from "./cause.js";
 import { runClaudeBoardCallJson } from "./claude-board-call-runner.js";
+import type { AdvisorSource } from "./claude-model-alias.js";
 import type { ExecFn } from "./claude-worker.js";
+import type { ProviderSource, TierSource } from "./execution-setting.js";
 
 // mirrors AllocationJudgment: the model's reply is untrusted input, and only a
 // value inside the shared vocabulary may land on the episode as a judgment
@@ -22,6 +24,42 @@ const judgmentSchema = z.object({
 // memory / agent_definition / workspace_document は読んだ記憶・記録した当時版・decision log を入力に持つ帰責だけが判定できる
 // (ADR 0166 決定1 / ADR 0291 決定5)ので、配分評価の prompt には載せない
 const ALLOCATION_CAUSES = CAUSES.filter((cause) => !["memory", "agent_definition", "workspace_document"].includes(cause));
+
+/** `setting.source` の値ごとの文(ADR 0324 決定1 の形: 値の型に鍵で結び、値を足すと compile で落ちる)。読み手は誰がその設定を選んだかで
+ *  配分を読む —— 値の名前だけでは届かない(#3977 の棚卸し)。 */
+const TIER_SOURCES = {
+  task: "the task requested that tier",
+  review_tier: "the review's requested tier (review_tier) was used",
+  agent: "the agent's default tier on the board was used, since the task requested none",
+  board: "the board's default tier was used, since neither the task nor the agent named one",
+  interview: "an Interview fixed it for the target it measures",
+} satisfies Record<TierSource, string>;
+const PROVIDER_SOURCES = {
+  only: "the agent declares a single provider",
+  rank: "the board's Provider rank chose among the candidates",
+  cost: "the cost priority let the cheapest price choose",
+  learner: "the promoted learner chose it",
+  interview: "an Interview fixed it for the target it measures",
+} satisfies Record<ProviderSource, string>;
+const ADVISOR_SOURCES = {
+  off: "the board's advisor ceiling is off",
+  ceiling: "the ceiling's model, or the worker's own model when it is in the ceiling's family",
+  unknown_generation: "the worker's own model, since the board cannot tell whether the ceiling covers its generation",
+  main_above_ceiling: "no advisor, since the worker's model ranks above the ceiling",
+  window_downgraded: "opus, while the Fable window keeps the fable advisor out",
+} satisfies Record<AdvisorSource, string>;
+
+const sourceValues = (values: Record<string, string>) =>
+  Object.entries(values)
+    .map(([value, sentence]) => `${value} when ${sentence}`)
+    .join("; ");
+
+/** 入力の `setting.source` の欄の説明。advisor は入力がその欄を持つときだけ(ADR 0432 決定4)、学習器の定義は provider の値が名指すので運ぶ。 */
+const settingSource = (input: AllocationReviewInput) =>
+  `setting.source says who chose each part of the setting — setting.source.tier: ${sourceValues(TIER_SOURCES)}; ` +
+  `setting.source.provider: ${sourceValues(PROVIDER_SOURCES)}` +
+  (input.setting.source.advisor === undefined ? "" : `; setting.source.advisor: ${sourceValues(ADVISOR_SOURCES)}`) +
+  `. ${definitionsOf("learner", "interview", "advisor")}`;
 
 /** The question the board asks after quality is fixed (ADR 0111 決定4): the
  *  review has already said whether the deliverable is acceptable; this call
@@ -37,7 +75,8 @@ function buildPrompt(input: AllocationReviewInput): string {
   const notes = [
     claude &&
       "output_observations holds what the board counted from the worker's own output: model substitutions by the CLI (model_swaps), " +
-        "main-thread responses stopped by the provider's safeguards (refusals), and the advisor's consultations and failed calls (advisor).",
+        "main-thread responses stopped by the provider's safeguards (refusals), and the advisor's consultations and failed calls (advisor). " +
+        definitionsOf("modelSwap"),
     observations === null &&
       'A null output_observations means none of these were observed for this session — never "none happened". Do not read it as evidence either way.',
     observations && "Each element of output_observations.model_swaps represents one model substitution by the CLI during the session.",
@@ -72,7 +111,7 @@ function buildPrompt(input: AllocationReviewInput): string {
     "You are the allocation reviewer of a work-tracking board. A worker session ran a task under " +
     "a fixed execution setting (provider / model / effort / advisor), and a separate read-only " +
     "review has already judged the deliverable — its verdict and findings are final and not yours " +
-    `to re-litigate. ${BOARD_TERMS.tier.definition}; tier is the one this session ran at, and setting.source.tier identifies who set that floor. ` +
+    `to re-litigate. ${BOARD_TERMS.tier.definition}; tier is the one this session ran at. ${settingSource(input)} ` +
     "Judge only whether the execution setting was appropriate for this task's " +
     `outcome, and what caused any shortfall. ${notes.join(" ")} ` +
     "Respond with ONLY a single JSON object (no markdown " +

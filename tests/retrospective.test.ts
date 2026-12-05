@@ -4,7 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { BoardCallUsageError, listBoardCalls } from "../src/board-call-usage.js";
 import type { PromptPart } from "../src/board-prose.js";
-import { BOARD_TERMS } from "../src/board-terms.js";
+import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { CliAuthError, RowRefusalError } from "../src/cli-auth.js";
 import { type Db, openDb } from "../src/db.js";
@@ -201,7 +201,7 @@ it.each(["capability", "task_ambiguity", "missing_information"] as const)(
   expect(repair.purpose).toBe(
     'objections raised against decisions of "mixed":\n\n' +
       "> named the flag --dry\n- call it --dry-run\nboard judged: preference — spelling\n\n" +
-      `> skipped the fixtures\n- bring the fixtures back\nboard judged: ${rcaCause} — the fixtures were required` + `\n\n${BOARD_TERMS.objection.definition}.`,
+      `> skipped the fixtures\n- bring the fixtures back\nboard judged: ${rcaCause} — the fixtures were required` + `\n\n${definitionsOf("objection", "attribution")}`,
   );
   expect(kids.find((x: any) => x.title === "rca (self): mixed").purpose).toBe(
     'objections raised against decisions fake-worker made on "mixed":\n\n' +

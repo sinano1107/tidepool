@@ -209,8 +209,8 @@ const fieldList = (fields: Record<string, string>, prefix = "", notes: Record<st
  *  読み手に届く盤面の語の定義もここの文にだけ置く(決定3)。null のときどうするかは読み手ごとに prompt が書く(決定2)。 */
 const AUTHORITY_FIELDS = {
   source:
-    "where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own Authority " +
-    "for review and interview tasks, repair when it is the board's own notice for a memory or routing repair task",
+    "where that text came from: profile when it is a registry authority profile, reviewer when it is the board's own fixed reviewer Authority, " +
+    "repair when it is the board's own notice for a memory or routing repair task",
   profile: "the registry authority profile's name, only when source is profile",
   text: "the section as the worker was given it",
 } satisfies Record<keyof NonNullable<AgentDefinitionThen["authority"]>, string>;
@@ -303,8 +303,7 @@ const followedSkill = (input: ExplainedInput, position: string) => {
 const sharedFields = (input: ExplainedInput) => ({
   agent_definition: agentDefinition(input),
   board_text:
-    "the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given " +
-    "(such as Interview discipline), as given at its spawn)",
+    "the board's own text the worker was given (board_text: the board's doctrine, protocol and any further section it was given, as given at its spawn)",
   workspace_instructions: "the verbatim workspace-authored instruction section the worker received at spawn (workspace_instructions)",
   task: "the task text the worker was given at its spawn (title, purpose and completion criteria; excluding board-authored context)",
   skills: `the skills the worker could see and was permitted to invoke, by who owns them (skills: ${fieldList(SKILL_SCOPE_FIELDS, "skills.")})`,

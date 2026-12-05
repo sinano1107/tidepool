@@ -1,6 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
-import { BOARD_TERMS } from "../src/board-terms.js";
+import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
@@ -1115,7 +1115,7 @@ it("修理の purpose は判定のある対の steering の後に board judged �
       "> retried the fetch\n- redo it\nboard judged: environment — the registry was down\n\n" +
       "> guessed the schema\n- redo it\nboard judged: capability — guessed past the missing schema\n\n" +
       "> picked a name\n- redo it\n\n" +
-      "> skipped the lint\n- redo it" + `\n\n${BOARD_TERMS.objection.definition}.`,
+      "> skipped the lint\n- redo it" + `\n\n${definitionsOf("objection", "attribution")}`,
   );
   // RCA の findings は第2回の帰責の証拠 —— 初回の判定を見せない(循環)
   const rcaPairs =

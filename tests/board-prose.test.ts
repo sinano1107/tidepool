@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
-import { BOARD_TERMS } from "../src/board-terms.js";
+import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
@@ -116,9 +116,15 @@ it.each([
   [
     "memory_repair",
     MEMORY_REPAIR_NOTICE,
-    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.",
+    "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory. " +
+      definitionsOf("metaReview"),
   ],
-  ["routing_repair", ROUTING_REPAIR_NOTICE, "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names."],
+  [
+    "routing_repair",
+    ROUTING_REPAIR_NOTICE,
+    "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names. " +
+      definitionsOf("metaReview"),
+  ],
 ] as const)("%s の修理の1行は射程を言い、伏せた verb(分解・委譲・新規の記憶の書き込み)に触れない(#2512 / ADR 0438 決定1)", (_, notice, text) => {
   expect(notice).toBe(text);
   expect(notice).not.toMatch(/cannot|decompose|delegate/);
@@ -253,7 +259,7 @@ it.each(["claude-code", "codex"] as const)("%s: 停止のself RCAは記録の定
 
   expect(history).toContain(`## Definition under review (as recorded at your spawn) — stop ${stop.id}`);
   expect(history).toContain(fenced("You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs."));
-  expect(history).toContain(fenced(`## Authority\n\nPrefer reversible actions. Anything irreversible is outside your authority.\n\n${BOARD_TERMS.authority.definition}.`));
+  expect(history).toContain(fenced("## Authority\n\nPrefer reversible actions. Anything irreversible is outside your authority.\n"));
   expect(history).toContain("## Roster");
   expect(history).toContain("deckhand — General work agent for the tidepool board");
 });
@@ -273,7 +279,7 @@ it("停止の self RCA の記録が読めなければ、stop id の見出しと�
 
   expect(history).toBe(
     `\n\n## Definition under review (as recorded at your spawn) — stop ${stop.id}\n\n` +
-      `No recorded definition could be read for your stop ${stop.id} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+      `No recorded definition could be read for your stop ${stop.id} (missing session record) — the text that shaped the decision now under review is not available as evidence. ${definitionsOf("definition")}`,
   );
 });
 
@@ -422,7 +428,7 @@ it("異議されたどの entry の spawn の記録も無ければ、self RCA �
   const history = parts.find((part) => part.part === "historical_definition")?.text;
   expect(history).toBe(
     "\n\n## Definition under review (as recorded at your spawn)\n\n" +
-      `No recorded definition could be read for your objected entry ${entryId} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+      `No recorded definition could be read for your objected entry ${entryId} (missing session record) — the text that shaped the decision now under review is not available as evidence. ${definitionsOf("definition")}`,
   );
   expect(history).not.toContain("Read it as evidence");
   expect(history).not.toContain("```");
@@ -766,7 +772,7 @@ it("文面は持ち主つきの部分の列で、組んだ節だけを順に持�
 
   expect(parts.map((part) => part.part)).toEqual(["definition", "authority", "roster", "doctrine", "protocol", "memory", "meta_review_material"]);
   expect(parts[0]).toEqual({ part: "definition", text: "You are Deckhand.", builtin: false, registry_commit: registry.commit, definition_version: "0.3.1" });
-  expect(parts[1]).toEqual({ part: "authority", text: `\n\n## Authority\n\nPrefer reversible actions.\n\n${BOARD_TERMS.authority.definition}.`, source: "profile", profile: "standard" });
+  expect(parts[1]).toEqual({ part: "authority", text: "\n\n## Authority\n\nPrefer reversible actions.", source: "profile", profile: "standard" });
   expect(parts[2]!.text).toMatch(/^\n\n## Roster\n\n/);
   expect(parts[3]).toEqual({ part: "doctrine", text: "\n\n## Board doctrine\n\nStay on the board." });
   expect(parts.slice(5)).toEqual([

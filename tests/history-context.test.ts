@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { BOARD_TERMS } from "../src/board-terms.js";
+import { definitionsOf } from "../src/board-terms.js";
 import { registerTask } from "../src/tasks.js";
 import {
   api,
@@ -257,7 +257,7 @@ it("get_current_task describes how to read history in English: its entries, its 
         "in chronological order. A decision's children are the tasks registered based on that " +
         "decision. A child_outside_the_decomposition is based on no decomposition decision, " +
         "such as a repair task from a human objection, this task's own escalation, or a " +
-        "watchdog failure question. " +
+        "failure question the board raised when a session failed. " +
         "A history is read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then this task's. A decision whose children continue into the next response repeats its " +
         "line there, and once the parent's rows are all read a response carries no parent. " +
@@ -270,7 +270,7 @@ it("get_current_task describes how to read history in English: its entries, its 
         "and the other fields being cut come as empty strings named in `partial.emptied`. " +
         "When what comes on the first response only is itself too large, it comes first in pieces the same way, before any history rows: " +
         "those pieces' `partial` has no `id`, its `field` is the path from the response root, the lists are empty, and `remaining` counts all the history rows. " +
-        'If the list changes under the read, the call fails with "the list changed since the first get_current_task call: call get_current_task again without next to read it from the start"; read again from the start.' + ` ${BOARD_TERMS.objection.definition}.`,
+        'If the list changes under the read, the call fails with "the list changed since the first get_current_task call: call get_current_task again without next to read it from the start"; read again from the start. ' + definitionsOf("objection", "slot"),
     );
   } finally {
     await client.close();

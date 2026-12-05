@@ -1,5 +1,5 @@
 import { type AgentView, agentViewProviders } from "./agent-create.js";
-import { BOARD_TERMS, withDefinitions } from "./board-terms.js";
+import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Db } from "./db.js";
 import { type Declarations, NO_DECLARATIONS } from "./declarations.js";
 import { DomainError } from "./domain-error.js";
@@ -462,7 +462,7 @@ export function routingMaterial<P extends { decision_event_id: number }, S exten
   // 材料の kind が描く部分(ADR 0312 決定1): kind を足して部分を書かなければ、ここで compile が落ちる。節の順はこの写像の順
   const material = {
     "Diverged shadow rows": [
-      `${BOARD_TERMS.learner.definition}. ${BOARD_TERMS.tier.definition}. ` +
+      `${definitionsOf("learner", "tier", "interview")} ` +
         `Rows of list_routing_shadow, without their outcome, for the pickups in this window where the learner's recommendation and the cell that ran differ. ${parts.shadow_rows} shadow ` +
         `rows were written in this window, ${parts.shadow_rows_multi_candidate} of them with two or more candidates; both counts include matched rows, ` +
         "and a row with one candidate always matches. Track records count production sessions only. A record's seed, when not null, is an accepted score of a done Interview or a row a human added as observed: it makes the cell observed in that tier and weighs one accepted session in place of the table's prior. " +

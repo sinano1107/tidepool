@@ -1,6 +1,15 @@
-/** 盤面の語の守り(ADR 0438 決定6)の照合の部品。production に呼び手が無いのでテスト側に置く(ADR 0107 決定5)。 */
+/** 盤面の語の守り(ADR 0438 決定6)の照合と描画の部品。production に呼び手が無いのでテスト側に置く(ADR 0107 決定5)。 */
 import { readFileSync } from "node:fs";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
+import type { Db } from "../src/db.js";
+import { appendEvent, listEvents } from "../src/events.js";
+import { humanEntryInput, recordBehavior, recordKnowledge } from "../src/memory.js";
+import { registerMetaReview } from "../src/meta-review.js";
+import { completeTask, getTask, listBoard, listChildren, pickupTask, poseProbe, registerTask, type Task } from "../src/tasks.js";
+import { recordHumanStop } from "../src/watchdog.js";
+import { declared, fixtureMemoryWrites } from "./declared.js";
+import { auditorRcaOn, HUMAN_WEBUI, interviewExaminee, judgmentRepairTask, POSED_HEAD, poseAccepted, routingJudgmentRepairTask, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 const ENGLISH_TERM = /^[A-Za-z][A-Za-z0-9 '/.-]*$/;
 
@@ -23,33 +32,104 @@ export function glossaryTerms(markdown: string): Set<string> {
 
 export const GLOSSARY_TERMS = glossaryTerms(readFileSync(new URL("../GLOSSARY.md", import.meta.url), "utf8"));
 
-/** 大文字小文字を区別せず、派生形(settles / unsettled / reviewer)を含めて照合する。snake_case の識別子(`task_id`)は語として数えない。 */
+/** 大文字小文字を区別せず、派生形(settles / unsettled / reviewer)を含めて照合する。`_` も語の区切りに読む —— 欄名や verb の名前
+ *  (`risk_flag`・`declare_premise_breach`)も読み手に語として届く。 */
 export function termPattern(term: string): RegExp {
   const words = term.toLowerCase().split(/[\s-]+/);
   const last = words.pop()!;
   const stem = last.replace(/(ing|ed|es|e|s|d)$/, "");
   const escape = (word: string) => word.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  const body = [...words.map(escape), escape(stem.length >= 4 ? stem : last)].join("[\\s-]+");
-  return new RegExp(`(?<![\\w])(?:un)?${body}[a-z]*(?![\\w])`, "i");
+  const body = [...words.map(escape), escape(stem.length >= 4 ? stem : last)].join("[\\s_-]+");
+  return new RegExp(`(?<![a-z0-9])(?:un)?${body}[a-z]*(?![a-z0-9])`, "i");
 }
 
 const normalize = (text: string) => text.replace(/\s+/g, " ");
-
-/** 文の変種1つに出た照合語のうち、出所の定義を運ばず例外にも無いもの(テスト2)。 */
 const PATTERNS = new Map([...GLOSSARY_TERMS].map((term) => [term, termPattern(term)]));
 const DEFINITIONS = new Map<string, string>(Object.values(BOARD_TERMS).map(({ glossary, definition }) => [glossary, normalize(definition)]));
 
+/** 文の変種1つに出た照合語のうち、出所の定義を運ばず例外にも無いもの(テスト2)。語は運んだ定義の文の外で数える —— 定義の文の中の語は
+ *  出所が持ち、review が見る(ADR 0438 決定6: 内容の食い違いは review)。 */
 export function undefinedTerms(text: string, exceptions: Readonly<Record<string, string>>): string[] {
   const prose = normalize(text);
-  const definitions = DEFINITIONS;
-  return [...GLOSSARY_TERMS].filter((term) => {
-    if (term in exceptions || !PATTERNS.get(term)!.test(prose)) return false;
-    const definition = definitions.get(term);
-    return definition === undefined || !prose.includes(definition);
-  });
+  const carried = [...DEFINITIONS].filter(([, definition]) => prose.includes(definition));
+  const outside = carried.reduce((rest, [, definition]) => rest.replaceAll(definition, " "), prose);
+  return [...GLOSSARY_TERMS].filter((term) => !(term in exceptions) && PATTERNS.get(term)!.test(outside) && !carried.some(([glossary]) => glossary === term));
 }
 
-/** 例外の一覧(ADR 0438 決定2): 入力の中身が意味を語る語(c)と、平叙の英語として使う語(d)。語ごとに理由の1行。 */
+/** 描いた文の変種。同じ文は1度だけ照合し、`part` は描いた部品の名前(テスト3 の分子)。 */
+export function variantSet() {
+  const variants = new Map<string, string>();
+  const rendered = new Set<string>();
+  const add = (part: string, variant: string, text: string) => {
+    if (text.trim() === "") return;
+    rendered.add(part);
+    if (![...variants.values()].includes(text)) variants.set(variant, text);
+  };
+  return { variants, rendered, add };
+}
+
+/** 2つのテストが同じ描画を読む(makeWorkspace・tempDir は test の中でしか呼べないので、最初の test が描く)。 */
+export const once = <T>(render: () => Promise<T>) => {
+  let rendering: Promise<T> | undefined;
+  return () => (rendering ??= render());
+};
+
+/** テスト2: 変種ごとに、定義を運ばず例外にも無い照合語を並べる。 */
+export const leaks = (variants: ReadonlyMap<string, string>) =>
+  [...variants].flatMap(([variant, text]) => {
+    const terms = undefinedTerms(text, TERM_EXCEPTIONS);
+    return terms.length === 0 ? [] : [`${variant}: ${terms.join(", ")}`];
+  });
+
+/** #3977 の棚卸しの読み手(setup は db —— ADR 0107 決定4)。修理子の fixture は前の周期の meta-review を閉じるので、meta-review より先に作る。 */
+export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
+  const work = (title: string) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title: "Run the tests", text: "Run the tests.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
+  recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: null }), "webui", at);
+  const ship = work("ship");
+  const shipped = work("shipped");
+  completeTask(db, shipped, WORK_COMPLETION, "reef-crab", at, "worker");
+  const integration = listChildren(db, shipped.id).find((child) => child.type === "review")!;
+  // 置き換えた指示の file を読む review(ADR 0448 決定5): この session の checkout に置き換えの記録がある
+  for (const payload of [
+    { kind: "task_checkout_opened" as const, path: "/checkout" },
+    { kind: "review_instruction_replacement" as const, checkout: "/checkout", tip: "0".repeat(40), versions: [{ path: "AGENTS.md", version: "1" }] },
+  ])
+    appendEvent(db, { taskId: integration.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: payload as never });
+  const interview = (fields = {}) =>
+    registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }], ...fields }, at, ...HUMAN_WEBUI);
+  const probe = { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" };
+  const posedRoot = interview();
+  poseAccepted(db, posedRoot, probe, "auditor", at, "worker", POSED_HEAD);
+  // 人間の停止を材料にした RCA(ADR 0310): complete_rca と propose_from_material が停止を指す
+  const stopped = pickupTask(db, work("stopped"), "deckhand", at, { assignee: "deckhand" })!;
+  appendEvent(db, { taskId: stopped.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
+  recordHumanStop(db, stopped.id, "wrong approach", at, "webui");
+  const stop = listEvents(db, stopped.id).find((event) => event.kind === "session_stopped_by_human")!;
+  const stopRca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: stopped.id, assignee: "deckhand", opened_on_event_ids: [stop.id] }, at, ...HUMAN_WEBUI);
+  const memoryRepair = judgmentRepairTask(db, at, { rows: "both" });
+  const routingRepair = routingJudgmentRepairTask(db, at);
+  registerMetaReview(db, "memory", at);
+  registerMetaReview(db, "routing", at);
+  const metaReview = (subject: string) => getTask(db, listBoard(db).find((task) => task.meta_review_subject === subject && task.status === "todo")!.id)!;
+  return [
+    ["work", ship],
+    ["integration review", integration],
+    ["interview root", interview({ evidence_task_ids: [ship.id] })],
+    ["posed interview root", posedRoot],
+    ["examinee", interviewExaminee(db, at)],
+    ["audit", poseProbe(db, interview(), probe, "auditor", at, "worker", POSED_HEAD)],
+    ["auditor rca", auditorRcaOn(db, work("objected"), at)],
+    ["stop rca", stopRca],
+    ["memory_repair", memoryRepair],
+    ["routing_repair", routingRepair],
+    ["memory meta-review", metaReview("memory")],
+    ["routing meta-review", metaReview("routing")],
+  ];
+}
+
+/** 例外の一覧: 入力の中身が意味を語るので名前のままの語(c —— ADR 0438 決定2)と、平叙の英語として使う語(d —— #3977 の spec)。
+ *  語ごとに理由の1行。名前だけで、それに依る行為が無い語は例外にせず言い換える(ADR 0438 決定2)。 */
 export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   Task: "(d) 平叙の英語: 盤面の task は「頼まれた仕事の1単位」の普通の意味のまま読んで行為が変わらない",
   read: "(d) 平叙の英語「読む」: 太字の read(read_memory が本文を返した記憶の id)はその普通の意味と同じで、読み手の行為を変えない",
@@ -60,9 +140,6 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   Workspace: "(d) 平叙の英語「作業場所」: worker には protocol が「cwd が task の workspace」と言い、management の欄は名前で引く",
   Memory: "(d) 平叙の英語「記憶」: 盤面の記憶を読み書きする文は verb の説明と Memory 節の前置きが種類と読み方を言う",
   next: "(d) 平叙の英語「次の」と、読み口の続きの印 `next`: 続きの印を使う文は自分で「next だけを渡して呼び直す」と言う",
-  Interview: "(c) Interview を測る読み手は自分の purpose(hypothesis)と出題の verb を持つ。他の読み手には seed や score の出所の名前として出るだけで、行為はそれに依らない",
-  Definition: "(d) 平叙の英語「定義」: agent の定義は本文、枝の定義は「そこに何を置くか」と使う文自身(Memory 節の前置き・list_memory_branches)が言う",
-  "Meta-review": "(c) meta-review の読み手は自分の purpose が、修理子は親の題(purpose の引用)がそれを示す。management では周期の設定の名前として出るだけ",
   Question: "(d) 平叙の英語「問い」: 盤面が人間に立てる問いで、読み手の行為(提案・escalate)は verb の説明が言う",
   Registry: "(d) 平叙の英語「登録簿」: Board call の registry_commit の欄は自分で「agent 定義と authority profile を持つ git の repository」と言う",
   purpose: "(d) 平叙の英語「目的」: task prompt の Purpose: の欄名で、中身は入力そのもの",
@@ -75,28 +152,22 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   Edit: "(d) 平叙の英語「編集」",
   "Allocation review": "(c) 読み手が読む list_allocations の行が評価の判定と cause を運び、その説明が欄を言う",
   Landing: "(d) 平叙の英語「着く」(issues land as repair tasks 等)と、merge を問う question の種別の名前: 使う文が merge の答えで言う。着地の手順を読み手が選ぶ文は無い",
-  Attribution: "(c) 帰責の判定そのものは読み手の入力の行(cause・evidence)が運び、Board call の判事には prompt が判定の中身を言う",
   "Completion report": "(d) 平叙の英語「完了の報告」: complete_task の欄の説明が何を書くかを言う",
   "Execution setting": "(d) 平叙の英語: provider / model / effort / advisor の組で、使う文が括弧でその組を言う",
   Workbench: "(d) human の読み手(management)の open_workbench が「the board があなたに作る checkout」と言い、他は同じ面で名前として出る",
   Cancel: "(d) 平叙の英語「取り消す」",
   Seed: "(d) routing の材料と list_routing_shadow の文が、使う場所で seed が何か(受理された採点・人間が足した観測の行)を言う",
   Subagent: "(d) 平叙の英語: harness の subagent 機能。doctrine は adapter の機構の名前で言う(ADR 0157 決定2)",
-  Advisor: "(d) execution setting の欄の値(advisor の有無)で、使う文が括弧で組を言う。advisor を使うかは読み手の選択ではない",
-  Slot: "(d) どの文も verb の結果として slot を空ける、または slot を占める task と言うだけで、slot について読み手が選ぶ行為は無い",
   retry: "(d) 平叙の英語「やり直す」",
   protected: "(d) 平叙の英語: protected branch は git の保護された branch の普通の意味",
   blocked: "(d) 平叙の英語「止められる」: verb の結果として task が待つことを言うだけ",
   defer: "(d) 平叙の英語「先送り」: 使う文自身が「人間が決めなかった提案」と言う",
-  "Board call": "(d) management の設定と routing の設定の欄名の中でだけ出て、どの設定が何に効くかは同じ文が括弧で言う",
   "Human stop": "(d) 平叙の英語「人間が止めた」: Board call と材料は人間の理由(human_stop.reason)を入力に持つ",
   "Instruction file": "(d) 使う文自身が「agents read them as instructions」と言う",
-  seen: "(d) 平叙の英語「見た」",
   "Worker session": "(d) 平叙の英語「worker の1回の実行」",
   Claude: "(d) model の名前(claude-sonnet-5-5 等)と製品名で、盤面の語ではない",
   "stop attribution": "(c) management の halted refire の行の種別の名前で、同じ文が target(人間の停止の event id)を言う",
   type: "(d) 平叙の英語「種類」: task の type の値(work / review / interview)を名指す",
-  Floor: "(d) Tier の定義の「quality floor」(品質の下限)でだけ出る。盤面の床(安全の下限)の意味では使わない",
   "Interview room": "(d) 使う文自身が「your checkout of the interview room」と、読み手の作業ディレクトリとして言う",
   Auditor: "(c) review の値 auditor としてだけ出て、欄の record が誰に割り当てたか(board の reviewer の役)を言う(ADR 0324 決定4)。RCA の題の印も同じ",
   "Head repo": "(d) 使う文自身が括弧で「a fork of the workspace's repo」と言う",
@@ -104,11 +175,8 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   Precedent: "(d) 平叙の英語「先例」: list_precedents の行として出て、その説明が行の中身を言う",
   "Instruction maintainer": "(d) 使う文が「only an instruction maintainer may change them」と、行為の可否で言う",
   Maintainer: "(d) Instruction maintainer の文の中でだけ出る",
-  Triage: "(d) Triage session の文の中でだけ出る",
-  "Triage session": "(d) 人間が log を流し読みする場の名前で、読み手(management・halted refire の行)の行為はそれに依らない",
   Held: "(d) 平叙の英語「止め置かれる」: declare_premise_breach が何が放すか(分解判断の書き手の判断)を言う",
   Status: "(d) 平叙の英語「状態」: task の status の値を返す欄名",
-  "Built-in agent": "(d) 平叙の英語「組み込みの agent」: 設定を拒む条件として出るだけ",
   Teardown: "(d) 平叙の英語「片付け」: list_queue の欄名(teardown)の説明",
   Episode: "(d) 平叙の英語「出来事」: record_behavior の欄が event id で何を引くかを言う",
   "Tree context": "(d) complete_task の欄名(tree_context)で、欄の説明が中身を言う",
@@ -119,17 +187,13 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   "Dangerous value": "(d) 使う文自身が括弧で値の一覧を言う",
   "Management MCP": "(d) instructions 自身が「a human-facing control surface」と言う",
   Escalation: "(d) 平叙の英語「上申」: その名の verb を持つ読み手には verb の説明がある",
-  Watchdog: "(d) 平叙の英語: 失敗 question の出所の名前として出るだけ",
   "Queue order": "(d) 平叙の英語「列の順」",
   Transcript: "(d) 平叙の英語「記録」",
-  Selector: "(d) list_routing_shadow の欄(selector の source)の名前として出るだけで、routing の読み手の判断は Learner と行の実績に依る",
-  Quarantine: "(d) 平叙の英語「隔離」: 提案を拒む条件(走れる行が無い)として出るだけで、同じ文が括弧で言う",
   reclaimed: "(d) list_queue の欄名(pendingReclaim)の説明",
   "force reclaim": "(d) list_queue の欄名(pendingReclaim)の説明",
   Intake: "(d) 使う文自身が「`take in` の答えが tip を書く question」と言う",
   absent: "(d) 平叙の英語「無い」",
   Throttle: "(d) throttled の文の中でだけ出る",
   throttled: "(d) 平叙の英語「絞られている」: advisor の値 fable_then_opus の説明で、窓が絞られている間 opus に落ちることを同じ文が言う",
-  "Risk flag": "(d) complete_task の結果の条件として出るだけ",
   "Start work": "(d) その名の verb 自身の説明",
 };

@@ -1,7 +1,7 @@
 /** 盤面が書いた文面の正本(ADR 0157 決定3)。中身は Harness を問わず同じで、adapter が差し込むのは
  *  その Harness に実在する機構の名前だけである。 */
 
-import { BOARD_TERMS } from "./board-terms.js";
+import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
@@ -46,7 +46,7 @@ Composing the environment:
 - Do not list in .gitignore anything you want the targets to have: ignored files never reach their environment.
 
 Writing the probe and rubric:
-- Aim at the tier's quality bar. A probe every target passes, or every target fails, measures nothing; pick work whose outcome separates a target that meets the bar from one that does not. ${BOARD_TERMS.tier.definition}.
+- Aim at the tier's quality bar. A probe every target passes, or every target fails, measures nothing; pick work whose outcome separates a target that meets the bar from one that does not. ${definitionsOf("tier", "interview")}
 - Make the probe self-contained in the environment you composed. A target that fails because the probe was ambiguous measures the probe, not the target.
 - Write the rubric as observable criteria: what a passing answer does, what a failing one does, which shortfalls disqualify and which are minor. Prefer checks a second scorer would apply the same way.`;
 
@@ -91,7 +91,7 @@ denial, make the call yourself from the main thread.`;
 /** 前提の破綻の宣言の1文 —— その verb を伏せた task(修理子の type、ADR 0272 決定3 / ADR 0279 決定4)の文面からは落とす。 */
 const PREMISE_BREACH_SENTENCE =
   "When the premise of the decomposition decision your task rests on turns out to be false, " +
-  `declare a premise breach rather than working around it or escalating it. ${BOARD_TERMS.premiseBreach.definition}. `;
+  `${withDefinitions("declare a premise breach rather than working around it or escalating it.", "premiseBreach")} `;
 
 /** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。分解の禁止は decompose を持つ読み手にだけ言う(ADR 0438 決定1)。 */
 const outsideScopeSentence = (holdsDecompose: boolean) =>
@@ -187,8 +187,10 @@ function rosterSection(roster: string | undefined): string {
  *  section entirely when guidance is empty (issue #488: `standard`'s
  *  template guidance is `""`, and an empty heading would be a lie with
  *  nothing under it). */
-function authoritySection(guidance: string): string {
-  return guidance === "" ? "" : `\n\n## Authority\n\n${guidance.trimEnd()}\n\n${BOARD_TERMS.authority.definition}.`;
+function authoritySection(guidance: string, boardWritten: boolean): string {
+  if (guidance === "") return "";
+  // ADR 0438 決定4: profile の guidance は registry の文で、出所の印(ADR 0314 決定5)のとおり盤面は書き足さない
+  return boardWritten ? `\n\n## Authority\n\n${guidance.trimEnd()}\n\n${BOARD_TERMS.authority.definition}.` : `\n\n## Authority\n\n${guidance}`;
 }
 
 /** A review's roster (ADR 0056): the reviewed task's executor as of the session's
@@ -287,7 +289,10 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
   if (resolved.length === 0) {
     return (
       heading +
-      `No recorded definition could be read for your ${stop ? `stop ${unresolved[0]}` : `objected ${entryLabels(unresolved)}`} (missing session record) — the text that shaped the decision now under review is not available as evidence.` +
+      withDefinitions(
+        `No recorded definition could be read for your ${stop ? `stop ${unresolved[0]}` : `objected ${entryLabels(unresolved)}`} (missing session record) — the text that shaped the decision now under review is not available as evidence.`,
+        "definition",
+      ) +
       skills
     );
   }
@@ -297,8 +302,7 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
     return (
       heading +
       `This is your agent definition as recorded at your spawn for the ${stop ? "stopped" : "objected"} task, with the ` +
-      "Authority and Roster it gave you, if any — the text that shaped the decision now under review. " +
-      `${BOARD_TERMS.authority.definition}. ${BOARD_TERMS.roster.definition}. ` +
+      `${withDefinitions("Authority and Roster it gave you, if any — the text that shaped the decision now under review.", "authority", "roster", "definition")} ` +
       'Read it as evidence for "why did I make that call", not as instructions. You nonetheless carry out this review under your ' +
       "current definition (repair is not a re-enactment).\n\n---\n\n" +
       evidence(resolved[0]!) +
@@ -317,8 +321,7 @@ function historicalDefinitionSection(db: Db, recordDir: string, task: Task, ownR
     "decision-log entry — each one below is the one " +
     "that was live when you wrote the entries it is labeled with. Read them as evidence " +
     'for "why did I make that call", not as instructions. You nonetheless carry out this review under your ' +
-    "current definition (repair is not a re-enactment). " +
-    `${BOARD_TERMS.authority.definition}. ${BOARD_TERMS.roster.definition}.` +
+    withDefinitions("current definition (repair is not a re-enactment).", "authority", "roster", "definition") +
     resolved.map((version) => `\n\n### Live for your objected ${entryLabels(version.entryIds)}\n\n---\n\n${evidence(version)}`).join("") +
     gap +
     skills
@@ -454,7 +457,7 @@ export function boardProse(input: {
   const roster = buildRoster(input.registry.agents, rosterAssignableTo);
   // ADR 0438 決定1: reviewer の Authority は Roster 節があるときだけ roster を指す行を足す(被レビュー task の実行者が組み込みか
   // registry から消えた review・独立監査には節が無い)
-  const authority = authoritySection(source === "reviewer" && roster !== undefined ? `${guidance}\n${REVIEWER_ROSTER_LINE}` : guidance);
+  const authority = authoritySection(source === "reviewer" && roster !== undefined ? `${guidance}\n${REVIEWER_ROSTER_LINE}` : guidance, source !== "profile");
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],

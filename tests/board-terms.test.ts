@@ -17,12 +17,13 @@ it("照合する語は見出しの英語の側(日英どちらの順でも)と�
   );
 });
 
-it("照合は大文字小文字を区別せず派生形を含め、snake_case の識別子は数えない", () => {
+it("照合は大文字小文字を区別せず派生形を含め、欄名や verb の名前の snake_case も語として数える", () => {
   const settled = termPattern("Settled");
   expect(["Settled", "settles", "an unsettled task", "it settled."].every((text) => settled.test(text))).toBe(true);
-  expect(termPattern("Review flag").test("a review-flag on the child")).toBe(true);
-  expect(termPattern("Task").test("read task_id")).toBe(false);
+  expect(["a review-flag on the child", "risk_flag, review_flag"].every((text) => termPattern("Review flag").test(text))).toBe(true);
+  expect(termPattern("Premise breach").test("declare_premise_breach")).toBe(true);
   expect(termPattern("Held").test("upheld")).toBe(false);
+  expect(termPattern("Slot").test("slots2")).toBe(false);
 });
 
 it("テスト1: 語の出所の各語は GLOSSARY.md の見出しの語か、太字で定義された英語の語に当たる(ADR 0438 決定6)", () => {
