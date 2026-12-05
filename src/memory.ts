@@ -1644,13 +1644,17 @@ export function movedPins(db: Db, proposal: QuestionProposal<TierRef> | null): A
   });
 }
 
-/** question 行が読むときに運ぶ9つの注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5)。HTTP の `GET /api/tasks`・
+/** question 行が読むときに運ぶ11の注釈(issue #1179・ADR 0092 決定4・ADR 0179 決定4・issue #1309・#1304・ADR 0265 決定7・ADR 0271 決定4・ADR 0385 決定5・ADR 0456 決定2)。HTTP の `GET /api/tasks`・
  *  `GET /api/tasks/:id` と管理MCP の `list_board`・`get_task` がここを広げる。 */
 export function questionAnnotations(
   db: Db,
   task: Task | BoardTask,
 ) {
+  // ADR 0456 決定2: 人間にだけ見せる Interview の文は、親が受験者という事実から示す —— purpose には入れない
+  const examineeParent = task.parent_id !== null && getTask(db, task.parent_id)?.interview_target_id != null;
   return {
+    only_this_target: examineeParent,
+    cancel_may_end_interview: examineeParent && task.question_cancel_option !== null,
     landing: landingAnnotation(db, task),
     approval: approvalAnnotation(db, task),
     moved: movedPins(db, task.question_proposal),

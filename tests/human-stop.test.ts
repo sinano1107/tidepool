@@ -47,13 +47,13 @@ it("a failed teardown mark rolls back the human stop's question and event", () =
   expect(sessionInTeardown(db)).toBeUndefined();
 });
 
-it("stopping an examinee keeps the failure question's human-only notice", () => {
+it("stopping an examinee leaves the human-only Interview sentences out of the failure question's purpose (ADR 0456 決定1)", () => {
   const { db } = fixture();
   const examinee = interviewExaminee(db, now);
   pickupTask(db, examinee, "deckhand", now);
   recordHumanStop(db, examinee.id, undefined, now, "mcp");
-  expect(listChildren(db, examinee.id)[0]!.purpose).toContain("only this target");
-  expect(JSON.stringify(taskHistoryRows(db, examinee.id))).not.toContain("only this target");
+  const question = listChildren(db, examinee.id)[0]!;
+  expect(question.purpose).not.toMatch(/interview/i);
 });
 
 it.each(["review", "interview", "memory_repair", "routing_repair"] as const)("human stop accepts a running %s session", (type) => {

@@ -1000,7 +1000,7 @@ function registerPrPromotionQuestion(
           recommendation: "retry",
         },
       ],
-      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip },
+      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(repoMismatch && { repo_mismatch: true as const }) },
       workspace: task.workspace ?? undefined,
     },
     now,
@@ -1499,11 +1499,11 @@ export function createLanding(deps: LandingDeps): Landing {
       registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError ? message : undefined, readQuestionTip(task), error instanceof DeclaredRepoMismatchError),
     ) ?? { kind: "failed", reason, error: message };
   };
-  // ADR 0399 決定5: 食い違った根だけに問う。同じ食い違いで tick が繰り返し問わない。
+  // ADR 0399 決定5: 食い違った根だけに問う。ADR 0456 決定3: 食い違いの question が開いている間は、中身が変わっても tick は問い直さない
   const stopForRepoMismatch = (root: string, error: DeclaredRepoMismatchError, now: Date) => {
     try {
       const task = getTask(deps.db, root);
-      if (!task || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.purpose.endsWith(error.message))) return;
+      if (!task || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.question_pr_promotion_repo_mismatch === 1)) return;
       registerPrPromotionFailureQuestion(deps.db, task, error.message, now, error.message, null, true);
     } catch (questionError) {
       console.error(`[landing] could not ask about the repo mismatch for root ${root}:`, questionError);

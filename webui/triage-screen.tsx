@@ -37,6 +37,8 @@ interface TpQuestion {
   agentIcon?: string;
   board: boolean;
   context: string;
+  /** 人間にだけ見せる Interview の文 —— 英語の固定の文で、訳さない(ADR 0456 決定1)。 */
+  interviewNotice: string[];
   items: TpQuestionItem[];
   /** 承認 question なら 'approval'、上方伝播があれば note に注記(issue #757)。 */
   kind?: 'approval';
@@ -554,6 +556,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
           ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)', marginBottom: q.note ? 6 : 14, whiteSpace: 'pre-wrap' }}>{translation.purpose}</div>
           : <div style={{ marginBottom: q.note ? 6 : 14 }}><TpTranslationNote result={translation} /></div>
       )}
+      {q.interviewNotice.map((line) => <div key={line} data-testid="interview-notice" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginBottom: 14 }}>{line}</div>)}
       {q.note && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--sun-4)', marginBottom: 14 }}>⚠ {q.note}</div>}
       {q.opensSettings && onOpenSettings && !locked && (
         <div style={{ marginBottom: 14 }}>

@@ -125,6 +125,7 @@ function makeTask(
     question_quarantine_kind: null,
     question_quarantine_value: null,
     question_intake_workspace: null,
+    question_pr_promotion_repo_mismatch: null,
     question_cli_auth_expiry: null,
     question_instruction_stop: null,
     question_issue_version: null,
