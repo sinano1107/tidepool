@@ -38,7 +38,7 @@ const PROMPT_PARTS = {
   authority: ["authority: reviewer", "authority: repair"],
   doctrine: ["doctrine: split", "doctrine: not split", "doctrine: pose probe"],
   interview_discipline: ["interview_discipline"],
-  protocol: ["protocol"],
+  protocol: ["protocol: github verbs", "protocol: no github verbs"],
   task_diff: ["task_diff: start", "task_diff: none"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   review_instruction_replacement: ["review_instruction_replacement"],
@@ -80,6 +80,7 @@ const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: s
   authority: (part) => `authority: ${"source" in part ? part.source : ""}`,
   historical_definition: (_, reader) => `historical_definition: ${reader.startsWith("recorded") ? "recorded" : "missing"}`,
   memory: (part) => (part.text.includes("## Guidance") ? "memory: meta-review guidance" : "memory: index"),
+  protocol: (part) => `protocol: ${part.text.includes("`gh_*` tools") ? "github verbs" : "no github verbs"}`,
   task_diff: (part) => `task_diff: ${part.text.includes("no ref where the changes start") ? "none" : "start"}`,
   meta_review_material: (_, reader) => `meta_review_material: ${reader.split(" ")[0]}`,
 };
@@ -121,6 +122,8 @@ async function renderWorkerProse() {
       profile: REVIEWER_AUTHORITY_PROFILE,
       doctrine: "",
       allowedDomains: reader === "work" ? ["example.com"] : undefined,
+      // GitHub の verb が面に出る session の文と出ない session の文(ADR 0455 決定7)
+      githubVerbs: reader === "work" ? ["gh_issue_list"] : [],
       verbs,
       memory: { section: memory?.section ?? null },
       material: material && { section: material.section },
