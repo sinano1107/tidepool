@@ -321,7 +321,8 @@ it("rework は戻す commit を書いてから新しい session を spawn し、
   // 注入するのはその答えが起こした session だけ —— 次の session には載らない
   await callAsTask(t, task.id, "escalate", { context: "which tone?", questions: [{ title: "which tone?", options: ["plain", "warm"], recommendation: "plain" }] });
   booted.proc.emitExit(0, null);
-  await vi.waitFor(async () => expect(await stopOf(task.id)).toMatchObject({ question_items: [expect.objectContaining({ title: "which tone?" })] }));
+  // 終わった session の後始末が走る間は一覧の GET 1回が 1 秒近くかかる —— 既定の 1 秒では最初の応答を待つうちに切れる
+  await vi.waitFor(async () => expect(await stopOf(task.id)).toMatchObject({ question_items: [expect.objectContaining({ title: "which tone?" })] }), { timeout: 5000 });
   await answer((await stopOf(task.id)).id, ["plain"]);
   await vi.waitFor(() => expect(spawns()).toHaveLength(3));
   const third = spawns()[2]!.args;
