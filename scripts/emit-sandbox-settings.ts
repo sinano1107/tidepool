@@ -24,9 +24,10 @@
  *  canary(hook-canary の subagent-ledger の行)だけが渡す。
  *
  *  `--codex` を付けると、Codex の worker が spawn で渡す permission の `-c` 値(`permissionConfig()`)と proxy の1行
- *  (`NETWORK_PROXY_CONFIG`)を1行1つで吐く(issue #2197 の面接室 canary)。executable は盤面と同じく PATH 上の `codex` の実体。skill は取らない。 */
+ *  (`NETWORK_PROXY_CONFIG`)を1行1つで吐く(issue #2197 の面接室 canary)。executable は盤面と同じく PATH 上の `codex` の実体。skill は取らない。
+ *  `review` では spawn と同じく workspacePath に無い依存の dir(node_modules)を空で作る(ADR 0460 決定7)。 */
 import { existsSync } from "node:fs";
-import { NETWORK_PROXY_CONFIG, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
+import { NETWORK_PROXY_CONFIG, permissionConfig, prepareDependencyWrites, resolveCodexExecutable } from "../src/codex-worker.js";
 import { buildSandboxSettings, type WorkerSessionSettingsInput } from "../src/sandbox.js";
 
 const USAGE =
@@ -87,7 +88,8 @@ if (!taskTemp) {
 
 if (codex) {
   const { executable } = resolveCodexExecutable();
-  const config = permissionConfig(taskType, workspacePath, taskTemp, executable, allowedDomains, readPaths);
+  // spawn と同じく review では依存の dir を用意し、確かめた path に write を渡す(ADR 0460 決定7)
+  const config = permissionConfig(taskType, workspacePath, taskTemp, executable, allowedDomains, readPaths, prepareDependencyWrites(taskType, workspacePath));
   console.log([...config, NETWORK_PROXY_CONFIG].join("\n"));
   process.exit(0);
 }

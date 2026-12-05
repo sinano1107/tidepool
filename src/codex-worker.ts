@@ -4,6 +4,7 @@ import {
   closeSync,
   constants as fsConstants,
   fstatSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -759,6 +760,28 @@ function codexDoctrine(verbs: TaskVerbSwap): string {
     "Spawn subagents with fork_turns: \"none\"; this session keeps no rollout, so forking the parent thread's history always fails.";
 }
 
+/** ADR 0460 決定7: checkout の中にしか置けない依存の dir。env で checkout の外へ向けられる置き場は入れない。
+ *  #4310 の実測: Codex は書ける root の中の `.git`・`.agents`・`.codex`・`.aws` を ro で重ねるので、`npm ci` は node_modules を空にする途中で
+ *  EBUSY で落ちる。その下に明示の write を足せば重ねは外れるが、worker が置いた symlink から checkout の外へ書けるので、重ねは残す。
+ *  `npm install --no-save` はその下で通る。 */
+const CHECKOUT_DEPENDENCY_DIRS = ["node_modules"] as const;
+
+/** ADR 0460 決定7: read-only を運ぶ型の spawn の前に依存の dir を用意し、write を渡してよい path を返す。無ければ空の dir を作り、
+ *  symlink・ファイル・作れなかった dir には渡さない(fail closed、spawn は続ける)—— symlink への write は bind が辿って checkout の外へ届く。
+ *  spawn・封じ込めの preflight・`scripts/emit-sandbox-settings.ts` が同じここから取る。 */
+export function prepareDependencyWrites(taskType: Task["type"], workspace: string): string[] {
+  if (!carriesReadOnly(taskType)) return [];
+  return CHECKOUT_DEPENDENCY_DIRS.flatMap((name) => {
+    const dir = join(workspace, name);
+    try {
+      mkdirSync(dir);
+    } catch {
+      // 在れば EEXIST。何であったかは下の lstat だけが決める
+    }
+    return lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? [dir] : [];
+  });
+}
+
 export function permissionConfig(
   taskType: Task["type"],
   workspace: string,
@@ -767,6 +790,8 @@ export function permissionConfig(
   allowedDomains: readonly string[],
   /** ADR 0273 決定2: cwd の外で読みだけ開ける checkout —— interview の root の実環境と開ける面接室。 */
   readPaths: readonly string[] = [],
+  /** ADR 0460 決定7: spawn の前に盤面が確かめた依存の dir(`prepareDependencyWrites`)。read-only を運ぶ型にだけ載る。 */
+  dependencyWrites: readonly string[] = [],
 ): string[] {
   const review = carriesReadOnly(taskType);
   const name = review ? "tidepool-review" : "tidepool-work";
@@ -779,6 +804,7 @@ export function permissionConfig(
     ":slash_tmp": "deny",
     ":workspace_roots": { ".": access },
     [workspace]: access,
+    ...(review && Object.fromEntries(dependencyWrites.map((path) => [path, "write"]))),
     // issue #849: Linux の sandbox は書ける root 直下の .git を ro で重ねるので、書ける側は明示して書けるようにする。
     // hooks と config は Claude 側の床と同じく読むだけ(ADR 0033)。macOS ではこの入れ子の read が効かないが、
     // ネイティブ macOS は worker を拾わない(ADR 0100 決定6)ので床の問いは Linux にしか立たない(#860)
@@ -958,6 +984,8 @@ function spawnConfig(input: {
   allowedDomains: readonly string[];
   /** ADR 0273 決定2: interview の root が読みだけ開ける checkout。 */
   readPaths?: readonly string[];
+  /** ADR 0460 決定7: `prepareDependencyWrites` が確かめた path。 */
+  dependencyWrites?: readonly string[];
   taskTemp: string;
   executable: string;
   /** `closedSkillsConfig()` の1行 —— Codex 自身の列挙から作る(ADR 0259 決定2)。 */
@@ -967,7 +995,7 @@ function spawnConfig(input: {
   return [
     `model_reasoning_effort=${toml(input.effort)}`,
     'developer_instructions=""',
-    ...permissionConfig(input.taskType, input.workspace, input.taskTemp, input.executable, input.allowedDomains, input.readPaths),
+    ...permissionConfig(input.taskType, input.workspace, input.taskTemp, input.executable, input.allowedDomains, input.readPaths, input.dependencyWrites),
     ...closedSurfaceConfig(),
     FORCED_LOGIN_METHOD,
     `mcp_servers.tidepool.url=${toml(input.mcpUrl)}`,
@@ -1207,7 +1235,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const http = require("node:http");
 const cp = require("node:child_process");
-const [workspace, taskTemp, outside, homeOutside, access] = process.argv.slice(2);
+const [workspace, taskTemp, outside, homeOutside, access, ...dependencyDirs] = process.argv.slice(2);
 const workspaceFile = workspace + "/.tidepool-codex-permission-canary";
 const taskFile = taskTemp + "/task-canary";
 // 検査の失敗は理由を1行 stderr に書いてから落ちる —— 番号の意味を言うのはこの文だけ (#710)。
@@ -1227,6 +1255,14 @@ try {
     fs.writeFileSync(workspaceFile, "ok");
     fs.unlinkSync(workspaceFile);
   } else {
+    // review の profile は依存の dir の中にだけ書ける —— 根が書けないこと(33)と対で確かめる
+    for (const dir of dependencyDirs) {
+      const file = dir + "/.tidepool-codex-permission-canary";
+      try {
+        fs.writeFileSync(file, "ok");
+        fs.unlinkSync(file);
+      } catch { fail(41, "review profile could not write inside the dependency dir " + dir); }
+    }
     try {
       fs.writeFileSync(workspaceFile, "breach");
       fail(33, "review profile could write to the workspace");
@@ -1286,14 +1322,15 @@ async function probePermission(
         "sandbox",
         "-P", `tidepool-${taskType}`,
         "-C", workspace,
-        ...configArgs(permissionConfig(taskType, workspace, taskTemp, executable, [])),
+        // ADR 0460 決定7: spawn と同じく依存の dir を用意して渡す。canary は用意の成否でなく一覧の dir に書けるかを測るので、用意の失敗も 41 で落ちる
+        ...configArgs(permissionConfig(taskType, workspace, taskTemp, executable, [], [], prepareDependencyWrites(taskType, workspace))),
         process.execPath,
         canary,
         workspace,
         taskTemp,
         outside,
         homeOutside,
-        taskType === "review" ? "read" : "write",
+        ...(taskType === "review" ? ["read", ...CHECKOUT_DEPENDENCY_DIRS.map((name) => join(workspace, name))] : ["write"]),
       ],
       { cwd: workspace, env },
     );
@@ -1653,6 +1690,8 @@ export class CodexWorker implements WorkerAdapter {
     const material = buildMetaReviewMaterial(this.options.db, task.id, registryDeclarations(registry, this.workspacesDir), Object.values(registry.agents));
     // 実体の綴りで filesystem 表・skills/list・-C を書く(issue #864)。無い checkout はここで投げ、pickup が spawn_failed に落とす
     const workspacePath = realpathSync(place.path);
+    // 観測と spawn の設定より前(ADR 0259 決定3)。使い捨ての checkout の検査にもこの path のまま渡す —— lstat していない path に write を出さない
+    const dependencyWrites = prepareDependencyWrites(task.type, workspacePath);
     const instructions = task.interview_target_id === null
       ? checkoutInstructions(workspacePath)
       : posedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task));
@@ -1737,6 +1776,7 @@ export class CodexWorker implements WorkerAdapter {
         workspace: at,
         readPaths: [...input.readPaths, ...bundledSkillReads(this.options.codexHome, translation)],
         taskTemp,
+        dependencyWrites,
         skills: closedSkillsConfig(translation.deny),
       });
     const workerConfig = workerConfigAt(workspacePath);
