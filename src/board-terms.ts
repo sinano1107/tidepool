@@ -19,12 +19,13 @@ export const BOARD_TERMS = {
   roster: { glossary: "Roster", definition: "The Roster is the workers an agent could delegate to, one line each — a name and when that worker suits as a delegate" },
   premiseBreach: {
     glossary: "Premise breach",
-    definition: "A premise breach is a child task's declaration that the decomposition decision it rests on has turned out to be false; it goes to that decision's author, not to a human",
+    definition:
+      "A premise breach is a child task's declaration that the decomposition decision it rests on has turned out to be false; that decision's author judges it — the parent agent, or the human when a human made the decision",
   },
   learner: {
     glossary: "Learner",
     definition:
-      "The learner is the board's statistical recommender: at each pickup it records, in shadow, the cell (provider, model, effort) it would have chosen beside the cell that actually ran, and it chooses cells only after a routing meta-review promotes it",
+      "The learner is the board's statistical recommender: at each pickup it records, in shadow, the cell (provider, model, effort) it would have chosen beside the cell that actually ran, and it chooses cells only once promoted — a routing meta-review proposes that and a human approves it",
   },
 } as const satisfies Record<string, { glossary: string; definition: string }>;
 

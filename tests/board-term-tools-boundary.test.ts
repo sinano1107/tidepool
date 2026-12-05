@@ -75,11 +75,13 @@ const renderAll = () => (rendered ??= renderReaders());
 async function renderReaders() {
   const local = await makeWorkspace("widget");
   let current: WorkspaceConfig = local;
-  const reader: AuthorityProfile = { name: "writer", guidance: "", assignable_to: [], merge: "escalate", outward_ceiling: "external_write" };
+  // profile の読み手は Roster の節を持ち(list_agents / decompose の節を指す分岐)、reviewer と修理子の読み手は持たない
+  const reader: AuthorityProfile = { name: "writer", guidance: "", assignable_to: ["*"], merge: "escalate", outward_ceiling: "external_write" };
   t = await bootTidepool({
     resolveWorkspace: () => current,
     resolveAuthority: () => reader,
     agentAdmin: { list: () => [{ name: "fake-worker", icon: "🦀", githubVerbs: ["gh_issue_list", "gh_issue_view", "gh_issue_create", "gh_issue_comment"] } as AgentView] },
+    listAgents: () => [{ name: "deckhand", description: "General work agent" }],
   });
   const at = t.clock.now();
   const { db } = t;

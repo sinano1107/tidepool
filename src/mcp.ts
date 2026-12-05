@@ -1028,12 +1028,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   if (!withheld.includes("list_agents")) server.registerTool(
     "list_agents",
     {
-      description:
+      description: withDefinitions(
         "List every agent you could delegate to, plus human" +
-        (hasRoster
-          ? " — the pull half of the roster. Your system prompt's own Roster section already lists who you can delegate to directly; call this only to see the full board"
-          : "") +
-        ', with each entry marked "direct" or "needs_approval" (converts to a human approval question).',
+          (hasRoster
+            ? " — the pull half of the roster. Your system prompt's own Roster section already lists who you can delegate to directly; call this only to see the full board"
+            : "") +
+          ', with each entry marked "direct" or "needs_approval" (converts to a human approval question).',
+        ...(hasRoster ? (["roster"] as const) : []),
+      ),
     },
     async () =>
       runVerb(deps, attributedTaskId, (task) => {
@@ -1135,7 +1137,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "that should run as a separate root in another workspace after human approval. Once every child " +
           "settles, the task becomes pickable again in normal queue order to " +
           "integrate and complete for real. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled"),
+          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", ...(hasRoster ? (["roster"] as const) : [])),
         inputSchema: z.strictObject({
           reason: requiredTextSchema,
           children: decomposeChildrenSchema(deps.db, hasRoster),
@@ -1574,7 +1576,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "cancels every unsettled child of the breached decision (done children stay), then " +
           "decomposes the remaining work exactly as decompose does, and frees the slot. Only " +
           "while a child of this task has an open premise breach. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", "premiseBreach"),
+          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", "premiseBreach", ...(hasRoster ? (["roster"] as const) : [])),
         inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
       },
       async (input) =>
@@ -1645,7 +1647,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         `A knowledge entry ${unapprovedSight(writerRoot)}. ` +
         `A behavior is a candidate a human approves later. ${TIER_DEFINITION_RULE} path is a "/"-separated hierarchy (e.g. build/tests). ` +
         "The board records the write on your review with the material it came from, and complete_rca lists it on the finding that holds that material. " +
-        BOARD_WRITE_LANGUAGE_RULE, "objection", "behavior", "knowledge"),
+        BOARD_WRITE_LANGUAGE_RULE, "objection", "knowledge"),
       inputSchema: {
         material_id: z.number().int(),
         path: requiredTextSchema,
