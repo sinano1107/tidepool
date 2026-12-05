@@ -187,7 +187,7 @@ const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent
 
 /** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
 /** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
-const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
+const REVIEWER_WITH_ROSTER = "Assign a repair to the worker in your roster: they executed the task you are reviewing.";
 const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
@@ -745,7 +745,7 @@ describe("ClaudeCodeWorker", () => {
     expect(systemPrompt).not.toContain("You are Deckhand");
   });
 
-  it("review タスクの system prompt は task-type 固定の authority guidance を使い、registry profile の guidance を使わない(ADR 0056 / issue #249)", async () => {
+  it("review タスクの system prompt は registry profile の guidance を使わない —— 親の無い review は Authority 節を持たない(ADR 0056 / issue #249 / ADR 0461 決定1)", async () => {
     const registryGuidance = "Registry authority guidance must not appear in a review.";
     const { start, calls } = await makeWorker({
       "authority/standard.yaml":
@@ -757,8 +757,8 @@ describe("ClaudeCodeWorker", () => {
 
     const args = calls[0]!.args;
     const systemPrompt = systemText(args);
-    // 親の無い review は Roster の節を持たないので、roster を指す行は落ちる(ADR 0438 決定1)
-    expect(systemPrompt).toContain("## Authority\n\nFindings become repair tasks.\n\n");
+    // 親の無い review は Roster の節を持たず、reviewer の Authority は roster を指す行だけなので節ごと無い(ADR 0461 決定1)
+    expect(systemPrompt).not.toContain("## Authority");
     expect(systemPrompt).not.toContain(registryGuidance);
   });
 
