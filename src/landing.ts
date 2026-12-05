@@ -962,8 +962,8 @@ export function composeLaterWorkComment(
   });
 }
 
-/** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(完了報告が findings、
- *  ADR 0455 決定6)のうち、まだ PR に載せていないもの —— 完了の順。「後」は event id で比べる(時刻は同じでありうる)。RCA と人間向けの review は
+/** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(完了報告は findings ——
+ *  修理子の不採用と見届けを人間が PR で読む、ADR 0455 決定6)のうち、まだ PR に載せていないもの —— 完了の順。「後」は event id で比べる(時刻は同じでありうる)。RCA と人間向けの review は
  *  載せない。author は完了を記録した名義(review の空の assignee は Auditor、人間は human)。 */
 function laterWorkToPost(db: Db, rootId: string): Array<{ id: string; author: string }> {
   return db
@@ -1627,7 +1627,7 @@ export function createLanding(deps: LandingDeps): Landing {
       if (!resolved) throw new Error(`workspace ${task.workspace ?? "(default)"} is not resolvable`);
       // ADR 0399 決定3: 根の記録と今の宣言を比べた宣言の repo —— PR の base(`gh issue comment` は PR の番号にも書く)
       const workspace = checkedRoot(resolved, task.id);
-      // ADR 0405: 外への書き込みの記録は GitHub が受けた後に刻む —— 間で落ちればコメントは重なりうるが、落ちはしない
+      // ADR 0405 決定3 (a): 外への書き込みの記録で transaction に包まない。GitHub が受けた後に刻む —— 間で落ちればコメントは重なりうるが、落ちはしない
       const posted = (commentId: number | null) =>
         recordBoardFact(task.id, { kind: "pr_comment_posted", pr_number: prNumber, task_ids: taskIds, comment_id: commentId });
       try {

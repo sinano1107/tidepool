@@ -48,6 +48,11 @@ async function landRoot(): Promise<any> {
   return { ...(await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json, reviewId };
 }
 
+const commentEvents = async (rootId: string) =>
+  (await api(t.baseUrl, "GET", `/api/tasks/${rootId}/events`)).json
+    .filter((event: any) => event.kind === "pr_comment_posted" || event.kind === "pr_comment_failed")
+    .map((event: any) => event.payload);
+
 const commentsOf = (from = 0) => t.github.issueComments.slice(from).map(({ ref, body }) => ({ ref, body }));
 
 /** 根に付けた修理子を拾い、commit して完了させる —— 根のブランチへ merge back され、収束が走る。 */
@@ -136,8 +141,7 @@ it("GitHub がコメントを拒めば理由を根に1回だけ刻んで PR の�
   expect(root.pr_number).not.toBeNull();
   expect(commentsOf()).toEqual([]);
   expect((await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.type === "question" && task.status === "todo")).toEqual([]);
-  const failures = (await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.filter((event: any) => event.kind === "pr_comment_failed");
-  expect(failures.map((event: any) => event.payload)).toEqual([
+  expect(await commentEvents(root.id)).toEqual([
     { kind: "pr_comment_failed", pr_number: root.pr_number, task_ids: [root.reviewId], reason: "HTTP 403: Resource not accessible by integration" },
   ]);
 
@@ -159,4 +163,18 @@ it("ローカルに着地する根には、統合レビューの後も修理子�
   await completeRepair(root.id);
 
   expect(t.github.issueComments).toEqual([]);
+  expect(await commentEvents(root.id)).toEqual([]);
+});
+
+// ADR 0451 決定2: gh の出力から id を読めなくてもコメントは GitHub に載った —— 載せた記録を id 無しで刻み、次の収束で重ねない
+it("コメントの id を gh の出力から読めなくても載せた記録を id 無しで刻み、次の収束は同じ task を載せ直さない", async () => {
+  const { workspace } = await makeLandingWorkspace("pr-comment-unread-id");
+  await boot(workspace);
+  t.github.scriptUnreadWriteOutput();
+
+  const root = await landRoot();
+  await nextPoll(t);
+
+  expect(t.github.issueComments).toHaveLength(1);
+  expect(await commentEvents(root.id)).toEqual([{ kind: "pr_comment_posted", pr_number: root.pr_number, task_ids: [root.reviewId], comment_id: null }]);
 });
