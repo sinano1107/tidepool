@@ -156,10 +156,39 @@ it("permission canary と strict parse の placeholder は、検査ごとに hom
     expect(appServer.args).toContainEqual(expect.stringContaining(noDomains));
   }
   expect(workspace.startsWith(`${realpathSync(homedir())}/`)).toBe(true); // 実物の checkout と同じく `:root` の deny の下(issue #712)
-  expect(readdirSync(workspace)).toEqual([".git"]);
+  // node_modules は review の probe が spawn と同じく用意した空の依存の dir(ADR 0460 決定7)
+  expect(readdirSync(workspace).sort()).toEqual([".git", "node_modules"]);
+  expect(readdirSync(join(workspace, "node_modules"))).toEqual([]);
   spawn.emitExitAt(index, 1, null);
   expect((await capability).available).toBe(false);
   expect(existsSync(workspace)).toBe(false);
+});
+
+it("review の permission probe は spawn と同じく依存の dir を用意して write を渡し、canary は依存の dir に書けなければ exit 41、書ければ根への書き込みの検査(exit 33)へ進む(ADR 0460 決定7)", async () => {
+  const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
+  spawn.emitExitAt(index, 0, null); // work は通す
+  await vi.waitFor(() => expect(spawn.calls).toHaveLength(index + 2));
+  const args = spawn.calls[index + 1]!.args;
+  const workspace = args[args.indexOf("-C") + 1]!;
+  const modules = join(workspace, "node_modules");
+  expect(args).toContainEqual(expect.stringContaining(`${JSON.stringify(workspace)}="read",${JSON.stringify(modules)}="write"`));
+  // sandbox を通さず実物の canary を走らせる —— 外側は消して読みの検査を通し、依存の dir の検査まで進める
+  const { tmp, home } = outsides(args);
+  rmSync(tmp);
+  rmSync(home);
+  const runCanary = () => spawnSync(process.execPath, args.slice(args.indexOf(process.execPath) + 1), { encoding: "utf8" });
+
+  rmSync(modules, { recursive: true });
+  const unwritable = runCanary();
+  expect(unwritable.status).toBe(41);
+  expect(unwritable.stderr).toContain(`review profile could not write inside the dependency dir ${modules}`);
+  mkdirSync(modules);
+  const writable = runCanary();
+  expect(writable.status).toBe(33);
+  expect(readdirSync(modules)).toEqual([]);
+
+  spawn.emitExitAt(index + 1, 1, null);
+  expect((await capability).available).toBe(false);
 });
 
 /** sandbox probe の argv から、tmpdir() 側と homedir() 側の外側ファイルを拾う。 */
