@@ -62,6 +62,7 @@ it("spawn の後に信頼できない書き手が issue を改題しても、PR 
   await t.clock.advance(HOUR);
   const [question] = (await questions(t)).filter((q: any) => q.parent_id === task.id && q.status === "todo");
   expect(question.title).toMatch(/^issue version awaits approval: /);
+  expect(t.worker.started.map(({ id }) => id)).toEqual([task.id]);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["proceed with this version"] })).status).toBe(200);
   await completeIntegrationReviews(t, task.id);
 

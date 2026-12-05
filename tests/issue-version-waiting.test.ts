@@ -82,8 +82,8 @@ it("走っている issue つきの task には question を立てない", () =>
 });
 
 // ADR 0458 決定5・6: 決着した task にも状態を変えずに子として立ち、cancel は無い(未決着の完了時レビューを倒してレビュー無しで着地させる)
-it("決着した issue つきの task には、status を変えず task_escalated も書かずに、cancel の無い question を1枚だけ立てる", () => {
-  const done = ownerWithQuestion("done");
+it.each(["done", "cancelled"] as const)("決着した(%s の)issue つきの task には、status を変えず task_escalated も書かずに、cancel の無い question を1枚だけ立てる", (status) => {
+  const done = ownerWithQuestion(status);
 
   raise(done);
   raise(done);
@@ -94,7 +94,7 @@ it("決着した issue つきの task には、status を変えず task_escalate
     { title: "issue version awaits approval: #49", options: ["proceed with this version", "fix the issue and reread"], recommendation: "fix the issue and reread" },
   ]);
   expect(questions[0]!.purpose).toContain("has not started the readers under it");
-  expect(getTask(db, done.id)!.status).toBe("done");
+  expect(getTask(db, done.id)!.status).toBe(status);
   expect(listEvents(db, done.id).map(({ kind }) => kind)).not.toContain("task_escalated");
   expect(questionCancelDiscards(db, questions[0]!)).toEqual([]);
 });

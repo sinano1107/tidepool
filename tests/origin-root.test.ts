@@ -128,12 +128,15 @@ it.each([
   expect(nextSlotTask(db)).toBeUndefined();
 });
 
-it("付帯子の review の question は、それを分解元に持つ根を held にしない(ADR 0384 決定5)", () => {
+it.each([
+  ["付帯子の review", (review: Task) => review],
+  ["付帯子の review の下の work", (review: Task) => humanDecomposeTaskViaWebui(db, review, { reason: "repair", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, at)[0]!],
+])("%s の question は、それを分解元に持つ根を held にしない(ADR 0384 決定5)", (_kind, originOf) => {
   db = openDb(":memory:");
-  const review = attachedReview("review the shipped work");
-  const root = place(review);
+  const originTask = originOf(attachedReview("review the shipped work"));
+  const root = place(originTask);
 
-  escalate(getTask(db, review.id)!);
+  escalate(getTask(db, originTask.id)!);
 
   expect(presentTask(db, root).status).toBe("todo");
 });
