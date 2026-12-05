@@ -6,15 +6,18 @@ import { listEvents } from "../src/events.js";
 import {
   cancelTaskDirectly,
   completeTask,
+  escalateTask,
   getTask,
   getTextAuthor,
   listChildren,
   logDecision,
+  nextSlotTask,
   parentOrOrigin,
   pickupTask,
   placedRoots,
   placeInAnotherWorkspace,
   presentTask,
+  registerFailureQuestion,
   registerTask,
   type Task,
 } from "../src/tasks.js";
@@ -29,6 +32,7 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
+  humanDecomposeTaskViaWebui,
   makeIssueWorkspace,
   makeLandingWorkspace,
   makeWorkspace,
@@ -101,6 +105,37 @@ it.each([
 
   expect(parentOrOrigin(getTask(db, root.id)!)).toEqual({ taskId: originTask.id, decision });
   expect(getTextAuthor(db, root.id)).toBe("tako");
+});
+
+const escalate = (task: Task) =>
+  escalateTask(db, task, { context: "which way?", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] }, HUMAN_ACTOR_ID, at, "webui");
+
+// ADR 0458 決定7: held は計画の work を分解元に持つ根にも子と同じに届く(ADR 0384 決定4 の写し)
+it.each([
+  ["一般の question", escalate],
+  ["failure question", (task: Task) => registerFailureQuestion(db, task, "the worker died", "the worker died", at)],
+])("計画の work の %s は、それを分解元に持つ根とその子孫を held にし、slot に入れない", (_kind, ask) => {
+  db = openDb(":memory:");
+  const originTask = work("plan the feature");
+  const [root, leaf] = [place(originTask), place(originTask)];
+  const [grandchild] = humanDecomposeTaskViaWebui(db, root, { reason: "split", children: [{ title: "half", purpose: "p", completion_criteria: "c" }] }, at);
+  expect(presentTask(db, grandchild!).status).toBe("todo");
+
+  ask(getTask(db, originTask.id)!);
+
+  expect(presentTask(db, leaf).status).toBe("held");
+  expect(presentTask(db, grandchild!).status).toBe("held");
+  expect(nextSlotTask(db)).toBeUndefined();
+});
+
+it("付帯子の review の question は、それを分解元に持つ根を held にしない(ADR 0384 決定5)", () => {
+  db = openDb(":memory:");
+  const review = attachedReview("review the shipped work");
+  const root = place(review);
+
+  escalate(getTask(db, review.id)!);
+
+  expect(presentTask(db, root).status).toBe("todo");
 });
 
 it("付帯子の review の分解元は根を待たず、分解元の cancel は根に届かない(ADR 0384 決定5)", () => {

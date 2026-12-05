@@ -1,14 +1,22 @@
 import type { TaskContent } from "./tasks.js";
 import type { TeardownAction, TeardownRest } from "./teardown.js";
 
+/** A task's text as a reader froze it at its own pickup (ADR 0321): its issue through the trust gate, or its three stored fields. */
+export type TaskText = Partial<TaskContent> & {
+  /** `unreadable`: the board did not read it (ADR 0430 決定3) —— `repo` is the repo recorded at registration, null when none was. */
+  issue?: { number: number; state: "open" | "closed" | "not_found" } | { number: number; state: "unreadable"; repo: string | null };
+};
+
+/** ADR 0458 決定2: the one line that tells the reader what `reviewed_task_request` is. */
+export const REVIEWED_TASK_REQUEST_ABOUT =
+  "What the task under the integration reviews above you was asked to do: the scope your repair, or your review, is held to.";
+
 /** 子自身の pickup で凍結した親の文面(ADR 0321)。 */
-export type ParentBriefing = Partial<TaskContent> & {
-  /** `unreadable`: the board did not read it (ADR 0430 決定3) —— `repo` is the repo recorded at registration, null when none was.
-   *  `unapproved`: a settled parent's title or body is a version no trusted writer wrote and no human approved, so its text is withheld
-   *  (ADR 0451 決定1・10). */
-  issue?: { number: number; state: "open" | "closed" | "not_found" | "unapproved" } | { number: number; state: "unreadable"; repo: string | null };
+export type ParentBriefing = TaskText & {
   briefing_as_spawned?: Array<{ text: string | null; for: number[] }>;
   briefing_note?: string;
+  /** 統合レビューの段だけをたどったレビュー対象の頼まれたこと(ADR 0458 決定2・3)。親がそれ自身なら無い。 */
+  reviewed_task_request?: TaskText & { about: string; id: string };
 };
 
 /** The single execution slot (concurrency = 1, ADR 0001): one in-process fact.

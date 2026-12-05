@@ -352,16 +352,17 @@ function mapData(
   // no longer re-derived from the board here. derived-blocked rows keep their
   // sort_key position (the slot skips them until the children finish), so they
   // stay visible — hiding them would make the displayed order lie about where a
-  // drag actually lands. held rows stay out, same as before.
+  // drag actually lands. held rows stay out, except one waiting on an issue version approval question, which shows as skipped with
+  // that reason (ADR 0458 決定5).
   const queue: QueueScreenTask[] = queueEnvelope.tasks
-    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped')
+    .filter((t) => t.status === 'todo' || t.status === 'blocked' || t.status === 'skipped' || t.awaiting_issue_version)
     .map((t) => ({
       id: t.id, title: liveTitle(t), assignee: t.assignee ?? undefined,
       assigneeIcon: t.assignee ? icons[t.assignee] : undefined, risk: !!t.risk_flag,
       blocked: t.status === 'blocked',
       // 行に現れるのは資源単位の停止 — workspace / agent の quarantine と
       // Provider / model の throttle(ADR 0068 決定4 / ADR 0098 決定6)と、塞ぐ根(理由つき、ADR 0413 決定3)。盤面全体の停止はスロット行が1回で言う
-      skipped: t.status === 'skipped',
+      skipped: t.status === 'skipped' || !!t.awaiting_issue_version,
       skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : t.awaiting_issue_version && 'issue version awaits approval',
       frontInserted: RECENT_FRONTS.has(t.id), flash: RECENT_FRONTS.has(t.id),
     }));

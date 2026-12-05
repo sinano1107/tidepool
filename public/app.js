@@ -4446,7 +4446,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     translatable: e.payload.kind !== "task_completed" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
-  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped").map((t) => ({
+  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || t.awaiting_issue_version).map((t) => ({
     id: t.id,
     title: liveTitle(t),
     assignee: t.assignee ?? void 0,
@@ -4455,7 +4455,7 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     blocked: t.status === "blocked",
     // 行に現れるのは資源単位の停止 — workspace / agent の quarantine と
     // Provider / model の throttle(ADR 0068 決定4 / ADR 0098 決定6)と、塞ぐ根(理由つき、ADR 0413 決定3)。盤面全体の停止はスロット行が1回で言う
-    skipped: t.status === "skipped",
+    skipped: t.status === "skipped" || !!t.awaiting_issue_version,
     skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : t.awaiting_issue_version && "issue version awaits approval",
     frontInserted: RECENT_FRONTS.has(t.id),
     flash: RECENT_FRONTS.has(t.id)

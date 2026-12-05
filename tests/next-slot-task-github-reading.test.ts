@@ -2,8 +2,8 @@ import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
-import { nextSlotTask, registerTask } from "../src/tasks.js";
-import { HUMAN_WEBUI, humanDecomposeTaskViaWebui } from "./harness.js";
+import { completeTask, getTask, listChildren, nextSlotTask, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
+import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
 
 /** pickup で GitHub を読む task の集合(ADR 0328 決定2): issue-backed task と、issue-backed の親を持つ子。
  *  集合は親の参照の有無で引くので、材料の session を持つ RCA 子(GitHub を読まない)も外れる —— 受け入れた過剰除外。 */
@@ -37,4 +37,19 @@ it("GitHub を読む task を外す引数は、自分の issue・issue-backed �
 
   expect(walk(false).sort()).toEqual([own.id, child!.id, rca.id, ordinary.id].sort());
   expect(walk(true)).toEqual([ordinary.id]);
+});
+
+// ADR 0458 決定4: 読み手は自分の pickup でレビュー対象(統合レビューの段だけをたどる)と分解元の issue を読む
+it("GitHub を読む task を外す引数は、issue-backed task の統合レビューの修理子と、issue-backed な分解元を持つ根も外す", () => {
+  db = openDb(":memory:");
+  const reviewed = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 1 }, NOW, ...HUMAN_WEBUI);
+  recordTaskBranchCreated(db, reviewed.id);
+  completeTask(db, getTask(db, reviewed.id)!, WORK_COMPLETION, "deckhand", NOW, "worker");
+  const review = listChildren(db, reviewed.id).find(({ type }) => type === "review")!;
+  const [fixer] = humanDecomposeTaskViaWebui(db, review, { reason: "repair", children: [{ title: "fix", purpose: "fix", completion_criteria: "fixed" }] }, NOW);
+  const origin = registerTask(db, { type: "work", workspace: "tidepool", github_issue_number: 2 }, NOW, ...HUMAN_WEBUI);
+  const placed = placeInAnotherWorkspace(db, origin, { reason: "docs live elsewhere", root: { title: "docs", purpose: "p", completion_criteria: "c", workspace: "docs" } }, NOW, "webui");
+
+  expect(walk(false).sort()).toEqual([fixer!.id, origin.id, placed.id].sort());
+  expect(walk(true)).toEqual([]);
 });

@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
+import { listEvents } from "../src/events.js";
 import type { Issue } from "../src/github.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import {
@@ -54,8 +55,8 @@ function walk(): string[] {
   }
 }
 
-// ADR 0451 決定6: 親の文面を読む子だけが待つ —— RCA 子は材料の session の記録を読む(ADR 0321)ので待たない
-it("issue の版の承認 question が開いている間、親の文面を読む子と分解元の文面を読む別の workspace の根は候補から外れ、材料を持つ RCA 子は外れない", () => {
+// ADR 0458 決定5・7: 版の question は held で読み手を止める —— issue を読まない RCA 子も、計画の work を分解元に持つ根も
+it("issue の版の承認 question が開いている間、issue-backed task の子(RCA 子を含む)と、それを分解元に持つ根は held で、キューの行は待っている question を名指す", () => {
   const owner = ownerWithQuestion();
   const [child] = decomposeTaskViaWorker(db, owner, { reason: "split", children: [{ title: "half", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW);
   const decision = logDecision(db, owner, "place the docs elsewhere", HUMAN_WEBUI[0], NOW, "webui");
@@ -63,28 +64,77 @@ it("issue の版の承認 question が開いている間、親の文面を読む
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "explain", completion_criteria: "explained", parent_id: owner.id, opened_on_event_ids: [decision] }, NOW, BOARD_ACTOR_ID, "board");
   expect(walk().sort()).toEqual([child!.id, placed.id, rca.id].sort());
 
-  expect(raise(owner)).toBe("stopped");
+  raise(owner);
 
-  expect(walk()).toEqual([rca.id]);
+  expect(walk()).toEqual([]);
   const question = versionQuestion(owner);
   const queue = listQueue(db);
-  for (const waiting of [child!, placed]) {
-    expect(queue.find(({ id }) => id === waiting.id)).toMatchObject({ status: "skipped", awaiting_issue_version: { task_id: owner.id, question_id: question.id } });
+  for (const waiting of [child!, placed, rca]) {
+    expect(queue.find(({ id }) => id === waiting.id)).toMatchObject({ status: "held", awaiting_issue_version: { task_id: owner.id, question_id: question.id } });
   }
-  expect(queue.find(({ id }) => id === rca.id)).toMatchObject({ status: "todo" });
-  expect(queue.find(({ id }) => id === rca.id)).not.toHaveProperty("awaiting_issue_version");
 });
-
 // 走っている session は止めない: question の子を足すと、その worker の complete_task が「未完了の子」で拒まれる
-it("走っている issue つきの task には question を立てず止まりとだけ答え、完了した task には立てずに settled と答える", () => {
+it("走っている issue つきの task には question を立てない", () => {
   const running = ownerWithQuestion("in_progress");
-  expect(raise(running)).toBe("stopped");
+  raise(running);
   expect(listChildren(db, running.id)).toEqual([]);
   expect(getTask(db, running.id)!.status).toBe("in_progress");
+});
 
+// ADR 0458 決定5・6: 決着した task にも状態を変えずに子として立ち、cancel は無い(未決着の完了時レビューを倒してレビュー無しで着地させる)
+it("決着した issue つきの task には、status を変えず task_escalated も書かずに、cancel の無い question を1枚だけ立てる", () => {
   const done = ownerWithQuestion("done");
-  expect(raise(done)).toBe("settled");
-  expect(listChildren(db, done.id)).toEqual([]);
+
+  raise(done);
+  raise(done);
+
+  const questions = listChildren(db, done.id).filter((child) => child.type === "question");
+  expect(questions).toHaveLength(1);
+  expect(questions[0]!.question_items).toEqual([
+    { title: "issue version awaits approval: #49", options: ["proceed with this version", "fix the issue and reread"], recommendation: "fix the issue and reread" },
+  ]);
+  expect(questions[0]!.purpose).toContain("has not started the readers under it");
+  expect(getTask(db, done.id)!.status).toBe("done");
+  expect(listEvents(db, done.id).map(({ kind }) => kind)).not.toContain("task_escalated");
+  expect(questionCancelDiscards(db, questions[0]!)).toEqual([]);
+});
+
+// ADR 0458 決定6
+it("未決着の issue つきの task の question は、進める・直して読み直す・cancel の3択で、推奨は直して読み直す", () => {
+  const owner = ownerWithQuestion();
+
+  raise(owner);
+
+  expect(versionQuestion(owner).question_items![0]).toMatchObject({
+    options: ["proceed with this version", "fix the issue and reread", "cancel"], recommendation: "fix the issue and reread",
+  });
+});
+
+// ADR 0458 決定6: 直して読み直すは何も承認しない —— 版が変わっていなければ次の読みでまた question が立つ
+it("「直して読み直す」は承認を記録せずに question を閉じ、同じ版のままなら次の読みで新しい question が立つ", () => {
+  const owner = ownerWithQuestion("done");
+  raise(owner);
+  const first = versionQuestion(owner);
+
+  answerQuestionViaWebui(db, getTask(db, first.id)!, ["fix the issue and reread"], NOW);
+
+  expect(getTask(db, first.id)!.status).toBe("done");
+  expect(expandIssue(db, editedByStranger, issueRef, owner.id).texts.some(({ awaiting_approval }) => awaiting_approval)).toBe(true);
+  expect(getTask(db, owner.id)!.status).toBe("done");
+  raise(owner);
+  expect(listChildren(db, owner.id).filter((child) => child.type === "question" && child.status === "todo").map(({ id }) => id)).not.toContain(first.id);
+  expect(listChildren(db, owner.id).filter((child) => child.type === "question" && child.status === "todo")).toHaveLength(1);
+});
+
+// ADR 0458 決定5: 決着した task への「進める」は承認を記録するだけで、done の task を列に戻さない
+it("決着した issue つきの task の question に進めると答えると、その版が承認され、task は done のまま", () => {
+  const owner = ownerWithQuestion("done");
+  raise(owner);
+
+  answerQuestionViaWebui(db, getTask(db, versionQuestion(owner).id)!, ["proceed with this version"], NOW);
+
+  expect(expandIssue(db, editedByStranger, issueRef, owner.id).texts.some(({ awaiting_approval }) => awaiting_approval)).toBe(false);
+  expect(getTask(db, owner.id)!.status).toBe("done");
 });
 
 // ADR 0451 決定1: question の題と本文は人間にも worker の履歴にも載る —— 信頼できない書き手の文は写さず、参照と書き手だけを名指す

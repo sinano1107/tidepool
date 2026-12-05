@@ -60,7 +60,7 @@ import {
 import { RegistryUnreadableError, registryUnreadableOpen, registryUnreadablePickupBlocked } from "./registry-unreadable.js";
 import { type RetrospectiveCallDeps, refireRetrospectiveCalls } from "./retrospective.js";
 import { assertCheckoutInjectionSkills, MissingInjectionSkillsError } from "./skill-injection.js";
-import type { ParentBriefing, Slot } from "./slot.js";
+import { type ParentBriefing, REVIEWED_TASK_REQUEST_ABOUT, type Slot, type TaskText } from "./slot.js";
 import { expireSpendDown } from "./spend-down.js";
 import {
   abandonConsequence,
@@ -81,6 +81,7 @@ import {
   raiseIssueVersionQuestion,
   recordPrTitle,
   resolveTaskAgent,
+  reviewTargetOf,
   settleQuestionAsObserved,
   stopForRepoDisagreement,
   type Task,
@@ -920,7 +921,8 @@ export function startScheduler(deps: {
   }
 
   /** 親の issue の死は子の失敗ではない。文面を読める closed は保持し、not_found だけ空にする(ADR 0321 決定3・5)。
-   *  分解元つきの根は分解元を親として読む(ADR 0384 決定4・5)。 */
+   *  分解元つきの根は分解元を親として読む(ADR 0384 決定4・5)。統合レビューを挟む読み手は、レビュー対象の頼まれたことを別の欄で
+   *  受ける(ADR 0458 決定2〜4)。 */
   async function parentBriefingAtPickup(head: Task, entered: EnteredPlace | undefined): Promise<GateVerdict<ParentBriefing | undefined>> {
     const parentId = parentOrOrigin(head).taskId;
     const parent = parentId && getTask(db, parentId);
@@ -944,42 +946,50 @@ export function startScheduler(deps: {
       // ADR 0321 決定4: 実行前の親への判断には揃える worker session が無い。混在ならその材料にだけ今の3欄を添える。
       briefing.briefing_note = "no worker session preceded the judged decision; this is the parent as it stood at your pickup";
     }
-    const stored = { ...briefing, title: parent.title, purpose: parent.purpose, completion_criteria: parent.completion_criteria };
-    if (parent.github_issue_number === null || !github) return { pass: stored };
+    const parentText = await taskTextAtPickup(parent, head, entered);
+    if (!("pass" in parentText)) return parentText;
+    const target = reviewTargetOf(db, head);
+    if (!target) return { pass: { ...briefing, ...parentText.pass } };
+    const targetText = await taskTextAtPickup(target, head, entered);
+    if (!("pass" in targetText)) return targetText;
+    return { pass: { ...briefing, ...parentText.pass, reviewed_task_request: { about: REVIEWED_TASK_REQUEST_ABOUT, id: target.id, ...targetText.pass } } };
+  }
+
+  /** `owner`'s text as `reader` reads it at its own pickup: its issue through the trust gate (ADR 0451) when it references one,
+   *  else its three stored fields. A dead or unread issue reaches the reader as its state, without text (ADR 0321 決定3・5 /
+   *  ADR 0430 決定3). */
+  async function taskTextAtPickup(owner: Task, reader: Task, entered: EnteredPlace | undefined): Promise<GateVerdict<TaskText>> {
+    const stored = { title: owner.title, purpose: owner.purpose, completion_criteria: owner.completion_criteria };
+    if (owner.github_issue_number === null || !github) return { pass: stored };
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     if (!resolve) return { pass: stored };
-    const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, parent), clock.now());
+    const resolved = resolveOrQuarantine(db, resolve, derivedWorkspace(db, owner), clock.now());
     const checked = resolved && issueWorkspaceAtPickup(entered, resolved, resolve);
     if (!checked) return { skip: "head" };
-    const ref = issueRefOrRefusal(parent, parent.github_issue_number, checked);
-    // ADR 0430 決定3: a parent issue the board does not read reaches the child in not_found's shape, and the child is not stopped
-    const unread = (err: IssueRepoMismatchError) => ({ pass: { ...briefing, issue: { number: err.number, state: "unreadable" as const, repo: err.recorded } } });
+    const ref = issueRefOrRefusal(owner, owner.github_issue_number, checked);
+    // ADR 0430 決定3: an issue the board does not read reaches the reader in not_found's shape, and the reader is not stopped
+    const unread = (err: IssueRepoMismatchError) => ({ pass: { issue: { number: err.number, state: "unreadable" as const, repo: err.recorded } } });
     if (ref instanceof IssueRepoMismatchError) return unread(ref);
     const read = await readGitHub(github.getIssueWithState(ref), checked);
     if ("error" in read) {
       const err = read.error;
       if (err instanceof IssueRepoMismatchError) return unread(err);
-      if (err instanceof IssueGoneError && err.reason === "not_found") return { pass: { ...briefing, issue: { number: ref.number, state: "not_found" } } };
+      if (err instanceof IssueGoneError && err.reason === "not_found") return { pass: { issue: { number: ref.number, state: "not_found" } } };
       return { skip: "gitHub", ref, error: err };
     }
     const issue = read.value;
     // 文面の導出は読みの分類の外 —— その失敗を GitHub の失敗に数えない(ADR 0328 決定6)
-    // a settled parent takes no question (ADR 0451 決定10), and an untrusted version reaches no agent (決定1) —— so its text is withheld
-    return issueVersionGate<ParentBriefing | undefined>(parent, head, issue, ref, ({ content }) => ({ pass: { ...briefing, ...content, issue: { number: ref.number, state: issue.state } } }), () => ({
-      pass: { ...briefing, issue: { number: ref.number, state: "unapproved" } },
-    }));
+    return issueVersionGate<TaskText>(owner, reader, issue, ref, ({ content }) => ({ pass: { ...content, issue: { number: ref.number, state: issue.state } } }));
   }
 
-  /** ADR 0451 決定6: an untrusted, unapproved title or body of `owner`'s issue stops the head —— `owner` itself, or a child reading its
-   *  text —— on the one question it raises on `owner`; a settled `owner` takes no question, and the head goes on as `settled` says. */
-  function issueVersionGate<T>(
-    owner: Task, reader: Task, issue: Issue, ref: IssueReadRef, pass: (expansion: IssueExpansion) => GateVerdict<T>, settled?: () => GateVerdict<T>,
-  ): GateVerdict<T> {
+  /** ADR 0451 決定6 / ADR 0458 決定5: an untrusted, unapproved title or body of `owner`'s issue stops the head —— `owner` itself, or a
+   *  reader of its text —— on the one question it raises under `owner`, settled or not; the readers then wait held. */
+  function issueVersionGate<T>(owner: Task, reader: Task, issue: Issue, ref: IssueReadRef, pass: (expansion: IssueExpansion) => GateVerdict<T>): GateVerdict<T> {
     const readerWorkspace = derivedWorkspace(db, reader) ?? workspace?.name ?? null;
     const expansion = expandIssue(db, issue, ref, owner.id, issueViewVisible?.({ ...reader, workspace: readerWorkspace }, ref.issueRepo));
     if (!expansion.texts.some(({ awaiting_approval }) => awaiting_approval)) return pass(expansion);
-    const stop = raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now(), () => issueReadRecorded?.(ref));
-    return stop === "settled" && settled ? settled() : { skip: "head" };
+    raiseIssueVersionQuestion(db, owner, issue, expansion, clock.now(), () => issueReadRecorded?.(ref));
+    return { skip: "head" };
   }
 
   async function observeProviderUsage(provider: Provider): Promise<ProviderUsageObservation> {
