@@ -11,8 +11,9 @@ import { GhVersionError } from "./gh-cli-version.js";
 import { git, isAncestor, resolvedCommit } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
+import { composeGitHubBody } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
-import { type VerbAuthor, withAttribution } from "./github-verbs.js";
+import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
 import { declaredProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
@@ -928,12 +929,18 @@ const LANDING_NOTICE =
   "This PR was opened by the tidepool board after the task completed. The description above was written " +
   "before PR promotion, so it does not reflect landing state (push / PR / merge).";
 
-/** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。 */
+/** ADR 0396 決定5: 作者が人間になる PR を、人間が手で開いた PR と見分ける手がかり。 */
+const PR_OPENED_BY = "Opened by the tidepool board.";
+
+/** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
 function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & CompletionRecords, author: VerbAuthor): string {
   const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
-  const content = renderTreeContext([...report, ...(task.tree_context ?? [])]);
-  const footer = content ? `${content}\n\n${LANDING_NOTICE}` : LANDING_NOTICE;
-  return withAttribution(task.github_issue_number == null ? footer : `${footer}\n\nCloses #${task.github_issue_number}`, author, task.id);
+  const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
+  return composeGitHubBody({
+    content: renderTreeContext([...report, ...(task.tree_context ?? [])]),
+    trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
+    taskId: task.id,
+  });
 }
 
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;

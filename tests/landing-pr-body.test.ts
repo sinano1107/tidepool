@@ -32,8 +32,9 @@ const NOTICE =
   "This PR was opened by the tidepool board after the task completed. The description above was written before PR promotion, " +
   "so it does not reflect landing state (push / PR / merge).";
 
-/** 子を1つ先に完了させた根を着地させ、根の保存した木の文脈を STORED_TREE_CONTEXT に差し替えてから PR を開かせる。返すのは根と PR 本文。 */
-async function landRootAfterChild(issueNumber?: number) {
+/** 子を1つ先に完了させた根を着地させ、根の保存した木の文脈を STORED_TREE_CONTEXT に差し替えてから PR を開かせる。返すのは根と PR 本文。
+ *  `report` は根が `complete_task` に渡す完了報告(木の文脈は差し替わるので、agent の書いた文を PR 本文へ運べるのはこれ)。 */
+async function landRootAfterChild(issueNumber?: number, report = completion.completion_report) {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws, registryCandidates: { assignees: ["fake-worker"], builtIns: [], workspaces: [ws.name], icons: { "fake-worker": "🦀" } } });
   const content = issueNumber === undefined
@@ -47,7 +48,7 @@ async function landRootAfterChild(issueNumber?: number) {
   commitWork(checkoutOf(t.db, root.id), "issue-fix.txt", "finished\n");
 
   const client = await mcpClient(t.mcpBaseUrl, root.id);
-  const result = await client.callTool({ name: "complete_task", arguments: completion });
+  const result = await client.callTool({ name: "complete_task", arguments: { ...completion, completion_report: report } });
   expect(result.isError ?? false, JSON.stringify(result.content)).toBe(false);
   await client.close();
   rewriteTreeContext(t.db, root.id);
@@ -57,12 +58,12 @@ async function landRootAfterChild(issueNumber?: number) {
   return { root, body: t.github.requests[0]?.body ?? "" };
 }
 
-// ADR 0453 決定6・7: 根自身の保存した記録 → 定型フッタ → `Closes #N` → 帰属の段落。根より先に完了した子の完了報告は載らない
+// ADR 0453 決定6・7: 根自身の保存した記録 → 定型フッタ → `Closes #N` → 帰属の段落(ADR 0396 決定5 の印が最後)。根より先に完了した子の完了報告は載らない
 it("着地で開く PR の本文は、根自身の完了報告と保存した欄名の木の文脈、定型フッタ、Closes、帰属の段落の順に並ぶ", async () => {
   const { root, body } = await landRootAfterChild(49);
 
   expect(body).toBe(
-    `## Completion report\n\ndone as specified\n\n${renderTreeContext(STORED_TREE_CONTEXT)}\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool`,
+    `## Completion report\n\ndone as specified\n\n${renderTreeContext(STORED_TREE_CONTEXT)}\n\n${NOTICE}\n\nCloses #49\n\n🦀 fake-worker · task ${root.id} · tidepool\n\nOpened by the tidepool board.`,
   );
   expect(body).not.toContain("child report marker");
 });
@@ -71,4 +72,12 @@ it("issue の無い根の PR 本文は Closes の行を持たない", async () =
   const { body } = await landRootAfterChild();
 
   expect(body).not.toContain("Closes");
+});
+
+// #4149 / spec #4144: agent の書いた参照と @ は <code> に包まれて GitHub に届き、盤面の Closes は素のまま
+it("根の完了報告の参照・他 repo の参照・@ は <code> に包まれて PR 本文に届き、盤面の Closes #49 は素で残る", async () => {
+  const { body } = await landRootAfterChild(49, "Closes #12, fixes owner/repo#3, thanks @someone");
+
+  expect(body).toContain("Closes <code>#12</code>, fixes <code>owner/repo#3</code>, thanks <code>@someone</code>");
+  expect(body).toContain(`${NOTICE}\n\nCloses #49\n\n`);
 });
