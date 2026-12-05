@@ -1850,6 +1850,17 @@ function assertCompletionState(db: Db, task: Task): void {
   }
 }
 
+/** 範囲の原則(ADR 0455 決定5・6): 統合レビューの完了基準で、盤面が親を名指した review 子の文面に足す1行(ADR 0461 決定2〜4)。
+ *  完了基準は登録時に固定され初回の session も見届けの session も読むので、review 全体の終わり方として書く。修理子が完了せずに
+ *  決着したときの扱い(#4274)は決めない。範囲は get_current_task の parent.reviewed_task_request があればそれ(入れ子の統合レビュー、
+ *  ADR 0458)、無ければ親 —— 最初の統合レビューと人間の review 子では対象が親自身なので欄は無い(`reviewTargetOf`)。 */
+export const REVIEW_SCOPE =
+  "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
+  "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
+  "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
+  "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
+  "Findings outside that scope are not repaired.";
+
 /** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・統合レビュー・memory meta-review)が通る。 */
 export function finishTask(
   db: Db,
@@ -1886,6 +1897,8 @@ export function finishTask(
     if (raisesCompletionReview({
       ...task, examinee: task.interview_target_id !== null, has_task_branch: human && hasTaskBranch(db, task.id), review_flag,
     })) {
+      // ADR 0461 決定2 / ADR 0458: 修理子の統合レビューの範囲は直近の親でなく、統合レビューの段をたどったレビュー対象の頼まれたこと
+      const target = reviewTargetOf(db, task);
       for (const assignee of review_by?.length ? review_by : [undefined]) {
         registerTask(
           db,
@@ -1895,9 +1908,10 @@ export function finishTask(
             assignee,
             review_tier: review_tier ?? undefined,
             title: `review: ${task.title}`,
-            // ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない(#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
-            purpose: `review of "${task.title}"'s deliverable against its completion criteria`,
-            completion_criteria: "issues land as repair tasks for the original assignee",
+            // ADR 0461 決定2: 範囲の原則で書く。ADR 0438 決定1: 読み取り専用は床が担保するので言い直さない
+            // (#546 より前の行は INTEGRATION_REVIEW_MARK が旧い文で見分ける)
+            purpose: `review of "${task.title}"'s deliverable, held to what ${target ? `"${target.title}"` : "it"} was asked to do`,
+            completion_criteria: REVIEW_SCOPE,
             parent_id: task.id,
           },
           now,
@@ -3211,7 +3225,11 @@ export function completeIntegrationReview(
   findings = normalizeText(findings);
   const repairs = repairChildren(db, review.id);
   if (!repairs.length && !nothing_to_repair) {
-    throw new DomainError("this review filed no repair task: pass nothing_to_repair: true if the deliverable has nothing to repair, or file the findings as repair tasks with decompose first");
+    // ADR 0461 決定5: nothing_to_repair は「範囲内に直すものが無い」—— 範囲外の指摘だけなら findings に書いて閉じる
+    throw new DomainError(
+      "this review filed no repair task: pass nothing_to_repair: true if nothing within the review's scope needs repair " +
+        "(findings outside it go in findings only), or first file the findings within it as one repair task with decompose",
+    );
   }
   const value = repairs.length ? "repaired" : "nothing_to_repair";
   const deliverable = review.parent_id!;
@@ -5001,7 +5019,7 @@ export function integrationReviewSql(taskId: string): string {
   return `EXISTS (SELECT 1 FROM ${INTEGRATION_REVIEW_FROM} WHERE review.id = ${taskId} AND ${INTEGRATION_REVIEW_MARK})`;
 }
 
-function isIntegrationReview(db: Db, taskId: string): boolean {
+export function isIntegrationReview(db: Db, taskId: string): boolean {
   return db.prepare(`SELECT ${integrationReviewSql("?")}`).pluck().get(taskId) === 1;
 }
 
