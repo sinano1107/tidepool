@@ -3,7 +3,7 @@
 
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Db } from "./db.js";
-import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors } from "./events.js";
+import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -130,6 +130,14 @@ ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecom
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
+// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
+// read-only を運ぶ型では review_allowed_commands 次第(決定7)
+const TOOLCHAIN_RULE =
+  "The toolchain (language runtimes and package managers) is fixed by the host. " +
+  "Do not try to install language runtimes, version managers, or system packages. " +
+  "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+  "If a tool or version you need is missing, stop and report it instead of working around it.";
+
 function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
@@ -140,7 +148,7 @@ function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs:
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
-  return `${protocol}\n\n${network}`;
+  return `${protocol}\n\n${network}\n\n${TOOLCHAIN_RULE}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
@@ -416,7 +424,7 @@ export type PromptPart =
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | { part: "injected_skill"; text: string; workspace: string; name: string; path: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "instruction_rework" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "instruction_rework" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -463,6 +471,7 @@ export function boardProse(input: {
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs)}`],
+    ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" ? authority : undefined)],
@@ -491,6 +500,25 @@ export function boardProse(input: {
       text: `\n\n## Workspace skill ${name} (${input.injectedSkills!.workspace}: ${path})\n\n${body}`,
     })) ?? []),
   ];
+}
+
+/** ADR 0457 決定4: この session の checkout が差分を読む task を持つときだけ、その差分の始点を checkout の事実の1文で伝える。 */
+function taskDiffSection(db: Db, taskId: string, spawnedEventId: number): string {
+  const diff = latestEventOfTask(db, taskId, "task_checkout_opened", spawnedEventId)?.payload.task_diff;
+  return diff ? `\n\n${taskDiffSentence(diff)}` : "";
+}
+
+/** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */
+function taskDiffSentence(diff: TaskDiffRecord): string {
+  if ("start" in diff) {
+    return `In your checkout, the changes of task ${diff.task} run from the ref ${TASK_DIFF_START_REF} to HEAD: \`git diff ${TASK_DIFF_START_REF}...HEAD\` shows them.`;
+  }
+  const why = {
+    no_branch: `task ${diff.task}, whose changes it reads, has no branch`,
+    no_shared_history: `the branch of task ${diff.task} shares no history with its fork source`,
+    repair_not_completed: `repair task ${diff.task} settled without completing`,
+  }[diff.none];
+  return `Your checkout has no ref where the changes start: ${why}.`;
 }
 
 /** ADR 0448 決定5: この session で置き換えた path があるときだけ、変更後の版の読み方を1文で伝える。 */

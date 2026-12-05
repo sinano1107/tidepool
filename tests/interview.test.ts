@@ -149,7 +149,7 @@ it("Interview の root は作り直せない —— 出題済みの root の red
   const { db, root } = registerInterview();
   const [child] = poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   const replan = { reason: "a fixed probe", children: [CHILD] };
-  expect(() => redecompose(db, getTask(db, root.id)!, replan, "auditor", new Date(0), undefined, undefined, "worker")).toThrow(
+  expect(() => redecompose(db, getTask(db, root.id)!, replan, "auditor", new Date(0), undefined, undefined, "worker", {})).toThrow(
     "an Interview is not redecomposed: score every done answer with complete_interview, or report the probe broken with report_broken_probe",
   );
   expect(listExaminees(db, root.id).map(({ id, status }) => ({ id, status }))).toEqual([{ id: child!.id, status: "todo" }]);

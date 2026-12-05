@@ -185,12 +185,18 @@ export type TaskCheckoutWriteObservation =
 
 /** Payloads are typed per-kind; adding a kind forces the writer through this
  *  union, which is what kills the "wrote to log but forgot stats" bug class. */
+/** 担当を省いた書き込む子に写した担い手の名前と、その祖先(ADR 0459 決定1)。登録の event と承認待ちの子が運ぶ。 */
+export interface LineageCopy {
+  name: string;
+  ancestor_id: string;
+}
+
 export type EventPayload =
   // based_on_decision points at the decision-log entry (event id) a decomposed
   // child rests on — stamped at registration so provenance never needs a join.
   // opened_on_event_ids: the events a repair / RCA child was opened on — its material objections (ADR 0171 決定1), or an RCA's one human stop (ADR 0310 決定4)
   // audited_probe: Interview の監査 review(ADR 0273 決定3・4)が監査する出題の event —— 監査の印はこれだけ
-  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; audited_probe?: number }
+  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number }
   // interview_probe: Interview の root の出題(ADR 0253 決定1)。line は盤面が4つ全部から組む文で、読み手は今までどおり line を読む。
   // head は面接室の写しの commit —— 受験者は全部ここから分岐する(ADR 0263 決定6 / ADR 0273 決定3)。head の無い出題は無い(追記5)
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
@@ -215,7 +221,8 @@ export type EventPayload =
   | { kind: "task_work_started" }
   | { kind: "task_moved"; after: string | null }
   // ADR 0453 決定1: 完了報告は判断ログが直接読み、木の文脈は task を読むときだけ取る。
-  | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean }
+  // fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、task の差分の始点を凍らせる(ADR 0457 決定2)
+  | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean; fork_source?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
@@ -236,7 +243,8 @@ export type EventPayload =
   | { kind: "interview_room_opened"; path: string }
   // ADR 0356 決定1・2: 盤面が worker の形で走る task の pickup ごとに task の checkout を作った —— path はその在り処(番地の鍵は pickup の event id)
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
-  | { kind: "task_checkout_opened"; path: string; completion_gate?: "recorded_tip"; reads?: ReadCheckout[]; real_environment?: ReadCheckout }
+  // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
+  | { kind: "task_checkout_opened"; path: string; completion_gate?: "recorded_tip"; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた —— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }
@@ -304,6 +312,11 @@ export type EventPayload =
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
   // その sha の head の check 未報告の猶予の起点になる
   | { kind: "pr_branch_pushed"; pr_number: number; sha: string }
+  // #4152 / ADR 0453 決定7: 盤面が PR 本文の後に根のブランチへ入った task を PR へコメントした —— GitHub が受けた後に刻み、task_ids が
+  // 「もう載せた」集合。comment_id は gh の出力から読めなければ null
+  | { kind: "pr_comment_posted"; pr_number: number; task_ids: string[]; comment_id: number | null }
+  // #4152: そのコメントが GitHub に届かなかった —— 着地も merge も止めず、次の収束が撃ち直す
+  | { kind: "pr_comment_failed"; pr_number: number; task_ids: string[]; reason: string }
   // ADR 0231 決定4: 盤面が記録に無い(盤面の外で push された)PR の head を初めて読んだ —— その head の猶予の起点
   | { kind: "pr_head_observed"; pr_number: number; sha: string }
   // ADR 0394 決定2: 外の部分が変わり、根の merge question を観測で取り下げて立て直した。
@@ -870,6 +883,14 @@ export type Judgment =
 /** Interview の監査の判定(ADR 0273 決定3・4): 受理 / 却下と findings。監査の verb・event・root の history が同じこの形を持つ。 */
 /** 読み専用の checkout(ADR 0361 決定1): 読む面接室の名前(root id)と、盤面がその session に作った checkout の在り処。 */
 export type ReadCheckout = { name: string; path: string };
+
+/** task の checkout が持つ差分の始点の ref(ADR 0457 決定3)—— branch の名前空間の外に置き、worker がその上に commit しない。 */
+export const TASK_DIFF_START_REF = "refs/board/diff-start";
+
+/** checkout が差分を読む task(ADR 0457 決定1〜4): `start` は始点の commit。始点が無ければ理由 —— 読む task がブランチを持たない(`no_branch`)、
+ *  fork 元と履歴を共有しない(`no_shared_history`)、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。`repair_tip` は見届けの
+ *  checkout が立つ修理子の tip —— 解放はこれを `task/<review>` へ運ばない。 */
+export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
 
 export interface AuditVerdict {
   verdict: InterviewVerdict;

@@ -884,13 +884,16 @@ export class FakeGitHubClient implements GitHubClient {
    *  scripted is not found, as gh answers it. */
   async addIssueComment(ref: IssueReadRef, body: string): Promise<PostedComment> {
     await this.ghGate();
+    if (this.commentFailure) throw this.commentFailure;
     const issue = this.issues.get(ref.number);
-    if (!issue) throw new IssueGoneError(ref, "not_found");
+    // `gh issue comment` も PR の番号に書く —— 宣言の repo の PR にはスレッドだけがある
+    const pr = !issue && this.entriesOf(ref.workspace, ref.number).length > 0;
+    if (!issue && !pr) throw new IssueGoneError(ref, "not_found");
     const repo = workspaceNetworkDestination(ref.workspace)?.key;
     this.issueComments.push({ ref: { path: ref.workspace.path, number: ref.number }, body, repo });
     const id = this.nextCommentId++;
     const comment = this.commentOf(ref.number, { id, url: `https://github.com/${repo}/issues/${ref.number}#issuecomment-${id}`, body, author: BOARD_APP_LOGIN });
-    issue.comments.push(comment);
+    issue?.comments.push(comment);
     if (this.unreadWriteOutput) throw new UnreadCommentIdError("done");
     return { id: comment.id, url: comment.url };
   }
@@ -899,6 +902,12 @@ export class FakeGitHubClient implements GitHubClient {
   readonly issueCreates: Array<IssueDraft & { repo: string | undefined }> = [];
   private issueCreateFailure: Error | null = null;
   private unreadWriteOutput = false;
+  private commentFailure: Error | null = null;
+
+  /** Makes every comment fail from here on, before it is posted (a rate limit, a 403). Pass null to clear. */
+  scriptCommentFailure(err: Error | null): void {
+    this.commentFailure = err;
+  }
 
   /** Makes every issue create fail from here on, after its labels resolved. Pass null to clear. */
   scriptIssueCreateFailure(err: Error | null): void {

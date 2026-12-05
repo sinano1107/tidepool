@@ -52,7 +52,7 @@ it.each(["purely local", "open PR"])("a completed work and its review's registry
   decomposeTask(db, review, {
     reason: "the review found a registry change",
     children: [{ title: "edit registry", purpose: "p", completion_criteria: "c", place_in_workspace: "reg" }],
-  }, "shako", now, undefined, isProtectedWorkspace, "worker");
+  }, "shako", now, undefined, isProtectedWorkspace, "worker", {});
 
   const [approval] = listChildren(db, review.id);
   expect(approval?.purpose).toContain('protected workspace "reg"');

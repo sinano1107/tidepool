@@ -27,7 +27,7 @@ import {
 } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
-import { appendEvent, type EventPayload, listEvents } from "../src/events.js";
+import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
 import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
 import { buildMemoryInjection, buildMetaReviewMaterial, humanEntryInput, type InjectionQuery, recordBehavior, recordKnowledge } from "../src/memory.js";
@@ -2213,6 +2213,17 @@ describe("ClaudeCodeWorker", () => {
     await Promise.resolve();
     expect(readFileSync(join(ws.path, ".claude", "settings.json"), "utf8")).toBe(body);
     expect(workspaceNeedsHuman(db, "tidepool")).toBe(false);
+  });
+
+  it("task の checkout が差分を読む task を持てば、Claude の spawn の system prompt に差分の始点の1文が載る(ADR 0457 決定4)", async () => {
+    const ws = await makeWorkspace("task-diff-sentence");
+    const { startInCheckout, calls, db } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` });
+
+    const { task } = await startInCheckout("task-diff-sentence", ws.path);
+
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(latestEventOfTask(db, task.id, "task_checkout_opened")!.payload.task_diff).toMatchObject({ task: task.id });
+    expect(systemText(calls[0]!.args)).toContain(`\n\nIn your checkout, the changes of task ${task.id} run from the ref refs/board/diff-start to HEAD: \`git diff refs/board/diff-start...HEAD\` shows them.`);
   });
 
   it("保護ブランチの .claude が隠せない形なら、起動の経路で組を止めて作業台を開き、理由は text B8 でその在り処を言う(ADR 0373 決定9)", async () => {
@@ -5032,6 +5043,14 @@ You are Kipper, the tidepool board's Kimi work agent.
       PATH: "/usr/bin:/bin",
       HOME: "/home/board",
       TMPDIR: env.TMPDIR,
+      // ADR 0460 決定3: 道具が $HOME の下に書く先は task temp の下(Codex の spawn env と同じ値)
+      XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
+      XDG_CACHE_HOME: join(env.TMPDIR!, "xdg", "cache"),
+      XDG_DATA_HOME: join(env.TMPDIR!, "xdg", "data"),
+      XDG_STATE_HOME: join(env.TMPDIR!, "xdg", "state"),
+      npm_config_cache: join(env.TMPDIR!, "npm-cache"),
+      npm_config_userconfig: "/dev/null",
+      npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
@@ -5076,6 +5095,13 @@ You are Kipper, the tidepool board's Kimi work agent.
       PATH: "/usr/bin:/bin",
       HOME: "/home/board",
       TMPDIR: env.TMPDIR,
+      XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
+      XDG_CACHE_HOME: join(env.TMPDIR!, "xdg", "cache"),
+      XDG_DATA_HOME: join(env.TMPDIR!, "xdg", "data"),
+      XDG_STATE_HOME: join(env.TMPDIR!, "xdg", "state"),
+      npm_config_cache: join(env.TMPDIR!, "npm-cache"),
+      npm_config_userconfig: "/dev/null",
+      npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",

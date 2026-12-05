@@ -5,7 +5,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { appendEvent, listEvents, type TaskDiffRecord } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { cancelTaskDirectly, completeAudit, completeTask, getTask, listExaminees, logDecision, MEMORY_REPAIR_NOTICE, pickupTask, poseProbe, ROUTING_REPAIR_NOTICE, registerTask, type Task, taskVerbSwap, whyNoReturnDestination } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
@@ -795,6 +795,26 @@ it("組み込みの agent の定義の部分は builtin 旗を持ち、記憶の
   expect(parts[2]!.text).toMatch(/^\n\n## Interview discipline\n/);
 });
 
+// ADR 0460 決定4: 道具立ての規則は網の段落と同じく型を問わず protocol に載る。依存を入れられるとは断言しない —— 許されたコマンド
+// 次第である(Claude の read-only を運ぶ型では review_allowed_commands が決める、決定7)
+it("protocol の文は work でも review でも道具立ての規則を伝え、依存を入れることは許されたコマンド次第と言う(ADR 0460 決定4)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const dirs = await boardDirs();
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+  const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
+
+  for (const task of [work, review]) {
+    const protocol = boardProse(reviewInput(db, dirs, task, spawn(db, task, at))).find((part) => part.part === "protocol")!.text;
+    expect(protocol).toContain(
+      "The toolchain (language runtimes and package managers) is fixed by the host. " +
+        "Do not try to install language runtimes, version managers, or system packages. " +
+        "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+        "If a tool or version you need is missing, stop and report it instead of working around it.",
+    );
+  }
+});
+
 it("self RCA の当時版は historical_definition の部分 —— protocol の後に置く(ADR 0313 決定2)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
@@ -809,6 +829,35 @@ it("self RCA の当時版は historical_definition の部分 —— protocol の
   expect(parts.at(-1)!.text).toMatch(/^\n\n## Definition under review/);
   // RCA は registry の hash を読む手段を持たない(issue #1741)—— 記録した commit は証拠に出さない
   expect(parts.at(-1)!.text).not.toContain(loadRegistry(dirs.registryDir, "purely-local").commit.slice(0, 7));
+});
+
+it.each<[string, TaskDiffRecord, string]>([
+  ["始点がある", { task: "t-1", start: "s" }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them."],
+  ["見届けで始点がある", { task: "t-1", repair_tip: "r", start: "s" }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them."],
+  ["読む task がブランチを持たない", { task: "t-1", none: "no_branch" }, "Your checkout has no ref where the changes start: task t-1, whose changes it reads, has no branch."],
+  ["読む task が fork 元と履歴を共有しない", { task: "t-1", none: "no_shared_history" }, "Your checkout has no ref where the changes start: the branch of task t-1 shares no history with its fork source."],
+  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, "Your checkout has no ref where the changes start: repair task t-2 settled without completing."],
+])("%s checkout の spawn の文面は task_diff の部分に、checkout の事実を英語で述べ skill を名指さない1文を持つ(ADR 0457 決定4)", async (_, diff, sentence) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-26T00:00:00.000Z");
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/work", task_diff: diff } });
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at)));
+
+  expect(parts.filter((part) => part.part === "task_diff")).toEqual([{ part: "task_diff", text: `\n\n${sentence}` }]);
+});
+
+it("差分を読む task の記録が無い checkout(RCA)の spawn の文面には task_diff の部分が無い(ADR 0457 決定4)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-26T00:00:00.000Z");
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+  const rca = rcaOf(db, work, at);
+  appendEvent(db, { taskId: rca.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/rca" } });
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), rca, spawn(db, rca, at)));
+
+  expect(parts.map((part) => part.part)).not.toContain("task_diff");
 });
 
 /** rules of the road の作業ツリーの1文(#1941 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */

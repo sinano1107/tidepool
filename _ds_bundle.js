@@ -246,7 +246,7 @@ Object.assign(__ds_scope, { LogEntry });
 
 // design-system/components/board/QueueItem.jsx
 try { (() => {
-function QueueItem({ position, task = {}, skipped = false, skipReason, frontInserted = false, flash = false, isHead = false, draggable = false, onFront, style }) {
+function QueueItem({ position, task = {}, skipped = false, skipReason, heldReason, frontInserted = false, flash = false, isHead = false, draggable = false, onFront, style }) {
   const { id, title, assignee, assigneeIcon } = task;
   return /* @__PURE__ */ React.createElement(
     "div",
@@ -261,7 +261,7 @@ function QueueItem({ position, task = {}, skipped = false, skipReason, frontInse
         border: skipped ? "1px dashed var(--rock-3)" : "none",
         boxShadow: skipped ? "none" : "var(--shadow-card)",
         borderRadius: "var(--radius-full)",
-        opacity: skipped ? 0.65 : 1,
+        opacity: skipped || heldReason ? 0.65 : 1,
         ...style
       }
     },
@@ -290,7 +290,8 @@ function QueueItem({ position, task = {}, skipped = false, skipReason, frontInse
       },
       "\u2191"
     )),
-    skipped && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--status-skipped-fg)" } }, skipReason ? `skipped \xB7 ${skipReason}` : "skipped")
+    skipped && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--status-skipped-fg)" } }, skipReason ? `skipped \xB7 ${skipReason}` : "skipped"),
+    !skipped && heldReason && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--status-skipped-fg)" } }, `held \xB7 ${heldReason}`)
   );
 }
 Object.assign(__ds_scope, { QueueItem });

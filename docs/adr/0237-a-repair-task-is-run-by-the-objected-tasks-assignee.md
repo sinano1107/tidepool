@@ -1,5 +1,7 @@
 # 異議由来の修理子は異議されたタスクの assignee が走らせる
 
+**Status 追記: 決定2 の「通らなければ空で登録する」は、人間に宛先を問う question に置き換わる —— 写せなかった名前と理由を残すことは変わらない。「登録しない」と答えても、異議を受けた task が未決着なら、次の pickup(担当か既定 agent)で異議と方向コメントを注入する(決定4 の再計画の材料。人間が担う task では要らない)。写す名前は、修理と同じ先に書き込む最も近い祖先の Executor である(異議を受けた review への work の修理は、review を通り抜けた最も近い work の Executor)。異議を受けた task がまだ実行されていなければ(人間が pickup 前に分解した行への異議)、既定でなく宛先を問う。決定3 の「question の修理は人間」は一般則の外の唯一の例外として残る([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1〜3・5・6、2026-12-05、issue #4249)。**
+
 2026-10-10 の grilling(issue #1773)で決定。triage の Commit が異議を束ねて登録する修理子は、workspace を元タスクから
 写すのに assignee を写さず、pickup の時点の既定 agent に解決されていた。同じ登録の RCA は assignee を意図して決めている
 (self は書いた worker、auditor は Auditor ポインタ)のに、修理子だけ理由が無かった。CONTEXT.md の「異議 → 修理タスク →

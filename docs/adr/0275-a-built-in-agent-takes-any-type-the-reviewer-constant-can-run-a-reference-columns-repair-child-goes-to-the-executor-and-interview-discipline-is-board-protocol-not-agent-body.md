@@ -1,5 +1,7 @@
 # 組み込み agent が取れる type は reviewer 定数の授権で走れる type、参照の列の修理子は走らせた agent へ、Interview の規律は agent の本文ではなく盤面のプロトコル
 
+**Status 追記: 決定2 の「空の参照なら異議された task の最後の `worker_spawned`(Executor)を写す」と「通らなければ空 + `assignee_not_copied`」は改まる —— 写すのは修理が直す成果物の Executor(log から、登録時点)で、異議を受けた review への work の修理は review を上へたどった最も近い work の Executor、`memory_repair` と `routing_repair` は異議を受けた task 自身の Executor になる。通らなければ人間に宛先を問う。束ねの時点のポインタを読まないことは変わらない([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定2・5、2026-12-05、issue #4249)。**
+
 **Status 追記: 異議されたエントリの `worker_id` は `actor_id` に改名済み**(2026-10-26、issue #2581)。修理子の宛先をエントリの書き手から写さない決定は変わらない。
 
 2026-10-18 の grilling(issue #2209 —— #2175 の `/implement` の前に浮いた問い)で決定。Interview の root(組み込みの Interviewer

@@ -27,7 +27,7 @@ import {
   recordTaskCheckoutTip,
   releaseWorkspace,
   runPlaceReadPaths,
-  taskForkSource,
+  taskDiff,
   taskRunPlace,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
@@ -273,7 +273,8 @@ it("出題の後、head は面接室で引けて keep-around から到達でき�
   expect(checkout.startsWith(`${room.path}/`)).toBe(false);
   expect(existsSync(join(checkout, ".git", "objects", "info", "alternates"))).toBe(false);
   expect(git(checkout, "log", "--all", "--format=%s").split("\n")).toEqual(["Add the project files", "Initial commit"]);
-  expect(git(checkout, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/heads/task/${first.id} ${head}`);
+  // ADR 0457 決定2・3: 差分の始点は出題の head と tip の merge-base —— 面接室の在り処も兄弟の答案も運ばない
+  expect(git(checkout, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(`refs/board/diff-start ${head}\nrefs/heads/task/${first.id} ${head}`);
   expect(git(checkout, "symbolic-ref", "HEAD")).toBe(`refs/heads/task/${first.id}`);
   expect(git(checkout, "status", "--porcelain")).toBe("");
   expect(readdirSync(checkout).sort()).toEqual([".git", "probe.txt"]);
@@ -292,7 +293,7 @@ it("受験者の fork 元は出題の head で、pickup が受験者のタスク
 
   await pickUp(db, first, room, base);
 
-  expect(taskForkSource(db, room, first, () => NOW)).toBe(head);
+  expect(taskDiff(db, room, first, () => NOW, head).forkSource).toBe(head);
   expect(git(room.path, "rev-parse", `task/${first.id}`)).toBe(head);
   db.close();
 });
@@ -353,7 +354,7 @@ it("root が .gitignore で外したものも先の受験者の ignored の生�
 // WIP が面接室のタスクブランチに着いて checkout は消え、再開はその tip から作り直す
 it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に着けて checkout を消し、再開はその tip から checkout を作り直して WIP の中身を持つ —— 兄弟のブランチは見えない(ADR 0356 決定2)", async () => {
   const db = openDb(":memory:");
-  const { root, room, examinees, base } = await posedInRoom(db);
+  const { root, room, head, examinees, base } = await posedInRoom(db);
   const [examinee, sibling] = examinees as [Task, Task];
   const place = await pickUp(db, examinee, room, base);
   commitWork(place.path, "answer.txt", "a committed step\n");
@@ -378,7 +379,8 @@ it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に
   expect(git(resumed.path, "rev-parse", "HEAD")).toBe(wip);
   expect(readFileSync(join(resumed.path, "wip.txt"), "utf8")).toBe("half an answer\n");
   expect(git(resumed.path, "status", "--porcelain")).toBe("");
-  expect(git(siblingPlace.path, "for-each-ref", "--format=%(refname)")).toBe(`refs/heads/task/${sibling.id}`);
+  expect(git(resumed.path, "rev-parse", "refs/board/diff-start")).toBe(head);
+  expect(git(siblingPlace.path, "for-each-ref", "--format=%(refname)")).toBe(`refs/board/diff-start\nrefs/heads/task/${sibling.id}`);
   expect(() => git(siblingPlace.path, "cat-file", "-e", `${wip}^{commit}`)).toThrow();
   db.close();
 });
@@ -657,6 +659,9 @@ it("監査の pickup は root の面接室の出題の head だけを fetch し�
   expect(() => git(read, "cat-file", "-e", `task/${root.id}`)).toThrow();
   expect(existsSync(join(read, ".git", "objects", "info", "alternates"))).toBe(false);
   expect(runPlaceReadPaths(place)).toEqual([read]);
+  // ADR 0457 決定1: 出題の監査は差分を読む task を持たない
+  expect(git(place.path, "for-each-ref", "refs/board/")).toBe("");
+  expect(listEvents(db, audit.id).find((e) => e.payload.kind === "task_checkout_opened")!.payload).not.toHaveProperty("task_diff");
   db.close();
 });
 
@@ -1404,7 +1409,7 @@ it.each([
   const { room, task } = await picked(db);
 
   expect(git(room.path, "rev-parse", `task/${task.id}`)).not.toBe(forkedAt(db, task.id));
-  expect(taskForkSource(db, room, getTask(db, task.id)!, () => NOW)).toBe(forkedAt(db, task.id));
+  expect(taskDiff(db, room, getTask(db, task.id)!, () => NOW, git(room.path, "rev-parse", `task/${task.id}`)).forkSource).toBe(forkedAt(db, task.id));
   db.close();
 });
 

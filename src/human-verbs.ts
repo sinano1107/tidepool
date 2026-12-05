@@ -207,7 +207,7 @@ import {
   takeWorkspaceInFlightKey,
   taskBranch,
   taskBranchTip,
-  taskForkSource,
+  taskDiff,
   UnknownWorkspaceError,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
@@ -306,7 +306,7 @@ export function decomposeThroughHumanDoor(
     if (whyBlank(input.reason)) throw new DomainError("a decomposition requires a reason");
     const task = getTask(deps.db, taskId);
     if (!task) return { ok: false, failure: { kind: "not_found", error: "parent task not found" } };
-    const children = humanDecomposeTask(deps.db, task, input, now(), origin);
+    const children = humanDecomposeTask(deps.db, task, input, now(), origin, deps);
     deps.pollNow();
     const warning = notTakenInWarningOf(deps, task);
     return { ok: true, value: { children, ...(warning !== undefined && { warning }) } };
@@ -495,13 +495,13 @@ export function listMemoryEntriesForHuman(
 /** 人間名義の登録と対象の検査を1 transaction で(ADR 0253 決定3: 対象は行の id を得てから判定するので、拒否は登録ごと巻き戻す)。
  *  同期なので、提案 question の approve は回答の transaction の中でこれを呼び、拒否は回答ごと巻き戻る(3つ目の扉、#921)。 */
 function registerAsHuman(
-  deps: Pick<RegisterThroughHumanDoorDeps, "db" | "taskExecutionCandidates" | "defaultAgentName">,
+  deps: Pick<RegisterThroughHumanDoorDeps, "db" | "taskExecutionCandidates" | "defaultAgentName" | "agentRegistered" | "resolvesToBuiltIn">,
   input: HumanRegisterInput,
   now: Date,
   origin: EventOrigin,
 ): Task {
   return deps.db.transaction(() => {
-    const registered = registerTask(deps.db, input, now, HUMAN_ACTOR_ID, origin);
+    const registered = registerTask(deps.db, input, now, HUMAN_ACTOR_ID, origin, deps);
     if (deps.taskExecutionCandidates) assertTargetsRunnable(deps.db, registered.id, deps.taskExecutionCandidates, deps.defaultAgentName);
     return registered;
   })();
@@ -1295,9 +1295,12 @@ function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, nam
     throw new DomainError(`the task branch moved to ${tip} after this question was asked, so this answer was not applied and the board returned the task to the queue; its next pickup checks its instruction files again.`);
   }
   const stopped = getTask(db, stop.task_id)!;
-  const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, taskForkSource(db, named, stopped, now), tip), () => maintainers);
+  // ADR 0457 決定2: 完了の門と同じ差分の定義で判じ直し、立て直す question の記録はその fork 元を凍らせる
+  const { forkSource, start } = taskDiff(db, named, stopped, now, tip);
+  const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, forkSource, tip, start), () => maintainers);
+  const records = stop.completion_records && { ...stop.completion_records, fork_source: forkSource };
   const replacement = db.transaction(() => {
-    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion_gate", stop.completion_records, now()) : undefined;
+    const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion_gate", records, now()) : undefined;
     settleQuestionAsObserved(db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: raised?.id ?? null }, now());
     return raised;
   })();
@@ -1647,8 +1650,8 @@ export async function completeThroughHumanDoor(
         const at = now();
         const checked = assertCompletable(deps.db, fresh, input);
         const designation = checkReview(fresh);
-        return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, () => {
-          finishTask(deps.db, fresh, checked, HUMAN_ACTOR_ID, at, origin, designation);
+        return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource) => {
+          finishTask(deps.db, fresh, { ...checked, fork_source: forkSource }, HUMAN_ACTOR_ID, at, origin, designation);
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手 —— 完了と同じ同期区間で、merge back の前に
           recordHumanTaskInstructions(deps.db, named, fresh.id, at);
         });

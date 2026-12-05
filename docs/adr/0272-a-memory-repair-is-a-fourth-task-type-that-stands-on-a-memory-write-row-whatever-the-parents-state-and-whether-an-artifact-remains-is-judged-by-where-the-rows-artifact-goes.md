@@ -1,5 +1,7 @@
 # 記憶の修理子は第4の task type `memory_repair` で、親の状態を問わず記憶の書き込みの行から立ち、「成果が残る」は行の成果の帰り先で判定する
 
+**Status 追記: 決定4 の「assignee は異議された task の assignee を焼き、取れなければ既定 agent に落として記録に残す」は改まる —— 写すのは異議を受けた task の Executor(log から、登録時点)で、通らなければ既定に落とさず人間に宛先を問う。写せなかった名前と理由を残すことは変わらない([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定2・5、2026-12-05、issue #4249)。**
+
 2026-10-17 の triage / grilling(issue #2150)で決定。ADR 0268 決定3 は修理子を「直す成果が盤面に残る task だけ」に立てるとし、
 実装はそれを task の状態(cancelled)と種類(Interview の root)で判定した。ADR 0268 決定4 の cascade も「帰り先のブランチが死ぬ成果を
 持つか」を型(work)で代用している。ところが記憶の書き込み(ADR 0252)の成果は task のブランチではなく記憶の店にあり、cancel で消えず、

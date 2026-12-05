@@ -1,5 +1,7 @@
 # worker の形で走る process は盤面が列挙したものだけを host から受け取る —— env は組み立て、Codex の列挙外の config 層は封じ込め能力の不成立
 
+**Status 追記: 決定2 が Codex の注入一式に数えた「npm の固定値」は、共通の土台に移る —— 道具が `$HOME` の下に書く先(XDG の4変数と、XDG に従わない道具の固定値)は提供元ごとに分けない。Codex の `npm_config_offline` は消える([ADR 0460](0460-a-workers-toolchain-is-a-property-of-the-host-supplied-by-the-human-who-prepares-it-and-its-home-writes-go-to-the-task-temp.md) 決定3、2026-12-05、issue #4304)。**
+
 **Status 追記: 決定4 の「内容を持つ層」は `config/read` の `config` でなく層の folder で読む** —— path を報告する列挙外の層は、`file` の親(または `dotCodexFolder`)が **存在するだけ**で不成立。path の無い層(mdm / enterpriseManaged / legacy managed)は `config` の中身のまま。列挙内の `user` 層は folder も所有で覆う(`--ignore-user-config` は user 層を空の config のまま stack に残すので `CODEX_HOME/agents` は worker に載る —— source の読みで未実測。盤面所有で worker は書けない)—— 観測は足さない。folder の stat は ENOENT だけが「無い」で、他の失敗は不成立。理由: Codex 自身の層の広がりは `config_folder()` 1つの規則で、agents・rules・skills・hooks.json はその folder から読まれ、requirements.toml は同じ dir を literal で読む(0.163.0 の source)。`config` だけを見るのは口の形の写しで、`/etc/codex/agents/*.toml` だけの host が層の行を通った(#3017 / #3041 の実測)。「`config.toml` 以外の項目があれば」でなく存在で拒むのは、写す規則を「folder は file の親」1つに保ち、同じ層への観測を1本にするため—— 空の dir / 空の `config.toml` も host が置いたもので、人間が消す先は表示で分かる。`--ignore-rules` が外すのは User / Project の rules だけで、system の rules はこの行が持つ(ADR 0098 決定3 / 0147 / 0148 / 0326 決定3 に追記)。退けた mount namespace へ移る条件は文面どおり(2026-11-09、issue #3042)。
 
 **Status 追記: 決定4 の「requirements が空でなければ不成立」は「盤面の `sessionFlags` が作る値の外に requirements があれば不成立」と読む** ——

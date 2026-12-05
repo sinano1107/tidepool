@@ -100,7 +100,7 @@ export interface QueueTask {
   /** この行を skipped にしている根と PR と塞ぎの種類 —— 盤面の外で閉じた PR の根(ADR 0265 決定6)か、人間が着地を終えた根(ADR 0399 決定6)。
    *  キューの行と task 詳細(保存された status が todo の task)が持つ(ADR 0413 決定3)。 */
   blocking_root?: { task_id: string; pr_number: number; kind: "pr_closed" | "landing_ended" };
-  /** キューの行だけ: この行を skipped にしている、親(または分解元)の issue の版の承認 question(ADR 0451 決定6)。 */
+  /** キューの行だけ: この行を held にしている issue の版の承認 question と、それが付いた issue-backed task(ADR 0458 決定5)。 */
   awaiting_issue_version?: { task_id: string; question_id: string };
 }
 
@@ -337,7 +337,7 @@ export interface WireContract {
       actor_id: string;
       /** 値集合の正本は src/events.ts の HUMAN_FACING_KINDS(移送は issue #352)。 */
       payload:
-        | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean }
+        | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean; fork_source?: string }
         | { kind: "decision_logged" | "premise_breached"; line: string }
         /** AI の記憶の書き込み(src/events.ts の memory_written): 作った・無効化したエントリの id。 */
         | { kind: "memory_written"; line: string; created: number[]; invalidated: number[] };

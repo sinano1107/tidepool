@@ -358,7 +358,7 @@ function TpQueueList({ tasks, onReorder, onFront, headId }) {
         opacity: t.blocked ? 0.55 : void 0
       }
     },
-    /* @__PURE__ */ React.createElement(QueueItem, { position: i + 1, task: t, skipped: t.skipped, skipReason: t.skipReason, frontInserted: t.frontInserted, flash: t.flash, isHead: t.id === headId, draggable: !!onReorder, onFront: onFront ? () => onFront(t.id) : void 0 })
+    /* @__PURE__ */ React.createElement(QueueItem, { position: i + 1, task: t, skipped: t.skipped, skipReason: t.skipReason, heldReason: t.heldReason, frontInserted: t.frontInserted, flash: t.flash, isHead: t.id === headId, draggable: !!onReorder, onFront: onFront ? () => onFront(t.id) : void 0 })
   )));
 }
 function FailureRow({ label, line, meta }) {
@@ -4446,17 +4446,19 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     translatable: e.payload.kind !== "task_completed" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
-  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped").map((t) => ({
+  const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || t.status === "held" && t.awaiting_issue_version).map((t) => ({
     id: t.id,
     title: liveTitle(t),
     assignee: t.assignee ?? void 0,
     assigneeIcon: t.assignee ? icons[t.assignee] : void 0,
     risk: !!t.risk_flag,
     blocked: t.status === "blocked",
-    // 行に現れるのは資源単位の停止 — workspace / agent の quarantine と
-    // Provider / model の throttle(ADR 0068 決定4 / ADR 0098 決定6)と、塞ぐ根(理由つき、ADR 0413 決定3)。盤面全体の停止はスロット行が1回で言う
+    // 行に現れる止まりは、資源単位の停止(skipped)— workspace / agent の quarantine と Provider / model の throttle
+    // (ADR 0068 決定4 / ADR 0098 決定6)と塞ぐ根(理由つき、ADR 0413 決定3)—— と、issue の版の承認 question による held(理由つき)。
+    // held は資源の停止ではないので skipped に書き換えない(#4087)。盤面全体の停止はスロット行が1回で言う
     skipped: t.status === "skipped",
-    skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : t.awaiting_issue_version && "issue version awaits approval",
+    skipReason: t.blocking_root ? BLOCKING_ROOT_REASON_COPY[t.blocking_root.kind] : void 0,
+    heldReason: t.status === "held" && t.awaiting_issue_version ? "issue version awaits approval" : void 0,
     frontInserted: RECENT_FRONTS.has(t.id),
     flash: RECENT_FRONTS.has(t.id)
   }));
@@ -5182,7 +5184,7 @@ function App() {
     }
   };
   const moveFront = async (id) => {
-    const wasHead = data.queue.find((r) => !r.blocked && !r.skipped)?.id === id;
+    const wasHead = data.queue.find((r) => !r.blocked && !r.skipped && !r.heldReason)?.id === id;
     try {
       await api(`/api/tasks/${id}/move`, { after: null });
       markFront(id);

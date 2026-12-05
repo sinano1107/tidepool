@@ -141,7 +141,8 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
 
   const question = await stopOf(child.id);
   expect(question.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);
-  expect(question.question_instruction_stop.completion_records).toEqual({ completion_report: report, tree_context: context });
+  // ADR 0457 決定2: 門が判じた fork 元(子の走行中に進んだ親のブランチの値)も、approve がそのまま書く記録に載る
+  expect(question.question_instruction_stop.completion_records).toEqual({ completion_report: report, tree_context: context, fork_source: parentTip });
   expect((await answer(question.id, ["approve"])).status).toBe(200);
 
   expect((await taskOf(child.id)).status).toBe("done");
@@ -608,8 +609,9 @@ it("a merge-back repair in a human parent's own workbench takes in and records t
   const opened = await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/start-work`, {});
   expect(opened.status).toBe(200);
   const path = opened.json.path;
+  // ADR 0459 決定2: 作業台を開いた人間の work の子は省くと人間が取る —— agent の子は名指す
   const child = (await api(t.baseUrl, "POST", "/api/tasks", {
-    type: "work", title: "write the example", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "write the example alongside the instructions",
+    type: "work", title: "write the example", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "write the example alongside the instructions", assignee: "tako",
   })).json;
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, child.id);
@@ -628,8 +630,9 @@ it("a merge-back repair in a human parent's own workbench takes in and records t
   expect(accepted.status, accepted.json.error).toBe(200);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
 
+  // ADR 0459 決定2: 親はまだ人間が始めたまま —— agent の子は名指す
   const next = (await api(t.baseUrl, "POST", "/api/tasks", {
-    type: "work", title: "apply the rules", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "use the repaired instructions",
+    type: "work", title: "apply the rules", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "use the repaired instructions", assignee: "tako",
   })).json;
   await runNow(t, next.id);
   expect(t.worker.started.at(-1)?.id).toBe(next.id);

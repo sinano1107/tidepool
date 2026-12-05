@@ -228,6 +228,18 @@ it("the human completion door uses individual review choices and risk without st
   }
 });
 
+// ADR 0459 決定2: 系譜の読みは作業台を開いた(start_work)人間の work を実行済みに数える
+it("人間が作業台を開いた work の分解の子は、担当を省くと人間で登録される", async () => {
+  const b = await board("human-started-children");
+  const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  expect((await startWork(b, root)).ok).toBe(true);
+
+  const decomposed = decomposeThroughHumanDoor(deps(b), root.id, { reason: "split", children: [{ title: "slice", purpose: "p", completion_criteria: "c" }] }, () => b.clock.now(), "webui");
+
+  expect(decomposed).toMatchObject({ ok: true, value: { children: [{ assignee: HUMAN_ACTOR_ID }] } });
+});
+
+// ADR 0459 決定1: ADR 0374 決定16 の特例でなく一般則 —— 担い手はレビュー対象の work を実行した人間
 it("a human completion review's repair children default to human and only an explicit agent needs approval", async () => {
   const b = await board("human-review-repairs");
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
@@ -245,7 +257,7 @@ it("a human completion review's repair children default to human and only an exp
       { ...finding, title: "explicit human", assignee: "human" },
       { ...finding, title: "explicit agent", assignee: "deckhand" },
     ],
-  }, "auditor", b.clock.now(), REVIEWER_AUTHORITY_PROFILE, undefined, "worker");
+  }, "auditor", b.clock.now(), REVIEWER_AUTHORITY_PROFILE, undefined, "worker", {});
 
   expect(direct.map(({ title, assignee }) => ({ title, assignee }))).toEqual([
     { title: "omitted assignee", assignee: "human" },
@@ -546,6 +558,19 @@ it("タスクブランチを持つ H の完了は作業台の tip を包む comm
   expect(git(b.ws.path, "rev-parse", `${wrapped}^1`, `${wrapped}^2`)).toBe(`${main}\n${tip}`);
   expect(takenIn(b.db)).toEqual([{ kind: "workbench_taken_in", workspace: b.ws.name, target: `refs/heads/task/${h.id}`, tip, commit: wrapped, entry: "complete_task" }]);
   expect(existsSync(path)).toBe(false);
+});
+
+it("人間担当の work の完了の記録は、親のブランチへ merge back する前に解いた fork 元を持つ(ADR 0457 決定2)", async () => {
+  const b = await board("complete-frozen-fork-source");
+  const root = work(b, "plan");
+  const h = work(b, "write it myself", { parent_id: root.id, assignee: HUMAN_ACTOR_ID });
+  await startedWithCommit(b, h);
+  const cut = git(b.ws.path, "rev-parse", `task/${root.id}`);
+
+  expect((await complete(b, h)).ok).toBe(true);
+
+  expect(git(b.ws.path, "show", `task/${root.id}:mine.txt`)).toBe("mine");
+  expect(latestEventOfTask(b.db, h.id, "task_completed")?.payload).toMatchObject({ fork_source: cut });
 });
 
 it("tip が task/<H> と同じなら取り込まずに完了する —— 包む commit も workbench_taken_in も無い", async () => {

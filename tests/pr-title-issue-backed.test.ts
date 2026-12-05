@@ -11,7 +11,7 @@ import {
   HUMAN_WEBUI,
   makeLandingWorkspace,
   mcpClient,
-  runNow,
+  questions,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -58,15 +58,12 @@ it("spawn の後に信頼できない書き手が issue を改題しても、PR 
   });
   expect(res.isError ?? false).toBe(false);
   await client.close();
-  // 完了した task の承認されていない版は question にならず(着地を止めない、ADR 0451 決定10)、その文面を読む review にも届かない(決定1)
-  const [review] = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((row: any) => row.parent_id === task.id && row.type === "review");
-  await runNow(t, review.id);
-  const reviewer = await mcpClient(t.mcpBaseUrl, review.id);
-  const current: any = await reviewer.callTool({ name: "get_current_task", arguments: {} });
-  await reviewer.close();
-  const { parent } = JSON.parse(current.content[0].text);
-  expect(parent.issue).toEqual({ number: 49, state: "unapproved" });
-  expect(JSON.stringify(parent)).not.toContain("知らない人が付けた題");
+  // ADR 0458 決定5: 完了した task の承認されていない版は、その文面を読む review の pickup で task の子の question になり、review は待つ
+  await t.clock.advance(HOUR);
+  const [question] = (await questions(t)).filter((q: any) => q.parent_id === task.id && q.status === "todo");
+  expect(question.title).toMatch(/^issue version awaits approval: /);
+  expect(t.worker.started.map(({ id }) => id)).toEqual([task.id]);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["proceed with this version"] })).status).toBe(200);
   await completeIntegrationReviews(t, task.id);
 
   expect(t.github.requests).toHaveLength(1);

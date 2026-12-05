@@ -16,12 +16,12 @@ import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
-import { CheckoutUnreadableError, displayWorktreePath, git, gitAnswers, gitlinkChanges, WorktreeStatusError } from "./git.js";
+import { CheckoutUnreadableError, displayWorktreePath, gitlinkChanges, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, runGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { type JudgedTip, judgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -74,7 +74,7 @@ import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
-import { humanOnlyPathChanges, recordedSettingsDisposition, treeDeltaEntries } from "./sandbox.js";
+import { humanOnlyPathChanges, recordedSettingsDisposition } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
@@ -88,12 +88,12 @@ import {
   completeAudit,
   completeIntegrationReview,
   completeInterview,
-  completeTask,
   continueDecomposition,
   declarePremiseBreach,
   decomposeTask,
   escalateTask,
   evidenceHistoryRows,
+  finishTask,
   getTask,
   type HistoryRow,
   HUMAN_ROSTER_AGENT,
@@ -140,7 +140,7 @@ import {
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
   taskCheckoutHasCommit,
-  taskForkSource,
+  taskDiff,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -424,7 +424,7 @@ export async function runVerb<R>(
   }
 }
 
-/** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは `completeTask` を人間経路
+/** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
  *  —— 拒否ではセッション・slot・ツリーのどれも動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
@@ -438,7 +438,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const { changed, judged } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
+    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
     if (changed.length > 0) {
       throw refusalNamingPaths(
         "the task workspace has uncommitted changes — commit them on the task branch first, " +
@@ -448,10 +448,10 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
       );
     }
     // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
-    if (inInterviewRoomTree(deps.db, task)) return { workspace };
+    if (inInterviewRoomTree(deps.db, task)) return { workspace, forkSource };
     // ADR 0448 決定3: 保守役の宣言は当たりがあるときだけ registry から読む —— 当たらない完了を registry の読みの失敗で回収しない
     const maintainers = () => maintainerNames(registryReadOrReclaim(deps, task, "complete_task")?.() ?? []);
-    return { workspace, instructions: judgeOwnInstructionChanges(deps.db, workspace.namedPlace, task, attributedActorId(deps, task), judged, maintainers) };
+    return { workspace, forkSource, instructions: judgeOwnInstructionChanges(deps.db, workspace.namedPlace, task, attributedActorId(deps, task), judged, maintainers) };
   } catch (err) {
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
@@ -470,11 +470,13 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
 /** 門が検査した走る場所と、①の判定(ADR 0448 決定4)—— 完了の記録がこれで完了させるか承認 question を立てるかを決める。 */
 interface GatedCompletion {
   workspace: TaskCheckoutPlace;
+  /** 門が判じた fork 元 —— 完了の記録が凍らせる(ADR 0457 決定2)。 */
+  forkSource: string;
   instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
 }
 
 /** 記録した tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): { changed: string[]; judged: JudgedTip } => {
+const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
   // ADR 0360 決定4: worker の設定を隠せない tip は、記録した tree で判じて拒む
   const { unhideable } = recordedSettingsDisposition(workspace.namedPlace.path, tip);
   if (unhideable) {
@@ -486,16 +488,17 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   }
   // ADR 0362 決定2: 人間しか書けない path の entry を fork 元との merge-base と比べる。task の checkout は読まず、名前の場所の
   // 盤面の git で記録だけを読む(ADR 0357 決定1 / ADR 0360 決定1)
+  // ADR 0457 決定2: worker が読む task の差分と同じ定義(checkout の中の始点の ref は読まない)
   const { namedPlace } = workspace;
-  const forkSource = taskForkSource(deps.db, namedPlace, task, () => deps.clock.now());
+  const { forkSource, start } = taskDiff(deps.db, namedPlace, task, () => deps.clock.now(), tip);
   // ADR 0424 決定1: fork 元と履歴を共有しない tip は worker が積み直せる —— delta の merge-base が取れずに回収へ落ちる前に、直し方を言って拒む
-  let base = "";
-  if (!gitAnswers(() => (base = git(namedPlace.path, "--no-replace-objects", "merge-base", forkSource, tip)))) {
+  if (start === undefined) {
     throw new DomainError(
       `the task branch tip shares no history with its fork source ${forkSource} — rebase your commits onto it and commit, then call complete_task again`,
     );
   }
-  const delta = treeDeltaEntries(namedPlace.path, forkSource, tip);
+  const judged = judgedTip(namedPlace, forkSource, tip, start);
+  const { delta } = judged;
   const humanOnly = humanOnlyPathChanges(delta);
   if (humanOnly.length > 0) {
     // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない —— worker の出口は今の文のまま
@@ -515,7 +518,7 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
       gitlinks,
     );
   }
-  return { changed: changedPaths(), judged: { base, tip, delta } };
+  return { changed: changedPaths(), judged, forkSource };
 };
 
 /** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。`after` は呼び直しの文の後に足す文。 */
@@ -1084,13 +1087,14 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           attributedTaskId,
           "complete_task",
           (task) => (actorId, now) => {
-            const { workspace, instructions } = gated ?? {};
+            const { workspace, instructions, forkSource } = gated ?? {};
+            const records = { ...assertCompletable(deps.db, task, input), ...(forkSource !== undefined && { fork_source: forkSource }) };
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
-              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", assertCompletable(deps.db, task, input), now);
+              raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", records, now);
               return { id: task.id, status: "done" };
             }
-            const done = completeTask(deps.db, task, input, actorId, now, "worker");
+            const done = finishTask(deps.db, task, records, actorId, now, "worker");
             // ADR 0448 決定3: 保守役の門が通した entry は、書き換えられない限り祖先の門も通す —— 完了と同じ transaction で記録する
             if (workspace && instructions?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
             return { id: done.id, status: done.status };
@@ -1149,7 +1153,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
-            const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker");
+            const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }),
@@ -1584,7 +1588,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
-            const children = redecompose(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker");
+            const children = redecompose(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }),

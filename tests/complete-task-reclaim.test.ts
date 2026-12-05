@@ -48,13 +48,14 @@ vi.mock("../src/sandbox.js", async (importOriginal) => {
   }) as typeof sandbox.treeDeltaEntries;
   return { ...sandbox, treeDeltaEntries };
 });
+// 記録の transaction は finishTask —— complete_task は門の fork 元を記録に足して直に呼ぶ(ADR 0457 決定2)
 vi.mock("../src/tasks.js", async (importOriginal) => {
   const tasks = await importOriginal<typeof import("../src/tasks.js")>();
-  const completeTask = ((...args: Parameters<typeof tasks.completeTask>) => {
+  const finishTask = ((...args: Parameters<typeof tasks.finishTask>) => {
     if (hook.record) throw hook.record;
-    return tasks.completeTask(...args);
-  }) as typeof tasks.completeTask;
-  return { ...tasks, completeTask };
+    return tasks.finishTask(...args);
+  }) as typeof tasks.finishTask;
+  return { ...tasks, finishTask };
 });
 
 let t: Tidepool | undefined;
