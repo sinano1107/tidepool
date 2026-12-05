@@ -304,6 +304,11 @@ export type EventPayload =
   // ADR 0227 決定2: 盤面が開いている PR へ修理を push した —— 盤面名義の外向きの行為で、`pr_opened` と並んで
   // その sha の head の check 未報告の猶予の起点になる
   | { kind: "pr_branch_pushed"; pr_number: number; sha: string }
+  // #4152 / ADR 0453 決定7: 盤面が PR 本文の後に根のブランチへ入った task を PR へコメントした —— GitHub が受けた後に刻み、task_ids が
+  // 「もう載せた」集合。comment_id は gh の出力から読めなければ null
+  | { kind: "pr_comment_posted"; pr_number: number; task_ids: string[]; comment_id: number | null }
+  // #4152: そのコメントが GitHub に届かなかった —— 着地も merge も止めず、次の収束が撃ち直す
+  | { kind: "pr_comment_failed"; pr_number: number; task_ids: string[]; reason: string }
   // ADR 0231 決定4: 盤面が記録に無い(盤面の外で push された)PR の head を初めて読んだ —— その head の猶予の起点
   | { kind: "pr_head_observed"; pr_number: number; sha: string }
   // ADR 0394 決定2: 外の部分が変わり、根の merge question を観測で取り下げて立て直した。
