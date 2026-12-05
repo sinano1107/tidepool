@@ -630,6 +630,7 @@ it("a merge-back repair in a human parent's own workbench takes in and records t
   expect(accepted.status, accepted.json.error).toBe(200);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
 
+  // ADR 0459 決定2: 親はまだ人間が始めたまま —— agent の子は名指す
   const next = (await api(t.baseUrl, "POST", "/api/tasks", {
     type: "work", title: "apply the rules", purpose: "p", completion_criteria: "c", parent_id: parent.id, decompose_reason: "use the repaired instructions", assignee: "tako",
   })).json;

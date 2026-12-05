@@ -32,7 +32,7 @@ it("an explicit root's Edit moves its unstarted decomposition children", () => {
   const [child] = humanDecomposeTask(db, root, {
     reason: "split the work",
     children: [{ title: "child", purpose: "p", completion_criteria: "c" }],
-  }, at, "webui");
+  }, at, "webui", {});
 
   expect(child?.workspace).toBeNull();
   editTask(db, root, { workspace: "lagoon" }, at, "webui");
@@ -46,7 +46,7 @@ it("approval leaves an unspecified child workspace to follow the edited root", (
   humanDecomposeTask(db, root, {
     reason: "split the work",
     children: [{ title: "child", purpose: "p", completion_criteria: "c", risk_flag: true }],
-  }, at, "webui");
+  }, at, "webui", {});
   const approval = listChildren(db, root.id).find((task) => task.type === "question")!;
   editTask(db, root, { workspace: "lagoon" }, at, "webui");
 

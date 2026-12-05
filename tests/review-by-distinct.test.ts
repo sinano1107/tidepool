@@ -42,7 +42,7 @@ it.each([
         new Date(1),
         authority,
         undefined,
-        "worker",
+        "worker", {},
       ),
     ).toThrow(DomainError);
     expect(listBoard(db).map((t) => t.id)).toEqual([parent.id]);

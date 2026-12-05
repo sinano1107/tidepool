@@ -257,7 +257,7 @@ it("a human completion review's repair children default to human and only an exp
       { ...finding, title: "explicit human", assignee: "human" },
       { ...finding, title: "explicit agent", assignee: "deckhand" },
     ],
-  }, "auditor", b.clock.now(), REVIEWER_AUTHORITY_PROFILE, undefined, "worker");
+  }, "auditor", b.clock.now(), REVIEWER_AUTHORITY_PROFILE, undefined, "worker", {});
 
   expect(direct.map(({ title, assignee }) => ({ title, assignee }))).toEqual([
     { title: "omitted assignee", assignee: "human" },
