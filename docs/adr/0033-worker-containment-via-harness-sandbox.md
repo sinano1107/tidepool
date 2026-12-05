@@ -1,5 +1,7 @@
 # worker の封じ込めはハーネス内蔵サンドボックスで行う: 拘束されるのは AI の手であってハーネスではない
 
+**Status 追記: allowRead の段落の「`~/.npm` は書かない —— CLI が自前でマスク済み home に bind するため」は、`denyRead: ["/"]` の下の実測(#3211 / #3475)と合わない。npm の cache は、worker の env が task temp に向ける([ADR 0460](0460-a-workers-toolchain-is-a-property-of-the-host-supplied-by-the-human-who-prepares-it-and-its-home-writes-go-to-the-task-temp.md) 決定3、2026-12-05、issue #4304)。**
+
 issue #60 のグリリング(2026-07-28)で決定。ADR 0013 追記が post-v1 に送った「OS サンドボックスによる完全封じ込め」の実装方式。
 
 **守る資産の定義**: AI のツール実行の視界と書き込みを workspace に閉じること。ハーネス(claude CLI 自身)や AI が正当に起動したツールチェーン(npm 等)の動作基盤(セッション記録・キャッシュ)は封じる対象ではない。work セッションの既存統治(branch discipline・slot-release tree rule・stream-json 監査)が守るのは workspace リポジトリという狭い資産と事後検出だけで、ホストに対して worker はユーザーアカウントの全権限で走っていた — 対象は review だけでなく**全 worker セッション**とし、プロファイルを2種持つ(review = 読みのみ、work = 読み + workspace 内書き)。

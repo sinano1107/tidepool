@@ -189,6 +189,11 @@ _Avoid_: 異議の重み、severity、worker evaluation、session への異議(�
 
 タスクの assignee になれる主体。人間とエージェントの総称。エージェント = ベース AI + skills + instructions + authority profile。skills は使ってよい参照の集合で(Skill allowlist 参照)、skill の本文の持ち主は worker ではなく workspace かハーネス —— 文面どおりに従って外れた判断の帰責は `workspace_document` か `environment` であって worker の落ち度ではなく、読み違えは `capability`(ADR 0291 / ADR 0325)。人間は全権限を持つ worker。
 
+## 道具立て(Toolchain)
+
+worker が workspace で build・テスト・依存解決に使う、言語の実行環境とパッケージ管理ツール、およびそれらの書き込み先(cache など)。盤面自身が動くための道具とは別の概念だが、置き場所は同じ host である。**道具立ては workspace の持ち物ではなく、worker が走る host の性質である** —— 供給するのは host を用意する人間で、workspace も worker も足せない(2026-12-05 の grilling、issue #4304)。依存(`node_modules` のような workspace ごとの中身)は道具立てではない。
+_Avoid_: 実行環境(言語の runtime だけを指して狭い)、ツールチェーン(片仮名表記)
+
 ## 登場人物(Cast)
 
 盤面の記録に主体として現れうるものの総称(2026-08-10 の grilling、issue #222)。3種 — registry の agent、human、そして盤面自身(Tidepool)。Worker より1つ広く、Roster とは行の意味が違う: **盤面は決して assignee にならず、委譲もされない**(したがって Roster には現れない)が、Tidepool 名義の question の登録者として盤面上に現れる。「実行しうる主体」でも「委譲できる相手」でもなく、「記録に名前が残りうる主体」の集合である。
