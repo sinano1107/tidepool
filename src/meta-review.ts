@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
+import { BOARD_TERMS } from "./board-terms.js";
 import { completionReportRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -53,14 +54,10 @@ export const PROMOTION_RULE =
   "retire it with invalidate_memory reason rejected when it will become neither; leave it unpromoted while more material could still " +
   "change the judgment — there is no threshold or deadline.";
 
-/** tier が何かの汎用の半文(ADR 0324 決定3): session を指さない —— 起草の入力に tier は無い(#3935)。配分評価は自分の入力の
- *  `tier` / `setting.source.tier` の半文に単独で使う。起草は `TIER_DEFINITION_RULE` が先頭にこの半文を持つので、別に足さない。 */
-export const TIER_QUALITY_FLOOR = "A tier is the quality floor a session runs at";
-
 /** 段の定義の置き場(ADR 0200 決定7): Behavior の起草側(RCA の propose_from_material・Board call)と memory meta-review が同じ文を載せる。
- *  先頭に `TIER_QUALITY_FLOOR` を持つ —— 規則を読む側が tier が何かも一緒に読む(#3973)。 */
+ *  先頭に tier の定義を持つ —— 規則を読む側が tier が何かも一緒に読む(#3973)。 */
 export const TIER_DEFINITION_RULE =
-  `${TIER_QUALITY_FLOOR}. ` +
+  `${BOARD_TERMS.tier.definition}. ` +
   "A tier's definition is not a Behavior: it belongs in the tier's description. A habit of declaring tiers specific to one workspace or writer may be a Behavior.";
 
 /** 材料の述語の1組(ADR 0312 決定1): due が数え節が読む event の where(`events` の行の SQL、行を受け取る読み手の主題もここ)と、
