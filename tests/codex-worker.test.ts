@@ -850,14 +850,17 @@ describe("CodexWorker (ADR 0098)", () => {
       PATH: ["/opt/tidepool/bin", dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
       HOME: "/home/board",
       TMPDIR: env.TMPDIR,
+      // ADR 0460 決定3: 道具が $HOME の下に書く先は task temp の下(Claude の spawn env と同じ値)、offline の強制は無い
+      XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
+      XDG_CACHE_HOME: join(env.TMPDIR!, "xdg", "cache"),
+      XDG_DATA_HOME: join(env.TMPDIR!, "xdg", "data"),
+      XDG_STATE_HOME: join(env.TMPDIR!, "xdg", "state"),
+      npm_config_cache: join(env.TMPDIR!, "npm-cache"),
+      npm_config_userconfig: "/dev/null",
+      npm_config_update_notifier: "false",
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       CODEX_HOME: f.codexHome,
-      XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg"),
-      npm_config_cache: join(env.TMPDIR!, "npm-cache"),
-      npm_config_userconfig: "/dev/null",
-      npm_config_offline: "true",
-      npm_config_update_notifier: "false",
       GIT_AUTHOR_NAME: "codex-agent",
       GIT_AUTHOR_EMAIL: "codex-agent@tidepool.invalid",
       GIT_COMMITTER_NAME: "codex-agent",
@@ -1723,6 +1726,14 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(spawned.payload).toMatchObject({ github_verbs_hidden: { verbs: GITHUB_VERBS, reason } });
     expect(enabledTools(f.process.calls[0]!.args).filter((verb) => verb.startsWith("gh_"))).toEqual([]);
     expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_issue");
+    // ADR 0455 決定7: 面に出ない session の文は gh_* を指さない —— 文面は board-prose.test.ts が釘にする(issue #4255)
+    expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_*");
+  });
+
+  it("GitHub の verb が面に出る agent の盤面の文は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
+    await f.start(task(f.db));
+    expect(boardText(f.process.calls[0]!.args)).toContain("gh_*");
   });
 
   it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が出す verb があるときだけ", async () => {

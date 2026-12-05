@@ -72,7 +72,7 @@ it.each([
   setup();
   const spec = { title: "c", purpose: "p", completion_criteria: "c", assignee: "fugu", review_by: ["fugu"] };
   expect(() =>
-    decomposeTask(db, root, { reason: "split", children: [spec] }, "agent-a", NOW, authority, undefined, "worker"),
+    decomposeTask(db, root, { reason: "split", children: [spec] }, "agent-a", NOW, authority, undefined, "worker", {}),
   ).toThrow(DomainError);
   expect(boardIds()).toEqual([root.id]);
 });
@@ -81,7 +81,7 @@ it("分解で risk を上げて承認 question に変わる、human が担当す
   setup();
   const spec = { title: "c", purpose: "p", completion_criteria: "c", assignee: "human", risk_flag: true, review_flag: true };
   expect(() =>
-    decomposeTask(db, root, { reason: "split", children: [spec] }, "agent-a", NOW, undefined, undefined, "worker"),
+    decomposeTask(db, root, { reason: "split", children: [spec] }, "agent-a", NOW, undefined, undefined, "worker", {}),
   ).toThrow(DomainError);
   expect(boardIds()).toEqual([root.id]);
 });

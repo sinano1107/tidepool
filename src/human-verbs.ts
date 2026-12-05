@@ -306,7 +306,7 @@ export function decomposeThroughHumanDoor(
     if (whyBlank(input.reason)) throw new DomainError("a decomposition requires a reason");
     const task = getTask(deps.db, taskId);
     if (!task) return { ok: false, failure: { kind: "not_found", error: "parent task not found" } };
-    const children = humanDecomposeTask(deps.db, task, input, now(), origin);
+    const children = humanDecomposeTask(deps.db, task, input, now(), origin, deps);
     deps.pollNow();
     const warning = notTakenInWarningOf(deps, task);
     return { ok: true, value: { children, ...(warning !== undefined && { warning }) } };
@@ -495,13 +495,13 @@ export function listMemoryEntriesForHuman(
 /** 人間名義の登録と対象の検査を1 transaction で(ADR 0253 決定3: 対象は行の id を得てから判定するので、拒否は登録ごと巻き戻す)。
  *  同期なので、提案 question の approve は回答の transaction の中でこれを呼び、拒否は回答ごと巻き戻る(3つ目の扉、#921)。 */
 function registerAsHuman(
-  deps: Pick<RegisterThroughHumanDoorDeps, "db" | "taskExecutionCandidates" | "defaultAgentName">,
+  deps: Pick<RegisterThroughHumanDoorDeps, "db" | "taskExecutionCandidates" | "defaultAgentName" | "agentRegistered" | "resolvesToBuiltIn">,
   input: HumanRegisterInput,
   now: Date,
   origin: EventOrigin,
 ): Task {
   return deps.db.transaction(() => {
-    const registered = registerTask(deps.db, input, now, HUMAN_ACTOR_ID, origin);
+    const registered = registerTask(deps.db, input, now, HUMAN_ACTOR_ID, origin, deps);
     if (deps.taskExecutionCandidates) assertTargetsRunnable(deps.db, registered.id, deps.taskExecutionCandidates, deps.defaultAgentName);
     return registered;
   })();

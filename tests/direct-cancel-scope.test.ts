@@ -98,7 +98,7 @@ it("redecompose の範囲に走行中の兄弟があれば、cancel と分解の
   const before = listBoard(db);
   const events = before.map((task) => listEvents(db, task.id));
 
-  expect(() => redecompose(db, getTask(db, root.id)!, { reason: "replace", children: [{ title: "new child", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW, undefined, undefined, "worker")).toThrow(`"running sibling" (${sibling!.id}) is running`);
+  expect(() => redecompose(db, getTask(db, root.id)!, { reason: "replace", children: [{ title: "new child", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW, undefined, undefined, "worker", {})).toThrow(`"running sibling" (${sibling!.id}) is running`);
   expect(listBoard(db)).toEqual(before);
   expect(before.map((task) => listEvents(db, task.id))).toEqual(events);
 });
@@ -123,7 +123,7 @@ it.each(["redecompose", "abandon"] as const)("%s は兄弟の根をまたぐ範�
 
   expect(() => question
     ? answerQuestionViaWebui(db, question, ["abandon"], NOW)
-    : redecompose(db, getTask(db, root.id)!, { reason: "replace", children: [{ title: "new child", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW, undefined, undefined, "worker")).toThrow(`"C1" (${c!.id}) is running`);
+    : redecompose(db, getTask(db, root.id)!, { reason: "replace", children: [{ title: "new child", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW, undefined, undefined, "worker", {})).toThrow(`"C1" (${c!.id}) is running`);
   expect(listBoard(db)).toEqual(before);
   expect(before.map((task) => listEvents(db, task.id))).toEqual(events);
 });

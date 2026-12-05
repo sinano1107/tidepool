@@ -642,6 +642,7 @@ it.each(["approve", "reject"])("reserves a risky issue-backed child until the an
     .toMatchObject([{ payload: { origin_question_id: approval.id } }]);
 });
 
+// ADR 0459 決定1: 一般則 —— issue の子もレビューを通り抜けて、レビュー対象の work を実行した人間を写す
 it("defaults an issue-backed repair under a human completion review to the human", async () => {
   db = openDb(":memory:");
   const root = registerTask(db, {

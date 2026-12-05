@@ -1528,7 +1528,8 @@ export function createCodexWorkspaceCheck(options: {
   };
 }
 
-/** ADR 0358 決定2: 土台の上に Codex の注入一式だけを載せる —— API key も GitHub の token も列挙に無いので届かない(ADR 0098 / ADR 0024 決定3)。 */
+/** ADR 0358 決定2: 土台の上に Codex の注入一式だけを載せる —— API key も GitHub の token も列挙に無いので届かない(ADR 0098 / ADR 0024 決定3)。
+ *  道具の書き込み先(XDG・npm)は土台が持つ(ADR 0460 決定3)。 */
 function workerEnv(
   executable: string,
   codexHome: string,
@@ -1539,11 +1540,6 @@ function workerEnv(
     ...workerBaseEnv(taskTemp),
     CODEX_HOME: codexHome,
     PATH: [dirname(executable), dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
-    XDG_CONFIG_HOME: join(taskTemp, "xdg"),
-    npm_config_cache: join(taskTemp, "npm-cache"),
-    npm_config_userconfig: "/dev/null",
-    npm_config_offline: "true",
-    npm_config_update_notifier: "false",
     ...agentGitIdentityEnv(agentName),
   };
 }
@@ -1862,6 +1858,7 @@ export class CodexWorker implements WorkerAdapter {
         profile: agent.profile,
         doctrine: codexDoctrine(verbs),
         verbs,
+        githubVerbs: github.verbs,
         allowedDomains: workspace.allowed_domains,
         memory,
         material,

@@ -32,7 +32,7 @@ describe("Board call の env", () => {
 
   // 差分ではなく完全な env を返す契約(ADR 0044 決定3)は保ったまま、中身は盤面が列挙したものだけ(ADR 0358 決定1・2)。
   // 答えの Board call も anthropic を喋る(ADR 0096)ので盤面 env の token を受け取り、API key は列挙に無い(ADR 0070 決定1)。
-  // TMPDIR は持たない(OS 既定)。
+  // TMPDIR も、道具の書き込み先(XDG の4変数・npm の固定値 —— ADR 0460 決定3)も持たない(task temp が無い)。
   it("答えの Board call の env は列挙と完全一致し、host の囮は届かない", () => {
     stubHostEnvDecoys();
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "board-oauth-token");
@@ -50,7 +50,8 @@ describe("Board call の env", () => {
   });
 
   // worker の形の Board call(ADR 0341)は盤面所有の config dir(ADR 0354 決定1)を運び、MCP 到達性 probe だけは
-  // 使い捨て dir を TMPDIR に渡す(sandbox の proxy socket を閉じた /tmp に置かない)
+  // 使い捨て dir を TMPDIR に渡す(sandbox の proxy socket を閉じた /tmp に置かない)—— temp を渡すので、道具の書き込み先も
+  // その dir の下に向く(ADR 0460 決定3)
   it("worker の形の Board call の env は列挙と完全一致し、host の囮は届かない", async () => {
     stubHostEnvDecoys();
     vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "board-oauth-token");
@@ -63,6 +64,13 @@ describe("Board call の env", () => {
       PATH: "/usr/bin:/bin",
       HOME: "/home/board",
       TMPDIR: cwd,
+      XDG_CONFIG_HOME: join(cwd!, "xdg", "config"),
+      XDG_CACHE_HOME: join(cwd!, "xdg", "cache"),
+      XDG_DATA_HOME: join(cwd!, "xdg", "data"),
+      XDG_STATE_HOME: join(cwd!, "xdg", "state"),
+      npm_config_cache: join(cwd!, "npm-cache"),
+      npm_config_userconfig: "/dev/null",
+      npm_config_update_notifier: "false",
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       CLAUDE_CODE_OAUTH_TOKEN: "board-oauth-token",

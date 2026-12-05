@@ -4,7 +4,7 @@
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
-import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
+import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {
@@ -142,7 +142,21 @@ ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScope
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
-function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap, findingsHandling: string): string {
+// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
+// read-only を運ぶ型では review_allowed_commands 次第(決定7)
+const TOOLCHAIN_RULE =
+  "The toolchain (language runtimes and package managers) is fixed by the host. " +
+  "Do not try to install language runtimes, version managers, or system packages. " +
+  "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+  "If a tool or version you need is missing, stop and report it instead of working around it.";
+
+function workerProtocol(
+  task: Task,
+  allowedDomains: string[] | undefined,
+  verbs: TaskVerbSwap,
+  githubVerbs: readonly GitHubVerb[],
+  findingsHandling: string,
+): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
     !verbs.withheld.includes("declare_premise_breach"),
@@ -153,7 +167,9 @@ function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs:
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
-  return `${protocol}\n\n${network}`;
+  // ADR 0455 決定7。worker に gh の資格情報を渡す案は ADR 0450 で却下 —— 事実を言い、面に出ない tool は指さない
+  const gh = `The \`gh\` CLI has no GitHub authentication in this environment.${githubVerbs.length > 0 ? " Reach GitHub through the `gh_*` tools." : ""}`;
+  return `${protocol}\n\n${network}\n\n${TOOLCHAIN_RULE}\n\n${gh}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
@@ -454,6 +470,8 @@ export function boardProse(input: {
   allowedDomains: string[] | undefined;
   /** task ごとの verb の差し替え(adapter が doctrine を組んだのと同じ値)。 */
   verbs: TaskVerbSwap;
+  /** この spawn の `githubVerbSurface` が面に出す GitHub の verb(伏せたときは空)。 */
+  githubVerbs: readonly GitHubVerb[];
   memory: { section: string | null };
   material: { section: string } | null;
 }): PromptPart[] {
@@ -470,7 +488,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, findingsHandlingLine(db, task, source))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],

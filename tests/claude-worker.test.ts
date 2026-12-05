@@ -955,6 +955,19 @@ describe("ClaudeCodeWorker", () => {
     expect(listEvents(db, "task-github-hidden").find((e) => e.kind === "worker_spawned")?.payload).toMatchObject({
       github_verbs_hidden: { verbs: ["gh_issue_list", "gh_issue_view"], reason: "no_declared_repo" },
     });
+    // ADR 0455 決定7: 面に出ない session の文は gh_* を指さない —— 文面は board-prose.test.ts が釘にする(issue #4255)
+    expect(systemText(calls[0]!.args)).not.toContain("gh_*");
+  });
+
+  it("GitHub の verb が面に出る agent の規則の節は、gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
+    const reader = NAVIGATOR_MD.replace("description: Navigation specialist\n", "description: Navigation specialist\ngithub_verbs:\n  - gh_issue_view\n");
+    const { calls, start } = await makeWorker(
+      { "agents/navigator.md": reader, "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}\n  repo: https://github.com/acme/widget.git\n` },
+      { githubIdentity: true },
+    );
+    start("task-github-surfaced", null, "navigator");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(systemText(calls[0]!.args)).toContain("gh_*");
   });
 
   it("worker_spawned イベントの actor_id は解決済みの assignee になる(コンストラクタの既定 agent 固定ではない)", async () => {
@@ -5041,6 +5054,14 @@ You are Kipper, the tidepool board's Kimi work agent.
       PATH: "/usr/bin:/bin",
       HOME: "/home/board",
       TMPDIR: env.TMPDIR,
+      // ADR 0460 決定3: 道具が $HOME の下に書く先は task temp の下(Codex の spawn env と同じ値)
+      XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
+      XDG_CACHE_HOME: join(env.TMPDIR!, "xdg", "cache"),
+      XDG_DATA_HOME: join(env.TMPDIR!, "xdg", "data"),
+      XDG_STATE_HOME: join(env.TMPDIR!, "xdg", "state"),
+      npm_config_cache: join(env.TMPDIR!, "npm-cache"),
+      npm_config_userconfig: "/dev/null",
+      npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
@@ -5084,6 +5105,13 @@ You are Kipper, the tidepool board's Kimi work agent.
       PATH: "/usr/bin:/bin",
       HOME: "/home/board",
       TMPDIR: env.TMPDIR,
+      XDG_CONFIG_HOME: join(env.TMPDIR!, "xdg", "config"),
+      XDG_CACHE_HOME: join(env.TMPDIR!, "xdg", "cache"),
+      XDG_DATA_HOME: join(env.TMPDIR!, "xdg", "data"),
+      XDG_STATE_HOME: join(env.TMPDIR!, "xdg", "state"),
+      npm_config_cache: join(env.TMPDIR!, "npm-cache"),
+      npm_config_userconfig: "/dev/null",
+      npm_config_update_notifier: "false",
       CLAUDE_CODE_TMPDIR: env.TMPDIR,
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",

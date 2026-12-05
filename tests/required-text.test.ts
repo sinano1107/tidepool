@@ -11,7 +11,7 @@ import { tierIdOf } from "../src/tier.js";
 import { raiseObjection } from "../src/triage.js";
 import { declared } from "./declared.js";
 import { unusedLanding } from "./fakes.js";
-import { HUMAN_WEBUI, rowSession, WORKER_SPAWNED } from "./harness.js";
+import { HUMAN_WEBUI, markPickedUp, rowSession, WORKER_SPAWNED } from "./harness.js";
 
 it("required text trims surrounding whitespace and refuses text with no visible content", () => {
   expect(normalizeText(" \tfirst\nsecond\n ")).toBe("first\nsecond");
@@ -57,9 +57,10 @@ it("decomposition rejects blank reasons and stores trimmed decisions", () => {
   const db = openDb(":memory:");
   try {
     const parent = registerTask(db, { type: "work", title: "parent", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
+    markPickedUp(db, parent.id, new Date(0), "worker"); // ADR 0459 決定3: agent は走っている task だけを分解する
     const input = { reason: " \t\n", children: [{ title: "child", purpose: "purpose", completion_criteria: "criteria" }] };
-    expect(() => decomposeTask(db, parent, input, "worker", new Date(0), undefined, undefined, "worker")).toThrow();
-    decomposeTask(db, parent, { ...input, reason: " split the work\n" }, "worker", new Date(0), undefined, undefined, "worker");
+    expect(() => decomposeTask(db, parent, input, "worker", new Date(0), undefined, undefined, "worker", {})).toThrow();
+    decomposeTask(db, parent, { ...input, reason: " split the work\n" }, "worker", new Date(0), undefined, undefined, "worker", {});
     expect(listEvents(db, parent.id).find((event) => event.kind === "decision_logged")?.payload).toMatchObject({ line: "split the work" });
   } finally { db.close(); }
 });
@@ -73,7 +74,8 @@ it("task requests normalize supplied tier and priority names before registration
     }
     const parent = registerTask(db, input, new Date(0), ...HUMAN_WEBUI);
     expect(getTask(db, parent.id)).toMatchObject({ tier: "standard", review_tier: "frontier", priority: "cost" });
-    decomposeTask(db, parent, { reason: "split", children: [{ ...input, title: "child", risk_flag: true }] }, "worker", new Date(0), undefined, undefined, "worker");
+    markPickedUp(db, parent.id, new Date(0), "worker"); // ADR 0459 決定3: agent は走っている task だけを分解する
+    decomposeTask(db, parent, { reason: "split", children: [{ ...input, title: "child", risk_flag: true }] }, "worker", new Date(0), undefined, undefined, "worker", {});
     const pending = listChildren(db, parent.id).find((task) => task.type === "question")?.question_pending_child;
     expect(pending).toMatchObject({ tier: "standard", review_tier: "frontier", priority: "cost" });
   } finally { db.close(); }
@@ -89,7 +91,8 @@ it("reviewer names are normalized before registration, edit, and decomposition v
     expect(() => editTask(db, task, { review_by: ["auditor", " auditor "] }, new Date(0), "webui")).toThrow(/same reviewer twice/);
     editTask(db, task, { review_by: [" security "] }, new Date(0), "webui");
     expect(getTask(db, task.id)?.review_by).toEqual(["security"]);
-    const children = decomposeTask(db, task, { reason: "split", children: [{ ...input, title: "child", review_flag: true, review_by: [" auditor "] }] }, "worker", new Date(0), { assignable_to: ["auditor"] }, undefined, "worker");
+    markPickedUp(db, task.id, new Date(0), "worker"); // ADR 0459 決定3: agent は走っている task だけを分解する
+    const children = decomposeTask(db, task, { reason: "split", children: [{ ...input, title: "child", review_flag: true, review_by: [" auditor "] }] }, "worker", new Date(0), { assignable_to: ["auditor"] }, undefined, "worker", {});
     expect(children[0]?.review_by).toEqual(["auditor"]);
   } finally { db.close(); }
 });
@@ -105,7 +108,8 @@ it("answers reject blank text and normalize free text and fixed choices before v
     expect(getTask(db, question.id)?.question_answer).toEqual(["another answer"]);
     expect(listEvents(db, question.id).find((event) => event.kind === "question_answered")?.payload).toMatchObject({ answers: [{ answer: "another answer" }], comment: " comment stays padded " });
     const parent = registerTask(db, { type: "work", title: "parent", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
-    decomposeTask(db, parent, { reason: "split", children: [{ title: "child", purpose: "purpose", completion_criteria: "criteria", risk_flag: true }] }, "worker", new Date(0), undefined, undefined, "worker");
+    markPickedUp(db, parent.id, new Date(0), "worker"); // ADR 0459 決定3: agent は走っている task だけを分解する
+    decomposeTask(db, parent, { reason: "split", children: [{ title: "child", purpose: "purpose", completion_criteria: "criteria", risk_flag: true }] }, "worker", new Date(0), undefined, undefined, "worker", {});
     const approval = listChildren(db, parent.id).find((task) => task.type === "question")!;
     expect(() => assertAnswerable(approval, [" reject "], undefined)).toThrow(/non-blank comment/);
     expect(() => assertAnswerable(approval, [" approve "], undefined)).not.toThrow();
@@ -177,8 +181,8 @@ it("approval children cannot carry blank content and store trimmed pending conte
     const parent = registerTask(db, { type: "work", title: "parent", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
     const child = { title: " ", purpose: " purpose ", completion_criteria: " criteria ", assignee: "outside" };
     const authority = { name: "limited", guidance: "", assignable_to: ["inside"] };
-    expect(() => decomposeTask(db, parent, { reason: "split", children: [child] }, "worker", new Date(0), authority, undefined, "worker")).toThrow();
-    decomposeTask(db, parent, { reason: "split", children: [{ ...child, title: " child " }] }, "worker", new Date(0), authority, undefined, "worker");
+    expect(() => decomposeTask(db, parent, { reason: "split", children: [child] }, "worker", new Date(0), authority, undefined, "worker", {})).toThrow();
+    decomposeTask(db, parent, { reason: "split", children: [{ ...child, title: " child " }] }, "worker", new Date(0), authority, undefined, "worker", {});
     expect(listChildren(db, parent.id).find((task) => task.type === "question")?.question_pending_child).toMatchObject({ title: "child", purpose: "purpose", completion_criteria: "criteria" });
   } finally { db.close(); }
 });

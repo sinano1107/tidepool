@@ -1151,7 +1151,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
-            const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker");
+            const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }),
@@ -1598,7 +1598,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
-            const children = redecompose(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker");
+            const children = redecompose(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }),
