@@ -9,7 +9,7 @@ export type TaskText = Partial<TaskContent> & {
 
 /** ADR 0458 決定2: the one line that tells the reader what `reviewed_task_request` is. */
 export const REVIEWED_TASK_REQUEST_ABOUT =
-  "What the task under the integration reviews above you was asked to do: the scope your repair, or your review, is held to.";
+  "What the task the integration reviews above you are reviewing was asked to do: the scope your repair, or your review, is held to.";
 
 /** 子自身の pickup で凍結した親の文面(ADR 0321)。 */
 export type ParentBriefing = TaskText & {

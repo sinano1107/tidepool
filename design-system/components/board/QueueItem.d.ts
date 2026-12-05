@@ -14,6 +14,9 @@ export interface QueueItemProps {
    *  line. Omit it when the reason already lives elsewhere on the screen; the
    *  row then just says `skipped` rather than claiming a cause it doesn't know. */
   skipReason?: string;
+  /** This row waits on an ancestor's open question (held), named by this reason —
+   *  not a resource stop, so it keeps a solid edge and says `held · <reason>` on the second line. */
+  heldReason?: string;
   /** Highlighted: placed at front by this triage session. */
   frontInserted?: boolean;
   /** One-time background flash (just moved) — driven by transient state, not persisted data. */

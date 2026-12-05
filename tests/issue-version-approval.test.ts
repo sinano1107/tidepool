@@ -81,7 +81,6 @@ it("扉で登録した V1 を、信頼できない書き手がタイトルも本
   const open = await openVersionQuestions();
   expect(open).toHaveLength(1);
   expect(open[0].parent_id).toBe(task.id);
-  expect(open[0].question_items[0].options).toEqual(["proceed with this version", "fix the issue and reread", "cancel"]);
 });
 
 it("信頼できない書き手の issue の登録は、応答でその書き手を名指し、その版を承認するので、その版のままの pickup は spawn する", async () => {
@@ -195,7 +194,7 @@ async function parentWithChildren() {
   return { parent, children };
 }
 
-it("親の文面を読む子が信頼できない編集を見つけると、question は親に1枚だけ立ち、子はどれも spawn せず、キューで親の issue の版の承認待ちと名指して held に見える", async () => {
+it("親の文面を読む子が信頼できない編集を見つけると、question は親に1枚だけ立ち、子はどれも spawn せず、/api/queue の子の行は待っている question を awaiting_issue_version に運ぶ", async () => {
   const { parent, children } = await parentWithChildren();
   t.github.scriptIssue(49, strangerEdit("書き換えた本文", "2026-12-02T00:00:00Z"));
 
@@ -206,9 +205,8 @@ it("親の文面を読む子が信頼できない編集を見つけると、ques
   const open = await openVersionQuestions();
   expect(open.map((q: any) => q.parent_id)).toEqual([parent.id]);
   const queue = (await api(t.baseUrl, "GET", "/api/queue")).json.tasks;
-  for (const child of children) {
-    expect(queue.find((row: any) => row.id === child.id)).toMatchObject({ status: "held", awaiting_issue_version: { task_id: parent.id, question_id: open[0].id } });
-  }
+  // held の範囲と行の status は domain の釘(tests/issue-version-waiting.test.ts)—— ここは欄が wire に載ることだけ
+  expect(queue.find((row: any) => row.id === children[0]!.id).awaiting_issue_version).toEqual({ task_id: parent.id, question_id: open[0].id });
 });
 
 it("cancel の答えは親の木を倒す", async () => {

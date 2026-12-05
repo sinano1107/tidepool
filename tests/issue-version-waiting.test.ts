@@ -14,6 +14,7 @@ import {
   logDecision,
   nextSlotTask,
   prTitleOf,
+  questionBlocking,
   questionCancelDiscards,
   raiseIssueVersionQuestion,
   registerTask,
@@ -22,7 +23,7 @@ import {
 import { FakeGitHubClient } from "./fakes.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
 
-/** issue の版の承認 question を待つ task の集合と、question の面(ADR 0451 決定6・#4087)を domain 層で述べる。 */
+/** issue の版の承認 question を held で待つ task の集合と、question の面(ADR 0451 決定6 / ADR 0458 決定5〜7)を domain 層で述べる。 */
 const NOW = new Date("2026-12-03T00:00:00.000Z");
 
 let db: Db;
@@ -82,7 +83,7 @@ it("走っている issue つきの task には question を立てない", () =>
 });
 
 // ADR 0458 決定5・6: 決着した task にも状態を変えずに子として立ち、cancel は無い(未決着の完了時レビューを倒してレビュー無しで着地させる)
-it.each(["done", "cancelled"] as const)("決着した(%s の)issue つきの task には、status を変えず task_escalated も書かずに、cancel の無い question を1枚だけ立てる", (status) => {
+it.each(["done", "cancelled"] as const)("決着した(%s の)issue つきの task には、status を変えず task_escalated も書かずに、cancel も blocking も無い question を1枚だけ立てる", (status) => {
   const done = ownerWithQuestion(status);
 
   raise(done);
@@ -97,6 +98,8 @@ it.each(["done", "cancelled"] as const)("決着した(%s の)issue つきの tas
   expect(getTask(db, done.id)!.status).toBe(status);
   expect(listEvents(db, done.id).map(({ kind }) => kind)).not.toContain("task_escalated");
   expect(questionCancelDiscards(db, questions[0]!)).toEqual([]);
+  // 決着した task は何も待たない —— 答えが task を先頭へ送るとも、task を塞ぐとも見せない
+  expect(questionBlocking(db, questions[0]!.id)).toBeNull();
 });
 
 // ADR 0458 決定6
@@ -108,6 +111,7 @@ it("未決着の issue つきの task の question は、進める・直して�
   expect(versionQuestion(owner).question_items![0]).toMatchObject({
     options: ["proceed with this version", "fix the issue and reread", "cancel"], recommendation: "fix the issue and reread",
   });
+  expect(questionBlocking(db, versionQuestion(owner).id)).toBe(owner.id);
 });
 
 // ADR 0458 決定6: 直して読み直すは何も承認しない —— 版が変わっていなければ次の読みでまた question が立つ

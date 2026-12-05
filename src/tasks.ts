@@ -1985,21 +1985,7 @@ export function escalateTask(
 ): Task {
   let question: Task;
   db.transaction(() => {
-    question = registerTask(
-      db,
-      {
-        type: "question",
-        title: input.questions[0]!.title,
-        purpose: input.context,
-        completion_criteria: "a human answer is recorded",
-        parent_id: parent.id,
-        question: input.questions,
-        question_kind: input.question_kind,
-      },
-      now,
-      actorId,
-      origin,
-    );
+    question = registerQuestionChild(db, parent, input, actorId, now, origin);
     db.prepare("UPDATE tasks SET status = 'todo' WHERE id = ?").run(parent.id);
     appendEvent(db, {
       taskId: parent.id,
@@ -2023,6 +2009,15 @@ export function prTitleOf(db: Db, task: Pick<Task, "id" | "title">): string {
   return (db.prepare("SELECT pr_title FROM tasks WHERE id = ?").pluck().get(task.id) as string | null | undefined) ?? task.title;
 }
 
+/** The question child carrying `input`'s bundle, its title the first item's —— escalateTask and a settled task's issue version
+ *  question (ADR 0458 決定5) register it the same way. */
+function registerQuestionChild(db: Db, parent: Task, input: EscalateInput, actorId: string, now: Date, origin: EventOrigin): Task {
+  return registerTask(db, {
+    type: "question", title: input.questions[0]!.title, purpose: input.context, completion_criteria: "a human answer is recorded",
+    parent_id: parent.id, question: input.questions, question_kind: input.question_kind,
+  }, now, actorId, origin);
+}
+
 /** The answers of an issue version approval question (ADR 0451 決定6 / ADR 0458 決定6). */
 const ISSUE_VERSION_PROCEED = "proceed with this version";
 const ISSUE_VERSION_REREAD = "fix the issue and reread";
@@ -2038,7 +2033,7 @@ const ISSUE_VERSION_CANCEL = "cancel";
 export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expansion: IssueExpansion, now: Date, onRaised?: () => void): void {
   const raised = db.transaction(() => {
     const status = getTask(db, task.id)?.status;
-    if (status === undefined || status === "in_progress" || openIssueVersionQuestion(db, task.id)) return false;
+    if (status === undefined || status === "in_progress" || hasOpenIssueVersionQuestion(db, task.id)) return false;
     const settled = isSettled(status);
     const edits = expansion.texts.filter(({ awaiting_approval }) => awaiting_approval).map(({ heading }) => heading);
     const input: EscalateInput = {
@@ -2057,20 +2052,15 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
       }],
       question_kind: { kind: "issue_version_approval", version: issueVersionOf(issue) },
     };
-    if (!settled) escalateTask(db, task, input, BOARD_ACTOR_ID, now, "board");
-    else {
-      registerTask(db, {
-        type: "question", title: input.questions[0]!.title, purpose: input.context, completion_criteria: "a human answer is recorded",
-        parent_id: task.id, question: input.questions, question_kind: input.question_kind,
-      }, now, BOARD_ACTOR_ID, "board");
-    }
+    if (settled) registerQuestionChild(db, task, input, BOARD_ACTOR_ID, now, "board");
+    else escalateTask(db, task, input, BOARD_ACTOR_ID, now, "board");
     return true;
   })();
   if (raised) onRaised?.();
 }
 
 /** Whether `taskId` has an open issue version approval question. */
-function openIssueVersionQuestion(db: Db, taskId: string): boolean {
+function hasOpenIssueVersionQuestion(db: Db, taskId: string): boolean {
   return db
     .prepare(`SELECT 1 FROM tasks WHERE type = 'question' AND question_issue_version IS NOT NULL AND ${unsettledSql("status")} AND parent_id = ?`)
     .get(taskId) !== undefined;
@@ -2795,16 +2785,16 @@ export function answerQuestion(
       case "issue_version_approval": {
         // ADR 0451 決定6: proceed approves the version the question showed —— an edit made while it was open stops the next pickup again
         // ADR 0458 決定6: fix-and-reread approves nothing —— the readers held under it read the issue again at their next pickup
-        const stopped = getTask(db, question.parent_id!)!;
+        const owner = getTask(db, question.parent_id!)!;
         if (answer !== ISSUE_VERSION_CANCEL) {
-          if (answer === ISSUE_VERSION_PROCEED) approveIssueVersion(db, stopped.id, kind.version);
-          // a settled task stays where it is: the move below takes only a todo target
+          if (answer === ISSUE_VERSION_PROCEED) approveIssueVersion(db, owner.id, kind.version);
+          // ADR 0458 決定5: a settled task stays where it is —— blockingSql names no settled parent, and the move below takes only a todo target
           unblockTarget = blockedParent();
           break;
         }
         // cancel is the task's own cancel —— ADR 0271 決定3's cascade under it, never same-decision siblings (the failure question's abandon)
-        cancelTask(db, [stopped.id], question.id, HUMAN_ACTOR_ID, now, origin);
-        if (stopped.parent_id !== null) unblockTarget = getTask(db, stopped.parent_id);
+        cancelTask(db, [owner.id], question.id, HUMAN_ACTOR_ID, now, origin);
+        if (owner.parent_id !== null) unblockTarget = getTask(db, owner.parent_id);
         break;
       }
       case "broken_probe": {
@@ -4111,6 +4101,11 @@ export function parentOrOrigin(
   return { taskId: task.parent_id ?? task.origin_task_id, decision: task.based_on_decision ?? task.origin_decision };
 }
 
+/** `parentOrOrigin`'s task id in SQL. `taskRef` is the task row's alias. */
+function parentOrOriginSql(taskRef: string): string {
+  return `COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id)`;
+}
+
 /** The fields a human may overwrite on a registered task (issue #130,
  *  GLOSSARY.md's Edit). Deliberately a subset of RegisterTaskInput: `type`,
  *  `parent_id`, and `github_issue_number` are absent because they are not
@@ -4496,9 +4491,11 @@ function assertReturnDestination(db: Db, input: Pick<RegisterTaskInput, "type" |
   if (reason) throw new DomainError(`no ${input.type} task grows here: ${reason}`);
 }
 
-/** The parent this row is holding up, or NULL — `listYourTasks` and `questionBlocking` share it. */
+/** The parent this row is holding up, or NULL — `listYourTasks` and `questionBlocking` share it. A settled parent waits on nothing
+ *  (ADR 0458 決定5: a version question under a settled task holds its readers, not the task). */
 function blockingSql(rowRef: string): string {
-  return `CASE WHEN ${awaitedChildSql(rowRef)} THEN ${rowRef}.parent_id END`;
+  return `CASE WHEN ${awaitedChildSql(rowRef)} AND EXISTS (SELECT 1 FROM tasks bp WHERE bp.id = ${rowRef}.parent_id AND ${unsettledSql("bp.status")})
+    THEN ${rowRef}.parent_id END`;
 }
 
 /** あるタスクを根とする子孫全体(根自身を含む)の CTE。`rootRef` は根の id を持つ SQL 式
@@ -4634,7 +4631,7 @@ export function taskIsStopped(db: Db, taskId: string, stopped: ResourceStops, de
  *  `@excludeGitHubReading` が立つ間だけ効く。pickup(`nextSlotTask`)と skipped 表示(`listQueue`)はこの1本を通る。 */
 function gitHubReadingSql(taskRef: string): string {
   return `(@excludeGitHubReading AND EXISTS (SELECT 1 FROM tasks p WHERE p.github_issue_number IS NOT NULL
-             AND p.id IN (${taskRef}.id, COALESCE(${taskRef}.parent_id, ${taskRef}.origin_task_id), ${reviewTargetSql(taskRef)})))`;
+             AND p.id IN (${taskRef}.id, ${parentOrOriginSql(taskRef)}, ${reviewTargetSql(taskRef)})))`;
 }
 
 /** task が依存する場所の名前(ADR 0368 決定3・4 / ADR 0273 追記)。
@@ -4703,13 +4700,13 @@ const HELD_IDS_CTE = `
   held_ids(id, question_id) AS (
     SELECT candidate.id, q.id
     FROM tasks q
-    JOIN tasks failed ON failed.id = q.parent_id
+    JOIN tasks asked ON asked.id = q.parent_id
     JOIN tasks candidate ON (
-      ${delegatedChildSql("failed.id", "candidate")}
+      ${delegatedChildSql("asked.id", "candidate")}
       OR (
         q.question_cancel_option IS NOT NULL
-        AND candidate.id <> failed.id
-        AND ${abandonScopeSql("failed", "candidate")}
+        AND candidate.id <> asked.id
+        AND ${abandonScopeSql("asked", "candidate")}
       )
     )
     WHERE q.type = 'question' AND q.status = 'todo'
@@ -4918,13 +4915,13 @@ function isIntegrationReview(db: Db, taskId: string): boolean {
 }
 
 /** ADR 0458 決定1・3: the reviewed task `taskRef` reaches by walking up integration review steps only —— from an integration review
- *  to what it reviews, and from a work child of an integration review (its fixer) to that review —— or `taskRef` itself when no step
- *  applies. An RCA, a repair-type child, an Interview and a decomposition child take no step; nothing is stored, so a repair of a
+ *  to what it reviews, and from a work child of an integration review (its fixer, or a root it placed in another workspace —— an
+ *  attached origin passes its text like a parent, ADR 0384 決定5) to that review —— or `taskRef` itself when no step applies. An RCA, a repair-type child, an Interview and a decomposition child take no step; nothing is stored, so a repair of a
  *  repair still reaches the original task. The briefing, the issue version gate and `gitHubReadingSql` read this one walk. */
 function reviewTargetSql(taskRef: string): string {
   return `(WITH RECURSIVE walk(id, depth) AS (
       SELECT ${taskRef}.id, 0
-      UNION ALL SELECT p.id, walk.depth + 1 FROM walk JOIN tasks n ON n.id = walk.id JOIN tasks p ON p.id = n.parent_id
+      UNION ALL SELECT p.id, walk.depth + 1 FROM walk JOIN tasks n ON n.id = walk.id JOIN tasks p ON p.id = ${parentOrOriginSql("n")}
         WHERE ${integrationReviewSql("n.id")} OR (n.type = 'work' AND ${integrationReviewSql("p.id")}))
     SELECT id FROM walk ORDER BY depth DESC LIMIT 1)`;
 }
