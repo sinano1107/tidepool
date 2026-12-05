@@ -760,17 +760,13 @@ function codexDoctrine(verbs: TaskVerbSwap): string {
     "Spawn subagents with fork_turns: \"none\"; this session keeps no rollout, so forking the parent thread's history always fails.";
 }
 
-/** ADR 0460 決定7: checkout の中にしか置けない依存の dir。env で checkout の外へ向けられる置き場は入れない。 */
+/** ADR 0460 決定7: checkout の中にしか置けない依存の dir。env で checkout の外へ向けられる置き場は入れない。
+ *  Codex は書ける root の中の `.git`・`.agents`・`.codex`・`.aws` を ro で重ねるので、`npm ci` は node_modules を空にする途中で EBUSY で落ちる。
+ *  その下に明示の write を足せば重ねは外れるが、worker が置いた symlink から checkout の外へ書けるので、重ねは残す。`npm install --no-save` はその下で通る。 */
 const CHECKOUT_DEPENDENCY_DIRS = ["node_modules"] as const;
-/** 0.163.0 で観測した Codex の振る舞いの写し(#4310): 書ける root の直下のこれらを ro の tmpfs で重ね、`npm ci` が EBUSY で落ちる。
- *  明示の write で重ねが外れる(work の `.git` と同じ、#849)。pin を動かしたら測り直す。 */
-const CODEX_OVERLAID_NAMES = [".git", ".agents", ".codex", ".aws"] as const;
-
-/** symlink を辿らずに、無いか実体の dir か。symlink やファイルに write を渡すと bind が辿って checkout の外へ届く(#4310 の実測)。 */
-const absentOrRealDir = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? true;
 
 /** ADR 0460 決定7: read-only を運ぶ型の spawn の前に依存の dir を用意し、write を渡してよい path を返す。無ければ空の dir を作り、
- *  symlink・ファイル・作れなかった dir には渡さない(fail closed、spawn は続ける)。 */
+ *  symlink・ファイル・作れなかった dir には渡さない(fail closed、spawn は続ける)—— symlink への write は bind が辿って checkout の外へ届く。 */
 function prepareDependencyWrites(taskType: Task["type"], workspace: string): string[] {
   if (!carriesReadOnly(taskType)) return [];
   return CHECKOUT_DEPENDENCY_DIRS.flatMap((name) => {
@@ -780,8 +776,7 @@ function prepareDependencyWrites(taskType: Task["type"], workspace: string): str
     } catch {
       // 在れば EEXIST。何であったかは下の lstat だけが決める
     }
-    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return [];
-    return [dir, ...CODEX_OVERLAID_NAMES.map((overlaid) => join(dir, overlaid)).filter(absentOrRealDir)];
+    return lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() ? [dir] : [];
   });
 }
 
@@ -793,7 +788,7 @@ export function permissionConfig(
   allowedDomains: readonly string[],
   /** ADR 0273 決定2: cwd の外で読みだけ開ける checkout —— interview の root の実環境と開ける面接室。 */
   readPaths: readonly string[] = [],
-  /** ADR 0460 決定7: spawn の前に盤面が確かめた依存の dir と重ねを外す名前(`prepareDependencyWrites`)。read-only を運ぶ型にだけ載る。 */
+  /** ADR 0460 決定7: spawn の前に盤面が確かめた依存の dir(`prepareDependencyWrites`)。read-only を運ぶ型にだけ載る。 */
   dependencyWrites: readonly string[] = [],
 ): string[] {
   const review = carriesReadOnly(taskType);

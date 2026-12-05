@@ -920,13 +920,13 @@ describe("CodexWorker (ADR 0098)", () => {
   // ADR 0460 決定7: 依存の dir の write は read-only を運ぶ型の profile にだけ載り、work は今までと同じ
   it("permissionConfig は read-only を運ぶ型にだけ盤面が確かめた依存の dir の write を載せ、checkout の残りは read のまま、work の出力は変えない(ADR 0460 決定7)", () => {
     const ws = "/w/checkout";
-    const writes = ["/w/checkout/node_modules", "/w/checkout/node_modules/.agents"];
     const rows = (type: Task["type"], dependencyWrites?: string[]) =>
       permissionConfig(type, ws, "/t", "/usr/bin/codex", [], [], dependencyWrites).find((line) => line.includes(".filesystem="))!;
     for (const type of ["review", "memory_repair", "routing_repair"] as const) {
-      expect(rows(type, writes)).toContain('"/w/checkout"="read","/w/checkout/node_modules"="write","/w/checkout/node_modules/.agents"="write"');
+      expect(rows(type, ["/w/checkout/node_modules"])).toContain('"/w/checkout"="read","/w/checkout/node_modules"="write","/t"="write"');
+      expect(rows(type, ["/w/checkout/node_modules"])).not.toContain("/w/checkout/node_modules/");
     }
-    expect(rows("work", writes)).toBe(rows("work"));
+    expect(rows("work", ["/w/checkout/node_modules"])).toBe(rows("work"));
     expect(rows("work")).not.toContain("node_modules");
   });
 
@@ -936,40 +936,36 @@ describe("CodexWorker (ADR 0098)", () => {
     new Date("2026-08-24T00:00:00.000Z"),
     ...HUMAN_WEBUI,
   );
-  const overlayRows = (modules: string) => [".git", ".agents", ".codex", ".aws"].map((name) => `${JSON.stringify(join(modules, name))}="write"`);
 
-  // #4310 の実測: checkout は pickup ごとに作られるので、無い node_modules は盤面が作らなければ依存を入れられない
-  it("read-only を運ぶ型の spawn は無い node_modules を空の dir として作り、観測と spawn の profile に write と重ねを外す4行を載せる(ADR 0460 決定7)", async () => {
+  // #4310 の実測: checkout は pickup ごとに作られるので、無い node_modules は盤面が作らなければ依存を入れられない。
+  // node_modules の下の行は出さない —— 下に明示の write があると、worker が置いた symlink から checkout の外へ書ける
+  it("read-only を運ぶ型の spawn は無い node_modules を空の dir として作り、観測と spawn の profile にその dir の write だけを載せる(ADR 0460 決定7)", async () => {
     const f = await fixture();
     await f.start(reviewTask(f.db));
 
     const modules = join(f.workspace, "node_modules");
     expect(readdirSync(modules)).toEqual([]);
     const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
-    for (const row of [`${JSON.stringify(modules)}="write"`, ...overlayRows(modules)]) expect(rows).toContain(row);
-    expect(rows).toContain(`${JSON.stringify(f.workspace)}="read"`);
+    expect(rows).toContain(`${JSON.stringify(f.workspace)}="read",${JSON.stringify(modules)}="write"`);
+    expect(rows).not.toContain(`${modules}/`);
     expect(f.appServer[1]!.spec.args.join("\n")).toContain(rows);
   });
 
-  it("実体の dir の node_modules は中身ごとそのまま write を受け、中の重ねの名前のうち symlink のものだけ write を受けない(ADR 0460 決定7)", async () => {
+  it("実体の dir の node_modules は中身ごとそのまま write を受け、中に重ねの名前があってもその下の行は出さない(ADR 0460 決定7)", async () => {
     const f = await fixture();
     const modules = join(f.workspace, "node_modules");
-    const outside = await tempDir("tidepool-codex-outside-");
     await mkdir(join(modules, ".git"), { recursive: true });
     await writeFile(join(modules, "kept.js"), "kept\n");
-    await symlink(outside, join(modules, ".agents"));
-    await writeFile(join(modules, ".aws"), "a file\n");
     await f.start(reviewTask(f.db));
 
     expect(readFileSync(join(modules, "kept.js"), "utf8")).toBe("kept\n");
     const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
-    const [git, agents, codex, aws] = overlayRows(modules);
-    for (const row of [`${JSON.stringify(modules)}="write"`, git, codex]) expect(rows).toContain(row);
-    for (const row of [agents, aws]) expect(rows).not.toContain(row);
+    expect(rows).toContain(`${JSON.stringify(modules)}="write"`);
+    expect(rows).not.toContain(`${modules}/`);
   });
 
   // PR は node_modules を symlink として commit できる。write を渡すと bind が辿って外の実体に書ける(#4310 の実測)
-  it("node_modules が checkout の外を指す symlink なら、置き換えも write もせず重ねを外す行も出さずに spawn する(ADR 0460 決定7)", async () => {
+  it("node_modules が checkout の外を指す symlink なら、置き換えも write もせずに spawn する(ADR 0460 決定7)", async () => {
     const f = await fixture();
     const outside = await tempDir("tidepool-codex-outside-");
     const modules = join(f.workspace, "node_modules");
@@ -980,7 +976,7 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(readdirSync(outside)).toEqual([]);
     expect(f.process.calls).toHaveLength(1);
     const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
-    // 引用符で閉じない path で見る —— node_modules の行も、その下の重ねを外す4行も無い
+    // 引用符で閉じない path で見る —— node_modules の行もその下の行も無い
     expect(rows).not.toContain(modules);
     expect(rows).not.toContain(outside);
   });
