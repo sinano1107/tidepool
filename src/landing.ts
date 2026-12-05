@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
+import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
 import { type CompletionRecords, renderTreeContext } from "./completion-records.js";
@@ -11,7 +11,7 @@ import { GhVersionError } from "./gh-cli-version.js";
 import { git, isAncestor, resolvedCommit } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
-import { composeGitHubBody } from "./github-body.js";
+import { composeGitHubBody, GITHUB_BODY_MAX } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
@@ -949,17 +949,24 @@ function renderCompletion(task: CompletionRecords): string | null {
   return renderTreeContext([...report, ...(task.tree_context ?? [])]);
 }
 
-/** #4152 / ADR 0453 決定7: PR 本文の後に根のブランチへ入った task を1つのコメントに —— task ごとの見出しと記録、帰属の段落は上限で切られない
- *  末尾に task の順で。切れたときの印は根を名指す。 */
-export function composeLaterWorkComment(
-  rootId: string,
-  entries: Array<{ task: Pick<Task, "id" | "title"> & CompletionRecords; author: VerbAuthor }>,
-): string {
-  return composeGitHubBody({
-    content: entries.map(({ task }) => [`# ${task.title} (task ${task.id})`, renderCompletion(task)].filter(Boolean).join("\n\n")).join("\n\n"),
-    trailer: entries.map(({ task, author }) => attribution(author, task.id)),
-    taskId: rootId,
-  });
+/** #4152 / ADR 0453 決定7: PR 本文の後に根のブランチへ入った task のコメント —— task ごとに見出し・記録・帰属の段落。まとめて上限に収まれば
+ *  1つに、収まらなければ task ごとに分ける —— 切れるのは長い task 自身だけで、印はその task を名指し、後の task の記録は欠けない。 */
+function laterWorkComments(entries: Array<{ task: Pick<Task, "id" | "title"> & CompletionRecords; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
+  const comments = entries.map(({ task, author }) => ({
+    taskIds: [task.id],
+    body: composeGitHubBody({
+      content: [`# ${task.title} (task ${task.id})`, renderCompletion(task)].filter(Boolean).join("\n\n"),
+      trailer: [attribution(author, task.id)],
+      taskId: task.id,
+    }),
+  }));
+  const joined = comments.map(({ body }) => body).join("\n\n");
+  return joined.length <= GITHUB_BODY_MAX ? [{ taskIds: comments.flatMap(({ taskIds }) => taskIds), body: joined }] : comments;
+}
+
+/** PR が開いている根の verdict —— 収束はこの根にだけ後の task をコメントする(#4152)。 */
+function openPrVerdict(verdict: LandingVerdict | undefined): verdict is { kind: "up_to_date"; prNumber: number } | { kind: "landed"; form: "pull_request_opened" | "open_pull_request_updated"; prNumber: number } {
+  return verdict?.kind === "up_to_date" || (verdict?.kind === "landed" && (verdict.form === "pull_request_opened" || verdict.form === "open_pull_request_updated"));
 }
 
 /** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(完了報告は findings ——
@@ -1607,42 +1614,49 @@ export function createLanding(deps: LandingDeps): Landing {
     })();
   const recordBoardFact = (taskId: string, payload: TaskScopedPayload) =>
     appendEvent(deps.db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: deps.clock.now() });
-  /** #4152 / ADR 0453 決定7: PR が開いている根に、まだ載せていない後の task を1つのコメントで足す。載せるものが無ければ GitHub を呼ばない。
+  /** 帰属の段落が名指す agent と icon(spec #4077 user story 14)。人間の task は agent でなく、registry を引かない(ADR 0374 決定13)。 */
+  const authorOf = (task: Task, name: string): VerbAuthor => {
+    const icons = (!isHumanAssigned(task) && deps.registryCandidates?.()?.icons) || {};
+    return { name, ...(Object.hasOwn(icons, name) && { icon: icons[name] }) };
+  };
+  /** #4152 / ADR 0453 決定7: PR が開いている根に、まだ載せていない後の task をコメントで足す。載せるものが無ければ GitHub を呼ばない。
    *  投げない —— 失敗は着地も merge も止めず、記録して次の収束が撃ち直す。理由も集合も同じ失敗は回ごとに重ねて刻まない。 */
   const commentLaterWork = async (task: Task, prNumber: number): Promise<void> => {
-    let taskIds: string[] = [];
+    let unposted: string[] = [];
     try {
       const pending = laterWorkToPost(deps.db, task.id);
       if (pending.length === 0 || !deps.github) return;
-      taskIds = pending.map(({ id }) => id);
-      const icons = deps.registryCandidates?.()?.icons ?? {};
-      const body = composeLaterWorkComment(
-        task.id,
-        pending.map(({ id, author }) => ({
-          task: getTask(deps.db, id)!,
-          author: { name: author, ...(author !== HUMAN_ACTOR_ID && Object.hasOwn(icons, author) && { icon: icons[author] }) },
-        })),
+      unposted = pending.map(({ id }) => id);
+      const comments = laterWorkComments(
+        pending.map(({ id, author }) => {
+          const later = getTask(deps.db, id)!;
+          // 承認 question が止めた完了は盤面の名義で通る(ADR 0448 決定4)—— PR 本文と同じく assignee、空なら既定 agent を名指す
+          return { task: later, author: authorOf(later, author === BOARD_ACTOR_ID ? (later.assignee ?? deps.defaultAgentName) : author) };
+        }),
       );
       const resolved = quietlyResolved(task);
       if (!resolved) throw new Error(`workspace ${task.workspace ?? "(default)"} is not resolvable`);
       // ADR 0399 決定3: 根の記録と今の宣言を比べた宣言の repo —— PR の base(`gh issue comment` は PR の番号にも書く)
       const workspace = checkedRoot(resolved, task.id);
-      // ADR 0405 決定3 (a): 外への書き込みの記録で transaction に包まない。GitHub が受けた後に刻む —— 間で落ちればコメントは重なりうるが、落ちはしない
-      const posted = (commentId: number | null) =>
-        recordBoardFact(task.id, { kind: "pr_comment_posted", pr_number: prNumber, task_ids: taskIds, comment_id: commentId });
-      try {
-        posted((await deps.github.addIssueComment({ workspace, number: prNumber, issueRepo: issueRepoOf(workspace)! }, body)).id);
-      } catch (error) {
-        // ADR 0451 決定2: id を読めなかっただけで、コメントは GitHub に載った
-        if (!(error instanceof UnreadCommentIdError)) throw error;
-        posted(null);
+      for (const { taskIds, body } of comments) {
+        // ADR 0405 決定3 (a): 外への書き込みの記録で transaction に包まない。GitHub が受けた後に刻む —— 間で落ちればコメントは重なりうるが、落ちはしない
+        const posted = (commentId: number | null) =>
+          recordBoardFact(task.id, { kind: "pr_comment_posted", pr_number: prNumber, task_ids: taskIds, comment_id: commentId });
+        try {
+          posted((await deps.github.addIssueComment({ workspace, number: prNumber, issueRepo: issueRepoOf(workspace)! }, body)).id);
+        } catch (error) {
+          // GitHubClient.addIssueComment の契約: id を読めなかっただけで、コメントは GitHub に載った
+          if (!(error instanceof UnreadCommentIdError)) throw error;
+          posted(null);
+        }
+        unposted = unposted.filter((id) => !taskIds.includes(id));
       }
     } catch (error) {
       try {
         const reason = error instanceof Error ? error.message : String(error);
         const last = latestEventOfTask(deps.db, task.id, "pr_comment_failed");
-        if (last?.payload.reason === reason && last.payload.task_ids.join() === taskIds.join()) return;
-        recordBoardFact(task.id, { kind: "pr_comment_failed", pr_number: prNumber, task_ids: taskIds, reason });
+        if (last?.payload.reason === reason && last.payload.task_ids.join() === unposted.join()) return;
+        recordBoardFact(task.id, { kind: "pr_comment_failed", pr_number: prNumber, task_ids: unposted, reason });
       } catch (recordError) {
         console.error(`[landing] could not record the failed PR comment of root ${task.id}:`, recordError);
       }
@@ -2151,9 +2165,7 @@ export function createLanding(deps: LandingDeps): Landing {
           const title = prTitleOf(deps.db, task);
           // 帰属の段落は根の assignee(未指定は既定 agent のポインタ、readAuthority と同じ引き方)を名指す。icon は push の前に読む ——
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
-          const assignee = task.assignee ?? deps.defaultAgentName;
-          const icons = (!isHumanAssigned(task) && deps.registryCandidates?.()?.icons) || {};
-          const body = composePrBody(task, { name: assignee, ...(Object.hasOwn(icons, assignee) && { icon: icons[assignee] }) });
+          const body = composePrBody(task, authorOf(task, task.assignee ?? deps.defaultAgentName));
           // PR の作成は push 済みのブランチに作成の要求だけを撃つ —— その失敗や所要時間は予告の範囲に入らない
           const refusal = await push(sha, expected);
           if (refusal) return refusal;
@@ -2255,9 +2267,7 @@ export function createLanding(deps: LandingDeps): Landing {
           if (landingWorkspace) landingIn.delete(landingWorkspace);
         }
         // #4152: 開いている PR の根にだけ、印も着地中の印も放した後に —— コメントの await が人間の merge 回答を拒ませない
-        if (verdict?.kind === "up_to_date" || (verdict?.kind === "landed" && (verdict.form === "pull_request_opened" || verdict.form === "open_pull_request_updated"))) {
-          await commentLaterWork(root!.task, verdict.prNumber!);
-        }
+        if (root && openPrVerdict(verdict)) await commentLaterWork(root.task, verdict.prNumber);
         if (verdict) record(verdict);
       } catch (error) {
         if (error instanceof RootStopped) {
