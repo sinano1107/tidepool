@@ -247,6 +247,8 @@ function initializeDb(db: Db): void {
       -- promotion failed. submitAnswer retries it synchronously on
       -- "retry"; never set through MCP or the JSON API.
       question_pending_pr_promotion_task_id TEXT,
+      -- ADR 0456 決定3: the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5); 1 or NULL.
+      question_pr_promotion_repo_mismatch INTEGER CHECK (question_pr_promotion_repo_mismatch = 1),
       -- ADR 0394 決定1: 着地の question を立てた時点に問うた内容。
       question_landing_tip TEXT,
       question_pr_merge_outside_sha TEXT,

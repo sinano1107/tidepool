@@ -28,8 +28,8 @@ export type QuestionKind<T extends TierRef = TierId> =
   | ({ kind: "pr_merge"; task_id: string } & PrMergeQuestionContent)
   /** landing.ts(ADR 0053): task_id はローカルだけのブランチが merge / hold を待つ完了済みの task。 */
   | { kind: "local_merge"; task_id: string; tip: string | null }
-  /** landing.ts(issue #66): task_id は PR 昇格に失敗した完了済みの task。 */
-  | { kind: "pr_promotion_retry"; task_id: string; tip: string | null }
+  /** landing.ts(issue #66): task_id は PR 昇格に失敗した完了済みの task。repo_mismatch は repo の食い違いで立ったこと(ADR 0456 決定3)。 */
+  | { kind: "pr_promotion_retry"; task_id: string; tip: string | null; repo_mismatch?: true }
   /** memory.ts・routing-review.ts の提案 question(ADR 0120 決定4)。副種別は proposal の kind / op に残す。 */
   | { kind: "proposal"; proposal: QuestionProposal<T> }
   /** quarantine.ts の Confirmation question(ADR 0137 決定2)。quarantine の語彙は quarantine.ts にあり、この向きには依存しないので開いた文字列。 */
@@ -55,6 +55,7 @@ const COLUMNS = [
   "question_pending_merge_task_id",
   "question_pending_local_merge_task_id",
   "question_pending_pr_promotion_task_id",
+  "question_pr_promotion_repo_mismatch",
   "question_landing_tip",
   "question_pr_merge_outside_sha",
   "question_pr_merge_outside_kind",
@@ -102,7 +103,7 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
     case "local_merge":
       return { ...none, question_pending_local_merge_task_id: kind.task_id, question_landing_tip: kind.tip };
     case "pr_promotion_retry":
-      return { ...none, question_pending_pr_promotion_task_id: kind.task_id, question_landing_tip: kind.tip };
+      return { ...none, question_pending_pr_promotion_task_id: kind.task_id, question_pr_promotion_repo_mismatch: kind.repo_mismatch ? 1 : null, question_landing_tip: kind.tip };
     case "proposal":
       return { ...none, question_proposal: kind.proposal };
     case "quarantine":
@@ -164,6 +165,9 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
     case "question_pending_pr_promotion_task_id":
     case "question_pending_pr_promotion_task_id + question_landing_tip":
       return { kind: "pr_promotion_retry", task_id: q.question_pending_pr_promotion_task_id!, tip: q.question_landing_tip };
+    case "question_pending_pr_promotion_task_id + question_pr_promotion_repo_mismatch":
+    case "question_pending_pr_promotion_task_id + question_pr_promotion_repo_mismatch + question_landing_tip":
+      return { kind: "pr_promotion_retry", task_id: q.question_pending_pr_promotion_task_id!, tip: q.question_landing_tip, repo_mismatch: true };
     case "question_quarantine_kind":
     case "question_quarantine_kind + question_quarantine_value":
       return { kind: "quarantine", quarantine: q.question_quarantine_kind!, value: q.question_quarantine_value };

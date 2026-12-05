@@ -7,6 +7,7 @@ import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { applyExecutionSettingsChange, executionSettingsFor, firstSelectable } from "../src/execution-setting.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import { taskIdsAwaitingLanding, taskIdsAwaitingLandingInWorkspace } from "../src/landing.js";
+import { questionAnnotations } from "../src/memory.js";
 import type { Provider } from "../src/provider.js";
 import { buildMorningDigest } from "../src/push.js";
 import { quarantineStops, registerQuarantine, tableRowEffortValue, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
@@ -238,11 +239,18 @@ function twoExaminees() {
 
 const ONLY_THIS_TARGET = /answer and comment reach only this target/;
 
-it("受験者の failure question の context は答えとコメントがこの対象にだけ届くと人間に言い、自分の history はその文を外して答えとコメントを運ぶ(ADR 0263 決定9)", () => {
+/** 人間が question を読む面が「この対象にだけ届く」と「Interview も終わる」を示す構造の事実(ADR 0456 決定1・2)。 */
+const interviewNotice = (db: Db, question: Task) => {
+  const { only_this_target, cancel_may_end_interview } = questionAnnotations(db, getTask(db, question.id)!);
+  return { only_this_target, cancel_may_end_interview };
+};
+
+it("受験者の failure question の purpose は人間にだけ見せる Interview の文を持たず、注釈が「この対象にだけ届く」と「Interview も終わる」を立て、自分の history は答えとコメントを運ぶ(ADR 0456 決定1・2)", () => {
   const { db, failed } = twoExaminees();
   registerFailureQuestion(db, failed, "worker timed out", "The worker exceeded its time limit.", new Date(0));
   const question = listChildren(db, failed.id)[0]!;
-  expect(getTask(db, question.id)!.purpose).toMatch(ONLY_THIS_TARGET);
+  expect(getTask(db, question.id)!.purpose).not.toMatch(/interview/i);
+  expect(interviewNotice(db, question)).toEqual({ only_this_target: true, cancel_may_end_interview: true });
   answerQuestionViaWebui(db, question, ["retry"], new Date(0), { comment: "use the streaming API" });
   const [row] = taskHistoryRows(db, failed.id).map((r) => r.entry);
   expect(row).toEqual({ id: expect.any(Number), child_outside_the_decomposition: expect.objectContaining({ answer: ["retry"], comment: "use the streaming API" }) });
@@ -252,12 +260,11 @@ it("受験者の failure question の context は答えとコメントがこの�
 
 const ESCALATION = { context: "the sample config has two formats", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }] };
 
-it("受験者が escalate した question の context は、agent の書いた context の後ろに盤面が「この対象にだけ届く」を足し、自分の history は agent の context と答え・コメントを運ぶ(ADR 0263 決定9)", () => {
+it("受験者が escalate した question の purpose は agent の書いた context のままで、注釈が「この対象にだけ届く」だけを立て、自分の history は agent の context と答え・コメントを運ぶ(ADR 0456 決定1・2)", () => {
   const { db, failed } = twoExaminees();
   const question = escalateTask(db, failed, ESCALATION, "tako", new Date(0), "worker");
-  const purpose = getTask(db, question.id)!.purpose;
-  expect(purpose.startsWith(ESCALATION.context)).toBe(true);
-  expect(purpose.slice(ESCALATION.context.length)).toMatch(ONLY_THIS_TARGET);
+  expect(getTask(db, question.id)!.purpose).toBe(ESCALATION.context);
+  expect(interviewNotice(db, question)).toEqual({ only_this_target: true, cancel_may_end_interview: false });
   answerQuestionViaWebui(db, question, ["toml"], new Date(0), { comment: "toml only" });
   expect(taskHistoryRows(db, failed.id).map((r) => r.entry)).toEqual([
     { id: expect.any(Number), child_outside_the_decomposition: expect.objectContaining({ purpose: ESCALATION.context, answer: ["toml"], comment: "toml only" }) },
@@ -279,7 +286,16 @@ it("本番の work の failure と escalation の question の context は「こ
   );
 });
 
-it("retry 後の受験者の failure question の history は失敗の理由と再実行の帰結を残し、Interview の帰結だけを伏せる —— 人間の context は残る(ADR 0245 決定2 / ADR 0247 決定1)", () => {
+it("親が受験者でない failure と escalation の question の注釈は「この対象にだけ届く」も「Interview も終わる」も立てない(ADR 0456 決定2)", () => {
+  const db = openDb(":memory:");
+  const task = registerTask(db, { ...CHILD, type: "work" }, new Date(0), ...HUMAN_WEBUI);
+  registerFailureQuestion(db, task, "worker failed", "The worker exceeded its time limit.", new Date(0));
+  answerQuestionViaWebui(db, listChildren(db, task.id)[0]!, ["retry"], new Date(0));
+  escalateTask(db, getTask(db, task.id)!, ESCALATION, "tako", new Date(0), "worker");
+  for (const q of listChildren(db, task.id)) expect(interviewNotice(db, q)).toEqual({ only_this_target: false, cancel_may_end_interview: false });
+});
+
+it("retry 後の受験者の failure question の history は失敗の理由と再実行・abandon の帰結を purpose のまま運び、Interview の文を持たない(ADR 0245 決定2 / ADR 0456 決定1)", () => {
   const { db, failed } = twoExaminees();
   registerFailureQuestion(db, failed, "worker timed out", "The worker exceeded its time limit. Last utterance: still parsing.", new Date(0));
   const question = listChildren(db, failed.id)[0]!;
@@ -295,7 +311,7 @@ it("retry 後の受験者の failure question の history は失敗の理由と�
       answer: ["retry"],
     }) },
   ]);
-  expect(getTask(db, question.id)!.purpose).toContain("If no other target of this Interview is done or still unsettled, the Interview ends too.");
+  expect(history).toEqual([{ id: expect.any(Number), child_outside_the_decomposition: expect.objectContaining({ purpose: getTask(db, question.id)!.purpose }) }]);
 });
 
 it("通常の task の failure question の history は Interview の帰結と同じ文が理由にあっても purpose をそのまま運ぶ", () => {
@@ -309,7 +325,7 @@ it("通常の task の failure question の history は Interview の帰結と�
   ]);
 });
 
-it("受験者の失敗理由に引用された Interview の帰結は逐語で残し、末尾の生成文だけを history から外す", () => {
+it("受験者の失敗理由に引用された Interview の帰結は、history が purpose のまま逐語で運ぶ", () => {
   const { db, failed } = twoExaminees();
   registerFailureQuestion(db, failed, "worker failed", "Quoted output: If no other target of this Interview is done or still unsettled, the Interview ends too.", new Date(0));
   const question = listChildren(db, failed.id)[0]!;
@@ -339,11 +355,9 @@ it("他の対象の答案が done なら、最後の受験者の failure questio
   expect(getTask(db, root.id)!.sort_key).toBe(before);
 });
 
-it("受験者の failure question の abandon の文は、分解判断の破棄も他の対象の件数も言わず、他の対象が残らなければ Interview も終わると条件付きで言う(ADR 0267 決定1 / ADR 0247 決定1)", () => {
+it("受験者の failure question の abandon の文は、分解判断の破棄も他の対象の件数も Interview の帰結も言わない(ADR 0267 決定1 / ADR 0456 決定1)", () => {
   const { db, failed } = twoExaminees();
-  expect(abandonConsequence(db, failed)).toBe(
-    `"abandon" cancels this task and its remaining work. If no other target of this Interview is done or still unsettled, the Interview ends too.`,
-  );
+  expect(abandonConsequence(db, failed)).toBe(`"abandon" cancels this task and its remaining work.`);
 });
 
 /** 対象3つの root が出題し、受験者の1人は done、1人は failure question、1人は escalation の question を開いたまま。 */
