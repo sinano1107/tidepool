@@ -1,6 +1,6 @@
 # 既定への参照は pickup で終わり、解決した名前をタスクに書く
 
-**Status 追記: 範囲の子(既存の成果物を続ける・直す子)は空のまま登録されず、担い手の名前と系譜から写した由来が登録の記録に残る —— 決定4 の「名前の出どころ」は登録の側にも1つ増える。空の列の読み方(決定1・3)は変わらない。未着手の親の assignee の編集は、写した名前を持つ未着手の子にも及ぶ([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1〜3、2026-12-05、issue #4249)。**
+**Status 追記: 担い手(成果物の Executor)のいる範囲の子は空のまま登録されず、その名前と系譜から写した由来が登録の記録に残る —— 決定4 の「名前の出どころ」は登録の側にも1つ増える。空の列の読み方(決定1・3)と、未着手の task の空への編集(決定5)は変わらない([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1〜3、2026-12-05、issue #4249)。**
 
 **Status 追記: 子は workspace を入力に持たない —— 決定2 の「子タスクへの写し」と決定5 の「空に戻す」は子には当たらず、子は親に従い、workspace を選べるのは根だけになる([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定1、2026-11-19、issue #1796)。**
 

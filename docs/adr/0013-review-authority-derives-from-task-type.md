@@ -1,6 +1,6 @@
 # review の権限はエージェントではなくタスク型に由来する: 強制床はコードに置く
 
-**Status 追記: Executor の例外は、既存の成果物を続ける・直す子の範囲で、担い手(成果物の Executor、まだ実行されていなければ割当)との名前の一致に広がる —— work の親を分解した agent が自分の名前を写す場合も門に掛からない。範囲外の review(RCA など)では今のまま([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定4、2026-12-05、issue #4249)。**
+**Status 追記: Executor の例外は、既存の成果物を続ける・直す子の範囲で、担い手(成果物の Executor)との名前の一致に広がる —— work の親を分解した agent が自分の名前を写す場合も門に掛からない。範囲外の review(RCA など)では今のまま([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定4、2026-12-05、issue #4249)。**
 
 **Status 追記: 「タスク型が profile を上書きする」は「役が欄ごとに上限を掛け、効く値は profile との交わり」に言い直す —— 既存の欄の結果が変わらないことは spec の交わりの表で確かめる。散文の `guidance` だけは今どおり役の文に差し替える([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
 
