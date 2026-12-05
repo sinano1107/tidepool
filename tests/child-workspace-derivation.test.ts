@@ -14,7 +14,7 @@ import {
   registerTask,
   type Task,
 } from "../src/tasks.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI } from "./harness.js";
+import { answerQuestionViaWebui, HUMAN_WEBUI } from "./harness.js";
 
 // ADR 0372 決定1: 空の列は type を問わず「列が埋まっている最も近い祖先 → 無ければ既定」と読む
 const at = new Date(0);
@@ -42,10 +42,11 @@ it("an explicit root's Edit moves its unstarted decomposition children", () => {
 it("approval leaves an unspecified child workspace to follow the edited root", () => {
   const db = openDb(":memory:");
   const root = register(db, { type: "work", workspace: "reef" });
-  decomposeTaskViaWorker(db, root, {
+  // ADR 0459 決定3: agent は走っている(Edit で workspace を変えられない)task だけを分解するので、承認待ちの子は人間の分解で作る
+  humanDecomposeTask(db, root, {
     reason: "split the work",
     children: [{ title: "child", purpose: "p", completion_criteria: "c", risk_flag: true }],
-  }, "deckhand", at);
+  }, at, "webui");
   const approval = listChildren(db, root.id).find((task) => task.type === "question")!;
   editTask(db, root, { workspace: "lagoon" }, at, "webui");
 

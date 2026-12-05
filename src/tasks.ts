@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID, NON_AGENT_ACTOR_IDS } from "./actor-id.js";
+import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
 import { type CompletionInput, type CompletionRecords, completionReportRecords, renderTreeContext, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
@@ -338,6 +339,8 @@ export type PendingChildSpec = (
   /** The assignee originally requested at decompose time, honored as-is on
    *  materialization regardless of which reason(s) triggered this question. */
   assignee?: string;
+  /** ADR 0459 決定1: `assignee` was copied from the lineage — the approved child's registration records it, not an explicit choice. */
+  assignee_from_lineage?: LineageCopy;
   /** ADR 0384 決定3: the target workspace of an approved root placement. */
   workspace?: string;
   /** The review flag originally requested at decompose time, honored as-is
@@ -467,6 +470,8 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   opened_on_event_ids?: number[];
   /** Board-internal only (ADR 0237): the repair assignee refused by the registration gate. */
   assignee_not_copied?: { name: string; reason: string };
+  /** Board-internal only (ADR 0459 決定1): `assignee` is the lineage's carrier, copied at registration. */
+  assignee_from_lineage?: LineageCopy;
   /** Board-internal only (ADR 0273 決定3・4): the posed event an Interview's audit review audits. */
   audited_probe?: number;
   /** Board-internal only (ADR 0430 決定1): the repo the registration door read the issue from, as compared (ADR 0378 決定4). */
@@ -1519,6 +1524,8 @@ export function registerTask(
   now: Date,
   actorId: string,
   origin: EventOrigin,
+  /** The registry an issue child's copied lineage assignee is gated against (ADR 0459 決定5). */
+  assigneeDeps: AssigneeDeps = {},
 ): Task {
   input = { ...input };
   for (const field of ["title", "purpose", "completion_criteria", "tier", "review_tier", "priority", "hypothesis", "measured_work"] as const) {
@@ -1569,7 +1576,9 @@ export function registerTask(
     // ADR 0372 決定1: a previously fixed child can still hold a different workspace.
     if (rootIsFixed && root.workspace === issueWorkspace && derivedWorkspace(db, issueParent) === issueWorkspace) {
       input.workspace = undefined;
-      if (input.based_on_decision === undefined) input.assignee ??= defaultRepairAssignee(db, issueParent);
+      // ADR 0459 決定1: 子になる issue だけに担い手を写す。承認から実体化する子は、写した名前を承認待ちの子に持っている
+      const copy = input.based_on_decision === undefined && input.assignee === undefined ? lineageCopy(db, issueParent, actorId, assigneeDeps) : undefined;
+      if (copy) input = { ...input, assignee: copy.name, assignee_from_lineage: copy };
     } else if (input.based_on_decision !== undefined) {
       throw new DomainError("the issue workspace no longer matches the fixed tree — reject this approval and register the issue again");
     } else {
@@ -1646,13 +1655,13 @@ export function registerTask(
         task.origin_task_id = issueParent.id;
         task.origin_decision = decision;
       } else if (raisesParentRisk(input, issueParent)) {
-        const { risk_flag, assignee, review_flag, review_by, review_tier, tier, priority } = input;
+        const { risk_flag, assignee, assignee_from_lineage, review_flag, review_by, review_tier, tier, priority } = input;
         return registerChildApproval(db, issueParent, {
           issue_ref: {
             number: input.github_issue_number!, workspace: issueWorkspace!,
             ...(input.issue_repo !== undefined && { repo: input.issue_repo }), ...(input.issue_approval !== undefined && { approval: input.issue_approval }),
           },
-          based_on_decision: decision, risk_flag, assignee, review_flag, review_by, review_tier, tier, priority,
+          based_on_decision: decision, risk_flag, assignee, assignee_from_lineage, review_flag, review_by, review_tier, tier, priority,
         }, [CHILD_RISK_APPROVAL_REASON], actorId, now, origin);
       } else {
         task.based_on_decision = decision;
@@ -1715,6 +1724,7 @@ export function registerTask(
         ...(input.integration_review && { integration_review: true }),
         ...(input.opened_on_event_ids && { opened_on_event_ids: input.opened_on_event_ids }),
         ...(input.assignee_not_copied && { assignee_not_copied: input.assignee_not_copied }),
+        ...(input.assignee_from_lineage && { assignee_from_lineage: input.assignee_from_lineage }),
         ...(input.audited_probe !== undefined && { audited_probe: input.audited_probe }),
         ...(task.based_on_decision !== null && {
           based_on_decision: task.based_on_decision,
@@ -3097,6 +3107,7 @@ export function redecompose(
   authority: AuthorityContext | undefined,
   isProtectedWorkspace: ((name: string) => boolean) | undefined,
   origin: EventOrigin,
+  assigneeDeps: AssigneeDeps = {},
 ): Task[] {
   // ADR 0245 決定3: Interview の root は作り直さない。破綻した probe は root が報告する(ADR 0251 決定5 / ADR 0267 決定4)
   if (interviewTargets(db, parent.id) !== null) {
@@ -3106,7 +3117,7 @@ export function redecompose(
   return withTargetQuestionSweep(db, now, () => {
     cancelUnsettledSubtree(db, abandonScopeIds(db, declarerId), actorId, now, { kind: "task_cancelled", origin_breach_task_id: declarerId }, origin);
     resolvePremiseBreach(db, declarerId, "redecompose", actorId, now, origin);
-    return decomposeTask(db, parent, input, actorId, now, authority, isProtectedWorkspace, origin);
+    return decomposeTask(db, parent, input, actorId, now, authority, isProtectedWorkspace, origin, assigneeDeps);
   });
 }
 
@@ -3762,18 +3773,45 @@ function executionEvent(db: Db, taskId: string, before?: number) {
   return latestEventOfTask(db, taskId, "task_completed", before) ?? latestEventOfTask(db, taskId, "task_picked_up", before);
 }
 
+/** 担い手(ADR 0459 決定1〜3): 書き込む子に名前を写す祖先の Executor、祖先が無い、祖先がまだ実行されていない、の3通り。 */
+export type LineageCarrier =
+  | { kind: "executor"; name: string; ancestor_id: string }
+  | { kind: "none" }
+  | { kind: "unexecuted"; ancestor_id: string };
+
+/** `parent` の下に登録する `childType` の子の担い手(ADR 0459 決定2): work の子は系譜を上へたどって最も近い work に着き(ブランチを書くのは
+ *  work だけ —— review はブランチに書かないので通り抜ける、ADR 0053)、記憶・routing の修理は異議を受けた task 自身に着く(ADR 0279 決定4)。
+ *  review の時点の Executor(`reviewedTaskExecutor`)とは別の読みで、時点を切らず、人間の作業開始も実行の事実に数える。 */
+export function lineageCarrier(db: Db, parent: Task, childType: "work" | RepairType): LineageCarrier {
+  // ADR 0237 決定3: 異議を受けた question の修理は人間が取る —— 一般則の外の唯一の例外(ADR 0459 決定3)
+  if (parent.type === "question") return { kind: "executor", name: HUMAN_ACTOR_ID, ancestor_id: parent.id };
+  let ancestor: Task | undefined = parent;
+  while (childType === "work" && ancestor && ancestor.type !== "work") ancestor = ancestor.parent_id ? getTask(db, ancestor.parent_id) : undefined;
+  if (!ancestor) return { kind: "none" };
+  const started = latestEventOfTask(db, ancestor.id, "task_work_started");
+  const picked = latestEventOfTask(db, ancestor.id, "task_picked_up");
+  // 引き継ぎ(agent の pickup の後に人間が始めた、またはその逆)では後の方が今の実行者
+  const execution = latestEventOfTask(db, ancestor.id, "task_completed") ?? (started && (!picked || started.id > picked.id) ? started : picked);
+  return execution ? { kind: "executor", name: execution.actor_id, ancestor_id: ancestor.id } : { kind: "unexecuted", ancestor_id: ancestor.id };
+}
+
 /** Whether assigning `name` from `task` would need a human approval question
  *  rather than registering outright — the single source decomposeTask's own
  *  per-child check below and mcp.ts's `list_agents` roster marking (issue
  *  #43 / ADR 0014) both call, so the two can never diverge: the ADR 0013
- *  reviewed-executor exemption first, then the plain `assignable_to` check. */
+ *  reviewed-executor exemption and the lineage carrier's (ADR 0459 決定4 —
+ *  judged by name, so naming it and omitting it agree) first, then the plain
+ *  `assignable_to` check. */
 export function assigneeNeedsApproval(
   db: Db,
   task: Task,
   name: string | undefined,
   authority: AuthorityContext | undefined,
 ): boolean {
-  if (name !== undefined && name === reviewedTaskExecutor(db, task)) return false;
+  if (name === undefined) return false;
+  if (name === reviewedTaskExecutor(db, task)) return false;
+  const carrier = lineageCarrier(db, task, "work");
+  if (carrier.kind === "executor" && name === carrier.name) return false;
   return outsideAuthority(name, authority?.assignable_to);
 }
 
@@ -3784,11 +3822,31 @@ const PENDING_CHILD_OPTIONS = ["approve", "reject"] as const;
 
 const CHILD_RISK_APPROVAL_REASON = "carries risk beyond the parent's declared risk";
 
-/** ADR 0374 決定16: when review of a human's work finds a repair, default back to the human. */
-function defaultRepairAssignee(db: Db, parent: Task): typeof HUMAN_ACTOR_ID | undefined {
-  if (parent.type === "review" && isIntegrationReview(db, parent.id) && reviewedTaskExecutor(db, parent) === HUMAN_ACTOR_ID) {
-    return HUMAN_ACTOR_ID;
+/** 担当を省いた書き込む子に写す担い手の名前と、その祖先(ADR 0459 決定1)。登録の event と承認待ちの子が運ぶ。 */
+export interface LineageCopy {
+  name: string;
+  ancestor_id: string;
+}
+
+/** `parent` の下に担当を省いて登録する work の子に写す名前(ADR 0459 決定1・3)。祖先が無ければ写さない。祖先が未実行なら、人間の扉では
+ *  既定への参照のまま —— agent の登録では祖先は実行済みのはずなので投げる(決定3)。 */
+function lineageCopy(db: Db, parent: Task, actorId: string, assigneeDeps: AssigneeDeps): LineageCopy | undefined {
+  const carrier = lineageCarrier(db, parent, "work");
+  if (carrier.kind === "none") return undefined;
+  if (carrier.kind === "unexecuted") {
+    if (actorId === HUMAN_ACTOR_ID) return undefined;
+    // ADR 0459 決定3: agent の分解は親が走っている最中、review の子は実行者のいる task にだけ付く —— 起きたら不変条件の破れ
+    throw new Error(`task ${parent.id}: the lineage ancestor ${carrier.ancestor_id} of ${actorId}'s child has not run`);
   }
+  // ADR 0459 決定5: 写した名前も人間の登録と同じ門を通す —— 既定に落とさず拒む
+  try {
+    assertAssigneeCanTake(assigneeDeps, carrier.name, "work");
+  } catch (err) {
+    if (!(err instanceof DomainError)) throw err;
+    // shortcut: the agent path refuses too, until #4300 raises a recipient question instead
+    throw new DomainError(`the assignee copied from the lineage, ${carrier.name}, cannot take this child: ${err.message} — name the assignee explicitly`);
+  }
+  return { name: carrier.name, ancestor_id: carrier.ancestor_id };
 }
 
 function registerChildApproval(
@@ -3818,7 +3876,8 @@ function registerChildApproval(
 
 interface DecomposeInput {
   reason: string;
-  children: (ChildSpec & { place_in_workspace?: string })[];
+  /** `assignee_from_lineage` is board-internal: decomposeTask writes it with the copied name (ADR 0459 決定1). */
+  children: (ChildSpec & { place_in_workspace?: string; assignee_from_lineage?: LineageCopy })[];
 }
 
 /** Decomposition: one decision splits the remaining work into child tasks.
@@ -3837,18 +3896,26 @@ export function decomposeTask(
   /** Names a protected destination in the approval question. */
   isProtectedWorkspace: ((name: string) => boolean) | undefined,
   origin: EventOrigin,
+  /** The registry the copied lineage assignee is gated against (ADR 0459 決定5). */
+  assigneeDeps: AssigneeDeps = {},
 ): Task[] {
   assertDecomposable(db, parent);
   // ADR 0301 決定3: 承認を要する子も登録前に床を通す。根の配置は承認 question 自体が床を通る(ADR 0384 帰結)。
   if (input.children.some((child) => child.place_in_workspace === undefined)) {
     assertReturnDestination(db, { type: "work", parent_id: parent.id });
   }
-  const repairAssignee = defaultRepairAssignee(db, parent);
+  // ADR 0459 決定1: 担当を省いた子に担い手を写す。別の workspace への配置は根で、担い手を持たない
+  const copy = input.children.some((child) => child.place_in_workspace === undefined && child.assignee === undefined)
+    ? lineageCopy(db, parent, actorId, assigneeDeps)
+    : undefined;
   input = {
     ...input,
     children: input.children.map((child) => {
       child = { ...child };
-      if (child.place_in_workspace === undefined) child.assignee ??= repairAssignee;
+      if (copy && child.place_in_workspace === undefined && child.assignee === undefined) {
+        child.assignee = copy.name;
+        child.assignee_from_lineage = copy;
+      }
       for (const field of ["title", "purpose", "completion_criteria", "tier", "review_tier", "priority"] as const) {
         if (child[field] !== undefined) child[field] = normalizeText(child[field]);
       }
@@ -4064,6 +4131,7 @@ export function humanDecomposeTask(
   input: { reason: string; children: ChildSpec[] },
   now: Date,
   origin: EventOrigin,
+  assigneeDeps: AssigneeDeps = {},
 ): Task[] {
   assertHumanDecomposable(db, parent);
   return decomposeTask(
@@ -4076,6 +4144,7 @@ export function humanDecomposeTask(
     // ADR 0384 決定1・3: 人間の子は workspace を持たず、別の workspace の仕事は承認なしの根になる —— 保護 workspace の承認は当たらない
     undefined,
     origin,
+    assigneeDeps,
   );
 }
 
@@ -4092,7 +4161,7 @@ export function placeInAnotherWorkspace(
 ): Task {
   assertHumanDecomposable(db, originTask);
   assertDecomposable(db, originTask);
-  // assignee は根の登録と同じく省略で既定へ —— ADR 0374 決定16 の人間への既定は修理子だけのもの
+  // ADR 0459 決定1: 根は親を持たず担い手を持たない —— assignee は根の登録と同じく省略で既定へ
   return db.transaction(() => {
     const decision = logDecision(db, originTask, input.reason, HUMAN_ACTOR_ID, now, origin);
     return registerTask(db, { type: "work", ...input.root, origin_task_id: originTask.id, origin_decision: decision }, now, HUMAN_ACTOR_ID, origin);

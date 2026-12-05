@@ -295,7 +295,8 @@ it("実行前の親の下の RCA の Executor は、spawn の後に親が埋め�
   expect(getTask(db, parent.id)!.assignee).toBe("tako");
   expect(reviewedTaskExecutor(db, rca, spawned)).toBeUndefined();
   expect(reviewedTaskExecutor(db, rca)).toBeUndefined();
-  expect(assigneeNeedsApproval(db, rca, "tako", { assignable_to: [] })).toBe(true);
+  // ADR 0459 決定4: Executor の免除は成立しないが、親を pickup した tako は系譜の担い手(時点を切らない読み)なので名前の一致で免除される
+  expect(assigneeNeedsApproval(db, rca, "tako", { assignable_to: [] })).toBe(false);
   appendEvent(db, { taskId: rca.id, actorId: "fugu", origin: "board", at, payload: WORKER_SPAWNED });
   expect(reviewedTaskExecutor(db, rca)).toBe("tako");
 });

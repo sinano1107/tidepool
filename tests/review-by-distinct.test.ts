@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { decomposeTask, editTask, listBoard, registerTask } from "../src/tasks.js";
-import { HUMAN_WEBUI } from "./harness.js";
+import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
 const BASE = { purpose: "p", completion_criteria: "c" } as const;
 
@@ -31,6 +31,8 @@ it.each([
   (_, authority) => {
     const db = openDb(":memory:");
     const parent = registerTask(db, { type: "work", title: "p", ...BASE }, new Date(0), ...HUMAN_WEBUI);
+    // ADR 0459 決定3: agent は走っている task だけを分解する
+    markPickedUp(db, parent.id, new Date(0), "agent-a");
     expect(() =>
       decomposeTask(
         db,

@@ -17,7 +17,7 @@ const GITHUB_VERB_CEILING_ORDER: readonly GitHubVerbCeiling[] = ["none", ...OUTW
  *  `githubVerb` は GitHub の verb の役の上限(コードの定数)。 */
 const ROLE_CEILINGS: Record<Role, { guidance?: string; assignable_to?: string[]; noMerge?: true; githubVerb: GitHubVerbCeiling }> = {
   work: { githubVerb: "workspace_or_host_write" },
-  // ADR 0013: review の分解の宛先は空。Executor への修理だけは assigneeNeedsApproval が例外にする(ADR 0056: profile に焼かない)
+  // ADR 0013: review の分解の宛先は空。Executor と担い手(ADR 0459 決定4)への修理だけは assigneeNeedsApproval が例外にする(ADR 0056: profile に焼かない)
   review: { guidance: REVIEWER_AUTHORITY_PROFILE.guidance, assignable_to: [], noMerge: true, githubVerb: "external_write" },
   interview_root: { guidance: REVIEWER_AUTHORITY_PROFILE.guidance, assignable_to: [], noMerge: true, githubVerb: "read" },
   probe_audit: { guidance: REVIEWER_AUTHORITY_PROFILE.guidance, assignable_to: [], noMerge: true, githubVerb: "read" },

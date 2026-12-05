@@ -75,6 +75,7 @@ import {
   interviewRootIdOf,
   isRca,
   issueRepoOf,
+  lineageCarrier,
   listBoard,
   listChildren,
   listExaminees,
@@ -197,7 +198,8 @@ export function answerQuestionViaWebui(
   return answerQuestion(db, question, answers, now, undefined, comment, amendment, "webui", runnable);
 }
 
-/** worker として分解する。保護 workspace は無い。 */
+/** worker として分解する。保護 workspace は無い。worker は走っている task だけを分解するので(ADR 0459 決定3)、担い手の祖先が
+ *  未実行の setup では、分解する worker がその祖先を pickup した形にしてから分解する。 */
 export function decomposeTaskViaWorker(
   db: Db,
   parent: Task,
@@ -206,6 +208,8 @@ export function decomposeTaskViaWorker(
   now: Date,
   { authority }: { authority?: Parameters<typeof decomposeTask>[5] } = {},
 ): Task[] {
+  const carrier = lineageCarrier(db, parent, "work");
+  if (carrier.kind === "unexecuted") appendEvent(db, { taskId: carrier.ancestor_id, actorId, origin: "board", at: now, payload: { kind: "task_picked_up" } });
   return decomposeTask(db, parent, input, actorId, now, authority, undefined, "worker");
 }
 

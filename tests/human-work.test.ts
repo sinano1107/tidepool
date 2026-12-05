@@ -228,6 +228,18 @@ it("the human completion door uses individual review choices and risk without st
   }
 });
 
+// ADR 0459 決定2: 系譜の読みは作業台を開いた(start_work)人間の work を実行済みに数える
+it("人間が作業台を開いた work の分解の子は、担当を省くと人間で登録される", async () => {
+  const b = await board("human-started-children");
+  const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  expect((await startWork(b, root)).ok).toBe(true);
+
+  const decomposed = decomposeThroughHumanDoor(deps(b), root.id, { reason: "split", children: [{ title: "slice", purpose: "p", completion_criteria: "c" }] }, () => b.clock.now(), "webui");
+
+  expect(decomposed).toMatchObject({ ok: true, value: { children: [{ assignee: HUMAN_ACTOR_ID }] } });
+});
+
+// ADR 0459 決定1: ADR 0374 決定16 の特例でなく一般則 —— 担い手はレビュー対象の work を実行した人間
 it("a human completion review's repair children default to human and only an explicit agent needs approval", async () => {
   const b = await board("human-review-repairs");
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
