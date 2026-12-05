@@ -76,9 +76,14 @@ it("承認待ちの子は、承認の時点の registry で担当が門を通ら
 
   const children = listChildren(db, work.id);
   expect(children.filter((child) => child.type === "work")).toEqual([]);
-  expect(children.filter((child) => child.status === "todo").map((question) => questionKindOf(question))).toEqual([
-    { kind: "recipient", pending_child: expect.objectContaining({ title: "slice", risk_flag: true }), reason: { name: "kani", message: "unknown agent: kani" } },
-    { kind: "recipient", pending_child: expect.objectContaining({ title: "named", risk_flag: true }), reason: { name: "deckhand", message: "unknown agent: deckhand" } },
+  const recipients = children.filter((child) => child.status === "todo");
+  expect(recipients.map((question) => questionKindOf(question))).toEqual([
+    { kind: "recipient", pending_child: expect.objectContaining({ title: "slice", risk_flag: true }), reason: { name: "kani", message: "unknown agent: kani", from_lineage: true } },
+    { kind: "recipient", pending_child: expect.objectContaining({ title: "named", risk_flag: true }), reason: { name: "deckhand", message: "unknown agent: deckhand", from_lineage: false } },
+  ]);
+  expect(recipients.map(({ purpose }) => purpose)).toEqual([
+    expect.stringContaining(`"slice" was not registered: the assignee copied from the lineage, kani, cannot take it`),
+    expect.stringContaining(`"named" was not registered: its assignee, deckhand, cannot take it`),
   ]);
 });
 

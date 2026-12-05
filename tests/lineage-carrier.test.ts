@@ -167,7 +167,7 @@ it("agent の分解は、写した名前が assignee の門を通らなければ
   expect(questionKindOf(question)).toEqual({
     kind: "recipient",
     pending_child: expect.objectContaining({ title: "slice" }),
-    reason: { name: "kani", message: expect.stringMatching(/built-in agent/) },
+    reason: { name: "kani", message: expect.stringMatching(/built-in agent/), from_lineage: true },
   });
   expect(question.question_pending_child).not.toHaveProperty("assignee");
   expect(question.purpose).toMatch(/kani.*built-in agent/);

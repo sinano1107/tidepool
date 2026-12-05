@@ -177,10 +177,11 @@ it("受験者の failure question は list_board と get_task で HTTP と同じ
 
 // ADR 0459 決定5・8 / #4300: 候補と説明の値は domain 層(recipient-question.test.ts)が言う —— ここは4つの読みに載ることと、answer_question の写像だけ
 it("宛先の question は list_board と get_task で HTTP と同じ候補と選択肢の説明を持ち、管理MCP の answer_question は今の候補と「登録しない」を受け、候補の外を tool error で拒む", async () => {
-  // 既定 agent(deckhand)が registry から消えている —— 分解の子に写す担い手が門を通らない
+  // 既定 agent が registry から消えている。fugu は組み込みに解決される —— 分解の子に写す担い手が門を通らない
   t = await bootTidepool({
-    agentRegistered: (name) => name === "navigator",
-    registryCandidates: { assignees: ["navigator", "human"], builtIns: [], workspaces: [], icons: {} },
+    agentRegistered: (name) => name === "navigator" || name === "fugu",
+    resolvesToBuiltIn: (name) => name === "fugu",
+    registryCandidates: { assignees: ["navigator", "fugu", "human"], builtIns: ["fugu"], workspaces: [], icons: {} },
   });
   const parent = await registerWork(t, "parent");
   await t.clock.advance(HOUR);
@@ -202,6 +203,7 @@ it("宛先の question は list_board と get_task で HTTP と同じ候補と�
   const answer = (task_id: string, name: string): Promise<any> => admin.callTool({ name: "answer_question", arguments: { task_id, answers: [name] } });
   try {
     expect((await answer(first!.id, "ghost")).isError).toBe(true);
+    expect((await answer(first!.id, "fugu")).content[0].text).toContain("built-in agent");
     expect((await answer(first!.id, "navigator")).isError ?? false).toBe(false);
     expect((await answer(second!.id, "Don't register this child")).isError ?? false).toBe(false);
   } finally {

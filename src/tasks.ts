@@ -2783,7 +2783,7 @@ export function answerQuestion(
           if (refusal === undefined) materializePendingChild(db, question, kind.pending_child, now, origin);
           else {
             const decision = pending.based_on_decision ?? question.based_on_decision!;
-            raiseRecipientQuestion(db, getTask(db, question.parent_id!)!, { ...pending, based_on_decision: decision }, { name: assignee!, message: refusal }, [], getRegistrant(db, question.id), now, origin);
+            raiseRecipientQuestion(db, getTask(db, question.parent_id!)!, { ...pending, based_on_decision: decision }, { name: assignee!, message: refusal, from_lineage: kind.pending_child.assignee_from_lineage !== undefined }, [], getRegistrant(db, question.id), now, origin);
           }
         }
         unblockTarget = blockedParent();
@@ -3816,8 +3816,9 @@ function executionEvent(db: Db, taskId: string, before?: number) {
   return latestEventOfTask(db, taskId, "task_completed", before) ?? latestEventOfTask(db, taskId, "task_picked_up", before);
 }
 
-/** 宛先の question の理由(ADR 0459 決定3・5): 写した名前と門の文言、またはまだ実行されていない祖先(名前は無い —— 異議の束ね、#4301)。 */
-export type RecipientReason = { name: string; message: string } | { not_executed: true };
+/** 宛先の question の理由(ADR 0459 決定3・5): 門を通らない名前と門の文言 —— `from_lineage` は系譜から写した名前か(承認の照らし直しでは
+ *  明示した名前もある、#4300)—— またはまだ実行されていない祖先(名前は無い —— 異議の束ね、#4301)。 */
+export type RecipientReason = { name: string; message: string; from_lineage: boolean } | { not_executed: true };
 
 /** 担い手(ADR 0459 決定1〜3): 書き込む子に名前を写す祖先の Executor、祖先が無い、祖先がまだ実行されていない、の3通り。 */
 type LineageCarrier =
@@ -3897,7 +3898,7 @@ function gatedLineageCopy(db: Db, parent: Task, actorId: string, assigneeDeps: A
   // ADR 0459 決定5: 写した名前も人間の登録と同じ門を通す —— 既定に落とさない
   const message = whyAssigneeRefused(assigneeDeps, carrier.name, "work");
   if (message === undefined) return { copy: { name: carrier.name, ancestor_id: carrier.ancestor_id } };
-  if (ask) return { refused: { name: carrier.name, message } };
+  if (ask) return { refused: { name: carrier.name, message, from_lineage: true } };
   throw new DomainError(`the assignee copied from the lineage, ${carrier.name}, cannot take this child: ${message} — name the assignee explicitly`);
 }
 
@@ -3923,7 +3924,7 @@ export function raiseRecipientQuestion(
   const childTitle = pending.issue_ref ? issueRefPlaceholder(pending.issue_ref.number) : pending.title;
   const context = pending.issue_ref ? `The issue is in workspace "${pending.issue_ref.workspace}".` : pending.purpose;
   const why = "name" in reason
-    ? `the assignee copied from the lineage, ${reason.name}, cannot take it: ${reason.message}`
+    ? `${reason.from_lineage ? "the assignee copied from the lineage" : "its assignee"}, ${reason.name}, cannot take it: ${reason.message}`
     : "the lineage ancestor that would take it has not run yet";
   const also = approvalReasons.length > 0 ? `; it also ${approvalReasons.join("; ")}` : "";
   const title = `choose who takes: ${childTitle}`;
