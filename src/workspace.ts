@@ -2526,6 +2526,8 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
     const where = opened.opened ? `The board opened the workbench at ${opened.path} for it.` : `In the workbench at ${opened.path}`;
     throw new DomainError(`${conflict} ${where}, on ${target}, run \`git merge ${merge}\` and resolve the conflict ${fromOwnClone(target, merge)}, then complete again.`);
   };
+  // ADR 0457 決定2: 完了の記録が凍らせる fork 元は、`task/<H>` を書く前に解く —— 解けなければ何も書かずに投げ、merge back の後は H 自身を含む
+  const forkSource = taskForkSource(db, named, task, () => now);
   let taken: { tip: string; commit: string } | undefined;
   try {
     if (place) {
@@ -2543,8 +2545,7 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   } catch (err) {
     throwHumanWorkRefusal(err);
   }
-  // ADR 0457 決定2: 完了の記録が凍らせる fork 元は、帰り先へ merge back する前に解く —— 戻した後は H 自身を含む
-  finish(taskForkSource(db, named, task, () => now));
+  finish(forkSource);
   if (lineage) {
     try {
       mergeBackInto(db, named, base, lineage, task.id, "release");

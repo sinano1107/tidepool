@@ -5,12 +5,12 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
-import { latestEventOfTask, listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import {
   CheckoutHostError,
   holdsBaseline,
@@ -911,6 +911,18 @@ it("読む task を持たない役と、読む task がブランチを持たな�
   const { named, place: repairPlace, task: memoryRepair } = await pickedUp("task-diff-none", "memory_repair");
   expect(diffStart(repairPlace.path)).toBeUndefined();
   expect(openedDiff(memoryRepair.id)).toBeUndefined();
+  // 親を持つ RCA と親の無い独立監査は review の type でも差分を読まない
+  const objected = register();
+  releaseWorkspace(db, await prepareAtPickup(db, named, objected), objected, NOW);
+  const entryId = logDecision(db, getTask(db, objected.id)!, "kept the old index", "deckhand", NOW, "worker");
+  const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
+  const rca = registerTask(db, { type: "review", title: "rca", purpose: "why", completion_criteria: "done", parent_id: objected.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
+  const audit = registerTask(db, { type: "review", title: "audit", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  for (const role of [rca, audit]) {
+    const rolePlace = await prepareAtPickup(db, named, role);
+    expect(diffStart(rolePlace.path)).toBeUndefined();
+    expect(openedDiff(role.id)).toBeUndefined();
+  }
 
   // タスクブランチを持たずに完了した人間担当の work
   const humanWork = registerTask(db, { type: "work", title: "by hand", purpose: "why", completion_criteria: "done", assignee: HUMAN_ACTOR_ID }, NOW, ...HUMAN_WEBUI);
