@@ -1020,6 +1020,19 @@ it("review は lineage の fork 元から名前の場所に作った task/<revie
   expect(git(named.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
 });
 
+// ADR 0460 決定7: Codex の spawn が read-only を運ぶ型の checkout に作る空の node_modules は git の tree に現れない
+it("盤面が作った空の node_modules を持つ review の checkout の解放は、WIP を積まず失敗にもせずに checkout を消す(ADR 0460 決定7)", async () => {
+  const { named, task, place, branch } = await pickedUp("task-checkout-review-empty-node-modules", "review");
+  const tip = git(named.path, "rev-parse", branch);
+  mkdirSync(join(place.path, "node_modules"));
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(failedReleases(task.id)).toEqual([]);
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(existsSync(place.path)).toBe(false);
+});
+
 it.each(["work", "review", "memory_repair"] as const)("%s の task の checkout は alternates を持たず tip の閉包を自分の store だけで解き、Claude と Codex の sandbox は名前の場所の objects を開かない(ADR 0411 決定1)", async (type) => {
   const { named, place } = await pickedUp(`task-checkout-posture-${type}`, type);
   const objects = objectsOf(named);

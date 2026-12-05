@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdir, realpath, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -8,7 +8,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine, fenced } from "../src/board-prose.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
-import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, resolveCodexExecutable } from "../src/codex-worker.js";
+import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type TaskDiffRecord } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -915,6 +915,81 @@ describe("CodexWorker (ADR 0098)", () => {
     ));
 
     expect(filesystem(f.process.calls[0]!.args, "tidepool-review")).not.toContain(`${JSON.stringify(join(f.workspace, ".git"))}=`);
+  });
+
+  // ADR 0460 決定7: 依存の dir の write は read-only を運ぶ型の profile にだけ載り、work は今までと同じ
+  it("permissionConfig は read-only を運ぶ型にだけ盤面が確かめた依存の dir の write を載せ、checkout の残りは read のまま、work の出力は変えない(ADR 0460 決定7)", () => {
+    const ws = "/w/checkout";
+    const writes = ["/w/checkout/node_modules", "/w/checkout/node_modules/.agents"];
+    const rows = (type: Task["type"], dependencyWrites?: string[]) =>
+      permissionConfig(type, ws, "/t", "/usr/bin/codex", [], [], dependencyWrites).find((line) => line.includes(".filesystem="))!;
+    for (const type of ["review", "memory_repair", "routing_repair"] as const) {
+      expect(rows(type, writes)).toContain('"/w/checkout"="read","/w/checkout/node_modules"="write","/w/checkout/node_modules/.agents"="write"');
+    }
+    expect(rows("work", writes)).toBe(rows("work"));
+    expect(rows("work")).not.toContain("node_modules");
+  });
+
+  const reviewTask = (db: ReturnType<typeof openDb>) => registerTask(
+    db,
+    { type: "review", assignee: "codex-agent", workspace: "work", title: "codex-review", purpose: "read the diff", completion_criteria: "findings are filed" },
+    new Date("2026-08-24T00:00:00.000Z"),
+    ...HUMAN_WEBUI,
+  );
+  const overlayRows = (modules: string) => [".git", ".agents", ".codex", ".aws"].map((name) => `${JSON.stringify(join(modules, name))}="write"`);
+
+  // #4310 の実測: checkout は pickup ごとに作られるので、無い node_modules は盤面が作らなければ依存を入れられない
+  it("read-only を運ぶ型の spawn は無い node_modules を空の dir として作り、観測と spawn の profile に write と重ねを外す4行を載せる(ADR 0460 決定7)", async () => {
+    const f = await fixture();
+    await f.start(reviewTask(f.db));
+
+    const modules = join(f.workspace, "node_modules");
+    expect(readdirSync(modules)).toEqual([]);
+    const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
+    for (const row of [`${JSON.stringify(modules)}="write"`, ...overlayRows(modules)]) expect(rows).toContain(row);
+    expect(rows).toContain(`${JSON.stringify(f.workspace)}="read"`);
+    expect(f.appServer[1]!.spec.args.join("\n")).toContain(rows);
+  });
+
+  it("実体の dir の node_modules は中身ごとそのまま write を受け、中の重ねの名前のうち symlink のものだけ write を受けない(ADR 0460 決定7)", async () => {
+    const f = await fixture();
+    const modules = join(f.workspace, "node_modules");
+    const outside = await tempDir("tidepool-codex-outside-");
+    await mkdir(join(modules, ".git"), { recursive: true });
+    await writeFile(join(modules, "kept.js"), "kept\n");
+    await symlink(outside, join(modules, ".agents"));
+    await writeFile(join(modules, ".aws"), "a file\n");
+    await f.start(reviewTask(f.db));
+
+    expect(readFileSync(join(modules, "kept.js"), "utf8")).toBe("kept\n");
+    const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
+    const [git, agents, codex, aws] = overlayRows(modules);
+    for (const row of [`${JSON.stringify(modules)}="write"`, git, codex]) expect(rows).toContain(row);
+    for (const row of [agents, aws]) expect(rows).not.toContain(row);
+  });
+
+  // PR は node_modules を symlink として commit できる。write を渡すと bind が辿って外の実体に書ける(#4310 の実測)
+  it("node_modules が checkout の外を指す symlink なら、置き換えも write もせず重ねを外す行も出さずに spawn する(ADR 0460 決定7)", async () => {
+    const f = await fixture();
+    const outside = await tempDir("tidepool-codex-outside-");
+    const modules = join(f.workspace, "node_modules");
+    await symlink(outside, modules);
+    await f.start(reviewTask(f.db));
+
+    expect(readlinkSync(modules)).toBe(outside);
+    expect(readdirSync(outside)).toEqual([]);
+    expect(f.process.calls).toHaveLength(1);
+    const rows = filesystem(f.process.calls[0]!.args, "tidepool-review");
+    expect(rows).not.toContain(JSON.stringify(modules));
+    expect(rows).not.toContain(JSON.stringify(outside));
+  });
+
+  it("work の spawn は node_modules を作らない(ADR 0460 決定7)", async () => {
+    const f = await fixture();
+    await f.start(task(f.db));
+
+    expect(f.process.calls).toHaveLength(1);
+    expect(existsSync(join(f.workspace, "node_modules"))).toBe(false);
   });
 
   it("シンボリックリンク経由で登録した workspace でも、work task の spawn は filesystem 表の workspace・.git・.git/hooks・.git/config の行と skills/list の cwds・-C・cwd を実体のパスで書く(issue #864)", async () => {
