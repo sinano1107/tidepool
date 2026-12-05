@@ -658,6 +658,6 @@ export function treeDeltaEntries(namedPlace: string, base: string, tip: string):
 }
 
 /** ADR 0362 決定2: fork 元から entry が変わった、人間しか書けない path。 */
-export function humanOnlyPathChanges(delta: TreeDeltaEntry[]): string[] {
+export function humanOnlyPathChanges(delta: readonly TreeDeltaEntry[]): string[] {
   return delta.map(({ path }) => path).filter((path) => HUMAN_ONLY_PATH.test(path.toUpperCase()));
 }

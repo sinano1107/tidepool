@@ -27,7 +27,7 @@ import {
   recordTaskCheckoutTip,
   releaseWorkspace,
   runPlaceReadPaths,
-  taskForkSource,
+  taskDiff,
   taskRunPlace,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
@@ -293,7 +293,7 @@ it("受験者の fork 元は出題の head で、pickup が受験者のタスク
 
   await pickUp(db, first, room, base);
 
-  expect(taskForkSource(db, room, first, () => NOW)).toBe(head);
+  expect(taskDiff(db, room, first, () => NOW, head).forkSource).toBe(head);
   expect(git(room.path, "rev-parse", `task/${first.id}`)).toBe(head);
   db.close();
 });
@@ -659,6 +659,9 @@ it("監査の pickup は root の面接室の出題の head だけを fetch し�
   expect(() => git(read, "cat-file", "-e", `task/${root.id}`)).toThrow();
   expect(existsSync(join(read, ".git", "objects", "info", "alternates"))).toBe(false);
   expect(runPlaceReadPaths(place)).toEqual([read]);
+  // ADR 0457 決定1: 出題の監査は差分を読む task を持たない
+  expect(git(place.path, "for-each-ref", "refs/board/")).toBe("");
+  expect(listEvents(db, audit.id).find((e) => e.payload.kind === "task_checkout_opened")!.payload).not.toHaveProperty("task_diff");
   db.close();
 });
 
@@ -1406,7 +1409,7 @@ it.each([
   const { room, task } = await picked(db);
 
   expect(git(room.path, "rev-parse", `task/${task.id}`)).not.toBe(forkedAt(db, task.id));
-  expect(taskForkSource(db, room, getTask(db, task.id)!, () => NOW)).toBe(forkedAt(db, task.id));
+  expect(taskDiff(db, room, getTask(db, task.id)!, () => NOW, git(room.path, "rev-parse", `task/${task.id}`)).forkSource).toBe(forkedAt(db, task.id));
   db.close();
 });
 

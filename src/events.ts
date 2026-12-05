@@ -876,9 +876,10 @@ export type ReadCheckout = { name: string; path: string };
 /** task の checkout が持つ差分の始点の ref(ADR 0457 決定3)—— branch の名前空間の外に置き、worker がその上に commit しない。 */
 export const TASK_DIFF_START_REF = "refs/board/diff-start";
 
-/** checkout が差分を読む task(ADR 0457 決定1〜3): `head` は checkout の HEAD、`start` は始点の commit。始点が無ければ理由 —— 読む task が
- *  ブランチを持たない(`no_branch`)か、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。 */
-export type TaskDiffRecord = { task: string; head: string; start: string } | { task: string; none: "no_branch" | "repair_not_completed" };
+/** checkout が差分を読む task(ADR 0457 決定1〜4): `start` は始点の commit。始点が無ければ理由 —— 読む task がブランチを持たない(`no_branch`)、
+ *  fork 元と履歴を共有しない(`no_shared_history`)、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。`repair_tip` は見届けの
+ *  checkout が立つ修理子の tip —— 解放はこれを `task/<review>` へ運ばない。 */
+export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
 
 export interface AuditVerdict {
   verdict: InterviewVerdict;

@@ -165,7 +165,7 @@ import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
-  auditedPosedEventId,
+  branchDependentReview,
   carriesReadOnly,
   countedAncestors,
   derivedWorkspace,
@@ -180,11 +180,9 @@ import {
   interviewRole,
   interviewRoomPath,
   interviewRootIdOf,
-  isRca,
   issueRefPlaceholder,
   keepsCheckoutAsRecord,
   landedForLineage,
-  listChildren,
   type NoReturnAncestor,
   nearestFilledAncestor,
   noReturnAncestors,
@@ -194,6 +192,7 @@ import {
   registerFailureQuestion,
   registerTask,
   releaseOwedBy,
+  repairChildren,
   retireLandingDecisions,
   sessionReadCheckouts,
   sessionRealEnvironmentCheckout,
@@ -772,8 +771,8 @@ function openTaskCheckout(
     if (fixing.checkBeforeFixing && forkSource !== undefined && "branch" in copySource && copySource.branch === protectedBranch(named)) {
       fixing.checkBeforeFixing(path);
     }
+    diff = writeTaskDiffStart(db, named, task, path, now, copySource);
     fixing.fix(forkSource);
-    diff = openedTaskDiff(db, named, task, path, now);
   } catch (err) {
     // 作りかけも番地で消す(読み専用の checkout は fetch の前に番地を作る)
     for (const copy of copies) {
@@ -797,16 +796,15 @@ function openTaskCheckout(
   });
 }
 
-/** ADR 0457 決定1: checkout が差分を読む task(`read`)。work は自分。差分を読む review(完了時レビューと人間が親を名指した review 子 ——
- *  RCA・meta-review・出題の監査・親の無い独立監査ではない)は、修理子が完了していればそれ、まだ無ければ親。修理子が完了せずに決着していれば
- *  読む task は無く、その修理子だけを返す。ほかの役は undefined。 */
+/** ADR 0457 決定1: checkout が差分を読む task(`read`)。work は自分。差分を読む review(宛先がブランチに依存する review)は、分解した修理子が
+ *  完了していればそれ、まだ無ければ親。修理子が完了せずに決着していれば読む task は無く、その修理子だけを返す。ほかの役は undefined。 */
 function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
   if (task.type === "work") return { read: task };
-  if (task.type !== "review" || task.parent_id === null || task.meta_review_subject !== null || isRca(db, task.id) || auditedPosedEventId(db, task.id) !== undefined) return undefined;
-  // shortcut: 修理子は1つ(ADR 0455 決定6)として盤面の順で最後の work を読む —— 2つ目を立てる review が出たら選び方を決める
-  const repair = listChildren(db, task.id).filter((child) => child.type === "work").at(-1);
-  if (repair?.status === "done") return { read: repair };
-  if (repair?.status === "cancelled") return { notCompleted: repair };
+  if (!branchDependentReview(db, task)) return undefined;
+  // shortcut: 修理子は1つ(ADR 0455 決定5)として盤面の順で最後の修理子を読む —— 2つ目を立てる review が出たら選び方を決める
+  const repair = repairChildren(db, task.id).at(-1);
+  if (repair?.status === "done") return { read: getTask(db, repair.id)! };
+  if (repair?.status === "cancelled") return { notCompleted: getTask(db, repair.id)! };
   return { read: getTask(db, task.parent_id)! };
 }
 
@@ -817,36 +815,34 @@ function inspectedRepair(db: Db, named: WorkspaceConfig, task: Task): Task | und
   return reading && "read" in reading && reading.read.parent_id === task.id && taskBranchExists(named, reading.read.id) ? reading.read : undefined;
 }
 
-/** ADR 0457 決定3: 読む task を持つ checkout に、HEAD に対して取った差分の始点を ref で置き、開いた event の記録を返す。checkout は今作った
- *  盤面の複製で、始点は HEAD の祖先なので fetch は要らない(ADR 0411)。 */
-function openedTaskDiff(db: Db, named: WorkspaceConfig, task: Task, checkout: string, now: Date): TaskDiffRecord | undefined {
+/** ADR 0457 決定3: 読む task を持つ checkout に、HEAD に対して取った差分の始点を ref で書き、開いた event の記録を返す。checkout は今作った
+ *  盤面の複製で、始点は HEAD の祖先なので fetch は要らない(ADR 0411)。`copy` は checkout を作った元 —— 固定が切る fork 元(`forkSource`)と、
+ *  見届けで立った修理子(`inspects`)。 */
+function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout: string, now: Date, copy: Pick<CopySource, "forkSource" | "inspects">): TaskDiffRecord | undefined {
   const reading = taskReadForDiff(db, task);
   if (!reading) return undefined;
   if ("notCompleted" in reading) return { task: reading.notCompleted.id, none: "repair_not_completed" };
   const { read } = reading;
-  if (!taskBranchExists(named, read.id)) return { task: read.id, none: "no_branch" };
   const head = git(checkout, "rev-parse", "--verify", "HEAD");
-  const { start } = taskDiff(db, named, read, () => now, head);
-  // shortcut: fork 元と履歴を共有しない tip(完了の門は積み直せと拒む)には始点も文も置かない —— worker が当て推量に困る例が出たら理由を足す
-  if (start === undefined) return undefined;
+  const repairTip = copy.inspects && { repair_tip: head };
+  let start: string | undefined;
+  // ADR 0414 決定1: 固定より前に書く —— 初回の pickup の checkout は固定が切る fork 元そのものに立つので、始点は HEAD
+  if (read.id === task.id && copy.forkSource !== undefined) start = copy.forkSource;
+  else if (!taskBranchExists(named, read.id)) return { task: read.id, none: "no_branch" };
+  else start = taskDiff(db, named, read, () => now, head).start;
+  if (start === undefined) return { task: read.id, ...repairTip, none: "no_shared_history" };
   git(checkout, "update-ref", TASK_DIFF_START_REF, start);
-  return { task: read.id, head, start };
+  return { task: read.id, ...repairTip, start };
 }
 
-/** ADR 0457 決定2: task の差分 —— 始点は fork 元と `head`(既定はその task のブランチの tip)の merge-base で、履歴を共有しなければ undefined。
- *  fork 元は完了していなければその場で解き、完了していれば完了の記録の凍った値。完了の門と checkout が同じこれを読む。 */
-export function taskDiff(
-  db: Db,
-  named: WorkspaceConfig,
-  task: Task,
-  now: () => Date,
-  head = git(named.path, "rev-parse", "--verify", `refs/heads/${taskBranch(task.id)}`),
-): { head: string; forkSource: string; start: string | undefined } {
+/** ADR 0457 決定2: task の差分 —— 始点は fork 元と `head` の merge-base で、履歴を共有しなければ undefined。fork 元は完了していなければ
+ *  その場で解き、完了していれば完了の記録の凍った値。完了の門・指示の file の判じ直し・checkout が同じこれを読む。 */
+export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
   const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
   const forkSource = frozen ?? taskForkSource(db, named, task, now);
   let start: string | undefined;
   gitAnswers(() => (start = git(named.path, "--no-replace-objects", "merge-base", forkSource, head)));
-  return { head, forkSource, start };
+  return { forkSource, start };
 }
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
@@ -3311,7 +3307,7 @@ export class NoReturnLineageError extends Error {
 
 /** タスクブランチを切る sha(ADR 0053)。面接室で走る受験者と root は、面接室が提供する切る元から切る(ADR 0386 決定1 / ADR 0276 決定1)。
  *  ADR 0362 決定2: 作成と完了の門が同じ出所を読む。 */
-export function taskForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date): string {
+function taskForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: () => Date): string {
   if (interviewRole(db, task) !== undefined) return roomForkSource(db, workspace, task);
   return lineageForkSource(db, workspace, task, now).sha;
 }
@@ -3333,7 +3329,7 @@ function lineageForkSource(db: Db, workspace: WorkspaceConfig, task: Task, now: 
 /** ADR 0414 決定2: 固定より前に作る複製(作業台・task の checkout)の元 `source` —— タスクブランチを持つ task はそのブランチ、無ければ固定より
  *  前に読む fork 元の commit。`branch` は元を読んだ branch(閉包を受け取れない拒否が名指す)。`forkSource` は固定が `task/<id>` に書く commit
  *  (複製が受け取った値)で、タスクブランチを持つ task には無い。 */
-type CopySource = { source: string; branch: string; forkSource?: string };
+type CopySource = { source: string; branch: string; forkSource?: string; inspects?: Task };
 
 /** ADR 0414 決定7: 面接室で走る task(受験者・root)の複製の元は面接室が提供するもの(ADR 0386 決定1)—— タスクブランチがあればそれ、
  *  無ければ切る元を面接室で解いた commit で、固定はそれを `task/<id>` に書く。解けなければ `roomForkSource` の文で投げる。 */
@@ -3349,7 +3345,7 @@ function copySourceBeforeFixing(db: Db, named: WorkspaceConfig, task: Task, now:
     // ADR 0457 決定3: 見届けの HEAD は修理子の tip —— checkout の `task/<review>` に引くが、解放は名前の場所の `task/<review>` を動かさない
     const repair = inspectedRepair(db, named, task);
     const branch = repair ? taskBranch(repair.id) : own;
-    return { source: `refs/heads/${branch}`, branch };
+    return { source: `refs/heads/${branch}`, branch, ...(repair && { inspects: repair }) };
   }
   const { branch, sha } = lineageForkSource(db, named, task, now, { defaultWorkspaceName });
   return { source: sha, branch, forkSource: sha };
@@ -5013,9 +5009,8 @@ function bringTaskCheckout(
       };
       // ADR 0457 決定3: 見届けの checkout は修理子の tip に立つ —— その tip を `task/<review>` へ運ばない(ADR 0053: review は独自の commit を持たない)
       const opened = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload;
-      const diff = opened?.path === checkout ? opened.task_diff : undefined;
-      const inspected = diff && "head" in diff && diff.task !== task.id && diff.task !== task.parent_id ? diff.head : undefined;
-      wipTip = receiveWorkerTip(db, place, task, inspected ?? evacuationBaseRef, { range: "every task", refuse }, ({ tip, verified }) => {
+      const repairTip = opened?.path === checkout ? opened.task_diff?.repair_tip : undefined;
+      wipTip = receiveWorkerTip(db, place, task, repairTip ?? evacuationBaseRef, { range: "every task", refuse }, ({ tip, verified }) => {
         // ADR 0448 決定5: 盤面の置き換えを、失敗・再起動の解放でも WIP として運ばない。
         if (task.type === "review") {
           const replacement = latestEventOfTask(db, task.id, "review_instruction_replacement")?.payload;
@@ -5042,9 +5037,9 @@ function bringTaskCheckout(
           return head;
         }, exclude, ahead ? { ref: base, at: namedPlace.path } : undefined);
       });
-      if (inspected !== undefined) {
-        if (wipTip !== inspected) {
-          throw new ReviewWorktreeConflictError(`the board kept the review checkout at ${checkout} because it holds changes over the repair's tip ${inspected}, and a review has no commits of its own`);
+      if (repairTip !== undefined) {
+        if (wipTip !== repairTip) {
+          throw new ReviewWorktreeConflictError(`the board kept the review checkout at ${checkout} because it holds changes over the repair's tip ${repairTip}, and a review has no commits of its own`);
         }
         wipTip = undefined;
       }

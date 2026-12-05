@@ -469,11 +469,15 @@ function taskDiffSection(db: Db, taskId: string, spawnedEventId: number): string
 }
 
 /** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */
-export function taskDiffSentence(diff: TaskDiffRecord): string {
+function taskDiffSentence(diff: TaskDiffRecord): string {
   if ("start" in diff) {
     return `In your checkout, the changes of task ${diff.task} run from the ref ${TASK_DIFF_START_REF} to HEAD: \`git diff ${TASK_DIFF_START_REF}...HEAD\` shows them.`;
   }
-  const why = diff.none === "no_branch" ? `task ${diff.task}, whose changes it reads, has no branch` : `repair task ${diff.task} settled without completing`;
+  const why = {
+    no_branch: `task ${diff.task}, whose changes it reads, has no branch`,
+    no_shared_history: `the branch of task ${diff.task} shares no history with its fork source`,
+    repair_not_completed: `repair task ${diff.task} settled without completing`,
+  }[diff.none];
   return `Your checkout has no ref where the changes start: ${why}.`;
 }
 

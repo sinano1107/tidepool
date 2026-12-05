@@ -339,9 +339,9 @@ export interface JudgedTip {
   delta: readonly TreeDeltaEntry[];
 }
 
-/** fork 元から `tip` までの差分を名前の場所の記録で読む(門は記録した tip の検査が読んだものを渡す)。 */
-export function judgedTip(place: Place, forkSource: string, tip: string): JudgedTip {
-  return { base: boardGit(place.path, "merge-base", forkSource, tip), tip, delta: treeDeltaEntries(place.path, forkSource, tip) };
+/** fork 元から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点を `base` に渡す(ADR 0457 決定2)。 */
+export function judgedTip(place: Place, forkSource: string, tip: string, base = boardGit(place.path, "merge-base", forkSource, tip)): JudgedTip {
+  return { base, tip, delta: treeDeltaEntries(place.path, forkSource, tip) };
 }
 
 /** ①と spawn の線の判定(ADR 0448 決定1・4): `base` から `tip` までの差分の指示の file の entry と、そのうち信頼できないもの。当たりが無ければ

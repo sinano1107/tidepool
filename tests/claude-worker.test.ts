@@ -8,7 +8,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { agentNeedsHuman } from "../src/agent.js";
 import type { BoardCall, BoardCallSpec } from "../src/board-call.js";
 import { boardHalts } from "../src/board-halt.js";
-import { boardDoctrine, fenced, type PromptPart, taskDiffSentence } from "../src/board-prose.js";
+import { boardDoctrine, fenced, type PromptPart } from "../src/board-prose.js";
 import { POSTURE_FLAGS } from "../src/claude-board-call-spec.js";
 import {
   agentGitIdentityEnv,
@@ -2221,9 +2221,8 @@ describe("ClaudeCodeWorker", () => {
     const { task } = await startInCheckout("task-diff-sentence", ws.path);
 
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const diff = latestEventOfTask(db, task.id, "task_checkout_opened")!.payload.task_diff!;
-    expect(diff).toMatchObject({ task: task.id });
-    expect(systemText(calls[0]!.args)).toContain(`\n\n${taskDiffSentence(diff)}`);
+    expect(latestEventOfTask(db, task.id, "task_checkout_opened")!.payload.task_diff).toMatchObject({ task: task.id });
+    expect(systemText(calls[0]!.args)).toContain(`\n\nIn your checkout, the changes of task ${task.id} run from the ref refs/board/diff-start to HEAD: \`git diff refs/board/diff-start...HEAD\` shows them.`);
   });
 
   it("保護ブランチの .claude が隠せない形なら、起動の経路で組を止めて作業台を開き、理由は text B8 でその在り処を言う(ADR 0373 決定9)", async () => {

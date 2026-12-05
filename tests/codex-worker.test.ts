@@ -6,7 +6,7 @@ import { delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AgentView } from "../src/agent-create.js";
-import { boardDoctrine, fenced, taskDiffSentence } from "../src/board-prose.js";
+import { boardDoctrine, fenced } from "../src/board-prose.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
 import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, createCodexWorkspaceCheck, listedSkillPaths, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
@@ -626,12 +626,12 @@ You are the Codex worker.`,
 
 describe("CodexWorker (ADR 0098)", () => {
   it("task の checkout が差分を読む task を持てば、Codex の spawn の文面に差分の始点の1文が載る(ADR 0457 決定4)", async () => {
-    const taskDiff = { task: "t-read", head: "h", start: "s" };
+    const taskDiff = { task: "t-read", start: "s" };
     const f = await fixture(undefined, undefined, undefined, undefined, { taskCheckout: await taskCheckoutWithSkill(), taskDiff });
 
     await f.start(task(f.db));
 
-    expect(boardText(f.process.calls[0]!.args)).toContain(`\n\n${taskDiffSentence(taskDiff)}`);
+    expect(boardText(f.process.calls[0]!.args)).toContain("\n\nIn your checkout, the changes of task t-read run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them.");
   });
 
   it("Codex は root の AGENTS.override.md があれば AGENTS.md に優先する(#4058)", async () => {

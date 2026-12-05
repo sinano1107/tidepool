@@ -19,7 +19,7 @@ import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, runGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { type JudgedTip, judgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -71,7 +71,7 @@ import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
-import { humanOnlyPathChanges, recordedSettingsDisposition, treeDeltaEntries } from "./sandbox.js";
+import { humanOnlyPathChanges, recordedSettingsDisposition } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
@@ -397,7 +397,7 @@ export async function runVerb<R>(
   }
 }
 
-/** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは `completeTask` を人間経路
+/** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
  *  —— 拒否ではセッション・slot・ツリーのどれも動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
@@ -463,14 +463,15 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   // 盤面の git で記録だけを読む(ADR 0357 決定1 / ADR 0360 決定1)
   // ADR 0457 決定2: worker が読む task の差分と同じ定義(checkout の中の始点の ref は読まない)
   const { namedPlace } = workspace;
-  const { forkSource, start: base } = taskDiff(deps.db, namedPlace, task, () => deps.clock.now(), tip);
+  const { forkSource, start } = taskDiff(deps.db, namedPlace, task, () => deps.clock.now(), tip);
   // ADR 0424 決定1: fork 元と履歴を共有しない tip は worker が積み直せる —— delta の merge-base が取れずに回収へ落ちる前に、直し方を言って拒む
-  if (base === undefined) {
+  if (start === undefined) {
     throw new DomainError(
       `the task branch tip shares no history with its fork source ${forkSource} — rebase your commits onto it and commit, then call complete_task again`,
     );
   }
-  const delta = treeDeltaEntries(namedPlace.path, forkSource, tip);
+  const judged = judgedTip(namedPlace, forkSource, tip, start);
+  const { delta } = judged;
   const humanOnly = humanOnlyPathChanges(delta);
   if (humanOnly.length > 0) {
     // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない —— worker の出口は今の文のまま
@@ -490,7 +491,7 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
       gitlinks,
     );
   }
-  return { changed: changedPaths(), judged: { base, tip, delta }, forkSource };
+  return { changed: changedPaths(), judged, forkSource };
 };
 
 /** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。`after` は呼び直しの文の後に足す文。 */
