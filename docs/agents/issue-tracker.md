@@ -18,6 +18,8 @@ Infer the repo from `git remote -v`; `gh` does this automatically when run insid
 
 File issues only into the user's own repo. Never file into `mattpocock/skills` (the repo these skills come from) unless the user owns it. In a fork, `gh` can default to the upstream parent, so before the first `gh issue create` of a session, check the target with `gh repo view --json nameWithOwner` and confirm it with the user if it is not their repo.
 
+Before filing, search existing issues, closed ones included (`gh issue list --state all --search "<words>"`). An open match gets a comment instead of a new issue. A match closed as a duplicate points at the issue that holds it: apply these rules to that one. A match closed as not planned means the finding was judged not worth an issue: do not file it again without a new reason, and cite it where you record that. A match closed as completed means the fix missed this case: file a new issue that cites it. Otherwise, file a new one, labelled as `triage-labels.md` says.
+
 ## Pull requests as a triage surface
 
 **PRs as a request surface: no.** _(Set to `yes` if this repo treats external PRs as feature requests; `/triage` reads this flag.)_

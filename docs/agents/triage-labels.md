@@ -14,6 +14,8 @@ When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the 
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
 
+An issue filed for something found along the way (during an implementation, a review, a triage) takes its state from what backs it, and a priority label as below: `needs-triage` when it was observed (cite where — file, test, commit), `needs-info` when it is only suspected (say what observation would settle it; an issue is not an observation, ADR 0102). A confirmation that a symptom observed in the real environment is gone is a `needs-info` issue naming its venue, with `verify:production` when only a running board can show it (ADR 0126).
+
 A `needs-info` issue waits on an observation, so where it goes when the observation lands depends on
 what the observation showed: it **closes** when the observation is the answer, and takes
 `needs-triage` only when the observation leaves something to decide. This is the general rule, not a

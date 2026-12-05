@@ -28,7 +28,7 @@ Stay in this thread for all three:
 
 1. Read the issue, its resolving comments, and every ADR it references. `GLOSSARY.md` supplies the vocabulary for test names and interfaces.
 2. Create the branch: `issue-<n>-<slug>` — never commit wherever `HEAD` happens to be.
-3. Decide the seams the work will be tested at. Pick from the three seams ADR 0107 names, and state each behaviour at the lowest seam it shows at. The choice is yours: do not ask the user to confirm it. The seams travel in the dispatch prompt — `/tdd` writes tests only at the seams it is handed — and go in the pull request. Handing a criterion to an existing test instead is a claim, and ADR 0107 決定3 makes it the attractive one — break the implementation and watch the test you named go red before you name it. One that stays green was never the evidence.
+3. Decide the seams the work will be tested at. Pick from the three seams ADR 0107 names, and state each behaviour at the lowest seam it shows at. The choice is yours: do not ask the user to confirm it. The seams travel in the dispatch prompt — `/tdd` writes tests only at the seams it is handed — and go in the pull request.
 
 ## The implementation sub-agent
 
@@ -55,15 +55,12 @@ Send the findings you decided to apply to the same implementation agent, continu
 
 ## Filing what the run found
 
-Before opening the PR, gather everything the run surfaced, wherever it came from: the implementation agent's report (what it skipped or did not check included — check it yourself or file it as suspected), the review sub-agents' notes on what the diff did not cause, every review finding you left unapplied because it lies outside the issue, and what you noticed yourself — reading the issue and ADRs, deciding the seams, applying findings. Search the tracker for each, closed issues included (`gh issue list --state all --search "<words>"`), then settle it:
+Before opening the PR, gather everything the run surfaced, wherever it came from: the implementation agent's report (what it skipped or did not check included — check it yourself or file it as suspected), the review sub-agents' notes on what the diff did not cause, every review finding you left unapplied because it lies outside the issue, and what you noticed yourself — reading the issue and ADRs, deciding the seams, applying findings. Search the tracker for each and settle matches as `docs/agents/issue-tracker.md` says. Settle what is new:
 
-- **Belongs to an existing open issue** — comment there.
-- **Hits a closed issue** — closed as not planned means "not worth an issue", and the reason cites it. Closed as completed: what you found is a leftover or regression of it, so treat it as new, citing the closed issue.
-- **New, and observed** — `gh issue create --label needs-triage`, the body citing the originating issue and where the observation is (file, test, commit on this branch). It enters `/triage` like any other filed issue.
-- **New, but only suspected** — file it `needs-info`, saying what observation would settle it. An issue is not an observation (ADR 0102).
+- **New** — file it with the state label `docs/agents/triage-labels.md` gives (observed or only suspected), the body citing the originating issue.
 - **Not worth an issue** — say so in the PR, with a reason held to the same bar as a review finding.
 
-One more, and it comes from the originating issue rather than from the run: **its subject is a symptom observed in the real environment** ("the Codex route's worker cannot start", not "add a preflight row"). The change removes a suspected cause and merging will close the issue (ADR 0126), so file a confirmation issue, `needs-info`, naming the venue and the observation that would settle it. Merging is not that observation, and neither is a green suite — the symptom was observed outside both. When the run already filed an issue that blocks the venue check, say there that it carries the confirmation too, rather than opening a second row.
+One more, and it comes from the originating issue rather than from the run: **its subject is a symptom observed in the real environment** ("the Codex route's worker cannot start", not "add a preflight row"). The change removes a suspected cause and merging will close the issue (ADR 0126), so file a confirmation issue labelled as `docs/agents/triage-labels.md` says, naming the venue and the observation that would settle it. Merging is not that observation, and neither is a green suite — the symptom was observed outside both. When the run already filed an issue that blocks the venue check, say there that it carries the confirmation too, rather than opening a second row.
 
 ## The pull request
 
