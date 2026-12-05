@@ -126,6 +126,14 @@ ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecom
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
+// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
+// read-only を運ぶ型では review_allowed_commands 次第(決定7)
+const TOOLCHAIN_RULE =
+  "The toolchain (language runtimes and package managers) is fixed by the host. " +
+  "Do not try to install language runtimes, version managers, or system packages. " +
+  "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+  "If a tool or version you need is missing, stop and report it instead of working around it.";
+
 function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap, githubVerbs: readonly GitHubVerb[]): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
@@ -138,7 +146,7 @@ function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs:
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
   // ADR 0455 決定7。worker に gh の資格情報を渡す案は ADR 0450 で却下 —— 事実を言い、面に出ない tool は指さない
   const gh = `The \`gh\` CLI has no GitHub authentication in this environment.${githubVerbs.length > 0 ? " Reach GitHub through the `gh_*` tools." : ""}`;
-  return `${protocol}\n\n${network}\n\n${gh}`;
+  return `${protocol}\n\n${network}\n\n${TOOLCHAIN_RULE}\n\n${gh}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",

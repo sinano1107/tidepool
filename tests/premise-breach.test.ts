@@ -43,7 +43,7 @@ function agentDecompose(db: Db, parent: Task, ...titles: string[]): Task[] {
 
 /** 分解の author(worker)が撮り直す。authority も保護 workspace も無い。 */
 function redecomposeViaWorker(db: Db, parent: Task, input: Parameters<typeof redecompose>[2], actorId: string, now: Date): Task[] {
-  return redecompose(db, parent, input, actorId, now, undefined, undefined, "worker");
+  return redecompose(db, parent, input, actorId, now, undefined, undefined, "worker", {});
 }
 
 /** 同じ親に乗る別の分解判断の子(人間 decompose が blocked な親に足す形)。 */

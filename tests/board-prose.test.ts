@@ -804,6 +804,26 @@ it("組み込みの agent の定義の部分は builtin 旗を持ち、記憶の
   expect(parts[2]!.text).toMatch(/^\n\n## Interview discipline\n/);
 });
 
+// ADR 0460 決定4: 道具立ての規則は網の段落と同じく型を問わず protocol に載る。依存を入れられるとは断言しない —— 許されたコマンド
+// 次第である(Claude の read-only を運ぶ型では review_allowed_commands が決める、決定7)
+it("protocol の文は work でも review でも道具立ての規則を伝え、依存を入れることは許されたコマンド次第と言う(ADR 0460 決定4)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const dirs = await boardDirs();
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+  const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
+
+  for (const task of [work, review]) {
+    const protocol = boardProse(reviewInput(db, dirs, task, spawn(db, task, at))).find((part) => part.part === "protocol")!.text;
+    expect(protocol).toContain(
+      "The toolchain (language runtimes and package managers) is fixed by the host. " +
+        "Do not try to install language runtimes, version managers, or system packages. " +
+        "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+        "If a tool or version you need is missing, stop and report it instead of working around it.",
+    );
+  }
+});
+
 it("self RCA の当時版は historical_definition の部分 —— protocol の後に置く(ADR 0313 決定2)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
