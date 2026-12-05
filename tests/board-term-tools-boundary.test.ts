@@ -37,7 +37,7 @@ function registeredNames(file: string): string[] {
   return names;
 }
 
-const { variants, add } = variantSet();
+const { variants, rendered, add } = variantSet();
 /** worker の tool ごとの説明の最大の長さ(欄の説明を除く) —— Claude CLI が説明を切る上限と比べる。 */
 const descriptionLengths = new Map<string, number>();
 const worker = new Set<string>();
@@ -73,7 +73,32 @@ const renderAll = once(async () => {
   current = { ...local, repo: "https://github.com/acme/widget.git" };
   for (const [name, task] of [["github", github] as const, ...boardReaders(t.db, t.clock.now())]) await render(worker, name, await mcpClient(t.mcpBaseUrl, task.id));
   await render(management, "management", await managementMcpClient(t.baseUrl));
+  await renderVerbResponses(github.id);
 });
+
+/** 定数から組む verb の応答と拒否の文(#3977 の spec)を、それを返す verb を呼んで描く。最後に呼ぶ —— 拾った task の session を解放する。 */
+async function renderVerbResponses(slotTaskId: string) {
+  const text = (result: any) => (result.content[0]?.text as string | undefined) ?? "";
+  // 容器が空になるまで後始末は終わらない —— 解放の後も session は枠を握り、次の呼び出しは「session は終わった」で拒まれる
+  t.containers.hold(slotTaskId);
+  const worker = await mcpClient(t.mcpBaseUrl, slotTaskId);
+  try {
+    const escalated: any = await worker.callTool({ name: "escalate", arguments: { context: "c", questions: [{ title: "which way?", options: ["a", "b"], recommendation: "a" }] } });
+    const notice = JSON.parse(text(escalated)).session_over;
+    if (typeof notice === "string") add("verb response: session over notice", "escalate: session_over", notice);
+    const refused: any = await worker.callTool({ name: "log_decision", arguments: { line: "one more thought" } });
+    if (refused.isError) add("verb response: session over refusal", "log_decision after the session is over", text(refused));
+  } finally {
+    await worker.close();
+  }
+  const management = await managementMcpClient(t.baseUrl);
+  try {
+    const malformed: any = await management.callTool({ name: "list_board", arguments: { next: "not a next" } });
+    if (malformed.isError) add("verb response: malformed next", "list_board with a malformed next", text(malformed));
+  } finally {
+    await management.close();
+  }
+}
 
 afterAll(() => t?.stop());
 
@@ -81,6 +106,11 @@ it("テスト3: 描画した tool の和は、worker MCP と management MCP に�
   await renderAll();
   expect(registeredNames("mcp.ts").filter((name) => !worker.has(name))).toEqual([]);
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
+});
+
+it("テスト3: 定数から組む verb の応答と拒否の文は、それを返す verb を呼んで1回以上描く", async () => {
+  await renderAll();
+  expect(["verb response: session over notice", "verb response: session over refusal", "verb response: malformed next"].filter((part) => !rendered.has(part))).toEqual([]);
 });
 
 it("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶか例外の一覧に載る", async () => {

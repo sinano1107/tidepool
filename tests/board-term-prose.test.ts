@@ -11,10 +11,8 @@ import { appendEvent } from "../src/events.js";
 import type { InstructionStop } from "../src/instruction-files.js";
 import { instructionReassignText, instructionReworkText } from "../src/instruction-stop.js";
 import { MANAGEMENT_MCP_INSTRUCTIONS } from "../src/management-mcp.js";
-import { SESSION_OVER_NOTICE, SESSION_OVER_TOOL_ERROR, UNRUNNABLE_TARGET_REMEDY } from "../src/mcp.js";
 import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
-import { MALFORMED_NEXT } from "../src/response-budget.js";
 import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
 import { CHILD_TAKES_NO_WORKSPACE, HUMAN_ROSTER_AGENT, logDecision, pickupTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { NO_WORKBENCH } from "../src/workspace.js";
@@ -68,9 +66,10 @@ const PARTS = [
   ...Object.keys(verbResponses()).map((name) => `verb response: ${name}`),
 ];
 
-/** 定数から組む verb の応答と拒否の文(#3977 の spec)。 */
+/** 定数から組む verb の応答と拒否の文のうち、export された定数(#3977 の spec)。module の中の定数は、それを返す verb を
+ *  tests/board-term-tools-boundary.test.ts が呼んで描く —— テストのためだけには export しない(ADR 0107 決定5)。 */
 function verbResponses(): Record<string, string> {
-  return { SESSION_OVER_NOTICE, SESSION_OVER_TOOL_ERROR, UNRUNNABLE_TARGET_REMEDY, MALFORMED_NEXT, CHILD_TAKES_NO_WORKSPACE, NO_WORKBENCH };
+  return { CHILD_TAKES_NO_WORKSPACE, NO_WORKBENCH };
 }
 
 const { variants, rendered, add } = variantSet();

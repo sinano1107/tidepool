@@ -165,14 +165,14 @@ export const MEMORY_BRANCHES_DESCRIPTION =
  *  —— 不変条件は attribution の門・完了経路の検査・強制回収が持ち、この一文が守るのは
  *  トークンだけである(締めのターンだけは機械で殺せないことが実測で確定している)。
  *  3経路で1つの定数を共有する。 */
-export const SESSION_OVER_NOTICE =
+const SESSION_OVER_NOTICE =
   "Session over. End your turn now: no further tool calls, no file edits, no closing " +
   "summary. Nothing reads anything you produce after this point, and the board is " +
   "waiting for this session's processes to exit before it releases the workspace.";
 
 /** 後始末に入った session からの以降の呼び出しに返すもの(ADR 0109 決定6)。失敗として
  *  読ませると別の手を試されるので、上の一文と同じことを言わせる。 */
-export const SESSION_OVER_TOOL_ERROR =
+const SESSION_OVER_TOOL_ERROR =
   "this session is over; stop and end your turn — no further tool calls, no file edits, " +
   "no closing summary. Nothing reads anything you produce after this point.";
 
@@ -805,7 +805,7 @@ function auditedProbeEnvelope(deps: McpDeps, task: Task) {
 }
 
 /** 走れない対象の pose_probe の failure question に載せる直し方(人間の扉の retry の文と同じ形、tasks.ts の broken_probe)。 */
-export const UNRUNNABLE_TARGET_REMEDY = ' — fix the default agent\'s entry and answer "retry", or answer "abandon"';
+const UNRUNNABLE_TARGET_REMEDY = ' — fix the default agent\'s entry and answer "retry", or answer "abandon"';
 
 /** 応答予算で読む読み口の続き(ADR 0195)。 */
 const next = z.string().optional().describe("The next string from a previous response of this verb; pass it alone.");
