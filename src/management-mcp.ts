@@ -116,6 +116,7 @@ import {
   InvalidSkillAllowlistError,
   InvalidWorkspaceNameError,
   isBuiltInAgentName,
+  type RegistryCandidates,
   UnknownAgentError,
   UnknownAuthorityProfileError,
 } from "./registry.js";
@@ -181,6 +182,8 @@ export interface ManagementMcpDeps {
   interviewerName?: string;
   agentRegistered?: (name: string) => boolean;
   resolvesToBuiltIn?: (name: string) => boolean;
+  /** 宛先の question の候補(ADR 0459 決定5)—— 宛先の question を読むときだけ registry から。Absent → registry の無い盤面。 */
+  registryCandidates?: () => RegistryCandidates | undefined;
   /** ADR 0099 決定3: 受理された Containment quarantine の確認回答が slot を解放する門。
    *  受理された Harness Containment の確認回答は、再起動を越えた後始末(`resumeTeardown`)だけを走らせる。
    *  `pendingReclaim` は `list_queue` の欄も読む(ADR 0347 決定3)。 */
@@ -327,7 +330,8 @@ WebUI themselves. This implies:
   appear the next time they skim the log in the WebUI.`;
 
 const QUESTION_ANNOTATIONS_DESCRIPTION =
-  "A question also carries `landing` (null for a general question; for a landing question, `blocked_by` says why a `merge` answer would be rejected right now — `attached_children` or `objections` — or null when it would be accepted), `approval` (for a child-approval question, whether approving raises the parent's risk; otherwise null), `blocking` (the id of the parent task it holds up, or null), `moved` (for a memory proposal, one element per pinned entry moved since the proposal was shown: `id` is the entry as pinned, `tail_id` is where it lives now with its current `path` / `scope`, and an answer applies to `tail_id`), `needs_comment` (the answers that `answer_question` refuses without a non-blank comment; empty when every answer takes an optional one), `free_text` (false when an answer must match one of the item's options verbatim; true when free text is accepted), `discards` (for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty), `only_this_target` (true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false), and `cancel_may_end_interview` (true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false). A non-question task carries none of these; it carries `discards` instead: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded.";
+  "A question also carries `landing` (null for a general question; for a landing question, `blocked_by` says why a `merge` answer would be rejected right now — `attached_children` or `objections` — or null when it would be accepted), `approval` (for a child-approval question, whether approving raises the parent's risk; otherwise null), `blocking` (the id of the parent task it holds up, or null), `moved` (for a memory proposal, one element per pinned entry moved since the proposal was shown: `id` is the entry as pinned, `tail_id` is where it lives now with its current `path` / `scope`, and an answer applies to `tail_id`), `needs_comment` (the answers that `answer_question` refuses without a non-blank comment; empty when every answer takes an optional one), `free_text` (false when an answer must match one of the item's options verbatim, or for a recipient question one of `recipient.candidates`; true when free text is accepted), `option_descriptions` (option → one line saying what that answer does and who acts next; empty when the question carries none), `recipient` (for a recipient question: `candidates`, the assignees that can take it now with the default agent first as the initial choice, and `description`, what answering with one of them does; answer_question takes one of `candidates` or the item's option, and refuses any other name; otherwise null), `discards` (for a failure or premise-breach question, the done work that holds an artifact on its task branch, as `id` and `title`, which its cancel option discards; otherwise empty), `only_this_target` (true when the question's parent is an Interview examinee: the answer and comment reach only this target of the Interview — tell the human so; otherwise false), and `cancel_may_end_interview` (true when, in addition, the question has a cancel option: if no other target of this Interview is done or still unsettled, the Interview ends too — tell the human so; otherwise false). A non-question task carries none of these; it carries `discards` instead: the done work holding an artifact on its task branch that a direct cancel_task of it would discard, empty when it cannot be directly cancelled or nothing would be discarded. " +
+  definitionsOf("recipientQuestion");
 
 const ORIGINAL_LANGUAGES = SUPPORTED_DISPLAY_LANGUAGES.join(", ");
 
@@ -395,7 +399,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
           read,
           "tasks",
           listBoard(deps.db, deps.defaultAgentName, deps.auditorName, deps.interviewerName).map((task) =>
-            task.type === "question" ? { ...task, ...questionAnnotations(deps.db, task) } : { ...task, discards: discardsOf(task.id) },
+            task.type === "question" ? { ...task, ...questionAnnotations(deps.db, task, deps) } : { ...task, discards: discardsOf(task.id) },
           ),
         ),
       ),
@@ -471,7 +475,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
         const presented = presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName);
         const envelope = {
           ...presented,
-          ...(task.type === "question" ? questionAnnotations(deps.db, task) : { discards: discardsOf(task.id) }),
+          ...(task.type === "question" ? questionAnnotations(deps.db, task, deps) : { discards: discardsOf(task.id) }),
           // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処とコマンド —— HTTP の task の読みと同じ
           ...(presented.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(deps.workspacesDir), task)),
         };

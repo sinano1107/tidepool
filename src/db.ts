@@ -235,6 +235,9 @@ function initializeDb(db: Db): void {
       -- Approval payload (issue #11, ADR 0384 決定2・3): the work or issue reference
       -- materialized when the human answers "approve". The domain sets this field.
       question_pending_child  TEXT,
+      -- Recipient question (ADR 0459 決定5): why the pending child's assignee could not be used — the name (copied from the
+      -- lineage, or at approval time an explicitly named one, #4300) and the gate's message, or that the lineage ancestor has not run. JSON.
+      question_recipient_reason TEXT,
       -- system-internal only (issue #11): the PR number a merge-decision
       -- question stands in for. Only the board sets this via registerMergeQuestion.
       question_pending_merge_pr INTEGER,

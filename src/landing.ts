@@ -606,6 +606,7 @@ export function landingAnnotation(
     case "premise_breach":
     case "broken_probe":
     case "approval":
+    case "recipient":
     case "pr_promotion_retry":
     case "proposal":
     case "quarantine":

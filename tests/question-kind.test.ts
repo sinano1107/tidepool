@@ -16,6 +16,10 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
   premise_breach: [{ kind: "premise_breach", cancel_option: "abandon", breached_decision: 7 }],
   broken_probe: [{ kind: "broken_probe", reason: "the probe leaks the expected output" }],
   approval: [{ kind: "approval", pending_child: { title: "B", purpose: "p", completion_criteria: "c", risk_flag: true } }],
+  recipient: [
+    { kind: "recipient", pending_child: { title: "B", purpose: "p", completion_criteria: "c" }, reason: { name: "kani", message: "unknown agent: kani", from_lineage: true } },
+    { kind: "recipient", pending_child: { title: "B", purpose: "p", completion_criteria: "c" }, reason: { not_executed: true } },
+  ],
   pr_merge: [{ kind: "pr_merge", task_id: "t-0", pr: 12, tip: null, outside: null, missingBranches: null, reason: "pr_opened" }],
   local_merge: [{ kind: "local_merge", task_id: "t-1", tip: null }],
   pr_promotion_retry: [
