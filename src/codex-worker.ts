@@ -1862,6 +1862,7 @@ export class CodexWorker implements WorkerAdapter {
         profile: agent.profile,
         doctrine: codexDoctrine(verbs),
         verbs,
+        githubVerbs: github.verbs,
         allowedDomains: workspace.allowed_domains,
         memory,
         material,

@@ -1721,6 +1721,15 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(spawned.payload).toMatchObject({ github_verbs_hidden: { verbs: GITHUB_VERBS, reason } });
     expect(enabledTools(f.process.calls[0]!.args).filter((verb) => verb.startsWith("gh_"))).toEqual([]);
     expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_issue");
+    // ADR 0455 決定7: 規則の節は gh の認証の無さだけを言い、無い tool を指さない(issue #4255)
+    expect(boardText(f.process.calls[0]!.args)).toContain("The `gh` CLI has no GitHub authentication in this environment.");
+    expect(boardText(f.process.calls[0]!.args)).not.toContain("gh_*");
+  });
+
+  it("GitHub の verb が面に出る agent の盤面の文は、gh CLI に認証が無いことと gh_* を名指す(ADR 0455 決定7 / issue #4255)", async () => {
+    const f = await fixture(undefined, undefined, undefined, undefined, { registryFiles: GITHUB_AGENT, repo: GITHUB_REPO, githubIdentity: true });
+    await f.start(task(f.db));
+    expect(boardText(f.process.calls[0]!.args)).toContain("The `gh` CLI has no GitHub authentication in this environment. Reach GitHub through the `gh_*` tools.");
   });
 
   it("要求の無い agent の spawn は伏せた記録を持たない —— 伏せたのは要求 ∩ 上限が出す verb があるときだけ", async () => {

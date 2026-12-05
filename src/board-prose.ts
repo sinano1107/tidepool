@@ -4,7 +4,7 @@
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
-import { type AgentDefinition, type AuthorityProfile, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
+import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {
@@ -126,7 +126,7 @@ ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecom
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
-function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap): string {
+function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap, githubVerbs: readonly GitHubVerb[]): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
     !verbs.withheld.includes("declare_premise_breach"),
@@ -136,7 +136,11 @@ function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs:
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
-  return `${protocol}\n\n${network}`;
+  // ADR 0455 決定7 / ADR 0450: worker は gh の資格情報を持たない —— repo の文書の「gh を使え」に従って詰まらないよう事実を言い、無い tool は指さない
+  const gh = githubVerbs.length > 0
+    ? "The `gh` CLI has no GitHub authentication in this environment. Reach GitHub through the `gh_*` tools."
+    : "The `gh` CLI has no GitHub authentication in this environment.";
+  return `${protocol}\n\n${network}\n\n${gh}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
@@ -437,6 +441,8 @@ export function boardProse(input: {
   allowedDomains: string[] | undefined;
   /** task ごとの verb の差し替え(adapter が doctrine を組んだのと同じ値)。 */
   verbs: TaskVerbSwap;
+  /** この spawn の `githubVerbSurface` が面に出す GitHub の verb(伏せたときは空)。 */
+  githubVerbs: readonly GitHubVerb[];
   memory: { section: string | null };
   material: { section: string } | null;
 }): PromptPart[] {
@@ -453,7 +459,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs)}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs)}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
