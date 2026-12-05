@@ -322,10 +322,15 @@ function hasRosterSection(deps: McpDeps, task: Task | undefined): boolean {
   }
 }
 
-/** この読み手の spawn の注入に Memory 節があるか(memory.ts の injectsMemoryIndex —— 視界は spawn と同じ task の workspace)。 */
+/** この読み手の spawn の注入に Memory 節があるか(memory.ts の injectsMemoryIndex —— 視界は spawn と同じ task の workspace)。材料が読めなければ
+ *  節なしと読む(hasRosterSection と同じ)。 */
 function hasMemorySection(deps: McpDeps, task: Task | undefined): boolean {
   if (!task || task.type === "question") return false;
-  return injectsMemoryIndex(deps.db, currentDeclarations(deps), { taskId: task.id, scope: task.workspace ?? deps.workspace?.name ?? null, agent: attributedActorId(deps, task) });
+  try {
+    return injectsMemoryIndex(deps.db, currentDeclarations(deps), { taskId: task.id, scope: task.workspace ?? deps.workspace?.name ?? null, agent: attributedActorId(deps, task) });
+  } catch {
+    return false;
+  }
 }
 
 /** 帰属する agent の profile —— `resolveAuthority` があればそれ、無ければ盤面の固定の `authority`(`taskEffectiveAuthority` と同じ引き方)。 */

@@ -3986,6 +3986,8 @@ describe("ClaudeCodeWorker", () => {
     const { worker, setting, calls, db, logDir } = await makeWorker();
     insertTask(db, makeTask("reviewed-10", null, "lookout", "work"));
     insertTask(db, { ...makeTask("objected-10", null, "deckhand", "review"), parent_id: "reviewed-10" });
+    // RCA 自身の Authority が roster を指す行を持つのは Roster の節(被レビュー task の実行者)があるときだけ(ADR 0438 決定1)
+    appendEvent(db, { taskId: "objected-10", actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at: new FakeClock().now() });
     objectDecisionAt(db, logDir, "objected-10", "deckhand", [
       definitionPart(DECKHAND_BODY),
       REVIEWER_AUTHORITY_PART,
