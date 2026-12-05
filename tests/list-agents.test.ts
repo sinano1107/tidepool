@@ -1,7 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import type { AuthorityProfile } from "../src/registry.js";
 import { registerTask } from "../src/tasks.js";
-import { api, auditorRcaOn, bootTidepool, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, queueWork, type Tidepool } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, queueWork, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -153,7 +153,7 @@ it("decompose の assignee フィールドの説明文が roster(system prompt)�
 /** Roster の節を指す2文(ADR 0438 決定1): 節が注入される読み手にだけ出る。 */
 const ROSTER_POINTERS = { list_agents: "Your system prompt's own Roster section", assignee: "Your own system prompt's Roster section" };
 
-it("list_agents と decompose の assignee は、Roster の節を持つ読み手にだけ節を指す —— 宛先の無い profile の work・memory_repair・meta-review・主題つきの RCA には指さない(#2512 / ADR 0438 決定1)", async () => {
+it("list_agents と decompose の assignee は、Roster の節を持つ読み手にだけ節を指す(どの読み手が節を持つかは domain 層の rosterOf —— tests/board-prose.test.ts、ADR 0438 決定1)", async () => {
   t = await bootTidepool({
     listAgents: () => [{ name: "navigator", description: "Navigation specialist" }],
     resolveAuthority: (assignee) => (assignee === "loner" ? { name: "solo", outward_ceiling: "read", guidance: "work alone" } : NAVIGATOR_AUTHORITY),
@@ -161,16 +161,13 @@ it("list_agents と decompose の assignee は、Roster の節を持つ読み手
   const at = t.clock.now();
   const work = registerTask(t.db, { type: "work", title: "chart a course", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const loner = registerTask(t.db, { type: "work", title: "alone", purpose: "p", completion_criteria: "c", assignee: "loner" }, at, ...HUMAN_WEBUI);
-  const repair = registerTask(t.db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
-  const metaReview = registerTask(t.db, { type: "review", title: "meta", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
-  const subjectRca = auditorRcaOn(t.db, metaReview, at, "fugu");
   const pointers = async (taskId: string) => {
     const client = await mcpClient(t.mcpBaseUrl, taskId);
     try {
       const { tools } = await client.listTools();
       const listAgents = tools.find((tool) => tool.name === "list_agents")!.description!;
-      const decompose = tools.find((tool) => tool.name === "decompose");
-      const assignee: string | undefined = (decompose?.inputSchema as any)?.properties.children.items.properties.assignee.description;
+      const decompose = tools.find((tool) => tool.name === "decompose")!;
+      const assignee: string = (decompose.inputSchema as any).properties.children.items.properties.assignee.description;
       return { list_agents: listAgents.includes(ROSTER_POINTERS.list_agents), assignee: assignee?.includes(ROSTER_POINTERS.assignee) };
     } finally {
       await client.close();
@@ -179,5 +176,4 @@ it("list_agents と decompose の assignee は、Roster の節を持つ読み手
 
   expect(await pointers(work.id)).toEqual({ list_agents: true, assignee: true });
   expect(await pointers(loner.id)).toEqual({ list_agents: false, assignee: false });
-  for (const reader of [repair, metaReview, subjectRca]) expect(await pointers(reader.id), reader.title).toEqual({ list_agents: false, assignee: undefined });
 });

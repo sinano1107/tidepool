@@ -36,7 +36,6 @@ import { ProcessContainers, type PtyFn } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues } from "../src/quarantine.js";
 import {
   loadRegistry,
-  REVIEWER_AUTHORITY_PROFILE,
   type Registry,
   type RegistryMode,
   refreshRegistry,
@@ -186,7 +185,9 @@ function pickedSetting(
 const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.";
 
 /** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
-const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}`, source: "reviewer" };
+/** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
+const REVIEWER_WITH_ROSTER = "Findings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.";
+const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
  *  spawned (recording `system` as its prompt), logged one decision, and a human objected to it. */
@@ -4004,7 +4005,7 @@ describe("ClaudeCodeWorker", () => {
     expect(prompt).toContain(
       "The Authority below is the board's fixed reviewer authority — the same text as your own Authority above. " +
         "It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-        `${fenced(`## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
+        `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
     );
     expect(prompt).not.toContain("Prefer reversible actions.");
   });

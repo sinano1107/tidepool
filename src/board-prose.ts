@@ -91,9 +91,9 @@ const PREMISE_BREACH_SENTENCE =
   "declare a premise breach rather than working around it or escalating it. ";
 
 /** 自タスク外の発見の1文(ADR 0121)。前提の破綻の1文と並べて置く。分解の禁止は decompose を持つ読み手にだけ言う(ADR 0438 決定1)。 */
-const outsideScopeSentence = (split: boolean) =>
+const outsideScopeSentence = (holdsDecompose: boolean) =>
   "A finding outside your task's scope is not your task: record the decision not to act on it " +
-  `with \`log_decision\`${split ? ", and never decompose it into a child" : ""}.`;
+  `with \`log_decision\`${holdsDecompose ? ", and never decompose it into a child" : ""}.`;
 
 /** 作業ツリーの門の1文(#1941)。 */
 const COMMIT_BEFORE_COMPLETING =
@@ -111,7 +111,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, split: boolean) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -122,7 +122,7 @@ in an MCP verb, it did not happen.
 ${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
 is outside your authority or you hit a dead end, escalate rather than guess.
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(split)}
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecompose)}
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
@@ -188,7 +188,7 @@ function authoritySection(guidance: string): string {
 }
 
 /** A review's roster (ADR 0056): the reviewed task's executor as of the session's
- *  spawn `spawnedEventId` (ADR 0295), the one name its repairs may always target. */
+ *  spawn `spawnedEventId` (ADR 0295) —— undefined reads the latest spawn —— the one name its repairs may always target. */
 function reviewAssignableTo(db: Db, review: Task, spawnedEventId: number | undefined): string[] {
   const executor = reviewedTaskExecutor(db, review, spawnedEventId);
   return executor !== undefined ? [executor] : (REVIEWER_AUTHORITY_PROFILE.assignable_to ?? []);
@@ -444,10 +444,11 @@ export function boardProse(input: {
   // ADR 0448 決定7: テンプレートはこの spawn の定義本文だけで展開する。
   const definition = input.definition.systemPrompt;
   const missing = input.workspaceSkillNames && skillReferenceNames(definition).filter((name) => !input.workspaceSkillNames!.has(name));
-  const { source, guidance } = guidanceByType(db, task, input.profile, input.spawnedEventId);
-  const roster = rosterOf(db, task, input.registry.agents, input.profile, input.spawnedEventId);
-  // ADR 0438 決定1: Roster 節が組まれない review(被レビュー task の実行者が組み込みか registry から消えた)の Authority は roster を指さない
-  const authority = authoritySection(source === "reviewer" && roster === undefined ? guidance.replace(`\n${REVIEWER_ROSTER_LINE}`, "") : guidance);
+  const { source, guidance, rosterAssignableTo } = guidanceByType(db, task, input.profile, input.spawnedEventId);
+  const roster = buildRoster(input.registry.agents, rosterAssignableTo);
+  // ADR 0438 決定1: reviewer の Authority は Roster 節があるときだけ roster を指す行を足す(被レビュー task の実行者が組み込みか
+  // registry から消えた review・独立監査には節が無い)
+  const authority = authoritySection(source === "reviewer" && roster !== undefined ? `${guidance}\n${REVIEWER_ROSTER_LINE}` : guidance);
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],

@@ -18,7 +18,7 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { EXTRACTOR_VERSION, listEpisodes, projectionPending } from "../src/precedent.js";
 import { type ContainerSpawn, ProcessContainers } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_QUESTION_TITLE } from "../src/quarantine.js";
-import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
+import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, completeTask, examineeCheckoutPath, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
@@ -1906,7 +1906,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const review = boardText(f.process.calls[1]!.args);
     expect(review).toContain(
-      `## Authority\n\n${REVIEWER_AUTHORITY_PROFILE.guidance}\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine`,
+      "## Authority\n\nFindings become repair tasks.\nAssign a repair to the worker in your roster: they executed the task you are reviewing.\n\n## Roster\n\ndeckhand — General work agent for the tidepool board\n\n## Board doctrine",
     );
     expect(review).not.toContain("Prefer reversible actions.");
   });

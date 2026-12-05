@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Cause } from "../src/cause.js";
 import { BOARD_WRITE_LANGUAGE_RULE } from "../src/mcp.js";
-import { completeAudit, listExaminees, pickupTask, poseProbe, registerTask } from "../src/tasks.js";
+import { registerTask } from "../src/tasks.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import { FakeAttributionClient } from "./fakes.js";
 import {
@@ -22,7 +22,6 @@ import {
   managementMcpClient,
   mcpClient,
   memoryEntries,
-  POSED_HEAD,
   propose,
   registerWork,
   runNow,
@@ -116,22 +115,10 @@ it("propose_from_material の説明は、段の定義の置き場の規則を段
   }
 });
 
-it("propose_from_material は床が拒む読み手(work・Interview の受験者・memory_repair・meta-review)の tools/list に出ず、親を持つ review(RCA)には出る(#2201 / ADR 0438 決定1)", async () => {
+it("taskVerbSwap が伏せた propose_from_material は tools/list に出ず、伏せない読み手(RCA)には出る(どの読み手が伏せるかは domain 層 —— tests/propose-from-material.test.ts、ADR 0438 決定1)", async () => {
   t = await bootTidepool({ workspace: charts });
-  const at = t.clock.now();
-  const work = registerTask(t.db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
-  const root = pickupTask(
-    t.db,
-    registerTask(t.db, { type: "interview", title: "i", hypothesis: "h", tier: "standard", interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, ...HUMAN_WEBUI),
-    "suzumedai",
-    at,
-    { assignee: "suzumedai" },
-  )!;
-  completeAudit(t.db, poseProbe(t.db, root, { title: "probe", probe: "p", completion_criteria: "c", rubric: "r" }, "suzumedai", at, "worker", POSED_HEAD), { verdict: "accepted", findings: "ok" }, "fugu", at, "worker");
-  const [examinee] = listExaminees(t.db, root.id);
-  const repair = registerTask(t.db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
-  const metaReview = registerTask(t.db, { type: "review", title: "m", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
-  const rca = auditorRcaOn(t.db, work, at);
+  const work = registerTask(t.db, { type: "work", title: "w", purpose: "p", completion_criteria: "c", workspace: "charts" }, t.clock.now(), ...HUMAN_WEBUI);
+  const rca = auditorRcaOn(t.db, work, t.clock.now());
   const sees = async (taskId: string) => {
     const client = await mcpClient(t.mcpBaseUrl, taskId);
     try {
@@ -141,7 +128,7 @@ it("propose_from_material は床が拒む読み手(work・Interview の受験者
     }
   };
 
-  for (const reader of [work, examinee!, repair, metaReview]) expect(await sees(reader.id), reader.title).toBe(false);
+  expect(await sees(work.id)).toBe(false);
   expect(await sees(rca.id)).toBe(true);
 });
 

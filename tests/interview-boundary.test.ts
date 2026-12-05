@@ -1659,10 +1659,13 @@ it("最後の受験者が読む get_current_task の全ページ・tools/list �
   // ADR 0268 決定2)。どの verb を外すかは interview.test.ts の taskVerbSwap が言う
   const withheld = ["decompose", "redecompose", "record_knowledge", "define_memory_branch"];
   expect(production.map((tool) => tool.name)).toEqual(expect.arrayContaining(withheld));
-  // search_memory の説明は Memory の節が注入される読み手にだけ節を指す(ADR 0438 決定1)—— 記憶が見えない受験者は節を指さない版を読む
-  const sectionless = (tool: (typeof production)[number]) =>
-    tool.name === "search_memory" ? { ...tool, description: tool.description!.replace("the index in your Memory section and browse_memory carry them", "browse_memory carries them") } : tool;
-  expect(tools).toEqual(production.filter((tool) => !withheld.includes(tool.name)).map(sectionless));
+  // search_memory の説明は Memory の節が注入される読み手にだけ節を指す(ADR 0438 決定1)—— 記憶が見えない受験者は節を指さない文を読み、
+  // 記憶が見える本番の work は節を指す文を読む。その1文のほかは同じ
+  const searchMemory = (list: typeof production) => list.find((tool) => tool.name === "search_memory")!.description;
+  expect(searchMemory(tools)).toContain("Definitions are not searched; browse_memory carries them.");
+  expect(searchMemory(production)).toContain("Definitions are not searched; the index in your Memory section and browse_memory carry them.");
+  const apartFromSearchMemory = (list: typeof production) => list.map((tool) => (tool.name === "search_memory" ? { ...tool, description: undefined } : tool));
+  expect(apartFromSearchMemory(tools)).toEqual(apartFromSearchMemory(production.filter((tool) => !withheld.includes(tool.name))));
   // 外した verb の拒否は、本番の work が登録されていない verb を呼んだ拒否と verb の名前のほかは同じ
   for (const [refusal, verb] of [[refusals[0], "record_knowledge"], [refusals[1], "define_memory_branch"]] as const) {
     expect(JSON.parse(JSON.stringify(refusal).replaceAll(verb, "pose_probe"))).toEqual(unregistered);

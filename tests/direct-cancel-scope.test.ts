@@ -709,7 +709,7 @@ it("task ごとの verb の差し替えは、cancelled の work の祖先を挟�
   for (const task of [target, cancelled]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["decompose", "redecompose", "propose_from_material"], added: [] });
   for (const task of [parent, done]) expect(taskVerbSwap(db, task.id)).toEqual({ withheld: ["propose_from_material"], added: [] });
   // 生きた系譜の統合レビューは分解の verb を伏せず、自分の完了の差し替え(ADR 0278 決定1)だけを持つ
-  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["complete_task"], added: ["complete_integration_review"] });
+  expect(taskVerbSwap(db, review.id)).toEqual({ withheld: ["complete_task", "propose_from_material"], added: ["complete_integration_review"] });
 });
 
 it("task ごとの verb の差し替えは、memory_repair で分解の verb と新規の記憶の書き込みの verb を伏せ、祖先の cancel の下でも同じ6本 —— 修理の射程は異議された書き込みが触ったエントリに限る(ADR 0272 決定3)", () => {

@@ -897,7 +897,7 @@ it("出題は監査 review を root の付帯子として盤面名義で立て(a
   expect(presentTask(db, getTask(db, root.id)!)).toMatchObject({ status: "blocked", interview_waiting: "audit" });
   expect(nextSlotTask(db)?.id).toBe(audit.id);
   expect(taskVerbSwap(db, audit.id)).toEqual({
-    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "list_agents"],
+    withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents", "propose_from_material"],
     added: ["complete_audit"],
   });
   audited(db, audit, "accepted");

@@ -806,13 +806,8 @@ const WORKER_PULL_VERBS = ["browse_memory", "search_memory", "read_memory"] as c
  *  行の主題を持つ RCA は worker の pull verb と新規の記憶の書き込みも伏せる(ADR 0283 追記1 —— 指針の節の id 読みは isSubjectReaderRca で別に登録する)。 */
 export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
   const swap = verbSwapOf(db, taskId);
-  // ADR 0438 決定1: 起草 verb は床(retrospective.ts の proposeFromMaterial)が拒む読み手から伏せる(#2201)
-  return reviewsAParent(getTask(db, taskId)) || swap.withheld.includes("propose_from_material") ? swap : { ...swap, withheld: [...swap.withheld, "propose_from_material"] };
-}
-
-/** 親を持つ review か —— RCA の起草 verb `propose_from_material` の床と、その verb の伏せ(taskVerbSwap)が読む。 */
-export function reviewsAParent(task: Task | undefined): task is Task & { type: "review"; parent_id: string } {
-  return task?.type === "review" && task.parent_id !== null;
+  // ADR 0438 決定1: 起草 verb は RCA にだけ見せる —— 床(retrospective.ts の proposeFromMaterial)と同じ isRca を読む(#2201)
+  return isRca(db, taskId) ? swap : { ...swap, withheld: [...swap.withheld, "propose_from_material"] };
 }
 
 function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
@@ -822,18 +817,18 @@ function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
     const pulls = lineageSubjectOf(db, taskId) === null ? [] : WORKER_PULL_VERBS;
     return { withheld: ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...pulls], added: [] };
   }
-  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS, "propose_from_material"], added: [] };
+  if (task?.type === "routing_repair") return { withheld: ["list_agents", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS], added: [] };
   if (task?.interview_target_id != null) return { withheld: ["decompose", "redecompose", "record_knowledge", "define_memory_branch"], added: [] };
   // Interview の監査(ADR 0273 決定3・4): review の読み系と、受理 / 却下の専用の完了 verb
   if (task && auditedPosedEventId(db, task.id) !== undefined) {
     return {
-      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "propose_from_material", "list_agents"],
+      withheld: ["complete_task", "decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch", "list_agents"],
       added: ["complete_audit"],
     };
   }
   if (task?.type === "interview") {
     return {
-      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition", "propose_from_material"],
+      withheld: ["decompose", "redecompose", "complete_task", "list_agents", "declare_premise_breach", "continue_decomposition"],
       added: [
         "pose_probe",
         "complete_interview",

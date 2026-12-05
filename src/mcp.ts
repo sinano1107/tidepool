@@ -322,12 +322,13 @@ function hasRosterSection(deps: McpDeps, task: Task | undefined): boolean {
   }
 }
 
-/** この読み手の spawn の注入に Memory 節があるか(memory.ts の injectsMemoryIndex —— 視界は spawn と同じ task の workspace)。材料が読めなければ
- *  節なしと読む(hasRosterSection と同じ)。 */
+/** この読み手の spawn の注入に Memory 節があるか(memory.ts の injectsMemoryIndex —— spawn の buildMemoryInjection と同じ引数: task の走る
+ *  workspace の宣言と帰属する agent)。材料が読めなければ節なしと読む(hasRosterSection と同じ)。 */
 function hasMemorySection(deps: McpDeps, task: Task | undefined): boolean {
   if (!task || task.type === "question") return false;
   try {
-    return injectsMemoryIndex(deps.db, currentDeclarations(deps), { taskId: task.id, scope: task.workspace ?? deps.workspace?.name ?? null, agent: attributedActorId(deps, task) });
+    const workspace = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace)?.(task.workspace) ?? null;
+    return injectsMemoryIndex(deps.db, task, workspace, attributedActorId(deps, task));
   } catch {
     return false;
   }
@@ -870,7 +871,7 @@ export const JUDGED_AFTER_THE_EDIT =
   "effect (dropping a child's flags, or assigning human) is refused.";
 
 /** decompose と redecompose が共有する子の入力。段の説明は盤面の一覧から組む(ADR 0200 決定3)。Roster の節は持つ読み手にだけ指す(ADR 0438 決定1)。 */
-function decomposeChildrenSchema(db: Db, roster = false) {
+function decomposeChildrenSchema(db: Db, hasRoster = false) {
   const tierDescriptions = tierFieldDescriptions(db);
   return z.array(
     z.strictObject({
@@ -882,9 +883,7 @@ function decomposeChildrenSchema(db: Db, roster = false) {
         .string()
         .optional()
         .describe(
-          roster
-            ? "Who to delegate to. Your own system prompt's Roster section lists who you can assign directly; call list_agents for the full board."
-            : "Who to delegate to. Call list_agents for the full board.",
+          `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
         ),
       place_in_workspace: requiredTextSchema.optional().describe(
         "Place this work as a separate root in the named workspace. A human must approve it before the root is registered.",
@@ -934,9 +933,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   const stopRca = attributedTaskId !== null && materialStop(deps.db, attributedTaskId) !== undefined;
   // ADR 0438 決定1: 読み手の持つ節を指す文は、spawn の文面と同じ組み方で節が組まれる読み手にだけ出す。説明は tools/list でしか読まれないので、
   // 材料(registry)は tools/list の要求でだけ読む(registeredGitHubVerbs と同じ)
-  const listing = attributedTaskId !== null && [body].flat().some((message) => (message as { method?: unknown } | null)?.method === "tools/list");
-  const roster = listing && hasRosterSection(deps, getTask(deps.db, attributedTaskId));
-  const memorySection = listing && hasMemorySection(deps, getTask(deps.db, attributedTaskId));
+  const listed = attributedTaskId !== null && [body].flat().some((message) => (message as { method?: unknown } | null)?.method === "tools/list")
+    ? getTask(deps.db, attributedTaskId)
+    : undefined;
+  const hasRoster = hasRosterSection(deps, listed);
+  const hasMemory = hasMemorySection(deps, listed);
   /** `done` へ決着させる種別ごとの完了の verb の handler(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
    *  `before` は記録の transaction の外で走り(回収の書き込みを巻き戻さない)、その値を `complete` が受ける。`reclaimAs` は
    *  `runReleasingVerb` のそれ(記録の transaction の型の無い throw を回収する)。どれも成果を記録する verb で、`name` が印(ADR 0452 決定1)。 */
@@ -1027,12 +1028,12 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   if (!withheld.includes("list_agents")) server.registerTool(
     "list_agents",
     {
-      description: roster
-        ? "List every agent you could delegate to, plus human — the pull half of the roster. " +
-          "Your system prompt's own Roster section already lists who you can delegate to " +
-          "directly; call this only to see the full board, with each entry marked " +
-          '"direct" or "needs_approval" (converts to a human approval question).'
-        : 'List every agent you could delegate to, plus human, with each entry marked "direct" or "needs_approval" (converts to a human approval question).',
+      description:
+        "List every agent you could delegate to, plus human" +
+        (hasRoster
+          ? " — the pull half of the roster. Your system prompt's own Roster section already lists who you can delegate to directly; call this only to see the full board"
+          : "") +
+        ', with each entry marked "direct" or "needs_approval" (converts to a human approval question).',
     },
     async () =>
       runVerb(deps, attributedTaskId, (task) => {
@@ -1138,7 +1139,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: z.strictObject({
           reason: requiredTextSchema,
-          children: decomposeChildrenSchema(deps.db, roster),
+          children: decomposeChildrenSchema(deps.db, hasRoster),
         }),
       },
       async (input) =>
@@ -1585,7 +1586,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "decomposes the remaining work exactly as decompose does, and frees the slot. Only " +
           "while a child of this task has an open premise breach. " +
           BOARD_WRITE_LANGUAGE_RULE,
-        inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, roster) }),
+        inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
       },
       async (input) =>
         runReleasingVerb(deps, attributedTaskId, null, (task) => {
@@ -1773,7 +1774,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "Search the board's memory for this workspace by full-text query; results are " +
         "{id, title, path} in rank order. Entries are " +
         "searched by their English text; query in English. Read an entry's text with read_memory. " +
-        (memorySection ? "Definitions are not searched; the index in your Memory section and browse_memory carry them. " : "Definitions are not searched; browse_memory carries them. ") +
+        `Definitions are not searched; ${hasMemory ? "the index in your Memory section and browse_memory carry" : "browse_memory carries"} them. ` +
         nextDescription("search_memory", "results"),
       inputSchema: { query: requiredTextSchema.optional(), next },
     },

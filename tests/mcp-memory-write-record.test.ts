@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { memoryRepairVerbs, recordKnowledge } from "../src/memory.js";
 import { MEMORY_META_REVIEW_VERBS, MEMORY_REPAIR_VERBS } from "../src/meta-review.js";
 import { routingRepairVerbs } from "../src/routing-review.js";
-import { cancelTaskDirectly, listChildren, registerTask, taskVerbSwap } from "../src/tasks.js";
+import { cancelTaskDirectly, listChildren, MEMORY_REPAIR_NOTICE, ROUTING_REPAIR_NOTICE, registerTask, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { fixtureMemoryWrites } from "./declared.js";
 import {
@@ -159,9 +159,8 @@ it("memory_repair の worker MCP は tools/list に記憶の修理 verb 6本を�
     const withheld = ["decompose", "redecompose", "continue_decomposition", "declare_premise_breach", "record_knowledge", "define_memory_branch"];
     expect(names.filter((name) => withheld.includes(name))).toEqual([]);
     const envelope = body(await client.callTool({ name: "get_current_task", arguments: {} }));
-    expect(envelope.memory_repair).toBe(
-      "This task is a memory repair: its reach is limited to the entries the objected memory writes touched and the entries and branches the objected judgments name, and every write it makes, apart from moving an entry back, stays in its object's scope: widening to the whole board is the human's or the meta-review's. To rewrite an entry a write touched, use replace_memory.",
-    );
+    // 文の中身は domain 層(tests/board-prose.test.ts)が言う。ここは envelope の写像だけ
+    expect(envelope.memory_repair).toBe(MEMORY_REPAIR_NOTICE);
   } finally {
     await client.close();
   }
@@ -242,9 +241,7 @@ it("routing_repair の worker MCP の tools/list は基本の面(get_current_tas
       await judgedClient.close();
     }
     const envelope = body(await client.callTool({ name: "get_current_task", arguments: {} }));
-    expect(envelope.routing_repair).toBe(
-      "This task is a routing repair: it repairs the routing meta-review judgment objected in its purpose, and its reach is limited to what that judgment names.",
-    );
+    expect(envelope.routing_repair).toBe(ROUTING_REPAIR_NOTICE);
     expect(envelope.memory_repair).toBeUndefined();
   } finally {
     await client.close();
