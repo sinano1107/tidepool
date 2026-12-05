@@ -3,6 +3,7 @@
 2026-12-05 の grilling(issue #4246、#3055 を寄せた)で決定。task の checkout は `task/<id>` だけを fetch するので、
 checkout の中では差分の固定点を名前で解けない。ADR 0455 の reviewer `same` が回す `code-review` は、その固定点から始まる。
 盤面は fork 元を知っており、完了の門(ADR 0362 決定2)はその場で fork 元と tip の merge-base を取るが、checkout には何も渡していない。
+ADR 0455 決定7 が門の1周の前提として挙げた「review の checkout に比較の基点を持たせる」を、この ADR が具体化する。
 現状の調べと file:line は #4246 のコメントに置く。
 
 ## 決定
