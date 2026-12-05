@@ -1,6 +1,6 @@
 # 異議由来の修理子は異議されたタスクの assignee が走らせる
 
-**Status 追記: 決定2 の「通らなければ空で登録する」は、人間に宛先を問う question に置き換わる —— 写せなかった名前と理由を残すことは変わらない。写す名前は「Executor、まだ実行されていなければ割当」の1つの読み方で引く([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定2・4、2026-12-05、issue #4249)。**
+**Status 追記: 決定2 の「通らなければ空で登録する」は、人間に宛先を問う question に置き換わる —— 写せなかった名前と理由を残すことは変わらない。「登録しない」と答えても、異議を受けた task が未決着なら、拾い直しで異議と方向コメントを注入する(決定4 の再計画の材料)。写す名前は「Executor、まだ実行されていなければ割当」の1つの読み方で引く([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定2・5・6、2026-12-05、issue #4249)。**
 
 2026-10-10 の grilling(issue #1773)で決定。triage の Commit が異議を束ねて登録する修理子は、workspace を元タスクから
 写すのに assignee を写さず、pickup の時点の既定 agent に解決されていた。同じ登録の RCA は assignee を意図して決めている

@@ -1,5 +1,7 @@
 # assignee 未指定は既定 agent への参照であり、「割当待ち」状態は作らない
 
+**Status 追記: 既存の成果物を続ける・直す子(分解の子・issue の子・review の修理子・異議の修理子)は、担当が空なら登録時に成果物の担い手の名前を書く —— 空の列が既定への参照であることと、割当待ちを作らないことは変わらない。写せなければ人間に宛先を問う(登録前の question で、割当待ちの task は生まれない)([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1・3・5、2026-12-05、issue #4249)。**
+
 **Status 追記: 「値を焼き込まない」は ADR-0233 で改訂済み** — 登録時に焼き込まないことは変わらないが、pickup で解決した名前をタスクに書き、着手したタスクとその着地は既定の差し替えに付いていかない(issue #1728 / #1738)。割当待ちを作らない部分は無傷。
 
 タスク登録時の assignee は任意とし、未指定は「その時の盤面の既定 agent への参照」として pickup の瞬間に解決する(ADR 0009 の per-use 解決と同じ規約 — 値を焼き込まない)。「assignee が付くまで slot に入らない」という割当待ちゲートは採らない。既定 agent は registry の普通のエージェントを指す盤面設定であり(v1 では `TIDEPOOL_AGENT`、既定 workspace と同型)、特別なエージェントカテゴリではない。

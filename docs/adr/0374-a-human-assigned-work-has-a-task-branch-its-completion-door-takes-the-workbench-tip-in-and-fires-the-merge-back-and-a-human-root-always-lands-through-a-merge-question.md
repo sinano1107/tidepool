@@ -1,6 +1,6 @@
 # 人間担当の work もタスクブランチを持ち、完了の扉が作業台の tip を取り込んで merge back を撃ち、人間の根は常に merge question で着地する
 
-**Status 追記: 決定16(人間の work の統合レビューの修理子は人間に戻す)は、成果物を続ける・直す子は担い手が取る、の特別な場合として畳まれる —— agent の Executor にも同じく戻る([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1・2、2026-12-05、issue #4249)。**
+**Status 追記: 決定16 への 2026-11-16 の追記(人間の work の修理子で `assignee` が省かれたら `human`)は、成果物を続ける・直す子は担い手が取る、の特別な場合として畳まれる —— agent の Executor にも同じく戻る。同じ追記の「省略は既定 agent への参照」と「agent の task のレビューは変えていない」は成り立たない([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定1・2、2026-12-05、issue #4249)。**
 
 **Status 追記: 決定10 の「タスクブランチを持つ人間担当の work の完了は handoff の全欄を必須」は、agent の work と同じ扱い —— 完了報告と、workspace の宣言が必須とした木の文脈の欄(既定は検証)—— に置き換わる([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定2、2026-12-02、issue #4141)。**
 
