@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { EventPayload, ModelSwap, RowRefusal } from "./events.js";
 import type { ExecutionSetting } from "./execution-setting.js";
 import type { InjectionQuery } from "./memory.js";
@@ -21,11 +22,24 @@ export function boardEnvByName(...names: string[]): NodeJS.ProcessEnv {
 
 /** ADR 0358 決定2: worker の形の env の土台 —— Harness の adapter はこの上に自分の注入一式だけを載せる。盤面の env は名指しで
  *  読み、spread しない(列挙の外は届かない、決定1)。`HOME` は Claude の credentials の置き場のため(ADR 0354 決定1)、git config の
- *  2つは `HOME` が運ぶ host の git config を閉じる。`TMPDIR` は temp を渡す呼び出しだけが持つ。 */
+ *  2つは `HOME` が運ぶ host の git config を閉じる。`TMPDIR` は temp を渡す呼び出しだけが持つ。
+ *  ADR 0460 決定3: 道具が `$HOME` の下に書く先(XDG の4変数と、XDG に従わない npm の固定値)も temp を渡す呼び出しだけが持ち、
+ *  temp の下に向ける —— worker の sandbox は `$HOME` に書けない。提供元ごとには分けない。 */
 export function workerBaseEnv(temp?: string): NodeJS.ProcessEnv {
   return {
     ...boardEnvByName("PATH", "HOME"),
-    ...(temp === undefined ? {} : { TMPDIR: temp }),
+    ...(temp === undefined
+      ? {}
+      : {
+          TMPDIR: temp,
+          XDG_CONFIG_HOME: join(temp, "xdg", "config"),
+          XDG_CACHE_HOME: join(temp, "xdg", "cache"),
+          XDG_DATA_HOME: join(temp, "xdg", "data"),
+          XDG_STATE_HOME: join(temp, "xdg", "state"),
+          npm_config_cache: join(temp, "npm-cache"),
+          npm_config_userconfig: "/dev/null",
+          npm_config_update_notifier: "false",
+        }),
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
   };

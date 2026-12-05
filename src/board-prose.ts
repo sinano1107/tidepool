@@ -126,6 +126,14 @@ ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${outsideScopeSentence(holdsDecom
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
+// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
+// read-only を運ぶ型では review_allowed_commands 次第(決定7)
+const TOOLCHAIN_RULE =
+  "The toolchain (language runtimes and package managers) is fixed by the host. " +
+  "Do not try to install language runtimes, version managers, or system packages. " +
+  "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+  "If a tool or version you need is missing, stop and report it instead of working around it.";
+
 function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
@@ -136,7 +144,7 @@ function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs:
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
-  return `${protocol}\n\n${network}`;
+  return `${protocol}\n\n${network}\n\n${TOOLCHAIN_RULE}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
