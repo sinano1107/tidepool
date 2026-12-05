@@ -99,11 +99,14 @@ const outsideScopeSentence = (holdsDecompose: boolean) =>
   `with \`log_decision\`${holdsDecompose ? ", and never decompose it into a child" : ""}.`;
 
 /** 親の無い独立監査に盤面が足す1行(ADR 0461 決定3、GLOSSARY.md「独立監査」/ ADR 0301)。 */
-const AUDIT_FINDINGS = "Findings of this audit become repair tasks.";
+// ADR 0461 決定4: 見届けの session にも届くので、修理子が決着した後の終わり方まで言う(REVIEW_SCOPE の見届けの句と揃える)
+const AUDIT_FINDINGS =
+  "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
+  "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks.";
 
 /** ADR 0461 決定3: 盤面が purpose と完了基準を書かない review —— 帰り先のある系譜(`source` が reviewer)の、統合レビューでも RCA でもない
  *  review —— にだけ足す指摘の扱いの1行。役から引く Authority 節の文にはしない(引けば review の種類を分けられない)。 */
-function findingsLine(db: Db, task: Task, source: ReturnType<typeof guidanceByType>["source"]): string {
+function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guidanceByType>["source"]): string {
   if (task.type !== "review" || source !== "reviewer" || isRca(db, task.id) || isIntegrationReview(db, task.id)) return "";
   return `${task.parent_id === null ? AUDIT_FINDINGS : REVIEW_SCOPE} `;
 }
@@ -124,7 +127,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findings: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -135,17 +138,17 @@ in an MCP verb, it did not happen.
 ${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
 is outside your authority or you hit a dead end, escalate rather than guess.
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findings}${outsideScopeSentence(holdsDecompose)}
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}
 
 This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
 
-function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap, findings: string): string {
+function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap, findingsHandling: string): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
-    findings,
+    findingsHandling,
   );
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
@@ -467,7 +470,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, findingsLine(db, task, source))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, findingsHandlingLine(db, task, source))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],

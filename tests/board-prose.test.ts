@@ -650,9 +650,6 @@ const independentAudit = (db: Db, at: Date) =>
   pickupTask(db, registerTask(db, { type: "review", title: "audit", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
 const DECKHAND_ROSTER = "## Roster\n\ndeckhand — General work agent for the tidepool board";
 
-/** Roster の節を持つ reviewer の Authority —— 修理の宛先の行だけ(ADR 0461 決定1 / ADR 0438 決定1)。 */
-const REVIEWER_WITH_ROSTER = REVIEWER_ROSTER_LINE;
-
 it.each<[string, (db: Db, at: Date) => Task]>([
   ["完了時レビュー", (db, at) => registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board")],
   ["独立監査の RCA", (db, at) => rcaOf(db, independentAudit(db, at), at)],
@@ -722,7 +719,9 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 });
 
 /** 独立監査に盤面が足す1行(ADR 0461 決定3)。 */
-const AUDIT_FINDINGS = "Findings of this audit become repair tasks.";
+const AUDIT_FINDINGS =
+  "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
+  "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks.";
 
 it.each<[string, (db: Db, at: Date) => Task, string]>([
   ["親を名指した人間の review 子", humanReviewChild, REVIEW_SCOPE],
@@ -778,7 +777,7 @@ it("祖先の work の cancel の前に spawn した RCA への self RCA の当�
 
   expect(history).toContain(
     "The Authority below is the board's fixed reviewer authority. It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-      `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
+      `${fenced(`## Authority\n\n${REVIEWER_ROSTER_LINE}`)}\n\n${fenced("## Roster\n\ndeckhand — General work agent for the tidepool board")}`,
   );
   expect(history).not.toContain("the same text as your own");
 });

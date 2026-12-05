@@ -1842,9 +1842,11 @@ function assertCompletionState(db: Db, task: Task): void {
 
 /** 範囲の原則(ADR 0455 決定5・6): 統合レビューの完了基準で、盤面が親を名指した review 子の文面に足す1行(ADR 0461 決定2〜4)。
  *  完了基準は登録時に固定され初回の session も見届けの session も読むので、review 全体の終わり方として書く。修理子が完了せずに
- *  決着したときの扱い(#4274)は決めない。入れ子の統合レビューの範囲は get_current_task の reviewed_task_request が自分で名乗る(ADR 0458)。 */
+ *  決着したときの扱い(#4274)は決めない。範囲は get_current_task の parent.reviewed_task_request があればそれ(入れ子の統合レビュー、
+ *  ADR 0458)、無ければ親 —— 最初の統合レビューと人間の review 子では対象が親自身なので欄は無い(`reviewTargetOf`)。 */
 export const REVIEW_SCOPE =
-  "This review's scope is what the reviewed task was asked to do: its issue if it references one, otherwise its purpose and completion criteria. " +
+  "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
+  "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
   "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
   "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
   "Findings outside that scope are not repaired.";

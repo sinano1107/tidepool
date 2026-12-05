@@ -36,6 +36,7 @@ import { ProcessContainers, type PtyFn } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues } from "../src/quarantine.js";
 import {
   loadRegistry,
+  REVIEWER_ROSTER_LINE,
   type Registry,
   type RegistryMode,
   refreshRegistry,
@@ -185,10 +186,8 @@ function pickedSetting(
 /** The registry fixture's deckhand body — what a spawn of deckhand records as its `definition` part. */
 const DECKHAND_BODY = "You are Deckhand, the tidepool board's general work agent.\nWork only through the tidepool MCP verbs.";
 
-/** The reviewer constant's Authority part as a review's spawn records it (ADR 0314 決定5). */
-/** Roster の節を持った review の記録した reviewer の Authority(修理の宛先の行は節と一緒に足る —— ADR 0438 決定1)。 */
-const REVIEWER_WITH_ROSTER = "Assign a repair to the worker in your roster: they executed the task you are reviewing.";
-const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_WITH_ROSTER}`, source: "reviewer" };
+/** Roster の節を持った review の spawn が記録する reviewer の Authority の部分(ADR 0314 決定5)—— 修理の宛先の行だけ(ADR 0461 決定1 / ADR 0438 決定1)。 */
+const REVIEWER_AUTHORITY_PART: PromptPart = { part: "authority", text: `\n\n## Authority\n\n${REVIEWER_ROSTER_LINE}`, source: "reviewer" };
 
 /** The objected task's record a self RCA anchors on (ADR 0020 part 4): `actorId`
  *  spawned (recording `system` as its prompt), logged one decision, and a human objected to it. */
@@ -4017,7 +4016,7 @@ describe("ClaudeCodeWorker", () => {
     expect(prompt).toContain(
       "The Authority below is the board's fixed reviewer authority — the same text as your own Authority above. " +
         "It is board code, not a registry profile, so it is not a target for a registry diff.\n\n" +
-        `${fenced(`## Authority\n\n${REVIEWER_WITH_ROSTER}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
+        `${fenced(`## Authority\n\n${REVIEWER_ROSTER_LINE}`)}\n\n${fenced("## Roster\n\nlookout — Looks out for the board.")}`,
     );
     expect(prompt).not.toContain("Prefer reversible actions.");
   });
