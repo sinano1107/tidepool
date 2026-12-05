@@ -39,6 +39,7 @@ const PROMPT_PARTS = {
   doctrine: ["doctrine: split", "doctrine: not split", "doctrine: pose probe"],
   interview_discipline: ["interview_discipline"],
   protocol: ["protocol"],
+  task_diff: ["task_diff: start", "task_diff: none"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   review_instruction_replacement: ["review_instruction_replacement"],
   historical_definition: ["historical_definition: recorded", "historical_definition: missing"],
@@ -79,6 +80,7 @@ const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: s
   authority: (part) => `authority: ${"source" in part ? part.source : ""}`,
   historical_definition: (_, reader) => `historical_definition: ${reader.startsWith("recorded") ? "recorded" : "missing"}`,
   memory: (part) => (part.text.includes("## Guidance") ? "memory: meta-review guidance" : "memory: index"),
+  task_diff: (part) => `task_diff: ${part.text.includes("no ref where the changes start") ? "none" : "start"}`,
   meta_review_material: (_, reader) => `meta_review_material: ${reader.split(" ")[0]}`,
 };
 

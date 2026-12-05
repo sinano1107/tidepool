@@ -92,7 +92,8 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
   const integration = listChildren(db, shipped.id).find((child) => child.type === "review")!;
   // 置き換えた指示の file を読む review(ADR 0448 決定5): この session の checkout に置き換えの記録がある
   for (const payload of [
-    { kind: "task_checkout_opened" as const, path: "/checkout" },
+    // task の差分の始点(ADR 0457 決定4)を持つ checkout
+    { kind: "task_checkout_opened" as const, path: "/checkout", task_diff: { task: shipped.id, start: "0".repeat(40) } },
     { kind: "review_instruction_replacement" as const, checkout: "/checkout", tip: "0".repeat(40), versions: [{ path: "AGENTS.md", version: "1" }] },
   ])
     appendEvent(db, { taskId: integration.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: payload as never });
@@ -108,6 +109,8 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
   const stop = listEvents(db, stopped.id).find((event) => event.kind === "session_stopped_by_human")!;
   const stopRca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: stopped.id, assignee: "deckhand", opened_on_event_ids: [stop.id] }, at, ...HUMAN_WEBUI);
   const memoryRepair = judgmentRepairTask(db, at, { rows: "both" });
+  // 差分の始点が無い checkout(ADR 0457 決定4): 修理が完了せずに決着した
+  appendEvent(db, { taskId: memoryRepair.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/repair", task_diff: { task: shipped.id, none: "repair_not_completed" } } });
   const routingRepair = routingJudgmentRepairTask(db, at);
   registerMetaReview(db, "memory", at);
   registerMetaReview(db, "routing", at);

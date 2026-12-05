@@ -136,7 +136,7 @@ const TOOLCHAIN_RULE =
   "The toolchain (language runtimes and package managers) is fixed by the host. " +
   "Do not try to install language runtimes, version managers, or system packages. " +
   "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
-  "If a tool or version you need is missing, stop and report it instead of working around it.";
+  `If a tool or version you need is missing, stop and report it instead of working around it. ${definitionsOf("toolchain")}`;
 
 function workerProtocol(task: Task, allowedDomains: string[] | undefined, verbs: TaskVerbSwap): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
@@ -518,7 +518,8 @@ function taskDiffSentence(diff: TaskDiffRecord): string {
     no_shared_history: `the branch of task ${diff.task} shares no history with its fork source`,
     repair_not_completed: `repair task ${diff.task} settled without completing`,
   }[diff.none];
-  return `Your checkout has no ref where the changes start: ${why}.`;
+  // ADR 0438 決定3: 修理子が決着したと言う文だけが settled の定義を運ぶ
+  return withDefinitions(`Your checkout has no ref where the changes start: ${why}.`, ...(diff.none === "repair_not_completed" ? (["settled"] as const) : []));
 }
 
 /** ADR 0448 決定5: この session で置き換えた path があるときだけ、変更後の版の読み方を1文で伝える。 */

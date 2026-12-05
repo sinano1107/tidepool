@@ -42,6 +42,11 @@ export const BOARD_TERMS = {
   authority: { glossary: "Authority", definition: "A worker's authority is what it may decide and do on its own; a decision outside it is escalated instead" },
   /** ADR 0324 決定3 の roster の文(`agent_definition.roster` の欄の record がここから挿す)。 */
   roster: { glossary: "Roster", definition: "The Roster is the workers an agent could delegate to, one line each — a name and when that worker suits as a delegate" },
+  toolchain: {
+    glossary: "Toolchain",
+    definition:
+      "The toolchain is the language runtimes and package managers (and where they write, such as caches) a worker uses to build, test and resolve dependencies; it belongs to the host the worker runs on, not to the workspace, and the workspace's dependencies are not part of it",
+  },
   slot: { glossary: "Slot", definition: "The slot is the board's single place a worker session runs; freeing it ends this session and lets the board pick up the next task" },
   quarantine: {
     glossary: "Quarantine",

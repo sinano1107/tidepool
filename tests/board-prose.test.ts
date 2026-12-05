@@ -836,7 +836,7 @@ it.each<[string, TaskDiffRecord, string]>([
   ["見届けで始点がある", { task: "t-1", repair_tip: "r", start: "s" }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start to HEAD: `git diff refs/board/diff-start...HEAD` shows them."],
   ["読む task がブランチを持たない", { task: "t-1", none: "no_branch" }, "Your checkout has no ref where the changes start: task t-1, whose changes it reads, has no branch."],
   ["読む task が fork 元と履歴を共有しない", { task: "t-1", none: "no_shared_history" }, "Your checkout has no ref where the changes start: the branch of task t-1 shares no history with its fork source."],
-  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, "Your checkout has no ref where the changes start: repair task t-2 settled without completing."],
+  ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, `Your checkout has no ref where the changes start: repair task t-2 settled without completing. ${definitionsOf("settled")}`],
 ])("%s checkout の spawn の文面は task_diff の部分に、checkout の事実を英語で述べ skill を名指さない1文を持つ(ADR 0457 決定4)", async (_, diff, sentence) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
