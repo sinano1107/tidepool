@@ -1,5 +1,7 @@
 # 盤面が完了を材料として読む review は種別ごとの完了 verb で終わり、verb が運ぶのは記録が示せない判断だけで、判断1つが対象を名指す判断ログ1行になる
 
+**Status 追記: 決定2・決定5 の統合レビューの値に `repair_not_completed` を足す —— 修理子があるとき、値は最後の修理子の status から導き、完了なら `repaired`、完了せずに決着した(abandon・人間の直接 cancel)なら `repair_not_completed` にする。最後の修理子は、見届けの checkout が差分を読む修理子と同じで([ADR 0457](0457-a-task-checkout-holds-the-start-of-the-task-diff-it-reads-by-name-and-the-gate-and-the-worker-read-one-definition-of-that-diff.md) 決定1)、値の根拠と見届けが読んだものをずらさない。修理子の有無だけで `repaired` と導くと、直っていない範囲内の指摘が直したという値で記録され、配分評価がそれを読む(2026-12-05、issue #4274)。**
+
 **Status 追記: 決定6 の「work は handoff の全欄を必須」は廃止 —— handoff は完了報告・木の文脈・PR 本文の3つの記録に分かれ、盤面が一律に強制しうるのは完了報告だけになる(どの扉が必須にするかは今のまま —— 本決定の `complete_task` は type を問わず必須)。work の木の文脈で必須なのは workspace の宣言が必須とした欄で、既定は検証だけ([ADR 0453](0453-the-handoff-splits-into-a-completion-report-a-tree-context-and-a-pr-body-and-a-workspace-declares-the-shape-of-the-latter-two.md) 決定2・3、2026-12-02、issue #4141)。**
 
 **Status 追記(この追記の「handoff の全欄を必須」は ADR 0453 決定2 で置き換え): 決定6 の「人間 assignee の完了は免除」は、タスクブランチを持たない(`task_branch_created` の無い)人間担当の task に限られる —— タスクブランチを持つ人間担当の work の完了は、agent の work と同じ handoff の全欄を必須にする([ADR 0374](0374-a-human-assigned-work-has-a-task-branch-its-completion-door-takes-the-workbench-tip-in-and-fires-the-merge-back-and-a-human-root-always-lands-through-a-merge-question.md) 決定10、2026-11-15、issue #3178)。**
