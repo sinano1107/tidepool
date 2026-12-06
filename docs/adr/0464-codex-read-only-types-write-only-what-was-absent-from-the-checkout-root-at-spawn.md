@@ -9,7 +9,7 @@
 
 1. **Codex の read-only 保証を運ぶ type の profile では、checkout の根を `write` にする。そのうえで、spawn の時点で根の直下に在る entry すべてに `read` を明示する。** 書けるのは、spawn の時点で根に無かったものだけである。依存の dir の一覧は持たない。言語を問わず、新しく作る dir(`node_modules`、`.venv`、`target/` など)が普通の dir になり、Codex の重ねはその中に付かない。ADR 0460 決定7 の「checkout の中にしか置けない依存の dir にだけ書き込みを開ける」は、この形に置き換わる。目的(ADR 0033 追記 #146 の、判定する suite を回せること)と、Claude の側は変わらない。
 2. **根の直下の symlink には `read` を与えず飛ばす。** Codex は、symlink への `read` を与えると起動しない。spawn を止めると、`CLAUDE.md -> AGENTS.md` のように根に symlink を置く repo を Codex で review できなくなる。symlink を通した書き込みは、行き先が checkout の中なら `read` の束縛で拒まれ、外なら sandbox から見えない。
-3. **根に新しく作れる file は許容する。** Codex は指示の file を session の開始時に1回だけ読み、盤面は Codex を resume しない。`.agents` と `.codex` は、在れば `read` に束縛され、無ければ Codex 自身が根に読むだけの重ねを付けるので作れない。checkout は解放で何も運ばずに消える(ADR 0463)。そのため、新しい file を後から読む相手がいない。**この決定は ADR 0463 の実装を前提とする。** それが無いと、解放の WIP が新しい file を後続の spawn へ運ぶ。
+3. **根に新しく作れる file は許容する。** Codex は指示の file を session の開始時に1回だけ読み、盤面は Codex を resume しない。`.agents` と `.codex` は、在れば `read` に束縛され、無ければ Codex 自身が根に読むだけの重ねを付けるので作れない(無い場合は `.aws` で観測した同じ仕組みからの推論で、実装の受け入れで確かめる)。checkout は解放で何も運ばずに消える(ADR 0463)。そのため、新しい file を後から読む相手がいない。**この決定は ADR 0463 の実装を前提とする。** それが無いと、解放の WIP が新しい file を後続の spawn へ運ぶ。
 4. **依存を入れるのはモデルのままとし、入れ方のヒントを渡す仕組みは盤面に持たない。** workspace ごとの入れ方は、その workspace の指示の file(ADR 0448 の線が版を確かめたもの)に書く場所とする。
 
 ## 退けた案
@@ -24,3 +24,4 @@
 
 - 書けるのは根の直下に新しく作るものだけである。monorepo の `packages/a/node_modules` のように、在る dir の下に置く依存の dir には書けない(派生 issue)。
 - Codex の版上げで、重ねや入れ子の `read` の効き方が変わりうる。封じ込めの canary は「根に新しい entry を書ける」「在る entry には書けない」の両方を確かめる。
+- ネイティブ macOS の Codex の sandbox では入れ子の `read` が効かないので、canary が落ちて Codex の read-only 保証を運ぶ type は使えなくなる(fail closed)。盤面はもともとネイティブ macOS で worker を拾わない(ADR 0100 決定6)。
