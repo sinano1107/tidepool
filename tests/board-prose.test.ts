@@ -1002,6 +1002,17 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toContain(DIRTY_TREE_SENTENCE);
 });
 
+// ADR 0462 決定2: hook の取りこぼしを減らすよう、commit の1文で参照と @ を書かないと言う
+it("complete_task の作業ツリーの1文は、commit message に issue・PR の参照と @ を書かないと言う", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+
+  expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toMatch(
+    new RegExp(`${DIRTY_TREE_SENTENCE}[^\\n]*Leave issue and pull request references and @mentions out of commit messages\\.`),
+  );
+});
+
 it.each<[string, (db: Db, at: Date) => Task]>([
   ["RCA", (db, at) => rcaUnderWork(db, at).rca],
   ["統合レビュー", (db, at) => registerTask(db, { type: "review", integration_review: true, title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board")],

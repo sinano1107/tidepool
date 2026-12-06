@@ -6,8 +6,29 @@ export const GITHUB_BODY_MAX = 65536;
 /** issue と PR の参照(URL・owner/repo#N・GH-N・#N)と @ の名指し(個人と team)—— 前に閉じるキーワードがあるかを問わず全部(spec #4144
  *  user story 28)。URL は scheme も host も無い `owner/repo/issues/N` でも GitHub が参照にする。`\b` は `_` を語の字に数えて `_@x_` を
  *  見逃すので、境界は英数字で取る。英数字の後の @ はメールアドレス。パスの形は語の頭からだけ試す —— 長い語の各位置から試すと字数の2乗で遅い。 */
-const REFERENCE =
+export const REFERENCE =
   /(?<![\w.-])(?:https?:\/\/)?(?:[\w.-]+\/){1,2}[\w.-]+\/(?:issues|pull)\/\d+|(?<![\w.-])[\w.-]+\/[\w.-]+#\d+|(?<![A-Za-z0-9])GH-\d+|#\d+|(?<![A-Za-z0-9])@[A-Za-z0-9][A-Za-z0-9-]*(?:\/[A-Za-z0-9-]+)?/gi;
+
+/** ADR 0462 決定1・3: 参照を前から順に backtick で包む(commit message と PR title)。直前と直後が backtick の参照は包まれていて、包み直さない
+ *  —— backtick の対は数えないので、閉じていない backtick の後でも包んだ出力と判定が食い違わない。原文の上で1度に置き換えないのは、包んだ閉じの
+ *  backtick が後ろの参照の前読みの壁を外すから(`#1@x` の `@x`)。commit-msg hook は同じ手順を写して持つ(`commitMsgHook`)。 */
+function wrapInBackticks(text: string): { text: string; wrapped: string[] } {
+  const reference = new RegExp(REFERENCE);
+  const wrapped: string[] = [];
+  for (let match = reference.exec(text); match; match = reference.exec(text)) {
+    const end = match.index + match[0].length;
+    if (text[match.index - 1] === "`" && text[end] === "`") continue;
+    wrapped.push(match[0]);
+    text = `${text.slice(0, match.index)}\`${match[0]}\`${text.slice(end)}`;
+    reference.lastIndex = end + 2;
+  }
+  return { text, wrapped };
+}
+
+export const wrapReferencesInBackticks = (text: string): string => wrapInBackticks(text).text;
+
+/** 包まれていない参照 —— 包めば包まれる分。 */
+export const unwrappedReferences = (text: string): string[] => wrapInBackticks(text).wrapped;
 
 /** 文字参照の `&` —— `&#35;12` や `&commat;x` は描画で `#` や `@` になり参照として効く。 */
 const CHARACTER_REFERENCE = /&(?=#\d+;|#x[0-9a-f]+;|[a-z][a-z0-9]*;)/gi;

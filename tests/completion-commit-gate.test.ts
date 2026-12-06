@@ -75,6 +75,19 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
+// ADR 0462 決定2: pickup で開いた task の checkout の commit-msg hook が、agent の commit message の参照を包んで通す
+it("pickup で開いた checkout で agent の身元が commit すると、message の参照が backtick で包まれる", async () => {
+  const ws = await makeWorkspace("sandbox");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "build the thing");
+  await t.clock.advance(HOUR);
+
+  const checkout = checkoutOf(t.db, task.id);
+  git(checkout, "-c", "user.name=deckhand", "-c", "user.email=deckhand@tidepool.invalid", "commit", "--quiet", "--allow-empty", "-m", "Fixes #12");
+
+  expect(git(checkout, "log", "-1", "--format=%B")).toBe("Fixes `#12`");
+});
+
 it("記録した tip の .claude が symlink なら完了を拒み、directory を commit し直すと同じ session で完了できる(ADR 0360 決定4)", async () => {
   const ws = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });

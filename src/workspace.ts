@@ -27,6 +27,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
+import { commitMsgHook } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { type Declaration, standingCommit } from "./declarations.js";
@@ -749,6 +750,13 @@ function openTaskCheckout(
   try {
     try {
       path = makeCheckout({ at, named, source, branch, description });
+      // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は hooks を切ったまま
+      try {
+        mkdirSync(join(path, ".git", "hooks"), { recursive: true });
+        writeFileSync(join(path, ".git", "hooks", "commit-msg"), commitMsgHook(process.execPath), { mode: 0o755 });
+      } catch (cause) {
+        throw new CheckoutHostError(`${description} cannot be created: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      }
     } catch (err) {
       // 番地を作れないのは host 側の失敗のまま(ADR 0356 決定2)。面接室の外の fetch の失敗は名前の場所の側で、呼び手が今までどおり
       // 名前の場所の Quarantine にする(ADR 0411 決定5 / ADR 0414 決定5)

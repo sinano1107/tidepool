@@ -117,9 +117,10 @@ function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guid
   return `${task.parent_id === null ? AUDIT_FINDINGS : REVIEW_SCOPE} `;
 }
 
-/** 作業ツリーの門の1文(#1941)。 */
+/** 作業ツリーの門の1文(#1941)。参照と @ の1文は ADR 0462 決定2。 */
 const COMMIT_BEFORE_COMPLETING =
-  "Commit your work before completing: `complete_task` refuses a dirty tree, and the commit body is where you say what changed and why.";
+  "Commit your work before completing: `complete_task` refuses a dirty tree, and the commit body is where you say what changed and why. " +
+  "Leave issue and pull request references and @mentions out of commit messages.";
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —

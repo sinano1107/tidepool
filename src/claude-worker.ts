@@ -13,6 +13,7 @@ import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "./claude-stream-reader.js";
 import { cliAuthStop } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
+import { AGENT_EMAIL_DOMAIN } from "./commit-references.js";
 import { type ContainmentCapability, quarantineContainment } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -763,7 +764,7 @@ export function moonshotCliAuthEnv(keyFile: string | undefined): NodeJS.ProcessE
  *  env never carries a GitHub token (the board injects
  *  those per-call in github-auth.ts, never into the worker env). */
 export function agentGitIdentityEnv(agentName: string): Record<string, string> {
-  const email = `${agentName}@tidepool.invalid`;
+  const email = `${agentName}@${AGENT_EMAIL_DOMAIN}`;
   return {
     GIT_AUTHOR_NAME: agentName,
     GIT_AUTHOR_EMAIL: email,
