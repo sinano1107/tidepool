@@ -43,9 +43,12 @@ const metaReview = { activity: "meta_review" as const, name: "auditor" };
 
 function board() {
   const db = openDb(":memory:");
-  const task = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task =>
-    registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "charts", ...extra }, at, ...HUMAN_WEBUI);
-  const reviewed = task("memory meta-review", { type: "review", meta_review_subject: "memory" });
+  const pickedTask = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task => {
+    const registered = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "charts", ...extra }, at, ...HUMAN_WEBUI);
+    markPickedUp(db, registered.id, at, registered.type === "review" ? "auditor" : "deckhand");
+    return registered;
+  };
+  const reviewed = pickedTask("memory meta-review", { type: "review", meta_review_subject: "memory" });
   /** 修理の対象になる approved な Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "charts", path = "build") =>
     recordKnowledge(db, fixtureMemoryWrites(declared), { scope, path, title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
@@ -60,7 +63,7 @@ function board() {
   const entry = (id: number) => listMemoryEntries(db, {}).find((e) => e.id === id)!;
   /** 型つきの判断の行を書いた memory meta-review(tests/harness.ts の judgedMemoryReview)。 */
   const judged = (stock: () => void, act?: (review: Task) => void) => judgedMemoryReview(db, at, stock, act);
-  return { db, task, reviewed, knowledge, repairChild, repairOf, entry, judged };
+  return { db, pickedTask, reviewed, knowledge, repairChild, repairOf, entry, judged };
 }
 
 it("逆操作: 異議された畳みの後継を無効化し、異議された無効化が落としたエントリを復元できる —— 修理の書き込みもそれぞれ修理 task の書き込みの記録(worker_verb)になる", () => {
@@ -91,8 +94,8 @@ it("逆操作: 異議された畳みの後継を無効化し、異議された�
 });
 
 it("修理 verb は異議された書き込みが触ったエントリ(path_moved の鎖の先も)だけを受けて他のエントリは DomainError、replace_memory は書き込みの行への異議の無い task・memory_repair でない修理子からの呼び出しも DomainError", () => {
-  const { db, task, reviewed, knowledge, repairChild } = board();
-  const objected = task("index the tide charts");
+  const { db, pickedTask, reviewed, knowledge, repairChild } = board();
+  const objected = pickedTask("index the tide charts");
   const wrote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, objected.id);
   const untouched = knowledge("Untouched");
   const objection = raiseObjection(db, wrote.event_id, "undo it", at);
@@ -104,7 +107,6 @@ it("修理 verb は異議された書き込みが触ったエントリ(path_move
   raiseObjection(db, logDecision(db, objected, "squashed", "deckhand", at, "worker"), "undo it", at);
   commitTriage(db, at);
   const decisionRepair = repairChild(objected.id, "work");
-  markPickedUp(db, objected.id, at);
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, opened_on_event_ids: [] }, at, ...HUMAN_WEBUI);
 
   // invalidate_memory / move_memory は meta-review と1つの関数で、修理子でない書き手には meta-review の規則が掛かる —— その門は MCP の登録(ADR 0281 決定1)
@@ -133,8 +135,8 @@ it("移動: 異議された書き込みが移す前の置き場への移し戻�
 });
 
 it("置き換え: Knowledge は同じ scope / path の新しい本文に record_knowledge と同じ出所の規則で、Definition は同じ枝の新しい定義に置き換え、Behavior / Exemplar は DomainError", () => {
-  const { db, task, reviewed, repairChild, entry } = board();
-  const objected = task("index the tide charts");
+  const { db, pickedTask, reviewed, repairChild, entry } = board();
+  const objected = pickedTask("index the tide charts");
   const wrote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, objected.id);
   const defined = defineMemoryBranch(db, declared, { scope: "charts", path: "build", text: "How it builds.", author: worker }, "worker", at, objected.id);
   const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(declared), { scope: "charts", path: "habits", title: "Small commits", text: "Commit small.", addressee: null, source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" } }, "worker", at).entry_id;
@@ -162,11 +164,11 @@ it("置き換え: Knowledge は同じ scope / path の新しい本文に record_
 });
 
 it("逆操作は書き込みがしたことに結ぶ —— 移動の複製(approved の Behavior も)は無効化せず移し戻し、作ったエントリは復元せず、どれも DomainError で何も変わらない", () => {
-  const { db, task, reviewed, repairOf, entry } = board();
+  const { db, pickedTask, reviewed, repairOf, entry } = board();
   const behavior = recordBehavior(db, declared, { scope: "charts", path: "habits", title: "Small commits", text: "Commit small.", addressee: null, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const moved = moveMemoryByMetaReview(db, declared, { entry_id: behavior, scope: "charts", path: "habits/commits", mover: metaReview }, "worker", at, reviewed.id);
   const moveRepair = { taskId: repairOf(moved.event_id, reviewed.id).id, agent: "deckhand" };
-  const objected = task("index the tide charts");
+  const objected = pickedTask("index the tide charts");
   const wrote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, objected.id);
   const writeRepair = { taskId: repairOf(wrote.event_id, objected.id).id, agent: "deckhand" };
 
@@ -220,8 +222,8 @@ it("memory meta-review の型つきの判断の行への異議は memory_repair 
 });
 
 it("修理子の記憶の verb は運ぶ行の種類で決まる —— 書き込みの行だけなら6本、判断の行だけなら memory meta-review の13本、両方なら名前の集合の和(ADR 0281)", () => {
-  const { db, task, knowledge, repairChild, judged } = board();
-  const objected = task("index the tide charts");
+  const { db, pickedTask, knowledge, repairChild, judged } = board();
+  const objected = pickedTask("index the tide charts");
   raiseObjection(db, recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: worker }, "worker", at, objected.id).event_id, "undo it", at);
   let note = 0;
   let moved = 0;

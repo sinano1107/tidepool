@@ -21,7 +21,7 @@ import {
 import { listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { examineeRootId, HUMAN_WEBUI, interviewExaminee } from "./harness.js";
+import { examineeRootId, HUMAN_WEBUI, interviewExaminee, markPickedUp } from "./harness.js";
 
 /** AI の Knowledge は candidate で始まり、承認前は書き手の親の部分木の視界にだけ入る(issue #4063 / ADR 0449 決定1・3・7)のドメイン層。
  *  verb の説明の文面はサーバ境界(tests/mcp-record-knowledge.test.ts)が言う。 */
@@ -140,6 +140,7 @@ it("candidate を作った書き込みの行の文は、candidate であるこ�
   const parent = task("parent");
   const writer = task("writer", parent);
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", workspace: "charts", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, review.id, at, "auditor");
   const human = (title: string) => recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "charts", path: "tides", title, text: `${title}.`, author: HUMAN_AUTHOR }, "webui", at).entry_id;
   const [a, b] = [human("Tide gauge lags"), human("Tide gauge is late")];
   const decision = logDecision(db, review, "the two notes say the same", "auditor", at, "worker");
@@ -239,6 +240,7 @@ it("candidate を作った書き込みの行に異議でき、記憶の修理子
   const parent = task("parent");
   const writer = task("writer", parent);
   const sibling = task("sibling", parent);
+  markPickedUp(db, writer.id, at);
   const wrote = write(writer);
   raiseObjection(db, listLog(db).find((e) => e.task_id === writer.id)!.id, "the gauge does not lag", at);
   commitTriage(db, at);

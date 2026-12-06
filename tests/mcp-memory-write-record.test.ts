@@ -20,6 +20,7 @@ import {
   loggedEntry,
   makeRemoteBackedWorkspace,
   managementMcpClient,
+  markPickedUp,
   mcpClient,
   object,
   registerWork,
@@ -170,6 +171,7 @@ it("memory_repair の tools/list の記憶の verb は memoryRepairVerbs の集�
   t = await bootTidepool();
   const at = t.clock.now();
   const objected = registerTask(t.db, { type: "work", title: "index the tide charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
+  markPickedUp(t.db, objected.id, at, "deckhand");
   const wrote = recordKnowledge(t.db, fixtureMemoryWrites(t.declarations), { scope: "charts", path: "build", title: "Squash", text: "Always squash.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at, objected.id);
   raiseObjection(t.db, wrote.event_id, "undo it", at);
   commitTriage(t.db, at);
