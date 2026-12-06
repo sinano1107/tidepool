@@ -10,12 +10,10 @@ import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
 import { completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
   boardRefWriter,
-  completionTreeGateApplies,
   NamedPlaceFetchError,
   NamedPlaceSideError,
   quarantineWorkspace,
   type RunPlace,
-  recordedInterviewRoom,
   recordTaskCheckoutTip,
   redoOwedReleases,
   releaseWorkspace,
@@ -25,6 +23,7 @@ import {
 import {
   breakCheckoutStaging,
   commitWork,
+  completedInterviewRoot,
   completionTreePaths,
   fixGitDates,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -32,12 +31,11 @@ import {
   HUMAN_WEBUI,
   makeWorkspace,
   newTreePointsAtDamagedNamedBlob,
-  openTestInterviewRoom,
   pickedInterviewRoot,
-  pickUpInterviewRoot,
   prepareAtPickup,
   quarantineQuestion,
   REPORT_ONLY_COMPLETION,
+  readOnlyResidues,
   STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
@@ -82,17 +80,11 @@ function releaseAfterCompletion(db: Db, place: RunPlace, task: Task): void {
   releaseWorkspace(db, place, task, NOW, task.type === "work", undefined, undefined, true);
 }
 
-/** 門を持たずに運ぶ完了の解放の場 —— review は運ばなくなった(ADR 0463 決定1)ので、残るのは Interview の root。`ws` は名前の場所の面接室で、
- *  `makeWorkspace` と同じ README.md を pickup の前に持つ。 */
+/** `pickedUpSession` の形の完了した Interview の root(`completedInterviewRoot`)。`ws` は面接室。 */
 async function completedCarryingSession(name: string): Promise<{ db: Db; task: Task; ws: WorkspaceConfig; place: RunPlace }> {
   const db = openDb(":memory:");
-  const real = await makeWorkspace(name);
-  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: real.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, NOW, ...HUMAN_WEBUI);
-  openTestInterviewRoom(db, root);
-  commitWork(recordedInterviewRoom(db, root.id)!.path, "README.md", "workspace\n");
-  const { room, place } = await pickUpInterviewRoot(db, root, real);
-  const task = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
-  return { db, task, ws: room, place };
+  const { root, room, place } = await completedInterviewRoot(db, name, NOW);
+  return { db, task: root, ws: room, place };
 }
 
 const treeIsDirty = (db: Db, place: RunPlace, task: Task) => completionTreePaths(db, place, task.id).length > 0;
@@ -118,8 +110,6 @@ async function completedChild(legacy?: "stale" | "recorded") {
 
 const writeObservations = (db: Db, task: Task) =>
   listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion");
-const residueObservations = (db: Db, task: Task) =>
-  listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
 it("完了報告後の commit は観測し、merge back は完了の門が記録した tip を運ぶ(ADR 0359 決定2・3)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
@@ -677,24 +667,6 @@ it("task の checkout を削除できなければ解放は quarantine に包ま�
   expect(existsSync(place.path)).toBe(false);
 });
 
-// 旧: review の完了でも退避し、WIP はタスクブランチに留まった
-it("review の完了は退避せず、残った変更は報告後の書き込みでなく read-only の残り物として記録する(ADR 0463 決定1・2)", async () => {
-  const { db, task, ws, place } = await pickedUpSession("review");
-  const tip = git(ws.path, "rev-parse", `task/${task.id}`);
-  writeFileSync(join(place.path, "reviewer-leavings.txt"), "notes\n");
-
-  // 門が verb の手前で clean を要求していない範囲では、後始末時の汚れを
-  // 「報告後に書かれたもの」とは言えない
-  expect(completionTreeGateApplies(task)).toBe(false);
-  releaseAfterCompletion(db, place, task);
-
-  expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-  expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(tip);
-  expect(writeObservations(db, task)).toEqual([]);
-  expect(residueObservations(db, task)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["reviewer-leavings.txt"] }]);
-  expect(existsSync(place.path)).toBe(false);
-});
-
 it.each(["repository", "task branch"])("review の完了後に %s が無ければ read-only の残り物として記録して checkout を削除する(ADR 0359 決定5 / ADR 0463 決定2)", async (missing) => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
@@ -711,7 +683,7 @@ it.each(["repository", "task branch"])("review の完了後に %s が無けれ�
 
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
-    expect(residueObservations(db, task)).toEqual([
+    expect(readOnlyResidues(db, task.id)).toEqual([
       { kind: "task_checkout_read_only_residue", path: place.path, observation: "unreadable", reason: expect.stringContaining(`has no ${missing === "repository" ? "git repository" : "branch"}`) },
     ]);
     expect(git(ws.path, "rev-parse", branch)).toBe(tip);

@@ -69,6 +69,7 @@ import {
   completeTask,
   decomposeTask,
   fillEmptyWorkspace,
+  finishTask,
   getTask,
   humanDecomposeTask,
   interviewRoomPath,
@@ -1566,6 +1567,18 @@ export async function pickedInterviewRoot(db: Db, name: string, at: Date, target
   return { workspace, root, ...(await pickUpInterviewRoot(db, root, workspace)) };
 }
 
+/** setup のみ: 完了した Interview の root とその task の checkout —— 門を持たずに運ぶ完了の解放の場(review は運ばなくなった、ADR 0463 決定1)。
+ *  面接室(名前の場所)は `makeWorkspace` と同じ README.md を pickup の前に持つ。 */
+export async function completedInterviewRoot(db: Db, name: string, at: Date) {
+  const workspace = await makeWorkspace(name);
+  const registered = registerTask(db, { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "standard", workspace: workspace.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, ...HUMAN_WEBUI);
+  openTestInterviewRoom(db, registered);
+  commitWork(recordedInterviewRoom(db, registered.id)!.path, "README.md", "workspace\n");
+  const picked = await pickUpInterviewRoot(db, registered, workspace);
+  const root = finishTask(db, registered, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", at, "worker");
+  return { workspace, root, ...picked };
+}
+
 /** setup のみ: Interview の root・受験者の pickup が面接室から開く task の checkout の代わりに、空コミットだけの repo を在り処として
  *  残す(ADR 0356 決定1・2)—— 盤面の pickup を通らずに root や受験者を adapter で走らせるテストが置く。面接室は先に開いておく。 */
 export function openTestInterviewCheckout(db: Db, task: Task, defaultWorkspace?: string): string {
@@ -1838,6 +1851,10 @@ export function quarantineQuestion(db: Db, kind: QuarantineKind, value: string |
 /** task の報告後の書き込みの観測(ADR 0359 決定3)。 */
 export const writeObservations = (db: Db, taskId: string) =>
   listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion");
+
+/** read-only 保証を運ぶ type の解放が記録した read-only の残り物(ADR 0463 決定2)。 */
+export const readOnlyResidues = (db: Db, taskId: string) =>
+  listEvents(db, taskId).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
 /** work は木の文脈も書く(ADR 0453 決定2)。 */
 export async function completeViaMcp(t: Tidepool, taskId: string, work = true): Promise<any> {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -521,7 +521,7 @@ it("sandbox の shadow 残骸だけが残っていても完了の門は通る", 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-// review は読むだけで書けない —— 完了の門は掛からず、残っていたものは退避せず read-only の残り物として記録する(ADR 0463 決定1・2)
+// review は読むだけで書けない —— 完了の門は掛からない(残っていたものの扱いは task-checkout.test.ts の domain 層が言う、ADR 0463 決定2)
 it("review タスクの完了は dirty でも拒否されない", async () => {
   const ws = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
@@ -535,16 +535,13 @@ it("review タスクの完了は dirty でも拒否されない", async () => {
   ).json;
   await t.clock.advance(HOUR);
 
-  const checkout = checkoutOf(t.db, task.id);
-  writeFileSync(join(checkout, "scratch.txt"), "reviewer leavings\n");
+  writeFileSync(join(checkoutOf(t.db, task.id), "scratch.txt"), "reviewer leavings\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({ name: "complete_task", arguments: { completion_report: "no findings" } });
   await client.close();
 
   expect(res.isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
-  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
-  expect(git(ws.path, "log", "--format=%s", `task/${task.id}`)).not.toContain(`WIP: task ${task.id}`);
 });
 
 // escalate / decompose は「作業が終わっていない」解放なので門を掛けない

@@ -10,6 +10,7 @@ import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
 import {
   AUTHORITY_WILDCARD,
+  carriesReadOnly,
   HUMAN_ROSTER_AGENT,
   isIntegrationReview,
   isRca,
@@ -132,7 +133,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string, branchCarriesSessions: boolean) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -144,9 +145,12 @@ ${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is 
 is outside your authority or you hit a dead end, escalate rather than guess.
 ${BOARD_TERMS.authority.definition}.
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${branchCarriesSessions ? `
 
-This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with \`git log\` before starting work.`;
+${RESUMED_SESSION}` : ""}`;
+
+/** ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばないので、その読み手には言わない。 */
+const RESUMED_SESSION = "This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with `git log` before starting work.";
 
 // ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
 // read-only を運ぶ型では review_allowed_commands 次第(決定7)
@@ -169,6 +173,7 @@ function workerProtocol(
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
     findingsHandling,
+    !carriesReadOnly(task.type),
   );
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`

@@ -282,7 +282,8 @@ export type EventPayload =
   | { kind: "pickup_stopped_by_instruction_files"; question_id: string }
   // ADR 0448 決定1: spawn の線が信頼した版 —— 木が分かれた時点(task の tip と保護ブランチの tip の merge-base)と、通した承認の記録
   | { kind: "instruction_line_passed"; base: string; approvals: PassedApproval[] }
-  // ADR 0448 決定5 / ADR 0401: worktree だけの置き換えの予告。途中で盤面が落ちても、解放は同じ checkout で元の版に戻す。
+  // ADR 0448 決定5 / ADR 0401: worktree だけの置き換えの予告。spawn の文が置き換えた path を名指し、解放はこの checkout を置き換えた tree と
+  // 比べて盤面の書いたものを read-only の残り物に数えない(ADR 0463 決定2)
   | ({ kind: "review_instruction_replacement"; checkout: string } & ReviewInstructionPlan)
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる

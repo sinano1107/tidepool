@@ -5,7 +5,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { CheckoutHostError, CheckoutUnreadableError } from "../src/git.js";
-import { completeTask, finishTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
+import { completeTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, recordedInterviewRoom, recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
@@ -14,6 +14,7 @@ import {
   checkoutOf,
   commitOnRefByHand,
   commitWork,
+  completedInterviewRoot,
   expectCompletionReclaimed,
   expectPoseReclaimed,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -28,6 +29,7 @@ import {
   prepareAtPickup,
   quarantineQuestion,
   REPORT_ONLY_COMPLETION,
+  readOnlyResidues,
   registerWork,
   servedQuarantineQuestion,
   sessionId,
@@ -72,13 +74,12 @@ async function pickedUp(type: TaskType = "work"): Promise<{ db: Db; named: Works
   return { db, named, task, place: (await prepareAtPickup(db, named, task)) as TaskCheckoutPlace };
 }
 
-/** 門を持たずに運ぶ完了の解放の場 —— review は運ばなくなった(ADR 0463 決定1)ので、残るのは Interview の root。`named` は面接室。 */
+/** `pickedUp` の形の完了した Interview の root(`completedInterviewRoot`)。`named` は面接室。 */
 async function completedRoot(): Promise<{ db: Db; named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace }> {
   const db = openDb(":memory:");
   onTestFinished(() => void db.close());
-  const { root, room, place } = await pickedInterviewRoot(db, "tip-copy-root", NOW);
-  const task = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
-  return { db, named: room, task, place: place as TaskCheckoutPlace };
+  const { root, room, place } = await completedInterviewRoot(db, "tip-copy-root", NOW);
+  return { db, named: room, task: root, place: place as TaskCheckoutPlace };
 }
 
 /** 盤面ユーザーには読めて worker には読めない object store の代わり(他 workspace の名前の場所・registry clone)。 */
@@ -153,7 +154,7 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
 
-  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_read_only_residue").map(({ payload }) => payload)).toEqual([
+  expect(readOnlyResidues(db, task.id)).toEqual([
     // alternates の形は tip を進める —— 運ばないので tip の閉包は読まず、進んだことだけを記録する
     { kind: "task_checkout_read_only_residue", path: place.path, ...(form === "alternates" ? { observation: "committed", worker_tip: expect.any(String) } : { observation: "unreadable", reason: expect.stringContaining(place.path) }) },
   ]);

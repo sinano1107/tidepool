@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError } from "../src/git.js";
-import { completeTask, finishTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
+import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { commitRoomCopy, recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
 import { stallCarriedVerification } from "./carried-verification-fixture.js";
@@ -15,6 +15,7 @@ import {
   callAsTask,
   checkoutOf,
   commitWork,
+  completedInterviewRoot,
   completionTreePaths,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -133,12 +134,11 @@ it("強制回収した session の解放が上限で止まれば、question を�
   });
 });
 
-/** 門を持たずに運ぶ完了の解放の場 —— review は運ばなくなった(ADR 0463 決定1)ので、残るのは Interview の root。`named` は面接室。 */
+/** `pickedUp` の形の完了した Interview の root(`completedInterviewRoot`)。`named` は面接室。 */
 async function completedRoot(name: string) {
   db = openDb(":memory:");
-  const { root, room, place } = await pickedInterviewRoot(db, name, NOW);
-  const task = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
-  return { db, named: room, task, place };
+  const { root, room, place } = await completedInterviewRoot(db, name, NOW);
+  return { db, named: room, task: root, place };
 }
 
 const questionsOf = (db: Db, taskId: string) => listChildren(db, taskId).filter(({ type }) => type === "question");

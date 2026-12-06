@@ -1,5 +1,7 @@
 # 盤面は worker の `.git` をリポジトリとして開かない —— regular file だけを盤面所有の repo に写し、tip はそこから fetch する
 
+**Status 追記: 決定2 の写しを作る host の失敗は、read-only 保証を運ぶ type の解放では完了済みでも名前の場所の quarantine にせず、決着の前後を問わず「読めない」(`unreadable`)read-only の残り物として記録して checkout を消す —— 唯一の写しとして残すべき成果が無い([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定2、2026-12-06、issue #4286)。**
+
 **Status 追記: 決定1 の「盤面は worker の `.git` をリポジトリとして開かない」は、主語を sandbox の外の主体(盤面・Harness 自身・残った checkout を開く人間)に広げた線の盤面の場合になる —— Codex harness の env では task の checkout を repo として開けなくし、vendor の防御で閉じている枝は版上げの門で確かめる([ADR 0465](0465-actors-outside-the-sandbox-never-interpret-what-the-worker-wrote-and-the-codex-harness-cannot-open-the-checkout-as-a-repository.md) 決定1・2・4、2026-12-06、issue #4345)。**
 
 **Status 追記: 決定2 の「verb なら ADR 0359 決定4 の拒むだけ」は、worker が直せない名前の場所の側と host の失敗では failure question を登録して session を回収する形に変わる([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**

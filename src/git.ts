@@ -247,8 +247,8 @@ export function worktreePathsOverlap(left: string, right: string): boolean {
 }
 
 /** ADR 0448 決定5: swap worktree entries to the replacement using a board-owned index. ADR 0463 決定2: nothing swaps them back — the
- *  release carries nothing from a review's checkout and does not count the replaced paths as residue. */
-export function restoreReviewWorktree(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan): void {
+ *  release carries nothing from a review's checkout and compares it with the replacement tree, so the board's writes are not residue. */
+export function applyInstructionReplacement(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan): void {
   withWorkerTreeGit(cwd, (view) => {
     const replacement = writeTreeWithInstructionVersions(view, tip, versions);
     const treePaths = (filter: string) =>
@@ -269,9 +269,9 @@ export function restoreReviewWorktree(cwd: string, objectsFrom: string, { tip, v
 }
 
 /** ADR 0367 決定1・3: write the worktree on the worker side of the boundary. */
-function reviewWorktreeStep<T>(cwd: string, use: () => T): T {
+function reviewWorktreeStep(cwd: string, use: () => void): void {
   try {
-    return use();
+    use();
   } catch (cause) {
     if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
     if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutHostError) throw cause;

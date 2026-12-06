@@ -36,7 +36,7 @@ import {
 } from "../src/workspace.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
-import { commitWork, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
+import { commitWork, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -801,7 +801,7 @@ it("読み専用の checkout を消せない解放は決着を撃たずに何も
   expect(listEvents(db, audit.id).map((e) => e.kind)).toContain("task_checkout_released");
   // 旧: notes.txt は WIP として task/<audit> に運ばれた。ADR 0463 決定1・2: read-only の残り物として記録するだけ
   expect(git(workspace.path, "rev-parse", `task/${audit.id}`)).toBe(before);
-  expect(listEvents(db, audit.id).filter((e) => e.kind === "task_checkout_read_only_residue").map(({ payload }) => payload)).toEqual([
+  expect(readOnlyResidues(db, audit.id)).toEqual([
     { kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["notes.txt"] },
   ]);
   db.close();

@@ -161,7 +161,7 @@ it("完了時 review は元 PR が merge 済みでも被レビュータスクの
   );
 });
 
-it("review の完了は生成物を被レビュー work ブランチへ merge back せず、review のブランチにも運ばない(ADR 0463 決定1)", async () => {
+it("review の完了は生成物を被レビュー work ブランチへ merge back しない", async () => {
   const workspace = await makeWorkspace("review-transparent-release");
   t = await bootTidepool({ workspace });
   const reviewed = await registerWork(t, "review without branch pollution");
@@ -178,13 +178,11 @@ it("review の完了は生成物を被レビュー work ブランチへ merge ba
   commitWork(reviewCheckout, "review-output.txt", "generated during review\n");
 
   // 旧: `complete_task` を呼んでいた —— 統合点レビューの verb ではないので拒まれ、review の commit が名前の場所の HEAD に乗って
-  // いたから測れていた。ADR 0356 決定2 の後は review の成果は解放の fetch でだけタスクブランチに届くので、本物の完了の verb で解放する
+  // いたから測れていた。本物の完了の verb で解放し、解放が済んだ(checkout が消えた)後に読む
   expect((await completeIntegrationReviewViaMcp(t, review.id)).isError ?? false).toBe(false);
 
   await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
   expect(git(workspace.path, "rev-parse", `task/${reviewed.id}`)).toBe(reviewedHead);
-  // 旧: review の commit は解放の fetch で task/<review> に届いた
-  expect(git(workspace.path, "rev-parse", `task/${review.id}`)).toBe(reviewedHead);
 });
 
 it("review の修理は元 PR が未 merge なら被レビュー work へ戻り、PR を増やさない", async () => {

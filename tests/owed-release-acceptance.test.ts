@@ -13,7 +13,7 @@ import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, pic
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { commitRoomCopy, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
-import { commitOnRefByHand, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, seedTaskBranch, sessionId, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitOnRefByHand, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 // ADR 0369 決定1〜3・6: 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理の検査がやり直す。
 
@@ -343,7 +343,7 @@ it("drift で済まなかった完了済み review の解放は、回答のや�
   await answerQuarantine(s);
 
   expect(git(s.ws.path, "rev-parse", s.branch)).toBe(tip);
-  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_read_only_residue").map(({ payload }) => payload)).toEqual([
+  expect(readOnlyResidues(s.db, s.task.id)).toEqual([
     { kind: "task_checkout_read_only_residue", path: s.checkout, observation: "committed", worker_tip: workerTip },
   ]);
   expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);

@@ -46,6 +46,7 @@ import {
 } from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
+  applyInstructionReplacement,
   boardReadTree,
   boardViewStatus,
   boardWriteTree,
@@ -67,7 +68,6 @@ import {
   outOfSpace,
   ownWorktreeStatus,
   readCheckoutRemote,
-  restoreReviewWorktree,
   type SparsePolicy,
   stagedGitlinkChanges,
   stagingHostStep,
@@ -700,7 +700,7 @@ export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: 
       inspectSkillCheckout(workspace, base, source?.source ?? exactProtectedBranchRef(workspace), (checkout) => {
         if (stopped?.type === "review") {
           const plan = reviewInstructionPlan(db, workspace, stopped, checkout, harness);
-          if (plan.versions.length > 0) restoreReviewWorktree(checkout, workspace.path, plan);
+          if (plan.versions.length > 0) applyInstructionReplacement(checkout, workspace.path, plan);
         }
         assertCheckoutInjectionSkills(checkout, harness, names);
       });
@@ -3412,11 +3412,7 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
   const readGit = verifiedTipRepo === undefined ? git : workerRepoGit;
   const hide = codexPickup ? [] : recordedSettingsDisposition(tipRepo, tip, readGit).hide;
   const remnants = taskCheckoutRemnants(place.path, (path) => readGit(tipRepo, "ls-tree", "--name-only", tip, "--", path) !== "");
-  // ADR 0463 決定2: 盤面が置き換えた review の指示の file(ADR 0448 決定5)は read-only の残り物に数えない。
-  // shortcut: path ごと外すので、worker がその path に書いたものも記録されない —— 中身の比べ方が要る場面が出たら置き換えの tree と比べる
-  const replacement = latestEventOfTask(db, taskId, "review_instruction_replacement")?.payload;
-  const replaced = replacement?.checkout === place.path ? replacement.versions.map(({ path }) => path) : [];
-  return [...hide, ...remnants, ...replaced];
+  return [...hide, ...remnants];
 }
 
 /** Keep the recorded settings entries `hide` (ADR 0360 決定1) in Git but out of the worker's physical checkout by
@@ -3522,7 +3518,7 @@ export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: 
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
     payload: { kind: "review_instruction_replacement", checkout, ...plan },
   });
-  restoreReviewWorktree(checkout, named.path, plan);
+  applyInstructionReplacement(checkout, named.path, plan);
 }
 
 function reviewInstructionPlan(db: Db, named: WorkspaceConfig, task: Task, checkout: string, harness: Harness) {
@@ -4574,9 +4570,14 @@ function taskCheckoutRemnants(checkout: string, isTracked: (path: string) => boo
 }
 
 /** task の checkout の worktree を、worker の tip に対して盤面の view だけで読む(ADR 0356 決定3)。view は tip を写して検証した写しを借りる
- *  (ADR 0412 決定1)。運ばない path は除く。 */
+ *  (ADR 0412 決定1)。運ばない path は除く。ADR 0463 決定2: 盤面が指示の file を置き換えた review の checkout(ADR 0448 決定5)は、置き換えた
+ *  tree と比べる —— 盤面の書いたものは残り物に数えず、worker がその path に書いたものは数える。置き換えの版は tip の履歴にあるので写しが持つ。 */
 function taskCheckoutChanges(db: Db, place: TaskCheckoutPlace, taskId: string, { tip, verified }: VerifiedTip): WorktreeChange[] {
-  return boardViewStatus(place.path, tip, verified, boardViewExcludes(db, place, taskId, tip, verified));
+  const replacement = latestEventOfTask(db, taskId, "review_instruction_replacement")?.payload;
+  const head = replacement?.checkout === place.path && replacement.tip === tip
+    ? withBoardGit(verified, (view) => view(["commit-tree", writeTreeWithInstructionVersions(view, tip, replacement.versions), "-p", tip, "-m", "instruction replacement"]).trim())
+    : tip;
+  return boardViewStatus(place.path, head, verified, boardViewExcludes(db, place, taskId, tip, verified));
 }
 
 /** ADR 0084: 退避コミットの subject にタスクの title を添える —— 完了の門が入った後に
@@ -4596,16 +4597,17 @@ export function completionTreeGateApplies(task: Task): boolean {
   return task.type === "work";
 }
 
-/** ADR 0359 決定3: worker の checkout は観測だけに使う。着地は名前の場所の記録から進める。read-only の残り物の観測も同じ手(ADR 0463 決定2)。 */
-function observeCheckoutAfterCompletion(db: Db, place: TaskCheckoutPlace, taskId: string, recorded: string | undefined): TaskCheckoutWriteObservation | undefined {
+/** ADR 0359 決定3: worker の checkout は観測だけに使う。着地は名前の場所の記録から進める。read-only の残り物の観測も同じ手(ADR 0463 決定2)。
+ *  `recorded` は盤面が worker に渡した tip の候補 —— 空なら tip を読むだけで比べない。 */
+function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, recorded: readonly string[]): TaskCheckoutWriteObservation | undefined {
   try {
     const workerTip = readUntrustedTip(untrustedRead(untrustedTaskCheckout(place)), taskBranch(taskId)).sha;
-    if (!recorded) return;
-    if (workerTip !== recorded) return { observation: "committed", worker_tip: workerTip };
+    if (recorded.length === 0) return;
+    if (!recorded.includes(workerTip)) return { observation: "committed", worker_tip: workerTip };
     // ADR 0412 決定5: 写しを作る —— 完了の後に worker が壊した repo と写しの上限超過は「読めない」観測
     return withVerifiedUntrustedTip(untrustedTaskCheckout(place), taskBranch(taskId), (read): TaskCheckoutWriteObservation | undefined => {
       // 2つの読みの間に動いた tip を、記録との差分として読まない
-      if (read.tip !== recorded) return { observation: "committed", worker_tip: read.tip };
+      if (!recorded.includes(read.tip)) return { observation: "committed", worker_tip: read.tip };
       const paths = taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path);
       return paths.length > 0 ? { observation: "uncommitted", paths } : undefined;
     });
@@ -4935,7 +4937,8 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
 }
 
 /** ADR 0369 決定7: tip と WIP が名前の場所のタスクブランチに着けば —— read-only 保証を運ぶ type は残り物を記録すれば(ADR 0463 決定2)——
- *  `task_checkout_released` を刻んで true、worker の repo の故障を task の失敗に記録したら false。名前の場所の事情の失敗は投げる —— 後始末は Quarantine に、受理のやり直しは回答の拒否にする。 */
+ *  `task_checkout_released` を刻んで true、worker の repo の故障を task の失敗に記録したら false。名前の場所の事情の失敗は投げる —— 後始末は
+ *  Quarantine に、受理のやり直しは回答の拒否にする。 */
 function bringTaskCheckout(
   db: Db,
   place: TaskCheckoutPlace,
@@ -4959,22 +4962,15 @@ function bringTaskCheckout(
     })();
     return false;
   }
+  if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now);
   const gated = completed && completionTreeGateApplies(task);
-  const readOnly = carriesReadOnly(task.type);
   let recorded: string | undefined;
   let tipLookupFailure: unknown;
   let evacuationBaseRef = "";
   let wipTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
   try {
-    if (readOnly) {
-      // ADR 0463 決定1・2: read-only 保証を運ぶ type の解放はどの経路でも `task/<id>` を書かず、残り物は観測して記録するだけ。書かないので書く前の
-      // 突き合わせ(ADR 0373 決定12)も撃たない —— 動いた `task/<id>` はこの後の基準比較が名指す。比べる tip は名前の場所の今の値でなく盤面が渡した値で、
-      // 見届けの checkout は修理子の tip に立つ(ADR 0457 決定3)
-      const opened = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload;
-      const given = (opened?.path === checkout ? opened.task_diff?.repair_tip : undefined) ?? recordedRef(db, namedPlace.name, taskRef);
-      observation = observeCheckoutAfterCompletion(db, place, task.id, given);
-    } else if (gated) {
+    if (gated) {
       // ADR 0359 決定3・4: 名前の場所の帯域外の値と比べず、checkout の観測と基準比較を独立に行う
       const candidates = baselineValues(recordedRef(db, namedPlace.name, taskRef));
       const opened = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload;
@@ -4995,7 +4991,7 @@ function bringTaskCheckout(
           tipLookupFailure = err;
         }
       }
-      observation = observeCheckoutAfterCompletion(db, place, task.id, recorded);
+      observation = observeTaskCheckout(db, place, task.id, recorded ? [recorded] : []);
       // ADR 0359 決定1: 旧版の完了では tip が記録にあるとは限らない。確認できなければ checkout を残す
       if (!gateRecordedTip && tipLookupFailure === undefined &&
         (!recorded || observation?.observation === "committed" || observation?.observation === "unreadable")) {
@@ -5036,21 +5032,16 @@ function bringTaskCheckout(
       return false;
     }
     // ADR 0357 決定2: 上限超過は worker の repo の故障 —— 名前の場所を quarantine しない。ADR 0364 決定2: 写しの host の失敗は
-    // 決着していない task の失敗、完了済みなら唯一の写しを消さずに名前の場所の失敗として投げる(#3053)。ADR 0463 決定2: read-only の type は
-    // 経路を問わず読めなかったことを残り物として記録して消す —— 残すべき成果が無い
-    if (!(err instanceof CheckoutUnreadableError || err instanceof WorkerTreeGitTimeoutError || (err instanceof CheckoutHostError && (!completed || readOnly)))) throw err;
-    if (!completed && !readOnly) {
+    // 決着していない task の失敗、完了済みなら唯一の写しを消さずに名前の場所の失敗として投げる(#3053)
+    if (!(err instanceof CheckoutUnreadableError || err instanceof WorkerTreeGitTimeoutError || (err instanceof CheckoutHostError && !completed))) throw err;
+    if (!completed) {
       failTaskOnRelease(db, task, checkout, err, now);
       return false;
     }
     // ADR 0359 決定5 / ADR 0367 決定3: 門の無い完了でも checkout が読めなければ観測を残して解放する
     observation = { observation: "unreadable", reason: err.message };
   }
-  // ADR 0345 決定1: `task_checkout_released` を刻む前に止まっても、同じ checkout の観測を重ねない
-  const kind = readOnly ? "task_checkout_read_only_residue" : "task_checkout_written_after_completion";
-  if (observation && latestEventOfTask(db, task.id, kind)?.payload.path !== checkout) {
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path: checkout, ...observation }, at: now });
-  }
+  if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
   if (tipLookupFailure !== undefined) throw tipLookupFailure;
   const tip = wipTip;
   if (tip) {
@@ -5073,11 +5064,53 @@ function bringTaskCheckout(
       if (latest !== current) throw taskRefMoved(namedPlace, taskRef, when, recorded, latest);
     }
   }
-  // ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 消さず、解放済みとも刻まない。
-  if (!keepsCheckoutAsRecord(db, getTask(db, task.id)!)) {
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path: checkout }, at: now });
-  }
+  recordTaskCheckoutReleased(db, task.id, checkout, now);
   return true;
+}
+
+/** ADR 0463 決定1・2: read-only 保証を運ぶ type の解放はどの経路でも `task/<id>` を書かず、残り物を観測して記録し、checkout を解放する ——
+ *  読めない checkout も写しの host の失敗も、残すべき成果が無いので「読めない」残り物にする。書かないので書く前の突き合わせ(ADR 0373 決定12)も
+ *  撃たない —— 動いた `task/<id>` は後の基準比較が名指す。 */
+function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, now: Date): true {
+  const { namedPlace, path: checkout } = place;
+  const taskRef = `refs/heads/${taskBranch(task.id)}`;
+  // 比べる tip は盤面が渡した値 —— 見届けの checkout は修理子の tip に立つ(ADR 0457 決定3)。ほかは基準の行で、予告中の2値はどちらも通す
+  // (ADR 0243 決定2)。基準の行の無い名前は比べない(ADR 0373 決定7)ので、名前の場所の今の値しか残っていない
+  const opened = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload;
+  const repairTip = opened?.path === checkout ? opened.task_diff?.repair_tip : undefined;
+  const row = recordedRef(db, namedPlace.name, taskRef);
+  const given = repairTip ? [repairTip] : baselineValues(row ?? readRefSnapshotValue(namedPlace, taskRef)).filter(isSha);
+  let residue: TaskCheckoutWriteObservation | undefined;
+  try {
+    residue = given.length > 0
+      ? observeTaskCheckout(db, place, task.id, given)
+      : { observation: "unreadable", reason: `the board has no recorded value of ${taskRef} to compare the task checkout with` };
+  } catch (err) {
+    if (!(err instanceof CheckoutHostError)) throw err;
+    residue = { observation: "unreadable", reason: err.message };
+  }
+  if (residue) recordCheckoutObservation(db, task.id, checkout, "task_checkout_read_only_residue", residue, now);
+  recordTaskCheckoutReleased(db, task.id, checkout, now);
+  return true;
+}
+
+/** ADR 0345 決定1: `task_checkout_released` を刻む前に止まっても、同じ checkout の観測を重ねない。 */
+function recordCheckoutObservation(
+  db: Db,
+  taskId: string,
+  path: string,
+  kind: "task_checkout_written_after_completion" | "task_checkout_read_only_residue",
+  observation: TaskCheckoutWriteObservation,
+  at: Date,
+): void {
+  if (latestEventOfTask(db, taskId, kind)?.payload.path === path) return;
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
+}
+
+/** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 消さず、解放済みとも刻まない。 */
+function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, at: Date): void {
+  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return;
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path }, at });
 }
 
 /** ADR 0417 決定4: 退避が他の task のブランチの commit を持つ tip を見つけた。 */
