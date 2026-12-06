@@ -757,7 +757,7 @@ remote-backed な workspace のタスクブランチが GitHub 上で置かれ�
 
 ## Completion report(完了報告)
 
-完了を出すときに書く結果 —— 完了基準に対して何ができたか、または到達した所見・判断。盤面が一律に強制しうる唯一の完了の記録で(必須にする扉は `complete_task` と `complete_interview`、任意は RCA・meta-review の verb とタスクブランチを持たない人間の task)、書いた後は変えない。読み手は盤面のコード(判断ログ・history の completion 行・帰責・振り返り・記憶の case)と人間面。統合レビューと監査では盤面が findings から合成する。完了を出すことと task が完了することは別の事実で、完了の門が止めれば完了報告は task の完了より先に、止められた session の中で書かれる —— task の完了を盤面が後から通しても、完了報告を書いたのは出した主体のままである(2026-12-06 の grilling、issue #4342 / ADR 0466)。報告の後に盤面が成果物を変えたら(完了の門の revert and continue)、その事実は完了報告に付いて回る。完了報告が task の成果として届くところへは必ず一緒に届き、報告を伏せるところでは一緒に伏せる。報告そのものは変えない(2026-12-06 の grilling、issue #4350 / ADR 0466 決定9)。PR の決着(PR outcome)や Interview の outcome とは別物(2026-12-02 の grilling、issue #4141 / ADR 0453 —— 旧・handoff doc の outcome 欄)。
+完了を出すときに書く結果 —— 完了基準に対して何ができたか、または到達した所見・判断。盤面が一律に強制しうる唯一の完了の記録で(必須にする扉は `complete_task` と `complete_interview`、任意は RCA・meta-review の verb とタスクブランチを持たない人間の task)、書いた後は変えない。読み手は盤面のコード(判断ログ・history の completion 行・帰責・振り返り・記憶の case)と人間面。統合レビューと監査では盤面が findings から合成する。完了を出すことと task が完了することは別の事実で、完了の門が止めれば完了報告は task の完了より先に、止められた session の中で書かれる —— task の完了を盤面が後から通しても、完了報告を書いたのは出した主体のままである(2026-12-06 の grilling、issue #4342 / ADR 0466)。報告の後に盤面が成果物を変えたら(完了の門の revert and continue)、その事実は完了報告に付いて回る。完了報告が task の成果として届くところへは必ず一緒に届く。報告そのものは変えない(2026-12-06 の grilling、issue #4350 / ADR 0466 決定9)。PR の決着(PR outcome)や Interview の outcome とは別物(2026-12-02 の grilling、issue #4141 / ADR 0453 —— 旧・handoff doc の outcome 欄)。
 _Avoid_: outcome, result
 
 ## Tree context(木の文脈)
