@@ -521,8 +521,7 @@ it("sandbox の shadow 残骸だけが残っていても完了の門は通る", 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-// review は読むだけで書けない —— 完了の門は掛からず、残っていたものは現行どおり
-// WIP に退避される
+// review は読むだけで書けない —— 完了の門は掛からない(残っていたものの扱いは task-checkout.test.ts の domain 層が言う、ADR 0463 決定2)
 it("review タスクの完了は dirty でも拒否されない", async () => {
   const ws = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
@@ -543,7 +542,6 @@ it("review タスクの完了は dirty でも拒否されない", async () => {
 
   expect(res.isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
-  expect(git(ws.path, "log", "--format=%s", `task/${task.id}`)).toContain(`WIP: task ${task.id}`);
 });
 
 // escalate / decompose は「作業が終わっていない」解放なので門を掛けない

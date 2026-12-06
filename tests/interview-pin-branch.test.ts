@@ -36,7 +36,7 @@ import {
 } from "../src/workspace.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
-import { commitWork, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
+import { commitWork, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -761,12 +761,14 @@ it("解放は読み専用の checkout とその番地の親を消し、解放の
 
 it("決着が task の失敗で task の checkout を残す解放でも、読み専用の checkout は消える(issue #3105 の spec / ADR 0356 決定2)", async () => {
   const db = openDb(":memory:");
-  const { audit, place, read } = await auditPickedUp(db);
-  git(place.path, "checkout", "--quiet", "-b", "elsewhere");
-  git(place.path, "branch", "-D", `task/${audit.id}`);
+  const { workspace, audit, place, read } = await auditPickedUp(db);
+  // 旧: 監査の checkout の branch を消して読めなくした。ADR 0463 決定2 の後、read-only の type の解放は読めない checkout を記録して消す ——
+  // checkout を残す失敗は失われた ref の検査(ADR 0393 決定1)
+  appendEvent(db, { taskId: audit.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha: git(workspace.path, "rev-parse", `task/${audit.id}`) }, at: NOW });
 
   releaseWorkspace(db, place, audit, NOW);
 
+  expect(listEvents(db, audit.id).map((e) => e.kind)).toContain("task_checkout_release_failed");
   expect(existsSync(place.path)).toBe(true);
   expect(existsSync(read)).toBe(false);
   db.close();
@@ -797,7 +799,11 @@ it("読み専用の checkout を消せない解放は決着を撃たずに何も
 
   expect(existsSync(read)).toBe(false);
   expect(listEvents(db, audit.id).map((e) => e.kind)).toContain("task_checkout_released");
-  expect(git(workspace.path, "show", `task/${audit.id}:notes.txt`)).toBe("the audit's notes");
+  // 旧: notes.txt は WIP として task/<audit> に運ばれた。ADR 0463 決定1・2: read-only の残り物として記録するだけ
+  expect(git(workspace.path, "rev-parse", `task/${audit.id}`)).toBe(before);
+  expect(readOnlyResidues(db, audit.id)).toEqual([
+    { kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["notes.txt"] },
+  ]);
   db.close();
 });
 

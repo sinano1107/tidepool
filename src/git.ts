@@ -246,58 +246,32 @@ export function worktreePathsOverlap(left: string, right: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-export class ReviewWorktreeConflictError extends Error {}
-
-/** ADR 0448 決定5: swap worktree entries using a board-owned index, leaving later writes in place. */
-export function restoreReviewWorktree(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan, change: { kind: "apply" } | { kind: "undo"; workerTip: string }): void {
+/** ADR 0448 決定5: swap worktree entries to the replacement using a board-owned index. ADR 0463 決定2: nothing swaps them back — the
+ *  release carries nothing from a review's checkout and compares it with the replacement tree, so the board's writes are not residue. */
+export function applyInstructionReplacement(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan): void {
   withWorkerTreeGit(cwd, (view) => {
     const replacement = writeTreeWithInstructionVersions(view, tip, versions);
-    const [from, to] = change.kind === "apply" ? [tip, replacement] : [replacement, tip];
-    const treePaths = (a: string, b: string, filter: string) =>
-      view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", `--diff-filter=${filter}`, a, b]).split("\0").filter(Boolean);
-    let removed = treePaths(from, to, "D");
-    let written = treePaths(from, to, "d");
-    const paths = [...removed, ...written];
-    if (paths.length === 0) return;
-    const nullTree = removed.length > 0 ? view(["mktree"], undefined, "").trim() : undefined;
-    if (change.kind === "undo") {
-      const staged = change.workerTip === tip ? [] : treePaths(tip, change.workerTip, "ADMT");
-      const changedFrom = reviewWorktreeChanges(view, cwd, from);
-      const needsChecking = new Set(paths.filter((path) => changedFrom.some((changed) => worktreePathsOverlap(path, changed))));
-      const changedTo = needsChecking.size === 0 ? [] : reviewWorktreeChanges(view, cwd, to);
-      const conflicts = paths.filter((path) => staged.some((changed) => worktreePathsOverlap(path, changed)) ||
-        needsChecking.has(path) && changedTo.some((changed) => worktreePathsOverlap(path, changed)));
-      if (conflicts.length > 0) {
-        const names = conflicts.map(displayWorktreePath).join(", ");
-        throw new ReviewWorktreeConflictError(`the board kept the review checkout at ${cwd} because it could not safely undo the instruction replacements at ${names}`);
-      }
-      removed = removed.filter((path) => !needsChecking.has(path));
-      written = written.filter((path) => !needsChecking.has(path));
-    }
+    const treePaths = (filter: string) =>
+      view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", `--diff-filter=${filter}`, tip, replacement]).split("\0").filter(Boolean);
+    const removed = treePaths("D");
+    const written = treePaths("d");
     // Remove the outgoing spelling before writing its replacement on a case-insensitive checkout.
     if (removed.length > 0) {
-      view(["read-tree", from]);
+      const nullTree = view(["mktree"], undefined, "").trim();
+      view(["read-tree", tip]);
       reviewWorktreeStep(cwd, () => view(["--literal-pathspecs", "restore", `--source=${nullTree}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], undefined, `${removed.join("\0")}\0`));
     }
     if (written.length > 0) {
-      view(["read-tree", to]);
+      view(["read-tree", replacement]);
       reviewWorktreeStep(cwd, () => view(["checkout-index", "--force", "-z", "--stdin"], undefined, `${written.join("\0")}\0`));
     }
   }, objectsFrom);
 }
 
-function reviewWorktreeChanges(view: View, cwd: string, tree: string): string[] {
-  view(["read-tree", tree]);
-  return reviewWorktreeStep(cwd, () => {
-    view(["-c", "core.ignoreCase=false", "update-index", "-q", "--refresh"]);
-    return view(["-c", "core.ignoreCase=false", "ls-files", "--modified", "--others", "--directory", "--no-empty-directory", "-z"]).split("\0").filter(Boolean).map((path) => path.replace(/\/$/, ""));
-  });
-}
-
-/** ADR 0367 決定1・3: compare and write the worktree on the worker side of the release boundary. */
-function reviewWorktreeStep<T>(cwd: string, use: () => T): T {
+/** ADR 0367 決定1・3: write the worktree on the worker side of the boundary. */
+function reviewWorktreeStep(cwd: string, use: () => void): void {
   try {
-    return use();
+    use();
   } catch (cause) {
     if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
     if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutHostError) throw cause;

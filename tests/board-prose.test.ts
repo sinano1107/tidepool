@@ -275,6 +275,22 @@ it("規則の節は gh CLI が認証を持たないと言い、GitHub の verb �
   expect(hidden).not.toContain("gh_*");
 });
 
+const RESUMED_SESSION = "This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with `git log` before starting work.";
+
+it.each([
+  ["work", true],
+  ["review", false],
+  ["memory_repair", false],
+] as const)("規則の節の「前の session の跡はタスクブランチの git log で読む」は、%s ではタスクブランチが前の session を運ぶときだけ言う(=%s、ADR 0463 決定1)", async (type, said) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-06T00:00:00Z");
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const task = registerTask(db, { type, title: "t", purpose: "p", completion_criteria: "c", parent_id: type === "memory_repair" ? parent.id : undefined }, at, ...HUMAN_WEBUI);
+  const protocol = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at))).find(({ part }) => part === "protocol")!.text;
+
+  expect(protocol.includes(RESUMED_SESSION)).toBe(said);
+});
+
 it.each(["claude-code", "codex"] as const)("%s: 停止のself RCAは記録の定義・Authority・Rosterをstop id付きで読む(ADR 0326)", async (harness) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-27T00:00:00.000Z");

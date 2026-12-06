@@ -1,5 +1,7 @@
 # 他の task のブランチの commit を持つ worker の tip は、盤面が tip を受ける口で拒む —— 門は何も書かずに拒み、解放は書かずに失敗にして checkout を残す
 
+**Status 追記: 決定4 は read-only 保証を運ぶ type には掛からない —— その解放は worker の tip を受ける口に届かず、完了済みでも決着前でも、他の task の commit を持つ tip は進んだ tip(`committed`)の read-only の残り物として記録し、checkout を消す([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1・2、2026-12-06、issue #4286)。**
+
 2026-11-25 の triage → grilling(issue #3824)で決定。ADR 0382 の追記(#3769)は、他の task のブランチの commit を持つ作業台の tip を
 `task/*` へ書く入口でも拒み、取り込みの入口に数える範囲の宣言を必須にした。その型が及ぶのは作業台の入口だけで、worker の tip を
 `task/<id>` へ運ぶ2つの手(完了の門と、完了以外の解放の WIP の退避)は別の読み口を直に呼び、履歴を検査しなかった。盤面は worker に

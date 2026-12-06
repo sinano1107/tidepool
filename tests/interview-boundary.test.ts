@@ -1297,22 +1297,21 @@ it("出題の gate は面接室の写しを head に記録し、立った監査�
   expect(envelope.interview_audit).not.toHaveProperty("notice");
 });
 
-it("出題の監査の再実行は作業ツリーも面接室の指示の file も置き換えない(ADR 0448 決定8)", async () => {
+// 旧: 前の session が commit した版を退避で監査ブランチに載せ、再実行の作業ツリーもそれを置き換えないことを言った。ADR 0463 決定1 の後、監査の
+// 解放はブランチに何も運ばないので、監査のブランチが自分の版を持つ形は盤面からは作れない
+it("出題の監査の再実行は面接室の指示の file を置き換えない(ADR 0448 決定8)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   writeFileSync(join(lastCheckoutOf(root.id), "CLAUDE.md"), "Use the interview examples.\n");
   const { audit_id: auditId } = JSON.parse((await callAsTask(t, root.id, "pose_probe", POSE)).content[0].text);
   await runNow(t, auditId);
   const checkout = lastCheckoutOf(auditId);
-  // 以前の session の版を持つ既存の監査ブランチを用意する。
-  commitWork(checkout, "CLAUDE.md", "Use the audit examples.\n");
   const escalated = await callAsTask(t, auditId, "escalate", { context: "which examples?", questions: [{ title: "which examples?", options: ["short", "long"], recommendation: "short" }] });
   expect(escalated.isError).toBeFalsy();
   await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
 
   await answerReaderQuestion(auditId, ["short"]);
 
-  expect(readFileSync(join(lastCheckoutOf(auditId), "CLAUDE.md"), "utf8")).toBe("Use the audit examples.\n");
   const { interview_audit } = JSON.parse((await callAsTask(t, auditId, "get_current_task", {})).content[0].text);
   expect(readFileSync(join(interview_audit.interview_room, "CLAUDE.md"), "utf8")).toBe("Use the interview examples.\n");
 });

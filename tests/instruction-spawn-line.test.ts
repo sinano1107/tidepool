@@ -1,7 +1,6 @@
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { type AgentView, listAgentViews } from "../src/agent-create.js";
 import { setDisplayLanguage } from "../src/display-language.js";
 import { judgedTip, judgeOwnInstructionChanges, raiseInstructionStop, recordInstructionTrust } from "../src/instruction-stop.js";
@@ -38,7 +37,6 @@ import {
   WORK_COMPLETION,
 } from "./harness.js";
 import { breakRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
-import { tempDir } from "./temp-dir.js";
 
 // spawn の線(ADR 0448 決定1・4): pickup が checkout を作った後、worker を起動する前に、指示の file が信頼できる書き手の版かを判じる。
 // ②(task のブランチの変更)と③(祖先のブランチの変更)の承認 question とその答えを server 境界で述べる。
@@ -646,7 +644,6 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
   expect(git(ws.path, "rev-parse", `task/${reviewId}`)).toBe(tip);
   expect(git(ws.path, "diff", "--cached", "--name-only")).toBe("");
-  expect((await eventsOf(reviewId)).map(({ kind }) => kind)).not.toContain("task_checkout_written_after_completion");
 });
 
 it("置き換えが0件の人間登録 review の spawn には、置き換えの文が無い(ADR 0448 決定5)", async () => {
@@ -708,64 +705,6 @@ it("RCA は置き換えた指示の file の1文を受け取り、削除済み�
   expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe("Use the published guide.\n");
   expect(existsSync(join(cwd, ".claude/settings.json"))).toBe(false);
   expect(existsSync(join(cwd, ".claude/settings.local.json"))).toBe(false);
-});
-
-async function startedReviewWithReplacement(name: string) {
-  const { ws, task: root, checkout } = await boardWithInstructions(name, { agentAdmin: KELP }, "kelp");
-  commitWork(checkout, "CLAUDE.md", "Use the long guide.\n");
-  const tip = git(checkout, "rev-parse", "HEAD");
-  expect((await callAsTask(t, root.id, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
-  const [review] = await childrenOf(root.id);
-  await runNow(t, review.id);
-  return { ws, review, tip, reviewCheckout: checkoutOf(t.db, review.id) };
-}
-
-it("review の解放で置き換え先に書かれた成果と checkout を残し、盤面の版を退避しない(ADR 0448 決定5 / ADR 0084)", async () => {
-  const { ws, review, tip, reviewCheckout } = await startedReviewWithReplacement("review-replacement-conflict");
-  writeFileSync(join(reviewCheckout, "CLAUDE.md"), "The review findings.\n");
-  writeFileSync(join(reviewCheckout, "findings.txt"), "The detailed review findings.\n");
-
-  expect((await completeIntegrationReviewViaMcp(t, review.id)).isError).toBeFalsy();
-
-  await vi.waitFor(async () => expect((await eventsOf(review.id)).map(({ kind }) => kind)).toContain("task_checkout_release_failed"));
-  expect(readFileSync(join(reviewCheckout, "CLAUDE.md"), "utf8")).toBe("The review findings.\n");
-  expect(readFileSync(join(reviewCheckout, "findings.txt"), "utf8")).toBe("The detailed review findings.\n");
-  expect(git(ws.path, "rev-parse", `task/${review.id}`)).toBe(tip);
-});
-
-it("review の解放は置き換え以外の成果だけを退避する(ADR 0448 決定5 / ADR 0084)", async () => {
-  const { ws, review, tip, reviewCheckout } = await startedReviewWithReplacement("review-unrelated-output");
-  writeFileSync(join(reviewCheckout, "findings.txt"), "The detailed review findings.\n");
-
-  expect((await completeIntegrationReviewViaMcp(t, review.id)).isError).toBeFalsy();
-
-  await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
-  expect(git(ws.path, "diff", "--name-only", tip, `task/${review.id}`)).toBe("findings.txt");
-  expect(showAt(ws, `task/${review.id}`, "findings.txt")).toBe("The detailed review findings.");
-});
-
-it("完了した review の置き換えを戻す段で checkout が読めなければ、workspace を止めずに観測を残して解放する(ADR 0367 決定1・3)", async () => {
-  const { review, reviewCheckout } = await startedReviewWithReplacement("review-undo-unreadable");
-  const bin = await tempDir("review-undo-git-");
-  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  writeFileSync(join(bin, "git"), `#!${process.execPath}
-const args = process.argv.slice(2);
-if (process.env.GIT_WORK_TREE === ${JSON.stringify(reviewCheckout)} && args.includes("--refresh")) {
-  process.stderr.write("fixture could not read the review worktree\\n");
-  process.exit(1);
-}
-process.exit(require("node:child_process").spawnSync(${JSON.stringify(realGit)}, args, { stdio: "inherit" }).status ?? 1);
-`, { mode: 0o755 });
-  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-  onTestFinished(() => { vi.unstubAllEnvs(); });
-
-  expect((await completeIntegrationReviewViaMcp(t, review.id)).isError).toBeFalsy();
-
-  await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
-  expect((await eventsOf(review.id)).map(({ payload }) => payload)).toContainEqual(expect.objectContaining({
-    kind: "task_checkout_written_after_completion", observation: "unreadable", reason: expect.stringContaining("fixture could not read the review worktree"),
-  }));
-  expect((await questions(t)).map((q: any) => q.question_quarantine_kind)).not.toContain("workspace");
 });
 
 it("approval leaves a spawn stop for an independently written identical file pending (ADR 0454)", async () => {

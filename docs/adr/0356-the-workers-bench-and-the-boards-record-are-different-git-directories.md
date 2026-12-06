@@ -1,5 +1,7 @@
 # worker の作業台と盤面の記録は別の `.git` である —— task の checkout は session ごとに作って捨て、盤面は worker の `.git` を GIT_DIR にしない
 
+**Status 追記: 決定2 の「解放のどの失敗でも checkout は残して既存の失敗経路へ —— worker の repo の故障は task の失敗」は、read-only 保証を運ぶ type では置き換わる —— worker の repo が読めなければ「読めない」read-only の残り物として記録して checkout を消し、task の失敗にしない。失われた ref の検査で残す checkout は ADR 0393 のまま([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定2、2026-12-06、issue #4286)。**
+
 **Status 追記: 決定3 の「名前の場所の objects(`GIT_OBJECT_DIRECTORY`)で読み書きし」は、task の checkout を読む view について置き換わる —— view は worker の tip を写して検証した盤面所有の写しを借り、index の種は worker の tip にする。view の `add -A` / `write-tree` / `status` は名前の場所の object を読まない([ADR 0412](0412-the-boards-view-over-a-task-checkout-borrows-the-board-owned-copy-of-the-workers-tip-and-paths-the-worktree-does-not-supply-keep-the-recorded-value.md) 決定1・2、2026-11-24、issue #3139)。**
 
 **Status 追記: 決定2 の「work / review は alternates で名前の場所の objects を借りる」は置き換わる —— task の checkout はどの type でも branch の閉包を全部持つ複製で作り、盤面で使う名前の場所は閉包が全部読めることを条件にする(shallow を含めて pickup で止まる)([ADR 0411](0411-task-checkouts-and-workbenches-do-not-borrow-the-named-places-objects-they-are-copies-holding-their-whole-closure-and-blame-follows-the-stage.md) 決定1・5、2026-11-24、issue #3734)。**

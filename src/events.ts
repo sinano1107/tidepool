@@ -247,10 +247,12 @@ export type EventPayload =
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
   // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
   | { kind: "task_checkout_opened"; path: string; completion_gate?: "recorded_tip"; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord }
-  // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた —— path の checkout は消してよい。
+  // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた(read-only 保証を運ぶ type は残り物を記録した、ADR 0463 決定2)—— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }
   | ({ kind: "task_checkout_written_after_completion"; path: string } & TaskCheckoutWriteObservation)
+  // ADR 0463 決定2: read-only 保証を運ぶ type の解放で path の checkout に残っていた read-only の残り物 —— task/<id> には運ばず、checkout は消す
+  | ({ kind: "task_checkout_read_only_residue"; path: string } & TaskCheckoutWriteObservation)
   // ADR 0356 決定2: 解放で worker の repo を読めず、task の checkout を path に残した —— reason は git の失敗の本文
   | { kind: "task_checkout_release_failed"; path: string; reason: string }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
@@ -280,7 +282,8 @@ export type EventPayload =
   | { kind: "pickup_stopped_by_instruction_files"; question_id: string }
   // ADR 0448 決定1: spawn の線が信頼した版 —— 木が分かれた時点(task の tip と保護ブランチの tip の merge-base)と、通した承認の記録
   | { kind: "instruction_line_passed"; base: string; approvals: PassedApproval[] }
-  // ADR 0448 決定5 / ADR 0401: worktree だけの置き換えの予告。途中で盤面が落ちても、解放は同じ checkout で元の版に戻す。
+  // ADR 0448 決定5 / ADR 0401: worktree だけの置き換えの予告。spawn の文が置き換えた path を名指し、解放はこの checkout を置き換えた tree と
+  // 比べて盤面の書いたものを read-only の残り物に数えない(ADR 0463 決定2)
   | ({ kind: "review_instruction_replacement"; checkout: string } & ReviewInstructionPlan)
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる

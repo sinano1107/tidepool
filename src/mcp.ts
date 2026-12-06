@@ -707,7 +707,8 @@ const stillRunningRefusal = (verb: string, running: string[]) =>
  *  releasing verbs registered below): run the
  *  domain verb attributed to the slot worker, then hand the release to the
  *  session's 後始末. Work completion opts into lineage merge-back; every other
- *  release only stashes WIP. A refusal (a domain error the verb or its gate
+ *  release only stashes WIP (a read-only type's release only records its residue,
+ *  ADR 0463 決定1・2). A refusal (a domain error the verb or its gate
  *  throws before reclaiming) keeps the slot — the session continues. With `reclaimAs`, any other throw of the record transaction
  *  (CONSTRAINT, BUSY) is a failure the agent cannot fix: once it has rolled
  *  back, the board registers a failure question naming that verb and reclaims
