@@ -6,7 +6,7 @@
 
 1. **完了を出すたびに、経路を問わず `completion_reported` を書く。** 完了報告・木の文脈の有無・出した主体を持つ。完了報告が任意の経路(RCA・meta-review の verb・タスクブランチを持たない人間の task)でも、完了報告を null にして書く —— 行為の有無を経路で変えない。「完了を出す」は盤面が完了の呼び出しを受け取ったことで、完了の門が止めた呼び出しも含み、拒んだ呼び出し(未 commit の作業、ref の lock など)は含まない。
 2. **`task_completed` は task が完了した状態の移り変わりだけを持つ。** 普段の完了では同じ transaction で両方を書く。完了の門が止めたときは、`completion_reported` だけを session の中で先に書き、通す出口(approve / revert and continue)で盤面が `task_completed` だけを書く。盤面は `completion_reported` を書かない —— tip が動いて承認 question を立て直すときも書き直さない。
-3. **読み手は意味で1つの kind だけを読む。** 完了を出した行為と完了報告の中身(session の完了、決定ログ、異議、帰責、記憶の case、過去の事例、実行の事実)は `completion_reported` を、task の状態(祖先の完了、fork 元の凍結、landing、配分評価)は `task_completed` を読む。
+3. **読み手は意味で1つの kind だけを読む。** 完了を出した行為と完了報告の中身(session の完了、決定ログ、異議、帰責、記憶の case、過去の事例、実行の事実)は `completion_reported` を、task の状態(祖先の完了、fork 元の凍結、landing が PR に足す順、配分評価)は `task_completed` を読む。
 4. **決定ログに出して異議を受けるのは `completion_reported` だけである。** `task_completed` は決定ログに出さない。
 5. **実行の事実は、最新の `completion_reported` の主体、無ければ pickup である。** ADR 0054 の順の「最新の `task_completed`」を置き換える。盤面は `completion_reported` を書かないので、ADR 0295 Status 追記の「盤面が書いた完了は飛ばす」は規則でなく記録の形で成り立つ。
 6. **task の行の完了報告は、task が完了した側で、通した完了報告を写す。** 門で止まっている間は空のまま、rework を挟めば通した後の完了報告が入る。
