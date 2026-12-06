@@ -1,5 +1,7 @@
 # 盤面が書いた文は読み手が持つ行為の選び方を変えることだけを言い、盤面の語の定義はその語を使う文が運ぶ
 
+**Status 追記: 決定3 の前提(tool の記述が読み手の prompt に載る)は [ADR 0467](0467-the-board-makes-its-tool-descriptions-reach-the-worker-model-before-a-call-and-measures-it-at-each-cli-version-bump.md) が持つ(2026-12-06、issue #4343)** —— 盤面が spawn する worker session では、記述が呼ぶ前に全文で届くことを盤面が設定で強い、CLI の版上げのたびに実測する。management MCP の読み手は、この保証の外にある。
+
 2026-11-27 の triage → grilling(issue #3977、#3973 の triage で見つかった疑い)で決定。#2512 の問いもこの grilling で一緒に決めた。
 ADR 0324 決定3 は、Board call の 4 本の prompt に「盤面の語を名前だけで使わない」を決めたが、worker session・他の Board call・
 management MCP の読み手には同じ線が無かった。組み上がった文を読み手ごとに描画すると、自律プロセス(RCA・meta-review・

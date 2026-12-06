@@ -1,5 +1,7 @@
 # 盤面が返す MCP 応答は、どの読み手にも届くバイト予算に収め、収まらない分は続き(next)で読ませる
 
+**Status 追記: Codex worker が盤面の verb の応答を受け取る経路は [ADR 0467](0467-the-board-makes-its-tool-descriptions-reach-the-worker-model-before-a-call-and-measures-it-at-each-cli-version-bump.md) 決定3 で exec から直接呼びに戻る(2026-12-06、issue #4343)** —— 上限は model metadata でなく verb ごとの config が決め、決定2 の実効上限に揃える。追記 #1403 / #1413 の canary は、直接呼びの形で測り直す。
+
 2026-10-05 の grilling(issue #1376、発端は #1317)で決定。管理MCP の `get_task` は task の event を全件返し、読み手の
 応答上限を超えうる。読み手ごとに、上限を超えたときの振る舞いを実測した(Claude Code、Codex、ChatGPT、Claude のアプリ)。
 測定表と、伸びる読み口の棚卸しは #1376 に置く。

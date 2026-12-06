@@ -1,5 +1,7 @@
 # Codex の model metadata は床に数えない —— 値は版 pin でなく backend が実行時に決める
 
+**Status 追記: 決定4 は盤面の名前空間について [ADR 0467](0467-the-board-makes-its-tool-descriptions-reach-the-worker-model-before-a-call-and-measures-it-at-each-cli-version-bump.md) 決定3 が覆す(2026-12-06、issue #4343)** —— Codex worker では盤面の verb を exec を経ない直接の公開に固定し、記述と一緒に渡す。検索経由の公開を受け入れたとき、記述が届くかは数えていなかった。決定5 の「code mode の中から呼ばれた盤面 verb」の問いは、盤面の verb については要らなくなる。
+
 2026-10-14 の grilling(issue #760)で決定。ADR 0135 決定5 は「閉じた」の証拠を pin 単位の source 読みと受け入れの worker run
 1本に置き、model の metadata が features に勝つ軸(ADR 0134、#762)も pin を上げるときの読み直しに預けた。前提は、metadata が
 pin 同梱の `models.json` にあることだった。vendor source(`rust-v0.147.0`)を読むと、ChatGPT 認証(ADR 0098)の Codex は
