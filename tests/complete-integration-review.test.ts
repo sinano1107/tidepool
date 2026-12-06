@@ -9,11 +9,13 @@ import {
   completeTask,
   getTask,
   listChildren,
+  moveTask,
+  registerFailureQuestion,
   registerTask,
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, recordTaskBranchCreated, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { answerQuestionViaWebui, bootTidepool, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, mcpClient, NOTHING_TO_REPAIR, recordTaskBranchCreated, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 /** 統合レビューは complete_integration_review で終わる(ADR 0278 決定1〜5 の統合レビュー、issue #2281)。 */
 
@@ -125,13 +127,16 @@ it("修理子が無く nothing_to_repair がある完了は done になり、判
 });
 
 it.each([
-  ["nothing_to_repair を渡しても", { nothing_to_repair: true as const }],
-  ["nothing_to_repair が無くても", {}],
-])("決着した修理子があれば %s done になり、行の値は repaired で成果物と修理子の id と status を名指す", (_, mark) => {
+  ["唯一の修理子が cancelled", 1, {}],
+  ["2本目が cancelled", 2, {}],
+  ["2本目が cancelled で nothing_to_repair も渡す", 2, { nothing_to_repair: true as const }],
+] as const)("%s なら done になり、repair_not_completed の行が全修理子の id と status を名指す", (_, count, mark) => {
   const { db, work, review } = reviewed();
-  const [fixed, dropped] = repairs(db, review, 2);
-  completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
-  cancelTaskDirectly(db, dropped!, null, NOW, {}, "webui");
+  const children = repairs(db, review, count);
+  const fixed = count === 2 ? children[0] : undefined;
+  const dropped = children.at(-1)!;
+  if (fixed) completeTask(db, fixed, WORK_COMPLETION, "reef-crab", NOW, "worker");
+  cancelTaskDirectly(db, dropped, null, NOW, {}, "webui");
 
   const done = completeIntegrationReview(db, getTask(db, review.id)!, { findings: FINDINGS, ...mark }, "fugu", NOW, "worker");
 
@@ -139,15 +144,15 @@ it.each([
   expect(judgmentRows(db, review.id)).toEqual([
     {
       kind: "decision_logged",
-      line: `repaired: deliverable ${work.id} (${fixed!.id} done, ${dropped!.id} cancelled) — ${FINDINGS}`,
+      line: `repair_not_completed: deliverable ${work.id} (${fixed ? `${fixed.id} done, ` : ""}${dropped.id} cancelled) — ${FINDINGS}`,
       judgment: {
         kind: "integration_review",
         deliverable: work.id,
-        value: "repaired",
+        value: "repair_not_completed",
         findings: FINDINGS,
         repairs: [
-          { id: fixed!.id, status: "done" },
-          { id: dropped!.id, status: "cancelled" },
+          ...(fixed ? [{ id: fixed.id, status: "done" }] : []),
+          { id: dropped.id, status: "cancelled" },
         ],
       },
     },
@@ -161,6 +166,36 @@ it("未決着の修理子があれば今どおり拒まれ、何も記録され�
 
   expect(() => completeIntegrationReview(db, getTask(db, review.id)!, NOTHING_TO_REPAIR, "fugu", NOW, "worker")).toThrow("unfinished children");
   expect(listEvents(db, review.id)).toHaveLength(before);
+});
+
+it.each([false, true])("最後に登録した修理子が done なら repaired と記録する (先に abandon した子を盤面で後ろへ移す: %s)", (afterAbandon) => {
+  const { db, work, review } = reviewed();
+  let abandoned: Task | undefined;
+  if (afterAbandon) {
+    const [failed] = repairs(db, review, 1);
+    registerFailureQuestion(db, failed!, "worker failed", "the worker exceeded its time limit", NOW);
+    answerQuestionViaWebui(db, listChildren(db, failed!.id)[0]!, ["abandon"], NOW);
+    abandoned = getTask(db, failed!.id)!;
+  }
+  const [fixed] = repairs(db, getTask(db, review.id)!, 1);
+  completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
+  if (abandoned) moveTask(db, abandoned, fixed!, NOW, ...HUMAN_WEBUI);
+
+  completeIntegrationReview(db, getTask(db, review.id)!, { findings: FINDINGS }, "fugu", NOW, "worker");
+
+  expect(judgmentRows(db, review.id)).toEqual([
+    {
+      kind: "decision_logged",
+      line: expect.stringMatching(/^repaired:/),
+      judgment: {
+        kind: "integration_review",
+        deliverable: work.id,
+        value: "repaired",
+        findings: FINDINGS,
+        repairs: [{ id: fixed!.id, status: "done" }, ...(abandoned ? [{ id: abandoned.id, status: "cancelled" }] : [])],
+      },
+    },
+  ]);
 });
 
 it("統合レビューでない task と空の findings は拒まれる", () => {
@@ -186,8 +221,7 @@ it("接続した統合レビューの tool 一覧には complete_integration_rev
     expect(names).not.toContain("complete_task");
     const description = tools.find((tool) => tool.name === "complete_integration_review")!.description;
     expect(description).toContain(
-      "If you filed the findings within the review's scope as a repair task with decompose, the board records the review as repaired, " +
-        "naming your repair tasks and their statuses: call this once every repair task has settled",
+      "The board records repaired if your last repair task completed and repair_not_completed if it settled without completing.",
     );
     expect(description).toContain(
       "If you filed no repair task, pass nothing_to_repair: true to say nothing within the review's scope needs repair; " +

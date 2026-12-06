@@ -191,8 +191,8 @@ import {
   registerFailureQuestion,
   registerTask,
   releaseOwedBy,
-  repairChildren,
   retireLandingDecisions,
+  reviewRepairHistory,
   sessionReadCheckouts,
   sessionRealEnvironmentCheckout,
   settledNoReturnAncestorOfReview,
@@ -800,8 +800,7 @@ function openTaskCheckout(
 function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
   if (task.type === "work") return { read: task };
   if (!branchDependentReview(db, task)) return undefined;
-  // shortcut: 修理子は1つ(ADR 0455 決定5)として盤面の順で最後の修理子を読む —— 2つ目を立てる review が出たら選び方を決める
-  const repair = repairChildren(db, task.id).at(-1);
+  const { lastRepair: repair } = reviewRepairHistory(db, task.id);
   if (repair?.status === "done") return { read: getTask(db, repair.id)! };
   if (repair?.status === "cancelled") return { notCompleted: getTask(db, repair.id)! };
   return { read: getTask(db, task.parent_id)! };

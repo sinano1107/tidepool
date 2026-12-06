@@ -860,14 +860,14 @@ export const INTERVIEW_VERDICTS = ["accepted", "rejected"] as const;
 export type InterviewVerdict = (typeof INTERVIEW_VERDICTS)[number];
 
 /** 完了の verb が運ぶ判断の型つきの欄(ADR 0278 決定4)。統合レビューの対象は成果物(被レビュー task の id)、値は nothing_to_repair か、
- *  修理子から導いた repaired。memory meta-review の対象はエントリ(id)か枝((path, scope)、ADR 0282 決定2)、値は left_as_is で、reason は任意。routing meta-review の
+ *  最後の修理子から導いた repaired / repair_not_completed(ADR 0278 Status 追記)。memory meta-review の対象はエントリ(id)か枝((path, scope)、ADR 0282 決定2)、値は left_as_is で、reason は任意。routing meta-review の
  *  対象は行((provider, model, effort))・agent(名前)・段(id)・学習器で、値は no_change、reason は任意(ADR 0278 追記5)。RCA の対象は
  *  所見(material)で、行為(書いた記憶・子)を列挙し、行為が無いときだけ値 no_act を持つ(ADR 0280 決定3)。 */
 export type Judgment =
   | {
       kind: "integration_review";
       deliverable: string;
-      value: "nothing_to_repair" | "repaired";
+      value: "nothing_to_repair" | "repaired" | "repair_not_completed";
       findings: string;
       repairs: Array<{ id: string; status: TaskStatus }>;
     }

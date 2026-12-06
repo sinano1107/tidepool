@@ -5,7 +5,7 @@ import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
 import { answerExec, boardCallStream, boardCallSystemPrompt, CLI_ENVELOPE_USAGE } from "./fakes.js";
 
 const input: AllocationReviewInput = {
-  verdict: "accepted",
+  verdict: "repair_not_completed",
   findings: "## Outcome\n\nfine",
   setting: {
     provider: "anthropic",
@@ -44,7 +44,7 @@ it("judge は表の行の model / effort をピン留めし、空のツール面
   expect(args[args.indexOf("--setting-sources") + 1]).toBe("");
   expect(env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL).toBe("1");
   // the input rides in the prompt — the verdict and the setting under judgment
-  expect(prompt).toContain("accepted");
+  expect(prompt).toContain('"verdict": "repair_not_completed"');
   expect(prompt).toContain('"model": "sonnet"');
   expect(prompt).toContain('"tier": "economy"');
   expect(prompt).toContain(`${BOARD_TERMS.tier.definition}; tier is the one this session ran at. setting.source says who chose each part of the setting`);
@@ -87,6 +87,20 @@ async function promptFor(value: AllocationReviewInput): Promise<string> {
   await client.judge(value, { provider: "anthropic", model: "fable", effort: "high" });
   return prompts[0]!;
 }
+
+it("配分評価の指示文は統合レビューの verdict の3値を一行ずつ説明する(ADR 0278 Status 追記)", async () => {
+  expect(await promptFor(input)).toContain([
+    "nothing_to_repair means the review found nothing within its scope that needed repair.",
+    "repaired means the last repair task completed.",
+    "repair_not_completed means the last repair task was cancelled.",
+  ].join("\n"));
+});
+
+it("verdict が null なら統合レビューの値の説明を載せない(ADR 0432 決定4)", async () => {
+  const prompt = await promptFor({ ...input, verdict: null });
+
+  expect(prompt).not.toMatch(/\b(nothing_to_repair|repaired|repair_not_completed) means\b/);
+});
 
 // ADR 0432 決定4: 一部の入力にしか要らない説明は入力がその値を持つときだけ出し、欄の定義の文はその欄があれば毎回出す
 it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: AllocationReviewInput[] }>([

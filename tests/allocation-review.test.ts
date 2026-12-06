@@ -7,11 +7,11 @@ import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
 import { refireRetrospectiveCalls } from "../src/retrospective.js";
-import { completeIntegrationReview, completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, completeIntegrationReview, completeTask, getTask, listChildren, registerTask } from "../src/tasks.js";
 import { reportProviderUsage } from "../src/throttle.js";
 import { tierIdOf } from "../src/tier.js";
 import { BOARD_CALL_USAGE, FakeAllocationClient, noRetrospectiveCalls } from "./fakes.js";
-import { api, bootTidepool, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
+import { api, bootTidepool, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, markPickedUp, mcpClient, nextPoll, QUIET_EXIT, questions, WORKER_SPAWNED as spawned, type Tidepool, WORK_COMPLETION } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -168,13 +168,18 @@ it("対象 session の段を論理削除しても、入力は消したときの�
   expect(input.tier).toBe("retired");
 });
 
-it("verdict と findings は統合レビューの判断の行から読み、後の判断でない行には引きずられない(ADR 0278 決定5)", () => {
+function pendingAllocationReview() {
   const db = openDb(":memory:");
   const at = new Date("2026-10-19T00:00:00.000Z");
   const work = registerTask(db, { type: "work", title: "subject", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   appendEvent(db, { taskId: work.id, actorId: "reef-crab", origin: "board", at, payload: spawned });
   completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "reef-crab", at, "worker");
   const review = listChildren(db, work.id).find((child) => child.type === "review")!;
+  return { db, at, work, review };
+}
+
+it("verdict と findings は統合レビューの判断の行から読み、後の判断でない行には引きずられない(ADR 0278 決定5)", () => {
+  const { db, at, review } = pendingAllocationReview();
   completeIntegrationReview(db, review, { findings: "the deliverable holds up", nothing_to_repair: true }, "fugu", at, "worker");
   appendEvent(db, { taskId: review.id, actorId: "fugu", origin: "worker", at, payload: { kind: "decision_logged", line: "a later plain decision" } });
 
@@ -183,14 +188,21 @@ it("verdict と findings は統合レビューの判断の行から読み、後�
   expect(allocationInput(db, target!)).toMatchObject({ verdict: "nothing_to_repair", findings: "the deliverable holds up" });
 });
 
+it("唯一の修理子が cancelled なら、配分評価に repair_not_completed が届く(ADR 0278 Status 追記)", () => {
+  const { db, at, review } = pendingAllocationReview();
+  const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "file the finding", children: [{ title: "fix it", purpose: "p", completion_criteria: "c" }] }, at);
+  cancelTaskDirectly(db, repair!, null, at, {}, "webui");
+
+  const findings = "the repair task did not complete";
+  completeIntegrationReview(db, getTask(db, review.id)!, { findings }, "fugu", at, "worker");
+  const [target] = allocationTargets(db);
+
+  expect(allocationInput(db, target!)).toMatchObject({ verdict: "repair_not_completed", findings });
+});
+
 /** 統合点レビューが完了した work task を1つ持つ盤面で、配分評価の Board call を sweep から撃つ。 */
 async function reviewAllocationOnBoard(allocationClient: FakeAllocationClient) {
-  const db = openDb(":memory:");
-  const at = new Date("2026-10-19T00:00:00.000Z");
-  const work = registerTask(db, { type: "work", title: "subject", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-  appendEvent(db, { taskId: work.id, actorId: "reef-crab", origin: "board", at, payload: spawned });
-  completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "reef-crab", at, "worker");
-  const review = listChildren(db, work.id).find((child) => child.type === "review")!;
+  const { db, at, work, review } = pendingAllocationReview();
   completeIntegrationReview(db, review, { findings: "the deliverable holds up", nothing_to_repair: true }, "fugu", at, "worker");
   refireRetrospectiveCalls(db, { ...noRetrospectiveCalls, allocationClient }, () => at);
   await new Promise((resolve) => setImmediate(resolve));

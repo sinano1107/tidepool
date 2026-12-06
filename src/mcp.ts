@@ -1259,9 +1259,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description: withDefinitions(
           "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
-            "is always required. If you filed the findings within the review's scope as a repair task with decompose, the board records " +
-            "the review as repaired, naming your repair tasks and their statuses: call this once every repair task has settled (an unsettled " +
-            "one is refused), and nothing_to_repair is then not needed — passing it is harmless. If you filed no repair task, pass " +
+            "is always required. If you filed findings within the review's scope as a repair task with decompose, call this once every " +
+            "repair task has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
+            "The judgment lists every repair task and its status. If you filed no repair task, pass " +
             "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
             "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +
             BOARD_WRITE_LANGUAGE_RULE,

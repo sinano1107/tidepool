@@ -3263,9 +3263,24 @@ export function repairChildren(db: Db, reviewId: string): Array<{ id: string; st
     .map(({ id, status }) => ({ id, status }));
 }
 
+/** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。 */
+export function reviewRepairHistory(db: Db, reviewId: string) {
+  const repairs = repairChildren(db, reviewId);
+  let lastRepair: (typeof repairs)[number] | undefined;
+  let lastRegistration = 0;
+  for (const repair of repairs) {
+    const registration = latestEventOfTask(db, repair.id, "task_registered")!.id;
+    if (registration > lastRegistration) {
+      lastRepair = repair;
+      lastRegistration = registration;
+    }
+  }
+  return { repairs, lastRepair };
+}
+
 /** 統合レビューの完了(ADR 0278 決定2〜5): findings は必須。修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)が
- *  無ければ nothing_to_repair の印が要り、あれば値は盤面が repaired と導いて行に修理子の id と status を書く —— そのとき nothing_to_repair は受け取って
- *  何もしない。判断は成果物(被レビュー task)を名指す型つきの判断ログ1行で、文は盤面が組み、完了と同じ transaction で書く。未決着の修理子は
+ *  無ければ nothing_to_repair の印が要り、あれば最後の修理子の status から値を導き(ADR 0278 Status 追記)、全修理子の id と status を書く。
+ *  判断は成果物(被レビュー task)を名指す型つきの判断ログ1行で、文は盤面が組み、完了と同じ transaction で書く。未決着の修理子は
  *  finishTask が拒み、行ごと巻き戻る。 */
 export function completeIntegrationReview(
   db: Db,
@@ -3278,15 +3293,15 @@ export function completeIntegrationReview(
   if (!isIntegrationReview(db, review.id)) throw new DomainError("only an integration review completes with complete_integration_review");
   if (whyBlank(findings)) throw new DomainError("complete_integration_review requires findings");
   findings = normalizeText(findings);
-  const repairs = repairChildren(db, review.id);
-  if (!repairs.length && !nothing_to_repair) {
+  const { repairs, lastRepair } = reviewRepairHistory(db, review.id);
+  if (!lastRepair && !nothing_to_repair) {
     // ADR 0461 決定5: nothing_to_repair は「範囲内に直すものが無い」—— 範囲外の指摘だけなら findings に書いて閉じる
     throw new DomainError(
       "this review filed no repair task: pass nothing_to_repair: true if nothing within the review's scope needs repair " +
         "(findings outside it go in findings only), or first file the findings within it as one repair task with decompose",
     );
   }
-  const value = repairs.length ? "repaired" : "nothing_to_repair";
+  const value = !lastRepair ? "nothing_to_repair" : lastRepair.status === "done" ? "repaired" : "repair_not_completed";
   const deliverable = review.parent_id!;
   const line = `${value}: deliverable ${deliverable}${repairs.length ? ` (${repairs.map(({ id, status }) => `${id} ${status}`).join(", ")})` : ""} — ${findings}`;
   return db.transaction(() => {
