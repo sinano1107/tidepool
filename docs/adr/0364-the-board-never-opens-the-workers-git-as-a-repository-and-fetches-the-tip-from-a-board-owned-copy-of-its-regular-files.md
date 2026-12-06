@@ -1,5 +1,7 @@
 # 盤面は worker の `.git` をリポジトリとして開かない —— regular file だけを盤面所有の repo に写し、tip はそこから fetch する
 
+**Status 追記: 決定1 の「盤面は worker の `.git` をリポジトリとして開かない」は、主語を sandbox の外の主体(盤面・Harness 自身・残った checkout を開く人間)に広げた線の盤面の場合になる —— Codex harness の env では task の checkout を repo として開けなくし、vendor の防御で閉じている枝は版上げの門で確かめる([ADR 0465](0465-actors-outside-the-sandbox-never-interpret-what-the-worker-wrote-and-the-codex-harness-cannot-open-the-checkout-as-a-repository.md) 決定1・2・4、2026-12-06、issue #4345)。**
+
 **Status 追記: 決定2 の「verb なら ADR 0359 決定4 の拒むだけ」は、worker が直せない名前の場所の側と host の失敗では failure question を登録して session を回収する形に変わる([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**
 
 **Status 追記: 決定2 の「上限超過は worker の repo の故障のまま」は、記録の byte と確かめていない byte を1度に辿る手(fetch・入れ直し・履歴の比較)の決定として保つ。記録の byte だけで読める部分は上限なしの手に分ける([ADR 0423](0423-a-bounded-git-call-reads-bytes-not-yet-verified-into-the-record-and-what-reads-only-the-record-runs-unbounded.md) 決定3・4、2026-11-26、issue #3855)。**

@@ -542,6 +542,11 @@ _Avoid_: ガードレール(深層防御の一枚と、床そのものの区別�
 
 _Avoid_: workspace quarantine(Harness に依らない workspace 資源の停止を指す)
 
+## sandbox の外の主体(Actor outside the sandbox)
+
+worker の sandbox の外で走り、task の checkout に触れうる者 —— 盤面、Harness 自身(CLI の process と、sandbox に入れない子 —— hook など)、残った checkout を開く人間の3つ。どれも spawn の後に worker が書いたものを設定やコードとして**解釈しない**(読んだ結果として何かを実行しない)。tool の入力や transcript をデータとして読むのは解釈に数えない。盤面が worker の `.git` を開かないこと(ADR 0364)、姿勢を名指す probe(ADR 0341)、checkout の subagent 定義を拒むこと(ADR 0354)は、この線の主体ごとの場合である(2026-12-06 の grilling、issue #4345 / ADR 0465)。
+_Avoid_: 盤面の外(人間と Harness を落とす)、host 側(盤面と同じ host の sandbox の中と紛れる)
+
 ## Registry availability(レジストリ可用性)
 
 盤面が registry を**今**使えるか、を答える1つの検査 —— 正本(リモートの main — Registry 参照)に到達でき(remote を宣言した盤面だけ)、読み込みと検査が通るか。registry を持つ盤面すべてにある(2026-11-23 の grilling、issue #3554 / ADR 0403 決定5 —— 旧・レジストリ可用性は到達だけを見て、remote を宣言した盤面にしか無かった)。封じ込め能力の兄弟だが、今日の Quarantine 族では唯一、盤面全体の pickup と収束を止める資源である(ADR 0052、2026-08-24 の grilling / issue #195、Quarantine 参照)。狭められないのは、registry があらゆる spawn の入力だからで、止められるより狭い資源が存在しない — 特定の workspace や agent / Provider / Harness の性質ではない。registry clone の `origin/HEAD` が `origin/main` を指さないことも、この検査の不成立である(ADR 0377 —— 旧・registry clone を workspace として登録した盤面でだけ、workspace の quarantine だった)。
