@@ -1,5 +1,7 @@
 # handoff を完了報告・木の文脈・PR 本文の3つの記録に分け、後の2つの形は workspace が宣言する
 
+**Status 追記: 決定6・7 で盤面が描く PR 本文とコメントは、完了報告と木の文脈に加えて、報告の後に盤面が成果物に加えた変更(今は完了の門の revert and continue が戻した指示の file)の節を持つ。根が書いた本文にも、盤面が本文の後にこの節を足す([ADR 0466](0466-reporting-a-completion-and-the-task-completing-are-separate-records-and-the-board-never-reports-one.md) 決定9、2026-12-06、issue #4350)。**
+
 2026-12-02 の grilling(issue #4141、元は #4034 / ADR 0447 の「`/implement` の他の仕事の行き先」の PR 本文)で決定。盤面の PR 本文を `/pr` の形にしたいという問いから始まり、handoff 自体を設計し直した。handoff は 2026-07 の初期設計で6欄の固定形に決まり、その後読み手が増えても見直されなかった。1つの文書に、読み手の違う3つの中身が束ねられていた —— 盤面のコードが読む完了の1行、木の中の agent が読む文脈、人間が PR で読む説明。束ねた結果、PR 本文は agent 向けの記録の描画になり、`deliverables` は書き手が満たせない定義(PR URL)を持ち、`resume_context` の「次の session」に対応する読み手は居なかった。読み手と書き手の一覧は #4141 のコメント、欄の参考文献の調査は `docs/tree-context-handoff-survey.md` に置く。
 
 ## 決定
