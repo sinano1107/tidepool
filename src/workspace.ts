@@ -182,7 +182,6 @@ import {
   interviewRootIdOf,
   keepsCheckoutAsRecord,
   landedForLineage,
-  lastRepairChild,
   type NoReturnAncestor,
   nearestFilledAncestor,
   noReturnAncestors,
@@ -192,8 +191,8 @@ import {
   registerFailureQuestion,
   registerTask,
   releaseOwedBy,
-  repairChildren,
   retireLandingDecisions,
+  reviewRepairHistory,
   sessionReadCheckouts,
   sessionRealEnvironmentCheckout,
   settledNoReturnAncestorOfReview,
@@ -801,7 +800,7 @@ function openTaskCheckout(
 function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
   if (task.type === "work") return { read: task };
   if (!branchDependentReview(db, task)) return undefined;
-  const repair = lastRepairChild(repairChildren(db, task.id));
+  const { lastRepair: repair } = reviewRepairHistory(db, task.id);
   if (repair?.status === "done") return { read: getTask(db, repair.id)! };
   if (repair?.status === "cancelled") return { notCompleted: getTask(db, repair.id)! };
   return { read: getTask(db, task.parent_id)! };

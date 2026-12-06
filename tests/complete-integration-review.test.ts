@@ -9,6 +9,7 @@ import {
   completeTask,
   getTask,
   listChildren,
+  moveTask,
   registerFailureQuestion,
   registerTask,
   type Task,
@@ -126,13 +127,16 @@ it("修理子が無く nothing_to_repair がある完了は done になり、判
 });
 
 it.each([
-  ["nothing_to_repair を渡しても", { nothing_to_repair: true as const }],
-  ["nothing_to_repair が無くても", {}],
-])("最後の修理子が cancelled なら %s done になり、repair_not_completed の行が全修理子の id と status を名指す", (_, mark) => {
+  ["唯一の修理子が cancelled", 1, {}],
+  ["2本目が cancelled", 2, {}],
+  ["2本目が cancelled で nothing_to_repair も渡す", 2, { nothing_to_repair: true as const }],
+] as const)("%s なら done になり、repair_not_completed の行が全修理子の id と status を名指す", (_, count, mark) => {
   const { db, work, review } = reviewed();
-  const [fixed, dropped] = repairs(db, review, 2);
-  completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
-  cancelTaskDirectly(db, dropped!, null, NOW, {}, "webui");
+  const children = repairs(db, review, count);
+  const fixed = count === 2 ? children[0] : undefined;
+  const dropped = children.at(-1)!;
+  if (fixed) completeTask(db, fixed, WORK_COMPLETION, "reef-crab", NOW, "worker");
+  cancelTaskDirectly(db, dropped, null, NOW, {}, "webui");
 
   const done = completeIntegrationReview(db, getTask(db, review.id)!, { findings: FINDINGS, ...mark }, "fugu", NOW, "worker");
 
@@ -140,15 +144,15 @@ it.each([
   expect(judgmentRows(db, review.id)).toEqual([
     {
       kind: "decision_logged",
-      line: `repair_not_completed: deliverable ${work.id} (${fixed!.id} done, ${dropped!.id} cancelled) — ${FINDINGS}`,
+      line: `repair_not_completed: deliverable ${work.id} (${fixed ? `${fixed.id} done, ` : ""}${dropped.id} cancelled) — ${FINDINGS}`,
       judgment: {
         kind: "integration_review",
         deliverable: work.id,
         value: "repair_not_completed",
         findings: FINDINGS,
         repairs: [
-          { id: fixed!.id, status: "done" },
-          { id: dropped!.id, status: "cancelled" },
+          ...(fixed ? [{ id: fixed.id, status: "done" }] : []),
+          { id: dropped.id, status: "cancelled" },
         ],
       },
     },
@@ -164,18 +168,18 @@ it("未決着の修理子があれば今どおり拒まれ、何も記録され�
   expect(listEvents(db, review.id)).toHaveLength(before);
 });
 
-it.each([false, true])("最後の修理子が done なら repaired と記録する (先に abandon した子あり: %s)", (afterAbandon) => {
+it.each([false, true])("最後に登録した修理子が done なら repaired と記録する (先に abandon した子を盤面で後ろへ移す: %s)", (afterAbandon) => {
   const { db, work, review } = reviewed();
-  const settled = [];
+  let abandoned: Task | undefined;
   if (afterAbandon) {
     const [failed] = repairs(db, review, 1);
     registerFailureQuestion(db, failed!, "worker failed", "the worker exceeded its time limit", NOW);
     answerQuestionViaWebui(db, listChildren(db, failed!.id)[0]!, ["abandon"], NOW);
-    settled.push({ id: failed!.id, status: "cancelled" });
+    abandoned = getTask(db, failed!.id)!;
   }
   const [fixed] = repairs(db, getTask(db, review.id)!, 1);
   completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
-  settled.push({ id: fixed!.id, status: "done" });
+  if (abandoned) moveTask(db, abandoned, fixed!, NOW, ...HUMAN_WEBUI);
 
   completeIntegrationReview(db, getTask(db, review.id)!, { findings: FINDINGS }, "fugu", NOW, "worker");
 
@@ -183,7 +187,13 @@ it.each([false, true])("最後の修理子が done なら repaired と記録す�
     {
       kind: "decision_logged",
       line: expect.stringMatching(/^repaired:/),
-      judgment: { kind: "integration_review", deliverable: work.id, value: "repaired", findings: FINDINGS, repairs: settled },
+      judgment: {
+        kind: "integration_review",
+        deliverable: work.id,
+        value: "repaired",
+        findings: FINDINGS,
+        repairs: [{ id: fixed!.id, status: "done" }, ...(abandoned ? [{ id: abandoned.id, status: "cancelled" }] : [])],
+      },
     },
   ]);
 });

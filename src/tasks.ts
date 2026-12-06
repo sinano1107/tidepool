@@ -3263,9 +3263,19 @@ export function repairChildren(db: Db, reviewId: string): Array<{ id: string; st
     .map(({ id, status }) => ({ id, status }));
 }
 
-/** ADR 0278 Status 追記 / ADR 0457 決定1: 見届けの checkout と完了の判断は、盤面の順で最後の修理子を読む。 */
-export function lastRepairChild(repairs: ReturnType<typeof repairChildren>) {
-  return repairs.at(-1);
+/** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。 */
+export function reviewRepairHistory(db: Db, reviewId: string) {
+  const repairs = repairChildren(db, reviewId);
+  let lastRepair: (typeof repairs)[number] | undefined;
+  let lastRegistration = 0;
+  for (const repair of repairs) {
+    const registration = latestEventOfTask(db, repair.id, "task_registered")!.id;
+    if (registration > lastRegistration) {
+      lastRepair = repair;
+      lastRegistration = registration;
+    }
+  }
+  return { repairs, lastRepair };
 }
 
 /** 統合レビューの完了(ADR 0278 決定2〜5): findings は必須。修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)が
@@ -3283,8 +3293,7 @@ export function completeIntegrationReview(
   if (!isIntegrationReview(db, review.id)) throw new DomainError("only an integration review completes with complete_integration_review");
   if (whyBlank(findings)) throw new DomainError("complete_integration_review requires findings");
   findings = normalizeText(findings);
-  const repairs = repairChildren(db, review.id);
-  const lastRepair = lastRepairChild(repairs);
+  const { repairs, lastRepair } = reviewRepairHistory(db, review.id);
   if (!lastRepair && !nothing_to_repair) {
     // ADR 0461 決定5: nothing_to_repair は「範囲内に直すものが無い」—— 範囲外の指摘だけなら findings に書いて閉じる
     throw new DomainError(

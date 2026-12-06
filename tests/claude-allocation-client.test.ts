@@ -96,6 +96,12 @@ it("配分評価の指示文は統合レビューの verdict の3値を一行ず
   ].join("\n"));
 });
 
+it("verdict が null なら統合レビューの値の説明を載せない(ADR 0432 決定4)", async () => {
+  const prompt = await promptFor({ ...input, verdict: null });
+
+  expect(prompt).not.toMatch(/\b(nothing_to_repair|repaired|repair_not_completed) means\b/);
+});
+
 // ADR 0432 決定4: 一部の入力にしか要らない説明は入力がその値を持つときだけ出し、欄の定義の文はその欄があれば毎回出す
 it.each<{ sentence: string; holding: AllocationReviewInput[]; lacking: AllocationReviewInput[] }>([
   {
