@@ -26,7 +26,7 @@ import {
 import { getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, examineeRootId, HUMAN_WEBUI, interviewExaminee, POSED_HEAD, poseAccepted } from "./harness.js";
+import { approveCandidateForTest, examineeRootId, HUMAN_WEBUI, interviewExaminee, markPickedUp, POSED_HEAD, poseAccepted } from "./harness.js";
 
 
 const at = new Date("2026-09-14T00:00:00.000Z");
@@ -507,12 +507,14 @@ it("Interview の root の書き込みへの異議で root の下に立った me
   const examinee = interviewExaminee(db, at);
   const root = getTask(db, examineeRootId(db, examinee.id))!;
   const author = { activity: "worker_verb" as const, name: "suzumedai" };
+  markPickedUp(db, root.id, at, author.name);
   const rootNote = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "tidepool", path: "parser", title: "parser probe note", text: "the parser", source: { commit: "0a46a46" }, author }, "worker", at, root.id);
   /** `objectedId` の書き込み `written` に異議を打って commit し、束ねが立てた memory_repair でそのエントリを置き換える。 */
   const repairedBy = (objectedId: string, written: { entry_id: number; event_id: number }, title: string) => {
     raiseObjection(db, written.event_id, "rewrite the note", at);
     commitTriage(db, at);
     const repair = listChildren(db, objectedId).find((child) => child.type === "memory_repair")!;
+    markPickedUp(db, repair.id, at, author.name);
     return { repair, ...repairReplace(db, fixtureMemoryWrites(declared), { taskId: repair.id, agent: "suzumedai" }, { entry_id: written.entry_id, title, text: "the parser", source: { commit: "1b57b57" } }, at) };
   };
   const reader = (taskId: string) => ({ taskId, scope: "tidepool", agent: "deckhand" });

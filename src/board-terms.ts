@@ -96,7 +96,7 @@ export const BOARD_TERMS = {
   recipientQuestion: {
     glossary: "recipient question",
     definition:
-      "A recipient question asks a human who takes a child task the board did not register because its assignee cannot take it — a name copied from the lineage, or at approval an explicitly named one; answering with one of the current candidates registers the child with that assignee, and declining registers nothing",
+      "A recipient question asks a human who takes a pending child when its assignee cannot take it, or when an objection repair’s carrier has yet to execute its task. Choosing a current candidate registers the child with that assignee. Declining skips the registration",
   },
 } as const satisfies Record<string, { glossary: string; definition: string }>;
 

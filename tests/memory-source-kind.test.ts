@@ -194,7 +194,9 @@ it("記憶の修理子の置き換えも書き手の系譜で決まる —— �
   const objectedWriter = task("objected writer");
 
   const objected = repaired(objectedWriter, worked(db, objectedWriter));
-  const foreign = repaired(task("another writer"), outside);
+  const foreignWriter = task("another writer");
+  worked(db, foreignWriter);
+  const foreign = repaired(foreignWriter, outside);
 
   expect(kinds(db)).toMatchObject({ [objected]: "inference", [foreign]: "record" });
 });

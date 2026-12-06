@@ -387,6 +387,7 @@ const posedInterviewRoot = (db: ReturnType<typeof openDb>) => getTask(db, examin
 function writeRepairTask(db: ReturnType<typeof openDb>) {
   const at = new Date("2026-08-24T00:00:00.000Z");
   const objected = task(db, "wrote a note");
+  markPickedUp(db, objected.id, at, "codex-agent");
   const author = { activity: "worker_verb" as const, name: "codex-agent" };
   const { event_id } = recordKnowledge(db, fixtureMemoryWrites(declared), { scope: "work", path: "build", title: "t", text: "x.", source: { commit: "0a46a46" }, author }, "worker", at, objected.id);
   raiseObjection(db, event_id, "undo it", at);

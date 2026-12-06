@@ -53,6 +53,7 @@ import {
   loggedEntry,
   makeRemoteBackedWorkspace,
   managementMcpClient,
+  markPickedUp,
   mcpClient,
   memoryEntries,
   nextPoll,
@@ -714,6 +715,7 @@ it("discards an initial judgment when another objection joins the bundle while t
   const db = openDb(":memory:");
   onTestFinished(() => { db.close(); });
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, task.id, at);
   const entry = logDecision(db, task, "named the flag --dry", "deckhand", at, "worker");
   const session = startTriage(db, at);
   const first = raiseObjection(db, entry, "use --dry-run", at);
@@ -1790,6 +1792,7 @@ function memoryBoard(declaration: Declaration = declared("charts")) {
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が盤面の今の宣言と一致する task からだけ(ADR 0435 決定1)
   stampTaskRecord(db, task.id, declaration);
+  markPickedUp(db, task.id, at);
   const reader = { taskId: task.id, scope: null, agent: "deckhand" };
   const spawn = () =>
     appendEvent(db, {

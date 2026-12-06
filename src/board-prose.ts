@@ -3,7 +3,7 @@
 
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Db } from "./db.js";
-import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -573,9 +573,10 @@ function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number
   return eventsSincePreviousSpawn(db, taskId, spawnedEventId).flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
 }
 
-/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後の最初の spawn に伝える。異議の修理なら修理が運ぶはずの材料も渡す。 */
+/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後に最初に走る spawn に伝える。異議の修理なら材料も渡す。
+ *  ADR 0316 決定4: process を持たなかった spawn はこの通知を受け取っていない。 */
 function declinedChildrenSection(db: Db, taskId: string, spawnedEventId: number): string {
-  return eventsSincePreviousSpawn(db, taskId, spawnedEventId)
+  return eventsSincePreviousSpawn(db, taskId, spawnedEventId, { skipNeverRan: true })
     .flatMap(({ payload }) => {
       if (payload.kind !== "child_registration_declined") return [];
       const pending = getTask(db, payload.question_id)?.question_pending_child;
@@ -587,10 +588,11 @@ function declinedChildrenSection(db: Db, taskId: string, spawnedEventId: number)
 }
 
 /** この spawn と1つ前の spawn の間の event(古い順)。 */
-function eventsSincePreviousSpawn(db: Db, taskId: string, spawnedEventId: number) {
-  const events = listEvents(db, taskId);
-  const previousSpawn = events.filter((e) => e.kind === "worker_spawned" && e.id < spawnedEventId).at(-1)?.id ?? 0;
-  return events.filter((e) => e.id > previousSpawn && e.id < spawnedEventId);
+function eventsSincePreviousSpawn(db: Db, taskId: string, spawnedEventId: number, { skipNeverRan = false } = {}) {
+  const events = listEvents(db, taskId).filter((e) => e.id < spawnedEventId);
+  const previousSpawn = events.filter((e) => e.kind === "worker_spawned").reverse()
+    .find((e) => !skipNeverRan || !sessionWindow(events, e).neverRan)?.id ?? 0;
+  return events.filter((e) => e.id > previousSpawn);
 }
 
 /** user turn に残るのは、その task に固有の指示だけ(ADR 0124 決定1)。両 Harness が同じ文で組む —— 記録した prompt の

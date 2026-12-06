@@ -1018,7 +1018,7 @@ it("pickup 前の work の人間 decompose への異議は未実行を理由に�
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
   const task = registerTask(db, { type: "work", assignee: "deckhand", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-  humanDecomposeTask(db, task, { reason: "split the work", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] }, at, "webui", {});
+  const [child] = humanDecomposeTask(db, task, { reason: "split the work", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] }, at, "webui", {});
   const entry = listEvents(db, task.id).find((event) => event.kind === "decision_logged")!;
   raiseObjection(db, entry.id, "redo it", at);
 
@@ -1028,6 +1028,7 @@ it("pickup 前の work の人間 decompose への異議は未実行を理由に�
   const question = listChildren(db, task.id).find((child) => child.type === "question")!;
   expect(questionKindOf(question)).toMatchObject({ kind: "recipient", reason: { not_executed: true } });
   expect(question.purpose).toContain("has not run yet");
+  expect(nextSlotTask(db)?.id).toBe(child!.id);
 });
 
 it.each(["default agent", "assigned agent", "human", "settled"] as const)("異議の修理を登録しないとき、%s の次の spawn の扱いは親の状態で決まる(ADR 0459 決定6)", async (recipient) => {
@@ -1073,6 +1074,9 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("異�
   const first = spawnPrompt();
   expect(first).toContain("use the old component");
   expect(first).toContain("keep the new component");
+  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" }, at });
+  markPickedUp(db, task.id, at, "deckhand");
+  expect(spawnPrompt()).toBe(first);
   expect(spawnPrompt()).toBeUndefined();
 });
 
@@ -1103,7 +1107,7 @@ it.each(["commit", "close-only", "timeout"] as const)("%s で閉じても人間�
   const children = listChildren(db, question.id);
   expect(children.map(({ type, assignee }) => ({ type, assignee }))).toEqual([{ type: "work", assignee: HUMAN_ACTOR_ID }]);
   const [repair] = children;
-  expect(listEvents(db, repair!.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
+  expect(listEvents(db, repair!.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_from_lineage");
   expect(nextSlotTask(db, "sandbox", "deckhand", "fugu")).toBeUndefined();
   expect(client.calls).toEqual([]);
   expect(listEvents(db, question.id).filter((e) => e.kind === "objection_attributed" || e.kind === "objection_attribution_failed")).toEqual([]);

@@ -20,7 +20,7 @@ import {
 import { listChildren, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { HUMAN_WEBUI } from "./harness.js";
+import { HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
 /** AI の Definition は candidate で始まり、承認前は書き手の親の部分木の INDEX にだけ出る(issue #4064 / ADR 0449 決定1・3・7)のドメイン層。
  *  視界の述語そのものは Knowledge と共有で、tests/memory-candidate-reach.test.ts が読み口ごとに言う。verb の説明の文面はサーバ境界
@@ -174,6 +174,7 @@ it("記憶の修理子の Definition の置き換えは旧い定義をその場�
   const { db, task, define, defineByHuman, leaf, branch } = board();
   const parent = task("parent");
   const objected = task("objected", parent);
+  markPickedUp(db, objected.id, at);
   const sibling = task("sibling", parent);
   leaf();
   defineByHuman("What the charts team files about tides.");
@@ -222,6 +223,7 @@ it("修理子が盤面全体の candidate の定義を置き換えると、後�
   const { db, defineByHuman } = board();
   const workspace = defineByHuman("What the charts team files about tides.");
   const review = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, review.id, at, "auditor");
   const lifted = defineMemoryByMetaReview(
     db,
     declared,

@@ -1280,7 +1280,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
           <div>
             {nObjections > 0 && (
               <p style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', margin: 0 }}>
-                {nObjections} objection{nObjections > 1 ? 's' : ''} bundle at commit — one repair task per objected task at the queue tail for its decision entries (none where a repair could not land) and one memory repair for its memory writes, whatever its state
+                {nObjections} objection{nObjections > 1 ? 's' : ''} bundle at commit. For each task, the board groups eligible rows into a work, memory, or routing repair for each kind present. If a repair needs an assignee, a question keeps it pending until you choose who takes it or decline it.
               </p>
             )}
             {scratch.length > 0 && (

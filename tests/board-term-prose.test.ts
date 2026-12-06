@@ -115,8 +115,12 @@ async function renderWorkerProse() {
     const verbs = taskVerbSwap(db, task.id);
     const split = verbs.withheld.includes("decompose") ? (verbs.added.includes("pose_probe") && !verbs.probeAccepted ? "pose probe" : "not split") : "split";
     for (const [harness, vocabulary] of Object.entries(VOCABULARIES)) add(`doctrine: ${split}`, `${reader} (${harness}): doctrine`, boardDoctrine(vocabulary, verbs));
-    // 宛先の question への「登録しない」は次の spawn にだけ届く(ADR 0459 決定6)—— work の読み手の spawn の前に刻む
-    if (reader === "work") appendEvent(db, { taskId: task.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "child_registration_declined", title: "child", question_id: "q1" } });
+    // 宛先の question への「登録しない」は、process を持たなかった試行を越えて次の実行に届く(ADR 0459 決定6 / ADR 0316 決定4)。
+    if (reader === "work") {
+      appendEvent(db, { taskId: task.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "child_registration_declined", title: "child", question_id: "q1" } });
+      appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: WORKER_SPAWNED });
+      appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: AT, payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" } });
+    }
     const memory = buildMemoryInjection(db, task, null, "deckhand");
     const material = buildMetaReviewMaterial(db, task.id, declared, Object.values(registry.agents));
     const parts = boardProse({

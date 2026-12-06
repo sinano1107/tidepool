@@ -2814,16 +2814,16 @@ export function answerQuestion(
       }
       case "recipient": {
         // ADR 0459 決定5: 名前の答えは門を通り、表示と同じ読みの今の候補にある名前だけ —— 消えた agent も registry の無い盤面の任意の名前も拒み、
-        // 回答ごと巻き戻る。「登録しない」は親の次の spawn に伝える。人間が担う親や、決着済みの異議対象には次の spawn が無い(決定6)。
+        // 回答ごと巻き戻る。「登録しない」は親に次の agent spawn があれば伝える(決定6)。
         const parent = getTask(db, question.parent_id!)!;
         if (answer !== recipientDecline(db, parent, kind.pending_child).option) {
-          assertAssigneeCanTake(registry, answer, kind.pending_child.objection_repair?.type ?? "work");
+          assertAssigneeCanTake(registry, answer, pendingChildType(kind.pending_child));
           const candidates = recipientCandidates(question, kind.pending_child, registry);
           if (!candidates.includes(answer)) {
             throw new DomainError(`${answer} is not among this question's candidates: ${candidates.join(", ") || "none, because the registry could not be read"}`);
           }
           materializePendingChild(db, question, { ...kind.pending_child, assignee: answer }, now, origin);
-        } else if (!isHumanAssigned(parent) && (!kind.pending_child.objection_repair || !isSettled(parent.status))) {
+        } else if (carriesDeclineToSpawn(parent, kind.pending_child)) {
           const { title } = pendingChildText(kind.pending_child);
           appendEvent(db, { taskId: parent.id, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "child_registration_declined", title, question_id: question.id }, at: now });
         }
@@ -3881,7 +3881,7 @@ type LineageCarrier =
   | { kind: "none" }
   | { kind: "unexecuted"; ancestor_id: string };
 
-/** work は review を通り抜け最も近い work へ、店への修理は異議された task 自身へ着く(ADR 0459 決定2)。review の時点の
+/** work は review を通り抜け最も近い work へ(ADR 0053)、店への修理は異議された task 自身へ着く(ADR 0459 決定2)。review の時点の
  *  Executor(`reviewedTaskExecutor`)とは別に、時点を切らず、人間の作業開始も実行の事実に数える。 */
 export function lineageCarrier(db: Db, parent: Task, type: "work" | RepairType = "work"): LineageCarrier {
   let ancestor: Task | undefined = parent;
@@ -3971,14 +3971,22 @@ function pendingChildText(pending: PendingChildSpec): { title: string; context: 
     : { title: pending.title, context: pending.purpose };
 }
 
-/** 宛先の question の「登録しない」の肢とその1行(ADR 0459 決定6・8)—— 親が review なら修理、根の配置なら根、それ以外は子。1行は読む時点の
- *  親から組む: 人間が担う親は本人に残り、そうでなければ親を取り直す者(ADR 0292: pickup の後の担当は動かない —— 列が空なら pickup した者)。 */
+function pendingChildType(pending: PendingChildSpec): "work" | RepairType {
+  return pending.objection_repair?.type ?? "work";
+}
+
+/** ADR 0459 決定6: 人間が担う task と決着済みの異議対象には、登録を断った回答の後に運ぶ先が無い。 */
+function carriesDeclineToSpawn(parent: Task, pending: PendingChildSpec): boolean {
+  return !isHumanAssigned(parent) && (!pending.objection_repair || !isSettled(parent.status));
+}
+
+/** 宛先の question の「登録しない」の肢と効果(ADR 0459 決定6・8)。異議した行と方向コメント、または再計画の材料が誰に届くかを、読む時点の親から組む。 */
 function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { option: string; description: string } {
   if (pending.objection_repair) {
     const next = parent.assignee ?? (parent.type === "review" ? "the current Auditor" : parent.type === "interview" ? "the current Interviewer" : "the default agent");
-    const description = isHumanAssigned(parent) || isSettled(parent.status)
-      ? "No repair runs. The objection and its steering remain on the board."
-      : `No repair runs. If "${parent.title}" is still unsettled, whoever picks it up next (${next}) sees the objection and its steering.`;
+    const description = carriesDeclineToSpawn(parent, pending)
+      ? `No repair runs. If "${parent.title}" is still unsettled, whoever picks it up next (${next}) sees the objection and its steering.`
+      : "No repair runs. The objection and its steering remain on the board.";
     return { option: "Don't register this repair", description };
   }
   const what = parent.type === "review" ? "repair" : pending.workspace !== undefined ? "root" : "child";
@@ -3993,8 +4001,8 @@ function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { op
   };
 }
 
-/** 宛先の question(ADR 0459 決定5)は `parent` の子。分解の question は親が待ち、異議の修理の question は修理と同じ付帯子で着地を待たせる
- *  (ADR 0049 / ADR 0092)。名義は子を求めた者(承認 question と同じ、ADR 0194)。保留中の子の `approval_reasons` は
+/** 宛先の question(ADR 0459 決定5)は `parent` の子。分解の question は親が待ち(ADR 0049)、異議の修理の question は付帯子で着地を待たせる
+ *  (ADR 0092 決定1)。名義は子を求めた者(ADR 0194 決定3)。保留中の子の `approval_reasons` は
  *  同じ子が承認を要した理由で、本文に並べ、答えの名前での登録がその承認を兼ねる。候補は持たない(表示と回答の時点で registry から読む)。 */
 export function raiseRecipientQuestion(
   db: Db,
@@ -4763,7 +4771,7 @@ export function branchDependentReview(db: Db, task: Task): task is Task & { pare
 /** ADR 0301 決定2・3: 帰り先の無い親の下に、宛先がブランチに依存する task は生えない(扉を問わず)。 */
 function assertReturnDestination(db: Db, input: Pick<RegisterTaskInput, "type" | "parent_id" | "opened_on_event_ids" | "audited_probe" | "question_kind">): void {
   const kind = input.question_kind;
-  const pendingWork = kind?.kind === "approval" || (kind?.kind === "recipient" && (kind.pending_child.objection_repair?.type ?? "work") === "work");
+  const pendingWork = kind?.kind === "approval" || (kind?.kind === "recipient" && pendingChildType(kind.pending_child) === "work");
   const branch = { type: input.type, rca: !!input.opened_on_event_ids?.length, audit: input.audited_probe !== undefined, pendingWork };
   if (input.parent_id === undefined || !dependsOnBranch(branch)) return;
   const reason = whyNoReturnDestination(db, input.parent_id);
@@ -4968,7 +4976,8 @@ function delegatedChildSql(parentIdRef: string, childRef: string): string {
 
 /** Held (GLOSSARY.md, ADR 0006 / 0048): while a question is unanswered, keep
  *  everything its abandon answer could cancel out of the slot. A general
- *  question — an issue version approval question too (ADR 0458 決定5) — still holds its parent's children downward. A failure question
+ *  question — an issue version approval question too (ADR 0458 決定5) — still holds its parent's children downward. An objection repair's
+ *  recipient question holds landing only, like the repair (ADR 0459 決定5 / ADR 0092 決定1). A failure question
  *  holds the failed task's descendants plus each unfinished same-decision
  *  sibling itself and its descendants — an Interview examinee rests on no
  *  decision, so its question holds only itself and below (ADR 0267 決定1). Seeding siblings themselves prevents pickup
@@ -4988,7 +4997,7 @@ const HELD_IDS_CTE = `
         AND ${abandonScopeSql("asked", "candidate")}
       )
     )
-    WHERE q.type = 'question' AND q.status = 'todo'
+    WHERE q.type = 'question' AND q.status = 'todo' AND ${pendingObjectionRepairTypeSql("q")} IS NULL
     UNION
     SELECT candidate.id, NULL
     FROM tasks declarer JOIN tasks candidate ON ${abandonScopeSql("declarer", "candidate")}
@@ -5114,7 +5123,7 @@ export function approvalAnnotation(
   }
 }
 
-/** 宛先の question の候補(ADR 0459 決定5): 読む時点の registry から登録 form と同じ「work を取れる」規則で並べ、既定 agent を先頭(初期値)に
+/** 宛先の question の候補(ADR 0459 決定5): 読む時点の registry から登録 form と同じ「子の type を取れる」規則で並べ、既定 agent を先頭(初期値)に
  *  置く。human は、保留中の子の review の欄が human では効かない(登録の門が拒む)なら外す。registry の無い盤面は既定 agent と human。registry が
  *  読めなければ空 —— 表示は落とさず、答えは全部拒まれる。表示の注釈と答えの門が同じこれを読む。 */
 function recipientCandidates(question: Pick<Task, "parent_id">, pending: PendingChildSpec, { registryCandidates, defaultAgentName }: RecipientRegistry): string[] {
@@ -5125,7 +5134,7 @@ function recipientCandidates(question: Pick<Task, "parent_id">, pending: Pending
     if (err instanceof RegistryUnreadableError) return [];
     throw err;
   }
-  const type = pending.objection_repair?.type ?? "work";
+  const type = pendingChildType(pending);
   const human = { type, parent_id: pending.workspace === undefined ? question.parent_id : null, assignee: HUMAN_ACTOR_ID, review_flag: pending.review_flag, risk_flag: pending.risk_flag };
   const names = (candidates ? assigneesThatCanTake(candidates, type) : [...(defaultAgentName === undefined ? [] : [defaultAgentName]), HUMAN_ACTOR_ID])
     .filter((name) => name !== HUMAN_ACTOR_ID || whyReviewFieldsHaveNoEffect(human, pending.review_by, pending.review_tier) === undefined);

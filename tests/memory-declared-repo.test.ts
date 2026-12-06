@@ -33,7 +33,7 @@ import {
 import { getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection } from "../src/triage.js";
 import { fixtureMemoryWrites } from "./declared.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeRemoteBackedWorkspace, markPickedUp } from "./harness.js";
 import { openBoard, registeredReef, reRegister } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -279,6 +279,7 @@ it("meta-review の consolidate が起草する candidate は、渡された今�
 it("記憶の修理子は今の宣言を渡す —— 同じ path に食い違う Definition があっても、異議された書き込みの Definition を置き換えられる", () => {
   const { db } = board();
   const objected = registerTask(db, { type: "work", title: "index the tide charts", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, objected.id, at);
   defineMemoryBranch(db, registered(first), { scope: "charts", path: "tide", text: "Tide charts of the first repo.", author: HUMAN_AUTHOR }, "webui", at);
   const defined = defineMemoryBranch(db, registered(reRepoed), { scope: "charts", path: "tide", text: "Tide charts.", author: worker }, "worker", at, objected.id);
   raiseObjection(db, defined.event_id, "say which repo", at);
