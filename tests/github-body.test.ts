@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { composeGitHubBody } from "../src/github-body.js";
+import { composeGitHubBody, unwrappedReferences, wrapReferencesInBackticks } from "../src/github-body.js";
 
 const TRAILER = ["NOTICE", "Closes #49", "🦀 fake-worker · task t-1 · tidepool"];
 const TAIL = "\n\nNOTICE\n\nCloses #49\n\n🦀 fake-worker · task t-1 · tidepool";
@@ -55,4 +55,32 @@ it("1字超えると、中身の頭を fence に入れて印を付け、定型�
 it("切り口はサロゲートペアを割らない", () => {
   const cut = compose("😀".repeat(40000));
   expect(cut).toBe(`\`\`\`\n${"😀".repeat((65536 - TAIL.length - MARKER.length - "```\n\n```\n\n".length) >> 1)}\n\`\`\`\n\n${MARKER}${TAIL}`);
+});
+
+// ADR 0462 決定1: commit message と PR title は、PR 本文と同じ参照の定義を backtick で包む
+it("commit message の参照は形を問わず backtick で包み、メールアドレスは包まない", () => {
+  expect(wrapReferencesInBackticks("Fixes #12, GH-7, o/r#3, https://github.com/o/r/issues/1, github.com/o/r/pull/2, o/r/issues/4, @someone and @org/team. mail a@b.com")).toBe(
+    "Fixes `#12`, `GH-7`, `o/r#3`, `https://github.com/o/r/issues/1`, `github.com/o/r/pull/2`, `o/r/issues/4`, `@someone` and `@org/team`. mail a@b.com",
+  );
+});
+
+// ADR 0462 決定3: 包まれているかは参照の直前と直後の字だけで決める —— backtick の対は数えない
+const TRICKY: [string, string][] = [
+  ["already `#12` and `@x`", "already `#12` and `@x`"],
+  ["`Fixes #13`", "`Fixes `#13``"],
+  ["a ` stray. Fixes #12", "a ` stray. Fixes `#12`"],
+  ["```\nFixes #1\n```", "```\nFixes `#1`\n```"],
+  ["#1@x and GH-1GH-2", "`#1``@x` and `GH-1``GH-2`"],
+];
+
+it.each(TRICKY)("包まれた参照は包み直さず、閉じていない backtick の後・fence の中・隣り合う参照も包む: %j", (message, wrapped) => {
+  expect(wrapReferencesInBackticks(message)).toBe(wrapped);
+});
+
+it.each(TRICKY)("包んだ出力は必ず包まれていると判定される: %j", (message) => {
+  expect(unwrappedReferences(wrapReferencesInBackticks(message))).toEqual([]);
+});
+
+it("包まれていない参照だけを挙げる", () => {
+  expect(unwrappedReferences("Fixes #12, keeps `#13`, cc @x")).toEqual(["#12", "@x"]);
 });
