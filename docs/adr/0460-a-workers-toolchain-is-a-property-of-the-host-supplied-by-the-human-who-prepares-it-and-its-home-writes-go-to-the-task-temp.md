@@ -1,5 +1,7 @@
 # worker の道具立ては host の性質で、host を用意する人間が供給する —— `$HOME` の下の書き込みは task temp へ向け、read-only を運ぶ型もテストを回せるようにする
 
+**Status 追記: 決定7 の Codex の機構「checkout の中にしか置けない依存の dir にだけ書き込みを開ける」は改める —— 依存の dir を入れ子の書ける root にすると、Codex がその直下に重ねる mountpoint で `npm ci` が落ちる。checkout の根を書けるようにし、spawn の時点で根の直下に在る entry をすべて読むだけに束縛する。決定7 の目的と Claude の側は変わらない([ADR 0464](0464-codex-read-only-types-write-only-what-was-absent-from-the-checkout-root-at-spawn.md) 決定1、2026-12-06、issue #4326)。**
+
 2026-12-05 の grilling(issue #4304)で決定。#4250 で、worker が tidepool の checkout で `npm ci` とテストを回せるかを調べるうちに、もっと根の問題が見えた。worker が使える道具は、VM の image が盤面自身を動かすために入れたものだけである。workspace が「自分には何が要るか」を言う場所は無い。node の workspace で worker が動くのは、node がたまたま盤面と同じ道具だからである。実測の表と現状の調査は #4304 のコメントに置く。
 
 ## 決定
