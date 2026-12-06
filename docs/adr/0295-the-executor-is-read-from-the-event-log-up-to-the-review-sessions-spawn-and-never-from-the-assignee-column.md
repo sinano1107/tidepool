@@ -1,5 +1,7 @@
 # Executor は review の session の spawn を時点として event log から読み、assignee 列は読まない
 
+**Status 追記: 決定1 の実行の事実は最新の `completion_reported` の主体から読む。盤面は `completion_reported` を書かないので、下の追記の「盤面が書いた `task_completed` は飛ばす」は読み手の規則でなく記録の形で成り立つ([ADR 0466](0466-reporting-a-completion-and-the-task-completing-are-separate-records-and-the-board-never-reports-one.md) 決定5、2026-12-06、issue #4342)。**
+
 **Status 追記: 決定3 のうち self RCA の当時版と帰責の入力は、ADR 0314 決定1 で spawn 時に記録した prompt の部分を読む** —— 時点の読みを呼び直さず、spawn がその読みで描いた記録を読む(時点を記録に写さない線はそのまま)。帰結の束ねの鍵(版 + 描いた Roster)は ADR 0314 決定6 で記録の text の一致になった(2026-10-26 の grilling、issue #2603)。
 
 **Status 追記: 決定1 の実行の事実に、盤面が書いた `task_completed`(承認 question が止めた完了を通す、ADR 0448 決定4)は数えない** —— 書いたのは盤面でも、完了を出したのは止まった session の worker で、盤面は誰の実行者でもない(ADR 0060)。その完了は飛ばし、その前の実行の事実(ADR 0054 の順)に戻る。実行の事実を読む読み手 —— review の Executor、担い手(ADR 0459 決定2)、PR に後から足すコメントの帰属(ADR 0453 決定7)—— はすべてこの規則で読む(2026-12-06 の triage、issue #4311)。

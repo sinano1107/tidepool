@@ -1,5 +1,7 @@
 # レビューの免除が問うのは Assignee ではなく Executor である
 
+**Status 追記: 実行の事実の「最新の `task_completed`」は「最新の `completion_reported`」(完了を出した記録)に置き換わる —— `task_completed` は task が完了した状態の移り変わりだけを持ち、出した主体を持たない。無ければ pickup の順は変わらない([ADR 0466](0466-reporting-a-completion-and-the-task-completing-are-separate-records-and-the-board-never-reports-one.md) 決定5、2026-12-06、issue #4342)。**
+
 **Status 追記: 担当が空の子の担い手を読むとき(系譜の既定と異議の修理の写し)だけ、人間の work の作業開始(`task_work_started`)も実行の事実に数える —— review の時点の Executor の読み(完了、無ければ pickup)は変えない([ADR 0459](0459-a-child-that-continues-or-repairs-an-artifact-defaults-to-that-artifacts-executor-and-a-copy-that-cannot-take-asks-a-human-instead-of-falling-to-the-default.md) 決定2、2026-12-05、issue #4249)。**
 
 **Status 追記: 「task type が profile を上書きする」は「役が欄ごとに上限を掛ける」に言い直された。`assignable_to: []` との交わりは空なので、この ADR の結果は変わらない([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定5、2026-11-29、issue #4045)。**
