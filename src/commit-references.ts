@@ -3,8 +3,12 @@
 import { workerRepoGit } from "./git.js";
 import { REFERENCE, unwrappedReferences } from "./github-body.js";
 
-/** 盤面が worker に注入する agent の身元のメールの domain(`<agent>@tidepool.invalid`、`agentGitIdentityEnv`)。 */
+/** 盤面が worker に注入する agent の身元のメールの domain(`<agent>@tidepool.invalid`、`agentGitIdentityEnv`)。claude-worker.ts に置かないのは、
+ *  claude-worker.ts が workspace.ts を読み、workspace.ts がこの module を読むから —— 置けば import が輪になり、hook の生成が worker の依存を全部引く。 */
 export const AGENT_EMAIL_DOMAIN = "tidepool.invalid";
+
+/** worker の指示文と hook の知らせが同じく言う1文 —— 片方だけ変わらないよう1つに持つ。 */
+export const NO_REFERENCES_IN_COMMIT_MESSAGES = "Leave issue and pull request references and @mentions out of commit messages.";
 
 export type CommitWithReferences = { sha: string; subject: string; references: string[] };
 
@@ -24,14 +28,14 @@ export function agentCommitsWithUnwrappedReferences(checkout: string, tip: strin
 
 /** ADR 0462 決定2: task の checkout に置く `commit-msg` hook —— message の参照を backtick で包んで commit を通し、包んだら stderr に1行出す。
  *  worker の sandbox からは盤面のソースが読めないので、参照の定義を埋め込み、包む手順は `wrapReferencesInBackticks` を写して持つ(同じ出力に
- *  なることはテストが言う)。起動できない hook では git が commit を止めるので、入口は /bin/sh で必ず exit 0 —— `node` は盤面の node、無ければ
+ *  なることはテストが言う)。起動できない hook では git が commit を止めるので、入口は /bin/sh で必ず exit 0 —— `nodePath` は盤面の node、無ければ
  *  PATH の node。message は bytes のまま(latin1)読み書きし、包めた後に別のファイルから置き換える:どこで落ちても message は書いたまま。 */
-export function commitMsgHook(node: string): string {
+export function commitMsgHook(nodePath: string): string {
   return `#!/bin/sh
 # Placed by tidepool in this task checkout. It wraps GitHub references (#N, GH-N, owner/repo#N, issue and pull request
 # links, @mentions) in the commit message in backticks so they do not link or close anything. If it fails, the message
 # is left as written and the commit goes through.
-node='${node.replaceAll("'", "'\\''")}'
+node='${nodePath.replaceAll("'", "'\\''")}'
 [ -x "$node" ] || node=node
 "$node" - "$1" >&2 2>/dev/null <<'TIDEPOOL_COMMIT_MSG'
 const fs = require("node:fs");
@@ -48,7 +52,7 @@ for (let match = reference.exec(text); match; match = reference.exec(text)) {
 if (text !== written) {
   fs.writeFileSync(file + ".tidepool", text, "latin1");
   fs.renameSync(file + ".tidepool", file);
-  console.log("tidepool wrapped the GitHub references in this commit message in backticks so they do not link or close issues; leave issue and pull request references and @mentions out of commit messages.");
+  console.log(${JSON.stringify(`tidepool wrapped the GitHub references in this commit message in backticks so they do not link or close issues. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`)});
 }
 TIDEPOOL_COMMIT_MSG
 exit 0

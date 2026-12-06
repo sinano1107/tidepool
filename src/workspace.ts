@@ -750,7 +750,8 @@ function openTaskCheckout(
   try {
     try {
       path = makeCheckout({ at, named, source, branch, description });
-      // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は hooks を切ったまま
+      // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は
+      // `localGitEnv`(src/git.ts)の `core.hooksPath=/dev/null` で hooks を切ったままなので、盤面の commit には効かない
       try {
         mkdirSync(join(path, ".git", "hooks"), { recursive: true });
         writeFileSync(join(path, ".git", "hooks", "commit-msg"), commitMsgHook(process.execPath), { mode: 0o755 });

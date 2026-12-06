@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { agentGitIdentityEnv } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
@@ -83,7 +84,8 @@ it("pickup で開いた checkout で agent の身元が commit すると、messa
   await t.clock.advance(HOUR);
 
   const checkout = checkoutOf(t.db, task.id);
-  git(checkout, "-c", "user.name=deckhand", "-c", "user.email=deckhand@tidepool.invalid", "commit", "--quiet", "--allow-empty", "-m", "Fixes #12");
+  const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
+  git(checkout, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--allow-empty", "-m", "Fixes #12");
 
   expect(git(checkout, "log", "-1", "--format=%B")).toBe("Fixes `#12`");
 });

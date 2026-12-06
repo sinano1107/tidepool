@@ -2,6 +2,7 @@
  *  その Harness に実在する機構の名前だけである。 */
 
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
+import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
 import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
@@ -117,10 +118,10 @@ function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guid
   return `${task.parent_id === null ? AUDIT_FINDINGS : REVIEW_SCOPE} `;
 }
 
-/** 作業ツリーの門の1文(#1941)。参照と @ の1文は ADR 0462 決定2。 */
+/** 作業ツリーの門の1文(#1941)。ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が
+ *  包む分を減らす。 */
 const COMMIT_BEFORE_COMPLETING =
-  "Commit your work before completing: `complete_task` refuses a dirty tree, and the commit body is where you say what changed and why. " +
-  "Leave issue and pull request references and @mentions out of commit messages.";
+  `Commit your work before completing: \`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —

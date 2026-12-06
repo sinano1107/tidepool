@@ -2,13 +2,15 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
+import { agentGitIdentityEnv } from "../src/claude-worker.js";
 import { agentCommitsWithUnwrappedReferences, commitMsgHook } from "../src/commit-references.js";
 import { git as boardGit } from "../src/git.js";
 import { wrapReferencesInBackticks } from "../src/github-body.js";
 import { git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
-const asAgent = (dir: string, message: string) => git(dir, "-c", "user.name=deckhand", "-c", "user.email=deckhand@tidepool.invalid", "commit", "--quiet", "--allow-empty", "-m", message);
+const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
+const asAgent = (dir: string, message: string) => git(dir, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--allow-empty", "-m", message);
 
 // ADR 0462 決定3: 数えるのは agent の身元で、基点のどれからも到達できず、包まれていない参照を持つ commit だけ
 it("agent の身元で基点から到達できない、包まれていない参照を持つ commit だけを sha・subject・参照で返す", async () => {
@@ -48,9 +50,21 @@ it.each(["Fixes #12\n\ncc @someone\n", "a ` stray. Fixes #12\n", "```\nFixes #1\
 
     expect(run.message).toBe(wrapReferencesInBackticks(message));
     expect(run.status).toBe(0);
-    expect(run.stderr.trimEnd().split("\n")).toHaveLength(1);
+    expect(run.stderr).toBe(
+      "tidepool wrapped the GitHub references in this commit message in backticks so they do not link or close issues. Leave issue and pull request references and @mentions out of commit messages.\n",
+    );
   },
 );
+
+// message は bytes のまま読み書きする —— UTF-8 として壊れた bytes も、包んだ参照の外は1 byte も変えない
+it("UTF-8 として壊れた bytes を含む message でも exit 0 で参照を包み、ほかの bytes を変えない", async () => {
+  const { dir, hook } = await runHook("");
+  const file = join(dir, "BROKEN_EDITMSG");
+  writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xc3]), Buffer.from(" Fixes #12 "), Buffer.from([0x80, 0xfe, 0x0a])]));
+
+  expect(spawnSync(hook, [file]).status).toBe(0);
+  expect(readFileSync(file)).toEqual(Buffer.concat([Buffer.from([0xff, 0xc3]), Buffer.from(" Fixes `#12` "), Buffer.from([0x80, 0xfe, 0x0a])]));
+});
 
 it("参照の無い message は変えず、何も出さない", async () => {
   const run = await runHook("Add the parser\n");
