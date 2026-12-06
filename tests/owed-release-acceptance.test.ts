@@ -328,17 +328,24 @@ it("drift に加えて名前の場所の別の ref も帯域外で動いてい�
   await expect(nextPickup(s)).resolves.toBeDefined();
 });
 
-it("退避が名前の場所の事情で落ちた完了済み review の唯一の写しを、修理の後の回答が運ぶ(ADR 0369 決定1)", async () => {
+// 旧: 名前の場所の事情で退避が落ちた完了済み review の唯一の写しを、回答が task/<review> へ運んだ。ADR 0463 決定1 の後、review の解放は
+// 名前の場所に書かないので、済まない解放は名前が解けない(drift)形だけ
+it("drift で済まなかった完了済み review の解放は、回答のやり直しでも task/<review> に運ばず、read-only の残り物を記録して checkout を消す(ADR 0369 決定1 / ADR 0463 決定1・2)", async () => {
   const s = await sessionWithWork("owed-review", { type: "review" });
+  const tip = git(s.ws.path, "rev-parse", s.branch);
+  const workerTip = git(s.checkout, "rev-parse", "HEAD");
   completeTask(s.db, s.task, REPORT_ONLY_COMPLETION, "deckhand", s.clock.now(), "worker");
-  const repair = breakNamedPlace(s, "broken");
+  const repair = breakNamedPlace(s, "drift");
   await tearDown(s);
   expect(released(s.db, s.task.id)).toEqual([]);
   repair();
 
   await answerQuarantine(s);
 
-  expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("wip");
+  expect(git(s.ws.path, "rev-parse", s.branch)).toBe(tip);
+  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_read_only_residue").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_read_only_residue", path: s.checkout, observation: "committed", worker_tip: workerTip },
+  ]);
   expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
   expect(existsSync(s.checkout)).toBe(false);
 });

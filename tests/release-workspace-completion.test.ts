@@ -15,6 +15,7 @@ import {
   NamedPlaceSideError,
   quarantineWorkspace,
   type RunPlace,
+  recordedInterviewRoom,
   recordTaskCheckoutTip,
   redoOwedReleases,
   releaseWorkspace,
@@ -31,7 +32,9 @@ import {
   HUMAN_WEBUI,
   makeWorkspace,
   newTreePointsAtDamagedNamedBlob,
+  openTestInterviewRoom,
   pickedInterviewRoot,
+  pickUpInterviewRoot,
   prepareAtPickup,
   quarantineQuestion,
   REPORT_ONLY_COMPLETION,
@@ -79,6 +82,19 @@ function releaseAfterCompletion(db: Db, place: RunPlace, task: Task): void {
   releaseWorkspace(db, place, task, NOW, task.type === "work", undefined, undefined, true);
 }
 
+/** 門を持たずに運ぶ完了の解放の場 —— review は運ばなくなった(ADR 0463 決定1)ので、残るのは Interview の root。`ws` は名前の場所の面接室で、
+ *  `makeWorkspace` と同じ README.md を pickup の前に持つ。 */
+async function completedCarryingSession(name: string): Promise<{ db: Db; task: Task; ws: WorkspaceConfig; place: RunPlace }> {
+  const db = openDb(":memory:");
+  const real = await makeWorkspace(name);
+  const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: real.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, NOW, ...HUMAN_WEBUI);
+  openTestInterviewRoom(db, root);
+  commitWork(recordedInterviewRoom(db, root.id)!.path, "README.md", "workspace\n");
+  const { room, place } = await pickUpInterviewRoot(db, root, real);
+  const task = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+  return { db, task, ws: room, place };
+}
+
 const treeIsDirty = (db: Db, place: RunPlace, task: Task) => completionTreePaths(db, place, task.id).length > 0;
 
 async function completedChild(legacy?: "stale" | "recorded") {
@@ -102,6 +118,8 @@ async function completedChild(legacy?: "stale" | "recorded") {
 
 const writeObservations = (db: Db, task: Task) =>
   listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion");
+const residueObservations = (db: Db, task: Task) =>
+  listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_read_only_residue");
 
 it("完了報告後の commit は観測し、merge back は完了の門が記録した tip を運ぶ(ADR 0359 決定2・3)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
@@ -334,15 +352,14 @@ it("無関係の repo を指す gitfile を持つ untracked の dir を、完了
 });
 
 // 旧: commit の無い入れ子の repo では退避の add -A が落ち、未決着なら task の失敗、完了済み review なら名前の場所の quarantine だった
-it.each(["undecided", "completed review"] as const)("commit の無い入れ子の repo は %s の解放を落とさず、記録にも入らない(ADR 0365 決定3)", async (form) => {
-  const { db, task, ws, place } = await pickedUpSession(form === "undecided" ? "work" : "review");
+it.each(["undecided", "completed Interview root"] as const)("commit の無い入れ子の repo は %s の解放を落とさず、記録にも入らない(ADR 0365 決定3)", async (form) => {
+  const { db, task, ws, place } = form === "undecided" ? await pickedUpSession() : await completedCarryingSession("release-nested-empty");
   try {
-    if (form === "completed review") completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     mkdirSync(join(place.path, "mod"));
     git(join(place.path, "mod"), "init", "--quiet");
     writeFileSync(join(place.path, "work.txt"), "work in progress\n");
 
-    releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, form === "completed review");
+    releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, form !== "undecided");
 
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
     expect(listChildren(db, task.id)).toEqual([]);
@@ -454,13 +471,12 @@ it("完了した Interview root の退避の基準にある nested tree が読�
   }
 });
 
-it("gitlink の祖先を symlink に置き換えた完了済み review の解放は、名前の場所を quarantine せず symlink を記録する(ADR 0365 決定3)", async () => {
-  const { db, task, ws, place } = await pickedUpSession("review");
+it("gitlink の祖先を symlink に置き換えた完了済み Interview root の解放は、名前の場所を quarantine せず symlink を記録する(ADR 0365 決定3)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-nested-ancestor");
   try {
     const source = await makeWorkspace("release-nested-ancestor-source");
     git(place.path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source.path, "a/mod");
     git(place.path, "commit", "-m", "add the library as a nested submodule");
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     rmSync(join(place.path, "a"), { recursive: true, force: true });
     const elsewhere = await tempDir("tidepool-release-nested-ancestor-");
     mkdirSync(join(elsewhere, "mod"));
@@ -661,8 +677,10 @@ it("task の checkout を削除できなければ解放は quarantine に包ま�
   expect(existsSync(place.path)).toBe(false);
 });
 
-it("review の完了でも退避する —— 完了の門を持たない解放の WIP はタスクブランチに留まる", async () => {
+// 旧: review の完了でも退避し、WIP はタスクブランチに留まった
+it("review の完了は退避せず、残った変更は報告後の書き込みでなく read-only の残り物として記録する(ADR 0463 決定1・2)", async () => {
   const { db, task, ws, place } = await pickedUpSession("review");
+  const tip = git(ws.path, "rev-parse", `task/${task.id}`);
   writeFileSync(join(place.path, "reviewer-leavings.txt"), "notes\n");
 
   // 門が verb の手前で clean を要求していない範囲では、後始末時の汚れを
@@ -671,10 +689,13 @@ it("review の完了でも退避する —— 完了の門を持たない解放�
   releaseAfterCompletion(db, place, task);
 
   expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-  expect(git(ws.path, "show", `task/${task.id}:reviewer-leavings.txt`)).toBe("notes");
+  expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+  expect(writeObservations(db, task)).toEqual([]);
+  expect(residueObservations(db, task)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["reviewer-leavings.txt"] }]);
+  expect(existsSync(place.path)).toBe(false);
 });
 
-it.each(["repository", "task branch"])("review の完了後に %s が無ければ観測を記録して checkout を削除する(ADR 0359 決定5)", async (missing) => {
+it.each(["repository", "task branch"])("review の完了後に %s が無ければ read-only の残り物として記録して checkout を削除する(ADR 0359 決定5 / ADR 0463 決定2)", async (missing) => {
   const { db, task, ws, place } = await pickedUpSession("review");
   try {
     completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
@@ -690,8 +711,8 @@ it.each(["repository", "task branch"])("review の完了後に %s が無けれ�
 
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
-    expect(writeObservations(db, task)).toEqual([
-      { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining(`has no ${missing === "repository" ? "git repository" : "branch"}`) },
+    expect(residueObservations(db, task)).toEqual([
+      { kind: "task_checkout_read_only_residue", path: place.path, observation: "unreadable", reason: expect.stringContaining(`has no ${missing === "repository" ? "git repository" : "branch"}`) },
     ]);
     expect(git(ws.path, "rev-parse", branch)).toBe(tip);
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
@@ -702,10 +723,9 @@ it.each(["repository", "task branch"])("review の完了後に %s が無けれ�
   }
 });
 
-it.each(["transfer", "staging"])("review の完了で %s が落ちれば、名前の場所を quarantine して checkout を残す", async (stage) => {
-  const { db, task, ws, place } = await pickedUpSession("review");
+it.each(["transfer", "staging"])("Interview root の完了で %s が落ちれば、名前の場所を quarantine して checkout を残す", async (stage) => {
+  const { db, task, ws, place } = await completedCarryingSession(`release-completed-${stage}`);
   try {
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     if (stage === "transfer") {
       commitWork(place.path, "reviewer-leavings.txt", "only worker copy\n");
       git(ws.path, "config", "fetch.unpackLimit", "1");
@@ -880,10 +900,9 @@ it("work の commit が名前の場所で欠けた blob を直に指し worker �
   }
 });
 
-it("完了済み review の pack に入る blob の名前に worker が別の object の中身を置けば、--strict の文が名前の場所の欠けと同じでも worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
-  const { db, task, ws, place } = await pickedUpSession("review");
+it("完了済み Interview root の pack に入る blob の名前に worker が別の object の中身を置けば、--strict の文が名前の場所の欠けと同じでも worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-renamed-blob");
   try {
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     commitWork(place.path, "only.txt", "only worker copy\n");
     const blob = git(place.path, "rev-parse", "HEAD:only.txt");
     const bytes = workerCopyDamages.renamed(place.path);
@@ -909,10 +928,9 @@ function commitLiteralRoot(checkout: string, entries: Buffer[]): void {
   git(checkout, "update-ref", "HEAD", git(checkout, "commit-tree", root, "-p", "HEAD", "-m", "literal root"));
 }
 
-it("完了済み review の新しい tree が blob の mode で worker の tree を指せば、名前の場所は全部読めるので worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
-  const { db, task, ws, place } = await pickedUpSession("review");
+it("完了済み Interview root の新しい tree が blob の mode で worker の tree を指せば、名前の場所は全部読めるので worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-blob-mode-tree");
   try {
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const inner = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: place.path, input: "inner\n" }).toString().trim();
     const tree = execFileSync("git", ["mktree"], { cwd: place.path, input: `100644 blob ${inner}\ta.txt\n` }).toString().trim();
     commitLiteralRoot(place.path, [treeEntry("100644", "README.md", git(place.path, "rev-parse", "HEAD:README.md")), treeEntry("100644", "weird", tree)]);
@@ -928,10 +946,9 @@ it("完了済み review の新しい tree が blob の mode で worker の tree 
   }
 });
 
-it("完了済み review の worker が作った tree の mode を 0 で詰めていれば、新しい tree が名前の場所で欠けた blob も指していても worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
-  const { db, task, ws, place } = await pickedUpSession("review");
+it("完了済み Interview root の worker が作った tree の mode を 0 で詰めていれば、新しい tree が名前の場所で欠けた blob も指していても worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-zero-padded-mode");
   try {
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const { blob } = newTreePointsAtDamagedNamedBlob(ws.path, place.path);
     commitLiteralRoot(place.path, [treeEntry("100644", "README.md", blob), treeEntry("100644", "copy.txt", blob), treeEntry("0100644", "padded.txt", blob)]);
 
@@ -992,10 +1009,9 @@ it("同じ #3588 の形で、未決着の解放は task の失敗にし、名前
 });
 
 // ADR 0398 決定1 / #3501: worker が持ち、新しい tree が直に指す形は入れ直しへ進む —— task の checkout は閉包を全部持つ(ADR 0411 決定1・4)
-it.each(["missing", "corrupt"] as const)("完了済み review の commit が名前の場所で %s の blob を直に指し worker が自前で持てば、解放は入れ直して commit を運び、名前の場所でその blob が読め、quarantine しない(ADR 0398 決定1 / ADR 0411 決定4)", async (damage) => {
-  const { db, task, ws, place } = await pickedUpSession("review");
+it.each(["missing", "corrupt"] as const)("完了済み Interview root の commit が名前の場所で %s の blob を直に指し worker が自前で持てば、解放は入れ直して commit を運び、名前の場所でその blob が読め、quarantine しない(ADR 0398 決定1 / ADR 0411 決定4)", async (damage) => {
+  const { db, task, ws, place } = await completedCarryingSession(`release-direct-${damage}-blob`);
   try {
-    completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
     const { blob } = newTreePointsAtDamagedNamedBlob(ws.path, place.path, damage);
     const commit = git(place.path, "rev-parse", "HEAD");
 

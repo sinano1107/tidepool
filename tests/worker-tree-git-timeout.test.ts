@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError } from "../src/git.js";
-import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
+import { completeTask, finishTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { commitRoomCopy, recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
 import { stallCarriedVerification } from "./carried-verification-fixture.js";
@@ -133,6 +133,14 @@ it("強制回収した session の解放が上限で止まれば、question を�
   });
 });
 
+/** 門を持たずに運ぶ完了の解放の場 —— review は運ばなくなった(ADR 0463 決定1)ので、残るのは Interview の root。`named` は面接室。 */
+async function completedRoot(name: string) {
+  db = openDb(":memory:");
+  const { root, room, place } = await pickedInterviewRoot(db, name, NOW);
+  const task = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+  return { db, named: room, task, place };
+}
+
 const questionsOf = (db: Db, taskId: string) => listChildren(db, taskId).filter(({ type }) => type === "question");
 
 
@@ -166,7 +174,7 @@ it.each([
   ["review", "ls-remote"],
   ["review", "fetch"],
   ["review", "view"],
-] as const)("完了済み %s の解放で %s の FIFO があれば「読めない」観測で、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1)", async (type, stage) => {
+] as const)("完了済み %s の解放で %s の FIFO があれば上限を待たずに観測を残し、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1 / ADR 0463 決定2)", async (type, stage) => {
   const { db, named, task, place } = await pickedUp(`worker-tree-completed-${type}-${stage}`, type);
   if (type === "work") recordTaskCheckoutTip(db, place, task.id);
   completeTask(db, task, type === "work" ? WORK_COMPLETION : REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
@@ -174,9 +182,11 @@ it.each([
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, type === "work", undefined, undefined, true);
 
-  expect(writeObservations(db, task.id)).toEqual([
-    {
-      kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable",
+  // ADR 0463 決定2: review の観測は read-only の残り物 —— fetch の形は tip を進めるので、運ばない解放は閉包を読まずに進んだことだけを記録する
+  const kind = type === "work" ? "task_checkout_written_after_completion" : "task_checkout_read_only_residue";
+  expect(listEvents(db, task.id).filter((event) => event.kind === kind).map(({ payload }) => payload)).toEqual([
+    type === "review" && stage === "fetch" ? { kind, path: place.path, observation: "committed", worker_tip: expect.any(String) } : {
+      kind, path: place.path, observation: "unreadable",
       reason: expect.stringContaining(stage === "view" ? "`git ls-files` on the worker's tree did not finish within 1 s" : "is not a regular file"),
     },
   ]);
@@ -546,11 +556,10 @@ exec "${realGit}" "$@"
 
 it.each([
   { type: "work", completed: false },
-  { type: "review", completed: true },
+  { type: "interview", completed: true },
 ] as const)("運んだ後の確かめが上限を越えた $type の解放では、完了状態に応じ task の失敗か「読めない」観測を残す(ADR 0423 決定5)", async ({ type, completed }) => {
-  const { db, named, task, place } = await pickedUp("worker-tree-carried-release", type);
+  const { db, named, task, place } = completed ? await completedRoot("worker-tree-carried-release") : await pickedUp("worker-tree-carried-release", type);
   commitWork(place.path, "work.txt", "work\n");
-  if (completed) completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   await stallCarriedVerification();
   try {
     releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, completed);

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
@@ -404,19 +404,35 @@ it("他の task のブランチの commit を持つ tip の完了以外の解放
   expect(git(resumed.path, "rev-parse", "HEAD")).toBe(fork);
 });
 
-it.each(["cancelled", "completed review"])("他の task のブランチの commit を持つ tip の %s の解放は task/<id> を書かず、event だけを刻んで question を立てず、checkout を残す(ADR 0417 決定4)", async (settled) => {
-  const review = settled === "completed review";
-  const { named, task, place, branch, fork, reason } = await mergedOtherTask(`task-checkout-other-task-${review ? "review" : "cancelled"}`, review ? "review" : "work");
-  if (review) completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
-  else cancelTaskDirectly(db, task, null, NOW, {}, "webui");
+it("他の task のブランチの commit を持つ tip の cancelled の解放は task/<id> を書かず、event だけを刻んで question を立てず、checkout を残す(ADR 0417 決定4)", async () => {
+  const { named, task, place, branch, fork, reason } = await mergedOtherTask("task-checkout-other-task-cancelled");
+  cancelTaskDirectly(db, task, null, NOW, {}, "webui");
 
-  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, review);
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
   expect(git(named.path, "rev-parse", branch)).toBe(fork);
   expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
   expect(releaseEvents(task.id)).toEqual([{ kind: "task_checkout_release_failed", path: place.path, reason }]);
   expect(listChildren(db, task.id)).toEqual([]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+});
+
+// 旧: 完了した review でも ADR 0417 決定4 の検査で解放を失敗にし、checkout を残した
+it("他の task のブランチの commit を持つ tip の完了した review の解放は、その tip を受けずに read-only の残り物の committed として記録し、checkout を消す(ADR 0463 決定1・2)", async () => {
+  const { named, task, place, branch, fork } = await mergedOtherTask("task-checkout-other-task-review", "review");
+  const merged = git(place.path, "rev-parse", "HEAD");
+  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
+
+  expect(git(named.path, "rev-parse", branch)).toBe(fork);
+  expect(releaseEvents(task.id)).toEqual([
+    { kind: "task_checkout_read_only_residue", path: place.path, observation: "committed", worker_tip: merged },
+    { kind: "task_checkout_released", path: place.path },
+  ]);
+  expect(listChildren(db, task.id)).toEqual([]);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(existsSync(place.path)).toBe(false);
 });
 
 it("名前の場所の ref を書けなければ完了の門は拒み、lock を外して完了すると merge back する(ADR 0359 決定1)", async () => {
@@ -769,6 +785,7 @@ const openedDiff = (taskId: string) => latestEventOfTask(db, taskId, "task_check
 const registerReview = (parent: Task, integration = false) =>
   registerTask(db, { type: "review", title: "review", purpose: "why", completion_criteria: "done", parent_id: parent.id, ...(integration && { integration_review: true }) }, NOW, ...HUMAN_WEBUI);
 const failedReleases = (taskId: string) => listEvents(db, taskId).filter((e) => e.kind === "task_checkout_release_failed");
+const residues = (taskId: string) => listEvents(db, taskId).filter((e) => e.kind === "task_checkout_read_only_residue").map(({ payload }) => payload);
 /** review が分解した修理子(ADR 0455 決定6)。 */
 const decomposedRepair = (review: Task): Task =>
   decomposeTaskViaWorker(db, getTask(db, review.id)!, { reason: "repair the findings", children: [{ title: "repair", purpose: "why", completion_criteria: "done" }] }, "deckhand", NOW)[0]!;
@@ -864,7 +881,7 @@ it("完了していない親に立てた review 子の始点は、親の今の f
   expect(diffStart(place.path)).toBe(git(named.path, "rev-parse", "main"));
 });
 
-it("見届けの review は分解した修理子の tip を HEAD に、修理子の差分の始点を始点に持ち —— 異議から立った work の子が並んでいても —— 解放は task/<review> を動かさず、修理子の tip の上に変更を持てば checkout を残して失敗にする。再開した別の review の HEAD は最初の pickup の時点から動かない(修理が W のブランチへ戻る系譜、ADR 0457 決定1・3)", async () => {
+it("見届けの review は分解した修理子の tip を HEAD に、修理子の差分の始点を始点に持ち —— 異議から立った work の子が並んでいても —— 解放は task/<review> を動かさず、修理子の tip の上の変更は read-only の残り物として記録して checkout を消す。再開した別の review の HEAD は最初の pickup の時点から動かない(修理が W のブランチへ戻る系譜、ADR 0457 決定1・3 / ADR 0463 決定2)", async () => {
   const named = await makeWorkspace("task-diff-inspection-own");
   db = openDb(":memory:");
   const work = register();
@@ -895,13 +912,16 @@ it("見届けの review は分解した修理子の tip を HEAD に、修理子
   releaseWorkspace(db, place, getTask(db, inspecting.id)!, NOW);
   expect(git(named.path, "rev-parse", `task/${inspecting.id}`)).toBe(reviewed);
   expect(failedReleases(inspecting.id)).toEqual([]);
+  // 比べる tip は task/<review> でなく修理子の tip —— 変更の無い見届けは残り物を記録しない
+  expect(residues(inspecting.id)).toEqual([]);
   expect(existsSync(place.path)).toBe(false);
 
   const changed = await prepareAtPickup(db, named, getTask(db, inspecting.id)!);
   writeFileSync(join(changed.path, "notes.txt"), "a review writes nothing\n");
   releaseWorkspace(db, changed, getTask(db, inspecting.id)!, NOW);
-  expect(failedReleases(inspecting.id)).toHaveLength(1);
-  expect(existsSync(join(changed.path, "notes.txt"))).toBe(true);
+  expect(failedReleases(inspecting.id)).toEqual([]);
+  expect(residues(inspecting.id)).toEqual([{ kind: "task_checkout_read_only_residue", path: changed.path, observation: "uncommitted", paths: ["notes.txt"] }]);
+  expect(existsSync(changed.path)).toBe(false);
   expect(git(named.path, "rev-parse", `task/${inspecting.id}`)).toBe(reviewed);
 });
 
@@ -1030,6 +1050,106 @@ it("盤面が作った空の node_modules を持つ review の checkout の解�
 
   expect(failedReleases(task.id)).toEqual([]);
   expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it.each([false, true])("通常の review の checkout の read-only の残り物は task/<review> に運ばれず、path を記録して checkout を消し、再開した review の HEAD は最初の pickup の tip(完了=%s、ADR 0463 決定1・2)", async (completed) => {
+  const named = await makeWorkspace(`read-only-residue-review-${completed}`);
+  db = openDb(":memory:");
+  const work = register();
+  const workPlace = await prepareAtPickup(db, named, work);
+  commitWork(workPlace.path, "work.txt", "work\n");
+  releaseWorkspace(db, workPlace, work, NOW);
+  const review = pickupTask(db, register("review", work.id), "deckhand", NOW)!;
+  const place = await prepareAtPickup(db, named, review);
+  const tip = git(named.path, "rev-parse", `task/${review.id}`);
+  writeFileSync(join(place.path, "leftover.txt"), "left by a review command\n");
+  if (completed) completeTask(db, review, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+
+  releaseWorkspace(db, place, getTask(db, review.id)!, NOW, false, undefined, undefined, completed);
+
+  expect(git(named.path, "rev-parse", `task/${review.id}`)).toBe(tip);
+  expect(residues(review.id)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["leftover.txt"] }]);
+  expect(failedReleases(review.id)).toEqual([]);
+  expect(listChildren(db, review.id)).toEqual([]);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(existsSync(place.path)).toBe(false);
+  if (completed) return;
+  const again = await prepareAtPickup(db, named, getTask(db, review.id)!);
+  expect(git(again.path, "rev-parse", "HEAD")).toBe(tip);
+  expect(existsSync(join(again.path, "leftover.txt"))).toBe(false);
+});
+
+it.each(["review", "memory_repair"] as const)("%s の checkout で進んだ tip は read-only の残り物の committed として記録し、task/<id> に運ばない(ADR 0463 決定1・2)", async (type) => {
+  const { named, task, place, branch } = await pickedUp(`read-only-residue-committed-${type}`, type);
+  const tip = git(named.path, "rev-parse", branch);
+  commitWork(place.path, "notes.txt", "a review writes nothing\n");
+  const advanced = git(place.path, "rev-parse", "HEAD");
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(() => git(named.path, "cat-file", "-e", advanced)).toThrow();
+  expect(residues(task.id)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "committed", worker_tip: advanced }]);
+  expect(failedReleases(task.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it.each(["repository", "host"] as const)("決着前の review の checkout が読めない(%s)とき、read-only の残り物の unreadable として記録して checkout を消し、question を立てない(ADR 0463 決定2)", async (broken) => {
+  const { named, task, place, branch } = await pickedUp(`read-only-residue-unreadable-${broken}`, "review");
+  const tip = git(named.path, "rev-parse", branch);
+  writeFileSync(join(place.path, "leftover.txt"), "left by a review command\n");
+  if (broken === "repository") rmSync(join(place.path, ".git"), { recursive: true });
+  // 写しを作る一時 dir が無い —— 盤面の側の host の失敗(CheckoutHostError)
+  else vi.stubEnv("TMPDIR", join(named.path, "missing-temp-directory"));
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+
+  releaseWorkspace(db, place, task, NOW);
+  vi.unstubAllEnvs();
+
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(residues(task.id)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "unreadable", reason: expect.any(String) }]);
+  expect(failedReleases(task.id)).toEqual([]);
+  expect(listChildren(db, task.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("同じ checkout の read-only の残り物は、やり直した解放でも1度だけ記録する(ADR 0345 決定1 / ADR 0463 決定2)", async () => {
+  const { task, place } = await pickedUp("read-only-residue-once", "review");
+  writeFileSync(join(place.path, "leftover.txt"), "left by a review command\n");
+  // `task_checkout_released` を刻む前に止まった解放が残した記録
+  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW, payload: { kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["leftover.txt"] } });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(residues(task.id)).toHaveLength(1);
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("session の間に task/<review> が動いても、read-only の解放は書かないので突き合わせずに checkout を消し、動いた ref は基準比較が名指す(ADR 0463 決定1 / ADR 0373 決定12)", async () => {
+  const { named, task, place, branch } = await pickedUp("read-only-residue-moved-ref", "review");
+  git(named.path, "branch", "-f", branch, git(named.path, "commit-tree", git(named.path, "rev-parse", "HEAD^{tree}"), "-m", "out of band"));
+
+  releaseWorkspace(db, place, task, NOW);
+
+  // 比べる tip は盤面が渡した値 —— 名前の場所の帯域外の値を worker の committed と読まない
+  expect(residues(task.id)).toEqual([]);
+  expect(failedReleases(task.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+  expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain(`refs changed during the session`);
+});
+
+// #4327: ignore されない node_modules の中身も、read-only の type では運ばない
+it("ignore されない中身を持つ node_modules は review の解放で task/<review> に運ばれず、read-only の残り物として記録される(ADR 0463 決定2 / ADR 0460 決定7)", async () => {
+  const { named, task, place, branch } = await pickedUp("read-only-residue-node-modules", "review");
+  const tip = git(named.path, "rev-parse", branch);
+  mkdirSync(join(place.path, "node_modules", "dep"), { recursive: true });
+  writeFileSync(join(place.path, "node_modules", "dep", "index.js"), "module.exports = 1;\n");
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(residues(task.id)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "uncommitted", paths: ["node_modules/dep/index.js"] }]);
   expect(existsSync(place.path)).toBe(false);
 });
 

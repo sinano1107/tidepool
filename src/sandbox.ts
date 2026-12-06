@@ -418,8 +418,9 @@ export interface WorkerSessionSettingsInput {
  *  3. `--disallowedTools` (ADR 0013 追記 / issue #59) — no longer "the floor by
  *     enumeration" (that failed); now the *ceiling* on what a registry's
  *     `review_allowed_commands` can open, since deny always beats allow.
- *  4. The slot-release tree rule — mechanical recovery of whatever residue
- *     remains.
+ *  4. The slot release — records whatever residue remains as read-only
+ *     residue and deletes the checkout, carrying none of it to the task
+ *     branch (ADR 0463 決定1・2).
  *
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */

@@ -5,7 +5,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { CheckoutHostError, CheckoutUnreadableError } from "../src/git.js";
-import { completeTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
+import { completeTask, finishTask, getTask, interviewRoomPath, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, recordedInterviewRoom, recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
@@ -70,6 +70,15 @@ async function pickedUp(type: TaskType = "work"): Promise<{ db: Db; named: Works
   const registered = registerTask(db, { type, title: type, purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, "deckhand", NOW)!;
   return { db, named, task, place: (await prepareAtPickup(db, named, task)) as TaskCheckoutPlace };
+}
+
+/** 門を持たずに運ぶ完了の解放の場 —— review は運ばなくなった(ADR 0463 決定1)ので、残るのは Interview の root。`named` は面接室。 */
+async function completedRoot(): Promise<{ db: Db; named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace }> {
+  const db = openDb(":memory:");
+  onTestFinished(() => void db.close());
+  const { root, room, place } = await pickedInterviewRoot(db, "tip-copy-root", NOW);
+  const task = finishTask(db, root, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+  return { db, named: room, task, place: place as TaskCheckoutPlace };
 }
 
 /** 盤面ユーザーには読めて worker には読めない object store の代わり(他 workspace の名前の場所・registry clone)。 */
@@ -137,15 +146,16 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
   expect(inNamed(named, blob)).toBe(false);
 });
 
-it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の完了済み review の解放は「読めない」観測で、外部の object は名前の場所に入らない(ADR 0364 決定2 / ADR 0359 決定5)", async (form) => {
+it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の完了済み review の解放は read-only の残り物を観測し、外部の object は名前の場所に入らない(ADR 0364 決定2 / ADR 0463 決定2)", async (form) => {
   const { db, named, task, place } = await pickedUp("review");
   completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   const blob = await pointers[form](place.path, `task/${task.id}`);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
 
-  expect(writeObservations(db, task.id)).toEqual([
-    { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining(place.path) },
+  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_read_only_residue").map(({ payload }) => payload)).toEqual([
+    // alternates の形は tip を進める —— 運ばないので tip の閉包は読まず、進んだことだけを記録する
+    { kind: "task_checkout_read_only_residue", path: place.path, ...(form === "alternates" ? { observation: "committed", worker_tip: expect.any(String) } : { observation: "unreadable", reason: expect.stringContaining(place.path) }) },
   ]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(inNamed(named, blob)).toBe(false);
@@ -196,17 +206,16 @@ const corruptions = {
 it.each(
   (Object.keys(corruptions) as (keyof typeof corruptions)[]).flatMap((corruption) => [
     [corruption, "work"],
-    [corruption, "review"],
+    [corruption, "completed Interview root"],
   ] as const),
 )("worker の objects の %s は、%s の解放で worker の repo の故障になり名前の場所を quarantine しない(ADR 0364 決定1・2)", async (corruption, type) => {
-  const { db, named, task, place } = await pickedUp(type);
+  const { db, named, task, place } = type === "work" ? await pickedUp() : await completedRoot();
   commitWork(place.path, "work.txt", "work\n");
   commitWork(place.path, "more.txt", "more\n");
-  if (type === "review") completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   const tip = git(place.path, "rev-parse", "HEAD");
   corruptions[corruption](place.path, git(place.path, "rev-parse", "HEAD:work.txt"), git(place.path, "rev-parse", "HEAD:more.txt"));
 
-  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, type === "review");
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, type !== "work");
 
   if (type === "work") {
     expect(releaseFailure(db, task)).toMatchObject({ path: place.path, reason: expect.stringContaining("cannot be read") });
@@ -343,9 +352,8 @@ it("checkout の root を読めなくした未決着の解放は worker の repo
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
-it("写しの中の git が tmp の容量切れで落ちれば host の失敗で、完了済み review の解放は「読めない」観測にせず quarantine する(ADR 0364 決定2)", async () => {
-  const { db, named, task, place } = await pickedUp("review");
-  completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+it("写しの中の git が tmp の容量切れで落ちれば host の失敗で、完了済み Interview root の解放は「読めない」観測にせず quarantine する(ADR 0364 決定2)", async () => {
+  const { db, named, task, place } = await completedRoot();
   const shim = await tempDir("tidepool-enospc-git-");
   const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   writeFileSync(
