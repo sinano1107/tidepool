@@ -25,15 +25,18 @@ function board() {
   return { db, evidence, ...judged };
 }
 
-it("routing meta-review の型つきの判断の行への異議は routing_repair を1本立て work の修理子は立てず、完了の行への異議は修理子を立てない(ADR 0279 決定4)", () => {
+it("routing の型つきの判断への異議は meta-review の Executor 宛てに routing_repair を1本立て、完了の行は修理子を立てない(ADR 0279 決定4 / ADR 0459 決定2)", () => {
   const { db, review, row } = board();
   const completed = latestEventOfTask(db, review.id, "task_completed")!.id;
   const objections = [raiseObjection(db, row({ row: OPUS_ROW }), "move it to frontier", at), raiseObjection(db, row({ learner: true }), "promote the learner", at)];
   commitTriage(db, at);
 
   const repairs = listChildren(db, review.id).filter((child) => child.type === "routing_repair" || child.type === "work" || child.type === "memory_repair");
-  expect(repairs.map((child) => child.type)).toEqual(["routing_repair"]);
-  expect(latestEventOfTask(db, repairs[0]!.id, "task_registered")?.payload).toMatchObject({ opened_on_event_ids: objections });
+  expect(repairs.map(({ type, assignee }) => [type, assignee])).toEqual([["routing_repair", "auditor"]]);
+  expect(latestEventOfTask(db, repairs[0]!.id, "task_registered")?.payload).toMatchObject({
+    opened_on_event_ids: objections,
+    assignee_from_lineage: { name: "auditor", ancestor_id: review.id },
+  });
 
   // 自由文の log_decision の行(judgment を持たない)も対象を名指さない
   const freeText = appendEvent(db, { taskId: review.id, actorId: "auditor", origin: "worker", at, payload: { kind: "decision_logged", line: "the table looks fine overall" } });

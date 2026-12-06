@@ -11,6 +11,7 @@ import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js
 import {
   AUTHORITY_WILDCARD,
   carriesReadOnly,
+  getTask,
   HUMAN_ROSTER_AGENT,
   isIntegrationReview,
   isRca,
@@ -572,10 +573,16 @@ function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number
   return eventsSincePreviousSpawn(db, taskId, spawnedEventId).flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
 }
 
-/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後の最初の spawn に事実だけを伝える。 */
+/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後の最初の spawn に伝える。異議の修理なら修理が運ぶはずの材料も渡す。 */
 function declinedChildrenSection(db: Db, taskId: string, spawnedEventId: number): string {
   return eventsSincePreviousSpawn(db, taskId, spawnedEventId)
-    .flatMap((e) => (e.payload.kind === "child_registration_declined" ? [`\n\nA human declined to register the child ${JSON.stringify(e.payload.title)} (question ${e.payload.question_id}).`] : []))
+    .flatMap(({ payload }) => {
+      if (payload.kind !== "child_registration_declined") return [];
+      const pending = getTask(db, payload.question_id)?.question_pending_child;
+      return [pending?.objection_repair
+        ? `\n\nA human declined to register the repair ${JSON.stringify(payload.title)} (question ${payload.question_id}).\n\n${pending.purpose}`
+        : `\n\nA human declined to register the child ${JSON.stringify(payload.title)} (question ${payload.question_id}).`];
+    })
     .join("");
 }
 

@@ -1,15 +1,18 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { boardProse } from "../src/board-prose.js";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import type { Cause } from "../src/cause.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, taskDecisionLog } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { landingBlock, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { completeMemoryReview, moveMemoryByMetaReview, recordKnowledge, repairReplace } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
+import { questionKindOf } from "../src/question-kind.js";
+import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import { attributeObjections, completeRca, type InitialJudgment } from "../src/retrospective.js";
-import { cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { answerQuestion, cancelTaskDirectly, completeTask, finishTask, getTask, humanDecomposeTask, listBoard, listChildren, logDecision, nextSlotTask, openPrPromotionQuestionIds, optionDescriptions, pickupTask, questionBlocking, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { activeTriageSession, addScratchpadLine, closeStaleTriage, closeTriageSessionOnly, commitTriage, entryObjections, listLog, listScratchpad, objectionsById, raiseObjection, recordDisplayedEntries, stageFrontInsert, startTriage, TRIAGE_TIMEOUT, TriageError } from "../src/triage.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
@@ -42,6 +45,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
+import { makeRegistry } from "./registry-fixture.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -902,6 +906,7 @@ it("commit が立てる子の登録は材料の異議 id 列を持つ —— 修
   const db = openDb(":memory:");
   const at = new Date("2026-09-30T00:00:00.000Z");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, task.id, at, "deckhand");
   const deckhand = logDecision(db, task, "deckhand's call", "deckhand", at, "worker");
   const helmsman = logDecision(db, task, "helmsman's call", "helmsman", at, "worker");
   const preferred = logDecision(db, task, "deckhand's naming", "deckhand", at, "worker");
@@ -916,7 +921,7 @@ it("commit が立てる子の登録は材料の異議 id 列を持つ —— 修
     return [c.title, c.assignee, "opened_on_event_ids" in payload ? payload.opened_on_event_ids : undefined];
   });
   expect(registered).toEqual([
-    ["repair: t", null, [d, h, p]],
+    ["repair: t", "deckhand", [d, h, p]],
     ["rca (self): t", "deckhand", [d]],
     ["rca (self): t", "helmsman", [h]],
     ["rca (auditor): t", null, [d, h]],
@@ -926,10 +931,11 @@ it("commit が立てる子の登録は材料の異議 id 列を持つ —— 修
 it.each([
   ["registry あり", { agentRegistered: (name: string) => name === "deckhand", resolvesToBuiltIn: () => false }],
   ["registry なし", undefined],
-] as const)("%sでも修理子は work の assignee を写す —— エントリの書き手とは別(ADR 0237)", (_, assigneeDeps) => {
+] as const)("%sでも修理子は work の Executor を写す —— エントリの書き手とは別(ADR 0459 決定1)", (_, assigneeDeps) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
   const task = registerTask(db, { type: "work", assignee: "deckhand", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, task.id, at, "deckhand");
   const entry = logDecision(db, task, "human's call", HUMAN_ACTOR_ID, at, "webui");
   raiseObjection(db, entry, "redo it", at);
 
@@ -937,60 +943,137 @@ it.each([
 
   const repair = listChildren(db, task.id).find((child) => child.type === "work")!;
   expect(repair.assignee).toBe("deckhand");
-  expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
+  expect(registration(db, repair).payload).toMatchObject({ assignee_from_lineage: { name: "deckhand", ancestor_id: task.id } });
+});
+
+it.each(["review", "RCA"])("%s の判断への異議の work 修理はブランチを書いた Executor に戻る(ADR 0459 決定1・2)", (kind) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-10T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, work.id, at, "deckhand");
+  const review = kind === "RCA"
+    ? auditorRcaOn(db, work, at, "deckhand")
+    : registerTask(db, { type: "review", title: "review", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, review.id, at, "fugu");
+  spawnedAs(db, review, "fugu", at);
+  const entry = logDecision(db, review, "the call under review", "fugu", at, "worker");
+  const objection = raiseObjection(db, entry, "redo it", at);
+
+  commitTriage(db, at, [], new Map(), { agentRegistered: () => true, resolvesToBuiltIn: (name) => name === "fugu" });
+
+  const [repair] = listChildren(db, review.id).filter((child) => child.type === "work" || child.type === "question");
+  expect(repair).toMatchObject({ type: "work", assignee: "deckhand", parent_id: review.id, based_on_decision: null });
+  expect(registration(db, repair!).payload).toMatchObject({ assignee_from_lineage: { name: "deckhand", ancestor_id: work.id }, opened_on_event_ids: [objection] });
 });
 
 it.each([
   ["removed-agent", false, false, "unknown agent: removed-agent"],
   ["fugu", true, true, "agent fugu is the built-in agent, which runs only reviews, Interviews, memory repairs and routing repairs"],
-] as const)("修理子に写せない %s は空に落ち、名前と門の拒否文が登録 event に残る(ADR 0237)", (name, registered, builtIn, reason) => {
+] as const)("修理子に写せない %s の名前と門の拒否文を宛先の question に残す(ADR 0459 決定5)", (name, registered, builtIn, reason) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
   const task = registerTask(db, { type: "work", assignee: name, title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
-  const entry = logDecision(db, task, "human's call", HUMAN_ACTOR_ID, at, "webui");
-  raiseObjection(db, entry, "redo it", at);
+  markPickedUp(db, task.id, at, name);
+  const entry = logDecision(db, task, "choose the approach", name, at, "worker");
+  const objection = raiseObjection(db, entry, "redo it", at)!;
+  const judgments = new Map([[entry, { cause: "requirement_change", evidence: "the requirements changed", wrong_memory_entries: null, objection_event_ids: [objection] } satisfies InitialJudgment]]);
 
-  const result = commitTriage(db, at, [], new Map(), { agentRegistered: () => registered, resolvesToBuiltIn: () => builtIn });
+  const result = commitTriage(db, at, [], judgments, { agentRegistered: () => registered, resolvesToBuiltIn: () => builtIn });
 
   expect(result.outcome).toBe("closed_now");
+  const [question] = listChildren(db, task.id);
+  expect(question).toMatchObject({ type: "question", based_on_decision: null, title: "choose who takes: repair: t" });
+  expect(questionKindOf(question!)).toMatchObject({ kind: "recipient", reason: { name, message: reason, from_lineage: true } });
+  expect(questionBlocking(db, question!.id)).toBeNull();
+  expect(landingBlock(db, task.id)).toEqual({ kind: "attached_children", count: 1 });
+
+  answerQuestion(db, question!, ["replacement"], at, undefined, undefined, undefined, "webui", undefined, { defaultAgentName: "replacement" });
+
   const repair = listChildren(db, task.id).find((child) => child.type === "work")!;
-  expect(repair.assignee).toBeNull();
-  expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).toMatchObject({
-    assignee_not_copied: { name, reason },
-  });
+  expect(repair).toMatchObject({ assignee: "replacement", parent_id: task.id, based_on_decision: null, title: "repair: t" });
+  expect(repair.purpose).toContain("choose the approach");
+  expect(repair.purpose).toContain("redo it");
+  expect(repair.purpose).toContain("requirement_change");
+  expect(registration(db, repair).payload).toMatchObject({ opened_on_event_ids: [objection] });
+  expect(registration(db, repair).payload).not.toHaveProperty("assignee_from_lineage");
+  expect(landingBlock(db, task.id)).toEqual({ kind: "attached_children", count: 1 });
 });
 
-it.each([
-  ["work", "human", "human"],
-  ["review", undefined, null],
-  ["review", "reviewer", "reviewer"],
-] as const)("%s の assignee %s から修理子への宛先は %s(ADR 0237 / ADR 0275 決定2)", (type, assignee, expected) => {
+it("着手済みの human work の修理子は人間が取る(ADR 0459 決定2)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
-  const task = registerTask(db, { type, assignee, title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", assignee: "human", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  appendEvent(db, { taskId: task.id, actorId: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "task_work_started" }, at });
   const entry = logDecision(db, task, "human's call", HUMAN_ACTOR_ID, at, "webui");
   raiseObjection(db, entry, "redo it", at);
 
   commitTriage(db, at, [], new Map(), { agentRegistered: () => true, resolvesToBuiltIn: () => false });
 
   const repair = listChildren(db, task.id).find((child) => child.type === "work")!;
-  expect(repair.assignee).toBe(expected);
-  expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
+  expect(repair.assignee).toBe("human");
+  expect(registration(db, repair).payload).toMatchObject({ assignee_from_lineage: { name: "human", ancestor_id: task.id } });
 });
 
-it("pickup 前の work の人間 decompose への異議は修理子の宛先を空に保つ(ADR 0237)", () => {
+it("pickup 前の work の人間 decompose への異議は未実行を理由に修理子の宛先を問う(ADR 0459 決定3・5)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
-  const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const task = registerTask(db, { type: "work", assignee: "deckhand", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   humanDecomposeTask(db, task, { reason: "split the work", children: [{ title: "child", purpose: "p", completion_criteria: "c" }] }, at, "webui", {});
   const entry = listEvents(db, task.id).find((event) => event.kind === "decision_logged")!;
   raiseObjection(db, entry.id, "redo it", at);
 
   commitTriage(db, at, [], new Map(), { agentRegistered: () => false, resolvesToBuiltIn: () => true });
 
-  const repair = listChildren(db, task.id).find((child) => child.title === "repair: t")!;
-  expect(repair.assignee).toBeNull();
-  expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).not.toHaveProperty("assignee_not_copied");
+  expect(listChildren(db, task.id).map(({ type, title }) => [type, title])).toEqual([["work", "child"], ["question", "choose who takes: repair: t"]]);
+  const question = listChildren(db, task.id).find((child) => child.type === "question")!;
+  expect(questionKindOf(question)).toMatchObject({ kind: "recipient", reason: { not_executed: true } });
+  expect(question.purpose).toContain("has not run yet");
+});
+
+it.each(["default agent", "assigned agent", "human", "settled"] as const)("異議の修理を登録しないとき、%s の次の spawn の扱いは親の状態で決まる(ADR 0459 決定6)", async (recipient) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-10T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", assignee: recipient === "human" ? "human" : recipient === "default agent" ? undefined : "deckhand", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  if (recipient === "settled") completeTask(db, pickupTask(db, task, "deckhand", at)!, WORK_COMPLETION, "deckhand", at, "worker");
+  const entry = logDecision(db, task, "use the old component", HUMAN_ACTOR_ID, at, "webui");
+  const objection = raiseObjection(db, entry, "keep the new component", at);
+  commitTriage(db, at, [], new Map(), { agentRegistered: () => false });
+  const question = listChildren(db, task.id).find((child) => child.type === "question")!;
+  const decline = "Don't register this repair";
+  expect(question.question_items?.[0]?.options).toEqual([decline]);
+  expect(optionDescriptions(db, question)[decline]).toContain("No repair runs");
+
+  answerQuestion(db, question, [decline], at, undefined, undefined, undefined, "webui");
+
+  expect(listChildren(db, task.id).some((child) => child.type === "work")).toBe(false);
+  expect(getTask(db, question.id)?.question_answer).toEqual([decline]);
+  expect(entryObjections(db, [entry]).map(({ id }) => id)).toEqual([objection]);
+  if (recipient === "human" || recipient === "settled") {
+    expect(listEvents(db, task.id).some((event) => event.kind === "child_registration_declined")).toBe(false);
+    return;
+  }
+
+  const registry = loadRegistry(await makeRegistry(), "purely-local");
+  const picked = pickupTask(db, task, "deckhand", at, { assignee: "deckhand" })!;
+  const spawnPrompt = () => boardProse({
+    db,
+    task: picked,
+    recordDir: "",
+    registry,
+    spawnedEventId: spawnedAs(db, picked, "deckhand", at),
+    definition: { systemPrompt: "", version: "0.0.0" },
+    profile: REVIEWER_AUTHORITY_PROFILE,
+    doctrine: "",
+    allowedDomains: undefined,
+    verbs: taskVerbSwap(db, picked.id),
+    githubVerbs: [],
+    memory: { section: null },
+    material: null,
+  }).find((part) => part.part === "declined_children")?.text;
+  const first = spawnPrompt();
+  expect(first).toContain("use the old component");
+  expect(first).toContain("keep the new component");
+  expect(spawnPrompt()).toBeUndefined();
 });
 
 it.each(["commit", "close-only", "timeout"] as const)("%s で閉じても人間の回答への異議は人間宛ての修理子だけを立てる(ADR 0437 決定2 / ADR 0237)", async (close) => {
@@ -1047,28 +1130,27 @@ it("ルートの question の人間の判断の行は帰り先がある —— �
   expect(listChildren(db, question.id).filter((child) => child.type === "work").map((repair) => [repair.title, repair.assignee])).toEqual([["repair: merge?", HUMAN_ACTOR_ID]]);
 });
 
-it("timeout も修理子の assignee を門に通す(ADR 0237)", () => {
+it("timeout も修理子の宛先が門を通らなければ問う(ADR 0459 決定5)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-10T00:00:00.000Z");
   const task = registerTask(db, { type: "work", assignee: "fugu", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, task.id, at, "fugu");
   const entry = logDecision(db, task, "human's call", HUMAN_ACTOR_ID, at, "webui");
   raiseObjection(db, entry, "redo it", at);
 
   expect(closeStaleTriage(db, new Date(at.getTime() + TRIAGE_TIMEOUT), { agentRegistered: () => true, resolvesToBuiltIn: () => true })).toBe(true);
 
-  const repair = listChildren(db, task.id).find((child) => child.type === "work")!;
-  expect(repair.assignee).toBeNull();
-  expect(listEvents(db, repair.id).find((event) => event.kind === "task_registered")!.payload).toMatchObject({
-    assignee_not_copied: { name: "fugu", reason: "agent fugu is the built-in agent, which runs only reviews, Interviews, memory repairs and routing repairs" },
-  });
+  const [question] = listChildren(db, task.id);
+  expect(questionKindOf(question!)).toMatchObject({ kind: "recipient", reason: { name: "fugu" } });
 });
 
-it.each(["commit", "close-only", "watchdog"] as const)("%s の入口は registry の assignee 依存を束ねへ渡す(ADR 0237)", async (path) => {
+it.each(["commit", "close-only", "watchdog"] as const)("%s の入口は registry の assignee 依存を束ねへ渡す(ADR 0459 決定5)", async (path) => {
   const agentRegistered = vi.fn(() => true);
   const resolvesToBuiltIn = vi.fn(() => false);
   t = await bootTidepool({ agentRegistered, resolvesToBuiltIn });
   const at = t.clock.now();
   const task = registerTask(t.db, { type: "work", assignee: "repair-worker", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(t.db, task.id, at, "repair-worker");
   const entry = logDecision(t.db, task, "human's call", HUMAN_ACTOR_ID, at, "webui");
   await api(t.baseUrl, "POST", "/api/triage/objection", { entry_id: entry, comment: "redo it" });
   agentRegistered.mockClear();
@@ -1088,6 +1170,7 @@ it("修理の purpose は判定のある対の steering の後に board judged �
   const db = openDb(":memory:");
   const at = new Date("2026-10-08T00:00:00.000Z");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, task.id, at, "deckhand");
   const outage = logDecision(db, task, "retried the fetch", "deckhand", at, "worker");
   const guessed = logDecision(db, task, "guessed the schema", "deckhand", at, "worker");
   const unsure = logDecision(db, task, "picked a name", "deckhand", at, "worker");
@@ -1110,7 +1193,7 @@ it("修理の purpose は判定のある対の steering の後に board judged �
   );
 
   const purposes = Object.fromEntries(listChildren(db, task.id).map((c) => [`${c.title} ${c.assignee}`, c.purpose]));
-  expect(purposes["repair: t null"]).toBe(
+  expect(purposes["repair: t deckhand"]).toBe(
     'objections raised against decisions of "t":\n\n' +
       "> retried the fetch\n- redo it\nboard judged: environment — the registry was down\n\n" +
       "> guessed the schema\n- redo it\nboard judged: capability — guessed past the missing schema\n\n" +
@@ -1134,6 +1217,7 @@ it.each([
   const db = openDb(":memory:");
   const at = new Date("2026-10-02T00:00:00.000Z");
   const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, task.id, at, "deckhand");
   const staged = registerTask(db, { type: "work", title: "staged", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const entry = logDecision(db, task, "deckhand's call", "deckhand", at, "worker");
   const session = startTriage(db, at);
@@ -1186,6 +1270,7 @@ it.each([
       : root
         ? decomposeTaskViaWorker(db, root, { reason: "split", children: [spec] }, "deckhand", at)[0]!
         : registerTask(db, { type: "work", ...spec, workspace: "charts" }, at, ...HUMAN_WEBUI);
+  if (status === "cancelled" || status === "Interview の root") markPickedUp(db, registered.id, at, "deckhand");
   const decision = logDecision(db, registered, "deckhand's call", "deckhand", at, "worker");
   const memory = recordNote(db, at, registered.id).event_id;
   if (status === "cancelled") cancelTaskDirectly(db, registered, null, at, {}, "webui");
@@ -1225,7 +1310,7 @@ it.each([
   }
   const memoryRepair = bundled.find((child) => child.type === "memory_repair");
   if (memoryRepair) {
-    expect(memoryRepair.assignee).toBe(registered.assignee);
+    expect(memoryRepair.assignee).toBe("deckhand");
     expect(registration(db, memoryRepair)).toMatchObject({ actor_id: HUMAN_ACTOR_ID, origin: "webui" });
   }
   expect(listEvents(db, registered.id).filter((event) => event.kind === "objection_attributed").map((event) => event.payload)).toEqual(
@@ -1276,6 +1361,7 @@ it("memory の meta-review の記憶の書き込みの行への異議は今ど�
   const db = openDb(":memory:");
   const at = new Date("2026-10-20T00:00:00.000Z");
   const review = registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, review.id, at, "fugu");
   spawnedAs(db, review, "fugu", at);
   raiseObjection(db, recordNote(db, at, review.id).event_id, "drop the note", at);
 
@@ -1290,6 +1376,7 @@ function lineageTask(db: Db, at: Date, subject: "memory" | "routing" | null, kin
     subject === null
       ? registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI)
       : registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c", meta_review_subject: subject }, at, ...HUMAN_WEBUI);
+  markPickedUp(db, root.id, at, subject === null ? "deckhand" : "fugu");
   spawnedAs(db, root, "fugu", at);
   if (kind === "修理子") {
     const type = subject === "routing" ? "routing_repair" : "memory_repair";
@@ -1336,6 +1423,7 @@ it("meta-review の下の memory_repair の記憶の書き込みの行への異�
   const db = openDb(":memory:");
   const at = new Date("2026-10-20T00:00:00.000Z");
   const subjectRepair = lineageTask(db, at, "memory", "修理子");
+  markPickedUp(db, subjectRepair.id, at, "deckhand");
   const workerRepair = lineageTask(db, at, null, "修理子");
   const workerRca = lineageTask(db, at, null, "RCA");
   startTriage(db, at);
@@ -1434,32 +1522,35 @@ const spawnedAs = (db: Db, task: Task, name: string, at: Date) => appendEvent(db
 it.each([
   ["Interview の root(列は空の参照)", (db: Db, at: Date) => {
     const root = interviewRoot(db, at);
+    markPickedUp(db, root.id, at, "suzumedai");
     spawnedAs(db, root, "suzumedai", at);
     return { objected: root, row: recordNote(db, at, root.id).event_id };
   }, "suzumedai"],
   ["meta-review の root(列は Auditor 参照)", (db: Db, at: Date) => {
     const reviewed = registerTask(db, { type: "review", title: "memory meta-review", purpose: "p", completion_criteria: "c", meta_review_subject: "memory" }, at, ...HUMAN_WEBUI);
+    markPickedUp(db, reviewed.id, at, "fugu");
     spawnedAs(db, reviewed, "fugu", at);
     const moved = moveMemoryByMetaReview(db, declared, { entry_id: recordNote(db, at, reviewed.id).entry_id, scope: "charts", path: "build/squash", mover: { activity: "meta_review", name: "fugu" } }, "worker", at, reviewed.id);
     return { objected: reviewed, row: moved.event_id };
   }, "fugu"],
-  ["人間が registry の agent を名指した Interview の root(最後の worker_spawned が別の名前でも列が勝つ)", (db: Db, at: Date) => {
+  ["列に別の名前がある Interview の root", (db: Db, at: Date) => {
     const root = interviewRoot(db, at, "examiner");
+    markPickedUp(db, root.id, at, "suzumedai");
     spawnedAs(db, root, "suzumedai", at);
     return { objected: root, row: recordNote(db, at, root.id).event_id };
-  }, "examiner"],
+  }, "suzumedai"],
   ["memory_repair(列は pickup が焼いた名前)", (db: Db, at: Date) => {
     const task = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+    markPickedUp(db, task.id, at, "first-writer");
     const wrote = recordNote(db, at, task.id);
     raiseObjection(db, wrote.event_id, "drop the note", at);
     commitTriage(db, at);
     const first = listChildren(db, task.id).find((child) => child.type === "memory_repair")!;
-    expect(first.assignee).toBeNull();
-    pickupTask(db, first, "deckhand", at, { assignee: "deckhand" });
-    const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: first.id, agent: "deckhand" }, { entry_id: wrote.entry_id, title: "Rebase", text: "Always rebase.", source: { commit: "1b57b57" } }, at);
+    pickupTask(db, first, "first-writer", at);
+    const replaced = repairReplace(db, fixtureMemoryWrites(declared), { taskId: first.id, agent: "first-writer" }, { entry_id: wrote.entry_id, title: "Rebase", text: "Always rebase.", source: { commit: "1b57b57" } }, at);
     return { objected: getTask(db, first.id)!, row: replaced.event_id };
-  }, "deckhand"],
-] as const)("%sの記憶の行への異議の memory_repair は異議された task を走らせた名前を焼く —— 列が名前なら列、参照なら最後の worker_spawned の名前(ADR 0275 決定2)", (_, setup, expected) => {
+  }, "first-writer"],
+] as const)("%sの記憶の行への異議の memory_repair は異議された task の Executor が取る(ADR 0459 決定1・2)", (_, setup, expected) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-18T00:00:00.000Z");
   const { objected, row } = setup(db, at);
@@ -1469,13 +1560,10 @@ it.each([
 
   const repair = listChildren(db, objected.id).find((child) => child.type === "memory_repair")!;
   expect(repair.assignee).toBe(expected);
-  expect(registration(db, repair).payload).not.toHaveProperty("assignee_not_copied");
+  expect(registration(db, repair).payload).toMatchObject({ assignee_from_lineage: { name: expected, ancestor_id: objected.id } });
 });
 
-it.each([
-  ["reviewer", "reviewer", undefined],
-  ["fugu", null, { name: "fugu", reason: "agent fugu is the built-in agent, which runs only reviews, Interviews, memory repairs and routing repairs" }],
-] as const)("列が空の review の判断の行への異議の work の修理子は最後の worker_spawned の名前 %s を門に通し、宛先は %s(ADR 0275 決定2 / ADR 0237 決定2)", (spawned, expected, notCopied) => {
+it.each(["reviewer", "fugu"])("%s が走らせた独立監査は work の祖先がないので修理子は既定を参照する(ADR 0459 決定3)", (spawned) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-18T00:00:00.000Z");
   const review = registerTask(db, { type: "review", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -1485,36 +1573,39 @@ it.each([
   commitTriage(db, at, [], new Map(), { agentRegistered: () => true, resolvesToBuiltIn: (name) => name === "fugu" });
 
   const repair = listChildren(db, review.id).find((child) => child.type === "work")!;
-  expect(repair.assignee).toBe(expected);
-  if (notCopied) expect(registration(db, repair).payload).toMatchObject({ assignee_not_copied: notCopied });
-  else expect(registration(db, repair).payload).not.toHaveProperty("assignee_not_copied");
+  expect(repair.assignee).toBeNull();
+  expect(registration(db, repair).payload).not.toHaveProperty("assignee_from_lineage");
 });
 
-it("registry から消えた agent を名指した root の記憶の行への異議の memory_repair は空に落ち、名前と門の拒否文が登録 event に残る(ADR 0275 決定2 / ADR 0237 決定2)", () => {
+it("registry から消えた Executor の記憶の修理の宛先を問い、その答えで組み込み agent 宛ての memory_repair が立つ(ADR 0459 決定2・5)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-18T00:00:00.000Z");
   const root = interviewRoot(db, at, "examiner");
-  raiseObjection(db, recordNote(db, at, root.id).event_id, "drop the note", at);
+  markPickedUp(db, root.id, at, "examiner");
+  const objection = raiseObjection(db, recordNote(db, at, root.id).event_id, "drop the note", at);
 
   commitTriage(db, at, [], new Map(), { agentRegistered: () => false, resolvesToBuiltIn: () => false });
 
+  const question = listChildren(db, root.id).find((child) => child.type === "question")!;
+  expect(questionKindOf(question)).toMatchObject({ kind: "recipient", reason: { name: "examiner", message: "unknown agent: examiner" } });
+  const registryCandidates = () => ({ assignees: ["fugu", "human"], builtIns: ["fugu"], workspaces: [], icons: {} });
+  answerQuestion(db, question, ["fugu"], at, undefined, undefined, undefined, "webui", undefined, { registryCandidates, resolvesToBuiltIn: () => true });
   const repair = listChildren(db, root.id).find((child) => child.type === "memory_repair")!;
-  expect(repair.assignee).toBeNull();
-  expect(registration(db, repair).payload).toMatchObject({
-    assignee_not_copied: { name: "examiner", reason: "unknown agent: examiner" },
-  });
+  expect(repair).toMatchObject({ assignee: "fugu", parent_id: root.id, based_on_decision: null });
+  expect(registration(db, repair).payload).toMatchObject({ opened_on_event_ids: [objection] });
 });
 
-it("cancelled の task の記憶の行への異議の memory_repair は、その後の祖先の cancel の cascade で倒れず todo のまま残る(ADR 0272 決定1・6)", () => {
+it.each(["memory_repair", "question"] as const)("cancelled の task の記憶の行への異議の %s は祖先の cancel 後も残る(ADR 0272 決定1・6 / ADR 0459 決定5)", (type) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-18T00:00:00.000Z");
   const ancestor = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const [child] = humanDecomposeTask(db, ancestor, { reason: "split", children: [{ title: "t", purpose: "p", completion_criteria: "c" }] }, at, "webui", {});
+  markPickedUp(db, child!.id, at, "deckhand");
   const row = recordNote(db, at, child!.id).event_id;
   cancelTaskDirectly(db, child!, null, at, {}, "webui");
   raiseObjection(db, row, "drop the note", at);
-  commitTriage(db, at);
-  const repair = listChildren(db, child!.id).find((c) => c.type === "memory_repair")!;
+  commitTriage(db, at, [], new Map(), { agentRegistered: () => type === "memory_repair" });
+  const repair = listChildren(db, child!.id).find((c) => c.type === type)!;
 
   cancelTaskDirectly(db, getTask(db, ancestor.id)!, null, at, {}, "webui");
 

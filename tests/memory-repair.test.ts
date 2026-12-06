@@ -43,8 +43,11 @@ const metaReview = { activity: "meta_review" as const, name: "auditor" };
 
 function board() {
   const db = openDb(":memory:");
-  const task = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task =>
-    registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "charts", ...extra }, at, ...HUMAN_WEBUI);
+  const task = (title: string, extra: Partial<Parameters<typeof registerTask>[1]> = {}): Task => {
+    const registered = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "charts", ...extra }, at, ...HUMAN_WEBUI);
+    markPickedUp(db, registered.id, at, registered.type === "review" ? "auditor" : "deckhand");
+    return registered;
+  };
   const reviewed = task("memory meta-review", { type: "review", meta_review_subject: "memory" });
   /** 修理の対象になる approved な Knowledge —— 人間の書き込み(AI の Knowledge は candidate で始まる、ADR 0449 決定1)。 */
   const knowledge = (title: string, scope: string | null = "charts", path = "build") =>
@@ -104,7 +107,6 @@ it("修理 verb は異議された書き込みが触ったエントリ(path_move
   raiseObjection(db, logDecision(db, objected, "squashed", "deckhand", at, "worker"), "undo it", at);
   commitTriage(db, at);
   const decisionRepair = repairChild(objected.id, "work");
-  markPickedUp(db, objected.id, at);
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, opened_on_event_ids: [] }, at, ...HUMAN_WEBUI);
 
   // invalidate_memory / move_memory は meta-review と1つの関数で、修理子でない書き手には meta-review の規則が掛かる —— その門は MCP の登録(ADR 0281 決定1)

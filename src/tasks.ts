@@ -348,6 +348,8 @@ export type PendingChildSpec = (
   assignee_from_lineage?: LineageCopy;
   /** Why the child needs a human's approval —— a recipient question raised for it, at decomposition or at approval, lists them (#4300). */
   approval_reasons?: string[];
+  /** ADR 0459 決定5: 宛先を問う異議の修理。分解判断でなく元の異議の束に乗る付帯子。 */
+  objection_repair?: { type: "work" | RepairType; opened_on_event_ids: number[] };
   /** ADR 0384 決定3: the target workspace of an approved root placement. */
   workspace?: string;
   /** The review flag originally requested at decompose time, honored as-is
@@ -477,8 +479,6 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   integration_review?: boolean;
   /** Board-internal only (ADR 0171 決定1): the events a repair / RCA child was opened on — a triage commit's objection events, or one human stop for a stop RCA (ADR 0310 決定4). */
   opened_on_event_ids?: number[];
-  /** Board-internal only (ADR 0237): the repair assignee refused by the registration gate. */
-  assignee_not_copied?: { name: string; reason: string };
   /** Board-internal only (ADR 0459 決定1): `assignee` is the lineage's carrier, copied at registration. */
   assignee_from_lineage?: LineageCopy;
   /** Board-internal only (ADR 0273 決定3・4): the posed event an Interview's audit review audits. */
@@ -1739,7 +1739,6 @@ export function registerTask(
         title: task.title,
         ...(input.integration_review && { integration_review: true }),
         ...(input.opened_on_event_ids && { opened_on_event_ids: input.opened_on_event_ids }),
-        ...(input.assignee_not_copied && { assignee_not_copied: input.assignee_not_copied }),
         ...(input.assignee_from_lineage && { assignee_from_lineage: input.assignee_from_lineage }),
         ...(input.audited_probe !== undefined && { audited_probe: input.audited_probe }),
         ...(task.based_on_decision !== null && {
@@ -2389,12 +2388,13 @@ export function fellLostBranchAttachments(db: Db, lostIds: string[], questionId:
   const rows = db
     .prepare(
       `${subtreeSql("value FROM json_each(@roots)")}
-       SELECT t.*, ${rcaSql("t")} AS rca, ${isAuditSql("t.id")} AS audit FROM tasks t JOIN subtree s ON s.id = t.id WHERE ${unsettledSql("t.status")}`,
+       SELECT t.*, ${rcaSql("t")} AS rca, ${isAuditSql("t.id")} AS audit, ${pendingWorkChildSql("t")} AS pending_work
+       FROM tasks t JOIN subtree s ON s.id = t.id WHERE ${unsettledSql("t.status")}`,
     )
-    .all({ roots: JSON.stringify(lostIds) }) as Array<TaskRow & { rca: number; audit: number }>;
+    .all({ roots: JSON.stringify(lostIds) }) as Array<TaskRow & { rca: number; audit: number; pending_work: number }>;
   const felled = rows.filter(
     (row) =>
-      dependsOnBranch({ type: row.type, rca: row.rca === 1, audit: row.audit === 1, pendingChild: row.question_pending_child !== null }) &&
+      dependsOnBranch({ type: row.type, rca: row.rca === 1, audit: row.audit === 1, pendingWork: row.pending_work === 1 }) &&
       settledNoReturnAncestorCountedBy(db, row, { lostOnly: true }) !== undefined,
   );
   cancelUnsettledSubtree(db, felled.map(({ id }) => id), BOARD_ACTOR_ID, now, { kind: "task_cancelled", origin_question_id: questionId }, "board");
@@ -2430,10 +2430,10 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
          SELECT c.id, w.id FROM tasks c LEFT JOIN interview_targets it ON it.id = c.interview_target_id
            JOIN walk w ON w.id = ${throughExaminees ? "COALESCE(c.parent_id, it.task_id)" : "c.parent_id"})
        SELECT t.id, w.up, t.type, t.status, ${survivesParentCancelSql("t")} AS survives, ${rcaSql("t")} AS rca, ${isAuditSql("t.id")} AS audit,
-         t.question_pending_child IS NOT NULL AS pending_child
+         ${pendingWorkChildSql("t")} AS pending_work
        FROM walk w JOIN tasks t ON t.id = w.id`,
     )
-    .all({ roots: JSON.stringify(rootIds) }) as Array<{ id: string; up: string | null; type: Task["type"]; status: TaskStatus; survives: number; rca: number; audit: number; pending_child: number }>;
+    .all({ roots: JSON.stringify(rootIds) }) as Array<{ id: string; up: string | null; type: Task["type"]; status: TaskStatus; survives: number; rca: number; audit: number; pending_work: number }>;
   const below = new Map<string | null, typeof rows>();
   for (const row of rows) below.set(row.up, [...(below.get(row.up) ?? []), row]);
   const felled: Felled[] = [];
@@ -2442,7 +2442,7 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
     if (falls) felled.push({ id: row.id, type: row.type, status: row.status, underCancelled });
     const workGone = workGoneAbove || (row.type === "work" && (cancelled || (falls && !isSettled(row.status))));
     for (const child of below.get(row.id) ?? []) {
-      const branch = { type: child.type, rca: child.rca === 1, audit: child.audit === 1, pendingChild: child.pending_child === 1 };
+      const branch = { type: child.type, rca: child.rca === 1, audit: child.audit === 1, pendingWork: child.pending_work === 1 };
       const childFalls = falls ? child.survives === 0 : (noReturnAbove || cancelled || workGone) && dependsOnBranch(branch);
       walk(child, childFalls, noReturnAbove, workGone, underCancelled || cancelled);
     }
@@ -2814,16 +2814,16 @@ export function answerQuestion(
       }
       case "recipient": {
         // ADR 0459 決定5: 名前の答えは門を通り、表示と同じ読みの今の候補にある名前だけ —— 消えた agent も registry の無い盤面の任意の名前も拒み、
-        // 回答ごと巻き戻る。「登録しない」は何も登録せず、親の次の spawn にその事実を注入させる —— 人間が担う親には注入の口が無く、答えたのは本人(決定6)
+        // 回答ごと巻き戻る。「登録しない」は親の次の spawn に伝える。人間が担う親や、決着済みの異議対象には次の spawn が無い(決定6)。
         const parent = getTask(db, question.parent_id!)!;
         if (answer !== recipientDecline(db, parent, kind.pending_child).option) {
-          assertAssigneeCanTake(registry, answer, "work");
+          assertAssigneeCanTake(registry, answer, kind.pending_child.objection_repair?.type ?? "work");
           const candidates = recipientCandidates(question, kind.pending_child, registry);
           if (!candidates.includes(answer)) {
             throw new DomainError(`${answer} is not among this question's candidates: ${candidates.join(", ") || "none, because the registry could not be read"}`);
           }
           materializePendingChild(db, question, { ...kind.pending_child, assignee: answer }, now, origin);
-        } else if (!isHumanAssigned(parent)) {
+        } else if (!isHumanAssigned(parent) && (!kind.pending_child.objection_repair || !isSettled(parent.status))) {
           const { title } = pendingChildText(kind.pending_child);
           appendEvent(db, { taskId: parent.id, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "child_registration_declined", title, question_id: question.id }, at: now });
         }
@@ -2887,8 +2887,12 @@ export function answerQuestion(
 /** 承認 question の approve と宛先の question の名前の答えが、保留中の子を人間名義で実体化する(issue #11)—— 子が親の risk を越えるときだけ
  *  親の risk を上げる(上方伝播)。 */
 function materializePendingChild(db: Db, question: Task, pendingChild: PendingChildSpec, now: Date, origin: EventOrigin): void {
-  const { workspace, based_on_decision, issue_ref, approval_reasons: _reasons, ...pending } = pendingChild;
+  const { workspace, based_on_decision, issue_ref, objection_repair, approval_reasons: _reasons, ...pending } = pendingChild;
   const parent = getTask(db, question.parent_id!)!;
+  if (objection_repair) {
+    registerTask(db, { ...pending, ...objection_repair, parent_id: parent.id }, now, HUMAN_ACTOR_ID, origin);
+    return;
+  }
   const decision = based_on_decision ?? question.based_on_decision;
   if ((workspace !== undefined || issue_ref) && decision === null) throw new DomainError("approval requires its decomposition decision");
   registerTask(
@@ -3877,12 +3881,13 @@ type LineageCarrier =
   | { kind: "none" }
   | { kind: "unexecuted"; ancestor_id: string };
 
-/** `parent` の下に登録する work の子の担い手(ADR 0459 決定2): 系譜を上へたどって最も近い work に着く(ブランチを書くのは work だけ ——
- *  review はブランチに書かないので通り抜ける、ADR 0053)。review の時点の Executor(`reviewedTaskExecutor`)とは別の読みで、時点を切らず、
- *  人間の作業開始も実行の事実に数える。 */
-function lineageCarrier(db: Db, parent: Task): LineageCarrier {
+/** work は review を通り抜け最も近い work へ、店への修理は異議された task 自身へ着く(ADR 0459 決定2)。review の時点の
+ *  Executor(`reviewedTaskExecutor`)とは別に、時点を切らず、人間の作業開始も実行の事実に数える。 */
+export function lineageCarrier(db: Db, parent: Task, type: "work" | RepairType = "work"): LineageCarrier {
   let ancestor: Task | undefined = parent;
-  while (ancestor && ancestor.type !== "work") ancestor = ancestor.parent_id ? getTask(db, ancestor.parent_id) : undefined;
+  if (type === "work") {
+    while (ancestor && ancestor.type !== "work") ancestor = ancestor.parent_id ? getTask(db, ancestor.parent_id) : undefined;
+  }
   if (!ancestor) return { kind: "none" };
   const completed = latestEventOfTask(db, ancestor.id, "task_completed");
   const started = latestEventOfTask(db, ancestor.id, "task_work_started");
@@ -3969,6 +3974,13 @@ function pendingChildText(pending: PendingChildSpec): { title: string; context: 
 /** 宛先の question の「登録しない」の肢とその1行(ADR 0459 決定6・8)—— 親が review なら修理、根の配置なら根、それ以外は子。1行は読む時点の
  *  親から組む: 人間が担う親は本人に残り、そうでなければ親を取り直す者(ADR 0292: pickup の後の担当は動かない —— 列が空なら pickup した者)。 */
 function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { option: string; description: string } {
+  if (pending.objection_repair) {
+    const next = parent.assignee ?? (parent.type === "review" ? "the current Auditor" : parent.type === "interview" ? "the current Interviewer" : "the default agent");
+    const description = isHumanAssigned(parent) || isSettled(parent.status)
+      ? "No repair runs. The objection and its steering remain on the board."
+      : `No repair runs. If "${parent.title}" is still unsettled, whoever picks it up next (${next}) sees the objection and its steering.`;
+    return { option: "Don't register this repair", description };
+  }
   const what = parent.type === "review" ? "repair" : pending.workspace !== undefined ? "root" : "child";
   const option = `Don't register this ${what}`;
   if (isHumanAssigned(parent)) return { option, description: `Registers nothing. "${parent.title}" stays with you; you decide what to register next.` };
@@ -3981,13 +3993,13 @@ function recipientDecline(db: Db, parent: Task, pending: PendingChildSpec): { op
   };
 }
 
-/** 宛先の question(ADR 0459 決定5)を `parent` の子として、保留中の子の分解判断に乗せて立てる —— 承認 question と同じ置き場で、親はこれを
- *  待つ(分解判断に乗る子は待たれる子で、親の完了を止める —— ADR 0049)。名義は子を求めた者(承認 question と同じ、ADR 0194)。保留中の子の `approval_reasons` は
+/** 宛先の question(ADR 0459 決定5)は `parent` の子。分解の question は親が待ち、異議の修理の question は修理と同じ付帯子で着地を待たせる
+ *  (ADR 0049 / ADR 0092)。名義は子を求めた者(承認 question と同じ、ADR 0194)。保留中の子の `approval_reasons` は
  *  同じ子が承認を要した理由で、本文に並べ、答えの名前での登録がその承認を兼ねる。候補は持たない(表示と回答の時点で registry から読む)。 */
-function raiseRecipientQuestion(
+export function raiseRecipientQuestion(
   db: Db,
   parent: Task,
-  pending: PendingChildSpec & { based_on_decision: number },
+  pending: PendingChildSpec,
   reason: RecipientReason,
   actorId: string,
   now: Date,
@@ -4583,18 +4595,29 @@ function earlyIntegrationReturnSql(parentRef: string): string {
  *  per read口. `rowRef` is the SQL alias of the child row. */
 function awaitedChildSql(rowRef: string): string {
   // 提案を運ぶ question は付帯子(ADR 0120 決定3): 適用は盤面が行うので親は見届けない
-  return `(${rowRef}.based_on_decision IS NOT NULL OR (${rowRef}.type = 'question' AND ${rowRef}.question_proposal IS NULL))`;
+  // 異議の修理の宛先を問う question も修理と同じ付帯子(ADR 0459 決定5 / ADR 0237 決定4)。
+  return `(${rowRef}.based_on_decision IS NOT NULL OR (${rowRef}.type = 'question' AND ${rowRef}.question_proposal IS NULL
+    AND ${pendingObjectionRepairTypeSql(rowRef)} IS NULL))`;
+}
+
+function pendingObjectionRepairTypeSql(rowRef: string): string {
+  return `json_extract(${rowRef}.question_pending_child, '$.objection_repair.type')`;
+}
+
+function pendingWorkChildSql(rowRef: string): string {
+  return `(${rowRef}.question_pending_child IS NOT NULL AND COALESCE(${pendingObjectionRepairTypeSql(rowRef)}, 'work') = 'work')`;
 }
 
 /** An attached child the parent's cancel leaves running (ADR 0271 決定3, revising ADR 0268 決定4; ADR 0272 決定1): only
  *  one whose work's addressee outlives the parent — an RCA review, whose findings go to attribution (ADR 0115), and a
  *  repair-type child (memory_repair / routing_repair, ADR 0279 決定4), whose artifact lives in the memory store or the
- *  routing table rather than the parent's branch. The RCA is told by its registration record carrying the objections it
+ *  routing table rather than the parent's branch. ADR 0459 決定5: the question for a pending repair follows the repair's destination.
+ *  The RCA is told by its registration record carrying the objections it
  *  bundles, never by title; a repair-type child by its type. A completion
  *  review and a human-registered review child fall: their repair cannot land and their fitness is to a discarded
  *  criterion. An attached work (repair, which carries objection ids too) or proposal question falls with the parent. */
 function survivesParentCancelSql(rowRef: string): string {
-  return `(NOT ${awaitedChildSql(rowRef)} AND (${rowRef}.type IN (${REPAIR_TYPES_SQL}) OR ${rcaSql(rowRef)}))`;
+  return `(NOT ${awaitedChildSql(rowRef)} AND (COALESCE(${pendingObjectionRepairTypeSql(rowRef)}, ${rowRef}.type) IN (${REPAIR_TYPES_SQL}) OR ${rcaSql(rowRef)}))`;
 }
 
 /** RCA review: a review whose registration record carries the events it was opened on — the objections it bundles (ADR 0171 決定1) or a human stop (ADR 0310 決定4) —— never told by title. */
@@ -4711,14 +4734,14 @@ export function whyNoReturnDestination(db: Db, parentId: string, asOfEventId?: n
 
 /** 宛先がブランチに依存する task か(ADR 0301 決定2 の表の1列目): work、完了時レビュー・統合レビュー・人間の review 子(review の
  *  うち RCA と出題の監査以外のすべて)、承認すると work を立てる question。帰り先の無い系譜には立たない。 */
-function dependsOnBranch(task: { type: Task["type"]; rca: boolean; audit: boolean; pendingChild: boolean }): boolean {
+function dependsOnBranch(task: { type: Task["type"]; rca: boolean; audit: boolean; pendingWork: boolean }): boolean {
   switch (task.type) {
     case "work":
       return true;
     case "review":
       return !task.rca && !task.audit;
     case "question":
-      return task.pendingChild;
+      return task.pendingWork;
     default:
       return false;
   }
@@ -4739,7 +4762,9 @@ export function branchDependentReview(db: Db, task: Task): task is Task & { pare
 
 /** ADR 0301 決定2・3: 帰り先の無い親の下に、宛先がブランチに依存する task は生えない(扉を問わず)。 */
 function assertReturnDestination(db: Db, input: Pick<RegisterTaskInput, "type" | "parent_id" | "opened_on_event_ids" | "audited_probe" | "question_kind">): void {
-  const branch = { type: input.type, rca: !!input.opened_on_event_ids?.length, audit: input.audited_probe !== undefined, pendingChild: input.question_kind?.kind === "approval" || input.question_kind?.kind === "recipient" };
+  const kind = input.question_kind;
+  const pendingWork = kind?.kind === "approval" || (kind?.kind === "recipient" && (kind.pending_child.objection_repair?.type ?? "work") === "work");
+  const branch = { type: input.type, rca: !!input.opened_on_event_ids?.length, audit: input.audited_probe !== undefined, pendingWork };
   if (input.parent_id === undefined || !dependsOnBranch(branch)) return;
   const reason = whyNoReturnDestination(db, input.parent_id);
   if (reason) throw new DomainError(`no ${input.type} task grows here: ${reason}`);
@@ -5100,8 +5125,9 @@ function recipientCandidates(question: Pick<Task, "parent_id">, pending: Pending
     if (err instanceof RegistryUnreadableError) return [];
     throw err;
   }
-  const human = { type: "work", parent_id: pending.workspace === undefined ? question.parent_id : null, assignee: HUMAN_ACTOR_ID, review_flag: pending.review_flag, risk_flag: pending.risk_flag };
-  const names = (candidates ? assigneesThatCanTake(candidates, "work") : [...(defaultAgentName === undefined ? [] : [defaultAgentName]), HUMAN_ACTOR_ID])
+  const type = pending.objection_repair?.type ?? "work";
+  const human = { type, parent_id: pending.workspace === undefined ? question.parent_id : null, assignee: HUMAN_ACTOR_ID, review_flag: pending.review_flag, risk_flag: pending.risk_flag };
+  const names = (candidates ? assigneesThatCanTake(candidates, type) : [...(defaultAgentName === undefined ? [] : [defaultAgentName]), HUMAN_ACTOR_ID])
     .filter((name) => name !== HUMAN_ACTOR_ID || whyReviewFieldsHaveNoEffect(human, pending.review_by, pending.review_tier) === undefined);
   return [...names.filter((name) => name === defaultAgentName), ...names.filter((name) => name !== defaultAgentName)];
 }

@@ -2,7 +2,7 @@ import {
   BOARD_ACTOR_ID,
   HUMAN_ACTOR_ID,
 } from "./actor-id.js";
-import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
+import { type AssigneeDeps, whyAssigneeRefused } from "./assignee.js";
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
@@ -17,7 +17,6 @@ import {
   HUMAN_FACING_KINDS,
   isDecisionLogEntry,
   isWorkerEvent,
-  latestEventOfTask,
   listEventsOfKinds,
   parseEventRow,
   SESSION_WINDOW_KINDS,
@@ -34,10 +33,12 @@ import {
   getTask,
   isAuditSql,
   latestPosedProbe,
+  lineageCarrier,
   listBoard,
   moveTask,
-  type RegisterTaskInput,
+  type RecipientReason,
   type RepairType,
+  raiseRecipientQuestion,
   registerTask,
   whyNoReturnDestination,
 } from "./tasks.js";
@@ -430,28 +431,31 @@ function bundleObjections(
       });
     }
     const registerRepair = (type: "work" | RepairType, titlePrefix: string, rows: string, group: ObjectionPair[]): void => {
-      // 列が名前なら列、空の参照(review / interview)なら走らせた agent(ADR 0275 決定2)。question の空は参照でなく人間 ——
-      // listBoard の SQL が question の assignee を human と読むのと同じ値にする(#2377)
-      let assignee = objected.type === "question" ? HUMAN_ACTOR_ID : (objected.assignee ?? latestEventOfTask(db, taskId, "worker_spawned")?.actor_id);
-      let assigneeNotCopied: RegisterTaskInput["assignee_not_copied"];
-      try {
-        assertAssigneeCanTake(assigneeDeps, assignee, type);
-      } catch (err) {
-        if (!(err instanceof DomainError)) throw err;
-        assigneeNotCopied = { name: assignee!, reason: err.message };
-        assignee = undefined;
+      // ADR 0459 決定1〜3: 異議の修理もほかの書き込む子と同じ担い手を読む。question の修理は人間が取る(ADR 0237 決定3)。
+      const carrier = objected.type === "question" ? undefined : lineageCarrier(db, objected, type);
+      const assignee = objected.type === "question" ? HUMAN_ACTOR_ID : carrier?.kind === "executor" ? carrier.name : undefined;
+      const pending = {
+        title: `${titlePrefix}: ${objected.title}`,
+        purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
+        completion_criteria: "every objection direction above is addressed",
+      };
+      const opened_on_event_ids = group.flatMap((p) => p.objection_event_ids);
+      const message = whyAssigneeRefused(assigneeDeps, assignee, type);
+      const reason: RecipientReason | undefined = carrier?.kind === "unexecuted" ? { not_executed: true }
+        : message !== undefined && carrier?.kind === "executor" ? { name: carrier.name, message, from_lineage: true } : undefined;
+      if (reason) {
+        raiseRecipientQuestion(db, objected, { ...pending, objection_repair: { type, opened_on_event_ids } }, reason, HUMAN_ACTOR_ID, now, origin);
+        return;
       }
       registerTask(
         db,
         {
+          ...pending,
           type,
-          title: `${titlePrefix}: ${objected.title}`,
-          purpose: repairPurpose(renderObjectionPairs(`objections raised against ${rows} of "${objected.title}"`, group, { judgments: acceptedJudgments })),
-          completion_criteria: "every objection direction above is addressed",
           parent_id: taskId,
           assignee,
-          assignee_not_copied: assigneeNotCopied,
-          opened_on_event_ids: group.flatMap((p) => p.objection_event_ids),
+          assignee_from_lineage: carrier?.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined,
+          opened_on_event_ids,
         },
         now,
         HUMAN_ACTOR_ID,

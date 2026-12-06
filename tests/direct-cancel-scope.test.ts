@@ -284,6 +284,7 @@ it("carriesHumanWords は承認で実体化した子では false、人間の roo
 /** 人間が登録した work の判断行に異議を打って commit し、修理子と RCA(self / auditor)を付ける。 */
 function objectedAndCommitted(db: Db) {
   const parent = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  markPickedUp(db, parent.id, NOW, "deckhand");
   const entry = logDecision(db, parent, "deckhand's call", "deckhand", NOW, "worker");
   startTriage(db, NOW);
   raiseObjection(db, entry, "redo it", NOW);

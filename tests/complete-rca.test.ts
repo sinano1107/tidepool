@@ -7,8 +7,7 @@ import { listMemoryEntries } from "../src/memory.js";
 import { completeRca, type InitialJudgment, proposeFromMaterial } from "../src/retrospective.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
-import { stampTaskRecord } from "../src/workspace.js";
-import { DECLARING_BOARD, declared, fixtureMemoryBoard } from "./declared.js";
+import { DECLARING_BOARD, fixtureMemoryBoard } from "./declared.js";
 import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** RCA は complete_rca で終わり、propose_from_material の起草は RCA の task に記録を残す(ADR 0278 決定1〜5 の RCA・ADR 0280、issue #2285)。 */
@@ -21,8 +20,7 @@ const CAUSE = "the fixtures rule was never written down";
  *  auditor なので、2本の RCA の書き手の名前は同じ(ADR 0280 の背景)。cause が null の行は未帰責(uncertain と同じに読む)。 */
 function objected(causes: Array<Cause | null>, db: Db = openDb(":memory:")) {
   const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", workspace: "charts" }, at, ...HUMAN_WEBUI);
-  // pickup が書く記録(ADR 0399 決定1)—— 起草は記録が今の宣言と一致する task からだけ(ADR 0435 決定1)
-  stampTaskRecord(db, work.id, declared("charts"));
+  markPickedUp(db, work.id, at, "auditor");
   const entries = causes.map((_, i) => logDecision(db, work, `call ${i}`, "auditor", at, "worker"));
   startTriage(db, at);
   const objections = entries.map((entry) => raiseObjection(db, entry, "redo it", at));
