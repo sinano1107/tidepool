@@ -245,7 +245,7 @@ it.each([
   ["omitted assignee", {}, true],
   ["explicit human", { assignee: "human" }, true],
   ["explicit agent", { assignee: "deckhand" }, false],
-] as const)("a human completion review's repair child with an %s defaults to human and only an explicit agent needs approval", async (title, assignee, direct) => {
+] as const)("a human completion review's repair child with an %s goes to the human, or needs approval when it names an agent", async (title, assignee, direct) => {
   const b = await board(`human-review-repairs-${title.replace(" ", "-")}`);
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   expect((await startWork(b, root)).ok).toBe(true);

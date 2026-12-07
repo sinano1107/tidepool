@@ -922,7 +922,7 @@ function decomposeChildrenSchema(db: Db, hasRoster = false) {
     }, {
       error: (issue) => {
         if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
-          return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace.`;
+          return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace (a review other than an RCA cannot place roots).`;
         }
       },
     }),
@@ -1157,7 +1157,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: withDefinitions("Split the remaining work into child tasks in one decision: records the " +
           "reason in the decision log, queues the children at the tail, blocks the " +
           "current task until they all finish, and frees the slot. Set place_in_workspace on a piece " +
-          "that should run as a separate root in another workspace after human approval. Once every child " +
+          "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
           "settles, the task becomes pickable again in normal queue order to " +
           "integrate and complete for real. " +
           BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", ...rosterTerm, "slot", "reviewFlag", "riskFlag"),

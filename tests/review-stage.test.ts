@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { openDb } from "../src/db.js";
+import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent } from "../src/events.js";
 import {
+  cancelTaskDirectly,
   completeIntegrationReview,
   completeTask,
   continueDecomposition,
@@ -15,16 +16,14 @@ import {
   redecompose,
   registerFailureQuestion,
   registerTask,
-  reviewStage,
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, judgmentRows, markPickedUp, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
 
 /** 修理子を立てうる review の段階(GLOSSARY.md「レビューの段階」、ADR 0468)—— 修理子1つの床と見届けの床・面。 */
 
 const NOW = new Date("2026-12-07T00:00:00.000Z");
-type Db = ReturnType<typeof openDb>;
 const FIX = { title: "fix", purpose: "p", completion_criteria: "c" };
 
 /** 盤面が立てた統合レビュー。 */
@@ -68,15 +67,23 @@ it.each(REVIEWS)("%s の agent の分解は別の workspace への根を拒み�
   expect(listChildren(db, review.id)).toEqual([]);
 });
 
-it.each(REVIEWS)("%s の2回目の分解は、修理子が未決着でも完了済みでも拒まれ、拒否文は出口を言う(ADR 0468 決定3)", (_, make) => {
+it.each(REVIEWS)("%s の2回目の分解は、修理子が未決着なら拒まれ、拒否文はその修理子を名指して決着を待てと言う(ADR 0468 決定3)", (_, make) => {
   const db = openDb(":memory:");
   const review = make(db);
   const [repair] = decompose(db, review, [FIX]);
 
-  expect(() => decompose(db, review, [FIX])).toThrow("inspect it once it completes, or wait for the repair to settle");
-  completeTask(db, repair!, WORK_COMPLETION, "reef-crab", NOW, "worker");
-  expect(() => decompose(db, review, [FIX])).toThrow(DomainError);
+  expect(() => decompose(db, review, [FIX])).toThrow(`this review already has repair task ${repair!.id} (todo): wait for it to settle`);
   expect(listChildren(db, review.id)).toHaveLength(1);
+});
+
+it("人間が立てた修理子が完了し最後の修理子が cancelled なら、agent の分解は完了した修理子を名指して review を完了せよと拒まれる(ADR 0468 決定3)", () => {
+  const db = openDb(":memory:");
+  const review = integrationReview(db);
+  const [fixed, dropped] = humanDecomposeTaskViaWebui(db, review, { reason: "file the findings", children: [FIX, { ...FIX, title: "fix 2" }] }, NOW);
+  completeTask(db, fixed!, WORK_COMPLETION, "reef-crab", NOW, "worker");
+  cancelTaskDirectly(db, dropped!, null, NOW, {}, "webui");
+
+  expect(() => decompose(db, review, [FIX])).toThrow(`this review already has repair task ${fixed!.id} (done): complete the review`);
 });
 
 it.each(REVIEWS)("%s の分解は、修理子を承認待ちの question があるあいだ拒まれ、却下された後は初回として通る(ADR 0468 決定3)", (_, make) => {
@@ -85,9 +92,8 @@ it.each(REVIEWS)("%s の分解は、修理子を承認待ちの question があ�
   decompose(db, review, [{ ...FIX, risk_flag: true }]);
   const question = listChildren(db, review.id).find((child) => child.type === "question")!;
 
-  expect(() => decompose(db, review, [FIX])).toThrow("wait for the repair to settle");
+  expect(() => decompose(db, review, [FIX])).toThrow(`question ${question.id} would register this review's repair task: wait for it to settle`);
   answerQuestionViaWebui(db, question, ["reject"], NOW, { comment: "not this way" });
-  expect(reviewStage(db, getTask(db, review.id)!)).toBe("first");
   expect(decompose(db, review, [FIX])).toHaveLength(1);
 });
 
@@ -104,16 +110,14 @@ it("統合レビューの分解は、写した担い手が修理子を取れず�
   viaRegistry();
   expect(listChildren(db, review.id).map((child) => child.type)).toEqual(["question"]);
 
-  expect(viaRegistry).toThrow("wait for the repair to settle");
+  expect(viaRegistry).toThrow("would register this review's repair task: wait for it to settle");
 });
 
 it.each(REVIEWS)("%s の分解は初回に通り、最後の修理子が cancelled なら立て直せる(ADR 0468 決定5)", (_, make) => {
   const db = openDb(":memory:");
   const review = make(db);
-  expect(reviewStage(db, review)).toBe("first");
   abandon(db, decompose(db, review, [FIX])[0]!);
 
-  expect(reviewStage(db, getTask(db, review.id)!)).toBe("settled_without_completing");
   expect(decompose(db, review, [FIX])).toHaveLength(1);
 });
 
@@ -125,7 +129,6 @@ it("RCA の分解は今のまま修理子を複数立てる(ADR 0468 決定3 —
   const objection = appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: NOW, payload: { kind: "objection_raised", entry_id: entryId, comment: "why?", session_id: 0 } });
   const rca = registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: work.id, opened_on_event_ids: [objection] }, NOW, ...HUMAN_WEBUI);
 
-  expect(reviewStage(db, rca)).toBeUndefined();
   expect(decompose(db, rca, [FIX, { ...FIX, title: "fix 2" }])).toHaveLength(2);
 });
 
@@ -143,7 +146,6 @@ it.each(REVIEWS)("%s の破綻の判断待ちでは redecompose が破綻した�
   const db = openDb(":memory:");
   const review = make(db);
   const repair = breached(db, review);
-  expect(reviewStage(db, getTask(db, review.id)!)).toBe("premise_breach_judgment");
 
   const [replacement] = redecomposeViaWorker(db, review, [FIX]);
 
@@ -161,7 +163,7 @@ it.each([
 
   expect(() => redecomposeViaWorker(db, review, [...children])).toThrow(refusal);
   expect(getTask(db, repair.id)!.status).not.toBe("cancelled");
-  expect(reviewStage(db, getTask(db, review.id)!)).toBe("premise_breach_judgment");
+  expect(() => decompose(db, review, [FIX])).toThrow("a child's premise breach is open");
 });
 
 it("cancelled の修理子の後に立て直した修理子が完了すれば、統合レビューは repaired と記録する(ADR 0468 決定2・5 / ADR 0278 Status 追記)", () => {
@@ -177,7 +179,7 @@ it("cancelled の修理子の後に立て直した修理子が完了すれば、
   expect(judgmentRows(db, review.id)[0]!.judgment).toMatchObject({ value: "repaired" });
 });
 
-const SPLIT_VERBS =["decompose", "redecompose", "continue_decomposition"] as const;
+const SPLIT_VERBS = ["decompose", "redecompose", "continue_decomposition"] as const;
 
 /** 修理子が完了し、review が見届けにいる。 */
 function inspecting(db: Db, review: Task): Task {
@@ -190,7 +192,6 @@ it.each(REVIEWS)("%s の見届けでは分解の verb 3つが taskVerbSwap で�
   const db = openDb(":memory:");
   const review = inspecting(db, make(db));
 
-  expect(reviewStage(db, review)).toBe("inspection");
   expect(taskVerbSwap(db, review.id).withheld).toEqual(expect.arrayContaining([...SPLIT_VERBS]));
 });
 
@@ -225,6 +226,14 @@ it("修理子が完了せずに決着した review は、帰り先があれば�
   recordTaskBranchCreated(db, review.parent_id!);
   appendEvent(db, { taskId: review.parent_id!, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW, payload: { kind: "landing_ended_workspace_deleted", workspace: "reef" } });
 
-  expect(reviewStage(db, getTask(db, review.id)!)).toBeUndefined();
   expect(taskVerbSwap(db, review.id).withheld).toEqual(["decompose", "redecompose", "complete_task", "propose_from_material"]);
+});
+
+it("人間の扉の分解は見届けの床を通らない —— 人間が立てた修理子が完了した後も、人間はもう一度分解できる(ADR 0468 決定6)", () => {
+  const db = openDb(":memory:");
+  const review = integrationReview(db);
+  const [repair] = humanDecomposeTaskViaWebui(db, review, { reason: "file the findings", children: [FIX] }, NOW);
+  completeTask(db, repair!, WORK_COMPLETION, "reef-crab", NOW, "worker");
+
+  expect(humanDecomposeTaskViaWebui(db, getTask(db, review.id)!, { reason: "one more fix", children: [{ ...FIX, title: "fix 2" }] }, NOW)).toHaveLength(1);
 });
