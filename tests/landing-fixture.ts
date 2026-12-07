@@ -84,17 +84,23 @@ export async function openBoard(): Promise<{ db: Db; clock: FakeClock }> {
 
 /** 収束を通さずに PR を開いた記録を刻む。pickup 前の fixture には `workspace` の repo を記録する(省略時は purely-local)。`workspace` の
  *  出元 repo は、PR の前の最初の push が記録したものとして記録する(ADR 0399 決定1)。
- *  `head` を渡さない PR の head はどこにも無い sha —— 収束が push する根には `pushPrHead` の実在する head を渡す(ADR 0376 決定1)。 */
+ *  merge を撃つ題材は `workspace` と `github` を渡し、実在する head を両方に持つ。収束が push する根には `pushPrHead` の head を渡す(ADR 0376 決定1)。 */
 export function recordPrOpenedOutsideConvergence(
   db: Db,
   task: Task,
   prNumber: number,
   now: Date,
-  { authority, isProtected, head = fakeHead(prNumber), workspace = { name: "home", path: "." } }: { authority?: Parameters<typeof recordPrOpened>[5]; isProtected?: boolean; head?: string; workspace?: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo"> } = {},
+  { authority, isProtected, head, workspace, github }: {
+    authority?: Parameters<typeof recordPrOpened>[5]; isProtected?: boolean; head?: string;
+    workspace?: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo">; github?: FakeGitHubClient;
+  } = {},
 ): void {
-  stampTaskRecord(db, task.id, workspace);
-  recordPushedHeadRepo(db, task.id, workspace);
-  recordPrOpened(db, task, prNumber, head, now, authority, isProtected);
+  const boardWorkspace = workspace ?? { name: "home", path: "." };
+  const recordedHead = head ?? (workspace && github ? git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", `PR ${prNumber}`) : fakeHead(prNumber));
+  github?.scriptHead(prNumber, recordedHead);
+  stampTaskRecord(db, task.id, boardWorkspace);
+  recordPushedHeadRepo(db, task.id, boardWorkspace);
+  recordPrOpened(db, task, prNumber, recordedHead, now, authority, isProtected);
 }
 
 /** 収束を通さずに `workspace` の出元 repo へ push した根の記録 —— 着地の最初の push が届いたときに書く記録と同じ(ADR 0399 決定1)。 */
@@ -472,12 +478,18 @@ export const profile = (merge: MergeDial) => ({
   outward_ceiling: "read" as const,
 });
 
-/** auto_if_ci_green で PR を開き、無人 merge キューへ入れる。 */
-export function queueAutoMerge(db: Db, clock: FakeClock, prNumber: number, workspace?: Pick<WorkspaceConfig, "name" | "path" | "repo" | "head_repo">): Task {
+/** auto_if_ci_green で PR を開き、無人 merge キューへ入れる。merge を撃つ題材は GitHub と盤面の両方に実在する head を持つ。 */
+export function queueAutoMerge(
+  db: Db,
+  clock: FakeClock,
+  prNumber: number,
+  { workspace, github }: { workspace?: WorkspaceConfig; github?: FakeGitHubClient } = {},
+): Task {
   const work = landingWork(db, clock);
   recordPrOpenedOutsideConvergence(db, work, prNumber, clock.now(), {
     authority: { merge: "auto_if_ci_green" },
     workspace,
+    github,
   });
   return work;
 }

@@ -119,7 +119,7 @@ it("merge に失敗した開いたままの PR も、question を立てる直前
   const workspace = await makeWorkspace("landing-merge-fails-to-external");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   let dial: MergeDial = "auto_if_ci_green";
   github.prepareMerge = async () => async () => {
     dial = "external";
@@ -492,7 +492,7 @@ it("check 未報告の PR は、盤面がその head を知ってから5分の�
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
   github.scriptCiStatus("unreported");
-  queueAutoMerge(db, clock, 1);
+  queueAutoMerge(db, clock, 1, { workspace, github });
   const landing = createLanding({
     defaultAgentName: "tako",
     db,
@@ -691,7 +691,7 @@ it("門に当たった PR は面が変わっていなければキューに残り
   const workspace = await makeWorkspace("landing-gate-keeps-queued");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   const child = attachUnsettledChild(db, clock, work.id);
   const landing = createLanding({
     defaultAgentName: "tako",
@@ -2462,7 +2462,7 @@ it("門が閉じている間も profile は読まれ、解決できなければ�
   const workspace = await makeWorkspace("landing-gate-after-profile");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   const child = attachUnsettledChild(db, clock, work.id);
   let resolveAuthority = unresolvable;
   const landing = createLanding({
@@ -2551,7 +2551,7 @@ it.each(UNRESOLVABLE)("無人 merge の瞬間に profile が %s で解決でき�
   const workspace = await makeWorkspace("landing-unresolvable-at-merge");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   let resolveAuthority = fail;
   const landing = createLanding({
     defaultAgentName: "tako",
@@ -2602,7 +2602,7 @@ it("CI を読んでいる間に profile が解決できなくなっても merge 
   const workspace = await makeWorkspace("landing-unresolvable-before-merge");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1);
+  queueAutoMerge(db, clock, 1, { workspace, github });
   let resolveAuthority = (): AuthorityProfile => profile("auto_if_ci_green");
   afterCiRead(github, () => {
     resolveAuthority = unresolvable;
