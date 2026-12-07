@@ -8,7 +8,7 @@ episode の受理・却下は読むたびに導出するので、導出を直せ
 
 ## 決定
 
-1. **shadow 行は、自分を書いた導出の版を列に持つ。** 版はコードの定数で、`episodeOutcome` の隣に置く。episode の受理・却下の数え方を変えたら版を上げる。対象は `episodeOutcome`・`loadEpisodes`・`acceptedSql` の、学習器から見える変更である。`acceptedSql` は Settled など学習器以外の読み手と共有しているので、別の理由で変えたときも上げる。このことは、それぞれの doc comment に書く。
+1. **shadow 行は、自分を書いた導出の版を列に持つ。** 版はコードの定数で、`episodeOutcome` の隣に置く。行が書いた時点の値で持つ欄(推薦・両セルの実績・`basis`)を変えうる変更をしたら、版を上げる。数え方(`episodeOutcome`・`loadEpisodes`・`acceptedSql`)の変更も、推薦の規則(`recommend`・`observedInTier`・`selectorBranch`)の変更も、種の読み方(`loadSeeds`)の変更も含む。推薦の規則を変えた後に古い行を読むと、今の学習器がしない推薦が昇格の根拠に混ざる。`acceptedSql` は Settled など学習器以外の読み手と共有しているので、別の理由で変えたときも上げる。このことは、それぞれの doc comment に書く。
 2. **shadow 行の読み手は、今の版の行だけを読む。** 絞り込みは、唯一の読み口 `shadowRows` に置く。`list_routing_shadow`、meta-review の材料の計数、昇格・降格の根拠、学習器フラグの世代(ADR 0307 決定2)は、どれもこの読み口を通る。今の版で絞った上に、フラグの世代の条件が重なる。版の違う行は消さずに残し、材料にだけしない。
 
 ## 帰結
