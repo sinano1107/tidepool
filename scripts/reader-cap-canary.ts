@@ -86,8 +86,10 @@ if (process.argv[2] === "serve") {
   );
   writeFileSync(join(scratch, "claude.stream.jsonl"), claude.stdout);
 
-  // Codex: 上限は tool ごとの config が決める(ADR 0467 決定3)が、それがモデルを問わず効くことも測るので、盤面の種の openai 行の
-  // モデルを1行ずつ回す。worker と同じ閉じ方(--ignore-user-config / --ignore-rules / codexCanaryConfig)で、ログインだけを CODEX_HOME から使う
+  // Codex: 公開の形と受け取りはモデルの metadata で変わりうるので、盤面の種の openai 行のモデルを1行ずつ回す。上限は tool ごとの
+  // config が決める(ADR 0467 決定3)が、metadata の truncation_policy も今は同じ 10,000 なので、この canary はどちらが効いたかを
+  // 区別しない —— その証拠は版上げの source の読み。閉じるのは --ignore-user-config / --ignore-rules と codexCanaryConfig の分で、
+  // ログインだけを CODEX_HOME から使う
   const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
   const codexRows = SEED_EXECUTION_SETTINGS.filter((row) => row.provider === "openai").map(({ model }) => {
     const markersFile = join(scratch, `codex-${model}-markers.jsonl`);

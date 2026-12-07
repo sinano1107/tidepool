@@ -469,8 +469,8 @@ const BASH_MAX_TIMEOUT_MS = 60 * 60_000;
  *  `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`(1 以上の整数、未設定は 2048)文字で切り「… [truncated]」を付ける(binary の読み)。
  *  盤面の語の定義を末尾に運ぶ説明(ADR 0438 決定3)は 2048 を超えるので、切られない上限を渡す —— 切られると定義と
  *  BOARD_WRITE_LANGUAGE_RULE が読み手に届かない。 */
-const MCP_DESCRIPTION_LENGTH_ENV = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
-const MCP_DESCRIPTION_LENGTH = 16_384;
+export const MCP_DESCRIPTION_LENGTH_ENV = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
+export const MCP_DESCRIPTION_LENGTH = 16_384;
 
 /** Board call と Moonshot の認証 probe は worker session ではないので advisor を持たず(ADR 0044)、CLI は自分で更新しない
  *  (ADR 0186 決定4)。 */

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildCanaryPayload, codexCanaryConfig, judgeReceived, readClaudeReceived, readCodexReceived } from "../src/reader-cap-canary.js";
+import { directOnlyCodeMode, exposedToolsConfig } from "../src/codex-worker.js";
+import { buildCanaryPayload, CANARY_SERVER, CANARY_TOOL, codexCanaryConfig, judgeReceived, readClaudeReceived, readCodexReceived } from "../src/reader-cap-canary.js";
 
 /** 一時 MCP が返す CallToolResult の大きさ。 */
 const resultBytes = (text: string) => Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }] }));
@@ -14,6 +15,10 @@ const CLAUDE_MARKERS = { middle: "MIDDLE-10df15f3-df46-4d3e-b3c1-d145fae57cb4", 
 // 切り詰め前の本文は mcp_tool_call_end の event にだけ残る
 const CODEX_ROLLOUT = fixture("reader-cap-codex-0.147.0.rollout.jsonl");
 const CODEX_MARKERS = { middle: "MIDDLE-8872f510-04b6-4b39-ba8f-cc34363ecb06", tail: "TAIL-9df07b5c-5e2a-4721-bdfe-ce20c79b9bb3" };
+// Codex 0.163.0 / gpt-5.6-terra が canary を直接呼んだ回(2026-12-07 にこの canary で採取、turn_context の model と
+// function_call / function_call_output の行だけに削った)。目印は一時 MCP が記録したもの
+const CODEX_DIRECT_ROLLOUT = fixture("reader-cap-codex-0.163.0.rollout.jsonl");
+const CODEX_DIRECT_MARKERS = { middle: "MIDDLE-5aa5b0c7-7c79-4a20-aa85-e122423d1132", tail: "TAIL-b71b9953-5f8e-4f17-8730-2a2423fc4001" };
 
 describe("canary の応答", () => {
   it("CallToolResult に包んだ大きさが盤面の予算(40,000 バイト)ちょうどの1行の JSON で、中央と末尾に目印を持つ", () => {
@@ -117,14 +122,10 @@ describe("Codex の受け取り", () => {
     expect(received).not.toContain(CODEX_MARKERS.middle);
   });
 
-  it("code mode でない直接の MCP 呼び出しなら function_call_output を読む", () => {
-    const rollout = [
-      { type: "response_item", payload: { type: "function_call", name: "mcp__canary__read_canary", arguments: "{}", call_id: "c1" } },
-      { type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: "xxMIDDLE-1xx…truncated…" } },
-    ]
-      .map((line) => JSON.stringify(line))
-      .join("\n");
-    expect(readCodexReceived(rollout)).toEqual({ received: "xxMIDDLE-1xx…truncated…", code: undefined });
+  it("直接の MCP 呼び出し(名前空間 mcp__canary の function_call)なら function_call_output を読み、合格する", () => {
+    const { received, code } = readCodexReceived(CODEX_DIRECT_ROLLOUT);
+    expect(code).toBeUndefined();
+    expect(judgeReceived(received, [CODEX_DIRECT_MARKERS], { code })).toMatchObject({ result: "合格", middle: true, tail: true });
   });
 
   it("canary を呼んでいない rollout からは何も読まない", () => {
@@ -133,9 +134,10 @@ describe("Codex の受け取り", () => {
 });
 
 describe("Codex の canary の設定", () => {
-  it("canary の名前空間を直接の公開に置き、tool に盤面の verb と同じ応答の上限を渡す(ADR 0467 決定3)", () => {
-    const config = codexCanaryConfig({ command: "node", args: ["serve"] });
-    expect(config).toContain('features.code_mode={enabled=false,direct_only_tool_namespaces=["mcp__canary"]}');
-    expect(config).toContain("mcp_servers.canary.tools.read_canary.output_token_limit=10000");
+  // 綴りは worker の側(tests/codex-worker.test.ts)が固定する。ここは canary の server と tool に同じ形を当てることだけ
+  it("canary の名前空間を盤面の verb と同じ直接の公開に置き、その tool に同じ応答の上限を渡す(ADR 0467 決定3)", () => {
+    expect(codexCanaryConfig({ command: "node", args: ["serve"] })).toEqual(
+      expect.arrayContaining([directOnlyCodeMode(CANARY_SERVER), ...exposedToolsConfig(CANARY_SERVER, [CANARY_TOOL])]),
+    );
   });
 });

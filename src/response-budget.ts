@@ -8,6 +8,9 @@ import type { Unstored } from "./tasks.js";
 /** 盤面が返す MCP 応答1回の大きさの上限(ADR 0195 決定2)。text content の本文ではなく、盤面が返す CallToolResult を丸ごと
  *  シリアライズした UTF-8 バイト数(`responseBytes`)で測る(ADR 0195 追記1)。 */
 export const RESPONSE_BUDGET_BYTES = 40_000;
+/** Codex の直接呼びの応答の上限を verb ごとに渡す token 数(ADR 0467 決定3)。Codex はトークナイザを使わずバイト数で判定し、
+ *  20% の直列化の余裕を足すので、実効 48,000 バイト —— ADR 0195 決定2 が予算を収めた Codex の上限と同じ値にする。 */
+export const CODEX_OUTPUT_TOKEN_LIMIT = 10_000;
 
 type ItemId = string | number;
 

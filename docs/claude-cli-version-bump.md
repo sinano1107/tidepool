@@ -124,11 +124,13 @@ limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/b
 
 The check loads the board's worker tools next to one unmarked control tool, with `ToolSearch` on
 the surface and `ENABLE_TOOL_SEARCH=force`. It passes when the debug log defers only the control
-tool (`Dynamic tool loading: N/1 deferred tools`) and the model quotes the end of the longest
-description. That quote tests the #3977 workaround only while the longest description is over the
-CLI's default cap of 2,048 characters; the check prints its length. The debug line that reads `Tool search disabled: no deferred tools available` means the
-control was not deferred either, so it measured nothing: find out how the new version decides
-deferral before raising the pin.
+tool (`Dynamic tool loading: N/1 deferred tools`) and the model quotes the closing phrase of the
+longest description. The check picks that phrase after the CLI's default cut at 2,048 characters,
+and it must not appear in any other tool's description, so a cut description cannot supply it. If
+no such phrase exists, the check stops before it calls the CLI, because it could not tell a cut
+description from a whole one. The debug line that reads
+`Tool search disabled: no deferred tools available` means the control was not deferred either, so
+it measured nothing: find out how the new version decides deferral before raising the pin.
 
 Then check that the worker's two Bash knobs still exist (#4035). The worker's env sets
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (no background task) and `BASH_MAX_TIMEOUT_MS` (the

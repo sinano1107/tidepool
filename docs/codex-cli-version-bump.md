@@ -84,6 +84,12 @@ what could undo that, and put each answer in the PR:
   a feature on: the VM must have no `/etc/codex/requirements.toml`, and the plan in step 7's
   `authentication` row must not be a business or enterprise plan, whose backend sends a managed
   layer.
+- `tool_search_always_defer_mcp_tools` is `true` in the snapshot and cannot be set (it is in
+  `UNSETTABLE_FEATURES`). In rust-v0.163.0 it is stage `removed`, `apply_map` skips it
+  (`features/src/lib.rs:686`), and no code that decides a tool's exposure reads it: the only other
+  mention is a name list in `tui/src/daemon_startup.rs`. Grep the new tag for the feature and its
+  `ToolSearchAlwaysDeferMcpTools` variant. If anything that defers MCP tools reads it again, it can
+  defer the board's verbs whatever the namespace override says.
 - A direct call's response cap is the verb's `mcp_servers.tidepool.tools.<verb>.output_token_limit`,
   keyed by the MCP tool name without the namespace. Without it, metadata's `truncation_policy`
   decides (`core/src/tools/handlers/mcp.rs`). Check that the per-tool value still wins over
@@ -205,10 +211,12 @@ The canary also prints a Claude Code row. That row belongs to the
 
 Then check that the board's verb descriptions reach the model whole, before any call (ADR 0467
 決定5). The rollout does not keep the tool list, so the check reads the request itself from the
-trace Codex writes under `CODEX_ROLLOUT_TRACE_ROOT`. It runs one `codex exec` turn with the worker's
-closure and verb surface against the board's worker MCP. It passes when every verb is a function
-tool in the `mcp__tidepool` namespace with the same description `tools/list` gives. On the board
-from step 5, register a work task and pass its id:
+trace Codex writes under `CODEX_ROLLOUT_TRACE_ROOT`. For each openai seed row, it runs one
+`codex exec` turn with the worker's closure and verb surface against the board's worker MCP: model
+metadata can expose tools differently per model. A row passes when the request's tool list has
+every verb as a function tool in the `mcp__tidepool` namespace, without `defer_loading`, with the
+same description `tools/list` gives. On the board from step 5, register a work task and pass its
+id:
 
 ```bash
 limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" npx tsx scripts/tool-description-reach.ts codex "http://127.0.0.1:4590/mcp?task=<task-id>"'
@@ -326,4 +334,4 @@ nothing checks is left to the board's fail-closed handling.
 | The hook event names and child-operation tool names, and how wait, resume, interrupt and a failed start show up in them; the `hooks/list` shape of the ledger hooks (`eventName` in lowerCamel, `matcher: null` when none, `command` verbatim) | ADR 0452 決定3・7 (#4119) | The running-subagent check (step 10) and, for the registration, the containment preflight (step 5). A subagent that dies with an error mid-turn and a `followup_task` to a running subagent are not checked |
 | A spawn and a deliverable verb are both direct function calls, outside `exec`. The board's openai models have `use_responses_lite: true`, so Codex sends `parallel_tool_calls: false` and a response carries one tool call: the two never share a response, so the spawn's PostToolUse is in the ledger before the verb arrives | ADR 0452 決定3・7 (#4221), ADR 0467 決定3 | Not checked: the model catalog is fetched from the server, so it can change between pins. If it turns false, rust-v0.163.0's source still runs a spawn and an MCP call one at a time under the same lock and awaits the PostToolUse hook inside it |
 | The board's verbs reach the model as direct function tools with their whole descriptions (`direct_only_tool_namespaces`), and neither model metadata nor `code_mode_only_strict_3p_tools` puts them back behind tool search or into `exec` | ADR 0467 決定3・5 | The description-reach check (step 8) and the source re-read (step 4) |
-| A direct verb call's response cap is the verb's `output_token_limit` (10,000 tokens, about 48,000 bytes), not model metadata | ADR 0467 決定3, ADR 0195 決定2 | Reader-cap canary (step 8), whose tool carries the same cap, and the source re-read (step 4) |
+| A direct verb call's response cap is the verb's `output_token_limit` (10,000 tokens, about 48,000 bytes), not model metadata | ADR 0467 決定3, ADR 0195 決定2 | The source re-read (step 4). The reader-cap canary (step 8) gives its tool the same cap, but cannot tell it from metadata while the models' `truncation_policy` is also 10,000 tokens |

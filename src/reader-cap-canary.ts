@@ -1,4 +1,5 @@
-/** 読み手の MCP 応答上限の canary(ADR 0195 決定7 / issue #1391)の判定側。I/O は scripts/reader-cap-canary.ts が持つ。 */
+/** 読み手の MCP 応答上限の canary(ADR 0195 決定7 / issue #1391)の、Codex に渡す設定と判定。読み手の CLI を走らせる I/O は
+ *  scripts/reader-cap-canary.ts が持つ。 */
 import { randomUUID } from "node:crypto";
 import { directOnlyCodeMode, exposedToolsConfig } from "./codex-worker.js";
 import { RESPONSE_BUDGET_BYTES, responseBytes } from "./response-budget.js";
@@ -29,7 +30,8 @@ export const CANARY_TOOL = "read_canary";
 
 /** `codex exec` に渡す `-c` の列。canary の tool を盤面の verb と同じ公開の形(exec を経ない直接呼び)と同じ応答の上限で載せる
  *  (ADR 0467 決定3 / ADR 0452 決定7)—— 包み方を決めるのは Codex で、モデルが exec に書くコードではない(ADR 0195 の #1413 の追記)。
- *  worker と同じ閉じ方(project_doc_max_bytes=0 / memories)で、ログインだけを CODEX_HOME から使う。 */
+ *  閉じるのは AGENTS.md の層(project_doc_max_bytes=0)と memories と developer_instructions だけで、worker の閉じ(closedSurfaceConfig)
+ *  の残りは渡さない。ログインは CODEX_HOME から使う。 */
 export function codexCanaryConfig(server: { command: string; args: string[] }): string[] {
   return [
     "project_doc_max_bytes=0",
@@ -62,7 +64,8 @@ export function readClaudeReceived(stdout: string): string | null {
 }
 
 /** Codex の rollout から、canary を呼んだ call の出力 —— モデルが受け取ったもの —— を読む。直接の MCP 呼び出しなら
- *  `function_call_output`、code mode なら `exec` の `custom_tool_call_output` に載る(0.147.0 の gpt-5.6 系は後者)。
+ *  `function_call_output`、code mode なら `exec` の `custom_tool_call_output` に載る。0.163.0 では canary の名前空間を
+ *  direct-only に置くので前者(name は tool 名、名前空間は別の欄)で、後者は direct-only が効かなかった回。
  *  `mcp_tool_call_end` の event と `codex exec --json` の `item.completed` は切り詰め前の本文なので読まない。
  *  `code` はその call が exec ならモデルが書いたコードで、直接の MCP 呼び出しなら無い。
  *  shortcut: call は名前か入力に tool 名を含む最後の1回で選ぶ —— 直接呼びのあとに tool 名を含む exec を足されると

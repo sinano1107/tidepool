@@ -509,6 +509,9 @@ const boardText = (args: string[]) => boardByArgs.get(args)!;
 
 /** spawn が `-c mcp_servers.tidepool.enabled_tools=` で Codex に宣言した verb 列。 */
 const enabledTools = (args: string[]) => configValue<string[]>(args, "mcp_servers.tidepool.enabled_tools=");
+/** spawn が `-c mcp_servers.tidepool.tools.<verb>.output_token_limit=10000` で直接呼びの応答の上限を渡した verb 列(ADR 0467 決定3)。 */
+const cappedTools = (args: string[]) =>
+  args.flatMap((arg, index) => (args[index - 1] === "-c" ? [arg.match(/^mcp_servers\.tidepool\.tools\.([^.]+)\.output_token_limit=10000$/)?.[1]].filter((verb) => verb !== undefined) : []));
 async function fixture(
   onSpawnFailed?: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }) => void,
   allowedDomains = "\n  allowed_domains:\n    - api.github.com",
@@ -798,11 +801,14 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain('\"api.github.com\"=\"allow\"');
     // 既定拒否(ADR 0135 決定1): snapshot が "false" の名前は全部 `-c` に載る(code_mode は欄を運ぶ table で閉じる、ADR 0467 決定3)
     const closed = Object.entries(CODEX_FEATURE_SNAPSHOT).filter(([, state]) => state === "false");
-    expect(closed.filter(([name]) => !config.includes(`features.${name}=false`) && !config.includes(`features.${name}={enabled=false,`)).map(([name]) => name)).toEqual([]);
+    const closes = (name: string) => config.includes(name === "code_mode" ? "features.code_mode={enabled=false," : `features.${name}=false`);
+    expect(closed.filter(([name]) => !closes(name)).map(([name]) => name)).toEqual([]);
     expect(config).toContain('forced_login_method="chatgpt"');
     expect(config).toContain("project_doc_max_bytes=0");
     expect(config).toContain('web_search="disabled"');
     expect(config).toContain("mcp_servers.tidepool.enabled_tools=");
+    // ADR 0467 決定3: 面に出す verb ごとに直接呼びの応答の上限
+    expect(cappedTools(call.args)).toEqual(enabledTools(call.args));
     expect(config).toContain("get_current_task");
     expect(config).toContain("mcp_servers.tidepool.required=true");
     expect(config).toContain('mcp_servers.tidepool.default_tools_approval_mode="approve"');
@@ -1774,8 +1780,10 @@ describe("CodexWorker (ADR 0098)", () => {
     const client = await mcpClient(t.mcpBaseUrl, register(t.db).id);
     try {
       // 片方は BOARD_VERBS の並び、片方は registerTool の順。どちらの順序も意味を持たない
-      expect(enabledTools(f.process.calls[0]!.args).sort())
-        .toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
+      const surface = (await client.listTools()).tools.map((tool) => tool.name).sort();
+      expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual(surface);
+      // ADR 0467 決定3: 直接呼びの応答の上限も同じ集合にだけ —— この task で伏せた verb には付かない
+      expect(cappedTools(f.process.calls[0]!.args).sort()).toEqual(surface);
     } finally {
       await client.close();
     }

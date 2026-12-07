@@ -1,5 +1,7 @@
 # 成果を記録する verb は、走っているコマンドか subagent が残る間は拒まれる
 
+**Status 追記: Codex の決定3 の前提は [ADR 0467](0467-the-board-makes-its-tool-descriptions-reach-the-worker-model-before-a-call-and-measures-it-at-each-cli-version-bump.md) 決定3 で直接呼びの形に変わる(2026-12-07、issue #4343)** —— 盤面の verb は exec の外の直接の function call になり、spawn と同じ script に並ぶことは無い。並ばない保証は `use_responses_lite` の1応答1 call で、決定7 の版上げの検査はこの形で照らす。
+
 2026-11-30 の grilling(issue #4117、族は #4035 / #4041 / #4042)で決定。worker が成果を記録する verb を呼んだ時点で、走っているコマンドや未完の subagent が残っていても、盤面は成果を記録していた。残った作業は session の終わりに黙って殺されるか捨てられるが、記録は完了のまま残る(未完の作業を完了と記録する)。実測では、Codex の yield したコマンドと、子 agent が起こした process は、verb の時点で容器の中に見えた。どちらも model の stream に出ず、親からも見えなかった。未完の子 agent は、Harness の hook で数えられた。実測の表は #4117 のコメントに置く。
 
 ## 決定

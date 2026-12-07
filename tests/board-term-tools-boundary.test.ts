@@ -42,12 +42,15 @@ const { variants, rendered, add } = variantSet();
 const descriptionLengths = new Map<string, number>();
 const worker = new Set<string>();
 const management = new Set<string>();
+/** ADR 0467 決定4: Claude に遅らせない印(`_meta["anthropic/alwaysLoad"]`)が面の決まりと食い違う tool —— 読み手ごと。 */
+const misMarked: string[] = [];
 let t: Tidepool;
 
 async function render(names: Set<string>, reader: string, client: Client) {
   try {
     for (const tool of (await client.listTools()).tools) {
       names.add(tool.name);
+      if ((tool._meta?.["anthropic/alwaysLoad"] === true) !== (names === worker)) misMarked.push(`${reader}: ${tool.name}`);
       if (names === worker) descriptionLengths.set(tool.name, Math.max(descriptionLengths.get(tool.name) ?? 0, tool.description?.length ?? 0));
       add(tool.name, `${reader}: ${tool.name}`, toolText(tool));
     }
@@ -122,4 +125,9 @@ it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説�
   await renderAll();
   const cap = Number(workerSpawnEnv(undefined, { provider: "anthropic" } as Parameters<typeof workerSpawnEnv>[1], "/tmp", "/tmp").CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
   expect([...descriptionLengths].filter(([, length]) => length >= cap)).toEqual([]);
+});
+
+it("worker MCP の tool はどの読み手でも anthropic/alwaysLoad: true を持ち、management MCP の tool は持たない(ADR 0467 決定2・4)", async () => {
+  await renderAll();
+  expect(misMarked).toEqual([]);
 });
