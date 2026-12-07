@@ -7,6 +7,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { rosterOf } from "./board-prose.js";
 import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
+import { agentCommitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -59,6 +60,7 @@ import {
   searchMemoryEntries,
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
+import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
@@ -426,7 +428,8 @@ export async function runVerb<R>(
 
 /** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
- *  —— 拒否ではセッション・slot・ツリーのどれも動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。設定と dirty の検査は tip を記録してから行う。
+ *  ADR 0462 決定3: commit message の検査はタスクブランチを進める前に行う。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
 function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
   if (!completionTreeGateApplies(task)) return undefined;
@@ -438,7 +441,16 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
+    const { namedPlace } = workspace;
+    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace), (tip, recorded) => {
+      const commits = agentCommitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)]);
+      if (commits.length > 0) {
+        throw new DomainError(
+          "The following commits contain unwrapped GitHub references. Rewrite the commit messages to wrap the references in backticks or remove them, then call complete_task again.\n" +
+            commits.map(({ sha, subject }) => `- ${sha} ${subject}`).join("\n"),
+        );
+      }
+    });
     if (changed.length > 0) {
       throw refusalNamingPaths(
         "the task workspace has uncommitted changes — commit them on the task branch first, " +

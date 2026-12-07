@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { agentGitIdentityEnv } from "../src/claude-worker.js";
 import { agentCommitsWithUnwrappedReferences, commitMsgHook } from "../src/commit-references.js";
-import { git as boardGit } from "../src/git.js";
+import { git as boardGit, gitWithInput } from "../src/git.js";
 import { wrapReferencesInBackticks } from "../src/github-body.js";
 import { git, makeWorkspace } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -29,6 +29,35 @@ it("agent の身元で基点から到達できない、包まれていない参�
   const unwrapped = git(path, "rev-parse", "HEAD");
 
   expect(agentCommitsWithUnwrappedReferences(path, "HEAD", [first, second])).toEqual([{ sha: unwrapped, subject: "Fixes #12", references: ["#12", "@someone"] }]);
+});
+
+// ADR 0462 決定3: 名前の場所の Git 設定で表示を差し替えても、記録された message と親を数える。
+it.each(["replace ref", "graft"])("agent の参照を記録された commit から数える (%s)", async (override) => {
+  const { path } = await makeWorkspace("recorded-commit-history");
+  const base = git(path, "rev-parse", "HEAD");
+  asAgent(path, "Closes #12");
+  const sha = git(path, "rev-parse", "HEAD");
+  asAgent(path, "Add notes");
+  const tip = git(path, "rev-parse", "HEAD");
+  if (override === "replace ref") git(path, "replace", sha, base);
+  else writeFileSync(join(path, ".git", "info", "grafts"), `${tip} ${base}\n`);
+
+  expect(agentCommitsWithUnwrappedReferences(path, tip, [base])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
+});
+
+it("log.showSignature が有効でも署名の診断を commit の sha に混ぜない", async () => {
+  const { path } = await makeWorkspace("signed-commit-reference");
+  const base = git(path, "rev-parse", "HEAD");
+  asAgent(path, "Closes #12");
+  const commit = git(path, "cat-file", "commit", "HEAD");
+  const signed = commit.replace("\n\n", "\ngpgsig -----BEGIN PGP SIGNATURE-----\n fixture\n -----END PGP SIGNATURE-----\n\n");
+  const sha = gitWithInput(`${signed}\n`, path, "hash-object", "-t", "commit", "-w", "--stdin");
+  const verifier = join(path, "verify-signature");
+  writeFileSync(verifier, "#!/bin/sh\necho fixture-signature >&2\nexit 1\n", { mode: 0o755 });
+  git(path, "config", "gpg.program", verifier);
+  git(path, "config", "log.showSignature", "true");
+
+  expect(agentCommitsWithUnwrappedReferences(path, sha, [base])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
 });
 
 /** 生成した hook を一時 dir に置き、message のファイルに対して `env` で走らせる。 */
