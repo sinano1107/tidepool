@@ -3482,15 +3482,16 @@ export async function readTaskBranchHead(db: Db, workspace: WorkspaceConfig, aut
   return remoteBranchSha(workspace, auth, branch, HEAD_REPO_REMOTE);
 }
 
-/** ADR 0242 決定1: GitHub の head が手元に無ければ sha で取る。token の取得と、交渉用に ref を読む同期の fetch を分ける
- *  (ADR 0370 決定1)。ADR 0395 決定1: 出元 repo から取り、fetch は `refs/` に何も書かない(FETCH_HEAD だけ)。 */
-export function prepareFetchCommitIfMissing(db: Db, workspace: WorkspaceConfig, sha: string, auth: GitHubAuth | undefined, now: () => Date): Promise<() => void> | undefined {
+/** ADR 0242 決定1: GitHub の commit が手元に無ければ sha で取る。token の取得と、交渉用に ref を読む同期の fetch を分ける
+ *  (ADR 0370 決定1)。ADR 0395 決定1: head は出元 repo から取り、fetch は `refs/` に何も書かない(FETCH_HEAD だけ)。 */
+export function prepareFetchCommitIfMissing(db: Db, workspace: WorkspaceConfig, sha: string, auth: GitHubAuth | undefined, now: () => Date, remote: GitRemote = HEAD_REPO_REMOTE): Promise<() => void> | undefined {
   try {
     git(workspace.path, "cat-file", "-e", `${sha}^{commit}`);
     return;
   } catch {}
   const checked = withRememberedRepoCheck(db, workspace, now);
-  return ensureHeadRepoToken(checked, auth).then(() => () => fetchCommit(checked, auth, sha, HEAD_REPO_REMOTE));
+  const token = remote === HEAD_REPO_REMOTE ? ensureHeadRepoToken(checked, auth) : ensureWorkspaceToken(checked, auth);
+  return token.then(() => () => fetchCommit(checked, auth, sha, remote));
 }
 
 /** pickup の準備に要る盤面の deps。`live` は pickup の継続の門(#1973、`liveSession`): token の await の後に閉じていれば

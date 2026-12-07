@@ -45,6 +45,7 @@ import {
   decomposeTaskViaWorker,
   defaultingTo,
   failEventInsert,
+  git,
   HUMAN_WEBUI,
   humanDecomposeTaskViaWebui,
   initWorkspaceCheckout,
@@ -854,9 +855,11 @@ it("merge 回答は question の workspace で live CI を確認してから実 
     ...HUMAN_WEBUI,
   );
   stampTaskRecord(db, work.id, PRODUCT);
-  recordPrOpened(db, work, 42, fakeHead(42), NOW, { merge: "escalate" }, undefined);
+  const head = git(PRODUCT.path, "rev-parse", "HEAD");
+  recordPrOpened(db, work, 42, head, NOW, { merge: "escalate" }, undefined);
   const question = onlyQuestion(db);
   const github = new FakeGitHubClient();
+  github.scriptHead(42, head);
   const afterCi = new Date(NOW.getTime() + 60_000);
   let currentNow = NOW;
   const callOrder: string[] = [];
@@ -935,7 +938,7 @@ function answerMerge(github: FakeGitHubClient, minutesSincePrOpened: number, hea
 
 /** PR #42 を開いた escalate の work と、その merge question に PR を開いてから何分後かに「merge」と答える手。`head` は盤面が PR を開いたときに
  *  push した sha —— GitHub が報告する head と一致すれば盤面の push した head と読まれる(ADR 0387 決定1)。 */
-function openMergeQuestion(github: FakeGitHubClient, head = fakeHead(42)) {
+function openMergeQuestion(github: FakeGitHubClient, head = git(PRODUCT.path, "rev-parse", "HEAD")) {
   db = openDb(":memory:");
   const work = registerTask(
     db,
@@ -950,6 +953,7 @@ function openMergeQuestion(github: FakeGitHubClient, head = fakeHead(42)) {
     ...HUMAN_WEBUI,
   );
   stampTaskRecord(db, work.id, PRODUCT);
+  github.scriptHead(42, head);
   recordPrOpened(db, work, 42, head, NOW, { merge: "escalate" }, undefined);
   const answerAt = (minutesSincePrOpened: number) =>
     submitAnswer(
@@ -999,8 +1003,9 @@ it("猶予の5分を過ぎても check 未報告の PR への merge 回答は、
 it("盤面の外の head が check 未報告なら、merge 回答は拒否の前に観測を1件だけ刻み、初めて読んでから5分後の回答は通る", async () => {
   const github = new FakeGitHubClient();
   github.scriptCiStatus("unreported");
-  github.scriptHead(42, "outside-head");
   const { work, answerAt } = openMergeQuestion(github);
+  const outsideHead = git(PRODUCT.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Outside commit");
+  github.scriptHead(42, outsideHead);
   const observed = () =>
     listEvents(db, work.id)
       .filter((e) => e.kind === "pr_head_observed")
@@ -1012,30 +1017,30 @@ it("盤面の外の head が check 未報告なら、merge 回答は拒否の前
   await expect(answerAt(6)).rejects.toThrow("have not reported yet");
   await expect(answerAt(10)).rejects.toThrow("have not reported yet");
   expect(observed()).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_head_observed", pr_number: 42, sha: "outside-head" } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_head_observed", pr_number: 42, sha: outsideHead } },
   ]);
   expect(github.merged).toEqual([]);
 
   await expect(answerAt(11)).resolves.toMatchObject({ status: "done" });
-  expect(github.mergedHeads).toEqual(["outside-head"]);
+  expect(github.mergedHeads).toEqual([outsideHead]);
   expect(observed()).toHaveLength(1);
 });
 
 it("merge 回答は CI を読んだ head に固定して merge する", async () => {
   const github = new FakeGitHubClient();
-  github.scriptHead(42, "ci-read-head");
+  const head = git(PRODUCT.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Checked commit");
 
-  await expect(answerMerge(github, 0, "ci-read-head")).resolves.toMatchObject({ status: "done" });
-  expect(github.mergedHeads).toEqual(["ci-read-head"]);
+  await expect(answerMerge(github, 0, head)).resolves.toMatchObject({ status: "done" });
+  expect(github.mergedHeads).toEqual([head]);
 });
 
 // ADR 0231 決定1: 回答を受理してから merge するまでに着いた push は、検査なしに入らない
 it("CI を読んだ後に head が動いた PR への merge 回答は失敗し、merge されず question は開いたまま残る", async () => {
   const github = new FakeGitHubClient();
-  github.scriptHead(42, "ci-read-head");
+  const head = git(PRODUCT.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Checked commit");
   afterCiRead(github, () => github.scriptHead(42, "pushed-after-ci-read"));
 
-  const error = await answerMerge(github, 0, "ci-read-head").catch((err: unknown) => err);
+  const error = await answerMerge(github, 0, head).catch((err: unknown) => err);
   expect(error).toBeInstanceOf(DomainError);
   expect((error as Error).message).toContain("Head branch was modified");
   expect(github.merged).toEqual([]);
@@ -1272,7 +1277,9 @@ function escalatedMergeQuestionWith(github: FakeGitHubClient, landingDeps: Parti
     ...HUMAN_WEBUI,
   );
   stampTaskRecord(db, work.id, PRODUCT);
-  recordPrOpened(db, work, 42, fakeHead(42), NOW, { merge: "escalate" }, undefined);
+  const head = git(PRODUCT.path, "rev-parse", "HEAD");
+  github.scriptHead(42, head);
+  recordPrOpened(db, work, 42, head, NOW, { merge: "escalate" }, undefined);
   const question = onlyQuestion(db);
   const landing = createLanding({ defaultAgentName: "tako", db, clock: new FakeClock(), workspace: PRODUCT, github, ...landingDeps });
   const answer = (value: string) =>

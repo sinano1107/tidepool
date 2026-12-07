@@ -1,22 +1,24 @@
+import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
+import { agentCommitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
 import { type CompletionRecords, renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { git, isAncestor, resolvedCommit } from "./git.js";
+import { git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
-import { composeGitHubBody, GITHUB_BODY_MAX } from "./github-body.js";
+import { composeGitHubBody, GITHUB_BODY_MAX, wrapReferencesInBackticks } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
-import { declaredProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
+import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
 import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
@@ -564,21 +566,25 @@ export async function checkPrMergeContent(
   workspace: WorkspaceConfig,
   taskId: string,
   pr: PrDiff & { number: number; lastPushed: string | undefined },
-  { auth, compareRefs, now }: { auth: GitHubAuth | undefined; compareRefs: () => void; now: () => Date },
+  { auth, compareRefs, now, fetchProtectedBase }: { auth: GitHubAuth | undefined; compareRefs: () => void; now: () => Date; fetchProtectedBase?: boolean },
 ): Promise<{ left: string[]; head: PrHeadOrigin }> {
   compareRefs();
   let targets = leftBehindTargets(db, workspace, taskId);
   const forContent = targets.length > 0;
   // ADR 0395 決定4: the path floor still needs the exact head when there is no local task branch to compare.
-  const forPaths = pr.base?.branch === protectedBranch(workspace) && COMMIT_OID.test(pr.base.sha) && COMMIT_OID.test(pr.head);
+  const liveBase = knownProtectedPrBase(workspace, pr);
+  const forPaths = liveBase !== undefined && COMMIT_OID.test(pr.head);
   // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)
   const unfetched = (error: unknown) => {
     if (forContent || error instanceof WorkspaceRepoMismatchError) throw error;
   };
   const fetching = forContent || forPaths || pr.head !== pr.lastPushed ? prepareFetchCommitIfMissing(db, workspace, pr.head, auth, now) : undefined;
-  if (fetching) {
-    const fetch = await fetching.catch(unfetched);
+  // ADR 0462 決定3: 人間の merge も、着地済みの commit を除くために PR の保護ブランチの履歴を読める必要がある。
+  const fetchingBase = fetchProtectedBase && liveBase !== undefined ? prepareFetchCommitIfMissing(db, workspace, liveBase, auth, now, "origin") : undefined;
+  if (fetching || fetchingBase) {
+    const [fetch, fetchBase] = await Promise.all([fetching?.catch(unfetched), fetchingBase]);
     compareRefs();
+    fetchBase?.();
     try {
       fetch?.();
     } catch (error) {
@@ -1271,6 +1277,46 @@ type MergeQuestionPrompt = {
 type PrDiff = Pick<PrStateRead, "base" | "head" | "headRef">;
 const COMMIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
+function knownProtectedPrBase(workspace: WorkspaceConfig, pr: PrDiff): string | undefined {
+  return pr.base?.branch === protectedBranch(workspace) && COMMIT_OID.test(pr.base.sha) ? pr.base.sha : undefined;
+}
+
+type MergeReferenceCheck = { head: string; base: string; warning?: MergeReferenceWarning };
+
+/** ADR 0462 決定3: CI を読んで merge を固定する head から、着地済みの履歴を除いて検める。 */
+export function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?: MergeReferenceCheck): MergeReferenceCheck {
+  const { head } = pr;
+  if (!COMMIT_OID.test(head)) throw new Error("the PR head is not a commit SHA");
+  // ADR 0395 決定4: PR の保護ブランチの値は、改名直後など名前の場所の追跡 ref にまだ無いことがある。
+  const protectedBase = knownProtectedPrBase(workspace, pr) ?? exactProtectedBranchRef(workspace);
+  const base = workerRepoGitWithoutHistoryOverrides(workspace.path, "rev-parse", "--verify", `${protectedBase}^{commit}`);
+  if (previous?.head === head && previous.base === base) return previous;
+  const commits = agentCommitsWithUnwrappedReferences(workspace.path, head, [base]);
+  if (commits.length === 0) return { head, base };
+  const named = commits.map(({ sha, subject, references }) => ({ sha, subject, references: [...new Set(references)] }));
+  const identity = named.map(({ sha, references }) => ({ sha, references: [...references].sort() }))
+    .sort((a, b) => a.sha.localeCompare(b.sha));
+  return {
+    head, base,
+    warning: {
+      digest: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
+      text: [
+        "Merging could close or link GitHub issues or pull requests, or notify people, through unwrapped references in these agent commits.",
+        ...named.map(({ sha, subject, references }) => `- ${sha} ${subject} — ${references.join(", ")}`),
+      ].join("\n"),
+    },
+  };
+}
+
+function tryCheckMergeReferences(workspace: WorkspaceConfig, pr: PrDiff): MergeReferenceCheck | undefined {
+  try {
+    return checkMergeReferences(workspace, pr);
+  } catch {
+    // Existing question paths can proceed. An actual merge still requires a successful check.
+    return undefined;
+  }
+}
+
 /** ADR 0395 決定4: The live PR base may differ from the board's cached protected ref. */
 function reviewHumanMergePaths(workspace: WorkspaceConfig, pr: PrDiff | undefined): HumanMergePathReview | undefined {
   if (!pr?.base) return { kind: "unreadable" };
@@ -1296,7 +1342,7 @@ function missingBranchesOf({ droppedBranches, unpushedBranches }: OutsidePush): 
 }
 
 /** ADR 0217 決定2: キューの行を外して merge question を立てる。外すことと問うことは1つの transaction で(ADR 0405 決定1)。 */
-function askMerge(
+export function askMerge(
   db: Db,
   workspace: WorkspaceConfig,
   task: Task,
@@ -1306,6 +1352,7 @@ function askMerge(
   origin: PrHeadOrigin,
   prompt?: MergeQuestionPrompt,
   mergePathReview?: HumanMergePathReview,
+  referenceWarning = tryCheckMergeReferences(workspace, observed)?.warning,
 ): string {
   const { head, headRef } = observed;
   const outsideBody = origin.kind === "rewritten" ? outsidePushQuestionBody(task, pr, origin.outside, headRef)
@@ -1321,7 +1368,7 @@ function askMerge(
     : { ...base, outside: origin.kind === "not_pushed" ? { kind: "not_pushed", sha: head } : null, missingBranches: null };
   return db.transaction(() => {
     clearPendingAutoMerge(db, task.id);
-    return registerMergeQuestion(db, task, content, purpose, prompt?.recommendation ?? "hold", now, mergePathReview);
+    return registerMergeQuestion(db, task, content, purpose, prompt?.recommendation ?? "hold", now, mergePathReview, referenceWarning);
   })();
 }
 
@@ -1342,8 +1389,8 @@ export function refuseUnaskedHead(
   workspace: WorkspaceConfig,
   workbenchBase: string,
   root: Task,
-  { prNumber, head, headRef, origin, answeredQuestion, ciRed = false, pathReview }: {
-    prNumber: number; head: string; headRef?: PrHeadRef; origin: Exclude<PrHeadOrigin, { kind: "pushed" }>; answeredQuestion: string; ciRed?: boolean;
+  { prNumber, head, headRef, base, origin, answeredQuestion, ciRed = false, pathReview }: {
+    prNumber: number; head: string; headRef?: PrHeadRef; base?: PrDiff["base"]; origin: Exclude<PrHeadOrigin, { kind: "pushed" }>; answeredQuestion: string; ciRed?: boolean;
     pathReview?: HumanMergePathReview;
   },
   now: Date,
@@ -1351,7 +1398,7 @@ export function refuseUnaskedHead(
   const prompt: MergeQuestionPrompt | undefined = ciRed
     ? { detail: `"${root.title}"'s PR #${prNumber} has CI red.`, question: "Merge anyway, or hold?", reason: "ci_red", recommendation: "hold" }
     : undefined;
-  const asked = askMerge(db, workspace, root, prNumber, now, { head, headRef }, origin, prompt, pathReview);
+  const asked = askMerge(db, workspace, root, prNumber, now, { head, headRef, base }, origin, prompt, pathReview);
   const replaced = asked !== answeredQuestion;
   const closing = replaced ? ` This question is closed — question ${asked} now asks about this head; answer \`merge\` there to merge it.` : "";
   const lastPushed = origin.kind === "rewritten" ? origin.outside.lastPushed : origin.lastPushed;
@@ -1521,7 +1568,7 @@ export function createLanding(deps: LandingDeps): Landing {
     if (!("profile" in resolved)) return quarantined("agent", resolved.quarantinedAgent);
     const stopped = stop();
     if (stopped) return stopped;
-    return { question: askMerge(deps.db, workspace, task, prNumber, now, { head: outside.head, headRef: pr?.headRef }, { kind: "rewritten", outside }, undefined, mergePathReview(workspace, pr, resolved.profile?.merge)) };
+    return { question: askMerge(deps.db, workspace, task, prNumber, now, { head: outside.head, headRef: pr?.headRef, base: pr?.base }, { kind: "rewritten", outside }, undefined, mergePathReview(workspace, pr, resolved.profile?.merge)) };
   };
   /** 回答の取り込みが根の verdict に添えるもの: 作業台を残したときの text C6 か消せなかったと言う文(`kept`)と、取り込んだこと(`takenIn`、text A10)。 */
   type IntakeOutcome = { kept: string[]; takenIn: boolean; reraised?: true };
@@ -1977,7 +2024,7 @@ export function createLanding(deps: LandingDeps): Landing {
           ctx.outcome.reraised = true;
           return failedAnswer(refuseUnaskedHead(
             deps.db, workspace, workbenchBase, task, {
-              prNumber, head, headRef: pr?.headRef, origin: { kind: "rewritten", outside }, answeredQuestion: answered.id, pathReview: reviewMergePaths(workspace, task, pr),
+              prNumber, head, headRef: pr?.headRef, base: pr?.base, origin: { kind: "rewritten", outside }, answeredQuestion: answered.id, pathReview: reviewMergePaths(workspace, task, pr),
             }, deps.clock.now(),
           ));
         }
@@ -2175,7 +2222,7 @@ export function createLanding(deps: LandingDeps): Landing {
             workspace,
             branch: taskBranch(task.id),
             base: protectedBranch(workspace),
-            title,
+            title: wrapReferencesInBackticks(title),
             body,
           });
           prNumber = created.number;
@@ -2213,6 +2260,7 @@ export function createLanding(deps: LandingDeps): Landing {
           authority,
           protectedWorkspace,
           inspectPr ? mergePathReview(workspace, openedPr, dial) : undefined,
+          () => tryCheckMergeReferences(workspace, openedPr ?? { head: sha })?.warning,
         );
         return afterPush({ kind: "landed", form: "pull_request_opened", prNumber }, sha);
       } finally {
@@ -2488,7 +2536,8 @@ export function createLanding(deps: LandingDeps): Landing {
               : null;
           // 比べられなかった head は、最後に push した値と違えば祖先関係を確かめられない head と読む(ADR 0387 決定1)
           const origin: PrHeadOrigin = content?.head ?? (head === lastPushed ? { kind: "pushed" } : { kind: "not_pushed", lastPushed });
-          const ask = (prompt?: MergeQuestionPrompt) => askMerge(deps.db, workspace, task, pr_number, deps.clock.now(), pr, origin, prompt, pathReview);
+          const ask = (prompt?: MergeQuestionPrompt, referenceWarning?: MergeReferenceWarning) =>
+            askMerge(deps.db, workspace, task, pr_number, deps.clock.now(), pr, origin, prompt, pathReview, referenceWarning);
           const askSurface = (changed: string | null) => {
             if (changed === null && origin.kind !== "pushed") {
               ask(ciPrompt);
@@ -2516,12 +2565,19 @@ export function createLanding(deps: LandingDeps): Landing {
             inFlight.set(task_id, "write");
             // merge は CI を読んだ head に固定する(ADR 0231 決定1)
             const stoppedBeforeMerge = Symbol("stopped before merge");
+            const inspected = tryCheckMergeReferences(workspace, pr);
+            const gate = () => {
+              // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
+              assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
+              if (stop(askSurface) || hasContentLeftBehind(deps.db, workspace, task_id, head)) return stoppedBeforeMerge;
+              const { warning } = checkMergeReferences(workspace, pr, inspected);
+              if (warning === undefined) return null;
+              ask({ detail: `PR #${pr_number} needs a human merge decision.`, question: "Merge, or hold?", reason: "commit_references", recommendation: "hold" }, warning);
+              return stoppedBeforeMerge;
+            };
+            if (inspected?.warning !== undefined && gate() === stoppedBeforeMerge) return;
             const failure = await github.prepareMerge(ref).then(
-              (merge) => actIfGateOpen<null, typeof stoppedBeforeMerge>(() => {
-                // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
-                assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
-                return stop(askSurface) || hasContentLeftBehind(deps.db, workspace, task_id, head) ? stoppedBeforeMerge : null;
-              }, () => merge(head).then(() => null)),
+              (merge) => actIfGateOpen<null, typeof stoppedBeforeMerge>(gate, () => merge(head).then(() => null)),
             ).catch((error: unknown) => {
               if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof LandingRefCheckError || error instanceof GhVersionError) throw error;
               return error instanceof Error ? error.message : String(error);

@@ -716,10 +716,10 @@ it("viewIssue は closed の issue とコメントの node id を返し、信頼
 });
 
 // ADR 0231 決定1: merge は CI を読んだ head に固定する —— head を渡さない merge の経路は無い
-it("prepareMerge が返す merge は CI を読んだ head を --match-head-commit に渡して gh pr merge --merge を呼ぶ", async () => {
+it("prepareMerge passes the checked head and board-written merge commit text to gh", async () => {
   const dir = await tempDir("tidepool-fakebin-");
   const logPath = join(dir, "gh-invocations.log");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$@" >> "${logPath}"\n`);
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\nprintf '%s\\n' "$@" >> "${logPath}"\n`);
   chmodSync(join(dir, "gh"), 0o755);
   originalPath = process.env.PATH;
   process.env.PATH = `${dir}:${originalPath}`;
@@ -727,7 +727,10 @@ it("prepareMerge が返す merge は CI を読んだ head を --match-head-commi
   await ghClient(await makeAuth()).prepareMerge({ workspace: await githubCheckout(), number: 7 }).then((merge) => merge("abc123"));
 
   const invocations = await readFile(logPath, "utf8");
-  expect(invocations.trim().split("\n")).toEqual(["pr merge 7 --merge --match-head-commit abc123 -R acme/widget"]);
+  expect(invocations.trim().split("\n")).toEqual([
+    "pr", "merge", "7", "--merge", "--subject", "Land Tidepool work", "--body", "Merged by the tidepool board.",
+    "--match-head-commit", "abc123", "-R", "acme/widget",
+  ]);
 });
 
 // ADR 0330 決定1・4: prepareMerge が返す関数は await を挟まずに宛先を確かめて gh を撃つ —— 呼び手の門が gh の起動と隣り合う
@@ -759,7 +762,7 @@ it("prepareMerge が返した関数は、呼んだ同期区間のうちに gh �
   process.env.PATH = laterPath;
   await merging;
 
-  expect((await readFile(firstLog, "utf8")).trim()).toBe("pr merge 7 --merge --match-head-commit abc123 -R acme/widget");
+  expect((await readFile(firstLog, "utf8")).trim()).toBe("pr merge 7 --merge --subject Land Tidepool work --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget");
   await expect(readFile(laterLog, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
 });
 
@@ -1015,7 +1018,7 @@ it("gh は宣言から解いた repo を -R で受け、checkout の insteadOf �
 
   await ghClient(await makeAuth()).prepareMerge({ workspace: workspaceAt(repoPath), number: 7 }).then((merge) => merge("abc123"));
 
-  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["pr merge 7 --merge --match-head-commit abc123 -R acme/widget"]);
+  expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual(["pr merge 7 --merge --subject Land Tidepool work --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget"]);
 });
 
 /** 返らない `gh` の代役(ADR 0330): `exec` で sleep そのものを子にする —— sh の下に sleep を残すと、殺した後も
@@ -1199,7 +1202,7 @@ describe("gh の版の門(ADR 0402 決定2)", () => {
 
     await mergeAfter(async () => void (logPath = await ghAnsweringVersion(`echo "gh version 9.9.9 (2026-11-18)"; exit 0`)));
 
-    expect(await readFile(logPath, "utf8")).toBe("pr merge 7 --merge --match-head-commit abc123 -R acme/widget\n");
+    expect(await readFile(logPath, "utf8")).toBe("pr merge 7 --merge --subject Land Tidepool work --body Merged by the tidepool board. --match-head-commit abc123 -R acme/widget\n");
   });
 
   it("readPullRequest は版の不一致を unreadable に畳まずに返す", async () => {

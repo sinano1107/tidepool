@@ -11,6 +11,7 @@ export const AGENT_EMAIL_DOMAIN = "tidepool.invalid";
 export const NO_REFERENCES_IN_COMMIT_MESSAGES = "Leave issue and pull request references and @mentions out of commit messages.";
 
 export type CommitWithReferences = { sha: string; subject: string; references: string[] };
+export type MergeReferenceWarning = { digest: string; text: string };
 
 /** ADR 0462 決定3: checkout の `tip` から辿れる commit のうち、作者が agent の身元で、`bases` のどれからも到達できず、包まれていない参照を
  *  message に持つもの(新しい順)。人間と盤面の身元の commit は数えない —— 人間の参照は意図した文で、盤面の文は盤面が書く。 */
