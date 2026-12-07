@@ -884,11 +884,10 @@ describe("CodexWorker (ADR 0098)", () => {
 
   // ADR 0465 決定2 / #4341: 2つは組でだけ働く。値を消すと Codex harness 自身の git が sandbox の外で checkout を repo として開き、
   // worker が書いた config(filter など)を読む。除外を消すと worker の shell にも値が届き、worker の git が `.git` を開けない
-  it("Codex の spawn は harness の git に checkout を開かせない GIT_DIR を env に持ち、worker の shell からだけ外す", async () => {
+  it("Codex の spawn は harness の git だけに向けた GIT_DIR を worker の shell から外す(env の値は上の列挙が固定する)", async () => {
     const f = await fixture();
     await f.start(task(f.db));
-    const { env, args } = f.process.calls[0]!;
-    expect(env.GIT_DIR).toBe("/nonexistent");
+    const { args } = f.process.calls[0]!;
     expect(args.filter((_, index) => args[index - 1] === "-c")).toContain('shell_environment_policy.exclude=["GIT_DIR"]');
   });
 

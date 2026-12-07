@@ -853,6 +853,11 @@ export function closedSurfaceConfig(): string[] {
 
 const DENY = `const deny = reason => process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:reason}}));`;
 
+/** ADR 0465 決定2: harness 自身の git は sandbox の外で走る —— この env で checkout を repo として開けなくする。worker の shell には
+ *  spawnConfig の `shell_environment_policy.exclude` で戻さない。 */
+const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
+
+// ADR 0465 決定2: 下の hook(node)は HARNESS_ONLY_ENV を継ぐ —— git を撃たないことが前提
 /** Board-owned hook: deny a Tidepool MCP call that carries a subagent identifier.
  * The main thread omits `agent_id` entirely, so presence of the key — not its truthiness —
  * is the gate. Parsing failures deny too; an unenforced hook must never fail open. */
@@ -929,8 +934,7 @@ function boardHooks(codexHome: string, ledger: string): BoardHook[] {
 /** preflight と検査の placeholder の宣言。この台帳を読む session は無い。 */
 const placeholderHooks = (codexHome: string) => boardHooks(codexHome, join(codexLedgerDir(codexHome), "placeholder.jsonl"));
 
-/** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。
- *  ADR 0465 決定2: hook(node)は harness の env の `GIT_DIR=/nonexistent` を継ぐ —— git を撃たないことが前提。 */
+/** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。 */
 function hookConfig(hooks: readonly BoardHook[]): string[] {
   const events = [...new Set(hooks.map((hook) => hook.event))];
   return [
@@ -1003,8 +1007,7 @@ function spawnConfig(input: {
     'mcp_servers.tidepool.default_tools_approval_mode="approve"',
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
-    // ADR 0465 決定2: workerEnv の GIT_DIR は harness の git だけのもの —— worker の shell の git は checkout の `.git` を開く
-    `shell_environment_policy.exclude=${toml(["GIT_DIR"])}`,
+    `shell_environment_policy.exclude=${toml(Object.keys(HARNESS_ONLY_ENV))}`,
     input.skills,
     ...hookConfig(input.hooks),
   ];
@@ -1584,8 +1587,7 @@ function workerEnv(
   return {
     ...workerBaseEnv(taskTemp),
     CODEX_HOME: codexHome,
-    // ADR 0465 決定2: harness 自身の git は sandbox の外で走る —— checkout を repo として開けなくする。worker の shell は spawnConfig の除外で戻す
-    GIT_DIR: "/nonexistent",
+    ...HARNESS_ONLY_ENV,
     PATH: [dirname(executable), dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
     ...agentGitIdentityEnv(agentName),
   };
