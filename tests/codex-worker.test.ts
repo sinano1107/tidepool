@@ -1708,8 +1708,8 @@ describe("CodexWorker (ADR 0098)", () => {
     for (const [i, value] of [work, review].entries()) {
       const args = f.process.calls[i]!.args;
       const developer = boardText(args);
-      // 親の無い review は Authority 節を持たない(ADR 0461 決定1)—— 盤面の文の目印は work の Authority と review の Rules of the road の1行
-      const boardMarker = value === work ? "## Authority" : "Findings of this audit become one repair task";
+      // 親の無い review は Authority 節を持たない(ADR 0461 決定1)—— 盤面の文の目印は work の Authority と review の段階の指示(ADR 0468 決定7)
+      const boardMarker = value === work ? "## Authority" : "This review is at its first stage";
       expect(developer).toContain("You are the Codex worker.");
       expect(developer).toContain(boardMarker);
       expect(developer).toContain("Board verbs (the tidepool MCP tools) are main-thread only");

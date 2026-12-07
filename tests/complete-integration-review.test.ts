@@ -1,6 +1,5 @@
 import { afterEach, expect, it } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
-import { definitionsOf } from "../src/board-terms.js";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import {
@@ -41,15 +40,13 @@ function repairs(db: ReturnType<typeof openDb>, review: Task, count: number): Ta
   );
 }
 
-/** 統合レビューの完了基準 —— 範囲は reviewed_task_request があればそれ、無ければ親(ADR 0461 決定2・4 / ADR 0458)。 */
+/** 統合レビューの完了基準 —— 範囲だけを言う。範囲は reviewed_task_request があればそれ、無ければ親(ADR 0468 決定7 / ADR 0458)。 */
 const SCOPE =
   "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
   "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
-  "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
-  "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
-  `Findings outside that scope are not repaired. ${definitionsOf("settled")}`;
+  "Findings outside that scope are not repaired.";
 
-it("統合レビューの purpose と完了基準は範囲の原則と見届けで閉じることを言い、床が担保する読み取り専用を言い直さない(ADR 0461 決定2・4 / ADR 0438 決定1)", () => {
+it("統合レビューの purpose と完了基準は範囲だけを言い、段階の手順も床が担保する読み取り専用も言わない(ADR 0468 決定7 / ADR 0438 決定1)", () => {
   const { review } = reviewed();
 
   expect(review).toMatchObject({

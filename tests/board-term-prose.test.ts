@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, type PromptPart, taskPrompt } from "../src/board-prose.js";
 import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
@@ -14,12 +15,25 @@ import { MANAGEMENT_MCP_INSTRUCTIONS } from "../src/management-mcp.js";
 import { buildMemoryInjection, buildMetaReviewMaterial } from "../src/memory.js";
 import { loadRegistry, REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import type { AttributionInput, StopAttributionInput } from "../src/retrospective.js";
-import { CHILD_TAKES_NO_WORKSPACE, HUMAN_ROSTER_AGENT, logDecision, pickupTask, registerTask, type Task, taskVerbSwap } from "../src/tasks.js";
+import {
+  CHILD_TAKES_NO_WORKSPACE,
+  completeTask,
+  declarePremiseBreach,
+  getTask,
+  HUMAN_ROSTER_AGENT,
+  listChildren,
+  logDecision,
+  pickupTask,
+  registerFailureQuestion,
+  registerTask,
+  type Task,
+  taskVerbSwap,
+} from "../src/tasks.js";
 import { NO_WORKBENCH } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
 import { declared } from "./declared.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { HUMAN_WEBUI, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -36,9 +50,18 @@ const PROMPT_PARTS = {
   injected_skill: "an injected skill's body: not board-written (ADR 0438 決定4)",
   roster: "registry descriptions: not board-written (ADR 0438 決定4; the human line is rendered as roster: human)",
   authority: ["authority: reviewer", "authority: repair"],
-  doctrine: ["doctrine: split", "doctrine: not split", "doctrine: pose probe"],
+  doctrine: [
+    "doctrine: split",
+    "doctrine: not split",
+    "doctrine: pose probe",
+    "doctrine: stage first",
+    "doctrine: stage premise-breach judgment",
+    "doctrine: stage inspection",
+    "doctrine: stage settled without completing",
+    "doctrine: stage settled without completing, no refile",
+  ],
   interview_discipline: ["interview_discipline"],
-  protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope", "protocol: audit findings"],
+  protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope"],
   task_diff: ["task_diff: start", "task_diff: none"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   declined_children: ["declined_children"],
@@ -79,12 +102,17 @@ const { variants, rendered, add } = variantSet();
 /** 部分の中の分岐を部品の名前に写す。 */
 const PART_KIND: Partial<Record<PromptPart["part"], (part: PromptPart, reader: string) => string | string[]>> = {
   authority: (part) => `authority: ${"source" in part ? part.source : ""}`,
+  // adapter の doctrine は別に描くので、boardProse の doctrine の部分に残るのは段階の指示(ADR 0468 決定7)だけ
+  doctrine: (part) => {
+    const stage = part.text.match(/This review is at (?:its (.+?) stage|the stage where its repair task (settled without completing))/);
+    const name = stage?.[1] ?? stage?.[2];
+    return `doctrine: stage ${name}${part.text.includes("file the repair again") || name !== "settled without completing" ? "" : ", no refile"}`;
+  },
   historical_definition: (_, reader) => `historical_definition: ${reader.startsWith("recorded") ? "recorded" : "missing"}`,
   memory: (part) => (part.text.includes("## Guidance") ? "memory: meta-review guidance" : "memory: index"),
   protocol: (part) => [
     `protocol: ${part.text.includes("`gh_*` tools") ? "github verbs" : "no github verbs"}`,
     ...(part.text.includes("This review's scope") ? ["protocol: review scope"] : []),
-    ...(part.text.includes("Findings of this audit") ? ["protocol: audit findings"] : []),
   ],
   task_diff: (part) => `task_diff: ${part.text.includes("no ref where the changes start") ? "none" : "start"}`,
   meta_review_material: (_, reader) => `meta_review_material: ${reader.split(" ")[0]}`,
@@ -110,7 +138,7 @@ async function renderWorkerProse() {
     const objection = appendEvent(db, { taskId: objected.id, actorId: HUMAN_WEBUI[0], origin: "webui", at: AT, payload: { kind: "objection_raised", entry_id: entry, comment: "why?", session_id: 0 } });
     return registerTask(db, { type: "review", title: "rca", purpose: "p", completion_criteria: "c", parent_id: objected.id, assignee: "deckhand", opened_on_event_ids: [objection] }, AT, ...HUMAN_WEBUI);
   };
-  const readers: Array<[string, Task]> = [...boardReaders(db, AT), ["recorded self rca", selfRca(true)], ["unrecorded self rca", selfRca(false)]];
+  const readers: Array<[string, Task]> = [...boardReaders(db, AT), ["recorded self rca", selfRca(true)], ["unrecorded self rca", selfRca(false)], ...stagedReviews(db)];
   for (const [reader, task] of readers) {
     const verbs = taskVerbSwap(db, task.id);
     const split = verbs.withheld.includes("decompose") ? (verbs.added.includes("pose_probe") && !verbs.probeAccepted ? "pose probe" : "not split") : "split";
@@ -140,13 +168,40 @@ async function renderWorkerProse() {
       material: material && { section: material.section },
     });
     for (const part of parts)
-      // doctrine は上で adapter の語ごとに描く。profile の Authority は registry の文(ADR 0438 決定4)
-      if (!NOT_BOARD_WRITTEN.has(part.part) && part.part !== "doctrine" && !(part.part === "authority" && part.source === "profile"))
+      // adapter の doctrine は上で語ごとに描く(ここでは空)。profile の Authority は registry の文(ADR 0438 決定4)
+      if (!NOT_BOARD_WRITTEN.has(part.part) && !(part.part === "authority" && part.source === "profile"))
         // 材料の JSON の行は記録の値で、盤面が書いた文ではない(ADR 0438 決定4)
         for (const kind of [PART_KIND[part.part]?.(part, reader) ?? part.part].flat())
           add(kind, `${reader}: ${part.part}`, part.text.split("\n").filter((line) => !line.startsWith("{")).join("\n"));
     add("task prompt", `${reader}: task prompt`, taskPrompt(task));
   }
+}
+
+/** 初回の後の段階にいる統合レビュー(ADR 0468 決定7)—— 初回の読み手は boardReaders の review。帰り先を失った系譜の review は立て直しを言わない。 */
+function stagedReviews(db: ReturnType<typeof openDb>): Array<[string, Task]> {
+  const review = (title: string) => {
+    const work = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: "reef" }, AT, ...HUMAN_WEBUI);
+    completeTask(db, work, WORK_COMPLETION, "reef-crab", AT, "worker");
+    return listChildren(db, work.id).find((child) => child.type === "review")!;
+  };
+  const fileRepair = (r: Task) => decomposeTaskViaWorker(db, getTask(db, r.id)!, { reason: "fix", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, "fugu", AT)[0]!;
+  const abandon = (repair: Task) => {
+    registerFailureQuestion(db, repair, "worker failed", "the worker exceeded its time limit", AT);
+    answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], AT);
+  };
+  const breached = review("ship 1");
+  declarePremiseBreach(db, fileRepair(breached), "the premise is false", "reef-crab", AT, "worker");
+  const inspecting = review("ship 2");
+  completeTask(db, fileRepair(inspecting), WORK_COMPLETION, "reef-crab", AT, "worker");
+  const settled = review("ship 3");
+  abandon(fileRepair(settled));
+  const lost = review("ship 4");
+  abandon(fileRepair(lost));
+  recordTaskBranchCreated(db, lost.parent_id!);
+  appendEvent(db, { taskId: lost.parent_id!, actorId: BOARD_ACTOR_ID, origin: "board", at: AT, payload: { kind: "landing_ended_workspace_deleted", workspace: "reef" } });
+  return ([["premise-breach judgment review", breached], ["inspecting review", inspecting], ["settled review", settled], ["lost-lineage settled review", lost]] as const).map(
+    ([reader, task]) => [reader, getTask(db, task.id)!],
+  );
 }
 
 /** Board call の prompt —— 組み立ては client の中なので、注入した exec が受けた引数と stdin を写す。 */

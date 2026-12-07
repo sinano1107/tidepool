@@ -11,6 +11,7 @@ import {
   cancelTaskDirectly,
   completeAudit,
   completeTask,
+  declarePremiseBreach,
   getTask,
   listChildren,
   listExaminees,
@@ -20,6 +21,7 @@ import {
   poseProbe,
   REVIEW_SCOPE,
   ROUTING_REPAIR_NOTICE,
+  registerFailureQuestion,
   registerTask,
   type Task,
   taskVerbSwap,
@@ -27,7 +29,7 @@ import {
 } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { auditorRcaOn, decomposeTaskViaWorker, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, auditorRcaOn, decomposeTaskViaWorker, HUMAN_WEBUI, poseAccepted, recordTaskBranchCreated, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -764,23 +766,33 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   expect(prose).not.toContain(EXECUTOR_GUIDANCE);
 });
 
-/** 独立監査に盤面が足す1行(ADR 0461 決定3)。 */
-const AUDIT_FINDINGS =
-  "Findings of this audit become one repair task, and once it has settled, the audit completes after you check its diff " +
-  `finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing a new repair task. ${definitionsOf("settled")}`;
-
-it.each<[string, (db: Db, at: Date) => Task, string]>([
-  ["親を名指した人間の review 子", humanReviewChild, REVIEW_SCOPE],
-  ["親の無い独立監査", independentAudit, AUDIT_FINDINGS],
-])("%s の spawn の文面は、盤面が足す指摘の扱いの1行を Rules of the road の中、自タスク外の発見の1文の前に持つ(ADR 0461 決定3)", async (_, make, line) => {
+it("親を名指した人間の review 子の spawn の文面は、盤面が足す範囲だけの1行を Rules of the road の中、自タスク外の発見の1文の前に持つ(ADR 0461 決定3 / ADR 0468 決定7)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-05T00:00:00.000Z");
-  const task = make(db, at);
+  const task = humanReviewChild(db, at);
 
   const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
 
-  expect(parts.find((part) => part.part === "protocol")?.text).toContain(`${line} A finding outside your task's scope is not your task`);
-  expect(parts.find((part) => part.part === "authority")?.text ?? "").not.toContain(line);
+  expect(parts.find((part) => part.part === "protocol")?.text).toContain(`${REVIEW_SCOPE} A finding outside your task's scope is not your task`);
+  expect(parts.find((part) => part.part === "authority")?.text ?? "").not.toContain(REVIEW_SCOPE);
+});
+
+it("統合レビューの完了基準と人間の review 子への1行は範囲だけを言い、修理子の数も決着の後の手順も言わない(ADR 0468 決定7)", () => {
+  expect(REVIEW_SCOPE).toBe(
+    "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
+      "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
+      "Findings outside that scope are not repaired.",
+  );
+});
+
+it("親の無い独立監査の spawn の文面の Rules of the road は、指摘の扱いの1行を持たず自タスク外の発見の1文から始まる —— 手順は段階の指示が言う(ADR 0468 決定7)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-05T00:00:00.000Z");
+  const task = independentAudit(db, at);
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+  expect(parts.find((part) => part.part === "protocol")?.text).toContain(`${definitionsOf("premiseBreach")} A finding outside your task's scope is not your task`);
 });
 
 it.each<[string, (db: Db, at: Date) => Task]>([
@@ -797,7 +809,96 @@ it.each<[string, (db: Db, at: Date) => Task]>([
   const prose = reviewProse(db, await boardDirs(), task, spawn(db, task, at, "fugu"));
 
   expect(prose).not.toContain(REVIEW_SCOPE);
-  expect(prose).not.toContain(AUDIT_FINDINGS);
+});
+
+/** 段階の指示(ADR 0468 決定7)—— 段階ごとの名前と手順の1文。 */
+const STAGE_INSTRUCTIONS = {
+  first: "This review is at its first stage: file the findings within its scope as one repair task with decompose, or complete the review if nothing within its scope needs repair.",
+  inspection:
+    "This review is at its inspection stage: check the diff your checkout reads finding by finding (fixed, or declined with a reason) and for changes beyond the findings, " +
+    "then complete the review without filing a new repair task.",
+  premise_breach_judgment:
+    "This review is at its premise-breach judgment stage: judge the premise breach its repair task declared with redecompose or continue_decomposition. " +
+    definitionsOf("premiseBreach"),
+  settled_without_completing:
+    `This review is at the stage where its repair task settled without completing: file the repair again with decompose, or complete the review without it. ${definitionsOf("settled")}`,
+} as const;
+type Stage = keyof typeof STAGE_INSTRUCTIONS;
+/** review をその段階へ進める(setup)。 */
+const TO_STAGE: Record<Stage, (db: Db, review: Task, at: Date) => void> = {
+  first: () => {},
+  inspection: (db, review, at) => completeTask(db, fileRepair(db, review, at), WORK_COMPLETION, "deckhand", at, "worker"),
+  premise_breach_judgment: (db, review, at) => declarePremiseBreach(db, fileRepair(db, review, at), "the premise is false", "deckhand", at, "worker"),
+  settled_without_completing: (db, review, at) => abandonRepair(db, fileRepair(db, review, at), at),
+};
+/** 修理子の failure question に人間が abandon と答え、修理子が cancelled で決着する。 */
+function abandonRepair(db: Db, repair: Task, at: Date): void {
+  registerFailureQuestion(db, repair, "worker failed", "the worker exceeded its time limit", at);
+  answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], at);
+}
+/** review が修理子を1つ立てる。 */
+const fileRepair = (db: Db, review: Task, at: Date) =>
+  decomposeTaskViaWorker(db, getTask(db, review.id)!, { reason: "file the findings", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, "fugu", at)[0]!;
+const STAGED_REVIEWS: Array<[string, (db: Db, at: Date) => Task]> = [
+  ["統合レビュー", integrationReview],
+  ["人間が親を名指した review 子", humanReviewChild],
+  ["独立監査", independentAudit],
+];
+
+it.each(STAGED_REVIEWS.flatMap(([kind, make]) => (Object.keys(STAGE_INSTRUCTIONS) as Stage[]).map((stage) => [kind, stage, make] as const)))(
+  "%s の %s の段階の spawn の文面は、doctrine の部分にその段階の指示を持ち、ほかの段階の手順を持たない(ADR 0468 決定7)",
+  async (_, stage, make) => {
+    const db = openDb(":memory:");
+    const at = new Date("2026-12-08T00:00:00.000Z");
+    const review = make(db, at);
+    TO_STAGE[stage](db, review, at);
+    const task = getTask(db, review.id)!;
+
+    const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+    expect(parts.find((part) => part.part === "doctrine")!.text).toContain(STAGE_INSTRUCTIONS[stage]);
+    const prose = parts.map((part) => part.text).join("");
+    for (const other of Object.keys(STAGE_INSTRUCTIONS) as Stage[]) if (other !== stage) expect(prose).not.toContain(STAGE_INSTRUCTIONS[other]);
+  },
+);
+
+it.each<[Stage, (repair: string) => TaskDiffRecord]>([
+  ["inspection", (repair) => ({ task: repair, start: "0".repeat(40) })],
+  ["settled_without_completing", (repair) => ({ task: repair, none: "repair_not_completed" })],
+])("%s の段階の指示は、始点の1文が言う修理子の id も差分が無い理由も言い直さない(ADR 0468 決定7 / ADR 0457 決定4)", async (stage, diff) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00.000Z");
+  const review = integrationReview(db, at);
+  TO_STAGE[stage](db, review, at);
+  const repair = listChildren(db, review.id).find((child) => child.type === "work")!;
+  appendEvent(db, { taskId: review.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/review", task_diff: diff(repair.id) } });
+  const task = getTask(db, review.id)!;
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+  expect(parts.filter((part) => part.text.includes(repair.id)).map((part) => part.part)).toEqual(["task_diff"]);
+  expect(parts.find((part) => part.part === "doctrine")!.text).not.toMatch(/no ref|no diff|has no branch|shares no history/);
+});
+
+it("帰り先を失った系譜で修理子が完了せずに決着した統合レビューの段階の指示は、立て直しを言わず、立て直さずに完了することだけを言う(ADR 0468 決定5)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", workspace: "reef" }, at, ...HUMAN_WEBUI);
+  completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
+  const review = listChildren(db, work.id).find((child) => child.type === "review")!;
+  abandonRepair(db, fileRepair(db, review, at), at);
+  // 削除の扉が、到達の記録の無い被レビュー task の着地を終えた —— 帰り先の無い系譜(ADR 0421 決定3)。タスクブランチを持つ review は再 spawn される
+  recordTaskBranchCreated(db, work.id);
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "landing_ended_workspace_deleted", workspace: "reef" } });
+  const task = getTask(db, review.id)!;
+  expect(taskVerbSwap(db, task.id).withheld).toContain("decompose");
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at, "fugu")));
+
+  expect(parts.find((part) => part.part === "doctrine")!.text).toContain(
+    `This review is at the stage where its repair task settled without completing: complete the review without it. ${definitionsOf("settled")}`,
+  );
+  expect(parts.map((part) => part.text).join("")).not.toContain("file the repair again");
 });
 
 it("Interview の root への self RCA の当時版は、root の当時の文面に Authority 節も Roster 節も無かったことを写し、「同じ文」と指さない(ADR 0301 決定5)", async () => {
