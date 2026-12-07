@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, getEvent, listEventsOfKinds } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting, readExecutionSettings } from "../src/execution-setting.js";
-import { recordShadow } from "../src/learner.js";
+import { recordShadow, SHADOW_DERIVATION_VERSION } from "../src/learner.js";
 import { buildMetaReviewMaterial, listPrecedents, recordMetaReviewMaterial } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { listRoutingCells, listRoutingShadow, proposeRoutingChange, type RoutingObject, readRoutingSettings } from "../src/routing-review.js";
@@ -157,6 +157,27 @@ it("shadow の部分は窓 `前回 < event_watermark <= 今回`(行が乗る pic
   for (const { outcome: _, ...row } of verbRows.slice(0, 2)) expect(section).toContain(JSON.stringify(row));
   expect(section).not.toContain('"outcome"');
   expect(section).toContain("3 shadow rows were written in this window, 2 of them with two or more candidates");
+});
+
+it("今の導出で書いた shadow 行だけを読み口と材料の行・件数に含め、別の版の行は残す(ADR 0470 決定1・2)", () => {
+  const { db, work } = board();
+  const other = work("other derivation");
+  const current = work("current derivation");
+  const id = recordShadow(db, other, shadow(sol, opus), at, markPickedUp(db, other, at));
+  recordShadow(db, current, shadow(sol, opus), at, markPickedUp(db, current, at));
+  const changeVersion = db.prepare("UPDATE learner_shadow SET derivation_version = ? WHERE id = ?");
+  changeVersion.run(SHADOW_DERIVATION_VERSION + 1, id);
+  const review = register(db);
+  const listed = () => listRoutingShadow(db, declared, review, {}).shadow.map((row) => row.task_id);
+
+  expect(listed()).toEqual([current]);
+  const { parts } = routingMaterialOf(db, review);
+  expect(parts.shadow.map((row) => row.task_id)).toEqual([current]);
+  expect(parts.shadow_rows).toBe(1);
+  expect(parts.shadow_rows_multi_candidate).toBe(1);
+
+  changeVersion.run(SHADOW_DERIVATION_VERSION, id);
+  expect(listed()).toEqual([other, current]);
 });
 
 it("配分評価の分布は窓の中の注釈だけを list_allocations の行で数え、前回より前とこの task の登録より後の注釈は数えない", () => {

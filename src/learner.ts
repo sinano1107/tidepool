@@ -42,6 +42,8 @@ export interface LearnerEpisode {
   duration_ms: number | null;
 }
 
+export const SHADOW_DERIVATION_VERSION = 1;
+
 /** 1 session の outcome(純関数)。受理は統合点レビューの完了からの派生(ADR 0111
  *  決定1、`acceptedSql`)で、0 は「保留」も含むので失敗とは読まない。負の信号は
  *  worker の落ち度と帰責された異議・人間の停止(`capability`、ADR 0310 決定5)と、配分評価の underpowered ×
@@ -52,7 +54,8 @@ export interface LearnerEpisode {
  *  1つでも負なら負。main が差し替えられた session(`swapped`)は受理・却下の事実より先に `excluded` ——
  *  仕事をしたのは表に無い model で、どちらでも pin の行の実績にすると比較が歪む(ADR 0215 決定4)。復旧が transcript を
  *  読めなかった Claude の session も `swapped` に数える —— 差し替えの有無が分からず、数えて誤ると別の model の結果が cell に混ざるが、
- *  除いて誤っても1件を捨てるだけ。Codex は差し替えを観測しないので印で変えない(ADR 0432 決定3)。 */
+ *  除いて誤っても1件を捨てるだけ。Codex は差し替えを観測しないので印で変えない(ADR 0432 決定3)。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 export function episodeOutcome(facts: {
   accepted: boolean;
   causes: readonly Cause[];
@@ -119,7 +122,8 @@ export interface Seed {
  *  routing を決めない。盤面の段は名前を問わない。
  *  行を段の間で移すと移った先では未観測になり、戻せば元の観測がまた数えられる。受験者の episode は観測ではない —— 採点は
  *  事前分布の種になる(ADR 0273 決定7)。種も段をまたがない。種は盤面全体の層に必ず効き重みは1件分なので、workspace の層で
- *  もう1度数えることはない —— どの workspace の pickup にも同じ種が1つ効く。 */
+ *  もう1度数えることはない —— どの workspace の pickup にも同じ種が1つ効く。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 export function observedInTier(
   episodes: readonly LearnerEpisode[],
   seeds: readonly Seed[],
@@ -176,7 +180,8 @@ const trackRecord = (candidate: ExecutionSetting, observed: Observed): TrackReco
  *  勝つ —— 先頭が残りを全部受理しても追いつけない、ADR 0182 決定4)、それ以外は事後平均の並べ方で先頭より前に来るとき。
  *  勝つ候補が無ければ先頭、あればその中で並べ方の1番目。並べ方は事後平均 → selector の並び —— 観測された session 費用は
  *  鍵にしない(ADR 0183。cost の鍵は表の価格で、selector の並びに既に入っている)。
- *  乱数は持たない(Thompson sampling をしないので乱数の seed も無い —— 学習器の種 `Seed` とは別物)。 */
+ *  乱数は持たない(Thompson sampling をしないので乱数の seed も無い —— 学習器の種 `Seed` とは別物)。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 export function recommend(input: Observed & { candidates: readonly ExecutionSetting[] }): Recommendation {
   const scored = input.candidates.map((candidate, order) => {
     const { board, workspace, seed } = trackRecord(candidate, input);
@@ -218,7 +223,8 @@ export interface RoutingEpisode extends LearnerEpisode {
  *  session も含む —— Precedent の投影表は transcript を持つ session しか持たない
  *  ので、events を直に読む)。受理は task の派生なので task の**最後の** session に
  *  だけ付け、前の session は自分の窓の中の負の信号でしか数えない。異議の窓は
- *  Precedent と同じ規則(`sessionWindow`)。各 episode には task の記録が今の宣言(`declarations`)と一致するかの印(`in_sight`)が付く。 */
+ *  Precedent と同じ規則(`sessionWindow`)。各 episode には task の記録が今の宣言(`declarations`)と一致するかの印(`in_sight`)が付く。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 // shortcut: pickup ごとに work 側の task の全 session を読み直す。表が大きくなったら集計を増分で持つ
 export function loadEpisodes(db: Db, declarations: Declarations): RoutingEpisode[] {
   const { inSight } = declaredSight(declarations);
@@ -300,7 +306,8 @@ export function loadEpisodes(db: Db, declarations: Declarations): RoutingEpisode
  *  Interview の種は受験者の受理の採点で、セルは対象、段は root の段(測る段)。採点が確定するのは root の完了なので、root が
  *  done のものだけ(cancelled は種にしない —— ADR 0251 決定4)。却下の採点は種を置かず、前の受理を消しもしない。人間の種は
  *  行を足す扉の「観測ありとして始める」で、セルは足した行、段はそのとき焼いた段の id。`upTo` は event id の上限 —— routing の材料の節は
- *  窓の上限までの最新を読む(ADR 0319 決定4)。 */
+ *  窓の上限までの最新を読む(ADR 0319 決定4)。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 export function loadSeeds(db: Db, upTo = Number.MAX_SAFE_INTEGER): Seed[] {
   const rows = db
     .prepare(
@@ -328,7 +335,8 @@ export function loadSeeds(db: Db, upTo = Number.MAX_SAFE_INTEGER): Seed[] {
  *  shadow 行の組を決める。昇格前は表の先頭が走り、shadow の推薦は学習器の選択。昇格後は学習器の選択が出所 `learner` で
  *  走り、shadow の推薦は表の先頭 —— 列は増えず意味が反転する。学習器は未観測の候補へ移らず未観測の先頭はそのまま走るので
  *  (ADR 0181)、どの候補にも観測が無い昇格初日も、人間が先頭に置いた新しい行も、昇格の前後で同じ設定が走る。
- *  組は両セルのその時点の実績と候補数(除外後の行の数)を運ぶ(ADR 0181 決定5)。 */
+ *  組は両セルのその時点の実績と候補数(除外後の行の数)を運ぶ(ADR 0181 決定5)。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 export function selectorBranch(input: Parameters<typeof recommend>[0] & { promoted: boolean }): {
   chosen: ExecutionSetting;
   shadow: {
@@ -355,10 +363,11 @@ export function selectorBranch(input: Parameters<typeof recommend>[0] & { promot
  *  残す。行は pickup の event に乗る —— `event_watermark` はその `task_picked_up` の id(ADR 0319 決定1)。返り値は行の id。 */
 export function recordShadow(db: Db, taskId: string, shadow: ReturnType<typeof selectorBranch>["shadow"], now: Date, pickupEventId: number): number {
   const { lastInsertRowid } = db.prepare(
-    `INSERT INTO learner_shadow (task_id, cell_recommended, cell_actual, source, basis, record_recommended, record_actual, candidates, event_watermark, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO learner_shadow (task_id, derivation_version, cell_recommended, cell_actual, source, basis, record_recommended, record_actual, candidates, event_watermark, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     taskId,
+    SHADOW_DERIVATION_VERSION,
     cellJson(cellOf(shadow.recommended)),
     cellJson(cellOf(shadow.actual)),
     JSON.stringify(shadow.actual.source),

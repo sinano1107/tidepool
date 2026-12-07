@@ -3,7 +3,7 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, type EventPayload, getEvent, latestEventOfTask } from "../src/events.js";
 import { applyExecutionSettingsChange } from "../src/execution-setting.js";
-import { recordShadow, type TrackRecord } from "../src/learner.js";
+import { recordShadow, SHADOW_DERIVATION_VERSION, type TrackRecord } from "../src/learner.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { proposeRoutingChange } from "../src/routing-review.js";
 import { getTask, listBoard, listChildren, registerTask } from "../src/tasks.js";
@@ -49,7 +49,7 @@ it("根拠は乖離した shadow 行の session の worker_spawned に限る —
   const matched = appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
 
   expect(() => propose("promote", [registered])).toThrow(`evidence ${registered} is not a worker_spawned event`);
-  expect(() => propose("promote", [reviewSession])).toThrow(`evidence ${reviewSession} is not the session of any shadow row`);
+  expect(() => propose("promote", [reviewSession])).toThrow(`evidence ${reviewSession} has no visible shadow row`);
   expect(() => propose("promote", [matched])).toThrow(`evidence ${matched} is the session of a shadow row where the learner recommended the cell that ran`);
   expect(listChildren(db, review)).toEqual([]);
 });
@@ -94,7 +94,7 @@ it("昇格前の昇格の提案は、根拠を (段, workspace, 学習器のセ�
   );
 });
 
-it("引用の外の乖離も盤面が1行で見せる —— フラグの最後の変更以降の同じ向きの乖離行の総数・組の数・うち引用した数・引用されなかった組ごとの件数と、候補が2行以上の pickup の数。変更より前の行と逆の向きの行は数えない。候補が2行以上の pickup は向きを問わず同じ範囲で数える", () => {
+it("引用の外の乖離も盤面が1行で見せる —— 今の導出の版かつフラグの最後の変更以降の同じ向きの乖離行の総数・組の数・うち引用した数・引用されなかった組ごとの件数と、候補が2行以上の pickup の数。候補が2行以上の pickup は向きを問わず同じ範囲で数える(ADR 0307 決定2 / ADR 0470 決定2)", () => {
   const { db, propose } = board();
   divergedSession(db, at);
   // 昇格の承認の適用と同じ書き方(扉の schema を通さない)—— フラグの変更が2回あり、数えるのは最後の変更以降
@@ -108,6 +108,8 @@ it("引用の外の乖離も盤面が1行で見せる —— フラグの最後�
   divergedSession(db, at);
   divergedSession(db, at, { learnerModel: "claude-haiku-5-5" });
   divergedSession(db, at, { learner: true });
+  const otherVersion = divergedSession(db, at);
+  db.prepare("UPDATE learner_shadow SET derivation_version = ? WHERE task_id = ?").run(SHADOW_DERIVATION_VERSION + 1, taskOf(db, otherVersion));
   const run = executionSetting("anthropic", "claude-opus-5-5");
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI).id;
   for (const candidates of [2, 1]) recordShadow(db, work, { recommended: run, actual: run, basis: "data", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates }, at, markPickedUp(db, work, at));
@@ -117,6 +119,7 @@ it("引用の外の乖離も盤面が1行で見せる —— フラグの最後�
   expect(detailOf(db, question_id).split("\n")).toContain(
     `All diverged pickups where the table's choice ran, since the learner flag last changed (event ${change}): 3 in 2 line(s), 1 cited; lines not cited: tier standard, workspace reef, learner anthropic / claude-haiku-5-5 at effort high, table ${OPUS}: 1. Pickups with two or more candidates in that span: 5.`,
   );
+  expect(() => propose("promote", [otherVersion])).toThrow(`evidence ${otherVersion} has no visible shadow row`);
 });
 
 it("フラグの最後の変更より前の乖離行の session は、変更の event を名指して拒まれる —— 引用できる範囲は引用の外と同じ", () => {

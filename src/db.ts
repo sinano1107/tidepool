@@ -802,6 +802,7 @@ function initializeDb(db: Db): void {
     CREATE TABLE IF NOT EXISTS learner_shadow (
       id               INTEGER PRIMARY KEY,
       task_id          TEXT NOT NULL REFERENCES tasks(id),
+      derivation_version INTEGER NOT NULL,
       cell_recommended TEXT NOT NULL,
       cell_actual      TEXT NOT NULL,
       source           TEXT NOT NULL,

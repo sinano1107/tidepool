@@ -21,7 +21,7 @@ import {
   readExecutionSettings,
   rowName,
 } from "./execution-setting.js";
-import { type Cell, cellJson, loadEpisodes, loadSeeds, type RoutingEpisode, type TrackRecord } from "./learner.js";
+import { type Cell, cellJson, loadEpisodes, loadSeeds, type RoutingEpisode, SHADOW_DERIVATION_VERSION, type TrackRecord } from "./learner.js";
 import {
   attributionParts,
   completeMetaReview,
@@ -81,13 +81,14 @@ export function listRoutingShadow(db: Db, declarations: Declarations, readerTask
 /** list_routing_shadow の行(ページ割り前、learner_shadow の id つき)。行の watermark W はその pickup の `task_picked_up` の id なので、
  *  窓は event と同じ `(after, upTo]`(ADR 0319 決定1)。session はこの窓で切らず、同じ task の次の pickup より前で探す(無ければ上限無し、ADR 0316 決定4 Status 追記)。
  *  session の task の記録が workspace の今の宣言と食い違う行は載せない(ADR 0435 決定1)—— session の無い行は残る。`episodes` は1回の読みで
- *  1度だけ組んだもの(loadEpisodes)。 */
+ *  1度だけ組んだもの(loadEpisodes)。推薦・実績は書いた時点の値なので、読み手には今の導出の版の行だけを渡す(ADR 0470 決定2)。 */
 function shadowRows(db: Db, episodes: readonly RoutingEpisode[], { after, upTo = Number.MAX_SAFE_INTEGER }: MetaReviewWindow) {
   const rows = db
     .prepare(
-      "SELECT id, task_id, cell_recommended, cell_actual, source, basis, record_recommended, record_actual, candidates, event_watermark, created_at FROM learner_shadow ORDER BY id",
+      `SELECT id, task_id, cell_recommended, cell_actual, source, basis, record_recommended, record_actual, candidates, event_watermark, created_at
+       FROM learner_shadow WHERE derivation_version = ? ORDER BY id`,
     )
-    .all() as Array<{
+    .all(SHADOW_DERIVATION_VERSION) as Array<{
     id: number;
     task_id: string;
     cell_recommended: string;
@@ -833,7 +834,7 @@ function learnerEvidenceLines(db: Db, episodes: readonly RoutingEpisode[], op: "
   // 引用も引用の外(ADR 0181 追記 決定3)もフラグの世代の同じ向きの行。根拠は meta-review が選ぶので、引用されない組も人間に見せる
   const { cited, outsideLine } = citeFromPopulation<Row>(db, evidence, {
     sessions: rows,
-    absent: () => "is not the session of any shadow row: only a work task's pickup writes one, and a session under an earlier registration of its workspace is left out",
+    absent: () => "has no visible shadow row: only a work task's pickup writes one, and rows from a different learner derivation or an earlier workspace registration are left out",
     conditions: [
       [(row) => row.diverged, () => "is the session of a shadow row where the learner recommended the cell that ran"],
       [
