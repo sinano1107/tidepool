@@ -1,5 +1,7 @@
 # agent の commit message の GitHub の参照は commit の時点で包み、盤面の merge commit の文は盤面が書く
 
+**Status 追記: 決定1 の包みは、盤面が commit message・PR title に埋め込む agent 由来の文(退避コミットの件名の題)にも掛かる。決定3 の第2段は、人間の身元の commit だけを外し、盤面の身元の commit も数える([ADR 0471](0471-agent-text-the-board-embeds-in-a-commit-is-wrapped-and-the-merge-check-counts-the-boards-own-commits.md) 決定1・2、2026-12-08、issue #4379)。**
+
 2026-12-05 の triage → grilling(issue #4266)で決定。盤面は根を `gh pr merge --merge` で着地させ、タスクブランチを書き換えない(ADR 0103 決定2)。
 そのため、agent が書いた commit message は、そのまま default branch に入る。実測では、`Closes #N` / `Fixes #N` が盤面の App の merge で関係ない issue を閉じた。
 head ではない commit に書いた場合も、PR title が既定の merge commit の本文に入った場合も閉じた。

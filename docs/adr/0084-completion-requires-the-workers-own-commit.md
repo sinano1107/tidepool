@@ -1,5 +1,7 @@
 # 完了は worker 自身のコミットを門で要求する — 盤面は本文を起草しない
 
+**Status 追記: 決定4 の、WIP コミットの subject に添える task title は、GitHub の参照を包んで添える(ADR 0462 決定1 の包み)。題は外さない([ADR 0471](0471-agent-text-the-board-embeds-in-a-commit-is-wrapped-and-the-merge-check-counts-the-boards-own-commits.md) 決定1、2026-12-08、issue #4379)。**
+
 **Status 追記: 決定2 の review の完了の「生成物が残っていれば従来どおり WIP へ退避される」は置き換わる —— read-only 保証を運ぶ type の解放はタスクブランチに何も運ばず、残っていた変更は read-only の残り物として記録して checkout を消す([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1・2、2026-12-06、issue #4286)。**
 
 **Status 追記: 決定1 の理由と退けた形 (c) の「人間タスクの完了はワークスペースを持たず、コミットを求める相手もいない」は、タスクブランチを持たない(`task_branch_created` の無い)人間担当の task に限られる —— タスクブランチを持つ人間担当の work の完了は、人間の完了の扉が作業台の tip を検査してから取り込み、作業ツリーが tip と違えば拒む。worker の `complete_task` の門はそのまま([ADR 0374](0374-a-human-assigned-work-has-a-task-branch-its-completion-door-takes-the-workbench-tip-in-and-fires-the-merge-back-and-a-human-root-always-lands-through-a-merge-question.md) 決定1・6、2026-11-15、issue #3178)。**

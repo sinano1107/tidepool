@@ -723,7 +723,7 @@ workspace は issue の repo を指すので登録時に必須。木の固定さ
 
 UI の live 展開には鮮度があり、**issue_live_state**(live / stale / unavailable / unreadable)が運ぶ: live は直近に取得した内容を表示中、stale は再取得に失敗して最後に成功した内容を表示中、unavailable は一度も取得に成功しておらず「#N」プレースホルダーしかない状態。記録の repo が今の宣言と食い違う(記録が無い)参照は鮮度の問題ではなく unreadable で、取得を試みずに記録の repo と番号(`owner/name#N`、記録が無ければ `#N`)を見せる(ADR 0430)。便宜ビューの鮮度表示であって、正準の読み取り(spawn・登録ゲート)には現れない。
 
-完了の逆方向は GitHub ネイティブの機構に委ねる: issue 参照タスクの PR 本文には `Closes #N` が自動付与され、merge が issue を閉じる。着地が閉じる issue はこの根の issue だけである(参照が残った commit を名指された人間が、それでも merge と答えた場合を除く)。agent が書いた PR 本文・PR title・commit message の中の参照は、効かない形にしてから GitHub に届ける(2026-12-05 の grilling、issue #4266 / ADR 0462 —— 旧・PR 本文だけを包み、commit message の `Closes #M` が関係ない issue を閉じた)。PR を伴わない完了と cancel は issue に触れない(計画の破棄は盤面の事情であり、問題自体が消えたわけではない)。
+完了の逆方向は GitHub ネイティブの機構に委ねる: issue 参照タスクの PR 本文には `Closes #N` が自動付与され、merge が issue を閉じる。着地が閉じる issue はこの根の issue だけである(参照が残った commit を名指された人間が、それでも merge と答えた場合を除く)。agent が書いた PR 本文・PR title・commit message の中の参照は、効かない形にしてから GitHub に届ける(2026-12-05 の grilling、issue #4266 / ADR 0462 —— 旧・PR 本文だけを包み、commit message の `Closes #M` が関係ない issue を閉じた)。盤面が commit に埋め込む agent 由来の文(退避コミットの件名に添える task の題)も同じく包む(2026-12-08 の grilling、issue #4379 / ADR 0471 —— 旧・題を素のまま添え、盤面名義の退避コミットが関係ない issue を閉じた)。PR を伴わない完了と cancel は issue に触れない(計画の破棄は盤面の事情であり、問題自体が消えたわけではない)。
 
 ## GitHub identity(GitHub 身元)
 
