@@ -13,7 +13,7 @@ import { GhVersionError } from "./gh-cli-version.js";
 import { git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
-import { composeGitHubBody, GITHUB_BODY_MAX, wrapReferencesInBackticks } from "./github-body.js";
+import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
 import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
@@ -47,6 +47,7 @@ import {
   lostWorkIsDead,
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
+  namedMergeReferenceDigest,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   prTitleOf,
@@ -572,7 +573,7 @@ export async function checkPrMergeContent(
   let targets = leftBehindTargets(db, workspace, taskId);
   const forContent = targets.length > 0;
   // ADR 0395 決定4: the path floor still needs the exact head when there is no local task branch to compare.
-  const liveBase = knownProtectedPrBase(workspace, pr);
+  const liveBase = protectedPrBaseSha(workspace, pr);
   const forPaths = liveBase !== undefined && COMMIT_OID.test(pr.head);
   // 積み残しを比べないなら、取れない head は拒まず、祖先関係を確かめられない head と読む(ADR 0387 決定1)
   const unfetched = (error: unknown) => {
@@ -580,7 +581,7 @@ export async function checkPrMergeContent(
   };
   const fetching = forContent || forPaths || pr.head !== pr.lastPushed ? prepareFetchCommitIfMissing(db, workspace, pr.head, auth, now) : undefined;
   // ADR 0462 決定3: 人間の merge も、着地済みの commit を除くために PR の保護ブランチの履歴を読める必要がある。
-  const fetchingBase = fetchProtectedBase && liveBase !== undefined ? prepareFetchCommitIfMissing(db, workspace, liveBase, auth, now, "origin") : undefined;
+  const fetchingBase = fetchProtectedBase ? prepareProtectedPrBaseFetch(db, workspace, pr, auth, now) : undefined;
   if (fetching || fetchingBase) {
     const [fetch, fetchBase] = await Promise.all([fetching?.catch(unfetched), fetchingBase]);
     compareRefs();
@@ -1277,18 +1278,38 @@ type MergeQuestionPrompt = {
 type PrDiff = Pick<PrStateRead, "base" | "head" | "headRef">;
 const COMMIT_OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-function knownProtectedPrBase(workspace: WorkspaceConfig, pr: PrDiff): string | undefined {
+function protectedPrBaseSha(workspace: WorkspaceConfig, pr: PrDiff): string | undefined {
   return pr.base?.branch === protectedBranch(workspace) && COMMIT_OID.test(pr.base.sha) ? pr.base.sha : undefined;
 }
 
-type MergeReferenceCheck = { head: string; base: string; warning?: MergeReferenceWarning };
+function prepareProtectedPrBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrDiff, auth: GitHubAuth | undefined, now: () => Date) {
+  const sha = protectedPrBaseSha(workspace, pr);
+  return sha === undefined ? undefined : prepareFetchCommitIfMissing(db, workspace, sha, auth, now, "origin");
+}
+
+function prepareQuestionProtectedBaseFetch(db: Db, workspace: WorkspaceConfig, pr: PrDiff, auth: GitHubAuth | undefined, now: () => Date) {
+  const unreadable = (error: unknown) => {
+    // ADR 0462 決定3: 問う経路は残し、読む必要がある merge の検査で止める。
+    if (error instanceof WorkspaceRepoMismatchError || error instanceof DeclaredRepoMismatchError || error instanceof GhVersionError) throw error;
+    return undefined;
+  };
+  return prepareProtectedPrBaseFetch(db, workspace, pr, auth, now)?.then((fetch) => () => {
+    try {
+      fetch();
+    } catch (error) {
+      unreadable(error);
+    }
+  }, unreadable);
+}
+
+export type MergeReferenceCheck = { head: string; base: string; warning?: MergeReferenceWarning };
 
 /** ADR 0462 決定3: CI を読んで merge を固定する head から、着地済みの履歴を除いて検める。 */
-export function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?: MergeReferenceCheck): MergeReferenceCheck {
+function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?: MergeReferenceCheck): MergeReferenceCheck {
   const { head } = pr;
   if (!COMMIT_OID.test(head)) throw new Error("the PR head is not a commit SHA");
   // ADR 0395 決定4: PR の保護ブランチの値は、改名直後など名前の場所の追跡 ref にまだ無いことがある。
-  const protectedBase = knownProtectedPrBase(workspace, pr) ?? exactProtectedBranchRef(workspace);
+  const protectedBase = protectedPrBaseSha(workspace, pr) ?? exactProtectedBranchRef(workspace);
   const base = workerRepoGitWithoutHistoryOverrides(workspace.path, "rev-parse", "--verify", `${protectedBase}^{commit}`);
   if (previous?.head === head && previous.base === base) return previous;
   const commits = agentCommitsWithUnwrappedReferences(workspace.path, head, [base]);
@@ -1312,7 +1333,7 @@ function tryCheckMergeReferences(workspace: WorkspaceConfig, pr: PrDiff): MergeR
   try {
     return checkMergeReferences(workspace, pr);
   } catch {
-    // Existing question paths can proceed. An actual merge still requires a successful check.
+    // ADR 0462 決定3: Existing question paths can proceed. An actual merge still requires a successful check.
     return undefined;
   }
 }
@@ -1322,13 +1343,14 @@ function reviewHumanMergePaths(workspace: WorkspaceConfig, pr: PrDiff | undefine
   if (!pr?.base) return { kind: "unreadable" };
   const expected = protectedBranch(workspace);
   if (pr.base.branch !== expected) return { kind: "retargeted", actual: pr.base.branch, expected };
-  if (!COMMIT_OID.test(pr.base.sha) || !COMMIT_OID.test(pr.head)) return { kind: "unreadable" };
+  const baseSha = protectedPrBaseSha(workspace, pr);
+  if (baseSha === undefined || !COMMIT_OID.test(pr.head)) return { kind: "unreadable" };
   try {
-    const { base, tip, delta } = judgedTip(workspace, pr.base.sha, pr.head);
+    const { base, tip, delta } = judgedTip(workspace, baseSha, pr.head);
     // ADR 0448 決定3: 指示の file に触れる PR は書き手を問わず人間の merge を待つ。
     const paths = new Set([
       ...humanMergePathChanges(delta, workspace.human_merge_paths ?? []),
-      ...changedInstructionFiles(workspace, delta, [base, pr.base.sha, tip]).map(({ path }) => path),
+      ...changedInstructionFiles(workspace, delta, [base, baseSha, tip]).map(({ path }) => path),
     ]);
     if (paths.size > 0) return { kind: "matches", paths: [...paths] };
   } catch {
@@ -1342,7 +1364,7 @@ function missingBranchesOf({ droppedBranches, unpushedBranches }: OutsidePush): 
 }
 
 /** ADR 0217 決定2: キューの行を外して merge question を立てる。外すことと問うことは1つの transaction で(ADR 0405 決定1)。 */
-export function askMerge(
+function askMerge(
   db: Db,
   workspace: WorkspaceConfig,
   task: Task,
@@ -1372,6 +1394,37 @@ export function askMerge(
   })();
 }
 
+const commitReferencesPrompt = (prNumber: number): MergeQuestionPrompt => ({
+  detail: `PR #${prNumber} needs a human merge decision.`,
+  question: "Merge, or hold?",
+  reason: "commit_references",
+  recommendation: "hold",
+});
+
+/** ADR 0462 決定3: 差し替える判断と警告は着地が持ち、回答の扉が拒否文を返す。 */
+export function checkMergeReferenceApproval(
+  db: Db,
+  workspace: WorkspaceConfig,
+  question: Task,
+  { pr, origin, now, beforeReplacement, reviewPaths, previous }: {
+    pr: PrDiff & { number: number }; origin: PrHeadOrigin; now: () => Date; beforeReplacement: () => void;
+    reviewPaths: (root: Task) => HumanMergePathReview | undefined; previous?: MergeReferenceCheck;
+  },
+): { kind: "approved"; inspected: MergeReferenceCheck } | { kind: "unreadable" } | { kind: "replacement"; id: string } {
+  let inspected: MergeReferenceCheck;
+  try {
+    inspected = checkMergeReferences(workspace, pr, previous);
+  } catch {
+    return { kind: "unreadable" };
+  }
+  const { warning } = inspected;
+  if (warning === undefined || namedMergeReferenceDigest(db, question.id) === warning.digest) return { kind: "approved", inspected };
+  beforeReplacement();
+  const root = getTask(db, question.question_pending_merge_task_id!)!;
+  const id = askMerge(db, workspace, root, pr.number, now(), pr, origin, commitReferencesPrompt(pr.number), reviewPaths(root), warning);
+  return { kind: "replacement", id };
+}
+
 /** ADR 0376 決定7 / spec #3273 "Refused once": 内容が落ちた head への `merge` を拒む文 —— 作業台を開いてその head に「1回拒んだ」印を付ける。 */
 function refuseOutsidePushOnce(workspace: WorkspaceConfig, base: string, taskId: string, prNumber: number, outside: OutsidePush, headRef?: PrHeadRef, answerOn?: string): string {
   return outsidePushRefusal(workspace, base, taskId, {
@@ -1389,16 +1442,17 @@ export function refuseUnaskedHead(
   workspace: WorkspaceConfig,
   workbenchBase: string,
   root: Task,
-  { prNumber, head, headRef, base, origin, answeredQuestion, ciRed = false, pathReview }: {
-    prNumber: number; head: string; headRef?: PrHeadRef; base?: PrDiff["base"]; origin: Exclude<PrHeadOrigin, { kind: "pushed" }>; answeredQuestion: string; ciRed?: boolean;
+  { pr, origin, answeredQuestion, ciRed = false, pathReview }: {
+    pr: PrDiff & { number: number }; origin: Exclude<PrHeadOrigin, { kind: "pushed" }>; answeredQuestion: string; ciRed?: boolean;
     pathReview?: HumanMergePathReview;
   },
   now: Date,
 ): string {
+  const { number: prNumber, head, headRef } = pr;
   const prompt: MergeQuestionPrompt | undefined = ciRed
     ? { detail: `"${root.title}"'s PR #${prNumber} has CI red.`, question: "Merge anyway, or hold?", reason: "ci_red", recommendation: "hold" }
     : undefined;
-  const asked = askMerge(db, workspace, root, prNumber, now, { head, headRef, base }, origin, prompt, pathReview);
+  const asked = askMerge(db, workspace, root, prNumber, now, pr, origin, prompt, pathReview);
   const replaced = asked !== answeredQuestion;
   const closing = replaced ? ` This question is closed — question ${asked} now asks about this head; answer \`merge\` there to merge it.` : "";
   const lastPushed = origin.kind === "rewritten" ? origin.outside.lastPushed : origin.lastPushed;
@@ -1995,14 +2049,16 @@ export function createLanding(deps: LandingDeps): Landing {
           return new Error(`could not read head repo ${headRepoLabel}'s ${branch} (${error instanceof Error ? error.message : String(error)}), so the board did not push.`);
         };
         let head: string | undefined;
-        let fetch: (() => void) | undefined;
+        let fetchingHead: ReturnType<typeof prepareFetchCommitIfMissing>;
         try {
           head = pr?.head ?? (await readTaskBranchHead(deps.db, workspace, deps.githubAuth, branch, now));
-          const fetching = head === undefined ? undefined : prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);
-          fetch = fetching && (await fetching);
+          fetchingHead = head === undefined ? undefined : prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);
         } catch (error) {
           throw unread(error);
         }
+        const fetchingBase = pr && prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
+        const [fetch, fetchBase] = fetchingHead || fetchingBase
+          ? await Promise.all([fetchingHead?.catch((error) => { throw unread(error); }), fetchingBase]) : [];
         const closed = closedMergeAnswer();
         if (closed) return closed;
         // head の読みと token の await の後、fetch が交渉用の ref を読む前・取り込み・追いつき・tip の読みの前(ADR 0370 決定1)
@@ -2012,6 +2068,7 @@ export function createLanding(deps: LandingDeps): Landing {
         } catch (error) {
           throw unread(error);
         }
+        fetchBase?.();
         if (head === undefined) return "";
         const prNumber = task.pr_number;
         const outside = prNumber === null ? undefined : outsidePushOf(workspace, task.id, head, leftBehindTargets(deps.db, workspace, task.id), lastPushedHead(deps.db, task.id));
@@ -2024,7 +2081,7 @@ export function createLanding(deps: LandingDeps): Landing {
           ctx.outcome.reraised = true;
           return failedAnswer(refuseUnaskedHead(
             deps.db, workspace, workbenchBase, task, {
-              prNumber, head, headRef: pr?.headRef, base: pr?.base, origin: { kind: "rewritten", outside }, answeredQuestion: answered.id, pathReview: reviewMergePaths(workspace, task, pr),
+              pr: { ...pr, number: prNumber, head }, origin: { kind: "rewritten", outside }, answeredQuestion: answered.id, pathReview: reviewMergePaths(workspace, task, pr),
             }, deps.clock.now(),
           ));
         }
@@ -2210,7 +2267,7 @@ export function createLanding(deps: LandingDeps): Landing {
           if (refusal) return refusal;
           prNumber = found.number;
         } else {
-          const title = prTitleOf(deps.db, task);
+          const title = wrapReferencesInBackticks(prTitleOf(deps.db, task));
           // 帰属の段落は根の assignee(未指定は既定 agent のポインタ、readAuthority と同じ引き方)を名指す。icon は push の前に読む ——
           // registry の読みが落ちても、push 済みで PR の無いブランチを残さない。人間の根は agent でなく、registry を引かない(ADR 0374 決定13)
           const body = composePrBody(task, authorOf(task, task.assignee ?? deps.defaultAgentName));
@@ -2222,7 +2279,8 @@ export function createLanding(deps: LandingDeps): Landing {
             workspace,
             branch: taskBranch(task.id),
             base: protectedBranch(workspace),
-            title: wrapReferencesInBackticks(title),
+            // ADR 0462 決定1: 上限で包みを切ると参照が効きうるので、超えたときは盤面の定型文を送る。
+            title: title.length <= GITHUB_PR_TITLE_MAX ? title : `Tidepool task ${task.id}`,
             body,
           });
           prNumber = created.number;
@@ -2240,15 +2298,17 @@ export function createLanding(deps: LandingDeps): Landing {
         const openedPr = inspectPr ? await readPrState(github, workspace, prNumber).catch(unreadable) : undefined;
         if (inspectPr) {
           // ADR 0370 決定1 / ADR 0395 決定4: the new or recovered PR may already have a head absent from the checkout.
-          const fetching = openedPr?.base?.branch === protectedBranch(workspace) && COMMIT_OID.test(openedPr.base.sha) && COMMIT_OID.test(openedPr.head)
+          const fetching = openedPr && protectedPrBaseSha(workspace, openedPr) !== undefined && COMMIT_OID.test(openedPr.head)
             ? prepareFetchCommitIfMissing(deps.db, workspace, openedPr.head, deps.githubAuth, now) : undefined;
-          const fetch = fetching && (await fetching.catch(unreadable));
+          const fetchingBase = openedPr && prepareQuestionProtectedBaseFetch(deps.db, workspace, openedPr, deps.githubAuth, now);
+          const [fetchHead, fetchBase] = fetching || fetchingBase ? await Promise.all([fetching?.catch(unreadable), fetchingBase]) : [];
           stopRootIfRefsMoved(workspace);
           try {
-            fetch?.();
+            fetchHead?.();
           } catch (error) {
             unreadable(error);
           }
+          fetchBase?.();
           protectedWorkspace = deps.isProtectedWorkspace?.(workspace.name);
         }
         recordPrOpened(
@@ -2525,7 +2585,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // 最後に push した値と違う head は CI の色に依らず出所を読む(ADR 0387 決定1)
           const content =
             ci === "success" || head !== lastPushed
-              ? await checkPrMergeContent(deps.db, workspace, task_id, { number: pr_number, head, base: pr.base, lastPushed }, {
+              ? await checkPrMergeContent(deps.db, workspace, task_id, { ...pr, number: pr_number, lastPushed }, {
                 auth: deps.githubAuth,
                 now,
                 compareRefs: () => assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now()),
@@ -2534,6 +2594,13 @@ export function createLanding(deps: LandingDeps): Landing {
                 return null;
               })
               : null;
+          const fetchingBase = prepareQuestionProtectedBaseFetch(deps.db, workspace, pr, deps.githubAuth, now);
+          if (fetchingBase) {
+            const fetch = await fetchingBase;
+            if (!isQueuedForAutoMerge(deps.db, task_id)) continue;
+            assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
+            fetch?.();
+          }
           // 比べられなかった head は、最後に push した値と違えば祖先関係を確かめられない head と読む(ADR 0387 決定1)
           const origin: PrHeadOrigin = content?.head ?? (head === lastPushed ? { kind: "pushed" } : { kind: "not_pushed", lastPushed });
           const ask = (prompt?: MergeQuestionPrompt, referenceWarning?: MergeReferenceWarning) =>
@@ -2570,9 +2637,20 @@ export function createLanding(deps: LandingDeps): Landing {
               // ADR 0330 決定1・4: token と版を待つ間の変化は、gh の起動と同じ同期区間のこの1箇所で読む
               assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
               if (stop(askSurface) || hasContentLeftBehind(deps.db, workspace, task_id, head)) return stoppedBeforeMerge;
-              const { warning } = checkMergeReferences(workspace, pr, inspected);
+              let warning: MergeReferenceWarning | undefined;
+              try {
+                ({ warning } = checkMergeReferences(workspace, pr, inspected));
+              } catch (error) {
+                // ADR 0433 決定8 / ADR 0403 決定3: 履歴の検査が落ちたのであり、gh の merge はまだ撃っていない。
+                if (openPrPromotionQuestionIds(deps.db, task_id).length === 0) {
+                  const reason = error instanceof Error ? error.message : String(error);
+                  const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in agent commits: ${reason}`;
+                  stopOrAsk(workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
+                }
+                return stoppedBeforeMerge;
+              }
               if (warning === undefined) return null;
-              ask({ detail: `PR #${pr_number} needs a human merge decision.`, question: "Merge, or hold?", reason: "commit_references", recommendation: "hold" }, warning);
+              ask(commitReferencesPrompt(pr_number), warning);
               return stoppedBeforeMerge;
             };
             if (inspected?.warning !== undefined && gate() === stoppedBeforeMerge) return;

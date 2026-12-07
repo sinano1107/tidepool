@@ -626,7 +626,7 @@ async function completeWithRecordedAgentReferences(task: { id: string }) {
   return sha;
 }
 
-it("green CI hands recorded agent commit references to a human before merging", async () => {
+it.each([false, true])("green CI hands recorded agent references to a human (protected branch advanced: %s)", async (advanced) => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
@@ -635,6 +635,7 @@ it("green CI hands recorded agent commit references to a human before merging", 
   const task = await registerWork(t, "ship the feature");
   const sha = await completeWithRecordedAgentReferences(task);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.landing_state).toBe("auto_merge_queue");
+  if (advanced) await advanceLiveProtectedBranch(ws.repo!);
 
   const prepareMerge = vi.spyOn(t.github, "prepareMerge");
   t.github.scriptCiStatus("success");
@@ -653,12 +654,26 @@ it("green CI hands recorded agent commit references to a human before merging", 
   expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
 });
 
-it("the merge question opened by the escalate dial identifies recorded agent commit references", async () => {
+async function advanceLiveProtectedBranch(repo: string) {
+  const clone = await tempDir("tidepool-live-protected-");
+  git(clone, "clone", repo, ".");
+  commitWork(clone, "another-change.txt", "already landed\n");
+  git(clone, "push", "origin", "main");
+}
+
+it.each([false, true])("the initial escalate question names recorded agent references (protected branch advanced: %s)", async (advanced) => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
     resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
+  if (advanced) {
+    const create = t.github.createPullRequest.bind(t.github);
+    vi.spyOn(t.github, "createPullRequest").mockImplementationOnce(async (input) => {
+      await advanceLiveProtectedBranch(ws.repo!);
+      return create(input);
+    });
+  }
   const sha = await completeWithRecordedAgentReferences(await registerWork(t, "ship the feature"));
 
   const question = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
@@ -675,10 +690,7 @@ it("a human can merge after the live protected branch advances beyond the board'
     resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
   });
   const { question } = await completeUnderEscalate(t);
-  const clone = await tempDir("tidepool-live-protected-");
-  git(clone, "clone", ws.repo!, ".");
-  commitWork(clone, "another-change.txt", "already landed\n");
-  git(clone, "push", "origin", "main");
+  await advanceLiveProtectedBranch(ws.repo!);
 
   expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
   expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);

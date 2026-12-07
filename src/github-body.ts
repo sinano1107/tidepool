@@ -2,6 +2,7 @@
 
 /** GitHub が issue・PR・コメントの本文に取る字数の上限(#3273 の実測: `Body is too long (maximum is 65536 characters)`)。 */
 export const GITHUB_BODY_MAX = 65536;
+export const GITHUB_PR_TITLE_MAX = 256;
 
 /** issue と PR の参照(URL・owner/repo#N・GH-N・#N)と @ の名指し(個人と team)—— 前に閉じるキーワードがあるかを問わず全部(spec #4144
  *  user story 28)。URL は scheme も host も無い `owner/repo/issues/N` でも GitHub が参照にする。`\b` は `_` を語の字に数えて `_@x_` を

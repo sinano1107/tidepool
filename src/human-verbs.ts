@@ -61,7 +61,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, askMerge, assertLandingRefs, blockingRootOf, checkMergeReferences, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -130,7 +130,6 @@ import {
   logDecision,
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
-  namedMergeReferenceDigest,
   openedPlaceNames,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
@@ -2024,7 +2023,7 @@ export async function submitAnswer(
             observePrHead(deps.db, kind.task_id, mergePr, pr.head, now());
             // ADR 0231 決定3: 積み残しは門の検査と同じ時点で、門とは別に読む
             const content = await checkPrMergeContent(
-              deps.db, mergeWorkspace, kind.task_id, { number: mergePr, head: pr.head, base: pr.base, lastPushed },
+              deps.db, mergeWorkspace, kind.task_id, { ...pr, number: mergePr, lastPushed },
               {
                 auth: deps.githubAuth,
                 fetchProtectedBase: true,
@@ -2059,7 +2058,7 @@ export async function submitAnswer(
             const refusal = refuseUnaskedHead(
               deps.db, mergeWorkspace, resolveWorkspacesBaseDir(deps.workspacesDir), root,
               {
-                prNumber: mergePr, head: pr.head, headRef: pr.headRef, base: pr.base, origin, answeredQuestion: task.id, ciRed: pr.ci === "failure",
+                pr: { ...pr, number: mergePr }, origin, answeredQuestion: task.id, ciRed: pr.ci === "failure",
                 pathReview: deps.landing.reviewMergePaths(mergeWorkspace, root, pr),
               }, now(),
             );
@@ -2102,25 +2101,23 @@ export async function submitAnswer(
             const failure = (err instanceof Error ? err.message : String(err)).replace(/\.$/, "");
             throw refuse(`merging PR #${mergePr} failed: ${failure}.${conflictedPrRoute(mergePr, mergeWorkspace, pr.headRef)}`);
           };
-          // ADR 0462 決定3: 人間の merge が許すのは question で名指した参照。記録後に追加された参照は改めて問う。
-          const assertReferencesShown = (previous?: ReturnType<typeof checkMergeReferences>) => {
-            let inspected: ReturnType<typeof checkMergeReferences>;
-            try {
-              inspected = checkMergeReferences(mergeWorkspace, pr, previous);
-            } catch {
+          const assertReferencesShown = (previous?: MergeReferenceCheck) => {
+            const approval = checkMergeReferenceApproval(deps.db, mergeWorkspace, task, {
+              pr: { ...pr, number: mergePr }, origin: head, now, previous,
+              beforeReplacement: () => {
+                assertQuestionOpen();
+                assertLandingAllowed(deps.db, kind.task_id);
+                assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
+              },
+              reviewPaths: (root) => deps.landing.reviewMergePaths(mergeWorkspace, root, pr),
+            });
+            if (approval.kind === "unreadable") {
               throw refuse(`cannot merge: could not inspect PR #${mergePr}'s head ${pr.head} for unwrapped GitHub references in agent commits`);
             }
-            const { warning } = inspected;
-            if (warning === undefined || namedMergeReferenceDigest(deps.db, task.id) === warning.digest) return inspected;
-            assertQuestionOpen();
-            assertLandingAllowed(deps.db, kind.task_id);
-            assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
-            const root = getTask(deps.db, kind.task_id)!;
-            const replacement = askMerge(deps.db, mergeWorkspace, root, mergePr, now(), pr, head,
-              { detail: `PR #${mergePr} needs a human merge decision.`, question: "Merge, or hold?", reason: "commit_references", recommendation: "hold" },
-              deps.landing.reviewMergePaths(mergeWorkspace, root, pr), warning,
-            );
-            throw new ReraisedRefusal(withNotice(`${pushed}PR #${mergePr} contains unwrapped GitHub references in agent commits. See question ${replacement} and answer \`merge\` there to merge it.`, notice));
+            if (approval.kind === "replacement") {
+              throw new ReraisedRefusal(withNotice(`${pushed}PR #${mergePr} contains unwrapped GitHub references in agent commits. See question ${approval.id} and answer \`merge\` there to merge it.`, notice));
+            }
+            return approval.inspected;
           };
           const inspected = assertReferencesShown();
           const merge = await github.prepareMerge({ workspace: mergeWorkspace, number: mergePr }).catch(mergeFailed);

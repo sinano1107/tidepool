@@ -82,3 +82,10 @@ it("根の完了報告の参照・他 repo の参照・@ は <code> に包まれ
   expect(body).toContain("Closes <code>#12</code>, fixes <code>owner/repo#3</code>, thanks <code>@someone</code>");
   expect(body).toContain(`${NOTICE}\n\nCloses #49\n\n`);
 });
+
+it("an outgoing PR title that would overflow after wrapping uses a short board title", async () => {
+  const recordedTitle = `${"x".repeat(244)} Closes #123`;
+  const { root, title } = await landRootAfterChild(49, completion.completion_report, recordedTitle);
+
+  expect(title).toBe(`Tidepool task ${root.id}`);
+});
