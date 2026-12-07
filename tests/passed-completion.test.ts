@@ -4,8 +4,7 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask } from "../src/events.js";
 import { listPrecedents } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { completeReportedTask, evidenceHistoryRows, finishTask, getTask, registerTask, reportCompletion, type Task } from "../src/tasks.js";
-import { listLog } from "../src/triage.js";
+import { completeReportedTask, evidenceHistoryRows, finishTask, getTask, passedCompletionId, registerTask, reportCompletion, type Task } from "../src/tasks.js";
 import { attributedObjection, HUMAN_WEBUI, markPickedUp, QUIET_EXIT, WORKER_SPAWNED } from "./harness.js";
 
 // ADR 0466 決定6・9: task の行が持つ通した完了 —— 最後の完了を出した記録の後に盤面が戻した指示の file を写す規則と、task の行の通した完了を
@@ -81,18 +80,17 @@ it("根拠の history は task の行の通した完了を、task の行が持�
   ]);
 });
 
-it("流し読みの完了の行は、task の行が持つ報告の行だけが passed_completion —— 止まっている間と rework の前の報告の行は違う", () => {
+it("task の行が持つ報告は done の task の最新の completion_reported —— 止まっている間は無く、rework の後は後の報告", () => {
   const db = openDb(":memory:");
   const task = pickedUpWork(db);
-  const passed = () => listLog(db).filter((e) => e.kind === "completion_reported").map((e) => e.passed_completion);
   report(db, task);
 
-  expect(passed()).toEqual([false]);
+  expect(passedCompletionId(db, getTask(db, task.id)!)).toBeUndefined();
 
   report(db, task, SECOND);
   passBy(db, task, SECOND);
 
-  expect(passed()).toEqual([false, true]);
+  expect(passedCompletionId(db, getTask(db, task.id)!)).toBe(latestEventOfTask(db, task.id, "completion_reported")!.id);
 });
 
 /** 完了の門が止めた session: spawn の窓の中で完了を出し、exit の後に盤面が戻して完了を通す。返すのは完了を出した記録の id。 */

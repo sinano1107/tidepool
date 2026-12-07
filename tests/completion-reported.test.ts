@@ -179,6 +179,8 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
   ]);
   expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
   expect(await caseOf(second)).toEqual({ decisions: [], tree_context: "## Verification\n\nRead the docs again.", completion_report: SECOND.completion_report });
+  // WebUI の完了の行の展開は、task の行が持つ報告の行にだけ出る
+  expect((await logEntryOf(task.id)).map((e: any) => e.passed_completion)).toEqual([false, true]);
   expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion_report });
 });
 
