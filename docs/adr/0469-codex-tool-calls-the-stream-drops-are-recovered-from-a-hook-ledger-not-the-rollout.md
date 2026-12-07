@@ -8,7 +8,7 @@
 
 ## 決定
 
-1. **補いは、`^(Bash|apply_patch)$` の `PreToolUse` と `PostToolUse` の hook にする。** hook は入力を、worker session ごとの **Hook の台帳**に1行ずつ書く。どちらの落ち方でも `PreToolUse` は発火する。`PostToolUse` は Bash の実行では発火し、拒まれた apply_patch では発火しない(#4370 の実測)。
+1. **補いは、`^(Bash|apply_patch)$` の `PreToolUse` と `PostToolUse` の hook にする。** hook は入力を、worker session ごとの **Hook の台帳**に1行ずつ書く。どちらの落ち方でも `PreToolUse` は発火する。`PostToolUse` は Bash の実行では発火し、拒まれた apply_patch では発火しない(#4370 の実測)。Pre を台帳に書けなければ、その呼び出しを deny する(fail-closed)。ADR 0452 の台帳と同じ線で、記録が欠けたまま仕事を続けさせない Transcript の規則にも合う。Post は deny できないが、書けなかった呼び出しは決定3 の照合で stdout の側が拾う。
 2. **Hook の台帳は、記録の dir の transcript の隣に、transcript と同じ鍵で置く。** 起動時の復旧を含め、投影の読み手は記録の dir だけで揃う。記録の dir は worker の sandbox から見えない。ADR 0452 の子の操作の台帳とは別のファイルにする。同じファイルに混ぜると、ADR 0452 決定3 の門が知らない行を見て閉じるからである。
 3. **Codex の行動行は stdout を正とし、台帳の呼び出しは、stdout に対応の無いものだけを足す。** 照合の規則は、すべての呼び出しに同じ1つを使う。Bash は `command_execution` と、コマンドの文字列で照合する。apply_patch は `file_change` と、パッチの見出しのパスの集合で照合する。台帳と stdout に共通の鍵は無いので、文字列とパスの一致を優先し、出た順序に沿って結ぶ。照合で残った呼び出しは、すべて足す。Pre だけの呼び出しを照合せずに足す規則にすると、hook が Post を書けなかったとき、stdout では成功している呼び出しに失敗の行が2重に付く。照合を誤れば同じ呼び出しが2行になりうるが、原文から見分けられる過剰を、後から再構成できない欠落より選ぶ。
 4. **足した行は `failed: true` にし、参照は台帳の行を指す。** exit code は hook に届かない。それでも、Post の無い呼び出しは終わりを観測していない(拒まれた apply_patch、session の終わりに殺されたコマンド)。Post があるのに stdout に無い Bash の実行は、上流の判定が exit ≠ 0 でしか起きないので失敗である。
