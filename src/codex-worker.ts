@@ -853,6 +853,11 @@ export function closedSurfaceConfig(): string[] {
 
 const DENY = `const deny = reason => process.stdout.write(JSON.stringify({hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:reason}}));`;
 
+/** ADR 0465 決定2: harness 自身の git は sandbox の外で走る —— この env で checkout を repo として開けなくする。worker の shell には
+ *  spawnConfig の `shell_environment_policy.exclude` で戻さない。 */
+const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
+
+// ADR 0465 決定2: 下の hook(node)は HARNESS_ONLY_ENV を継ぐ —— git を撃たないことが前提
 /** Board-owned hook: deny a Tidepool MCP call that carries a subagent identifier.
  * The main thread omits `agent_id` entirely, so presence of the key — not its truthiness —
  * is the gate. Parsing failures deny too; an unenforced hook must never fail open. */
@@ -1002,6 +1007,7 @@ function spawnConfig(input: {
     'mcp_servers.tidepool.default_tools_approval_mode="approve"',
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
+    `shell_environment_policy.exclude=${toml(Object.keys(HARNESS_ONLY_ENV))}`,
     input.skills,
     ...hookConfig(input.hooks),
   ];
@@ -1581,6 +1587,7 @@ function workerEnv(
   return {
     ...workerBaseEnv(taskTemp),
     CODEX_HOME: codexHome,
+    ...HARNESS_ONLY_ENV,
     PATH: [dirname(executable), dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
     ...agentGitIdentityEnv(agentName),
   };
