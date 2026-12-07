@@ -58,6 +58,7 @@ import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
+import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { resolveSkillAllowlist } from "./skill-allowlist.js";
@@ -117,8 +118,8 @@ export const CODEX_PROMPT_MARKER = promptInput(workerPromptRecord("codex", [
   { part: "protocol", text: "tidepool-containment-probe: board context" },
 ], "tidepool-containment-probe: task")).user;
 /** 盤面が開ける feature —— 既定拒否の例外(ADR 0135 決定1)。ここに名前の無い feature は
- *  closedSurfaceConfig() が `=false` で閉じる。vendor が版の途中で足した名前は snapshot に無いので
- *  `=false` も渡らないが、その版へ pin を上げる前に featureDrift() が preflight を倒す。
+ *  closedSurfaceConfig() が `=false`(`code_mode` は `{enabled=false,…}` の table、ADR 0467 決定3)で閉じる。vendor が版の
+ *  途中で足した名前は snapshot に無いので閉じる値も渡らないが、その版へ pin を上げる前に featureDrift() が preflight を倒す。
  *  feature ごとに vendor source を読んだ表と `file:line` は #571 のコメント。 */
 const OPEN_FEATURES = [
   // サンドボックスの egress を濾す proxy —— 閉じると濾しが消える。#453 から明示で開けている
@@ -177,7 +178,10 @@ const UNSETTABLE_FEATURES = [
  * ARGS=(-c features.network_proxy=true)
  * while read -r name; do
  *   case "$SKIP" in *" $name "*) continue;; esac
- *   ARGS+=(-c "features.$name=false")
+ *   case "$name" in
+ *     code_mode) ARGS+=(-c 'features.code_mode={enabled=false,direct_only_tool_namespaces=["mcp__tidepool"]}');;
+ *     *) ARGS+=(-c "features.$name=false");;
+ *   esac
  * done < <(codex features list | awk '{print $1}')
  * ARGS+=(-c 'web_search="disabled"' -c tools.web_search=false -c project_doc_max_bytes=0)
  * codex features list "${ARGS[@]}" | awk '{print $1, $NF}'
@@ -835,16 +839,45 @@ export function permissionConfig(
 /** 許可ドメインへの egress を濾す proxy を起こす1行。これが無いと permission profile の network は何も解決しない
  *  (0.163.0 で実測、#696)。worker の spawn と、それを写す試験(適合試験の到達の行・面接室 canary)が同じここから取る。 */
 export const NETWORK_PROXY_CONFIG = "features.network_proxy=true";
+/** 盤面の worker MCP の、Codex の設定での server 名。 */
+export const BOARD_MCP_SERVER = "tidepool";
+/** Codex が MCP server `server` の tool を置く名前空間(下の directOnlyCodeMode の読み)。 */
+export const mcpNamespace = (server: string) => `mcp__${server}`;
+/** ADR 0467 決定3: MCP server `server` の tool を、記述と一緒に渡る直接の function tool に固定し(deferred にも exec の中にも置かない)、
+ *  feature `code_mode` は閉じたままにする(ADR 0135 決定1)。rust-v0.163.0 の読み: 欄は feature の table にしか無く
+ *  (`features/src/feature_configs.rs` の `CodeModeConfigToml`)、table の `enabled` が feature の値になる(`features/src/lib.rs` の
+ *  `FeatureToml::enabled`)。名前空間は `mcp__` + server 名で、末尾に区切りは無く(`codex-mcp/src/rmcp_client.rs` と `tools.rs` の
+ *  `callable_namespace_with_prefix` —— `non_prefixed_mcp_tool_names` を閉じている間)、完全一致で引く(`core/src/tools/spec_plan.rs`)。 */
+export const directOnlyCodeMode = (server: string) =>
+  `features.code_mode={enabled=false,direct_only_tool_namespaces=${toml([mcpNamespace(server)])}}`;
+/** 面に出す tool と、その直接呼びの応答の上限。上限が無いと model metadata の `truncation_policy` が決める(rust-v0.163.0 の
+ *  `core/src/tools/handlers/mcp.rs`)ので、ADR 0467 決定3 で外し、ADR 0195 決定2 の実効上限に揃える。
+ *  `tools.<name>` の鍵は名前空間を付けない MCP の tool の名前(`codex-mcp/src/binding.rs` の `output_token_limit`)。 */
+export const exposedToolsConfig = (server: string, tools: readonly string[]) => [
+  `mcp_servers.${server}.enabled_tools=${toml(tools)}`,
+  ...tools.map((tool) => `mcp_servers.${server}.tools.${tool}.output_token_limit=${CODEX_OUTPUT_TOKEN_LIMIT}`),
+];
+/** worker が繋ぐ盤面の MCP と、そこから面に出す verb。spawn と、版上げの記述の到達の検査(scripts/tool-description-reach.ts)が読む。 */
+export function boardMcpConfig(mcpUrl: string, enabledTools: readonly string[]): string[] {
+  return [
+    `mcp_servers.${BOARD_MCP_SERVER}.url=${toml(mcpUrl)}`,
+    ...exposedToolsConfig(BOARD_MCP_SERVER, enabledTools),
+    // ADR 0331 決定6: 盤面へ報告できない worker は最初のターンの前に止める
+    `mcp_servers.${BOARD_MCP_SERVER}.required=true`,
+    // ADR 0129 決定1: 答える人の居ない exec では承認の問いは Cancel にしかならない。verb の権限は盤面側が縛る
+    `mcp_servers.${BOARD_MCP_SERVER}.default_tools_approval_mode="approve"`,
+  ];
+}
 /** 閉じる名前は導出する(ADR 0135 決定1): snapshot の全名 − 開ける名前 − `=false` が届かない名前。
- *  既定が false のものにも明示的に `=false` を渡す。開ける側を `-c` に書かないのは、それが版の宣言に
- *  当たるからである(ADR 0134 決定2)。 */
+ *  既定が false のものにも明示的に閉じる値を渡す。値は `=false` で、`code_mode` だけは欄を運ぶ table の `enabled=false`
+ *  (ADR 0467 決定3 —— 同じ key は1度しか書けない)。開ける側を `-c` に書かないのは、それが版の宣言に当たるからである(ADR 0134 決定2)。 */
 export function closedSurfaceConfig(): string[] {
   const stays = new Set<string>([...OPEN_FEATURES, ...UNSETTABLE_FEATURES]);
   return [
     NETWORK_PROXY_CONFIG,
     ...Object.keys(CODEX_FEATURE_SNAPSHOT)
       .filter((name) => !stays.has(name))
-      .map((name) => `features.${name}=false`),
+      .map((name) => (name === "code_mode" ? directOnlyCodeMode(BOARD_MCP_SERVER) : `features.${name}=false`)),
     'web_search="disabled"',
     "tools.web_search=false",
     "project_doc_max_bytes=0",
@@ -999,12 +1032,7 @@ function spawnConfig(input: {
     ...permissionConfig(input.taskType, input.workspace, input.taskTemp, input.executable, input.allowedDomains, input.readPaths ?? [], input.rootReads),
     ...closedSurfaceConfig(),
     FORCED_LOGIN_METHOD,
-    `mcp_servers.tidepool.url=${toml(input.mcpUrl)}`,
-    `mcp_servers.tidepool.enabled_tools=${toml(input.enabledTools)}`,
-    // ADR 0331 決定6: 盤面へ報告できない worker は最初のターンの前に止める
-    "mcp_servers.tidepool.required=true",
-    // ADR 0129 決定1: 答える人の居ない exec では承認の問いは Cancel にしかならない。verb の権限は盤面側が縛る
-    'mcp_servers.tidepool.default_tools_approval_mode="approve"',
+    ...boardMcpConfig(input.mcpUrl, input.enabledTools),
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
     `shell_environment_policy.exclude=${toml(Object.keys(HARNESS_ONLY_ENV))}`,

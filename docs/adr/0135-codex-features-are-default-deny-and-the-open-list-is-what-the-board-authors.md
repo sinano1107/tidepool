@@ -1,5 +1,7 @@
 # Codex の features 軸は既定拒否である —— 盤面が書くのは開ける名前のほう
 
+**Status 追記: `code_mode` は [ADR 0467](0467-the-board-makes-its-tool-descriptions-reach-the-worker-model-before-a-call-and-measures-it-at-each-cli-version-bump.md) 決定3 で `=false` でなく `{enabled=false, direct_only_tool_namespaces=[…]}` の table で閉じる(2026-12-07、issue #4343)** —— 盤面の名前空間を直接の公開に置く欄は feature の table にしか無く、同じ key は1度しか書けない。feature の値は table の `enabled` で、閉じは決定1 のまま(`features list` は false)。
+
 **Status 追記: 決定5 は [ADR 0255](0255-codex-model-metadata-is-not-a-floor-because-the-backend-sets-its-values-at-runtime.md) が supersede(2026-10-14)。** model の metadata の値は pin でなく backend が実行時に決めるので、metadata が届く軸では feature の閉じを床に数えず、版ごとの source 読みは各欄の最悪値で別の床が掛かるかを読む。決定1〜4・6 は不変。
 
 **Status 追記: 決定2 の例の `remote_compaction_v2` は codex-cli 0.163.0 で stage `removed`(#696、2026-10-22)。** V1 の compaction は vendor から消え、V2 は provider の能力で選ばれるので、この名前は切り替えるものを持たない。`OPEN_FEATURES` から外した(残すと snapshot の型が `true` を要求する)。線は2本のまま。

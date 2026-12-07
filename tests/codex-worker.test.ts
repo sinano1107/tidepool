@@ -9,7 +9,7 @@ import type { AgentView } from "../src/agent-create.js";
 import { boardDoctrine, fenced } from "../src/board-prose.js";
 import { BOARD_TERMS } from "../src/board-terms.js";
 import type { CodexAppServerProbe } from "../src/codex-app-server.js";
-import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, checkoutRootReads, configArgs, createCodexWorkspaceCheck, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
+import { CODEX_FEATURE_SNAPSHOT, CodexWorker, type CodexWorkerOptions, checkoutRootReads, closedSurfaceConfig, configArgs, createCodexWorkspaceCheck, exposedToolsConfig, listedSkillPaths, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
 import { openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, listEvents, listEventsOfKinds, type TaskDiffRecord } from "../src/events.js";
 import { executionSettingsFor } from "../src/execution-setting.js";
@@ -509,6 +509,9 @@ const boardText = (args: string[]) => boardByArgs.get(args)!;
 
 /** spawn が `-c mcp_servers.tidepool.enabled_tools=` で Codex に宣言した verb 列。 */
 const enabledTools = (args: string[]) => configValue<string[]>(args, "mcp_servers.tidepool.enabled_tools=");
+/** spawn が `-c mcp_servers.tidepool.tools.<verb>.output_token_limit=10000` で直接呼びの応答の上限を渡した verb 列(ADR 0467 決定3)。 */
+const cappedTools = (args: string[]) =>
+  args.flatMap((arg, index) => (args[index - 1] === "-c" ? [arg.match(/^mcp_servers\.tidepool\.tools\.([^.]+)\.output_token_limit=10000$/)?.[1]].filter((verb) => verb !== undefined) : []));
 async function fixture(
   onSpawnFailed?: (taskId: string, sessionId: number, failure: { error_code: string | null; message: string }) => void,
   allowedDomains = "\n  allowed_domains:\n    - api.github.com",
@@ -796,13 +799,16 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain("permissions.tidepool-work.workspace_roots=");
     // workspace の allowed_domains が network の許可に載る(ADR 0072 決定1 / issue #763)
     expect(config).toContain('\"api.github.com\"=\"allow\"');
-    // 既定拒否(ADR 0135 決定1): snapshot が "false" の名前は全部 `-c` に載る
+    // 既定拒否(ADR 0135 決定1): snapshot が "false" の名前は全部 `-c` に載る(code_mode は欄を運ぶ table で閉じる、ADR 0467 決定3)
     const closed = Object.entries(CODEX_FEATURE_SNAPSHOT).filter(([, state]) => state === "false");
-    expect(closed.filter(([name]) => !config.includes(`features.${name}=false`)).map(([name]) => name)).toEqual([]);
+    const closes = (name: string) => config.includes(name === "code_mode" ? "features.code_mode={enabled=false," : `features.${name}=false`);
+    expect(closed.filter(([name]) => !closes(name)).map(([name]) => name)).toEqual([]);
     expect(config).toContain('forced_login_method="chatgpt"');
     expect(config).toContain("project_doc_max_bytes=0");
     expect(config).toContain('web_search="disabled"');
     expect(config).toContain("mcp_servers.tidepool.enabled_tools=");
+    // ADR 0467 決定3: 面に出す verb ごとに直接呼びの応答の上限
+    expect(cappedTools(call.args)).toEqual(enabledTools(call.args));
     expect(config).toContain("get_current_task");
     expect(config).toContain("mcp_servers.tidepool.required=true");
     expect(config).toContain('mcp_servers.tidepool.default_tools_approval_mode="approve"');
@@ -1095,8 +1101,9 @@ describe("CodexWorker (ADR 0098)", () => {
     preflight.emitExitAt(index, 1, null);
     await capability;
 
+    // verb ごとの応答の上限(ADR 0467 決定3)の鍵は面に出す verb で変わる —— placeholder は全 verb を出すので、verb の名前を畳んで比べる
     const keys = (args: string[]) =>
-      new Set(args.filter((_, i) => args[i - 1] === "-c").map((entry) => entry.split("=", 1)[0]));
+      new Set(args.filter((_, i) => args[i - 1] === "-c").map((entry) => entry.split("=", 1)[0]!.replace(/^(mcp_servers\.tidepool\.tools\.)[^.]+/, "$1*")));
     expect(keys(f.process.calls[0]!.args)).toContain("mcp_servers.tidepool.url");
     expect(keys(preflight.calls[index - 1]!.args)).toEqual(keys(f.process.calls[0]!.args));
     expect(keys(preflight.calls[index]!.args)).toEqual(keys(f.process.calls[1]!.args));
@@ -1773,8 +1780,10 @@ describe("CodexWorker (ADR 0098)", () => {
     const client = await mcpClient(t.mcpBaseUrl, register(t.db).id);
     try {
       // 片方は BOARD_VERBS の並び、片方は registerTool の順。どちらの順序も意味を持たない
-      expect(enabledTools(f.process.calls[0]!.args).sort())
-        .toEqual((await client.listTools()).tools.map((tool) => tool.name).sort());
+      const surface = (await client.listTools()).tools.map((tool) => tool.name).sort();
+      expect(enabledTools(f.process.calls[0]!.args).sort()).toEqual(surface);
+      // ADR 0467 決定3: 直接呼びの応答の上限も同じ集合にだけ —— この task で伏せた verb には付かない
+      expect(cappedTools(f.process.calls[0]!.args).sort()).toEqual(surface);
     } finally {
       await client.close();
     }
@@ -3051,6 +3060,22 @@ describe("resolveCodexExecutable", () => {
     await symlink(realExecutable, join(linkDir, "codex"));
 
     expect(resolveCodexExecutable(linkDir).executable).toBe(await realpath(realExecutable));
+  });
+});
+
+describe("盤面の verb の直接の公開(ADR 0467 決定3)", () => {
+  it("閉じの導出は code_mode を table で閉じたまま、盤面の名前空間を direct-only に置く", () => {
+    const config = closedSurfaceConfig();
+    expect(config).toContain('features.code_mode={enabled=false,direct_only_tool_namespaces=["mcp__tidepool"]}');
+    expect(config).not.toContain("features.code_mode=false");
+  });
+
+  it("面に出す verb と同じ集合にだけ、直接呼びの応答の上限を 10,000 token で渡す —— 伏せた verb には付けない(ADR 0195 決定2)", () => {
+    expect(exposedToolsConfig("tidepool", ["get_current_task", "log_decision"])).toEqual([
+      'mcp_servers.tidepool.enabled_tools=["get_current_task","log_decision"]',
+      "mcp_servers.tidepool.tools.get_current_task.output_token_limit=10000",
+      "mcp_servers.tidepool.tools.log_decision.output_token_limit=10000",
+    ]);
   });
 });
 

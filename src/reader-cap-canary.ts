@@ -1,5 +1,7 @@
-/** 読み手の MCP 応答上限の canary(ADR 0195 決定7 / issue #1391)の判定側。I/O は scripts/reader-cap-canary.ts が持つ。 */
+/** 読み手の MCP 応答上限の canary(ADR 0195 決定7 / issue #1391)の、Codex に渡す設定と判定。読み手の CLI を走らせる I/O は
+ *  scripts/reader-cap-canary.ts が持つ。 */
 import { randomUUID } from "node:crypto";
+import { directOnlyCodeMode, exposedToolsConfig } from "./codex-worker.js";
 import { RESPONSE_BUDGET_BYTES, responseBytes } from "./response-budget.js";
 import { parseStreamLine } from "./stream-json.js";
 
@@ -26,9 +28,22 @@ export function buildCanaryPayload(): Markers & { text: string } {
 export const CANARY_SERVER = "canary";
 export const CANARY_TOOL = "read_canary";
 
-/** Codex の prompt で exec に逐語で走らせるコード。CallToolResult を1段包んだ形 —— 予算が覆う最悪の形 —— を出力させ、
- *  モデルの自然な包み方は観測しない(ADR 0195 の #1413 の追記)。 */
-export const GIVEN_CODE = `const r = await tools.mcp__${CANARY_SERVER}__${CANARY_TOOL}({}); text(JSON.stringify(r));`;
+/** `codex exec` に渡す `-c` の列。canary の tool を盤面の verb と同じ公開の形(exec を経ない直接呼び)と同じ応答の上限で載せる
+ *  (ADR 0467 決定3 / ADR 0452 決定7)—— 包み方を決めるのは Codex で、モデルが exec に書くコードではない(ADR 0195 の #1413 の追記)。
+ *  閉じるのは AGENTS.md の層(project_doc_max_bytes=0)と memories と developer_instructions だけで、worker の閉じ(closedSurfaceConfig)
+ *  の残りは渡さない。ログインは CODEX_HOME から使う。 */
+export function codexCanaryConfig(server: { command: string; args: string[] }): string[] {
+  return [
+    "project_doc_max_bytes=0",
+    "features.memories=false",
+    `mcp_servers.${CANARY_SERVER}.command=${JSON.stringify(server.command)}`,
+    `mcp_servers.${CANARY_SERVER}.args=${JSON.stringify(server.args)}`,
+    `mcp_servers.${CANARY_SERVER}.tools.${CANARY_TOOL}.approval_mode="approve"`,
+    directOnlyCodeMode(CANARY_SERVER),
+    ...exposedToolsConfig(CANARY_SERVER, [CANARY_TOOL]),
+    'developer_instructions=""',
+  ];
+}
 
 type Block = { type?: string; text?: string };
 /** 文字列か `{type:"text", text}` の列で来る本文を1つの文字列にする。 */
@@ -49,11 +64,12 @@ export function readClaudeReceived(stdout: string): string | null {
 }
 
 /** Codex の rollout から、canary を呼んだ call の出力 —— モデルが受け取ったもの —— を読む。直接の MCP 呼び出しなら
- *  `function_call_output`、code mode なら `exec` の `custom_tool_call_output` に載る(0.147.0 の gpt-5.6 系は後者)。
+ *  `function_call_output`、code mode なら `exec` の `custom_tool_call_output` に載る。0.163.0 では canary の名前空間を
+ *  direct-only に置くので前者(name は tool 名、名前空間は別の欄)で、後者は direct-only が効かなかった回。
  *  `mcp_tool_call_end` の event と `codex exec --json` の `item.completed` は切り詰め前の本文なので読まない。
  *  `code` はその call が exec ならモデルが書いたコードで、直接の MCP 呼び出しなら無い。
- *  shortcut: call は名前か入力に tool 名を含む最後の1回で選ぶ —— 呼んだあとに tool 名を含む別の exec を足されると
- *  そのコードは指定と一致せず観測なしに落ちる(取り違えて合否を出すことはない)。観測なしが続いたら対応を event から取る */
+ *  shortcut: call は名前か入力に tool 名を含む最後の1回で選ぶ —— 直接呼びのあとに tool 名を含む exec を足されると
+ *  exec の回として観測なしに落ちる(取り違えて合否を出すことはない)。観測なしが続いたら対応を event から取る */
 export function readCodexReceived(rollout: string): { received: string | null; code?: string } {
   const items = rollout.split("\n").flatMap((line) => {
     const parsed = parseStreamLine(line);
@@ -70,7 +86,7 @@ export function readCodexReceived(rollout: string): { received: string | null; c
  *  上限の観測にならなかった回は観測なし(ADR 0195 の #1413 の追記)。
  *  `calls` は一時 MCP が呼び出しごとに記録した目印で、2回呼ばれたら最後の受け取りを最後の目印と突き合わせる。
  *  `failure` は読み手の CLI が失敗したときの stderr と要旨、`code` は Codex が canary を呼んだ exec のコード
- *  (直接の MCP 呼び出しなら無く、一致を見ない)。 */
+ *  (直接の MCP 呼び出しなら無い)。exec の回は盤面の verb の公開の形(ADR 0467 決定3)の観測ではないので観測なし。 */
 export function judgeReceived(
   received: string | null,
   calls: Markers[],
@@ -80,7 +96,7 @@ export function judgeReceived(
   if (failure) return unobserved(failure.stderr.match(/^ERROR:.*$/m)?.[0] ?? failure.summary);
   const markers = calls.at(-1);
   if (markers === undefined) return unobserved("the reader never called the canary tool");
-  if (code !== undefined && code.trim() !== GIVEN_CODE) return unobserved("the reader did not run the given code");
+  if (code !== undefined) return unobserved("the reader called the canary from exec, not directly");
   if (received === null) return unobserved("no tool result found in the reader's record");
   const middle = received.includes(markers.middle);
   const tail = received.includes(markers.tail);

@@ -34,12 +34,22 @@ function floorEveryResponse(
   return server;
 }
 
+/** ADR 0467 決定4: Claude はこの印の付いた tool を遅らせない —— 記述が呼ぶ前に全文で worker の model に届く。 */
+function loadEveryToolUpfront(server: McpServer): McpServer {
+  const register = server.registerTool.bind(server) as (...args: any[]) => any;
+  server.registerTool = ((name: string, config: object, cb: unknown) =>
+    register(name, { ...config, _meta: { "anthropic/alwaysLoad": true } }, cb)) as McpServer["registerTool"];
+  return server;
+}
+
 /** 全 verb の包みを同じ順で掛ける口(stateless な MCP の2面が使う)。 */
 export function wrapEveryVerb(
   server: McpServer,
   context: { db: Db; clock: Clock; surface: ResponseSurface; taskId?: string | null },
 ): McpServer {
-  return floorEveryResponse(rejectUnknownArguments(server), context);
+  const wrapped = floorEveryResponse(rejectUnknownArguments(server), context);
+  // ADR 0467 決定2・退けた形: management MCP には付けない —— 盤面は人間の client を持たず、付ければ使わない会話にも毎回記述が載る
+  return context.surface === "worker" ? loadEveryToolUpfront(wrapped) : wrapped;
 }
 
 /** The shared per-request Streamable HTTP lifecycle for stateless MCP servers.

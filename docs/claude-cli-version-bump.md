@@ -111,6 +111,27 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && e
 The Codex rows of this canary and of the interview-room canary are read in
 [Raising the pinned Codex CLI version](codex-cli-version-bump.md).
 
+Then check that the board's tool descriptions still reach the worker model whole, before any call
+(ADR 0467 決定4・5). The board marks every worker tool with `_meta["anthropic/alwaysLoad"]`, so the
+CLI must not defer it behind tool search, and the worker's `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`
+(#3977) must keep the longest description from being cut. If either stops working, the worker
+reads a verb by its name only and nothing reports it. On the board from step 3, register a work
+task and pass its id:
+
+```bash
+limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && npx tsx scripts/tool-description-reach.ts claude "http://127.0.0.1:4590/mcp?task=<task-id>"'
+```
+
+The check loads the board's worker tools next to one unmarked control tool, with `ToolSearch` on
+the surface and `ENABLE_TOOL_SEARCH=force`. It passes when the debug log defers only the control
+tool (`Dynamic tool loading: N/1 deferred tools`) and the model quotes the closing phrase of the
+longest description. The check picks that phrase after the CLI's default cut at 2,048 characters,
+and it must not appear in any other tool's description, so a cut description cannot supply it. If
+no such phrase exists, the check stops before it calls the CLI, because it could not tell a cut
+description from a whole one. The debug line that reads
+`Tool search disabled: no deferred tools available` means the control was not deferred either, so
+it measured nothing: find out how the new version decides deferral before raising the pin.
+
 Then check that the worker's two Bash knobs still exist (#4035). The worker's env sets
 `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` (no background task) and `BASH_MAX_TIMEOUT_MS` (the
 foreground cap). If the new binary no longer has a name, that env does nothing and nothing reports it.
