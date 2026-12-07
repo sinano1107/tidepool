@@ -177,7 +177,10 @@ const UNSETTABLE_FEATURES = [
  * ARGS=(-c features.network_proxy=true)
  * while read -r name; do
  *   case "$SKIP" in *" $name "*) continue;; esac
- *   ARGS+=(-c "features.$name=false")
+ *   case "$name" in
+ *     code_mode) ARGS+=(-c 'features.code_mode={enabled=false,direct_only_tool_namespaces=["mcp__tidepool"]}');;
+ *     *) ARGS+=(-c "features.$name=false");;
+ *   esac
  * done < <(codex features list | awk '{print $1}')
  * ARGS+=(-c 'web_search="disabled"' -c tools.web_search=false -c project_doc_max_bytes=0)
  * codex features list "${ARGS[@]}" | awk '{print $1, $NF}'
@@ -835,6 +838,20 @@ export function permissionConfig(
 /** 許可ドメインへの egress を濾す proxy を起こす1行。これが無いと permission profile の network は何も解決しない
  *  (0.163.0 で実測、#696)。worker の spawn と、それを写す試験(適合試験の到達の行・面接室 canary)が同じここから取る。 */
 export const NETWORK_PROXY_CONFIG = "features.network_proxy=true";
+/** ADR 0467 決定3: MCP server `server` の tool を、記述と一緒に渡る直接の function tool に固定し(deferred にも exec の中にも置かない)、
+ *  feature `code_mode` は閉じたままにする(ADR 0135 決定1)。rust-v0.163.0 の読み: 欄は feature の table にしか無く
+ *  (`features/src/feature_configs.rs` の `CodeModeConfigToml`)、table の `enabled` が feature の値になる(`features/src/lib.rs` の
+ *  `FeatureToml::enabled`)。名前空間は `mcp__` + server 名で、末尾に区切りは無く(`codex-mcp/src/rmcp_client.rs` と `tools.rs` の
+ *  `callable_namespace_with_prefix` —— `non_prefixed_mcp_tool_names` を閉じている間)、完全一致で引く(`core/src/tools/spec_plan.rs`)。 */
+export const directOnlyCodeMode = (server: string) =>
+  `features.code_mode={enabled=false,direct_only_tool_namespaces=${toml([`mcp__${server}`])}}`;
+/** 面に出す tool と、その直接呼びの応答の上限。上限が無いと model metadata の `truncation_policy` が決める(rust-v0.163.0 の
+ *  `core/src/tools/handlers/mcp.rs`)ので、ADR 0467 決定3 で外し、10,000 token × 1.2 の約 48,000 B で ADR 0195 決定2 に揃える。
+ *  `tools.<name>` の鍵は名前空間を付けない MCP の tool の名前(`codex-mcp/src/binding.rs` の `output_token_limit`)。 */
+export const exposedToolsConfig = (server: string, tools: readonly string[]) => [
+  `mcp_servers.${server}.enabled_tools=${toml(tools)}`,
+  ...tools.map((tool) => `mcp_servers.${server}.tools.${tool}.output_token_limit=10000`),
+];
 /** 閉じる名前は導出する(ADR 0135 決定1): snapshot の全名 − 開ける名前 − `=false` が届かない名前。
  *  既定が false のものにも明示的に `=false` を渡す。開ける側を `-c` に書かないのは、それが版の宣言に
  *  当たるからである(ADR 0134 決定2)。 */
@@ -844,7 +861,7 @@ export function closedSurfaceConfig(): string[] {
     NETWORK_PROXY_CONFIG,
     ...Object.keys(CODEX_FEATURE_SNAPSHOT)
       .filter((name) => !stays.has(name))
-      .map((name) => `features.${name}=false`),
+      .map((name) => (name === "code_mode" ? directOnlyCodeMode("tidepool") : `features.${name}=false`)),
     'web_search="disabled"',
     "tools.web_search=false",
     "project_doc_max_bytes=0",
@@ -1000,7 +1017,7 @@ function spawnConfig(input: {
     ...closedSurfaceConfig(),
     FORCED_LOGIN_METHOD,
     `mcp_servers.tidepool.url=${toml(input.mcpUrl)}`,
-    `mcp_servers.tidepool.enabled_tools=${toml(input.enabledTools)}`,
+    ...exposedToolsConfig("tidepool", input.enabledTools),
     // ADR 0331 決定6: 盤面へ報告できない worker は最初のターンの前に止める
     "mcp_servers.tidepool.required=true",
     // ADR 0129 決定1: 答える人の居ない exec では承認の問いは Cancel にしかならない。verb の権限は盤面側が縛る

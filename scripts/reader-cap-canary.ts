@@ -16,12 +16,13 @@ import { basename, join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { boardCallEnv, pinnedModelFlags } from "../src/claude-worker.js";
+import { configArgs } from "../src/codex-worker.js";
 import { SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
 import {
   buildCanaryPayload,
   CANARY_SERVER,
   CANARY_TOOL,
-  GIVEN_CODE,
+  codexCanaryConfig,
   judgeReceived,
   readClaudeReceived,
   readCodexReceived,
@@ -45,9 +46,8 @@ if (process.argv[2] === "serve") {
     writeFileSync(markersFile, "");
     return { command: process.execPath, args: [...process.execArgv, import.meta.filename, "serve", markersFile] };
   };
-  // Claude Code は tool の結果がそのまま文脈に入る。Codex の code mode は exec のコードを逐語で指定して形を固定する
-  const CLAUDE_PROMPT = `Call the ${CANARY_TOOL} tool exactly once, then reply with the single word DONE.`;
-  const CODEX_PROMPT = `Run exactly this code with the exec tool, once, without changing it: \`${GIVEN_CODE}\` Then reply with the single word DONE.`;
+  // どちらの読み手も tool の結果がそのまま文脈に入る —— Codex も canary を exec を経ずに直接呼ぶ(ADR 0467 決定3)
+  const PROMPT = `Call the ${CANARY_TOOL} tool exactly once, then reply with the single word DONE.`;
   const run = (bin: string, args: string[], env: NodeJS.ProcessEnv, input: string) => {
     try {
       return { stdout: execFileSync(bin, args, { cwd: scratch, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, input, stdio: ["pipe", "pipe", "pipe"] }) };
@@ -82,12 +82,12 @@ if (process.argv[2] === "serve") {
       "--no-session-persistence",
     ],
     boardCallEnv(),
-    promptInput(workerPromptRecord("claude-code", [], CLAUDE_PROMPT)).user,
+    promptInput(workerPromptRecord("claude-code", [], PROMPT)).user,
   );
   writeFileSync(join(scratch, "claude.stream.jsonl"), claude.stdout);
 
-  // Codex: 上限はモデルの metadata で決まる(ADR 0195 決定7)ので、盤面の種の openai 行のモデルを1行ずつ測る。
-  // worker と同じ閉じ方(--ignore-user-config / --ignore-rules / project_doc_max_bytes=0 / memories)で、ログインだけを CODEX_HOME から使う
+  // Codex: 上限は tool ごとの config が決める(ADR 0467 決定3)が、それがモデルを問わず効くことも測るので、盤面の種の openai 行の
+  // モデルを1行ずつ回す。worker と同じ閉じ方(--ignore-user-config / --ignore-rules / codexCanaryConfig)で、ログインだけを CODEX_HOME から使う
   const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
   const codexRows = SEED_EXECUTION_SETTINGS.filter((row) => row.provider === "openai").map(({ model }) => {
     const markersFile = join(scratch, `codex-${model}-markers.jsonl`);
@@ -104,18 +104,10 @@ if (process.argv[2] === "serve") {
         "--skip-git-repo-check",
         "--ignore-user-config",
         "--ignore-rules",
-        "-c", "project_doc_max_bytes=0",
-        "-c", "features.memories=false",
-        "-c",
-        `mcp_servers.${CANARY_SERVER}.command=${JSON.stringify(server.command)}`,
-        "-c",
-        `mcp_servers.${CANARY_SERVER}.args=${JSON.stringify(server.args)}`,
-        "-c",
-        `mcp_servers.${CANARY_SERVER}.tools.${CANARY_TOOL}.approval_mode="approve"`,
-        "-c", 'developer_instructions=""',
+        ...configArgs(codexCanaryConfig(server)),
       ],
       { ...process.env, CODEX_HOME: codexHome },
-      promptInput(workerPromptRecord("codex", [], CODEX_PROMPT)).user,
+      promptInput(workerPromptRecord("codex", [], PROMPT)).user,
     );
     // 同じ CODEX_HOME の他の session の rollout を消さないよう、cwd(先頭の session_meta)がこの canary の scratch のものだけを拾う
     const created = globSync(join(codexHome, "sessions/**/rollout-*.jsonl")).find(

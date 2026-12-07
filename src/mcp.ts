@@ -938,6 +938,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     surface: "worker",
     taskId: attributedTaskId,
   });
+  // ADR 0467 決定4: Claude はこの印の tool を遅らせない —— 記述が呼ぶ前に全文で届く。management MCP には付けない(人間の client に毎回載る)
+  const register = server.registerTool.bind(server) as (...args: any[]) => any;
+  server.registerTool = ((name: string, config: object, cb: unknown) =>
+    register(name, { ...config, _meta: { "anthropic/alwaysLoad": true } }, cb)) as McpServer["registerTool"];
   // ADR 0122 決定2: meta-review には worker の memory verb を登録せず、主題の専用 verb で置き換える
   const subject = attributedTaskId === null ? null : metaReviewSubjectOf(deps.db, attributedTaskId); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)
   // ADR 0245 決定1・3 / ADR 0253 決定4・5 / ADR 0268 決定2: Interview の木では分解の verb を登録せず、受験者には記憶を書く verb も

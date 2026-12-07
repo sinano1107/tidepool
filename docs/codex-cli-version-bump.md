@@ -70,6 +70,25 @@ it shows up as `true` in step 3's snapshot. A name taken off the list fails noth
 at the new version, update `UNSETTABLE_FEATURES` in the VM checkout if its default-`true` names
 moved, and put the whole list as read, with what changed, in the PR.
 
+**The board's verbs stay direct, at the worst values** (ADR 0467 決定3, ADR 0255 決定3). The board
+names its MCP namespace in `features.code_mode.direct_only_tool_namespaces`, so the verbs reach the
+model as plain function tools with their descriptions, not behind tool search or inside `exec`. Read
+what could undo that, and put each answer in the PR:
+
+- The namespace is still spelled `mcp__` + the server name with no trailing `__`, and is matched
+  exactly (`codex-mcp/src/tools.rs`, `core/src/tools/spec_plan.rs` in rust-v0.163.0). A new
+  spelling makes the override match nothing, silently.
+- `code_mode_only_strict_3p_tools` puts eligible tools back into deferral after the namespace
+  override. In rust-v0.163.0 only the config feature turns it on, and the board closes it; model
+  metadata has no field for it. Check that metadata still cannot. A requirements layer can also turn
+  a feature on: the VM must have no `/etc/codex/requirements.toml`, and the plan in step 7's
+  `authentication` row must not be a business or enterprise plan, whose backend sends a managed
+  layer.
+- A direct call's response cap is the verb's `mcp_servers.tidepool.tools.<verb>.output_token_limit`,
+  keyed by the MCP tool name without the namespace. Without it, metadata's `truncation_policy`
+  decides (`core/src/tools/handlers/mcp.rs`). Check that the per-tool value still wins over
+  metadata at its worst value.
+
 **Files read from the project layer** (ADR 0448 決定2・6). Compare the current and candidate tags
 for changes to the file types, names, directory scopes, and fallback names the project layer
 reads as instructions. Compare that list with Tidepool's instruction-file set in
@@ -172,8 +191,10 @@ to the existing fail-closed handling (ADR 0186 決定7):
 ## 8. Run the reader-cap canary
 
 Check that Codex still takes a full-budget MCP response whole, once per openai seed row (ADR 0195
-決定7). A missing middle or tail marker is 不合格. 観測なし is not an observation of the cap: fix
-the cause in its detail and run the canary again:
+決定7). The canary's tool is exposed the way the board's verbs are: a direct call, with the same
+per-tool response cap (ADR 0467 決定3). A missing middle or tail marker is 不合格. 観測なし is not
+an observation of the cap, and a call made from inside `exec` is 観測なし: fix the cause in its
+detail and run the canary again:
 
 ```bash
 limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" npx tsx scripts/reader-cap-canary.ts'
@@ -181,6 +202,20 @@ limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && e
 
 The canary also prints a Claude Code row. That row belongs to the
 [Claude CLI version bump](claude-cli-version-bump.md).
+
+Then check that the board's verb descriptions reach the model whole, before any call (ADR 0467
+決定5). The rollout does not keep the tool list, so the check reads the request itself from the
+trace Codex writes under `CODEX_ROLLOUT_TRACE_ROOT`. It runs one `codex exec` turn with the worker's
+closure and verb surface against the board's worker MCP. It passes when every verb is a function
+tool in the `mcp__tidepool` namespace with the same description `tools/list` gives. On the board
+from step 5, register a work task and pass its id:
+
+```bash
+limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && CODEX_HOME="$TIDEPOOL_HOME/codex" npx tsx scripts/tool-description-reach.ts codex "http://127.0.0.1:4590/mcp?task=<task-id>"'
+```
+
+If no verb is in the request, the trace may have moved: find where the new version records the
+request before reading the result as a failure.
 
 ## 9. Check the container shapes the running-work gate reads
 
@@ -289,4 +324,6 @@ nothing checks is left to the board's fail-closed handling.
 | The Interview root's floor holds for Codex | ADR 0273 決定2 (#2197) | Interview-room canary (step 6) |
 | A yielded command runs below `bwrap`, whose `CODEX_THREAD_ID` differs from `CODEX_SESSION_ID` only for a subagent's command, and the container at verb time holds only `codex` and `codex-code-mode-host` | ADR 0452 決定2・7 (#4119) | The running-work check (step 9). A subagent's command is not checked: it needs a model that spawns one |
 | The hook event names and child-operation tool names, and how wait, resume, interrupt and a failed start show up in them; the `hooks/list` shape of the ledger hooks (`eventName` in lowerCamel, `matcher: null` when none, `command` verbatim) | ADR 0452 決定3・7 (#4119) | The running-subagent check (step 10) and, for the registration, the containment preflight (step 5). A subagent that dies with an error mid-turn and a `followup_task` to a running subagent are not checked |
-| The board's openai models have `use_responses_lite: true`, so Codex sends `parallel_tool_calls: false` and a response carries one tool call, and `tool_mode: code_mode_only`, whose `exec` script has no child-operation tool: a spawn and a deliverable verb never share a response or a script, so the spawn's PostToolUse is in the ledger before the verb arrives | ADR 0452 決定3 (#4221) | Not checked: the model catalog is fetched from the server, so it can change between pins. If it turns false, rust-v0.163.0's source still runs a spawn and an MCP call one at a time under the same lock and awaits the PostToolUse hook inside it, but how `exec` and its nested calls take that lock was not read |
+| A spawn and a deliverable verb are both direct function calls, outside `exec`. The board's openai models have `use_responses_lite: true`, so Codex sends `parallel_tool_calls: false` and a response carries one tool call: the two never share a response, so the spawn's PostToolUse is in the ledger before the verb arrives | ADR 0452 決定3・7 (#4221), ADR 0467 決定3 | Not checked: the model catalog is fetched from the server, so it can change between pins. If it turns false, rust-v0.163.0's source still runs a spawn and an MCP call one at a time under the same lock and awaits the PostToolUse hook inside it |
+| The board's verbs reach the model as direct function tools with their whole descriptions (`direct_only_tool_namespaces`), and neither model metadata nor `code_mode_only_strict_3p_tools` puts them back behind tool search or into `exec` | ADR 0467 決定3・5 | The description-reach check (step 8) and the source re-read (step 4) |
+| A direct verb call's response cap is the verb's `output_token_limit` (10,000 tokens, about 48,000 bytes), not model metadata | ADR 0467 決定3, ADR 0195 決定2 | Reader-cap canary (step 8), whose tool carries the same cap, and the source re-read (step 4) |

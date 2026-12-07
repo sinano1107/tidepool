@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { buildCanaryPayload, GIVEN_CODE, judgeReceived, readClaudeReceived, readCodexReceived } from "../src/reader-cap-canary.js";
+import { buildCanaryPayload, codexCanaryConfig, judgeReceived, readClaudeReceived, readCodexReceived } from "../src/reader-cap-canary.js";
 
 /** 一時 MCP が返す CallToolResult の大きさ。 */
 const resultBytes = (text: string) => Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }] }));
@@ -14,10 +14,6 @@ const CLAUDE_MARKERS = { middle: "MIDDLE-10df15f3-df46-4d3e-b3c1-d145fae57cb4", 
 // 切り詰め前の本文は mcp_tool_call_end の event にだけ残る
 const CODEX_ROLLOUT = fixture("reader-cap-codex-0.147.0.rollout.jsonl");
 const CODEX_MARKERS = { middle: "MIDDLE-8872f510-04b6-4b39-ba8f-cc34363ecb06", tail: "TAIL-9df07b5c-5e2a-4721-bdfe-ce20c79b9bb3" };
-// 同じ版・同じモデルで、指定したコードを逐語で走らせた回(2026-10-09 に採取、turn_context と exec の行だけに削った)。
-// 目印は削った mcp_tool_call_end の event から取った
-const CODEX_GIVEN_CODE_ROLLOUT = fixture("reader-cap-codex-0.147.0-given-code.rollout.jsonl");
-const CODEX_GIVEN_CODE_MARKERS = { middle: "MIDDLE-a0f73289-7398-49e6-881a-3580f8803450", tail: "TAIL-10fabf45-ce14-49bb-95ad-477bc4809437" };
 
 describe("canary の応答", () => {
   it("CallToolResult に包んだ大きさが盤面の予算(40,000 バイト)ちょうどの1行の JSON で、中央と末尾に目印を持つ", () => {
@@ -76,16 +72,12 @@ describe("読み手が受け取った本文の判定", () => {
     });
   });
 
-  it("Codex が指定と違うコードを走らせたら、本文の有無にかかわらず観測なし(#1411 の結果を捨てた回)", () => {
-    const code = 'const result = await tools.mcp__canary__read_canary({});\ntext("ok");';
-    expect(judgeReceived("Script completed\nWall time 0.0 seconds\nOutput:\nok", [markers], { code })).toMatchObject({
+  it("Codex が canary を exec の中から呼んだ回は、目印が揃っていても観測なし —— 盤面の verb と同じ直接呼びの形を測る(ADR 0467 決定3)", () => {
+    const code = "const r = await tools.mcp__canary__read_canary({}); text(JSON.stringify(r));";
+    expect(judgeReceived("xxMIDDLE-1xxTAIL-1", [markers], { code })).toMatchObject({
       result: "観測なし",
-      detail: "the reader did not run the given code",
+      detail: "the reader called the canary from exec, not directly",
     });
-  });
-
-  it("コードの一致は前後の空白を無視する", () => {
-    expect(judgeReceived("xxMIDDLE-1xxTAIL-1", [markers], { code: `\n${GIVEN_CODE}\n` })).toMatchObject({ result: "合格" });
   });
 
   it("読み手の受け取りが見つからなければ観測なし", () => {
@@ -125,12 +117,6 @@ describe("Codex の受け取り", () => {
     expect(received).not.toContain(CODEX_MARKERS.middle);
   });
 
-  it("指定したコードを走らせた回は、そのコードと受け取りを読んで合格する", () => {
-    const { received, code } = readCodexReceived(CODEX_GIVEN_CODE_ROLLOUT);
-    expect(code).toBe(`${GIVEN_CODE}\n`);
-    expect(judgeReceived(received, [CODEX_GIVEN_CODE_MARKERS], { code })).toMatchObject({ result: "合格", middle: true, tail: true });
-  });
-
   it("code mode でない直接の MCP 呼び出しなら function_call_output を読む", () => {
     const rollout = [
       { type: "response_item", payload: { type: "function_call", name: "mcp__canary__read_canary", arguments: "{}", call_id: "c1" } },
@@ -143,5 +129,13 @@ describe("Codex の受け取り", () => {
 
   it("canary を呼んでいない rollout からは何も読まない", () => {
     expect(readCodexReceived('{"type":"turn_context","payload":{"model":"gpt-5.6-sol"}}\n')).toEqual({ received: null, code: undefined });
+  });
+});
+
+describe("Codex の canary の設定", () => {
+  it("canary の名前空間を直接の公開に置き、tool に盤面の verb と同じ応答の上限を渡す(ADR 0467 決定3)", () => {
+    const config = codexCanaryConfig({ command: "node", args: ["serve"] });
+    expect(config).toContain('features.code_mode={enabled=false,direct_only_tool_namespaces=["mcp__canary"]}');
+    expect(config).toContain("mcp_servers.canary.tools.read_canary.output_token_limit=10000");
   });
 });
