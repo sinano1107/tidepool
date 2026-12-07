@@ -345,9 +345,10 @@ function mapData(
     ...toLogEntryShape(e, openSessionId),
     id: e.id, time: fmtTime(e.created_at), agentIcon: icons[e.actor_id],
     unread: e.unread,
-    treeContextPresent: e.payload.kind === 'task_completed' && e.payload.tree_context_present,
+    // ADR 0466 決定6・9: 展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す(通らなかった報告・止まっている間は出さない)
+    treeContextPresent: e.passed_completion && e.payload.kind === 'completion_reported' && e.payload.tree_context !== null,
     // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
-    translatable: e.payload.kind !== 'task_completed' || (!TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null),
+    translatable: e.payload.kind !== 'completion_reported' || (!TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null),
     workspace: e.workspace ?? null,
   }));
   // the queue is the todo order the slot walks, straight from /api/queue (ADR
@@ -1516,12 +1517,13 @@ function App() {
     }
   };
 
-  // a completion entry unfolds its tree context in place, under its stored
-  // titles (ADR 0453 決定4) — the log's link back to the deliverable (issue #5).
+  // a completion entry unfolds the task row's outcome in place — its tree context under the stored
+  // titles (ADR 0453 決定4) and the instruction files the board reverted after the report (ADR 0466 決定9) —
+  // the log's link back to the deliverable (issue #5).
   // a failed fetch surfaces in the expansion via the kit's catch, not as a silent no-op.
   const loadTreeContext = async (entry: TpLogEntry) => {
     const task = await api('GET /api/tasks/:id', { params: { id: entry.taskId } });
-    return TidepoolRules.renderTreeContext(task.tree_context) ?? '(no tree context)';
+    return TidepoolRules.renderPassedCompletionDoc(task, { report: 'omit' }) ?? '(no tree context)';
   };
 
   const register = async (fields: RegisterScreenFields) => {

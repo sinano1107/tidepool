@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { appendEvent, currentAttributions, type EventPayload, type EventRow, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionWindow } from "../src/events.js";
+import { appendEvent, currentAttributions, type EventPayload, type EventRow, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionOf, sessionWindow } from "../src/events.js";
 import { api, bootTidepool, bundledObjection, FIXTURE_OTHER_TASK, FIXTURE_TASK, HOUR, mcpClient, QUIET_EXIT, seedFixtureBoard, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
@@ -36,18 +36,21 @@ it("every state change is appended as a typed event, readable via the events API
   expect(events.map((e: any) => e.kind)).toEqual([
     "task_registered",
     "task_picked_up",
+    "completion_reported",
     "task_completed",
   ]);
 
-  const [registered, pickedUp, completed] = events;
+  const [registered, pickedUp, reported, completed] = events;
   // registration through the bare JSON API is attributed to the human worker
   expect(registered.actor_id).toBe("human");
   expect(registered.origin).toBe("webui");
   expect(registered.payload.type).toBe("work");
   expect(pickedUp.actor_id).toBe(t.worker.id);
   expect(pickedUp.origin).toBe("board");
-  expect(completed.actor_id).toBe(t.worker.id);
-  expect(completed.origin).toBe("worker");
+  for (const completion of [reported, completed]) {
+    expect(completion.actor_id).toBe(t.worker.id);
+    expect(completion.origin).toBe("worker");
+  }
   // append-only trail: every event carries its task and a timestamp
   for (const e of events) {
     expect(e.task_id).toBe(task.id);
@@ -171,3 +174,20 @@ it("遅れて書かれた前の session の exit は次の session の窓に入�
   expect(events.map((event) => window.inSession(event))).toEqual([false, false, false, true, false]);
   expect(window.exited).toBeUndefined();
 });
+
+const REPORTED = (completion_report: string | null): EventPayload => ({ kind: "completion_reported", completion_report, tree_context: null });
+
+it("session の完了は窓の中の最初の completion_reported —— 完了の門を通した盤面の task_completed は exit の後で、どの窓にも入らない(ADR 0466 決定1・3)", () => {
+  const events = taskEvents(WORKER_SPAWNED, REPORTED("tidied the docs"), exitOf(1), { kind: "task_completed" });
+
+  expect(sessionOf(events, events[0]!)?.completed).toMatchObject({ id: 2, payload: { completion_report: "tidied the docs" } });
+  expect(sessionOf(events, events[3]!)).toBeUndefined();
+});
+
+it("完了報告が null の経路でも completion_reported があれば session は完了を出しており、rework の後の2つ目の completion_reported は後の session の完了(ADR 0466 決定1)", () => {
+  const events = taskEvents(WORKER_SPAWNED, REPORTED(null), exitOf(1), { kind: "task_picked_up" }, WORKER_SPAWNED, REPORTED("second try"), { kind: "task_completed" });
+
+  expect(sessionOf(events, events[0]!)?.completed).toMatchObject({ id: 2, payload: { completion_report: null } });
+  expect(sessionOf(events, events[4]!)?.completed).toMatchObject({ id: 6, payload: { completion_report: "second try" } });
+});
+

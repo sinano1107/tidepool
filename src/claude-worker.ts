@@ -2209,7 +2209,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       console.error(`[worker] failed to spawn claude for task ${task.id}:`, err);
       this.recordSpawnFailed(task, sessionId, agent, { error_code: errno.code ?? null, message: err.message });
     });
-    // usage is settled at the root's output close — after task_completed via MCP,
+    // usage is settled at the root's output close — after the completion is reported via MCP
+    // (completion_reported, and task_completed unless the completion gate stops it),
     // not before (issue #32) — so kill/crash sessions still get a worker_exited
     // with usage: null rather than losing the exit fact entirely.
     // ADR 0201: 確定点は exit でなく root の出力の読み切り(see settleOnOutputClose)。

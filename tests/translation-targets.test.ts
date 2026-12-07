@@ -59,11 +59,11 @@ it("decision_logged イベントの line を解決して翻訳する", async () 
   expect(client.calls).toEqual([{ fragments: ["decided to use approach A"], language: "Japanese" }]);
 });
 
-it("task_completed イベントの完了報告を解決して翻訳する", async () => {
+it("completion_reported イベントの完了報告を解決して翻訳する", async () => {
   const db = await freshDb();
   const completed = completedWork(db, NOW, "tako");
   rewriteTreeContext(db, completed.id);
-  const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
+  const event = listEvents(db, completed.id).find((entry) => entry.kind === "completion_reported");
 
   const client = new FakeTranslationClient();
   client.scriptTranslation("指定どおりに済んだ");
@@ -78,7 +78,7 @@ it("task_completed イベントの完了報告を解決して翻訳する", asyn
 it("人間が書いた完了報告は翻訳の対象にならず、何も撃たない", async () => {
   const db = await freshDb();
   const completed = humanCompletion(db);
-  const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
+  const event = listEvents(db, completed.id).find((entry) => entry.kind === "completion_reported");
   const client = new FakeTranslationClient();
 
   await expect(translateLogEntry(db, client, event!.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);
@@ -165,6 +165,22 @@ it("木の文脈は保存した欄名を訳さず、欄の本文だけを1回の
     status: "translated",
     doc: "## Checked by hand\n\n[translated] checked against the completion criteria\n\n## Gotchas\n\n[translated] ## not a heading\nflaky on slow disks",
     cached: false,
+  });
+});
+
+// ADR 0466 決定9: 訳した展開も、盤面が戻した指示の file の節を原文の展開と同じ形で持ち、path と commit は訳さない
+it("盤面が報告の後に指示の file を戻した task の木の文脈の訳は、戻した path と commit の節を訳さずに持つ", async () => {
+  const db = await freshDb();
+  const completed = completedWork(db, NOW, "tako");
+  rewriteTreeContext(db, completed.id);
+  db.prepare("UPDATE tasks SET instruction_files_reverted_by_board = ? WHERE id = ?").run(JSON.stringify({ commit: "abc123", paths: ["CLAUDE.md"] }), completed.id);
+  const client = new FakeTranslationClient();
+
+  const outcome = await translateTreeContext(db, client, completed.id, "Japanese", () => NOW);
+
+  expect(client.calls).toEqual([{ fragments: ["checked against the completion criteria"], language: "Japanese" }]);
+  expect(outcome).toMatchObject({
+    doc: "## Instruction files reverted by the board\n\n- CLAUDE.md\n\nCommit abc123\n\n## Checked by hand\n\n[translated] checked against the completion criteria",
   });
 });
 

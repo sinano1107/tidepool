@@ -134,7 +134,7 @@ it("a human root's completion can be picked up for review without a parent picku
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   expect((await startWork(b, root)).ok).toBe(true);
   expect((await complete(b, root)).ok).toBe(true);
-  expect(kinds(b.db, root.id)).toEqual(["task_registered", "task_branch_created", "task_work_started", "task_completed"]);
+  expect(kinds(b.db, root.id)).toEqual(["task_registered", "task_branch_created", "task_work_started", "completion_reported", "task_completed"]);
   const [review] = listChildren(b.db, root.id);
   expect(review).toMatchObject({ type: "review", status: "todo" });
   await expectReviewPickedUp(b, review!.id);
@@ -240,8 +240,13 @@ it("人間が作業台を開いた work の分解の子は、担当を省くと�
 });
 
 // ADR 0459 決定1: ADR 0374 決定16 の特例でなく一般則 —— 担い手はレビュー対象の work を実行した人間
-it("a human completion review's repair children default to human and only an explicit agent needs approval", async () => {
-  const b = await board("human-review-repairs");
+// ADR 0468 決定3: review の分解は修理子1つ —— 担当の3つの形は review ごとに1つずつ
+it.each([
+  ["omitted assignee", {}, true],
+  ["explicit human", { assignee: "human" }, true],
+  ["explicit agent", { assignee: "deckhand" }, false],
+] as const)("a human completion review's repair child with an %s goes to the human, or needs approval when it names an agent", async (title, assignee, direct) => {
+  const b = await board(`human-review-repairs-${title.replace(" ", "-")}`);
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   expect((await startWork(b, root)).ok).toBe(true);
   expect((await complete(b, root)).ok).toBe(true);
@@ -250,22 +255,15 @@ it("a human completion review's repair children default to human and only an exp
   expect(landingBlock(b.db, root.id)).toBeNull();
   appendEvent(b.db, { taskId: review!.id, actorId: "auditor", origin: "board", payload: WORKER_SPAWNED, at: b.clock.now() });
 
-  const direct = decomposeTask(b.db, review!, {
-    reason: "three fixes",
-    children: [
-      { ...finding, title: "omitted assignee" },
-      { ...finding, title: "explicit human", assignee: "human" },
-      { ...finding, title: "explicit agent", assignee: "deckhand" },
-    ],
+  const registered = decomposeTask(b.db, review!, {
+    reason: "one fix",
+    children: [{ ...finding, title, ...assignee }],
   }, "auditor", b.clock.now(), REVIEWER_AUTHORITY_PROFILE, undefined, "worker", {});
 
-  expect(direct.map(({ title, assignee }) => ({ title, assignee }))).toEqual([
-    { title: "omitted assignee", assignee: "human" },
-    { title: "explicit human", assignee: "human" },
-  ]);
-  expect(listChildren(b.db, review!.id).filter((child) => child.type === "question")).toMatchObject([
-    { question_pending_child: { title: "explicit agent", assignee: "deckhand" } },
-  ]);
+  expect(registered.map((child) => ({ title: child.title, assignee: child.assignee }))).toEqual(direct ? [{ title, assignee: "human" }] : []);
+  expect(listChildren(b.db, review!.id).filter((child) => child.type === "question")).toMatchObject(
+    direct ? [] : [{ question_pending_child: { title, assignee: "deckhand" } }],
+  );
   expect(landingBlock(b.db, root.id)).toEqual({ kind: "attached_children", count: 1 });
 });
 

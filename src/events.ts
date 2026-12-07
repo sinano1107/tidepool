@@ -1,5 +1,6 @@
 import type { Allocation } from "./allocation-review.js";
 import type { Cause } from "./cause.js";
+import type { TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { ExecutionSetting, ExecutionSettingRow, ExecutionSettingsChange, routingPinChanges } from "./execution-setting.js";
 import type { GitHubVerbsHidden } from "./github-verbs.js";
@@ -220,9 +221,12 @@ export type EventPayload =
   // ADR 0374 決定2: 人間が自分の work を書き始めた(`start_work`)—— 作業台を開いた後に残す。「着手済み」はこれから導く
   | { kind: "task_work_started" }
   | { kind: "task_moved"; after: string | null }
-  // ADR 0453 決定1: 完了報告は判断ログが直接読み、木の文脈は task を読むときだけ取る。
-  // fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、task の差分の始点を凍らせる(ADR 0457 決定2)
-  | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean; fork_source?: string }
+  // ADR 0466 決定1: 完了を出した記録 —— 盤面が完了の呼び出しを受け取った(完了の門が止めた呼び出しも含む、拒んだ呼び出しは含まない)。
+  // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
+  | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
+  // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
+  // task の差分の始点を凍らせる(ADR 0457 決定2)
+  | { kind: "task_completed"; fork_source?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
@@ -972,7 +976,7 @@ export function appendEvent(
 /** The decision log is not its own entity: it is the events table narrowed to
  *  the kinds a human skims (issue #5). Kinds join this list; no table is added.
  *  satisfies は listLog の inner join の前提(どれも盤面スコープでない)を型で断言する(issue #927)。 */
-export const HUMAN_FACING_KINDS = ["decision_logged", "task_completed", "premise_breached", "memory_written"] as const satisfies readonly Exclude<
+export const HUMAN_FACING_KINDS = ["decision_logged", "completion_reported", "premise_breached", "memory_written"] as const satisfies readonly Exclude<
   EventKind,
   BoardScopedKind
 >[];
@@ -1218,7 +1222,7 @@ export function rcaMaterialAnchors(db: Db, reviewId: string): Array<{ anchor: Ev
   });
 }
 
-/** `anchor` を含む worker session(`sessionSpawnOf` の規則)と、その窓の完了(最初の `task_completed`)と人間の停止(最初の
+/** `anchor` を含む worker session(`sessionSpawnOf` の規則)と、その窓の完了(最初の `completion_reported`、ADR 0466 決定3)と人間の停止(最初の
  *  `session_stopped_by_human`)。窓の外なら undefined。session の完了と停止はここでだけ読む —— Episode の投影・meta-review の材料・
  *  case 描画・帰責の入力が同じ値を見る(issue #2615)。db を取らない純関数(issue #356)。 */
 export function sessionOf(
@@ -1229,7 +1233,7 @@ export function sessionOf(
       spawned: EventRowOf<"worker_spawned">;
       exited: EventRow | undefined;
       inSession: (e: Pick<EventRow, "id" | "task_id">) => boolean;
-      completed: EventRowOf<"task_completed"> | undefined;
+      completed: EventRowOf<"completion_reported"> | undefined;
       stopped: EventRowOf<"session_stopped_by_human"> | undefined;
     }
   | undefined {
@@ -1241,7 +1245,7 @@ export function sessionOf(
     spawned,
     exited,
     inSession,
-    completed: inWindow.find((e): e is EventRowOf<"task_completed"> => e.payload.kind === "task_completed"),
+    completed: inWindow.find((e): e is EventRowOf<"completion_reported"> => e.payload.kind === "completion_reported"),
     stopped: inWindow.find((e): e is EventRowOf<"session_stopped_by_human"> => e.payload.kind === "session_stopped_by_human"),
   };
 }

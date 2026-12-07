@@ -8,12 +8,14 @@ import { REVIEWER_AUTHORITY_PROFILE } from "../src/registry.js";
 import {
   assigneeNeedsApproval,
   type ChildSpec,
+  completeReportedTask,
   completeTask,
   decomposeTask,
   humanDecomposeTask,
   listChildren,
   type RegisterTaskInput,
   registerTask,
+  reportCompletion,
   reviewedTaskExecutor,
   type Task,
 } from "../src/tasks.js";
@@ -67,11 +69,13 @@ it("統合レビューと人間が登録した review の子の修理子は、re
   }
 });
 
-it("盤面が書いた完了は実行ではない —— 盤面が完了を通した work の修理子は、pickup した agent が取る", () => {
+it("盤面が完了を通した work の修理子は、完了を出した agent が取る —— 盤面は task が完了した記録だけを書く(ADR 0466 決定5)", () => {
   const { db, seed, decompose } = board();
   const work = seed({ type: "work", title: "implement" });
   markPickedUp(db, work.id, NOW, "kani");
-  completeTask(db, work, WORK_COMPLETION, BOARD_ACTOR_ID, NOW, "board");
+  const records = { completion_report: "implemented", tree_context: null };
+  reportCompletion(db, work, records, "kani", NOW, "worker");
+  completeReportedTask(db, work, records, BOARD_ACTOR_ID, NOW, "board");
   const review = listChildren(db, work.id).find((child) => child.type === "review")!;
   markPickedUp(db, review.id, NOW, "same");
 

@@ -279,7 +279,7 @@ tidepool の投影器(#356、実装済み)との対応:
 | skip tool 一覧 | 無し。全行を数える(interpreted / ignored / unknown) | 借りない — 黙って捨てると形式変更が見えない(追記2) |
 | outcome Unknown(ai-memory) | `tool_result.is_error` を読む | 盤面側の後処理だから取れる。決定8 の利点の実例 |
 | `PreCompact` 無し / `compact` で再注入 | `compact_boundary` マーカー(綴りは**想定**、フィクスチャ未確認) | 調査した hook 系はどれも stream-json の compaction の綴りを証明しない。未知行カウンタで見る(追記2)のまま |
-| Stop の summary(request / learned / next_steps) | `task_completed`(完了報告 + 木の文脈の有無)| LLM の要約は要らない。完了報告は既に event |
+| Stop の summary(request / learned / next_steps) | `completion_reported`(完了報告 + 書いたときの木の文脈。task が完了した状態は `task_completed`、ADR 0466)| LLM の要約は要らない。完了報告は既に event |
 | `<private>` の除去 | 該当なし | transcript は盤面側にあり worker は読めない。Knowledge 書き込み tool の中身は別の問い(#357) |
 
 借りる点(投影器に**足す**候補、いずれも派生の読み方であって列ではない):

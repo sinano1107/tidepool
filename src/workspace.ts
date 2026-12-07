@@ -807,9 +807,10 @@ function openTaskCheckout(
 function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
   if (task.type === "work") return { read: task };
   if (!branchDependentReview(db, task)) return undefined;
-  const { lastRepair: repair } = reviewRepairHistory(db, task.id);
-  if (repair?.status === "done") return { read: getTask(db, repair.id)! };
-  if (repair?.status === "cancelled") return { notCompleted: getTask(db, repair.id)! };
+  // ADR 0468 決定2: 段階と同じ導出 —— 帰り先は問わない(帰り先を失った系譜でも今の読みのまま)。初回・破綻の判断待ちは親を読む
+  const { lastRepair: repair, stage } = reviewRepairHistory(db, task.id);
+  if (stage === "inspection") return { read: getTask(db, repair!.id)! };
+  if (stage === "settled_without_completing") return { notCompleted: getTask(db, repair!.id)! };
   return { read: getTask(db, task.parent_id)! };
 }
 

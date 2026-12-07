@@ -348,7 +348,7 @@ it("更新前に生成済みの完了時 review も、完了後は受理に数�
     taskId: subject.id,
     actorId: "reef-crab",
     origin: "worker",
-    payload: { kind: "task_completed", completion_report: "done", tree_context_present: false },
+    payload: { kind: "task_completed" },
     at: completedAt,
   });
   const review = registerTask(

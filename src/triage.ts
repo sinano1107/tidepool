@@ -178,7 +178,7 @@ export interface LogRow {
  *  and the drafter carry the row as is; the repair / RCA purposes, precedents, memory cases and the halted refire rows
  *  take its `line` and pair it with the id under their own wire keys (`decision_event_id`, `entry.text`). */
 export function logRow(entry: DecisionLogEntry): LogRow {
-  const line = entry.payload.kind === "task_completed" ? `completion report: ${entry.payload.completion_report ?? "(no outcome recorded)"}` : entry.payload.line;
+  const line = entry.payload.kind === "completion_reported" ? `completion report: ${entry.payload.completion_report ?? "(no outcome recorded)"}` : entry.payload.line;
   return { id: entry.id, line };
 }
 

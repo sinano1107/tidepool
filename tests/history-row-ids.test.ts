@@ -50,7 +50,7 @@ it("判断ログの人間向けの4種はそれぞれ history の行になり、
   declarePremiseBreach(db, getTask(db, child!.id)!, "module M is broken", "tako", at, "worker");
   const breached = taskDecisionLog(db, child!.id).find((e) => e.kind === "premise_breached")!.id;
   completeTask(db, getTask(db, child!.id)!, WORK_COMPLETION, "tako", at, "worker");
-  const completed = taskDecisionLog(db, child!.id).find((e) => e.kind === "task_completed")!.id;
+  const completed = taskDecisionLog(db, child!.id).find((e) => e.kind === "completion_reported")!.id;
 
   expect(taskHistoryRows(db, child!.id).map((row) => row.entry)).toEqual([
     { id: decided, decision: "read the module", children: [] },

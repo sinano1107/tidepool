@@ -1,5 +1,5 @@
 import { BoardCallUsageError, recordBoardCall } from "./board-call-usage.js";
-import { renderTreeContext } from "./completion-records.js";
+import { renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { getEvent, latestEventOfTask } from "./events.js";
 import { listMemoryEntries } from "./memory.js";
@@ -89,7 +89,7 @@ function resolveLogEntrySource(db: Db, eventId: number): string {
   const event = getEvent(db, eventId);
   if (!event) throw new TranslationTargetError(`no event with id ${eventId}`);
   if (event.payload.kind === "decision_logged" || event.payload.kind === "premise_breached" || event.payload.kind === "memory_written") return event.payload.line;
-  if (event.payload.kind === "task_completed") {
+  if (event.payload.kind === "completion_reported") {
     if (event.payload.completion_report === null) {
       throw new TranslationTargetError(`event ${eventId} has no completion report text`);
     }
@@ -164,11 +164,12 @@ export async function translateTreeContext(
   const task = getTask(db, taskId);
   if (!task) throw new TranslationTargetError(`no task with id ${taskId}`);
   if (!task.tree_context) throw new TranslationTargetError(`task ${taskId} has no tree context`);
-  refuseHumanWritten(latestEventOfTask(db, taskId, "task_completed")?.actor_id, `task ${taskId}'s tree context`);
+  refuseHumanWritten(latestEventOfTask(db, taskId, "completion_reported")?.actor_id, `task ${taskId}'s tree context`);
   const fields = task.tree_context;
   const outcome = await translateFragments(db, client, fields.map(({ text }) => text), language, now);
   if (outcome.status === "throttled") return outcome;
-  const doc = renderTreeContext(fields.map((field, i) => ({ ...field, text: outcome.texts[i]! })))!;
+  // ADR 0466 決定9: 訳した展開も、盤面が戻した指示の file の節を原文の展開と同じ描画で持つ(path と commit は訳さない)
+  const doc = renderPassedCompletionDoc({ ...task, tree_context: fields.map((field, i) => ({ ...field, text: outcome.texts[i]! })) }, { report: "omit" })!;
   return { status: "translated", doc, cached: outcome.cached };
 }
 

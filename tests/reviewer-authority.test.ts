@@ -7,7 +7,7 @@ import { appendEvent, listEvents, type TaskScopedPayload } from "../src/events.j
 import type { AuthorityProfile } from "../src/registry.js";
 import { assigneeNeedsApproval, editTask, getTask, humanDecomposeTask, listChildren, pickupTask, type RegisterTaskInput, registerTask, returnToQueue, reviewedTaskExecutor } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
-import { api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -137,27 +137,17 @@ it("assignee 未設定の完了タスクを review すると、記録された e
   const reviewClient = await mcpClient(t.mcpBaseUrl, review.id);
   const rosterResult: any = await reviewClient.callTool({ name: "list_agents", arguments: {} });
   const roster = JSON.parse(rosterResult.content[0].text).agents;
-  await reviewClient.callTool({
-    name: "decompose",
-    arguments: {
-      reason: "the executor should repair its own finding",
-      children: [
-        {
-          title: "repair by the executor",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "fake-worker",
-        },
-        {
-          title: "repair by another agent",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "someone-else",
-        },
-      ],
-    },
-  });
+  // ADR 0468 決定3: review の分解は修理子1つ —— 他の agent 宛ての承認 question を却下してから、Executor 宛てに立て直す
+  const decompose = (client: typeof reviewClient, title: string, assignee: string) =>
+    client.callTool({ name: "decompose", arguments: { reason: "repair the finding", children: [{ title, purpose: "p", completion_criteria: "c", assignee }] } });
+  await decompose(reviewClient, "repair by another agent", "someone-else");
   await reviewClient.close();
+  const approval = listChildren(t.db, review.id).find((task) => task.type === "question")!;
+  answerQuestionViaWebui(t.db, approval, ["reject"], t.clock.now(), { comment: "the executor repairs it" });
+  await t.clock.advance(HOUR); // review picked up again
+  const againClient = await mcpClient(t.mcpBaseUrl, review.id);
+  await decompose(againClient, "repair by the executor", "fake-worker");
+  await againClient.close();
 
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect({
@@ -188,7 +178,7 @@ it("pickup 後の被レビュー task の assignee は空に戻せず、Executor
   expect(reviewedTaskExecutor(db, review)).toBe("first-worker");
 });
 
-it("task_completed も pickup も無い被レビュー task では Executor が引けず、免除は成立しない(ADR 0054 / issue #217)", () => {
+it("completion_reported も pickup も無い被レビュー task では Executor が引けず、免除は成立しない(ADR 0054 / issue #217)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-01-01T00:00:00Z");
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -199,7 +189,7 @@ it("task_completed も pickup も無い被レビュー task では Executor が�
   expect(assigneeNeedsApproval(db, review, "fake-worker", { assignable_to: [] })).toBe(true);
 });
 
-it("列を書かない review type の被レビュー task は、task_completed が無ければ最後の pickup の worker が Executor(ADR 0054 / ADR 0233 決定3)", () => {
+it("列を書かない review type の被レビュー task は、completion_reported が無ければ最後の pickup の worker が Executor(ADR 0054 / ADR 0233 決定3)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-01-01T00:00:00Z");
   const reviewed = registerTask(db, { type: "review", title: "rv", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
@@ -258,19 +248,35 @@ it("review タスクの分解子を、レビュー対象タスクの assignee �
   expect(question).toBeDefined();
 });
 
-it("assignee の無い被レビュータスクの Executor は、最後の pickup ではなく最新の task_completed の worker になる(ADR 0054 / issue #1137)", () => {
+it("assignee の無い被レビュータスクの Executor は、最後の pickup ではなく最新の completion_reported の worker になる(ADR 0054 / ADR 0466 決定5 / issue #1137)", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-01-01T00:00:00Z");
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const write = (actorId: string, payload: TaskScopedPayload) =>
     appendEvent(db, { taskId: work.id, actorId, origin: "board", at, payload });
   write("worker-a", { kind: "task_picked_up" });
-  write("worker-b", { kind: "task_completed", completion_report: null, tree_context_present: false });
+  write("worker-b", { kind: "completion_reported", completion_report: null, tree_context: null });
   write("worker-c", { kind: "task_picked_up" });
   const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
 
   expect(work.assignee).toBeNull();
   expect(reviewedTaskExecutor(db, review)).toBe("worker-b");
+});
+
+it("完了の門を通した盤面の task_completed は実行の事実ではなく、Executor は最新の completion_reported の worker —— rework の後は後の session の worker(ADR 0466 決定5)", () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-01-01T00:00:00Z");
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const write = (actorId: string, payload: TaskScopedPayload) => appendEvent(db, { taskId: work.id, actorId, origin: actorId === BOARD_ACTOR_ID ? "board" : "worker", at, payload });
+  const review = () => registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
+  write("worker-a", { kind: "task_picked_up" });
+  write("worker-a", { kind: "completion_reported", completion_report: "first", tree_context: null });
+  write(BOARD_ACTOR_ID, { kind: "task_completed" });
+  expect(reviewedTaskExecutor(db, review())).toBe("worker-a");
+
+  write("worker-b", { kind: "task_picked_up" });
+  write("worker-b", { kind: "completion_reported", completion_report: "second", tree_context: null });
+  expect(reviewedTaskExecutor(db, review())).toBe("worker-b");
 });
 
 /** #2374 の盤面: 一度も pickup されていない親への auditor RCA と、その spawn の id。

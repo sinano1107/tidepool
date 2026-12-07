@@ -5,7 +5,7 @@ import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
 import { agentCommitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
-import { type CompletionRecords, renderTreeContext } from "./completion-records.js";
+import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type TaskScopedPayload } from "./events.js";
@@ -34,6 +34,7 @@ import {
   derivedWorkspace,
   doneTaskIdsInWorkspace,
   END_LANDING_OPTION,
+  executionEvent,
   getTask,
   integrationReviewSql,
   isHumanAssigned,
@@ -943,27 +944,22 @@ const LANDING_NOTICE =
 const PR_OPENED_BY = "Opened by the tidepool board.";
 
 /** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
-function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & CompletionRecords, author: VerbAuthor): string {
+function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & PassedCompletion, author: VerbAuthor): string {
   const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
   return composeGitHubBody({
-    content: renderCompletion(task),
+    content: renderPassedCompletionDoc(task, { report: "include" }),
     trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
     taskId: task.id,
   });
 }
 
-function renderCompletion(task: CompletionRecords): string | null {
-  const report = task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [];
-  return renderTreeContext([...report, ...(task.tree_context ?? [])]);
-}
-
 /** #4152 / ADR 0453 決定7: PR 本文の後に根のブランチへ入った task のコメント —— task ごとに見出し・記録・帰属の段落。まとめて上限に収まれば
  *  1つに、収まらなければ task ごとに分ける —— 切れるのは長い task 自身だけで、印はその task を名指し、後の task の記録は欠けない。 */
-function laterWorkComments(entries: Array<{ task: Pick<Task, "id" | "title"> & CompletionRecords; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
+function laterWorkComments(entries: Array<{ task: Pick<Task, "id" | "title"> & PassedCompletion; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
   const comments = entries.map(({ task, author }) => ({
     taskIds: [task.id],
     body: composeGitHubBody({
-      content: [`# ${task.title} (task ${task.id})`, renderCompletion(task)].filter(Boolean).join("\n\n"),
+      content: [`# ${task.title} (task ${task.id})`, renderPassedCompletionDoc(task, { report: "include" })].filter(Boolean).join("\n\n"),
       trailer: [attribution(author, task.id)],
       taskId: task.id,
     }),
@@ -979,12 +975,12 @@ function openPrVerdict(verdict: LandingVerdict | undefined): verdict is { kind: 
 
 /** #4152: 根の部分木(review の下の修理子も parent_id でたどる)で根より後に完了した done の work と統合レビュー(完了報告は findings ——
  *  修理子の不採用と見届けを人間が PR で読む、ADR 0455 決定6)のうち、まだ PR に載せていないもの —— 完了の順。「後」は event id で比べる(時刻は同じでありうる)。RCA と人間向けの review は
- *  載せない。author は完了を記録した名義(review の空の assignee は Auditor、人間は human)。 */
+ *  載せない。author は実行の事実(最新の完了を出した記録の主体、ADR 0466 決定5 —— review の空の assignee は Auditor、人間は human)。 */
 function laterWorkToPost(db: Db, rootId: string): Array<{ id: string; author: string }> {
   return db
     .prepare(
       `${subtreeSql("@root")}
-       SELECT t.id, completed.actor_id AS author FROM tasks t
+       SELECT t.id FROM tasks t
          JOIN events completed ON completed.id = (SELECT MAX(id) FROM events WHERE task_id = t.id AND kind = 'task_completed')
         WHERE t.id IN (SELECT id FROM subtree) AND t.id <> @root AND t.status = 'done'
           AND (t.type = 'work' OR ${integrationReviewSql("t.id")})
@@ -994,7 +990,11 @@ function laterWorkToPost(db: Db, rootId: string): Array<{ id: string; author: st
           )
         ORDER BY completed.id`,
     )
-    .all({ root: rootId }) as Array<{ id: string; author: string }>;
+    .all({ root: rootId })
+    .map((row) => {
+      const { id } = row as { id: string };
+      return { id, author: executionEvent(db, id)!.actor_id };
+    });
 }
 
 /** ADR 0073 / ADR 0105: the landing module owns the completed-root decision;
@@ -1732,8 +1732,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const comments = laterWorkComments(
         pending.map(({ id, author }) => {
           const later = getTask(deps.db, id)!;
-          // 承認 question が止めた完了は盤面の名義で通る(ADR 0448 決定4)—— PR 本文と同じく assignee、空なら既定 agent を名指す
-          return { task: later, author: authorOf(later, author === BOARD_ACTOR_ID ? (later.assignee ?? deps.defaultAgentName) : author) };
+          return { task: later, author: authorOf(later, author) };
         }),
       );
       const resolved = quietlyResolved(task);

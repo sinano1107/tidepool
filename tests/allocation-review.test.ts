@@ -137,7 +137,7 @@ function recordedAllocation(t: Tidepool, session: typeof spawned, requestedTier?
   markPickedUp(t.db, work.id, at, "reef-crab");
   const review = registerTask(t.db, { type: "review", title: "review", purpose: "p", completion_criteria: "c", parent_id: work.id }, at, ...HUMAN_WEBUI);
   const spawnedId = appendEvent(t.db, { taskId: work.id, actorId: "reef-crab", origin: "board", at, payload: session });
-  const completedId = appendEvent(t.db, { taskId: review.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "task_completed", completion_report: "accepted", tree_context_present: false } });
+  const completedId = appendEvent(t.db, { taskId: review.id, actorId: HUMAN_ACTOR_ID, origin: "webui", at, payload: { kind: "task_completed" } });
   return { reviewed_task_id: work.id, review_task_id: review.id, spawned_event_id: spawnedId, completed_event_id: completedId };
 }
 

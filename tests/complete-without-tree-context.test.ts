@@ -34,9 +34,9 @@ it("complete_task can finish a worker review with its completion report alone", 
     const done = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json;
     expect(done.status).toBe("done");
     const { json: events } = await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`);
-    expect(events.find((event: any) => event.kind === "task_completed").payload).toMatchObject({
+    expect(events.find((event: any) => event.kind === "completion_reported").payload).toMatchObject({
       completion_report: "chose the SEN-0193 capacitive probe",
-      tree_context_present: false,
+      tree_context: null,
     });
     expect(done.completion_report).toContain("SEN-0193");
   } finally {
@@ -57,6 +57,7 @@ for (const type of ["review", "memory_repair", "routing_repair"] as const) {
     }
     expect(getTask(db, task.id)?.status).not.toBe("done");
     expect(listEvents(db, task.id).map((e) => e.payload.kind)).not.toContain("task_completed");
+    expect(listEvents(db, task.id).map((e) => e.payload.kind)).not.toContain("completion_reported");
   });
 }
 

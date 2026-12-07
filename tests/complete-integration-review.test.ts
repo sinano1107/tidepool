@@ -123,7 +123,7 @@ it("修理子が無く nothing_to_repair がある完了は done になり、判
       judgment: { kind: "integration_review", deliverable: work.id, value: "nothing_to_repair", findings: FINDINGS, repairs: [] },
     },
   ]);
-  expect(listEvents(db, review.id).find((e) => e.kind === "task_completed")!.payload).toMatchObject({ completion_report: FINDINGS, tree_context_present: false });
+  expect(listEvents(db, review.id).find((e) => e.kind === "completion_reported")!.payload).toMatchObject({ completion_report: FINDINGS, tree_context: null });
 });
 
 it.each([

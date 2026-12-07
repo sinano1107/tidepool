@@ -147,6 +147,7 @@ import {
   listYourTasks,
   moveTask,
   nextSlotTask,
+  passedCompletionId,
   placedRoots,
   presentTask,
   type RecipientRegistry,
@@ -1771,11 +1772,19 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   // plus the human's read position
   router.get("/log", (_req, res) => {
     const cursor = getLogCursor(db);
+    // task ごとに1回だけ引く
+    const passedIds = new Map<string, number | undefined>();
+    const passedId = (taskId: string) => {
+      if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
+      return passedIds.get(taskId);
+    };
     const entries = listLog(db, workspace?.name).map((entry) => ({
       ...entry,
       // A human-authored entry remains in the log and can still be objected
       // to, but it is never new information to that same single human.
       unread: entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
+      // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
+      passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
     }));
     sendJson(res, { entries, cursor } satisfies WireContract["GET /api/log"]);
   });
