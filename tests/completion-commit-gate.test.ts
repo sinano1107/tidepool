@@ -84,15 +84,14 @@ it("pickup で開いた checkout で agent の身元が commit すると、messa
   await t.clock.advance(HOUR);
 
   const checkout = checkoutOf(t.db, task.id);
-  const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
-  git(checkout, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--allow-empty", "-m", "Fixes #12");
+  commitAsAgent(checkout, "--allow-empty", "-m", "Fixes #12");
 
   expect(git(checkout, "log", "-1", "--format=%B")).toBe("Fixes `#12`");
 });
 
 function commitAsAgent(checkout: string, ...args: string[]) {
   const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
-  git(checkout, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--no-verify", ...args);
+  git(checkout, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", ...args);
 }
 
 // ADR 0462 決定3: dirty な呼び直しも含め、拒否した commit を記録に入れず同じ session の worker が書き直せるようにする
@@ -103,7 +102,7 @@ it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent 
   const checkout = checkoutOf(t.db, task.id);
   writeFileSync(join(checkout, "notes.txt"), "the deliverable\n");
   git(checkout, "add", "notes.txt");
-  commitAsAgent(checkout, "-m", "Closes #12");
+  commitAsAgent(checkout, "--no-verify", "-m", "Closes #12");
   const rejectedSha = git(checkout, "rev-parse", "HEAD");
   if (tree === "dirty") writeFileSync(join(checkout, "notes.txt"), "unfinished changes\n");
 
@@ -116,7 +115,7 @@ it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent 
 
   if (tree === "dirty") git(checkout, "restore", "notes.txt");
   expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
-  commitAsAgent(checkout, "--amend", "-m", "Closes `#12`");
+  commitAsAgent(checkout, "--no-verify", "--amend", "-m", "Closes `#12`");
 
   expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
@@ -138,7 +137,7 @@ it("complete_task は記録済みのタスクブランチに無くても保護�
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "continue earlier work");
   await t.clock.advance(HOUR);
-  commitAsAgent(ws.path, "--allow-empty", "-m", "Closes #12");
+  commitAsAgent(ws.path, "--no-verify", "--allow-empty", "-m", "Closes #12");
   const checkout = checkoutOf(t.db, task.id);
   git(checkout, "fetch", "--quiet", "--no-tags", ws.path, "main");
   git(checkout, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
@@ -153,7 +152,7 @@ it("complete_task は前の session の WIP 退避で記録された agent の�
   const task = await registerWork(t, "write the notes");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
-  commitAsAgent(checkout, "--allow-empty", "-m", "Closes #12");
+  commitAsAgent(checkout, "--no-verify", "--allow-empty", "-m", "Closes #12");
   const carried = git(checkout, "rev-parse", "HEAD");
   writeFileSync(join(checkout, "notes.txt"), "half-finished notes\n");
   expect((await callAsTask(t, task.id, "escalate", {

@@ -1,6 +1,6 @@
 // ADR 0462: agent の commit message に入った GitHub の参照 —— 包まれていない参照を持つ agent の commit を数える。
 
-import { workerRepoGit } from "./git.js";
+import { workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { REFERENCE, unwrappedReferences } from "./github-body.js";
 
 /** 盤面が worker に注入する agent の身元のメールの domain(`<agent>@tidepool.invalid`、`agentGitIdentityEnv`)。claude-worker.ts に置かないのは、
@@ -15,7 +15,7 @@ export type CommitWithReferences = { sha: string; subject: string; references: s
 /** ADR 0462 決定3: checkout の `tip` から辿れる commit のうち、作者が agent の身元で、`bases` のどれからも到達できず、包まれていない参照を
  *  message に持つもの(新しい順)。人間と盤面の身元の commit は数えない —— 人間の参照は意図した文で、盤面の文は盤面が書く。 */
 export function agentCommitsWithUnwrappedReferences(checkout: string, tip: string, bases: readonly string[]): CommitWithReferences[] {
-  const fields = workerRepoGit(checkout, "log", "-z", "--format=%H%x00%ae%x00%s%x00%B", tip, "--not", ...bases, "--").split("\0");
+  const fields = workerRepoGitWithoutHistoryOverrides(checkout, "log", "--no-show-signature", "-z", "--format=%H%x00%ae%x00%s%x00%B", tip, "--not", ...bases, "--").split("\0");
   const commits: CommitWithReferences[] = [];
   for (let at = 0; at + 3 < fields.length; at += 4) {
     const [sha, email, subject, message] = fields.slice(at, at + 4) as [string, string, string, string];

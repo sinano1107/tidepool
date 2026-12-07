@@ -428,7 +428,8 @@ export async function runVerb<R>(
 
 /** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
- *  —— 拒否ではセッション・slot・ツリーのどれも動かず、worker は直して呼び直せる。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
+ *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。設定と dirty の検査は tip を記録してから行う。
+ *  ADR 0462 決定3: commit message の検査はタスクブランチを進める前に行う。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
 function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
   if (!completionTreeGateApplies(task)) return undefined;

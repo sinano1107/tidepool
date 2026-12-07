@@ -162,7 +162,11 @@ export function gitWithoutHistoryOverrides(cwd: string, ...args: string[]): stri
 
 /** ADR 0369 決定7 / ADR 0326 決定4: read recorded objects without history overrides and preserve their text's whitespace. */
 export function gitTextWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
-  return run(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" }).toString();
+  return runWithoutHistoryOverrides(run, cwd, args).toString();
+}
+
+function runWithoutHistoryOverrides(runner: Runner, cwd: string, args: string[]): Buffer {
+  return runner(cwd, ["--no-replace-objects", ...args], { GIT_GRAFT_FILE: "/dev/null" });
 }
 
 /** Machine-readable working-tree status, including every untracked file regardless of Git config. */
@@ -641,6 +645,11 @@ function runOnWorkerTree<T = Buffer>(
 /** ADR 0357 決定1 / ADR 0364 決定3: bounded Git for worker bytes, including reads and fetches from board-owned copies. */
 export function workerRepoGit(cwd: string, ...args: string[]): string {
   return runOnWorkerTree(cwd, args).toString().trim();
+}
+
+/** ADR 0357 決定1 / ADR 0462 決定3: read worker commits with the time limit, using the recorded message and parents. */
+export function workerRepoGitWithoutHistoryOverrides(cwd: string, ...args: string[]): string {
+  return runWithoutHistoryOverrides(runOnWorkerTree, cwd, args).toString().trim();
 }
 
 /** ADR 0364 決定3: git inside the copy-and-verify stage, all bounded by the stage's one `deadline`. */
