@@ -360,7 +360,7 @@ _Avoid_: worker log、stderr ログ(片方だけを指す言い方)
 
 ## Hook の台帳(Hook ledger)
 
-Harness の hook が、worker session ごとに盤面の書く場所へ1行ずつ残す記録(2026-12-07 の grilling、issue #4370 / ADR 0469。子の操作を数える台帳は ADR 0452)。worker の sandbox からは書けない。Transcript の1単位には入らない —— hook が1度も発火しない session では作られず、無いことは発火しなかったことを意味する。stdout の stream に出ない事実(子の操作、Codex が sandbox の拒否と判定して item を出さない実行)の出所であり、Episode の行動行はそこからも作られる。
+Harness の hook が、worker session ごとに盤面の書く場所へ1行ずつ残す記録(2026-12-07 の grilling、issue #4370 / ADR 0469。子の操作を数える台帳は ADR 0452)。worker の sandbox からは書けない。Transcript の1単位には入らない —— hook が1度も発火しない session では作られず、無いことは発火しなかったことを意味する。stdout の stream に出ない事実(子の操作、Codex が item を出さない呼び出し —— sandbox の拒否と判定した実行、拒まれた書き込み)の出所であり、Episode の行動行はそこからも作られる。
 _Avoid_: hook ログ、ledger ファイル(実装の呼び名)
 
 ## 容器(Process container)
