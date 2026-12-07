@@ -208,7 +208,7 @@ export function decomposeTaskViaWorker(
   now: Date,
   { authority }: { authority?: Parameters<typeof decomposeTask>[5] } = {},
 ): Task[] {
-  const ran = (["task_picked_up", "task_completed", "task_work_started"] as const).some((kind) => latestEventOfTask(db, parent.id, kind));
+  const ran = (["task_picked_up", "completion_reported", "task_work_started"] as const).some((kind) => latestEventOfTask(db, parent.id, kind));
   if (!ran) markPickedUp(db, parent.id, now, actorId);
   return decomposeTask(db, parent, input, actorId, now, authority, undefined, "worker", {});
 }
@@ -985,7 +985,7 @@ export const initWithMcpServers = (mcpServers: unknown[]) => {
 
 /** #386 のフィクスチャをそのまま持つ盤面。events は id ごと写す(投影の結合は
  *  盤面が発行した event id の完全一致なので、採番が変わると意味が変わる)。
- *  workspace / assignee / 木の文脈は events には無いので tasks 行から解決される。 */
+ *  workspace / assignee は events には無いので tasks 行から解決される。渡した `treeContext` は task の行と完了を出した記録に置く。 */
 export function seedFixtureBoard(treeContext: TreeContextField[] | null = null): Db {
   const db = openDb(":memory:");
   const insertTask = db.prepare(
@@ -999,7 +999,9 @@ export function seedFixtureBoard(treeContext: TreeContextField[] | null = null):
     "INSERT INTO events (id, task_id, actor_id, origin, kind, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
   for (const e of JSON.parse(sessionFixture("events.json")) as EventRow[]) {
-    insertEvent.run(e.id, e.task_id, e.actor_id, e.origin, e.kind, JSON.stringify(e.payload), e.created_at);
+    // 渡した木の文脈は task の行と、その session が完了を出した記録の両方に置く(ADR 0466 決定1: session の読み手は記録から読む)
+    const payload = treeContext && e.payload.kind === "completion_reported" ? { ...e.payload, tree_context: treeContext } : e.payload;
+    insertEvent.run(e.id, e.task_id, e.actor_id, e.origin, e.kind, JSON.stringify(payload), e.created_at);
   }
   return db;
 }
@@ -2172,7 +2174,7 @@ export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", 
 /** STORED_TREE_CONTEXT の描画(期待値は描画器を通さない逐語)。 */
 export const STORED_TREE_CONTEXT_RENDERED = "## Checked by hand\n\nchecked against the completion criteria";
 
-/** setup: 完了した task の木の文脈を `treeContext` で保存し直し(既定の STORED_TREE_CONTEXT は欄名が既定の宣言と違う)、`task_completed` の `tree_context_present` を
+/** setup: 完了した task の木の文脈を `treeContext` で保存し直し(既定の STORED_TREE_CONTEXT は欄名が既定の宣言と違う)、`completion_reported` の木の文脈も
  *  合わせる —— 読み手が宣言でなく保存した欄名を読むかを測る(ADR 0453 決定4)。events は append-only なので trigger を外して書き、戻す。 */
 export function rewriteTreeContext(db: Db, taskId: string, treeContext: TreeContextField[] | null = STORED_TREE_CONTEXT): void {
   db.prepare("UPDATE tasks SET tree_context = ? WHERE id = ?").run(treeContext && JSON.stringify(treeContext), taskId);
@@ -2180,9 +2182,9 @@ export function rewriteTreeContext(db: Db, taskId: string, treeContext: TreeCont
   db.exec("DROP TRIGGER events_no_update");
   try {
     db.prepare(
-      `UPDATE events SET payload = json_set(payload, '$.tree_context_present', json(?))
-        WHERE task_id = ? AND kind = 'task_completed'`,
-    ).run(String(treeContext !== null), taskId);
+      `UPDATE events SET payload = json_set(payload, '$.tree_context', json(?))
+        WHERE task_id = ? AND kind = 'completion_reported'`,
+    ).run(JSON.stringify(treeContext), taskId);
   } finally {
     db.exec(sql);
   }

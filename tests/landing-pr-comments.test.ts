@@ -234,7 +234,7 @@ it("コメントの id を gh の出力から読めなくても載せた記録�
 });
 
 // ADR 0448 決定4: 承認 question が止めた完了は盤面の名義で通る —— 帰属の段落は盤面でなく、PR 本文と同じく assignee(空なら既定 agent)を名指す
-it("承認で盤面の名義で完了した修理子のコメントは、盤面でなく既定 agent を名指す", async () => {
+it("承認で盤面が完了を通した修理子のコメントは、盤面でなく完了を出した worker を名指す(ADR 0466 決定5)", async () => {
   const { workspace, publish } = await makeLandingWorkspace("pr-comment-approved-stop");
   publish("CLAUDE.md", "Follow the house rules.\n", "add the house rules");
   git(workspace.path, "pull", "--ff-only", "origin", "main");

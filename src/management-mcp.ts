@@ -464,6 +464,8 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     "get_task",
     {
       description: withDefinitions(`Get a task and its event history, newest first (event id descending). ${nextDescription("get_task", "events", "The task itself comes", getTaskResumesByKey)} ` +
+        "A completion_reported event is a completion the actor reported, with its completion report and tree context; task_completed only records " +
+        "that the task became done — the board writes it alone when a human lets through a completion it stopped. " +
         QUESTION_ANNOTATIONS_DESCRIPTION, "settled", "objection", "premiseBreach", "interview", "attachedChild"),
       inputSchema: { task_id: z.string().optional(), next: z.string().optional() },
     },

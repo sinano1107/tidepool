@@ -55,7 +55,7 @@ it("学習に向かない cause・異議済みで未帰責のエントリ・宛�
   // memory の帰責は読んだ記憶を名指す(門は cause だけで断るので、entries の中身は見ない)
   const memory = logDecision(db, mixed, "decided as memory", "deckhand", at, "worker");
   attribute(db, mixed.id, memory, "memory", [1]);
-  const unobjected = appendEvent(db, { taskId: mixed.id, actorId: "deckhand", origin: "worker", payload: { kind: "task_completed", completion_report: null, tree_context_present: false }, at });
+  const unobjected = appendEvent(db, { taskId: mixed.id, actorId: "deckhand", origin: "worker", payload: { kind: "completion_reported", completion_report: null, tree_context: null }, at });
   // 異議されたが初回の帰責が無い(撃てなかった / 失敗した)エントリは uncertain と同じに読む(ADR 0168 決定3)
   const objectedUnattributed = logDecision(db, mixed, "decided before the Board call failed", "deckhand", at, "worker");
   bundledObjection(db, mixed.id, objectedUnattributed, at, "keep the fixtures");

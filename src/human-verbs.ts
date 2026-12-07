@@ -110,6 +110,7 @@ import {
   cancelRcasByAnswer,
   cancelTaskDirectly,
   checkHumanCompletionReview,
+  completeReportedTask,
   completeTask,
   derivedWorkspace,
   dropsRefusedTarget,
@@ -1259,10 +1260,11 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
   }
 }
 
-/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させ、commit の後に撃つ merge back を返す。 */
+/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させ、commit の後に撃つ merge back を返す。
+ *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。 */
 function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, workbenchBase: string, now: () => Date): () => void {
   if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
-  finishTask(db, getTask(db, stop.task_id)!, stop.completion_records, BOARD_ACTOR_ID, now(), "board");
+  completeReportedTask(db, getTask(db, stop.task_id)!, stop.completion_records, BOARD_ACTOR_ID, now(), "board");
   return () => mergeBackAnsweredCompletion(db, named, getTask(db, stop.task_id)!, workbenchBase, now());
 }
 

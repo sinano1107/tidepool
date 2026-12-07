@@ -259,7 +259,7 @@ it("Decision log は human のエントリを保持するが未読には数え�
 
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   const humanEntry = log.entries.find(
-    (entry: any) => entry.kind === "task_completed" && entry.task_id === humanTask.id,
+    (entry: any) => entry.kind === "completion_reported" && entry.task_id === humanTask.id,
   );
 
   expect(agentEntry).toBeDefined();
@@ -692,7 +692,7 @@ it("完了報告が null の完了エントリへの異議には no outcome reco
   await api(t.baseUrl, "POST", `/api/tasks/${task.id}/complete`, {});
   rewriteTreeContext(t.db, task.id, null);
   const completed = (await api(t.baseUrl, "GET", "/api/log")).json.entries.find(
-    (entry: any) => entry.kind === "task_completed" && entry.task_id === task.id,
+    (entry: any) => entry.kind === "completion_reported" && entry.task_id === task.id,
   );
 
   await api(t.baseUrl, "POST", "/api/triage/start");
@@ -1349,7 +1349,7 @@ it.each([
     if (rowKind === "判断の行") row = logDecision(db, review, "fugu's call", "fugu", at, "worker");
     else {
       finishTask(db, pickupTask(db, review, "fugu", at)!, { completion_report: "done", tree_context: null }, "fugu", at, "worker");
-      row = listEvents(db, review.id).find((event) => event.kind === "task_completed")!.id;
+      row = listEvents(db, review.id).find((event) => event.kind === "completion_reported")!.id;
     }
   }
   const objection = raiseObjection(db, row, "redo it", at);
@@ -1408,7 +1408,7 @@ it.each([
   if (rowKind === "自由文の行") row = logDecision(db, objected, "auditor's call", "auditor", at, "worker");
   else if (rowKind === "完了の行") {
     finishTask(db, pickupTask(db, objected, "auditor", at)!, { completion_report: "done", tree_context: null }, "auditor", at, "worker");
-    row = listEvents(db, objected.id).find((event) => event.kind === "task_completed")!.id;
+    row = listEvents(db, objected.id).find((event) => event.kind === "completion_reported")!.id;
   } else {
     completeRca(db, objected, rcaFindings(db, objected.id), "auditor", at, "worker");
     expect(getTask(db, objected.id)!.status).toBe("done");

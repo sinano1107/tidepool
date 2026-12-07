@@ -239,6 +239,19 @@ it("session 単位の outcome は完了・exit・消費の正本への参照で�
   expect(episode).not.toHaveProperty("usage");
 });
 
+it("完了の門が止めた session の Episode は窓の中の completion_reported を完了報告に持ち、exit の後に盤面が書く task_completed は読まない(ADR 0466 決定1・7)", () => {
+  const events = fixtureEvents();
+  const reported = events.find((e) => e.kind === "completion_reported")!;
+  const passed: EventRow = { ...reported, id: 1000, actor_id: "tidepool", origin: "board", kind: "task_completed", payload: { kind: "task_completed" } };
+
+  expect(project({ events: [...events, passed] }).completed).toEqual({
+    completionReport:
+      "Created notes.md with 3 bullets on tide pools; logged 3 decisions (2 identical); used 1 subagent and 1 advisor consult.",
+    treeContextPresent: true,
+  });
+  expect(project({ events: [...events.filter((e) => e !== reported), passed] }).completed).toBeNull();
+});
+
 it("欠測統計は3値 — 解釈した / 既知だが解釈しない / 未知(ADR 0083 追記 2 決定6)", () => {
   const episode = project();
 
@@ -510,7 +523,7 @@ it("skill の呼び出しは Skill の行動行ごとに名前・位置・本文
 });
 
 it("従った skill の本文は Base directory の見出しを除いた合成行の文で、読み込み済みの skill の呼び直しは harness の注記のまま、本文の行の無い subagent の呼び出しは null(ADR 0325 決定3)", () => {
-  const followed = skillsFollowed(projectSkills(), skillSession(), { id: 0, kind: "task_completed" });
+  const followed = skillsFollowed(projectSkills(), skillSession(), { id: 0, kind: "completion_reported" });
 
   expect(followed.map((s) => [s.name, s.position, s.text?.split("\n", 1)[0] ?? null])).toEqual([
     ["wsbar", 0, "When this skill is invoked, reply with the single word BARBAR and nothing else."],
@@ -524,7 +537,7 @@ it("従った skill の本文は Base directory の見出しを除いた合成�
 it("Claude の従った skill の行は出所の行動として Skill と skill の名前を持ち、本文の行の無い subagent の呼び出しも、位置を置けない行への異議の position null の行も、出所の行動は持つ(ADR 0340 決定2)", () => {
   const rows = (anchor: Pick<EventRow, "id" | "kind">) => skillsFollowed(projectSkills(), skillSession(), anchor).map((s) => [s.position, s.tool, s.args, s.text === null]);
 
-  expect(rows({ id: 0, kind: "task_completed" })).toEqual([
+  expect(rows({ id: 0, kind: "completion_reported" })).toEqual([
     [0, "Skill", "wsbar", false],
     [1, "Skill", "dataviz", false],
     [3, "Skill", "wsbar", true],
@@ -587,7 +600,7 @@ it("Codex の Episode の見た集合は spawn 記録の permitted で、従っ�
     { position: 1, name: "secret-word", transcriptRef: "item_3", subagent: false },
   ]);
   // 本文は写さず行の参照を持ち、判事の skills_followed の届いた文はその行の aggregated_output(ADR 0340 決定1)
-  expect(skillsFollowed(episode, lines, { id: 0, kind: "task_completed" })).toEqual([
+  expect(skillsFollowed(episode, lines, { id: 0, kind: "completion_reported" })).toEqual([
     { name: "secret-word", position: 0, tool: "command_execution", args: `/bin/bash -lc 'cat ${CODEX_WS_SKILL}'`, text: SECRET_WORD_BODY },
     { name: "secret-word", position: 1, tool: "command_execution", args: `/bin/bash -lc "python3 -c 'print(open(\\"${CODEX_WS_SKILL}\\").read()[:9])'"`, text: "---\nname:" },
   ]);

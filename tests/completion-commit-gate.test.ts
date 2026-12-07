@@ -761,7 +761,7 @@ it("complete_task は門が merge back の前に判じた fork 元を完了の�
 
   // 戻した後の親のブランチは子自身を含む —— 記録は戻す前の値
   expect(git(ws.path, "rev-parse", `task/${root.id}`)).not.toBe(cut);
-  expect(await completions(child.id)).toEqual([{ kind: "task_completed", completion_report: WORK_COMPLETION.completion_report, tree_context_present: true, fork_source: cut }]);
+  expect(await completions(child.id)).toEqual([{ kind: "task_completed", fork_source: cut }]);
 });
 
 it("worker が checkout の中で差分の始点の ref を動かしても、完了の門は人間しか書けない path を fork 元との merge-base から比べる(ADR 0457 / ADR 0362 決定2)", async () => {

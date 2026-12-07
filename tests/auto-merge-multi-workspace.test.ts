@@ -130,7 +130,7 @@ it("PR open 後の未束ね異議は CI を読まず行を残し、commit され
   await client.close();
   await completeIntegrationReviews(t, task.id);
   const entry = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json.find(
-    (event: any) => event.kind === "task_completed",
+    (event: any) => event.kind === "completion_reported",
   );
   await api(t.baseUrl, "POST", "/api/triage/objection", {
     entry_id: entry.id,

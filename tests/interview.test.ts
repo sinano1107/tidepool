@@ -786,7 +786,7 @@ it("採点完了は done の子全部をちょうど1回ずつ採点すると、
   expect(completeInterview(db, getTask(db, root.id)!, { scores, completion_report: FINDINGS }, "auditor", new Date(1), "worker").status).toBe("done");
   const scoreOf = (task: Task) => listEvents(db, task.id).flatMap(({ payload }) => (payload.kind === "interview_scored" ? [payload.verdict] : []));
   expect([scoreOf(accepted), scoreOf(rejected)]).toEqual([["accepted"], ["rejected"]]);
-  expect(listEvents(db, root.id).find((event) => event.kind === "task_completed")!.payload).toMatchObject({ completion_report: FINDINGS, tree_context_present: false });
+  expect(listEvents(db, root.id).find((event) => event.kind === "completion_reported")!.payload).toMatchObject({ completion_report: FINDINGS, tree_context: null });
 });
 
 it("採点完了は欠け・重複・done でない子・他の root の子・完了報告無しを DomainError で拒み、採点も完了も入れない(ADR 0253 決定4)", () => {

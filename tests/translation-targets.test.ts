@@ -59,11 +59,11 @@ it("decision_logged イベントの line を解決して翻訳する", async () 
   expect(client.calls).toEqual([{ fragments: ["decided to use approach A"], language: "Japanese" }]);
 });
 
-it("task_completed イベントの完了報告を解決して翻訳する", async () => {
+it("completion_reported イベントの完了報告を解決して翻訳する", async () => {
   const db = await freshDb();
   const completed = completedWork(db, NOW, "tako");
   rewriteTreeContext(db, completed.id);
-  const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
+  const event = listEvents(db, completed.id).find((entry) => entry.kind === "completion_reported");
 
   const client = new FakeTranslationClient();
   client.scriptTranslation("指定どおりに済んだ");
@@ -78,7 +78,7 @@ it("task_completed イベントの完了報告を解決して翻訳する", asyn
 it("人間が書いた完了報告は翻訳の対象にならず、何も撃たない", async () => {
   const db = await freshDb();
   const completed = humanCompletion(db);
-  const event = listEvents(db, completed.id).find((entry) => entry.kind === "task_completed");
+  const event = listEvents(db, completed.id).find((entry) => entry.kind === "completion_reported");
   const client = new FakeTranslationClient();
 
   await expect(translateLogEntry(db, client, event!.id, "Japanese", () => NOW)).rejects.toThrow(TranslationTargetError);

@@ -180,7 +180,7 @@ it("a completion flows through the log as its own kind, carrying the one-line ou
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   // both entry kinds interleave in event order; the kind is what tells a
   // completion apart from an ordinary decision line
-  expect(log.entries.map((e: any) => e.kind)).toEqual(["decision_logged", "task_completed"]);
+  expect(log.entries.map((e: any) => e.kind)).toEqual(["decision_logged", "completion_reported"]);
   const completion = log.entries[1];
   expect(completion.task_id).toBe(task.id); // the link back to the task's completion records
   expect(completion.actor_id).toBe("fake-worker");
@@ -226,7 +226,7 @@ it("the log is a filtered view of the event stream, not a copy in its own table"
   // presentation annotations that the raw event view doesn't have
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   const humanFacing = events.filter((e: any) =>
-    ["decision_logged", "task_completed"].includes(e.kind),
+    ["decision_logged", "completion_reported"].includes(e.kind),
   );
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
   expect(log.entries.map(({ workspace, unread, objections, cause, wrong_memory_entries, evidence, worker_spawned_event_id, interview, no_work_repair, ...rest }: any) => rest)).toEqual(

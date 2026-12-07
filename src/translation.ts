@@ -89,7 +89,7 @@ function resolveLogEntrySource(db: Db, eventId: number): string {
   const event = getEvent(db, eventId);
   if (!event) throw new TranslationTargetError(`no event with id ${eventId}`);
   if (event.payload.kind === "decision_logged" || event.payload.kind === "premise_breached" || event.payload.kind === "memory_written") return event.payload.line;
-  if (event.payload.kind === "task_completed") {
+  if (event.payload.kind === "completion_reported") {
     if (event.payload.completion_report === null) {
       throw new TranslationTargetError(`event ${eventId} has no completion report text`);
     }
@@ -164,7 +164,7 @@ export async function translateTreeContext(
   const task = getTask(db, taskId);
   if (!task) throw new TranslationTargetError(`no task with id ${taskId}`);
   if (!task.tree_context) throw new TranslationTargetError(`task ${taskId} has no tree context`);
-  refuseHumanWritten(latestEventOfTask(db, taskId, "task_completed")?.actor_id, `task ${taskId}'s tree context`);
+  refuseHumanWritten(latestEventOfTask(db, taskId, "completion_reported")?.actor_id, `task ${taskId}'s tree context`);
   const fields = task.tree_context;
   const outcome = await translateFragments(db, client, fields.map(({ text }) => text), language, now);
   if (outcome.status === "throttled") return outcome;

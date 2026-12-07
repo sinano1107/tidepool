@@ -193,6 +193,8 @@ function initializeDb(db: Db): void {
       sort_key            REAL NOT NULL,
       completion_report   TEXT,
       tree_context        TEXT,
+      -- ADR 0466 決定9: 報告の後に盤面が戻した指示の file({ commit, paths } の JSON)—— task が完了した側で instruction_reverted から写す。無ければ null。
+      instruction_files_reverted_by_board TEXT,
       -- ADR 0453 決定6: the landing root's declared PR body (#4151 writes it); null when none was written.
       pr_body             TEXT,
       -- the PR opened for this task's completed work (issue #11), or null —

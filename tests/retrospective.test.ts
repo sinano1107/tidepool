@@ -807,7 +807,7 @@ it("着地の根への告知は worker が走行中でも流し読みに spawn �
   commitTriage(db, at, [], await attributeObjections(db, { ...noRetrospectiveCalls, attributionClient: client }, session.id, () => at));
 
   expect(listLog(db).filter((e) => e.task_id === root.id).map((e) => [e.kind, e.worker_spawned_event_id])).toEqual([
-    ["task_completed", spawned],
+    ["completion_reported", spawned],
     ["decision_logged", null],
   ]);
   expect(listChildren(db, root.id).filter((child) => !priorChildren.has(child.id)).map((child) => child.title)).toEqual(["repair: publish charts"]);
@@ -1554,7 +1554,7 @@ it("第2回の帰責が確定した entry は、同じタスクに新しい RCA 
 
   await completeIntegrationReviews(t, s.task.id);
   const second = (await api(t.baseUrl, "GET", `/api/tasks/${s.task.id}/events`)).json.find(
-    (e: any) => e.kind === "task_completed",
+    (e: any) => e.kind === "completion_reported",
   );
   await api(t.baseUrl, "POST", "/api/triage/start");
   await object(t, second.id, "the report should name the fixtures");
@@ -1576,7 +1576,7 @@ it("open session の未帰責の異議は、同じタスクの RCA 子がすべ�
   t = s.t;
   s.attributionClient.scriptJudgment(s.entry.id, new Error("claude CLI timed out"));
   const { self, auditor } = await commit(t, s.task.id, "still open");
-  const completion = (await api(t.baseUrl, "GET", `/api/tasks/${s.task.id}/events`)).json.find((e: any) => e.kind === "task_completed");
+  const completion = (await api(t.baseUrl, "GET", `/api/tasks/${s.task.id}/events`)).json.find((e: any) => e.kind === "completion_reported");
   // session の間は pickup が止まるので、最後の RCA は開く前に slot へ入れておき、開いている間に完了させる
   await settleRcaByWorker(t, self.id);
   await runNow(t, auditor.id);
@@ -2783,7 +2783,7 @@ it("判断の位置が置けない session では、session の skill の呼び�
 });
 
 it("完了の行への異議には session の呼び出しが全部、記憶の書き込みの行への異議にはその書き込みより前の呼び出しが届く(ADR 0325 決定3)", async () => {
-  const completion = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", completion_report: "shipped", tree_context_present: false } }) });
+  const completion = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "completion_reported", completion_report: "shipped", tree_context: null } }) });
   const write = await skillBoard({ entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "memory_written", line: "wrote nothing", created: [], invalidated: [] } }) });
   for (const b of [completion, write]) {
     b.transcript([skillsInit(["deploy", "lint"]), ...skillCall(1, "deploy", "Run make deploy."), ...toolCall(2, "mcp__tidepool__record_knowledge", b.decision), ...skillCall(3, "lint", "Run make lint.")]);
@@ -2872,7 +2872,7 @@ it("Codex の session への異議でも skills は非 null で spawn 記録の2
   const b = await skillBoard({
     harness: "codex",
     skills: { workspace: ["deploy"], host: ["skill-creator"], permitted: ["deploy", "skill-creator"], paths: { deploy, "skill-creator": "/c/skills/.system/skill-creator/SKILL.md" } },
-    entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "task_completed", completion_report: "shipped", tree_context_present: false } }),
+    entry: (b) => appendEvent(b.db, { taskId: b.task.id, actorId: "deckhand", origin: "worker", at, payload: { kind: "completion_reported", completion_report: "shipped", tree_context: null } }),
   });
   b.transcript([
     JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command: `/bin/bash -lc 'cat ${deploy}'`, aggregated_output: "Run make deploy.", exit_code: 0, status: "completed" } }),

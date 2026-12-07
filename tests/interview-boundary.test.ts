@@ -1399,7 +1399,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect(completed.isError).toBeFalsy();
   const annotation = (await api(t.baseUrl, "GET", `/api/tasks/${childId}/events`)).json.find((e: any) => e.kind === "interview_scored");
   expect(annotation).toMatchObject({ payload: { verdict: "accepted" } });
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.find((e: any) => e.kind === "task_completed")).toMatchObject({ payload: { completion_report: FINDINGS } });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json.find((e: any) => e.kind === "completion_reported")).toMatchObject({ payload: { completion_report: FINDINGS } });
 });
 
 it("採点した対象の段に行を足すと、その行の本番の pickup の shadow 行が Interview の種を運び、受験者の受理は実績に数えない —— list_routing_shadow に出る(ADR 0273 決定7)", async () => {

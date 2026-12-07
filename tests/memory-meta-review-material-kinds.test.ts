@@ -120,13 +120,13 @@ function objectedDecision(db: Db, work?: Task) {
 
 /** setup のみ: workspace reef の work task の session を deckhand が開き、その session に異議を打てる種類 `kind` の行を1つ書いて
  *  束ね済みの異議を1つ置く(Episode は置かない)。`line` は帰責の入力の行の文。 */
-function objectedRowOf(db: Db, kind: "decision_logged" | "task_completed" | "premise_breached" | "memory_written") {
+function objectedRowOf(db: Db, kind: "decision_logged" | "completion_reported" | "premise_breached" | "memory_written") {
   const task = pickupTask(db, registerTask(db, { type: "work", title: "parser", purpose: "parse", completion_criteria: "works", workspace: "reef" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
   appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: WORKER_SPAWNED });
   const worker = (payload: TaskScopedPayload) => appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "worker", at, payload });
   const objected = (entry: number, line: string) => ({ ...objectedEntry(db, task.id, entry), line });
   if (kind === "decision_logged") return objected(logDecision(db, task, "deleted the fixtures", "deckhand", at, "worker"), "deleted the fixtures");
-  if (kind === "task_completed") return objected(worker({ kind: "task_completed", completion_report: "parsed the charts", tree_context_present: false }), "completion report: parsed the charts");
+  if (kind === "completion_reported") return objected(worker({ kind: "completion_reported", completion_report: "parsed the charts", tree_context: null }), "completion report: parsed the charts");
   if (kind === "premise_breached") {
     const based_on_decision = logDecision(db, task, "module M parses", "deckhand", at, "worker");
     return objected(worker({ kind: "premise_breached", line: "module M is broken", based_on_decision }), "module M is broken");
@@ -296,7 +296,7 @@ const attributedInWindow = (db: Db, objected: ReturnType<typeof objectedEntry>) 
 const OBJECTED_ROW_FIXTURES = [
   ["memory", "objection_attributed(Episode の無い判断)", (db: Db) => attributedInWindow(db, unprojectedDecision(db))],
   ["routing", "objection_attributed(Episode の無い判断)", (db: Db) => attributedInWindow(db, onRoutingReview(db, (review) => unprojectedDecision(db, review)))],
-  ...(["task_completed", "premise_breached", "memory_written"] as const).map(
+  ...(["completion_reported", "premise_breached", "memory_written"] as const).map(
     (kind) => ["memory", `objection_attributed(${kind} の行)`, (db: Db) => attributedInWindow(db, objectedRowOf(db, kind))] as const,
   ),
 ] as const;
@@ -359,7 +359,7 @@ it("routing meta-review の行への異議と、その session の停止の帰�
   expect(routingMaterial.parts.items).toEqual([{ learner: true }]);
 });
 
-it.each(["decision_logged", "task_completed", "premise_breached", "memory_written"] as const)(
+it.each(["decision_logged", "completion_reported", "premise_breached", "memory_written"] as const)(
   "%s の行への cause memory の帰責は、Episode が無くても節の Objected decisions と list_precedents に帰責の入力と同じ文の1行で載り、名指すエントリが Items to judge に入る —— 読んだ / 見た記憶は null、spawn と完了は session の event から(ADR 0312 追記)",
   (kind) => {
     const db = openDb(":memory:");
@@ -383,7 +383,7 @@ it.each(["decision_logged", "task_completed", "premise_breached", "memory_writte
       objections: ["redo it"],
       cause: "memory",
       wrong_memory_entries: [followed],
-      completed: kind === "task_completed" ? { completion_report: "parsed the charts", tree_context_present: false } : null,
+      completed: kind === "completion_reported" ? { completion_report: "parsed the charts", tree_context_present: false } : null,
       pr_merged: null,
       memory_entries_read: null,
       memory_entries_seen: null,

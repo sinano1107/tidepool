@@ -39,3 +39,31 @@ export function completionReportRecords(report: string | undefined): CompletionR
 export function renderTreeContext(fields: TreeContextField[] | null): string | null {
   return fields?.map(({ title, text }) => `## ${title}\n\n${text}`).join("\n\n") || null;
 }
+
+/** 報告の後に盤面が戻した指示の file(ADR 0466 決定9)—— 正本は `instruction_reverted` で、task が完了した側で task の行へ写す。 */
+export interface InstructionFilesReverted {
+  commit: string;
+  paths: string[];
+}
+
+/** task の行の成果: 通した完了報告と木の文脈(ADR 0466 決定6)と、報告の後に盤面が戻した指示の file(決定9)。 */
+export type TaskOutcome = Omit<CompletionRecords, "fork_source"> & { instruction_files_reverted_by_board: InstructionFilesReverted | null };
+
+const REVERTED_TITLE = "Instruction files reverted by the board";
+
+/** ADR 0466 帰結: task の行の成果を描く唯一の描画 —— 戻した事実を報告に付けて運ぶ(決定9)。agent に届く面はこの形、人間の面は
+ *  `renderTaskOutcomeDoc` で描く。戻していなければ欄を載せない。 */
+export function taskOutcome(task: TaskOutcome): { completion_report: string | null; tree_context: string | null; instruction_files_reverted_by_board?: InstructionFilesReverted } {
+  const reverted = task.instruction_files_reverted_by_board;
+  return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...(reverted && { instruction_files_reverted_by_board: reverted }) };
+}
+
+/** 人間の面(PR 本文とコメント、WebUI の完了の行の展開)の描画: 完了報告(`report` のとき)・戻した指示の file の節・木の文脈の順。 */
+export function renderTaskOutcomeDoc(task: TaskOutcome, report: boolean): string | null {
+  const reverted = task.instruction_files_reverted_by_board;
+  return renderTreeContext([
+    ...(report && task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : []),
+    ...(reverted ? [{ name: "instruction_files_reverted_by_board", title: REVERTED_TITLE, text: `${reverted.paths.map((path) => `- ${path}`).join("\n")}\n\nCommit ${reverted.commit}` }] : []),
+    ...(task.tree_context ?? []),
+  ]);
+}
