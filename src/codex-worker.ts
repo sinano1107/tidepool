@@ -929,7 +929,8 @@ function boardHooks(codexHome: string, ledger: string): BoardHook[] {
 /** preflight と検査の placeholder の宣言。この台帳を読む session は無い。 */
 const placeholderHooks = (codexHome: string) => boardHooks(codexHome, join(codexLedgerDir(codexHome), "placeholder.jsonl"));
 
-/** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。 */
+/** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。
+ *  ADR 0465 決定2: hook(node)は harness の env の `GIT_DIR=/nonexistent` を継ぐ —— git を撃たないことが前提。 */
 function hookConfig(hooks: readonly BoardHook[]): string[] {
   const events = [...new Set(hooks.map((hook) => hook.event))];
   return [
@@ -1002,6 +1003,8 @@ function spawnConfig(input: {
     'mcp_servers.tidepool.default_tools_approval_mode="approve"',
     // ADR 0134 決定3: この key は版に依らず効く —— 絞るのではなく本数の意味を固定する
     "agents.max_concurrent_threads_per_session=3",
+    // ADR 0465 決定2: workerEnv の GIT_DIR は harness の git だけのもの —— worker の shell の git は checkout の `.git` を開く
+    `shell_environment_policy.exclude=${toml(["GIT_DIR"])}`,
     input.skills,
     ...hookConfig(input.hooks),
   ];
@@ -1581,6 +1584,8 @@ function workerEnv(
   return {
     ...workerBaseEnv(taskTemp),
     CODEX_HOME: codexHome,
+    // ADR 0465 決定2: harness 自身の git は sandbox の外で走る —— checkout を repo として開けなくする。worker の shell は spawnConfig の除外で戻す
+    GIT_DIR: "/nonexistent",
     PATH: [dirname(executable), dirname(process.execPath), "/Library/Developer/CommandLineTools/usr/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(delimiter),
     ...agentGitIdentityEnv(agentName),
   };

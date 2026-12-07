@@ -874,11 +874,22 @@ describe("CodexWorker (ADR 0098)", () => {
       GIT_CONFIG_GLOBAL: "/dev/null",
       GIT_CONFIG_NOSYSTEM: "1",
       CODEX_HOME: f.codexHome,
+      GIT_DIR: "/nonexistent",
       GIT_AUTHOR_NAME: "codex-agent",
       GIT_AUTHOR_EMAIL: "codex-agent@tidepool.invalid",
       GIT_COMMITTER_NAME: "codex-agent",
       GIT_COMMITTER_EMAIL: "codex-agent@tidepool.invalid",
     });
+  });
+
+  // ADR 0465 決定2 / #4341: 2つは組でだけ働く。値を消すと Codex harness 自身の git が sandbox の外で checkout を repo として開き、
+  // worker が書いた config(filter など)を読む。除外を消すと worker の shell にも値が届き、worker の git が `.git` を開けない
+  it("Codex の spawn は harness の git に checkout を開かせない GIT_DIR を env に持ち、worker の shell からだけ外す", async () => {
+    const f = await fixture();
+    await f.start(task(f.db));
+    const { env, args } = f.process.calls[0]!;
+    expect(env.GIT_DIR).toBe("/nonexistent");
+    expect(args.filter((_, index) => args[index - 1] === "-c")).toContain('shell_environment_policy.exclude=["GIT_DIR"]');
   });
 
   it("allowed_domains を持たない workspace では network の許可は 127.0.0.1 だけのまま(issue #763)", async () => {
