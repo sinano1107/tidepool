@@ -1100,19 +1100,6 @@ it("指示の file を file↔dir で入れ替えた tip への置き換えだ�
   expect(readOnlyResidues(db, review.id)).toEqual([]);
 });
 
-// ADR 0460 決定7: Codex の spawn が read-only を運ぶ型の checkout に作る空の node_modules は git の tree に現れない
-it("盤面が作った空の node_modules を持つ review の checkout の解放は、WIP を積まず失敗にもせずに checkout を消す(ADR 0460 決定7)", async () => {
-  const { named, task, place, branch } = await pickedUp("task-checkout-review-empty-node-modules", "review");
-  const tip = git(named.path, "rev-parse", branch);
-  mkdirSync(join(place.path, "node_modules"));
-
-  releaseWorkspace(db, place, task, NOW);
-
-  expect(failedReleases(task.id)).toEqual([]);
-  expect(git(named.path, "rev-parse", branch)).toBe(tip);
-  expect(existsSync(place.path)).toBe(false);
-});
-
 it.each([
   ["review", false],
   ["review", true],
@@ -1234,7 +1221,7 @@ it("session の間に task/<review> が動いても、read-only の解放は書�
 });
 
 // #4327: ignore されない node_modules の中身も、read-only の type では運ばない
-it("ignore されない中身を持つ node_modules は review の解放で task/<review> に運ばれず、read-only の残り物として記録される(ADR 0463 決定2 / ADR 0460 決定7)", async () => {
+it("ignore されない中身を持つ node_modules は review の解放で task/<review> に運ばれず、read-only の残り物として記録される(ADR 0463 決定2 / ADR 0464 決定1)", async () => {
   const { named, task, place, branch } = await pickedUp("read-only-residue-node-modules", "review");
   const tip = git(named.path, "rev-parse", branch);
   mkdirSync(join(place.path, "node_modules", "dep"), { recursive: true });
