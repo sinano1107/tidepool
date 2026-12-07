@@ -302,6 +302,9 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   commitWork(checkoutOf(t.db, evidence.id), "lexer.txt", "lexer\n");
   await callAsTask(t, evidence.id, "complete_task", WORK_COMPLETION);
   rewriteTreeContext(t.db, evidence.id);
+  // setup のみ: 報告の後に盤面が戻した指示の file(写す経路は tests/completion-reported.test.ts)—— 完了の行に task の行の成果として付く(ADR 0466 決定9)
+  const reverted = { commit: "abc123", paths: ["CLAUDE.md"] };
+  t.db.prepare("UPDATE tasks SET instruction_files_reverted_by_board = ? WHERE id = ?").run(JSON.stringify(reverted), evidence.id);
   // 根拠の task には子(完了時レビュー)が立つ —— その行が返らないことを下で言う
   const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === evidence.id);
   expect(review.type).toBe("review");
@@ -317,7 +320,7 @@ it("根拠の history の読み口は根拠の task の判断・記憶の書き�
   expect(JSON.parse(read.content[0].text).history).toEqual([
     { id: decided, decision: "chose a hand-written lexer" },
     { id: written, memory_written: "wrote knowledge #1 \"lexer\" at build (whole board)" },
-    { id: completed, completion: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED },
+    { id: completed, completion: WORK_COMPLETION.completion_report, tree_context: STORED_TREE_CONTEXT_RENDERED, instruction_files_reverted_by_board: reverted },
     { id: reviewed, allocation_review: { allocation: "overpowered", cause: "capability", evidence: "a cheaper row would do" } },
   ]);
   const refused: any = await callAsTask(t, root.id, "read_evidence_history", { task_id: other.id });

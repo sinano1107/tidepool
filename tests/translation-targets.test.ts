@@ -168,6 +168,22 @@ it("木の文脈は保存した欄名を訳さず、欄の本文だけを1回の
   });
 });
 
+// ADR 0466 決定9: 訳した展開も、盤面が戻した指示の file の節を原文の展開と同じ形で持ち、path と commit は訳さない
+it("盤面が報告の後に指示の file を戻した task の木の文脈の訳は、戻した path と commit の節を訳さずに持つ", async () => {
+  const db = await freshDb();
+  const completed = completedWork(db, NOW, "tako");
+  rewriteTreeContext(db, completed.id);
+  db.prepare("UPDATE tasks SET instruction_files_reverted_by_board = ? WHERE id = ?").run(JSON.stringify({ commit: "abc123", paths: ["CLAUDE.md"] }), completed.id);
+  const client = new FakeTranslationClient();
+
+  const outcome = await translateTreeContext(db, client, completed.id, "Japanese", () => NOW);
+
+  expect(client.calls).toEqual([{ fragments: ["checked against the completion criteria"], language: "Japanese" }]);
+  expect(outcome).toMatchObject({
+    doc: "## Instruction files reverted by the board\n\n- CLAUDE.md\n\nCommit abc123\n\n## Checked by hand\n\n[translated] checked against the completion criteria",
+  });
+});
+
 it("人間が書いた木の文脈は翻訳の対象にならず、何も撃たない", async () => {
   const db = await freshDb();
   const completed = humanCompletion(db);

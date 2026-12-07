@@ -193,6 +193,29 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
   expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion_report, instruction_files_reverted_by_board: null });
 });
 
+it("答えの時点で tip が動いて信頼できない entry が残れば、盤面は question を立て直しても completion_reported を書かず、立て直した question の approve で task_completed だけを書く(ADR 0466 決定2)", async () => {
+  const { task, checkout, spawned } = await pickedUp("completion-reported-reraised");
+  t.containers.hold(task.id);
+  const stop = await stoppedCompletion(task.id, checkout);
+  commitWork(checkout, "extra.txt", "written after complete_task\n");
+  t.containers.fireEmpty(String(sessionId(t.db, task.id)));
+  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
+
+  expect((await answer(stop.id, ["approve"])).status).toBe(409);
+  const replacement = await stopOf(task.id);
+  expect(replacement.id).not.toBe(stop.id);
+  expect(await completions(task.id)).toEqual([{ kind: "completion_reported", actor_id: t.worker.id, origin: "worker" }]);
+
+  expect((await answer(replacement.id, ["approve"])).status).toBe(200);
+
+  expect(await completions(task.id)).toEqual([
+    { kind: "completion_reported", actor_id: t.worker.id, origin: "worker" },
+    { kind: "task_completed", actor_id: BOARD_ACTOR_ID, origin: "board" },
+  ]);
+  expect(await taskOf(task.id)).toMatchObject({ status: "done", completion_report: REPORTED.completion_report });
+  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
+});
+
 it("答えの時点で tip が動いていれば、question の立て直しは completion_reported を書き直さず、queue に戻した task の最初の session の報告はその case に残る(ADR 0466 決定2)", async () => {
   const { task, checkout, spawned } = await pickedUp("completion-reported-moved");
   t.containers.hold(task.id);
