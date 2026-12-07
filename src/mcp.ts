@@ -905,7 +905,7 @@ function decomposeChildrenSchema(db: Db, hasRoster = false) {
         ),
       place_in_workspace: requiredTextSchema.optional().describe(
         "Place this work as a separate root in the named workspace. A human must approve it before the root is registered. " +
-          "A review cannot place roots: a repair in another workspace is filed by a human.",
+          "A review other than an RCA cannot place roots: a repair in another workspace is filed by a human.",
       ),
       review_flag: z
         .boolean()

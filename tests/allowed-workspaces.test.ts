@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
-import { approvalAnnotation, cancelTaskDirectly, declarePremiseBreach, getTask, listChildren, placedRoots, presentTask, registerFailureQuestion, registerTask } from "../src/tasks.js";
+import { approvalAnnotation, cancelTaskDirectly, declarePremiseBreach, decomposeTask, getTask, listChildren, placedRoots, placeInAnotherWorkspace, presentTask, registerFailureQuestion, registerTask } from "../src/tasks.js";
 import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, markPickedUp } from "./harness.js";
 
 const NOW = new Date(0);
@@ -41,6 +41,15 @@ it.each([false, true])("requires approval for agent placement and creates a root
   }
 });
 
+it("the approval for a root placed in a protected workspace names the protected workspace (#2033)", () => {
+  const db = openDb(":memory:");
+  const parent = registerTask(db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c", workspace: "x" }, NOW, ...HUMAN_WEBUI);
+  markPickedUp(db, parent.id, NOW, "deckhand");
+  decomposeTask(db, parent, { reason: "the registry is a separate repo", children: [edit] }, "deckhand", NOW, undefined, (name) => name === "reg", "worker", {});
+
+  expect(listChildren(db, parent.id)[0]?.purpose).toContain('protected workspace "reg"');
+});
+
 it.each([
   ["review", "cancel origin"],
   ["review", "cancel ancestor"],
@@ -55,12 +64,17 @@ it.each([
     const review = registerTask(db, { ...task, type: "review", title: "review", parent_id: work.id }, NOW, ...HUMAN_WEBUI);
     const origin = kind === "review" ? review
       : registerTask(db, { ...task, type: "work", title: "repair", parent_id: review.id }, NOW, ...HUMAN_WEBUI);
-    decomposeTaskViaWorker(db, origin, {
-      reason: "two registry changes",
-      children: [edit, { ...edit, title: "a second registry edit" }],
-    }, "deckhand", NOW);
-    for (const question of listChildren(db, origin.id).filter((child) => child.type === "question")) {
-      answerQuestionViaWebui(db, question, ["approve"], NOW);
+    const children = [edit, { ...edit, title: "a second registry edit" }];
+    if (kind === "review") {
+      // ADR 0468 決定3・6: review の agent は根を置けない —— review から置く根は人間の扉が置く
+      for (const { place_in_workspace, ...root } of children) {
+        placeInAnotherWorkspace(db, getTask(db, origin.id)!, { reason: "a registry change", root: { ...root, workspace: place_in_workspace } }, NOW, "webui");
+      }
+    } else {
+      decomposeTaskViaWorker(db, origin, { reason: "two registry changes", children }, "deckhand", NOW);
+      for (const question of listChildren(db, origin.id).filter((child) => child.type === "question")) {
+        answerQuestionViaWebui(db, question, ["approve"], NOW);
+      }
     }
 
     const [first, second] = placedRoots(db, origin.id);
