@@ -108,8 +108,9 @@ const outsideScopeSentence = (holdsDecompose: boolean) =>
 
 /** ADR 0461 決定3: 盤面が purpose と完了基準を書かない review —— 帰り先のある系譜(`source` が reviewer)の、統合レビューでも RCA でもない
  *  review —— にだけ足す指摘の扱いの1行。役から引く Authority 節の文にはしない(引けば review の種類を分けられない)。
- *  ADR 0468 決定7: 1行は範囲だけを言う。親の無い独立監査は被レビュー task を持たず範囲の句が無いので、1行を持たない —— この読み手はどれも
- *  段階を持ち(帰り先のある系譜の独立監査)、指摘を修理子にする手順は段階の指示が言う。 */
+ *  ADR 0468 決定7: 1行は範囲だけを言う。親の無い独立監査は被レビュー task を持たず範囲の句が無いので、1行を持たない —— 指摘を修理子にする
+ *  手順は段階の指示が言う(帰り先のある系譜の独立監査は段階を持つ。帰り先を失った系譜の独立監査は分解の verb を伏せられ、段階の指示も
+ *  見届けと決着の後にしか届かない)。 */
 function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guidanceByType>["source"]): string {
   if (task.type !== "review" || task.parent_id === null || source !== "reviewer" || isRca(db, task.id) || isIntegrationReview(db, task.id)) return "";
   return `${REVIEW_SCOPE} `;

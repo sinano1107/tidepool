@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, type PromptPart, taskPrompt } from "../src/board-prose.js";
 import { ClaudeAllocationClient } from "../src/claude-allocation-client.js";
 import { ClaudeAttributionClient } from "../src/claude-attribution-client.js";
@@ -24,7 +23,6 @@ import {
   listChildren,
   logDecision,
   pickupTask,
-  registerFailureQuestion,
   registerTask,
   type Task,
   taskVerbSwap,
@@ -33,7 +31,7 @@ import { NO_WORKBENCH } from "../src/workspace.js";
 import { boardReaders, leaks, once, variantSet } from "./board-term-check.js";
 import { declared } from "./declared.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { abandonRepair, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -184,21 +182,15 @@ function stagedReviews(db: ReturnType<typeof openDb>): Array<[string, Task]> {
     completeTask(db, work, WORK_COMPLETION, "reef-crab", AT, "worker");
     return listChildren(db, work.id).find((child) => child.type === "review")!;
   };
-  const fileRepair = (r: Task) => decomposeTaskViaWorker(db, getTask(db, r.id)!, { reason: "fix", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, "fugu", AT)[0]!;
-  const abandon = (repair: Task) => {
-    registerFailureQuestion(db, repair, "worker failed", "the worker exceeded its time limit", AT);
-    answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], AT);
-  };
   const breached = review("ship 1");
-  declarePremiseBreach(db, fileRepair(breached), "the premise is false", "reef-crab", AT, "worker");
+  declarePremiseBreach(db, fileRepair(db, breached, AT), "the premise is false", "reef-crab", AT, "worker");
   const inspecting = review("ship 2");
-  completeTask(db, fileRepair(inspecting), WORK_COMPLETION, "reef-crab", AT, "worker");
+  completeTask(db, fileRepair(db, inspecting, AT), WORK_COMPLETION, "reef-crab", AT, "worker");
   const settled = review("ship 3");
-  abandon(fileRepair(settled));
+  abandonRepair(db, fileRepair(db, settled, AT), AT);
   const lost = review("ship 4");
-  abandon(fileRepair(lost));
-  recordTaskBranchCreated(db, lost.parent_id!);
-  appendEvent(db, { taskId: lost.parent_id!, actorId: BOARD_ACTOR_ID, origin: "board", at: AT, payload: { kind: "landing_ended_workspace_deleted", workspace: "reef" } });
+  abandonRepair(db, fileRepair(db, lost, AT), AT);
+  endLandingByWorkspaceDeletion(db, lost.parent_id!, "reef", AT);
   return ([["premise-breach judgment review", breached], ["inspecting review", inspecting], ["settled review", settled], ["lost-lineage settled review", lost]] as const).map(
     ([reader, task]) => [reader, getTask(db, task.id)!],
   );

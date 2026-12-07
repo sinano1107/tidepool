@@ -1,5 +1,4 @@
 import { expect, it } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent } from "../src/events.js";
@@ -14,12 +13,11 @@ import {
   listChildren,
   logDecision,
   redecompose,
-  registerFailureQuestion,
   registerTask,
   type Task,
   taskVerbSwap,
 } from "../src/tasks.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
+import { abandonRepair, answerQuestionViaWebui, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, HUMAN_WEBUI, humanDecomposeTaskViaWebui, judgmentRows, markPickedUp, WORK_COMPLETION } from "./harness.js";
 
 /** 修理子を立てうる review の段階(GLOSSARY.md「レビューの段階」、ADR 0468)—— 修理子1つの床と見届けの床・面。 */
 
@@ -43,12 +41,6 @@ const REVIEWS = [
 
 const decompose = (db: Db, review: Task, children: Parameters<typeof decomposeTaskViaWorker>[2]["children"]) =>
   decomposeTaskViaWorker(db, getTask(db, review.id)!, { reason: "file the findings", children }, "fugu", NOW);
-
-/** 修理子の failure question に人間が abandon と答え、修理子が cancelled で決着する。 */
-function abandon(db: Db, repair: Task): void {
-  registerFailureQuestion(db, repair, "worker failed", "the worker exceeded its time limit", NOW);
-  answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], NOW);
-}
 
 it.each(REVIEWS)("%s の agent の分解は子2つを拒み、拒否文は修理子1つと修理子自身の分解を言う(ADR 0468 決定3)", (_, make) => {
   const db = openDb(":memory:");
@@ -116,7 +108,7 @@ it("統合レビューの分解は、写した担い手が修理子を取れず�
 it.each(REVIEWS)("%s の分解は初回に通り、最後の修理子が cancelled なら立て直せる(ADR 0468 決定5)", (_, make) => {
   const db = openDb(":memory:");
   const review = make(db);
-  abandon(db, decompose(db, review, [FIX])[0]!);
+  abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
 
   expect(decompose(db, review, [FIX])).toHaveLength(1);
 });
@@ -169,7 +161,7 @@ it.each([
 it("cancelled の修理子の後に立て直した修理子が完了すれば、統合レビューは repaired と記録する(ADR 0468 決定2・5 / ADR 0278 Status 追記)", () => {
   const db = openDb(":memory:");
   const review = integrationReview(db);
-  abandon(db, decompose(db, review, [FIX])[0]!);
+  abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
   const [refiled] = decompose(db, review, [FIX]);
   completeTask(db, refiled!, WORK_COMPLETION, "reef-crab", NOW, "worker");
 
@@ -219,12 +211,11 @@ it("破綻の判断待ちでは redecompose と continue_decomposition が開い
 it("修理子が完了せずに決着した review は、帰り先があれば分解の verb を伏せず、帰り先が無ければ今どおり decompose と redecompose を伏せる(ADR 0468 決定5)", () => {
   const db = openDb(":memory:");
   const review = integrationReview(db);
-  abandon(db, decompose(db, review, [FIX])[0]!);
+  abandonRepair(db, decompose(db, review, [FIX])[0]!, NOW);
   expect(taskVerbSwap(db, review.id).withheld).toEqual(["complete_task", "propose_from_material"]);
 
   // 削除の扉が、到達の記録の無い被レビュー task の着地を終えた —— 帰り先の無い系譜(ADR 0421 決定3)
-  recordTaskBranchCreated(db, review.parent_id!);
-  appendEvent(db, { taskId: review.parent_id!, actorId: BOARD_ACTOR_ID, origin: "board", at: NOW, payload: { kind: "landing_ended_workspace_deleted", workspace: "reef" } });
+  endLandingByWorkspaceDeletion(db, review.parent_id!, "reef", NOW);
 
   expect(taskVerbSwap(db, review.id).withheld).toEqual(["decompose", "redecompose", "complete_task", "propose_from_material"]);
 });

@@ -3333,12 +3333,14 @@ function reviewStage(db: Db, task: Task): ReviewStage | undefined {
   return stage === "repair_unsettled" ? undefined : stage;
 }
 
-/** 段階の指示が言う段階(ADR 0468 決定5・7): 段階を持つ review の段階と、帰り先を失った系譜で修理子が完了せずに決着した review —— タスク
- *  ブランチを持つ review は帰り先を失っても再 spawn され(ADR 0421 決定3 の拒否は fork 元を読むときだけ)、分解の verb を伏せられて完了だけが残る。 */
+/** 段階の指示が言う段階(ADR 0468 決定5・7): 段階を持つ review の段階に、帰り先を失った系譜の review の見届けと修理子が完了せずに決着した段階を
+ *  足す —— タスクブランチを持つ review は帰り先を失っても再 spawn されうる(ADR 0421 決定3 の拒否は fork 元を読むときだけ)。見届けの指示は分解の
+ *  verb を名指さず、決着の指示は伏せた分解を言わない。初回と破綻の判断待ちは手順が分解の verb なので足さない。 */
 export function instructedReviewStage(db: Db, task: Task): ReviewStage | undefined {
-  const stage = reviewStage(db, task);
-  if (stage !== undefined || !reviewOtherThanRcaOrProbeAudit(db, task)) return stage;
-  return reviewRepairHistory(db, task.id).stage === "settled_without_completing" ? "settled_without_completing" : undefined;
+  if (!reviewOtherThanRcaOrProbeAudit(db, task)) return undefined;
+  const { stage } = reviewRepairHistory(db, task.id);
+  if (whyNoReturnDestination(db, task.id) === undefined) return stage === "repair_unsettled" ? undefined : stage;
+  return stage === "inspection" || stage === "settled_without_completing" ? stage : undefined;
 }
 
 /** ADR 0468 決定4: 見届けの review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む

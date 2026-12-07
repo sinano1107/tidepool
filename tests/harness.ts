@@ -86,6 +86,7 @@ import {
   presentTask,
   type RegisterTaskInput,
   recordPrOpened,
+  registerFailureQuestion,
   registerTask,
   type Task,
   type TaskType,
@@ -1055,6 +1056,23 @@ export function seedOtherTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: 
 /** setup のみ: git を持たない盤面の task に `task_branch_created` だけを残す —— 「ブランチに成果を持つ」の読み(ADR 0374 決定17)の題材。 */
 export function recordTaskBranchCreated(db: Db, taskId: string, sha = "0".repeat(40), workspace = "home"): void {
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_created", sha, workspace }, at: new Date(0) });
+}
+
+/** setup のみ: review が worker の分解で修理子を1つ立てる。 */
+export function fileRepair(db: Db, review: Task, now: Date): Task {
+  return decomposeTaskViaWorker(db, getTask(db, review.id)!, { reason: "file the findings", children: [{ title: "fix", purpose: "p", completion_criteria: "c" }] }, "fugu", now)[0]!;
+}
+
+/** setup のみ: 修理子の failure question に人間が abandon と答え、修理子が cancelled で決着する。 */
+export function abandonRepair(db: Db, repair: Task, now: Date): void {
+  registerFailureQuestion(db, repair, "worker failed", "the worker exceeded its time limit", now);
+  answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], now);
+}
+
+/** setup のみ: 削除の扉が、到達の記録の無い `taskId` の着地を終えた —— その下の系譜は帰り先を失う(ADR 0421 決定3)。 */
+export function endLandingByWorkspaceDeletion(db: Db, taskId: string, workspace: string, now: Date): void {
+  recordTaskBranchCreated(db, taskId);
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at: now, payload: { kind: "landing_ended_workspace_deleted", workspace } });
 }
 
 /** setup のみ: `seedTaskBranch` で置いたタスクブランチを checkout する。 */
