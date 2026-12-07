@@ -1974,7 +1974,7 @@ function registerRoutingReads(server: McpServer, deps: McpDeps, run: MetaReviewR
   server.registerTool(
     "list_routing_shadow",
     {
-      description: withDefinitions("List the learner's shadow rows: for each work pickup, the cell the learner recommended, the cell that actually ran " +
+      description: withDefinitions("List shadow rows from the current learner derivation. Each row records the cell the learner recommended, the cell that actually ran " +
         "and who chose the cell that ran (its source), with that session's worker_spawned_event_id, workspace, agent, tier (the tier it ran in; tier_retired marks a deleted tier) " +
         "and outcome (accepted / rejected / excluded, cost, duration), each of these null when the pickup opened no session, and writer (always present), the writer of the task's text (human for a human). " +
         "recommended_record and actual_record are the two cells' track records as of that pickup (accepted and rejected, board and " +

@@ -5222,7 +5222,8 @@ const INTEGRATION_REVIEW_MARK = `(
       )
     )`;
 
-/** 統合点の受理: 統合レビューが全部 done(ADR 0111)。 */
+/** 統合点の受理: 統合レビューが全部 done(ADR 0111)。
+ *  shadow 行に書く値(推薦・両セルの実績・basis)が変わりうる変更では `learner.ts` の `SHADOW_DERIVATION_VERSION` を上げる(ADR 0470 決定1)。 */
 export function acceptedSql(taskId: string): string {
   return `COALESCE((SELECT MIN(review.status = 'done') FROM ${INTEGRATION_REVIEW_FROM}
     WHERE review.parent_id = ${taskId} AND ${INTEGRATION_REVIEW_MARK}), 0)`;

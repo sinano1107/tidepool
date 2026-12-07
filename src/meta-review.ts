@@ -157,14 +157,14 @@ export const META_REVIEW_SUBJECTS = {
       title: "Routing meta-review",
       purpose:
         "Periodic meta-review of how the board routes work to execution settings. This cycle's material is in your prompt, in the " +
-        "Routing meta-review material section: the current table and settings, the shadow rows since the previous routing meta-review " +
-        "where the learner's recommendation diverged from what ran, the allocation reviews since then, the cells first observed and the rows " +
+        "Routing meta-review material section: the current table and settings, the shadow rows from the current learner derivation since the previous " +
+        "routing meta-review where the learner's recommendation diverged from what ran, the allocation reviews since then, the cells first observed and the rows " +
         "humans changed since then, the decisions whose objections were attributed since then, the human stops attributed since then, " +
         "the routing proposals answered or settled since then, and the items to judge. " +
         "Every item to judge needs a judgment: propose a change to it, or leave it unchanged. End the session with complete_routing_review, " +
         "listing each item you leave unchanged as no_change (with a reason when it helps). " +
-        "A diverged row is a pickup whose recommended and actual cells differ, with the track records it carried at that pickup; the section counts every " +
-        "shadow row of the window but lists only the diverged ones, without outcomes (read a row's outcome with list_routing_shadow) — read the matched rows, and anything before the previous meta-review, " +
+        "A diverged row is a pickup whose recommended and actual cells differ, with the track records it carried at that pickup. The section counts every " +
+        "shadow row from the current derivation in the window and lists the diverged ones without outcomes (read a row's outcome with list_routing_shadow) — read the matched rows, and anything before the previous meta-review, " +
         "with list_routing_shadow, list_allocations and list_routing_cells (since_watermark). The allocation reviews are grouped by tier " +
         "source, row, tier, agent, workspace and the writer of the task's text (an overpowered verdict under an agent's default tier is not a " +
         "writer's declaration), and " +
