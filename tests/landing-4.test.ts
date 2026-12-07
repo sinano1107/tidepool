@@ -146,7 +146,7 @@ it("shadow が消えて組み込みに落ちた work のキューの PR は、�
     clock.now(),
     ...HUMAN_WEBUI,
   );
-  recordPrOpenedOutsideConvergence(db, work, 1, clock.now(), { authority: { merge: "auto_if_ci_green" } });
+  recordPrOpenedOutsideConvergence(db, work, 1, clock.now(), { authority: { merge: "auto_if_ci_green" }, workspace, github });
   const registry = loadRegistry(await makeRegistry(), "purely-local");
   let resolveAuthority = (assignee: string | null, taskType: TaskType): AuthorityProfile =>
     resolveExecutionAgent(registry, "tako", assignee, taskType).profile;
@@ -1743,6 +1743,8 @@ it("既定 workspace a で pickup した workspace 未指定の完了タスク�
   for (const pr of [7, 8]) {
     recordPrOpenedOutsideConvergence(db, pickedUpAndCompleted(db, clock, "tako", a), pr, clock.now(), {
       authority: { merge: "auto_if_ci_green" },
+      workspace: a,
+      github,
     });
   }
   github.scriptMergedOutside(8);
@@ -1800,6 +1802,8 @@ it("既定 agent a で pickup した assignee 未指定の完了タスクの PR 
   const github = new FakeGitHubClient();
   recordPrOpenedOutsideConvergence(db, pickedUpAndCompleted(db, clock, "a"), 7, clock.now(), {
     authority: { merge: "auto_if_ci_green" },
+    workspace,
+    github,
   });
   const landing = createLanding({
     defaultAgentName: "b",
@@ -1875,7 +1879,7 @@ it.each(QUEUE_WINDOWS)("無人 merge の tick の $window に$interruptが割り
   const workspace = await makeWorkspace("landing-in-flight-mark");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   const gate = awaitWindow();
   install(github, gate.hold);
   const landing = autoMerging(db, clock, workspace, github);
@@ -1896,8 +1900,8 @@ it("重なった tick が先に決着させた PR に、止まっていた tick 
   const workspace = await makeWorkspace("landing-in-flight-mark-stale-list");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1);
-  const second = queueAutoMerge(db, clock, 2);
+  queueAutoMerge(db, clock, 1, { workspace, github });
+  const second = queueAutoMerge(db, clock, 2, { workspace, github });
   const gate = awaitWindow();
   afterCiRead(github, gate.hold);
   const landing = autoMerging(db, clock, workspace, github);
@@ -1943,7 +1947,7 @@ it.each(TICK_EXITS.flatMap(([exit, script]) => (["観測", "tick"] as const).map
     const workspace = await makeWorkspace("landing-in-flight-mark-released");
     const { db, clock } = await openBoard();
     const github = new FakeGitHubClient();
-    const work = queueAutoMerge(db, clock, 1);
+    const work = queueAutoMerge(db, clock, 1, { workspace, github });
     const restore = script(github);
     vi.spyOn(console, "error").mockImplementation(() => {});
     const landing = autoMerging(db, clock, workspace, github);

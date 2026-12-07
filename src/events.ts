@@ -330,6 +330,8 @@ export type EventPayload =
   | { kind: "pr_head_observed"; pr_number: number; sha: string }
   // ADR 0394 決定2: 外の部分が変わり、根の merge question を観測で取り下げて立て直した。
   | { kind: "pr_merge_question_replaced"; question_id: string; replacement_question_id: string }
+  // ADR 0462 決定3: digest of the agent commits and unwrapped references named in this merge question.
+  | { kind: "pr_merge_references_named"; digest: string }
   // issue #11: the merge dial actually merged this PR — via the escalate
   // answer (right after a live CI check confirmed success immediately
   // beforehand, or still found no check reported past ADR 0227's grace) or

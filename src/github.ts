@@ -721,7 +721,12 @@ export class GhCliClient implements GitHubClient {
   }
 
   async prepareMerge({ workspace, number }: PrRef): Promise<(head: string) => Promise<void>> {
-    const fire = await this.prepareGh(workspace, ["pr", "merge", String(number), "--merge", "--match-head-commit"]);
+    // ADR 0462 決定4: GitHub の既定値が PR title や本文を merge commit に写さないよう、盤面の定型文を渡す。
+    const fire = await this.prepareGh(workspace, [
+      "pr", "merge", String(number), "--merge",
+      "--subject", "Land Tidepool work", "--body", "Merged by the tidepool board.",
+      "--match-head-commit",
+    ]);
     return async (head) => void (await fire(head));
   }
 

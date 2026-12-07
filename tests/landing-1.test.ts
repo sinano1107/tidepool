@@ -807,7 +807,7 @@ it("無人 merge キューにいる閉じた PR は、収束が閉じた観測�
   const { workspace } = await makeLandingWorkspace("landing-closed-queued-pr");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1, workspace);
+  const work = queueAutoMerge(db, clock, 1, { workspace });
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "repair.txt", "fixed\n");
   github.scriptClosedOutside(1);
@@ -826,7 +826,7 @@ it("執行側が印を取っている閉じた PR は、収束が観測を刻ま
   const { workspace } = await makeLandingWorkspace("landing-closed-marked-pr");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1, workspace);
+  const work = queueAutoMerge(db, clock, 1, { workspace });
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "repair.txt", "fixed\n");
   github.scriptClosedOutside(1);

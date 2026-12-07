@@ -61,7 +61,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -2025,9 +2025,10 @@ export async function submitAnswer(
             observePrHead(deps.db, kind.task_id, mergePr, pr.head, now());
             // ADR 0231 決定3: 積み残しは門の検査と同じ時点で、門とは別に読む
             const content = await checkPrMergeContent(
-              deps.db, mergeWorkspace, kind.task_id, { number: mergePr, head: pr.head, lastPushed },
+              deps.db, mergeWorkspace, kind.task_id, { ...pr, number: mergePr, lastPushed },
               {
                 auth: deps.githubAuth,
+                fetchProtectedBase: true,
                 now,
                 compareRefs: () => {
                   // ADR 0288 決定4: 待つ間に観測で閉じた回答は、比較で止める前に決着を返す。
@@ -2059,7 +2060,7 @@ export async function submitAnswer(
             const refusal = refuseUnaskedHead(
               deps.db, mergeWorkspace, resolveWorkspacesBaseDir(deps.workspacesDir), root,
               {
-                prNumber: mergePr, head: pr.head, headRef: pr.headRef, origin, answeredQuestion: task.id, ciRed: pr.ci === "failure",
+                pr: { ...pr, number: mergePr }, origin, answeredQuestion: task.id, ciRed: pr.ci === "failure",
                 pathReview: deps.landing.reviewMergePaths(mergeWorkspace, root, pr),
               }, now(),
             );
@@ -2102,6 +2103,25 @@ export async function submitAnswer(
             const failure = (err instanceof Error ? err.message : String(err)).replace(/\.$/, "");
             throw refuse(`merging PR #${mergePr} failed: ${failure}.${conflictedPrRoute(mergePr, mergeWorkspace, pr.headRef)}`);
           };
+          const assertReferencesShown = (previous?: MergeReferenceCheck) => {
+            const approval = checkMergeReferenceApproval(deps.db, mergeWorkspace, task, {
+              pr: { ...pr, number: mergePr }, origin: head, now, previous,
+              beforeReplacement: () => {
+                assertQuestionOpen();
+                assertLandingAllowed(deps.db, kind.task_id);
+                assertLandingRefs(deps.db, mergeWorkspace, deps.resolveWorkspace, deps.boardState, now());
+              },
+              reviewPaths: (root) => deps.landing.reviewMergePaths(mergeWorkspace, root, pr),
+            });
+            if (approval.kind === "unreadable") {
+              throw refuse(`cannot merge: could not inspect PR #${mergePr}'s head ${pr.head} for unwrapped GitHub references in agent commits`);
+            }
+            if (approval.kind === "replacement") {
+              throw new ReraisedRefusal(withNotice(`${pushed}PR #${mergePr} contains unwrapped GitHub references in agent commits. See question ${approval.id} and answer \`merge\` there to merge it.`, notice));
+            }
+            return approval.inspected;
+          };
+          const inspected = assertReferencesShown();
           const merge = await github.prepareMerge({ workspace: mergeWorkspace, number: mergePr }).catch(mergeFailed);
           // ADR 0288 決定2 / ADR 0330 決定1・4: 上の await の間の変化は、gh を撃つ同期区間のこの1箇所で読む —— question・
           // 着地の門・出元 repo・ref(ADR 0370 決定1)・積み残し(ADR 0231 決定3 / ADR 0242 決定3、比べられなければ積み残し)
@@ -2116,6 +2136,7 @@ export async function submitAnswer(
               throw refuse(couldNotCompare(pr.head, err));
             }
             refuseIfLeftBehind(leftNow);
+            assertReferencesShown(inspected);
             return null;
           }, () => merge(pr.head).catch(mergeFailed));
           rootRecord = { root: kind.task_id, payload: { kind: "pr_merged", pr_number: mergePr } };

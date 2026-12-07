@@ -4,6 +4,7 @@ import { type AssigneeDeps, assertAssigneeCanTake, whyAssigneeRefused } from "./
 import { definitionsOf, withDefinitions } from "./board-terms.js";
 import type { Cause } from "./cause.js";
 import { isClaudeModelAlias } from "./claude-model-alias.js";
+import type { MergeReferenceWarning } from "./commit-references.js";
 import { type CompletionInput, type CompletionRecords, completionReportRecords, type InstructionFilesReverted, type PassedCompletion, type PassedCompletionView, passedCompletionView, TREE_CONTEXT_FIELDS, type TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -3686,7 +3687,7 @@ export const PR_PROMOTION_FAILURE_OPTIONS = ["retry", "abandon promotion"] as co
 /** ADR 0399 決定5: PR を記録した根の昇格失敗の question にだけ足す出口 —— 根の着地を終え、PR は記録の repo に残す。 */
 export const END_LANDING_OPTION = "end landing";
 
-/** ADR 0394 決定2: 外の部分が変わったときだけ、開いた question を観測で閉じて立て直す。 */
+/** ADR 0394 決定2 / ADR 0462 決定3: 外の部分が変わったときや未提示の参照があるときは、開いた question を観測で閉じて立て直す。 */
 export function registerMergeQuestion(
   db: Db,
   task: Task,
@@ -3695,30 +3696,39 @@ export function registerMergeQuestion(
   recommendation: (typeof MERGE_QUESTION_OPTIONS)[number],
   now: Date,
   mergePathReview?: HumanMergePathReview,
+  referenceWarning?: MergeReferenceWarning,
 ): string {
   return db.transaction(() => {
     const { pr, outside } = content;
     const open = db.prepare(`SELECT id, question_pr_merge_outside_sha, question_pr_merge_outside_kind FROM tasks
       WHERE type = 'question' AND status = 'todo' AND question_pending_merge_task_id = ?`)
       .get(task.id) as Pick<Task, "id" | "question_pr_merge_outside_sha" | "question_pr_merge_outside_kind"> | undefined;
-    if (open?.question_pr_merge_outside_sha === (outside?.sha ?? null) && open.question_pr_merge_outside_kind === (outside?.kind ?? null)) {
+    if (open?.question_pr_merge_outside_sha === (outside?.sha ?? null) && open.question_pr_merge_outside_kind === (outside?.kind ?? null) &&
+      (referenceWarning === undefined || namedMergeReferenceDigest(db, open.id) === referenceWarning.digest)) {
       return open.id;
     }
     const title = `merge PR #${pr}: ${task.title}`;
     const question = registerTask(db, {
       type: "question",
       title,
-      purpose: mergePathReview === undefined ? purpose : `${purpose}\n\n${humanMergePathExplanation(mergePathReview)}`,
+      purpose: [purpose, mergePathReview && humanMergePathExplanation(mergePathReview), referenceWarning?.text].filter(Boolean).join("\n\n"),
       completion_criteria: "a human decides whether to merge",
-      question: [{ title, options: [...MERGE_QUESTION_OPTIONS], recommendation: outside === null ? recommendation : "hold" }],
+      question: [{ title, options: [...MERGE_QUESTION_OPTIONS], recommendation: outside === null && referenceWarning === undefined ? recommendation : "hold" }],
       question_kind: { kind: "pr_merge", task_id: task.id, ...content },
       workspace: task.workspace ?? undefined,
     }, now, BOARD_ACTOR_ID, "board");
+    if (referenceWarning !== undefined) {
+      appendEvent(db, { taskId: question.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_references_named", digest: referenceWarning.digest }, at: now });
+    }
     if (open) {
       settleQuestionAsObserved(db, open.id, { kind: "pr_merge_question_replaced", question_id: open.id, replacement_question_id: question.id }, now, task.id);
     }
     return question.id;
   })();
+}
+
+export function namedMergeReferenceDigest(db: Db, questionId: string): string | undefined {
+  return latestEventOfTask(db, questionId, "pr_merge_references_named")?.payload.digest;
 }
 
 /** ADR 0394 決定2: 立て直しで閉じた question を、PR が決着したために閉じた question と区別する。 */
@@ -3828,7 +3838,10 @@ export function recordPrOpened(
   authority: AuthorityContext | undefined,
   isProtected: boolean | undefined,
   mergePathReview?: HumanMergePathReview,
+  referenceWarning?: () => MergeReferenceWarning | undefined,
 ): void {
+  const landing = landingSurface(isProtected, isHumanAssigned(task), authority?.merge, task.risk_flag, mergePathReview !== undefined);
+  const warning = landing.surface === "merge_question" ? referenceWarning?.() : undefined;
   db.transaction(() => {
     recordPrNumber(db, task.id, prNumber);
     // ADR 0400 決定2・4: PR を開くと決めたのは収束の規則なので盤面の名義 —— 呼び手が名義を渡すと移設のたびに写しが運ばれる
@@ -3841,8 +3854,7 @@ export function recordPrOpened(
     });
     const ask = (purpose: string) => registerMergeQuestion(db, task,
       { pr: prNumber, tip: sha, outside: null, missingBranches: null, reason: "pr_opened" },
-      purpose, "merge", now, mergePathReview);
-    const landing = landingSurface(isProtected, isHumanAssigned(task), authority?.merge, task.risk_flag, mergePathReview !== undefined);
+      purpose, "merge", now, mergePathReview, warning);
     switch (landing.surface) {
       case "merge_question":
         ask(

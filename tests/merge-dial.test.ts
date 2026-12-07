@@ -1,4 +1,4 @@
-import { mkdirSync, renameSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -6,6 +6,7 @@ import {
   api,
   attachChild,
   bootTidepool,
+  callAsTask,
   checkoutOf,
   commitWork,
   completeIntegrationReviews,
@@ -603,6 +604,118 @@ it("a low-risk task under auto_if_ci_green queues for auto-merge instead of aski
       payload: { kind: "pr_merged", pr_number: 1 },
     }),
   ]);
+});
+
+async function completeWithRecordedAgentReferences(task: { id: string }) {
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  git(checkout, "-c", "user.name=deckhand", "-c", "user.email=deckhand@tidepool.invalid",
+    "commit", "--quiet", "--allow-empty", "--no-verify", "-m", "Ship the feature", "-m", "Closes #12");
+  const sha = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(join(checkout, "notes.txt"), "half-finished notes\n");
+  expect((await callAsTask(t, task.id, "escalate", {
+    context: "choose a format for the notes",
+    questions: [{ title: "which format?", options: ["plain", "markdown"], recommendation: "plain" }],
+  })).isError ?? false).toBe(false);
+  const question = (await questions(t)).find((q) => q.parent_id === task.id);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["plain"] })).status).toBe(200);
+  await t.clock.advance(HOUR);
+  commitWork(checkoutOf(t.db, task.id), "notes.txt", "finished notes\n");
+  expect((await completeViaMcp(t, task.id)).isError ?? false).toBe(false);
+  await completeIntegrationReviews(t, task.id);
+  return sha;
+}
+
+it.each([false, true])("green CI hands recorded agent references to a human (protected branch advanced: %s)", async (advanced) => {
+  const { workspace: ws } = await makeLandingWorkspace("sandbox");
+  t = await bootTidepool({
+    workspace: ws,
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
+  });
+  const task = await registerWork(t, "ship the feature");
+  const sha = await completeWithRecordedAgentReferences(task);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.landing_state).toBe("auto_merge_queue");
+  if (advanced) await advanceLiveProtectedBranch(ws.repo!);
+
+  const prepareMerge = vi.spyOn(t.github, "prepareMerge");
+  t.github.scriptCiStatus("success");
+  await t.clock.advance(MINUTE);
+
+  expect(prepareMerge).not.toHaveBeenCalled();
+  expect(t.github.merged).toEqual([]);
+  const question = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
+  expect(question?.purpose).toContain(`${sha} Ship the feature`);
+  expect(question?.purpose).toContain("#12");
+  expect(question?.question_items[0].recommendation).toBe("hold");
+  await t.clock.advance(MINUTE);
+  expect(t.github.merged).toEqual([]);
+
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
+  expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
+});
+
+async function advanceLiveProtectedBranch(repo: string) {
+  const clone = await tempDir("tidepool-live-protected-");
+  git(clone, "clone", repo, ".");
+  commitWork(clone, "another-change.txt", "already landed\n");
+  git(clone, "push", "origin", "main");
+}
+
+it.each([false, true])("the initial escalate question names recorded agent references (protected branch advanced: %s)", async (advanced) => {
+  const { workspace: ws } = await makeLandingWorkspace("sandbox");
+  t = await bootTidepool({
+    workspace: ws,
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
+  });
+  if (advanced) {
+    const create = t.github.createPullRequest.bind(t.github);
+    vi.spyOn(t.github, "createPullRequest").mockImplementationOnce(async (input) => {
+      await advanceLiveProtectedBranch(ws.repo!);
+      return create(input);
+    });
+  }
+  const sha = await completeWithRecordedAgentReferences(await registerWork(t, "ship the feature"));
+
+  const question = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
+  expect(question?.purpose).toContain(`${sha} Ship the feature`);
+  expect(question?.purpose).toContain("#12");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
+  expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
+});
+
+it("a human can merge after the live protected branch advances beyond the board's cached copy", async () => {
+  const { workspace: ws } = await makeLandingWorkspace("sandbox");
+  t = await bootTidepool({
+    workspace: ws,
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
+  });
+  const { question } = await completeUnderEscalate(t);
+  await advanceLiveProtectedBranch(ws.repo!);
+
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] })).status).toBe(200);
+  expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
+});
+
+it("a board-pushed repair with new commit references requires a fresh merge answer", async () => {
+  const { workspace: ws } = await makeLandingWorkspace("sandbox");
+  t = await bootTidepool({
+    workspace: ws,
+    resolveAuthority: () => ({ name: "standard", guidance: "", merge: "escalate", outward_ceiling: "read" }),
+  });
+  const { task, question } = await completeUnderEscalate(t);
+  const repair = attachChild(t, task.id, "repair the feature");
+  const sha = await completeWithRecordedAgentReferences(repair);
+  expect(t.github.pushes).toHaveLength(1);
+
+  const answer = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] });
+
+  expect(answer.status).toBe(409);
+  expect(t.github.merged).toEqual([]);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${question.id}`)).json.status).toBe("done");
+  const replacement = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
+  expect(replacement?.purpose).toContain(`${sha} Ship the feature — #12`);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${replacement.id}/answer`, { answers: ["merge"] })).status).toBe(200);
+  expect(t.github.merged).toEqual([{ path: ws.path, number: 1 }]);
 });
 
 it("CI 待ち行の PR が盤面の外で merge されていたら、次の poll tick で観測記録つきに行がクリアされ、リトライが止まる(ADR 0079 決定3)", async () => {

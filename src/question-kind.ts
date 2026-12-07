@@ -3,7 +3,7 @@ import type { IssueVersion } from "./issue-trust.js";
 import type { PendingChildSpec, QuestionProposal, RecipientReason, Task, TierRef } from "./tasks.js";
 import type { TierId } from "./tier.js";
 
-export type PrMergeReason = "pr_opened" | "surface_changed" | "outside_head" | "ci_red" | "ci_unreported" | "merge_failed";
+export type PrMergeReason = "pr_opened" | "surface_changed" | "outside_head" | "ci_red" | "ci_unreported" | "merge_failed" | "commit_references";
 export type PrMergeQuestionContent = { pr: number; tip: string | null; reason: PrMergeReason } & (
   | { outside: { kind: "rewritten"; sha: string }; missingBranches: string[] | null }
   | { outside: { kind: "not_pushed"; sha: string } | null; missingBranches: null }

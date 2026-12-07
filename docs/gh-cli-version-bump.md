@@ -53,8 +53,10 @@ The script refuses a tarball whose sha256 differs from the file and leaves the i
 
 Run each call from the VM with the new gh, against a disposable repo you own on GitHub:
 
-- `gh pr merge <n> --merge --match-head-commit <head>` merges only while the PR's head is still
-  `<head>`. Push one more commit to the PR's branch and check that the same call is refused.
+- `gh pr merge <n> --merge --subject "Board subject" --body "Board body" --match-head-commit <head>`
+  merges only while the PR's head is still `<head>`. Push one more commit to the PR's branch and
+  check that the old head is refused. Run again with the new head and verify that the merge commit
+  has exactly the supplied subject and body. Use a PR whose title and description differ from both.
 - The `--json` fields the board reads in `src/github.ts` all come back, with exit 0:
   `gh pr view <n> --json state,statusCheckRollup,headRefOid,mergedBy,baseRefName,baseRefOid,headRefName,headRepository`,
   `gh issue view <n> --json title,body,comments,state` and `gh issue list --json number,title`. An

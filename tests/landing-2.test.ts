@@ -1976,7 +1976,7 @@ it("キュー投入の後に registry と同じ repo の workspace が保護さ�
   const registryDir = await makeRegistry();
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1, workspace);
+  queueAutoMerge(db, clock, 1, { workspace });
   const landing = createLanding({
     defaultAgentName: "tako",
     db,
@@ -2143,7 +2143,7 @@ it("着地の面は merge の直前にも読まれる — CI を読んでいる�
   const workspace = await makeWorkspace("landing-surface-before-merge");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1);
+  queueAutoMerge(db, clock, 1, { workspace, github });
   let dial: MergeDial = "auto_if_ci_green";
   afterCiRead(github, () => {
     dial = "escalate";
@@ -2291,8 +2291,8 @@ it("merge に失敗した開いたままの PR は、tick を落とさずキュ�
   const workspace = await makeWorkspace("landing-merge-fails-open");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1);
-  queueAutoMerge(db, clock, 2);
+  queueAutoMerge(db, clock, 1, { workspace, github });
+  queueAutoMerge(db, clock, 2, { workspace, github });
   github.scriptMergeFailure(1, new Error(CONFLICT));
 
   const landing = autoMerging(db, clock, workspace, github);
@@ -2377,7 +2377,7 @@ it("CI を読んだ後に閉じられて merge が失敗した PR は、読み�
   const workspace = await makeWorkspace("landing-closed-during-merge");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   afterCiRead(github, () => github.scriptClosedOutside(1));
 
   const landing = autoMerging(db, clock, workspace, github);
@@ -2395,7 +2395,7 @@ it("CI を読んだ後に盤面の外で merge されて merge が失敗した P
   const workspace = await makeWorkspace("landing-merged-during-merge");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   afterCiRead(github, () => github.scriptMergedOutside(1));
 
   const landing = autoMerging(db, clock, workspace, github);
@@ -2413,7 +2413,7 @@ it("merge が失敗した後の読み直しで盤面の名義で merge 済みと
   const workspace = await makeWorkspace("landing-board-merged-during-merge");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   afterCiRead(github, () => github.scriptMergedByBoard(1));
 
   const landing = autoMerging(db, clock, workspace, github);
@@ -2431,7 +2431,7 @@ it("merge が失敗し状態の読み直しも失敗した PR は、tick を落�
   const workspace = await makeWorkspace("landing-merge-and-reread-fail");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const work = queueAutoMerge(db, clock, 1);
+  const work = queueAutoMerge(db, clock, 1, { workspace, github });
   github.scriptMergeFailure(1, new Error(CONFLICT));
   afterCiRead(github, () => github.scriptUnreadable(1));
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -2450,7 +2450,7 @@ it("head が CI を読んだときのまま merge が失敗した PR は、失�
   const workspace = await makeWorkspace("landing-same-head-fails");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1);
+  queueAutoMerge(db, clock, 1, { workspace, github });
   const headLikeFailure = "Head branch was modified. Review and try the merge again.";
   github.scriptMergeFailure(1, new Error(headLikeFailure));
 
@@ -2469,9 +2469,11 @@ it("CI を読んだ後に head が動いた PR は merge されず、question �
   // どちらの head も盤面が push した head(ADR 0387 決定1)—— PR を開いた head と、CI を読んだ後に盤面が push した head。盤面の push の
   // 記録は tick が印を放した後に書かれる(ADR 0387 決定4)
   const work = landingWork(db, clock);
-  recordPrOpenedOutsideConvergence(db, work, 1, clock.now(), { authority: { merge: "auto_if_ci_green" }, head: "ci-read-head" });
-  github.scriptHead(1, "ci-read-head");
-  afterCiRead(github, () => github.scriptHead(1, "pushed-after-ci-read"));
+  const head = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "CI-read head");
+  const pushedAfterRead = git(workspace.path, "commit-tree", "HEAD^{tree}", "-p", head, "-m", "Pushed after CI read");
+  recordPrOpenedOutsideConvergence(db, work, 1, clock.now(), { authority: { merge: "auto_if_ci_green" }, head, workspace });
+  github.scriptHead(1, head);
+  afterCiRead(github, () => github.scriptHead(1, pushedAfterRead));
 
   const landing = autoMerging(db, clock, workspace, github);
   await landing.tick("auto_merge");
@@ -2479,19 +2481,20 @@ it("CI を読んだ後に head が動いた PR は merge されず、question �
   expect(github.merged).toEqual([]);
   expect(mergeQuestions(db)).toEqual([]);
   expect(autoMergeOutcomeEvents(db, work.id)).toEqual([]);
+  expect(github.ciChecks).toHaveLength(2);
 
-  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha: "pushed-after-ci-read" }, at: clock.now() });
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_branch_pushed", pr_number: 1, sha: pushedAfterRead }, at: clock.now() });
   expect(await readOnNextTick(landing, github)).toEqual([1]);
   expect(github.merged).toEqual([{ path: workspace.path, number: 1 }]);
-  expect(github.mergedHeads).toEqual(["pushed-after-ci-read"]);
+  expect(github.mergedHeads).toEqual([pushedAfterRead]);
 });
 
 it("分類できない例外が1件の PR で起きても、tick は落ちずその PR はキューに残り、後ろの PR は処理される", async () => {
   const workspace = await makeWorkspace("landing-unclassified-throw");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  queueAutoMerge(db, clock, 1);
-  queueAutoMerge(db, clock, 2);
+  queueAutoMerge(db, clock, 1, { workspace, github });
+  queueAutoMerge(db, clock, 2, { workspace, github });
   const readPullRequest = github.readPullRequest.bind(github);
   github.readPullRequest = async (ref) => {
     if (ref.number === 1) throw new Error("unexpected");

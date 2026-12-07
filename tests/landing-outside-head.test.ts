@@ -71,7 +71,7 @@ it("最後に push した sha が手元に無いまま head が違えば、祖�
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
   const landing = autoMerging(db, clock, workspace, github);
-  queueAutoMerge(db, clock, 1, workspace);
+  queueAutoMerge(db, clock, 1, { workspace });
   github.scriptHead(1, "head-the-board-did-not-push");
 
   await landing.tick("auto_merge");
