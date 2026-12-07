@@ -766,8 +766,8 @@ it.each<[string, (db: Db, at: Date) => Task]>([
 
 /** 独立監査に盤面が足す1行(ADR 0461 決定3)。 */
 const AUDIT_FINDINGS =
-  "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
-  `finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks. ${definitionsOf("settled")}`;
+  "Findings of this audit become one repair task, and once it has settled, the audit completes after you check its diff " +
+  `finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing a new repair task. ${definitionsOf("settled")}`;
 
 it.each<[string, (db: Db, at: Date) => Task, string]>([
   ["親を名指した人間の review 子", humanReviewChild, REVIEW_SCOPE],

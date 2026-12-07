@@ -862,8 +862,12 @@ function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
       probeAccepted: probeAccepted(db, taskId),
     };
   }
-  // 帰り先の無い task(その task を親として問う)は分解の verb を伏せる —— 床が拒む分解を見せない(ADR 0301 決定3)
-  const splitVerbs = whyNoReturnDestination(db, taskId) === undefined ? [] : (["decompose", "redecompose"] as const);
+  // 帰り先の無い task(その task を親として問う)は分解の verb を伏せる —— 床が拒む分解を見せない(ADR 0301 決定3)。
+  // ADR 0468 決定4: 見届けの review は continue_decomposition も伏せる(段階を持つ review は帰り先を持つので、上の伏せとは重ならない)
+  const splitVerbs =
+    task && reviewStage(db, task) === "inspection" ? (["decompose", "redecompose", "continue_decomposition"] as const)
+    : whyNoReturnDestination(db, taskId) === undefined ? []
+    : (["decompose", "redecompose"] as const);
   if (isRca(db, taskId)) {
     // 行の主題を持つ RCA は親の主題の読み手で、worker の pull verb と新規の記憶の書き込みを持たない(ADR 0283 追記1)
     const reader = lineageSubjectOf(db, taskId) === null ? [] : (["record_knowledge", "define_memory_branch", ...WORKER_PULL_VERBS] as const);
@@ -3183,6 +3187,7 @@ export function continueDecomposition(
   now: Date,
   origin: EventOrigin,
 ): void {
+  assertNotInspecting(db, parent, "continue_decomposition");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   db.transaction(() => {
     logDecision(db, parent, line, actorId, now, origin);
@@ -3207,6 +3212,7 @@ export function redecompose(
   if (interviewTargets(db, parent.id) !== null) {
     throw new DomainError(`an Interview is not redecomposed: ${POSED_INTERVIEW_EXITS}`);
   }
+  assertNotInspecting(db, parent, "redecompose");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   return withTargetQuestionSweep(db, now, () => {
     cancelUnsettledSubtree(db, abandonScopeIds(db, declarerId), actorId, now, { kind: "task_cancelled", origin_breach_task_id: declarerId }, origin);
@@ -3288,7 +3294,13 @@ export function repairChildren(db: Db, reviewId: string): Array<{ id: string; st
     .map(({ id, status }) => ({ id, status }));
 }
 
-/** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。 */
+/** レビューの段階の4つの値(GLOSSARY.md「レビューの段階」、ADR 0468 決定2)。 */
+type ReviewStage = "first" | "premise_breach_judgment" | "inspection" | "settled_without_completing";
+
+/** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。
+ *  ADR 0468 決定2: `stage` は最後の修理子と開いた破綻から導く段階で、帰り先を問わない —— 差分の選び方と完了の値は帰り先を失った系譜でも
+ *  今の読みのまま。段階を持つ review かは `reviewStage` が問う。修理子が未決着で破綻が開いていなければ "repair_unsettled"(review は
+ *  blocked で spawn されず、段階ではない)。 */
 export function reviewRepairHistory(db: Db, reviewId: string) {
   const repairs = repairChildren(db, reviewId);
   let lastRepair: (typeof repairs)[number] | undefined;
@@ -3300,7 +3312,62 @@ export function reviewRepairHistory(db: Db, reviewId: string) {
       lastRegistration = registration;
     }
   }
-  return { repairs, lastRepair };
+  const stage: ReviewStage | "repair_unsettled" =
+    openPremiseBreachChildId(db, reviewId) !== undefined ? "premise_breach_judgment"
+    : !lastRepair ? "first"
+    : lastRepair.status === "done" ? "inspection"
+    : lastRepair.status === "cancelled" ? "settled_without_completing"
+    : "repair_unsettled";
+  return { repairs, lastRepair, stage };
+}
+
+/** 段階を持つ review か(ADR 0468 決定1): 完了時レビュー・人間が親を名指した review 子・独立監査で、帰り先のある系譜のもの。RCA・出題の監査・
+ *  帰り先の無い系譜(meta-review を含む)は持たない —— 独立監査は `findingsHandlingLine` が AUDIT_FINDINGS を足す読み手と同じ合成。 */
+function holdsReviewStage(db: Db, task: Task): boolean {
+  return reviewOtherThanRcaOrProbeAudit(db, task) && whyNoReturnDestination(db, task.id) === undefined;
+}
+
+/** review の段階(ADR 0468 決定2)。段階を持たない task と、修理子が未決着で破綻の開いていない review(blocked)は undefined。 */
+function reviewStage(db: Db, task: Task): ReviewStage | undefined {
+  if (!holdsReviewStage(db, task)) return undefined;
+  const { stage } = reviewRepairHistory(db, task.id);
+  return stage === "repair_unsettled" ? undefined : stage;
+}
+
+/** ADR 0468 決定4: 見届けの review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む
+ *  —— 見届けに破綻は無く、後に置けば redecompose と continue_decomposition は段階を言わない文で拒まれる。 */
+function assertNotInspecting(db: Db, parent: Task, verb: string): void {
+  if (reviewStage(db, parent) === "inspection") {
+    throw new DomainError(
+      `this review is in inspection: its repair task has completed, so ${verb} files no new repair — ` +
+        "check the repair's diff finding by finding (fixed, or declined with a reason) and complete the review",
+    );
+  }
+}
+
+/** ADR 0468 決定3: 段階を持つ review の agent の分解は修理子1つ —— 呼び出しの時点の記録を読む。cancelled の修理子と、決着した question
+ *  (却下なら修理子は立たず、承認なら立った修理子のほうを数える)は数えない。人間の扉は通らない(決定6)。 */
+function assertOneRepair(db: Db, parent: Task, children: DecomposeInput["children"]): void {
+  if (!holdsReviewStage(db, parent)) return;
+  if (children.some((child) => child.place_in_workspace !== undefined)) {
+    throw new DomainError(
+      "a review does not place a root in another workspace: the root would not be the review's child, so the review would not wait for it — " +
+        "a repair in another workspace is filed by a human",
+    );
+  }
+  if (children.length > 1) {
+    throw new DomainError("a review files its findings within scope as one repair task: pass one child — the repair task decomposes itself if the repair is large");
+  }
+  const repair = repairChildren(db, parent.id).find((r) => r.status !== "cancelled");
+  if (repair) {
+    const exit = repair.status === "done" ? "complete the review" : "wait for it to settle";
+    throw new DomainError(`a review files one repair task, and this review already has repair task ${repair.id} (${repair.status}): ${exit}`);
+  }
+  // 修理子を実体化する未決着の question —— assertReturnDestination の pendingWork と同じ読み(work を立てる承認・宛先の question)
+  const pending = listChildren(db, parent.id).find(
+    (c) => c.type === "question" && c.based_on_decision !== null && !isSettled(c.status) && c.question_pending_child !== null && pendingChildType(c.question_pending_child) === "work",
+  );
+  if (pending) throw new DomainError(`a review files one repair task, and question ${pending.id} would register this review's repair task: wait for it to settle`);
 }
 
 /** 統合レビューの完了(ADR 0278 決定2〜5): findings は必須。修理子(review が分解した work —— 完了が待つ子と同じ鍵、`awaitedChildSql`)が
@@ -3318,7 +3385,7 @@ export function completeIntegrationReview(
   if (!isIntegrationReview(db, review.id)) throw new DomainError("only an integration review completes with complete_integration_review");
   if (whyBlank(findings)) throw new DomainError("complete_integration_review requires findings");
   findings = normalizeText(findings);
-  const { repairs, lastRepair } = reviewRepairHistory(db, review.id);
+  const { repairs, lastRepair, stage } = reviewRepairHistory(db, review.id);
   if (!lastRepair && !nothing_to_repair) {
     // ADR 0461 決定5: nothing_to_repair は「範囲内に直すものが無い」—— 範囲外の指摘だけなら findings に書いて閉じる
     throw new DomainError(
@@ -3326,7 +3393,8 @@ export function completeIntegrationReview(
         "(findings outside it go in findings only), or first file the findings within it as one repair task with decompose",
     );
   }
-  const value = !lastRepair ? "nothing_to_repair" : lastRepair.status === "done" ? "repaired" : "repair_not_completed";
+  // ADR 0468 決定2: 値は段階と同じ導出を読む —— 未決着の修理子(破綻の判断待ちを含む)は finishTask が拒む
+  const value = !lastRepair ? "nothing_to_repair" : stage === "inspection" ? "repaired" : "repair_not_completed";
   const deliverable = review.parent_id!;
   const line = `${value}: deliverable ${deliverable}${repairs.length ? ` (${repairs.map(({ id, status }) => `${id} ${status}`).join(", ")})` : ""} — ${findings}`;
   return db.transaction(() => {
@@ -4107,6 +4175,11 @@ export function decomposeTask(
   assigneeDeps: AssigneeDeps,
 ): Task[] {
   assertDecomposable(db, parent);
+  // ADR 0468 決定6: 段階の床は agent の verb にだけ掛ける —— 人間の扉(humanDecomposeTask)は今の門のまま
+  if (actorId !== HUMAN_ACTOR_ID) {
+    assertNotInspecting(db, parent, "decompose");
+    assertOneRepair(db, parent, input.children);
+  }
   // ADR 0301 決定3: 承認を要する子も登録前に床を通す。根の配置は承認 question 自体が床を通る(ADR 0384 帰結)。
   if (input.children.some((child) => child.place_in_workspace === undefined)) {
     assertReturnDestination(db, { type: "work", parent_id: parent.id });
@@ -4791,7 +4864,12 @@ export function settledNoReturnAncestorOfReview(db: Db, task: Task): NoReturnAnc
 /** 宛先がブランチに依存する review(ADR 0301 決定2 の表の1列目)—— 完了時レビュー・統合レビュー・人間が親を名指した review 子で、親の成果を読む。
  *  RCA と出題の監査は外れ、親の無い review(独立監査・meta-review)は読む成果を持たない。差分を読む review(ADR 0457 決定1)も同じこれ。 */
 export function branchDependentReview(db: Db, task: Task): task is Task & { parent_id: string } {
-  return task.type === "review" && task.parent_id !== null && !isRca(db, task.id) && auditedPosedEventId(db, task.id) === undefined;
+  return task.parent_id !== null && reviewOtherThanRcaOrProbeAudit(db, task);
+}
+
+/** RCA でも出題の監査でもない review —— 宛先がブランチに依存する review と、段階を持つ review(ADR 0468 決定1)が共有する。 */
+function reviewOtherThanRcaOrProbeAudit(db: Db, task: Task): boolean {
+  return task.type === "review" && !isRca(db, task.id) && auditedPosedEventId(db, task.id) === undefined;
 }
 
 /** ADR 0301 決定2・3: 帰り先の無い親の下に、宛先がブランチに依存する task は生えない(扉を問わず)。 */

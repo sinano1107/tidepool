@@ -904,7 +904,8 @@ function decomposeChildrenSchema(db: Db, hasRoster = false) {
           `Who to delegate to. ${hasRoster ? "Your own system prompt's Roster section lists who you can assign directly; call" : "Call"} list_agents for the full board.`,
         ),
       place_in_workspace: requiredTextSchema.optional().describe(
-        "Place this work as a separate root in the named workspace. A human must approve it before the root is registered.",
+        "Place this work as a separate root in the named workspace. A human must approve it before the root is registered. " +
+          "A review other than an RCA cannot place roots: a repair in another workspace is filed by a human.",
       ),
       review_flag: z
         .boolean()
@@ -921,7 +922,7 @@ function decomposeChildrenSchema(db: Db, hasRoster = false) {
     }, {
       error: (issue) => {
         if (issue.code === "unrecognized_keys" && issue.keys.includes("workspace")) {
-          return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace.`;
+          return `Unrecognized keys: ${issue.keys.join(", ")} — use place_in_workspace to propose a root in another workspace (a review other than an RCA cannot place roots).`;
         }
       },
     }),
@@ -1156,7 +1157,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         description: withDefinitions("Split the remaining work into child tasks in one decision: records the " +
           "reason in the decision log, queues the children at the tail, blocks the " +
           "current task until they all finish, and frees the slot. Set place_in_workspace on a piece " +
-          "that should run as a separate root in another workspace after human approval. Once every child " +
+          "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
           "settles, the task becomes pickable again in normal queue order to " +
           "integrate and complete for real. " +
           BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", ...rosterTerm, "slot", "reviewFlag", "riskFlag"),
@@ -1276,8 +1277,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       {
         description: withDefinitions(
           "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
-            "is always required. If you filed findings within the review's scope as a repair task with decompose, call this once every " +
-            "repair task has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
+            "is always required. If you filed findings within the review's scope as one repair task with decompose, call this once " +
+            "it has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
             "The judgment lists every repair task and its status. If you filed no repair task, pass " +
             "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
             "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +

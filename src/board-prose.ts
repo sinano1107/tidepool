@@ -107,8 +107,8 @@ const outsideScopeSentence = (holdsDecompose: boolean) =>
 /** 親の無い独立監査に盤面が足す1行(ADR 0461 決定3、GLOSSARY.md「独立監査」/ ADR 0301)。 */
 // ADR 0461 決定4: 見届けの session にも届くので、修理子が決着した後の終わり方まで言う(REVIEW_SCOPE の見届けの句と揃える)
 const AUDIT_FINDINGS = withDefinitions(
-  "Findings of this audit become repair tasks, and once they have settled, the audit completes after you check their diffs " +
-    "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing new repair tasks.",
+  "Findings of this audit become one repair task, and once it has settled, the audit completes after you check its diff " +
+    "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing a new repair task.",
   "settled",
 );
 

@@ -7,7 +7,7 @@ import { appendEvent, listEvents, type TaskScopedPayload } from "../src/events.j
 import type { AuthorityProfile } from "../src/registry.js";
 import { assigneeNeedsApproval, editTask, getTask, humanDecomposeTask, listChildren, pickupTask, type RegisterTaskInput, registerTask, returnToQueue, reviewedTaskExecutor } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
-import { api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, api, bootTidepool, bundledObjection, HOUR, HUMAN_WEBUI, markPickedUp, mcpClient, type Tidepool, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -137,27 +137,17 @@ it("assignee 未設定の完了タスクを review すると、記録された e
   const reviewClient = await mcpClient(t.mcpBaseUrl, review.id);
   const rosterResult: any = await reviewClient.callTool({ name: "list_agents", arguments: {} });
   const roster = JSON.parse(rosterResult.content[0].text).agents;
-  await reviewClient.callTool({
-    name: "decompose",
-    arguments: {
-      reason: "the executor should repair its own finding",
-      children: [
-        {
-          title: "repair by the executor",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "fake-worker",
-        },
-        {
-          title: "repair by another agent",
-          purpose: "p",
-          completion_criteria: "c",
-          assignee: "someone-else",
-        },
-      ],
-    },
-  });
+  // ADR 0468 決定3: review の分解は修理子1つ —— 他の agent 宛ての承認 question を却下してから、Executor 宛てに立て直す
+  const decompose = (client: typeof reviewClient, title: string, assignee: string) =>
+    client.callTool({ name: "decompose", arguments: { reason: "repair the finding", children: [{ title, purpose: "p", completion_criteria: "c", assignee }] } });
+  await decompose(reviewClient, "repair by another agent", "someone-else");
   await reviewClient.close();
+  const approval = listChildren(t.db, review.id).find((task) => task.type === "question")!;
+  answerQuestionViaWebui(t.db, approval, ["reject"], t.clock.now(), { comment: "the executor repairs it" });
+  await t.clock.advance(HOUR); // review picked up again
+  const againClient = await mcpClient(t.mcpBaseUrl, review.id);
+  await decompose(againClient, "repair by the executor", "fake-worker");
+  await againClient.close();
 
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect({
