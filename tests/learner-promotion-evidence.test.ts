@@ -90,7 +90,7 @@ it("昇格前の昇格の提案は、根拠を (段, workspace, 学習器のセ�
   expect(detail).not.toMatch(/outcome/i);
   // フラグが一度も変わっていなければ全期間
   expect(detail.split("\n")).toContain(
-    "All diverged pickups where the table's choice ran, over all time (the learner flag never changed): 4 in 3 line(s), 4 cited; lines not cited: none. Pickups with two or more candidates in that span: 4.",
+    "All diverged pickups where the table's choice ran, with shadow rows from the current learner derivation, over all time (the learner flag never changed): 4 in 3 line(s), 4 cited; lines not cited: none. Shadow rows from the same derivation and time span with two or more candidates: 4.",
   );
 });
 
@@ -117,7 +117,7 @@ it("引用の外の乖離も盤面が1行で見せる —— 今の導出の版�
   const { question_id } = propose("promote", [cited]);
 
   expect(detailOf(db, question_id).split("\n")).toContain(
-    `All diverged pickups where the table's choice ran, since the learner flag last changed (event ${change}): 3 in 2 line(s), 1 cited; lines not cited: tier standard, workspace reef, learner anthropic / claude-haiku-5-5 at effort high, table ${OPUS}: 1. Pickups with two or more candidates in that span: 5.`,
+    `All diverged pickups where the table's choice ran, with shadow rows from the current learner derivation, since the learner flag last changed (event ${change}): 3 in 2 line(s), 1 cited; lines not cited: tier standard, workspace reef, learner anthropic / claude-haiku-5-5 at effort high, table ${OPUS}: 1. Shadow rows from the same derivation and time span with two or more candidates: 5.`,
   );
   expect(() => propose("promote", [otherVersion])).toThrow(`evidence ${otherVersion} has no visible shadow row`);
 });
@@ -139,7 +139,7 @@ it("値の変わらない降格(未昇格のまま)はフラグの変更では�
   const { question_id } = propose("promote", [cited]);
 
   expect(detailOf(db, question_id).split("\n")).toContain(
-    "All diverged pickups where the table's choice ran, over all time (the learner flag never changed): 1 in 1 line(s), 1 cited; lines not cited: none. Pickups with two or more candidates in that span: 1.",
+    "All diverged pickups where the table's choice ran, with shadow rows from the current learner derivation, over all time (the learner flag never changed): 1 in 1 line(s), 1 cited; lines not cited: none. Shadow rows from the same derivation and time span with two or more candidates: 1.",
   );
 });
 
@@ -158,7 +158,7 @@ it("昇格後の降格の提案は、走った学習器のセルと推薦に回�
     `- tier standard, workspace reef, learner ${SONNET}, table ${OPUS}: 2 pickup(s) (tasks ${taskOf(db, excluded)}, ${taskOf(db, rejected)}); learner board 3/1, workspace 1/1; table board 90/2, workspace 9/1; outcomes 0 accepted, 1 rejected, 1 excluded`,
   );
   expect(detailOf(db, question_id).split("\n")).toContain(
-    "All diverged pickups where the learner's choice ran, over all time (the learner flag never changed): 2 in 1 line(s), 2 cited; lines not cited: none. Pickups with two or more candidates in that span: 2.",
+    "All diverged pickups where the learner's choice ran, with shadow rows from the current learner derivation, over all time (the learner flag never changed): 2 in 1 line(s), 2 cited; lines not cited: none. Shadow rows from the same derivation and time span with two or more candidates: 2.",
   );
 });
 

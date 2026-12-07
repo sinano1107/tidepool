@@ -464,8 +464,8 @@ export function routingMaterial<P extends { decision_event_id: number }, S exten
   const material = {
     "Diverged shadow rows": [
       `${definitionsOf("learner", "tier", "interview")} ` +
-        `Rows of list_routing_shadow, without their outcome, for the pickups in this window where the learner's recommendation and the cell that ran differ. ${parts.shadow_rows} shadow ` +
-        `rows were written in this window, ${parts.shadow_rows_multi_candidate} of them with two or more candidates; both counts include matched rows, ` +
+        "Rows of list_routing_shadow, without their outcome, for the pickups in this window where the learner's recommendation and the cell that ran differ. " +
+        `For shadow rows from the current learner derivation in this window, the counts are ${parts.shadow_rows} total and ${parts.shadow_rows_multi_candidate} with two or more candidates. Both counts include matched rows, ` +
         "and a row with one candidate always matches. Track records count production sessions only. A record's seed, when not null, is an accepted score of a done Interview or a row a human added as observed: it makes the cell observed in that tier and weighs one accepted session in place of the table's prior. " +
         "A session's outcome is not settled at its pickup: read a row's outcome with list_routing_shadow. A null worker_spawned_event_id means the pickup has not reached a spawn yet or never started a worker. " +
         "Read the matched rows, and rows before this window, with list_routing_shadow.",
@@ -866,7 +866,8 @@ function learnerEvidenceLines(db: Db, episodes: readonly RoutingEpisode[], op: "
   return [
     `Evidence: ${[...cited.values()].flat().length} worker session(s) of diverged shadow rows, one line per tier, workspace, learner cell and table cell, with the track records (accepted/rejected production sessions) of both cells as of the line's latest cited pickup:`,
     ...lines,
-    `${outsideLine(`diverged pickups where the ${learnerRan ? "learner's" : "table's"} choice ran, ${since}`)} Pickups with two or more candidates in that span: ${multiCandidate}.`,
+    `${outsideLine(`diverged pickups where the ${learnerRan ? "learner's" : "table's"} choice ran, with shadow rows from the current learner derivation, ${since}`)} ` +
+      `Shadow rows from the same derivation and time span with two or more candidates: ${multiCandidate}.`,
   ];
 }
 

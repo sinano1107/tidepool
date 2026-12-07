@@ -115,7 +115,7 @@ it("推薦と実際が一致した shadow 行の pickup だけの窓は due が�
   expect(readMetaReviewStatus(db).routing).toMatchObject({ material_since: 1 });
   const { parts, section } = routingMaterialOf(db, register(db));
   expect([parts.shadow, parts.shadow_rows]).toEqual([[], 1]);
-  expect(partOf(section, "Diverged shadow rows")).toContain("1 shadow rows were written in this window");
+  expect(partOf(section, "Diverged shadow rows")).toContain("For shadow rows from the current learner derivation in this window, the counts are 1 total");
 });
 
 it("既に観測されたセルの session の exit だけの窓は due が開き、新しいセルは無く、閉じた本番 session の件数 1 が節と材料の記録に出る(ADR 0319 決定3・4)", () => {

@@ -144,10 +144,11 @@ it("主題 routing の task の接続は、普通の task の一覧から worker
   const work = await registerWork(t, "index the tide charts");
   const workClient = await mcpClient(t.mcpBaseUrl, work.id);
   try {
-    const names = async (c: typeof client) => (await c.listTools()).tools.map((tool) => tool.name);
-    const routing = await names(client);
-    const worker = await names(workClient);
+    const { tools: routingTools } = await client.listTools();
+    const routing = routingTools.map((tool) => tool.name);
+    const worker = (await workClient.listTools()).tools.map((tool) => tool.name);
     const memory: string[] = [...WORKER_MEMORY_VERBS];
+    expect(routingTools.find((tool) => tool.name === "list_routing_shadow")?.description).toContain("shadow rows from the current learner derivation");
     expect(worker.filter((name) => [...ROUTING_READS, "list_precedents", "propose_routing_change", "complete_routing_review"].includes(name))).toEqual([]);
     expect(routing.sort()).toEqual(
       [

@@ -156,7 +156,7 @@ it("shadow の部分は窓 `前回 < event_watermark <= 今回`(行が乗る pic
   expect(listRoutingShadow(db, declared, review, { diverged_only: true, since_watermark: after }).shadow.map((row) => row.task_id)).toEqual([inside, atUpTo, later]);
   for (const { outcome: _, ...row } of verbRows.slice(0, 2)) expect(section).toContain(JSON.stringify(row));
   expect(section).not.toContain('"outcome"');
-  expect(section).toContain("3 shadow rows were written in this window, 2 of them with two or more candidates");
+  expect(section).toContain("For shadow rows from the current learner derivation in this window, the counts are 3 total and 2 with two or more candidates.");
 });
 
 it("今の導出で書いた shadow 行だけを読み口と材料の行・件数に含め、別の版の行は残す(ADR 0470 決定1・2)", () => {
@@ -171,10 +171,11 @@ it("今の導出で書いた shadow 行だけを読み口と材料の行・件�
   const listed = () => listRoutingShadow(db, declared, review, {}).shadow.map((row) => row.task_id);
 
   expect(listed()).toEqual([current]);
-  const { parts } = routingMaterialOf(db, review);
+  const { parts, section } = routingMaterialOf(db, review);
   expect(parts.shadow.map((row) => row.task_id)).toEqual([current]);
   expect(parts.shadow_rows).toBe(1);
   expect(parts.shadow_rows_multi_candidate).toBe(1);
+  expect(section).toContain("For shadow rows from the current learner derivation in this window, the counts are 1 total and 1 with two or more candidates.");
 
   changeVersion.run(SHADOW_DERIVATION_VERSION, id);
   expect(listed()).toEqual([other, current]);
@@ -470,11 +471,12 @@ it("routing meta-review の purpose は材料の節とその8つの部分を名�
   const review = getTask(db, register(db))!;
 
   expect(review.purpose).toContain(
-    "This cycle's material is in your prompt, in the Routing meta-review material section: the current table and settings, the shadow rows " +
+    "This cycle's material is in your prompt, in the Routing meta-review material section: the current table and settings, the shadow rows from the current learner derivation " +
       "since the previous routing meta-review where the learner's recommendation diverged from what ran, the allocation reviews since then, " +
       "the cells first observed and the rows humans changed since then, the decisions whose objections were attributed since then, " +
       "the human stops attributed since then, the routing proposals answered or settled since then, and the items to judge.",
   );
+  expect(review.purpose).toContain("The section counts every shadow row from the current derivation in the window");
   expect(review.purpose).toContain(
     "Every item to judge needs a judgment: propose a change to it, or leave it unchanged. End the session with complete_routing_review, listing each item you leave unchanged as no_change (with a reason when it helps).",
   );
