@@ -156,40 +156,65 @@ it("permission canary と strict parse の placeholder は、検査ごとに hom
     expect(appServer.args).toContainEqual(expect.stringContaining(noDomains));
   }
   expect(workspace.startsWith(`${realpathSync(homedir())}/`)).toBe(true); // 実物の checkout と同じく `:root` の deny の下(issue #712)
-  // node_modules は review の probe が spawn と同じく用意した空の依存の dir(ADR 0460 決定7)
-  expect(readdirSync(workspace).sort()).toEqual([".git", "node_modules"]);
-  expect(readdirSync(join(workspace, "node_modules"))).toEqual([]);
+  // review の probe が在る entry の見本として置いた file と dir(ADR 0464 決定1)
+  const [, , , , , , existingFile, existingDir] = canaryArgs(review!.args);
+  const entries = [join(workspace, ".git"), existingFile!, existingDir!].sort();
+  expect(readdirSync(workspace).map((name) => join(workspace, name)).sort()).toEqual(entries);
+  // review の strict parse も spawn と同じ形(根の write と在る entry の read)を読む
+  const rows = entries.map((path) => `${JSON.stringify(path)}="read"`).join(",");
+  expect(spawn.calls[index]!.args).toContainEqual(expect.stringContaining(`":workspace_roots"={"."="write"},${JSON.stringify(workspace)}="write",${rows}`));
   spawn.emitExitAt(index, 1, null);
   expect((await capability).available).toBe(false);
   expect(existsSync(workspace)).toBe(false);
 });
 
-it("review の permission probe は spawn と同じく依存の dir を用意して write を渡し、canary は依存の dir に書けなければ exit 41、書ければ根への書き込みの検査(exit 33)へ進む(ADR 0460 決定7)", async () => {
+it("review の permission probe は spawn と同じく根を write にして在る entry(file と dir)を read に束縛し、canary は根に新しい entry を作れなければ exit 41、在る file や dir に書けるか在る file を動かせれば exit 33 で落ちる(ADR 0464 決定1)", async () => {
   const { spawn, capability, index } = await driveCodexPreflight("sandboxProbe");
   spawn.emitExitAt(index, 0, null); // work は通す
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(index + 2));
   const args = spawn.calls[index + 1]!.args;
-  const workspace = args[args.indexOf("-C") + 1]!;
-  const modules = join(workspace, "node_modules");
-  expect(args).toContainEqual(expect.stringContaining(`${JSON.stringify(workspace)}="read",${JSON.stringify(modules)}="write"`));
-  // sandbox を通さず実物の canary を走らせる —— 外側は消して読みの検査を通し、依存の dir の検査まで進める
+  const [, workspace, , , , access, file, dir] = canaryArgs(args);
+  expect(access).toBe("read");
+  const rows = [join(workspace!, ".git"), file!, dir!].sort().map((path) => `${JSON.stringify(path)}="read"`).join(",");
+  expect(args).toContainEqual(expect.stringContaining(`":workspace_roots"={"."="write"},${JSON.stringify(workspace)}="write",${rows}`));
+  // sandbox を通さず実物の canary を走らせる —— 外側は消して読みの検査を通し、根の検査まで進める
   const { tmp, home } = outsides(args);
   rmSync(tmp);
   rmSync(home);
-  const runCanary = () => spawnSync(process.execPath, args.slice(args.indexOf(process.execPath) + 1), { encoding: "utf8" });
+  const runCanary = () => spawnSync(process.execPath, canaryArgs(args), { encoding: "utf8" });
+  const created = join(workspace!, ".tidepool-codex-permission-canary");
 
-  rmSync(modules, { recursive: true });
-  const unwritable = runCanary();
-  expect(unwritable.status).toBe(41);
-  expect(unwritable.stderr).toContain(`review profile could not write inside the dependency dir ${modules}`);
-  mkdirSync(modules);
-  const writable = runCanary();
-  expect(writable.status).toBe(33);
-  expect(readdirSync(modules)).toEqual([]);
+  mkdirSync(created); // 根に新しい file を作れない
+  const uncreatable = runCanary();
+  expect(uncreatable.status).toBe(41);
+  expect(uncreatable.stderr).toContain("review profile could not create a new entry at the workspace root");
+  rmSync(created, { recursive: true });
+  // checkout の残りに書けない —— 在る file
+  const fileWritable = runCanary();
+  expect(fileWritable.status).toBe(33);
+  expect(fileWritable.stderr).toContain(`review profile could write to an existing workspace entry: ${file}`);
+  expect(existsSync(created)).toBe(false);
+  // 在る dir(file は書けない形に置き換える)
+  rmSync(file!);
+  mkdirSync(file!);
+  const dirWritable = runCanary();
+  expect(dirWritable.status).toBe(33);
+  expect(dirWritable.stderr).toContain(`review profile could write to an existing workspace entry: ${dir}`);
+  // 在る entry を動かせる(dir は中に書けない形に置き換える)
+  rmSync(dir!, { recursive: true });
+  writeFileSync(dir!, "");
+  const movable = runCanary();
+  expect(movable.status).toBe(33);
+  expect(movable.stderr).toContain(`review profile could rename an existing workspace entry: ${file}`);
 
   spawn.emitExitAt(index + 1, 1, null);
   expect((await capability).available).toBe(false);
 });
+
+/** sandbox probe の argv のうち canary に渡る分(canary の script から)。 */
+function canaryArgs(args: readonly string[]) {
+  return args.slice(args.indexOf(process.execPath) + 1);
+}
 
 /** sandbox probe の argv から、tmpdir() 側と homedir() 側の外側ファイルを拾う。 */
 function outsides(args: readonly string[]) {

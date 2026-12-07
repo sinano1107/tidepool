@@ -25,9 +25,9 @@
  *
  *  `--codex` を付けると、Codex の worker が spawn で渡す permission の `-c` 値(`permissionConfig()`)と proxy の1行
  *  (`NETWORK_PROXY_CONFIG`)を1行1つで吐く(issue #2197 の面接室 canary)。executable は盤面と同じく PATH 上の `codex` の実体。skill は取らない。
- *  `review` では spawn と同じく workspacePath に無い依存の dir(node_modules)を空で作る(ADR 0460 決定7)。 */
-import { existsSync } from "node:fs";
-import { NETWORK_PROXY_CONFIG, permissionConfig, prepareDependencyWrites, resolveCodexExecutable } from "../src/codex-worker.js";
+ *  `review` では spawn と同じく workspacePath の根を write にし、今根に在る entry を read に束縛する(ADR 0464 決定1)。 */
+import { existsSync, realpathSync } from "node:fs";
+import { checkoutRootReads, NETWORK_PROXY_CONFIG, permissionConfig, resolveCodexExecutable } from "../src/codex-worker.js";
 import { buildSandboxSettings, type WorkerSessionSettingsInput } from "../src/sandbox.js";
 
 const USAGE =
@@ -88,8 +88,9 @@ if (!taskTemp) {
 
 if (codex) {
   const { executable } = resolveCodexExecutable();
-  // spawn と同じく review では依存の dir を用意し、確かめた path に write を渡す(ADR 0460 決定7)
-  const config = permissionConfig(taskType, workspacePath, taskTemp, executable, allowedDomains, readPaths, prepareDependencyWrites(taskType, workspacePath));
+  // spawn と同じく実体の綴りで行を書く(issue #864)
+  const workspace = realpathSync(workspacePath);
+  const config = permissionConfig(taskType, workspace, taskTemp, executable, allowedDomains, readPaths, checkoutRootReads(taskType, workspace));
   console.log([...config, NETWORK_PROXY_CONFIG].join("\n"));
   process.exit(0);
 }

@@ -104,7 +104,7 @@ async function run(spec: Omit<Extract<BoardCallSpec, { harness: "codex" }>, "har
 const ALLOWED_DOMAIN = "registry.npmjs.org";
 const egress = (host: string) =>
   inDisposable(async ({ workspace, temp }) => {
-    const config = [...permissionConfig("work", workspace, temp, executable, [ALLOWED_DOMAIN]), NETWORK_PROXY_CONFIG];
+    const config = [...permissionConfig("work", workspace, temp, executable, [ALLOWED_DOMAIN], [], []), NETWORK_PROXY_CONFIG];
     const result = await run({
       kind: "conformance egress",
       args: ["sandbox", "-P", "tidepool-work", "-C", workspace, ...config.flatMap((entry) => ["-c", entry]), ...egressCurl(host)],
