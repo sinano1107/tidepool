@@ -7,6 +7,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { rosterOf } from "./board-prose.js";
 import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
+import { agentCommitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { renderTreeContext } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -59,6 +60,7 @@ import {
   searchMemoryEntries,
 } from "./memory.js";
 import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITION_RULE } from "./meta-review.js";
+import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
 import {
@@ -438,7 +440,16 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     // ない)。受験者の名前の場所は面接室で、実環境の名前を解かない(ADR 0363 決定1〜3 の Status 追記)
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
-    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace));
+    const { namedPlace } = workspace;
+    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace), (tip, recorded) => {
+      const commits = agentCommitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)]);
+      if (commits.length > 0) {
+        throw new DomainError(
+          "The following commits contain unwrapped GitHub references. Rewrite the commit messages to wrap the references in backticks or remove them, then call complete_task again.\n" +
+            commits.map(({ sha, subject }) => `- ${sha} ${subject}`).join("\n"),
+        );
+      }
+    });
     if (changed.length > 0) {
       throw refusalNamingPaths(
         "the task workspace has uncommitted changes — commit them on the task branch first, " +

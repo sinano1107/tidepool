@@ -1539,10 +1539,11 @@ function commitStagedTree(repo: string, tree: string, parent: string, subject: s
 }
 
 /** ADR 0359 決定1: worker の tip が名前の場所のタスクブランチになるまで完了の門を通さない。ADR 0412 決定4: 門の `check` は記録した tip と、
- *  同じ写しで worktree を読む view(`changedPaths`)を受ける —— 検証は1回で、view が比べる相手は記録した tip。 */
+ *  同じ写しで worktree を読む view(`changedPaths`)を受ける —— 検証は1回で、view が比べる相手は記録した tip。
+ *  ADR 0462 決定3: commit message は `checkBeforeRecord` で ref を進める前に調べ、worker が書き直せるようにする。 */
 export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string): string;
-export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, check: (tip: string, changedPaths: () => string[]) => T): T;
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, check?: (tip: string, changedPaths: () => string[]) => unknown): unknown {
+export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, check: (tip: string, changedPaths: () => string[]) => T, checkBeforeRecord?: (tip: string, recorded: string) => void): T;
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, check?: (tip: string, changedPaths: () => string[]) => unknown, checkBeforeRecord?: (tip: string, recorded: string) => void): unknown {
   assertTaskCheckout(place, taskId);
   const { namedPlace } = place;
   const branch = taskBranch(taskId);
@@ -1561,7 +1562,10 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, c
   // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
   return receiveWorkerTip(db, place, getTask(db, taskId)!, old, { range: "every task", refuse }, (read) => {
     const { tip } = read;
-    if (old !== tip) boardRefWriter(db, namedPlace)(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
+    if (old !== tip) {
+      checkBeforeRecord?.(tip, old);
+      boardRefWriter(db, namedPlace)(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
+    }
     return check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path)) : tip;
   });
 }

@@ -90,6 +90,87 @@ it("pickup で開いた checkout で agent の身元が commit すると、messa
   expect(git(checkout, "log", "-1", "--format=%B")).toBe("Fixes `#12`");
 });
 
+function commitAsAgent(checkout: string, ...args: string[]) {
+  const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
+  git(checkout, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--no-verify", ...args);
+}
+
+// ADR 0462 決定3: dirty な呼び直しも含め、拒否した commit を記録に入れず同じ session の worker が書き直せるようにする
+it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent の参照を名指して拒み、包み直した commit で完了できる (%s)", async (tree) => {
+  t = await bootTidepool({ workspace: await makeWorkspace("bare-commit-reference") });
+  const task = await registerWork(t, "write the notes");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  writeFileSync(join(checkout, "notes.txt"), "the deliverable\n");
+  git(checkout, "add", "notes.txt");
+  commitAsAgent(checkout, "-m", "Closes #12");
+  const rejectedSha = git(checkout, "rev-parse", "HEAD");
+  if (tree === "dirty") writeFileSync(join(checkout, "notes.txt"), "unfinished changes\n");
+
+  const rejected = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(rejected.isError).toBe(true);
+  expect(rejected.content[0].text).toContain(`${rejectedSha} Closes #12`);
+  expect(rejected.content[0].text).toContain("wrap the references in backticks or remove them");
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+
+  if (tree === "dirty") git(checkout, "restore", "notes.txt");
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
+  commitAsAgent(checkout, "--amend", "-m", "Closes `#12`");
+
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
+it("complete_task は人間の身元で書かれた commit の参照を通す", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("human-commit-reference") });
+  const task = await registerWork(t, "check the notes");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  git(checkout, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "Closes #12");
+
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
+it("complete_task は記録済みのタスクブランチに無くても保護ブランチに着地済みの agent の参照を通す", async () => {
+  const ws = await makeWorkspace("landed-commit-reference");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "continue earlier work");
+  await t.clock.advance(HOUR);
+  commitAsAgent(ws.path, "--allow-empty", "-m", "Closes #12");
+  const checkout = checkoutOf(t.db, task.id);
+  git(checkout, "fetch", "--quiet", "--no-tags", ws.path, "main");
+  git(checkout, "merge", "--quiet", "--ff-only", "FETCH_HEAD");
+  commitWork(checkout, "notes.txt", "the deliverable\n");
+
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
+it("complete_task は前の session の WIP 退避で記録された agent の参照を通す", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("recorded-commit-reference") });
+  const task = await registerWork(t, "write the notes");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  commitAsAgent(checkout, "--allow-empty", "-m", "Closes #12");
+  const carried = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(join(checkout, "notes.txt"), "half-finished notes\n");
+  expect((await callAsTask(t, task.id, "escalate", {
+    context: "choose a format for the notes",
+    questions: [{ title: "which format?", options: ["plain", "markdown"], recommendation: "plain" }],
+  })).isError ?? false).toBe(false);
+  const question = (await questions(t)).find((q: { parent_id: string }) => q.parent_id === task.id);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["plain"] })).status).toBe(200);
+  await t.clock.advance(HOUR);
+  const resumed = checkoutOf(t.db, task.id);
+  git(resumed, "merge-base", "--is-ancestor", carried, "HEAD");
+  commitWork(resumed, "notes.txt", "the finished notes\n");
+
+  expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
 it("記録した tip の .claude が symlink なら完了を拒み、directory を commit し直すと同じ session で完了できる(ADR 0360 決定4)", async () => {
   const ws = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
