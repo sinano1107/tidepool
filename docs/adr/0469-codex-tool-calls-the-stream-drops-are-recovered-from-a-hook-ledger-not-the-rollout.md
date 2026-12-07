@@ -2,7 +2,7 @@
 
 2026-12-07 の triage → grilling(issue #4370)で決定。Codex(0.163.0)の `exec --json` の stdout(盤面の transcript)からは、2種類の呼び出しが item ごと落ちる。
 - 1つ目は、spawn から 150ms 以内に非0で終わり、出力に sandbox の拒否キーワード(`read-only file system`・`permission denied`・`sandbox` など)を含む Bash の実行。Codex がこれを sandbox の拒否と判定して item を出さない(上流 openai/codex#60470。0.174.0 でも同じコード)。
-- 2つ目は、書き込みの前に拒まれた apply_patch。read-only 保証を運ぶ type で、保護された entry に書こうとした場合などに起きる。
+- 2つ目は、書き込みの前に拒まれた apply_patch。read-only 保証を運ぶ type で、保護された entry に書こうとした場合などに起きる(上流に openai/codex#66106 として報告した)。
 
 どちらも model は結果を受け取っているのに、盤面の記録には残らない。消えるのは、封じ込めに当たった行動そのものである。実測の表と上流の source の位置は #4370 のコメントに置く。
 
@@ -14,6 +14,10 @@
 4. **足した行は `failed: true` にし、参照は台帳の行を指す。** exit code は hook に届かない。それでも、Post の無い呼び出しは終わりを観測していない(拒まれた apply_patch、session の終わりに殺されたコマンド)。Post があるのに stdout に無い Bash の実行は、上流の判定が exit ≠ 0 でしか起きないので失敗である。
 5. **決定1〜4 の前提を、Codex CLI の版上げの適合試験で照らし直す。** 前提は、2種類の落ち方が続いていること、そのそれぞれで hook がどう発火するか、`tool_input.command` が stdout の command の内側と一致すること。上流で直れば、この補いは外せる。それに気づく場所も、同じ試験に置く(ADR 0452 決定7 と同じ線)。
 6. **子の thread の呼び出しは足さない。** Codex の subagent の中の行動は行動列に入らない(ADR 0083 追記10)。台帳に子の行が入っても、行動行にはしない。
+
+## 帰結
+
+- ADR 0083 追記10(Codex の行動列は stdout の `item.completed` から作る)に Status 追記。
 
 ## Considered options
 
