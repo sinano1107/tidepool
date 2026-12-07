@@ -14,10 +14,12 @@ import {
   carriesReadOnly,
   getTask,
   HUMAN_ROSTER_AGENT,
+  instructedReviewStage,
   isIntegrationReview,
   isRca,
   isRepairType,
   REVIEW_SCOPE,
+  type ReviewStage,
   reviewedTaskExecutor,
   type Task,
   type TaskVerbSwap,
@@ -104,19 +106,33 @@ const outsideScopeSentence = (holdsDecompose: boolean) =>
   "A finding outside your task's scope is not your task: record the decision not to act on it " +
   `with \`log_decision\`${holdsDecompose ? ", and never decompose it into a child" : ""}.`;
 
-/** 親の無い独立監査に盤面が足す1行(ADR 0461 決定3、GLOSSARY.md「独立監査」/ ADR 0301)。 */
-// ADR 0461 決定4: 見届けの session にも届くので、修理子が決着した後の終わり方まで言う(REVIEW_SCOPE の見届けの句と揃える)
-const AUDIT_FINDINGS = withDefinitions(
-  "Findings of this audit become one repair task, and once it has settled, the audit completes after you check its diff " +
-    "finding by finding (fixed, or declined with a reason) and for changes beyond the findings, without filing a new repair task.",
-  "settled",
-);
-
 /** ADR 0461 決定3: 盤面が purpose と完了基準を書かない review —— 帰り先のある系譜(`source` が reviewer)の、統合レビューでも RCA でもない
- *  review —— にだけ足す指摘の扱いの1行。役から引く Authority 節の文にはしない(引けば review の種類を分けられない)。 */
+ *  review —— にだけ足す指摘の扱いの1行。役から引く Authority 節の文にはしない(引けば review の種類を分けられない)。
+ *  ADR 0468 決定7: 1行は範囲だけを言う。親の無い独立監査は被レビュー task を持たず範囲の句が無いので、1行を持たない —— 指摘を修理子にする
+ *  手順は段階の指示が言う(帰り先のある系譜の独立監査は段階を持つ。帰り先を失った系譜の独立監査は分解の verb を伏せられ、段階の指示も
+ *  見届けと決着の後にしか届かない)。 */
 function findingsHandlingLine(db: Db, task: Task, source: ReturnType<typeof guidanceByType>["source"]): string {
-  if (task.type !== "review" || source !== "reviewer" || isRca(db, task.id) || isIntegrationReview(db, task.id)) return "";
-  return `${task.parent_id === null ? AUDIT_FINDINGS : REVIEW_SCOPE} `;
+  if (task.type !== "review" || task.parent_id === null || source !== "reviewer" || isRca(db, task.id) || isIntegrationReview(db, task.id)) return "";
+  return `${REVIEW_SCOPE} `;
+}
+
+/** 段階の指示(ADR 0468 決定7): 段階の名前と手順だけを言う。どの task の差分か・差分が無い理由は始点の1文(ADR 0457 決定4)が言う。 */
+const STAGE_INSTRUCTIONS: Record<Exclude<ReviewStage, "settled_without_completing">, string> = {
+  first: "This review is at its first stage: file the findings within its scope as one repair task with decompose, or complete the review if nothing within its scope needs repair.",
+  premise_breach_judgment: withDefinitions(
+    "This review is at its premise-breach judgment stage: judge the premise breach its repair task declared with redecompose or continue_decomposition.",
+    "premiseBreach",
+  ),
+  inspection:
+    "This review is at its inspection stage: check the diff your checkout reads finding by finding (fixed, or declined with a reason) and for changes beyond the findings, " +
+    "then complete the review without filing a new repair task.",
+};
+
+/** ADR 0468 決定5: 分解の verb が伏せられていれば(帰り先を失った系譜)、立て直しは言わない。 */
+function stageInstruction(stage: ReviewStage, verbs: TaskVerbSwap): string {
+  if (stage !== "settled_without_completing") return STAGE_INSTRUCTIONS[stage];
+  const refile = verbs.withheld.includes("decompose") ? "" : "file the repair again with decompose, or ";
+  return withDefinitions(`This review is at the stage where its repair task settled without completing: ${refile}complete the review without it.`, "settled");
 }
 
 /** 作業ツリーの門の1文(#1941)。ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が
@@ -503,9 +519,10 @@ export function boardProse(input: {
   // ADR 0461 決定1 / ADR 0438 決定1: reviewer の Authority は Roster 節を指す行だけで、節があるときだけ持つ(被レビュー task の実行者が
   // 組み込みか registry から消えた review・独立監査には節が無い)。reviewer の guidance は役の上限で空
   const authority = authoritySection(source === "reviewer" && roster !== undefined ? REVIEWER_ROSTER_LINE : guidance, source !== "profile");
+  const stage = instructedReviewStage(db, task);
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
-    ["doctrine", `\n\n${input.doctrine}`],
+    ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],

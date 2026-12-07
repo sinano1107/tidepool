@@ -1875,16 +1875,14 @@ function assertCompletionState(db: Db, task: Task): void {
   }
 }
 
-/** 範囲の原則(ADR 0455 決定5・6): 統合レビューの完了基準で、盤面が親を名指した review 子の文面に足す1行(ADR 0461 決定2〜4)。
- *  完了基準は登録時に固定され初回の session も見届けの session も読むので、review 全体の終わり方として書く。修理子が完了せずに
- *  決着したときの扱い(#4274)は決めない。範囲は get_current_task の parent.reviewed_task_request があればそれ(入れ子の統合レビュー、
- *  ADR 0458)、無ければ親 —— 最初の統合レビューと人間の review 子では対象が親自身なので欄は無い(`reviewTargetOf`)。 */
+/** 範囲の原則(ADR 0455 決定5・6): 統合レビューの完了基準で、盤面が親を名指した review 子の文面に足す1行(ADR 0461 決定2・3)。
+ *  ADR 0468 決定7: 完了基準は登録時に固定され、どの段階の session も読むので範囲だけを言う —— 手順は段階の指示が spawn の時点で言う。
+ *  範囲は get_current_task の parent.reviewed_task_request があればそれ(入れ子の統合レビュー、ADR 0458)、無ければ親 —— 最初の統合レビューと
+ *  人間の review 子では対象が親自身なので欄は無い(`reviewTargetOf`)。 */
 export const REVIEW_SCOPE =
   "This review's scope is what the task under review was asked to do — the request in get_current_task's parent.reviewed_task_request " +
   "when there is one, otherwise your parent's: its issue if it references one, otherwise its purpose and completion criteria. " +
-  "Findings within that scope go back to the implementer as one repair task, and once that repair has settled, the review completes " +
-  "after you check its diff finding by finding (fixed, or declined with a reason) and for changes beyond the findings. " +
-  `Findings outside that scope are not repaired. ${definitionsOf("settled")}`;
+  "Findings outside that scope are not repaired.";
 
 /** 完了の処理の本体: completeTask と種別ごとの完了の verb(採点完了・統合レビュー・memory meta-review)が通る。ADR 0466 決定2: 完了を出した記録と
  *  task が完了した記録を同じ transaction で書く。 */
@@ -3296,7 +3294,7 @@ export function repairChildren(db: Db, reviewId: string): Array<{ id: string; st
 }
 
 /** レビューの段階の4つの値(GLOSSARY.md「レビューの段階」、ADR 0468 決定2)。 */
-type ReviewStage = "first" | "premise_breach_judgment" | "inspection" | "settled_without_completing";
+export type ReviewStage = "first" | "premise_breach_judgment" | "inspection" | "settled_without_completing";
 
 /** ADR 0278 Status 追記 / ADR 0457 決定1: 盤面で修理子を動かしても、見届けと完了の判断は同じ、最後に登録した修理子を読む。
  *  ADR 0468 決定2: `stage` は最後の修理子と開いた破綻から導く段階で、帰り先を問わない —— 差分の選び方と完了の値は帰り先を失った系譜でも
@@ -3323,7 +3321,7 @@ export function reviewRepairHistory(db: Db, reviewId: string) {
 }
 
 /** 段階を持つ review か(ADR 0468 決定1): 完了時レビュー・人間が親を名指した review 子・独立監査で、帰り先のある系譜のもの。RCA・出題の監査・
- *  帰り先の無い系譜(meta-review を含む)は持たない —— 独立監査は `findingsHandlingLine` が AUDIT_FINDINGS を足す読み手と同じ合成。 */
+ *  帰り先の無い系譜(meta-review を含む)は持たない。 */
 function holdsReviewStage(db: Db, task: Task): boolean {
   return reviewOtherThanRcaOrProbeAudit(db, task) && whyNoReturnDestination(db, task.id) === undefined;
 }
@@ -3333,6 +3331,16 @@ function reviewStage(db: Db, task: Task): ReviewStage | undefined {
   if (!holdsReviewStage(db, task)) return undefined;
   const { stage } = reviewRepairHistory(db, task.id);
   return stage === "repair_unsettled" ? undefined : stage;
+}
+
+/** 段階の指示が言う段階(ADR 0468 決定5・7): 段階を持つ review の段階に、帰り先を失った系譜の review の見届けと修理子が完了せずに決着した段階を
+ *  足す —— タスクブランチを持つ review は帰り先を失っても再 spawn されうる(ADR 0421 決定3 の拒否は fork 元を読むときだけ)。見届けの指示は分解の
+ *  verb を名指さず、決着の指示は伏せた分解を言わない。初回と破綻の判断待ちは手順が分解の verb なので足さない。 */
+export function instructedReviewStage(db: Db, task: Task): ReviewStage | undefined {
+  if (!reviewOtherThanRcaOrProbeAudit(db, task)) return undefined;
+  const { stage } = reviewRepairHistory(db, task.id);
+  if (whyNoReturnDestination(db, task.id) === undefined) return stage === "repair_unsettled" ? undefined : stage;
+  return stage === "inspection" || stage === "settled_without_completing" ? stage : undefined;
 }
 
 /** ADR 0468 決定4: 見届けの review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む

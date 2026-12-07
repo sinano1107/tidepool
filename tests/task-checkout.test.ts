@@ -10,7 +10,7 @@ import { buildSandboxSettings } from "../src/sandbox.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, listChildren, logDecision, pickupTask, registerFailureQuestion, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import {
   CheckoutHostError,
   holdsBaseline,
@@ -29,7 +29,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { answerQuestionViaWebui, checkoutTaskBranch, commitWork, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -988,8 +988,7 @@ it("読む task を持たない役と、読む task がブランチを持たな�
   releaseWorkspace(db, await prepareAtPickup(db, named, review), review, NOW);
   // 修理子が失敗し、人間が abandon で決着させる
   const repair = decomposedRepair(review);
-  registerFailureQuestion(db, repair, "worker failed", "the worker exceeded its time limit", NOW);
-  answerQuestionViaWebui(db, listChildren(db, repair.id)[0]!, ["abandon"], NOW);
+  abandonRepair(db, repair, NOW);
   expect(getTask(db, repair.id)!.status).toBe("cancelled");
   const place = await prepareAtPickup(db, named, getTask(db, review.id)!);
   expect(git(place.path, "rev-parse", "HEAD")).toBe(git(named.path, "rev-parse", `task/${work.id}`));
