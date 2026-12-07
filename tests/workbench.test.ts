@@ -75,7 +75,7 @@ it("作業台の番地はどの worker の sandbox の読み書きの root に�
   const taskTemp = realpathSync(await tempDir("tidepool-task-temp-"));
   const configDir = realpathSync(await tempDir("tidepool-config-dir-"));
   const settings = buildSandboxSettings({ taskType: "work", workspacePath: place.path, taskTemp, configDir, subagentLedger: "/dev/null", lib64: true, readPaths: runPlaceReadPaths(place) });
-  const codex = permissionConfig("work", place.path, taskTemp, "/usr/local/bin/codex", [], runPlaceReadPaths(place)).join("\n");
+  const codex = permissionConfig("work", place.path, taskTemp, "/usr/local/bin/codex", [], runPlaceReadPaths(place), []).join("\n");
   const roots = [
     ...settings.sandbox.filesystem.allowRead,
     ...settings.sandbox.filesystem.allowWrite,

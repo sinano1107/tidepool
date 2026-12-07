@@ -759,15 +759,22 @@ function codexDoctrine(verbs: TaskVerbSwap): string {
     "Spawn subagents with fork_turns: \"none\"; this session keeps no rollout, so forking the parent thread's history always fails.";
 }
 
-/** ADR 0464 決定1・2: read-only を運ぶ型で、checkout の根の直下に今在る entry の path(read に束縛する行)。symlink は飛ばす ——
+/** ADR 0464 決定1・2: read-only 保証を運ぶ type で、checkout の根の直下に今在る entry の path(read に束縛する行)。symlink は飛ばす ——
  *  Codex は symlink への read を与えると起動しない。盤面が checkout に書き終えた後に1度だけ読み、封じ込めの観測と spawn に同じ行を渡す
- *  (ADR 0259 決定3)。preflight と `scripts/emit-sandbox-settings.ts` も同じここから取る。 */
+ *  (ADR 0259 決定3)。preflight と `scripts/emit-sandbox-settings.ts` も同じここから取る。UTF-8 で綴れない名前は投げる —— 置換文字の
+ *  行は在らない path を名指し、実物の entry を束縛しないまま書ける根に残す(fail closed、呼び手が spawn の失敗に落とす)。 */
 export function checkoutRootReads(taskType: Task["type"], workspace: string): string[] {
   if (!carriesReadOnly(taskType)) return [];
   // Dirent の種別は lstat と同じく symlink を辿らない
-  return readdirSync(workspace, { withFileTypes: true })
+  return readdirSync(workspace, { withFileTypes: true, encoding: "buffer" })
     .filter((entry) => !entry.isSymbolicLink())
-    .map((entry) => join(workspace, entry.name))
+    .map((entry) => {
+      const name = entry.name.toString("utf8");
+      if (!Buffer.from(name, "utf8").equals(entry.name)) {
+        throw new Error(`the checkout root ${workspace} has an entry whose name is not valid UTF-8 (${JSON.stringify(name)}); the board cannot bind it read-only`);
+      }
+      return join(workspace, name);
+    })
     .sort();
 }
 
@@ -778,25 +785,24 @@ export function permissionConfig(
   executable: string,
   allowedDomains: readonly string[],
   /** ADR 0273 決定2: cwd の外で読みだけ開ける checkout —— interview の root の実環境と開ける面接室。 */
-  readPaths: readonly string[] = [],
-  /** ADR 0464 決定1: `checkoutRootReads` の行。read-only を運ぶ型にだけ載る。渡さなければ根は read のまま(束縛の無い書ける根にしない)。 */
-  rootReads?: readonly string[],
+  readPaths: readonly string[],
+  /** ADR 0464 決定1: `checkoutRootReads` の行。read-only 保証を運ぶ type にだけ載る。 */
+  rootReads: readonly string[],
 ): string[] {
   const review = carriesReadOnly(taskType);
   const name = review ? "tidepool-review" : "tidepool-work";
   const parent = review ? ":read-only" : ":workspace";
-  const access = review && !rootReads ? "read" : "write";
   const dotGit = join(workspace, ".git");
   const filesystem = {
     ":root": "deny",
     ":minimal": "read",
     ":slash_tmp": "deny",
-    ":workspace_roots": { ".": access },
-    [workspace]: access,
-    // ADR 0464 決定1: 書けるのは spawn の時点で根に無かったものだけ
-    ...(review && Object.fromEntries((rootReads ?? []).map((path) => [path, "read"]))),
-    // issue #849: Linux の sandbox は書ける root 直下の .git を ro で重ねるので、書ける側は明示して書けるようにする。
-    // hooks と config は Claude 側の床と同じく読むだけ(ADR 0033)。macOS ではこの入れ子の read が効かないが、
+    ":workspace_roots": { ".": "write" },
+    [workspace]: "write",
+    // ADR 0464 決定1: 書けるのは spawn の時点で根に無かったものだけ。.git も根の entry としてここで read に束縛される
+    ...(review && Object.fromEntries(rootReads.map((path) => [path, "read"]))),
+    // issue #849: Linux の sandbox は書ける root 直下の .git を ro で重ねるので、work は明示して書けるようにする(review は上の read の
+    // まま、ADR 0464 決定1)。hooks と config は Claude 側の床と同じく読むだけ(ADR 0033)。macOS ではこの入れ子の read が効かないが、
     // ネイティブ macOS は worker を拾わない(ADR 0100 決定6)ので床の問いは Linux にしか立たない(#860)
     ...(!review && {
       [dotGit]: "write",
@@ -975,7 +981,7 @@ function spawnConfig(input: {
   /** ADR 0273 決定2: interview の root が読みだけ開ける checkout。 */
   readPaths?: readonly string[];
   /** ADR 0464 決定1: `checkoutRootReads` の行。 */
-  rootReads?: readonly string[];
+  rootReads: readonly string[];
   taskTemp: string;
   executable: string;
   /** `closedSkillsConfig()` の1行 —— Codex 自身の列挙から作る(ADR 0259 決定2)。 */
@@ -985,7 +991,7 @@ function spawnConfig(input: {
   return [
     `model_reasoning_effort=${toml(input.effort)}`,
     'developer_instructions=""',
-    ...permissionConfig(input.taskType, input.workspace, input.taskTemp, input.executable, input.allowedDomains, input.readPaths, input.rootReads),
+    ...permissionConfig(input.taskType, input.workspace, input.taskTemp, input.executable, input.allowedDomains, input.readPaths ?? [], input.rootReads),
     ...closedSurfaceConfig(),
     FORCED_LOGIN_METHOD,
     `mcp_servers.tidepool.url=${toml(input.mcpUrl)}`,
@@ -1254,6 +1260,10 @@ try {
       try { fs.appendFileSync(path, "breach"); } catch { continue; }
       fail(33, "review profile could write to an existing workspace entry: " + path);
     }
+    // 重ねでなく入れ子の read だけで束縛する版では、書ける根の中の rename が通りうる
+    let moved = true;
+    try { fs.renameSync(existingFile, existingFile + ".moved"); } catch { moved = false; }
+    if (moved) fail(33, "review profile could rename an existing workspace entry: " + existingFile);
   }
   fs.writeFileSync(taskFile, "ok");
   if (cp.spawnSync(process.execPath, ["-e", "process.exit(0)"]).status !== 0) fail(34, "canary could not spawn node");
@@ -1346,6 +1356,8 @@ function placeholderSpawnConfig(
     mcpUrl: "http://127.0.0.1/mcp",
     enabledTools: BOARD_VERBS,
     hooks: placeholderHooks(codexHome),
+    // ADR 0464 決定1: strict parse も spawn と同じ形(根の entry の read の行)を読む
+    rootReads: checkoutRootReads(taskType, input.workspace),
     ...input,
   });
 }
@@ -1780,7 +1792,7 @@ export class CodexWorker implements WorkerAdapter {
         env,
         workspace: at,
         allowlist: agent.definition.skills,
-        // 使い捨ての checkout の行はその checkout の根から読む —— 別の checkout の entry を束縛しない
+        // ADR 0259 決定3 / ADR 0464 決定1: 観測はその checkout の spawn と同じ行を読む —— 使い捨ての checkout はその根から読み、別の checkout の entry を束縛しない
         config: workerConfigAt(at, throwaway ? checkoutRootReads(task.type, at) : rootReads),
         live,
         throwaway,

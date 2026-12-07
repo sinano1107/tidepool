@@ -927,33 +927,43 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(rows).not.toContain(`${join(f.workspace, ".git")}/`);
   });
 
-  it("permissionConfig は read-only を運ぶ型で checkout の根を write にし、渡した根の entry をすべて read に束縛する。work の出力は変えない(ADR 0464 決定1)", async () => {
+  it("checkoutRootReads は read-only 保証を運ぶ type で根の直下の entry を名前順に返し、symlink は飛ばし、work では空を返す(ADR 0464 決定1・2)", async () => {
     const checkout = await realpath(await tempDir("tidepool-codex-root-"));
     await mkdir(join(checkout, "src"));
     await writeFile(join(checkout, "package.json"), "{}\n");
+    await mkdir(join(checkout, ".git"));
+    // ADR 0464 決定2: Codex は symlink への read を与えると起動しない
     await symlink("package.json", join(checkout, "CLAUDE.md"));
-    const reads = checkoutRootReads("review", checkout);
-    const filesystemOf = (type: Task["type"], profile: string, rootReads?: string[]) =>
-      filesystem(configArgs(permissionConfig(type, checkout, "/t", "/usr/bin/codex", [], [], rootReads)), profile);
-    const at = (name: string) => JSON.stringify(join(checkout, name));
     for (const type of ["review", "memory_repair", "routing_repair"] as const) {
-      const rows = filesystemOf(type, "tidepool-review", checkoutRootReads(type, checkout));
-      expect(rows).toContain(`":workspace_roots"={"."="write"},${JSON.stringify(checkout)}="write",${at("package.json")}="read",${at("src")}="read","/t"="write"`);
-      // ADR 0464 決定2: Codex は symlink への read を与えると起動しない
-      expect(rows).not.toContain(at("CLAUDE.md"));
+      expect(checkoutRootReads(type, checkout)).toEqual([".git", "package.json", "src"].map((name) => join(checkout, name)));
     }
-    // 行を渡さない read-only の profile は根を read のまま —— 束縛の無い書ける根にはしない
-    expect(filesystemOf("review", "tidepool-review")).toContain(`":workspace_roots"={"."="read"},${JSON.stringify(checkout)}="read","/t"="write"`);
     expect(checkoutRootReads("work", checkout)).toEqual([]);
-    expect(filesystemOf("work", "tidepool-work", reads)).toBe(filesystemOf("work", "tidepool-work"));
   });
 
-  // ADR 0448 の置き換えと削除は scheduler が start の前に終える —— start の時点の根を読めば、盤面の書き込みの後の列挙になる
-  it("read-only を運ぶ型の spawn は start の時点で根に在る entry をすべて read に束縛し、symlink は飛ばし、封じ込めの観測にも同じ行を載せる(ADR 0464 決定1・2 / ADR 0259 決定3)", async () => {
+  // APFS は UTF-8 で綴れない名前を作れないので、Linux でだけ測る
+  it.runIf(process.platform === "linux")("checkoutRootReads は UTF-8 で綴れない根の entry があれば投げる —— 在らない path の行で実物を書けるまま残さない(ADR 0464 決定1)", async () => {
+    const checkout = await realpath(await tempDir("tidepool-codex-root-"));
+    writeFileSync(Buffer.concat([Buffer.from(`${checkout}/bad`), Buffer.from([0xff]), Buffer.from(".js")]), "");
+
+    expect(() => checkoutRootReads("review", checkout)).toThrow("not valid UTF-8");
+  });
+
+  it("permissionConfig は read-only 保証を運ぶ type で checkout の根を write にし、渡した行をすべて read に束縛する。work の出力は行に依らない(ADR 0464 決定1)", () => {
+    const reads = ["/w/checkout/package.json", "/w/checkout/src"];
+    const filesystemOf = (type: Task["type"], profile: string, rootReads: string[]) =>
+      filesystem(configArgs(permissionConfig(type, "/w/checkout", "/t", "/usr/bin/codex", [], [], rootReads)), profile);
+    for (const type of ["review", "memory_repair", "routing_repair"] as const) {
+      expect(filesystemOf(type, "tidepool-review", reads)).toContain('":workspace_roots"={"."="write"},"/w/checkout"="write","/w/checkout/package.json"="read","/w/checkout/src"="read","/t"="write"');
+    }
+    expect(filesystemOf("work", "tidepool-work", reads)).toBe(filesystemOf("work", "tidepool-work", []));
+  });
+
+  it("read-only 保証を運ぶ type の spawn は start() の時点で根に在る entry をすべて read に束縛し、symlink は渡さず、封じ込めの観測にも同じ行を載せる(ADR 0464 決定1・2 / ADR 0259 決定3)", async () => {
     const f = await fixture();
     const outside = await tempDir("tidepool-codex-outside-");
+    // start() の前に足した entry は載り、消した entry は載らない
     await mkdir(join(f.workspace, "removed"));
-    await writeFile(join(f.workspace, "AGENTS.md"), "replaced by the board\n");
+    await writeFile(join(f.workspace, "AGENTS.md"), "added before start\n");
     await mkdir(join(f.workspace, "src"));
     await symlink(outside, join(f.workspace, "linked"));
     await rm(join(f.workspace, "removed"), { recursive: true });
@@ -961,7 +971,7 @@ describe("CodexWorker (ADR 0098)", () => {
 
     const spawned = filesystem(f.process.calls[0]!.args, "tidepool-review");
     const at = (name: string) => JSON.stringify(join(f.workspace, name));
-    expect(spawned).toContain(`":workspace_roots"={"."="write"},${JSON.stringify(f.workspace)}="write",${at(".git")}="read",${at("AGENTS.md")}="read",${at("src")}="read",`);
+    expect(spawned).toContain(`${at("AGENTS.md")}="read",${at("src")}="read",`);
     expect(spawned).not.toContain(join(f.workspace, "linked"));
     expect(spawned).not.toContain(join(f.workspace, "removed"));
     // 盤面は依存の dir を作らない
@@ -1041,8 +1051,8 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(f.process.calls[0]!.cwd).toBe(f.workspace);
     expect(configEntry(args, "default_permissions=")).toBe('default_permissions="tidepool-review"');
     const rows = filesystem(args, "tidepool-review");
-    // ADR 0464 決定1: 監査も task の checkout で走る review —— 根は write で、在る entry は read に束縛される
-    expect(rows).toContain(`${JSON.stringify(f.workspace)}="write",${JSON.stringify(join(f.workspace, ".git"))}="read"`);
+    // ADR 0464 決定1: 監査も task の checkout で走る review —— 根は write
+    expect(rows).toContain(`${JSON.stringify(f.workspace)}="write"`);
     expect(rows).toContain(`${JSON.stringify(sessionReadCheckoutOf(f.db, audit.id, root.id))}="read"`);
     expect(rows).not.toContain(`${JSON.stringify(realpathSync(interviewRoomPath(f.db, root.id)!))}="read"`);
   });
