@@ -134,7 +134,7 @@ it("a human root's completion can be picked up for review without a parent picku
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   expect((await startWork(b, root)).ok).toBe(true);
   expect((await complete(b, root)).ok).toBe(true);
-  expect(kinds(b.db, root.id)).toEqual(["task_registered", "task_branch_created", "task_work_started", "task_completed"]);
+  expect(kinds(b.db, root.id)).toEqual(["task_registered", "task_branch_created", "task_work_started", "completion_reported", "task_completed"]);
   const [review] = listChildren(b.db, root.id);
   expect(review).toMatchObject({ type: "review", status: "todo" });
   await expectReviewPickedUp(b, review!.id);

@@ -27,7 +27,7 @@ function board() {
 
 it("routing の型つきの判断への異議は meta-review の Executor 宛てに routing_repair を1本立て、完了の行は修理子を立てない(ADR 0279 決定4 / ADR 0459 決定2)", () => {
   const { db, review, row } = board();
-  const completed = latestEventOfTask(db, review.id, "task_completed")!.id;
+  const completed = latestEventOfTask(db, review.id, "completion_reported")!.id;
   const objections = [raiseObjection(db, row({ row: OPUS_ROW }), "move it to frontier", at), raiseObjection(db, row({ learner: true }), "promote the learner", at)];
   commitTriage(db, at);
 

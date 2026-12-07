@@ -29,6 +29,7 @@ var TidepoolRules = (() => {
     isSettled: () => isSettled,
     normalizeText: () => normalizeText,
     raisesCompletionReview: () => raisesCompletionReview,
+    renderPassedCompletionDoc: () => renderPassedCompletionDoc,
     renderTreeContext: () => renderTreeContext,
     reviewDesignationCarriesMeaning: () => reviewDesignationCarriesMeaning,
     reviewFlagCarriesMeaning: () => reviewFlagCarriesMeaning,
@@ -71,6 +72,25 @@ var TidepoolRules = (() => {
     return fields?.map(({ title, text }) => `## ${title}
 
 ${text}`).join("\n\n") || null;
+  }
+  function passedCompletionView(task) {
+    const reverted = task.instruction_files_reverted_by_board;
+    return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...reverted && { instruction_files_reverted_by_board: reverted } };
+  }
+  function renderPassedCompletionDoc(task, { report }) {
+    const view = passedCompletionView(task);
+    const reverted = view.instruction_files_reverted_by_board;
+    return [
+      report === "include" && view.completion_report && `## Completion report
+
+${view.completion_report}`,
+      reverted && `## Instruction files reverted by the board
+
+${reverted.paths.map((path) => `- ${path}`).join("\n")}
+
+Commit ${reverted.commit}`,
+      view.tree_context
+    ].filter(Boolean).join("\n\n") || null;
   }
 
   // src/claude-model-alias.ts
@@ -877,8 +897,8 @@ const toLogEntryShape = (e, openSessionId) => ({
   taskId: e.task_id,
   agent: e.actor_id,
   human: TidepoolRules.writtenByHuman(e.actor_id),
-  kind: e.payload.kind === "task_completed" ? "completion" : "decision",
-  text: e.payload.kind === "task_completed" ? e.payload.completion_report ?? "(no outcome recorded)" : e.payload.line,
+  kind: e.payload.kind === "completion_reported" ? "completion" : "decision",
+  text: e.payload.kind === "completion_reported" ? e.payload.completion_report ?? "(no outcome recorded)" : e.payload.line,
   cause: e.cause ?? void 0,
   causeEntries: e.wrong_memory_entries ?? void 0,
   causeEvidence: e.evidence ?? void 0,
@@ -4458,9 +4478,10 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     time: fmtTime(e.created_at),
     agentIcon: icons[e.actor_id],
     unread: e.unread,
-    treeContextPresent: e.payload.kind === "task_completed" && e.payload.tree_context_present,
+    // ADR 0466 決定6・9: 展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す(通らなかった報告・止まっている間は出さない)
+    treeContextPresent: e.passed_completion && e.payload.kind === "completion_reported" && e.payload.tree_context !== null,
     // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
-    translatable: e.payload.kind !== "task_completed" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
+    translatable: e.payload.kind !== "completion_reported" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
   }));
   const queue = queueEnvelope.tasks.filter((t) => t.status === "todo" || t.status === "blocked" || t.status === "skipped" || t.status === "held" && t.awaiting_issue_version).map((t) => ({
@@ -5275,7 +5296,7 @@ function App() {
   };
   const loadTreeContext = async (entry) => {
     const task = await api("GET /api/tasks/:id", { params: { id: entry.taskId } });
-    return TidepoolRules.renderTreeContext(task.tree_context) ?? "(no tree context)";
+    return TidepoolRules.renderPassedCompletionDoc(task, { report: "omit" }) ?? "(no tree context)";
   };
   const register = async (fields) => {
     try {

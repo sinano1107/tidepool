@@ -125,21 +125,29 @@ it.each([{},{ verification: " \n " }])("a work completion is refused when verifi
 
   expect(() => completeTask(db, task, { completion_report: "Implemented", tree_context }, "deckhand", at, "worker")).toThrow("completion requires: verification");
   expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("task_completed");
+  expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("completion_reported");
 });
 
-// ADR 0453 決定1 / #4148: 完了の event は完了報告と木の文脈の有無だけを運ぶ
-it("task_completed の payload は kind・完了報告・木の文脈の有無だけ", () => {
+// ADR 0466 決定1・2: 完了を出した記録は完了報告と書いたときの木の文脈を持ち、task が完了した記録は状態の側だけを持つ。普段の完了は両方を続けて書く
+it("普段の完了は、出した主体の completion_reported(完了報告と木の文脈)と、状態だけの task_completed を続けて書く", () => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-02T00:00:00.000Z");
   const task = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI);
 
   completeTask(db, task, WORK_COMPLETION, "deckhand", at, "worker");
 
-  expect(listEvents(db, task.id).find((e) => e.kind === "task_completed")?.payload).toEqual({
-    kind: "task_completed",
-    completion_report: WORK_COMPLETION.completion_report,
-    tree_context_present: true,
+  const [reported, completed] = listEvents(db, task.id).filter((e) => e.kind === "completion_reported" || e.kind === "task_completed");
+  expect(reported).toMatchObject({
+    actor_id: "deckhand",
+    origin: "worker",
+    payload: {
+      kind: "completion_reported",
+      completion_report: WORK_COMPLETION.completion_report,
+      tree_context: [{ name: "verification", title: "Verification", text: WORK_COMPLETION.tree_context.verification }],
+    },
   });
+  expect(completed).toMatchObject({ id: reported!.id + 1, actor_id: "deckhand", origin: "worker", payload: { kind: "task_completed" } });
+  expect(completed!.payload).toEqual({ kind: "task_completed" });
 });
 
 it("完了時レビューは完了させた agent ではなく盤面の名義・経路で登録される(ADR 0194 決定3)", () => {

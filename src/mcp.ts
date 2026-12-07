@@ -9,7 +9,7 @@ import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { agentCommitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
-import { renderTreeContext } from "./completion-records.js";
+import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -116,6 +116,7 @@ import {
   REPAIR_NOTICES,
   redecompose,
   reportBrokenProbe,
+  reportCompletion,
   resolveTaskAgent,
   sessionReadCheckoutOf,
   sessionRealEnvironmentCheckout,
@@ -1027,7 +1028,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             // ADR 0272 決定3 / ADR 0279 決定4: 修理子の射程(spawn の文面と同じ1行)。帰り先の無い task には何も足さない(ADR 0301 決定5)
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
-            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, tree_context: renderTreeContext(parent.tree_context) },
+            // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
+            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
           };
         const packed = packItems(read, parent ? ["parent.history", "history"] : ["history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,
@@ -1103,7 +1105,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             const { workspace, instructions, forkSource } = gated ?? {};
             const records = { ...assertCompletable(deps.db, task, input), ...(forkSource !== undefined && { fork_source: forkSource }) };
             if (workspace && instructions && instructions.untrusted.length > 0) {
-              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)
+              // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
+              // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く —— raiseInstructionStop は回答の時点の立て直しからも盤面が呼ぶ
+              reportCompletion(deps.db, task, records, actorId, now, "worker");
               raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", records, now);
               return { id: task.id, status: "done" };
             }
@@ -1693,7 +1697,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       "read_evidence_history",
       {
         description: withDefinitions("Read the history of one of this Interview's evidence tasks (get_current_task's interview.evidence_task_ids): its own decisions, " +
-          "memory writes and premise breaches, its completion report with its tree_context, and the allocation reviews of its sessions, in the order they happened. " +
+          "memory writes and premise breaches, its completion report with its tree_context and any instruction files the board reverted after that report, " +
+          "and the allocation reviews of its sessions, in the order they happened. " +
           "A task that is not an evidence task of this Interview is refused. " +
           nextDescription("read_evidence_history", "history rows"), "premiseBreach", "interview"),
         inputSchema: { task_id: requiredTextSchema.optional(), next },

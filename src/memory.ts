@@ -2729,7 +2729,7 @@ function precedentRows(db: Db, window: MetaReviewWindow, readerSubject: MetaRevi
       objections: entryObjections(db, [id]).map((o) => o.comment),
       cause: judged.get(id)?.cause ?? null,
       wrong_memory_entries: judged.get(id)?.wrong_memory_entries ?? null,
-      completed: completed ? { completion_report: completed.completion_report, tree_context_present: completed.tree_context_present } : null,
+      completed: completed ? { completion_report: completed.completion_report, tree_context_present: completed.tree_context !== null } : null,
       pr_merged: mergedPr(db, entry.task_id),
       memory_entries_read: episode ? entriesReadBefore(episode, events, id) : null,
       memory_entries_seen: episode ? entriesSeenBefore(episode, events, id) : null,
@@ -2807,7 +2807,8 @@ function caseSession(
   const completed = session.completed?.payload;
   return {
     events: events.filter(session.inSession),
-    tree_context: completed?.tree_context_present ? renderTreeContext(getTask(db, anchor.task_id)?.tree_context ?? null) : null,
+    // ADR 0466 決定1: その session が書いた木の文脈 —— task の行は止まっている間は空で、rework を挟めば別の session の中身になる
+    tree_context: renderTreeContext(completed?.tree_context ?? null),
     completion_report: completed?.completion_report ?? null,
     stopped: session.stopped,
   };

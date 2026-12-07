@@ -777,8 +777,8 @@ const objectionBadge = (comments?: string[] | null) =>
 // biome-ignore lint/correctness/noUnusedVariables: used by webui/app.tsx and webui/settings-screen.tsx — one concatenated bundle
 const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], openSessionId: number | null) => ({
   taskId: e.task_id, agent: e.actor_id, human: TidepoolRules.writtenByHuman(e.actor_id),
-  kind: e.payload.kind === 'task_completed' ? 'completion' as const : 'decision' as const,
-  text: e.payload.kind === 'task_completed' ? (e.payload.completion_report ?? '(no outcome recorded)') : e.payload.line,
+  kind: e.payload.kind === 'completion_reported' ? 'completion' as const : 'decision' as const,
+  text: e.payload.kind === 'completion_reported' ? (e.payload.completion_report ?? '(no outcome recorded)') : e.payload.line,
   cause: e.cause ?? undefined,
   causeEntries: e.wrong_memory_entries ?? undefined,
   causeEvidence: e.evidence ?? undefined,

@@ -7,7 +7,7 @@
  *  キーにする。 */
 import type { Cause } from "./cause.js";
 import type { AdvisorCeiling } from "./claude-model-alias.js";
-import type { CompletionInput, TreeContextField } from "./completion-records.js";
+import type { CompletionInput, InstructionFilesReverted, TreeContextField } from "./completion-records.js";
 import type { HaltKind } from "./halt-kind.js";
 import type { IssueTextVerdict } from "./issue-text-verdict.js";
 
@@ -322,6 +322,8 @@ export interface WireContract {
     /** ADR 0453 決定1: 完了の3つの記録。木の文脈は保存した欄名のまま、書かれた欄だけを宣言の順に持つ。 */
     completion_report: string | null;
     tree_context: TreeContextField[] | null;
+    /** ADR 0466 決定9: 報告の後に盤面が戻した指示の file。task が完了した側で写す。 */
+    instruction_files_reverted_by_board: InstructionFilesReverted | null;
     pr_body: string | null;
     /** Interview の root だけ: 面接室のホスト上の在り処(まだ開いていなければ null)と最新の出題の head(出題前は null)(ADR 0273 決定1・3)。 */
     interview_room?: string | null;
@@ -348,7 +350,8 @@ export interface WireContract {
       actor_id: string;
       /** 値集合の正本は src/events.ts の HUMAN_FACING_KINDS(移送は issue #352)。 */
       payload:
-        | { kind: "task_completed"; completion_report: string | null; tree_context_present: boolean; fork_source?: string }
+        /** 完了を出した記録(src/events.ts の completion_reported): 完了報告と、書いたときの木の文脈。 */
+        | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
         | { kind: "decision_logged" | "premise_breached"; line: string }
         /** AI の記憶の書き込み(src/events.ts の memory_written): 作った・無効化したエントリの id。 */
         | { kind: "memory_written"; line: string; created: number[]; invalidated: number[] };
@@ -366,6 +369,8 @@ export interface WireContract {
       interview: { root_id: string; title: string; workspace: string | null } | null;
       /** 異議しても work の修理子が立たない判断の行か(src/triage.ts の LogEntry、ADR 0301 決定6)—— triage 画面の予告が読む。 */
       no_work_repair: boolean;
+      /** task の行が持つ報告の完了の行か(src/tasks.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
+      passed_completion: boolean;
     }>;
     cursor: number;
   };

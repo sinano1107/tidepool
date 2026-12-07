@@ -1,5 +1,5 @@
 export { whyInvalidClockTime } from "./clock-time.js";
-export { renderTreeContext, TREE_CONTEXT_FIELDS } from "./completion-records.js";
+export { renderPassedCompletionDoc, renderTreeContext, TREE_CONTEXT_FIELDS } from "./completion-records.js";
 export { EFFORT_LEVELS, whyInvalidEffort } from "./effort.js";
 export { whyInvalidOffset } from "./pace-offset-rule.js";
 export { whyNotPositiveInteger } from "./positive-integer.js";
@@ -31,8 +31,8 @@ export function copiedOriginalLanguage(
   return languages.size === 1 ? [...languages][0]! : current;
 }
 
-/** ADR 0015 精密化(同日の追記): 人間が書いたものはペイロードで訳さない —— 書き手は記録の event の actor。承認された指示の止まりは
- *  盤面の名義で worker の記録を閉じるので当たらない。サーバの翻訳の拒否と WebUI の訳のスイッチが同じこれを読む。 */
+/** ADR 0015 精密化(同日の追記): 人間が書いたものはペイロードで訳さない —— 書き手は記録の event の actor(完了報告と木の文脈は
+ *  完了を出した記録の主体、ADR 0466 決定1)。サーバの翻訳の拒否と WebUI の訳のスイッチが同じこれを読む。 */
 export const writtenByHuman = (actorId: string): boolean => actorId === HUMAN_ACTOR_ID;
 
 export interface ReviewSubject {

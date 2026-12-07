@@ -225,6 +225,7 @@ it("短い待ちの間に人間が session を止めたら、待っていた com
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("this session is over");
   expect((await eventsOf(id)).map((event: any) => event.kind)).not.toContain("task_completed");
+  expect((await eventsOf(id)).map((event: any) => event.kind)).not.toContain("completion_reported");
   expect(await statusOf(id)).not.toBe("done");
 });
 

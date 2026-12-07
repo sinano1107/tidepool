@@ -53,7 +53,7 @@ async function unsetAssigneeBoard(t: Tidepool) {
   };
 }
 
-const NO_RECORDS = { completion_report: null, tree_context: null, pr_body: null };
+const NO_RECORDS = { completion_report: null, tree_context: null, instruction_files_reverted_by_board: null, pr_body: null };
 
 it("GET /api/tasks/:id は assignee 未指定のタスクを一覧と同じ解決後の assignee と保存値の raw_assignee で返す(issue #1208)", async () => {
   t = await bootTidepool({ auditorName: AUDITOR });
