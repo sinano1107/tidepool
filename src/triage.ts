@@ -36,6 +36,7 @@ import {
   lineageCarrier,
   listBoard,
   moveTask,
+  passedCompletionId,
   type RecipientReason,
   type RepairType,
   raiseRecipientQuestion,
@@ -767,6 +768,8 @@ export interface LogEntry extends DecisionLogEntry {
   interview: { root_id: string; title: string; workspace: string | null } | null;
   /** 異議しても work の修理子が立たない行か(ADR 0301 決定6): 判断の行で、task を親として読んで帰り先が無い。triage 画面の予告が読む。 */
   no_work_repair: boolean;
+  /** task の行が持つ報告の完了の行か(`passedCompletionId`、ADR 0466 決定6)—— task の行の通した完了の展開はこの行にだけ付く。 */
+  passed_completion: boolean;
 }
 
 export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
@@ -804,6 +807,12 @@ export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
     if (!withoutDestination.has(taskId)) withoutDestination.set(taskId, whyNoReturnDestination(db, taskId) !== undefined);
     return withoutDestination.get(taskId)!;
   };
+  // task ごとに1回だけ引く
+  const passedIds = new Map<string, number | undefined>();
+  const passedId = (taskId: string) => {
+    if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
+    return passedIds.get(taskId);
+  };
   const interviewGroup = (rootId: string) => {
     let group = groups.get(rootId);
     if (!group) {
@@ -820,6 +829,7 @@ export function listLog(db: Db, defaultWorkspaceName?: string): LogEntry[] {
       ...entry,
       interview: interview_root_id ? interviewGroup(interview_root_id) : null,
       no_work_repair: isDecisionRow(entry) && noDestination(entry.task_id),
+      passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
       objections: objectionsByEntry.get(entry.id) ?? [],
       cause: attribution?.cause ?? null,
       wrong_memory_entries: attribution?.wrong_memory_entries ?? null,

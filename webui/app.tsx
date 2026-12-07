@@ -345,7 +345,8 @@ function mapData(
     ...toLogEntryShape(e, openSessionId),
     id: e.id, time: fmtTime(e.created_at), agentIcon: icons[e.actor_id],
     unread: e.unread,
-    treeContextPresent: e.payload.kind === 'completion_reported' && e.payload.tree_context !== null,
+    // ADR 0466 決定6・9: 展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す(通らなかった報告・止まっている間は出さない)
+    treeContextPresent: e.passed_completion && e.payload.kind === 'completion_reported' && e.payload.tree_context !== null,
     // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
     translatable: e.payload.kind !== 'completion_reported' || (!TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null),
     workspace: e.workspace ?? null,
@@ -1522,7 +1523,7 @@ function App() {
   // a failed fetch surfaces in the expansion via the kit's catch, not as a silent no-op.
   const loadTreeContext = async (entry: TpLogEntry) => {
     const task = await api('GET /api/tasks/:id', { params: { id: entry.taskId } });
-    return TidepoolRules.renderTaskOutcomeDoc(task, false) ?? '(no tree context)';
+    return TidepoolRules.renderPassedCompletionDoc(task, { report: 'omit' }) ?? '(no tree context)';
   };
 
   const register = async (fields: RegisterScreenFields) => {

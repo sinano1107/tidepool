@@ -104,8 +104,8 @@ it("revert and continue で通った根の PR 本文は、完了報告の後に�
   expect((await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["revert and continue"] })).status).toBe(200);
   await completeIntegrationReviews(t, root.id);
 
-  const commit = git(ws.path, "rev-parse", `task/${root.id}`);
-  expect(t.github.requests[0]?.body).toContain(
-    `## Completion report\n\ndone as specified\n\n## Instruction files reverted by the board\n\n- CLAUDE.md\n\nCommit ${commit}\n\n## Verification\n\nchecked the fix\n\n${NOTICE}`,
-  );
+  // 節の形は tests/completion-records.test.ts が持つ —— ここは PR 本文に届くことだけ
+  const body = t.github.requests[0]?.body;
+  expect(body).toContain("## Instruction files reverted by the board");
+  expect(body).toContain(`Commit ${git(ws.path, "rev-parse", `task/${root.id}`)}`);
 });

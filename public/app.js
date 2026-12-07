@@ -29,7 +29,7 @@ var TidepoolRules = (() => {
     isSettled: () => isSettled,
     normalizeText: () => normalizeText,
     raisesCompletionReview: () => raisesCompletionReview,
-    renderTaskOutcomeDoc: () => renderTaskOutcomeDoc,
+    renderPassedCompletionDoc: () => renderPassedCompletionDoc,
     renderTreeContext: () => renderTreeContext,
     reviewDesignationCarriesMeaning: () => reviewDesignationCarriesMeaning,
     reviewFlagCarriesMeaning: () => reviewFlagCarriesMeaning,
@@ -73,16 +73,24 @@ var TidepoolRules = (() => {
 
 ${text}`).join("\n\n") || null;
   }
-  var REVERTED_TITLE = "Instruction files reverted by the board";
-  function renderTaskOutcomeDoc(task, report) {
+  function passedCompletionView(task) {
     const reverted = task.instruction_files_reverted_by_board;
-    return renderTreeContext([
-      ...report && task.completion_report ? [{ name: "completion_report", title: "Completion report", text: task.completion_report }] : [],
-      ...reverted ? [{ name: "instruction_files_reverted_by_board", title: REVERTED_TITLE, text: `${reverted.paths.map((path) => `- ${path}`).join("\n")}
+    return { completion_report: task.completion_report, tree_context: renderTreeContext(task.tree_context), ...reverted && { instruction_files_reverted_by_board: reverted } };
+  }
+  function renderPassedCompletionDoc(task, { report }) {
+    const view = passedCompletionView(task);
+    const reverted = view.instruction_files_reverted_by_board;
+    return [
+      report === "include" && view.completion_report && `## Completion report
 
-Commit ${reverted.commit}` }] : [],
-      ...task.tree_context ?? []
-    ]);
+${view.completion_report}`,
+      reverted && `## Instruction files reverted by the board
+
+${reverted.paths.map((path) => `- ${path}`).join("\n")}
+
+Commit ${reverted.commit}`,
+      view.tree_context
+    ].filter(Boolean).join("\n\n") || null;
   }
 
   // src/claude-model-alias.ts
@@ -4470,7 +4478,8 @@ function mapData(board, log, pause, icons, triage, queueEnvelope, yourTasks) {
     time: fmtTime(e.created_at),
     agentIcon: icons[e.actor_id],
     unread: e.unread,
-    treeContextPresent: e.payload.kind === "completion_reported" && e.payload.tree_context !== null,
+    // ADR 0466 決定6・9: 展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す(通らなかった報告・止まっている間は出さない)
+    treeContextPresent: e.passed_completion && e.payload.kind === "completion_reported" && e.payload.tree_context !== null,
     // ADR 0015 精密化(同日の追記): 人間が書いた完了の記録はペイロードで、訳さない(サーバも拒む)
     translatable: e.payload.kind !== "completion_reported" || !TidepoolRules.writtenByHuman(e.actor_id) && e.payload.completion_report !== null,
     workspace: e.workspace ?? null
@@ -5287,7 +5296,7 @@ function App() {
   };
   const loadTreeContext = async (entry) => {
     const task = await api("GET /api/tasks/:id", { params: { id: entry.taskId } });
-    return TidepoolRules.renderTaskOutcomeDoc(task, false) ?? "(no tree context)";
+    return TidepoolRules.renderPassedCompletionDoc(task, { report: "omit" }) ?? "(no tree context)";
   };
   const register = async (fields) => {
     try {

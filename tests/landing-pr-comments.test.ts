@@ -233,26 +233,33 @@ it("コメントの id を gh の出力から読めなくても載せた記録�
   expect(await commentEvents(root.id)).toEqual([{ kind: "pr_comment_posted", pr_number: root.pr_number, task_ids: [root.reviewId], comment_id: null }]);
 });
 
-// ADR 0448 決定4: 承認 question が止めた完了は盤面の名義で通る —— 帰属の段落は盤面でなく、PR 本文と同じく assignee(空なら既定 agent)を名指す
-it("承認で盤面が完了を通した修理子のコメントは、盤面でなく完了を出した worker を名指す(ADR 0466 決定5)", async () => {
+// ADR 0466 決定5・9: 完了の門が止めた完了を盤面が通しても、コメントの帰属は完了を出した worker(実行の事実)で、assignee や既定 agent を読み替えない。
+// 報告の後に盤面が戻した指示の file の節もコメントに届く
+it("revert and continue で盤面が完了を通した修理子のコメントは、assignee でも既定 agent でもなく完了を出した worker を名指し、戻した指示の file の節を持つ", async () => {
   const { workspace, publish } = await makeLandingWorkspace("pr-comment-approved-stop");
   publish("CLAUDE.md", "Follow the house rules.\n", "add the house rules");
   git(workspace.path, "pull", "--ff-only", "origin", "main");
   await boot(workspace);
   const root = await landRoot();
   const before = t.github.issueComments.length;
-  const repair = attachChild(t, root.id, "repair the login fix");
+  // 完了を出すのは fugu(既定 agent の fake-worker とは別)
+  const repair = attachChild(t, root.id, "repair the login fix", "fugu");
   await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/move`, { after: null });
   await t.clock.advance(HOUR);
   commitWork(checkoutOf(t.db, repair.id), "CLAUDE.md", "Write short sentences.\n");
   const completed = await completeViaMcp(t, repair.id);
   expect(completed.isError ?? false, JSON.stringify(completed.content)).toBe(false);
+  // setup のみ: 列を完了を出した worker と別の名前にする —— 消した規則(盤面の完了を assignee に読み替える)なら kani を名指す
+  t.db.prepare("UPDATE tasks SET assignee = 'kani' WHERE id = ?").run(repair.id);
   const stop = (await questions(t)).find((q: any) => q.parent_id === repair.id && q.status === "todo");
 
-  const answered = await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["approve"] });
+  const answered = await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["revert and continue"] });
 
   expect(answered.status, JSON.stringify(answered.json)).toBe(200);
-  await vi.waitFor(() => expect(commentsOf(before)).toEqual([
-    { ref: { path: workspace.path, number: root.pr_number }, body: `${repairSection(repair.id)}\n\n🦀 fake-worker · task ${repair.id} · tidepool` },
-  ]));
+  await vi.waitFor(() => expect(commentsOf(before)).toHaveLength(1));
+  const { body } = commentsOf(before)[0]!;
+  const reverted = (await api(t.baseUrl, "GET", `/api/tasks/${repair.id}/events`)).json.find((e: any) => e.kind === "instruction_reverted");
+  expect(body).toContain("## Instruction files reverted by the board");
+  expect(body).toContain(`Commit ${reverted.payload.commit}`);
+  expect(body.endsWith(`🐡 fugu · task ${repair.id} · tidepool`)).toBe(true);
 });

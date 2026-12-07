@@ -1,5 +1,5 @@
 import { BoardCallUsageError, recordBoardCall } from "./board-call-usage.js";
-import { renderTaskOutcomeDoc } from "./completion-records.js";
+import { renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { getEvent, latestEventOfTask } from "./events.js";
 import { listMemoryEntries } from "./memory.js";
@@ -169,7 +169,7 @@ export async function translateTreeContext(
   const outcome = await translateFragments(db, client, fields.map(({ text }) => text), language, now);
   if (outcome.status === "throttled") return outcome;
   // ADR 0466 決定9: 訳した展開も、盤面が戻した指示の file の節を原文の展開と同じ描画で持つ(path と commit は訳さない)
-  const doc = renderTaskOutcomeDoc({ ...task, tree_context: fields.map((field, i) => ({ ...field, text: outcome.texts[i]! })) }, false)!;
+  const doc = renderPassedCompletionDoc({ ...task, tree_context: fields.map((field, i) => ({ ...field, text: outcome.texts[i]! })) }, { report: "omit" })!;
   return { status: "translated", doc, cached: outcome.cached };
 }
 

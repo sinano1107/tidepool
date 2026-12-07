@@ -9,7 +9,7 @@ import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { agentCommitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
-import { taskOutcome } from "./completion-records.js";
+import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
 import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -1029,7 +1029,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             ...(isRepairType(task.type) && { [task.type]: REPAIR_NOTICES[task.type] }),
             // ADR 0321: 親の文面も pickup で凍結される。verb は issue も行の文面も読み直さない。
             // ADR 0466 決定9: 親の行の成果(通した完了報告・木の文脈・報告の後に盤面が戻した指示の file)は1つの描画で
-            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...taskOutcome(parent) },
+            parent: parent && { id: parent.id, ...deps.slot.parentBriefing, ...passedCompletionView(parent) },
           };
         const packed = packItems(read, parent ? ["parent.history", "history"] : ["history"], rows.map((row) => row.entry), envelope || {}, {
           keyOf: (_, i) => rows[i]!.id,

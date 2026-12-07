@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
-import { renderTaskOutcomeDoc, type TaskOutcome } from "./completion-records.js";
+import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type TaskScopedPayload } from "./events.js";
@@ -937,10 +937,10 @@ const LANDING_NOTICE =
 const PR_OPENED_BY = "Opened by the tidepool board.";
 
 /** ADR 0453 決定6・7: 根自身の完了報告と保存した欄名の木の文脈 → 定型フッタ → `Closes #N` → 帰属の段落。末尾の PR_OPENED_BY も上限に数える(#4149)。 */
-function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & TaskOutcome, author: VerbAuthor): string {
+function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & PassedCompletion, author: VerbAuthor): string {
   const closes = task.github_issue_number == null ? [] : [`Closes #${task.github_issue_number}`];
   return composeGitHubBody({
-    content: renderTaskOutcomeDoc(task, true),
+    content: renderPassedCompletionDoc(task, { report: "include" }),
     trailer: [LANDING_NOTICE, ...closes, attribution(author, task.id), PR_OPENED_BY],
     taskId: task.id,
   });
@@ -948,11 +948,11 @@ function composePrBody(task: Pick<Task, "id" | "github_issue_number"> & TaskOutc
 
 /** #4152 / ADR 0453 決定7: PR 本文の後に根のブランチへ入った task のコメント —— task ごとに見出し・記録・帰属の段落。まとめて上限に収まれば
  *  1つに、収まらなければ task ごとに分ける —— 切れるのは長い task 自身だけで、印はその task を名指し、後の task の記録は欠けない。 */
-function laterWorkComments(entries: Array<{ task: Pick<Task, "id" | "title"> & TaskOutcome; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
+function laterWorkComments(entries: Array<{ task: Pick<Task, "id" | "title"> & PassedCompletion; author: VerbAuthor }>): Array<{ taskIds: string[]; body: string }> {
   const comments = entries.map(({ task, author }) => ({
     taskIds: [task.id],
     body: composeGitHubBody({
-      content: [`# ${task.title} (task ${task.id})`, renderTaskOutcomeDoc(task, true)].filter(Boolean).join("\n\n"),
+      content: [`# ${task.title} (task ${task.id})`, renderPassedCompletionDoc(task, { report: "include" })].filter(Boolean).join("\n\n"),
       trailer: [attribution(author, task.id)],
       taskId: task.id,
     }),
