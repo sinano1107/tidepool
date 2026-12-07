@@ -1,12 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createLanding } from "../src/landing.js";
 import { quarantineStops } from "../src/quarantine.js";
-import { completeTask, decomposeTask, getTask, listChildren, placedRoots, registerTask } from "../src/tasks.js";
+import { completeTask, getTask, listChildren, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
 import { recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import {
   addTaskChange,
-  answerQuestionViaWebui,
   api,
   bootTidepool,
   checkoutOf,
@@ -49,16 +48,11 @@ it.each(["purely local", "open PR"])("a completed work and its review's registry
   const review = listChildren(db, done.id).find((task) => task.type === "review")!;
   const isProtectedWorkspace = (name: string) => name === "reg";
 
-  decomposeTask(db, review, {
+  // ADR 0468 決定3・6: review の agent は根を置けない —— 別の workspace の修理は人間が置く
+  const root = placeInAnotherWorkspace(db, review, {
     reason: "the review found a registry change",
-    children: [{ title: "edit registry", purpose: "p", completion_criteria: "c", place_in_workspace: "reg" }],
-  }, "shako", now, undefined, isProtectedWorkspace, "worker", {});
-
-  const [approval] = listChildren(db, review.id);
-  expect(approval?.purpose).toContain('protected workspace "reg"');
-  answerQuestionViaWebui(db, approval!, ["approve"], now);
-  const [placed] = placedRoots(db, review.id);
-  const root = getTask(db, placed!.id)!;
+    root: { title: "edit registry", purpose: "p", completion_criteria: "c", workspace: "reg" },
+  }, now, "webui");
 
   const registryBase = git(reg.path, "rev-parse", "refs/heads/main");
   const registryPlace = await prepareAtPickup(db, reg, root);
