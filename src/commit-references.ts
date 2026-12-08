@@ -21,8 +21,7 @@ const IDENTITY_OF: Record<CountedIdentity, (email: string) => boolean> = {
 };
 
 /** ADR 0462 決定3: checkout の `tip` から辿れる commit のうち、作者が `identities` のどれかで、`bases` のどれからも到達できず、包まれていない
- *  参照を message に持つもの(新しい順)。人間の身元の commit は数えない —— 人間の参照は意図した文。ADR 0471 決定2: merge の直前は盤面の身元も
- *  数え、`complete_task` は agent の身元だけ —— 盤面の退避コミットは記録済みで worker が書き直せない。 */
+ *  参照を message に持つもの(新しい順)。人間の身元の commit は数えない —— 人間の参照は意図した文。 */
 export function commitsWithUnwrappedReferences(checkout: string, tip: string, bases: readonly string[], identities: readonly CountedIdentity[]): CommitWithReferences[] {
   const fields = workerRepoGitWithoutHistoryOverrides(checkout, "log", "--no-show-signature", "-z", "--format=%H%x00%ae%x00%s%x00%B", tip, "--not", ...bases, "--").split("\0");
   const commits: CommitWithReferences[] = [];

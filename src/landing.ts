@@ -1312,6 +1312,7 @@ function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?:
   const protectedBase = protectedPrBaseSha(workspace, pr) ?? exactProtectedBranchRef(workspace);
   const base = workerRepoGitWithoutHistoryOverrides(workspace.path, "rev-parse", "--verify", `${protectedBase}^{commit}`);
   if (previous?.head === head && previous.base === base) return previous;
+  // ADR 0471 決定2: 盤面の退避コミットも agent の題を件名に持つので、merge の直前は盤面の身元も数える
   const commits = commitsWithUnwrappedReferences(workspace.path, head, [base], ["agent", "board"]);
   if (commits.length === 0) return { head, base };
   const named = commits.map(({ sha, subject, references }) => ({ sha, subject, references: [...new Set(references)] }));

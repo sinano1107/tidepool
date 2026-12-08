@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { agentGitIdentityEnv } from "../src/claude-worker.js";
-import { commitMsgHook, commitsWithUnwrappedReferences } from "../src/commit-references.js";
+import { type CommitWithReferences, commitMsgHook, commitsWithUnwrappedReferences } from "../src/commit-references.js";
 import { git as boardGit, gitWithInput } from "../src/git.js";
 import { wrapReferencesInBackticks } from "../src/github-body.js";
 import { git, makeWorkspace } from "./harness.js";
@@ -15,9 +15,9 @@ const asAgent = (dir: string, message: string) => git(dir, "-c", `user.name=${GI
 // ADR 0462 決定3 / ADR 0471 決定2: 数えるのは呼び手が挙げた身元で、基点のどれからも到達できず、包まれていない参照を持つ commit だけ。
 // 人間の身元はどの呼び手でも数えない
 it.each([
-  { identities: ["agent"] as const, counted: ["Fixes #12"] },
-  { identities: ["agent", "board"] as const, counted: ["Fixes #12", "the board merges #7"] },
-])("$identities の身元で基点から到達できない、包まれていない参照を持つ commit だけを sha・subject・参照で返す", async ({ identities, counted }) => {
+  { identities: ["agent"] as const, expected: (agent: CommitWithReferences, _board: CommitWithReferences) => [agent] },
+  { identities: ["agent", "board"] as const, expected: (agent: CommitWithReferences, board: CommitWithReferences) => [agent, board] },
+])("$identities の身元で基点から到達できない、包まれていない参照を持つ commit だけを sha・subject・参照で返す", async ({ identities, expected }) => {
   const { path } = await makeWorkspace("count-references");
   git(path, "checkout", "--quiet", "-b", "side");
   asAgent(path, "Fixes #5 on the second base");
@@ -32,12 +32,10 @@ it.each([
   asAgent(path, "keeps `#8` wrapped");
   asAgent(path, "Fixes #12\n\ncc @someone");
   const unwrapped = git(path, "rev-parse", "HEAD");
-  const all = [
-    { sha: unwrapped, subject: "Fixes #12", references: ["#12", "@someone"] },
-    { sha: board, subject: "the board merges #7", references: ["#7"] },
-  ];
+  const agentCommit = { sha: unwrapped, subject: "Fixes #12", references: ["#12", "@someone"] };
+  const boardCommit = { sha: board, subject: "the board merges #7", references: ["#7"] };
 
-  expect(commitsWithUnwrappedReferences(path, "HEAD", [first, second], identities)).toEqual(all.filter(({ subject }) => counted.includes(subject)));
+  expect(commitsWithUnwrappedReferences(path, "HEAD", [first, second], identities)).toEqual(expected(agentCommit, boardCommit));
 });
 
 // ADR 0462 決定3: 名前の場所の Git 設定で表示を差し替えても、記録された message と親を数える。
