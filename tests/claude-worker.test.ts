@@ -1096,9 +1096,6 @@ describe("ClaudeCodeWorker", () => {
     // 前提の破綻と自タスク外の発見の2文(ADR 0121 / issue #631)
     expect(systemPrompt).toContain("When the premise of the decomposition decision your task rests on turns out to be false, declare a premise breach rather than working around it or escalating it.");
     expect(systemPrompt).toContain("A finding outside your task's scope is not your task: record the decision not to act on it with `log_decision`, and never decompose it into a child.");
-    expect(systemPrompt).toContain(
-      "This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with `git log` before starting work.",
-    );
     // verb の意味論は description 側に一本化: WORKER_PROTOCOL に verb 名を複写しない
     expect(systemPrompt).not.toContain("get_current_task");
   });

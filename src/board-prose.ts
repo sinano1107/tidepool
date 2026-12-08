@@ -152,7 +152,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string, branchCarriesSessions: boolean) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -164,12 +164,17 @@ ${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is 
 is outside your authority or you hit a dead end, escalate rather than guess.
 ${BOARD_TERMS.authority.definition}.
 
-${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${branchCarriesSessions ? `
+${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
-${RESUMED_SESSION}` : ""}`;
-
-/** ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばないので、その読み手には言わない。 */
-const RESUMED_SESSION = "This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with `git log` before starting work.";
+/** ADR 0468 決定8: 今の段階が始まった event(`since`、段階の無い task は 0 = 登録から)より後、この session の spawn より前に、走った session
+ *  (never-ran で決着していない spawn)があるときだけ言う。中断とは呼ばない —— work の統合復帰でも毎回真になる。 */
+function earlierSessionSentence(db: Db, task: Task, since: number, spawnedEventId: number, staged: boolean): string {
+  const events = listEvents(db, task.id).filter((e) => e.id < spawnedEventId);
+  if (!events.some((e) => e.kind === "worker_spawned" && e.id > since && !sessionWindow(events, e).neverRan)) return "";
+  // ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばない
+  const look = carriesReadOnly(task.type) ? "read what it left in the task history" : "inspect what it left on the task branch with `git log`";
+  return `An earlier session of this task has already run${staged ? " at this stage" : ""}: ${look} before starting work.`;
+}
 
 // ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
 // read-only を運ぶ型では review_allowed_commands 次第(決定7)
@@ -185,6 +190,7 @@ function workerProtocol(
   verbs: TaskVerbSwap,
   githubVerbs: readonly GitHubVerb[],
   findingsHandling: string,
+  earlierSession: string,
 ): string {
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
@@ -192,7 +198,7 @@ function workerProtocol(
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
     findingsHandling,
-    !carriesReadOnly(task.type),
+    earlierSession,
   );
   const network = allowedDomains?.length
     ? `Network egress is deny-by-default. This session may reach only: ${allowedDomains.join(", ")}. Do not retry downloads from any other domain.`
@@ -519,12 +525,13 @@ export function boardProse(input: {
   // ADR 0461 決定1 / ADR 0438 決定1: reviewer の Authority は Roster 節を指す行だけで、節があるときだけ持つ(被レビュー task の実行者が
   // 組み込みか registry から消えた review・独立監査には節が無い)。reviewer の guidance は役の上限で空
   const authority = authoritySection(source === "reviewer" && roster !== undefined ? REVIEWER_ROSTER_LINE : guidance, source !== "profile");
-  const stage = instructedReviewStage(db, task);
+  const instructed = instructedReviewStage(db, task);
+  const stage = instructed?.stage;
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(db, task, instructed?.since ?? 0, input.spawnedEventId, instructed !== undefined))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["declined_children", declinedChildrenSection(db, task.id, input.spawnedEventId)],

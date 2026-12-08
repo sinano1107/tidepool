@@ -276,20 +276,69 @@ it("規則の節は gh CLI が認証を持たないと言い、GitHub の verb �
   expect(hidden).not.toContain("gh_*");
 });
 
-const RESUMED_SESSION = "This may be a resumed task session: if the task history shows prior-session traces, inspect the task branch with `git log` before starting work.";
+/** 前の session の文(ADR 0468 決定8)—— 書き込む型はタスクブランチを、読み取り専用の型は history を指す(ADR 0463 決定1)。 */
+const EARLIER_SESSION_ON_BRANCH = "An earlier session of this task has already run: inspect what it left on the task branch with `git log` before starting work.";
+const EARLIER_SESSION_AT_STAGE_IN_HISTORY = "An earlier session of this task has already run at this stage: read what it left in the task history before starting work.";
+const protocolOf = async (db: Db, task: Task, spawnedEventId: number) =>
+  boardProse(reviewInput(db, await boardDirs(), getTask(db, task.id)!, spawnedEventId)).find(({ part }) => part === "protocol")!.text;
 
-it.each([
-  ["work", true],
-  ["review", false],
-  ["memory_repair", false],
-] as const)("規則の節の「前の session の跡はタスクブランチの git log で読む」は、%s ではタスクブランチが前の session を運ぶときだけ言う(=%s、ADR 0463 決定1)", async (type, said) => {
+it.each(["work", "review", "memory_repair"] as const)("%s の最初の session の規則の節は、前の session の文を持たない(ADR 0468 決定8)", async (type) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-06T00:00:00Z");
   const parent = registerTask(db, { type: "work", title: "parent", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const task = registerTask(db, { type, title: "t", purpose: "p", completion_criteria: "c", parent_id: type === "memory_repair" ? parent.id : undefined }, at, ...HUMAN_WEBUI);
-  const protocol = boardProse(reviewInput(db, await boardDirs(), task, spawn(db, task, at))).find(({ part }) => part === "protocol")!.text;
 
-  expect(protocol.includes(RESUMED_SESSION)).toBe(said);
+  expect(await protocolOf(db, task, spawn(db, task, at))).not.toMatch(/earlier session|resumed/i);
+});
+
+it("統合復帰の後に再 spawn された work は、前の session が走ったことを言われ、タスクブランチの git log を指される(ADR 0468 決定8)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00Z");
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
+  spawn(db, work, at);
+  const [child] = decomposeTaskViaWorker(db, work, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
+  completeTask(db, child!, WORK_COMPLETION, "deckhand", at, "worker");
+  const returned = pickupTask(db, getTask(db, work.id)!, "deckhand", at)!;
+
+  expect(await protocolOf(db, returned, spawn(db, returned, at))).toContain(EARLIER_SESSION_ON_BRANCH);
+});
+
+it("前の pickup が走らずに決着しただけの task は、前の session の文を持たない(ADR 0468 決定8 / ADR 0316 決定4)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00Z");
+  const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  spawn(db, work, at);
+  appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" } });
+
+  expect(await protocolOf(db, work, spawn(db, work, at))).not.toContain("An earlier session");
+});
+
+it.each(["inspection", "premise_breach_judgment", "settled_without_completing"] as const)(
+  "%s の段階の最初の session は前の段階の session を数えず、同じ段階の2つ目の session は前の session の文で history を指される(ADR 0468 決定8)",
+  async (stage) => {
+    const db = openDb(":memory:");
+    const at = new Date("2026-12-08T00:00:00Z");
+    const review = integrationReview(db, at);
+    spawn(db, review, at, "fugu");
+    TO_STAGE[stage](db, review, at);
+
+    expect(await protocolOf(db, review, spawn(db, review, at, "fugu"))).not.toContain("An earlier session");
+    expect(await protocolOf(db, review, spawn(db, review, at, "fugu"))).toContain(EARLIER_SESSION_AT_STAGE_IN_HISTORY);
+  },
+);
+
+it("帰り先を失った系譜の review も、見届けと言われる session は修理子の完了から数え、初回の session を数えない(ADR 0468 決定5・8)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00Z");
+  const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", workspace: "reef" }, at, ...HUMAN_WEBUI);
+  completeTask(db, work, WORK_COMPLETION, "deckhand", at, "worker");
+  const review = listChildren(db, work.id).find((child) => child.type === "review")!;
+  spawn(db, review, at, "fugu");
+  TO_STAGE.inspection(db, review, at);
+  endLandingByWorkspaceDeletion(db, work.id, "reef", at);
+  expect(whyNoReturnDestination(db, review.id)).toBeDefined();
+
+  expect(await protocolOf(db, review, spawn(db, review, at, "fugu"))).not.toContain("An earlier session");
 });
 
 it.each(["claude-code", "codex"] as const)("%s: 停止のself RCAは記録の定義・Authority・Rosterをstop id付きで読む(ADR 0326)", async (harness) => {
