@@ -2114,10 +2114,10 @@ export async function submitAnswer(
               reviewPaths: (root) => deps.landing.reviewMergePaths(mergeWorkspace, root, pr),
             });
             if (approval.kind === "unreadable") {
-              throw refuse(`cannot merge: could not inspect PR #${mergePr}'s head ${pr.head} for unwrapped GitHub references in agent commits`);
+              throw refuse(`cannot merge: could not inspect PR #${mergePr}'s head ${pr.head} for unwrapped GitHub references in its commits`);
             }
             if (approval.kind === "replacement") {
-              throw new ReraisedRefusal(withNotice(`${pushed}PR #${mergePr} contains unwrapped GitHub references in agent commits. See question ${approval.id} and answer \`merge\` there to merge it.`, notice));
+              throw new ReraisedRefusal(withNotice(`${pushed}PR #${mergePr} contains unwrapped GitHub references in its commits. See question ${approval.id} and answer \`merge\` there to merge it.`, notice));
             }
             return approval.inspected;
           };

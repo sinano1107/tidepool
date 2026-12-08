@@ -7,7 +7,7 @@ import { assertAssigneeCanTake } from "./assignee.js";
 import { rosterOf } from "./board-prose.js";
 import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
-import { agentCommitsWithUnwrappedReferences } from "./commit-references.js";
+import { commitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
 import { passedCompletionView } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -444,7 +444,8 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     if (!workspace) return undefined;
     const { namedPlace } = workspace;
     const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, recordedTipCheck(deps, task, workspace), (tip, recorded) => {
-      const commits = agentCommitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)]);
+      // ADR 0471 決定2: 盤面の退避コミットは記録済みで worker が書き直せないので、ここは agent の身元だけを数える
+      const commits = commitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)], ["agent"]);
       if (commits.length > 0) {
         throw new DomainError(
           "The following commits contain unwrapped GitHub references. Rewrite the commit messages to wrap the references in backticks or remove them, then call complete_task again.\n" +

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished } from "vitest";
 import { agentGitIdentityEnv } from "../src/claude-worker.js";
-import { agentCommitsWithUnwrappedReferences, commitMsgHook } from "../src/commit-references.js";
+import { type CommitWithReferences, commitMsgHook, commitsWithUnwrappedReferences } from "../src/commit-references.js";
 import { git as boardGit, gitWithInput } from "../src/git.js";
 import { wrapReferencesInBackticks } from "../src/github-body.js";
 import { git, makeWorkspace } from "./harness.js";
@@ -12,8 +12,12 @@ import { tempDir } from "./temp-dir.js";
 const { GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL } = agentGitIdentityEnv("deckhand");
 const asAgent = (dir: string, message: string) => git(dir, "-c", `user.name=${GIT_AUTHOR_NAME}`, "-c", `user.email=${GIT_AUTHOR_EMAIL}`, "commit", "--quiet", "--allow-empty", "-m", message);
 
-// ADR 0462 決定3: 数えるのは agent の身元で、基点のどれからも到達できず、包まれていない参照を持つ commit だけ
-it("agent の身元で基点から到達できない、包まれていない参照を持つ commit だけを sha・subject・参照で返す", async () => {
+// ADR 0462 決定3 / ADR 0471 決定2: 数えるのは呼び手が挙げた身元で、基点のどれからも到達できず、包まれていない参照を持つ commit だけ。
+// 人間の身元はどの呼び手でも数えない
+it.each([
+  { identities: ["agent"] as const, expected: (agent: CommitWithReferences, _board: CommitWithReferences) => [agent] },
+  { identities: ["agent", "board"] as const, expected: (agent: CommitWithReferences, board: CommitWithReferences) => [agent, board] },
+])("$identities の身元で基点から到達できない、包まれていない参照を持つ commit だけを sha・subject・参照で返す", async ({ identities, expected }) => {
   const { path } = await makeWorkspace("count-references");
   git(path, "checkout", "--quiet", "-b", "side");
   asAgent(path, "Fixes #5 on the second base");
@@ -24,11 +28,14 @@ it("agent の身元で基点から到達できない、包まれていない参�
   git(path, "merge", "--quiet", "--no-ff", "--no-edit", "side");
   git(path, "commit", "--quiet", "--allow-empty", "-m", "a human closes #6");
   boardGit(path, "commit", "--quiet", "--allow-empty", "-m", "the board merges #7");
+  const board = git(path, "rev-parse", "HEAD");
   asAgent(path, "keeps `#8` wrapped");
   asAgent(path, "Fixes #12\n\ncc @someone");
   const unwrapped = git(path, "rev-parse", "HEAD");
+  const agentCommit = { sha: unwrapped, subject: "Fixes #12", references: ["#12", "@someone"] };
+  const boardCommit = { sha: board, subject: "the board merges #7", references: ["#7"] };
 
-  expect(agentCommitsWithUnwrappedReferences(path, "HEAD", [first, second])).toEqual([{ sha: unwrapped, subject: "Fixes #12", references: ["#12", "@someone"] }]);
+  expect(commitsWithUnwrappedReferences(path, "HEAD", [first, second], identities)).toEqual(expected(agentCommit, boardCommit));
 });
 
 // ADR 0462 決定3: 名前の場所の Git 設定で表示を差し替えても、記録された message と親を数える。
@@ -42,7 +49,7 @@ it.each(["replace ref", "graft"])("agent の参照を記録された commit か�
   if (override === "replace ref") git(path, "replace", sha, base);
   else writeFileSync(join(path, ".git", "info", "grafts"), `${tip} ${base}\n`);
 
-  expect(agentCommitsWithUnwrappedReferences(path, tip, [base])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
+  expect(commitsWithUnwrappedReferences(path, tip, [base], ["agent"])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
 });
 
 it("log.showSignature が有効でも署名の診断を commit の sha に混ぜない", async () => {
@@ -57,7 +64,7 @@ it("log.showSignature が有効でも署名の診断を commit の sha に混ぜ
   git(path, "config", "gpg.program", verifier);
   git(path, "config", "log.showSignature", "true");
 
-  expect(agentCommitsWithUnwrappedReferences(path, sha, [base])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
+  expect(commitsWithUnwrappedReferences(path, sha, [base], ["agent"])).toEqual([{ sha, subject: "Closes #12", references: ["#12"] }]);
 });
 
 /** 生成した hook を一時 dir に置き、message のファイルに対して `env` で走らせる。 */

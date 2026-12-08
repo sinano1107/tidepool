@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
-import { agentCommitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
+import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
 import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
@@ -1312,7 +1312,8 @@ function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?:
   const protectedBase = protectedPrBaseSha(workspace, pr) ?? exactProtectedBranchRef(workspace);
   const base = workerRepoGitWithoutHistoryOverrides(workspace.path, "rev-parse", "--verify", `${protectedBase}^{commit}`);
   if (previous?.head === head && previous.base === base) return previous;
-  const commits = agentCommitsWithUnwrappedReferences(workspace.path, head, [base]);
+  // ADR 0471 決定2: 盤面の退避コミットも agent の題を件名に持つので、merge の直前は盤面の身元も数える
+  const commits = commitsWithUnwrappedReferences(workspace.path, head, [base], ["agent", "board"]);
   if (commits.length === 0) return { head, base };
   const named = commits.map(({ sha, subject, references }) => ({ sha, subject, references: [...new Set(references)] }));
   const identity = named.map(({ sha, references }) => ({ sha, references: [...references].sort() }))
@@ -1322,7 +1323,7 @@ function checkMergeReferences(workspace: WorkspaceConfig, pr: PrDiff, previous?:
     warning: {
       digest: createHash("sha256").update(JSON.stringify(identity)).digest("hex"),
       text: [
-        "Merging could close or link GitHub issues or pull requests, or notify people, through unwrapped references in these agent commits.",
+        "Merging could close or link GitHub issues or pull requests, or notify people, through unwrapped references in these commits.",
         ...named.map(({ sha, subject, references }) => `- ${sha} ${subject} — ${references.join(", ")}`),
       ].join("\n"),
     },
@@ -2643,7 +2644,7 @@ export function createLanding(deps: LandingDeps): Landing {
                 // ADR 0433 決定8 / ADR 0403 決定3: 履歴の検査が落ちたのであり、gh の merge はまだ撃っていない。
                 if (openPrPromotionQuestionIds(deps.db, task_id).length === 0) {
                   const reason = error instanceof Error ? error.message : String(error);
-                  const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in agent commits: ${reason}`;
+                  const purpose = `Could not inspect PR #${pr_number}'s head ${head} for unwrapped GitHub references in its commits: ${reason}`;
                   stopOrAsk(workspace.name, false, () => registerPrPromotionFailureQuestion(deps.db, task, reason, deps.clock.now(), purpose));
                 }
                 return stoppedBeforeMerge;

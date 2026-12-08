@@ -16,7 +16,7 @@ import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-
  *
  *  ADR 0071: env 注入であってフラグではない — worker セッションが立てる ambient
  *  な `GIT_*` に負けないため。 */
-const TIDEPOOL_BOT_NOREPLY_EMAIL =
+export const TIDEPOOL_BOT_NOREPLY_EMAIL =
   // 公式 App の bot noreply(公開値、`gh api 'users/tidepool-board%5Bbot%5D' --jq .id`)。
   // fork が自分の App で動かすときは env で差し替える(ADR 0093 決定9)。
   process.env.TIDEPOOL_GITHUB_BOT_EMAIL ?? "319381852+tidepool-board[bot]@users.noreply.github.com";
