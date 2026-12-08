@@ -166,14 +166,15 @@ ${BOARD_TERMS.authority.definition}.
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
-/** ADR 0468 決定8: 今の段階が始まった event(`since`、段階の無い task は 0 = 登録から)より後、この session の spawn より前に、走った session
- *  (never-ran で決着していない spawn)があるときだけ言う。中断とは呼ばない —— work の統合復帰でも毎回真になる。 */
-function earlierSessionSentence(db: Db, task: Task, since: number, spawnedEventId: number, staged: boolean): string {
+/** ADR 0468 決定8: 今の段階が始まった event(`instructed.since`、段階を言われない task は登録から)より後、この session の spawn より前に、
+ *  走った session(never-ran で決着していない spawn)があるときだけ言う。中断とは呼ばない —— work の統合復帰でも毎回真になる。 */
+function earlierSessionSentence(db: Db, task: Task, instructed: ReturnType<typeof instructedReviewStage>, spawnedEventId: number): string {
+  const since = instructed?.since ?? 0;
   const events = listEvents(db, task.id).filter((e) => e.id < spawnedEventId);
   if (!events.some((e) => e.kind === "worker_spawned" && e.id > since && !sessionWindow(events, e).neverRan)) return "";
   // ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばない
-  const look = carriesReadOnly(task.type) ? "read what it left in the task history" : "inspect what it left on the task branch with `git log`";
-  return `An earlier session of this task has already run${staged ? " at this stage" : ""}: ${look} before starting work.`;
+  const whereToLook = carriesReadOnly(task.type) ? "read what it left in the task history" : "inspect what it left on the task branch with `git log`";
+  return `An earlier session of this task has already run${instructed ? " at this stage" : ""}: ${whereToLook} before starting work.`;
 }
 
 // ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
@@ -531,7 +532,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(db, task, instructed?.since ?? 0, input.spawnedEventId, instructed !== undefined))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(db, task, instructed, input.spawnedEventId))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
     ["declined_children", declinedChildrenSection(db, task.id, input.spawnedEventId)],

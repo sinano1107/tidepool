@@ -3347,11 +3347,11 @@ export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage;
   const latestId = (taskId: string | undefined, kinds: EventKind[]) =>
     taskId === undefined ? 0 : Math.max(0, ...kinds.map((kind) => latestEventOfTask(db, taskId, kind)?.id ?? 0));
   const since = {
-    first: 0,
-    premise_breach_judgment: latestId(openPremiseBreachChildId(db, task.id), ["premise_breached"]),
-    inspection: latestId(lastRepair?.id, ["task_completed"]),
-    settled_without_completing: latestId(lastRepair?.id, ["task_cancelled", "task_cancelled_directly"]),
-  }[stage];
+    first: () => 0,
+    premise_breach_judgment: () => latestId(openPremiseBreachChildId(db, task.id), ["premise_breached"]),
+    inspection: () => latestId(lastRepair?.id, ["task_completed"]),
+    settled_without_completing: () => latestId(lastRepair?.id, ["task_cancelled", "task_cancelled_directly"]),
+  }[stage]();
   return { stage, since };
 }
 
