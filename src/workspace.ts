@@ -164,7 +164,6 @@ import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
-  branchDependentReview,
   carriesReadOnly,
   countedAncestors,
   derivedWorkspace,
@@ -191,6 +190,7 @@ import {
   registerTask,
   releaseOwedBy,
   retireLandingDecisions,
+  reviewOtherThanRcaOrProbeAudit,
   reviewRepairHistory,
   sessionReadCheckouts,
   sessionRealEnvironmentCheckout,
@@ -802,16 +802,17 @@ function openTaskCheckout(
   });
 }
 
-/** ADR 0457 決定1: checkout が差分を読む task(`read`)。work は自分。差分を読む review(宛先がブランチに依存する review)は、分解した修理子が
- *  完了していればそれ、まだ無ければ親。修理子が完了せずに決着していれば読む task は無く、その修理子だけを返す。ほかの役は undefined。 */
+/** checkout が差分を読む task(`read`)。ADR 0457 決定1: work は自分、親を持つ review は修理子がまだ無ければ親。ADR 0468 決定2: RCA と
+ *  出題の監査以外の review は、親の無い独立監査も、分解した修理子が完了していればそれを読み、修理子が完了せずに決着していれば読む task は無く、
+ *  その修理子だけを返す。親の無い review の初回とほかの役は undefined。 */
 function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
   if (task.type === "work") return { read: task };
-  if (!branchDependentReview(db, task)) return undefined;
+  if (!reviewOtherThanRcaOrProbeAudit(db, task)) return undefined;
   // ADR 0468 決定2: 段階と同じ導出 —— 帰り先は問わない(帰り先を失った系譜でも今の読みのまま)。初回・破綻の判断待ちは親を読む
   const { lastRepair: repair, stage } = reviewRepairHistory(db, task.id);
   if (stage === "inspection") return { read: getTask(db, repair!.id)! };
   if (stage === "settled_without_completing") return { notCompleted: getTask(db, repair!.id)! };
-  return { read: getTask(db, task.parent_id)! };
+  return task.parent_id === null ? undefined : { read: getTask(db, task.parent_id)! };
 }
 
 /** ADR 0457 決定3: 見届けの review が読む、完了してブランチを持つ修理子 —— checkout の HEAD はその tip。 */

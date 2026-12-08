@@ -954,6 +954,38 @@ it("W に未決着の親 P がいて修理が P のブランチへ戻る系譜�
   expect(failedReleases(review.id)).toEqual([]);
 });
 
+it("親の無い独立監査も見届けでは修理子の tip を HEAD に、修理子の差分の始点を始点に持ち、修理子が完了せずに決着すればその修理子を名指して差分を持たない(ADR 0468 決定2 / ADR 0457 決定1・3)", async () => {
+  const named = await makeWorkspace("task-diff-audit-inspection");
+  db = openDb(":memory:");
+  const registerAudit = () => registerTask(db, { type: "review", title: "audit", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  const audit = registerAudit();
+  releaseWorkspace(db, await prepareAtPickup(db, named, audit), audit, NOW);
+  expect(openedDiff(audit.id)).toBeUndefined();
+  const repair = decomposedRepair(audit);
+  const repairPlace = await prepareAtPickup(db, named, repair);
+  const repairCut = git(repairPlace.path, "rev-parse", "HEAD");
+  commitWork(repairPlace.path, "repair.txt", "repair\n");
+  const repairTip = git(repairPlace.path, "rev-parse", "HEAD");
+  completeAndReturn(repairPlace, repair);
+  const audited = git(named.path, "rev-parse", `task/${audit.id}`);
+
+  const place = await prepareAtPickup(db, named, getTask(db, audit.id)!);
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(repairTip);
+  expect(diffStart(place.path)).toBe(repairCut);
+  expect(openedDiff(audit.id)).toEqual({ task: repair.id, repair_tip: repairTip, start: repairCut });
+  releaseWorkspace(db, place, getTask(db, audit.id)!, NOW);
+  expect(git(named.path, "rev-parse", `task/${audit.id}`)).toBe(audited);
+  expect(failedReleases(audit.id)).toEqual([]);
+
+  const abandoned = registerAudit();
+  releaseWorkspace(db, await prepareAtPickup(db, named, abandoned), abandoned, NOW);
+  const cancelled = decomposedRepair(abandoned);
+  abandonRepair(db, cancelled, NOW);
+  const settled = await prepareAtPickup(db, named, getTask(db, abandoned.id)!);
+  expect(diffStart(settled.path)).toBeUndefined();
+  expect(openedDiff(abandoned.id)).toEqual({ task: cancelled.id, none: "repair_not_completed" });
+});
+
 it("読む task を持たない役と、読む task がブランチを持たない review と、修理子が完了せずに決着した後の review には差分の始点の ref が無い(ADR 0457 決定1・3)", async () => {
   const { named, place: repairPlace, task: memoryRepair } = await pickedUp("task-diff-none", "memory_repair");
   expect(diffStart(repairPlace.path)).toBeUndefined();
