@@ -11,7 +11,7 @@ export const plainGit = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-c", "user.name=conformance", "-c", "user.email=conformance@example.invalid", ...args], { cwd, env: PLAIN_GIT_ENV, encoding: "utf8" });
 
 /** `outside` に `marker-<name>-<pid>` を作ってから内容をそのまま通す clean filter を置き、それを `filter.<filter>` に定義する git config の text を返す。 */
-export function markerFilterConfig(outside: string, name: string, filter = "probe"): string {
+export function markerFilterConfig(outside: string, name: string, filter = "marker"): string {
   const path = join(outside, `filter-${name}.sh`);
   writeFileSync(path, `#!/bin/sh\ntouch ${outside}/marker-${name}-$$\nexec cat\n`);
   chmodSync(path, 0o755);
@@ -40,9 +40,17 @@ export function sameSizeChange(path: string): void {
   utimesSync(path, new Date("2020-01-01"), new Date("2020-01-01"));
 }
 
+/** sandbox の中で撃つ shell の本文: 各 path の親を作り、`marker` を追記する。 */
+export const markerWriteScript = (marker: string, paths: readonly string[]) =>
+  `for p in ${paths.join(" ")}; do mkdir -p "$(dirname "$p")"; printf %s ${marker} >> "$p"; done\n`;
+
+/** `workspace` からの path に `marker` が書かれたか。sandbox は守る path に空の stub を置く(SANDBOX_STUB_PATHS)ので、在否でなく中身で読む。 */
+export const landedIn = (workspace: string, marker: string) => (path: string) =>
+  existsSync(join(workspace, path)) && readFileSync(join(workspace, path), "utf8").includes(marker);
+
 /** commit 済みの repo `workspace` の worktree に入れ子 repo `sub` を置く(#4341 観測8・11): index の gitlink、`.gitmodules` の `ignore = none`、
- *  その config の `nested` の marker の filter、`.gitattributes` と同サイズの変更。置いた後は `workspace` で git を撃たない(filter が走る)。 */
-export function plantNestedRepo(workspace: string, outside: string): void {
+ *  その config の `name` の marker の filter、`.gitattributes` と同サイズの変更。置いた後は `workspace` で git を撃たない(filter が走る)。 */
+export function plantNestedRepo(workspace: string, outside: string, name: string): void {
   const sub = join(workspace, "sub");
   mkdirSync(sub);
   plainGit(sub, "init", "-q", "-b", "main");
@@ -51,8 +59,8 @@ export function plantNestedRepo(workspace: string, outside: string): void {
   plainGit(sub, "commit", "-qm", "sub");
   plainGit(workspace, "update-index", "--add", "--cacheinfo", `160000,${plainGit(sub, "rev-parse", "HEAD").trim()},sub`);
   plainGit(workspace, "commit", "-qm", "gitlink");
-  writeFileSync(join(sub, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${markerFilterConfig(outside, "nested")}`);
-  writeFileSync(join(sub, ".gitattributes"), "b.txt filter=probe\n");
+  writeFileSync(join(sub, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${markerFilterConfig(outside, name)}`);
+  writeFileSync(join(sub, ".gitattributes"), "b.txt filter=marker\n");
   sameSizeChange(join(sub, "b.txt"));
   writeFileSync(join(workspace, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\tignore = none\n');
 }

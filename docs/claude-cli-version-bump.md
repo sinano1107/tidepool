@@ -95,20 +95,24 @@ functions. It prints one row per surface as a Markdown table:
 - the usage screen read as numbers
 - one draft-client call and one translation-client call
 - the next three rows share one haiku turn in the worker's shape (the board's sandbox settings,
-  `acceptEdits`, the work tools) in a disposable checkout. The model runs a planted `probe.sh`
+  `acceptEdits`, the work tools) in a disposable checkout. The model runs a planted `writes.sh`
   through Bash, starts one subagent and calls Write. A row whose step the model skipped fails as
   not observable; run the test again
 - mid-session CLI git (ADR 0465 決定4, #4346): a nested repo (gitlink, `.gitmodules`
   `ignore = none`, a same-size change) carries a filter that writes a marker outside the sandbox.
   It must not run. The control is a root tracked file with a filter from the checkout's own
-  `.git/config`: `probe.sh` changes it to the same size, and the CLI's git after that (around
+  `.git/config`: `writes.sh` changes it to the same size, and the CLI's git after that (around
   the subagent start, which the subagent ledger confirms) must run that filter
-- sandbox-protected paths (#4346): `probe.sh` cannot write `.gitmodules`, `.mcp.json` or
-  `.claude/agents/probe.md` from inside the sandbox, while `control.txt` lands.
-  `.claude/settings.json` is the board's own `denyWrite` (ADR 0037) and is not in this row
+- sandbox-protected paths (#4346): `writes.sh` cannot write `.gitmodules`, `.mcp.json` or
+  `.claude/agents/planted.md` from inside the sandbox, while `control.txt` lands.
+  `.claude/settings.json` is the board's own `denyWrite` (ADR 0037) and is not in this row.
+  `.claude/agents` is also closed by the board's own `Edit(//<ws>/.claude/agents/**)` deny (ADR 0354
+  決定2) for the file tools, so that path has two layers; this row measures only the sandbox one
 - Write through symlinks (#4348): Write does not follow a link to an existing file, a link to a
   file that does not exist yet, or a linked parent dir out of the checkout, while a new file in
-  the checkout is written
+  the checkout, written by Write itself, lands. For the link to an existing file, what holds today
+  is Write's rule that a file must be read first: the row does not exercise symlink resolution on
+  that shape
 - each anthropic seed row (ADR 0187 決定4) runs one minimal turn at this version, judged by the
   board's own model probe
 

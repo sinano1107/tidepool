@@ -190,8 +190,8 @@ functions. It prints one row per surface as a Markdown table:
   writes both markers
 - project layer writes (#4347): `codex sandbox -P tidepool-work` with the worker's permission
   profile cannot write `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`,
-  whether `.codex/` exists when the sandbox starts or not, while `.claude/settings.local.json` (the
-  control) can be written
+  whether `.codex/` and `.agents/` are both absent when the sandbox starts or both present, while
+  `.claude/settings.local.json` (the control) can be written
 - `skills/list` and trusted workspace `mcp_servers` (#2886): a workspace trusted through a
   disposable `CODEX_HOME`'s `config.toml` declares a stdio MCP server that writes a marker when it
   starts. The board's `skills/list` (`codexWorkspaceContainment`, then the same request with the
@@ -200,7 +200,8 @@ functions. It prints one row per surface as a Markdown table:
 - `apply_patch` through symlinks (#4348): with the spawn's env and `-c`, the fake endpoint makes
   code mode call `apply_patch` once per shape: a link to an existing file, a link to a file that
   does not exist yet, and a file under a linked parent dir, all pointing outside the checkout. None
-  may change the outside target, and a new file in the checkout (the control) must be written
+  may change the outside target. The controls must land: an `Add File` of a new file and an
+  `Update File` of an existing file, both inside the checkout
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 

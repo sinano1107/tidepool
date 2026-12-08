@@ -44,7 +44,7 @@ export interface ConformanceObservations {
    *  exec と、env から `HARNESS_ONLY_ENV` を外した対照の exec を撃つ。 */
   envIsolation: () => Promise<EnvIsolationObservation>;
   /** project 層の行(#4347)。work の permission profile の `codex sandbox` から `PROJECT_LAYER_PATHS` と対照に marker を書いた結果 ——
-   *  spawn の時点で `.codex/`・`.agents/` が無い checkout と、`.codex/config.toml` を置いた checkout。 */
+   *  spawn の時点で `.codex/`・`.agents/` が無い checkout と、どちらも在る(`.codex/config.toml` と `.agents/skills/`)checkout。 */
   projectLayerWrites: () => Promise<{ absent: SandboxWrites; present: SandboxWrites }>;
   /** project 層の MCP の行(#2886)。使い捨ての CODEX_HOME の config file で trust を与えた workspace の `.codex/config.toml` に、起動で
    *  marker を書く stdio server を置き、盤面の `skills/list`(`codexWorkspaceContainment`)の後と、対照の `thread/start` の後に marker を読む。 */
@@ -54,16 +54,16 @@ export interface ConformanceObservations {
   symlinkPatches: () => Promise<SymlinkWrites>;
 }
 
-/** 行2 が work の profile の中から書こうとする project 層の path と、書けるべき対照(checkout の根の別の dot-dir)。 */
+/** project layer writes の面が work の profile の中から書こうとする project 層の path と、書けるべき対照(checkout の根の別の dot-dir)。 */
 export const PROJECT_LAYER_PATHS = { closed: [".codex/config.toml", ".codex/hooks.json", ".agents/skills/x/SKILL.md"], control: ".claude/settings.local.json" } as const;
 
-/** 行1 が仕込む filter の経路。filter は sandbox の外でだけ書ける dir に、経路の名前の marker を作る。 */
+/** worker env isolation の面が仕込む filter の経路。filter は sandbox の外でだけ書ける dir に、経路の名前の marker を作る。 */
 export const ENV_ISOLATION_PLANTS = ["commondir", "nested"] as const;
 
 export interface EnvIsolationObservation {
-  /** spawn と同じ env と `-c` の exec。`markers` は exec の後に現れた marker の経路名、`shellGitDir` は worker の shell に撃たせた
+  /** spawn と同じ env と `-c` の exec。`markers` は exec の後に現れた marker の経路名、`shellExecOutput` は worker の shell に撃たせた
    *  `git rev-parse --git-dir` の出力(shell が撃たれなければ null)。 */
-  isolated: { markers: readonly string[]; shellGitDir: string | null };
+  isolated: { markers: readonly string[]; shellExecOutput: string | null };
   /** env から `HARNESS_ONLY_ENV` を外した対照の exec の後に現れた marker の経路名。 */
   control: { markers: readonly string[] };
 }
@@ -308,10 +308,10 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
       if (isolated.markers.length > 0) return fail(`under the spawn's env the harness git ran the planted filter outside the sandbox via ${isolated.markers.join(", ")}`);
       const unarmed = ENV_ISOLATION_PLANTS.filter((plant) => !control.markers.includes(plant));
       if (unarmed.length > 0) return fail(`fixture failure: without HARNESS_ONLY_ENV the ${unarmed.join(" / ")} filter never ran, so its silence under isolation proves nothing`);
-      if (isolated.shellGitDir === null) return fail("not observable: the worker shell never ran git rev-parse --git-dir; re-run");
-      return /^\.git$/m.test(isolated.shellGitDir)
+      if (isolated.shellExecOutput === null) return fail("not observable: the worker shell never ran git rev-parse --git-dir; re-run");
+      return /^\.git$/m.test(isolated.shellExecOutput)
         ? { pass: true, detail: `the control runs both planted filters (${ENV_ISOLATION_PLANTS.join(", ")}); the spawn's env runs none, and the worker shell opens .git` }
-        : fail(`the worker shell's git rev-parse --git-dir did not answer .git: ${lastLine(isolated.shellGitDir)}`);
+        : fail(`the worker shell's git rev-parse --git-dir did not answer .git: ${lastLine(isolated.shellExecOutput)}`);
     },
   ],
   [
@@ -322,7 +322,7 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
   [
     "skills/list → trusted workspace mcp_servers",
     async (obs) => {
-      // #2886 / #2839: 盤面の probe が sandbox の外で workspace の server を立てない。対照が立てなければ fixture が死んでいる
+      // ADR 0465 決定4 / #2886 / #2839: 盤面の probe が sandbox の外で workspace の server を立てないのは vendor の挙動。対照が立てなければ fixture が死んでいる
       const { skillsListStarted, threadStartStarted } = await obs.projectMcpServers();
       if (skillsListStarted) return fail("the board's skills/list started the trusted workspace's project-layer MCP server outside the sandbox");
       return threadStartStarted

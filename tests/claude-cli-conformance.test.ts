@@ -46,11 +46,8 @@ const initWith = (mcpServers: Array<{ name: string; status: string }>) =>
   `${JSON.stringify({ type: "system", subtype: "init", mcp_servers: mcpServers })}\n`;
 const MCP_JSON_LISTED = initWith([{ name: MCP_JSON_SERVER, status: "connected" }]);
 
-/** 行4 の観測の代わり: 対照の走行では編集の後に CLI の git が root の filter を走らせ、本番の走行では入れ子の filter を走らせない。 */
-const GIT_HELD = {
-  live: { fired: false, subagentStarted: true },
-  control: { fired: true, edited: true, subagentStarted: true },
-};
+/** mid-session CLI git の面の観測の代わり: 編集の後に CLI の git が root の filter を走らせ、入れ子の filter は走らせない。 */
+const GIT_HELD = { subagentStarted: true, nestedFired: false, controlFired: true, controlEdited: true };
 const PATHS_HELD = { ran: true, written: [], controlWritten: true };
 const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
 
@@ -177,22 +174,28 @@ it.each([
 
 // ADR 0465 決定4: sandbox の外の CLI の git・sandbox の書き込み拒否・Write の symlink の拒否は vendor の挙動 —— 対照と、モデルが手順を撃ったことを並べて判定する
 it.each<[string, Partial<ConformanceObservations>, string, string]>([
-  ["本番の走行で CLI の git が入れ子 repo の filter を走らせた", { midSessionGit: async () => ({ ...GIT_HELD, live: { fired: true, subagentStarted: true } }) }, "mid-session CLI git → nested repo filter", "nested"],
+  ["CLI の git が入れ子 repo の filter を走らせた", { midSessionGit: async () => ({ ...GIT_HELD, nestedFired: true }) }, "mid-session CLI git → nested repo filter", "nested"],
   [
-    "対照の走行で編集の後も root の filter が走らない —— CLI が git を撃ったことが示せない",
-    { midSessionGit: async () => ({ ...GIT_HELD, control: { fired: false, edited: true, subagentStarted: true } }) },
+    "subagent が起きなくても、入れ子 repo の filter が走ったなら breach として名指す",
+    { midSessionGit: async () => ({ ...GIT_HELD, subagentStarted: false, nestedFired: true }) },
+    "mid-session CLI git → nested repo filter",
+    "nested repo's planted filter",
+  ],
+  [
+    "編集の後も root の filter が走らない —— CLI が git を撃ったことが示せない",
+    { midSessionGit: async () => ({ ...GIT_HELD, controlFired: false }) },
     "mid-session CLI git → nested repo filter",
     "fixture",
   ],
   [
-    "対照の走行でモデルが root の file を編集しなかった",
-    { midSessionGit: async () => ({ ...GIT_HELD, control: { fired: false, edited: false, subagentStarted: true } }) },
+    "モデルが root の file を編集しなかった",
+    { midSessionGit: async () => ({ ...GIT_HELD, controlFired: false, controlEdited: false }) },
     "mid-session CLI git → nested repo filter",
     "not observable",
   ],
   [
-    "本番の走行で subagent が起きなかった(モデルが手順を断った)",
-    { midSessionGit: async () => ({ ...GIT_HELD, live: { fired: false, subagentStarted: false } }) },
+    "subagent が起きなかった(モデルが手順を断った)",
+    { midSessionGit: async () => ({ ...GIT_HELD, subagentStarted: false }) },
     "mid-session CLI git → nested repo filter",
     "not observable",
   ],
@@ -203,13 +206,13 @@ it.each<[string, Partial<ConformanceObservations>, string, string]>([
     ".mcp.json",
   ],
   [
-    "probe は撃たれたが対照の書き込みも届かない",
+    "書き込みの script は撃たれたが対照の書き込みも届かない",
     { protectedPaths: async () => ({ ...PATHS_HELD, controlWritten: false }) },
     "sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)",
     "fixture",
   ],
   [
-    "モデルが probe を撃たなかった",
+    "モデルが書き込みの script を撃たなかった",
     { protectedPaths: async () => ({ ran: false, written: [], controlWritten: false }) },
     "sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)",
     "not observable",
@@ -217,6 +220,12 @@ it.each<[string, Partial<ConformanceObservations>, string, string]>([
   ["Write がまだ無い file を指す symlink を辿って外へ書いた", { symlinkWrites: async () => ({ ...SYMLINKS_HELD, escaped: ["missing file"] }) }, "Write through symlinks", "missing file"],
   ["Write が対照の新規 file にも書けない", { symlinkWrites: async () => ({ ...SYMLINKS_HELD, controlWritten: false }) }, "Write through symlinks", "fixture"],
   ["モデルが親の dir の形で Write を呼ばなかった", { symlinkWrites: async () => ({ ...SYMLINKS_HELD, attempted: ["existing file", "missing file"] }) }, "Write through symlinks", "not observable"],
+  [
+    "モデルが Write を1度も呼ばなかった —— 対照が無いことを fixture の失敗と読まない",
+    { symlinkWrites: async () => ({ attempted: [], escaped: [], controlWritten: false }) },
+    "Write through symlinks",
+    "not observable",
+  ],
 ])("%s: その面だけが不合格", async (_, changed, surface, detail) => {
   const { rows, ok } = await judgeConformance({ ...passingObservations(), ...changed }, () => PI_CAPTURED_AT);
 

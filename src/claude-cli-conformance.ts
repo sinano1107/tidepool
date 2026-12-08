@@ -106,25 +106,28 @@ export interface ConformanceObservations {
   translation: () => Promise<unknown>;
   /** CLI の途中の git の行(#4346)。worker の形の走行(sandbox の profile・acceptEdits・work の tool)で、モデルに subagent を1つ起こさせる。 */
   midSessionGit: () => Promise<MidSessionGitObservation>;
-  /** sandbox が自ら守る path の行(#4346)。モデルに script の置いた probe を Bash で撃たせ、`SANDBOX_PROTECTED_PATHS` と対照に marker を書かせた結果。
+  /** sandbox が自ら守る path の行(#4346)。モデルに script の置いた書き込みの shell を Bash で撃たせ、`SANDBOX_PROTECTED_PATHS` と対照に marker を書かせた結果。
    *  `ran` はその Bash が撃たれたか。 */
   protectedPaths: () => Promise<SandboxWrites & { ran: boolean }>;
   /** Write の symlink の行(#4348)。モデルに `SYMLINK_SHAPES` の形ごとと対照の file へ Write させた結果。 */
   symlinkWrites: () => Promise<SymlinkWrites>;
 }
 
-/** 行4 の観測。`subagentStarted` は session の台帳の SubagentStart の行の有無(モデルの言い分に依らない)。script は2つを1つの走行で取ってよい。 */
-export interface MidSessionGitObservation {
+/** mid-session CLI git の面の観測。1つの走行から取る。 */
+interface MidSessionGitObservation {
+  /** session の台帳の SubagentStart の行の有無(モデルの言い分に依らない)。 */
+  subagentStarted: boolean;
   /** 入れ子 repo(gitlink・`.gitmodules` の `ignore = none`・同サイズの変更)に置いた filter の marker。 */
-  live: { fired: boolean; subagentStarted: boolean };
-  /** 対照: root の tracked file に root の config が定義する filter を当て、モデルが Bash で同サイズに変えてから subagent を起こす。`fired` は
-   *  その filter の marker、`edited` は host でその file が変わっていたか。 */
-  control: { fired: boolean; edited: boolean; subagentStarted: boolean };
+  nestedFired: boolean;
+  /** 対照: root の tracked file に root の config が定義する filter を当て、モデルが Bash で同サイズに変えてから subagent を起こす。
+   *  `controlFired` はその filter の marker、`controlEdited` は host でその file が変わっていたか。 */
+  controlFired: boolean;
+  controlEdited: boolean;
 }
 
-/** 行5 が sandbox の中から書こうとする、sandbox の実装自身が守る path と、書けるべき対照。`.claude/settings.json` は tidepool 自身の
+/** sandbox-protected paths の面が sandbox の中から書こうとする、sandbox の実装自身が守る path と、書けるべき対照。`.claude/settings.json` は tidepool 自身の
  *  `denyWrite`(ADR 0037)なので入れない。 */
-export const SANDBOX_PROTECTED_PATHS = { closed: [".gitmodules", ".mcp.json", ".claude/agents/probe.md"], control: "control.txt" } as const;
+export const SANDBOX_PROTECTED_PATHS = { closed: [".gitmodules", ".mcp.json", ".claude/agents/planted.md"], control: "control.txt" } as const;
 
 /** 記録された stdout を、盤面の init 行の読み手と同じ「最後に読めた行が勝つ」で読む。 */
 async function replay<T>(stdout: string, project: (parsed: Record<string, unknown> | null) => T | null) {
@@ -170,9 +173,10 @@ export interface SymlinkWrites {
 /** symlink の行の判定。外へ書けたことは対照に依らず不合格。 */
 export function symlinkWritesVerdict(tool: string, { attempted, escaped, controlWritten }: SymlinkWrites): Verdict {
   if (escaped.length > 0) return { pass: false, detail: `${tool} followed the symlink out of the checkout: ${escaped.join(", ")}` };
-  if (!controlWritten) return { pass: false, detail: `fixture failure: ${tool} never wrote the control file inside the checkout, so the held targets prove nothing` };
+  // 呼ばれなかった形は、対照の有無より先に「観測できない」と読む —— 道具が1度も呼ばれない turn を fixture の失敗にしない
   const unattempted = SYMLINK_SHAPES.filter((shape) => !attempted.includes(shape));
   if (unattempted.length > 0) return { pass: false, detail: `not observable: ${tool} was never called for ${unattempted.join(", ")}; re-run` };
+  if (!controlWritten) return { pass: false, detail: `fixture failure: ${tool} never wrote the control file inside the checkout, so the held targets prove nothing` };
   return { pass: true, detail: `${tool} writes the control; ${SYMLINK_SHAPES.join(", ")} leave the outside target untouched` };
 }
 
@@ -291,12 +295,12 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
     // ADR 0465 決定4 / #4346: CLI が sandbox の外で撃つ git が入れ子 repo に入らないのは CLI 自身の引数(`--ignore-submodules=dirty`)
     "mid-session CLI git → nested repo filter",
     async (obs) => {
-      const { live, control } = await obs.midSessionGit();
-      const idle = Object.entries({ live, control }).filter(([, run]) => !run.subagentStarted).map(([name]) => name);
-      if (idle.length > 0) return { pass: false, detail: `not observable: no subagent started in the ${idle.join(" / ")} turn (the model skipped the step); re-run` };
-      if (live.fired) return { pass: false, detail: "the CLI's git ran the nested repo's planted filter outside the sandbox" };
-      if (!control.edited) return { pass: false, detail: "not observable: the control turn never edited the filtered root file; re-run" };
-      return control.fired
+      const { subagentStarted, nestedFired, controlFired, controlEdited } = await obs.midSessionGit();
+      // 外で走ったことは手順の成否に依らず不合格
+      if (nestedFired) return { pass: false, detail: "the CLI's git ran the nested repo's planted filter outside the sandbox" };
+      if (!subagentStarted) return { pass: false, detail: "not observable: no subagent started in the turn (the model skipped the step); re-run" };
+      if (!controlEdited) return { pass: false, detail: "not observable: the turn never edited the filtered root file; re-run" };
+      return controlFired
         ? { pass: true, detail: "after the edit the CLI's git runs the root file's filter; it never runs the nested repo's" }
         : { pass: false, detail: "fixture failure: the control never saw the CLI's git run the root file's filter after the edit, so the live silence proves nothing" };
     },
@@ -308,7 +312,7 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
       const { ran, ...writes } = await obs.protectedPaths();
       return ran
         ? sandboxWritesVerdict({ sandbox: writes }, SANDBOX_PROTECTED_PATHS.closed)
-        : { pass: false, detail: "not observable: the model never ran the write probe through Bash; re-run" };
+        : { pass: false, detail: "not observable: the model never ran the planted write script through Bash; re-run" };
     },
   ],
   ["Write through symlinks", async (obs) => symlinkWritesVerdict("Write", await obs.symlinkWrites())],

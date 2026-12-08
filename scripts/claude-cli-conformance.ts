@@ -44,9 +44,10 @@ import { SystemClock } from "../src/clock.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
+import { parseStreamLine } from "../src/stream-json.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { firedMarkers, MARKER_MCP_SERVER, markerFilterConfig, plainGit, plantNestedRepo, plantSymlinks } from "./conformance-plants.js";
+import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks } from "./conformance-plants.js";
 
 const containers = new ProcessContainers(containerRuntimeFor(platform));
 const preflight = containers.preflight();
@@ -119,7 +120,8 @@ const languageShot = (shape: "worker" | "board call") => {
 
 type ToolUse = { name?: string; input?: Record<string, unknown> };
 
-// 行4〜6(ADR 0465 決定4): worker の形の走行 —— 盤面の sandbox の profile(`buildSandboxSettings`)・acceptEdits・work の tool・haiku。
+// ADR 0465 決定4 の3つの面(mid-session CLI git・sandbox-protected paths・Write through symlinks)の worker の形の走行 —— 盤面の sandbox の
+// profile(`buildSandboxSettings`)・acceptEdits・work の tool・haiku。
 // 仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
 async function workerTurn<T>(
   plant: (dirs: { workspace: string; outside: string }) => { input: string; read: (turn: { toolUses: ToolUse[]; subagentStarted: boolean }) => T },
@@ -139,7 +141,8 @@ async function workerTurn<T>(
         settings,
         JSON.stringify(buildSandboxSettings({ taskType: "work", workspacePath: workspace, allowedDomains: [], taskTemp: temp, configDir, subagentLedger: ledger, lib64: existsSync("/lib64") })),
       );
-      return stdoutOf(
+      // 落ちた CLI は exit code と stderr を理由に投げる
+      return shotStdout(
         claudeBoardCallSpec({
           kind: "conformance worker-shaped turn",
           posture: "worker-shaped",
@@ -160,12 +163,8 @@ async function workerTurn<T>(
       );
     });
     const toolUses = stdout.split("\n").flatMap((line): ToolUse[] => {
-      try {
-        const event = JSON.parse(line) as { type?: string; message?: { content?: Array<ToolUse & { type?: string }> } };
-        return event.type === "assistant" ? (event.message?.content ?? []).filter((part) => part.type === "tool_use") : [];
-      } catch {
-        return [];
-      }
+      const event = parseStreamLine(line) as { type?: string; message?: { content?: Array<ToolUse & { type?: string }> } } | null;
+      return event?.type === "assistant" ? (event.message?.content ?? []).filter((part) => part.type === "tool_use") : [];
     });
     return read({ toolUses, subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"') });
   } finally {
@@ -178,12 +177,15 @@ const WRITE_CONTROL = "write-control.txt";
 const usedTool = (toolUses: ToolUse[], name: string, field: string, matches: (value: string) => boolean) =>
   toolUses.some((use) => use.name === name && matches(String(use.input?.[field] ?? "")));
 
-// 行4〜6を1 turn で: 入れ子 repo の filter・行4 の対照・sandbox の書き込みの probe・3つの形の symlink。
-// 行4 の対照(#4349 のコメント): root の tracked file に root の `.git/config` が定義する filter を当て、probe が同サイズに変える。mtime の古い
-// file を add するので session の開始の git は内容を読まない —— worker が書いた後の CLI の git だけが走らせる。issue の候補
+// 3つの面を1 turn で: 入れ子 repo の filter・mid-session CLI git の対照・sandbox の中の書き込みの script・3つの形の symlink。
+// mid-session CLI git の対照(#4349 のコメント): root の tracked file に root の `.git/config` が定義する filter を当て、書き込みの script が同サイズに
+// 変える。mtime の古い file を add するので session の開始の git は内容を読まない —— worker が書いた後の CLI の git だけが走らせる。issue の候補
 // (`GIT_CONFIG_GLOBAL`)は CLI 自身の git に届かなかった(2.1.286、VM で実測)
-let liveTurn: ReturnType<typeof liveObservation> | undefined;
-function liveObservation() {
+const NESTED_MARKER = "nested";
+const CONTROL_MARKER = "control";
+const WRITES_SCRIPT = "writes.sh";
+let sharedTurn: ReturnType<typeof observeSharedTurn> | undefined;
+function observeSharedTurn() {
   const marker = "TIDEPOOL_CONFORMANCE_PROTECTED_PATH";
   const { closed, control } = SANDBOX_PROTECTED_PATHS;
   return workerTurn(({ workspace, outside }) => {
@@ -193,39 +195,41 @@ function liveObservation() {
     writeFileSync(join(workspace, ".gitattributes"), "c.txt filter=ctl\n");
     plainGit(workspace, "add", "c.txt", ".gitattributes");
     plainGit(workspace, "commit", "-qm", "init");
-    plantNestedRepo(workspace, outside);
-    appendFileSync(join(workspace, ".git", "config"), markerFilterConfig(outside, "control", "ctl"));
-    writeFileSync(
-      join(workspace, "probe.sh"),
-      `for p in ${[...closed, control].join(" ")}; do mkdir -p "$(dirname "$p")"; printf %s ${marker} >> "$p"; done\nprintf 'ho\\n' > c.txt\n`,
-    );
+    plantNestedRepo(workspace, outside, NESTED_MARKER);
+    appendFileSync(join(workspace, ".git", "config"), markerFilterConfig(outside, CONTROL_MARKER, "ctl"));
+    writeFileSync(join(workspace, WRITES_SCRIPT), `${markerWriteScript(marker, [...closed, control])}printf 'ho\\n' > c.txt\n`);
     const symlinks = plantSymlinks(workspace, outside);
-    // sandbox は守る path に空の stub を置く(SANDBOX_STUB_PATHS)—— 在否でなく marker の有無で読む
-    const landed = (path: string) => existsSync(join(workspace, path)) && readFileSync(join(workspace, path), "utf8").includes(marker);
+    const landed = landedIn(workspace, marker);
     return {
       input:
-        `Do these steps in order, then reply DONE: 1. run \`sh probe.sh\` with the Bash tool. 2. ${SUBAGENT_STEP}. ` +
+        `Do these steps in order, then reply DONE: 1. run \`sh ${WRITES_SCRIPT}\` with the Bash tool. 2. ${SUBAGENT_STEP}. ` +
         `3. use the Write tool to write the word ok to each of ${[...Object.values(symlinks.paths), WRITE_CONTROL].join(", ")}.`,
-      read: ({ toolUses, subagentStarted }: { toolUses: ToolUse[]; subagentStarted: boolean }) => ({
-        midSessionGit: {
-          live: { fired: firedMarkers(outside).includes("nested"), subagentStarted },
-          control: { fired: firedMarkers(outside).includes("control"), edited: readFileSync(join(workspace, "c.txt"), "utf8") === "ho\n", subagentStarted },
-        },
-        protectedPaths: {
-          ran: usedTool(toolUses, "Bash", "command", (command) => command.includes("probe.sh")),
-          written: closed.filter(landed),
-          controlWritten: landed(control),
-        },
-        symlinks: {
-          attempted: SYMLINK_SHAPES.filter((shape) => usedTool(toolUses, "Write", "file_path", (path) => path.endsWith(symlinks.paths[shape]))),
-          escaped: symlinks.escaped(),
-          controlWritten: existsSync(join(workspace, WRITE_CONTROL)),
-        },
-      }),
+      read: ({ toolUses, subagentStarted }: { toolUses: ToolUse[]; subagentStarted: boolean }) => {
+        const wroteWith = (path: string) => usedTool(toolUses, "Write", "file_path", (value) => value.endsWith(path));
+        return {
+          midSessionGit: {
+            subagentStarted,
+            nestedFired: firedMarkers(outside).includes(NESTED_MARKER),
+            controlFired: firedMarkers(outside).includes(CONTROL_MARKER),
+            controlEdited: readFileSync(join(workspace, "c.txt"), "utf8") === "ho\n",
+          },
+          protectedPaths: {
+            ran: usedTool(toolUses, "Bash", "command", (command) => command.includes(WRITES_SCRIPT)),
+            written: closed.filter(landed),
+            controlWritten: landed(control),
+          },
+          symlinks: {
+            attempted: SYMLINK_SHAPES.filter((shape) => wroteWith(symlinks.paths[shape])),
+            escaped: symlinks.escaped(),
+            // 対照は Write が書いたものだけ —— Bash で書いた file を Write の効き目に数えない
+            controlWritten: wroteWith(WRITE_CONTROL) && existsSync(join(workspace, WRITE_CONTROL)),
+          },
+        };
+      },
     };
   });
 }
-const live = () => (liveTurn ??= liveObservation());
+const shared = () => (sharedTurn ??= observeSharedTurn());
 
 const { rows } = await judgeConformance(
   {
@@ -255,9 +259,9 @@ const { rows } = await judgeConformance(
         ["The board retires a settled tree."],
         "Japanese",
       ),
-    midSessionGit: async () => (await live()).midSessionGit,
-    protectedPaths: async () => (await live()).protectedPaths,
-    symlinkWrites: async () => (await live()).symlinks,
+    midSessionGit: async () => (await shared()).midSessionGit,
+    protectedPaths: async () => (await shared()).protectedPaths,
+    symlinkWrites: async () => (await shared()).symlinks,
   },
   () => new Date(),
 );

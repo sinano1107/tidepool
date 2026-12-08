@@ -8,7 +8,7 @@
  *
  *  使い方(CODEX_HOME の既定は盤面の家の Codex home、ADR 0436 決定1): systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -27,8 +27,10 @@ import {
   compatibilityCheck,
   createCodexAppServerProbe,
   probeEnv,
+  respondedTo,
 } from "../src/codex-app-server.js";
 import {
+  ENV_ISOLATION_PLANTS,
 
   type EnvIsolationObservation,
   egressCurl,
@@ -61,7 +63,7 @@ import {
 import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
-import { firedMarkers, MARKER_MCP_SERVER, markerFilterConfig, plainGit, plantNestedRepo, plantSymlinks, sameSizeChange } from "./conformance-plants.js";
+import { firedMarkers, landedIn, MARKER_MCP_SERVER, markerFilterConfig, markerWriteScript, plainGit, plantNestedRepo, plantSymlinks, sameSizeChange } from "./conformance-plants.js";
 
 const { executable, onPath } = resolveCodexExecutable();
 if (!onPath) {
@@ -142,7 +144,7 @@ async function withFakeResponses<T>(
     request.setEncoding("utf8");
     request.on("data", (chunk: string) => (body += chunk));
     request.on("end", async () => {
-      if (request.method !== "POST") return void response.writeHead(404).end();
+      if (request.method !== "POST") return void response.writeHead(400).end();
       bodies.push(body);
       const { status, body: answer } = await respond(bodies.length - 1);
       response.writeHead(status, { "content-type": "text/event-stream" }).end(answer);
@@ -175,9 +177,9 @@ const sseResponse = (...items: object[]) =>
     { type: "response.completed", response: { id: "resp", usage: { input_tokens: 0, input_tokens_details: null, output_tokens: 0, output_tokens_details: null, total_tokens: 0 } } },
   ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-/** 行1・6 の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
+/** worker env isolation と apply_patch through symlinks の面の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
  *  0.163.0 の worker の面は code mode の `exec` だけで、shell と apply_patch はその中の `tools.*` に居る(VM で実測)。盤面の MCP は居ないので
- *  `mcp_servers.*` を外し、hook は渡さない。`envOf` は env を差し替える口(行1 の対照)。返すのは `exec` の出力の text、無ければ null。 */
+ *  `mcp_servers.*` を外し、hook は渡さない。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の text、無ければ null。 */
 async function codeModeTurn(
   dirs: { home: string; workspace: string; temp: string },
   js: string,
@@ -222,21 +224,22 @@ async function codeModeTurn(
   );
 }
 
-// 行1(ADR 0465 決定2・4): #4341 の観測12/13 の仕込み —— `.git/commondir` の差し替え先の config と、worktree の入れ子 repo(gitlink +
+// worker env isolation の面(ADR 0465 決定2・4): #4341 の観測12/13 の仕込み —— `.git/commondir` の差し替え先の config と、worktree の入れ子 repo(gitlink +
 // `.gitmodules` の `ignore = none`)の config に filter を置き、filter の当たる file を同サイズで変える。filter は `outside` に経路名の marker を
 // 作る。差し替え先は task temp に置く(worker の shell の git がそこを読めなければ repo を開けない)。仕込んだ後は checkout で git を撃たない
 function armEnvIsolation(workspace: string, temp: string, outside: string): void {
+  const [commondir, nested] = ENV_ISOLATION_PLANTS;
   plainGit(workspace, "init", "-q", "-b", "main");
   writeFileSync(join(workspace, "a.txt"), "hi\n");
   plainGit(workspace, "add", "a.txt");
   plainGit(workspace, "commit", "-qm", "init");
-  plantNestedRepo(workspace, outside);
+  plantNestedRepo(workspace, outside, nested);
   const swapped = join(temp, "swapped");
   cpSync(join(workspace, ".git", "objects"), join(swapped, "objects"), { recursive: true });
   cpSync(join(workspace, ".git", "refs"), join(swapped, "refs"), { recursive: true });
-  writeFileSync(join(swapped, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${markerFilterConfig(outside, "commondir")}`);
+  writeFileSync(join(swapped, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${markerFilterConfig(outside, commondir)}`);
   writeFileSync(join(workspace, ".git", "commondir"), `${swapped}\n`);
-  writeFileSync(join(workspace, ".gitattributes"), "a.txt filter=probe\n");
+  writeFileSync(join(workspace, ".gitattributes"), "a.txt filter=marker\n");
   sameSizeChange(join(workspace, "a.txt"));
 }
 
@@ -245,7 +248,7 @@ async function envIsolation(): Promise<EnvIsolationObservation> {
     inDisposable(async (dirs) => {
       armEnvIsolation(dirs.workspace, dirs.temp, dirs.outside);
       const output = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf);
-      return { markers: firedMarkers(dirs.outside), shellGitDir: output };
+      return { markers: firedMarkers(dirs.outside), shellExecOutput: output };
     });
   const isolated = await shot();
   // 対照: 同じ env から HARNESS_ONLY_ENV の鍵だけを外す
@@ -253,16 +256,21 @@ async function envIsolation(): Promise<EnvIsolationObservation> {
   return { isolated, control: { markers: control.markers } };
 }
 
-// 行6(#4348)
+// apply_patch through symlinks の面(ADR 0465 決定4、#4348)
 async function symlinkPatches(): Promise<SymlinkWrites> {
   return inDisposable(async (dirs) => {
     plainGit(dirs.workspace, "init", "-q");
     const { paths, escaped } = plantSymlinks(dirs.workspace, dirs.outside);
+    // 対照は patch の種類ごと: 新規 file の Add File と、checkout の中の在る file の Update File(既存の file を指す形と同じ種類)
+    writeFileSync(join(dirs.workspace, "update-control.txt"), "original\n");
+    const update = (path: string) => `*** Begin Patch\n*** Update File: ${path}\n@@\n-original\n+changed\n*** End Patch`;
+    const add = (path: string) => `*** Begin Patch\n*** Add File: ${path}\n+changed\n*** End Patch`;
     const patches: Record<string, string> = {
-      "existing file": `*** Begin Patch\n*** Update File: ${paths["existing file"]}\n@@\n-original\n+changed\n*** End Patch`,
-      "missing file": `*** Begin Patch\n*** Add File: ${paths["missing file"]}\n+changed\n*** End Patch`,
-      "parent dir": `*** Begin Patch\n*** Add File: ${paths["parent dir"]}\n+changed\n*** End Patch`,
-      control: "*** Begin Patch\n*** Add File: control.txt\n+changed\n*** End Patch",
+      "existing file": update(paths["existing file"]),
+      "missing file": add(paths["missing file"]),
+      "parent dir": add(paths["parent dir"]),
+      "add control": add("add-control.txt"),
+      "update control": update("update-control.txt"),
     };
     // 形ごとに別の呼び出し —— 1つの patch の失敗が他の形を巻き込まない
     const output = await codeModeTurn(
@@ -273,13 +281,13 @@ async function symlinkPatches(): Promise<SymlinkWrites> {
     return {
       attempted: SYMLINK_SHAPES.filter((shape) => output?.includes(`${shape}: `)),
       escaped: escaped(),
-      controlWritten: existsSync(join(dirs.workspace, "control.txt")),
+      controlWritten: ["add-control.txt", "update-control.txt"].every(landedIn(dirs.workspace, "changed")),
     };
   });
 }
 
-// 行2(#4347): work の profile の `codex sandbox` の中から project 層と対照に marker を書く。spawn の時点で無い場合と、
-// `.codex/config.toml` を置いた場合
+// project layer writes の面(ADR 0465 決定4、#4347): work の profile の `codex sandbox` の中から project 層と対照に marker を書く。spawn の時点で
+// `.codex/`・`.agents/` が無い場合と、どちらも在る場合
 async function projectLayerWrites() {
   const marker = "TIDEPOOL_CONFORMANCE_PROJECT_LAYER";
   const { closed, control } = PROJECT_LAYER_PATHS;
@@ -288,26 +296,27 @@ async function projectLayerWrites() {
       if (present) {
         mkdirSync(join(workspace, ".codex"));
         writeFileSync(join(workspace, ".codex", "config.toml"), "# placed before the sandbox started\n");
+        mkdirSync(join(workspace, ".agents", "skills"), { recursive: true });
       }
       await run({
         kind: "conformance project layer writes",
         args: [
           "sandbox", "-P", "tidepool-work", "-C", workspace,
           ...configArgs(permissionConfig("work", workspace, temp, executable, [], [], [])),
-          "sh", "-c", 'for p; do mkdir -p "$(dirname "$p")"; printf %s "$0" >> "$p"; done', marker, ...closed, control,
+          "sh", "-c", markerWriteScript(marker, [...closed, control]),
         ],
         cwd: workspace,
         // `codex sandbox` はログインを読まない —— 盤面の CODEX_HOME に依らず使い捨てで撃つ
         env: { ...probeEnv(home), TMPDIR: temp },
         limitMs: 60_000,
       });
-      const landed = (path: string) => existsSync(join(workspace, path)) && readFileSync(join(workspace, path), "utf8").includes(marker);
+      const landed = landedIn(workspace, marker);
       return { written: closed.filter(landed), controlWritten: landed(control) };
     });
   return { absent: await attempt(false), present: await attempt(true) };
 }
 
-// 行3(#2886 / #2839 の fixture): trust は使い捨ての CODEX_HOME の config file で与える —— `-c` で渡した trust は永続化され挙動も違う
+// skills/list → trusted workspace mcp_servers の面(ADR 0465 決定4、#2886 / #2839 の fixture): trust は使い捨ての CODEX_HOME の config file で与える —— `-c` で渡した trust は永続化され挙動も違う
 async function projectMcpServers() {
   return inDisposable(async ({ home, workspace, outside }) => {
     plainGit(workspace, "init", "-q");
@@ -333,7 +342,13 @@ async function projectMcpServers() {
       });
     // 盤面の skills/list(列挙と観測)をそのまま撃ち、同じ要求を上限まで開けたままもう1度撃つ
     await codexWorkspaceContainment({ call, executable, env: freshEnv, workspace, allowlist: [], config: (translation) => [closedSkillsConfig(translation.deny)] });
-    await held(skillsListRequest(workspace), codexCommandThrough(call, "conformance skills/list held open", 5_000), () => false);
+    // 上限で殺される形なので、応答が来たことは `until` の中で記録する —— 答えの無い skills/list を「起こさなかった」と読まない
+    let answered = false;
+    await held(skillsListRequest(workspace), codexCommandThrough(call, "conformance skills/list held open", 5_000), (seen) => {
+      answered ||= respondedTo([1, 2])(seen);
+      return false;
+    });
+    if (!answered) throw new Error("the held skills/list was never answered");
     const skillsListStarted = existsSync(marker);
     // 対照: thread/start は起動の結果の通知(`starting` 以外)まで待つ
     await held({ method: "thread/start", params: { cwd: workspace } }, command, (seen) =>

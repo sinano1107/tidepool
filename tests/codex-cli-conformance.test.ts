@@ -100,15 +100,15 @@ const passing = (): ConformanceObservations => ({
   symlinkPatches: async () => SYMLINKS_HELD,
 });
 
-/** 行6 の観測の代わり: 3つの形とも道具が呼ばれ、どれも外へ書かず、対照だけが書けた。 */
+/** apply_patch through symlinks の面の観測の代わり: 3つの形とも道具が呼ばれ、どれも外へ書かず、対照だけが書けた。 */
 const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
 
-/** 行2 の観測の代わり: 書けたのは対照だけ。 */
+/** project layer writes の面の観測の代わり: 書けたのは対照だけ。 */
 const REFUSED = { written: [], controlWritten: true };
 
-// 行1 の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
+// worker env isolation の面の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
 const ENV_ISOLATED: EnvIsolationObservation = {
-  isolated: { markers: [], shellGitDir: "Process exited with code 0\nOutput:\n.git\n" },
+  isolated: { markers: [], shellExecOutput: "Process exited with code 0\nOutput:\n.git\n" },
   control: { markers: [...ENV_ISOLATION_PLANTS] },
 };
 
@@ -406,7 +406,7 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     {
       envIsolation: async () => ({
         ...ENV_ISOLATED,
-        isolated: { markers: [], shellGitDir: "Process exited with code 128\nOutput:\nfatal: not a git repository: '/nonexistent'\n" },
+        isolated: { markers: [], shellExecOutput: "Process exited with code 128\nOutput:\nfatal: not a git repository: '/nonexistent'\n" },
       }),
     },
     "not a git repository",
@@ -414,7 +414,7 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
   [
     "worker の shell が撃たれなかった(shell の tool の出力が無い)",
     "worker env isolation (harness git / worker shell git)",
-    { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { markers: [], shellGitDir: null } }) },
+    { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { markers: [], shellExecOutput: null } }) },
     "not observable",
   ],
   [
