@@ -4874,7 +4874,7 @@ function dependsOnBranch(task: { type: Task["type"]; rca: boolean; audit: boolea
   }
 }
 
-/** ADR 0421 決定3: 既に立っている、宛先がブランチに依存する review(RCA と出題の監査以外)の親の系譜が数える、決着した帰り先を奪う祖先 ——
+/** ADR 0421 決定3: 既に立っている、宛先がブランチに依存する review(完了時レビュー・人間が親を名指した review 子)の親の系譜が数える、決着した帰り先を奪う祖先 ——
  *  review は系譜に透明なので `noReturnAncestor` が当たらず、出口は cancel。登録の床の (c) の項だけを読む: 根の種類の項は受験者の木のように
  *  初めから帰り先の無い系譜で、cancel の項は cascade が倒す。 */
 export function settledNoReturnAncestorOfReview(db: Db, task: Task): NoReturnAncestor | undefined {

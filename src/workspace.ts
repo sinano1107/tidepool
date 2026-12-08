@@ -802,9 +802,9 @@ function openTaskCheckout(
   });
 }
 
-/** ADR 0457 決定1: checkout が差分を読む task(`read`)。work は自分。RCA と出題の監査以外の review は、分解した修理子が完了していればそれ、
- *  まだ無ければ親(親の無い独立監査・meta-review は読まない)。修理子が完了せずに決着していれば読む task は無く、その修理子だけを返す。
- *  ほかの役は undefined。 */
+/** checkout が差分を読む task(`read`)。ADR 0457 決定1: work は自分、親を持つ review は修理子がまだ無ければ親。ADR 0468 決定2: RCA と
+ *  出題の監査以外の review は、親の無い独立監査も、分解した修理子が完了していればそれを読み、修理子が完了せずに決着していれば読む task は無く、
+ *  その修理子だけを返す。親の無い review の初回とほかの役は undefined。 */
 function taskReadForDiff(db: Db, task: Task): { read: Task } | { notCompleted: Task } | undefined {
   if (task.type === "work") return { read: task };
   if (!reviewOtherThanRcaOrProbeAudit(db, task)) return undefined;
