@@ -1,7 +1,7 @@
 /** 読み手の MCP 応答上限の canary(ADR 0195 決定7 / issue #1391)の、Codex に渡す設定と判定。読み手の CLI を走らせる I/O は
  *  scripts/reader-cap-canary.ts が持つ。 */
 import { randomUUID } from "node:crypto";
-import { directOnlyCodeMode, exposedToolsConfig } from "./codex-worker.js";
+import { APPROVAL_NEVER, directOnlyCodeMode, exposedToolsConfig } from "./codex-worker.js";
 import { RESPONSE_BUDGET_BYTES, responseBytes } from "./response-budget.js";
 import { parseStreamLine } from "./stream-json.js";
 
@@ -42,6 +42,7 @@ export function codexCanaryConfig(server: { command: string; args: string[] }): 
     directOnlyCodeMode(CANARY_SERVER),
     ...exposedToolsConfig(CANARY_SERVER, [CANARY_TOOL]),
     'developer_instructions=""',
+    APPROVAL_NEVER,
   ];
 }
 

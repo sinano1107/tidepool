@@ -285,7 +285,7 @@ it("一覧に無い openai の行は選ばれていてもいなくても Quarant
 
   expect((await questions(t)).map((q) => q.title).sort()).toEqual([
     "execution-setting row openai / gpt-5.4-mini cannot run on this board",
-    // 種の frontier 行は pin の版の一覧に無く、選ばれていなくても最初の openai の観測で外れる(#696)
+    // 種の frontier 行は一覧(0.147.0 の形の fixture)に無く、選ばれていなくても最初の openai の観測で外れる(#696)
     "execution-setting row openai / gpt-6.2-astra cannot run on this board",
   ]);
   expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);

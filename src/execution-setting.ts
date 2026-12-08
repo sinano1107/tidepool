@@ -190,7 +190,7 @@ function applyTierChange(
   return true;
 }
 
-/** 配布される種の表。`/implementation-delegation` §4 / §5 の表と**同じ内容・同じ
+/** 配布される種の表。`/implementation-delegation` §3 の表と**同じ内容・同じ
  *  鮮度管理**で、ズレたら片方を直す(ADR 0110 / spec #541)。
  *
  *  anthropic も openai も具体 id 行で、世代交代のたびに手入れが要る —— anthropic の
@@ -200,7 +200,8 @@ function applyTierChange(
  *  なく性能で行い(第三者の同一ハーネス測定はすべて Sonnet 5 / Terra の帯)、
  *  「moonshot に frontier 級は無い」は表の穴として正直に書く(ADR 0114 決定2)。
  *  effort が全行 `high` なのは、fallback の出所が adapter 定数から表へ移った結果
- *  として既定が `medium` から上がったということである。価格の根拠と出典は #556。 */
+ *  として既定が `medium` から上がったということである。価格は #4036(出典は 2026-12-09 の
+ *  platform.claude.com/docs/en/about-claude/pricing と developers.openai.com/api/docs/pricing)。 */
 export const SEED_EXECUTION_SETTINGS: ExecutionSettingTable = [
   { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10 },
   { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 },

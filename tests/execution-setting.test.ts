@@ -560,7 +560,7 @@ it("quality(既定)は Provider 順位で並べる —— standard では順位�
   });
 });
 
-it("cost は価格で並べる —— standard では順位が後の sol(4 / 20)が opus(5 / 25)に勝ち、出所は cost", () => {
+it("cost は価格で並べる —— standard では順位が後の sol(2 / 10)が opus(4 / 20)に勝ち、出所は cost", () => {
   expect(select(input({ entries: both, taskTier: "standard", priority: "cost" }))).toMatchObject({
     provider: "openai",
     model: "gpt-6.2-sol",

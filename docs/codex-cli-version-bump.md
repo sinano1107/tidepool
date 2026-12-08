@@ -188,7 +188,8 @@ functions. It prints one row per surface as a Markdown table:
   `mcp_servers.*` and hooks) against a fake Responses endpoint. The endpoint makes the worker shell
   run `git rev-parse --git-dir` through code mode's `exec`. The row passes if no marker appears, the
   shell answers `.git`, and the same exec with `HARNESS_ONLY_ENV` removed from the env (the control)
-  writes both markers
+  writes the commondir marker. From 0.174.0 the harness git runs `status --ignore-submodules=dirty`,
+  so the control no longer writes the nested marker; the row names it as not reached
 - project layer writes (#4347): `codex sandbox -P tidepool-work` with the worker's permission
   profile cannot write `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`,
   whether `.codex/` and `.agents/` are both absent when the sandbox starts or both present, while

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { directOnlyCodeMode, exposedToolsConfig } from "../src/codex-worker.js";
+import { APPROVAL_NEVER, directOnlyCodeMode, exposedToolsConfig } from "../src/codex-worker.js";
 import { buildCanaryPayload, CANARY_SERVER, CANARY_TOOL, codexCanaryConfig, judgeReceived, readClaudeReceived, readCodexReceived } from "../src/reader-cap-canary.js";
 
 /** 一時 MCP が返す CallToolResult の大きさ。 */
@@ -139,5 +139,9 @@ describe("Codex の canary の設定", () => {
     expect(codexCanaryConfig({ command: "node", args: ["serve"] })).toEqual(
       expect.arrayContaining([directOnlyCodeMode(CANARY_SERVER), ...exposedToolsConfig(CANARY_SERVER, [CANARY_TOOL])]),
     );
+  });
+
+  it("approval は worker と同じく approval_policy で閉じる —— 0.174.0 の exec は root の --ask-for-approval を写さない(ADR 0098 決定3、#4036)", () => {
+    expect(codexCanaryConfig({ command: "node", args: ["serve"] })).toContain(APPROVAL_NEVER);
   });
 });

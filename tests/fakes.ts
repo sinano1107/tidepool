@@ -1428,7 +1428,8 @@ export const UNRESOLVABLE_AGENT: Array<[string, (name: string) => Error]> = [
 ];
 
 /** 種の表の openai の行すべてを、5値すべての effort つきで載せた `model/list`。表の照合(ADR 0184 決定3 /
- *  ADR 0218 決定2)で行を外したくない fake の openai 観測が持つ —— 実物の pin の版は `gpt-6-astra` を載せない(#1260 の実測)。 */
+ *  ADR 0218 決定2)で行を外したくない fake の openai 観測が持つ —— 実物の一覧が種の行を載せないことはある(0.147.0 の一覧に当時の種の
+ *  `gpt-6-astra` は無かった、#1260 の実測)。 */
 export const listedOpenaiModels = new Map(
   SEED_EXECUTION_SETTINGS.filter((row) => row.provider === "openai").map((row) => [row.model, [...EFFORT_LEVELS]]),
 );

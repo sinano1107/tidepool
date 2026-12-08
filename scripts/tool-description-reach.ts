@@ -62,7 +62,8 @@ if (mode === "serve") {
     if (n === undefined) {
       throw new Error(
         `the longest description (${longest.name}, ${description.length} chars) has no closing phrase after char ${CLI_DEFAULT_DESCRIPTION_CAP} ` +
-          "that no other tool repeats, so this check cannot tell a cut description from a whole one",
+          "that no other tool repeats, so this check cannot tell a cut description from a whole one; pass a routing meta-review's task id " +
+          "(docs/claude-cli-version-bump.md step 5)",
       );
     }
     const expected = all.slice(-n).join(" ");
@@ -100,13 +101,13 @@ if (mode === "serve") {
       type Spec = { type?: string; name?: string; description?: string; defer_loading?: boolean; tools?: Spec[] };
       type Payload = { model?: unknown; parallel_tool_calls?: unknown; input?: Array<{ type?: string; tools?: Spec[] }>; tools?: Spec[] };
       const sent = new Map<string, Spec>();
-      const others = new Set<string>();
+      const outsideBoardNamespace = new Set<string>();
       for (const payload of tracePayloads(trace) as Iterable<Payload>) {
         if (!Array.isArray(payload.input)) continue;
         // ADR 0452 決定3・7 / ADR 0467 決定3 の前提の観測(門ではない): 推論の request の parallel_tool_calls と、盤面の名前空間の外の tool
         if (payload.model !== undefined) console.log(`${model}: request parallel_tool_calls=${JSON.stringify(payload.parallel_tool_calls)}`);
         const listed = [...(payload.tools ?? []), ...payload.input.filter((item) => item.type === "additional_tools").flatMap((item) => item.tools ?? [])];
-        for (const spec of listed) if (!(spec.type === "namespace" && spec.name === mcpNamespace(BOARD_MCP_SERVER))) others.add(`${spec.type}:${spec.name}`);
+        for (const spec of listed) if (!(spec.type === "namespace" && spec.name === mcpNamespace(BOARD_MCP_SERVER))) outsideBoardNamespace.add(`${spec.type}:${spec.name}`);
         for (const namespace of listed.filter((spec) => spec.type === "namespace" && spec.name === mcpNamespace(BOARD_MCP_SERVER)))
           for (const spec of namespace.tools ?? []) if (spec.name) sent.set(spec.name, { ...spec, defer_loading: spec.defer_loading || namespace.defer_loading });
       }
@@ -117,7 +118,7 @@ if (mode === "serve") {
         if (spec.defer_loading === true) return [`${tool.name} (defer_loading)`];
         return spec.description === tool.description ? [] : [`${tool.name} (description differs)`];
       });
-      console.log(`${model}: other tools in the request: ${[...others].join(", ") || "none"}`);
+      console.log(`${model}: other tools in the request: ${[...outsideBoardNamespace].join(", ") || "none"}`);
       const ok = result.status === 0 && wrong.length === 0;
       pass &&= ok;
       console.log(`${model}: ${sent.size} tools in ${mcpNamespace(BOARD_MCP_SERVER)}${wrong.length ? `; not whole: ${wrong.join(", ")}` : ""} — ${ok ? "合格" : "不合格"}`);

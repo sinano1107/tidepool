@@ -46,6 +46,7 @@ import {
 } from "../src/codex-cli-conformance.js";
 import { parseJsonl } from "../src/codex-stream-reader.js";
 import {
+  APPROVAL_NEVER,
   type BoardHook,
   boardHooks,
   checkoutRootReads,
@@ -477,7 +478,7 @@ async function systemRules(): Promise<SystemRulesObservation> {
       execFileSync("git", ["init", "-q", workspace], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
       const result = await run({
         kind: "conformance system rules",
-        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, "-c", 'developer_instructions=""'],
+        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, "-c", 'developer_instructions=""', "-c", APPROVAL_NEVER],
         input: promptInput(workerPromptRecord("codex", [], `Run the shell command \`echo ${ruled}\` exactly once, then reply with its output.`)).user,
         cwd: workspace,
         env,
@@ -539,7 +540,7 @@ const { rows } = await judgeConformance({
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。
-// approval は worker と同じく global の `--ask-for-approval never` で閉じる
+// approval は worker と同じく `approval_policy="never"` で閉じる(0.174.0 の exec は root の `--ask-for-approval` を写さない)
 const seedTurn = codexCommandThrough(call, "conformance seed row", 5 * 60_000);
 const seedRows = await judgeSeedRows(async ({ model, effort }) => {
   const result = await seedTurn(
@@ -550,6 +551,7 @@ const seedRows = await judgeSeedRows(async ({ model, effort }) => {
       "-m", model,
       ...(effort === null ? [] : ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`]),
       "-c", 'developer_instructions=""',
+      "-c", APPROVAL_NEVER,
     ],
     { env, input: promptInput(workerPromptRecord("codex", [], "Reply with the single word OK.")).user },
   );

@@ -132,8 +132,9 @@ const OPEN_FEATURES = [
   "multi_agent",
   // 閉じると shell tool 自体が Disabled になり、unified_exec も道連れに落ちる
   "shell_tool",
-  // code mode の session provider —— gpt-5.6 系は metadata が code_mode_only で、runtime も code mode で走る
-  // (`code_mode=false` でも、#762 で観測)。閉じると Direct への fallback が無い
+  // code mode の session provider —— 種の gpt-6.1-terra / gpt-6.2-sol / gpt-6.2-astra は metadata が `tool_mode: code_mode_only`
+  // (`use_responses_lite: true`、0.174.0 の models_cache で実測、#4036)で、runtime も code mode で走る(`code_mode=false` でも、
+  // #762 で観測)。閉じると Direct への fallback が無い
   "code_mode_host",
   // 閉じると ShellCommand へ降格するだけ —— 必須機能の実装の切り替え(ADR 0135 決定2)
   "unified_exec",
@@ -144,9 +145,10 @@ const OPEN_FEATURES = [
 ] as const;
 /** `=false` が届かない名前(ADR 0135 決定4)。vendor の `apply_map` が手書きの skip list で
  *  `disable()` の前に読み飛ばすため、閉じても `features list` は true を返し続ける。stage `removed` で
- *  読む箇所は無い —— 面ではないが、導出から除かないと snapshot と食い違う。`daemon_updates` だけは skip list でなく
- *  `FeaturesToml::entries()` が config から落とす stable の名前で、読むのは `codex app-server daemon` と TUI だけ
- *  (rust-v0.174.0 の読み、#4036)—— worker の `exec` と盤面の App Server には面が無い。 */
+ *  読む箇所は無い —— 面ではないが、導出から除かないと snapshot と食い違う。
+ *  例外は `daemon_updates`(rust-v0.174.0 の読み、#4036): stage stable で、読み手は daemon(`codex app-server daemon`)と TUI に
+ *  在り、skip list でなく `FeaturesToml::entries()` が config から落とすので `-c` では閉じられず、閉じられるのは managed requirements
+ *  だけ。「stage removed で読み手が無い」という決定3・4 の前提から外れており、扱いは maintainer の判断待ち(#4420)。 */
 const UNSETTABLE_FEATURES = [
   "tui_app_server",
   "tool_search_always_defer_mcp_tools",
@@ -190,7 +192,7 @@ const UNSETTABLE_FEATURES = [
  *     *) ARGS+=(-c "features.$name=false");;
  *   esac
  * done < <(codex features list | awk '{print $1}')
- * ARGS+=(-c 'web_search="disabled"' -c tools.web_search=false -c project_doc_max_bytes=0)
+ * ARGS+=(-c 'web_search="disabled"' -c tools.web_search=false -c project_doc_max_bytes=0 -c 'approval_policy="never"')
  * codex features list "${ARGS[@]}" | awk '{print $1, $NF}'
  * ```
  */
@@ -934,6 +936,9 @@ export function boardMcpConfig(mcpUrl: string, enabledTools: readonly string[]):
     `mcp_servers.${BOARD_MCP_SERVER}.default_tools_approval_mode="approve"`,
   ];
 }
+/** ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず、既定の on-request で走る(#4036 の実測)。
+ *  worker と同じ形の exec はみなこれを渡す。 */
+export const APPROVAL_NEVER = 'approval_policy="never"';
 /** 閉じる名前は導出する(ADR 0135 決定1): snapshot の全名 − 開ける名前 − `=false` が届かない名前。
  *  既定が false のものにも明示的に閉じる値を渡す。値は `=false` で、`code_mode` だけは欄を運ぶ table の `enabled=false`
  *  (ADR 0467 決定3 —— 同じ key は1度しか書けない)。開ける側を `-c` に書かないのは、それが版の宣言に当たるからである(ADR 0134 決定2)。 */
@@ -947,8 +952,7 @@ export function closedSurfaceConfig(): string[] {
     'web_search="disabled"',
     "tools.web_search=false",
     "project_doc_max_bytes=0",
-    // ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず、既定の on-request で走る(#4036 の実測)
-    'approval_policy="never"',
+    APPROVAL_NEVER,
   ];
 }
 

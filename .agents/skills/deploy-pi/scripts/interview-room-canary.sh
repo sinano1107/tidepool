@@ -14,7 +14,7 @@
 # `interview` type's floor (`emit-sandbox-settings.ts interview <room> --read <real env>
 # --allowed-domain registry.npmjs.org`).
 #   Claude — its profile and the work spawn shape (`acceptEdits`,
-#            `autoAllowBashIfSandboxed` at its default), cwd = the room, the real
+#            `autoAllowBashIfSandboxed: true`), cwd = the room, the real
 #            environment in `sandbox.filesystem.allowRead` and as a `Read` allow.
 #   Codex  — `codex sandbox -P tidepool-work -C <room>` with its `permissionConfig()`
 #            (`--codex`, which also emits the worker's NETWORK_PROXY_CONFIG line),

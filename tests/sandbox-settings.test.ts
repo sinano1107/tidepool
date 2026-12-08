@@ -177,7 +177,7 @@ describe("buildSandboxSettings の読みの範囲(ADR 0257)", () => {
 });
 
 /** ADR 0035(issue #144): review の書き込み床は permission 層が担うが、CLI の
- *  `sandbox.autoAllowBashIfSandboxed`(既定 true)が「サンドボックス内の Bash は
+ *  `sandbox.autoAllowBashIfSandboxed: true`(work が明示する値。未設定の既定は 2.1.335 から server の flag、#4036)が「サンドボックス内の Bash は
  *  承認不要」を意味するため、これを切らないと `--permission-mode manual` の床は
  *  そもそも存在しない。実測(macOS 2.1.220 / Pi 2.1.207 の両方)で、既定では
  *  `echo x > f` が通り、false では `Output redirection … was blocked.` になる。 */

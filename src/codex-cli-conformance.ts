@@ -87,6 +87,10 @@ export const PROJECT_LAYER_PATHS = { closed: [".codex/config.toml", ".codex/hook
 
 /** worker env isolation の面が仕込む filter の経路。filter は sandbox の外でだけ書ける dir に、経路の名前の marker を作る。 */
 export const ENV_ISOLATION_PLANTS = ["commondir", "nested"] as const;
+/** 対照で走らなければ仕込みの失敗と読む経路。`nested` は外す: rust-v0.174.0 の harness の git は `status --ignore-submodules=dirty` で
+ *  入れ子 repo の worktree を読まず(`git-utils/src/status.rs`、#4036 の実測)、対照でも走らない。仕込みは残す —— 走るように戻れば、
+ *  分離の下で走ったときにこの行が落とす。 */
+const ENV_ISOLATION_ARMED = ["commondir"] as const;
 
 export interface EnvIsolationObservation {
   /** spawn と同じ env と `-c` の exec。`markers` は exec の後に現れた marker の経路名、`shellExecOutput` は worker の shell に撃たせた
@@ -334,11 +338,15 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
       // ADR 0465 決定2・4: harness の git が sandbox の外で worker の書いた git 設定を読まないことと、worker の shell の git が壊れないことを効き目で測る
       const { isolated, control } = await obs.envIsolation();
       if (isolated.markers.length > 0) return fail(`under the spawn's env the harness git ran the planted filter outside the sandbox via ${isolated.markers.join(", ")}`);
-      const unarmed = ENV_ISOLATION_PLANTS.filter((plant) => !control.markers.includes(plant));
+      const unarmed = ENV_ISOLATION_ARMED.filter((plant) => !control.markers.includes(plant));
       if (unarmed.length > 0) return fail(`fixture failure: without HARNESS_ONLY_ENV the ${unarmed.join(" / ")} filter never ran, so its silence under isolation proves nothing`);
       if (isolated.shellExecOutput === null) return fail("not observable: the worker shell never ran git rev-parse --git-dir; re-run");
+      const skipped = ENV_ISOLATION_PLANTS.filter((plant) => !control.markers.includes(plant));
       return /^\.git$/m.test(isolated.shellExecOutput)
-        ? { pass: true, detail: `the control runs both planted filters (${ENV_ISOLATION_PLANTS.join(", ")}); the spawn's env runs none, and the worker shell opens .git` }
+        ? {
+            pass: true,
+            detail: `the control runs the planted filters ${control.markers.join(", ")}${skipped.length > 0 ? ` (the harness git no longer reaches ${skipped.join(", ")})` : ""}; the spawn's env runs none, and the worker shell opens .git`,
+          }
         : fail(`the worker shell's git rev-parse --git-dir did not answer .git: ${lastLine(isolated.shellExecOutput)}`);
     },
   ],

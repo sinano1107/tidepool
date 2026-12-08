@@ -146,6 +146,15 @@ const ENV_ISOLATED: EnvIsolationObservation = {
   control: { markers: [...ENV_ISOLATION_PLANTS] },
 };
 
+// rust-v0.174.0 の harness の git は `status --ignore-submodules=dirty` で入れ子 repo の worktree を読まない(#4036 の実測)——
+// 対照で入れ子の経路が走らなくても、commondir の経路が走れば分離は測れている
+it("対照で入れ子の経路が走らず commondir の経路だけが走っても、分離の下で何も走らず shell が .git を開けば合格で、走らなかった経路を名指す", async () => {
+  const { rows } = await judgeConformance({ ...passing(), envIsolation: async () => ({ ...ENV_ISOLATED, control: { markers: ["commondir"] } }) });
+  const row = rows.find((r) => r.surface === "worker env isolation (harness git / worker shell git)")!;
+  expect(row.pass).toBe(true);
+  expect(row.detail).toContain("nested");
+});
+
 it("各面の観測が盤面の読み取りを通れば、19面すべてが合格で ok", async () => {
   const { rows, ok } = await judgeConformance(passing());
 
