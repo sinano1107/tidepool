@@ -33,7 +33,7 @@ import {
   codexCommandThrough,
   codexProbeStop,
 } from "./codex-app-server.js";
-import { codexExitFields, codexStreamObservation, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
+import { codexExitFields, codexStreamObservation, HOOK_LEDGER_TOOLS, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -113,6 +113,8 @@ const BOARD_HOOK_MATCHER = "mcp__tidepool__.*";
  *  届けて知らない操作として門を閉じる。Codex は `|` 以外の記号を含む matcher を端を固定しない正規表現として読む
  *  (`hooks/src/engine/matcher.rs`)ので、両端を固定する。 */
 const CHILD_OPERATION_MATCHER = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
+/** Hook の台帳に書く道具(ADR 0469 決定1)。stdout が item ごと落とす呼び出しは、この道具のもの(#4370 の実測)。道具は投影が照合に使う表と同じ。 */
+const HOOK_LEDGER_MATCHER = `^(${Object.keys(HOOK_LEDGER_TOOLS).join("|")})$`;
 /** Short placement-only probe: debug prompt-input does not read stdin. Exec workers do (ADR 0326). */
 export const CODEX_PROMPT_MARKER = promptInput(workerPromptRecord("codex", [
   { part: "protocol", text: "tidepool-containment-probe: board context" },
@@ -904,9 +906,10 @@ try {
 } catch (error) { deny("Tidepool hook failed closed: " + String(error)); }
 `;
 
-/** Board-owned hook: append the hook input as one line to the session's ledger (argv[2]), which the running-subagent gate counts
- * (ADR 0452 決定3). A PreToolUse it cannot record is denied, so an uncounted child never starts; other events cannot be stopped.
- * Unparseable input is recorded as an unreadable line, so the count closes instead of skipping it. */
+/** Board-owned hook: append the hook input as one line to the ledger named by argv[2] — the session's child-operation ledger the
+ * running-subagent gate counts (ADR 0452 決定3), or its Hook ledger the Episode projection reads (ADR 0469 決定1). A PreToolUse it cannot
+ * record is denied, so no unrecorded call starts; other events cannot be stopped. Unparseable input is recorded as an unreadable line,
+ * so the readers close or count it instead of skipping it. */
 const LEDGER_HOOK = `#!/usr/bin/env node
 import { appendFileSync, readFileSync } from "node:fs";
 ${DENY}
@@ -921,7 +924,7 @@ try {
   } catch { line = JSON.stringify(raw); }
   appendFileSync(process.argv[2], line + "\\n");
 } catch (error) {
-  if (event === undefined || event === "PreToolUse") deny("Tidepool could not record this subagent operation: " + String(error));
+  if (event === undefined || event === "PreToolUse") deny("Tidepool could not record this tool call: " + String(error));
 }
 `;
 
@@ -929,10 +932,10 @@ const hookScriptPath = (codexHome: string, name: string) => join(codexHome, "tid
 
 /** preflight と spawn が並行に書き直すので、走っている hook が書きかけの script を読まないよう rename で置き換える。中身は session に
  *  依らない —— session ごとの台帳はコマンドの引数で渡す。台帳の dir もここで作る。 */
-function installBoardHooks(codexHome: string): void {
+export function installBoardHooks(codexHome: string): void {
   mkdirSync(join(codexHome, "tidepool-hooks"), { recursive: true });
   mkdirSync(codexLedgerDir(codexHome), { recursive: true });
-  for (const [name, text] of [["main-thread-mcp.mjs", MAIN_THREAD_HOOK], ["subagent-ledger.mjs", LEDGER_HOOK]] as const) {
+  for (const [name, text] of [["main-thread-mcp.mjs", MAIN_THREAD_HOOK], ["ledger.mjs", LEDGER_HOOK]] as const) {
     const path = hookScriptPath(codexHome, name);
     const staged = `${path}.${process.pid}.tmp`;
     writeFileSync(staged, text);
@@ -942,7 +945,7 @@ function installBoardHooks(codexHome: string): void {
 }
 
 /** 盤面が Codex に宣言する hook の1つ。 */
-interface BoardHook {
+export interface BoardHook {
   event: "PreToolUse" | "PostToolUse" | "SubagentStart" | "SubagentStop";
   matcher: string | null;
   command: string;
@@ -951,21 +954,28 @@ interface BoardHook {
 /** Codex は hook のコマンドを `$SHELL -lc` で走らせる(rust-v0.163.0 の `build_command`)ので、引数は shell の単語にする。 */
 const shellWord = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 
-/** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)と、
- *  子の操作を session の台帳に書く hook(ADR 0452 決定3)。 */
-function boardHooks(codexHome: string, ledger: string): BoardHook[] {
-  const ledgerCommand = `${shellWord(hookScriptPath(codexHome, "subagent-ledger.mjs"))} ${shellWord(ledger)}`;
+/** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)、
+ *  子の操作を session の子の操作の台帳(`subagentLedger`)に書く hook(ADR 0452 決定3)、stdout が落とす呼び出しの出所として Bash と
+ *  apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。 */
+export function boardHooks(codexHome: string, subagentLedger: string, hookLedger: string): BoardHook[] {
+  const ledgerCommand = (path: string) => `${shellWord(hookScriptPath(codexHome, "ledger.mjs"))} ${shellWord(path)}`;
   return [
     { event: "PreToolUse", matcher: BOARD_HOOK_MATCHER, command: hookScriptPath(codexHome, "main-thread-mcp.mjs") },
-    { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand },
-    { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand },
-    { event: "SubagentStart", matcher: null, command: ledgerCommand },
-    { event: "SubagentStop", matcher: null, command: ledgerCommand },
+    { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
+    { event: "PreToolUse", matcher: HOOK_LEDGER_MATCHER, command: ledgerCommand(hookLedger) },
+    { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
+    { event: "PostToolUse", matcher: HOOK_LEDGER_MATCHER, command: ledgerCommand(hookLedger) },
+    { event: "SubagentStart", matcher: null, command: ledgerCommand(subagentLedger) },
+    { event: "SubagentStop", matcher: null, command: ledgerCommand(subagentLedger) },
   ];
 }
 
+/** preflight と検査の placeholder の Hook の台帳。読む session は無い。spawn の封じ込めの観測もここを宣言する —— session の台帳の名前は
+ *  worker_spawned の id から来て(ADR 0469 決定2)、観測はその event より前に撃つ。 */
+const placeholderHookLedger = (codexHome: string) => join(codexLedgerDir(codexHome), "placeholder.hooks.jsonl");
+
 /** preflight と検査の placeholder の宣言。この台帳を読む session は無い。 */
-const placeholderHooks = (codexHome: string) => boardHooks(codexHome, join(codexLedgerDir(codexHome), "placeholder.jsonl"));
+const placeholderHooks = (codexHome: string) => boardHooks(codexHome, join(codexLedgerDir(codexHome), "placeholder.jsonl"), placeholderHookLedger(codexHome));
 
 /** 門の宣言。同じ event の hook は1つの値にまとめる —— 同じ key の `-c` を2つ渡すと後のものが前のものを置き換える。 */
 function hookConfig(hooks: readonly BoardHook[]): string[] {
@@ -1744,6 +1754,7 @@ export class CodexWorker implements WorkerAdapter {
     const github = githubVerbSurface(this.options.db, task, { requested: agent.definition.githubVerbs, profile: agent.profile, workspace, identity: this.options.githubIdentity === true });
     const taskMcpUrl = new URL(this.options.mcpUrl);
     taskMcpUrl.searchParams.set("task", task.id);
+    const sessionHooks = (hookLedger: string) => boardHooks(this.options.codexHome, codexLedgerPath(this.options.codexHome, task.id, sessionId), hookLedger);
     const input = {
       taskType: task.type,
       // openai の行は「無い」を取らない —— 書く入口が拒む(ADR 0218 決定5)
@@ -1772,7 +1783,7 @@ export class CodexWorker implements WorkerAdapter {
       allowedDomains: workspace.allowed_domains ?? [],
       readPaths: runPlaceReadPaths(place),
       executable: this.options.executable,
-      hooks: boardHooks(this.options.codexHome, codexLedgerPath(this.options.codexHome, task.id, sessionId)),
+      hooks: sessionHooks(placeholderHookLedger(this.options.codexHome)),
     };
     const taskTemp = realpathSync(mkdtempSync(join(tmpdir(), taskTempPrefix("codex", task.id))));
     // 削除の失敗で session の後始末を止めない(issue #705)
@@ -1809,10 +1820,12 @@ export class CodexWorker implements WorkerAdapter {
     // scheduler の catch の外なので、失敗は自分で spawn_failed に落とす(Claude adapter の skill 列挙と同じ形)。
     // 列挙・観測の間に session が終わったら(停止・解放・再 pickup)、task temp だけ片付けて何も書かずに終わる(#1973)
     const live = liveSession(this.options.db, task.id);
-    // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)
-    const workerConfigAt = (at: string, reads: readonly string[]) => (translation: CodexSkillTranslation) =>
+    // 観測と spawn は同じこの設定(ADR 0259 決定3)。同梱 skill を許した設定だけ `.system` を読める(ADR 0337 決定5)。違うのは Hook の台帳の
+    // 置き場だけ —— 置き場は worker_spawned の id で決まり(ADR 0469 決定2)、観測はその前に走る。観測は道具を呼ばないので台帳に書かない
+    const workerConfigAt = (at: string, reads: readonly string[]) => (translation: CodexSkillTranslation, hooks = input.hooks) =>
       spawnConfig({
         ...input,
+        hooks,
         workspace: at,
         readPaths: [...input.readPaths, ...bundledSkillReads(this.options.codexHome, translation)],
         taskTemp,
@@ -1956,7 +1969,7 @@ export class CodexWorker implements WorkerAdapter {
           "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust",
           "-C", workspacePath,
           "-m", setting.model,
-          ...configArgs(workerConfig(checked.translation)),
+          ...configArgs(workerConfig(checked.translation, sessionHooks(this.options.transcripts.hookLedgerPath(task.id, spawned)))),
         ],
         { cwd: workspacePath, env, stdin: "pipe" },
       );

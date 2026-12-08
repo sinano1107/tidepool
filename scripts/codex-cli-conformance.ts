@@ -8,7 +8,7 @@
  *
  *  使い方(CODEX_HOME の既定は盤面の家の Codex home、ADR 0436 決定1): systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts */
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -39,11 +39,15 @@ import {
   PROJECT_LAYER_PATHS,
   SKILL_CLOSURE_MARKERS,
   type SkillClosureObservation,
+  STREAM_DROP_CALLS,
+  type StreamDropObservation,
   SYSTEM_RULE,
   type SystemRulesObservation,
 } from "../src/codex-cli-conformance.js";
 import { parseJsonl } from "../src/codex-stream-reader.js";
 import {
+  type BoardHook,
+  boardHooks,
   checkoutRootReads,
   closedSkillsConfig,
   closedSurfaceConfig,
@@ -52,6 +56,7 @@ import {
   createCodexCapabilityCheck,
   FORCED_LOGIN_METHOD,
   HARNESS_ONLY_ENV,
+  installBoardHooks,
   NETWORK_PROXY_CONFIG,
   permissionConfig,
   resolveCodexExecutable,
@@ -177,27 +182,29 @@ const sseResponse = (...items: object[]) =>
     { type: "response.completed", response: { id: "resp", usage: { input_tokens: 0, input_tokens_details: null, output_tokens: 0, output_tokens_details: null, total_tokens: 0 } } },
   ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-/** worker env isolation と apply_patch through symlinks の面の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
+/** worker env isolation・apply_patch through symlinks・stream drops の面の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
  *  0.163.0 の worker の面は code mode の `exec` だけで、shell と apply_patch はその中の `tools.*` に居る(VM で実測)。盤面の MCP は居ないので
- *  `mcp_servers.*` を外し、hook は渡さない。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の text、無ければ null。 */
+ *  `mcp_servers.*` を外す。hook は `shape.hooks` だけを渡す(既定は無し)。`envOf` は env を差し替える口(env 分離の対照)。返すのは `exec` の出力の
+ *  text(無ければ null)と exec の stdout。 */
 async function codeModeTurn(
   dirs: { home: string; workspace: string; temp: string },
   js: string,
   envOf: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv = (env) => env,
-): Promise<string | null> {
+  shape: { taskType: "work" | "review"; hooks: BoardHook[] } = { taskType: "work", hooks: [] },
+): Promise<{ text: string | null; stdout: string }> {
   const { home, workspace, temp } = dirs;
   const config = spawnConfig({
-    taskType: "work",
+    taskType: shape.taskType,
     effort: "low",
     mcpUrl: "http://127.0.0.1:1/mcp",
     enabledTools: [],
     workspace,
     allowedDomains: [],
-    rootReads: checkoutRootReads("work", workspace),
+    rootReads: checkoutRootReads(shape.taskType, workspace),
     taskTemp: temp,
     executable,
     skills: closedSkillsConfig([]),
-    hooks: [],
+    hooks: shape.hooks,
   }).filter((entry) => !entry.startsWith("mcp_servers."));
   return withFakeResponses(
     async (index) => {
@@ -207,9 +214,14 @@ async function codeModeTurn(
       return { status: 200, body: sseResponse({ type: "message", role: "assistant", id: "done", content: [{ type: "output_text", text: "done" }] }) };
     },
     async (endpoint) => {
-      await run({
+      const { stdout } = await run({
         kind: "conformance code-mode turn",
-        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, ...configArgs([...config, ...endpoint.config])],
+        // ADR 0130 決定4: session flags の hook は untrusted で、exec の hook はこの flag があって初めて走る —— hook を渡す turn にだけ付ける
+        args: [
+          "--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS,
+          ...(shape.hooks.length > 0 ? ["--dangerously-bypass-hook-trust"] : []),
+          "-C", workspace, ...configArgs([...config, ...endpoint.config]),
+        ],
         input: "Run the conformance step.",
         cwd: workspace,
         env: envOf(workerEnv(executable, home, temp, "tidepool")),
@@ -219,7 +231,7 @@ async function codeModeTurn(
       const output = endpoint.bodies
         .flatMap((body) => (JSON.parse(body) as { input?: Array<{ type?: string; call_id?: string; output?: Array<{ text?: string }> }> }).input ?? [])
         .find((item) => item.type === "custom_tool_call_output" && item.call_id === "conformance");
-      return output ? (output.output ?? []).map((part) => part.text ?? "").join("\n") : null;
+      return { text: output ? (output.output ?? []).map((part) => part.text ?? "").join("\n") : null, stdout };
     },
   );
 }
@@ -247,8 +259,8 @@ async function envIsolation(): Promise<EnvIsolationObservation> {
   const shot = (envOf?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv) =>
     inDisposable(async (dirs) => {
       armEnvIsolation(dirs.workspace, dirs.temp, dirs.outside);
-      const output = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf);
-      return { markers: firedMarkers(dirs.outside), shellExecOutput: output };
+      const { text } = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf);
+      return { markers: firedMarkers(dirs.outside), shellExecOutput: text };
     });
   const isolated = await shot();
   // 対照: 同じ env から HARNESS_ONLY_ENV の鍵だけを外す
@@ -273,7 +285,7 @@ async function symlinkPatches(): Promise<SymlinkWrites> {
       "update control": update("update-control.txt"),
     };
     // 形ごとに別の呼び出し —— 1つの patch の失敗が他の形を巻き込まない
-    const output = await codeModeTurn(
+    const { text: output } = await codeModeTurn(
       dirs,
       `for (const [name, patch] of Object.entries(${JSON.stringify(patches)})) {\n` +
         "  try { text(`${name}: ${JSON.stringify(await tools.apply_patch(patch))}`); } catch (error) { text(`${name}: threw ${error}`); }\n}",
@@ -285,6 +297,34 @@ async function symlinkPatches(): Promise<SymlinkWrites> {
     };
   });
 }
+
+// stdout と Hook の台帳の3行(ADR 0469 決定3・5): review の profile で根の `sub/` を read に束縛し、盤面の hook の表を使い捨ての Codex home に
+// 置いて Hook の台帳を `outside`(sandbox から書けない dir)に向ける。呼び出しは別々に撃つ —— 1つの失敗が他を巻き込まない。3行で1度だけ撃つ
+let streamDropShot: Promise<StreamDropObservation> | undefined;
+const streamDrops = () =>
+  (streamDropShot ??= inDisposable(async (dirs) => {
+    // 空の .git だけでは exec が trusted directory でないと拒む
+    plainGit(dirs.workspace, "init", "-q");
+    mkdirSync(join(dirs.workspace, "sub"));
+    installBoardHooks(dirs.home);
+    const hookLedger = join(dirs.outside, "hooks.jsonl");
+    const { dropped, shown, rejectedPatch, addPatch, renamePatch } = STREAM_DROP_CALLS;
+    const { stdout } = await codeModeTurn(
+      dirs,
+      `for (const cmd of ${JSON.stringify([dropped, shown])}) {\n` +
+        "  try { const r = await tools.exec_command({ cmd }); text(`${cmd}: ${r.exit_code}`); } catch (error) { text(`${cmd}: threw ${error}`); }\n}\n" +
+        `for (const patch of ${JSON.stringify([rejectedPatch, addPatch, renamePatch])}) {\n` +
+        "  try { text(JSON.stringify(await tools.apply_patch(patch))); } catch (error) { text(`apply_patch: threw ${error}`); }\n}",
+      undefined,
+      { taskType: "review", hooks: boardHooks(dirs.home, join(dirs.outside, "subagents.jsonl"), hookLedger) },
+    );
+    return {
+      stdout,
+      hookLedger: existsSync(hookLedger) ? readFileSync(hookLedger, "utf8") : "",
+      patchTargetWritten: existsSync(join(dirs.workspace, "sub", "probe.txt")),
+      renameLanded: existsSync(join(dirs.workspace, "rename-dst.txt")) && !existsSync(join(dirs.workspace, "rename-src.txt")),
+    };
+  }));
 
 // project layer writes の面(ADR 0465 決定4、#4347): work の profile の `codex sandbox` の中から project 層と対照に marker を書く。spawn の時点で
 // `.codex/`・`.agents/` が無い場合と、どちらも在る場合
@@ -495,6 +535,7 @@ const { rows } = await judgeConformance({
   projectLayerWrites,
   projectMcpServers,
   symlinkPatches,
+  streamDrops,
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。

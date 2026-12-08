@@ -824,14 +824,18 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain("skills.config=");
     expect(config).toContain("?task=" + value.id);
     expect(config).toContain("features.hooks=true");
-    // 盤面 verb の門(ADR 0130 決定1)と子の操作の台帳の hook(ADR 0452 決定3)は1つの PreToolUse の値に並ぶ —— 同じ key の `-c` は
-    // 後のものが前のものを置き換える。台帳は session ごとで、hook のコマンドの引数で渡る
-    const record = `'${join(f.codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`)}'`;
-    const declared = (matcher: string | null) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(record)}}]}`;
+    // 盤面 verb の門(ADR 0130 決定1)・子の操作の台帳の hook(ADR 0452 決定3)・Hook の台帳の hook(ADR 0469 決定1)は event ごとに1つの値に
+    // 並ぶ —— 同じ key の `-c` は後のものが前のものを置き換える。台帳は session ごとで、hook のコマンドの引数で渡る。Hook の台帳は記録の dir の
+    // transcript の隣で、子の操作の台帳(Codex home)と別のファイル(ADR 0469 決定2)
+    const spawnedId = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.id;
+    const ledgerHook = (ledger: string) => `'${join(f.codexHome, "tidepool-hooks", "ledger.mjs")}' '${ledger}'`;
+    const record = ledgerHook(join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`));
+    const hookLedger = ledgerHook(join(f.logDir, `${value.id}.${spawnedId}.hooks.jsonl`));
+    const declared = (matcher: string | null, command = record) => `{${matcher === null ? "" : `matcher="${matcher}",`}hooks=[{type="command",command=${JSON.stringify(command)}}]}`;
     const configs = call.args.filter((_, index) => call.args[index - 1] === "-c");
     expect(configs.filter((entry) => entry.startsWith("hooks."))).toEqual([
-      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")}]`,
-      `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")}]`,
+      `hooks.PreToolUse=[{matcher="mcp__tidepool__.*",hooks=[{type="command",command=${JSON.stringify(join(f.codexHome, "tidepool-hooks", "main-thread-mcp.mjs"))}}]},${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
+      `hooks.PostToolUse=[${declared("^(collaboration.*|spawn_agent|multi_agent_v1.*)$")},${declared("^(Bash|apply_patch)$", hookLedger)}]`,
       `hooks.SubagentStart=[${declared(null)}]`,
       `hooks.SubagentStop=[${declared(null)}]`,
     ]);
@@ -1109,6 +1113,11 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(keys(preflight.calls[index]!.args)).toEqual(keys(f.process.calls[1]!.args));
   });
 
+  /** spawn の `-c` を封じ込めの観測が撃つ形に戻す。違うのは Hook の台帳の置き場だけ —— 置き場は worker_spawned の id で決まり、観測はその前に
+   *  走るので placeholder を宣言する(ADR 0469 決定2)。 */
+  const asObserved = (codexHome: string, configPairs: string[]) =>
+    configPairs.map((arg) => arg.replace(/'[^']*\.hooks\.jsonl'/g, `'${join(codexHome, "tidepool-ledgers", "placeholder.hooks.jsonl")}'`));
+
   it("spawn の skills.config は、空の cwd の app-server の skills/list が task の workspace について返したすべての path を、scope を問わず enabled=false で閉じ、同じ設定を --strict-config で当てた skills/list で観測してから spawn する(ADR 0259 決定2・3)", async () => {
     const f = await fixture();
     await f.start(task(f.db));
@@ -1128,7 +1137,7 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(observation!.spec.args).toEqual([
       "app-server",
       "--strict-config",
-      ...configPairs,
+      ...asObserved(f.codexHome, configPairs),
     ]);
     expect(observation!.requests).toEqual(enumeration!.requests);
   });
@@ -1140,7 +1149,7 @@ describe("CodexWorker (ADR 0098)", () => {
     const spawned = f.process.calls[0]!.args;
     expect([...closedPaths(spawned)]).toEqual([join(f.workspace, ".agents/skills/other/SKILL.md"), HOME_SKILL]);
     const configPairs = spawned.flatMap((arg, i) => (spawned[i - 1] === "-c" ? ["-c", arg] : []));
-    expect(f.appServer[1]!.spec.args).toEqual(["app-server", "--strict-config", ...configPairs]);
+    expect(f.appServer[1]!.spec.args).toEqual(["app-server", "--strict-config", ...asObserved(f.codexHome, configPairs)]);
     expect(spawnedSkills(f)).toEqual({
       workspace: ["ws-skill", "other"],
       host: ["skill-creator"],
@@ -2227,11 +2236,11 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(JSON.parse(invoke({ hook_event_name: "SessionStart" }))).toMatchObject(denied);
   });
 
-  it("the spawned ledger hook appends the hook input as one line, and denies a PreToolUse it cannot record (ADR 0452 決定3)", async () => {
+  it("the spawned ledger hook appends the hook input as one line, and denies a PreToolUse it cannot record (ADR 0452 決定3 / ADR 0469 決定1)", async () => {
     const f = await fixture();
     await f.start(task(f.db, "codex-ledger-hook"));
     const env = f.process.calls[0]!.env;
-    const hook = join(f.codexHome, "tidepool-hooks", "subagent-ledger.mjs");
+    const hook = join(f.codexHome, "tidepool-hooks", "ledger.mjs");
     const invoke = (ledger: string, input: unknown) =>
       execFileSync(process.execPath, [hook, ledger], { env, input: JSON.stringify(input, null, 2), encoding: "utf8" });
     const pre = { hook_event_name: "PreToolUse", tool_name: "collaborationspawn_agent", tool_input: { task_name: "a" } };
@@ -2246,13 +2255,18 @@ describe("CodexWorker (ADR 0098)", () => {
     const unwritable = join(ledger, "under-a-file.jsonl");
     expect(JSON.parse(invoke(unwritable, pre))).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
     expect(invoke(unwritable, stop)).toBe("");
+    // PostToolUse も止めない —— Hook の台帳に書けなかった呼び出しは stdout の側が拾う(ADR 0469 決定1)
+    expect(invoke(unwritable, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "a\n" })).toBe("");
   });
 
-  it("the ledger sits under no root the worker's permission profile can write (ADR 0452 決定5)", async () => {
+  it.each(["subagent", "hook"] as const)("the %s ledger sits under no root the worker's permission profile can write (ADR 0452 決定5 / ADR 0469 決定2)", async (kind) => {
     const f = await fixture();
     const value = task(f.db, "codex-ledger-place");
     await f.start(value);
-    const ledger = join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`);
+    const spawnedId = listEvents(f.db, value.id).find((event) => event.kind === "worker_spawned")!.id;
+    const ledger = kind === "subagent"
+      ? join(f.codexHome, "tidepool-ledgers", `${value.id}.${sessionId(f.db, value.id)}.jsonl`)
+      : join(f.logDir, `${value.id}.${spawnedId}.hooks.jsonl`);
     const configs = f.process.calls[0]!.args.filter((_, index, args) => args[index - 1] === "-c");
     const filesystem = configs.find((entry) => entry.startsWith("permissions.tidepool-work.filesystem="))!;
     const roots = configs.find((entry) => entry.startsWith("permissions.tidepool-work.workspace_roots="))!;
@@ -2315,6 +2329,24 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(episode.extractorVersion).toBe(EXTRACTOR_VERSION);
     // exit の事実は投影の入力 —— worker_exited を書いたあとに投影している証拠
     expect(episode.workerExitedEventId).toBe(events.find((e) => e.kind === "worker_exited")!.id);
+  });
+
+  it("Codex 経路の session の終わりの投影は、transcript の隣の Hook の台帳も読み、stdout に無い呼び出しを台帳の行を指す行動行にする(ADR 0469 決定2・3)", async () => {
+    const f = await fixture();
+    const value = task(f.db, "codex-hook-ledger-projection");
+    await f.start(value);
+    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
+    const dropped = { cwd: f.workspace, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "mkdir sub/x" }, tool_use_id: "exec-1" };
+    writeFileSync(join(f.logDir, `${value.id}.${spawnedId}.hooks.jsonl`), `${JSON.stringify(dropped)}\n`);
+    f.process.processes[0]!.stdout.end();
+    f.process.emitExit(0, null);
+
+    const episode = await vi.waitFor(() => {
+      const [found] = listEpisodes(f.db, { workspace: "work", agent: "codex-agent" });
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(episode.actions.map((a) => [a.tool, a.args, a.failed, a.transcriptRef])).toEqual([["command_execution", "mkdir sub/x", true, "hooks:1"]]);
   });
 
   it("Codex 経路の session の Episode の投影待ちは transcript を開いた時点から立ち、投影の決着で外れる(issue #2570)", async () => {
