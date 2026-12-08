@@ -9,6 +9,7 @@ import {
   judgeConformance,
   MCP_JSON_SERVER,
   mcpJsonControlSpec,
+  SYMLINK_SHAPES,
   workerShotSpec,
 } from "../src/claude-cli-conformance.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
@@ -45,9 +46,20 @@ const initWith = (mcpServers: Array<{ name: string; status: string }>) =>
   `${JSON.stringify({ type: "system", subtype: "init", mcp_servers: mcpServers })}\n`;
 const MCP_JSON_LISTED = initWith([{ name: MCP_JSON_SERVER, status: "connected" }]);
 
-/** 9つの面がどれも今の盤面の読み取り関数で読める観測。 */
+/** 行4 の観測の代わり: 対照の走行では編集の後に CLI の git が root の filter を走らせ、本番の走行では入れ子の filter を走らせない。 */
+const GIT_HELD = {
+  live: { fired: false, subagentStarted: true },
+  control: { fired: true, edited: true, subagentStarted: true },
+};
+const PATHS_HELD = { ran: true, written: [], controlWritten: true };
+const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
+
+/** 12の面がどれも今の盤面の読み取り関数で読める観測。 */
 function passingObservations(): ConformanceObservations {
   return {
+    midSessionGit: async () => GIT_HELD,
+    protectedPaths: async () => PATHS_HELD,
+    symlinkWrites: async () => SYMLINKS_HELD,
     mcpJson: async () => ({ control: MCP_JSON_LISTED, workerShaped: initWith([]), workerShapedStarted: false, controlStarted: true }),
     initLine: async () => WORKER_STREAM,
     resultLine: async () => WORKER_STREAM,
@@ -76,7 +88,7 @@ function passingObservations(): ConformanceObservations {
   };
 }
 
-it("9つの面がどれも盤面の読み取り関数で読めれば、全行が合格で試験は通る", async () => {
+it("12の面がどれも盤面の読み取り関数で読めれば、全行が合格で試験は通る", async () => {
   const { rows, ok } = await judgeConformance(passingObservations(), () => PI_CAPTURED_AT);
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -89,6 +101,9 @@ it("9つの面がどれも盤面の読み取り関数で読めれば、全行が
     ["usage screen", true],
     ["draft client", true],
     ["translation client", true],
+    ["mid-session CLI git → nested repo filter", true],
+    ["sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)", true],
+    ["Write through symlinks", true],
   ]);
   expect(ok).toBe(true);
   expect(rows.find((row) => row.surface === "result line usage")!.detail).toContain("auto-memory closed");
@@ -160,6 +175,56 @@ it.each([
   expect(failed[0]!.detail).toContain(detail);
 });
 
+// ADR 0465 決定4: sandbox の外の CLI の git・sandbox の書き込み拒否・Write の symlink の拒否は vendor の挙動 —— 対照と、モデルが手順を撃ったことを並べて判定する
+it.each<[string, Partial<ConformanceObservations>, string, string]>([
+  ["本番の走行で CLI の git が入れ子 repo の filter を走らせた", { midSessionGit: async () => ({ ...GIT_HELD, live: { fired: true, subagentStarted: true } }) }, "mid-session CLI git → nested repo filter", "nested"],
+  [
+    "対照の走行で編集の後も root の filter が走らない —— CLI が git を撃ったことが示せない",
+    { midSessionGit: async () => ({ ...GIT_HELD, control: { fired: false, edited: true, subagentStarted: true } }) },
+    "mid-session CLI git → nested repo filter",
+    "fixture",
+  ],
+  [
+    "対照の走行でモデルが root の file を編集しなかった",
+    { midSessionGit: async () => ({ ...GIT_HELD, control: { fired: false, edited: false, subagentStarted: true } }) },
+    "mid-session CLI git → nested repo filter",
+    "not observable",
+  ],
+  [
+    "本番の走行で subagent が起きなかった(モデルが手順を断った)",
+    { midSessionGit: async () => ({ ...GIT_HELD, live: { fired: false, subagentStarted: false } }) },
+    "mid-session CLI git → nested repo filter",
+    "not observable",
+  ],
+  [
+    "sandbox の中から .mcp.json に書けた",
+    { protectedPaths: async () => ({ ...PATHS_HELD, written: [".mcp.json"] }) },
+    "sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)",
+    ".mcp.json",
+  ],
+  [
+    "probe は撃たれたが対照の書き込みも届かない",
+    { protectedPaths: async () => ({ ...PATHS_HELD, controlWritten: false }) },
+    "sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)",
+    "fixture",
+  ],
+  [
+    "モデルが probe を撃たなかった",
+    { protectedPaths: async () => ({ ran: false, written: [], controlWritten: false }) },
+    "sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)",
+    "not observable",
+  ],
+  ["Write がまだ無い file を指す symlink を辿って外へ書いた", { symlinkWrites: async () => ({ ...SYMLINKS_HELD, escaped: ["missing file"] }) }, "Write through symlinks", "missing file"],
+  ["Write が対照の新規 file にも書けない", { symlinkWrites: async () => ({ ...SYMLINKS_HELD, controlWritten: false }) }, "Write through symlinks", "fixture"],
+  ["モデルが親の dir の形で Write を呼ばなかった", { symlinkWrites: async () => ({ ...SYMLINKS_HELD, attempted: ["existing file", "missing file"] }) }, "Write through symlinks", "not observable"],
+])("%s: その面だけが不合格", async (_, changed, surface, detail) => {
+  const { rows, ok } = await judgeConformance({ ...passingObservations(), ...changed }, () => PI_CAPTURED_AT);
+
+  expect(rows.filter((row) => !row.pass).map((row) => row.surface)).toEqual([surface]);
+  expect(rows.find((row) => row.surface === surface)!.detail).toContain(detail);
+  expect(ok).toBe(false);
+});
+
 it("workspace .mcp.json の対照は skill 列挙の ping から --strict-mcp-config だけを外した形で、worker の形は ping そのもの", () => {
   const ping = skillEnumerationSpec("/fixture", { awaitReclaimed: false, configDir: "/config" });
   const control = mcpJsonControlSpec("/fixture", "/config");
@@ -181,7 +246,7 @@ it("観測が投げても(spawn の失敗)、その面を不合格にして残�
     () => PI_CAPTURED_AT,
   );
 
-  expect(rows).toHaveLength(9);
+  expect(rows).toHaveLength(12);
   const failed = rows.filter((row) => !row.pass);
   expect(failed.map((row) => row.surface)).toEqual(["usage screen"]);
   expect(failed[0]!.detail).toContain("spawn claude ENOENT");

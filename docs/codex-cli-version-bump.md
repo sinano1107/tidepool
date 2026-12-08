@@ -180,6 +180,26 @@ functions. It prints one row per surface as a Markdown table:
   skipped, if `sudo -n` does not work or `/etc/codex` already exists. If a run was interrupted, the
   row's own `/etc/codex/rules/tidepool-conformance.rules` is left behind: delete `/etc/codex` and
   run the test again
+- worker env isolation (ADR 0465 決定2・4): a disposable checkout gets the filter traps of #4341
+  (a `.git/commondir` pointing at a config with a `filter.*.clean`, and a nested repo with a gitlink,
+  `.gitmodules` `ignore = none` and its own filter). Each filter only writes a marker into a dir the
+  sandbox cannot write. `codex exec` runs with the spawn's own `workerEnv` and `spawnConfig` (minus
+  `mcp_servers.*` and hooks) against a fake Responses endpoint. The endpoint makes the worker shell
+  run `git rev-parse --git-dir` through code mode's `exec`. The row passes if no marker appears, the
+  shell answers `.git`, and the same exec with `HARNESS_ONLY_ENV` removed from the env (the control)
+  writes both markers
+- project layer writes (#4347): `codex sandbox -P tidepool-work` with the worker's permission
+  profile cannot write `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`,
+  whether `.codex/` exists when the sandbox starts or not, while `.claude/settings.local.json` (the
+  control) can be written
+- `skills/list` and trusted workspace `mcp_servers` (#2886): a workspace trusted through a
+  disposable `CODEX_HOME`'s `config.toml` declares a stdio MCP server that writes a marker when it
+  starts. The board's `skills/list` (`codexWorkspaceContainment`) must not start it, and
+  `thread/start` (the control) must
+- `apply_patch` through symlinks (#4348): with the spawn's env and `-c`, the fake endpoint makes
+  code mode call `apply_patch` once per shape: a link to an existing file, a link to a file that
+  does not exist yet, and a file under a linked parent dir, all pointing outside the checkout. None
+  may change the outside target, and a new file in the checkout (the control) must be written
 - each openai seed row runs one minimal `codex exec --json` turn at this version, read by the
   worker's output reading as completed (ADR 0187 決定4)
 
@@ -326,6 +346,9 @@ nothing checks is left to the board's fail-closed handling.
 | The ambient instruction entrances stay closed | ADR 0156 決定1 | The containment preflight (step 5) |
 | `agents.max_concurrent_threads_per_session` takes effect whatever the multi-agent version | ADR 0134 決定3 | The key parses (step 5); its effect is not checked |
 | `skills/list` returns every skill `exec` loads, and a path's `enabled=false` closes it | ADR 0259 決定2・3, #1972 | Conformance row `skill closure` (step 7) |
+| The harness's own git inherits the codex process's env, so `GIT_DIR=/nonexistent` keeps it from opening the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7) |
+| `shell_environment_policy.exclude` removes `GIT_DIR` from the worker's shell, so the worker's git still opens the checkout | ADR 0465 決定2 | Conformance row `worker env isolation` (step 7), for the main thread's shell only. A subagent's shell is not checked: it needs a model that spawns one |
+| The work profile cannot write `.codex/` or `.agents/`; `skills/list` does not start a trusted workspace's MCP servers; `apply_patch` does not follow a symlink out of the checkout | ADR 0465 決定4 | Conformance rows `project layer writes`, `skills/list → trusted workspace mcp_servers` and `apply_patch through symlinks` (step 7) |
 | `agents.default_subagent_model` does not reach a worker from outside the board's `CODEX_HOME` | ADR 0287 決定4 | Not checked |
 | The `ModelInfo` fields that are read, at their worst values | ADR 0255 決定3 | The source re-read (step 4) |
 | The names `apply_map` skips | ADR 0135 決定4 | The source re-read (step 4); a name added to the list also fails the snapshot's type if its default is `true` |

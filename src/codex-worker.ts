@@ -888,7 +888,7 @@ const DENY = `const deny = reason => process.stdout.write(JSON.stringify({hookSp
 
 /** ADR 0465 決定2: harness 自身の git は sandbox の外で走る —— この env で checkout を repo として開けなくする。worker の shell には
  *  spawnConfig の `shell_environment_policy.exclude` で戻さない。 */
-const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
+export const HARNESS_ONLY_ENV = { GIT_DIR: "/nonexistent" } as const;
 
 // ADR 0465 決定2: 下の hook(node)は HARNESS_ONLY_ENV を継ぐ —— git を撃たないことが前提
 /** Board-owned hook: deny a Tidepool MCP call that carries a subagent identifier.
@@ -1008,8 +1008,8 @@ export function closedSkillsConfig(paths: readonly string[]): string {
 }
 
 /** worker の spawn に渡す設定の組み立て。preflight は同じここから placeholder で組み、
- *  `--strict-config` の app-server に読ませる(ADR 0142 決定2)。 */
-function spawnConfig(input: {
+ *  `--strict-config` の app-server に読ませる(ADR 0142 決定2)。版上げの適合試験の env 分離の行も、`workerEnv` と一緒にここから組む(ADR 0465 決定4)。 */
+export function spawnConfig(input: {
   taskType: Task["type"];
   effort: string;
   mcpUrl: string;
@@ -1606,7 +1606,7 @@ export function createCodexWorkspaceCheck(options: {
 
 /** ADR 0358 決定2: 土台の上に Codex の注入一式だけを載せる —— API key も GitHub の token も列挙に無いので届かない(ADR 0098 / ADR 0024 決定3)。
  *  道具の書き込み先(XDG・npm)は土台が持つ(ADR 0460 決定3)。 */
-function workerEnv(
+export function workerEnv(
   executable: string,
   codexHome: string,
   taskTemp: string,

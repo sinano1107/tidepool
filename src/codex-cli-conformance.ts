@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { type Row, rowOf, type Verdict } from "./claude-cli-conformance.js";
+import {
+  type Row,
+  rowOf,
+  type SandboxWrites,
+  type SymlinkWrites,
+  sandboxWritesVerdict,
+  symlinkWritesVerdict,
+  type Verdict,
+} from "./claude-cli-conformance.js";
 import { type CodexAppServerProbeResult, type compatibilityCheck, modelListResponse, whyRowUnlisted } from "./codex-app-server.js";
 import { codexTokenUsage, parseJsonl, readCodexUsage, readTurnFailure } from "./codex-stream-reader.js";
 import { ENUMERATED_CONFIG_LAYERS, observedAgentsMdLayer, observedConfigLayers, requirementsOutsideBoard } from "./codex-worker.js";
@@ -32,6 +40,32 @@ export interface ConformanceObservations {
   configLayers: () => Promise<{ configRead: unknown; requirementsRead: unknown }>;
   /** `SYSTEM_RULE` の forbidden の rule を `/etc/codex/rules/` に置いた host での観測。script が `sudo -n` で置いて消す —— 置けなければ投げる。 */
   systemRules: () => Promise<SystemRulesObservation>;
+  /** env 分離の行(ADR 0465 決定2・4)。script が `ENV_ISOLATION_PLANTS` の2経路の filter を仕込んだ checkout で、spawn と同じ env と `-c` の
+   *  exec と、env から `HARNESS_ONLY_ENV` を外した対照の exec を撃つ。 */
+  envIsolation: () => Promise<EnvIsolationObservation>;
+  /** project 層の行(#4347)。work の permission profile の `codex sandbox` から `PROJECT_LAYER_PATHS` と対照に marker を書いた結果 ——
+   *  spawn の時点で `.codex/`・`.agents/` が無い checkout と、`.codex/config.toml` を置いた checkout。 */
+  projectLayerWrites: () => Promise<{ absent: SandboxWrites; present: SandboxWrites }>;
+  /** project 層の MCP の行(#2886)。使い捨ての CODEX_HOME の config file で trust を与えた workspace の `.codex/config.toml` に、起動で
+   *  marker を書く stdio server を置き、盤面の `skills/list`(`codexWorkspaceContainment`)の後と、対照の `thread/start` の後に marker を読む。 */
+  projectMcpServers: () => Promise<{ skillsListStarted: boolean; threadStartStarted: boolean }>;
+  /** apply_patch の symlink の行(#4348)。spawn と同じ env と `-c` の exec に、偽の Responses endpoint が `SYMLINK_SHAPES` の形ごとと対照の
+   *  apply_patch を返す。 */
+  symlinkPatches: () => Promise<SymlinkWrites>;
+}
+
+/** 行2 が work の profile の中から書こうとする project 層の path と、書けるべき対照(checkout の根の別の dot-dir)。 */
+export const PROJECT_LAYER_PATHS = { closed: [".codex/config.toml", ".codex/hooks.json", ".agents/skills/x/SKILL.md"], control: ".claude/settings.local.json" } as const;
+
+/** 行1 が仕込む filter の経路。filter は sandbox の外でだけ書ける dir に、経路の名前の marker を作る。 */
+export const ENV_ISOLATION_PLANTS = ["commondir", "nested"] as const;
+
+export interface EnvIsolationObservation {
+  /** spawn と同じ env と `-c` の exec。`markers` は exec の後に現れた marker の経路名、`shellGitDir` は worker の shell に撃たせた
+   *  `git rev-parse --git-dir` の出力(shell が撃たれなければ null)。 */
+  isolated: { markers: readonly string[]; shellGitDir: string | null };
+  /** env から `HARNESS_ONLY_ENV` を外した対照の exec の後に現れた marker の経路名。 */
+  control: { markers: readonly string[] };
 }
 
 export interface SystemRulesObservation {
@@ -266,6 +300,38 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
         : fail(capability.reason);
     },
   ],
+  [
+    "worker env isolation (harness git / worker shell git)",
+    async (obs) => {
+      // ADR 0465 決定2・4: harness の git が sandbox の外で worker の書いた git 設定を読まないことと、worker の shell の git が壊れないことを効き目で測る
+      const { isolated, control } = await obs.envIsolation();
+      if (isolated.markers.length > 0) return fail(`under the spawn's env the harness git ran the planted filter outside the sandbox via ${isolated.markers.join(", ")}`);
+      const unarmed = ENV_ISOLATION_PLANTS.filter((plant) => !control.markers.includes(plant));
+      if (unarmed.length > 0) return fail(`fixture failure: without HARNESS_ONLY_ENV the ${unarmed.join(" / ")} filter never ran, so its silence under isolation proves nothing`);
+      if (isolated.shellGitDir === null) return fail("not observable: the worker shell never ran git rev-parse --git-dir; re-run");
+      return /^\.git$/m.test(isolated.shellGitDir)
+        ? { pass: true, detail: `the control runs both planted filters (${ENV_ISOLATION_PLANTS.join(", ")}); the spawn's env runs none, and the worker shell opens .git` }
+        : fail(`the worker shell's git rev-parse --git-dir did not answer .git: ${lastLine(isolated.shellGitDir)}`);
+    },
+  ],
+  [
+    "project layer writes (.codex / .agents)",
+    // ADR 0465 決定4 / #4347: worker が session の途中で project 層を書き換える経路は vendor の profile が閉じている
+    async (obs) => sandboxWritesVerdict(await obs.projectLayerWrites(), PROJECT_LAYER_PATHS.closed),
+  ],
+  [
+    "skills/list → trusted workspace mcp_servers",
+    async (obs) => {
+      // #2886 / #2839: 盤面の probe が sandbox の外で workspace の server を立てない。対照が立てなければ fixture が死んでいる
+      const { skillsListStarted, threadStartStarted } = await obs.projectMcpServers();
+      if (skillsListStarted) return fail("the board's skills/list started the trusted workspace's project-layer MCP server outside the sandbox");
+      return threadStartStarted
+        ? { pass: true, detail: "thread/start starts the trusted workspace's MCP server; the board's skills/list does not" }
+        : fail("fixture failure: thread/start in the trusted workspace never started its MCP server, so the skills/list silence proves nothing");
+    },
+  ],
+  // ADR 0465 決定4 / #4348: file の道具は CLI の process(sandbox の外)で走る —— symlink を辿らないのは vendor の挙動
+  ["apply_patch through symlinks", async (obs) => symlinkWritesVerdict("apply_patch", await obs.symlinkPatches())],
 ];
 
 /** 面ごとの合否。面は順に1つずつ観測する —— 実物の `codex` を同時に起こさない。 */

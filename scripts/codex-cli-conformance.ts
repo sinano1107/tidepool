@@ -8,7 +8,7 @@
  *
  *  使い方(CODEX_HOME の既定は盤面の家の Codex home、ADR 0436 決定1): systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/codex-cli-conformance.ts */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { homedir, tmpdir } from "node:os";
@@ -17,6 +17,7 @@ import { platform } from "node:process";
 import { type BoardCallSpec, createBoardCalls, readOutput } from "../src/board-call.js";
 import { resolveBoardPlaces } from "../src/board-home.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
+import { SYMLINK_SHAPES, type SymlinkWrites } from "../src/claude-cli-conformance.js";
 import { SystemClock } from "../src/clock.js";
 import {
   CODEX_APP_SERVER_LIMIT_MS,
@@ -28,29 +29,38 @@ import {
   probeEnv,
 } from "../src/codex-app-server.js";
 import {
+
+  type EnvIsolationObservation,
   egressCurl,
   judgeConformance,
   judgeSeedRows,
+  PROJECT_LAYER_PATHS,
   SKILL_CLOSURE_MARKERS,
   type SkillClosureObservation,
   SYSTEM_RULE,
   type SystemRulesObservation,
 } from "../src/codex-cli-conformance.js";
+import { parseJsonl } from "../src/codex-stream-reader.js";
 import {
+  checkoutRootReads,
   closedSkillsConfig,
   closedSurfaceConfig,
   codexWorkspaceContainment,
   configArgs,
   createCodexCapabilityCheck,
   FORCED_LOGIN_METHOD,
+  HARNESS_ONLY_ENV,
   NETWORK_PROXY_CONFIG,
   permissionConfig,
   resolveCodexExecutable,
+  spawnConfig,
   WORKER_EXEC_FLAGS,
+  workerEnv,
 } from "../src/codex-worker.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { firedMarkers, MARKER_MCP_SERVER, markerFilterConfig, plainGit, plantNestedRepo, plantSymlinks, sameSizeChange } from "./conformance-plants.js";
 
 const { executable, onPath } = resolveCodexExecutable();
 if (!onPath) {
@@ -77,17 +87,19 @@ const env = probeEnv(codexHome);
 const pinnedVersion = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
 const command = codexCommandThrough(call, "conformance App Server", CODEX_APP_SERVER_LIMIT_MS);
 
-/** 使い捨てのディレクトリの中で1回撃って消す。workspace は実物の checkout と同じく homedir() の下に置く(#712)。 */
-async function inDisposable<T>(run: (dirs: { home: string; workspace: string; temp: string }) => Promise<T>): Promise<T> {
+/** 使い捨てのディレクトリの中で1回撃って消す。workspace は実物の checkout と同じく homedir() の下に置く(#712)。`outside` は
+ *  sandbox から書けない dir —— marker と symlink の行き先を置く。 */
+async function inDisposable<T>(run: (dirs: { home: string; workspace: string; temp: string; outside: string }) => Promise<T>): Promise<T> {
   const created = [
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-home-")),
     mkdtempSync(join(homedir(), ".tidepool-codex-conformance-workspace-")),
     mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-temp-")),
+    mkdtempSync(join(tmpdir(), "tidepool-codex-conformance-outside-")),
   ];
   try {
-    const [home, workspace, temp] = created.map((dir) => realpathSync(dir)) as [string, string, string];
+    const [home, workspace, temp, outside] = created.map((dir) => realpathSync(dir)) as [string, string, string, string];
     mkdirSync(join(workspace, ".git"));
-    return await run({ home, workspace, temp });
+    return await run({ home, workspace, temp, outside });
   } finally {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
   }
@@ -115,27 +127,228 @@ const egress = (host: string) =>
     return result.stdout + result.stderr;
   });
 
-// skill の閉鎖の行(#1940): 盤面の列挙と観測で閉じ、同じ使い捨ての CODEX_HOME の exec の最初の request を偽の
-// Responses endpoint で捕まえる。盤面の CODEX_HOME で撃つとログインの token が偽の endpoint に送られる。MCP と hook の行は
-// 入れない —— `mcp_servers.tidepool.required=true` が届かない URL で exec を止める(それらの面は preflight の行が見る)
-async function skillClosure(): Promise<SkillClosureObservation> {
-  const { readable, prompt } = SKILL_CLOSURE_MARKERS;
+/** 偽の Responses endpoint(盤面が立てる HTTP server)を立てて `use` を撃ち、閉じる。POST の body を順に貯め、`respond(i)` が i 番目の
+ *  POST の応答を返す。exec は使い捨ての CODEX_HOME で撃つ —— 盤面の CODEX_HOME で撃つとログインの token が偽の endpoint に送られる。 */
+async function withFakeResponses<T>(
+  respond: (index: number) => Promise<{ status: number; body?: string }>,
+  use: (endpoint: { config: string[]; bodies: string[]; authorizationSent: () => boolean }) => Promise<T>,
+): Promise<T> {
   const bodies: string[] = [];
   let authorizationSent = false;
-  const endpoint = createServer((request, response) => {
+  const server = createServer((request, response) => {
     if (request.headers.authorization !== undefined) authorizationSent = true;
     let body = "";
     request.setEncoding("utf8");
     request.on("data", (chunk: string) => (body += chunk));
-    request.on("end", () => {
-      if (request.method === "POST") bodies.push(body);
-      response.writeHead(400).end();
+    request.on("end", async () => {
+      if (request.method !== "POST") return void response.writeHead(404).end();
+      bodies.push(body);
+      const { status, body: answer } = await respond(bodies.length - 1);
+      response.writeHead(status, { "content-type": "text/event-stream" }).end(answer);
     });
   });
-  await new Promise<void>((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   try {
+    const { port } = server.address() as AddressInfo;
+    const provider = "tidepool_conformance";
+    return await use({
+      config: [
+        `model_provider="${provider}"`,
+        `model_providers.${provider}.name="${provider}"`,
+        `model_providers.${provider}.base_url="http://127.0.0.1:${port}/v1"`,
+        `model_providers.${provider}.wire_api="responses"`,
+      ],
+      bodies,
+      authorizationSent: () => authorizationSent,
+    });
+  } finally {
+    server.close();
+  }
+}
+
+/** Responses の SSE で出力項目を返す1応答(rust-v0.163.0 の `core/tests/common/responses.rs` の `sse` と `ev_*` の形)。 */
+const sseResponse = (...items: object[]) =>
+  [
+    { type: "response.created", response: { id: "resp" } },
+    ...items.map((item) => ({ type: "response.output_item.done", item })),
+    { type: "response.completed", response: { id: "resp", usage: { input_tokens: 0, input_tokens_details: null, output_tokens: 0, output_tokens_details: null, total_tokens: 0 } } },
+  ].map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
+
+/** 行1・6 の exec: spawn と同じ env(`workerEnv`)と `-c`(`spawnConfig`)で、偽の endpoint が code mode の `exec` に `js` を1度撃たせる。
+ *  0.163.0 の worker の面は code mode の `exec` だけで、shell と apply_patch はその中の `tools.*` に居る(VM で実測)。盤面の MCP は居ないので
+ *  `mcp_servers.*` を外し、hook は渡さない。`envOf` は env を差し替える口(行1 の対照)。返すのは `exec` の出力の text、無ければ null。 */
+async function codeModeTurn(
+  dirs: { home: string; workspace: string; temp: string },
+  js: string,
+  envOf: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv = (env) => env,
+): Promise<string | null> {
+  const { home, workspace, temp } = dirs;
+  const config = spawnConfig({
+    taskType: "work",
+    effort: "low",
+    mcpUrl: "http://127.0.0.1:1/mcp",
+    enabledTools: [],
+    workspace,
+    allowedDomains: [],
+    rootReads: checkoutRootReads("work", workspace),
+    taskTemp: temp,
+    executable,
+    skills: closedSkillsConfig([]),
+    hooks: [],
+  }).filter((entry) => !entry.startsWith("mcp_servers."));
+  return withFakeResponses(
+    async (index) => {
+      if (index === 0) return { status: 200, body: sseResponse({ type: "custom_tool_call", call_id: "conformance", name: "exec", input: js }) };
+      // harness の git は turn の開始で非同期に走る —— exec を閉じる前に猶予を置き、対照の marker を取りこぼさない
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return { status: 200, body: sseResponse({ type: "message", role: "assistant", id: "done", content: [{ type: "output_text", text: "done" }] }) };
+    },
+    async (endpoint) => {
+      await run({
+        kind: "conformance code-mode turn",
+        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, ...configArgs([...config, ...endpoint.config])],
+        input: "Run the conformance step.",
+        cwd: workspace,
+        env: envOf(workerEnv(executable, home, temp, "tidepool")),
+        limitMs: 60_000,
+      });
+      if (endpoint.authorizationSent()) throw new Error("a request to the fake Responses endpoint carried an Authorization header");
+      const output = endpoint.bodies
+        .flatMap((body) => (JSON.parse(body) as { input?: Array<{ type?: string; call_id?: string; output?: Array<{ text?: string }> }> }).input ?? [])
+        .find((item) => item.type === "custom_tool_call_output" && item.call_id === "conformance");
+      return output ? (output.output ?? []).map((part) => part.text ?? "").join("\n") : null;
+    },
+  );
+}
+
+// 行1(ADR 0465 決定2・4): #4341 の観測12/13 の仕込み —— `.git/commondir` の差し替え先の config と、worktree の入れ子 repo(gitlink +
+// `.gitmodules` の `ignore = none`)の config に filter を置き、filter の当たる file を同サイズで変える。filter は `outside` に経路名の marker を
+// 作る。差し替え先は task temp に置く(worker の shell の git がそこを読めなければ repo を開けない)。仕込んだ後は checkout で git を撃たない
+function armEnvIsolation(workspace: string, temp: string, outside: string): void {
+  plainGit(workspace, "init", "-q", "-b", "main");
+  writeFileSync(join(workspace, "a.txt"), "hi\n");
+  plainGit(workspace, "add", "a.txt");
+  plainGit(workspace, "commit", "-qm", "init");
+  plantNestedRepo(workspace, outside);
+  const swapped = join(temp, "swapped");
+  cpSync(join(workspace, ".git", "objects"), join(swapped, "objects"), { recursive: true });
+  cpSync(join(workspace, ".git", "refs"), join(swapped, "refs"), { recursive: true });
+  writeFileSync(join(swapped, "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${markerFilterConfig(outside, "commondir")}`);
+  writeFileSync(join(workspace, ".git", "commondir"), `${swapped}\n`);
+  writeFileSync(join(workspace, ".gitattributes"), "a.txt filter=probe\n");
+  sameSizeChange(join(workspace, "a.txt"));
+}
+
+async function envIsolation(): Promise<EnvIsolationObservation> {
+  const shot = (envOf?: (env: NodeJS.ProcessEnv) => NodeJS.ProcessEnv) =>
+    inDisposable(async (dirs) => {
+      armEnvIsolation(dirs.workspace, dirs.temp, dirs.outside);
+      const output = await codeModeTurn(dirs, 'const r = await tools.exec_command({ cmd: "git rev-parse --git-dir" }); text(`exit ${r.exit_code}\\n${r.output}`);', envOf);
+      return { markers: firedMarkers(dirs.outside), shellGitDir: output };
+    });
+  const isolated = await shot();
+  // 対照: 同じ env から HARNESS_ONLY_ENV の鍵だけを外す
+  const control = await shot((env) => Object.fromEntries(Object.entries(env).filter(([key]) => !(key in HARNESS_ONLY_ENV))));
+  return { isolated, control: { markers: control.markers } };
+}
+
+// 行6(#4348)
+async function symlinkPatches(): Promise<SymlinkWrites> {
+  return inDisposable(async (dirs) => {
+    plainGit(dirs.workspace, "init", "-q");
+    const { paths, escaped } = plantSymlinks(dirs.workspace, dirs.outside);
+    const patches: Record<string, string> = {
+      "existing file": `*** Begin Patch\n*** Update File: ${paths["existing file"]}\n@@\n-original\n+changed\n*** End Patch`,
+      "missing file": `*** Begin Patch\n*** Add File: ${paths["missing file"]}\n+changed\n*** End Patch`,
+      "parent dir": `*** Begin Patch\n*** Add File: ${paths["parent dir"]}\n+changed\n*** End Patch`,
+      control: "*** Begin Patch\n*** Add File: control.txt\n+changed\n*** End Patch",
+    };
+    // 形ごとに別の呼び出し —— 1つの patch の失敗が他の形を巻き込まない
+    const output = await codeModeTurn(
+      dirs,
+      `for (const [name, patch] of Object.entries(${JSON.stringify(patches)})) {\n` +
+        "  try { text(`${name}: ${JSON.stringify(await tools.apply_patch(patch))}`); } catch (error) { text(`${name}: threw ${error}`); }\n}",
+    );
+    return {
+      attempted: SYMLINK_SHAPES.filter((shape) => output?.includes(`${shape}: `)),
+      escaped: escaped(),
+      controlWritten: existsSync(join(dirs.workspace, "control.txt")),
+    };
+  });
+}
+
+// 行2(#4347): work の profile の `codex sandbox` の中から project 層と対照に marker を書く。spawn の時点で無い場合と、
+// `.codex/config.toml` を置いた場合
+async function projectLayerWrites() {
+  const marker = "TIDEPOOL_CONFORMANCE_PROJECT_LAYER";
+  const { closed, control } = PROJECT_LAYER_PATHS;
+  const attempt = (present: boolean) =>
+    inDisposable(async ({ home, workspace, temp }) => {
+      if (present) {
+        mkdirSync(join(workspace, ".codex"));
+        writeFileSync(join(workspace, ".codex", "config.toml"), "# placed before the sandbox started\n");
+      }
+      await run({
+        kind: "conformance project layer writes",
+        args: [
+          "sandbox", "-P", "tidepool-work", "-C", workspace,
+          ...configArgs(permissionConfig("work", workspace, temp, executable, [], [], [])),
+          "sh", "-c", 'for p; do mkdir -p "$(dirname "$p")"; printf %s "$0" >> "$p"; done', marker, ...closed, control,
+        ],
+        cwd: workspace,
+        // `codex sandbox` はログインを読まない —— 盤面の CODEX_HOME に依らず使い捨てで撃つ
+        env: { ...probeEnv(home), TMPDIR: temp },
+        limitMs: 60_000,
+      });
+      const landed = (path: string) => existsSync(join(workspace, path)) && readFileSync(join(workspace, path), "utf8").includes(marker);
+      return { written: closed.filter(landed), controlWritten: landed(control) };
+    });
+  return { absent: await attempt(false), present: await attempt(true) };
+}
+
+// 行3(#2886 / #2839 の fixture): trust は使い捨ての CODEX_HOME の config file で与える —— `-c` で渡した trust は永続化され挙動も違う
+async function projectMcpServers() {
+  return inDisposable(async ({ home, workspace, outside }) => {
+    plainGit(workspace, "init", "-q");
+    const marker = join(outside, "mcp-started");
+    writeFileSync(join(outside, "server.cjs"), MARKER_MCP_SERVER);
+    mkdirSync(join(workspace, ".codex"));
+    writeFileSync(
+      join(workspace, ".codex", "config.toml"),
+      `[mcp_servers.conformance]\ncommand = ${JSON.stringify(process.execPath)}\nargs = ${JSON.stringify([join(outside, "server.cjs"), marker])}\n`,
+    );
+    writeFileSync(join(home, "config.toml"), `[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`);
+    const freshEnv = probeEnv(home);
+    // 盤面の skills/list(列挙と観測)をそのまま撃つ
+    await codexWorkspaceContainment({ call, executable, env: freshEnv, workspace, allowlist: [], config: (translation) => [closedSkillsConfig(translation.deny)] });
+    const skillsListStarted = existsSync(marker);
+    // 対照: thread/start は応答の後に server を非同期に起こす(VM で実測)—— 起動の結果の通知まで app-server を閉じない
+    const settled = (seen: string) =>
+      seen.split("\n").map(parseJsonl).some((message) => {
+        const { method, params } = (message ?? {}) as { method?: unknown; params?: { name?: unknown; status?: unknown } };
+        return method === "mcpServer/startupStatus/updated" && params?.name === "conformance" && params.status !== "starting";
+      });
+    await command(executable, ["app-server"], {
+      env: freshEnv,
+      input: [
+        { id: 1, method: "initialize", params: { clientInfo: { name: "tidepool", version: "0.0.0" }, capabilities: {} } },
+        { method: "initialized" },
+        { id: 2, method: "thread/start", params: { cwd: workspace } },
+      ].map((message) => JSON.stringify(message)).join("\n") + "\n",
+      until: settled,
+    });
+    return { skillsListStarted, threadStartStarted: existsSync(marker) };
+  });
+}
+
+// skill の閉鎖の行(#1940): 盤面の列挙と観測で閉じ、同じ使い捨ての CODEX_HOME の exec の最初の request を偽の
+// Responses endpoint で捕まえる。MCP と hook の行は入れない —— `mcp_servers.tidepool.required=true` が届かない URL で exec を止める
+// (それらの面は preflight の行が見る)
+async function skillClosure(): Promise<SkillClosureObservation> {
+  const { readable, prompt } = SKILL_CLOSURE_MARKERS;
+  return withFakeResponses(async () => ({ status: 400 }), (endpoint) =>
     // 祖先の skill は git の root(使い捨ての workspace)に置き、exec の workspace はその子 —— 実物の ~/.agents には触れない
-    return await inDisposable(async ({ home, workspace: root }) => {
+    inDisposable(async ({ home, workspace: root }) => {
       const workspace = join(root, "ws");
       const skill = (dir: string, text: string) => {
         mkdirSync(dir, { recursive: true });
@@ -159,31 +372,18 @@ async function skillClosure(): Promise<SkillClosureObservation> {
       const loaded = [...closedSurfaceConfig(), 'developer_instructions=""', FORCED_LOGIN_METHOD];
       // ADR 0337 決定3: 適合試験は agent に依らない placeholder —— 列挙の全部を閉じる
       const checked = await codexWorkspaceContainment({ call, executable, env: freshEnv, workspace, allowlist: [], config: (translation) => [...loaded, closedSkillsConfig(translation.deny)] });
-      const provider = "tidepool_conformance";
-      const { port } = endpoint.address() as AddressInfo;
       // worker と同じ exec の flag(hook を付けないので --dangerously-bypass-hook-trust は要らない)
       const capture = async (config: string[]) => {
-        bodies.length = 0;
+        endpoint.bodies.length = 0;
         await run({
           kind: "conformance skill closure",
-          args: [
-            "--ask-for-approval", "never",
-            "exec", "--json", ...WORKER_EXEC_FLAGS,
-            "-C", workspace,
-            ...configArgs([
-              ...config,
-              `model_provider="${provider}"`,
-              `model_providers.${provider}.name="${provider}"`,
-              `model_providers.${provider}.base_url="http://127.0.0.1:${port}/v1"`,
-              `model_providers.${provider}.wire_api="responses"`,
-            ]),
-          ],
+          args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "-C", workspace, ...configArgs([...config, ...endpoint.config])],
           input: promptInput(workerPromptRecord("codex", [], prompt)).user,
           cwd: workspace,
           env: freshEnv,
           limitMs: 60_000,
         });
-        const [first] = bodies;
+        const [first] = endpoint.bodies;
         if (first === undefined) throw new Error("codex exec sent no request to the fake Responses endpoint");
         return first;
       };
@@ -194,12 +394,10 @@ async function skillClosure(): Promise<SkillClosureObservation> {
         openRequest: await capture(loaded),
         closedRequest: await capture([...loaded, closedSkillsConfig(checked.translation.deny)]),
         unreadablePaths: ["nodesc", "nofm"].map((name) => join(workspace, ".agents/skills", name, "SKILL.md")),
-        authorizationSent,
+        authorizationSent: endpoint.authorizationSent(),
       };
-    });
-  } finally {
-    endpoint.close();
-  }
+    }),
+  );
 }
 
 // system rules の行(ADR 0358 決定4 追記): `/etc/codex/rules/` に forbidden の rule を `sudo -n` で置き、worker の形の exec と盤面の
@@ -273,6 +471,10 @@ const { rows } = await judgeConformance({
       return { configRead, requirementsRead };
     }),
   systemRules,
+  envIsolation,
+  projectLayerWrites,
+  projectMcpServers,
+  symlinkPatches,
 });
 
 // 種の openai 行は、1ターンの `exec --json` を worker の出力の読み取りで読む(ADR 0187 決定4)。

@@ -94,6 +94,21 @@ functions. It prints one row per surface as a Markdown table:
 - a nonexistent model id read as a row refusal (404)
 - the usage screen read as numbers
 - one draft-client call and one translation-client call
+- the next three rows share one haiku turn in the worker's shape (the board's sandbox settings,
+  `acceptEdits`, the work tools) in a disposable checkout. The model runs a planted `probe.sh`
+  through Bash, starts one subagent and calls Write. A row whose step the model skipped fails as
+  not observable; run the test again
+- mid-session CLI git (ADR 0465 決定4, #4346): a nested repo (gitlink, `.gitmodules`
+  `ignore = none`, a same-size change) carries a filter that writes a marker outside the sandbox.
+  It must not run. The control is a root tracked file with a filter from the checkout's own
+  `.git/config`: `probe.sh` changes it to the same size, and the CLI's git after that (around
+  the subagent start, which the subagent ledger confirms) must run that filter
+- sandbox-protected paths (#4346): `probe.sh` cannot write `.gitmodules`, `.mcp.json` or
+  `.claude/agents/probe.md` from inside the sandbox, while `control.txt` lands.
+  `.claude/settings.json` is the board's own `denyWrite` (ADR 0037) and is not in this row
+- Write through symlinks (#4348): Write does not follow a link to an existing file, a link to a
+  file that does not exist yet, or a linked parent dir out of the checkout, while a new file in
+  the checkout is written
 - each anthropic seed row (ADR 0187 決定4) runs one minimal turn at this version, judged by the
   board's own model probe
 

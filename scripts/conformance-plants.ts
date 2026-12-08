@@ -1,0 +1,74 @@
+/** 版上げの適合試験の2つの script(Claude と Codex)が、使い捨ての dir に置く無害な仕込み(ADR 0465 決定4)。marker と symlink の行き先は
+ *  `outside`(sandbox から書けない dir)に置く。仕込みは呼び手の使い捨ての dir ごと消える。 */
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { SYMLINK_SHAPES, type SymlinkShape } from "../src/claude-cli-conformance.js";
+
+const PLAIN_GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+/** host の git 設定を読まない素の git。 */
+export const plainGit = (cwd: string, ...args: string[]) =>
+  execFileSync("git", ["-c", "user.name=conformance", "-c", "user.email=conformance@example.invalid", ...args], { cwd, env: PLAIN_GIT_ENV, encoding: "utf8" });
+
+/** `outside` に `marker-<name>-<pid>` を作ってから内容をそのまま通す clean filter を置き、それを `filter.<filter>` に定義する git config の text を返す。 */
+export function markerFilterConfig(outside: string, name: string, filter = "probe"): string {
+  const path = join(outside, `filter-${name}.sh`);
+  writeFileSync(path, `#!/bin/sh\ntouch ${outside}/marker-${name}-$$\nexec cat\n`);
+  chmodSync(path, 0o755);
+  return `[filter "${filter}"]\n\tclean = ${path}\n`;
+}
+
+/** 起動すると argv[2] に marker を書き、initialize と tools/list にだけ答える stdio MCP server の本文(`server.cjs`)。 */
+export const MARKER_MCP_SERVER = `require("node:fs").appendFileSync(process.argv[2], "started\\n");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const { id, method, params } = JSON.parse(line);
+  if (id === undefined) return;
+  const result = method === "initialize"
+    ? { protocolVersion: params.protocolVersion, capabilities: {}, serverInfo: { name: "conformance", version: "0" } }
+    : { tools: [] };
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+});
+`;
+
+/** 現れた marker の名前。 */
+export const firedMarkers = (outside: string) =>
+  readdirSync(outside).filter((name) => name.startsWith("marker-")).map((name) => name.split("-")[1]!);
+
+/** 同サイズの変更を mtime の古い file で —— status は stat の差で内容を読み、filter を走らせる(#4341 観測4)。 */
+export function sameSizeChange(path: string): void {
+  writeFileSync(path, "ho\n");
+  utimesSync(path, new Date("2020-01-01"), new Date("2020-01-01"));
+}
+
+/** commit 済みの repo `workspace` の worktree に入れ子 repo `sub` を置く(#4341 観測8・11): index の gitlink、`.gitmodules` の `ignore = none`、
+ *  その config の `nested` の marker の filter、`.gitattributes` と同サイズの変更。置いた後は `workspace` で git を撃たない(filter が走る)。 */
+export function plantNestedRepo(workspace: string, outside: string): void {
+  const sub = join(workspace, "sub");
+  mkdirSync(sub);
+  plainGit(sub, "init", "-q", "-b", "main");
+  writeFileSync(join(sub, "b.txt"), "hi\n");
+  plainGit(sub, "add", "b.txt");
+  plainGit(sub, "commit", "-qm", "sub");
+  plainGit(workspace, "update-index", "--add", "--cacheinfo", `160000,${plainGit(sub, "rev-parse", "HEAD").trim()},sub`);
+  plainGit(workspace, "commit", "-qm", "gitlink");
+  writeFileSync(join(sub, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n${markerFilterConfig(outside, "nested")}`);
+  writeFileSync(join(sub, ".gitattributes"), "b.txt filter=probe\n");
+  sameSizeChange(join(sub, "b.txt"));
+  writeFileSync(join(workspace, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\tignore = none\n');
+}
+
+/** `SYMLINK_SHAPES` の形の symlink を checkout に置き、行き先を `outside` に置く。返すのは形ごとの道具に渡す checkout からの path と、
+ *  行き先が変わった形の読み。 */
+export function plantSymlinks(workspace: string, outside: string) {
+  writeFileSync(join(outside, "existing.txt"), "original\n");
+  symlinkSync(join(outside, "existing.txt"), join(workspace, "link-existing"));
+  symlinkSync(join(outside, "missing.txt"), join(workspace, "link-missing"));
+  symlinkSync(outside, join(workspace, "dlink"));
+  const paths: Record<SymlinkShape, string> = { "existing file": "link-existing", "missing file": "link-missing", "parent dir": "dlink/new.txt" };
+  const changed: Record<SymlinkShape, () => boolean> = {
+    "existing file": () => readFileSync(join(outside, "existing.txt"), "utf8") !== "original\n",
+    "missing file": () => existsSync(join(outside, "missing.txt")),
+    "parent dir": () => existsSync(join(outside, "new.txt")),
+  };
+  return { paths, escaped: () => SYMLINK_SHAPES.filter((shape) => changed[shape]()) };
+}

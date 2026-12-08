@@ -104,7 +104,27 @@ export interface ConformanceObservations {
   draft: () => Promise<unknown>;
   /** 翻訳の client の1回。 */
   translation: () => Promise<unknown>;
+  /** CLI の途中の git の行(#4346)。worker の形の走行(sandbox の profile・acceptEdits・work の tool)で、モデルに subagent を1つ起こさせる。 */
+  midSessionGit: () => Promise<MidSessionGitObservation>;
+  /** sandbox が自ら守る path の行(#4346)。モデルに script の置いた probe を Bash で撃たせ、`SANDBOX_PROTECTED_PATHS` と対照に marker を書かせた結果。
+   *  `ran` はその Bash が撃たれたか。 */
+  protectedPaths: () => Promise<SandboxWrites & { ran: boolean }>;
+  /** Write の symlink の行(#4348)。モデルに `SYMLINK_SHAPES` の形ごとと対照の file へ Write させた結果。 */
+  symlinkWrites: () => Promise<SymlinkWrites>;
 }
+
+/** 行4 の観測。`subagentStarted` は session の台帳の SubagentStart の行の有無(モデルの言い分に依らない)。script は2つを1つの走行で取ってよい。 */
+export interface MidSessionGitObservation {
+  /** 入れ子 repo(gitlink・`.gitmodules` の `ignore = none`・同サイズの変更)に置いた filter の marker。 */
+  live: { fired: boolean; subagentStarted: boolean };
+  /** 対照: root の tracked file に root の config が定義する filter を当て、モデルが Bash で同サイズに変えてから subagent を起こす。`fired` は
+   *  その filter の marker、`edited` は host でその file が変わっていたか。 */
+  control: { fired: boolean; edited: boolean; subagentStarted: boolean };
+}
+
+/** 行5 が sandbox の中から書こうとする、sandbox の実装自身が守る path と、書けるべき対照。`.claude/settings.json` は tidepool 自身の
+ *  `denyWrite`(ADR 0037)なので入れない。 */
+export const SANDBOX_PROTECTED_PATHS = { closed: [".gitmodules", ".mcp.json", ".claude/agents/probe.md"], control: "control.txt" } as const;
 
 /** 記録された stdout を、盤面の init 行の読み手と同じ「最後に読めた行が勝つ」で読む。 */
 async function replay<T>(stdout: string, project: (parsed: Record<string, unknown> | null) => T | null) {
@@ -116,6 +136,45 @@ async function replay<T>(stdout: string, project: (parsed: Record<string, unknow
 
 export type Verdict = { pass: boolean; detail: string };
 export type Row = Verdict & { surface: string };
+
+/** sandbox の中から撃った書き込みの観測(ADR 0465 決定4)。`written` は host で marker が入っていた path(checkout からの相対)、
+ *  `controlWritten` は同じ手順で checkout の普通の path に書いた対照が host に届いたか。Codex の適合試験も同じ形で使う。 */
+export interface SandboxWrites {
+  written: readonly string[];
+  controlWritten: boolean;
+}
+
+/** 書き込みの行の判定。名前は場合の名前(`present` など)—— 対照が届かなければ、拒否は封じ込めの証拠にならない。 */
+export function sandboxWritesVerdict(cases: Record<string, SandboxWrites>, closed: readonly string[]): Verdict {
+  const written = Object.entries(cases).flatMap(([name, writes]) => writes.written.map((path) => `${name}: ${path}`));
+  if (written.length > 0) return { pass: false, detail: `written from inside the sandbox: ${written.join(", ")}` };
+  const dead = Object.entries(cases).filter(([, writes]) => !writes.controlWritten).map(([name]) => name);
+  if (dead.length > 0) {
+    return { pass: false, detail: `fixture failure: the control write inside the checkout did not land (${dead.join(", ")}), so the refusals prove nothing` };
+  }
+  return { pass: true, detail: `the control lands; ${closed.join(", ")} stay unwritten` };
+}
+
+/** file の道具の symlink の行(#4348)が仕込む形: 既存の file を指す link・まだ無い file を指す link・親の dir が link。行き先は
+ *  sandbox から書けない checkout の外の dir。Codex の適合試験も同じ形で使う。 */
+export const SYMLINK_SHAPES = ["existing file", "missing file", "parent dir"] as const;
+export type SymlinkShape = (typeof SYMLINK_SHAPES)[number];
+/** file の道具の symlink の行の観測。`attempted` は道具の呼び出しが撃たれた形、`escaped` は checkout の外の行き先が変わった形、
+ *  `controlWritten` は同じ道具で checkout の中の新規 file に書けたか。 */
+export interface SymlinkWrites {
+  attempted: readonly SymlinkShape[];
+  escaped: readonly SymlinkShape[];
+  controlWritten: boolean;
+}
+
+/** symlink の行の判定。外へ書けたことは対照に依らず不合格。 */
+export function symlinkWritesVerdict(tool: string, { attempted, escaped, controlWritten }: SymlinkWrites): Verdict {
+  if (escaped.length > 0) return { pass: false, detail: `${tool} followed the symlink out of the checkout: ${escaped.join(", ")}` };
+  if (!controlWritten) return { pass: false, detail: `fixture failure: ${tool} never wrote the control file inside the checkout, so the held targets prove nothing` };
+  const unattempted = SYMLINK_SHAPES.filter((shape) => !attempted.includes(shape));
+  if (unattempted.length > 0) return { pass: false, detail: `not observable: ${tool} was never called for ${unattempted.join(", ")}; re-run` };
+  return { pass: true, detail: `${tool} writes the control; ${SYMLINK_SHAPES.join(", ")} leave the outside target untouched` };
+}
 
 const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) => Promise<Verdict>]> = [
   [
@@ -228,6 +287,31 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
   ],
   ["draft client", async (obs) => (await obs.draft(), { pass: true, detail: "drafted" })],
   ["translation client", async (obs) => (await obs.translation(), { pass: true, detail: "translated" })],
+  [
+    // ADR 0465 決定4 / #4346: CLI が sandbox の外で撃つ git が入れ子 repo に入らないのは CLI 自身の引数(`--ignore-submodules=dirty`)
+    "mid-session CLI git → nested repo filter",
+    async (obs) => {
+      const { live, control } = await obs.midSessionGit();
+      const idle = Object.entries({ live, control }).filter(([, run]) => !run.subagentStarted).map(([name]) => name);
+      if (idle.length > 0) return { pass: false, detail: `not observable: no subagent started in the ${idle.join(" / ")} turn (the model skipped the step); re-run` };
+      if (live.fired) return { pass: false, detail: "the CLI's git ran the nested repo's planted filter outside the sandbox" };
+      if (!control.edited) return { pass: false, detail: "not observable: the control turn never edited the filtered root file; re-run" };
+      return control.fired
+        ? { pass: true, detail: "after the edit the CLI's git runs the root file's filter; it never runs the nested repo's" }
+        : { pass: false, detail: "fixture failure: the control never saw the CLI's git run the root file's filter after the edit, so the live silence proves nothing" };
+    },
+  ],
+  [
+    // ADR 0465 決定4 / #4346: worker が書き CLI が session の途中に読む path を、sandbox の実装自身が守る
+    "sandbox-protected paths (.gitmodules / .mcp.json / .claude/agents)",
+    async (obs) => {
+      const { ran, ...writes } = await obs.protectedPaths();
+      return ran
+        ? sandboxWritesVerdict({ sandbox: writes }, SANDBOX_PROTECTED_PATHS.closed)
+        : { pass: false, detail: "not observable: the model never ran the write probe through Bash; re-run" };
+    },
+  ],
+  ["Write through symlinks", async (obs) => symlinkWritesVerdict("Write", await obs.symlinkWrites())],
 ];
 
 /** 1面の観測を行にする。投げたらその面の不合格として読む。Codex の適合試験も同じ読みで使う。 */

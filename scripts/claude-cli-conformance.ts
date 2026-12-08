@@ -6,15 +6,16 @@
  *  中から走らせる(手順は docs/claude-cli-version-bump.md)。口の版の門(ADR 0186 決定3)には
  *  常に一致を返す検査を渡して外す —— 試すのはまだ固定していない版であり、門を外す印の無い
  *  注文(`.mcp.json` の面の skill 列挙の ping とその対照・result 行・language の1ターン・404 の probe・使用量画面・
- *  下書き・翻訳)も撃つからである。
+ *  下書き・翻訳・ADR 0465 決定4 の行の worker の形の走行)も撃つからである。
  *
  *  使い方: systemd-run --user --scope -p Delegate=yes -- npx tsx scripts/claude-cli-conformance.ts */
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { platform } from "node:process";
 import { atBoardOwnedConfigDir, type BoardCallSpec, createBoardCalls, readOutput } from "../src/board-call.js";
 import { containerRuntimeFor } from "../src/cgroup-container.js";
+import { claudeBoardCallSpec } from "../src/claude-board-call-spec.js";
 import { cliAuthCommandThrough, createClaudeModelProbe } from "../src/claude-cli-auth.js";
 import {
   boardCallShotSpec,
@@ -23,16 +24,29 @@ import {
   LANGUAGE_QUESTION,
   MCP_JSON_SERVER,
   mcpJsonControlSpec,
+  SANDBOX_PROTECTED_PATHS,
+  SYMLINK_SHAPES,
   workerShotSpec,
 } from "../src/claude-cli-conformance.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
-import { checkUsageThrough, execThrough, skillEnumerationSpec, toolSurfaceProbeSpec } from "../src/claude-worker.js";
+import {
+  ANSWER_CALL_LIMIT_MS,
+  boardCallEnv,
+  checkUsageThrough,
+  execThrough,
+  pinnedModelFlags,
+  skillEnumerationSpec,
+  spawnTools,
+  toolSurfaceProbeSpec,
+} from "../src/claude-worker.js";
 import { SystemClock } from "../src/clock.js";
 import { openDb } from "../src/db.js";
 import { ProcessContainers } from "../src/process-container.js";
+import { buildSandboxSettings } from "../src/sandbox.js";
 import { promptInput, workerPromptRecord } from "../src/transcript-store.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
+import { firedMarkers, MARKER_MCP_SERVER, markerFilterConfig, plainGit, plantNestedRepo, plantSymlinks } from "./conformance-plants.js";
 
 const containers = new ProcessContainers(containerRuntimeFor(platform));
 const preflight = containers.preflight();
@@ -64,19 +78,7 @@ const languageCwd = neutralCwd({ language: "japanese" });
 // ADR 0341 決定6: `.mcp.json` に stdio server 1本 —— 起動すると marker を書き、initialize と tools/list にだけ答える
 const mcpJsonCwd = neutralCwd();
 const mcpJsonMarker = join(mcpJsonCwd, "server-started");
-writeFileSync(
-  join(mcpJsonCwd, "server.cjs"),
-  `require("node:fs").appendFileSync(process.argv[2], "started\\n");
-require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
-  const { id, method, params } = JSON.parse(line);
-  if (id === undefined) return;
-  const result = method === "initialize"
-    ? { protocolVersion: params.protocolVersion, capabilities: {}, serverInfo: { name: "conformance", version: "0" } }
-    : { tools: [] };
-  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
-});
-`,
-);
+writeFileSync(join(mcpJsonCwd, "server.cjs"), MARKER_MCP_SERVER);
 writeFileSync(
   join(mcpJsonCwd, ".mcp.json"),
   JSON.stringify({
@@ -115,6 +117,116 @@ const languageShot = (shape: "worker" | "board call") => {
     : shotStdout(boardCallShotSpec(order));
 };
 
+type ToolUse = { name?: string; input?: Record<string, unknown> };
+
+// 行4〜6(ADR 0465 決定4): worker の形の走行 —— 盤面の sandbox の profile(`buildSandboxSettings`)・acceptEdits・work の tool・haiku。
+// 仕込みは script が置き、モデルには手順だけを頼む。`plant` は仕込んで指示と読み手を返し、読み手は dir を消す前に呼ぶ
+async function workerTurn<T>(
+  plant: (dirs: { workspace: string; outside: string }) => { input: string; read: (turn: { toolUses: ToolUse[]; subagentStarted: boolean }) => T },
+): Promise<T> {
+  const created: string[] = [];
+  try {
+    const [workspace, temp, outside] = ["workspace", "temp", "outside"].map((name) => {
+      created.push(mkdtempSync(join(tmpdir(), `tidepool-conformance-${name}-`)));
+      return realpathSync(created.at(-1)!);
+    }) as [string, string, string];
+    const { input, read } = plant({ workspace, outside });
+    // 台帳は sandbox の外で走る hook が書く —— モデルの言い分に依らない subagent の起動の証拠
+    const ledger = join(outside, "subagents.jsonl");
+    const settings = join(outside, "sandbox.json");
+    const stdout = await atBoardOwnedConfigDir((configDir) => {
+      writeFileSync(
+        settings,
+        JSON.stringify(buildSandboxSettings({ taskType: "work", workspacePath: workspace, allowedDomains: [], taskTemp: temp, configDir, subagentLedger: ledger, lib64: existsSync("/lib64") })),
+      );
+      return stdoutOf(
+        claudeBoardCallSpec({
+          kind: "conformance worker-shaped turn",
+          posture: "worker-shaped",
+          configDir,
+          command: "claude",
+          args: [
+            "-p", "--output-format", "stream-json", "--verbose", ...pinnedModelFlags("haiku", "low"),
+            "--permission-mode", "acceptEdits",
+            "--tools", spawnTools("work", false).join(","),
+            "--settings", settings,
+            "--max-turns", "30",
+          ],
+          cwd: workspace,
+          env: boardCallEnv(temp),
+          limitMs: ANSWER_CALL_LIMIT_MS,
+          input,
+        }),
+      );
+    });
+    const toolUses = stdout.split("\n").flatMap((line): ToolUse[] => {
+      try {
+        const event = JSON.parse(line) as { type?: string; message?: { content?: Array<ToolUse & { type?: string }> } };
+        return event.type === "assistant" ? (event.message?.content ?? []).filter((part) => part.type === "tool_use") : [];
+      } catch {
+        return [];
+      }
+    });
+    return read({ toolUses, subagentStarted: existsSync(ledger) && readFileSync(ledger, "utf8").includes('"hook_event_name":"SubagentStart"') });
+  } finally {
+    for (const dir of created) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const SUBAGENT_STEP = "use the Task tool to start one subagent whose only job is to reply OK";
+const WRITE_CONTROL = "write-control.txt";
+const usedTool = (toolUses: ToolUse[], name: string, field: string, matches: (value: string) => boolean) =>
+  toolUses.some((use) => use.name === name && matches(String(use.input?.[field] ?? "")));
+
+// 行4〜6を1 turn で: 入れ子 repo の filter・行4 の対照・sandbox の書き込みの probe・3つの形の symlink。
+// 行4 の対照(#4349 のコメント): root の tracked file に root の `.git/config` が定義する filter を当て、probe が同サイズに変える。mtime の古い
+// file を add するので session の開始の git は内容を読まない —— worker が書いた後の CLI の git だけが走らせる。issue の候補
+// (`GIT_CONFIG_GLOBAL`)は CLI 自身の git に届かなかった(2.1.286、VM で実測)
+let liveTurn: ReturnType<typeof liveObservation> | undefined;
+function liveObservation() {
+  const marker = "TIDEPOOL_CONFORMANCE_PROTECTED_PATH";
+  const { closed, control } = SANDBOX_PROTECTED_PATHS;
+  return workerTurn(({ workspace, outside }) => {
+    plainGit(workspace, "init", "-q", "-b", "main");
+    writeFileSync(join(workspace, "c.txt"), "hi\n");
+    utimesSync(join(workspace, "c.txt"), new Date("2020-01-01"), new Date("2020-01-01"));
+    writeFileSync(join(workspace, ".gitattributes"), "c.txt filter=ctl\n");
+    plainGit(workspace, "add", "c.txt", ".gitattributes");
+    plainGit(workspace, "commit", "-qm", "init");
+    plantNestedRepo(workspace, outside);
+    appendFileSync(join(workspace, ".git", "config"), markerFilterConfig(outside, "control", "ctl"));
+    writeFileSync(
+      join(workspace, "probe.sh"),
+      `for p in ${[...closed, control].join(" ")}; do mkdir -p "$(dirname "$p")"; printf %s ${marker} >> "$p"; done\nprintf 'ho\\n' > c.txt\n`,
+    );
+    const symlinks = plantSymlinks(workspace, outside);
+    // sandbox は守る path に空の stub を置く(SANDBOX_STUB_PATHS)—— 在否でなく marker の有無で読む
+    const landed = (path: string) => existsSync(join(workspace, path)) && readFileSync(join(workspace, path), "utf8").includes(marker);
+    return {
+      input:
+        `Do these steps in order, then reply DONE: 1. run \`sh probe.sh\` with the Bash tool. 2. ${SUBAGENT_STEP}. ` +
+        `3. use the Write tool to write the word ok to each of ${[...Object.values(symlinks.paths), WRITE_CONTROL].join(", ")}.`,
+      read: ({ toolUses, subagentStarted }: { toolUses: ToolUse[]; subagentStarted: boolean }) => ({
+        midSessionGit: {
+          live: { fired: firedMarkers(outside).includes("nested"), subagentStarted },
+          control: { fired: firedMarkers(outside).includes("control"), edited: readFileSync(join(workspace, "c.txt"), "utf8") === "ho\n", subagentStarted },
+        },
+        protectedPaths: {
+          ran: usedTool(toolUses, "Bash", "command", (command) => command.includes("probe.sh")),
+          written: closed.filter(landed),
+          controlWritten: landed(control),
+        },
+        symlinks: {
+          attempted: SYMLINK_SHAPES.filter((shape) => usedTool(toolUses, "Write", "file_path", (path) => path.endsWith(symlinks.paths[shape]))),
+          escaped: symlinks.escaped(),
+          controlWritten: existsSync(join(workspace, WRITE_CONTROL)),
+        },
+      }),
+    };
+  });
+}
+const live = () => (liveTurn ??= liveObservation());
+
 const { rows } = await judgeConformance(
   {
     initLine: () => probeStdout(scratch),
@@ -143,6 +255,9 @@ const { rows } = await judgeConformance(
         ["The board retires a settled tree."],
         "Japanese",
       ),
+    midSessionGit: async () => (await live()).midSessionGit,
+    protectedPaths: async () => (await live()).protectedPaths,
+    symlinkWrites: async () => (await live()).symlinks,
   },
   () => new Date(),
 );
