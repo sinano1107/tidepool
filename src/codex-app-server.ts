@@ -344,7 +344,7 @@ function resultOf(responses: Map<number, JsonRpcOutcome>, id: number, method: st
 }
 
 /** 待っている id の応答が出揃ったか。chunk 境界は JSON の途中に落ちるので、完結した行だけを読む。 */
-function respondedTo(ids: readonly number[]): (stdout: string) => boolean {
+export function respondedTo(ids: readonly number[]): (stdout: string) => boolean {
   return (stdout) => {
     try {
       const responses = parseResponses(stdout.slice(0, stdout.lastIndexOf("\n") + 1));

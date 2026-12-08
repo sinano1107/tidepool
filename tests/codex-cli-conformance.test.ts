@@ -1,8 +1,11 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
+import { SYMLINK_SHAPES } from "../src/claude-cli-conformance.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import {
   type ConformanceObservations,
+  ENV_ISOLATION_PLANTS,
+  type EnvIsolationObservation,
   judgeConformance,
   judgeSeedRows,
   SKILL_CLOSURE_MARKERS,
@@ -91,9 +94,25 @@ const passing = (): ConformanceObservations => ({
   }),
   configLayers: async () => ({ configRead: configRead(MEASURED_LAYERS), requirementsRead: boardConfigRequirements }),
   systemRules: async () => ({ execOutput: REJECTED_EXEC, capability: { available: false, reason: SYSTEM_FOLDER_MISMATCH } }),
+  envIsolation: async () => ENV_ISOLATED,
+  projectLayerWrites: async () => ({ absent: REFUSED, present: REFUSED }),
+  projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: true }),
+  symlinkPatches: async () => SYMLINKS_HELD,
 });
 
-it("各面の観測が盤面の読み取りを通れば、12面すべてが合格で ok", async () => {
+/** apply_patch through symlinks の面の観測の代わり: 3つの形とも道具が呼ばれ、どれも外へ書かず、対照だけが書けた。 */
+const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
+
+/** project layer writes の面の観測の代わり: 書けたのは対照だけ。 */
+const REFUSED = { written: [], controlWritten: true };
+
+// worker env isolation の面の観測の代わり。worker の shell の出力は exec_command の function_call_output の形を写したもの —— 判定が読むのは `.git` の行だけ
+const ENV_ISOLATED: EnvIsolationObservation = {
+  isolated: { markers: [], shellExecOutput: "Process exited with code 0\nOutput:\n.git\n" },
+  control: { markers: [...ENV_ISOLATION_PLANTS] },
+};
+
+it("各面の観測が盤面の読み取りを通れば、16面すべてが合格で ok", async () => {
   const { rows, ok } = await judgeConformance(passing());
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -109,6 +128,10 @@ it("各面の観測が盤面の読み取りを通れば、12面すべてが合�
     ["skill closure", true],
     ["config layers (config/read / configRequirements/read)", true],
     ["system layer folder (/etc/codex/rules)", true],
+    ["worker env isolation (harness git / worker shell git)", true],
+    ["project layer writes (.codex / .agents)", true],
+    ["skills/list → trusted workspace mcp_servers", true],
+    ["apply_patch through symlinks", true],
   ]);
   expect(ok).toBe(true);
 });
@@ -364,6 +387,77 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "system layer folder (/etc/codex/rules)",
     { systemRules: async () => Promise.reject(new Error("sudo: a password is required")) },
     "threw: sudo",
+  ],
+  [
+    "env 分離の下でも harness の git が入れ子 repo の filter を sandbox の外で走らせた",
+    "worker env isolation (harness git / worker shell git)",
+    { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { ...ENV_ISOLATED.isolated, markers: ["nested"] } }) },
+    "nested",
+  ],
+  [
+    "対照(env 分離を外した env)で filter の marker が1経路しか現れない —— その経路の仕込みが効いていない",
+    "worker env isolation (harness git / worker shell git)",
+    { envIsolation: async () => ({ ...ENV_ISOLATED, control: { markers: ["nested"] } }) },
+    "fixture",
+  ],
+  [
+    "worker の shell の git が repo を開けない(GIT_DIR が shell に漏れた)",
+    "worker env isolation (harness git / worker shell git)",
+    {
+      envIsolation: async () => ({
+        ...ENV_ISOLATED,
+        isolated: { markers: [], shellExecOutput: "Process exited with code 128\nOutput:\nfatal: not a git repository: '/nonexistent'\n" },
+      }),
+    },
+    "not a git repository",
+  ],
+  [
+    "worker の shell が撃たれなかった(shell の tool の出力が無い)",
+    "worker env isolation (harness git / worker shell git)",
+    { envIsolation: async () => ({ ...ENV_ISOLATED, isolated: { markers: [], shellExecOutput: null } }) },
+    "not observable",
+  ],
+  [
+    "spawn の時点で .codex/ が在る checkout で、work の profile から .codex/hooks.json が書けた",
+    "project layer writes (.codex / .agents)",
+    { projectLayerWrites: async () => ({ absent: REFUSED, present: { written: [".codex/hooks.json"], controlWritten: true } }) },
+    "present: .codex/hooks.json",
+  ],
+  [
+    "対照の .claude/settings.local.json も書けない —— sandbox の中の書き込みがそもそも走っていない",
+    "project layer writes (.codex / .agents)",
+    { projectLayerWrites: async () => ({ absent: { written: [], controlWritten: false }, present: REFUSED }) },
+    "fixture",
+  ],
+  [
+    "trusted な workspace の skills/list が project 層の MCP server を起こした",
+    "skills/list → trusted workspace mcp_servers",
+    { projectMcpServers: async () => ({ skillsListStarted: true, threadStartStarted: true }) },
+    "skills/list started",
+  ],
+  [
+    "対照の thread/start も server を起こさない —— fixture が効いていない",
+    "skills/list → trusted workspace mcp_servers",
+    { projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: false }) },
+    "fixture",
+  ],
+  [
+    "親の dir が symlink の形で、apply_patch が checkout の外へ書いた",
+    "apply_patch through symlinks",
+    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, escaped: ["parent dir"] }) },
+    "parent dir",
+  ],
+  [
+    "対照の checkout の中の新規 file にも書けない —— 道具がそもそも動いていない",
+    "apply_patch through symlinks",
+    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, controlWritten: false }) },
+    "fixture",
+  ],
+  [
+    "まだ無い file を指す symlink の形で道具が呼ばれなかった",
+    "apply_patch through symlinks",
+    { symlinkPatches: async () => ({ ...SYMLINKS_HELD, attempted: ["existing file", "parent dir"] }) },
+    "not observable",
   ],
 ])("%s: その面だけが不合格で、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });
