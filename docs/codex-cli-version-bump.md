@@ -63,8 +63,9 @@ it. Name any opened surface without a floor.
 
 **Features that `apply_map` skips** (ADR 0135 決定4). `=false` does not reach a feature that the
 vendor's `apply_map` skips by a hand-written list before `disable()`. `UNSETTABLE_FEATURES` in
-`src/codex-worker.ts` holds only the names on that list whose default is `true`: a skipped name
-whose default is `false` stays `false` anyway. Machines catch only part of a change. A name added
+`src/codex-worker.ts` holds the names on that list whose default is `true`: a skipped name
+whose default is `false` stays `false` anyway. It also holds `daemon_updates`, which rust-v0.174.0's
+`FeaturesToml::entries()` drops from config before any `-c` reaches it. Machines catch only part of a change. A name added
 to the list fails the type of `CODEX_FEATURE_SNAPSHOT` only if its default is `true`, because then
 it shows up as `true` in step 3's snapshot. A name taken off the list fails nothing. Read the list
 at the new version, update `UNSETTABLE_FEATURES` in the VM checkout if its default-`true` names
@@ -112,8 +113,8 @@ caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board
 The board runs the Codex containment preflight at boot and on every pickup. It holds if no
 "codex Harness containment is not established" question appears on the board. If that question
 appears, its text names the surface the new CLI changed: the version, a config layer, requirements,
-a skill, the hook, the worker user prompt placement, the AGENTS.md layer, or a feature. No later
-step needs the board.
+a skill, the hook, the worker user prompt placement, the AGENTS.md layer, or a feature. Keep the
+board running through step 10: steps 8 to 10 register tasks on it.
 
 If the board fails at boot on a database error, start this run on a fresh database as in
 [the Claude handbook's step 3](claude-cli-version-bump.md#3-start-the-board-and-see-the-containment-probe-hold).

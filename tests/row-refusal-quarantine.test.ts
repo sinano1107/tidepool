@@ -243,12 +243,13 @@ it("回答時の probe が 401 なら、行の回答は拒まれて Provider 認
 /** openai の行の照合(ADR 0184 決定3、issue #1260)。Codex は spawn 後の証拠が文言しか無いので、盤面は
  *  App Server の `model/list` を使用量と同じ往復で読み、表の openai の行すべてを一覧と照合する。 */
 
-/** pin の版(codex-cli 0.147.0)が includeHidden: true で返した id と `supportedReasoningEfforts`(#1260 / #1409 の実測)。
- *  種の `gpt-6-astra` は無く、`gpt-5.5` は `max` を広告しない。 */
+/** codex-cli 0.147.0 が includeHidden: true で返した id と `supportedReasoningEfforts`(#1260 / #1409 の実測)の形。
+ *  種の economy / standard の id は実測の `gpt-5.6-terra` / `gpt-5.6-sol` の位置に今の種の id を置いた(#4036)——
+ *  種の `gpt-6.2-astra` は無く、`gpt-5.5` は `max` を広告しない。 */
 const UP_TO_MAX = ["low", "medium", "high", "xhigh", "max"];
 const MEASURED_OPENAI_MODELS = new Map([
-  ["gpt-5.6-sol", [...UP_TO_MAX, "ultra"]],
-  ["gpt-5.6-terra", [...UP_TO_MAX, "ultra"]],
+  ["gpt-6.2-sol", [...UP_TO_MAX, "ultra"]],
+  ["gpt-6.1-terra", [...UP_TO_MAX, "ultra"]],
   ["gpt-5.6-luna", UP_TO_MAX],
   ["gpt-5.5", ["low", "medium", "high", "xhigh"]],
   ["gpt-reserve", UP_TO_MAX],
@@ -285,10 +286,10 @@ it("一覧に無い openai の行は選ばれていてもいなくても Quarant
   expect((await questions(t)).map((q) => q.title).sort()).toEqual([
     "execution-setting row openai / gpt-5.4-mini cannot run on this board",
     // 種の frontier 行は pin の版の一覧に無く、選ばれていなくても最初の openai の観測で外れる(#696)
-    "execution-setting row openai / gpt-6-astra cannot run on this board",
+    "execution-setting row openai / gpt-6.2-astra cannot run on this board",
   ]);
   expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);
-  expect(t.worker.startedSettings.map((setting) => setting.model)).toEqual(["gpt-5.6-terra"]);
+  expect(t.worker.startedSettings.map((setting) => setting.model)).toEqual(["gpt-6.1-terra"]);
 });
 
 // provider 全体の fail-closed は provider-scheduler.test.ts の観測不能の釘が言う。ここは表に一覧外の行
@@ -320,19 +321,19 @@ it("openai の行の question への回答は一覧を読み直し、id が載�
   queueWork(t, "observes the list");
   await t.clock.advance(HOUR);
   const [question] = await questions(t);
-  expect(question.title).toBe("execution-setting row openai / gpt-6-astra cannot run on this board");
+  expect(question.title).toBe("execution-setting row openai / gpt-6.2-astra cannot run on this board");
   const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["the row can run again"] });
 
   const unlisted = await answer();
   expect({ status: unlisted.status, error: unlisted.json.error }).toEqual({
     status: 409,
     error:
-      "openai / gpt-6-astra still cannot run: the Codex App Server model list (codex-cli 0.147.0, hidden models included) " +
+      "openai / gpt-6.2-astra still cannot run: the Codex App Server model list (codex-cli 0.147.0, hidden models included) " +
       "does not include this model id",
   });
   expect((await questions(t)).map((q) => q.status)).toEqual(["todo"]);
 
-  models = new Map([...MEASURED_OPENAI_MODELS, ["gpt-6-astra", UP_TO_MAX]]);
+  models = new Map([...MEASURED_OPENAI_MODELS, ["gpt-6.2-astra", UP_TO_MAX]]);
   expect((await answer()).status).toBe(200);
 });
 
@@ -361,7 +362,7 @@ it("一覧が gpt-5.5 に max を広告しないとき、gpt-5.5 / max の行だ
   expect((await questions(t)).map((q) => [q.title, q.question_quarantine_kind]).sort()).toEqual([
     ["execution-setting row openai / gpt-5.5 / max cannot run on this board", "tableRowEffort"],
     // 一覧に無い model は今までどおり (provider, model) の Quarantine で、effort は照合しない
-    ["execution-setting row openai / gpt-6-astra cannot run on this board", "tableRow"],
+    ["execution-setting row openai / gpt-6.2-astra cannot run on this board", "tableRow"],
   ]);
   expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);
   expect(t.worker.startedSettings.map((setting) => [setting.model, setting.effort])).toEqual([["gpt-5.5", "high"]]);
@@ -671,7 +672,7 @@ it("openai の行でない対象が一覧に無い / effort が広告されな�
     ["interviewTargetEffort", "openai/gpt-5.5/max", "Interview target openai / gpt-5.5 / max cannot run on this board"],
   ]);
   expect(opened[0].purpose).toContain("does not include this model id");
-  expect((await questions(t)).filter((q) => q.question_quarantine_kind === "tableRow").map((q) => q.question_quarantine_value)).toEqual(["openai/gpt-6-astra"]);
+  expect((await questions(t)).filter((q) => q.question_quarantine_kind === "tableRow").map((q) => q.question_quarantine_value)).toEqual(["openai/gpt-6.2-astra"]);
   expect((await events(mini!)).find((e) => e.kind === "target_refused")?.payload).toMatchObject({ provider: "openai", model: "gpt-5.4-mini", worker_spawned_event_id: null, cause: "model_not_listed" });
   expect((await events(max!)).find((e) => e.kind === "target_refused")?.payload).toMatchObject({ model: "gpt-5.5", effort: "max", worker_spawned_event_id: null, cause: "effort_not_advertised" });
   expect(t.worker.started.map((task) => task.id)).not.toContain(mini);
@@ -724,9 +725,9 @@ it("一覧に無い openai の対象の target_refused が書けなければ対�
 it("一覧が読めない観測は、一覧に無い対象があっても対象の question を立てない", async () => {
   let readable = true;
   await bootOpenai(async (now) =>
-    // 読める間の一覧には種の gpt-6-astra を載せる —— 行の Quarantine が立たず、question が1枚も無いことで言える
+    // 読める間の一覧には種の gpt-6.2-astra を載せる —— 行の Quarantine が立たず、question が1枚も無いことで言える
     readable
-      ? listingProbe(new Map([...MEASURED_OPENAI_MODELS, ["gpt-6-astra", UP_TO_MAX]]))(now)
+      ? listingProbe(new Map([...MEASURED_OPENAI_MODELS, ["gpt-6.2-astra", UP_TO_MAX]]))(now)
       : { status: "unobservable", provider: "openai", cliVersion: "codex-cli 0.147.0", reason: "model/list failed" },
   );
   // root は一覧が読める間に拾われ、読めなくなってから出題する

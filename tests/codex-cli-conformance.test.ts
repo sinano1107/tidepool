@@ -44,12 +44,12 @@ const OBSERVED: CodexAppServerProbeResult = {
   ],
   models: new Map([
     ["gpt-reserve", FIVE],
-    ["gpt-5.6-sol", [...FIVE, "ultra"]],
-    ["gpt-5.6-terra", [...FIVE, "ultra"]],
+    ["gpt-6.2-sol", [...FIVE, "ultra"]],
+    ["gpt-6.1-terra", [...FIVE, "ultra"]],
     ["gpt-5.6-luna", FIVE],
     ["codex-auto-review", FIVE],
-    // 0.147.0 の一覧に gpt-6-astra は無い(#696)—— 合格の観測にするため足してある
-    ["gpt-6-astra", FIVE],
+    // 0.147.0 の一覧の形で、種の economy / standard の id を実測の gpt-5.6-* の位置に置いた(#4036)。種の frontier は無い(#696)—— 合格の観測にするため足してある
+    ["gpt-6.2-astra", FIVE],
   ]),
 };
 
@@ -207,15 +207,15 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "feature mismatch",
   ],
   [
-    "種の openai 行の model が一覧に無い(0.147.0 の gpt-6-astra)",
+    "種の openai 行の model が一覧に無い(0.147.0 の一覧に無い種の frontier)",
     "model/list → openai seed rows",
     {
       appServer: async () => ({
         ...OBSERVED,
-        models: new Map([...OBSERVED.models].filter(([id]) => id !== "gpt-6-astra")),
+        models: new Map([...OBSERVED.models].filter(([id]) => id !== "gpt-6.2-astra")),
       }),
     },
-    "gpt-6-astra: the Codex App Server model list (codex-cli 0.147.0, hidden models included) does not include this model id",
+    "gpt-6.2-astra: the Codex App Server model list (codex-cli 0.147.0, hidden models included) does not include this model id",
   ],
   [
     "種の openai 行の model は一覧にあるが、行の effort を広告しない(盤面の登録の照合と同じ、ADR 0218 決定2)",
@@ -223,10 +223,10 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     {
       appServer: async () => ({
         ...OBSERVED,
-        models: new Map([...OBSERVED.models].map(([id, values]) => [id, id === "gpt-5.6-sol" ? ["low", "medium"] : values])),
+        models: new Map([...OBSERVED.models].map(([id, values]) => [id, id === "gpt-6.2-sol" ? ["low", "medium"] : values])),
       }),
     },
-    "gpt-5.6-sol: the Codex App Server model list (codex-cli 0.147.0, hidden models included) does not advertise effort high for this model id",
+    "gpt-6.2-sol: the Codex App Server model list (codex-cli 0.147.0, hidden models included) does not advertise effort high for this model id",
   ],
   [
     "隠れていない model が語彙の値を欠く(隠れた gpt-5.5 が 0.147.0 で max を欠いた形)",
@@ -595,21 +595,21 @@ it("観測が投げた面はその面の不合格として読み、ほかの面�
 it("種の openai 行ごとに exec --json の1ターンを盤面の出力の読み取りで読み、完了だけを合格にする(ADR 0187 決定4)", async () => {
   const turns: Record<string, string> = {
     // 実物の codex-cli 0.147.0 の worker session(`turn.completed` の usage で終わる)
-    "gpt-5.6-terra": fixture("worker-session-codex-0.147.0.stream.jsonl"),
+    "gpt-6.1-terra": fixture("worker-session-codex-0.147.0.stream.jsonl"),
     // 一覧に無い model の 400 は `turn.failed` で終わる(#1256 の形)
-    "gpt-5.6-sol": [
+    "gpt-6.2-sol": [
       { type: "thread.started", thread_id: "t" },
       { type: "turn.started" },
       {
         type: "turn.failed",
         error: {
           message:
-            '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-5.6-sol\' model is not supported when using Codex with a ChatGPT account."}}',
+            '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-6.2-sol\' model is not supported when using Codex with a ChatGPT account."}}',
         },
       },
     ].map((event) => JSON.stringify(event)).join("\n"),
     // 認証の無い CLI は error event だけを出して1ターンも走らない
-    "gpt-6-astra": fixture("codex-auth-failure.jsonl"),
+    "gpt-6.2-astra": fixture("codex-auth-failure.jsonl"),
   };
   const asked: Array<{ model: string; effort: string | null }> = [];
 
@@ -619,14 +619,14 @@ it("種の openai 行ごとに exec --json の1ターンを盤面の出力の読
   });
 
   expect(asked).toEqual([
-    { model: "gpt-5.6-terra", effort: "high" },
-    { model: "gpt-5.6-sol", effort: "high" },
-    { model: "gpt-6-astra", effort: "high" },
+    { model: "gpt-6.1-terra", effort: "high" },
+    { model: "gpt-6.2-sol", effort: "high" },
+    { model: "gpt-6.2-astra", effort: "high" },
   ]);
   expect(rows).toEqual([
-    { surface: "seed row gpt-5.6-terra", pass: true, detail: "turn.completed; tokens in 96991 / cached 79616 / cache write 0 / out 584" },
-    { surface: "seed row gpt-5.6-sol", pass: false, detail: expect.stringContaining("turn.failed: ") },
-    { surface: "seed row gpt-6-astra", pass: false, detail: "no turn.completed line with readable usage" },
+    { surface: "seed row gpt-6.1-terra", pass: true, detail: "turn.completed; tokens in 96991 / cached 79616 / cache write 0 / out 584" },
+    { surface: "seed row gpt-6.2-sol", pass: false, detail: expect.stringContaining("turn.failed: ") },
+    { surface: "seed row gpt-6.2-astra", pass: false, detail: "no turn.completed line with readable usage" },
   ]);
   expect(rows[1]!.detail).toContain("is not supported when using Codex with a ChatGPT account");
 });
@@ -635,9 +635,9 @@ it("seed row は worker と同じ正規化で判定し、全欄 0 や cached + c
   const completed = (usage: object) => JSON.stringify({ type: "turn.completed", usage });
   const turns: Record<string, string> = {
     // usage の報告を受け取らなかった codex の Usage::default()
-    "gpt-5.6-terra": completed({ input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0 }),
-    "gpt-5.6-sol": completed({ input_tokens: 10, cached_input_tokens: 8, cache_write_input_tokens: 3, output_tokens: 1 }),
-    "gpt-6-astra": fixture("worker-session-codex-0.147.0.stream.jsonl"),
+    "gpt-6.1-terra": completed({ input_tokens: 0, cached_input_tokens: 0, cache_write_input_tokens: 0, output_tokens: 0 }),
+    "gpt-6.2-sol": completed({ input_tokens: 10, cached_input_tokens: 8, cache_write_input_tokens: 3, output_tokens: 1 }),
+    "gpt-6.2-astra": fixture("worker-session-codex-0.147.0.stream.jsonl"),
   };
 
   const rows = await judgeSeedRows(async (row) => turns[row.model]!);

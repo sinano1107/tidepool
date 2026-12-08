@@ -65,7 +65,7 @@ it("材料の節は両端の watermark と8つの部分の見出しを持ち、�
 });
 
 const opus = executionSetting("anthropic", "opus", { source: { tier: "agent", provider: "rank" } });
-const sol = executionSetting("openai", "gpt-5.6-sol", { source: { tier: "agent", provider: "rank" } });
+const sol = executionSetting("openai", "gpt-6.2-sol", { source: { tier: "agent", provider: "rank" } });
 const none = { board: { accepted: 0, rejected: 0 }, workspace: { accepted: 0, rejected: 0 }, seed: null };
 /** recordShadow へ渡す組(setup のみ): 実績は空。 */
 const shadow = (recommended: ExecutionSetting, actual: ExecutionSetting, candidates = 2) => ({
@@ -220,7 +220,7 @@ it("新しいセルは初観測が窓の中のものだけ、人間が変えた�
 
   const { parts, section } = routingMaterialOf(db, review);
 
-  expect(parts.cells).toEqual([{ cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null }, first_observed_event_id: seen, seeds: [] }]);
+  expect(parts.cells).toEqual([{ cell: { provider: "openai", model: "gpt-6.2-sol", effort: "high", advisor: null }, first_observed_event_id: seen, seeds: [] }]);
   expect(parts.rows.map((r) => r.event_id)).toEqual([edited]);
   const verb = listRoutingCells(db, review, {});
   for (const shown of [verb.cells[0], verb.rows![0]]) expect(section).toContain(JSON.stringify(shown));
@@ -234,7 +234,7 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
     proposeRoutingChange(
       db,
       parent,
-      { op: "row", row: { provider: "anthropic", model, effort: "high" }, change: { tier: model === "claude-fable-5-1" ? "economy" : "frontier" }, evidence: [rowSession(db, { provider: "anthropic", model, effort: "high" }, at)], rationale: "r" },
+      { op: "row", row: { provider: "anthropic", model, effort: "high" }, change: { tier: model === "claude-fable-5-2" ? "economy" : "frontier" }, evidence: [rowSession(db, { provider: "anthropic", model, effort: "high" }, at)], rationale: "r" },
       "auditor",
       at,
       declared,
@@ -242,7 +242,7 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
   const answer = (id: string, answers: string[], comment?: string, amendment?: { tier: "economy" }) => answerQuestionViaWebui(db, getTask(db, id)!, answers, at, { comment, amendment });
   const early = propose("claude-sonnet-5-5");
   answer(early, ["reject"], "Too early.");
-  const [rejected, stale, open, late] = ["claude-opus-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-sonnet-5-5"].map(propose) as [string, string, string, string];
+  const [rejected, stale, open, late] = ["claude-opus-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"].map(propose) as [string, string, string, string];
   const agentTier = registerTask(
     db,
     {
@@ -341,10 +341,10 @@ it("Items to judge は complete_routing_review の鍵で評価の対象を並べ
   allocate(ran, spawn(ran, "deckhand", executionSetting("anthropic", "claude-opus-5-5", { source: { tier: "agent", provider: "rank" } })), "overpowered");
   // session に辿り着かなかった乖離 shadow 行は走っていない
   const neverSpawned = work("never spawned");
-  recordShadow(db, neverSpawned, shadow(opus, executionSetting("openai", "gpt-5.6-sol")), at, markPickedUp(db, neverSpawned, at));
+  recordShadow(db, neverSpawned, shadow(opus, executionSetting("openai", "gpt-6.2-sol")), at, markPickedUp(db, neverSpawned, at));
   applyExecutionSettingsChange(db, { setting: "row", row: haikuRow }, "webui", at);
   const observed = work("observed");
-  const spawned = spawn(observed, "reef-crab", executionSetting("openai", "gpt-5.6-terra", { source: { tier: "task", provider: "rank" } }));
+  const spawned = spawn(observed, "reef-crab", executionSetting("openai", "gpt-6.1-terra", { source: { tier: "task", provider: "rank" } }));
   exit(observed, spawned);
   allocate(observed, spawned, "appropriate");
   const review = register(db);
@@ -354,7 +354,7 @@ it("Items to judge は complete_routing_review の鍵で評価の対象を並べ
   expect(parts.items).toEqual([
     { row: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, tier: "standard" },
     { row: haiku, tier: "economy" },
-    { row: { provider: "openai", model: "gpt-5.6-terra", effort: "high" }, tier: "economy" },
+    { row: { provider: "openai", model: "gpt-6.1-terra", effort: "high" }, tier: "economy" },
     { agent: "deckhand" },
     { tier_id: tierIdOf(db, "economy"), tier: "economy" },
     { learner: true },
@@ -381,9 +381,9 @@ it("乖離 shadow 行で走った行が spawn の前に表から消されてい�
   const { db, work, spawn, allocate } = board();
   register(db, true);
   const ran = work("ran");
-  recordShadow(db, ran, shadow(opus, executionSetting("openai", "gpt-5.6-sol")), at, markPickedUp(db, ran, at));
-  spawn(ran, "deckhand", executionSetting("openai", "gpt-5.6-sol"));
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-5.6-sol", effort: "high" }, "webui", at);
+  recordShadow(db, ran, shadow(opus, executionSetting("openai", "gpt-6.2-sol")), at, markPickedUp(db, ran, at));
+  spawn(ran, "deckhand", executionSetting("openai", "gpt-6.2-sol"));
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" }, "webui", at);
   applyExecutionSettingsChange(db, { setting: "insert_tier", name: "careful", description: "Careful work.", position: 1 }, "webui", at);
   const careful = tierIdOf(db, "careful");
   const task = work("t");
@@ -402,13 +402,13 @@ it("初観測のセルに今の表の行が無ければ(人間が行を消した
   const { db, work, spawn, exit } = board();
   register(db, true);
   const task = work("t");
-  exit(task, spawn(task, "deckhand", executionSetting("openai", "gpt-5.6-sol")));
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-5.6-sol", effort: "high" }, "webui", at);
+  exit(task, spawn(task, "deckhand", executionSetting("openai", "gpt-6.2-sol")));
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" }, "webui", at);
   const review = register(db);
 
   const { parts } = routingMaterialOf(db, review);
 
-  expect(parts.cells.map((c) => c.cell.model)).toEqual(["gpt-5.6-sol"]);
+  expect(parts.cells.map((c) => c.cell.model)).toEqual(["gpt-6.2-sol"]);
   expect(parts.items).toEqual([{ learner: true }]);
 });
 
@@ -437,13 +437,13 @@ it("窓で異議された前の routing meta-review の判断の行が名指す�
   const careful = tierIdOf(db, "careful");
   const previous = register(db, true);
   applyExecutionSettingsChange(db, { setting: "row", row: haikuRow }, "webui", at);
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-5.6-sol", effort: "high" }, "webui", at);
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" }, "webui", at);
   applyExecutionSettingsChange(db, { setting: "delete_tier", name: "careful" }, "webui", at);
   const opusRow = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "high" };
   for (const object of [
     { row: opusRow },
     { row: haiku },
-    { row: { provider: "openai" as const, model: "gpt-5.6-sol", effort: "high" } },
+    { row: { provider: "openai" as const, model: "gpt-6.2-sol", effort: "high" } },
     { agent: "deckhand" },
     { agent: "gone" },
     { tier_id: tierIdOf(db, "standard") },

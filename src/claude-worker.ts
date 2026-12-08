@@ -465,9 +465,10 @@ const BACKGROUND_TASKS_DISABLE_ENV = "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS";
  *  2.1.332 で測った: この上限なら11分の前面コマンドが完走し、10分の stream idle timeout にも当たらない。 */
 const BASH_MAX_TIMEOUT_MS = 60 * 60_000;
 
-/** MCP の tool の説明の上限(#3977)。固定版 2.1.286 の CLI は tool の説明と server の instructions を
- *  `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`(1 以上の整数、未設定は 2048)文字で切り「… [truncated]」を付ける(binary の読み)。
- *  盤面の語の定義を末尾に運ぶ説明(ADR 0438 決定3)は 2048 を超えるので、切られない上限を渡す —— 切られると定義と
+/** MCP の tool の説明の上限(#3977)。CLI は tool の説明と server の instructions を
+ *  `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`(1 以上の整数)文字で切り「… [truncated]」を付ける(binary の読み)。未設定の既定は
+ *  2.1.286 で 2048、固定版 2.1.337 で 4096(読み込み済みの説明は 16384、#4036)。
+ *  盤面の語の定義を末尾に運ぶ説明(ADR 0438 決定3)は既定を超えうるので、切られない上限を渡す —— 切られると定義と
  *  BOARD_WRITE_LANGUAGE_RULE が読み手に届かない。 */
 export const MCP_DESCRIPTION_LENGTH_ENV = "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH";
 export const MCP_DESCRIPTION_LENGTH = 16_384;
@@ -683,7 +684,7 @@ const EXPECT_FILES_OUTSIDE_OF_PATTERNS = { key: "sparse.expectFilesOutsideOfPatt
  *     past the CLI's default 10-minute cap now that it cannot go to the
  *     background (#4035).
  *  9. `MCP_DESCRIPTION_LENGTH_ENV` above the longest worker tool description:
- *     the CLI cuts a tool description at 2048 characters by default, which
+ *     the CLI cuts a tool description at its default (4096 at 2.1.337), which
  *     would drop the board-term definitions its tail carries (#3977).
  *
  *  Not in the enumeration, so whatever the host exports never arrives: the
@@ -2066,8 +2067,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           // work, and only outside-cwd is closed. `review` stays `manual` (ADR
           // 0035), where every side effect asks. No worker session runs `auto`.
           //
-          // Bash is untouched by this: the sandbox profile leaves
-          // `autoAllowBashIfSandboxed` at its `true` default for work (it is off
+          // Bash is untouched by this: the sandbox profile sets
+          // `autoAllowBashIfSandboxed` to `true` for work (it is off
           // for review, which is what makes review's write floor hold), so
           // sandboxed Bash never reaches this layer in a work session and the OS
           // remains its only bound.

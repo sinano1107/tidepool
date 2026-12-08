@@ -144,7 +144,7 @@ limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/b
 The check loads the board's worker tools next to one unmarked control tool, with `ToolSearch` on
 the surface and `ENABLE_TOOL_SEARCH=force`. It passes when the debug log defers only the control
 tool (`Dynamic tool loading: N/1 deferred tools`) and the model quotes the closing phrase of the
-longest description. The check picks that phrase after the CLI's default cut at 2,048 characters,
+longest description. The check picks that phrase after the CLI's default cut (4,096 characters at 2.1.337),
 and it must not appear in any other tool's description, so a cut description cannot supply it. If
 no such phrase exists, the check stops before it calls the CLI, because it could not tell a cut
 description from a whole one. The debug line that reads

@@ -247,7 +247,7 @@ it("初回の Board call の失敗は帰責を書かず round initial の失敗 
 });
 
 /** 行の拒否(ADR 0202): 判定の段の最安の行(fable)が Board call で断られた証拠。 */
-const refused = (model = "claude-fable-5-1") => new RowRefusalError("anthropic", model, "api_404");
+const refused = (model = "claude-fable-5-2") => new RowRefusalError("anthropic", model, "api_404");
 
 /** 盤面の行の Quarantine の question —— 題と、理由(purpose の ", so" より前)。 */
 const rowQuarantines = async (t: Tidepool) =>
@@ -265,7 +265,7 @@ it("初回の帰責が行の拒否で断られると、並列の entry がそろ
 
   expect(res.json.outcome).toBe("closed_now");
   expect(await rowQuarantines(t)).toEqual([
-    ["execution-setting row anthropic / claude-fable-5-1 cannot run on this board", `The attribution Board call for task ${task.id} ended with API error 404 for this model id`],
+    ["execution-setting row anthropic / claude-fable-5-2 cannot run on this board", `The attribution Board call for task ${task.id} ended with API error 404 for this model id`],
   ]);
   expect(await attributions(t, task.id)).toEqual([]);
   expect(await attributionsFailed(t, task.id)).toEqual([]);
@@ -391,7 +391,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の d
         skills_followed: null,
       },
       // the board's own frontier row (seed) pins the judge, never the worker's model
-      setting: expect.objectContaining({ model: "claude-fable-5-1", effort: "high" }),
+      setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }),
     },
   ]);
 });
@@ -437,7 +437,7 @@ it("判定の段の最安の行の model 固有の窓だけが閉じていれば
   await api(t.baseUrl, "POST", "/api/triage/close");
 
   expect(attributionClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-fable-5-1", effort: "high" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }) }),
   ]);
   expect((await attributions(t, task.id)).map((e: any) => e.payload.cause)).toEqual(["preference"]);
   expect(await attributionsFailed(t, task.id)).toEqual([]);
@@ -648,7 +648,7 @@ it.each([
           skills_followed: null,
           index: expect.stringContaining("testing/ — how tests are run"),
         },
-        setting: expect.objectContaining({ model: "claude-fable-5-1", effort: "high" }),
+        setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }),
       },
     ]);
   },
@@ -1128,7 +1128,7 @@ it("起草が行の拒否で断られると行の Quarantine が立ち、memory_
   await s.commit();
 
   expect(s.questions().filter((q) => q.title.startsWith("execution-setting row")).map((q) => [q.title, q.purpose.split(". ")[0]])).toEqual([
-    ["execution-setting row anthropic / claude-fable-5-1 cannot run on this board", `The behavior draft Board call for task ${s.task.id} ended with API error 404 for this model id`],
+    ["execution-setting row anthropic / claude-fable-5-2 cannot run on this board", `The behavior draft Board call for task ${s.task.id} ended with API error 404 for this model id`],
   ]);
   expect(s.draftsFailed()).toEqual([]);
 });
@@ -1444,7 +1444,7 @@ it("第2回の帰責が行の拒否で断られると行の Quarantine が立ち
   await settleRcaByWorker(t, auditor.id);
 
   expect(await rowQuarantines(t)).toEqual([
-    ["execution-setting row anthropic / claude-fable-5-1 cannot run on this board", `The attribution Board call for task ${s.task.id} ended with API error 404 for this model id`],
+    ["execution-setting row anthropic / claude-fable-5-2 cannot run on this board", `The attribution Board call for task ${s.task.id} ended with API error 404 for this model id`],
   ]);
   expect(await attributionsFailed(t, s.task.id)).toEqual([]);
   s.attributionClient.scriptJudgment(s.entry.id, { cause: "requirement_change", evidence: "the RCA decided it" });
@@ -1455,7 +1455,7 @@ it("第2回の帰責が行の拒否で断られると行の Quarantine が立ち
     ["initial", "uncertain"],
     ["after_rca", "requirement_change"],
   ]);
-  expect(s.attributionClient.calls.map((c) => c.setting.model)).toEqual(["claude-fable-5-1", "claude-fable-5-1", "claude-opus-5-5"]);
+  expect(s.attributionClient.calls.map((c) => c.setting.model)).toEqual(["claude-fable-5-2", "claude-fable-5-2", "claude-opus-5-5"]);
 });
 
 it("第2回の帰責が 401 で終わると Provider 認証の Quarantine が立ち、失敗 event は残らない(ADR 0205)", async () => {
@@ -1910,7 +1910,7 @@ function objectedAfterReading(declaration?: Declaration) {
 }
 
 /** 判定の段の Board call が撃つ行(種の表の judgement tier)で残る、帰責1回の行。 */
-const ATTRIBUTION_ROW = { use: "attribution", provider: "anthropic", model: "claude-fable-5-1", effort: "high", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() };
+const ATTRIBUTION_ROW = { use: "attribution", provider: "anthropic", model: "claude-fable-5-2", effort: "high", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() };
 
 it("初回の帰責は、撃った行の Provider / model / effort で attribution の行を1つ残す(ADR 0299 決定1)", async () => {
   const b = objectedAfterReading();
@@ -1921,7 +1921,7 @@ it("初回の帰責は、撃った行の Provider / model / effort で attributi
 });
 
 /** schema に合わない答え(CLI は usage を報告した)を、判定の段の行で撃った失敗。 */
-const schemaMismatch = () => new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-1", effort: "high" }, BOARD_CALL_USAGE);
+const schemaMismatch = () => new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-2", effort: "high" }, BOARD_CALL_USAGE);
 
 it("初回の帰責の答えが schema に合わなくても attribution の行は残り、失敗は今どおり objection_attribution_failed に残る(ADR 0299 決定3)", async () => {
   const b = objectedAfterReading();

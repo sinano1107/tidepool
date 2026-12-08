@@ -36,7 +36,7 @@ function spawned(tp: Tidepool): number {
     actorId: "deckhand",
     origin: "board",
     at: tp.clock.now(),
-    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6-astra", tier_id: tierIdOf(tp.db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
+    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", tier_id: tierIdOf(tp.db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
   });
 }
 
@@ -64,7 +64,7 @@ it("agent の段の提案は meta-review の子に routing の提案の question
         op: "agent_tier",
         agent: "deckhand",
         to: "standard",
-        pin: { tier: "frontier", rows: [{ provider: "openai", model: "gpt-6-astra", tier: "frontier", effort: "high" }] },
+        pin: { tier: "frontier", rows: [{ provider: "openai", model: "gpt-6.2-astra", tier: "frontier", effort: "high" }] },
         evidence,
       },
       question_items: [{ options: ["approve", "reject"], recommendation: "approve" }],

@@ -203,12 +203,12 @@ function applyTierChange(
  *  として既定が `medium` から上がったということである。価格の根拠と出典は #556。 */
 export const SEED_EXECUTION_SETTINGS: ExecutionSettingTable = [
   { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10 },
-  { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 },
-  { provider: "anthropic", tier: "frontier", model: "claude-fable-5-1", effort: "high", price_in: 10, price_out: 50 },
+  { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 },
+  { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "high", price_in: 8, price_out: 40 },
   { provider: "moonshot", tier: "economy", model: MOONSHOT_DEFAULT_MODEL, effort: "high", price_in: 3, price_out: 15 },
-  { provider: "openai", tier: "economy", model: "gpt-5.6-terra", effort: "high", price_in: 2, price_out: 12 },
-  { provider: "openai", tier: "standard", model: "gpt-5.6-sol", effort: "high", price_in: 4, price_out: 20 },
-  { provider: "openai", tier: "frontier", model: "gpt-6-astra", effort: "high", price_in: 10, price_out: 50 },
+  { provider: "openai", tier: "economy", model: "gpt-6.1-terra", effort: "high", price_in: 1, price_out: 5 },
+  { provider: "openai", tier: "standard", model: "gpt-6.2-sol", effort: "high", price_in: 2, price_out: 10 },
+  { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "high", price_in: 8, price_out: 40 },
 ];
 
 /** worker session が実際に走る計算資源の組(GLOSSARY.md「実行設定」)と、その出所。
@@ -239,7 +239,7 @@ export interface ExecutionSetting {
 export interface ExecutionExclusions {
   providers: readonly Provider[];
   /** `model` は窓の綴り。Throttle の窓は系列単位の枠なので、`"fable"` の窓は
-   *  `claude-fable-5-1` の行に部分一致で当たる(ADR 0182 決定3)。 */
+   *  `claude-fable-5-2` の行に部分一致で当たる(ADR 0182 決定3)。 */
   models: readonly { provider: Provider; model: string }[];
 }
 
@@ -252,7 +252,7 @@ const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
  *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。
  *
  *  部分一致を持つのは、Throttle の窓が系列単位の枠だから —— `fable` の窓は
- *  `claude-fable-5-1` の行に当たる。学習器の行との照合は完全一致で、この式を
+ *  `claude-fable-5-2` の行に当たる。学習器の行との照合は完全一致で、この式を
  *  使わない(ADR 0182 決定3)。 */
 export function windowMatchesModel(windowModel: string, model: string): boolean {
   return windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase());

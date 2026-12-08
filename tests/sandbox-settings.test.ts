@@ -198,14 +198,16 @@ describe("buildSandboxSettings の autoAllowBashIfSandboxed(ADR 0035)", () => {
     expect(settingsOf(type)).toEqual(settingsOf("review"));
   });
 
-  it("work プロファイルには載せない — work は acceptEdits で走り、Bash のリダイレクトは「編集」ではないので、切ると書き込みが全部承認待ちで headless では静かに死ぬ", () => {
+  // 2.1.335 / 2.1.337 では未設定の既定が server の flag で決まり、この盤面のアカウントでは false だった(#4036 の実測):
+  // `bash p.sh`・`node p.js`・`npm test`・`make` が「This command requires approval」で拒まれた
+  it("work プロファイルは自動承認を true と明示する — work は acceptEdits で走り、Bash のスクリプトやリダイレクトは「編集」ではないので、切れると書き込みが全部承認待ちで headless では静かに死ぬ", () => {
     expect(
       buildSandboxSettings({
         taskType: "work",
         workspacePath: "/home/pi/work/tidepool",
         ...HOST,
       }).sandbox.autoAllowBashIfSandboxed,
-    ).toBeUndefined();
+    ).toBe(true);
   });
 });
 
@@ -218,7 +220,7 @@ describe("buildSandboxSettings の interview の root の床(ADR 0273 決定2 / 
 
   it("cwd の面接室には work と同じく書けて Bash は自動承認のまま、実環境と開ける面接室は読みだけ開き、Read tool の許可を同じパスに足す —— additionalDirectories は持たない", () => {
     const settings = settingsOf("interview", [REAL_ENV, OLD_ROOM]);
-    expect(settings.sandbox.autoAllowBashIfSandboxed).toBeUndefined();
+    expect(settings.sandbox.autoAllowBashIfSandboxed).toBe(true);
     expect(settings.sandbox.filesystem.allowWrite).toEqual([ROOM, TASK_TEMP]);
     expect(settings.sandbox.filesystem.allowRead).toEqual(expect.arrayContaining([ROOM, REAL_ENV, OLD_ROOM]));
     expect(settings.permissions).toEqual({

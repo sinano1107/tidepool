@@ -55,7 +55,7 @@ it("先頭 Provider が throttle 中でも同じ poll で次を選び、回復�
     openaiUsage,
     taskExecutionCandidates: (task) => [
       task.assignee === "codex-agent"
-        ? executionSetting("openai", "gpt-5.6-sol")
+        ? executionSetting("openai", "gpt-6.2-sol")
         : executionSetting("anthropic", "claude-opus-4-1"),
     ],
   });
@@ -117,7 +117,7 @@ const slidingWindows = (usedPercent: number) => async (now: () => Date): Promise
 it("使用率 0% の窓は未開始として観測から落ち、reset が窓幅まるごと先でも openai は pickup される", async () => {
   t = await bootTidepool({
     openaiUsage: slidingWindows(0),
-    taskExecutionCandidates: () => [executionSetting("openai", "gpt-5.6-sol")],
+    taskExecutionCandidates: () => [executionSetting("openai", "gpt-6.2-sol")],
   });
   const openai = await registerWork(t, "idle codex", undefined, "codex-agent");
 
@@ -134,7 +134,7 @@ it("使用率 0% の窓は未開始として観測から落ち、reset が窓幅
 it("窓が開いて 1% 付いた次の観測では、同じ滑る reset でも予約ぶん throttled になる", async () => {
   t = await bootTidepool({
     openaiUsage: slidingWindows(1),
-    taskExecutionCandidates: () => [executionSetting("openai", "gpt-5.6-sol")],
+    taskExecutionCandidates: () => [executionSetting("openai", "gpt-6.2-sol")],
   });
   await registerWork(t, "just opened its window", undefined, "codex-agent");
 
@@ -201,7 +201,7 @@ it("OpenAI usage が観測不能なら question を立てず OpenAI だけ fail-
     }),
     taskExecutionCandidates: (task) => [
       task.assignee === "codex-agent"
-        ? executionSetting("openai", "gpt-5.6-sol")
+        ? executionSetting("openai", "gpt-6.2-sol")
         : executionSetting("anthropic", "claude-opus-4-1"),
     ],
   });
@@ -251,7 +251,7 @@ it("Provider/window ごとの catch-up timer は別 window の遅い reset に�
         },
       ],
     }),
-    taskExecutionCandidates: () => [executionSetting("openai", "gpt-5.6-sol")],
+    taskExecutionCandidates: () => [executionSetting("openai", "gpt-6.2-sol")],
   });
   const task = await registerWork(t, "wakes at primary catch-up", undefined, "codex-agent");
 
@@ -292,7 +292,7 @@ it("Anthropic throttle は legacy board halt を残さず同じ poll と次 poll
     taskExecutionCandidates: (task) => [
       task.assignee === "claude-agent"
         ? executionSetting("anthropic", "claude-opus-4-1")
-        : executionSetting("openai", "gpt-5.6-sol"),
+        : executionSetting("openai", "gpt-6.2-sol"),
     ],
   });
   t.worker.scriptUsage(usagePanelText({
@@ -417,7 +417,7 @@ it("anthropic を温存中でも openai entry を持つ agent の task は走り
   expect(t.worker.started.map((task) => task.id)).toEqual([multi.id]);
   expect(t.worker.startedSettings[0]).toMatchObject({
     provider: "openai",
-    model: "gpt-6-astra",
+    model: "gpt-6.2-astra",
     source: { tier: "task", provider: "rank" },
   });
 
@@ -569,7 +569,7 @@ it("entry が複数で片方の Provider に行が無ければ、もう片方の
 
   await t.clock.advance(HOUR);
   expect(t.worker.started.map((started) => started.id)).toEqual([task.id]);
-  expect(t.worker.startedSettings[0]).toMatchObject({ provider: "openai", model: "gpt-6-astra" });
+  expect(t.worker.startedSettings[0]).toMatchObject({ provider: "openai", model: "gpt-6.2-astra" });
 });
 
 it("cost の task は要求ティアの最安の行で spawn され、Provider の出所は cost —— quality(既定)なら同じ agent でも Provider 順位の行(ADR 0114 決定4)", async () => {
@@ -577,7 +577,7 @@ it("cost の task は要求ティアの最安の行で spawn され、Provider �
   const cheap = await requested("standard を最安で", "either-agent", { tier: "standard", priority: "cost" });
   expect(t.worker.startedSettings[0]).toMatchObject({
     provider: "openai",
-    model: "gpt-5.6-sol",
+    model: "gpt-6.2-sol",
     source: { tier: "task", provider: "cost" },
   });
   const client = await mcpClient(t.mcpBaseUrl, cheap.id);

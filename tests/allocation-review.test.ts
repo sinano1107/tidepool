@@ -210,7 +210,7 @@ async function reviewAllocationOnBoard(allocationClient: FakeAllocationClient) {
 }
 
 /** 判定の段の Board call が撃つ行(種の表の judgement tier)で残る、配分評価1回の行。 */
-const allocationRow = (at: Date) => ({ use: "allocation_review", provider: "anthropic", model: "claude-fable-5-1", effort: "high", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() });
+const allocationRow = (at: Date) => ({ use: "allocation_review", provider: "anthropic", model: "claude-fable-5-2", effort: "high", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() });
 
 it("配分評価は、撃った行の Provider / model / effort で allocation_review の行を1つ残す(ADR 0299 決定1)", async () => {
   const { db, at } = await reviewAllocationOnBoard(new FakeAllocationClient());
@@ -220,7 +220,7 @@ it("配分評価は、撃った行の Provider / model / effort で allocation_r
 
 it("配分評価の答えが schema に合わなくても allocation_review の行は残り、失敗は今どおり allocation_review_failed に残る(ADR 0299 決定3)", async () => {
   const allocationClient = new FakeAllocationClient();
-  allocationClient.scriptFailure(new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-1", effort: "high" }, BOARD_CALL_USAGE));
+  allocationClient.scriptFailure(new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-2", effort: "high" }, BOARD_CALL_USAGE));
 
   const { db, work, at } = await reviewAllocationOnBoard(allocationClient);
 
@@ -331,7 +331,7 @@ it("統合点レビューを worker が MCP で完了した後の poll で、swe
       kind: "allocation_reviewed",
       review_task_id: review.id,
       worker_spawned_event_id: spawnedId,
-      judge: { provider: "anthropic", model: "claude-fable-5-1", effort: "high" },
+      judge: { provider: "anthropic", model: "claude-fable-5-2", effort: "high" },
       allocation: "overpowered",
       cause: "uncertain",
       evidence: "a small diff, no consultations",
@@ -340,7 +340,7 @@ it("統合点レビューを worker が MCP で完了した後の poll で、swe
   expect(allocationClient.calls).toEqual([
     expect.objectContaining({
       // the board's own frontier row (seed), never the reviewed session's model
-      setting: expect.objectContaining({ model: "claude-fable-5-1", effort: "high" }),
+      setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }),
     }),
   ]);
 });
@@ -381,7 +381,7 @@ it("撃って失敗すると review の完了 event を鍵にした失敗 event 
 
 it("行の拒否で断られると行の Quarantine が立ち、失敗 event も注釈も残らない(ADR 0202)", async () => {
   const allocationClient = new FakeAllocationClient();
-  allocationClient.scriptFailure(new RowRefusalError("anthropic", "claude-fable-5-1", "cli_version_too_old"));
+  allocationClient.scriptFailure(new RowRefusalError("anthropic", "claude-fable-5-2", "cli_version_too_old"));
   t = await bootTidepool({ allocationClient });
   const { task, review } = await reviewedWork(t);
 
@@ -390,7 +390,7 @@ it("行の拒否で断られると行の Quarantine が立ち、失敗 event も
 
   expect((await questions(t)).filter((q: any) => q.title.startsWith("execution-setting row")).map((q: any) => [q.title, q.purpose.split(". ")[0]])).toEqual([
     [
-      "execution-setting row anthropic / claude-fable-5-1 cannot run on this board",
+      "execution-setting row anthropic / claude-fable-5-2 cannot run on this board",
       `The allocation review Board call for task ${task.id} ended with API error code claude_code_version_too_old`,
     ],
   ]);

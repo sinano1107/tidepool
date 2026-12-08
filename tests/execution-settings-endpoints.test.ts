@@ -85,7 +85,7 @@ it("表の行は (provider, model, effort) を鍵に追加・編集(key つき)�
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", row: haiku })).status).toBe(200);
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", key: { ...haiku, effort: "low" }, row: { ...haiku, effort: "high" } })).status).toBe(200);
   expect(
-    (await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "openai", model: "gpt-6-astra", effort: "high" })).status,
+    (await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "openai", model: "gpt-6.2-astra", effort: "high" })).status,
   ).toBe(200);
 
   const { table } = await state();
@@ -93,7 +93,7 @@ it("表の行は (provider, model, effort) を鍵に追加・編集(key つき)�
     { ...haiku, effort: "high", quarantine_question_id: null },
     { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10, quarantine_question_id: null },
   ]);
-  expect(table.find((row: any) => row.model === "gpt-6-astra")).toBeUndefined();
+  expect(table.find((row: any) => row.model === "gpt-6.2-astra")).toBeUndefined();
 });
 
 it("行を足す扉(settings タブ / 管理MCP)で「観測ありとして始める」を選ぶと、list_routing_cells に根拠つきの行の記録と、その段(改名に付いていく)の人間の種が出る —— 旗の無い行は種を持たない(ADR 0273 決定7)", async () => {
@@ -250,7 +250,7 @@ it("Provider 順位の変更は次の pickup から効く —— 「今週は Cl
   expect(t.worker.started.filter((task) => task.type === "work").map((task) => task.id)).toEqual([first.id, second.id]);
   expect(t.worker.startedSettings.at(-1)).toMatchObject({
     provider: "openai",
-    model: "gpt-5.6-terra",
+    model: "gpt-6.1-terra",
     source: { provider: "rank" },
   });
 });
@@ -278,7 +278,7 @@ it("優先順位の既定を cost にすると、要求の無い task は最安�
   await completeMetaReviews(t);
   expect(settingsOf(work.id)).toMatchObject({
     provider: "openai",
-    model: "gpt-5.6-terra",
+    model: "gpt-6.1-terra",
     source: { tier: "board", provider: "cost" },
   });
 });
@@ -460,34 +460,34 @@ it("GET /api/settings/execution は Quarantine 中の行にその question の i
 
 it("GET /api/settings/execution は effort の Quarantine 中の行にだけ印を載せ、同じ model の別の effort の行には載せない —— question の種別は tableRowEffort(ADR 0218 決定2)", async () => {
   t = await bootTidepool();
-  // 種の gpt-5.6-sol / high(standard)と同じ model の low の行
+  // 種の gpt-6.2-sol / high(standard)と同じ model の low の行
   applyExecutionSettingsChange(
     t.db,
-    { setting: "row", row: { provider: "openai", tier: "economy", model: "gpt-5.6-sol", effort: "low", price_in: 4, price_out: 20 } },
+    { setting: "row", row: { provider: "openai", tier: "economy", model: "gpt-6.2-sol", effort: "low", price_in: 4, price_out: 20 } },
     "webui",
     t.clock.now(),
   );
-  const value = tableRowEffortValue("openai", "gpt-5.6-sol", "low");
+  const value = tableRowEffortValue("openai", "gpt-6.2-sol", "low");
   registerQuarantine(t.db, "tableRowEffort", value, "unadvertised in a test", t.clock.now());
   const questionId = openQuarantineQuestion(t.db, "tableRowEffort", value)!.id;
 
   const { table } = await state();
   expect(table.filter((row: any) => row.quarantine_question_id !== null).map((row: any) => [row.model, row.effort, row.quarantine_question_id])).toEqual([
-    ["gpt-5.6-sol", "low", questionId],
+    ["gpt-6.2-sol", "low", questionId],
   ]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${questionId}`)).json.question_quarantine_kind).toBe("tableRowEffort");
 });
 
 it("effort の Quarantine 中の行の価格 / ティアだけを書き換えても、同じ model の別の effort の行を消しても question は開いたまま(ADR 0218 決定2)", async () => {
   t = await bootTidepool();
-  const LOW = { provider: "openai", tier: "economy", model: "gpt-5.6-sol", effort: "low", price_in: 4, price_out: 20 } as const;
+  const LOW = { provider: "openai", tier: "economy", model: "gpt-6.2-sol", effort: "low", price_in: 4, price_out: 20 } as const;
   applyExecutionSettingsChange(t.db, { setting: "row", row: LOW }, "webui", t.clock.now());
-  const value = tableRowEffortValue("openai", "gpt-5.6-sol", "low");
+  const value = tableRowEffortValue("openai", "gpt-6.2-sol", "low");
   registerQuarantine(t.db, "tableRowEffort", value, "unadvertised in a test", t.clock.now());
   const questionId = openQuarantineQuestion(t.db, "tableRowEffort", value)!.id;
 
-  // 種の gpt-5.6-sol / high(standard)を消しても low の行は表に残る —— 消すのが先なのは、1つの model はティアに1行だから
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "openai", model: "gpt-5.6-sol", effort: "high" })).status).toBe(200);
+  // 種の gpt-6.2-sol / high(standard)を消しても low の行は表に残る —— 消すのが先なのは、1つの model はティアに1行だから
+  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" })).status).toBe(200);
   for (const row of [{ ...LOW, price_in: 5, price_out: 25 }, { ...LOW, tier: "standard" }] as const) {
     expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", key: LOW, row })).status).toBe(200);
   }

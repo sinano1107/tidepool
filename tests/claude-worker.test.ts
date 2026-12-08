@@ -2740,7 +2740,7 @@ describe("ClaudeCodeWorker", () => {
     deckhandOnFrontier(db);
     start();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]!.args.join(" ")).toContain("--model claude-fable-5-1");
+    expect(calls[0]!.args.join(" ")).toContain("--model claude-fable-5-2");
   });
 
   it("effort は明示的に渡す: 値は表の行から来る(ホストの effort 設定を漏らさない)", async () => {
@@ -2780,7 +2780,7 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(agent.calls).toHaveLength(1));
     expect(
       listEvents(agent.db, "task-setting-agent").find((e) => e.kind === "worker_spawned")!.payload,
-    ).toMatchObject({ model: "claude-fable-5-1", source: { tier: "agent", provider: "only" } });
+    ).toMatchObject({ model: "claude-fable-5-2", source: { tier: "agent", provider: "only" } });
   });
 
   it("worker_spawned は Provider の出所も刻む —— 単一 entry の agent は only(ADR 0110 決定5 / issue #544)", async () => {
@@ -4809,7 +4809,7 @@ describe("advisor capability (issue #33)", () => {
       trigger: "refusal",
       direction: "retry",
       scope: "session",
-      original_model: "claude-fable-5-1",
+      original_model: "claude-fable-5-2",
       fallback_model: "claude-opus-4-8",
       api_refusal_category: "cyber",
       ...over,
@@ -4836,7 +4836,7 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-swaps");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-1"));
+      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
       processes[0]!.stdout.write(swapLine());
       processes[0]!.stdout.write(
         swapLine({ scope: "local", original_model: "claude-opus-4-8", fallback_model: "claude-opus-5", api_refusal_category: "bio" }),
@@ -4846,9 +4846,9 @@ describe("advisor capability (issue #33)", () => {
       processes[0]!.stdout.write(resultLine());
       emitExit(0, null);
       expect(exitFieldsOf(db, "task-swaps")?.model_swaps).toEqual([
-        { from: "claude-fable-5-1", to: "claude-opus-4-8", scope: "session", category: "cyber" },
+        { from: "claude-fable-5-2", to: "claude-opus-4-8", scope: "session", category: "cyber" },
         { from: "claude-opus-4-8", to: "claude-opus-5", scope: "local", category: "bio" },
-        { from: "claude-fable-5-1", to: "claude-opus-4-8", scope: null, category: null },
+        { from: "claude-fable-5-2", to: "claude-opus-4-8", scope: null, category: null },
       ]);
       // 報告なき exit の文面(watchdog)へは直下の欄の写しで渡る(決定5)
       expect(exits[0]?.model_swaps).toEqual(exitFieldsOf(db, "task-swaps")?.model_swaps);
@@ -4861,7 +4861,7 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker();
       start("task-refusals");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-1"));
+      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(`${JSON.stringify({ ...syntheticRefusalLine("msg_sub", "bio"), parent_tool_use_id: "toolu_task" })}\n`);
@@ -4909,12 +4909,12 @@ describe("advisor capability (issue #33)", () => {
       const { start, processes, emitExit, db } = await makeWorker({}, { onWorkerExited: (_taskId, exit, facts) => { exits.push(exit); fireWrites(facts); } });
       start("task-swap-killed");
       await vi.waitFor(() => expect(processes).toHaveLength(1));
-      processes[0]!.stdout.write(initLine("claude-fable-5-1"));
+      processes[0]!.stdout.write(initLine("claude-fable-5-2"));
       processes[0]!.stdout.write(refusalLine("8a2d6b7e-1f40-4c39-b5e2-9d0f3a6c4b21", "cyber"));
       processes[0]!.stdout.write(swapLine());
       emitExit(null, "SIGKILL");
       expect(exitFieldsOf(db, "task-swap-killed").usage).toBeNull();
-      expect(exits[0]?.model_swaps).toEqual([{ from: "claude-fable-5-1", to: "claude-opus-4-8", scope: "session", category: "cyber" }]);
+      expect(exits[0]?.model_swaps).toEqual([{ from: "claude-fable-5-2", to: "claude-opus-4-8", scope: "session", category: "cyber" }]);
     });
 
     // 決定4: 分離の判定が比べる init の model が、差し替え後は走っていない model になる

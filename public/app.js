@@ -96,9 +96,9 @@ Commit ${reverted.commit}`,
   // src/claude-model-alias.ts
   var FAMILIES = [
     { name: "haiku", prefix: "claude-haiku-", minGeneration: 0, canAdvise: false },
-    { name: "sonnet", prefix: "claude-sonnet-", minGeneration: 406, canAdvise: true, accepts: { haiku: 405 } },
-    { name: "opus", prefix: "claude-opus-", minGeneration: 406, canAdvise: true, accepts: { haiku: 405, sonnet: 505 } },
-    { name: "fable", prefix: "claude-fable-", minGeneration: 0, canAdvise: true, accepts: { haiku: 405, sonnet: 505, opus: 505 } }
+    { name: "sonnet", prefix: "claude-sonnet-", minGeneration: 406, canAdvise: true, accepts: { haiku: 505 } },
+    { name: "opus", prefix: "claude-opus-", minGeneration: 406, canAdvise: true, accepts: { haiku: 505, sonnet: 505 } },
+    { name: "fable", prefix: "claude-fable-", minGeneration: 0, canAdvise: true, accepts: { haiku: 505, sonnet: 505, opus: 505 } }
   ];
   var GENERATION = /^(\d+)(?:-(\d{1,2})(?!\d))?/;
   function undatedClaudeId(model) {

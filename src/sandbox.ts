@@ -96,8 +96,11 @@ export interface WorkerSessionSettings {
      *  not an "edit": setting this false would push every such write into an
      *  approval request nobody is there to give. Note the mode ADR 0038 chose is
      *  what closes the *tool* layer above; this key governs only whether Bash
-     *  reaches that layer at all. */
-    autoAllowBashIfSandboxed?: false;
+     *  reaches that layer at all. Work writes `true` rather than leaving the
+     *  default: from 2.1.335 an unset key follows a server flag, which was off
+     *  for this board's account — `bash p.sh`, `node p.js`, `npm test` and `make`
+     *  were refused as "This command requires approval" (#4036). */
+    autoAllowBashIfSandboxed: boolean;
     filesystem: {
       denyRead: string[];
       allowRead: string[];
@@ -459,8 +462,8 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
       allowUnsandboxedCommands: false,
       failIfUnavailable: true,
       // ADR 0035: review's write floor is the permission layer, and the
-      // sandbox would otherwise wave Bash past it entirely.
-      ...(readOnly && { autoAllowBashIfSandboxed: false as const }),
+      // sandbox would otherwise wave Bash past it entirely. Work says true outright (see the type)
+      autoAllowBashIfSandboxed: !readOnly,
       filesystem: {
         denyRead: ["/"],
         // ADR 0033 Status addendum (#3211): no host git config location is re-opened. The re-allow existed because git

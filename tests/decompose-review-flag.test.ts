@@ -376,7 +376,7 @@ it.each([
   {
     reviewTier: "frontier",
     agentTier: "economy",
-    model: "claude-fable-5-1",
+    model: "claude-fable-5-2",
     source: "review_tier",
   },
   {

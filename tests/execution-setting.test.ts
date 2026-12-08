@@ -83,12 +83,12 @@ it("種の表は `/implementation-delegation` の表と同じ7行 — anthropic 
   expect(SEED_EXECUTION_SETTINGS.filter((row) => whyInvalidEffort(row.provider, row.model, row.effort))).toEqual([]);
   expect(SEED_EXECUTION_SETTINGS).toEqual([
     { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10 },
-    { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 },
-    { provider: "anthropic", tier: "frontier", model: "claude-fable-5-1", effort: "high", price_in: 10, price_out: 50 },
+    { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 },
+    { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "high", price_in: 8, price_out: 40 },
     { provider: "moonshot", tier: "economy", model: "kimi-k3[1m]", effort: "high", price_in: 3, price_out: 15 },
-    { provider: "openai", tier: "economy", model: "gpt-5.6-terra", effort: "high", price_in: 2, price_out: 12 },
-    { provider: "openai", tier: "standard", model: "gpt-5.6-sol", effort: "high", price_in: 4, price_out: 20 },
-    { provider: "openai", tier: "frontier", model: "gpt-6-astra", effort: "high", price_in: 10, price_out: 50 },
+    { provider: "openai", tier: "economy", model: "gpt-6.1-terra", effort: "high", price_in: 1, price_out: 5 },
+    { provider: "openai", tier: "standard", model: "gpt-6.2-sol", effort: "high", price_in: 2, price_out: 10 },
+    { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "high", price_in: 8, price_out: 40 },
   ]);
 });
 
@@ -101,7 +101,7 @@ it("effort の語彙は low / medium / high / xhigh / max の閉じた5値で、
   }
 });
 
-it("Claude CLI 2.1.286 の規則で model が high に下げる effort は、走る値 high を名指して拒む —— 日付つきの id も日付なしの規則に当たり、openai の行は5値だけを見る(ADR 0218 決定3・4)", () => {
+it("Claude CLI 2.1.337 の規則で model が high に下げる effort は、走る値 high を名指して拒む —— 日付つきの id も日付なしの規則に当たり、openai の行は5値だけを見る(ADR 0218 決定3・4)", () => {
   const lowered = [
     ["claude-opus-4-5", "xhigh"], ["claude-opus-4-5", "max"], ["claude-opus-4-6", "xhigh"], ["claude-sonnet-4-6", "xhigh"],
     ["claude-opus-4-5-20251101", "max"], ["claude-opus-4-5-20251101", "xhigh"],
@@ -113,13 +113,13 @@ it("Claude CLI 2.1.286 の規則で model が high に下げる effort は、走
   const passes = [
     ...["claude-opus-4-5", "claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5-20251101"].flatMap((model) => [[model, "medium"], [model, "high"]]),
     ["claude-opus-4-6", "max"], ["claude-sonnet-4-6", "max"],
-    ...["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5", "kimi-k3"].flatMap((model) =>
+    ...["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "claude-haiku-5-5", "kimi-k3"].flatMap((model) =>
       ["low", "medium", "high", "xhigh", "max"].map((effort) => [model, effort])),
   ];
   for (const [model, effort] of passes) expect(whyInvalidEffort("anthropic", model!, effort!), `${model} ${effort}`).toBeUndefined();
 });
 
-it("Claude CLI 2.1.286 の規則で effort を捨てる id の行は effort「無い」(null)でだけ書け、5値は effort を取らないと拒む —— 日付つきの id も claude-3 系も当たり、ほかの id(知らない id を含む)と openai の行は「無い」を拒む(ADR 0218 決定5)", () => {
+it("Claude CLI 2.1.337 の規則で effort を捨てる id の行は effort「無い」(null)でだけ書け、5値は effort を取らないと拒む —— 日付つきの id も claude-3 系も当たり、ほかの id(知らない id を含む)と openai の行は「無い」を拒む(ADR 0218 決定5)", () => {
   const levels = "effort must be one of low / medium / high / xhigh / max";
   const drops = [
     "claude-haiku-4-5-20251001", "claude-opus-4-20250514", "claude-opus-4-1-20250805", "claude-sonnet-4-20250514", "claude-sonnet-4-5-20250929",
@@ -132,7 +132,7 @@ it("Claude CLI 2.1.286 の規則で effort を捨てる id の行は effort「�
       expect(whyInvalidEffort(provider, model, "ultra")).toBe(levels);
     }
   }
-  const takesEffort = [["anthropic", "claude-sonnet-5-5"], ["anthropic", "claude-opus-4-5"], ["anthropic", "claude-haiku-5-5"], ["moonshot", "kimi-k3"], ["openai", "gpt-5.6-sol"], ["openai", "claude-haiku-4-5-20251001"]];
+  const takesEffort = [["anthropic", "claude-sonnet-5-5"], ["anthropic", "claude-opus-4-5"], ["anthropic", "claude-haiku-5-5"], ["moonshot", "kimi-k3"], ["openai", "gpt-6.2-sol"], ["openai", "claude-haiku-4-5-20251001"]];
   for (const [provider, model] of takesEffort) expect(whyInvalidEffort(provider!, model!, null), `${provider} ${model}`).toBe(levels);
 });
 
@@ -166,7 +166,7 @@ it("provider が違えば同じティアでもその provider の表記で解決
   expect(
     select(input({ entries: [{ provider: "openai", advisor: false }], taskTier: undefined, agentTier: "frontier" }), table)
       .model,
-  ).toBe("gpt-6-astra");
+  ).toBe("gpt-6.2-astra");
   expect(
     select(input({ entries: [{ provider: "moonshot", advisor: false }], taskTier: undefined, agentTier: "economy" }), table)
       .model,
@@ -190,7 +190,7 @@ it("entry が複数で片方の Provider に行が無ければ、もう片方で
         taskTier: "frontier",
       }),
     ),
-  ).toMatchObject({ provider: "openai", model: "gpt-6-astra" });
+  ).toMatchObject({ provider: "openai", model: "gpt-6.2-astra" });
 });
 
 const cheapStandardRow = (model: string): ExecutionSettingTable[number] =>
@@ -206,13 +206,13 @@ function advisorOn(model: string, advisorCeiling: AdvisorCeiling) {
 }
 
 it("advisor の上限5値 × 行の advisor と出所は #1538 の表どおり —— 上限より下の系列は上限の alias、同じ系列は main と同一、上限より上は付けない、off はすべての行で無し、Fable の窓が開いていれば fable_then_opus は fable と同じ(ADR 0208 決定2)", () => {
-  const rows = ["claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1"];
+  const rows = ["claude-haiku-4-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"];
   const ceilings = ["off", "sonnet", "opus", "fable", "fable_then_opus"] as const;
   const fable = [
     { advisor: "fable", source: "ceiling" },
     { advisor: "fable", source: "ceiling" },
     { advisor: "fable", source: "ceiling" },
-    { advisor: "claude-fable-5-1", source: "ceiling" },
+    { advisor: "claude-fable-5-2", source: "ceiling" },
   ];
   const none = (source: string) => ({ advisor: undefined, source });
   expect(Object.fromEntries(ceilings.map((ceiling) => [ceiling, rows.map((model) => advisorOn(model, ceiling))]))).toEqual({
@@ -249,12 +249,19 @@ it("adapter が知らない新しい世代の main は、上限の alias でな�
   expect(advisorOn("claude-sonnet-6", "opus")).toEqual({ advisor: "claude-sonnet-6", source: "unknown_generation" });
   expect(advisorOn("claude-sonnet-6", "fable")).toEqual({ advisor: "claude-sonnet-6", source: "unknown_generation" });
   expect(advisorOn("claude-opus-6", "fable")).toEqual({ advisor: "claude-opus-6", source: "unknown_generation" });
-  for (const ceiling of ["sonnet", "opus", "fable"] as const) expect(advisorOn("claude-haiku-5", ceiling)).toBeNull();
+  for (const ceiling of ["sonnet", "opus", "fable"] as const) expect(advisorOn("claude-haiku-6", ceiling)).toBeNull();
+});
+
+// 2.1.337 の docs の組み合わせ表: Haiku 5.5 の main は Sonnet 5 以上・Opus 4.7 以上・Fable を advisor に取る
+it("Haiku 5.5 の main は sonnet / opus / fable の上限で上限の alias を advisor に取る(ADR 0208 決定4)", () => {
+  for (const ceiling of ["sonnet", "opus", "fable"] as const) {
+    expect(advisorOn("claude-haiku-5-5", ceiling)).toEqual({ advisor: ceiling, source: "ceiling" });
+  }
 });
 
 it("main が上限より上で advisor 無しになった行は除外ではない —— 候補に残って選ばれる", () => {
   expect(select(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "frontier", advisorCeiling: "opus" }))).toMatchObject({
-    model: "claude-fable-5-1",
+    model: "claude-fable-5-2",
     advisor: undefined,
     source: { advisor: "main_above_ceiling" },
   });
@@ -263,7 +270,7 @@ it("main が上限より上で advisor 無しになった行は除外ではな�
 });
 
 it("表に Fable の行が無くても、上限 fable なら advisor は `fable` —— advisor は行でなく、表を読まない", () => {
-  const noFable: ExecutionSettingTable = table.filter((row) => row.model !== "claude-fable-5-1");
+  const noFable: ExecutionSettingTable = table.filter((row) => row.model !== "claude-fable-5-2");
   expect(
     select(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling: "fable" }), noFable),
   ).toMatchObject({ model: "claude-opus-5-5", advisor: "fable" });
@@ -321,7 +328,7 @@ it("旧形式の id(`claude-3-5-haiku-…`)は系列の prefix に合わず、�
 it("advisor を受けられない行しか無ければ、advisor つきの entry は候補が空で null(skipped の枝)", () => {
   const ineligible: ExecutionSettingTable = [
     cheapStandardRow("claude-sonnet-4-5"),
-    cheapStandardRow("claude-haiku-5"),
+    cheapStandardRow("claude-haiku-6"),
   ];
   expect(
     selectExecutionSetting(input({ entries: [{ provider: "anthropic", advisor: true }], agentTier: "standard", advisorCeiling: "opus" }), ineligible),
@@ -351,7 +358,7 @@ it("task の要求ティアは agent の tier より優先され、出所は tas
     ),
   ).toEqual({
     provider: "anthropic",
-    model: "claude-fable-5-1",
+    model: "claude-fable-5-2",
     effort: "high",
     advisor: undefined,
     tier_id: 3,
@@ -390,7 +397,7 @@ it("task の要求ティアは advisor の導出にも効く —— main が Fab
       input({ entries: [{ provider: "anthropic", advisor: true }], taskTier: "frontier", agentTier: "economy", advisorCeiling: "fable" }),
       table,
     ).advisor,
-  ).toBe("claude-fable-5-1");
+  ).toBe("claude-fable-5-2");
 });
 
 /* ------------------------------------------------------------------ *
@@ -400,7 +407,7 @@ it("task の要求ティアは advisor の導出にも効く —— main が Fab
 it("単一 entry の agent は今の挙動と一致し、出所は only —— 順位で選んだのではなく、それしか無かった", () => {
   expect(select(input({ entries: [{ provider: "openai", advisor: false }] }))).toEqual({
     provider: "openai",
-    model: "gpt-5.6-terra",
+    model: "gpt-6.1-terra",
     effort: "high",
     advisor: undefined,
     tier_id: 1,
@@ -450,7 +457,7 @@ it("温存中の Provider の entry は飛ばされ、除外されていない e
   ).toMatchObject({ provider: "openai", source: { provider: "rank" } });
 });
 
-it("モデル窓の除外は entry の解決した model に当たる —— 窓 fable は部分一致で claude-fable-5-1 の行に当たり(Throttle の窓は系列単位の枠、ADR 0182 決定3)、同じ Provider でもティアが違えば当たらない", () => {
+it("モデル窓の除外は entry の解決した model に当たる —— 窓 fable は部分一致で claude-fable-5-2 の行に当たり(Throttle の窓は系列単位の枠、ADR 0182 決定3)、同じ Provider でもティアが違えば当たらない", () => {
   const excluded = { providers: [], models: [{ provider: "anthropic" as const, model: "fable" }] };
   expect(
     selectExecutionSetting(input({ agentTier: "frontier" }), table, excluded),
@@ -481,7 +488,7 @@ it("Fable の窓が除外のとき、上限 fable では advisor が fable の�
   expect(advisorUnderFableWindow("claude-sonnet-5-5", "fable_then_opus")).toEqual({ advisor: "opus", source: "window_downgraded" });
   expect(advisorUnderFableWindow("claude-opus-5-5", "fable_then_opus")).toEqual({ advisor: "claude-opus-5-5", source: "window_downgraded" });
   // Fable の行は main の窓で外れたまま —— 下げた候補を持たない
-  for (const ceiling of ["fable", "fable_then_opus"] as const) expect(advisorUnderFableWindow("claude-fable-5-1", ceiling)).toBeNull();
+  for (const ceiling of ["fable", "fable_then_opus"] as const) expect(advisorUnderFableWindow("claude-fable-5-2", ceiling)).toBeNull();
   // advisor の無い entry は advisor の窓を見ない
   expect(selectExecutionSetting(input({ agentTier: "standard", advisorCeiling: "fable" }), table, fableWindow)?.model).toBe("claude-opus-5-5");
 });
@@ -556,7 +563,7 @@ it("quality(既定)は Provider 順位で並べる —— standard では順位�
 it("cost は価格で並べる —— standard では順位が後の sol(4 / 20)が opus(5 / 25)に勝ち、出所は cost", () => {
   expect(select(input({ entries: both, taskTier: "standard", priority: "cost" }))).toMatchObject({
     provider: "openai",
-    model: "gpt-5.6-sol",
+    model: "gpt-6.2-sol",
     source: { tier: "task", provider: "cost" },
   });
 });
@@ -567,7 +574,7 @@ const crowded: ExecutionSettingTable = [
   { provider: "anthropic", tier: "standard", model: "opus-mini", effort: "high", price_in: 3, price_out: 20 },
   { provider: "anthropic", tier: "frontier", model: "fable", effort: "high", price_in: 10, price_out: 50 },
   { provider: "anthropic", tier: "frontier", model: "fable-lite", effort: "high", price_in: 6, price_out: 30 },
-  { provider: "openai", tier: "standard", model: "gpt-5.6-sol", effort: "high", price_in: 4, price_out: 20 },
+  { provider: "openai", tier: "standard", model: "gpt-6.2-sol", effort: "high", price_in: 4, price_out: 20 },
 ];
 
 it("同じ Provider × ティアに複数行あれば、quality でも順位が同じ行の間は価格で決まる", () => {
@@ -584,11 +591,11 @@ it("cost で out 単価が同額なら in 単価、それも同額なら Provide
   const tied = crowded.map((row) => (row.model === "opus-mini" ? { ...row, price_in: 4 } : row));
   expect(
     select(input({ entries: both, taskTier: "standard", priority: "cost", providerRank: ["openai", "anthropic", "moonshot"] }), tied).model,
-  ).toBe("gpt-5.6-sol");
+  ).toBe("gpt-6.2-sol");
 });
 
 it("並べ方は入力の priority だけで決まり、review の要求(reviewTier)があっても変わらない(ADR 0111 追記10)", () => {
-  expect(select(input({ entries: both, reviewTier: "standard", priority: "cost" }))).toMatchObject({ model: "gpt-5.6-sol", source: { provider: "cost" } });
+  expect(select(input({ entries: both, reviewTier: "standard", priority: "cost" }))).toMatchObject({ model: "gpt-6.2-sol", source: { provider: "cost" } });
   expect(select(input({ entries: both, reviewTier: "standard", priority: "quality" }))).toMatchObject({ model: "claude-opus-5-5", source: { provider: "rank" } });
 });
 
@@ -606,7 +613,7 @@ const UNSET_AGENTS: { agentTiers: AgentTierRow[]; defaultTier: string } = { agen
 const withTiers = (tierList: readonly { id: number; name: string; description: string }[]) => ({ table: SEED_EXECUTION_SETTINGS, learnerPromoted: false, agentTiers: [{ agent: "deckhand", tier: "frontier" }], defaultTier: "economy", tiers: tierList });
 
 /** routing の行の提案(issue #918 / ADR 0150 決定1): pin はその行の全欄。段は id で焼く。 */
-const opusRow = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 } as const;
+const opusRow = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 } as const;
 const rowProposal: RoutingRowProposal = {
   kind: "routing",
   op: "row",
@@ -681,7 +688,7 @@ it("段の説明の提案の pin は id で引いた生きている段の説明 
 });
 
 /** agent の段の提案(issue #920 / ADR 0410 決定4): pin は agent が実際に走る段・下げ先がその1段下にいること(issue #1438)と根拠の episode が走った行。 */
-const fableRow = { provider: "anthropic", model: "claude-fable-5-1", tier: "frontier", effort: "high" } as const;
+const fableRow = { provider: "anthropic", model: "claude-fable-5-2", tier: "frontier", effort: "high" } as const;
 const tierProposal: AgentTierProposal = {
   kind: "routing",
   op: "agent_tier",
@@ -712,9 +719,9 @@ it("agent の段の提案の pin: agent が実際に走る段が変われば age
   expect(running(onFrontier, "standard")).toEqual([]);
   // 根拠の行の effort が変わる・行が消える → rows が崩れる。価格や別の行の編集では崩れない
   const edit = (model: string, change: object) => SEED_EXECUTION_SETTINGS.map((row) => (row.model === model ? { ...row, ...change } : row));
-  expect(running(onFrontier, "economy", edit("claude-fable-5-1", { effort: "max" }))).toEqual(["rows"]);
-  expect(running(onFrontier, "economy", SEED_EXECUTION_SETTINGS.filter((row) => row.model !== "claude-fable-5-1"))).toEqual(["rows"]);
-  expect(running(onFrontier, "economy", edit("claude-fable-5-1", { price_out: 60 }))).toEqual([]);
+  expect(running(onFrontier, "economy", edit("claude-fable-5-2", { effort: "max" }))).toEqual(["rows"]);
+  expect(running(onFrontier, "economy", SEED_EXECUTION_SETTINGS.filter((row) => row.model !== "claude-fable-5-2"))).toEqual(["rows"]);
+  expect(running(onFrontier, "economy", edit("claude-fable-5-2", { price_out: 60 }))).toEqual([]);
   expect(running(onFrontier, "economy", edit("claude-opus-5-5", { effort: "max" }))).toEqual([]);
 });
 
@@ -836,7 +843,7 @@ it("Interview の提案の修正値は仮説・測る仕事・対象・実環境
     {},
     { targets: [SONNET_MAX, OPUS_MAX] },
     { targets: [OPUS_MAX] },
-    { targets: [{ ...OPUS_MAX, model: "claude-fable-5-1" }, SONNET_MAX] },
+    { targets: [{ ...OPUS_MAX, model: "claude-fable-5-2" }, SONNET_MAX] },
     { hypothesis: "" },
     { tier: "frontier" },
     null,
@@ -918,7 +925,7 @@ it("行の Quarantine の照合は完全一致 —— claude-opus-5 の Quaranti
 });
 
 it("Fable の行が Quarantine 中でも、ほかの行の advisor は `fable` のまま", () => {
-  const db = boardWithRefusedRows([], [["anthropic", "claude-fable-5-1"]]);
+  const db = boardWithRefusedRows([], [["anthropic", "claude-fable-5-2"]]);
   expect(executionSettingsFor(db, anthropicAgent(true), workAt("standard"))).toMatchObject([{ model: "claude-opus-5-5", advisor: "fable" }]);
 });
 
@@ -1210,14 +1217,14 @@ it("承認に添える修正値も、effort を捨てる id の行の5値とほ�
 it("行の Quarantine の鍵は (provider, model) で、effort 違いの行も候補から外れる", () => {
   const db = boardWithRefusedRows([opusMax], [["anthropic", "claude-opus-5-5"]]);
   expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard"))).toEqual([]);
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-1"]);
+  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
 });
 
 it("effort の Quarantine の鍵は (provider, model, effort) で、同じ model の別の effort の行は候補に残る(ADR 0218 決定2)", () => {
   const db = boardWithRefusedRows([opusMax], []);
   registerQuarantine(db, "tableRowEffort", tableRowEffortValue("anthropic", "claude-opus-5-5", "max"), "unadvertised", new Date());
   expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard")).map((s) => [s.model, s.effort])).toEqual([["claude-opus-5-5", "high"]]);
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-1"]);
+  expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
 });
 
 // ── 段の編集(ADR 0200 決定2・3 / issue #1421): 挿入・説明と位置の編集・削除・盤面既定の段 ──
@@ -1363,7 +1370,7 @@ it("selector は agent の既定ティアを盤面から agent 名で引く —�
   expect(ran(deckhand)).toEqual(["claude-opus-5-5", "agent"]);
   expect(ran(fugu)).toEqual(["claude-sonnet-5-5", "board"]);
   expect(ran({ provider: deckhand.provider })).toEqual(["claude-sonnet-5-5", "board"]);
-  expect(ran(deckhand, workAt("frontier"))).toEqual(["claude-fable-5-1", "task"]);
+  expect(ran(deckhand, workAt("frontier"))).toEqual(["claude-fable-5-2", "task"]);
   expect(ran(deckhand, { ...workAt(null), type: "review", review_tier: "economy" })).toEqual(["claude-sonnet-5-5", "review_tier"]);
 });
 
@@ -1422,7 +1429,7 @@ it("review task は review_tier の有無によらず review 用の既定で並�
   }
   change(db, { setting: "review_priority", value: "cost" });
   for (const task of reviewTasks) {
-    expect(executionSettingsFor(db, twoProviderAgent, task)[0]).toMatchObject({ model: "gpt-5.6-sol", source: { provider: "cost" } });
+    expect(executionSettingsFor(db, twoProviderAgent, task)[0]).toMatchObject({ model: "gpt-6.2-sol", source: { provider: "cost" } });
   }
 });
 
@@ -1431,9 +1438,9 @@ it("work task は task の priority → work 用の既定で並び、review 用�
   change(db, { setting: "review_priority", value: "cost" });
   const work = (priority: "quality" | "cost" | null) => ({ type: "work" as const, tier: null, priority, review_tier: null, interview_target_id: null, id: "selector-input" });
   expect(executionSettingsFor(db, twoProviderAgent, work(null))[0]).toMatchObject({ model: "claude-opus-5-5" });
-  expect(executionSettingsFor(db, twoProviderAgent, work("cost"))[0]).toMatchObject({ model: "gpt-5.6-sol" });
+  expect(executionSettingsFor(db, twoProviderAgent, work("cost"))[0]).toMatchObject({ model: "gpt-6.2-sol" });
   change(db, { setting: "priority", value: "cost" });
-  expect(executionSettingsFor(db, twoProviderAgent, work(null))[0]).toMatchObject({ model: "gpt-5.6-sol" });
+  expect(executionSettingsFor(db, twoProviderAgent, work(null))[0]).toMatchObject({ model: "gpt-6.2-sol" });
   expect(executionSettingsFor(db, twoProviderAgent, work("quality"))[0]).toMatchObject({ model: "claude-opus-5-5" });
 });
 
@@ -1504,7 +1511,7 @@ function proposeLoweringDeckhand(db: Db) {
     actorId: "deckhand",
     origin: "board",
     at: now,
-    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6-astra", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
+    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
   });
   const { question_id } = proposeRoutingChange(db, review, { op: "agent_tier", agent: "deckhand", to: "standard", evidence: [evidence], rationale: "r" }, "auditor", now, declared, () => [DECKHAND_OPENAI]);
   const answer = (answers: string[], options: { amendment?: object; comment?: string; list?: () => AgentView[] } = {}) =>
