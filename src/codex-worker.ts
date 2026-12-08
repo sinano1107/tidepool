@@ -947,6 +947,8 @@ export function closedSurfaceConfig(): string[] {
     'web_search="disabled"',
     "tools.web_search=false",
     "project_doc_max_bytes=0",
+    // ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず、既定の on-request で走る(#4036 の実測)
+    'approval_policy="never"',
   ];
 }
 

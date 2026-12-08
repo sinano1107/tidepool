@@ -806,6 +806,8 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain('forced_login_method="chatgpt"');
     expect(config).toContain("project_doc_max_bytes=0");
     expect(config).toContain('web_search="disabled"');
+    // ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず既定(on-request)で走る(#4036 の実測)
+    expect(config).toContain('approval_policy="never"');
     expect(config).toContain("mcp_servers.tidepool.enabled_tools=");
     // ADR 0467 決定3: 面に出す verb ごとに直接呼びの応答の上限
     expect(cappedTools(call.args)).toEqual(enabledTools(call.args));
