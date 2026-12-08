@@ -4882,13 +4882,14 @@ export function settledNoReturnAncestorOfReview(db: Db, task: Task): NoReturnAnc
 }
 
 /** 宛先がブランチに依存する review(ADR 0301 決定2 の表の1列目)—— 完了時レビュー・統合レビュー・人間が親を名指した review 子で、親の成果を読む。
- *  RCA と出題の監査は外れ、親の無い review(独立監査・meta-review)は読む成果を持たない。差分を読む review(ADR 0457 決定1)も同じこれ。 */
-export function branchDependentReview(db: Db, task: Task): task is Task & { parent_id: string } {
+ *  RCA と出題の監査は外れ、親の無い review(独立監査・meta-review)は読む成果を持たない。 */
+function branchDependentReview(db: Db, task: Task): task is Task & { parent_id: string } {
   return task.parent_id !== null && reviewOtherThanRcaOrProbeAudit(db, task);
 }
 
-/** RCA でも出題の監査でもない review —— 宛先がブランチに依存する review と、段階を持つ review(ADR 0468 決定1)が共有する。 */
-function reviewOtherThanRcaOrProbeAudit(db: Db, task: Task): boolean {
+/** RCA でも出題の監査でもない review —— 宛先がブランチに依存する review と、段階を持つ review(ADR 0468 決定1)と、差分を読む review
+ *  (ADR 0468 決定2)が共有する。 */
+export function reviewOtherThanRcaOrProbeAudit(db: Db, task: Task): boolean {
   return task.type === "review" && !isRca(db, task.id) && auditedPosedEventId(db, task.id) === undefined;
 }
 
