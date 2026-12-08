@@ -53,6 +53,7 @@ import {
   NETWORK_PROXY_CONFIG,
   permissionConfig,
   resolveCodexExecutable,
+  skillsListRequest,
   spawnConfig,
   WORKER_EXEC_FLAGS,
   workerEnv,
@@ -319,24 +320,28 @@ async function projectMcpServers() {
     );
     writeFileSync(join(home, "config.toml"), `[projects.${JSON.stringify(workspace)}]\ntrust_level = "trusted"\n`);
     const freshEnv = probeEnv(home);
-    // 盤面の skills/list(列挙と観測)をそのまま撃つ
+    // server は要求の応答の後に非同期に起きうる(thread/start で実測)—— 応答で閉じる形は起動を取りこぼすので、app-server を開けたまま待つ
+    const held = (request: { method: string; params: unknown }, through: typeof command, until: (seen: string) => boolean) =>
+      through(executable, ["app-server"], {
+        env: freshEnv,
+        input: [
+          { id: 1, method: "initialize", params: { clientInfo: { name: "tidepool", version: "0.0.0" }, capabilities: {} } },
+          { method: "initialized" },
+          { id: 2, ...request },
+        ].map((message) => JSON.stringify(message)).join("\n") + "\n",
+        until,
+      });
+    // 盤面の skills/list(列挙と観測)をそのまま撃ち、同じ要求を上限まで開けたままもう1度撃つ
     await codexWorkspaceContainment({ call, executable, env: freshEnv, workspace, allowlist: [], config: (translation) => [closedSkillsConfig(translation.deny)] });
+    await held(skillsListRequest(workspace), codexCommandThrough(call, "conformance skills/list held open", 5_000), () => false);
     const skillsListStarted = existsSync(marker);
-    // 対照: thread/start は応答の後に server を非同期に起こす(VM で実測)—— 起動の結果の通知まで app-server を閉じない
-    const settled = (seen: string) =>
+    // 対照: thread/start は起動の結果の通知(`starting` 以外)まで待つ
+    await held({ method: "thread/start", params: { cwd: workspace } }, command, (seen) =>
       seen.split("\n").map(parseJsonl).some((message) => {
         const { method, params } = (message ?? {}) as { method?: unknown; params?: { name?: unknown; status?: unknown } };
         return method === "mcpServer/startupStatus/updated" && params?.name === "conformance" && params.status !== "starting";
-      });
-    await command(executable, ["app-server"], {
-      env: freshEnv,
-      input: [
-        { id: 1, method: "initialize", params: { clientInfo: { name: "tidepool", version: "0.0.0" }, capabilities: {} } },
-        { method: "initialized" },
-        { id: 2, method: "thread/start", params: { cwd: workspace } },
-      ].map((message) => JSON.stringify(message)).join("\n") + "\n",
-      until: settled,
-    });
+      }),
+    );
     return { skillsListStarted, threadStartStarted: existsSync(marker) };
   });
 }

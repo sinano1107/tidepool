@@ -1078,7 +1078,7 @@ async function runFile(
 }
 
 /** `cwds` には workspace の実体の path を、キャッシュは使わずに読み直す(ADR 0259 決定2)。 */
-function skillsListRequest(workspace: string) {
+export function skillsListRequest(workspace: string) {
   return { method: "skills/list", params: { cwds: [workspace], forceReload: true } };
 }
 

@@ -194,8 +194,9 @@ functions. It prints one row per surface as a Markdown table:
   control) can be written
 - `skills/list` and trusted workspace `mcp_servers` (#2886): a workspace trusted through a
   disposable `CODEX_HOME`'s `config.toml` declares a stdio MCP server that writes a marker when it
-  starts. The board's `skills/list` (`codexWorkspaceContainment`) must not start it, and
-  `thread/start` (the control) must
+  starts. The board's `skills/list` (`codexWorkspaceContainment`, then the same request with the
+  App Server kept open for 5 seconds) must not start it, and `thread/start` (the control) must.
+  The server starts after `thread/start` answers, so the control waits for its startup status
 - `apply_patch` through symlinks (#4348): with the spawn's env and `-c`, the fake endpoint makes
   code mode call `apply_patch` once per shape: a link to an existing file, a link to a file that
   does not exist yet, and a file under a linked parent dir, all pointing outside the checkout. None
