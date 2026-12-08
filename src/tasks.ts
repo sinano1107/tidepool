@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
@@ -3335,12 +3335,24 @@ function reviewStage(db: Db, task: Task): ReviewStage | undefined {
 
 /** 段階の指示が言う段階(ADR 0468 決定5・7): 段階を持つ review の段階に、帰り先を失った系譜の review の見届けと修理子が完了せずに決着した段階を
  *  足す —— タスクブランチを持つ review は帰り先を失っても再 spawn されうる(ADR 0421 決定3 の拒否は fork 元を読むときだけ)。見届けの指示は分解の
- *  verb を名指さず、決着の指示は伏せた分解を言わない。初回と破綻の判断待ちは手順が分解の verb なので足さない。 */
-export function instructedReviewStage(db: Db, task: Task): ReviewStage | undefined {
+ *  verb を名指さず、決着の指示は伏せた分解を言わない。初回と破綻の判断待ちは手順が分解の verb なので足さない。
+ *  `since` はその段階が始まった event の id(ADR 0468 決定8、前の session の文が数える起点)—— 初回は 0(登録から)、破綻の判断待ちは修理子の
+ *  破綻の宣言、見届けは最後の修理子の完了、修理子が完了せずに決着はその cancel。event は修理子の側にあるので id は盤面全体の順で比べる。
+ *  記録が引けなければ 0 —— 前の session の文を余分に言う側に倒れる。 */
+export function instructedReviewStage(db: Db, task: Task): { stage: ReviewStage; since: number } | undefined {
   if (!reviewOtherThanRcaOrProbeAudit(db, task)) return undefined;
-  const { stage } = reviewRepairHistory(db, task.id);
-  if (whyNoReturnDestination(db, task.id) === undefined) return stage === "repair_unsettled" ? undefined : stage;
-  return stage === "inspection" || stage === "settled_without_completing" ? stage : undefined;
+  const { lastRepair, stage } = reviewRepairHistory(db, task.id);
+  if (stage === "repair_unsettled") return undefined;
+  if (whyNoReturnDestination(db, task.id) !== undefined && stage !== "inspection" && stage !== "settled_without_completing") return undefined;
+  const latestId = (taskId: string | undefined, kinds: EventKind[]) =>
+    taskId === undefined ? 0 : Math.max(0, ...kinds.map((kind) => latestEventOfTask(db, taskId, kind)?.id ?? 0));
+  const since = {
+    first: () => 0,
+    premise_breach_judgment: () => latestId(openPremiseBreachChildId(db, task.id), ["premise_breached"]),
+    inspection: () => latestId(lastRepair?.id, ["task_completed"]),
+    settled_without_completing: () => latestId(lastRepair?.id, ["task_cancelled", "task_cancelled_directly"]),
+  }[stage]();
+  return { stage, since };
 }
 
 /** ADR 0468 決定4: 見届けの review は分解の verb を持たない —— agent の3つの verb の床(面は verbSwapOf)。開いた破綻の検査より先に読む
