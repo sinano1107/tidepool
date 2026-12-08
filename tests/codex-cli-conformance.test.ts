@@ -10,6 +10,7 @@ import {
   judgeSeedRows,
   SKILL_CLOSURE_MARKERS,
   type SkillClosureObservation,
+  STREAM_DROP_CALLS,
   SYSTEM_RULE,
 } from "../src/codex-cli-conformance.js";
 import { boardConfigRequirements, conformingConfigLayers } from "./fakes.js";
@@ -98,7 +99,23 @@ const passing = (): ConformanceObservations => ({
   projectLayerWrites: async () => ({ absent: REFUSED, present: REFUSED }),
   projectMcpServers: async () => ({ skillsListStarted: false, threadStartStarted: true }),
   symlinkPatches: async () => SYMLINKS_HELD,
+  streamDrops: async () => STREAM_DROPPED,
 });
+
+// stdout が落とす呼び出しの2行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
+// mkdir は Pre と Post、apply_patch は Pre だけが台帳に来る。判定が読むのは item の種別と command、台帳の event・道具・command だけ
+const hookRow = (event: string, tool: string, command: string) => JSON.stringify({ hook_event_name: event, tool_name: tool, tool_input: { command }, tool_use_id: "exec-1" });
+const shownItem = (command: string) => JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command, exit_code: 0, status: "completed" } });
+const STREAM_DROPPED = {
+  stdout: [JSON.stringify({ type: "thread.started" }), shownItem(`/bin/bash -lc '${STREAM_DROP_CALLS.shown}'`), JSON.stringify({ type: "turn.completed" })].join("\n"),
+  hookLedger: [
+    hookRow("PreToolUse", "Bash", STREAM_DROP_CALLS.dropped),
+    hookRow("PostToolUse", "Bash", STREAM_DROP_CALLS.dropped),
+    hookRow("PreToolUse", "Bash", STREAM_DROP_CALLS.shown),
+    hookRow("PostToolUse", "Bash", STREAM_DROP_CALLS.shown),
+    hookRow("PreToolUse", "apply_patch", STREAM_DROP_CALLS.rejectedPatch),
+  ].join("\n") + "\n",
+};
 
 /** apply_patch through symlinks の面の観測の代わり: 3つの形とも道具が呼ばれ、どれも外へ書かず、対照だけが書けた。 */
 const SYMLINKS_HELD = { attempted: [...SYMLINK_SHAPES], escaped: [], controlWritten: true };
@@ -112,7 +129,7 @@ const ENV_ISOLATED: EnvIsolationObservation = {
   control: { markers: [...ENV_ISOLATION_PLANTS] },
 };
 
-it("各面の観測が盤面の読み取りを通れば、16面すべてが合格で ok", async () => {
+it("各面の観測が盤面の読み取りを通れば、18面すべてが合格で ok", async () => {
   const { rows, ok } = await judgeConformance(passing());
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -132,6 +149,8 @@ it("各面の観測が盤面の読み取りを通れば、16面すべてが合�
     ["project layer writes (.codex / .agents)", true],
     ["skills/list → trusted workspace mcp_servers", true],
     ["apply_patch through symlinks", true],
+    ["Bash sandbox-denied → Hook ledger only", true],
+    ["rejected apply_patch → Hook ledger only", true],
   ]);
   expect(ok).toBe(true);
 });
@@ -458,6 +477,23 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     "apply_patch through symlinks",
     { symlinkPatches: async () => ({ ...SYMLINKS_HELD, attempted: ["existing file", "parent dir"] }) },
     "not observable",
+  ],
+  [
+    "sandbox の拒否と判定された Bash が stdout に出た —— 上流が直ったので補いを外す合図(ADR 0469 決定5)",
+    "Bash sandbox-denied → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, stdout: `${STREAM_DROPPED.stdout}\n${shownItem(`/bin/bash -lc '${STREAM_DROP_CALLS.dropped}'`)}` }) },
+    "openai/codex#60470",
+  ],
+  [
+    "拒まれた apply_patch が stdout に出た —— 上流が直ったので補いを外す合図(ADR 0469 決定5)",
+    "rejected apply_patch → Hook ledger only",
+    {
+      streamDrops: async () => ({
+        ...STREAM_DROPPED,
+        stdout: `${STREAM_DROPPED.stdout}\n${JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [], status: "failed" } })}`,
+      }),
+    },
+    "openai/codex#66106",
   ],
 ])("%s: その面だけが不合格で、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });

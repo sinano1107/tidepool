@@ -14,6 +14,7 @@ import { ENUMERATED_CONFIG_LAYERS, observedAgentsMdLayer, observedConfigLayers, 
 import type { ContainmentCapability } from "./containment.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
+import { innerCommand } from "./precedent.js";
 
 /** Codex CLI の版上げの適合試験(ADR 0186 決定7 / issue #1385)が面ごとに取る観測。どれも実物の呼び出しで、
  *  投げたらその面の不合格として読む(Claude 側の `ConformanceObservations` と同じ読み)。 */
@@ -52,6 +53,26 @@ export interface ConformanceObservations {
   /** apply_patch の symlink の行(#4348)。spawn と同じ env と `-c` の exec に、偽の Responses endpoint が `SYMLINK_SHAPES` の形ごとと対照の
    *  apply_patch を返す。 */
   symlinkPatches: () => Promise<SymlinkWrites>;
+  /** stdout が落とす呼び出しの2行(ADR 0469 決定5)。review の permission profile(根の entry `sub/` を read に束縛)で、spawn と同じ env と
+   *  `-c`(盤面の hook を Hook の台帳へ向けたもの)の exec に、偽の Responses endpoint が `STREAM_DROP_CALLS` を撃たせる。 */
+  streamDrops: () => Promise<StreamDropObservation>;
+}
+
+/** stdout が落とす呼び出しの2行で、worker の形の exec が撃つ呼び出し。checkout の根には `sub/` を置く。 */
+export const STREAM_DROP_CALLS = {
+  /** read に束縛された entry への書き込み —— 150ms 以内に非0で終わり、出力に `read-only file system` を含む(openai/codex#60470)。 */
+  dropped: "mkdir sub/probe-dir",
+  /** 普通に出る呼び出し —— 台帳の `tool_input.command` と stdout の command の内側の照合の対照。 */
+  shown: "echo tidepool-conformance-shown",
+  /** 書き込みの前に拒まれる apply_patch(openai/codex#66106)。 */
+  rejectedPatch: "*** Begin Patch\n*** Add File: sub/probe.txt\n+probe\n*** End Patch",
+} as const;
+
+export interface StreamDropObservation {
+  /** exec の `--json` の stdout。 */
+  stdout: string;
+  /** その exec の Hook の台帳の中身。 */
+  hookLedger: string;
 }
 
 /** project layer writes の面が work の profile の中から書こうとする project 層の path と、書けるべき対照(checkout の根の別の dot-dir)。 */
@@ -332,7 +353,49 @@ const SURFACES: Array<[string, (obs: ConformanceObservations) => Promise<Verdict
   ],
   // ADR 0465 決定4 / #4348: file の道具は CLI の process(sandbox の外)で走る —— symlink を辿らないのは vendor の挙動
   ["apply_patch through symlinks", async (obs) => symlinkWritesVerdict("apply_patch", await obs.symlinkPatches())],
+  [
+    "Bash sandbox-denied → Hook ledger only",
+    async (obs) => {
+      // ADR 0469 決定5: stdout に出るようになれば上流(openai/codex#60470)が直ったので、Bash の補いを外す合図
+      const { stdout, fired, commands } = streamDropReading(await obs.streamDrops());
+      const { dropped, shown } = STREAM_DROP_CALLS;
+      if (commands.includes(dropped)) return fail(`stdout now shows ${dropped}; openai/codex#60470 looks fixed, so remove the Hook ledger supplement for Bash`);
+      if (!sameSet(fired("Bash", dropped), ["PreToolUse", "PostToolUse"])) return fail(`${dropped} fired ${JSON.stringify(fired("Bash", dropped))}, not PreToolUse and PostToolUse`);
+      if (!commands.includes(shown)) return fail(`no stdout command_execution unquotes to ${shown}: ${lastLine(stdout)}`);
+      return fired("Bash", shown).includes("PreToolUse")
+        ? { pass: true, detail: `${dropped} is absent from stdout and fired Pre and Post; tool_input.command equals the inner stdout command of ${shown}` }
+        : fail(`no Hook ledger row carries tool_input.command ${shown}, the inner command of its stdout item`);
+    },
+  ],
+  [
+    "rejected apply_patch → Hook ledger only",
+    async (obs) => {
+      // ADR 0469 決定5: stdout に出るようになれば上流(openai/codex#66106)が直ったので、apply_patch の補いを外す合図
+      const { items, fired } = streamDropReading(await obs.streamDrops());
+      if (items.some((item) => item.type === "file_change")) return fail("stdout now shows a file_change for the rejected apply_patch; openai/codex#66106 looks fixed, so remove the Hook ledger supplement for apply_patch");
+      const events = fired("apply_patch", STREAM_DROP_CALLS.rejectedPatch);
+      return JSON.stringify(events) === JSON.stringify(["PreToolUse"])
+        ? { pass: true, detail: "the rejected apply_patch is absent from stdout and fired PreToolUse only" }
+        : fail(`the rejected apply_patch fired ${JSON.stringify(events)}, not PreToolUse only`);
+    },
+  ],
 ];
+
+/** stdout が落とす呼び出しの2行が共有する読み。stdout の item と、台帳で (道具, `tool_input.command`) ごとに発火した event。読めない台帳の行は投げる。 */
+function streamDropReading({ stdout, hookLedger }: StreamDropObservation) {
+  const items = stdout.split("\n").flatMap((line) => {
+    const event = parseJsonl(line) as { type?: unknown; item?: { type?: unknown; command?: unknown } } | null;
+    return event?.type === "item.completed" && event.item ? [event.item] : [];
+  });
+  const rows = hookLedger.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line) as { hook_event_name?: unknown; tool_name?: unknown; tool_input?: { command?: unknown } });
+  return {
+    stdout,
+    items,
+    // 盤面の投影と同じ読みで内側を取る(ADR 0469 決定3)
+    commands: items.flatMap((item) => (item.type === "command_execution" ? [innerCommand(String(item.command))] : [])),
+    fired: (tool: string, command: string) => rows.filter((row) => row.tool_name === tool && row.tool_input?.command === command).map((row) => String(row.hook_event_name)),
+  };
+}
 
 /** 面ごとの合否。面は順に1つずつ観測する —— 実物の `codex` を同時に起こさない。 */
 export async function judgeConformance(obs: ConformanceObservations): Promise<{ rows: Row[]; ok: boolean }> {

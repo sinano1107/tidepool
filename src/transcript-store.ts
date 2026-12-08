@@ -153,6 +153,22 @@ export class TranscriptStore {
     }
   }
 
+  /** Codex の session の Hook の台帳(ADR 0469 決定2)。transcript の隣に同じ鍵で置く —— 投影の読み手は記録の dir だけで揃い、記録の dir は
+   *  worker の sandbox から見えない。Transcript の1単位には入らず、open は作らない(書くのは hook)。hook は worker の cwd で走るので絶対 path。 */
+  hookLedgerPath(taskId: string, workerSpawnedEventId: number): string {
+    return resolve(`${this.base(taskId, workerSpawnedEventId)}.hooks.jsonl`);
+  }
+
+  /** Hook の台帳の行。hook が1度も発火しなかった session には無いので null、他の fs の例外は投げる。 */
+  readHookLedger(taskId: string, workerSpawnedEventId: number): string[] | null {
+    try {
+      return readFileSync(this.hookLedgerPath(taskId, workerSpawnedEventId), "utf8").split("\n");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  }
+
   /** 1 session の transcript の3本が共有する path の頭(issue #379 / ADR 0083 追記2)。 */
   private base(taskId: string, workerSpawnedEventId: number): string {
     return join(this.dir, `${taskId}.${workerSpawnedEventId}`);

@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Cause } from "./cause.js";
 import type { Db } from "./db.js";
 import { currentAttributions, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
@@ -80,11 +80,12 @@ export interface EpisodeAction {
   /** 行動列の中の位置(0 始まり)。マーカーはこの位置を指す。 */
   index: number;
   tool: string;
-  /** `TOOL_ARGS` で抽出した引数。null は「この tool は引数を抽出しない」。 */
+  /** `TOOL_ARGS` で抽出した引数。null は「この tool は引数を抽出しない」。Hook の台帳から足した行は `tool_input.command`(ADR 0469 決定3)。 */
   args: string | null;
-  /** tool_result の `is_error === true` だけが失敗。欠落は成功(実測)。Codex は item の `status === "failed"`(ADR 0083 追記10)。 */
+  /** tool_result の `is_error === true` だけが失敗。欠落は成功(実測)。Codex は item の `status === "failed"`(ADR 0083 追記10)、
+   *  Hook の台帳から足した行は常に true(ADR 0469 決定4)。 */
   failed: boolean;
-  /** transcript 行への参照。派生は薄く、原文は transcript が正本(ADR 0083 追記)。 */
+  /** transcript 行への参照。派生は薄く、原文は transcript が正本(ADR 0083 追記)。Hook の台帳から足した行は `hooks:<台帳の行番号>`(ADR 0469 決定4)。 */
   transcriptRef: string;
   toolUseId: string;
   /** `parent_tool_use_id` 非 null = subagent が出した行動(#386 で実測)。 */
@@ -196,6 +197,8 @@ export interface Episode {
 
 export interface ProjectEpisodeInput {
   transcriptLines: string[];
+  /** Codex の session の Hook の台帳の行(ADR 0469 決定3)。無い台帳は undefined。Claude の投影は読まない。 */
+  hookLedgerLines?: string[];
   events: EventRow[];
   workerSpawnedEventId: number;
   extractorVersion: string;
@@ -374,14 +377,114 @@ function readClaudeLines(transcriptLines: string[]): LineReading {
   return reading;
 }
 
-/** `codex exec --json` の stdout の行の読み手(ADR 0083 追記10)。構造マーカーは持たない —— compaction は stdout に
- *  出ず、commit の専用 item は無く、advisor は Codex に無い。subagent の中の行動は親 stdout に出ないので
- *  `subagent` は常に false。CLI の版は stdout に無く、`worker_spawned` の固定版の値を刻む。 */
-function readCodexLines(transcriptLines: string[], spawned: Extract<EventPayload, { kind: "worker_spawned" }>): LineReading {
+/** Hook の台帳の道具 → それが stdout に出るときの item 種別(ADR 0469 決定3)。足した行の `tool` もこれ。 */
+const STREAM_ITEMS: Record<string, string> = { Bash: "command_execution", apply_patch: "file_change" };
+
+/** stdout の `command`(`<shell> -lc <word>`)の内側 —— 台帳の `tool_input.command` と同じ綴り(ADR 0469 決定3・5)。word は shell の
+ *  引用ごと解く: 単引用(`'\''` の連結を含む)・二重引用(`\` が escape するのは `\ " $ `` ` だけ)・escape・裸の文字。形が違えば command のまま。 */
+export function innerCommand(command: string): string {
+  const word = /^\S+ -lc (.+)$/s.exec(command)?.[1];
+  if (word === undefined) return command;
+  const token = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|([^'"\\\s]+)/sy;
+  let inner = "";
+  for (let match = token.exec(word); match !== null; match = token.lastIndex < word.length ? token.exec(word) : null) {
+    inner += match[1] ?? match[2]?.replace(/\\([\\"$`])/g, "$1") ?? match[3] ?? match[4];
+  }
+  // 解けない word では exec が lastIndex を 0 に戻す
+  return token.lastIndex === word.length ? inner : command;
+}
+
+/** Hook の台帳の呼び出し1つ —— `tool_use_id` でまとめた Pre と Post(Post の無い呼び出しもある、ADR 0469 決定1)。`line` は最初の行の番号(1始まり)。 */
+interface HookCall {
+  tool: string;
+  command: string;
+  cwd: string;
+  toolUseId: string;
+  line: number;
+}
+
+/** パスの集合の比べられる形。apply_patch の見出しと `file_change` の `changes[].path` を同じ cwd で解く(ADR 0469 決定3)。 */
+const pathSet = (paths: string[], cwd: string) => [...new Set(paths.map((path) => resolve(cwd, path)))].sort().join("\n");
+const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
+
+/** 台帳の呼び出しのうち stdout に対応の無いものを、直前に stdout と対応した呼び出しの item id ごとに並べる(ADR 0469 決定3)。その前に
+ *  対応が無ければ鍵は null(行動列の先頭)。照合はすべての呼び出しに同じ1つ —— Bash は `command_execution` の内側のコマンド、apply_patch は
+ *  `file_change` のパスの集合が等しい、まだ結んでいない最初の item に結ぶ。yield された長いコマンドは順序がずれうるので、位置では結ばない。
+ *  台帳の行は投影の行として3値に数える: 子の thread の行(`agent_id` の key を持つ、決定6)は既知として捨て、読めない行は飛ばさず未知に置く。 */
+function droppedCalls(transcriptLines: string[], ledgerLines: string[], lines: EpisodeLineStats): Map<string | null, HookCall[]> {
+  const calls = new Map<string, HookCall>();
+  ledgerLines.forEach((text, index) => {
+    if (!text.trim()) return;
+    lines.total += 1;
+    const row = parseStreamLine(text);
+    if (row !== null && "agent_id" in row) {
+      lines.ignored += 1;
+      return;
+    }
+    const command = (row?.tool_input as { command?: unknown } | undefined)?.command;
+    const { hook_event_name: event, tool_name: tool, tool_use_id: toolUseId, cwd } = row ?? {};
+    if (
+      (event !== "PreToolUse" && event !== "PostToolUse") ||
+      typeof tool !== "string" || !(tool in STREAM_ITEMS) ||
+      typeof toolUseId !== "string" || typeof command !== "string" || typeof cwd !== "string"
+    ) {
+      countUnknown(lines, "hooks/unreadable");
+      return;
+    }
+    lines.interpreted += 1;
+    if (!calls.has(toolUseId)) calls.set(toolUseId, { tool, command, cwd, toolUseId, line: index + 1 });
+  });
+  const items = transcriptLines.flatMap((line) => {
+    const parsed = parseStreamLine(line);
+    const item = parsed?.type === "item.completed" && typeof parsed.item === "object" && parsed.item !== null ? (parsed.item as Record<string, unknown>) : null;
+    return item && Object.values(STREAM_ITEMS).includes(String(item.type)) ? [item] : [];
+  });
+  const key = (item: Record<string, unknown>, cwd: string) =>
+    item.type === "command_execution"
+      ? innerCommand(String(item.command))
+      : pathSet(Array.isArray(item.changes) ? item.changes.map((change) => String((change as { path?: unknown }).path)) : [], cwd);
+  const bound = new Set<Record<string, unknown>>();
+  const dropped = new Map<string | null, HookCall[]>();
+  let after: string | null = null;
+  for (const call of calls.values()) {
+    const wanted = call.tool === "Bash" ? call.command : pathSet([...call.command.matchAll(PATCH_HEADER)].map((match) => match[1]!), call.cwd);
+    const hit = items.find((item) => !bound.has(item) && item.type === STREAM_ITEMS[call.tool] && key(item, call.cwd) === wanted);
+    if (hit) {
+      bound.add(hit);
+      after = String(hit.id);
+    } else dropped.set(after, [...(dropped.get(after) ?? []), call]);
+  }
+  return dropped;
+}
+
+/** `codex exec --json` の stdout の行の読み手(ADR 0083 追記10)。行動行は stdout を正とし、stdout が item ごと落とす呼び出し
+ *  (sandbox の拒否と判定した Bash、拒まれた apply_patch)だけを Hook の台帳から足す(ADR 0469 決定3)。構造マーカーは持たない —— compaction は stdout に
+ *  出ず、commit の専用 item は無く、advisor は Codex に無い。subagent の中の行動は親 stdout に出ず、台帳の子の行も足さないので
+ *  `subagent` は常に false(ADR 0469 決定6)。CLI の版は stdout に無く、`worker_spawned` の固定版の値を刻む。 */
+function readCodexLines(transcriptLines: string[], hookLedgerLines: string[], spawned: Extract<EventPayload, { kind: "worker_spawned" }>): LineReading {
   // ADR 0337 決定4: init 行相当は無いので、見た集合は spawn 記録の許可(同じ spawn 設定を当てた観測で確かめた集合)
   const reading = { ...emptyReading(), cliVersion: spawned.cli_version, skillsSeen: spawned.skills.permitted };
   const { actions, lines } = reading;
   const paths = Object.entries(spawned.skills.paths ?? {});
+  // ADR 0469 決定3: 台帳から足す行は stdout の行と同じ列に、読みながら置く —— 後の行の位置(マーカー・従った skill)が足した行を数える
+  const dropped = droppedCalls(transcriptLines, hookLedgerLines, lines);
+  const pushDropped = (after: string | null) => {
+    for (const call of dropped.get(after) ?? []) {
+      actions.push({
+        index: actions.length,
+        tool: STREAM_ITEMS[call.tool]!,
+        args: call.command,
+        // ADR 0469 決定4: exit code は hook に届かないが、stdout に無い呼び出しは失敗か終わりを観測していない
+        failed: true,
+        transcriptRef: `hooks:${call.line}`,
+        toolUseId: call.toolUseId,
+        subagent: false,
+        subagentUsage: null,
+      });
+    }
+    dropped.delete(after);
+  };
+  pushDropped(null);
   for (const line of transcriptLines) {
     if (!line.trim()) continue;
     lines.total += 1;
@@ -420,6 +523,7 @@ function readCodexLines(transcriptLines: string[], spawned: Extract<EventPayload
       subagentUsage: null,
     };
     actions.push(action);
+    pushDropped(id);
     bindEventId(reading, action, (item.result as { content?: unknown } | null)?.content, id);
     // ADR 0337 決定4: 従った skill は許した path を command に含む完了・exit 0 の command_execution —— 結ぶ鍵は記録の path だけ。
     // 記録は Codex が列挙した絶対 path の綴りで、worker は prompt のその綴りのまま読む(#2689 の実測)ので workspace 相対の綴りは照合しない
@@ -444,7 +548,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   }
   const { actions, markers, loggedAt, pulledAt, wroteAt, lines, cliVersion, skillsSeen, skillCalls } =
     spawned.payload.harness === "codex"
-      ? readCodexLines(input.transcriptLines, spawned.payload)
+      ? readCodexLines(input.transcriptLines, input.hookLedgerLines ?? [], spawned.payload)
       : readClaudeLines(input.transcriptLines);
 
   // anchor が spawn 自身なら sessionOf はその session を返す(窓の外になりえない)
@@ -548,7 +652,7 @@ const WRITE_TOOL = new RegExp(
 
 /** 投影器の版(ADR 0083 追記 2 決定7)。読み方を変えたらここを上げる — 派生表は
  *  記録から何度でも作り直せるので、古い版の Episode を消す必要はない。 */
-export const EXTRACTOR_VERSION = "10";
+export const EXTRACTOR_VERSION = "11";
 
 /** 投影待ちの session(issue #2570): transcript を開いた時点から、その投影が決着する(行を書いた・書かなかった・throw した)まで立つ印。
  *  停止の帰責の門はこの間開かない。開いた書き込みストリームはこのプロセスにしか無いので in-memory —— 再起動で消えてよい。
@@ -602,6 +706,8 @@ export function projectAndPersist(
   if (sessionWindow(events, spawned).neverRan) return null;
   const episode = projectEpisode({
     transcriptLines: readFileSync(opts.transcriptPath, "utf8").split("\n"),
+    // ADR 0469 決定2: 台帳は transcript の隣(transcript の置き場はどの呼び手も記録の dir の `<task>.<event id>.stream.jsonl`)
+    hookLedgerLines: new TranscriptStore(dirname(opts.transcriptPath)).readHookLedger(spawned.task_id, spawned.id) ?? undefined,
     events,
     workerSpawnedEventId: opts.workerSpawnedEventId,
     extractorVersion: EXTRACTOR_VERSION,
@@ -708,9 +814,11 @@ export interface FollowedSkill extends Pick<EpisodeAction, "tool" | "args"> {
 // shortcut: 異議された行ごと・self RCA の spawn ごとに transcript 全体を読んで投影し直し、skillsFollowed が本文のためにもう1度 parse する。
 // 長い transcript で commit が重くなったら、session ごとに1回の投影を呼び手で共有する
 export function projectSession(recordDir: string | undefined, events: EventRow[], spawned: EventRow): { episode: Episode; lines: string[] } | null {
-  const lines = recordDir === undefined ? null : new TranscriptStore(recordDir).readStream(spawned.task_id!, spawned.id);
-  if (!lines) return null;
-  return { episode: projectEpisode({ transcriptLines: lines, events, workerSpawnedEventId: spawned.id, extractorVersion: EXTRACTOR_VERSION }), lines };
+  const store = recordDir === undefined ? null : new TranscriptStore(recordDir);
+  const lines = store?.readStream(spawned.task_id!, spawned.id);
+  if (!store || !lines) return null;
+  const hookLedgerLines = store.readHookLedger(spawned.task_id!, spawned.id) ?? undefined;
+  return { episode: projectEpisode({ transcriptLines: lines, hookLedgerLines, events, workerSpawnedEventId: spawned.id, extractorVersion: EXTRACTOR_VERSION }), lines };
 }
 
 /** `anchor` の行より前に従った skill(ADR 0325 決定3、`memory_read` と同じ線): 判断の行は decision、記憶の書き込みの行は memory_write の

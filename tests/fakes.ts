@@ -1631,17 +1631,21 @@ export const conformingConfigLayers = (codexHome: string): unknown[] => [
 export const boardConfigRequirements = { supportsIndependentSpeedModes: true, requirements: { allowedLoginMethods: ["chatgpt"] } };
 
 /** 盤面が preflight で宣言する hook の、`hooks/list` から読んだ登録(`observedHooks` の形)。盤面 verb の門(ADR 0130 決定1)と、
- *  placeholder の台帳に書く子の操作の hook 4つ(ADR 0452 決定3)。command は宣言の文字列そのまま —— 台帳の hook は script と台帳を
- *  shell の単語として渡す(Codex は `$SHELL -lc` で走らせる)。 */
+ *  placeholder の台帳に書く子の操作の hook 4つ(ADR 0452 決定3)と、placeholder の Hook の台帳に書く hook 2つ(ADR 0469 決定1)。command は
+ *  宣言の文字列そのまま —— 台帳の hook は script と台帳を shell の単語として渡す(Codex は `$SHELL -lc` で走らせる)。 */
 export function boardHookRegistrations(codexHome: string) {
   // v2 の子の操作と、v1 の子の操作(閉じるために台帳へ届ける)。Codex の matcher は正規表現で、端を固定しない
   const CHILD_OPERATIONS = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
-  const ledger = `'${join(codexHome, "tidepool-hooks", "subagent-ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", "placeholder.jsonl")}'`;
+  const STREAM_DROPPED = "^(Bash|apply_patch)$";
+  const ledgerHook = (name: string) => `'${join(codexHome, "tidepool-hooks", "ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", name)}'`;
+  const ledger = ledgerHook("placeholder.jsonl");
   const registration = (event: string, matcher: string | null, command: string) => ({ event, matcher, enabled: true, source: "sessionFlags", command });
   return [
     registration("preToolUse", "mcp__tidepool__.*", join(codexHome, "tidepool-hooks", "main-thread-mcp.mjs")),
     registration("preToolUse", CHILD_OPERATIONS, ledger),
+    registration("preToolUse", STREAM_DROPPED, ledgerHook("placeholder.hooks.jsonl")),
     registration("postToolUse", CHILD_OPERATIONS, ledger),
+    registration("postToolUse", STREAM_DROPPED, ledgerHook("placeholder.hooks.jsonl")),
     registration("subagentStart", null, ledger),
     registration("subagentStop", null, ledger),
   ];
