@@ -1,6 +1,6 @@
-// ADR 0462: agent の commit message に入った GitHub の参照 —— 包まれていない参照を持つ agent の commit を数える。
+// ADR 0462 / ADR 0471: commit message に入った GitHub の参照 —— 包まれていない参照を持つ agent と盤面の commit を数える。
 
-import { workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { TIDEPOOL_BOT_NOREPLY_EMAIL, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { REFERENCE, unwrappedReferences } from "./github-body.js";
 
 /** 盤面が worker に注入する agent の身元のメールの domain(`<agent>@tidepool.invalid`、`agentGitIdentityEnv`)。claude-worker.ts に置かないのは、
@@ -13,14 +13,22 @@ export const NO_REFERENCES_IN_COMMIT_MESSAGES = "Leave issue and pull request re
 export type CommitWithReferences = { sha: string; subject: string; references: string[] };
 export type MergeReferenceWarning = { digest: string; text: string };
 
-/** ADR 0462 決定3: checkout の `tip` から辿れる commit のうち、作者が agent の身元で、`bases` のどれからも到達できず、包まれていない参照を
- *  message に持つもの(新しい順)。人間と盤面の身元の commit は数えない —— 人間の参照は意図した文で、盤面の文は盤面が書く。 */
-export function agentCommitsWithUnwrappedReferences(checkout: string, tip: string, bases: readonly string[]): CommitWithReferences[] {
+/** 数える commit の作者の身元 —— agent は注入した `<agent>@tidepool.invalid`、盤面は名義を注入する側と同じメール。 */
+export type CountedIdentity = "agent" | "board";
+const IDENTITY_OF: Record<CountedIdentity, (email: string) => boolean> = {
+  agent: (email) => email.endsWith(`@${AGENT_EMAIL_DOMAIN}`),
+  board: (email) => email === TIDEPOOL_BOT_NOREPLY_EMAIL,
+};
+
+/** ADR 0462 決定3: checkout の `tip` から辿れる commit のうち、作者が `identities` のどれかで、`bases` のどれからも到達できず、包まれていない
+ *  参照を message に持つもの(新しい順)。人間の身元の commit は数えない —— 人間の参照は意図した文。ADR 0471 決定2: merge の直前は盤面の身元も
+ *  数え、`complete_task` は agent の身元だけ —— 盤面の退避コミットは記録済みで worker が書き直せない。 */
+export function commitsWithUnwrappedReferences(checkout: string, tip: string, bases: readonly string[], identities: readonly CountedIdentity[]): CommitWithReferences[] {
   const fields = workerRepoGitWithoutHistoryOverrides(checkout, "log", "--no-show-signature", "-z", "--format=%H%x00%ae%x00%s%x00%B", tip, "--not", ...bases, "--").split("\0");
   const commits: CommitWithReferences[] = [];
   for (let at = 0; at + 3 < fields.length; at += 4) {
     const [sha, email, subject, message] = fields.slice(at, at + 4) as [string, string, string, string];
-    if (!email.endsWith(`@${AGENT_EMAIL_DOMAIN}`)) continue;
+    if (!identities.some((identity) => IDENTITY_OF[identity](email))) continue;
     const references = unwrappedReferences(message);
     if (references.length > 0) commits.push({ sha, subject, references });
   }

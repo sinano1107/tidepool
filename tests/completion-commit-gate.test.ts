@@ -6,6 +6,7 @@ import { agentGitIdentityEnv } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
+import { git as boardGit } from "../src/git.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { quarantineWorkspace, type RunPlace, recordTaskCheckoutTip } from "../src/workspace.js";
 import {
@@ -121,12 +122,13 @@ it.each(["clean", "dirty"])("complete_task は hook を通らなかった agent 
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-it("complete_task は人間の身元で書かれた commit の参照を通す", async () => {
+// ADR 0471 決定2: 盤面の身元を数えるのは merge の直前だけ —— 盤面の退避コミットは記録済みで worker が書き直せない
+it.each([{ who: "人間", commit: git }, { who: "盤面", commit: boardGit }])("complete_task は$whoの身元で書かれた commit の参照を通す", async ({ commit }) => {
   t = await bootTidepool({ workspace: await makeWorkspace("human-commit-reference") });
   const task = await registerWork(t, "check the notes");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
-  git(checkout, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "Closes #12");
+  commit(checkout, "commit", "--quiet", "--no-verify", "--allow-empty", "-m", "Closes #12");
 
   expect((await callAsTask(t, task.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
@@ -639,11 +641,14 @@ it("review タスクの完了は dirty でも拒否されない", async () => {
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-// escalate / decompose は「作業が終わっていない」解放なので門を掛けない
-it("escalate は dirty でも拒否されず、WIP コミットの subject にタスクの title が載る", async () => {
+// escalate / decompose は「作業が終わっていない」解放なので門を掛けない。ADR 0471 決定1: 題の参照は PR title と同じく包み、ほかの文字は変えない
+it.each([
+  { title: "wire up the sensor", subject: "wire up the sensor" },
+  { title: "Fix #47 and ask @someone", subject: "Fix `#47` and ask `@someone`" },
+])("escalate は dirty でも拒否されず、WIP コミットの subject にタスクの title が載る: $title", async ({ title, subject }) => {
   const ws = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
-  const task = await registerWork(t, "wire up the sensor");
+  const task = await registerWork(t, title);
   await t.clock.advance(HOUR);
 
   writeFileSync(join(checkoutOf(t.db, task.id), "notes.txt"), "half-finished work\n");
@@ -664,9 +669,7 @@ it("escalate は dirty でも拒否されず、WIP コミットの subject に�
   await client.close();
 
   expect(res.isError ?? false).toBe(false);
-  expect(git(ws.path, "log", "-1", "--format=%s", `task/${task.id}`)).toBe(
-    `WIP: task ${task.id} — wire up the sensor`,
-  );
+  expect(git(ws.path, "log", "-1", "--format=%s", `task/${task.id}`)).toBe(`WIP: task ${task.id} — ${subject}`);
 });
 
 // issue-backed の stored title は `#N` プレースホルダのまま —— 退避は同期の機械処理で

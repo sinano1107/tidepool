@@ -1,6 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { git as boardGit } from "../src/git.js";
 import {
   addTaskChange,
   api,
@@ -606,11 +607,13 @@ it("a low-risk task under auto_if_ci_green queues for auto-merge instead of aski
   ]);
 });
 
-async function completeWithRecordedAgentReferences(task: { id: string }) {
+/** ADR 0471 決定2: merge の直前の検査は agent と盤面の身元の commit を数える —— `identity` の名義で包まれていない参照を記録する。 */
+async function completeWithRecordedReferences(task: { id: string }, identity: "agent" | "board" = "agent") {
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
-  git(checkout, "-c", "user.name=deckhand", "-c", "user.email=deckhand@tidepool.invalid",
-    "commit", "--quiet", "--allow-empty", "--no-verify", "-m", "Ship the feature", "-m", "Closes #12");
+  const message = ["commit", "--quiet", "--allow-empty", "--no-verify", "-m", "Ship the feature", "-m", "Closes #12"];
+  if (identity === "board") boardGit(checkout, ...message);
+  else git(checkout, "-c", "user.name=deckhand", "-c", "user.email=deckhand@tidepool.invalid", ...message);
   const sha = git(checkout, "rev-parse", "HEAD");
   writeFileSync(join(checkout, "notes.txt"), "half-finished notes\n");
   expect((await callAsTask(t, task.id, "escalate", {
@@ -626,14 +629,18 @@ async function completeWithRecordedAgentReferences(task: { id: string }) {
   return sha;
 }
 
-it.each([false, true])("green CI hands recorded agent references to a human (protected branch advanced: %s)", async (advanced) => {
+it.each([
+  { identity: "agent", advanced: false },
+  { identity: "agent", advanced: true },
+  { identity: "board", advanced: false },
+] as const)("green CI hands recorded $identity references to a human (protected branch advanced: $advanced)", async ({ identity, advanced }) => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
     resolveAuthority: () => ({ name: "standard", guidance: "", merge: "auto_if_ci_green", outward_ceiling: "read" }),
   });
   const task = await registerWork(t, "ship the feature");
-  const sha = await completeWithRecordedAgentReferences(task);
+  const sha = await completeWithRecordedReferences(task, identity);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.landing_state).toBe("auto_merge_queue");
   if (advanced) await advanceLiveProtectedBranch(ws.repo!);
 
@@ -661,7 +668,11 @@ async function advanceLiveProtectedBranch(repo: string) {
   git(clone, "push", "origin", "main");
 }
 
-it.each([false, true])("the initial escalate question names recorded agent references (protected branch advanced: %s)", async (advanced) => {
+it.each([
+  { identity: "agent", advanced: false },
+  { identity: "agent", advanced: true },
+  { identity: "board", advanced: false },
+] as const)("the initial escalate question names recorded $identity references (protected branch advanced: $advanced)", async ({ identity, advanced }) => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
@@ -674,7 +685,7 @@ it.each([false, true])("the initial escalate question names recorded agent refer
       return create(input);
     });
   }
-  const sha = await completeWithRecordedAgentReferences(await registerWork(t, "ship the feature"));
+  const sha = await completeWithRecordedReferences(await registerWork(t, "ship the feature"), identity);
 
   const question = (await questions(t)).find((q) => q.status === "todo" && q.title.startsWith("merge PR #1"));
   expect(question?.purpose).toContain(`${sha} Ship the feature`);
@@ -704,7 +715,7 @@ it("a board-pushed repair with new commit references requires a fresh merge answ
   });
   const { task, question } = await completeUnderEscalate(t);
   const repair = attachChild(t, task.id, "repair the feature");
-  const sha = await completeWithRecordedAgentReferences(repair);
+  const sha = await completeWithRecordedReferences(repair);
   expect(t.github.pushes).toHaveLength(1);
 
   const answer = await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["merge"] });
