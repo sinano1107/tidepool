@@ -2,6 +2,7 @@
  *  live の adapter は pipe から1行ずつ、起動時の復旧は記録済みの transcript から同じ行を食わせる。
  *  純粋: DB もファイルも触らず、`turn.failed` の読み直し(ADR 0261)は live の呼び手だけが撃つ(決定3)。 */
 
+import { resolve } from "node:path";
 import type { EventPayload, TokenUsage } from "./events.js";
 
 /** `turn.completed.usage` のうち盤面が読む 4 欄。`cached_input_tokens` と `cache_write_input_tokens` は
@@ -81,6 +82,59 @@ export function parseJsonl(line: string): unknown {
     return null;
   }
 }
+
+/** stdout の `command`(`<shell> -lc <word>`、login でなければ `-c`)の内側 —— Hook の台帳の `tool_input.command` と同じ綴り(ADR 0469 決定3・5)。
+ *  word は shell の引用ごと解く: 単引用(`'\''` の連結を含む)・二重引用(`\` が escape するのは `\ " $ `` ` だけ)・escape・裸の文字。形が違えば command のまま。 */
+function innerCommand(command: string): string {
+  const word = /^\S+ -l?c (.+)$/s.exec(command)?.[1];
+  if (word === undefined) return command;
+  const token = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|([^'"\\\s]+)/sy;
+  let inner = "";
+  for (let match = token.exec(word); match !== null; match = token.lastIndex < word.length ? token.exec(word) : null) {
+    inner += match[1] ?? match[2]?.replace(/\\([\\"$`])/g, "$1") ?? match[3] ?? match[4];
+  }
+  // 解けない word では exec が lastIndex を 0 に戻す
+  return token.lastIndex === word.length ? inner : command;
+}
+
+/** Codex が表示用の command から秘密を伏せた印(`redact_secrets`)。hook には伏せる前の文が届く。 */
+const REDACTED_SECRET = "[REDACTED_SECRET]";
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** パスの集合の比べられる形。パッチの見出しと `file_change` の `changes[].path` を同じ cwd で解く。 */
+const pathSet = (paths: string[], cwd: string) => [...new Set(paths.map((path) => resolve(cwd, path)))].sort().join("\n");
+/** 移動先(`*** Move to:`)は数えない —— 0.163.0 の `file_change` は移動を移動元の path だけで出す(上流の `core/src/apply_patch.rs` と exec の
+ *  JSONL の写しが `move_path` を落とす。source の読みで、適合試験の行が照らす)。 */
+const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File): (.+)$/gm;
+
+/** Hook の台帳の呼び出しが stdout に出るときの形(ADR 0469 決定3): item の種別(台帳から足した行の `tool` もこれ)と、その item が同じ呼び出しか。 */
+export interface StreamShape {
+  item: "command_execution" | "file_change";
+  same(item: Record<string, unknown>, command: string, cwd: string): boolean;
+}
+
+const COMMAND: StreamShape = {
+  item: "command_execution",
+  same: (item, command) => {
+    const inner = innerCommand(String(item.command));
+    if (!inner.includes(REDACTED_SECRET)) return inner === command;
+    return new RegExp(`^${inner.split(REDACTED_SECRET).map(escapeRegExp).join(".+?")}$`, "s").test(command);
+  },
+};
+
+const PATCH: StreamShape = {
+  item: "file_change",
+  same: (item, command, cwd) =>
+    pathSet(Array.isArray(item.changes) ? item.changes.map((change) => String((change as { path?: unknown }).path)) : [], cwd) ===
+    pathSet([...command.matchAll(PATCH_HEADER)].map((match) => match[1]!), cwd),
+};
+
+/** Hook の台帳に書く道具 → その呼び出しが stdout に出る形(ADR 0469 決定1・3)。盤面の hook の matcher もこの key から作る。shell に渡した
+ *  パッチは Codex が横取りして `file_change` で出す。 */
+export const HOOK_LEDGER_TOOLS: Readonly<Record<string, (command: string) => StreamShape>> = {
+  Bash: (command) => (command.includes("*** Begin Patch") ? PATCH : COMMAND),
+  apply_patch: () => PATCH,
+};
 
 interface CodexStreamObservation {
   usage: TokenUsage | null;

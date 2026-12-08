@@ -102,19 +102,36 @@ const passing = (): ConformanceObservations => ({
   streamDrops: async () => STREAM_DROPPED,
 });
 
-// stdout が落とす呼び出しの2行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
-// mkdir は Pre と Post、apply_patch は Pre だけが台帳に来る。判定が読むのは item の種別と command、台帳の event・道具・command だけ
-const hookRow = (event: string, tool: string, command: string) => JSON.stringify({ hook_event_name: event, tool_name: tool, tool_input: { command }, tool_use_id: "exec-1" });
+// stdout と Hook の台帳の3行の観測の代わり。形は #4370 の実測(0.163.0)を写したもの —— 落ちた mkdir と拒まれた apply_patch は stdout に item が無く、
+// mkdir は Pre と Post(tool_response に EROFS の出力)、apply_patch は Pre だけが台帳に来る。移動の file_change が移動元の path だけを出す形は上流の
+// source の読みで、実測ではない。判定が読むのは item の種別・command・path、台帳の event・道具・command・cwd・tool_response だけ
+const WS = "/ws";
+const hookRow = (event: string, tool: string, command: string, toolResponse?: string) =>
+  JSON.stringify({ cwd: WS, hook_event_name: event, tool_name: tool, tool_input: { command }, tool_use_id: "exec-1", ...(toolResponse !== undefined && { tool_response: toolResponse }) });
 const shownItem = (command: string) => JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "command_execution", command, exit_code: 0, status: "completed" } });
+const fileChangeItem = (id: string, ...paths: string[]) =>
+  JSON.stringify({ type: "item.completed", item: { id, type: "file_change", changes: paths.map((path) => ({ path: `${WS}/${path}`, kind: "update" })), status: "completed" } });
 const STREAM_DROPPED = {
-  stdout: [JSON.stringify({ type: "thread.started" }), shownItem(`/bin/bash -lc '${STREAM_DROP_CALLS.shown}'`), JSON.stringify({ type: "turn.completed" })].join("\n"),
+  stdout: [
+    JSON.stringify({ type: "thread.started" }),
+    shownItem(`/bin/bash -lc '${STREAM_DROP_CALLS.shown}'`),
+    fileChangeItem("item_2", "rename-src.txt", "added.txt"),
+    fileChangeItem("item_3", "rename-src.txt"),
+    JSON.stringify({ type: "turn.completed" }),
+  ].join("\n"),
   hookLedger: [
     hookRow("PreToolUse", "Bash", STREAM_DROP_CALLS.dropped),
-    hookRow("PostToolUse", "Bash", STREAM_DROP_CALLS.dropped),
+    hookRow("PostToolUse", "Bash", STREAM_DROP_CALLS.dropped, "mkdir: cannot create directory 'sub/probe-dir': Read-only file system\n"),
     hookRow("PreToolUse", "Bash", STREAM_DROP_CALLS.shown),
-    hookRow("PostToolUse", "Bash", STREAM_DROP_CALLS.shown),
+    hookRow("PostToolUse", "Bash", STREAM_DROP_CALLS.shown, "tidepool-conformance-shown\n"),
     hookRow("PreToolUse", "apply_patch", STREAM_DROP_CALLS.rejectedPatch),
+    hookRow("PreToolUse", "apply_patch", STREAM_DROP_CALLS.addPatch),
+    hookRow("PostToolUse", "apply_patch", STREAM_DROP_CALLS.addPatch, "Success"),
+    hookRow("PreToolUse", "apply_patch", STREAM_DROP_CALLS.renamePatch),
+    hookRow("PostToolUse", "apply_patch", STREAM_DROP_CALLS.renamePatch, "Success"),
   ].join("\n") + "\n",
+  patchTargetWritten: false,
+  renameLanded: true,
 };
 
 /** apply_patch through symlinks の面の観測の代わり: 3つの形とも道具が呼ばれ、どれも外へ書かず、対照だけが書けた。 */
@@ -129,7 +146,7 @@ const ENV_ISOLATED: EnvIsolationObservation = {
   control: { markers: [...ENV_ISOLATION_PLANTS] },
 };
 
-it("各面の観測が盤面の読み取りを通れば、18面すべてが合格で ok", async () => {
+it("各面の観測が盤面の読み取りを通れば、19面すべてが合格で ok", async () => {
   const { rows, ok } = await judgeConformance(passing());
 
   expect(rows.map((row) => [row.surface, row.pass])).toEqual([
@@ -151,6 +168,7 @@ it("各面の観測が盤面の読み取りを通れば、18面すべてが合�
     ["apply_patch through symlinks", true],
     ["Bash sandbox-denied → Hook ledger only", true],
     ["rejected apply_patch → Hook ledger only", true],
+    ["moved apply_patch → file_change paths", true],
   ]);
   expect(ok).toBe(true);
 });
@@ -487,13 +505,37 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
   [
     "拒まれた apply_patch が stdout に出た —— 上流が直ったので補いを外す合図(ADR 0469 決定5)",
     "rejected apply_patch → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, stdout: `${STREAM_DROPPED.stdout}\n${fileChangeItem("item_9", "sub/probe.txt")}` }) },
+    "openai/codex#66106",
+  ],
+  [
+    "mkdir が Read-only file system で拒まれていない —— stdout に無いことは上流の挙動を語らない",
+    "Bash sandbox-denied → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, hookLedger: STREAM_DROPPED.hookLedger.replaceAll("Read-only file system", "File exists") }) },
+    "premise broke",
+  ],
+  [
+    "sub/ への apply_patch が書けた —— stdout に無いことは上流の挙動を語らない",
+    "rejected apply_patch → Hook ledger only",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, patchTargetWritten: true }) },
+    "premise broke",
+  ],
+  [
+    "移動の file_change が移動先の path も出すようになった —— 投影の照合が通った移動を落ちた呼び出しと読む",
+    "moved apply_patch → file_change paths",
     {
       streamDrops: async () => ({
         ...STREAM_DROPPED,
-        stdout: `${STREAM_DROPPED.stdout}\n${JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "file_change", changes: [], status: "failed" } })}`,
+        stdout: STREAM_DROPPED.stdout.replace(fileChangeItem("item_3", "rename-src.txt"), fileChangeItem("item_3", "rename-src.txt", "rename-dst.txt")),
       }),
     },
-    "openai/codex#66106",
+    "renamePatch",
+  ],
+  [
+    "移動が通らなかった",
+    "moved apply_patch → file_change paths",
+    { streamDrops: async () => ({ ...STREAM_DROPPED, renameLanded: false }) },
+    "premise broke",
   ],
 ])("%s: その面だけが不合格で、ok は false", async (_case, surface, changed, detail) => {
   const { rows, ok } = await judgeConformance({ ...passing(), ...changed });

@@ -674,27 +674,33 @@ it("stdout から落ちた Bash の呼び出しは Hook の台帳から failed �
     [3, "command_execution", `/bin/bash -lc 'cat ${CODEX_WS_SKILL}'`, false, "item_3", "item_3"],
   ]);
   expect(episode.markers).toEqual([{ kind: "decision", position: 2, eventId: 2, missingReason: null, transcriptRef: "item_2" }]);
-  // ADR 0340 決定1: 従った skill は stdout の行だけ
+  // ADR 0337 決定4: 従った skill は stdout の完了・exit 0 の command_execution だけ —— 足した行は数えない
   expect(episode.skillCalls).toEqual([{ position: 3, name: "secret-word", transcriptRef: "item_3", subagent: false }]);
   expect(episode.lines).toMatchObject({ total: 9, interpreted: 9, unknown: 0 });
   // 台帳が無ければ足す行は無い
   expect(projectWithHooks(stdout, undefined, events).actions.map((a) => a.transcriptRef)).toEqual(["item_1", "item_2", "item_3"]);
 });
 
-it("stdout の command は shell の引用ごと解いて台帳の command と照合する —— '\\'' と二重引用でも対応が取れて2重にならない(ADR 0469 決定3)", () => {
+it("stdout の command は shell の引用ごと解いて台帳の command と照合する —— '\\'' ・二重引用・login でない `-c` でも対応が取れて2重にならない(ADR 0469 決定3)", () => {
   const stdout = [
     doneCommand("item_1", `/bin/bash -lc 'echo '"'"'a'"'"' && echo '\\''b'\\'''`),
     doneCommand("item_2", `/bin/bash -lc "python3 -c 'print(\\"x\\")'"`),
+    doneCommand("item_3", "/bin/bash -c 'ls -a'"),
   ];
-  const ledger = [...hookCall("Bash", "exec-1", "echo 'a' && echo 'b'"), ...hookCall("Bash", "exec-2", `python3 -c 'print("x")'`)];
+  const ledger = [
+    ...hookCall("Bash", "exec-1", "echo 'a' && echo 'b'"),
+    ...hookCall("Bash", "exec-2", `python3 -c 'print("x")'`),
+    ...hookCall("Bash", "exec-3", "ls -a"),
+  ];
 
   expect(added(projectWithHooks(stdout, ledger))).toEqual([]);
 });
 
-it("Pre だけの apply_patch は file_change の失敗の行になり、Pre だけでも stdout に対応のある呼び出しは足さない —— パッチの見出しのパスは cwd で解いて changes の path の集合と比べる(ADR 0469 決定3・4)", () => {
+it("Pre だけの apply_patch は file_change の失敗の行になり、Pre だけでも stdout に対応のある呼び出しは足さない —— パッチの見出しのパスは cwd で解いて changes の path の集合と比べ、移動先(Move to)は数えない(ADR 0469 決定3・4)", () => {
   const rejected = "*** Begin Patch\n*** Add File: sub/x.txt\n+x\n*** End Patch";
   const landed = "*** Begin Patch\n*** Add File: top.txt\n+x\n*** Update File: a.txt\n*** Move to: b.txt\n@@\n-a\n+b\n*** End Patch";
-  const stdout = [fileChange("item_1", "/w/top.txt", "/w/a.txt", "/w/b.txt"), doneCommand("item_2", "/bin/bash -lc ls")];
+  // 0.163.0 の file_change は移動を移動元の path だけで出す(上流の source の読み。実測ではない —— 適合試験の行が照らす)
+  const stdout = [fileChange("item_1", "/w/top.txt", "/w/a.txt"), doneCommand("item_2", "/bin/bash -lc ls")];
   const ledger = [
     hookRow("PreToolUse", "apply_patch", "exec-1", landed),
     hookRow("PreToolUse", "apply_patch", "exec-2", rejected),
@@ -703,10 +709,53 @@ it("Pre だけの apply_patch は file_change の失敗の行になり、Pre だ
   ];
 
   expect(projectWithHooks(stdout, ledger).actions.map((a) => [a.tool, a.args, a.failed, a.transcriptRef])).toEqual([
-    ["file_change", "/w/top.txt\n/w/a.txt\n/w/b.txt", false, "item_1"],
+    ["file_change", "/w/top.txt\n/w/a.txt", false, "item_1"],
     ["file_change", rejected, true, "hooks:2"],
     ["command_execution", "/bin/bash -lc ls", false, "item_2"],
   ]);
+});
+
+it("shell に渡したパッチ(Codex が横取りして file_change で出す)は見出しのパスで file_change と照合し、対応が無ければ file_change の失敗の行になる(ADR 0469 決定3)", () => {
+  const viaShell = (path: string) => `apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: ${path}\n+x\n*** End Patch\nEOF`;
+  const ledger = [...hookCall("Bash", "exec-1", viaShell("c.txt")), ...hookCall("Bash", "exec-2", viaShell("sub/d.txt"))];
+
+  expect(projectWithHooks([fileChange("item_1", "/w/c.txt")], ledger).actions.map((a) => [a.tool, a.failed, a.transcriptRef])).toEqual([
+    ["file_change", false, "item_1"],
+    ["file_change", true, "hooks:3"],
+  ]);
+});
+
+it("Codex が表示用に伏せた秘密([REDACTED_SECRET])を含む command は、伏せた所を任意の文字列として台帳の command 全体と照合する(ADR 0469 決定3)", () => {
+  const stdout = [doneCommand("item_1", `/bin/bash -lc "grep -rn 'password = [REDACTED_SECRET]' src"`)];
+
+  expect(added(projectWithHooks(stdout, hookCall("Bash", "exec-1", "grep -rn 'password = hashPassword(' src")))).toEqual([]);
+  // 伏せていない所は一致を要る
+  expect(added(projectWithHooks(stdout, hookCall("Bash", "exec-1", "grep -rn 'password = hashPassword(' lib")))).toHaveLength(1);
+});
+
+it("失敗 → 直し → やり直しの並びでは、落ちた1回目が直しの前に戻り、1回目の台帳の行を指す —— stdout の item ごとに、前の item に結んだ呼び出しより後ろの呼び出しから結ぶ(ADR 0469 決定3)", () => {
+  const stdout = [doneCommand("item_1", "/bin/bash -lc 'chmod +x s.sh'"), doneCommand("item_2", "/bin/bash -lc ./s.sh")];
+  const ledger = [...hookCall("Bash", "exec-1", "./s.sh"), ...hookCall("Bash", "exec-2", "chmod +x s.sh"), ...hookCall("Bash", "exec-3", "./s.sh")];
+
+  expect(projectWithHooks(stdout, ledger).actions.map((a) => [a.args, a.failed, a.transcriptRef])).toEqual([
+    ["./s.sh", true, "hooks:1"],
+    ["/bin/bash -lc 'chmod +x s.sh'", false, "item_1"],
+    ["/bin/bash -lc ./s.sh", false, "item_2"],
+  ]);
+});
+
+it("yield された長いコマンドは stdout で後ろに出ても、前の台帳の呼び出しに結んで2重にならない(ADR 0469 決定3)", () => {
+  const stdout = [doneCommand("item_1", "/bin/bash -lc ls"), doneCommand("item_2", "/bin/bash -lc 'npm test'")];
+  const ledger = [...hookCall("Bash", "exec-1", "npm test"), ...hookCall("Bash", "exec-2", "ls")];
+
+  expect(added(projectWithHooks(stdout, ledger))).toEqual([]);
+});
+
+it("読めていない transcript の印は stdout だけで決まる —— 台帳から足した行も台帳の読めない行も、印を隠さず立てもしない(ADR 0469 決定3)", () => {
+  const unknownOnly = ['{"type":"item.updated","item":{"id":"item_1","type":"todo_list","items":[]}}'];
+
+  expect(projectWithHooks(unknownOnly, hookCall("Bash", "exec-1", "mkdir sub/x")).unrecognizedFormat).toBe(true);
+  expect(projectWithHooks([], [JSON.stringify("not json")]).unrecognizedFormat).toBe(false);
 });
 
 it("子の thread の行(agent_id を持つ)は行動行に足さず既知として捨て、読めない台帳の行は飛ばさず未知に数える(ADR 0469 決定6)", () => {

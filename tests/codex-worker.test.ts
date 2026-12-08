@@ -2255,10 +2255,8 @@ describe("CodexWorker (ADR 0098)", () => {
     const unwritable = join(ledger, "under-a-file.jsonl");
     expect(JSON.parse(invoke(unwritable, pre))).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
     expect(invoke(unwritable, stop)).toBe("");
-    // Hook の台帳の行も同じ: 書けない Bash の Pre は拒み、Post は止めない(stdout の側が拾う)
-    const bash = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_use_id: "exec-1" };
-    expect(JSON.parse(invoke(unwritable, bash))).toMatchObject({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny" } });
-    expect(invoke(unwritable, { ...bash, hook_event_name: "PostToolUse", tool_response: "a\n" })).toBe("");
+    // PostToolUse も止めない —— Hook の台帳に書けなかった呼び出しは stdout の側が拾う(ADR 0469 決定1)
+    expect(invoke(unwritable, { hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command: "ls" }, tool_response: "a\n" })).toBe("");
   });
 
   it.each(["subagent", "hook"] as const)("the %s ledger sits under no root the worker's permission profile can write (ADR 0452 決定5 / ADR 0469 決定2)", async (kind) => {
@@ -2331,6 +2329,24 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(episode.extractorVersion).toBe(EXTRACTOR_VERSION);
     // exit の事実は投影の入力 —— worker_exited を書いたあとに投影している証拠
     expect(episode.workerExitedEventId).toBe(events.find((e) => e.kind === "worker_exited")!.id);
+  });
+
+  it("Codex 経路の session の終わりの投影は、transcript の隣の Hook の台帳も読み、stdout に無い呼び出しを台帳の行を指す行動行にする(ADR 0469 決定2・3)", async () => {
+    const f = await fixture();
+    const value = task(f.db, "codex-hook-ledger-projection");
+    await f.start(value);
+    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
+    const dropped = { cwd: f.workspace, hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "mkdir sub/x" }, tool_use_id: "exec-1" };
+    writeFileSync(join(f.logDir, `${value.id}.${spawnedId}.hooks.jsonl`), `${JSON.stringify(dropped)}\n`);
+    f.process.processes[0]!.stdout.end();
+    f.process.emitExit(0, null);
+
+    const episode = await vi.waitFor(() => {
+      const [found] = listEpisodes(f.db, { workspace: "work", agent: "codex-agent" });
+      expect(found).toBeDefined();
+      return found!;
+    });
+    expect(episode.actions.map((a) => [a.tool, a.args, a.failed, a.transcriptRef])).toEqual([["command_execution", "mkdir sub/x", true, "hooks:1"]]);
   });
 
   it("Codex 経路の session の Episode の投影待ちは transcript を開いた時点から立ち、投影の決着で外れる(issue #2570)", async () => {

@@ -33,7 +33,7 @@ import {
   codexCommandThrough,
   codexProbeStop,
 } from "./codex-app-server.js";
-import { codexExitFields, codexStreamObservation, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
+import { codexExitFields, codexStreamObservation, HOOK_LEDGER_TOOLS, observeCodexLine, parseJsonl } from "./codex-stream-reader.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
@@ -113,8 +113,8 @@ const BOARD_HOOK_MATCHER = "mcp__tidepool__.*";
  *  届けて知らない操作として門を閉じる。Codex は `|` 以外の記号を含む matcher を端を固定しない正規表現として読む
  *  (`hooks/src/engine/matcher.rs`)ので、両端を固定する。 */
 const CHILD_OPERATION_MATCHER = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
-/** Hook の台帳に書く道具(ADR 0469 決定1)。stdout が item ごと落とす呼び出しは、この2つの道具のもの(#4370 の実測)。 */
-const HOOK_LEDGER_MATCHER = "^(Bash|apply_patch)$";
+/** Hook の台帳に書く道具(ADR 0469 決定1)。stdout が item ごと落とす呼び出しは、この道具のもの(#4370 の実測)。道具は投影が照合に使う表と同じ。 */
+const HOOK_LEDGER_MATCHER = `^(${Object.keys(HOOK_LEDGER_TOOLS).join("|")})$`;
 /** Short placement-only probe: debug prompt-input does not read stdin. Exec workers do (ADR 0326). */
 export const CODEX_PROMPT_MARKER = promptInput(workerPromptRecord("codex", [
   { part: "protocol", text: "tidepool-containment-probe: board context" },
@@ -955,22 +955,23 @@ export interface BoardHook {
 const shellWord = (word: string) => `'${word.replaceAll("'", `'\\''`)}'`;
 
 /** 盤面の hook の宣言の表。`-c` の宣言と preflight が期待する登録はここから導く(ADR 0130 決定3)。盤面 verb の門(ADR 0130 決定1)、
- *  子の操作を session の台帳(`ledger`)に書く hook(ADR 0452 決定3)、stdout が落とす呼び出しの出所として Bash と apply_patch を
- *  session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。 */
-export function boardHooks(codexHome: string, ledger: string, hookLedger: string): BoardHook[] {
+ *  子の操作を session の子の操作の台帳(`subagentLedger`)に書く hook(ADR 0452 決定3)、stdout が落とす呼び出しの出所として Bash と
+ *  apply_patch を session の Hook の台帳(`hookLedger`)に書く hook(ADR 0469 決定1)。 */
+export function boardHooks(codexHome: string, subagentLedger: string, hookLedger: string): BoardHook[] {
   const ledgerCommand = (path: string) => `${shellWord(hookScriptPath(codexHome, "ledger.mjs"))} ${shellWord(path)}`;
   return [
     { event: "PreToolUse", matcher: BOARD_HOOK_MATCHER, command: hookScriptPath(codexHome, "main-thread-mcp.mjs") },
-    { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(ledger) },
+    { event: "PreToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
     { event: "PreToolUse", matcher: HOOK_LEDGER_MATCHER, command: ledgerCommand(hookLedger) },
-    { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(ledger) },
+    { event: "PostToolUse", matcher: CHILD_OPERATION_MATCHER, command: ledgerCommand(subagentLedger) },
     { event: "PostToolUse", matcher: HOOK_LEDGER_MATCHER, command: ledgerCommand(hookLedger) },
-    { event: "SubagentStart", matcher: null, command: ledgerCommand(ledger) },
-    { event: "SubagentStop", matcher: null, command: ledgerCommand(ledger) },
+    { event: "SubagentStart", matcher: null, command: ledgerCommand(subagentLedger) },
+    { event: "SubagentStop", matcher: null, command: ledgerCommand(subagentLedger) },
   ];
 }
 
-/** preflight と検査の placeholder の Hook の台帳。spawn の封じ込めの観測も、置き場が決まる前に撃つのでここを宣言する。読む session は無い。 */
+/** preflight と検査の placeholder の Hook の台帳。読む session は無い。spawn の封じ込めの観測もここを宣言する —— session の台帳の名前は
+ *  worker_spawned の id から来て(ADR 0469 決定2)、観測はその event より前に撃つ。 */
 const placeholderHookLedger = (codexHome: string) => join(codexLedgerDir(codexHome), "placeholder.hooks.jsonl");
 
 /** preflight と検査の placeholder の宣言。この台帳を読む session は無い。 */

@@ -10,6 +10,8 @@
 
 **Status 追記: 2026-10-21 の追記の developer 指示の marker への差し替えは ADR 0326 決定3 の配置に追随する** —— skill の観測は本文に依らず同じ設定を当てる線を保ち、盤面の文が developer 層に載ることを worker の要件にしない(2026-10-29、issue #2692)。
 
+**Status 追記: 決定3 の「観測と spawn は同じ設定」から、Hook の台帳の置き場だけが外れる** —— 観測は placeholder の台帳を宣言し、spawn は session の台帳を宣言する。session の台帳の名前は `worker_spawned` の id から来て([ADR 0469](0469-codex-tool-calls-the-stream-drops-are-recovered-from-a-hook-ledger-not-the-rollout.md) 決定2)、観測はその event より前に撃つ。観測は道具を呼ばないので台帳に書かず、skill の列挙にも効かない(2026-12-08、issue #4370)。
+
 2026-10-14 の grilling(issue #1948)で決定。Codex の封じ込め能力の preflight は、起動時に固定した既定の workspace でしか組まれて
 いなかった。workspace の層を観測する probe(ADR 0206 決定3)は、その1つの checkout しか見ていない。一方で `skillConfig()` が閉じる
 のは skill root の直下にある実ディレクトリだけで、Codex 0.147.0 の探索(深さ 6 までの再帰、ディレクトリの symlink を辿る、親

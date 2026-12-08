@@ -1636,16 +1636,16 @@ export const boardConfigRequirements = { supportsIndependentSpeedModes: true, re
 export function boardHookRegistrations(codexHome: string) {
   // v2 の子の操作と、v1 の子の操作(閉じるために台帳へ届ける)。Codex の matcher は正規表現で、端を固定しない
   const CHILD_OPERATIONS = "^(collaboration.*|spawn_agent|multi_agent_v1.*)$";
-  const STREAM_DROPPED = "^(Bash|apply_patch)$";
+  const HOOK_LEDGER_CALLS = "^(Bash|apply_patch)$";
   const ledgerHook = (name: string) => `'${join(codexHome, "tidepool-hooks", "ledger.mjs")}' '${join(codexHome, "tidepool-ledgers", name)}'`;
   const ledger = ledgerHook("placeholder.jsonl");
   const registration = (event: string, matcher: string | null, command: string) => ({ event, matcher, enabled: true, source: "sessionFlags", command });
   return [
     registration("preToolUse", "mcp__tidepool__.*", join(codexHome, "tidepool-hooks", "main-thread-mcp.mjs")),
     registration("preToolUse", CHILD_OPERATIONS, ledger),
-    registration("preToolUse", STREAM_DROPPED, ledgerHook("placeholder.hooks.jsonl")),
+    registration("preToolUse", HOOK_LEDGER_CALLS, ledgerHook("placeholder.hooks.jsonl")),
     registration("postToolUse", CHILD_OPERATIONS, ledger),
-    registration("postToolUse", STREAM_DROPPED, ledgerHook("placeholder.hooks.jsonl")),
+    registration("postToolUse", HOOK_LEDGER_CALLS, ledgerHook("placeholder.hooks.jsonl")),
     registration("subagentStart", null, ledger),
     registration("subagentStop", null, ledger),
   ];

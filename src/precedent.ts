@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import type { Cause } from "./cause.js";
+import { HOOK_LEDGER_TOOLS, type StreamShape } from "./codex-stream-reader.js";
 import type { Db } from "./db.js";
 import { currentAttributions, type EventPayload, type EventRow, getEvent, isWorkerEvent, listEvents, sessionOf, sessionWindow } from "./events.js";
 import { rootPrOutcome } from "./landing.js";
@@ -234,6 +235,8 @@ interface LineReading {
   cliVersion: string | null;
   skillsSeen: string[];
   skillCalls: SkillCall[];
+  /** 行動が1つも読めず未知の行がある(`Episode.unrecognizedFormat`)。Codex は stdout の行だけで決める(ADR 0469 決定3)。 */
+  unrecognizedFormat: boolean;
 }
 
 const emptyReading = (): LineReading => ({
@@ -246,6 +249,7 @@ const emptyReading = (): LineReading => ({
   cliVersion: null,
   skillsSeen: [],
   skillCalls: [],
+  unrecognizedFormat: false,
 });
 
 /** 行動の応答に写った盤面発行の event id を、その行動の位置に結ぶ。tool 名で絞るのは、他の verb の応答に
@@ -374,45 +378,28 @@ function readClaudeLines(transcriptLines: string[]): LineReading {
   reading.skillCalls = actions.flatMap(({ tool, args, failed, index, toolUseId, subagent }) =>
     tool === "Skill" && !failed && args !== null ? [{ position: index, name: args, transcriptRef: bodies.get(toolUseId) ?? null, subagent }] : [],
   );
+  reading.unrecognizedFormat = actions.length === 0 && lines.unknown > 0;
   return reading;
 }
 
-/** Hook の台帳の道具 → それが stdout に出るときの item 種別(ADR 0469 決定3)。足した行の `tool` もこれ。 */
-const STREAM_ITEMS: Record<string, string> = { Bash: "command_execution", apply_patch: "file_change" };
-
-/** stdout の `command`(`<shell> -lc <word>`)の内側 —— 台帳の `tool_input.command` と同じ綴り(ADR 0469 決定3・5)。word は shell の
- *  引用ごと解く: 単引用(`'\''` の連結を含む)・二重引用(`\` が escape するのは `\ " $ `` ` だけ)・escape・裸の文字。形が違えば command のまま。 */
-export function innerCommand(command: string): string {
-  const word = /^\S+ -lc (.+)$/s.exec(command)?.[1];
-  if (word === undefined) return command;
-  const token = /'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)|([^'"\\\s]+)/sy;
-  let inner = "";
-  for (let match = token.exec(word); match !== null; match = token.lastIndex < word.length ? token.exec(word) : null) {
-    inner += match[1] ?? match[2]?.replace(/\\([\\"$`])/g, "$1") ?? match[3] ?? match[4];
-  }
-  // 解けない word では exec が lastIndex を 0 に戻す
-  return token.lastIndex === word.length ? inner : command;
-}
-
-/** Hook の台帳の呼び出し1つ —— `tool_use_id` でまとめた Pre と Post(Post の無い呼び出しもある、ADR 0469 決定1)。`line` は最初の行の番号(1始まり)。 */
+/** Hook の台帳の呼び出し1つ —— `tool_use_id` でまとめた Pre と Post(Post の無い呼び出しもある、ADR 0469 決定1)。`shape` は stdout に出るときの形、
+ *  `line` は最初の行の番号(1始まり)。 */
 interface HookCall {
-  tool: string;
+  shape: StreamShape;
   command: string;
   cwd: string;
   toolUseId: string;
   line: number;
 }
 
-/** パスの集合の比べられる形。apply_patch の見出しと `file_change` の `changes[].path` を同じ cwd で解く(ADR 0469 決定3)。 */
-const pathSet = (paths: string[], cwd: string) => [...new Set(paths.map((path) => resolve(cwd, path)))].sort().join("\n");
-const PATCH_HEADER = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/gm;
-
-/** 台帳の呼び出しのうち stdout に対応の無いものを、直前に stdout と対応した呼び出しの item id ごとに並べる(ADR 0469 決定3)。その前に
- *  対応が無ければ鍵は null(行動列の先頭)。照合はすべての呼び出しに同じ1つ —— Bash は `command_execution` の内側のコマンド、apply_patch は
- *  `file_change` のパスの集合が等しい、まだ結んでいない最初の item に結ぶ。yield された長いコマンドは順序がずれうるので、位置では結ばない。
- *  台帳の行は投影の行として3値に数える: 子の thread の行(`agent_id` の key を持つ、決定6)は既知として捨て、読めない行は飛ばさず未知に置く。 */
+/** 台帳の呼び出しのうち stdout に対応の無いものを、台帳の順で直前に stdout と対応した呼び出しの item id ごとに並べる(ADR 0469 決定3)。その前に
+ *  対応が無ければ鍵は null(行動列の先頭)。照合はすべての呼び出しに同じ1つ(`HOOK_LEDGER_TOOLS` の形)で、stdout の item ごとに、前の item に
+ *  結んだ呼び出しより後ろで最初の同じ呼び出しに結ぶ —— 失敗 → 直し → やり直しで、やり直しの item が落ちた1回目を取らない。後ろに無ければ前の
+ *  呼び出しにも結ぶ(yield された長いコマンドは stdout で後ろに出る)。台帳の行は投影の行として3値に数える: 子の thread の行(`agent_id` の key を
+ *  持つ、決定6)は既知として捨て、読めない行は飛ばさず未知に置く。 */
 function droppedCalls(transcriptLines: string[], ledgerLines: string[], lines: EpisodeLineStats): Map<string | null, HookCall[]> {
-  const calls = new Map<string, HookCall>();
+  const calls: HookCall[] = [];
+  const seen = new Set<string>();
   ledgerLines.forEach((text, index) => {
     if (!text.trim()) return;
     lines.total += 1;
@@ -425,35 +412,37 @@ function droppedCalls(transcriptLines: string[], ledgerLines: string[], lines: E
     const { hook_event_name: event, tool_name: tool, tool_use_id: toolUseId, cwd } = row ?? {};
     if (
       (event !== "PreToolUse" && event !== "PostToolUse") ||
-      typeof tool !== "string" || !(tool in STREAM_ITEMS) ||
+      typeof tool !== "string" || !Object.hasOwn(HOOK_LEDGER_TOOLS, tool) ||
       typeof toolUseId !== "string" || typeof command !== "string" || typeof cwd !== "string"
     ) {
       countUnknown(lines, "hooks/unreadable");
       return;
     }
     lines.interpreted += 1;
-    if (!calls.has(toolUseId)) calls.set(toolUseId, { tool, command, cwd, toolUseId, line: index + 1 });
+    if (seen.has(toolUseId)) return;
+    seen.add(toolUseId);
+    calls.push({ shape: HOOK_LEDGER_TOOLS[tool]!(command), command, cwd, toolUseId, line: index + 1 });
   });
-  const items = transcriptLines.flatMap((line) => {
+  const boundTo = new Map<number, string>();
+  let next = 0;
+  for (const line of transcriptLines) {
     const parsed = parseStreamLine(line);
     const item = parsed?.type === "item.completed" && typeof parsed.item === "object" && parsed.item !== null ? (parsed.item as Record<string, unknown>) : null;
-    return item && Object.values(STREAM_ITEMS).includes(String(item.type)) ? [item] : [];
-  });
-  const key = (item: Record<string, unknown>, cwd: string) =>
-    item.type === "command_execution"
-      ? innerCommand(String(item.command))
-      : pathSet(Array.isArray(item.changes) ? item.changes.map((change) => String((change as { path?: unknown }).path)) : [], cwd);
-  const bound = new Set<Record<string, unknown>>();
+    if (!item) continue;
+    const fits = (call: HookCall, index: number) => !boundTo.has(index) && call.shape.item === item.type && call.shape.same(item, call.command, call.cwd);
+    let index = calls.findIndex((call, at) => at >= next && fits(call, at));
+    if (index < 0) index = calls.findIndex(fits);
+    if (index < 0) continue;
+    boundTo.set(index, String(item.id));
+    next = index + 1;
+  }
   const dropped = new Map<string | null, HookCall[]>();
   let after: string | null = null;
-  for (const call of calls.values()) {
-    const wanted = call.tool === "Bash" ? call.command : pathSet([...call.command.matchAll(PATCH_HEADER)].map((match) => match[1]!), call.cwd);
-    const hit = items.find((item) => !bound.has(item) && item.type === STREAM_ITEMS[call.tool] && key(item, call.cwd) === wanted);
-    if (hit) {
-      bound.add(hit);
-      after = String(hit.id);
-    } else dropped.set(after, [...(dropped.get(after) ?? []), call]);
-  }
+  calls.forEach((call, index) => {
+    const id = boundTo.get(index);
+    if (id !== undefined) after = id;
+    else dropped.set(after, [...(dropped.get(after) ?? []), call]);
+  });
   return dropped;
 }
 
@@ -468,11 +457,15 @@ function readCodexLines(transcriptLines: string[], hookLedgerLines: string[], sp
   const paths = Object.entries(spawned.skills.paths ?? {});
   // ADR 0469 決定3: 台帳から足す行は stdout の行と同じ列に、読みながら置く —— 後の行の位置(マーカー・従った skill)が足した行を数える
   const dropped = droppedCalls(transcriptLines, hookLedgerLines, lines);
+  // 読めていない印は stdout だけで決める —— 台帳の行と足した行は stdout が読めたかを語らない
+  const ledgerUnknown = lines.unknown;
+  let added = 0;
   const pushDropped = (after: string | null) => {
     for (const call of dropped.get(after) ?? []) {
+      added += 1;
       actions.push({
         index: actions.length,
-        tool: STREAM_ITEMS[call.tool]!,
+        tool: call.shape.item,
         args: call.command,
         // ADR 0469 決定4: exit code は hook に届かないが、stdout に無い呼び出しは失敗か終わりを観測していない
         failed: true,
@@ -535,6 +528,7 @@ function readCodexLines(transcriptLines: string[], hookLedgerLines: string[], sp
       }
     }
   }
+  reading.unrecognizedFormat = actions.length === added && lines.unknown > ledgerUnknown;
   return reading;
 }
 
@@ -546,7 +540,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
   if (!spawned || spawned.payload.kind !== "worker_spawned" || spawned.task_id === null) {
     throw new Error(`no worker_spawned event ${input.workerSpawnedEventId}`);
   }
-  const { actions, markers, loggedAt, pulledAt, wroteAt, lines, cliVersion, skillsSeen, skillCalls } =
+  const { actions, markers, loggedAt, pulledAt, wroteAt, lines, cliVersion, skillsSeen, skillCalls, unrecognizedFormat } =
     spawned.payload.harness === "codex"
       ? readCodexLines(input.transcriptLines, input.hookLedgerLines ?? [], spawned.payload)
       : readClaudeLines(input.transcriptLines);
@@ -580,7 +574,7 @@ export function projectEpisode(input: ProjectEpisodeInput): Episode {
     lines,
     skillsSeen,
     skillCalls,
-    unrecognizedFormat: actions.length === 0 && lines.unknown > 0,
+    unrecognizedFormat,
   };
 }
 

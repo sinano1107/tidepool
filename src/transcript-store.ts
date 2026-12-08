@@ -71,6 +71,16 @@ export function promptInput(prompt: PromptRecord): { system: string; user: strin
     : { system: "", user: board + (prompt.workspaceInstructions ?? "") + prompt.placement.separator + prompt.task };
 }
 
+/** 記録のファイルの行。無いファイルは null、他の fs の例外は投げる。 */
+function readLines(path: string): string[] | null {
+  try {
+    return readFileSync(path, "utf8").split("\n");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw err;
+  }
+}
+
 /** 開いた session の transcript。`stream` の path は fd から作った stream が持たないので別に運ぶ。 */
 export interface Transcript {
   streamPath: string;
@@ -145,12 +155,7 @@ export class TranscriptStore {
 
   /** `open` が開いた stream の行(ADR 0325 決定5)—— 走行中なら書かれたところまで。無い記録は null、他の fs の例外は投げる。 */
   readStream(taskId: string, workerSpawnedEventId: number): string[] | null {
-    try {
-      return readFileSync(`${this.base(taskId, workerSpawnedEventId)}.stream.jsonl`, "utf8").split("\n");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw err;
-    }
+    return readLines(`${this.base(taskId, workerSpawnedEventId)}.stream.jsonl`);
   }
 
   /** Codex の session の Hook の台帳(ADR 0469 決定2)。transcript の隣に同じ鍵で置く —— 投影の読み手は記録の dir だけで揃い、記録の dir は
@@ -161,12 +166,7 @@ export class TranscriptStore {
 
   /** Hook の台帳の行。hook が1度も発火しなかった session には無いので null、他の fs の例外は投げる。 */
   readHookLedger(taskId: string, workerSpawnedEventId: number): string[] | null {
-    try {
-      return readFileSync(this.hookLedgerPath(taskId, workerSpawnedEventId), "utf8").split("\n");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw err;
-    }
+    return readLines(this.hookLedgerPath(taskId, workerSpawnedEventId));
   }
 
   /** 1 session の transcript の3本が共有する path の頭(issue #379 / ADR 0083 追記2)。 */

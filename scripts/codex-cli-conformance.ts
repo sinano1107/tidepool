@@ -216,7 +216,12 @@ async function codeModeTurn(
     async (endpoint) => {
       const { stdout } = await run({
         kind: "conformance code-mode turn",
-        args: ["--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS, "--dangerously-bypass-hook-trust", "-C", workspace, ...configArgs([...config, ...endpoint.config])],
+        // ADR 0130 決定4: session flags の hook は untrusted で、exec の hook はこの flag があって初めて走る —— hook を渡す turn にだけ付ける
+        args: [
+          "--ask-for-approval", "never", "exec", "--json", ...WORKER_EXEC_FLAGS,
+          ...(shape.hooks.length > 0 ? ["--dangerously-bypass-hook-trust"] : []),
+          "-C", workspace, ...configArgs([...config, ...endpoint.config]),
+        ],
         input: "Run the conformance step.",
         cwd: workspace,
         env: envOf(workerEnv(executable, home, temp, "tidepool")),
@@ -293,8 +298,8 @@ async function symlinkPatches(): Promise<SymlinkWrites> {
   });
 }
 
-// stdout が落とす呼び出しの2行(ADR 0469 決定5): review の profile で根の `sub/` を read に束縛し、盤面の hook の表を使い捨ての Codex home に
-// 置いて Hook の台帳を `outside`(sandbox から書けない dir)に向ける。呼び出しは別々に撃つ —— 1つの失敗が他を巻き込まない。2行で1度だけ撃つ
+// stdout と Hook の台帳の3行(ADR 0469 決定3・5): review の profile で根の `sub/` を read に束縛し、盤面の hook の表を使い捨ての Codex home に
+// 置いて Hook の台帳を `outside`(sandbox から書けない dir)に向ける。呼び出しは別々に撃つ —— 1つの失敗が他を巻き込まない。3行で1度だけ撃つ
 let streamDropShot: Promise<StreamDropObservation> | undefined;
 const streamDrops = () =>
   (streamDropShot ??= inDisposable(async (dirs) => {
@@ -303,16 +308,22 @@ const streamDrops = () =>
     mkdirSync(join(dirs.workspace, "sub"));
     installBoardHooks(dirs.home);
     const hookLedger = join(dirs.outside, "hooks.jsonl");
-    const { dropped, shown, rejectedPatch } = STREAM_DROP_CALLS;
+    const { dropped, shown, rejectedPatch, addPatch, renamePatch } = STREAM_DROP_CALLS;
     const { stdout } = await codeModeTurn(
       dirs,
       `for (const cmd of ${JSON.stringify([dropped, shown])}) {\n` +
         "  try { const r = await tools.exec_command({ cmd }); text(`${cmd}: ${r.exit_code}`); } catch (error) { text(`${cmd}: threw ${error}`); }\n}\n" +
-        `try { text(JSON.stringify(await tools.apply_patch(${JSON.stringify(rejectedPatch)}))); } catch (error) { text(\`apply_patch: threw \${error}\`); }`,
+        `for (const patch of ${JSON.stringify([rejectedPatch, addPatch, renamePatch])}) {\n` +
+        "  try { text(JSON.stringify(await tools.apply_patch(patch))); } catch (error) { text(`apply_patch: threw ${error}`); }\n}",
       undefined,
       { taskType: "review", hooks: boardHooks(dirs.home, join(dirs.outside, "subagents.jsonl"), hookLedger) },
     );
-    return { stdout, hookLedger: existsSync(hookLedger) ? readFileSync(hookLedger, "utf8") : "" };
+    return {
+      stdout,
+      hookLedger: existsSync(hookLedger) ? readFileSync(hookLedger, "utf8") : "",
+      patchTargetWritten: existsSync(join(dirs.workspace, "sub", "probe.txt")),
+      renameLanded: existsSync(join(dirs.workspace, "rename-dst.txt")) && !existsSync(join(dirs.workspace, "rename-src.txt")),
+    };
   }));
 
 // project layer writes の面(ADR 0465 決定4、#4347): work の profile の `codex sandbox` の中から project 層と対照に marker を書く。spawn の時点で
