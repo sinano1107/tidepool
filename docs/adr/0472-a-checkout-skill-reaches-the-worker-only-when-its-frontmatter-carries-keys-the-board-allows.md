@@ -1,4 +1,4 @@
-# checkout の skill と command は、frontmatter が盤面の許す鍵だけのときに限り worker に届く —— 許した skill の違反は workspace を止める
+# checkout の skill と command は、frontmatter が盤面の許す鍵だけのときに限り worker に届く —— 許した skill の違反は (Harness, workspace) の組を止める
 
 2026-12-09 の grilling(issue #4339、#4285 の副産物)で決定。worker の CLI は、checkout の `.claude/skills/**` と `.claude/commands/**` をそのまま読む。中身を書いたのが信頼できる書き手かどうかは、ADR 0448 の spawn の線が確かめる。しかし、frontmatter のどの鍵を効かせるかは vendor が決めていた。
 
@@ -21,24 +21,24 @@
 2. **違反した skill は届けない。** `skills` に入っていても `Skill(<名前>)`(Codex では skill の無効化)で閉じる。許す鍵で組み直した写しは作らない。
    - 写しにすると、呼び名が plugin 名つきに変わり、置き場所で効き方が変わる性質も失う(ADR 0448 が退けた理由)。
    - 解錠の列の写しは、もともと frontmatter を外して届ける(ADR 0448 決定7)。
-3. **違反した skill を agent の `skills` が許していれば(`@workspace` を含む)、その agent の task の pickup で検査し、spawn せずに workspace を quarantine する**(needs-human と確認の question)。ADR 0446 決定4 と同じ形である。
+3. **保護ブランチの版に違反した skill があり、registry のどれかの agent がそれを `skills` で許していれば(`@workspace` を含む)、その workspace のどの task の spawn でも spawn せず、(Harness, workspace) の組の封じ込めを止める**(ADR 0259 の組の停止。question に答えたときも同じ検査をやり直す)。
    - deny しても skill の一覧からは消えないので(ADR 0038 の実測)、worker は呼んで拒否される。`skills` に載せた人間の期待が黙って外れるので、記録だけでは足りない。
-   - 止める単位が workspace なのは、直す場所が保護ブランチの skill で、quarantine を解く検証も workspace のものだからである。
-   - 検査は ADR 0448 の線と同じ版(信頼できる書き手の版)を読む。
-   - 解錠の列と注入の列が名指す skill は対象から外す。写しは frontmatter を外して届き、注入は本文を prompt に入れるので、鍵は効かない。checkout の元の skill は決定2 のとおり閉じる。
-   - `skills` が許していない skill の違反は、もともと閉じているので記録だけにする。
+   - 条件を「registry のどれかの agent」にするのは、agent に workspace の制限が無く(ADR 0384)、question に答えたときのやり直しでも registry から同じ判定ができるからである。出口は2つで、skill の鍵を直すか、許している agent の `skills` を絞るかである。
+   - 単位は ADR 0446 決定4 の「workspace」ではなく組である。組の停止は保護ブランチの tree を読み、答えたときに検査し直す、既存の pickup の止め方だからである。両 Provider に同じ規則を掛けるので(決定1)、Claude と Codex の組は一緒に止まり、効き方は workspace を止めるのと同じになる。
+   - 解錠の列と注入の列が名指す skill は条件から外す。写しは frontmatter を外して届き、注入は本文を prompt に入れるので、鍵は効かない。checkout の元の skill は決定2 のとおり閉じる。
+   - どの agent も許していない skill の違反は、もともと閉じているので記録だけにする。
 4. **spawn のたびに checkout の版から決定2 の deny を組み、届けなかった名前と違反した鍵を spawn の記録に残す。**
-   - task のブランチにだけある違反は、ここで閉じて記録するだけにする。保護ブランチに着地した時点で、決定3 が workspace を止める。
+   - task のブランチにだけある違反は、ここで閉じて記録するだけにし、task を失敗させない。ADR 0360 決定3 の「task の tree で落ちたら task の失敗、保護ブランチでも落ちたら組の停止」には載せない。保護ブランチに着地した時点で、決定3 が組を止める。
 5. **指示の保守役の完了の門で、その task が変えた skill と command を決定1 で検査し、違反なら完了を拒んで理由を worker に返す。**
    - 保守役でない worker が人間の見ていない保守役の編集のもとで動くことは、もともと無い。ADR 0448 の spawn の線は保守役の門の記録を数えないので、子孫が merge back した変更は承認 question で止まる。
    - この門が要るのは、承認しても床の鍵は通らない版を、人間に question として見せないためである。人間に訊く中身が無いので question にはせず、書いた本人に直させる。
    - 人間名義の commit で系譜に入った違反は人間自身の選択なので、決定4 の deny と記録に留める。
-6. **Interview の受験者は ADR 0448 決定8 の形にする。** 面接室の head にある違反した skill は閉じ、`skills` が許していれば受験者を止めて人間に知らせる。面接室は着地しない木なので、quarantine する workspace が無い。
+6. **Interview の受験者は ADR 0448 決定8 の形にする。** 面接室の head にある違反した skill は閉じ、受験者の agent の `skills` が許していれば、受験者を task の失敗として止める(failure question で人間に届く)。面接室は保護ブランチを読まない木なので(ADR 0360 決定3)、止める組が無い。
 
 ## 既知の限界
 
 - **指示の保守役が session の途中で既存の skill の中身を書き換える経路は、spawn の前の検査では追えない。** 2.1.337 では、途中で足した `allowed-tools` は起動が承認要求になって拒否される(#4285 の M-B2)。版を上げるたびにこれを canary で確かめる(#4423)。次の spawn では決定4 が閉じ、着地の前には決定5 が拒む。機械的に塞ぐには保守役から skill を書く力を取り上げることになり、保守役の役目と衝突する。
-- **quarantine の間は盤面の保守役も pickup されないので、直すのは人間である**(ADR 0446 と同じ)。現実的な引き金は、upstream の skill を vendor するときに `allowed-tools` などの鍵が付いてくることである。取り込むときに鍵を消せば済む。
+- **組が止まっている間は盤面の保守役も spawn されないので、直すのは人間である**(ADR 0446 と同じ)。現実的な引き金は、upstream の skill を vendor するときに `allowed-tools` などの鍵が付いてくることである。取り込むときに鍵を消せば済む。
 
 ## 退けた形
 

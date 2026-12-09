@@ -1,6 +1,6 @@
 # skill アクセスは agent frontmatter の許可リスト — 強制は spawn 前列挙の補集合 deny
 
-**Status 追記: 許可リストが許した skill でも、frontmatter が盤面の許す鍵の集合の外の鍵を持てば届かない** —— `Skill(<名前>)` で閉じ、その agent の pickup で workspace を quarantine する。commands も同じ検査に掛かる([ADR 0472](0472-a-checkout-skill-reaches-the-worker-only-when-its-frontmatter-carries-keys-the-board-allows.md)、2026-12-09、issue #4339)。
+**Status 追記: 許可リストが許した skill でも、frontmatter が盤面の許す鍵の集合の外の鍵を持てば届かない** —— `Skill(<名前>)` で閉じ、保護ブランチの版の違反を registry のどれかの agent が許していれば (Harness, workspace) の組を止める。commands も同じ検査に掛かる([ADR 0472](0472-a-checkout-skill-reaches-the-worker-only-when-its-frontmatter-carries-keys-the-board-allows.md)、2026-12-09、issue #4339)。
 
 **Status 追記: agent frontmatter に任意欄 `subagents` が加わる** —— subagent 定義のうち worker に届けてよい名前の列で(定義は保護ブランチから読む)、欄が無ければ何も届かない。決定2 の「参照であって在庫の主張ではない」はこの欄にも掛かる([ADR 0446](0446-a-subagent-definition-the-agent-names-reaches-the-worker-rebuilt-from-the-keys-the-board-allows.md)、2026-11-28、issue #4038)。
 
