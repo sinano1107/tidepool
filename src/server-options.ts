@@ -11,6 +11,7 @@ import {
 } from "./agent-create.js";
 import type { HumanCredential } from "./auth.js";
 import type { BoardCall } from "./board-call.js";
+import type { BoardRevision } from "./board-revision.js";
 import type { BoardStatePath } from "./board-state.js";
 import { boardContainerRuntimeFor } from "./cgroup-container.js";
 import { ClaudeAllocationClient } from "./claude-allocation-client.js";
@@ -198,6 +199,8 @@ export interface BoardComposition {
   boardState: BoardStatePath[];
   /** 盤面の家の識別子(ADR 0436 決定3): 登録の扉と pickup が名前の場所の所属の印に照らす。合成 root は家を開いた口から必ず渡す。 */
   boardHomeId: string;
+  /** ADR 0476 決定1: 盤面の版。checkout の読みと保管用 repo への書き込みは合成 root の側の I/O なので、読んだ値だけが来る。 */
+  boardRevision: BoardRevision;
   /** ADR 0097 決定4 / issue #445: Moonshot Platform キーの置き場(mode 600 の
    *  状態ファイル、平文は盤面の env に載せない)。アダプタが spawn 時にだけ読む。 */
   moonshotApiKeyFile: string;
@@ -935,6 +938,7 @@ export async function buildServerOptions(board: BoardComposition, db: Db): Promi
     // registryDir が無ければ workspace という概念自体が無いので列挙も無い。
     boardState: { paths: board.boardState, listWorkspaces: () => registeredWorkspaces(board, db) },
     boardHomeId: board.boardHomeId,
+    boardRevision: board.boardRevision,
     // ADR 0099 決定2/5: どの容器機構でこのホストの worker を封じるか。選ぶ場所が
     // 合成 root なのは、platform の判定が env の判定と同じ層だから。実測した機構が
     // 無い platform は fail-closed な機構を受け取り、boot 時の前提検査が pickup を

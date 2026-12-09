@@ -18,6 +18,8 @@ export interface BoardHomePlaces {
   apiTokenFile: string;
   /** registry clone の固定のパス。dir が無い家は registry を持たない盤面(ADR 0140)。 */
   registryDir: string;
+  /** 盤面の版の保管用 repo(ADR 0476 決定3)—— origin の main から辿れない版を `refs/keep-around/<sha>` で留める。 */
+  boardRevisionsDir: string;
 }
 
 export interface BoardPlaces extends BoardHomePlaces {
@@ -35,6 +37,7 @@ function boardHomePlaces(home: string): BoardHomePlaces {
     codexHome: join(at, "codex"),
     apiTokenFile: join(at, "api-token"),
     registryDir: join(at, "registry"),
+    boardRevisionsDir: join(at, "board-revisions.git"),
   };
 }
 

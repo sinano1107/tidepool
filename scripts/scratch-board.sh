@@ -11,10 +11,13 @@
 # or delete.
 #
 # THE SOURCE IS THIS CHECKOUT, AS IT STANDS. The board runs `tsx src/main.ts`
-# from here, so check out the commit you mean first — the printed commit is
-# the only thing that says which code answered. Nothing is written into the
-# checkout: the board home (DB, worker-logs, token, registry clone) and the
-# workspaces resolve to absolute paths under the base dir.
+# from here, so check out the commit you mean first. The board records which
+# code answered as its board revision (ADR 0476): a `board_started` event with
+# the commit, a snapshot of uncommitted tracked changes, and the untracked
+# paths. Nothing is written into the checkout: the board home (DB,
+# worker-logs, token, registry clone, and the keep repo holding revisions
+# origin/main cannot supply) and the workspaces resolve to absolute paths
+# under the base dir.
 #
 # IT SHARES NOTHING WITH THE REAL BOARD (ADR 0436 決定1): its own board home,
 # workspaces base and port. TIDEPOOL_HOME is exported before anything runs, so

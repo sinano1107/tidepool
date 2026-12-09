@@ -164,6 +164,14 @@ describe("boardStatePaths: 保護対象は盤面プロセスに固定(ADR 0040 /
     expect(checkouts).toHaveLength(1);
   });
 
+  it("盤面の版の保管用 repo(ADR 0476 決定3)は盤面の家の次に並ぶ", () => {
+    const paths = boardStatePaths({ ...INPUT, boardRevisionsDir: "/home/pi/.tidepool/board/board-revisions.git" });
+    expect(paths.slice(0, 2)).toEqual([
+      { label: "board home (TIDEPOOL_HOME)", path: "/home/pi/.tidepool/board" },
+      { label: "board revision keep repo", path: "/home/pi/.tidepool/board/board-revisions.git" },
+    ]);
+  });
+
   it("GitHub token ファイルは env 未設定なら守る対象そのものが無いので落ちる(ADR 0024 の fail-closed な不在)", () => {
     const paths = boardStatePaths({ ...INPUT, githubTokenFile: undefined });
     expect(paths).toHaveLength(3);

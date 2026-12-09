@@ -24,7 +24,7 @@ describe("resolveBoardPlaces: env から盤面の家を解決し、家から置�
 
   it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・人間面の token file・registry clone がそれぞれ別の場所として導かれる", () => {
     const places = resolveBoardPlaces({ TIDEPOOL_HOME: "/srv/boards/scratch" });
-    const derived = [places.dbPath, places.logDir, places.codexHome, places.apiTokenFile, places.registryDir];
+    const derived = [places.dbPath, places.logDir, places.codexHome, places.apiTokenFile, places.registryDir, places.boardRevisionsDir];
 
     expect(places.home).toBe("/srv/boards/scratch");
     for (const path of derived) expect(inside(places.home, path), path).toBe(true);

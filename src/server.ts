@@ -3,11 +3,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
+import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { AgentAdmin } from "./agent-create.js";
 import type { AllocationClient } from "./allocation-review.js";
 import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
+import type { BoardRevision } from "./board-revision.js";
 import type { BoardState, BoardStatePath } from "./board-state.js";
 import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
@@ -29,7 +31,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { latestEventId } from "./events.js";
+import { appendEvent, latestEventId } from "./events.js";
 import { quarantineRowsOffClaudeEffortRules } from "./execution-setting.js";
 import { withGhVersionQuarantine } from "./gh-version-signal.js";
 import type { GitHubClient } from "./github.js";
@@ -320,6 +322,9 @@ export interface ServerOptions {
      *  起動は続く(sweepBoardStateOverlap が握る)。 */
     listWorkspaces: () => WorkspaceConfig[];
   };
+  /** ADR 0476 決定1: 盤面の版。合成 root(main.ts)が checkout を読んで渡し、起動の最初に `board_started` へ書く。Absent → 書かない
+   *  (checkout を読まないテスト盤面の既定形)。main.ts は常に渡す。 */
+  boardRevision?: BoardRevision;
   /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所の所属の印に照らす。main.ts と `bootTidepool` は家を開いた口から渡す。
    *  Absent → 印を照合しない(家を通らずに `startServer` を直に呼ぶテスト盤面)。 */
   boardHomeId?: string;
@@ -358,6 +363,10 @@ export interface TidepoolServer {
 
 export async function startServer(given: ServerOptions): Promise<TidepoolServer> {
   const { db } = given;
+  // ADR 0476 決定1: 起動の最初の記録 —— この起動が書く行(下の復旧や索引の作り直しを含む)は、直前の board_started から版を導く
+  if (given.boardRevision) {
+    appendEvent(db, { taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at: given.clock.now(), payload: { kind: "board_started", ...given.boardRevision } });
+  }
   const slot = new Slot();
   const containers = new ProcessContainers(given.containerRuntime);
   // ADR 0136: Board call は呼び出しごとの容器の中で起きる。口は容器の supervisor と

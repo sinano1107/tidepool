@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { openHumanCredential, resolvePublicOrigins } from "./auth.js";
 import type { BoardCall } from "./board-call.js";
 import { openBoardHome, resolveBoardPlaces, startBoardOnHome } from "./board-home.js";
+import { captureBoardRevision } from "./board-revision.js";
 import { boardStatePaths } from "./board-state.js";
 import { ClaudeTranslationClient } from "./claude-translation-client.js";
 import { execThrough, resolveMoonshotApiKeyFile } from "./claude-worker.js";
@@ -39,7 +40,7 @@ const { home, workspacesDir, workspacesDirSource } = resolveBoardPlaces(process.
 const opened = openBoardHome(home);
 // 運用する盤面は常に家の中の registry clone を読む —— clone が無ければ registry が読めない盤面全体の停止に落ちる(ADR 0403)。
 // registry の無い盤面(ADR 0140 決定2)はテストの足場だけに残る
-const { logDir, codexHome, apiTokenFile, registryDir } = opened.places;
+const { logDir, codexHome, apiTokenFile, registryDir, boardRevisionsDir } = opened.places;
 const workspaceName = process.env.TIDEPOOL_WORKSPACE ?? DEFAULT_WORKSPACE_NAME;
 // ADR 0012 / issue #36: TIDEPOOL_AGENT is a pointer to the board's default
 // agent, not "the one worker" — an unspecified assignee resolves here, but a
@@ -75,6 +76,7 @@ const boardState = boardStatePaths({
   cwd: process.cwd(),
   servedRoot: repoRoot,
   registryDir,
+  boardRevisionsDir,
 });
 
 // ADR 0043 / issue #33: worker options の口の一覧も server-options.ts が持つ。
@@ -152,6 +154,9 @@ const server = await startBoardOnHome(opened, async () => startServer(
     interviewerName,
     boardState,
     boardHomeId: opened.identifier,
+    // ADR 0476 決定1・4: 盤面の版は走っている code の checkout(配信元と同じ repoRoot)から読む。読めなければ起動を拒む ——
+    // startBoardOnHome の中で投げるので、db を閉じて家の lock を外してから落ちる
+    boardRevision: captureBoardRevision(repoRoot, boardRevisionsDir),
     moonshotApiKeyFile,
     codexHome,
     codexExecutable,
