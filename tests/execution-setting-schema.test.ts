@@ -30,7 +30,7 @@ it("実行設定の表は種の7行から DB へ初期化される —— 価格
   expect(db.prepare("SELECT t.name AS tier FROM execution_settings JOIN tiers t ON t.id = tier_id WHERE provider = 'moonshot'").all()).toEqual([
     { tier: "economy" },
   ]);
-  expect(executionSettingsFor(db, deckhand, undefined)[0]).toMatchObject({ model: "claude-sonnet-5-5", effort: "high" });
+  expect(executionSettingsFor(db, deckhand, undefined)[0]).toMatchObject({ model: "claude-sonnet-5-5", effort: "medium" });
   db.close();
 });
 

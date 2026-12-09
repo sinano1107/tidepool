@@ -441,7 +441,7 @@ it.each([
     const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
     expect(events.find((e: any) => e.kind === "worker_spawned")?.payload).toMatchObject({
       model,
-      effort: "high",
+      effort: "medium",
       provider: "anthropic",
       source: { tier: source, provider: "only" },
     });

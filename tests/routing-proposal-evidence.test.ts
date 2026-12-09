@@ -15,8 +15,8 @@ import { DECKHAND_AGENT, deckhandOnTier, decomposedChild, examineeRootId, HUMAN_
 /** routing の提案の根拠は op の対象が決める母集団の部分集合で、検査・組・引用の外は盤面が母集団から組む(ADR 0302、issue #2485)の
  *  ドメイン層。昇格 / 降格の detail は tests/learner-promotion-evidence.test.ts、MCP の inputSchema はサーバ境界の各テストが言う。 */
 const at = new Date("2026-10-23T00:00:00.000Z");
-const OPUS = "anthropic / claude-opus-5-5 at effort high";
-const SOL = { provider: "openai" as const, model: "gpt-6.2-sol", effort: "high" };
+const OPUS = "anthropic / claude-opus-5-5 at effort medium";
+const SOL = { provider: "openai" as const, model: "gpt-6.2-sol", effort: "medium" };
 
 function board() {
   const db = openDb(":memory:");
@@ -101,7 +101,7 @@ it.each(["row", "interview"] as const)(
     expect(() => proposeOn([reviewSide])).toThrow(`evidence ${reviewSide} is a session of a task of type review; only a work-side task's session has an outcome and allocation reviews`);
     expect(() => proposeOn([root])).toThrow(`evidence ${root} is a session of a task of type interview; only a work-side task's session has an outcome and allocation reviews`);
     expect(() => proposeOn([examinee])).toThrow(`evidence ${examinee} is not a worker_spawned event of a production work session: it is an Interview examinee's session`);
-    if (op === "row") expect(() => proposeOn([sonnet])).toThrow(`evidence ${sonnet} ran on anthropic / claude-sonnet-5-5 at effort high, not on ${OPUS}`);
+    if (op === "row") expect(() => proposeOn([sonnet])).toThrow(`evidence ${sonnet} ran on anthropic / claude-sonnet-5-5 at effort medium, not on ${OPUS}`);
     expect(() => proposeOn([earlier])).toThrow(`evidence ${earlier} ran in tier standard, not in frontier, the current tier of ${OPUS}`);
     expect(listChildren(db, review)).toEqual([]);
   },
@@ -143,7 +143,7 @@ it("段を足す提案の根拠は、移す行の今の段にある全行のそ�
   const sonnet = rowSession(db, { ...OPUS_ROW, model: "claude-sonnet-5-5" }, at);
   const proposeWith = (evidence: number[]) => propose({ op: "add_tier", tier: "careful", description: "Careful work.", position: 2, row: OPUS_ROW, evidence });
 
-  expect(() => proposeWith([sonnet])).toThrow(`evidence ${sonnet} ran on anthropic / claude-sonnet-5-5 at effort high, which is not a row of tier standard, the tier of ${OPUS}`);
+  expect(() => proposeWith([sonnet])).toThrow(`evidence ${sonnet} ran on anthropic / claude-sonnet-5-5 at effort medium, which is not a row of tier standard, the tier of ${OPUS}`);
   expect(() => proposeWith([earlier])).toThrow(`evidence ${earlier} ran in tier frontier, not in standard, the current tier of ${OPUS}`);
   const { question_id } = proposeWith([opus, sol]);
 
@@ -151,8 +151,8 @@ it("段を足す提案の根拠は、移す行の今の段にある全行のそ�
   for (const line of [
     "Evidence: 2 cited worker session(s), one line per tier source, row, agent, workspace, writer:",
     `- tier source task, row ${OPUS}, agent deckhand, workspace reef, writer human: 1 session(s) (tasks ${taskOf(db, opus)}); outcomes 0 accepted, 0 rejected, 1 excluded; allocation reviews none; 1 session(s) not yet reviewed`,
-    `- tier source task, row openai / gpt-6.2-sol at effort high, agent deckhand, workspace reef, writer human: 1 session(s) (tasks ${taskOf(db, sol)}); outcomes 0 accepted, 0 rejected, 1 excluded; allocation reviews none; 1 session(s) not yet reviewed`,
-    "All production sessions on the rows of tier standard in that tier, over all time: 3 in 3 line(s), 2 cited; lines not cited: tier source task, row openai / gpt-6.2-sol at effort high, agent deckhand, workspace lagoon, writer human: 1.",
+    `- tier source task, row openai / gpt-6.2-sol at effort medium, agent deckhand, workspace reef, writer human: 1 session(s) (tasks ${taskOf(db, sol)}); outcomes 0 accepted, 0 rejected, 1 excluded; allocation reviews none; 1 session(s) not yet reviewed`,
+    "All production sessions on the rows of tier standard in that tier, over all time: 3 in 3 line(s), 2 cited; lines not cited: tier source task, row openai / gpt-6.2-sol at effort medium, agent deckhand, workspace lagoon, writer human: 1.",
   ]) {
     expect(lines).toContain(line);
   }

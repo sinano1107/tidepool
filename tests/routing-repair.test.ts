@@ -69,12 +69,12 @@ it("routing_repair の verb は、routing の判断の行を運べば routing �
 
 /** op ごとに、提案が写す対象(異議して修理子に運ばせる判断の行)、写さない対象、拒否文が名指す綴り、修理子からの提案(ADR 0278 決定5)。 */
 const proposals: Array<[op: string, covers: (db: Db) => RoutingObject, other: RoutingObject, named: string, propose: (db: Db, repair: Task, evidence: number[]) => unknown]> = [
-  ["row", () => ({ row: OPUS_ROW }), { learner: true }, "anthropic / claude-opus-5-5 at effort high", (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared)],
+  ["row", () => ({ row: OPUS_ROW }), { learner: true }, "anthropic / claude-opus-5-5 at effort medium", (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "row", row: OPUS_ROW, change: { tier: "frontier" }, evidence: [evidence[0]!], rationale: "r" }, "auditor", at, declared)],
   [
     "add_tier",
     () => ({ row: OPUS_ROW }),
     { learner: true },
-    "anthropic / claude-opus-5-5 at effort high",
+    "anthropic / claude-opus-5-5 at effort medium",
     (db, repair, evidence) => proposeRoutingChange(db, repair.id, { op: "add_tier", tier: "careful", description: "Careful work.", position: 2, row: OPUS_ROW, evidence, rationale: "r" }, "auditor", at, declared),
   ],
   [
@@ -107,7 +107,7 @@ const proposals: Array<[op: string, covers: (db: Db) => RoutingObject, other: Ro
     "interview",
     () => ({ row: OPUS_ROW }),
     { learner: true },
-    "anthropic / claude-opus-5-5 at effort high",
+    "anthropic / claude-opus-5-5 at effort medium",
     (db, repair, evidence) =>
       proposeRoutingChange(
         db,

@@ -68,7 +68,7 @@ it("値も提案も無い対象があれば unjudged で名指して拒まれ、
   const { db, review } = cycle();
   const before = listEvents(db, review.id).length;
 
-  expect(() => complete(db, review, [])).toThrow("unjudged: anthropic / claude-opus-5-5 at effort high, agent deckhand, tier standard, the learner —");
+  expect(() => complete(db, review, [])).toThrow("unjudged: anthropic / claude-opus-5-5 at effort medium, agent deckhand, tier standard, the learner —");
   expect(() =>
     complete(db, review, [{ row: OPUS_ROW }, { agent: "deckhand" }, { tier: "standard" }, { learner: true }, { row: { ...OPUS_ROW, effort: "max" } }, { agent: "kimi" }, { tier: "frontier" }]),
   ).toThrow("not items to judge: anthropic / claude-opus-5-5 at effort max, agent kimi, tier frontier");
@@ -80,12 +80,12 @@ it("窓で異議された前の判断の行が名指す行・agent・段は項�
   const db = openDb(":memory:");
   deckhandOnTier(db, at);
   const previous = register(db, true);
-  const sonnet = { provider: "anthropic" as const, model: "claude-sonnet-5-5", effort: "high" };
+  const sonnet = { provider: "anthropic" as const, model: "claude-sonnet-5-5", effort: "medium" };
   for (const object of [{ row: sonnet }, { agent: "deckhand" }, { tier_id: tierIdOf(db, "frontier") }]) objectedJudgment(db, previous.id, { kind: "routing", value: "no_change", ...object }, at);
   const review = register(db);
   injectRoutingMaterial(db, review.id, "auditor", at, [DECKHAND_AGENT]);
 
-  expect(() => complete(db, review, [{ learner: true }])).toThrow("unjudged: anthropic / claude-sonnet-5-5 at effort high, agent deckhand, tier frontier —");
+  expect(() => complete(db, review, [{ learner: true }])).toThrow("unjudged: anthropic / claude-sonnet-5-5 at effort medium, agent deckhand, tier frontier —");
   expect(complete(db, review, [{ row: sonnet }, { agent: "deckhand" }, { tier: "frontier" }, { learner: true }]).status).toBe("done");
 });
 
@@ -204,7 +204,7 @@ it("再 spawn で注入の記録が2つあれば最新の記録の項目を読�
   const second = injectRoutingMaterial(db, review.id, "auditor", at);
 
   expect([first, second]).toEqual([[{ learner: true }], [{ row: OPUS_ROW, tier: "standard" }, { learner: true }]]);
-  expect(() => complete(db, review, first)).toThrow("unjudged: anthropic / claude-opus-5-5 at effort high —");
+  expect(() => complete(db, review, first)).toThrow("unjudged: anthropic / claude-opus-5-5 at effort medium —");
 });
 
 it("材料の注入が記録されていない routing meta-review の完了は判断を要する項目が読めないので拒まれ、何も記録しない", () => {
@@ -225,7 +225,7 @@ it("no_change の対象ごとに対象を名指す型つきの decision_logged �
 
   expect(done).toMatchObject({ status: "done", completion_report: null, tree_context: null });
   expect(judgmentRows(db, review.id)).toEqual([
-    { kind: "decision_logged", line: "no_change: anthropic / claude-opus-5-5 at effort high (standard) — still fits", judgment: { kind: "routing", row: OPUS_ROW, value: "no_change", reason: "still fits" } },
+    { kind: "decision_logged", line: "no_change: anthropic / claude-opus-5-5 at effort medium (standard) — still fits", judgment: { kind: "routing", row: OPUS_ROW, value: "no_change", reason: "still fits" } },
     { kind: "decision_logged", line: "no_change: agent deckhand", judgment: { kind: "routing", agent: "deckhand", value: "no_change" } },
     { kind: "decision_logged", line: "no_change: tier standard", judgment: { kind: "routing", tier_id: tierIdOf(db, "standard"), value: "no_change" } },
     { kind: "decision_logged", line: "no_change: the learner", judgment: { kind: "routing", learner: true, value: "no_change" } },

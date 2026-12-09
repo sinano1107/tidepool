@@ -374,8 +374,7 @@ it("ターンが走った後に行でない Interview の対象が 404 で断ら
   const slot = new Slot();
   const containers = new ProcessContainers(new FakeContainerRuntime());
   const examinee = pickupTask(db, interviewExaminee(db, clock.now()), "deckhand", clock.now())!;
-  // 対象の行を表から外す —— 行でない対象になる(ADR 0199 決定2)
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, "webui", clock.now());
+  // 対象の opus / high は種の表の行ではない —— 行でない対象(ADR 0199 決定2)
   const target = unrowedTarget(db, examinee)!;
   slot.occupy(examinee.id, sessionId(db, examinee.id));
   containers.open(String(sessionId(db, examinee.id)));
@@ -401,7 +400,6 @@ it("ターン後に断られた行でない対象を「この対象は測らな�
     ...HUMAN_WEBUI,
   );
   const examinees = poseAccepted(db, root, { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" }, "auditor", clock.now(), "worker", POSED_HEAD);
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, "webui", clock.now());
   const examinee = pickupTask(db, examinees.find((e) => unrowedTarget(db, e) !== undefined)!, "deckhand", clock.now())!;
   const target = unrowedTarget(db, examinee)!;
   slot.occupy(examinee.id, sessionId(db, examinee.id));

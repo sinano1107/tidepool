@@ -56,7 +56,7 @@ function posedInterview(db: Db, target: Target, tier = "standard") {
   };
   return { root, examinee: examinee!, score };
 }
-/** 表に (provider, model, effort) の行の無い対象(既定の表の opus は effort high だけ)。 */
+/** 表に (provider, model, effort) の行の無い対象(既定の表の opus は effort medium だけ)。 */
 const opusLow: Target = { provider: "anthropic", model: "claude-opus-5-5", effort: "low" };
 
 type MaterialRecord = Extract<EventPayload, { kind: "meta_review_material_injected"; subject: "routing" }>;
@@ -239,7 +239,7 @@ it("表に (provider, model, effort) の行の無い対象の受理の採点は�
 
 it("別の段に同じ (provider, model, effort) の行がある対象の受理の採点は、その行が Items to judge に入り complete_routing_review がその行の判断を求める(ADR 0319 決定4 / ADR 0278 追記5)", () => {
   const db = openDb(":memory:");
-  const { score } = posedInterview(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, "frontier");
+  const { score } = posedInterview(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, "frontier");
   register(db, true);
   const scored = score("accepted");
   const review = register(db);
@@ -247,10 +247,10 @@ it("別の段に同じ (provider, model, effort) の行がある対象の受理�
   const items = injectRoutingMaterial(db, review, "auditor", at);
 
   expect(routingMaterialOf(db, review).parts.cells).toMatchObject([{ seeds: [{ tier: "frontier", event_id: scored }] }]);
-  const opusRow = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+  const opusRow = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" };
   expect(items).toEqual([{ row: opusRow, tier: "standard" }, { learner: true }]);
   expect(() => completeRoutingReview(db, getTask(db, review)!, { judgments: [{ learner: true }] }, "auditor", at, "worker", [], declared)).toThrow(
-    "unjudged: anthropic / claude-opus-5-5 at effort high —",
+    "unjudged: anthropic / claude-opus-5-5 at effort medium —",
   );
 });
 
@@ -341,7 +341,8 @@ it("人間の種を持つセルの記録も本番の初観測と種の両方を�
   const task = work(db);
   const seen = exit(db, task, spawn(db, task));
   register(db, true);
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: opus.provider, model: opus.model, effort: opus.effort }, "webui", at);
+  // 種の opus の standard の行(effort medium)を消してから、本番のセルと同じ effort の行を種つきで足す
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: opus.provider, model: opus.model, effort: "medium" }, "webui", at);
   const seed = applyExecutionSettingsChange(db, { setting: "row", row: { provider: opus.provider, model: opus.model, effort: opus.effort, tier: "standard", price_in: 5, price_out: 25 }, seed: { comment: "measured" } }, "webui", at)!;
   const review = register(db);
   const material = routingMaterialOf(db, review);

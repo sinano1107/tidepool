@@ -82,13 +82,13 @@ it("種の表は `/implementation-delegation` の表と同じ7行 — anthropic 
   // 種は扉を通らずに入るので、effort が語彙の中にあることはここで刺す(ADR 0216 決定4)
   expect(SEED_EXECUTION_SETTINGS.filter((row) => whyInvalidEffort(row.provider, row.model, row.effort))).toEqual([]);
   expect(SEED_EXECUTION_SETTINGS).toEqual([
-    { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10 },
-    { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 },
-    { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "high", price_in: 8, price_out: 40 },
+    { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "medium", price_in: 2, price_out: 10 },
+    { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "medium", price_in: 4, price_out: 20 },
+    { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "medium", price_in: 8, price_out: 40 },
     { provider: "moonshot", tier: "economy", model: "kimi-k3[1m]", effort: "high", price_in: 3, price_out: 15 },
-    { provider: "openai", tier: "economy", model: "gpt-6.1-terra", effort: "high", price_in: 1, price_out: 5 },
-    { provider: "openai", tier: "standard", model: "gpt-6.2-sol", effort: "high", price_in: 2, price_out: 10 },
-    { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "high", price_in: 8, price_out: 40 },
+    { provider: "openai", tier: "economy", model: "gpt-6.1-terra", effort: "medium", price_in: 1, price_out: 5 },
+    { provider: "openai", tier: "standard", model: "gpt-6.2-sol", effort: "medium", price_in: 2, price_out: 10 },
+    { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "medium", price_in: 8, price_out: 40 },
   ]);
 });
 
@@ -142,7 +142,7 @@ it("tier を書かない agent は盤面既定のティアで解決され、出�
   ).toEqual({
     provider: "anthropic",
     model: "claude-sonnet-5-5",
-    effort: "high",
+    effort: "medium",
     advisor: undefined,
     tier_id: 1,
     source: { tier: "board", provider: "only" },
@@ -155,7 +155,7 @@ it("agent の tier は盤面既定より優先され、出所は agent", () => {
   ).toEqual({
     provider: "anthropic",
     model: "claude-sonnet-5-5",
-    effort: "high",
+    effort: "medium",
     advisor: undefined,
     tier_id: 1,
     source: { tier: "agent", provider: "only" },
@@ -359,7 +359,7 @@ it("task の要求ティアは agent の tier より優先され、出所は tas
   ).toEqual({
     provider: "anthropic",
     model: "claude-fable-5-2",
-    effort: "high",
+    effort: "medium",
     advisor: undefined,
     tier_id: 3,
     source: { tier: "task", provider: "only" },
@@ -375,7 +375,7 @@ it("task の要求ティアは agent が tier を持たなくても盤面既定�
   ).toEqual({
     provider: "anthropic",
     model: "claude-opus-5-5",
-    effort: "high",
+    effort: "medium",
     advisor: undefined,
     tier_id: 2,
     source: { tier: "task", provider: "only" },
@@ -408,7 +408,7 @@ it("単一 entry の agent は今の挙動と一致し、出所は only —— �
   expect(select(input({ entries: [{ provider: "openai", advisor: false }] }))).toEqual({
     provider: "openai",
     model: "gpt-6.1-terra",
-    effort: "high",
+    effort: "medium",
     advisor: undefined,
     tier_id: 1,
     source: { tier: "board", provider: "only" },
@@ -613,11 +613,11 @@ const UNSET_AGENTS: { agentTiers: AgentTierRow[]; defaultTier: string } = { agen
 const withTiers = (tierList: readonly { id: number; name: string; description: string }[]) => ({ table: SEED_EXECUTION_SETTINGS, learnerPromoted: false, agentTiers: [{ agent: "deckhand", tier: "frontier" }], defaultTier: "economy", tiers: tierList });
 
 /** routing の行の提案(issue #918 / ADR 0150 決定1): pin はその行の全欄。段は id で焼く。 */
-const opusRow = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 } as const;
+const opusRow = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "medium", price_in: 4, price_out: 20 } as const;
 const rowProposal: RoutingRowProposal = {
   kind: "routing",
   op: "row",
-  row: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
+  row: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" },
   change: { tier: tierId("frontier") },
   evidence: [1],
   pin: { ...opusRow, tier: tierId("standard") },
@@ -688,7 +688,7 @@ it("段の説明の提案の pin は id で引いた生きている段の説明 
 });
 
 /** agent の段の提案(issue #920 / ADR 0410 決定4): pin は agent が実際に走る段・下げ先がその1段下にいること(issue #1438)と根拠の episode が走った行。 */
-const fableRow = { provider: "anthropic", model: "claude-fable-5-2", tier: "frontier", effort: "high" } as const;
+const fableRow = { provider: "anthropic", model: "claude-fable-5-2", tier: "frontier", effort: "medium" } as const;
 const tierProposal: AgentTierProposal = {
   kind: "routing",
   op: "agent_tier",
@@ -998,7 +998,7 @@ const opusRows = (db: ReturnType<typeof openDb>) => readExecutionSettings(db).ta
 
 it("同じ model を effort 違いで別の段に2行置け、それぞれの段の要求でその行が選ばれる", () => {
   const db = boardWithOpusMax();
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "high" });
+  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "medium" });
   expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier"))[0]).toMatchObject({ model: "claude-opus-5-5", effort: "max" });
 });
 
@@ -1034,15 +1034,15 @@ it("鍵つきの編集は名指した行が無ければ、また effort / tier �
   const db = boardWithOpusMax();
   const edit = (key: ReturnType<typeof opusKey>, row: ExecutionSettingTable[number]) =>
     applyExecutionSettingsChange(db, { setting: "row", key, row }, "webui", new Date());
-  expect(() => edit(opusKey("high"), { ...opusRow, effort: "max" })).toThrow(DomainError);
-  expect(() => edit(opusKey("high"), { ...opusRow, tier: "frontier" })).toThrow(DomainError);
+  expect(() => edit(opusKey("medium"), { ...opusRow, effort: "max" })).toThrow(DomainError);
+  expect(() => edit(opusKey("medium"), { ...opusRow, tier: "frontier" })).toThrow(DomainError);
   expect(() => edit(opusKey("low"), opusRow)).toThrow(/no row/);
-  expect(opusRows(db)).toEqual([opusRow, opusMax]);
+  expect(opusRows(db)).toEqual([opusMax, opusRow]);
 });
 
 it("鍵つきの編集は、同じ model の2行のうち名指した行だけを変える —— effort を書き換えても別の行と衝突しなければ通る", () => {
   const db = boardWithOpusMax();
-  applyExecutionSettingsChange(db, { setting: "row", key: opusKey("high"), row: { ...opusRow, effort: "low", price_out: 30 } }, "webui", new Date());
+  applyExecutionSettingsChange(db, { setting: "row", key: opusKey("medium"), row: { ...opusRow, effort: "low", price_out: 30 } }, "webui", new Date());
   expect(opusRows(db)).toEqual([{ ...opusRow, effort: "low", price_out: 30 }, opusMax]);
   applyExecutionSettingsChange(db, { setting: "delete_row", ...opusKey("max") }, "webui", new Date());
   expect(opusRows(db)).toEqual([{ ...opusRow, effort: "low", price_out: 30 }]);
@@ -1078,9 +1078,9 @@ it("提案は合成した行が別の行と衝突すれば立たず、承認は�
   const db = boardWithOpusMax();
   expect(() => proposeOnOpus(db, "max", { tier: "standard" })).toThrow(DomainError);
   const { question_id, answer } = proposeOnOpus(db, "max", { effort: "low" });
-  await expect(answer({ effort: "high" })).rejects.toThrow(DomainError);
+  await expect(answer({ effort: "medium" })).rejects.toThrow(DomainError);
   expect(getTask(db, question_id)).toMatchObject({ status: "todo" });
-  expect(opusRows(db)).toEqual([opusRow, opusMax]);
+  expect(opusRows(db)).toEqual([opusMax, opusRow]);
 });
 
 it("語彙の外の effort への行の提案は作る時点で拒まれ、question は立たない(ADR 0216 決定3)", () => {
@@ -1096,9 +1096,9 @@ it("行の提案は、名指した欄のどれかが行の現在値と同じな�
   const propose = (row: { provider: string; model: string; effort: string | null }, change: object) =>
     proposeRoutingChange(db, review, { op: "row", row, change, evidence: [rowSession(db, row, new Date())], rationale: "r" }, "auditor", new Date(), declared);
   expect(() => propose(opusKey("max"), { effort: "max" })).toThrow(/already has effort max/);
-  expect(() => propose(opusKey("high"), { tier: "standard" })).toThrow(/already in tier standard/);
-  expect(() => propose(opusKey("high"), { tier: "standard", effort: "xhigh" })).toThrow(/already in tier standard/);
-  expect(() => propose(opusKey("high"), { tier: "frontier", effort: "high" })).toThrow(/already has effort high/);
+  expect(() => propose(opusKey("medium"), { tier: "standard" })).toThrow(/already in tier standard/);
+  expect(() => propose(opusKey("medium"), { tier: "standard", effort: "xhigh" })).toThrow(/already in tier standard/);
+  expect(() => propose(opusKey("medium"), { tier: "frontier", effort: "medium" })).toThrow(/already has effort medium/);
   applyExecutionSettingsChange(db, { setting: "row", row: haiku45 }, "webui", new Date());
   expect(() => propose(haiku45Key, { effort: null })).toThrow(/already has effort none/);
   expect(listChildren(db, review)).toEqual([]);
@@ -1109,7 +1109,7 @@ it("承認に添える語彙の外の effort の修正値は拒まれ、行は�
   const { question_id, answer } = proposeOnOpus(db, "max", { effort: "xhigh" });
   await expect(answer({ effort: "ultra" })).rejects.toThrow(DomainError);
   expect(getTask(db, question_id)).toMatchObject({ status: "todo" });
-  expect(opusRows(db)).toEqual([opusRow, opusMax]);
+  expect(opusRows(db)).toEqual([opusMax, opusRow]);
 });
 
 const opus45 = { provider: "anthropic", tier: "standard", model: "claude-opus-4-5-20251101", effort: "high", price_in: 5, price_out: 25 } as const;
@@ -1162,7 +1162,7 @@ it("承認に添える、model が high に下げる effort の修正値は拒�
 
 const haiku45 = { provider: "anthropic", tier: "economy", model: "claude-haiku-4-5-20251001", effort: null, price_in: 1, price_out: 5 } as const;
 const haiku45Key = { provider: "anthropic", model: haiku45.model, effort: null } as const;
-const sonnetKey = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" } as const;
+const sonnetKey = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" } as const;
 function boardWithHaiku45() {
   const db = openDb(":memory:");
   applyExecutionSettingsChange(db, { setting: "row", row: haiku45 }, "webui", new Date());
@@ -1205,11 +1205,11 @@ it("承認に添える修正値も、effort を捨てる id の行の5値とほ�
   await expect(answer(haiku.question_id, { effort: "high" })).rejects.toThrow(/takes no effort.*write no effort/);
   expect(getTask(db, haiku.question_id)).toMatchObject({ status: "todo" });
   expect(haiku45Rows(db)).toEqual([haiku45]);
-  const sonnet = proposeRoutingChange(db, review, { op: "row", row: sonnetKey, change: { effort: "medium" }, evidence: [rowSession(db, sonnetKey, now)], rationale: "r" }, "auditor", now, declared);
+  const sonnet = proposeRoutingChange(db, review, { op: "row", row: sonnetKey, change: { effort: "high" }, evidence: [rowSession(db, sonnetKey, now)], rationale: "r" }, "auditor", now, declared);
   await expect(answer(sonnet.question_id, { effort: null })).rejects.toThrow("effort must be one of low / medium / high / xhigh / max");
   expect(getTask(db, sonnet.question_id)).toMatchObject({ status: "todo" });
   expect(readExecutionSettings(db).table.filter((row) => row.model === "claude-sonnet-5-5")).toEqual([
-    { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10 },
+    { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "medium", price_in: 2, price_out: 10 },
   ]);
 });
 
@@ -1223,7 +1223,7 @@ it("行の Quarantine の鍵は (provider, model) で、effort 違いの行も�
 it("effort の Quarantine の鍵は (provider, model, effort) で、同じ model の別の effort の行は候補に残る(ADR 0218 決定2)", () => {
   const db = boardWithRefusedRows([opusMax], []);
   registerQuarantine(db, "tableRowEffort", tableRowEffortValue("anthropic", "claude-opus-5-5", "max"), "unadvertised", new Date());
-  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard")).map((s) => [s.model, s.effort])).toEqual([["claude-opus-5-5", "high"]]);
+  expect(executionSettingsFor(db, anthropicAgent(false), workAt("standard")).map((s) => [s.model, s.effort])).toEqual([["claude-opus-5-5", "medium"]]);
   expect(executionSettingsFor(db, anthropicAgent(false), workAt("frontier")).map((s) => s.model)).toEqual(["claude-fable-5-2"]);
 });
 
@@ -1511,7 +1511,7 @@ function proposeLoweringDeckhand(db: Db) {
     actorId: "deckhand",
     origin: "board",
     at: now,
-    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
+    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", effort: "medium", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
   });
   const { question_id } = proposeRoutingChange(db, review, { op: "agent_tier", agent: "deckhand", to: "standard", evidence: [evidence], rationale: "r" }, "auditor", now, declared, () => [DECKHAND_OPENAI]);
   const answer = (answers: string[], options: { amendment?: object; comment?: string; list?: () => AgentView[] } = {}) =>

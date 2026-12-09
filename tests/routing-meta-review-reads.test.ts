@@ -188,7 +188,7 @@ it("読み口の既定の窓は読み手より前に完了した routing の登�
   const old = spawn(before.id, "deckhand", sol);
   exit(before.id, old, ["gpt-6.2-sol"]);
   allocate(before.id, old, { judge, allocation: "appropriate", cause: "uncertain", evidence: "e" });
-  const solKey = { provider: "openai", model: "gpt-6.2-sol", effort: "high" } as const;
+  const solKey = { provider: "openai", model: "gpt-6.2-sol", effort: "medium" } as const;
   applyExecutionSettingsChange(db, { setting: "row", key: solKey, row: { ...solKey, tier: "standard", price_in: 1, price_out: 2 } }, "webui", at);
   routingReview(true); // 前回
   const after = work("after");
@@ -371,9 +371,9 @@ it("list_routing_cells は窓の中で種が置かれたセルを、初観測が
   const task = work("t", "standard");
   const seen = exit(task.id, spawn(task.id, "deckhand", opus), [opus.model]);
   routingReview(true);
-  // 種つきで足し直す(表の種に opus の standard の行があるので、消してから)
+  // 種の opus の standard の行(effort medium)を消してから、本番のセルと同じ effort の行を種つきで足す
   const opusRow = { provider: "anthropic" as const, tier: "standard", model: opus.model, effort: "high", price_in: 4, price_out: 20 };
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "anthropic", model: opus.model, effort: "high" }, "webui", at);
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "anthropic", model: opus.model, effort: "medium" }, "webui", at);
   const seedId = applyExecutionSettingsChange(db, { setting: "row", row: opusRow, seed: { comment: "re-measured" } }, "webui", at);
 
   expect(listRoutingCells(db, routingReview(), {}).cells).toEqual([

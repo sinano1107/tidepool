@@ -35,7 +35,7 @@ afterEach(() => t?.stop());
 
 const CHILD = { title: "migration", purpose: "write the migration", completion_criteria: "the migration runs" };
 /** 表の standard の行(種の表)。根拠の session はこの行で走る。 */
-const OPUS = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "high" };
+const OPUS = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
 const OPUS_MAX = { ...OPUS, effort: "max" };
 const OPUS_LOW = { ...OPUS, effort: "low" };
 /** economy にだけ行のある model の、standard では行でない対象。 */

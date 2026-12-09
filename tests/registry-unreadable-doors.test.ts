@@ -84,7 +84,7 @@ it("agent の段の提案が開いたまま registry が読めないと、提案
     actorId: "deckhand",
     origin: "board",
     at: now,
-    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", tier_id: tierIdOf(deps.db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
+    payload: { ...WORKER_SPAWNED, provider: "openai", model: "gpt-6.2-astra", effort: "medium", tier_id: tierIdOf(deps.db, "frontier"), source: { tier: "agent", provider: "only" }, harness: "codex" },
   });
   const deckhand = { name: "deckhand", provider: "openai" } as AgentView;
   applyExecutionSettingsChange(deps.db, { setting: "agent_tier", agent: "deckhand", tier: "frontier" }, "webui", now, { listAgents: () => [deckhand] });
