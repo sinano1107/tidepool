@@ -1,9 +1,12 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { captureBoardRevision } from "../src/board-revision.js";
 import { git } from "../src/git.js";
+import { GIT_FIXTURE_TEST_TIMEOUT } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 /** 盤面の実行 checkout(origin の main の上の commit 1つ)と、board home の中の保管用 repo のパス(まだ無い)。 */
 async function boardCheckout(): Promise<{ checkout: string; keep: string }> {
