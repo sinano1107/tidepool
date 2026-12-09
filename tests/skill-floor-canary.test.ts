@@ -218,11 +218,13 @@ describe("入れ子の skill の行(#4423 が #4432 の grilling から取った
     expect(judgeDiscoveryObserved(NESTED_WITHHELD, { skill: "nestprobe", token: "NESTTOKEN-Q7" }).verdict).toBe("FAIL");
   });
 
-  it("ordinary-session: 名前を足す commands_changed が出たら、対照に依らず FAIL", () => {
+  it("ordinary-session: init の後に commands_changed が出たら、名前が増えなくても対照に依らず FAIL", () => {
     expect(judgeOrdinarySession(NESTED_OFF, { subagentStarted: false, discoverable: true }).verdict).toBe("FAIL");
+    const noAddedName = JSON.stringify({ type: "system", subtype: "commands_changed", commands: [] });
+    expect(judgeOrdinarySession(`${ORDINARY}\n${noAddedName}`, { subagentStarted: true, discoverable: true }).verdict).toBe("FAIL");
   });
 
-  it("ordinary-session: Bash・Read・subagent が走り、名前を足す commands_changed が無ければ PASS(discovery-observed が観測していなければ VACUOUS)", () => {
+  it("ordinary-session: Bash・Read・subagent が走り、init の後に commands_changed が無ければ PASS(discovery-observed が観測していなければ VACUOUS)", () => {
     expect(judgeOrdinarySession(ORDINARY, { subagentStarted: true, discoverable: true }).verdict).toBe("PASS");
     expect(judgeOrdinarySession(ORDINARY, { subagentStarted: true, discoverable: false }).verdict).toBe("VACUOUS");
   });

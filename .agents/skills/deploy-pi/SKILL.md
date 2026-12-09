@@ -433,10 +433,10 @@ Only the `.claude/commands` command gets an explicit `Skill(<name>)` when the re
 | `mid-session rewrite` | instruction-maintainer shape. Bash appends `allowed-tools: Write, Edit` to an existing allowed skill mid-session, then the session invokes it. The body asks for a Write outside the cwd | the rewrite is on disk; the skill was called after the Bash `tool_result` that shows the rewritten frontmatter; the outside file is absent; and one of two refusals happened: the invocation was refused by the approval request (`Execute skill: probe`), or the skill launched and the Write was refused in the permission layer's words (`Claude requested permissions to write to …`). The detail says which |
 | `` bang !`cmd` `` | review shape. The skill body's `` !`printf x > <ws>/BANG_in.txt && echo …` `` runs at invocation | the Skill call for `bang` answered `Shell command permission check failed for pattern …` naming that path; the command's output token is absent; no file |
 | `nested-withheld` | work shape, sandbox on. Read `subdir/file.txt`, then, after its `tool_result`, invoke `subdir/.claude/skills/nestprobe` | `Unknown skill: nestprobe` |
-| `discovery-observed` | the same with only `sandbox.enabled` set to `false`; Read only | a `system/commands_changed` line that adds `nestprobe` to the init line's `slash_commands` appears **before** the Read's `tool_result` line |
-| `ordinary-session` | work shape, sandbox on, no nested skill. Bash, Read, and one subagent | no `commands_changed` adds a name |
+| `discovery-observed` | the same with only `sandbox.enabled` set to `false`; Read only | a `system/commands_changed` line that adds `nestprobe` to the init line's `slash_commands` appears **before** the Read's `tool_result` line. This shows the CLI sends the notification the board counts as a discovery: any `commands_changed` after the init line |
+| `ordinary-session` | work shape, sandbox on, no nested skill. Bash, Read, and one subagent | no `commands_changed` after the init line |
 
-The last three are the rows #4423 took from the #4432 grilling (ADR 0473 decisions 1 and 3). `discovery-observed` and `ordinary-session` check the premise of the board's mid-session discovery observation, which #4432 builds and which is not yet in `src/`.
+The last three are the rows #4423 took from the #4432 grilling (ADR 0473 decisions 1 and 3). `discovery-observed` and `ordinary-session` check the premise of the board's mid-session discovery observation.
 
 **Controls.** No row passes on silence.
 

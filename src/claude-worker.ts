@@ -2233,8 +2233,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const reason = streamObserved.sandboxFailure
         ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
         : streamObserved.skillDiscovery &&
-          "this Claude worker session discovered skills mid-session that were not in its spawn-time list — the Claude CLI's " +
-            `suppression of nested skill discovery under the sandbox may be off. Added:\n${streamObserved.skillDiscovery}`;
+          "this Claude worker session changed its command list mid-session (a commands_changed after the init line) — the Claude CLI's " +
+            `suppression of nested skill discovery under the sandbox may be off. What changed:\n${streamObserved.skillDiscovery}`;
       if (reason && !harnessStopped && !initStop) {
         harnessStopped = true;
         registerQuarantine(this.options.db, "harnessContainment", "claude-code", reason, this.options.clock.now());

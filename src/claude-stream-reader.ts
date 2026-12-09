@@ -7,6 +7,7 @@ import { type AdvisorRecord, type EventPayload, type ModelSwap, type RowRefusalC
 import { ownEntry } from "./registry.js";
 import {
   collectRefusal,
+  isInitLine,
   isRootAssistant,
   readAdvisorOutcomes,
   readInitField,
@@ -223,16 +224,27 @@ function readCommandsChanged(parsed: Record<string, unknown> | null): { name: st
     .map(({ name, description }) => ({ name, description: typeof description === "string" ? description : null }));
 }
 
-/** ADR 0473 決定1: spawn 時の一覧(init の `slash_commands`)に無い名前が途中で現れたら、増えた名前とその description を1行ずつ。
- *  判定は名前だけで description の文言は読まない —— 文言の綴りが変われば、文言で判定する検査は黙って見逃す側に落ちる。
- *  減る変化・init より前の行・`slash_commands` の読めない init は数えない。実 session と入れ子の探索の probe が同じこれで読む。 */
+/** ADR 0473 決定1: init の行の後に CLI が command の一覧を変えたと知らせたら(`commands_changed`)全部発見 —— 中身(名前も文言も)は
+ *  判定に使わない。名前の集合で比べる判定は CLI の名前の付け方に依り、置き換えになれば黙って見逃す。理由の文字列は init の
+ *  `slash_commands` との名前の差(増えた名前は `name: description`、減った名前は `-name`)、読めなければ全 entry。init より前の行は
+ *  数えない。実 session と入れ子の探索の probe が同じこれで読む。 */
 function readSkillDiscovery(observed: StreamObservation, parsed: Record<string, unknown> | null): string | null {
-  const slashCommands = readInitField(parsed, "slash_commands");
-  if (slashCommands) observed.initSlashCommands = new Set(slashCommands);
-  const commands = observed.initSlashCommands && readCommandsChanged(parsed);
+  if (isInitLine(parsed)) {
+    const slashCommands = readInitField(parsed, "slash_commands");
+    observed.init = { slashCommands: slashCommands && new Set(slashCommands) };
+  }
+  const commands = observed.init && readCommandsChanged(parsed);
   if (!commands) return null;
-  const added = commands.filter(({ name }) => !observed.initSlashCommands!.has(name));
-  return added.length > 0 ? added.map(({ name, description }) => `${name}: ${description ?? "(no description)"}`).join("\n") : null;
+  const listed = ({ name, description }: { name: string; description: string | null }) => `${name}: ${description ?? "(no description)"}`;
+  const spawnTime = observed.init!.slashCommands;
+  // 空の文字列は `??=` に残り、真偽で読む消費者が発見を落とすので、空にしない
+  if (!spawnTime) return commands.map(listed).join("\n") || "commands_changed listing no commands";
+  const now = new Set(commands.map(({ name }) => name));
+  const difference = [
+    ...commands.filter(({ name }) => !spawnTime.has(name)).map(listed),
+    ...[...spawnTime].filter((name) => !now.has(name)).map((name) => `-${name}`),
+  ];
+  return difference.join("\n") || "commands_changed with no name difference from the spawn-time list";
 }
 
 /** What the stdout scan collected while the stream ran (ADR 0316 決定1: the
@@ -254,8 +266,9 @@ interface StreamObservation {
   refusalCause: RowRefusalCause | null;
   sandboxFailure: string | null;
   pendingBashToolUses: Set<string>;
-  /** ADR 0473 決定1: the init line's `slash_commands`, and the first mid-session skill discovery against it. */
-  initSlashCommands: Set<string> | null;
+  /** ADR 0473 決定1: null until the init line, then its `slash_commands` (null when unreadable) —— only to word the
+   *  first mid-session skill discovery. */
+  init: { slashCommands: Set<string> | null } | null;
   skillDiscovery: string | null;
   /** ADR 0331 決定2: root のモデルの応答を1つでも観測したか —— false のまま閉じた session が0ターン。 */
   turnRan: boolean;
@@ -389,7 +402,7 @@ export const claudeStreamObservation = (): StreamObservation => ({
   refusalCause: null,
   sandboxFailure: null,
   pendingBashToolUses: new Set(),
-  initSlashCommands: null,
+  init: null,
   skillDiscovery: null,
   turnRan: false,
   lastErrorResult: null,

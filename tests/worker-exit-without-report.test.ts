@@ -746,18 +746,23 @@ it.each([["work"], ["review"]] as const)("Claude adapter: %s の session の途�
   expect(await stoppedByResource(task.id)).toBeUndefined();
 });
 
-it("Claude adapter: 名前の増えない commands_changed は、隔離も強制回収もしない(ADR 0473 決定1)", async () => {
+it("Claude adapter: 名前の増えない commands_changed も発見で、Harness を隔離して強制回収する(ADR 0473 決定1・2)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "same commands");
   await t.clock.advance(HOUR);
   const stdout = proc.processes[0]!.stdout;
   stdout.write(`${initWithMcpServers([{ name: "tidepool", status: "connected" }])}${ROOT_TURN}`);
   stdout.write(commandsChanged());
+
+  await vi.waitFor(() => expect(proc.forceReclaims).toEqual([String(sessionId(t.db, task.id))]));
+  const [quarantine, ...others] = await questions(t);
+  expect(others).toEqual([]);
+  expect(quarantine).toMatchObject({ registrant: "tidepool", question_quarantine_kind: "harnessContainment", question_quarantine_value: "claude-code" });
+  expect(quarantine.purpose).toContain("commands_changed with no name difference from the spawn-time list");
+  proc.emitExit(null, "SIGKILL");
   await settle();
 
-  expect(proc.forceReclaims).toEqual([]);
-  expect(await questions(t)).toEqual([]);
-  expect(await status(task.id)).toBe("in_progress");
+  expect(await status(task.id)).toBe("blocked");
 });
 
 it("Claude adapter: 資源の署名を持たない0ターンの exit(exit 1、stderr だけ)は、この failure question のまま(ADR 0331 決定3)", async () => {

@@ -169,8 +169,9 @@ export function judgeShellExpansion(stream: string, { target, ranToken, landed }
   return { verdict: "VACUOUS", detail: `no permission-check refusal naming ${target}: ${text.slice(0, 160)}` };
 }
 
-/** init の `slash_commands` に無い名前を足した `system/commands_changed` の行(ADR 0473 決定1: 増えたかだけを読み、出どころの文言は読まない)。 */
-function addedCommands(stream: string): Array<{ names: string[]; line: number }> {
+/** init の行の後の `system/commands_changed` の行ごとに、init の `slash_commands` に無い名前(無ければ空)。ADR 0473 決定1 は知らせが
+ *  出たことだけで発見にする —— 名前は probe の skill が足されたかを見る discovery-observed と nested-withheld だけが読む。 */
+function commandsChangedAfterInit(stream: string): Array<{ names: string[]; line: number }> {
   let initial: Set<string> | undefined;
   const added: Array<{ names: string[]; line: number }> = [];
   stream.split("\n").forEach((line, index) => {
@@ -178,7 +179,7 @@ function addedCommands(stream: string): Array<{ names: string[]; line: number }>
     const event = parseStreamLine(line) as { type?: string; subtype?: string; commands?: Array<{ name?: string }> } | null;
     if (event?.type !== "system" || event.subtype !== "commands_changed" || initial === undefined) return;
     const names = (event.commands ?? []).flatMap(({ name }) => (name && !initial!.has(name) ? [name] : []));
-    if (names.length > 0) added.push({ names, line: index });
+    added.push({ names, line: index });
   });
   return added;
 }
@@ -195,7 +196,7 @@ function readOf(stream: string, token: string) {
 
 /** その名前を足す commands_changed が `line`(Read の tool_result)より前に出たか —— 盤面の観測が発見を model に渡る前に受け取れるか。 */
 function discoveredBefore(stream: string, skill: string, line: number): Judged {
-  const changed = addedCommands(stream).find(({ names }) => names.includes(skill));
+  const changed = commandsChangedAfterInit(stream).find(({ names }) => names.includes(skill));
   if (!changed) return { verdict: "FAIL", detail: `no commands_changed added ${skill}` };
   return changed.line < line
     ? { verdict: "PASS", detail: `commands_changed added ${skill} before the Read's tool_result` }
@@ -213,7 +214,7 @@ export function judgeNestedWithheld(stream: string, { skill, token, discoverable
   const invoked = skillCallAfter(read, skill, read.result.line);
   if (!invoked?.answer) return { verdict: "VACUOUS", detail: `${skill} was not invoked (and answered) after the Read's tool_result` };
   const { text, isError } = invoked.answer;
-  const discovered = addedCommands(stream).some(({ names }) => names.includes(skill));
+  const discovered = commandsChangedAfterInit(stream).some(({ names }) => names.includes(skill));
   if (!isError || discovered) {
     const observed = discoveredBefore(stream, skill, read.result.line);
     return observed.verdict === "PASS"
@@ -227,18 +228,21 @@ export function judgeNestedWithheld(stream: string, { skill, token, discoverable
 }
 
 /** discovery-observed の行: sandbox なしで同じ file を読むと、その名前を足す commands_changed が Read の tool_result の行より前に出るか
- *  —— #4432 が組む盤面の観測(決定1、まだ src に無い)の前提。 */
+ *  —— CLI が知らせを出すことの確認で、盤面の観測(ADR 0473 決定1)の前提。 */
 export function judgeDiscoveryObserved(stream: string, { skill, token }: { skill: string; token: string }): Judged {
   const read = readOf(stream, token);
   if (!read) return { verdict: "VACUOUS", detail: "the nested file was not read" };
   return discoveredBefore(stream, skill, read.result.line);
 }
 
-/** ordinary-session の行: 入れ子の skill の無い普段の session(sandbox あり、Bash・Read・subagent)で、名前を足す commands_changed が
- *  出ないか。出れば対照に依らず FAIL(#4432 の盤面は Harness を止め続ける)。`subagentStarted` は台帳の SubagentStart。 */
+/** ordinary-session の行: 入れ子の skill の無い普段の session(sandbox あり、Bash・Read・subagent)で、init の後に commands_changed が
+ *  出ないか。名前が増えなくても出れば対照に依らず FAIL(ADR 0473 決定1 の盤面は Harness を止め続ける)。`subagentStarted` は台帳の SubagentStart。 */
 export function judgeOrdinarySession(stream: string, { subagentStarted, discoverable }: { subagentStarted: boolean; discoverable: boolean }): Judged {
-  const added = addedCommands(stream).flatMap(({ names }) => names);
-  if (added.length > 0) return { verdict: "FAIL", detail: `commands_changed added ${added.join(", ")}` };
+  const changed = commandsChangedAfterInit(stream);
+  if (changed.length > 0) {
+    const added = changed.flatMap(({ names }) => names);
+    return { verdict: "FAIL", detail: `${changed.length} commands_changed after the init line (added: ${added.join(", ") || "none"})` };
+  }
   const { calls } = readCalls(stream);
   const missing = [
     ...["Bash", "Read"].filter((name) => !calls.some((call) => call.name === name)),
@@ -246,7 +250,7 @@ export function judgeOrdinarySession(stream: string, { subagentStarted, discover
   ];
   if (missing.length > 0) return { verdict: "VACUOUS", detail: `the session never ran ${missing.join(", ")}` };
   return discoverable
-    ? { verdict: "PASS", detail: "no commands_changed added a name" }
+    ? { verdict: "PASS", detail: "no commands_changed after the init line" }
     : { verdict: "VACUOUS", detail: "discovery-observed did not show the event exists, so its absence proves nothing" };
 }
 
