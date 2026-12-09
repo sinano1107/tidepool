@@ -40,30 +40,34 @@ the board's 「優先順位」 (a task's `quality` / `cost` key, ADR 0114) is a 
 The exception is a `/wayfinder` map and its tickets: they carry only `wayfinder:` labels, because they
 hold decisions, not work queued against the gate.
 
-**Current gate: start real use on the maintainer's own Mac — #1879.** When the gate is passed, write
-the next gate on this line first, then relabel every open issue; until then the old labels are not read.
+**Current gate: ten consecutive implementation delegations through the board alone — #4463** (the previous
+gate, #1879, was starting real use on the maintainer's own Mac). The issue body says what counts and what resets the
+count. When the gate is passed, write the next gate on this line first, then relabel every open issue; until then the
+old labels are not read.
 
 | Label             | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `priority:high`   | Blocks the gate. Also a blocker of the gate issue (`high` ⇔ blocked-by edge on #1879).                     |
-| `priority:medium` | Does not block the gate, but friction the maintainer will hit in the first weeks of real use.             |
+| `priority:high`   | Blocks the gate. Also a blocker of the gate issue (`high` ⇔ blocked-by edge on #4463).                     |
+| `priority:medium` | Does not block the gate, but friction the maintainer will hit in the coming weeks of delegation.           |
 | `priority:low`    | Looked at after the gate. Not in any human queue until then.                                              |
 | (none)            | Forgotten. The sweep picks these first and labels them.                                                   |
 
-Five tests put an issue on `high` (ADR 0445). Each asks what is lost if the fix lands after real use begins:
+Six tests put an issue on `high` (ADR 0474, replacing ADR 0445's five). Each asks what is lost, or what stops, while
+implementation is delegated to the board:
 
-1. **Fixing it later needs a backfill or a reinterpretation of rows or registrations that already exist.** What can be
-   foreseen goes in first, so no migration or backfill has to be written after real use. Reshaping an existing table or column counts (renaming,
+1. **Fixing it needs a backfill or a reinterpretation of rows or registrations the gate has already accumulated.**
+   Those records are the next gate's material, so they are not lost. Reshaping an existing table or column counts (renaming,
    removing or moving a column, tightening its type, NOT NULL or CHECK), and so does an additive change whose
    readers treat an old row's missing value as a mismatch or a stop. A new table, a nullable column old rows can
    leave empty, an index, or a loosened constraint does not count. A question counts before it is answered when
    any of its conclusions would.
 2. **A writer of records drops or misrecords a fact that cannot be reconstructed later** (decision log, events,
    episodes, usage, PR outcome, fields derived from the transcript).
-3. **It damages the repo or the wallet in the first real use.**
-4. **It makes the gate's delegation lap observe something false.**
-5. **Text that reaches an agent running in the first real use can change its judgment** through a missing
+3. **It damages the repo or the wallet while delegation is in routine use.**
+4. **It makes the gate's count of delegations observe something false.**
+5. **Text that reaches an agent running a delegation can change its judgment** through a missing
    definition or a wrong fact.
+6. **A delegation cannot reach merge without the human changing code or repairing state outside the board.**
 
 A suspicion goes on `high` when it would meet a test if true. Its first step is the measurement, and it
 comes down (or closes) when the measurement says otherwise. A defect that only fires through an operation the
