@@ -1,5 +1,7 @@
 # skill アクセスは agent frontmatter の許可リスト — 強制は spawn 前列挙の補集合 deny
 
+**Status 追記: 決定4 のガードレールのうち `--max-budget-usd 0.01` は [ADR 0475](0475-a-one-turn-probe-carries-no-budget-cap.md) 決定1 で外れた** —— 1ターンの呼び出しを予算上限は切れないので、ping の支出は `--max-turns 1` と呼び出しの時間上限で抑える(2026-12-09、issue #838)。
+
 **Status 追記: 補集合 deny が覆うのは spawn 前の列挙にある skill だけで、Claude の worker の session の途中で増えた skill(読んだ file の祖先の入れ子の `.claude/skills`)は、その session の回収と Claude の Harness の封じ込め能力の quarantine で止める** ([ADR 0473](0473-a-skill-the-claude-cli-discovers-mid-session-stops-the-harness-and-the-vendors-withholding-is-the-ordinary-path-not-the-floor.md)、2026-12-09、issue #4432)。
 
 **Status 追記: 許可リストが許した skill でも、frontmatter が盤面の許す鍵の集合の外の鍵を持てば届かない** —— `Skill(<名前>)` で閉じ、保護ブランチの版の違反を registry のどれかの agent が許していれば (Harness, workspace) の組を止める。commands も同じ検査に掛かる([ADR 0472](0472-a-checkout-skill-reaches-the-worker-only-when-its-frontmatter-carries-keys-the-board-allows.md)、2026-12-09、issue #4339)。
