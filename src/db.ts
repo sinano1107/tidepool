@@ -609,7 +609,7 @@ function initializeDb(db: Db): void {
     CREATE TABLE IF NOT EXISTS board_calls (
       use                   TEXT NOT NULL CHECK (use IN ('translation', 'task_draft', 'child_draft', 'completion_draft',
                               'issue_inspection', 'allocation_review', 'attribution', 'behavior_draft',
-                              'cli_auth_probe', 'model_probe')),
+                              'cli_auth_probe', 'model_probe', 'nested_discovery_probe')),
       provider              TEXT NOT NULL CHECK (provider IN ('anthropic', 'openai', 'moonshot')),
       model                 TEXT NOT NULL,
       effort                TEXT,

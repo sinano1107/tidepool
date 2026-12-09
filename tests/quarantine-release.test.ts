@@ -120,6 +120,26 @@ it("Provider 認証の再検査は cli_auth_probe、行と Interview の対象�
   ]);
 });
 
+it("claude-code の封じ込めの再検査の入れ子の探索の probe は nested_discovery_probe の1行を、成立でも不成立でも残す(ADR 0473 決定3 / ADR 0299)", async () => {
+  const db = openDb(":memory:");
+  const clock = new FakeClock();
+  const boardCall = { setting: { provider: "anthropic" as const, model: "haiku", effort: "low" }, usage: BOARD_CALL_USAGE };
+  let gateOff = true;
+  const checks = quarantineChecks({ quarantineResolvers: {},
+    db,
+    clock,
+    harnessContainment: async () => ({ available: true }),
+    skillDiscoveryProbe: async () => (gateOff ? { available: false, reason: "suppression is off", boardCall } : { available: true, boardCall }),
+  });
+
+  await expect(checks.harnessContainment!("claude-code", undefined, "webui")).rejects.toThrow("suppression is off");
+  gateOff = false;
+  await checks.harnessContainment!("claude-code", undefined, "webui");
+
+  const row = { use: "nested_discovery_probe", provider: "anthropic", model: "haiku", effort: "low", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: clock.now().toISOString() };
+  expect(listBoardCalls(db)).toEqual([row, row]);
+});
+
 it("OpenAI の Provider 認証の回答は unauthorized なら拒まれ、確認は開いたまま1枚残る", async () => {
   const q = quarantined("providerAuth", "openai");
   const reason = "Codex account/read reports no account";

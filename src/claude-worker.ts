@@ -1177,6 +1177,29 @@ function workerMcpUnreachable(subject: string, servers: Array<{ name: string; st
     : `${subject} lists no \`${MCP_SERVER_NAME}\` server in its init report — such a worker could not report to the board`;
 }
 
+/** probe 名義の一時 dir `dir`(実体の綴り)を workspace にした sandbox の profile —— 実 session と同じ `buildSandboxSettings`
+ *  (`failIfUnavailable: true`)—— を `dir` に書き、その path を返す。Worker MCP 到達性と入れ子の探索の probe が共有する。 */
+export function writeProbeSandboxSettings(dir: string, configDir: string): string {
+  const settings = join(dir, "probe.sandbox.json");
+  writeFileSync(
+    settings,
+    JSON.stringify(
+      buildSandboxSettings({
+        taskType: "work",
+        workspacePath: dir,
+        allowedDomains: [],
+        taskTemp: dir,
+        // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
+        configDir,
+        // probe は subagent を起こさず、台帳を読む門も無い
+        subagentLedger: "/dev/null",
+        lib64: existsSync("/lib64"),
+      }),
+    ),
+  );
+  return settings;
+}
+
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Claude 側。probe 名義の一時 dir を workspace にした sandbox の profile
  *  (実 session と同じ `buildSandboxSettings`、`failIfUnavailable: true`)と、`url` の listener だけを指す MCP 設定を、
  *  実 session と同じくファイルで渡して `/usage` ping を撃ち、init 行の `tidepool` の status を読む。どちらも probe 名義の
@@ -1190,23 +1213,7 @@ export const claudeMcpReachabilityThrough =
       const dir = realpathSync(neutral);
       const mcpConfig = join(dir, "probe.mcp.json");
       writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: "http", url } } }));
-      const settings = join(dir, "probe.sandbox.json");
-      writeFileSync(
-        settings,
-        JSON.stringify(
-          buildSandboxSettings({
-            taskType: "work",
-            workspacePath: dir,
-            allowedDomains: [],
-            taskTemp: dir,
-            // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
-            configDir,
-            // probe は subagent を起こさず、台帳を読む門も無い
-            subagentLedger: "/dev/null",
-            lib64: existsSync("/lib64"),
-          }),
-        ),
-      );
+      const settings = writeProbeSandboxSettings(dir, configDir);
       const servers = await call(
         claudeBoardCallSpec({
           kind: "Worker MCP reachability probe",
@@ -2173,7 +2180,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const streamObserved = claudeStreamObservation();
     // init 行の照合(封じ込めと Worker MCP 到達性)は init 行1本で答えが出る(それ以降の行を JSON.parse し直す理由がない)。undefined は init 行をまだ見ていない
     let initStop: ResourceStop | null | undefined;
-    let sandboxStopped = false;
+    // 走った後の Harness の停止は1 session に1回(登録も強制回収も)
+    let harnessStopped = false;
     // 行は1度だけ decode し、読み手と live だけの tool surface の検査が同じ `parsed` を読む(issue #1301)。
     // stream のループと exit の flush が同じこれを通す
     const flushStdout = readLines(child.stdout, (line) => {
@@ -2182,10 +2190,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       if (initStop === undefined) {
         initStop = this.checkSessionInit(task, sessionId, enforcement.disableSlashCommands, parsed);
       }
-      if (streamObserved.sandboxFailure && !sandboxStopped && !initStop) {
-        sandboxStopped = true;
-        // ADR 0331 帰結(#2703): Bash のターンは走ったので、回収後も ADR 0145 の failure question を残す。
-        const reason = `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`;
+      // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
+      const reason = streamObserved.sandboxFailure
+        ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
+        : streamObserved.skillDiscovery &&
+          "this Claude worker session discovered skills mid-session that were not in its spawn-time list — the Claude CLI's " +
+            `suppression of nested skill discovery under the sandbox may be off. Added:\n${streamObserved.skillDiscovery}`;
+      if (reason && !harnessStopped && !initStop) {
+        harnessStopped = true;
         registerQuarantine(this.options.db, "harnessContainment", "claude-code", reason, this.options.clock.now());
         this.containers.forceReclaim(String(sessionId));
       }

@@ -166,8 +166,7 @@ async function runModelProbe(
   return { status: "unknown", reason: "probe did not return a successful result", ...probeCall };
 }
 
-/** `boardCall` is set only when the envelope reported usage and is neither a 401, a row refusal nor a 429 —
- *  those are the observation itself, not a turn's spend (ADR 0299 決定4・追記). */
+/** The probe's JSON envelope, with its row per `probeBoardCall`. */
 async function probeEnvelope(
   command: CliAuthCommand,
   setting: BoardCallSetting,
@@ -185,11 +184,17 @@ async function probeEnvelope(
   } catch {
     return { exitCode: observed.exitCode, envelope: null };
   }
+  return { exitCode: observed.exitCode, envelope, ...probeBoardCall(envelope, setting) };
+}
+
+/** A probe's row from its result envelope: set only when the envelope reported usage and is neither a 401, a row refusal
+ *  nor a 429 — those are the observation itself, not a turn's spend (ADR 0299 決定4・追記). */
+export function probeBoardCall(envelope: Record<string, unknown>, setting: BoardCallSetting): ProbeBoardCall {
   const usage =
     isCliAuthFailureEnvelope(envelope) || rowRefusalCause(envelope) !== null || isCapInterruptionEnvelope(envelope)
       ? undefined
       : envelopeUsageSchema.safeParse(envelope).data;
-  return { exitCode: observed.exitCode, envelope, ...(usage && { boardCall: { setting, usage } }) };
+  return usage ? { boardCall: { setting, usage } } : {};
 }
 
 async function runAuthProbe(

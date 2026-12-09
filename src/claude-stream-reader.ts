@@ -9,6 +9,7 @@ import {
   collectRefusal,
   isRootAssistant,
   readAdvisorOutcomes,
+  readInitField,
   readInitModel,
   readModelSwap,
   readSubagentModel,
@@ -202,6 +203,26 @@ function readSandboxFailure(observed: StreamObservation, parsed: Record<string, 
   return null;
 }
 
+/** The commands a `system/commands_changed` line lists, each with its `description` verbatim (null when not a string);
+ *  null for any other line, or one whose `commands` is not an array. An element without a string `name` is no command. */
+export function readCommandsChanged(parsed: Record<string, unknown> | null): { name: string; description: string | null }[] | null {
+  if (parsed?.type !== "system" || parsed.subtype !== "commands_changed" || !Array.isArray(parsed.commands)) return null;
+  return parsed.commands
+    .filter((entry): entry is { name: string; description?: unknown } => typeof entry?.name === "string")
+    .map(({ name, description }) => ({ name, description: typeof description === "string" ? description : null }));
+}
+
+/** ADR 0473 決定1: spawn 時の一覧(init の `slash_commands`)に無い名前が途中で現れたら、増えた名前とその description を1行ずつ。
+ *  判定は名前だけで description の文言は読まない。減る変化・init より前の行・`slash_commands` の読めない init は数えない。 */
+function readSkillDiscovery(observed: StreamObservation, parsed: Record<string, unknown> | null): string | null {
+  const slashCommands = readInitField(parsed, "slash_commands");
+  if (slashCommands) observed.initSlashCommands = new Set(slashCommands);
+  const commands = observed.initSlashCommands && readCommandsChanged(parsed);
+  if (!commands) return null;
+  const added = commands.filter(({ name }) => !observed.initSlashCommands!.has(name));
+  return added.length > 0 ? added.map(({ name, description }) => `${name}: ${description ?? "(no description)"}`).join("\n") : null;
+}
+
 /** What the stdout scan collected while the stream ran (ADR 0316 決定1: the
  *  one reader, fed live from the pipe or after the fact from the transcript).
  *  Besides the last result line and the facts the live caller acts on, the
@@ -221,6 +242,9 @@ interface StreamObservation {
   refusalCause: RowRefusalCause | null;
   sandboxFailure: string | null;
   pendingBashToolUses: Set<string>;
+  /** ADR 0473 決定1: the init line's `slash_commands`, and the first mid-session skill discovery against it. */
+  initSlashCommands: Set<string> | null;
+  skillDiscovery: string | null;
   /** ADR 0331 決定2: root のモデルの応答を1つでも観測したか —— false のまま閉じた session が0ターン。 */
   turnRan: boolean;
   /** ADR 0188 / ADR 0189: display-only transcriptions. */
@@ -353,6 +377,8 @@ export const claudeStreamObservation = (): StreamObservation => ({
   refusalCause: null,
   sandboxFailure: null,
   pendingBashToolUses: new Set(),
+  initSlashCommands: null,
+  skillDiscovery: null,
   turnRan: false,
   lastErrorResult: null,
   lastMessage: null,
@@ -371,6 +397,7 @@ export function observeClaudeLine(observed: StreamObservation, parsed: Record<st
   observed.capInterrupted ||= isCapInterruption(parsed);
   observed.refusalCause ??= rowRefusalOf(parsed);
   observed.sandboxFailure ??= readSandboxFailure(observed, parsed);
+  observed.skillDiscovery ??= readSkillDiscovery(observed, parsed);
   observed.turnRan ||= isRootTurn(parsed);
   observed.lastErrorResult = readErrorResult(parsed) ?? observed.lastErrorResult;
   observed.lastMessage = readRootText(parsed) ?? observed.lastMessage;
