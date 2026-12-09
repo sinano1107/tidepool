@@ -11,6 +11,8 @@ worker 1つがそれらを使い切ると、盤面自身の作業も一緒に落
 1. **床は量も縛る。worker の形で走る process 全体の消費で、盤面が止まることはない。** この保証は、同時に走る worker の数に依らない。
 2. **ホストの量を、盤面の取り分と worker の取り分に分ける。worker の取り分は、session の取り分(worker session と Board call の1回
    ごと)に分ける。** session の取り分の合計は worker の取り分に収めるので、兄弟の session も止まらない。
+   合計を収めるには同時に走る session の数が決まっている必要があるので、Board call にも全体の同時実行の上限を置く。上限は
+   Board call の取り分を1回の取り分で割って導き、超えた呼び出しは空くまで待つ。待たされた Board call は遅れるだけで、失敗しない。
 3. **縛るのはメモリ、process の数、session の置き場(ファイルの数を含む)、盤面が session から取り込む量(transcript と worker tip
    の写し)。** CPU と通信帯域は縛らない。使い切られても遅くなるだけで、止まらないからである。
 4. **session の置き場は、人間がホストを用意するときに1回作る worker の区画に置く。** 区画は盤面の置き場と別の filesystem である。
