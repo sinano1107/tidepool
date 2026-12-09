@@ -80,24 +80,27 @@ export interface WorkerSessionSettings {
      *  network bridge: the sandbox initialises lazily at the first Bash call, so
      *  a socat bridge that fails to start leaves the session running (exit 0)
      *  with every Bash call refused as "Sandbox is required but failed to
-     *  initialize" (measured on pinned 2.1.286, #2703). */
+     *  initialize" (measured on 2.1.286, #2703). */
     failIfUnavailable: true;
-    /** ADR 0035: the CLI treats a sandboxed Bash command as pre-approved
-     *  (`autoAllowBashIfSandboxed`, vendor default true) — the OS is the guard,
+    /** ADR 0035: with `autoAllowBashIfSandboxed: true` the CLI treats a sandboxed Bash command as
+     *  pre-approved — the OS is the guard,
      *  so the permission layer steps aside. For a work session that is exactly
      *  right: its Bash is meant to be bound by the OS and nothing else. But
      *  review's write floor *is* the permission layer
      *  (`--permission-mode manual`), and the sandbox's own write allowance
-     *  covers the whole workspace. Left at the default, turning review to
+     *  covers the whole workspace. Left true, turning review to
      *  `manual` would buy nothing: measured on both macOS 2.1.220 and the Pi's
      *  2.1.207, `echo x > f` succeeds with the sandbox on and is refused with
-     *  this false. Present on review only — a work session must be able to
+     *  this false. False on review only — a work session must be able to
      *  write, and it now runs `acceptEdits` (ADR 0038), where a Bash redirect is
      *  not an "edit": setting this false would push every such write into an
      *  approval request nobody is there to give. Note the mode ADR 0038 chose is
      *  what closes the *tool* layer above; this key governs only whether Bash
-     *  reaches that layer at all. */
-    autoAllowBashIfSandboxed?: false;
+     *  reaches that layer at all. Work writes `true` rather than leaving the key
+     *  unset: from 2.1.335 an unset key follows a server flag, which was off
+     *  for this board's account — `bash p.sh`, `node p.js`, `npm test` and `make`
+     *  were refused as "This command requires approval" (#4036). */
+    autoAllowBashIfSandboxed: boolean;
     filesystem: {
       denyRead: string[];
       allowRead: string[];
@@ -459,8 +462,8 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
       allowUnsandboxedCommands: false,
       failIfUnavailable: true,
       // ADR 0035: review's write floor is the permission layer, and the
-      // sandbox would otherwise wave Bash past it entirely.
-      ...(readOnly && { autoAllowBashIfSandboxed: false as const }),
+      // sandbox would otherwise wave Bash past it entirely. Work says true outright (see the type)
+      autoAllowBashIfSandboxed: !readOnly,
       filesystem: {
         denyRead: ["/"],
         // ADR 0033 Status addendum (#3211): no host git config location is re-opened. The re-allow existed because git

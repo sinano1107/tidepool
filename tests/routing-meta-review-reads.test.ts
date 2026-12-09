@@ -17,7 +17,7 @@ import { answerQuestionViaWebui, decomposedChild, executionSetting, HUMAN_WEBUI,
 const at = new Date("2026-09-23T00:00:00.000Z");
 
 const opus = executionSetting("anthropic", "claude-opus-5-5");
-const sol = executionSetting("openai", "gpt-5.6-sol");
+const sol = executionSetting("openai", "gpt-6.2-sol");
 const OPUS = "anthropic / claude-opus-5-5 at effort high";
 
 function board() {
@@ -75,7 +75,7 @@ function board() {
   return { db, work, spawn, exit, allocate, routingReview };
 }
 
-const judge = { provider: "anthropic" as const, model: "claude-fable-5-1", effort: "high" };
+const judge = { provider: "anthropic" as const, model: "claude-fable-5-2", effort: "high" };
 
 const none = { board: { accepted: 0, rejected: 0 }, workspace: { accepted: 0, rejected: 0 }, seed: null };
 /** recordShadow へ渡す組(setup のみ): 実績は空、候補は2行。 */
@@ -170,8 +170,8 @@ it("shadow 行は書いた時点の両セルの受理数・却下数と除外後
   const opusRecord = { board: { accepted: 0, rejected: 2 }, workspace: { accepted: 0, rejected: 2 } };
   const solRecord = { board: { accepted: 0, rejected: 1 }, workspace: { accepted: 0, rejected: 1 } };
   const expected = [
-    { recommended: { model: "gpt-5.6-sol" }, actual: { model: "claude-opus-5-5" }, recommended_record: solRecord, actual_record: opusRecord, candidates: 2 },
-    { recommended: { model: "claude-opus-5-5" }, actual: { model: "gpt-5.6-sol" }, source: { provider: "learner" }, recommended_record: opusRecord, actual_record: solRecord, candidates: 2 },
+    { recommended: { model: "gpt-6.2-sol" }, actual: { model: "claude-opus-5-5" }, recommended_record: solRecord, actual_record: opusRecord, candidates: 2 },
+    { recommended: { model: "claude-opus-5-5" }, actual: { model: "gpt-6.2-sol" }, source: { provider: "learner" }, recommended_record: opusRecord, actual_record: solRecord, candidates: 2 },
   ];
   expect(listRoutingShadow(db, declarations, reader, { since_watermark: 0 }).shadow).toMatchObject(expected);
 
@@ -186,9 +186,9 @@ it("読み口の既定の窓は読み手より前に完了した routing の登�
   const before = work("before");
   recordShadow(db, before.id, shadow(opus, opus, "prior"), at, markPickedUp(db, before.id, at));
   const old = spawn(before.id, "deckhand", sol);
-  exit(before.id, old, ["gpt-5.6-sol"]);
+  exit(before.id, old, ["gpt-6.2-sol"]);
   allocate(before.id, old, { judge, allocation: "appropriate", cause: "uncertain", evidence: "e" });
-  const solKey = { provider: "openai", model: "gpt-5.6-sol", effort: "high" } as const;
+  const solKey = { provider: "openai", model: "gpt-6.2-sol", effort: "high" } as const;
   applyExecutionSettingsChange(db, { setting: "row", key: solKey, row: { ...solKey, tier: "standard", price_in: 1, price_out: 2 } }, "webui", at);
   routingReview(true); // 前回
   const after = work("after");
@@ -215,9 +215,9 @@ it("list_allocations は評価された注釈を session の6軸 × allocation �
   const { db, work, spawn, allocate, routingReview } = board();
   const task = work("t", "standard");
   // judge と同じ綴りの pin だけが同じ model —— 照合は学習器のセルと同じ完全一致で、前方一致する綴りは数えない(ADR 0182 決定3)
-  const selfJudged = spawn(task.id, "reef-crab", executionSetting("anthropic", "claude-fable-5-1"));
+  const selfJudged = spawn(task.id, "reef-crab", executionSetting("anthropic", "claude-fable-5-2"));
   allocate(task.id, selfJudged, { judge, allocation: "overpowered", cause: "uncertain", evidence: "e" });
-  const longContext = spawn(task.id, "reef-crab", executionSetting("anthropic", "claude-fable-5-1[1m]"));
+  const longContext = spawn(task.id, "reef-crab", executionSetting("anthropic", "claude-fable-5-2[1m]"));
   allocate(task.id, longContext, { judge, allocation: "overpowered", cause: "uncertain", evidence: "e" });
   const other = spawn(task.id, "reef-crab", opus);
   allocate(task.id, other, { judge, allocation: "overpowered", cause: "uncertain", evidence: "e" });
@@ -229,8 +229,8 @@ it("list_allocations は評価された注釈を session の6軸 × allocation �
   const session = { source_tier: "agent", workspace: "none", writer: "human" };
   expect(listAllocations(db, declarations, routingReview(), {})).toEqual({
     allocations: [
-      { ...session, row: "anthropic / claude-fable-5-1 at effort high", tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 1 },
-      { ...session, row: "anthropic / claude-fable-5-1[1m] at effort high", tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 0 },
+      { ...session, row: "anthropic / claude-fable-5-2 at effort high", tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 1 },
+      { ...session, row: "anthropic / claude-fable-5-2[1m] at effort high", tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 0 },
       { ...session, row: OPUS, tier: "economy", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 0 },
       { ...session, source_tier: "task", row: OPUS, tier: "standard", agent: "reef-crab", allocation: "overpowered", cause: "uncertain", count: 1, judged_by_same_model: 0 },
       { ...session, row: OPUS, tier: "economy", agent: "deckhand", allocation: "appropriate", cause: "uncertain", count: 1, judged_by_same_model: 0 },
@@ -337,7 +337,7 @@ it("list_routing_cells のセルはその provider / model / effort の種を段
   expect(listRoutingCells(db, routingReview(), { since_watermark: 0 })).toEqual({
     cells: [
       { cell: { provider: "anthropic", model: "claude-opus-5-5", effort: "max", advisor: null }, first_observed_event_id: seenOpus, seeds: [{ tier: "frontier", kind: "human", event_id: seedId }] },
-      { cell: { provider: "openai", model: "gpt-5.6-sol", effort: "high", advisor: null }, first_observed_event_id: seenSol, seeds: [] },
+      { cell: { provider: "openai", model: "gpt-6.2-sol", effort: "high", advisor: null }, first_observed_event_id: seenSol, seeds: [] },
     ],
     rows: [{ event_id: seedId, origin: "mcp", created_at: at.toISOString(), row, seed: { comment: "accepted by the frontier Interview" } }],
   });
@@ -372,7 +372,7 @@ it("list_routing_cells は窓の中で種が置かれたセルを、初観測が
   const seen = exit(task.id, spawn(task.id, "deckhand", opus), [opus.model]);
   routingReview(true);
   // 種つきで足し直す(表の種に opus の standard の行があるので、消してから)
-  const opusRow = { provider: "anthropic" as const, tier: "standard", model: opus.model, effort: "high", price_in: 5, price_out: 25 };
+  const opusRow = { provider: "anthropic" as const, tier: "standard", model: opus.model, effort: "high", price_in: 4, price_out: 20 };
   applyExecutionSettingsChange(db, { setting: "delete_row", provider: "anthropic", model: opus.model, effort: "high" }, "webui", at);
   const seedId = applyExecutionSettingsChange(db, { setting: "row", row: opusRow, seed: { comment: "re-measured" } }, "webui", at);
 

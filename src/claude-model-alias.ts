@@ -22,14 +22,14 @@ export type AdvisorSource = "off" | "ceiling" | "unknown_generation" | "main_abo
 /** The model families this adapter knows, lowest rank first, by concrete-id prefix. Each carries the lowest generation
  *  (major * 100 + minor) whose main takes an advisor and whether it can act as one (ADR 0200 追記 2026-10-07). A family a
  *  ceiling names also carries, per lower family, the highest main generation its alias accepts at the pinned CLI (ADR 0208
- *  決定4 —— 2.1.286: `sonnet` → Sonnet 5.5, `opus` → Opus 5.5, `fable` → Fable 5.1), checked against the docs' combination
+ *  決定4 —— 2.1.337: `sonnet` → Sonnet 5.5, `opus` → Opus 5.5, `fable` → Fable 5.2), checked against the docs' combination
  *  table at each version bump. A family missing here makes its rows non-candidates for advisor entries until a release adds
  *  it: an advisor the CLI would not attach must not reach the record or the learner's cells. */
 const FAMILIES: readonly { name: string; prefix: string; minGeneration: number; canAdvise: boolean; accepts?: Record<string, number> }[] = [
   { name: "haiku", prefix: "claude-haiku-", minGeneration: 0, canAdvise: false },
-  { name: "sonnet", prefix: "claude-sonnet-", minGeneration: 406, canAdvise: true, accepts: { haiku: 405 } },
-  { name: "opus", prefix: "claude-opus-", minGeneration: 406, canAdvise: true, accepts: { haiku: 405, sonnet: 505 } },
-  { name: "fable", prefix: "claude-fable-", minGeneration: 0, canAdvise: true, accepts: { haiku: 405, sonnet: 505, opus: 505 } },
+  { name: "sonnet", prefix: "claude-sonnet-", minGeneration: 406, canAdvise: true, accepts: { haiku: 505 } },
+  { name: "opus", prefix: "claude-opus-", minGeneration: 406, canAdvise: true, accepts: { haiku: 505, sonnet: 505 } },
+  { name: "fable", prefix: "claude-fable-", minGeneration: 0, canAdvise: true, accepts: { haiku: 505, sonnet: 505, opus: 505 } },
 ];
 
 /** `<major>[-<minor>][-<date>]` after the family prefix: minor is 1-2 digits, the date 8, so

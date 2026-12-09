@@ -358,7 +358,7 @@ function metaReviewTask(db: ReturnType<typeof openDb>, subject: "memory" | "rout
 }
 
 /** Interview の root(openai の対象1つ)と、出題で立った pin の子 —— verb の差し替えと doctrine はこの2つでだけ形が変わる(ADR 0245 / ADR 0253)。 */
-const SOL = { provider: "openai", model: "gpt-5.6-sol", effort: "high" };
+const SOL = { provider: "openai", model: "gpt-6.2-sol", effort: "high" };
 function interviewRoot(db: ReturnType<typeof openDb>) {
   const root = registerTask(db, {
     type: "interview",
@@ -786,7 +786,7 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(call.args).toEqual(expect.arrayContaining([
       "--ask-for-approval", "never", "exec", "--json", "--ephemeral", "--ignore-user-config",
       "--ignore-rules", "--strict-config", "--dangerously-bypass-hook-trust",
-      "-C", f.workspace, "-m", "gpt-5.6-terra",
+      "-C", f.workspace, "-m", "gpt-6.1-terra",
     ]));
     const config = call.args.filter((_, index) => call.args[index - 1] === "-c").join("\n");
     // 前提の破綻と自タスク外の発見の2文(ADR 0121 / issue #631)
@@ -806,6 +806,8 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(config).toContain('forced_login_method="chatgpt"');
     expect(config).toContain("project_doc_max_bytes=0");
     expect(config).toContain('web_search="disabled"');
+    // ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず既定(on-request)で走る(#4036 の実測)
+    expect(config).toContain('approval_policy="never"');
     expect(config).toContain("mcp_servers.tidepool.enabled_tools=");
     // ADR 0467 決定3: 面に出す verb ごとに直接呼びの応答の上限
     expect(cappedTools(call.args)).toEqual(enabledTools(call.args));
@@ -846,7 +848,7 @@ describe("CodexWorker (ADR 0098)", () => {
       // ADR 0110 決定3: -m と model_reasoning_effort に渡した値そのもの、および
       // ティアの出所(この agent は tier を書いていないので盤面既定)
       provider: "openai",
-      model: "gpt-5.6-terra",
+      model: "gpt-6.1-terra",
       effort: "high",
       source: { tier: "board", provider: "only" },
       // openai の正準経路は advisor を提供しない(ADR 0098)

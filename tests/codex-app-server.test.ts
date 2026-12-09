@@ -97,7 +97,8 @@ function writeCompatibleSchemas(out: string): void {
           enum: [
             "free", "go", "plus", "pro", "prolite", "promax", "team",
             "self_serve_business_prolite", "self_serve_business_usage_based", "business", "ent26",
-            "enterprise_cbp_automation", "enterprise_cbp_usage_based", "enterprise", "edu", "edu_plus", "edu_pro", "unknown",
+            "enterprise_cbp_automation", "enterprise_cbp_usage_based", "enterprise", "edu", "edu_plus", "edu_pro", "sci", "sci_plus",
+            "unknown",
           ],
         },
       },
@@ -237,6 +238,18 @@ it("fixed Codex app-server stdio returns authenticated, normalized primary and s
     { id: 3, method: "account/rateLimits/read", params: null },
     { id: 4, method: "model/list", params: { includeHidden: true } },
   ]);
+});
+
+// 0.174.0 の実測(#4036): chatgpt の account は `workspaceName`(string か null)を運び、plan に `sci` / `sci_plus` が増えた
+it("a 0.174.0 chatgpt account with a workspace name and a sci_plus plan reads as observed", async () => {
+  const result = await probe([
+    INITIALIZED,
+    { id: 2, result: { account: { type: "chatgpt", email: null, planType: "sci_plus", workspaceName: "Lab" }, requiresOpenaiAuth: true } },
+    { ...RATE_LIMITS, result: { ...RATE_LIMITS.result, rateLimits: { ...RATE_LIMITS.result.rateLimits, planType: "sci_plus" } } },
+    MODEL_LIST,
+  ]);
+
+  expect(result).toMatchObject({ status: "observed", plan: "sci_plus" });
 });
 
 // 盤面は `params: null` を送る —— 生成 schema がそれを受けなくなったら drift(0.163.0 では object か null)

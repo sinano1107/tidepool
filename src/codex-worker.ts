@@ -132,8 +132,9 @@ const OPEN_FEATURES = [
   "multi_agent",
   // 閉じると shell tool 自体が Disabled になり、unified_exec も道連れに落ちる
   "shell_tool",
-  // code mode の session provider —— gpt-5.6 系は metadata が code_mode_only で、runtime も code mode で走る
-  // (`code_mode=false` でも、#762 で観測)。閉じると Direct への fallback が無い
+  // code mode の session provider —— 種の gpt-6.1-terra / gpt-6.2-sol / gpt-6.2-astra は metadata が `tool_mode: code_mode_only`
+  // (`use_responses_lite: true`、0.174.0 の models_cache で実測、#4036)で、runtime も code mode で走る(`code_mode=false` でも、
+  // #762 で観測)。閉じると Direct への fallback が無い
   "code_mode_host",
   // 閉じると ShellCommand へ降格するだけ —— 必須機能の実装の切り替え(ADR 0135 決定2)
   "unified_exec",
@@ -144,13 +145,19 @@ const OPEN_FEATURES = [
 ] as const;
 /** `=false` が届かない名前(ADR 0135 決定4)。vendor の `apply_map` が手書きの skip list で
  *  `disable()` の前に読み飛ばすため、閉じても `features list` は true を返し続ける。stage `removed` で
- *  読む箇所は無い —— 面ではないが、導出から除かないと snapshot と食い違う。 */
+ *  読む箇所は無い —— 面ではないが、導出から除かないと snapshot と食い違う。
+ *  例外は `daemon_updates`(rust-v0.174.0 の読み、#4036): stage stable で、読み手は daemon(`codex app-server daemon`)と TUI に
+ *  在り、skip list でなく `FeaturesToml::entries()` が config から落とすので `-c` では閉じられず、閉じられるのは managed requirements
+ *  だけ。「stage removed で読み手が無い」という決定3・4 の前提から外れており、扱いは maintainer の判断待ち(#4420)。 */
 const UNSETTABLE_FEATURES = [
   "tui_app_server",
   "tool_search_always_defer_mcp_tools",
   "resize_all_images",
   "item_ids",
   "terminal_resize_reflow",
+  "worktrees",
+  "realtime_conversation",
+  "daemon_updates",
 ] as const;
 /** `codex features list` の全量(name → effective state)の写し。stage 列は含めない —— 面は state。
  * CODEX_CLI_VERSION に**従属する**期待値で、pin を上げたら下の手順で採り直す。採り直さない限り
@@ -169,7 +176,7 @@ const UNSETTABLE_FEATURES = [
  *
  * stage が deprecated / removed の名前も、ほかと同じ導出で閉じる。Codex はそれらへの `-c` に
  * 設定の警告を出し、worker の stream には `item.completed` の `type: "error"` が並ぶ
- * (0.163.0 では 7 件、#4172 で観測)。どれも既定が false で状態は変わらない。stream の読み手は
+ * (0.174.0 では 8 件、#4036 で観測)。どれも既定が false で状態は変わらない。stream の読み手は
  * error の item を数えず(codex-stream-reader.ts・precedent.ts)、モデルの入力にも入らない。
  *
  * ```bash
@@ -185,22 +192,26 @@ const UNSETTABLE_FEATURES = [
  *     *) ARGS+=(-c "features.$name=false");;
  *   esac
  * done < <(codex features list | awk '{print $1}')
- * ARGS+=(-c 'web_search="disabled"' -c tools.web_search=false -c project_doc_max_bytes=0)
+ * ARGS+=(-c 'web_search="disabled"' -c tools.web_search=false -c project_doc_max_bytes=0 -c 'approval_policy="never"')
  * codex features list "${ARGS[@]}" | awk '{print $1, $NF}'
  * ```
  */
 const FEATURE_STATES = {
   agent_message_board: "false",
+  agent_message_board_mcp: "false",
   analytics_plan_history: "false",
   api_key_cyber_access_programs: "false",
   api_key_model_discovery: "false",
+  app_server_websocket_compression: "false",
   apply_patch_freeform: "false",
   apply_patch_preserve_line_endings: "false",
   apply_patch_streaming_events: "false",
   apps: "false",
+  apps_early_resource_discovery: "false",
   apps_mcp_path_override: "false",
   artifact: "false",
   async_compaction: "false",
+  async_compaction_root_only: "false",
   auth_elicitation: "false",
   background_paginated_rollout_migration: "false",
   bedrock_setup_wizard: "false",
@@ -208,13 +219,18 @@ const FEATURE_STATES = {
   browser_use: "false",
   browser_use_external: "false",
   browser_use_full_cdp_access: "false",
+  catalog_apps_instructions: "false",
   chronicle: "false",
   cli_daybreak: "false",
+  cli_resume_account_check: "false",
   code_mode: "false",
+  code_mode_all_tools_schema: "false",
   code_mode_buffered_exec: "false",
   code_mode_host: "true",
   code_mode_host_grpc: "false",
+  code_mode_host_output_truncation: "false",
   code_mode_interrupt: "false",
+  code_mode_mcp_result_dedup: "false",
   code_mode_only: "false",
   code_mode_only_strict_3p_tools: "false",
   code_mode_prewarm: "false",
@@ -223,16 +239,23 @@ const FEATURE_STATES = {
   codex_apps_mcp_2026_07_28: "false",
   codex_git_commit: "false",
   collaboration_modes: "false",
+  command_sessions_world_state: "false",
+  compact_filesystem_context: "false",
   compaction_image_budget: "false",
   computer_use: "false",
   concurrent_reasoning_summaries: "false",
+  connector_tool_result_passthrough: "false",
   content_item_kinds: "false",
   context_management: "false",
   credential_masking: "false",
+  critical_path_timing: "false",
   current_time_reminder: "false",
   cwd_relative_turn_diffs: "false",
   daemon_auto_start: "false",
+  daemon_updates: "true",
+  daybreak_program_propagation: "false",
   default_mode_request_user_input: "false",
+  defer_image_generation: "false",
   defer_mailbox_preemption: "false",
   deferred_executor: "false",
   deferred_tool_world_state: "false",
@@ -243,25 +266,38 @@ const FEATURE_STATES = {
   exec_permission_approvals: "false",
   executed_tool_call_metadata: "false",
   executor_capability_discovery: "false",
+  executor_capability_discovery_v2: "false",
   experimental_windows_sandbox: "false",
   external_agent_memory_import: "false",
   external_migration: "false",
   fast_mode: "false",
+  file_backed_tool_audio: "false",
+  gateway_setup_wizard: "false",
+  gcp_setup_wizard: "false",
   goals: "false",
   guardian_approval: "false",
   guardian_conversation_history_tools: "false",
+  guardian_denial_reconsideration: "false",
   guardian_enhanced_node_repl_transcripts: "false",
   guardian_ext: "false",
+  guardian_include_additional_context: "false",
+  guardian_native_action_framing: "false",
+  guardian_native_multi_agent_history: "false",
+  guardian_nested_approval_context: "false",
   guardian_node_repl_transcript_images: "false",
+  guardian_recorded_items: "false",
   guardian_reuse_parent_compaction: "false",
   guardian_root_handoff_context: "false",
   guardian_trust_orchestrator_connectors: "false",
   guardianv2: "false",
   "guardianv2.thread_context": "false",
   guardianv2_decisions_comparison: "false",
+  guardianv3: "false",
+  "guardianv3.shadow_enabled": "false",
   hooks: "true",
   image_detail_original: "false",
   image_generation: "false",
+  image_generation_animation: "false",
   image_resize_notice: "false",
   in_app_browser: "false",
   in_app_chat: "false",
@@ -269,8 +305,12 @@ const FEATURE_STATES = {
   in_app_local_automation: "false",
   in_app_updates: "false",
   in_app_voice: "false",
+  incremental_exec_tools: "false",
   incremental_tools: "false",
+  incremental_tools_legacy: "false",
+  incremental_tools_legacy_gcp: "false",
   instant_interrupt: "false",
+  interrupt_on_cancel: "false",
   item_ids: "true",
   js_repl: "false",
   js_repl_tools_only: "false",
@@ -278,7 +318,11 @@ const FEATURE_STATES = {
   local_thread_store_shared_compression: "false",
   login_shell_package_path: "false",
   mcp_2026_07_28: "false",
+  mcp_connection_sharing: "false",
+  mcp_lazy_stdio_startup: "false",
   mcp_oauth_refresh_coordination: "false",
+  mcp_shared_repl_cwd: "false",
+  mcp_tool_list_changed: "false",
   memories: "false",
   mentions_v2: "false",
   model_catalog_in_context: "false",
@@ -286,20 +330,27 @@ const FEATURE_STATES = {
   multi_agent_mode: "false",
   multi_agent_v2: "false",
   multi_agent_v2_dynamic_tools: "false",
+  multi_env_copy_file: "false",
+  multi_environment_mcp: "false",
   network_proxy: "true",
   non_prefixed_mcp_tool_names: "false",
   nonfatal_clock_read_errors: "false",
   omit_app_server_notification_media: "false",
+  omit_skill_descriptions: "false",
   output_token_replay: "false",
+  per_environment_context: "false",
   personality: "false",
+  plugin_discovery_prefetch: "false",
   plugin_hooks: "false",
   plugin_sharing: "false",
   plugins: "false",
   powershell_shell_version: "false",
+  prediction_preserve_parent_tools: "false",
   prefer_mxc: "false",
   prevent_idle_sleep: "false",
   psp: "false",
-  realtime_conversation: "false",
+  realtime_conversation: "true",
+  realtime_frames_local: "false",
   reasoning_effort_override: "false",
   recommended_plugins: "false",
   remote_compaction_v2: "false",
@@ -312,10 +363,13 @@ const FEATURE_STATES = {
   respect_system_proxy: "false",
   responses_websockets: "false",
   responses_websockets_v2: "false",
+  restored_history_prewarm: "false",
   retain_client_developer_messages: "false",
   retain_client_tool_outputs: "false",
   rollout_budget: "false",
+  runtime_agent_instances: "false",
   runtime_metrics: "false",
+  safe_image_decoder: "false",
   search_tool: "false",
   secret_auth_storage: "false",
   send_async_message: "false",
@@ -324,6 +378,8 @@ const FEATURE_STATES = {
   shell_snapshot_v2: "false",
   shell_tool: "true",
   shell_zsh_fork: "false",
+  simplified_selection_hints: "false",
+  skill_catalog_deltas: "false",
   skill_env_var_dependency_prompt: "false",
   skill_mcp_dependency_install: "false",
   skill_search: "false",
@@ -332,9 +388,12 @@ const FEATURE_STATES = {
   sqlite: "false",
   stable_environment_tools: "false",
   standalone_web_search: "false",
+  statsig_gates: "false",
   steer: "false",
   step_model_switching: "false",
   subagent_default_context_limits: "false",
+  subagent_thread_environments: "false",
+  suppress_model_change_announcements: "false",
   system_proxy_fallback: "false",
   terminal_resize_reflow: "true",
   terminal_visualization_instructions: "false",
@@ -345,6 +404,9 @@ const FEATURE_STATES = {
   tool_suggest: "false",
   transcript_v2: "false",
   tui_app_server: "true",
+  tui_extensions_statusline: "false",
+  tui_multi_backend: "false",
+  tui_workspace: "false",
   ultrafast_mode: "false",
   unavailable_dummy_tools: "false",
   unbounded_connection_retries: "false",
@@ -353,17 +415,21 @@ const FEATURE_STATES = {
   unified_exec_tty: "false",
   unified_exec_zsh_fork: "false",
   unified_image_budget: "false",
+  untrusted_as_tool_output: "false",
   use_agent_identity: "false",
   use_legacy_landlock: "false",
   use_linux_sandbox_bwrap: "false",
   use_xaa: "false",
+  utc_environment_date: "false",
   view_image: "false",
+  wake_on_agent_messages: "false",
   web_search_cached: "false",
+  web_search_indexed_default: "false",
   web_search_request: "false",
   windows_sandbox_service: "false",
   workspace_dependencies: "false",
   workspace_owner_usage_nudge: "false",
-  worktrees: "false",
+  worktrees: "true",
   write_stdin_approval: "false",
 } as const;
 /** 型が縛るのは「開ける名前と `=false` が届かない名前だけが true」。採り直しで他の名前が転んでいれば、
@@ -870,6 +936,9 @@ export function boardMcpConfig(mcpUrl: string, enabledTools: readonly string[]):
     `mcp_servers.${BOARD_MCP_SERVER}.default_tools_approval_mode="approve"`,
   ];
 }
+/** ADR 0098 決定3: rust-v0.174.0 の exec は root の `--ask-for-approval never` を写さず、既定の on-request で走る(#4036 の実測)。
+ *  worker と同じ形の exec はみなこれを渡す。 */
+export const APPROVAL_NEVER = 'approval_policy="never"';
 /** 閉じる名前は導出する(ADR 0135 決定1): snapshot の全名 − 開ける名前 − `=false` が届かない名前。
  *  既定が false のものにも明示的に閉じる値を渡す。値は `=false` で、`code_mode` だけは欄を運ぶ table の `enabled=false`
  *  (ADR 0467 決定3 —— 同じ key は1度しか書けない)。開ける側を `-c` に書かないのは、それが版の宣言に当たるからである(ADR 0134 決定2)。 */
@@ -883,6 +952,7 @@ export function closedSurfaceConfig(): string[] {
     'web_search="disabled"',
     "tools.web_search=false",
     "project_doc_max_bytes=0",
+    APPROVAL_NEVER,
   ];
 }
 

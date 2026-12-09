@@ -11,7 +11,7 @@ import { api, bootTidepool, completeRoutingReviewViaMcp, divergedSession, HOUR, 
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 };
+const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 };
 
 /** routing の材料で poll させ、slot に入った routing meta-review の接続を返す。 */
 async function boardWithRoutingReview() {
@@ -238,8 +238,8 @@ it("別の行・別の設定の編集では提案は open のまま", async () =
   try {
     const questionId = await propose({ tier: "frontier" });
 
-    const fable = { provider: "anthropic", tier: "frontier", model: "claude-fable-5-1", effort: "max", price_in: 10, price_out: 50 };
-    for (const change of [{ setting: "row", key: { provider: "anthropic", model: "claude-fable-5-1", effort: "high" }, row: fable }, { setting: "priority", value: "quality" }, { setting: "advisor_ceiling", value: "fable_then_opus" }]) {
+    const fable = { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "max", price_in: 10, price_out: 50 };
+    for (const change of [{ setting: "row", key: { provider: "anthropic", model: "claude-fable-5-2", effort: "high" }, row: fable }, { setting: "priority", value: "quality" }, { setting: "advisor_ceiling", value: "fable_then_opus" }]) {
       expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(200);
     }
 
@@ -254,13 +254,13 @@ it("read_routing_settings は過去の routing の提案を、回答・修正値
   const { client, call, propose } = await boardWithRoutingReview();
   try {
     const amended = await propose({ tier: "frontier" });
-    const rejected = await propose({ effort: "low" }, { provider: "openai", model: "gpt-5.6-sol", effort: "high" });
-    const stale = await propose({ tier: "economy" }, { provider: "openai", model: "gpt-6-astra", effort: "high" });
+    const rejected = await propose({ effort: "low" }, { provider: "openai", model: "gpt-6.2-sol", effort: "high" });
+    const stale = await propose({ tier: "economy" }, { provider: "openai", model: "gpt-6.2-astra", effort: "high" });
     const open = await propose({ effort: "max" }, { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" });
     expect((await answer(amended, { answers: ["approve"], amendment: { effort: "max" }, comment: "and give it room" })).status).toBe(200);
     expect((await answer(rejected, { answers: ["reject"], comment: "sol is fine at high" })).status).toBe(200);
-    const astra = { provider: "openai", tier: "frontier", model: "gpt-6-astra", effort: "high", price_in: 12, price_out: 50 };
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", key: { provider: "openai", model: "gpt-6-astra", effort: "high" }, row: astra })).status).toBe(200);
+    const astra = { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "high", price_in: 12, price_out: 40 };
+    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "row", key: { provider: "openai", model: "gpt-6.2-astra", effort: "high" }, row: astra })).status).toBe(200);
 
     const proposal = async (id: string) => (await task(id)).question_proposal;
     expect((await call("read_routing_settings")).proposals).toEqual([
@@ -477,11 +477,11 @@ it("人間が先に段の説明を直すと提案は回答なしで観測で決�
   const { client, call } = await boardWithRoutingReview();
   try {
     const { question_id } = await proposeTierDescription(call);
-    const fable = { provider: "anthropic", tier: "frontier", model: "claude-fable-5-1", effort: "max", price_in: 10, price_out: 50 };
+    const fable = { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "max", price_in: 10, price_out: 50 };
     for (const change of [
       { setting: "edit_tier", name: "economy", description: "Edited economy." },
       { setting: "edit_tier", name: "standard", position: 0 },
-      { setting: "row", key: { provider: "anthropic", model: "claude-fable-5-1", effort: "high" }, row: fable },
+      { setting: "row", key: { provider: "anthropic", model: "claude-fable-5-2", effort: "high" }, row: fable },
     ]) {
       expect((await api(t.baseUrl, "POST", "/api/settings/execution", change)).status).toBe(200);
     }

@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { globSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -22,8 +23,8 @@ import { boardCallEnv, MCP_DESCRIPTION_LENGTH, MCP_DESCRIPTION_LENGTH_ENV } from
 import { BOARD_MCP_SERVER, boardMcpConfig, closedSurfaceConfig, configArgs, FORCED_LOGIN_METHOD, mcpNamespace, WORKER_EXEC_FLAGS } from "../src/codex-worker.js";
 import { SEED_EXECUTION_SETTINGS } from "../src/execution-setting.js";
 
-/** 固定版 2.1.286 の CLI が、上限の env が無いときに記述を切る字数(src/claude-worker.ts の MCP_DESCRIPTION_LENGTH の読み)。 */
-const CLI_DEFAULT_DESCRIPTION_CAP = 2048;
+/** 固定版 2.1.337 の CLI が、上限の env が無いときに記述を切る字数(binary の読み、#4036。2.1.286 は 2048)。 */
+const CLI_DEFAULT_DESCRIPTION_CAP = 4096;
 /** 句の照合は小文字の語の列で —— 記号と大小の違いで model の引用を外さない。 */
 const words = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").split(/\s+/).filter(Boolean);
 const phrase = (list: string[]) => ` ${list.join(" ")} `;
@@ -61,7 +62,8 @@ if (mode === "serve") {
     if (n === undefined) {
       throw new Error(
         `the longest description (${longest.name}, ${description.length} chars) has no closing phrase after char ${CLI_DEFAULT_DESCRIPTION_CAP} ` +
-          "that no other tool repeats, so this check cannot tell a cut description from a whole one",
+          "that no other tool repeats, so this check cannot tell a cut description from a whole one; pass a routing meta-review's task id " +
+          "(docs/claude-cli-version-bump.md step 5)",
       );
     }
     const expected = all.slice(-n).join(" ");
@@ -93,14 +95,19 @@ if (mode === "serve") {
         ...configArgs(config),
       ], { ...process.env, CODEX_ROLLOUT_TRACE_ROOT: trace }, "Reply with the single word DONE.");
       if (result.status !== 0) console.log(`${model}: codex exited ${result.status}: ${result.stderr.trim().split("\n").at(-1)}`);
-      // 推論の request(model と input を持つ payload)の tool の列だけを読む —— 上の段の `tools` と、responses lite の
-      // `additional_tools` の input(rust-v0.163.0 の実測)。tool_search の出力に載った deferred の spec は数えない
+      // 推論の request(input を持つ payload)の tool の列だけを読む —— 上の段の `tools` と、responses lite の `additional_tools` の
+      // input(rust-v0.163.0 の実測)。0.174.0 は websocket の warmup が tool の列を運び、推論の request は previous_response_id で続く
+      // (#4036 の実測)ので、warmup も読む。tool_search の出力に載った deferred の spec は数えない
       type Spec = { type?: string; name?: string; description?: string; defer_loading?: boolean; tools?: Spec[] };
+      type Payload = { model?: unknown; parallel_tool_calls?: unknown; input?: Array<{ type?: string; tools?: Spec[] }>; tools?: Spec[] };
       const sent = new Map<string, Spec>();
-      for (const path of globSync(join(trace, "**/payloads/*.json"))) {
-        const payload = JSON.parse(readFileSync(path, "utf8")) as { model?: unknown; input?: Array<{ type?: string; tools?: Spec[] }>; tools?: Spec[] };
-        if (payload.model === undefined || !Array.isArray(payload.input)) continue;
+      const outsideBoardNamespace = new Set<string>();
+      for (const payload of tracePayloads(trace) as Iterable<Payload>) {
+        if (!Array.isArray(payload.input)) continue;
+        // ADR 0452 決定3・7 / ADR 0467 決定3 の前提の観測(門ではない): 推論の request の parallel_tool_calls と、盤面の名前空間の外の tool
+        if (payload.model !== undefined) console.log(`${model}: request parallel_tool_calls=${JSON.stringify(payload.parallel_tool_calls)}`);
         const listed = [...(payload.tools ?? []), ...payload.input.filter((item) => item.type === "additional_tools").flatMap((item) => item.tools ?? [])];
+        for (const spec of listed) if (!(spec.type === "namespace" && spec.name === mcpNamespace(BOARD_MCP_SERVER))) outsideBoardNamespace.add(`${spec.type}:${spec.name}`);
         for (const namespace of listed.filter((spec) => spec.type === "namespace" && spec.name === mcpNamespace(BOARD_MCP_SERVER)))
           for (const spec of namespace.tools ?? []) if (spec.name) sent.set(spec.name, { ...spec, defer_loading: spec.defer_loading || namespace.defer_loading });
       }
@@ -111,6 +118,7 @@ if (mode === "serve") {
         if (spec.defer_loading === true) return [`${tool.name} (defer_loading)`];
         return spec.description === tool.description ? [] : [`${tool.name} (description differs)`];
       });
+      console.log(`${model}: other tools in the request: ${[...outsideBoardNamespace].join(", ") || "none"}`);
       const ok = result.status === 0 && wrong.length === 0;
       pass &&= ok;
       console.log(`${model}: ${sent.size} tools in ${mcpNamespace(BOARD_MCP_SERVER)}${wrong.length ? `; not whole: ${wrong.join(", ")}` : ""} — ${ok ? "合格" : "不合格"}`);
@@ -118,4 +126,18 @@ if (mode === "serve") {
   }
   console.log(pass ? "合格" : "不合格");
   process.exit(pass ? 0 : 1);
+}
+
+/** trace の payload の全件(schema 3、#4036 の実測): `payloads/*.zst` は zstd の shard で、1件は id の長さ(u16 LE)・本文の長さ(u64 LE)・id・JSON の本文。 */
+function* tracePayloads(trace: string): Generator<unknown> {
+  for (const path of globSync(join(trace, "**/payloads/*.zst"))) {
+    const shard = zstdDecompressSync(readFileSync(path));
+    for (let at = 0; at < shard.length; ) {
+      const idLength = shard.readUInt16LE(at);
+      const length = Number(shard.readBigUInt64LE(at + 2));
+      const start = at + 10 + idLength;
+      yield JSON.parse(shard.subarray(start, start + length).toString("utf8"));
+      at = start + length;
+    }
+  }
 }

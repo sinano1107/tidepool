@@ -8,7 +8,7 @@ import type { ContainmentCapability } from "./containment.js";
 import type { ResourceStop } from "./events.js";
 import { workerBaseEnv } from "./worker.js";
 
-export const CODEX_APP_SERVER_VERSION = "codex-cli 0.163.0";
+export const CODEX_APP_SERVER_VERSION = "codex-cli 0.174.0";
 
 export interface CodexCliCommandResult {
   exitCode: number | null;
@@ -101,13 +101,21 @@ const PLAN_VALUES = [
   "edu",
   "edu_plus",
   "edu_pro",
+  "sci",
+  "sci_plus",
   "unknown",
 ] as const;
 
 const accountResponse = z.object({
   account: z.discriminatedUnion("type", [
     z.object({ type: z.literal("apiKey") }).strict(),
-    z.object({ type: z.literal("chatgpt"), email: z.string().nullable(), planType: z.enum(PLAN_VALUES) }).strict(),
+    // `workspaceName` は 0.173.0 で増えた(#4036 の実測、0.174.0 で null)
+    z.object({
+      type: z.literal("chatgpt"),
+      email: z.string().nullable(),
+      planType: z.enum(PLAN_VALUES),
+      workspaceName: z.string().nullable().optional(),
+    }).strict(),
     z.object({ type: z.literal("amazonBedrock"), usesCodexManagedCredentials: z.boolean().optional() }).strict(),
   ]).nullable().optional(),
   requiresOpenaiAuth: z.boolean(),

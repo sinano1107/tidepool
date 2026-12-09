@@ -183,7 +183,7 @@ it("approve は人間の扉と同じく既定 agent が走らせられない対�
   const reviewId = await boardWithRoutingReview();
   const { eventId } = session("reef");
   // 既定 agent の entry は anthropic だけ —— openai の対象は走れない
-  const { question_id } = await call(reviewId, "propose_routing_change", proposal([eventId], { targets: [{ provider: "openai", model: "gpt-5.6-sol", effort: "low" }] }));
+  const { question_id } = await call(reviewId, "propose_routing_change", proposal([eventId], { targets: [{ provider: "openai", model: "gpt-6.2-sol", effort: "low" }] }));
 
   const refused = await answer(question_id, { answers: ["approve"] });
   expect(refused.status).toBe(409);

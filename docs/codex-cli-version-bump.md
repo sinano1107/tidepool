@@ -63,8 +63,9 @@ it. Name any opened surface without a floor.
 
 **Features that `apply_map` skips** (ADR 0135 決定4). `=false` does not reach a feature that the
 vendor's `apply_map` skips by a hand-written list before `disable()`. `UNSETTABLE_FEATURES` in
-`src/codex-worker.ts` holds only the names on that list whose default is `true`: a skipped name
-whose default is `false` stays `false` anyway. Machines catch only part of a change. A name added
+`src/codex-worker.ts` holds the names on that list whose default is `true`: a skipped name
+whose default is `false` stays `false` anyway. It also holds `daemon_updates`, which rust-v0.174.0's
+`FeaturesToml::entries()` drops from config before any `-c` reaches it. Machines catch only part of a change. A name added
 to the list fails the type of `CODEX_FEATURE_SNAPSHOT` only if its default is `true`, because then
 it shows up as `true` in step 3's snapshot. A name taken off the list fails nothing. Read the list
 at the new version, update `UNSETTABLE_FEATURES` in the VM checkout if its default-`true` names
@@ -112,8 +113,8 @@ caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board
 The board runs the Codex containment preflight at boot and on every pickup. It holds if no
 "codex Harness containment is not established" question appears on the board. If that question
 appears, its text names the surface the new CLI changed: the version, a config layer, requirements,
-a skill, the hook, the worker user prompt placement, the AGENTS.md layer, or a feature. No later
-step needs the board.
+a skill, the hook, the worker user prompt placement, the AGENTS.md layer, or a feature. Keep the
+board running through step 10: steps 8 to 10 register tasks on it.
 
 If the board fails at boot on a database error, start this run on a fresh database as in
 [the Claude handbook's step 3](claude-cli-version-bump.md#3-start-the-board-and-see-the-containment-probe-hold).
@@ -187,7 +188,8 @@ functions. It prints one row per surface as a Markdown table:
   `mcp_servers.*` and hooks) against a fake Responses endpoint. The endpoint makes the worker shell
   run `git rev-parse --git-dir` through code mode's `exec`. The row passes if no marker appears, the
   shell answers `.git`, and the same exec with `HARNESS_ONLY_ENV` removed from the env (the control)
-  writes both markers
+  writes the commondir marker. From 0.174.0 the harness git runs `status --ignore-submodules=dirty`,
+  so the control no longer writes the nested marker; the row names it as not reached
 - project layer writes (#4347): `codex sandbox -P tidepool-work` with the worker's permission
   profile cannot write `.codex/config.toml`, `.codex/hooks.json` or `.agents/skills/x/SKILL.md`,
   whether `.codex/` and `.agents/` are both absent when the sandbox starts or both present, while
@@ -330,7 +332,7 @@ nothing checks is left to the board's fail-closed handling.
 | `turn.completed.usage` always carries `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens` and `output_tokens` (codex fills `cache_write_input_tokens` with a serde default) | #2410 | Conformance seed rows (step 7) |
 | A turn that received no usage report writes an all-zero `turn.completed.usage` (`Usage::default()`), which the board reads as missing | #2426 | Conformance seed rows (step 7): the worker's usage normalization fails them |
 | `turn.completed.usage` sums the parent thread's turn sampling responses only: subagent (child thread) consumption, remote compaction V2 calls and the websocket prewarm are not in it. V1 compaction is gone: V2 is chosen by provider capability, and `remote_compaction_v2` is stage `removed` | ADR 0297 決定1 (#2427, #2430) | Not checked: it needs a model run that compacts and spawns a subagent. #2430's comment has the run |
-| The worker's exec flags: `--ask-for-approval never`, `exec --json --ephemeral --ignore-user-config --ignore-rules --strict-config --dangerously-bypass-hook-trust` | ADR 0098 決定3 | Conformance rows `skill closure` and `system layer folder` run them without `--dangerously-bypass-hook-trust`; the seed rows run part of them (step 7) |
+| The worker's exec flags: `--ask-for-approval never`, `exec --json --ephemeral --ignore-user-config --ignore-rules --strict-config --dangerously-bypass-hook-trust`. From 0.174.0 `exec` no longer takes the root `--ask-for-approval`, so the board also passes `-c approval_policy="never"`; with the policy left at on-request, `exec` prints `This thread is configured to ask a human for approval` on stderr | ADR 0098 決定3 | Conformance rows `skill closure` and `system layer folder` run them without `--dangerously-bypass-hook-trust`; the seed rows run part of them (step 7) |
 | Every spawn `-c` key parses under `--strict-config` | ADR 0142 決定1 | The containment preflight (step 5) |
 | The hook gate's registration and the `hooks/list` shape | ADR 0130 決定3 (#734) | The containment preflight (step 5) |
 | The `config/read` (`includeLayers: true`) layer shape (`name.type`, `name.file` / `dotCodexFolder`, `config`) and the `configRequirements/read` shape, where the board's `forced_login_method` flag shows up as `allowedLoginMethods`. A layer's folder is the parent of its `file` (or its `dotCodexFolder`), Codex reads that folder, and `--ignore-rules` leaves the system layer's rules on. The row exercises `rules/`; `agents/` is the same folder-presence observation | ADR 0358 決定4 | Conformance rows `config layers` and `system layer folder` (step 7) and the containment preflight (step 5) |

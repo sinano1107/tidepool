@@ -9,7 +9,7 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const [economy, standard, frontier] = SEED_TIERS;
-const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 };
+const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 };
 const OPUS_KEY = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
 const CAREFUL = { name: "careful", description: "Work where standard missed a cross-file invariant but frontier is more than needed.", position: 2 };
 

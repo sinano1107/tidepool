@@ -190,7 +190,7 @@ function applyTierChange(
   return true;
 }
 
-/** 配布される種の表。`/implementation-delegation` §4 / §5 の表と**同じ内容・同じ
+/** 配布される種の表。`/implementation-delegation` §3 の表と**同じ内容・同じ
  *  鮮度管理**で、ズレたら片方を直す(ADR 0110 / spec #541)。
  *
  *  anthropic も openai も具体 id 行で、世代交代のたびに手入れが要る —— anthropic の
@@ -200,15 +200,16 @@ function applyTierChange(
  *  なく性能で行い(第三者の同一ハーネス測定はすべて Sonnet 5 / Terra の帯)、
  *  「moonshot に frontier 級は無い」は表の穴として正直に書く(ADR 0114 決定2)。
  *  effort が全行 `high` なのは、fallback の出所が adapter 定数から表へ移った結果
- *  として既定が `medium` から上がったということである。価格の根拠と出典は #556。 */
+ *  として既定が `medium` から上がったということである。価格は #4036(出典は 2026-12-09 の
+ *  platform.claude.com/docs/en/about-claude/pricing と developers.openai.com/api/docs/pricing)。 */
 export const SEED_EXECUTION_SETTINGS: ExecutionSettingTable = [
   { provider: "anthropic", tier: "economy", model: "claude-sonnet-5-5", effort: "high", price_in: 2, price_out: 10 },
-  { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 },
-  { provider: "anthropic", tier: "frontier", model: "claude-fable-5-1", effort: "high", price_in: 10, price_out: 50 },
+  { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 },
+  { provider: "anthropic", tier: "frontier", model: "claude-fable-5-2", effort: "high", price_in: 8, price_out: 40 },
   { provider: "moonshot", tier: "economy", model: MOONSHOT_DEFAULT_MODEL, effort: "high", price_in: 3, price_out: 15 },
-  { provider: "openai", tier: "economy", model: "gpt-5.6-terra", effort: "high", price_in: 2, price_out: 12 },
-  { provider: "openai", tier: "standard", model: "gpt-5.6-sol", effort: "high", price_in: 4, price_out: 20 },
-  { provider: "openai", tier: "frontier", model: "gpt-6-astra", effort: "high", price_in: 10, price_out: 50 },
+  { provider: "openai", tier: "economy", model: "gpt-6.1-terra", effort: "high", price_in: 1, price_out: 5 },
+  { provider: "openai", tier: "standard", model: "gpt-6.2-sol", effort: "high", price_in: 2, price_out: 10 },
+  { provider: "openai", tier: "frontier", model: "gpt-6.2-astra", effort: "high", price_in: 8, price_out: 40 },
 ];
 
 /** worker session が実際に走る計算資源の組(GLOSSARY.md「実行設定」)と、その出所。
@@ -239,7 +240,7 @@ export interface ExecutionSetting {
 export interface ExecutionExclusions {
   providers: readonly Provider[];
   /** `model` は窓の綴り。Throttle の窓は系列単位の枠なので、`"fable"` の窓は
-   *  `claude-fable-5-1` の行に部分一致で当たる(ADR 0182 決定3)。 */
+   *  `claude-fable-5-2` の行に部分一致で当たる(ADR 0182 決定3)。 */
   models: readonly { provider: Provider; model: string }[];
 }
 
@@ -252,7 +253,7 @@ const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
  *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。
  *
  *  部分一致を持つのは、Throttle の窓が系列単位の枠だから —— `fable` の窓は
- *  `claude-fable-5-1` の行に当たる。学習器の行との照合は完全一致で、この式を
+ *  `claude-fable-5-2` の行に当たる。学習器の行との照合は完全一致で、この式を
  *  使わない(ADR 0182 決定3)。 */
 export function windowMatchesModel(windowModel: string, model: string): boolean {
   return windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase());

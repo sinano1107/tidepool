@@ -16,7 +16,7 @@ import { DECKHAND_AGENT, deckhandOnTier, decomposedChild, examineeRootId, HUMAN_
  *  ドメイン層。昇格 / 降格の detail は tests/learner-promotion-evidence.test.ts、MCP の inputSchema はサーバ境界の各テストが言う。 */
 const at = new Date("2026-10-23T00:00:00.000Z");
 const OPUS = "anthropic / claude-opus-5-5 at effort high";
-const SOL = { provider: "openai" as const, model: "gpt-5.6-sol", effort: "high" };
+const SOL = { provider: "openai" as const, model: "gpt-6.2-sol", effort: "high" };
 
 function board() {
   const db = openDb(":memory:");
@@ -60,7 +60,7 @@ function allocate(db: Db, spawned: number, allocation: "overpowered" | "underpow
 
 /** setup のみ: 行を別の段へ移す(人間の表の編集)。 */
 const moveRow = (db: Db, row: RowKey, tier: string) =>
-  applyExecutionSettingsChange(db, { setting: "row", key: row, row: { ...row, tier, price_in: 5, price_out: 25 } as never }, "webui", at);
+  applyExecutionSettingsChange(db, { setting: "row", key: row, row: { ...row, tier, price_in: 4, price_out: 20 } as never }, "webui", at);
 
 const taskOf = (db: Db, spawned: number) => getEvent(db, spawned)!.task_id!;
 const detailLines = (db: Db, questionId: string) => getTask(db, questionId)!.question_items![0]!.detail!.split("\n");
@@ -78,7 +78,7 @@ it("行の提案は根拠が無いと拒まれ、その行で今の段で走っ�
     row: OPUS_ROW,
     change: { tier: tierIdOf(db, "frontier") },
     evidence,
-    pin: { ...OPUS_ROW, tier: tierIdOf(db, "standard"), price_in: 5, price_out: 25 },
+    pin: { ...OPUS_ROW, tier: tierIdOf(db, "standard"), price_in: 4, price_out: 20 },
   });
 });
 
@@ -151,8 +151,8 @@ it("段を足す提案の根拠は、移す行の今の段にある全行のそ�
   for (const line of [
     "Evidence: 2 cited worker session(s), one line per tier source, row, agent, workspace, writer:",
     `- tier source task, row ${OPUS}, agent deckhand, workspace reef, writer human: 1 session(s) (tasks ${taskOf(db, opus)}); outcomes 0 accepted, 0 rejected, 1 excluded; allocation reviews none; 1 session(s) not yet reviewed`,
-    `- tier source task, row openai / gpt-5.6-sol at effort high, agent deckhand, workspace reef, writer human: 1 session(s) (tasks ${taskOf(db, sol)}); outcomes 0 accepted, 0 rejected, 1 excluded; allocation reviews none; 1 session(s) not yet reviewed`,
-    "All production sessions on the rows of tier standard in that tier, over all time: 3 in 3 line(s), 2 cited; lines not cited: tier source task, row openai / gpt-5.6-sol at effort high, agent deckhand, workspace lagoon, writer human: 1.",
+    `- tier source task, row openai / gpt-6.2-sol at effort high, agent deckhand, workspace reef, writer human: 1 session(s) (tasks ${taskOf(db, sol)}); outcomes 0 accepted, 0 rejected, 1 excluded; allocation reviews none; 1 session(s) not yet reviewed`,
+    "All production sessions on the rows of tier standard in that tier, over all time: 3 in 3 line(s), 2 cited; lines not cited: tier source task, row openai / gpt-6.2-sol at effort high, agent deckhand, workspace lagoon, writer human: 1.",
   ]) {
     expect(lines).toContain(line);
   }
@@ -164,7 +164,7 @@ it("agent の段の提案の根拠は、その agent の段の出所が agent �
   const scout = session(db, { agent: "scout", source: "agent" });
   const requested = rowSession(db, OPUS_ROW, at);
   const standard = session(db, { source: "agent" });
-  const frontier = session(db, { tier: "frontier", row: { ...OPUS_ROW, model: "claude-fable-5-1" }, source: "agent" });
+  const frontier = session(db, { tier: "frontier", row: { ...OPUS_ROW, model: "claude-fable-5-2" }, source: "agent" });
   session(db, { source: "agent", workspace: "lagoon" });
   const proposeWith = (evidence: number[]) => propose({ op: "agent_tier", agent: "deckhand", to: "economy", evidence });
 

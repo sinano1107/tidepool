@@ -126,7 +126,7 @@ Codex agent.
   });
 
   expect(options.taskExecutionCandidates?.({ assignee: null, interview_target_id: null } as Task)).toMatchObject([
-    { provider: "openai", model: "gpt-5.6-terra" },
+    { provider: "openai", model: "gpt-6.1-terra" },
   ]);
 });
 

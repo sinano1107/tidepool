@@ -41,8 +41,8 @@ caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board
 The board runs the containment probe at boot and on every pickup. It holds if no
 "claude-code Harness containment is not established" question appears on the board. If that
 question appears, its text names the tools or settings the new CLI no longer honours, or the
-mismatch between the pinned version and `claude --version`. Keep the board running for the next
-step.
+mismatch between the pinned version and `claude --version`. Keep the board running through step 6:
+steps 4 to 6 use it.
 
 If the board fails at boot on a database error (e.g. `SqliteError: NOT NULL constraint failed`),
 the database in the board home `~/.tidepool/env` points at was written by an older checkout. Don't
@@ -134,8 +134,12 @@ Then check that the board's tool descriptions still reach the worker model whole
 (ADR 0467 決定4・5). The board marks every worker tool with `_meta["anthropic/alwaysLoad"]`, so the
 CLI must not defer it behind tool search, and the worker's `CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH`
 (#3977) must keep the longest description from being cut. If either stops working, the worker
-reads a verb by its name only and nothing reports it. On the board from step 3, register a work
-task and pass its id:
+reads a verb by its name only and nothing reports it. The task you pass must see the longest
+description, and it must run past the CLI's default cut. A work task's tools stop short of the cut
+at 2.1.337, but a routing meta-review's include `propose_routing_change`, which runs past it. On the
+board from step 3, start the first routing meta-review from the settings tab's first meta-review
+door (`POST /api/settings/meta-review/first` with `{"subject":"routing"}`), and pass the new task's
+id. The door starts one real session and works once per subject on a board:
 
 ```bash
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && npx tsx scripts/tool-description-reach.ts claude "http://127.0.0.1:4590/mcp?task=<task-id>"'
@@ -144,7 +148,7 @@ limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/b
 The check loads the board's worker tools next to one unmarked control tool, with `ToolSearch` on
 the surface and `ENABLE_TOOL_SEARCH=force`. It passes when the debug log defers only the control
 tool (`Dynamic tool loading: N/1 deferred tools`) and the model quotes the closing phrase of the
-longest description. The check picks that phrase after the CLI's default cut at 2,048 characters,
+longest description. The check picks that phrase after the CLI's default cut (4,096 characters at 2.1.337),
 and it must not appear in any other tool's description, so a cut description cannot supply it. If
 no such phrase exists, the check stops before it calls the CLI, because it could not tell a cut
 description from a whole one. The debug line that reads
