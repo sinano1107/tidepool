@@ -1,5 +1,7 @@
 # checkout の skill と command は、frontmatter が盤面の許す鍵だけのときに限り worker に届く —— 許した skill の違反は (Harness, workspace) の組を止める
 
+**Status 追記: 決定1 の置き場は root の4つのまま** —— 入れ子の `.claude/skills` は、vendor の抑止が効けば読み込まれず、外れれば呼ばれる前に session が回収されるので、鍵は効かない([ADR 0473](0473-a-skill-the-claude-cli-discovers-mid-session-stops-the-harness-and-the-vendors-withholding-is-the-ordinary-path-not-the-floor.md)、2026-12-09、issue #4432)。
+
 2026-12-09 の grilling(issue #4339、#4285 の副産物)で決定。worker の CLI は、checkout の `.claude/skills/**` と `.claude/commands/**` をそのまま読む。中身を書いたのが信頼できる書き手かどうかは、ADR 0448 の spawn の線が確かめる。しかし、frontmatter のどの鍵を効かせるかは vendor が決めていた。
 
 固定版 2.1.337 の実測(#4339 のコメント、Lima VM)では、`allowed-tools` と `hooks` を持つ skill は、起動が承認要求になって headless で拒否された。ただし、起動を通すと `allowed-tools` は cwd の外への Write と WebFetch を通した(2.1.286 では通さなかった)。`context: fork` と `agent: <名前>` を持つ skill は承認なしで起動し、`--disallowedTools Agent(<名前>)` を掛けていても checkout の subagent 定義を走らせた(ADR 0354 決定2 の deny が効かない経路)。`model` は承認なしで起動し、Skill の結果には切り替え先の model だけが返った(使用量には出なかった)。
