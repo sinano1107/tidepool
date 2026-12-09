@@ -1,0 +1,99 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AgentView } from "../src/agent-create.js";
+import {
+  api,
+  bootClaudeOn,
+  callAsTask,
+  checkoutOf,
+  claudeSpawnOf,
+  commitWork,
+  GIT_FIXTURE_TEST_TIMEOUT,
+  git,
+  HOUR,
+  makeWorkspace,
+  questions,
+  queueWork,
+  runNow,
+  type Tidepool,
+  WORK_COMPLETION,
+} from "./harness.js";
+
+// ADR 0472 決定2・4: the Claude spawn closes the checkout's violating skills and commands from the version it runs on. The
+// verdicts are stated at the domain seam (tests/skill-frontmatter.test.ts); here, the deny tokens, the record and the
+// `permitted` set, a violation only on the task branch, and a review's replaced tree.
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+let t: Tidepool;
+afterEach(async () => {
+  await t?.stop();
+});
+
+// the spawn line (ADR 0448 決定1) trusts an instruction maintainer's own earlier session, so the skill reaches the spawn
+const MAINTAINER = { list: () => [{ name: "deckhand", instructionMaintainer: true } as AgentView] };
+const FORKED = ".claude/skills/forked/SKILL.md";
+const VIOLATING = "---\nname: forked\ncontext: fork\nagent: prober\n---\nbody\n";
+const CLEAN = "---\nname: forked\ndescription: Fine.\n---\nbody\n";
+const skillDeny = (args: string[]) => args[args.indexOf("--disallowedTools") + 1]!.split(",").filter((token) => token.startsWith("Skill("));
+const spawnedOf = async (id: string) =>
+  ((await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ kind: string; payload: any }>).filter(({ kind }) => kind === "worker_spawned");
+
+it("task のブランチにだけある違反は task を失敗させず、次の spawn で違反した skill と command を Skill(名前) で閉じ、届けなかった列に載せ、許可した集合から外す(ADR 0472 決定2・4)", async () => {
+  const ws = await makeWorkspace("skill-keys-task-branch");
+  const listed = async () => ({ skills: ["clean", "forked"], agents: [] });
+  const booted = await bootClaudeOn(ws, { agentAdmin: MAINTAINER, skillPings: { enumerateSkills: listed, enumerateHostSkills: async () => ({ skills: [], agents: [] }) } });
+  t = booted.t;
+  const task = queueWork(t, "add a skill", ws.name);
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, task.id)).toBeDefined());
+  const checkout = checkoutOf(t.db, task.id);
+  mkdirSync(join(checkout, ".claude/skills/forked"), { recursive: true });
+  mkdirSync(join(checkout, ".claude/skills/clean"), { recursive: true });
+  mkdirSync(join(checkout, ".claude/commands/grp"), { recursive: true });
+  commitWork(checkout, FORKED, VIOLATING);
+  commitWork(checkout, ".claude/skills/clean/SKILL.md", CLEAN);
+  commitWork(checkout, ".claude/commands/grp/inner.md", "---\nallowed-tools: Bash\n---\nbody\n");
+  await callAsTask(t, task.id, "escalate", { context: "which name?", questions: [{ title: "which name?", options: ["forked", "other"], recommendation: "forked" }] });
+  booted.proc.emitExit(0, null);
+  const stop = (await questions(t)).find((q: any) => q.parent_id === task.id && q.status === "todo");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["forked"] })).status).toBe(200);
+  await t.clock.advance(HOUR);
+
+  await vi.waitFor(async () => expect(await spawnedOf(task.id)).toHaveLength(2));
+  const rerun = booted.proc.calls.filter((call) => call.args.some((arg) => arg.endsWith(`${task.id}.sandbox.json`))).at(-1)!;
+  expect(skillDeny(rerun.args)).toEqual(["Skill(forked)", "Skill(grp:inner)"]);
+  expect((await spawnedOf(task.id)).at(-1)!.payload.skills).toMatchObject({
+    permitted: ["clean"],
+    withheld: [
+      { name: "forked", path: FORKED, keys: ["context", "agent"] },
+      { name: "grp:inner", path: ".claude/commands/grp/inner.md", keys: ["allowed-tools"] },
+    ],
+  });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+});
+
+it("review の spawn は ADR 0448 決定5 で置き換えた後の tree を検査する(ADR 0472 決定4)", async () => {
+  const ws = await makeWorkspace("skill-keys-review");
+  mkdirSync(join(ws.path, ".claude/skills/forked"), { recursive: true });
+  commitWork(ws.path, FORKED, VIOLATING);
+  const booted = await bootClaudeOn(ws, { agentAdmin: MAINTAINER });
+  t = booted.t;
+  const parent = queueWork(t, "fix the skill", ws.name);
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, parent.id)).toBeDefined());
+  commitWork(checkoutOf(t.db, parent.id), FORKED, CLEAN);
+  expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
+  booted.proc.emitExit(0, null);
+  const children = (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((x: any) => x.parent_id === parent.id);
+  const reviewId = children.find((child: any) => child.type === "review").id;
+  await runNow(t, reviewId);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, reviewId)).toBeDefined());
+
+  const { args, cwd } = claudeSpawnOf(booted.proc, reviewId)!;
+  // the tip carries the clean version; the replacement put the trusted, violating one in the worktree
+  expect(git(cwd, "show", `HEAD:${FORKED}`)).toBe(CLEAN.trimEnd());
+  expect(skillDeny(args)).toEqual(["Skill(forked)"]);
+  expect((await spawnedOf(reviewId))[0]!.payload.skills.withheld).toEqual([{ name: "forked", path: FORKED, keys: ["context", "agent"] }]);
+});

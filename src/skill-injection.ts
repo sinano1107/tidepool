@@ -2,7 +2,7 @@ import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, r
 import { isAbsolute, join, relative } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
-import { type AgentDefinition, type Harness, splitFrontmatter } from "./registry.js";
+import { type AgentDefinition, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 
 type SkillFile = { path: string; source: string };
@@ -138,7 +138,7 @@ export function checkoutSkillInjection(checkout: string, harness: Harness, defin
   const missing: string[] = [];
   for (const name of required) {
     const file = files.get(name);
-    const text = file && readRegularSkill(file, (fd) => readFileSync(fd, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"));
+    const text = file && readRegularSkill(file, (fd) => normalizeCheckoutFrontmatter(readFileSync(fd, "utf8")));
     if (file && text !== undefined) {
       injected.push({ name, path: file.path, body: splitFrontmatter(text)?.body ?? text });
     } else {

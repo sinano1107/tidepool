@@ -26,6 +26,7 @@ import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import { registerQuarantine, registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import {
+  normalizeCheckoutFrontmatter,
   type Registry,
   type RegistrySource,
   splitFrontmatter,
@@ -40,6 +41,7 @@ import {
 } from "./sandbox.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
+import { claudeWithheldSkills, type WithheldSkill } from "./skill-frontmatter.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
 import { claudeLedgerPath } from "./subagent-ledger.js";
 import {
@@ -1322,6 +1324,17 @@ export function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
   }
 }
 
+/** ADR 0472 決定2・4: what this spawn withholds from the checkout. An unreadable checkout is none: launch fails on it. */
+function withheldSkills(workspacePath: string, carried: string[]): WithheldSkill[] {
+  let root: string;
+  try {
+    root = realpathSync(workspacePath);
+  } catch {
+    return [];
+  }
+  return claudeWithheldSkills(root, carried);
+}
+
 /** What the checkout's `.claude/agents/` defines (ADR 0354 決定2): the frontmatter names, and whether some definition
  *  carried a frontmatter this side could not parse (its name, which could be any bundled one, is unknown). */
 type CheckoutSubagents = { names: string[]; unparsed: boolean };
@@ -1358,11 +1371,11 @@ function scanCheckoutSubagentNames(workspacePath: string): CheckoutSubagents {
       if (!stat.isFile() || !entry.endsWith(".md")) continue;
       let text: string;
       try {
-        text = readFileSync(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+        text = normalizeCheckoutFrontmatter(readFileSync(path, "utf8"));
       } catch {
         continue;
       }
-      const split = splitFrontmatter(text.endsWith("\n---") ? `${text}\n` : text);
+      const split = splitFrontmatter(text);
       if (!split) continue;
       let meta: unknown;
       try {
@@ -1397,11 +1410,11 @@ export type SpawnEnforcement = {
   skillDeny: string[];
   subagentDeny: string[];
   disableSlashCommands: boolean;
-  skills: { workspace: string[]; host: string[]; permitted: string[] };
+  skills: { workspace: string[]; host: string[]; permitted: string[]; withheld: WithheldSkill[] };
 };
 
-/** The spawn's skill and subagent deny lists off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2), plus the
- *  three skill sets the spawn record carries (ADR 0335 決定3). start() and the skill-floor canary (#4423) share it, so the canary
+/** The spawn's skill and subagent deny lists off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2) and the
+ *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). start() and the skill-floor canary (#4423) share it, so the canary
  *  measures the deny the board builds. */
 export function resolveSpawnDenies(
   skills: string[],
@@ -1412,12 +1425,16 @@ export function resolveSpawnDenies(
 ): SpawnEnforcement {
   const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
   const disableSlashCommands = skills.length === 0;
+  // ADR 0472 決定2・4: this spawn's checkout version —— a review's, after ADR 0448 決定5's replacement
+  const withheld = withheldSkills(workspacePath, checkout.carried);
+  const withheldNames = new Set(withheld.map(({ name }) => name));
   return {
-    // `[]` carries no per-skill deny: the flag closes every skill
-    skillDeny: disableSlashCommands ? [] : deny,
+    // `[]` carries no per-skill deny: the flag closes every skill and command
+    skillDeny: disableSlashCommands ? [] : [...new Set([...deny, ...withheldNames])],
     subagentDeny: checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(workspacePath)),
     disableSlashCommands,
-    skills: { workspace: checkout.carried, host, permitted },
+    // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
+    skills: { workspace: checkout.carried, host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
   };
 }
 

@@ -1,6 +1,6 @@
 ---
 name: deploy-pi
-description: Deploy tidepool code changes to its production Raspberry Pi (masaki@100.78.52.97, tailnet), verify the deploy, and troubleshoot a stuck deploy or a board that stops picking up tasks. Invoke explicitly via /deploy-pi — do not self-trigger from conversational context (this skill takes real production actions: SSH, systemctl, git push).
+description: "Deploy tidepool code changes to its production Raspberry Pi (masaki@100.78.52.97, tailnet), verify the deploy, and troubleshoot a stuck deploy or a board that stops picking up tasks. Invoke explicitly via /deploy-pi — do not self-trigger from conversational context (this skill takes real production actions: SSH, systemctl, git push)."
 disable-model-invocation: true
 ---
 
