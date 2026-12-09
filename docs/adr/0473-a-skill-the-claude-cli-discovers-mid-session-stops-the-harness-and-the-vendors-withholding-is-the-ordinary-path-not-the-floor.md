@@ -14,6 +14,8 @@
 
 - model が名前を知っていて Read と Skill を同じターンで呼べば、Skill の起動は回収より先に走りうる(未測定)。それでも本文に従うのは次のターンで、API の往復を要するので回収が先になる。`context: fork` の subagent も最初の API 呼び出しで止まる。本文の `` !`cmd` `` は起動時に走るが、Bash と同じ許可の判定と sandbox を通る(ADR 0472)。
 - vendor が session の途中で skill や command を足せば、決定1 は Claude の Harness を止める。閉じる側の誤りとして許し、quarantine の理由に増えた名前とその説明を載せる。
+- 発見の event を観測したのは sandbox なしの条件だけである。床が要るのは sandbox ありで gate が外れた条件で、それは作れない。その条件でも同じ event が出ると仮定している —— binary の読みでは抑止の分岐は探索の手前にあるが、発見の後の経路が sandbox の有無で分かれないかは読んでいない。
+- gate の状態は account によって違いうる。開発 VM の account では効いていたが、盤面の account で効いているかは確かめていない。
 - 回答時の probe は Provider の認証と使用量に乗る。それが走れないときは、gate が外れていることと区別できる理由を返す。
 
 ## 退けた形
@@ -24,5 +26,5 @@
 
 ## 派生
 
-- Status 追記: ADR 0025(spawn 前の列挙が覆うのは spawn 時の skill だけで、途中で増えた skill は本 ADR が止める)、ADR 0472(置き場は root のまま、入れ子は本 ADR が持つ)。
+- Status 追記: ADR 0025(spawn 前の列挙が覆うのは spawn 時の skill だけで、途中で増えた skill は本 ADR が止める)、ADR 0472(置き場は root のまま、入れ子は本 ADR が持つ)、ADR 0331(帰結の「session の途中の sandbox の失敗」と同じ形の観測が加わる)。
 - #4423 の canary に3行: sandbox の下で入れ子の skill が読み込まれない / 決定1 の観測が発見を受け取れる / 入れ子の skill の無い普段の session では一覧が増えない。
