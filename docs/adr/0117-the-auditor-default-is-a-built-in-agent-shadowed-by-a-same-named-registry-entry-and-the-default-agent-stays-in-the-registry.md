@@ -54,3 +54,7 @@ shadow 可)で、役割ポインタは決定4 の2本に `TIDEPOOL_INTERVIEWER` 
 
 帰結の 2026-09-16 追記が預けた「盤面の版」は ADR 0270 で決まった: 組み込みの当時版の鍵は本文の内容 hash で、`definition_version` の
 固定文字列 `"built-in"` は廃止、盤面は本文の履歴表を code に持つ(履歴表は ADR 0314 決定7 で撤回 —— 当時の本文は spawn 時に記録した prompt から読む。内容 hash の鍵は残る)。
+
+## 追記(2026-12-10 の grilling、issue #2844 / ADR 0476)
+
+2026-09-16 追記が「`package.json` に版を持たせる別の決定」に預けた盤面の code の版は、ADR 0476 で決まった: package の version ではなく、盤面が起動時に刻む自身の commit(盤面の版)。組み込み agent の当時版は ADR 0270 の本文の内容 hash のままで、盤面の版はそれを置き換えない。
