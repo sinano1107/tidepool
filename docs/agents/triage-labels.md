@@ -76,6 +76,10 @@ human's and is not kept here. A ticket split from a spec does not inherit the sp
 ticket. The spec stays on `high` only while one of its tickets does. No sub-ranking inside `high`: take the
 oldest `high` with no open blocker.
 
+GitHub caps an issue at 100 blocked-by relations, and closed blockers count toward the cap. When adding an edge to the
+gate issue fails with that limit, remove the edges to closed issues and add it again. The closed edges are not needed
+as history: each `high` issue's own comment says which test put it there.
+
 **Default is `low`** when it is unclear whether a test applies. Whoever files an issue labels it; raising it needs one line saying what it blocks.
 Readers: `/triage-sweep` orders its queue unlabeled → `high` → `medium` and leaves `low` out unless invoked
 as `/triage-sweep <N> low`, which sweeps only the `low` set; the sweep
