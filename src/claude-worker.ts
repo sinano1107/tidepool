@@ -26,6 +26,7 @@ import { markProjectionPending, projectWhenTranscriptCloses } from "./precedent.
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import { registerQuarantine, registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import {
+  normalizeCheckoutFrontmatter,
   type Registry,
   type RegistrySource,
   splitFrontmatter,
@@ -40,6 +41,7 @@ import {
 } from "./sandbox.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
+import { checkoutFileReader, checkSkillFrontmatter, passes, type WithheldSkill } from "./skill-frontmatter.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
 import { claudeLedgerPath } from "./subagent-ledger.js";
 import {
@@ -1309,6 +1311,29 @@ function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
   }
 }
 
+/** ADR 0472 決定2・4: the `.claude/skills` entries and commands the worker must not reach because their frontmatter carries
+ *  keys the board does not allow, by the name the CLI's Skill tool takes. A carried entry the lexical check did not reach
+ *  (the realpath scan and it disagree) is withheld too, the closed side. An unreadable checkout is none: launch fails on it. */
+function withheldSkills(workspacePath: string, carried: string[]): WithheldSkill[] {
+  let root: string;
+  try {
+    root = realpathSync(workspacePath);
+  } catch {
+    return [];
+  }
+  // Claude loads a skill only directly under `.claude/skills`; the deeper ones and the other places are Codex's
+  const checked = checkSkillFrontmatter(checkoutFileReader(root), root).filter(
+    ({ place, name }) => place === ".claude/commands" || (place === ".claude/skills" && !name.includes("/")),
+  );
+  const judged = new Set(checked.filter(({ place }) => place === ".claude/skills").map(({ name }) => name));
+  return [
+    ...checked.filter(({ verdict }) => !passes(verdict)).map(({ name, path, verdict }) => ({ name, path, ...verdict })),
+    ...carried
+      .filter((name) => !judged.has(name))
+      .map((name) => ({ name, path: `.claude/skills/${name}/SKILL.md`, unparseable: "the board could not read this entry inside the checkout" })),
+  ];
+}
+
 /** What the checkout's `.claude/agents/` defines (ADR 0354 決定2): the frontmatter names, and whether some definition
  *  carried a frontmatter this side could not parse (its name, which could be any bundled one, is unknown). */
 type CheckoutSubagents = { names: string[]; unparsed: boolean };
@@ -1345,11 +1370,11 @@ function scanCheckoutSubagentNames(workspacePath: string): CheckoutSubagents {
       if (!stat.isFile() || !entry.endsWith(".md")) continue;
       let text: string;
       try {
-        text = readFileSync(path, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+        text = normalizeCheckoutFrontmatter(readFileSync(path, "utf8"));
       } catch {
         continue;
       }
-      const split = splitFrontmatter(text.endsWith("\n---") ? `${text}\n` : text);
+      const split = splitFrontmatter(text);
       if (!split) continue;
       let meta: unknown;
       try {
@@ -1742,6 +1767,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
     const skills = agent.definition.skills;
     const checkout = scanWorkspaceSkills(place.path);
+    // ADR 0472 決定4: this spawn's checkout version —— a review's, after ADR 0448 決定5's replacement
+    const withheld = withheldSkills(place.path, checkout.carried);
     // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
     const live = liveSession(this.options.db, task.id);
     // a rejected probe is the same "could not enumerate" as null — never the old wedge
@@ -1772,8 +1799,9 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       }
       const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
       const disableSlashCommands = skills.length === 0;
-      // `[]` carries no per-skill deny: the flag closes every skill
-      const skillDeny = disableSlashCommands ? [] : deny;
+      const withheldNames = new Set(withheld.map(({ name }) => name));
+      // `[]` carries no per-skill deny: the flag closes every skill and command
+      const skillDeny = disableSlashCommands ? [] : [...new Set([...deny, ...withheldNames])];
       const subagentDeny = checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(place.path));
       // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
       // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6)
@@ -1794,7 +1822,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
           skillDeny,
           subagentDeny,
           disableSlashCommands,
-          skills: { workspace: checkout.carried, host, permitted },
+          // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
+          skills: { workspace: checkout.carried, host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
         }, routing, query, injection);
       } catch (err) {
         if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
@@ -1851,7 +1880,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       skillDeny: string[];
       subagentDeny: string[];
       disableSlashCommands: boolean;
-      skills: { workspace: string[]; host: string[]; permitted: string[] };
+      skills: { workspace: string[]; host: string[]; permitted: string[]; withheld: WithheldSkill[] };
     },
     routing: ProviderRouting,
     query: InjectionQuery | undefined,

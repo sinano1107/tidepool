@@ -1505,6 +1505,91 @@ describe("ClaudeCodeWorker", () => {
     expect(calls).toEqual([]);
   });
 
+  // ADR 0472 決定2・4: frontmatter の鍵が許す集合の外の skill と command は、許可リストに依らず届けない
+  const violatingSkillWorkspace = async () => {
+    const wsDir = await tempDir("tidepool-ws-");
+    await mkdir(join(wsDir, ".claude", "skills", "clean"), { recursive: true });
+    await mkdir(join(wsDir, ".claude", "skills", "forked"), { recursive: true });
+    await mkdir(join(wsDir, ".claude", "commands", "grp"), { recursive: true });
+    await writeFile(join(wsDir, ".claude", "skills", "clean", "SKILL.md"), "---\nname: clean\ndescription: Fine.\n---\nbody\n");
+    await writeFile(join(wsDir, ".claude", "skills", "forked", "SKILL.md"), "---\nname: forked\ncontext: fork\nagent: prober\n---\nbody\n");
+    await writeFile(join(wsDir, ".claude", "commands", "grp", "inner.md"), "---\nallowed-tools: Bash\n---\nbody\n");
+    return wsDir;
+  };
+  const WITHHELD = [
+    { name: "forked", path: ".claude/skills/forked/SKILL.md", keys: ["context", "agent"] },
+    { name: "grp:inner", path: ".claude/commands/grp/inner.md", keys: ["allowed-tools"] },
+  ];
+
+  it.each([
+    ["*", '  - "*"\n', ["clean", "debug"], ["Skill(forked)", "Skill(grp:inner)"]],
+    // 補集合が既に閉じている名前は、deny に2度載せないが記録には残す
+    ["@host", '  - "@host"\n', ["debug"], ["Skill(clean)", "Skill(forked)", "Skill(grp:inner)"]],
+  ] as const)("%s でも、違反した skill と command は Skill(名前) で閉じ、届けなかった列に鍵と載り、許可した集合から外れる(ADR 0472 決定2・4)", async (_entry, skillsYaml, permitted, skillDeny) => {
+    const wsDir = await violatingSkillWorkspace();
+    const { start, calls, db } = await makeWorker(
+      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd(skillsYaml) },
+      {
+        enumerateSkills: recordingEnumerator(["clean", "forked", "debug"]).enumerateSkills,
+        enumerateHostSkills: recordingBundledSet(["debug"]).enumerateHostSkills,
+      },
+    );
+    start("task-skill-key-violation");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", ...skillDeny]);
+    const spawned = listEvents(db, "task-skill-key-violation").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).toMatchObject({ skills: { workspace: ["clean", "forked"], host: ["debug"], permitted, withheld: WITHHELD } });
+  });
+
+  it("空の許可リストは --disable-slash-commands が全部を閉じるので Skill(名前) を足さず、違反は記録する(ADR 0472 決定4)", async () => {
+    const wsDir = await violatingSkillWorkspace();
+    const { start, calls, db } = await makeWorker(
+      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd("  []\n") },
+      { enumerateSkills: recordingEnumerator(["clean", "forked"]).enumerateSkills },
+    );
+    start("task-skill-key-violation-empty");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]!.args).toContain("--disable-slash-commands");
+    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow"]);
+    const spawned = listEvents(db, "task-skill-key-violation-empty").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).toMatchObject({ skills: { permitted: [], withheld: WITHHELD } });
+  });
+
+  it("realpath では checkout の中だが鍵の検査が辿れない entry(別名の path を通る絶対 link)は、閉じる側で届けない(ADR 0472 決定2)", async () => {
+    const wsDir = await tempDir("tidepool-ws-");
+    const alias = join(await tempDir("tidepool-alias-"), "ws");
+    await symlink(wsDir, alias);
+    await mkdir(join(wsDir, ".agents", "skills", "inner"), { recursive: true });
+    await writeFile(join(wsDir, ".agents", "skills", "inner", "SKILL.md"), "---\nallowed-tools: Write\n---\nbody\n");
+    await mkdir(join(wsDir, ".claude", "skills"), { recursive: true });
+    await symlink(join(alias, ".agents", "skills", "inner"), join(wsDir, ".claude", "skills", "inner"));
+    const { start, calls, db } = await makeWorker(
+      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n` },
+      { enumerateSkills: recordingEnumerator(["inner"]).enumerateSkills },
+    );
+    start("task-skill-key-unreached");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", "Skill(inner)"]);
+    const spawned = listEvents(db, "task-skill-key-unreached").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).toMatchObject({ skills: { workspace: ["inner"], permitted: [], withheld: [{ name: "inner", unparseable: expect.any(String) }] } });
+  });
+
+  it("違反した command の名前が --disallowedTools の token として綴れなければ spawn_failed で、worker を起こさない(ADR 0472 決定2 / ADR 0025 決定6)", async () => {
+    const wsDir = await tempDir("tidepool-ws-");
+    await mkdir(join(wsDir, ".claude", "commands"), { recursive: true });
+    await writeFile(join(wsDir, ".claude", "commands", "my cmd.md"), "---\nhooks: {}\n---\nbody\n");
+    const spawnFailures: Array<{ error_code: string | null; message: string }> = [];
+    const { start, calls } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n` }, {
+      onSpawnFailed: (_taskId, _sessionId, failure, record) => {
+        record();
+        spawnFailures.push(failure);
+      },
+    });
+    start("task-skill-key-unspellable");
+    await vi.waitFor(() => expect(spawnFailures).toEqual([{ error_code: null, message: expect.stringContaining('the deny name "my cmd" cannot be spelled') }]));
+    expect(calls).toEqual([]);
+  });
+
   it("@workspace は checkout が運ぶ skill だけを許可し、列挙に載った user 層・plugin の名前を deny する(ADR 0025 / ADR 0335 決定1)", async () => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "skills", "tdd"), { recursive: true });

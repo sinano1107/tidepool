@@ -9,6 +9,7 @@ import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJud
 import type { Provider } from "./provider.js";
 import type { PrMergeQuestionContent } from "./question-kind.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
+import type { WithheldSkill } from "./skill-frontmatter.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { TierId } from "./tier.js";
@@ -491,8 +492,10 @@ export type EventPayload =
        *  effective harness-bundled set (`@host`: the bundled set minus every checkout entry name) and the names the board permitted —— the
        *  judge splits what the worker saw into workspace / host by the first two. ADR 0337 決定2: Codex fills the same three from its own
        *  `skills/list` scopes and adds `paths` (permitted name → SKILL.md path as Codex listed it) for the Episode projection; Claude records and Codex records
-       *  written before it have no `paths`, read as empty. */
-      skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string> };
+       *  written before it have no `paths`, read as empty. ADR 0472 決定4: `withheld` is what Claude's spawn closed because its
+       *  frontmatter carries keys the board does not allow (name, path and the keys or why it was unreadable) —— on every Claude
+       *  spawn, `[]` included; such a name is not in `permitted`. Codex records and Claude records before it have none. */
+      skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string>; withheld?: WithheldSkill[] };
       /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_verbs_hidden?: GitHubVerbsHidden;
     }

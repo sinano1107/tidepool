@@ -854,6 +854,13 @@ export function splitFrontmatter(raw: string): { frontmatter: string; body: stri
   return match ? { frontmatter: match[1]!, body: match[2]! } : null;
 }
 
+/** A checkout file as the CLI reads it, before `splitFrontmatter`: a BOM dropped, CRLF line ends turned into LF and a
+ *  closing fence at end of file given its line end. The checkout's subagent scan and skill key check share it. */
+export function normalizeCheckoutFrontmatter(raw: string): string {
+  const text = raw.replace(/^﻿/, "").replace(/\r\n/g, "\n");
+  return text.endsWith("\n---") ? `${text}\n` : text;
+}
+
 /** schema に無いキー(issue #2694)。値ではなく**キーの存在**で数える。 */
 function unknownFrontmatterFields(raw: unknown): string[] {
   const meta = (raw ?? {}) as Record<string, unknown>;
