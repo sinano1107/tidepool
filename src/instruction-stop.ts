@@ -332,7 +332,7 @@ function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maint
   };
 }
 
-/** 門が読んだ tip(ADR 0362 決定2 と同じく fork 元との merge-base `base` から `tip` までの `delta`)。 */
+/** 門が読んだ tip(`base` から `tip` までの `delta` —— `base` は完了時の判定では task の差分の始点、ほかは fork 元との merge-base、ADR 0479 決定4)。 */
 export interface JudgedTip {
   base: string;
   tip: string;
