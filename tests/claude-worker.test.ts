@@ -1521,14 +1521,10 @@ describe("ClaudeCodeWorker", () => {
     { name: "grp:inner", path: ".claude/commands/grp/inner.md", keys: ["allowed-tools"] },
   ];
 
-  it.each([
-    ["*", '  - "*"\n', ["clean", "debug"], ["Skill(forked)", "Skill(grp:inner)"]],
-    // 補集合が既に閉じている名前は、deny に2度載せないが記録には残す
-    ["@host", '  - "@host"\n', ["debug"], ["Skill(clean)", "Skill(forked)", "Skill(grp:inner)"]],
-  ] as const)("%s でも、違反した skill と command は Skill(名前) で閉じ、届けなかった列に鍵と載り、許可した集合から外れる(ADR 0472 決定2・4)", async (_entry, skillsYaml, permitted, skillDeny) => {
+  it("補集合が既に閉じている違反した skill は deny に2度載せず、届けなかった列には残す(ADR 0472 決定4)", async () => {
     const wsDir = await violatingSkillWorkspace();
     const { start, calls, db } = await makeWorker(
-      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd(skillsYaml) },
+      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd('  - "@host"\n') },
       {
         enumerateSkills: recordingEnumerator(["clean", "forked", "debug"]).enumerateSkills,
         enumerateHostSkills: recordingBundledSet(["debug"]).enumerateHostSkills,
@@ -1536,9 +1532,9 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-skill-key-violation");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", ...skillDeny]);
+    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", "Skill(clean)", "Skill(forked)", "Skill(grp:inner)"]);
     const spawned = listEvents(db, "task-skill-key-violation").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { workspace: ["clean", "forked"], host: ["debug"], permitted, withheld: WITHHELD } });
+    expect(spawned.payload).toMatchObject({ skills: { workspace: ["clean", "forked"], host: ["debug"], permitted: ["debug"], withheld: WITHHELD } });
   });
 
   it("空の許可リストは --disable-slash-commands が全部を閉じるので Skill(名前) を足さず、違反は記録する(ADR 0472 決定4)", async () => {

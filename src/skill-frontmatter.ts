@@ -6,7 +6,7 @@ import { normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 
 /** ADR 0472 決定1: the frontmatter keys a checkout skill or command may carry. A board constant, so the floor does not
  *  depend on data (ADR 0013); a key the vendor adds next falls outside it. */
-export const ALLOWED_SKILL_KEYS: ReadonlySet<string> = new Set([
+const ALLOWED_SKILL_KEYS: ReadonlySet<string> = new Set([
   "name",
   "description",
   "when_to_use",
@@ -68,7 +68,8 @@ function resolveInside(read: CheckoutRead, root: string, path: string): string |
     }
     pending = [...target.split("/"), ...pending];
   }
-  return resolved.join("/");
+  // the root itself is not inside the checkout, as the spawn's realpath scan reads it
+  return resolved.length > 0 ? resolved.join("/") : undefined;
 }
 
 /** ADR 0472 決定1: the frontmatter's keys against the allowed set. A frontmatter the board cannot read the way the CLI might
@@ -114,7 +115,9 @@ function judgeFile(read: CheckoutRead, root: string, path: string): FrontmatterV
  *  inside the checkout are followed; an entry leaving it is not listed (ADR 0335 keeps it outside every allowlist). */
 export function checkSkillFrontmatter(read: CheckoutRead, root: string): CheckedFrontmatter[] {
   const checked: CheckedFrontmatter[] = [];
-  const walk = (place: SkillPlace, rel: string[], ancestors: string[]) => {
+  // shortcut: no depth or entry cap and every entry is resolved from the root, so a huge or link-fanned tree under a place
+  // slows each spawn; cap it when a workspace shows that.
+  const walk =(place: SkillPlace, rel: string[], ancestors: string[]) => {
     const resolved = resolveInside(read, root, [place, ...rel].join("/"));
     if (resolved === undefined || ancestors.includes(resolved)) return;
     const entry = read(resolved);

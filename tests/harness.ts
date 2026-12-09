@@ -535,6 +535,8 @@ export async function bootClaudeOn(
   options: Pick<BootOptions, "agentAdmin" | "registryAvailability" | "resolveWorkspace" | "taskExecutionCandidates" | "workspaceAdmin"> & {
     beforeStart?: (db: Db, taskId: string) => void;
     registryFiles?: Record<string, string>;
+    /** the skill enumeration and bundled-set pings; by default both answer nothing */
+    skillPings?: typeof noSkillPings;
   } = {},
 ): Promise<{ t: Tidepool; proc: ReturnType<typeof recordingSpawn>; registryDir: string }> {
   const dir = await tempDir("tidepool-claude-board-");
@@ -560,7 +562,7 @@ export async function bootClaudeOn(
         workspacesDir: join(dir, "workspaces"),
         mcpUrl: "http://127.0.0.1:1/mcp",
         logDir,
-        ...noSkillPings,
+        ...(options.skillPings ?? noSkillPings),
       });
       const start = worker.start.bind(worker);
       worker.start = (task, ...rest) => {

@@ -39,16 +39,21 @@ const skillDeny = (args: string[]) => args[args.indexOf("--disallowedTools") + 1
 const spawnedOf = async (id: string) =>
   ((await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ kind: string; payload: any }>).filter(({ kind }) => kind === "worker_spawned");
 
-it("task のブランチにだけある違反は task を失敗させず、次の spawn で閉じて記録する(ADR 0472 決定4)", async () => {
+it("task のブランチにだけある違反は task を失敗させず、次の spawn で違反した skill と command を Skill(名前) で閉じ、届けなかった列に載せ、許可した集合から外す(ADR 0472 決定2・4)", async () => {
   const ws = await makeWorkspace("skill-keys-task-branch");
-  const booted = await bootClaudeOn(ws, { agentAdmin: MAINTAINER });
+  const listed = async () => ({ skills: ["clean", "forked"], agents: [] });
+  const booted = await bootClaudeOn(ws, { agentAdmin: MAINTAINER, skillPings: { enumerateSkills: listed, enumerateHostSkills: async () => ({ skills: [], agents: [] }) } });
   t = booted.t;
   const task = queueWork(t, "add a skill", ws.name);
   await t.clock.advance(HOUR);
   await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, task.id)).toBeDefined());
   const checkout = checkoutOf(t.db, task.id);
   mkdirSync(join(checkout, ".claude/skills/forked"), { recursive: true });
+  mkdirSync(join(checkout, ".claude/skills/clean"), { recursive: true });
+  mkdirSync(join(checkout, ".claude/commands/grp"), { recursive: true });
   commitWork(checkout, FORKED, VIOLATING);
+  commitWork(checkout, ".claude/skills/clean/SKILL.md", CLEAN);
+  commitWork(checkout, ".claude/commands/grp/inner.md", "---\nallowed-tools: Bash\n---\nbody\n");
   await callAsTask(t, task.id, "escalate", { context: "which name?", questions: [{ title: "which name?", options: ["forked", "other"], recommendation: "forked" }] });
   booted.proc.emitExit(0, null);
   const stop = (await questions(t)).find((q: any) => q.parent_id === task.id && q.status === "todo");
@@ -57,8 +62,14 @@ it("task のブランチにだけある違反は task を失敗させず、次�
 
   await vi.waitFor(async () => expect(await spawnedOf(task.id)).toHaveLength(2));
   const rerun = booted.proc.calls.filter((call) => call.args.some((arg) => arg.endsWith(`${task.id}.sandbox.json`))).at(-1)!;
-  expect(skillDeny(rerun.args)).toEqual(["Skill(forked)"]);
-  expect((await spawnedOf(task.id)).at(-1)!.payload.skills.withheld).toEqual([{ name: "forked", path: FORKED, keys: ["context", "agent"] }]);
+  expect(skillDeny(rerun.args)).toEqual(["Skill(forked)", "Skill(grp:inner)"]);
+  expect((await spawnedOf(task.id)).at(-1)!.payload.skills).toMatchObject({
+    permitted: ["clean"],
+    withheld: [
+      { name: "forked", path: FORKED, keys: ["context", "agent"] },
+      { name: "grp:inner", path: ".claude/commands/grp/inner.md", keys: ["allowed-tools"] },
+    ],
+  });
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 

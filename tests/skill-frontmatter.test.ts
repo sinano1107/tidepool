@@ -110,6 +110,8 @@ describe("checkSkillFrontmatter", () => {
       ".claude/skills/absolute": { link: "/ws/.agents/skills/inner" },
       ".claude/skills/outside": { link: "../../../elsewhere/skill" },
       ".claude/skills/outside-absolute": { link: "/elsewhere/skill" },
+      ".claude/skills/root": { link: "../.." },
+      ".claude/skills/root-absolute": { link: "/ws" },
       ".claude/skills/plain/SKILL.md": { link: "../../../../elsewhere/SKILL.md" },
       ".claude/commands": { link: "../shared/commands" },
       "shared/commands/run.md": skill("shell: bash\n"),
@@ -146,6 +148,8 @@ describe("checkSkillFrontmatter", () => {
     }
     symlinkSync("../../.agents/skills/inner", join(repo, ".claude/skills/linked"));
     symlinkSync("/nowhere/skill", join(repo, ".claude/skills/outside"));
+    // the checkout root is not a skill inside it (ADR 0335)
+    symlinkSync("../..", join(repo, ".claude/skills/root"));
     git(repo, "init", "--quiet");
     git(repo, "add", "-A");
     git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "skills");
