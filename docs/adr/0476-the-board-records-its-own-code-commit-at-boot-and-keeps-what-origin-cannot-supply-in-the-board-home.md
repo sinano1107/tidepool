@@ -16,7 +16,7 @@ judge の入力の話で、不具合を追う人間という読み手は検討�
 3. **版を取り出すための object は、checkout ではなく board home の保管用 repo に keep-around で留める。** 留めるのは origin の main
    から辿れない分(未 push の commit と snapshot)だけで、同じ sha は作り直さない。盤面は checkout に書かない。記録は board home に
    残るので、版も同じ場所に置けば、checkout を clone し直しても記録の版を取り出せる。scratch board の checkout に書かないという約束
-   (`scripts/scratch-board.sh`)も、sandbox の中で起動したときの書き込み拒否も、この置き場所なら当たらない。
+   (`scripts/scratch-board.sh`)も守られ、worktree の `.git` の実体(worktree の外)へ sandbox の中から書けるかにも依らない。
 4. **commit が読めない、snapshot を作れない、保管用 repo に書けない、のいずれかのとき、盤面は起動を拒む。** 盤面は workspace の操作に
    git を必須としており、拒んで壊れる運用は `.git` を除外する Pi の配備経路(`scripts/deploy-pi.sh`)だけである。Pi は実稼働の前に
    作り直すので、この経路は直さない。
@@ -32,5 +32,5 @@ judge の入力の話で、不具合を追う人間という読み手は検討�
 
 ## 帰結
 
-- events 以外の表の行は、`created_at` で直前の `board_started` に結ぶ。時計が飛ぶとこの対応は狂いうる。
-- commit と実際に入っている依存(`node_modules`)のずれは盤面の版から追えない(派生 issue)。
+- event を伴わない表の行は、`created_at` で直前の `board_started` に結ぶ。時計が再起動をまたいで戻ると、この対応は狂いうる(#4468)。
+- commit と実際に入っている依存(`node_modules`)のずれは盤面の版から追えない(#4467)。
