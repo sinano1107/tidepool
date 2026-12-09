@@ -28,4 +28,4 @@
 ## 派生
 
 - Status 追記: ADR 0025(spawn 前の列挙が覆うのは spawn 時の skill だけで、途中で増えた skill は本 ADR が止める)、ADR 0472(置き場は root のまま、入れ子は本 ADR が持つ)、ADR 0331(帰結の「session の途中の sandbox の失敗」と同じ形の観測が加わる)。
-- #4423 の canary に3行: sandbox の下で入れ子の skill が読み込まれない / 決定1 の観測が発見を受け取れる / 入れ子の skill の無い普段の session では一覧が増えない。
+- #4423 の canary に3行: sandbox の下で入れ子の skill が読み込まれない / 決定1 の観測が発見を受け取れる / 入れ子の skill の無い普段の session では init の行の後に `commands_changed` が出ない。

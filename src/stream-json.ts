@@ -34,12 +34,12 @@ export function parseStreamLine(line: string): Record<string, unknown> | null {
 /** Is this the `type: "system", subtype: "init"` line — the CLI's own report of
  *  what it resolved for the session? One per session, even when the session
  *  raised subagents (measured). */
-const isInitLine = (parsed: Record<string, unknown> | null): boolean =>
+export const isInitLine = (parsed: Record<string, unknown> | null): boolean =>
   parsed !== null && parsed.type === "system" && parsed.subtype === "init";
 
 /** The init line's string-array fields. `skills` is ADR 0025's enumeration;
  *  `agents` the subagents ADR 0354 決定2 closes by name; `tools` is the surface ADR 0039 compares against the board's
- *  Tool allowlist; `slash_commands` the spawn-time list a mid-session skill discovery is measured against (ADR 0473 決定1).
+ *  Tool allowlist; `slash_commands` the spawn-time list a mid-session skill discovery's reason is worded against (ADR 0473 決定1).
  *  Fail-closed: a non-init line, or a field that isn't an array of strings,
  *  reads as "not the init report" rather than as an empty answer. */
 export function readInitField(

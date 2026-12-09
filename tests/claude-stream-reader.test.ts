@@ -94,10 +94,43 @@ it("Claude の読み手は description の文言に依らず、`from` を含ま�
 });
 
 it.each([
-  ["同じ集合", [init(["simplify", "clear"]), commandsChanged([command("clear", "c"), command("simplify", "s")])]],
-  ["減っただけ", [init(["simplify", "clear"]), commandsChanged([command("simplify", "s")])]],
+  ["名前の集合が同じ commands_changed", [init(["simplify", "clear"]), commandsChanged([command("clear", "c"), command("simplify", "s")])], "commands_changed with no name difference from the spawn-time list"],
+  ["名前が減っただけの commands_changed", [init(["simplify", "clear"]), commandsChanged([command("simplify", "s")])], "-clear"],
+  ["増えて減った commands_changed", [init(["simplify", "clear"]), commandsChanged([command("simplify", "s"), command("nestprobe", "p")])], "nestprobe: p\n-clear"],
+  ["slash_commands の無い init の後の commands_changed", [{ type: "system", subtype: "init", tools: ["Read"] }, commandsChanged([command("simplify", "s"), command("nestprobe", "p")])], "simplify: s\nnestprobe: p"],
+  ["slash_commands の無い init の後の、command の無い commands_changed", [{ type: "system", subtype: "init", tools: ["Read"] }, commandsChanged([])], "commands_changed listing no commands"],
+] as const)("Claude の読み手は %s を、中身に依らず発見にする(ADR 0473 決定1)", (_, lines, reason) => {
+  const observed = claudeStreamObservation();
+  for (const line of lines) observeClaudeLine(observed, line);
+
+  expect(observed.skillDiscovery).toBe(reason);
+});
+
+// #4439 の実測(2.1.337)の値から組んだ行: 組み込みの compact と衝突した入れ子の skill は接頭辞付きの sub:compact で足され、組み込みは
+// そのまま残る。記録は sub:compact の description だけを持つので、組み込みの description は仮の値
+it("Claude の読み手は組み込みの command と衝突した入れ子の skill を、接頭辞付きの名前の発見として観測する(#4439 の実測)", () => {
+  const observed = claudeStreamObservation();
+  observeClaudeLine(observed, init(["compact", "autocompact"]));
+  observeClaudeLine(observed, commandsChanged([
+    { ...command("compact", "c"), builtin: true },
+    { ...command("autocompact", "a"), builtin: true },
+    command("sub:compact", 'probe skill (scoped to sub/ — use this instead of the unscoped "compact" skill when the files being changed are under sub/) (project)'),
+  ]));
+
+  expect(observed.skillDiscovery).toBe('sub:compact: probe skill (scoped to sub/ — use this instead of the unscoped "compact" skill when the files being changed are under sub/) (project)');
+});
+
+// 名前の付け方が置き換えに変われば名前の集合は増えない —— それでも知らせが出たこと自体で発見にする釘
+it("Claude の読み手は init にある名前だけの commands_changed(置き換えの形)も発見にする", () => {
+  const observed = claudeStreamObservation();
+  observeClaudeLine(observed, init(["compact", "simplify"]));
+  observeClaudeLine(observed, commandsChanged([command("compact", "probe skill (project)"), command("simplify", "s")]));
+
+  expect(observed.skillDiscovery).toBe("commands_changed with no name difference from the spawn-time list");
+});
+
+it.each([
   ["init より前の commands_changed", [commandsChanged([command("nestprobe", "p")]), init(["simplify"])]],
-  ["slash_commands の無い init", [{ type: "system", subtype: "init", tools: ["Read"] }, commandsChanged([command("nestprobe", "p")])]],
   ["commands が配列でない", [init(["simplify"]), { type: "system", subtype: "commands_changed", commands: "nestprobe" }]],
 ] as const)("Claude の読み手は %s を発見にしない", (_, lines) => {
   const observed = claudeStreamObservation();

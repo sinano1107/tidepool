@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BoardCall, type CallOutput, readOutput } from "./board-call.js";
 import { CLAUDE_PROBE_SETTING, probeBoardCall } from "./claude-cli-auth.js";
-import { claudeExitFields, claudeStreamObservation, observeClaudeLine, pairedToolResults } from "./claude-stream-reader.js";
+import { claudeExitFields, claudeStreamObservation, observeClaudeLine, pairedToolResults, skillDiscoveryReason } from "./claude-stream-reader.js";
 import { atSandboxedProbeDir, pinnedModelFlags, spawnTools } from "./claude-worker.js";
 import type { ProbeBoardCall } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
@@ -22,8 +22,9 @@ const LIMIT_MS = 120_000;
 const STDERR_TAIL_CHARS = 2000;
 
 /** probe の出力(`null` は口が答えを返さなかった)の判定。`file` の Read が error でない結果を返した後も、実 session と同じ検出
- *  (`skillDiscovery`、ADR 0473 決定1)が何も見なければ成立 —— 発見は Read の結果の行より前に出るので、結果が出た後の不在が抑止の証拠で、
- *  session が予算の上限で is_error に終わっても変わらない。発見があれば gate が外れている不成立。どちらでもなければ、試せなかった理由を
+ *  (`skillDiscovery`、ADR 0473 決定1: init の後の `commands_changed` の知らせ)が何も見なければ成立 —— 知らせは Read の結果の行より前に
+ *  出るので、結果が出た後の不在が抑止の証拠で、session が予算の上限で is_error に終わっても変わらない。知らせがあれば、名前が増えなくても
+ *  gate が外れている不成立。どちらでもなければ、試せなかった理由を
  *  CLI の exit code と stderr の末尾ごと載せた、gate と区別できる不成立。 */
 function nestedDiscoveryVerdict(output: CallOutput | null, file: string): NestedDiscoveryProbeResult {
   if (output === null) {
@@ -54,9 +55,7 @@ function nestedDiscoveryVerdict(output: CallOutput | null, file: string): Nested
   if (observed.skillDiscovery) {
     return {
       available: false,
-      reason:
-        "the nested-discovery probe's session, under the board's sandbox profile, discovered skills mid-session that were not in its " +
-        `spawn-time list — the Claude CLI's suppression of nested skill discovery is off. Added:\n${observed.skillDiscovery}`,
+      reason: skillDiscoveryReason("the nested-discovery probe's session, under the board's sandbox profile,", observed.skillDiscovery),
       ...boardCall,
     };
   }
