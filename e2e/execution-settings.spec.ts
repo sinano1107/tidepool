@@ -22,7 +22,7 @@ test("Provider 順位・優先順位の既定・advisor の上限を1カード�
   await openBoardSettings(page, t.baseUrl);
 
   const card = page.getByTestId("execution-defaults");
-  await expect(card).toContainText("anthropic › moonshot › openai");
+  await expect(card).toContainText("anthropic › openai › moonshot");
   await card.getByRole("button", { name: "Edit" }).click();
 
   const save = card.getByRole("button", { name: "Save execution defaults" });
@@ -30,15 +30,15 @@ test("Provider 順位・優先順位の既定・advisor の上限を1カード�
   // 同じ Provider を2度選ぶと順列でないので送れない
   await card.getByLabel("Rank 1").selectOption("openai");
   await expect(save).toBeDisabled();
-  await card.getByLabel("Rank 3").selectOption("anthropic");
+  await card.getByLabel("Rank 2").selectOption("anthropic");
   await card.getByLabel("Default priority").selectOption("cost");
   await card.getByLabel("Advisor ceiling").selectOption("opus");
   await expect(save).toBeEnabled();
   await save.click();
 
-  await expect(card).toContainText("openai › moonshot › anthropic");
+  await expect(card).toContainText("openai › anthropic › moonshot");
   expect((await api(t.baseUrl, "GET", "/api/settings/execution")).json).toMatchObject({
-    providerRank: ["openai", "moonshot", "anthropic"],
+    providerRank: ["openai", "anthropic", "moonshot"],
     priority: "cost",
     advisorCeiling: "opus",
   });
