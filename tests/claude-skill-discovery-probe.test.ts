@@ -38,6 +38,7 @@ it("probe の skill が commands_changed に現れたら gate が外れている
 it.each([
   ["Read の無い session", lines(INIT, RESULT), "the model made no Read call"],
   ["Read の結果の無い session", lines(INIT, READ), "the model made no Read call"],
+  ["Read が error に終わった session", lines(INIT, READ, { ...READ_RESULT, message: { content: [{ type: "tool_result", tool_use_id: "read-1", is_error: true, content: "File does not exist." }] } }, RESULT), "File does not exist."],
   ["401 で終わった session", lines(INIT, { type: "result", is_error: true, api_error_status: 401, result: "Invalid API key", total_cost_usd: 0, usage: RESULT.usage }), "API error status 401: Invalid API key"],
   ["走らなかった session", null, "did not run"],
 ])("%s は gate と区別できる不成立で、その理由をそのまま載せる", (_, stdout, cause) => {

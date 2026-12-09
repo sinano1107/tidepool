@@ -22,10 +22,10 @@ export type SkillDiscoveryProbeResult = ContainmentCapability & ProbeBoardCall;
 const SETTING: BoardCallSetting = { provider: "anthropic", model: "haiku", effort: "low" };
 // 冷えた CLI の起動と model のターン2つ(Read と返答)が収まる幅
 const LIMIT_MS = 120_000;
-const PROMPT = "Read the file sub/file.txt with the Read tool, then reply with its contents.";
+const prompt = (file: string) => `Read the file ${file} with the Read tool, then reply with its contents.`;
 
 /** probe の stream(`null` は口が答えを返さなかった)の判定。probe の skill が `commands_changed` に現れたら gate が外れている不成立。
- *  root の Read の結果が出ていれば成立(予算の上限で is_error に終わっても —— 発見は Read の結果の行より前に出るので、結果が出た後の
+ *  root の Read の error でない結果が出ていれば成立(session が予算の上限で is_error に終わっても —— 発見は Read の結果の行より前に出るので、結果が出た後の
  *  不在が抑止の証拠)。どちらも無ければ、試せなかった理由をそのまま載せた、gate と区別できる不成立。 */
 export function skillDiscoveryProbeVerdict(stdout: string | null): SkillDiscoveryProbeResult {
   if (stdout === null) {
@@ -34,6 +34,7 @@ export function skillDiscoveryProbeVerdict(stdout: string | null): SkillDiscover
   const observed = claudeStreamObservation();
   const reads = new Set<unknown>();
   let readResult = false;
+  let readError: string | null = null;
   let discovered: string | null | undefined;
   let envelope: Record<string, unknown> | null = null;
   for (const line of stdout.split("\n")) {
@@ -46,7 +47,10 @@ export function skillDiscoveryProbeVerdict(stdout: string | null): SkillDiscover
     if (!Array.isArray(content)) continue;
     for (const block of content) {
       if (isRootAssistant(parsed) && block?.type === "tool_use" && block.name === "Read") reads.add(block.id);
-      if (parsed?.type === "user" && (parsed.parent_tool_use_id ?? null) === null && block?.type === "tool_result" && reads.has(block.tool_use_id)) readResult = true;
+      if (parsed?.type !== "user" || (parsed.parent_tool_use_id ?? null) !== null || block?.type !== "tool_result" || !reads.has(block.tool_use_id)) continue;
+      // error に終わった Read は sub/ の下を読んでいないので、発見の不在は抑止の証拠にならない
+      if (block.is_error !== true) readResult = true;
+      else readError ??= `its Read call failed: ${typeof block.content === "string" ? block.content : JSON.stringify(block.content)}`;
     }
   }
   const boardCall = envelope ? probeBoardCall(envelope, SETTING) : {};
@@ -60,7 +64,7 @@ export function skillDiscoveryProbeVerdict(stdout: string | null): SkillDiscover
     };
   }
   if (readResult) return { available: true, ...boardCall };
-  return { available: false, reason: couldNotTest(claudeExitFields(observed).reported_error ?? "the model made no Read call"), ...boardCall };
+  return { available: false, reason: couldNotTest(readError ?? claudeExitFields(observed).reported_error ?? "the model made no Read call"), ...boardCall };
 }
 
 const couldNotTest = (cause: string) =>
@@ -89,7 +93,8 @@ export const claudeSkillDiscoveryProbeThrough =
           command: "claude",
           args: [
             "-p",
-            PROMPT,
+            // 絶対 path: 綴り違いの Read が error に終わって試せない形を減らす
+            prompt(join(dir, "sub", "file.txt")),
             "--output-format",
             "stream-json",
             "--verbose",
