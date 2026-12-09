@@ -6,11 +6,12 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { checkoutRootReads, permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
+import { judgedTip } from "../src/instruction-stop.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { assertCompletable, cancelTaskDirectly, completeTask, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { assertCompletable, cancelTaskDirectly, completeTask, fillEmptyWorkspace, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import {
   CheckoutHostError,
   holdsBaseline,
@@ -25,11 +26,12 @@ import {
   redoOwedReleases,
   releaseWorkspace,
   runPlaceReadPaths,
+  stampTaskRecord,
   taskDiff,
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -838,6 +840,101 @@ it("fork 元と履歴を共有しない tip の work の checkout は、差分�
 
   expect(diffStart(resumed.path)).toBeUndefined();
   expect(openedDiff(task.id)).toEqual({ task: task.id, none: "no_shared_history" });
+});
+
+/** 名前の場所で `taskId` のブランチを `from` から切り、`file` を1つ commit して保護ブランチ `main` へ戻る。`recorded` が偽なら
+ *  `task_branch_created` を残さない(記録の欠け、#4482)。tip を返す。 */
+function commitOnBranchFrom(named: WorkspaceConfig, taskId: string, from: string, file: string, recorded = true): string {
+  if (recorded) seedTaskBranch(db, named, taskId, from);
+  else {
+    git(named.path, "branch", `task/${taskId}`, from);
+    fillEmptyWorkspace(db, taskId, named.name);
+    stampTaskRecord(db, taskId, named);
+  }
+  git(named.path, "switch", "--quiet", `task/${taskId}`);
+  commitWork(named.path, file, `${file}\n`);
+  git(named.path, "switch", "--quiet", "main");
+  return git(named.path, "rev-parse", `task/${taskId}`);
+}
+
+it("祖先が盤面の外で squash 着地して fork 元が祖先のブランチから保護ブランチへ切り替わっても、task の差分の始点は切った commit で、着地済みの祖先の commit は門の差分にも checkout の始点にも入らない(#4269 / ADR 0479 決定2)", async () => {
+  const { workspace: named } = await makeRemoteBackedWorkspace("task-diff-squash-landed-ancestor");
+  db = openDb(":memory:");
+  const parent = register();
+  const parentPlace = await prepareAtPickup(db, named, parent);
+  commitWork(parentPlace.path, "parent.txt", "parent\n");
+  completeAndReturn(parentPlace, parent);
+  const cut = git(named.path, "rev-parse", `task/${parent.id}`);
+  const child = objectionRepair(parent);
+  const childPlace = await prepareAtPickup(db, named, child);
+  expect(git(childPlace.path, "rev-parse", "HEAD")).toBe(cut);
+  commitWork(childPlace.path, "child.txt", "child\n");
+  releaseWorkspace(db, childPlace, child, NOW);
+  await squashTaskIntoOrigin(named, parent.id);
+
+  const resumed = await prepareAtPickup(db, named, getTask(db, child.id)!);
+  const tip = git(named.path, "rev-parse", `task/${child.id}`);
+  const { forkSource, start } = taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip);
+  expect(forkSource).toBe(git(named.path, "rev-parse", "refs/remotes/origin/main"));
+  expect(start).toBe(cut);
+  expect(diffStart(resumed.path)).toBe(cut);
+  expect(judgedTip(named, forkSource, tip, start).delta.map(({ path }) => path)).toEqual(["child.txt"]);
+});
+
+it("切った commit の記録(task_branch_created)が無い task の差分の始点は、今の fork 元と tip の merge-base のまま(#4482 / ADR 0479 決定2)", async () => {
+  const named = await makeWorkspace("task-diff-no-cut-record");
+  db = openDb(":memory:");
+  const beforeLanding = git(named.path, "rev-parse", "main");
+  const parent = register();
+  const parentPlace = await prepareAtPickup(db, named, parent);
+  commitWork(parentPlace.path, "parent.txt", "parent\n");
+  completeAndReturn(parentPlace, parent);
+  const child = objectionRepair(parent);
+  const tip = commitOnBranchFrom(named, child.id, `task/${parent.id}`, "child.txt", false);
+  git(named.path, "merge", "--squash", `task/${parent.id}`);
+  git(named.path, "commit", "-m", "squash the parent outside the board");
+
+  const { forkSource, start } = taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip);
+  expect(forkSource).toBe(git(named.path, "rev-parse", "main"));
+  expect(start).toBe(beforeLanding);
+});
+
+it.each(["orphan", "diverged"] as const)("fork 元が書き換わった(%s)task の差分の始点 —— 今の fork 元と履歴を共有しない tip は切った commit との merge-base を始点にして拒まず、2つの merge-base が祖先関係に並ばなければ今の fork 元との merge-base(ADR 0479 決定2)", async (rewrite) => {
+  const named = await makeWorkspace(`task-diff-rewritten-fork-source-${rewrite}`);
+  db = openDb(":memory:");
+  const parent = register();
+  const cut = commitOnBranchFrom(named, parent.id, "main", "parent.txt");
+  const child = register("work", parent.id);
+  const childTip = commitOnBranchFrom(named, child.id, cut, "child.txt");
+  const rewritten = git(named.path, "commit-tree", `${cut}^{tree}`, ...(rewrite === "diverged" ? ["-p", `${cut}^`] : []), "-m", "rewrite the parent branch");
+  git(named.path, "update-ref", `refs/heads/task/${parent.id}`, rewritten);
+  const tip = rewrite === "orphan" ? childTip : git(named.path, "commit-tree", `${childTip}^{tree}`, "-p", childTip, "-p", rewritten, "-m", "merge the rewritten parent");
+
+  const { forkSource, start } = taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip);
+  expect(forkSource).toBe(rewritten);
+  expect(start).toBe(rewrite === "orphan" ? cut : rewritten);
+});
+
+it("今の fork 元へ積み直した tip の task の差分の始点は今の fork 元で、完了して親のブランチへ戻った後は凍った fork 元から同じ始点に解ける(ADR 0479 決定2・3)", async () => {
+  const named = await makeWorkspace("task-diff-rebased-onto-fork-source");
+  db = openDb(":memory:");
+  const parent = register();
+  const cut = commitOnBranchFrom(named, parent.id, "main", "parent.txt");
+  const child = pickupTask(db, register("work", parent.id), "deckhand", NOW)!;
+  commitOnBranchFrom(named, child.id, cut, "child.txt");
+  git(named.path, "switch", "--quiet", `task/${parent.id}`);
+  commitWork(named.path, "sibling.txt", "sibling\n");
+  const advanced = git(named.path, "rev-parse", "HEAD");
+  git(named.path, "switch", "--quiet", `task/${child.id}`);
+  git(named.path, "rebase", "--quiet", `task/${parent.id}`);
+  const tip = git(named.path, "rev-parse", "HEAD");
+  git(named.path, "switch", "--quiet", "main");
+
+  expect(taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip)).toEqual({ forkSource: advanced, start: advanced });
+  finishTask(db, getTask(db, child.id)!, { ...assertCompletable(db, getTask(db, child.id)!, WORK_COMPLETION), fork_source: advanced }, "worker", NOW, "worker");
+  // 親のブランチへ戻す —— 今の fork 元は子自身を含む
+  git(named.path, "update-ref", `refs/heads/task/${parent.id}`, tip);
+  expect(taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip)).toEqual({ forkSource: advanced, start: advanced });
 });
 
 it.each([false, true])("完了した親を読む review(完了時レビュー=%s)は親の差分の始点を始点に、親の tip を HEAD に持ち —— 親が親のブランチへ戻った後でも —— 解放は始点の ref を持ち帰らない(ADR 0457 決定1〜3)", async (integration) => {

@@ -191,7 +191,7 @@ function trustRowAt(db: Db, workspace: string, maintainerTrustScope?: { taskId: 
 }
 
 /** task のブランチを切った sha(task_branch_created)。まだ切っていなければ undefined。 */
-const forkShaOf = (db: Db, taskId: string): string | undefined => latestEventOfTask(db, taskId, "task_branch_created")?.payload.sha;
+export const forkShaOf = (db: Db, taskId: string): string | undefined => latestEventOfTask(db, taskId, "task_branch_created")?.payload.sha;
 
 /** `source` は approve なら答えた question、人間の書き込みならその task か取り込みの question、保守役ならその task。 */
 export function recordInstructionTrust(db: Db, workspace: string, entries: readonly InstructionWrite[], kind: InstructionTrustKind, source: string, now: Date): void {
@@ -339,9 +339,10 @@ export interface JudgedTip {
   delta: readonly TreeDeltaEntry[];
 }
 
-/** fork 元から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点を `base` に渡す(ADR 0457 決定2)。 */
-export function judgedTip(place: Place, forkSource: string, tip: string, base = boardGit(place.path, "merge-base", forkSource, tip)): JudgedTip {
-  return { base, tip, delta: treeDeltaEntries(place.path, forkSource, tip) };
+/** fork 元との merge-base から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点 `start` を渡し、
+ *  差分は始点から `tip` まで(ADR 0479 決定4)—— 始点は `tip` の祖先なので merge-base は始点そのもの。 */
+export function judgedTip(place: Place, forkSource: string, tip: string, start?: string): JudgedTip {
+  return { base: start ?? boardGit(place.path, "merge-base", forkSource, tip), tip, delta: treeDeltaEntries(place.path, start ?? forkSource, tip) };
 }
 
 /** ①と spawn の線の判定(ADR 0448 決定1・4): `base` から `tip` までの差分の指示の file の entry と、そのうち信頼できないもの。当たりが無ければ
