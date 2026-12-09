@@ -14,7 +14,7 @@ import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.j
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { type CompletionReviewRequest, cancelTaskDirectly, completeTask, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
+import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer } from "./workbench-fixture.js";
@@ -679,7 +679,7 @@ it("拒まれた完了は task に何も書かない: 子孫の後始末が済�
   const path = await startedWithCommit(b, h);
   const child = pickupTask(b.db, work(b, "child", { parent_id: h.id }), "deckhand", b.clock.now())!;
   await prepareAtPickup(b.db, b.ws, child, { now: b.clock.now(), workspacesBaseDir: b.base });
-  completeTask(b.db, child, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, child, "worker", b.clock.now());
   markTeardown(b.db, child.id, b.clock.now());
   const before = untouched(b, h);
 
@@ -986,7 +986,7 @@ it("done の後に作業台の tip が読んだものから動いていれば、
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeOnTaskBranch(b.db, getTask(b.db, h.id)!, HUMAN_ACTOR_ID, b.clock.now(), WORK_COMPLETION, "webui");
     commitWork(path, "late.txt", "arrived after the read\n");
   });
 
@@ -1005,7 +1005,7 @@ it("done の後に作業台を消せなければ、完了は通って task は d
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeOnTaskBranch(b.db, getTask(b.db, h.id)!, HUMAN_ACTOR_ID, b.clock.now(), WORK_COMPLETION, "webui");
   });
 
   expect(getTask(b.db, h.id)!.status).toBe("done");
@@ -1022,7 +1022,7 @@ it("done の後に作業台のディレクトリが消えていても、完了�
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeOnTaskBranch(b.db, getTask(b.db, h.id)!, HUMAN_ACTOR_ID, b.clock.now(), WORK_COMPLETION, "webui");
     rmSync(path, { recursive: true, force: true });
   });
 
@@ -1037,7 +1037,7 @@ it("done の後に作業台の .git だけが消えていれば、完了は投�
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeOnTaskBranch(b.db, getTask(b.db, h.id)!, HUMAN_ACTOR_ID, b.clock.now(), WORK_COMPLETION, "webui");
     rmSync(join(path, ".git"), { recursive: true, force: true });
   });
 
@@ -1358,7 +1358,7 @@ it("done の後に落ちた H の merge back は積み残しになり、workspac
 
   // 書く区間の検査の後、H の merge back の直前に帰り先の ref を一度だけ塞ぐ(盤面の外の故障)—— done は書かれた後
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeTask(b.db, getTask(b.db, h.id)!, WORK_COMPLETION, HUMAN_ACTOR_ID, b.clock.now(), "webui");
+    completeOnTaskBranch(b.db, getTask(b.db, h.id)!, HUMAN_ACTOR_ID, b.clock.now(), WORK_COMPLETION, "webui");
     if (first) writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${root.id}.lock`), "");
     first = false;
   });
@@ -1689,7 +1689,7 @@ it("拒まれた take_in_work は task に何も書かない: tip が task/<H> �
   git(path, "checkout", "--", "mine.txt");
   const tearing = pickupTask(b.db, work(b, "child", { parent_id: h.id }), "deckhand", b.clock.now())!;
   await prepareAtPickup(b.db, b.ws, tearing, { now: b.clock.now(), workspacesBaseDir: b.base });
-  completeTask(b.db, tearing, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, tearing, "worker", b.clock.now());
   markTeardown(b.db, tearing.id, b.clock.now());
   expect((await takeIn(b, h)).ok).toBe(true);
   expect([git(b.ws.path, "show", `task/${h.id}:mine.txt`), git(b.ws.path, "show", `task/${h.id}:child.txt`)]).toEqual(["mine", "child"]);

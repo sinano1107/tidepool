@@ -40,6 +40,7 @@ import { startGitHttpRemote } from "./git-http-remote.js";
 import {
   checkoutTaskBranch,
   commitWork,
+  completeOnTaskBranch,
   failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -54,7 +55,6 @@ import {
   seedTaskBranch,
   settleReviews,
   squashTaskIntoOrigin,
-  WORK_COMPLETION,
 } from "./harness.js";
 import {
   afterEachPush,
@@ -814,7 +814,7 @@ it("無人 merge キューにいる閉じた PR は、収束が閉じた観測�
   github.scriptClosedOutside(1);
   const landing = autoMerging(db, clock, workspace, github);
 
-  completeTask(db, work, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, work, "tako", clock.now());
   settleReviews(db, clock.now());
 
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ reason: "pull_request_closed" });
@@ -832,7 +832,7 @@ it("執行側が印を取っている閉じた PR は、収束が観測を刻ま
   commitWork(workspace.path, "repair.txt", "fixed\n");
   github.scriptClosedOutside(1);
   const landing = autoMerging(db, clock, workspace, github);
-  completeTask(db, work, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, work, "tako", clock.now());
   settleReviews(db, clock.now());
   const release = landing.takeInFlightMark(work.id)!;
 
@@ -1424,7 +1424,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
     ...HUMAN_WEBUI,
   );
   seedTaskBranch(db, workspace, root.id);
-  completeTask(db, getTask(db, root.id)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, getTask(db, root.id)!, "worker", clock.now());
   registerLocalMergeQuestion(db, root, "keep this settled surface", clock.now());
   const parent = registerTask(
     db,
@@ -1440,7 +1440,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
   );
   checkoutTaskBranch(db, workspace, parent.id, "main");
   commitWork(workspace.path, "feature.txt", "ready\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now(), { head: pushPrHead(github, workspace, parent.id, 1), workspace });
   commitWork(workspace.path, "repair.txt", "fixed\n");
   const settled = registerTask(
@@ -1456,7 +1456,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
     ...HUMAN_WEBUI,
   );
 
-  completeTask(db, settled, { completion_report: "no findings" }, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, settled, "worker", clock.now(), { completion_report: "no findings" });
 
   await expect(landing.converge()).resolves.toEqual([
     {

@@ -780,15 +780,14 @@ it("worker が checkout の中で差分の始点の ref を動かしても、完
   expect(humanOnlyRefusal(await callAsTask(t, task.id, "complete_task", WORK_COMPLETION))).toEqual(["- .claude/settings.json"]);
 });
 
-it("指示の file で止まった完了を人間が approve すると、完了の記録は門が判じた fork 元と答えの時点の記録の tip を持つ(ADR 0457 決定2 / ADR 0448 決定4 / ADR 0478 決定5)", async () => {
+it("指示の file で止まった完了を人間が approve すると、完了の記録は門が判じた fork 元を持つ(ADR 0457 決定2 / ADR 0448 決定4)", async () => {
   const { ws, root, child, checkout, cut } = await childOfRoot("frozen-fork-source-approved");
   commitWork(checkout, "CLAUDE.md", "Write short sentences.\n");
-  const tip = git(checkout, "rev-parse", "HEAD");
   expect((await callAsTask(t, child.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
   const stop = (await questions(t)).find((q: any) => q.parent_id === child.id && q.status === "todo");
 
   expect((await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: ["approve"] })).status).toBe(200);
 
   await vi.waitFor(() => expect(git(ws.path, "show", `task/${root.id}:CLAUDE.md`)).toBe("Write short sentences."));
-  expect(await completions(child.id)).toEqual([{ kind: "task_completed", fork_source: cut, recorded_tip: tip }]);
+  expect((await completions(child.id)).map((payload) => (payload as { fork_source?: string }).fork_source)).toEqual([cut]);
 });

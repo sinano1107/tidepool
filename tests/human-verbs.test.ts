@@ -23,7 +23,6 @@ import { quarantineAgent } from "../src/quarantine.js";
 import {
   approvalAnnotation,
   cancelTaskDirectly,
-  completeTask,
   derivedWorkspace,
   fillEmptyWorkspace,
   getTask,
@@ -42,6 +41,7 @@ import { quarantineWorkspace, stampTaskRecord, UnknownWorkspaceError, type Works
 import { afterCiRead, awaitWindow, BOARD_CALL_USAGE, boardCallStream, FakeClock, FakeDraftClient, FakeGitHubClient, fakeHead, heldInPrepareMerge, holdAfterMerge, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
+  completeOnTaskBranch,
   decomposeTaskViaWorker,
   defaultingTo,
   failEventInsert,
@@ -650,7 +650,7 @@ it("defaults an issue-backed repair under a human completion review to the human
     type: "work", title: "human work", purpose: "p", completion_criteria: "c", assignee: "human", workspace: "reef",
   }, NOW, ...HUMAN_WEBUI);
   recordTaskBranchCreated(db, root.id, undefined, "reef");
-  completeTask(db, root, WORK_COMPLETION, "human", NOW, "webui");
+  completeOnTaskBranch(db, root, "human", NOW, WORK_COMPLETION, "webui");
   const [review] = listChildren(db, root.id);
   const deps = { db, pollNow: () => {} };
 

@@ -22,7 +22,6 @@ import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import {
   cancelTaskDirectly,
-  completeTask,
   getTask,
   listBoard,
   pickupTask,
@@ -51,6 +50,7 @@ import {
   checkoutTaskBranch,
   commitWork,
   completeAtGate,
+  completeOnTaskBranch,
   failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -63,7 +63,6 @@ import {
   prepareAtPickup,
   quarantineQuestion,
   SETUP_REF_WRITE,
-  WORK_COMPLETION,
 } from "./harness.js";
 import {
   afterEachPush,
@@ -709,7 +708,7 @@ it("門に当たった PR は面が変わっていなければキューに残り
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   expect(github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });
@@ -729,7 +728,7 @@ it("門が閉じている間にダイヤルが escalate へ変わった PR は�
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   // 外れた後の tick で何も重ならない
   await landing.tick("auto_merge");
@@ -764,7 +763,7 @@ it.each([
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child!, "worker", clock.now());
   await landing.tick("auto_merge");
   // 外れた後の tick で何も重ならない
   await landing.tick("auto_merge");
@@ -784,7 +783,7 @@ it("門が閉じている間にダイヤルが external へ変わった PR は�
   await landing.tick("auto_merge");
   expect(boardEvents(db, work.id, "auto_merge_withdrawn")).toEqual([]);
 
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   // 外れた後の tick で何も重ならない
   await landing.tick("auto_merge");
@@ -810,7 +809,7 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   git(workspace.path, "checkout", "main");
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
-  completeTask(db, repair, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, repair, "worker", clock.now());
   releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   return { ...pr, repair: getTask(db, repair.id)!, question, workbenchBase };
@@ -1015,7 +1014,7 @@ it("受理は名前の場所を自分の git で読み、見える変更を拒�
   checkoutTaskBranch(db, workspace, repair.id, `task/${work.id}`);
   commitWork(workspace.path, "README.md", "repaired\n");
   git(workspace.path, "checkout", `task/${work.id}`);
-  completeTask(db, repair, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, repair, "worker", clock.now());
   // The board sees the change before attempting merge-back or parking.
   writeFileSync(join(workspace.path, "README.md"), "local\n");
   quarantineWorkspace(db, workspace.name, new Error("GitHub token acquisition failed"), clock.now());
@@ -2477,7 +2476,7 @@ it("門が閉じている間も profile は読まれ、解決できなければ�
   expect(quarantineQuestion(db, "agent", "tako")).toBeDefined();
 
   resolveAuthority = () => profile("auto_if_ci_green");
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   expect(github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });

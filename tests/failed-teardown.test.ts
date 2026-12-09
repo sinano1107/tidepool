@@ -8,7 +8,6 @@ import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineQuestion } from "../src/quarantine.js";
 import { Slot } from "../src/slot.js";
 import {
-  completeTask,
   escalateTask,
   getTask,
   listBoard,
@@ -25,7 +24,7 @@ import {
 } from "../src/teardown.js";
 import { type RunPlace, recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId, WORK_COMPLETION } from "./harness.js";
+import { commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, sessionId } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -81,7 +80,7 @@ async function session(route: "complete" | "cap" | "watchdog" = "complete"): Pro
   if (route === "complete") recordTaskCheckoutTip(db, place, picked.id, clock.now());
   const task =
     route === "complete"
-      ? completeTask(db, picked, WORK_COMPLETION, "deckhand", clock.now(), "worker")
+      ? completeOnTaskBranch(db, picked, "deckhand", clock.now())
       : picked;
   // watchdog の強制回収は failure question を**後始末より先に**立てる(escalate verb と
   // 同じ順)。決着した status がそのまま経路になる(ADR 0113 決定3)

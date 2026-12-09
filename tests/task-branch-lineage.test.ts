@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { completeTask, registerTask } from "../src/tasks.js";
+import { registerTask } from "../src/tasks.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import {
   api,
@@ -12,6 +12,7 @@ import {
   checkoutTaskBranch,
   commitWork,
   completeIntegrationReviewViaMcp,
+  completeOnTaskBranch,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -82,7 +83,7 @@ it("memory_repair は review と同じ lineage —— ブランチを持たず�
   commitWork(workspace.path, "parent.txt", "parent work\n");
   git(workspace.path, "checkout", "main");
   git(workspace.path, "merge", "--no-ff", `task/${parent.id}`, "-m", "merge parent");
-  completeTask(db, parent, WORK_COMPLETION, "tako", new Date(0), "worker");
+  completeOnTaskBranch(db, parent, "tako", new Date(0));
 
   expect(lineage("work")).toBeUndefined();
   expect(lineage("review")).toBe(`task/${parent.id}`);

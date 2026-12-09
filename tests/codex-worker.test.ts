@@ -22,7 +22,7 @@ import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_
 import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, examineeCheckoutPath, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { cancelTaskDirectly, examineeCheckoutPath, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { acceptTeardownQuarantine, acceptUnclosedSession } from "../src/teardown.js";
 import { getProviderUsage } from "../src/throttle.js";
 import { TranscriptStore } from "../src/transcript-store.js";
@@ -57,6 +57,7 @@ import {
   callAsTask,
   checkoutOf,
   commitWork,
+  completeOnTaskBranch,
   decomposeTaskViaWorker,
   examineeRootId,
   failEventInsert,
@@ -409,7 +410,7 @@ function discardedRca(db: ReturnType<typeof openDb>) {
   const root = task(db, "discarded root");
   const [child] = decomposeTaskViaWorker(db, root, { reason: "split", children: [{ title: "c", purpose: "p", completion_criteria: "c" }] }, "codex-agent", at);
   const entry = logDecision(db, child!, "codex-agent's call", "codex-agent", at, "worker");
-  completeTask(db, child!, WORK_COMPLETION, "codex-agent", at, "worker");
+  completeOnTaskBranch(db, child!, "codex-agent", at);
   startTriage(db, at);
   raiseObjection(db, entry, "redo it", at);
   commitTriage(db, at);
@@ -434,7 +435,7 @@ function rca(kind: "self" | "auditor", objectedTask: (db: ReturnType<typeof open
 /** 完了時に盤面が立てた統合レビュー(review_by で codex-agent が担う)—— complete_task の代わりに complete_integration_review を持つ(ADR 0278 決定1)。 */
 function integrationReview(db: ReturnType<typeof openDb>) {
   const work = registerTask(db, { type: "work", assignee: "codex-agent", workspace: "work", title: "reviewed", purpose: "p", completion_criteria: "c", review_by: ["codex-agent"] }, new Date("2026-08-24T00:00:00.000Z"), ...HUMAN_WEBUI);
-  completeTask(db, work, WORK_COMPLETION, "codex-agent", new Date("2026-08-24T00:00:00.000Z"), "worker");
+  completeOnTaskBranch(db, work, "codex-agent", new Date("2026-08-24T00:00:00.000Z"));
   return listChildren(db, work.id).find((child) => child.type === "review")!;
 }
 

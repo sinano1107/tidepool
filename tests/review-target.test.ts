@@ -1,8 +1,8 @@
 import { afterEach, expect, it } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
-import { completeTask, getTask, listChildren, logDecision, placeInAnotherWorkspace, registerTask, reviewTargetOf, type Task } from "../src/tasks.js";
-import { HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
+import { getTask, listChildren, logDecision, placeInAnotherWorkspace, registerTask, reviewTargetOf, type Task } from "../src/tasks.js";
+import { completeOnTaskBranch, HUMAN_WEBUI, humanDecomposeTaskViaWebui, recordTaskBranchCreated } from "./harness.js";
 
 /** レビュー対象の引き方(ADR 0458 決定1・3): 統合レビューの段だけを上へたどる。親(または分解元)がそれ自身なら無い。 */
 const NOW = new Date("2026-12-05T00:00:00.000Z");
@@ -17,7 +17,7 @@ const integrationReviewOf = (task: Task) => listChildren(db, task.id).find(({ ty
 
 function completed(task: Task): Task {
   recordTaskBranchCreated(db, task.id);
-  completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, "deckhand", NOW, "worker");
+  completeOnTaskBranch(db, getTask(db, task.id)!, "deckhand", NOW);
   return integrationReviewOf(task);
 }
 

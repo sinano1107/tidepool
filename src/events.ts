@@ -944,7 +944,7 @@ export type RefWriteReason =
 
 /** 盤面の ref の書き込みの記録(ADR 0478 決定2・3)。`old` と `new` は基準の行と同じ綴り(HEAD は指し先、空文字は ref が無い)で、`new` は
  *  書いた後に読み返した値。`workspace` は名前の場所の名前(面接室は root の id)。 */
-export type RefWrite = { workspace: string; ref: string; old: string; new: string; reason: RefWriteReason };
+type RefWrite = { workspace: string; ref: string; old: string; new: string; reason: RefWriteReason };
 
 /** 盤面スコープの kind —— task を持たず、task_id を NULL で書く(issue #545 / #590 / #927)。
  *  一覧はここにだけ置き、`appendEvent` の型がこの一覧と taskId の null を結ぶ。 */

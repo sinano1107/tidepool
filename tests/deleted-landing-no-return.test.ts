@@ -11,13 +11,13 @@ import { questionKindOf } from "../src/question-kind.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { completeTask, fillEmptyWorkspace, getTask, hasTaskBranch, listBoard, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
+import { fillEmptyWorkspace, getTask, hasTaskBranch, listBoard, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection, startTriage } from "../src/triage.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { refreshProtectedBranch, resolveTaskBranchLineage, type WorkspaceConfig } from "../src/workspace.js";
 import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, WORK_COMPLETION } from "./harness.js";
+import { completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
 import {
   answerPromotion,
   answerWorkspaceQuarantine,
@@ -252,7 +252,7 @@ it("到達の記録を持つ根の下で、削除の扉が着地を終えた子�
   const board = (taskId: string, payload: TaskScopedPayload) => appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: clock.now() });
   for (const task of [root, child]) {
     board(task.id, { kind: "task_branch_created", sha: "0".repeat(40), workspace: "reef" });
-    completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+    completeOnTaskBranch(db, getTask(db, task.id)!, "worker", clock.now());
   }
   board(root.id, { kind: "landing_finished", pr_number: 1, basis: "merge" });
   board(child.id, { kind: "landing_ended_workspace_deleted", workspace: "reef" });

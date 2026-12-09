@@ -8,10 +8,10 @@ import { namePickupPredicates } from "../src/pickup-predicates.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, getTask, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, recordTaskCheckoutTip, refValues, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, WORK_COMPLETION } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 盤面自身の ref の書き込みは口(ADR 0243 決定4)を通り、基準の行は書いた値の1値に畳まれる(ADR 0351 決定3、#2950)。
@@ -524,7 +524,7 @@ it("ADR 0239 帰結の手の `git merge -s ours` を quarantine 中の名前の�
   commitWork(resumedLanding.path, "repair.txt", "conflicting\n");
   releaseWorkspace(db, resumedLanding, landing, NOW);
   const resumedRepair = await prepareAtPickup(db, ws, repair);
-  completeTask(db, repair, WORK_COMPLETION, "worker", NOW, "worker");
+  completeOnTaskBranch(db, repair, "worker", NOW);
   releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true);
   const question = quarantineQuestion(db, "workspace", ws.name)!;
   expect(question.purpose).toContain(`task/${repair.id} does not merge cleanly`);

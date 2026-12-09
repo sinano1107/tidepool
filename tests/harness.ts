@@ -28,11 +28,11 @@ import { ClaudeCodeWorker, moonshotKeyAbsence } from "../src/claude-worker.js";
 import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
-import type { TreeContextField } from "../src/completion-records.js";
+import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import type { DraftClient } from "../src/draft.js";
-import { appendEvent, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
+import { appendEvent, type EventOrigin, type EventPayload, type EventRow, getEvent, type Judgment, latestEventOfTask, listEvents, type ReadCheckout } from "../src/events.js";
 import { applyExecutionSettingsChange, type ExecutionSetting, matchesRowKey, readExecutionSettings } from "../src/execution-setting.js";
 import { GH_CLI_VERSION } from "../src/gh-cli-version.js";
 import type { GitHubClient } from "../src/github.js";
@@ -1039,10 +1039,37 @@ export async function initWorkspaceCheckout(path: string, name: string): Promise
   return { name, path };
 }
 
+/** fixture がタスクブランチを置いた名前の場所の在り処(盤面ごと、名前 → path)—— `seedTaskBranch` と `prepareAtPickup` が覚え、
+ *  `completeOnTaskBranch` が記録の tip をそこから読む。 */
+const namedPlaces = new WeakMap<Db, Map<string, string>>();
+function rememberNamedPlace(db: Db, workspace: WorkspaceConfig): void {
+  const places = namedPlaces.get(db) ?? new Map<string, string>();
+  places.set(workspace.name, workspace.path);
+  namedPlaces.set(db, places);
+}
+
+/** setup のみ: work を完了させる。タスクブランチを持てば、完了の門が通したのと同じく記録の tip を持たせる(ADR 0478 決定5)—— fixture が置いた
+ *  名前の場所に `task/<id>` が在ればその今の値(名前の場所で直に commit した内容が門を通った内容として運ばれる)、無ければ作ったときの sha
+ *  (git を持たない記録だけの fixture)。持たなければ普段の `completeTask`。 */
+export function completeOnTaskBranch(db: Db, task: Task, actorId: string, now: Date, input: CompletionInput = WORK_COMPLETION, origin: EventOrigin = "worker"): Task {
+  const current = getTask(db, task.id)!;
+  const created = latestEventOfTask(db, task.id, "task_branch_created")?.payload;
+  if (created === undefined) return completeTask(db, current, input, actorId, now, origin);
+  const place = namedPlaces.get(db)?.get(created.workspace);
+  let tip = created.sha;
+  try {
+    if (place !== undefined) tip = git(place, "rev-parse", "--verify", "--quiet", `task/${task.id}`);
+  } catch {
+    // 名前の場所にブランチが無い fixture は作ったときの sha のまま
+  }
+  return finishTask(db, current, { ...assertCompletable(db, current, input), recorded_tip: tip }, actorId, now, origin);
+}
+
 /** setup のみ: 盤面がタスクブランチを作った姿(ADR 0372 決定2)—— `task/<id>` を `from`(既定は HEAD)から切り、空の列に workspace の名前を書き、
  *  `task_branch_created` を残す。系譜は event と列で祖先を数える(決定4)ので、手で `git branch` しただけの祖先は数えない。 */
 export function seedTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: string, from = "HEAD"): void {
   git(workspace.path, "branch", `task/${taskId}`, from);
+  rememberNamedPlace(db, workspace);
   const sha = git(workspace.path, "rev-parse", `task/${taskId}`);
   fillEmptyWorkspace(db, taskId, workspace.name);
   recordTaskBranchCreated(db, taskId, sha, workspace.name);
@@ -1104,6 +1131,7 @@ export async function prepareAtPickup(
   }
   // pickup の埋め(ADR 0233 決定2)と同じく、空の列は走る場所の名前になる —— 系譜は書かれた列で祖先を数える(ADR 0372 決定4)
   fillEmptyWorkspace(db, task.id, workspace.name);
+  rememberNamedPlace(db, workspace);
   const workspacesBaseDir = board.workspacesBaseDir ?? (await tempDir("tidepool-task-checkouts-"));
   // 既定は registry の無い盤面(最初の撮りの確認は掛からない、ADR 0373 決定13)
   await prepareWorkspaceAtPickup(db, workspace, task, { ...board, realEnvironment: board.real, workspacesBaseDir, now: () => now, resolveRegistered: board.resolveRegistered, defaultWorkspaceName: board.defaultWorkspaceName });
@@ -1467,13 +1495,13 @@ export async function blockingRootTree(
     commitWork(workspace.path, "part.txt", "part\n");
     git(workspace.path, "checkout", `task/${root.id}`);
     git(workspace.path, "merge", "--no-edit", `task/${objected.id}`);
-    completeTask(db, objected, WORK_COMPLETION, "deckhand", now, "worker");
+    completeOnTaskBranch(db, objected, "deckhand", now);
   } else {
     commitWork(workspace.path, "feature.txt", "ready\n");
   }
   git(workspace.path, "checkout", "main");
   const entry = logDecision(db, objected, "ship it", "deckhand", now, "worker");
-  completeTask(db, getTask(db, root.id)!, WORK_COMPLETION, "deckhand", now, "worker");
+  completeOnTaskBranch(db, getTask(db, root.id)!, "deckhand", now);
   settleReviews(db, now);
   startTriage(db, now);
   raiseObjection(db, entry, "redo it", now);
@@ -2204,6 +2232,14 @@ export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actor
   return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip }, actorId, now, "worker");
 }
 
+/** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を
+ *  記録の tip 無しには完了させない(決定5)ので、task の行と完了の記録を直に書く。 */
+export function completeAsEarlierVersion(db: Db, task: Task, now: Date): Task {
+  db.prepare("UPDATE tasks SET status = 'done', completion_report = ? WHERE id = ?").run(WORK_COMPLETION.completion_report, task.id);
+  appendEvent(db, { taskId: task.id, actorId: "worker", origin: "worker", payload: { kind: "task_completed" }, at: now });
+  return getTask(db, task.id)!;
+}
+
 /** WORK_COMPLETION の木の文脈を、既定でない欄名で保存し直したもの —— 読み手が保存した欄名を描くかを測る(ADR 0453 決定4)。 */
 export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", title: "Checked by hand", text: "checked against the completion criteria" }];
 /** STORED_TREE_CONTEXT の描画(期待値は描画器を通さない逐語)。 */
@@ -2238,7 +2274,7 @@ export function settleReview(db: Db, review: Task, actorId: string, now: Date): 
   if (review.meta_review_subject === "memory") return completeMemoryReview(db, review, { judgments: injectMemoryMaterial(db, review.id, actorId, now) }, actorId, now, "worker");
   if (review.meta_review_subject === "routing") return completeRoutingReview(db, review, { judgments: injectRoutingMaterial(db, review.id, actorId, now) }, actorId, now, "worker", routingPrecedents(db, review.id), declared);
   if (isRca(db, review.id)) return completeRca(db, review, rcaFindings(db, review.id), actorId, now, "worker");
-  return completeTask(db, review, REPORT_ONLY_COMPLETION, actorId, now, "worker");
+  return completeOnTaskBranch(db, review, actorId, now, REPORT_ONLY_COMPLETION);
 }
 
 /** agent `assignee` が完了させた work(domain 層)。着地の記録はまだ何も無い。 */
@@ -2250,7 +2286,7 @@ export function completedWork(db: Db, now: Date, assignee: string, parentId?: st
     ...HUMAN_WEBUI,
   );
   if (parentId !== undefined && workspace !== undefined) fillEmptyWorkspace(db, task.id, workspace);
-  return completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, assignee, now, "worker");
+  return completeOnTaskBranch(db, getTask(db, task.id)!, assignee, now);
 }
 
 /** agent `assignee` の auto_if_ci_green で無人 merge キューに入った PR #7 を持つ完了タスク(着地待ち)。 */

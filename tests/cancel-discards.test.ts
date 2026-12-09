@@ -3,7 +3,6 @@ import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import {
   cancelTaskDirectly,
-  completeTask,
   directCancelDiscards,
   getTask,
   listChildren,
@@ -13,7 +12,7 @@ import {
   registerTask,
   type Task,
 } from "../src/tasks.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, interviewExaminee, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
+import { answerQuestionViaWebui, completeOnTaskBranch, decomposeTaskViaWorker, failureQuestion, HUMAN_WEBUI, interviewExaminee, recordTaskBranchCreated } from "./harness.js";
 
 /** cancel の面が見せる「捨てられる done の work」の読み(ADR 0271 決定4)。範囲は cascade / abandon と同じ述語。 */
 const NOW = new Date("2026-10-17T00:00:00.000Z");
@@ -29,7 +28,7 @@ function split(parent: Task, children: Array<{ title: string; assignee?: string 
 /** agent の完了は、拾ったときに作ったタスクブランチを持つ(ADR 0372 決定2)—— 人間の完了は持たない(持つ H は呼び手が足す)。 */
 const done = (task: Task, worker = "deckhand") => {
   if (worker !== HUMAN_ACTOR_ID) recordTaskBranchCreated(db, task.id);
-  return completeTask(db, getTask(db, task.id)!, WORK_COMPLETION, worker, NOW, "worker");
+  return completeOnTaskBranch(db, getTask(db, task.id)!, worker, NOW);
 };
 
 it("直接 cancel の範囲の done の work のうちタスクブランチに成果を持つものを、盤面の順で id と題で返す —— タスクブランチを持たない人間担当の work は入らない(ADR 0374 決定17)", () => {

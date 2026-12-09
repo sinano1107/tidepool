@@ -15,7 +15,7 @@ import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { holdsBaseline, refreshProtectedBranch } from "../src/workspace.js";
 import { deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted, WORK_COMPLETION } from "./harness.js";
+import { completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, POSED_HEAD, poseAccepted, WORK_COMPLETION } from "./harness.js";
 import {
   answerHoldOnPr,
   answerPromotion,
@@ -208,7 +208,7 @@ it("purely-local の名前で、local 着地を執行した根・タスクブラ
     ...HUMAN_WEBUI,
   );
   const [examinee] = poseAccepted(c.db, interview, { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" }, "auditor", c.clock.now(), "worker", POSED_HEAD);
-  completeTask(c.db, examinee!, WORK_COMPLETION, "worker", c.clock.now(), "worker");
+  completeOnTaskBranch(c.db, examinee!, "worker", c.clock.now());
   // 採点を待つ root は未決着で扉を止めるので、受験者の完了の後に root を cancel する
   cancelTaskDirectly(c.db, getTask(c.db, interview.id)!, null, c.clock.now(), {}, "webui");
   const others = [c.root, byHand, examinee!];

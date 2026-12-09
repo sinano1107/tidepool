@@ -19,7 +19,6 @@ import {
 } from "../src/landing.js";
 import { type AuthorityProfile, loadRegistry, type MergeDial, UnknownAgentError } from "../src/registry.js";
 import {
-  completeTask,
   countUnsettledTasksReferencing,
   getTask,
   listBoard,
@@ -51,6 +50,7 @@ import {
   checkoutTaskBranch,
   commitWork,
   completeAtGate,
+  completeOnTaskBranch,
   fixtureHeadRepoId,
   git,
   HUMAN_WEBUI,
@@ -62,7 +62,6 @@ import {
   SETUP_REF_WRITE,
   settleReviews,
   squashTaskIntoOrigin,
-  WORK_COMPLETION,
 } from "./harness.js";
 import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -176,7 +175,7 @@ export async function convergeOn(landing: Landing, taskId: string, answering?: s
 /** タスクを完了し、盤面の完了時レビューを決着させる —— 収束が根に読むのは done の work だけである。`tip` は完了の門が `task/<id>` に着けた
  *  記録の tip(`completeAtGate`)。 */
 export function finish(board: Db, clock: FakeClock, task: Task, tip?: string): Task {
-  if (tip === undefined) completeTask(board, getTask(board, task.id)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  if (tip === undefined) completeOnTaskBranch(board, getTask(board, task.id)!, "worker", clock.now());
   else completeAtGate(board, task, tip, clock.now());
   settleReviews(board, clock.now());
   return getTask(board, task.id)!;
@@ -240,7 +239,7 @@ export async function catchUpConflictRoot(name: string, { openFailure = false, u
   const parent = registerTask(db, { type: "work", title: "parent", purpose: "ship the parent change", completion_criteria: "the parent PR exists" }, clock.now(), ...HUMAN_WEBUI);
   checkoutTaskBranch(db, workspace, parent.id);
   commitWork(workspace.path, "feature.txt", "parent result\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now(), { workspace });
   const repair = registerTask(
     db,

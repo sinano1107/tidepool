@@ -470,7 +470,7 @@ export async function firePickupPredicates(
       target = withRememberedRepoCheck(db, target, board.now);
       await ensureWorkspaceToken(target, board.githubAuth, { fresh: board.fresh });
       if (board.live?.() === false) return;
-      if (isRemoteBacked(target)) fetchBranchCopy(target, board.githubAuth, protectedBranch(target), boardRefWriter(db, target, { reason: "protected_copy_fetch", taskId: null, at: board.now() }));
+      if (isRemoteBacked(target)) fetchProtectedCopy(db, target, board.githubAuth, { taskId: null, at: board.now() });
     },
     park: (target) => parkOnProtectedBranch(db, withRememberedRepoCheck(db, target, board.now), { taskId: null, at: board.now() }),
   };
@@ -932,7 +932,7 @@ class EarlierVersionCompletionError extends NamedPlaceSideError {
   constructor(checkout: string) {
     super(
       `The task completed under an earlier board version, whose completion record does not name the tip its completion gate passed, ` +
-        `so the board carried nothing from the task checkout at ${checkout} and kept it.`,
+        `so the board carried nothing from the task checkout at ${checkout} and did not remove it.`,
     );
   }
 }
@@ -3485,7 +3485,12 @@ export async function refreshProtectedBranch(db: Db, workspace: WorkspaceConfig,
   workspace = withRememberedRepoCheck(db, workspace, now);
   if (!isRemoteBacked(workspace)) return;
   await ensureWorkspaceToken(workspace, auth);
-  fetchBranchCopy(workspace, auth, protectedBranch(workspace), boardRefWriter(db, workspace, { reason: "protected_copy_fetch", taskId, at: now() }));
+  fetchProtectedCopy(db, workspace, auth, { taskId, at: now() });
+}
+
+/** 保護ブランチの写しを原本へ進める盤面の書き込み(ADR 0243 決定3)—— 口を通し、書き込みの記録を残す(ADR 0478 決定2〜4)。 */
+function fetchProtectedCopy(db: Db, workspace: WorkspaceConfig, auth: GitHubAuth | undefined, by: RefWriteBy): void {
+  fetchBranchCopy(workspace, auth, protectedBranch(workspace), boardRefWriter(db, workspace, { reason: "protected_copy_fetch", ...by }));
 }
 
 async function ensureHeadRepoToken(workspace: WorkspaceConfig, auth: GitHubAuth | undefined, options: { fresh?: boolean } = {}): Promise<void> {
@@ -4195,12 +4200,7 @@ function compareAndFoldBaseline(db: Db, workspace: WorkspaceConfig, when: string
   if (announced.length > 0) {
     db.transaction(() => {
       updateBaseline(db, workspace, (values) => announced.forEach(([ref]) => values.set(ref, after.get(ref) ?? "")));
-      // ADR 0478 決定2・4: 落ちた盤面の書き込みが ref に届いていれば、書いた手を知らないまま盤面に付けて記録する
-      for (const [ref, value] of announced) {
-        const [old] = baselineValues(value);
-        const current = after.get(ref) ?? "";
-        if (current !== old) recordRefWrite(db, workspace, ref, old!, current, { reason: "unknown", taskId: null, at: now });
-      }
+      for (const [ref, value] of announced) recordLeftoverWrite(db, workspace, ref, value, after.get(ref) ?? "", now);
     })();
   }
   return after;
@@ -4226,9 +4226,9 @@ function updateBaseline(db: Db, workspace: WorkspaceConfig, edit: (values: Map<s
   return true;
 }
 
-function readRef(workspace: WorkspaceConfig, ref: string, readGit = git): string {
+function readRef(workspace: WorkspaceConfig, ref: string): string {
   try {
-    return readGit(workspace.path, "rev-parse", "--verify", "--quiet", ref);
+    return git(workspace.path, "rev-parse", "--verify", "--quiet", ref);
   } catch {
     return "";
   }
@@ -4261,6 +4261,13 @@ function recordRefWrite(db: Db, workspace: WorkspaceConfig, ref: string, old: st
   else appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "ref_written", ...write } });
 }
 
+/** ADR 0478 決定2・4: 落ちた盤面の2値行 `row` を畳むとき、ref の値 `value` が予告の前の値から動いていれば、落ちた書き込みが届いたので
+ *  書いた手を知らないまま盤面に付けて記録する —— 後の比較の畳みと、後の盤面の書き込みの畳みが同じこれを撃つ。 */
+function recordLeftoverWrite(db: Db, workspace: WorkspaceConfig, ref: string, row: string, value: string, at: Date): void {
+  const [old] = baselineValues(row);
+  if (value !== old) recordRefWrite(db, workspace, ref, old!, value, { reason: "unknown", taskId: null, at });
+}
+
 /** ADR 0243 の口: 盤面が ref を書くときはここを通る(ADR 0356 決定5 の worktree の追従も含む)。書く前に基準のその行を
  *  `<old>|<new>` に予告し、`write()` を撃ち、ref を読み返して `new` なら `{new}`、違えば `{old}` に畳む —— 読み返した
  *  値そのものを基準に入れることは無い(決定2)。`write()` が投げても畳んでから投げ直す。予告と畳みの間で盤面が
@@ -4280,7 +4287,7 @@ export function writeBoardRefs(
   cause: RefWriteCause,
   alsoAnnounce?: () => void,
 ): void {
-  // 旧値は書く前の ref から読む —— 基準の行は落ちた盤面の予告で2値でありうる
+  // ADR 0243 決定5: 基準の行は落ちた盤面の予告で2値でありうる —— 記録の旧値は書く前の ref から読む
   const old = new Map(writes.map(([ref]) => [ref, readCheckoutValue(workspace, ref)]));
   const before = new Map<string, string>();
   // ADR 0391 決定1: publish's remembered repo is announced in the same DB write as the refs, before `write()` —— a refused announcement ends before any trace exists
@@ -4304,6 +4311,9 @@ export function writeBoardRefs(
       });
       for (const [ref, newValue] of writes) {
         const value = read.get(ref)!;
+        const row = before.get(ref) ?? "";
+        // この書き込みが残っていた2値行を1値に畳む —— 落ちた書き込みの記録を、この書き込みの記録より先に書く
+        if (announced && value === newValue && baselineValues(row).length > 1) recordLeftoverWrite(db, workspace, ref, row, old.get(ref)!, cause.at);
         if (value !== old.get(ref) && (!announced || value === newValue)) recordRefWrite(db, workspace, ref, old.get(ref)!, value, cause);
       }
     })();
@@ -4876,7 +4886,7 @@ function settleBranches(db: Db, workspace: WorkspaceConfig, task: Task, now: () 
   if (mergeBack) {
     if (tokenFailure !== undefined) throw tokenFailure;
     // ADR 0351 決定3: 基準は切れないので、後始末の fetch も口を通す
-    if (isRemoteBacked(workspace)) fetchBranchCopy(workspace, githubAuth, protectedBranch(workspace), boardRefWriter(db, workspace, { reason: "protected_copy_fetch", taskId: task.id, at: now() }));
+    if (isRemoteBacked(workspace)) fetchProtectedCopy(db, workspace, githubAuth, { taskId: task.id, at: now() });
   }
   const target = mergeBack && lineageTaskBranch(db, workspace, task, now);
   if (target) mergeBackInto(db, workspace, workbenchBase, target, task.id, now(), "release", recordedTip);
@@ -5044,16 +5054,15 @@ function bringTaskCheckout(
     return false;
   }
   if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now);
-  const gated = completed && completionTreeGateApplies(task);
-  let recorded: string | undefined;
+  // ADR 0478 決定6: 門のある完了の記録の tip は完了の記録から読む —— 持たないのは旧版の完了で、運ぶ tip を名指せないので checkout を残す
+  // (ADR 0359 決定1)。以下 `recorded` が在ることは門のある完了であることと同じ
+  const recorded = completed && completionTreeGateApplies(task) ? latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip ?? null : undefined;
+  if (recorded === null) throw new EarlierVersionCompletionError(checkout);
   let evacuationBaseRef = "";
   let wipTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
   try {
-    if (gated) {
-      // ADR 0478 決定6: 記録の tip は完了の記録から読む —— 持たないのは旧版の完了で、運ぶ tip を名指せないので checkout を残す(ADR 0359 決定1)
-      recorded = latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip;
-      if (!recorded) throw new EarlierVersionCompletionError(checkout);
+    if (recorded) {
       observation = observeTaskCheckout(db, place, task.id, [recorded]);
     } else {
       // ADR 0373 決定12: 書く前に基準の行と突き合わせる(門と同じ手)
@@ -5107,13 +5116,13 @@ function bringTaskCheckout(
       if (current !== tip) throw taskRefMoved(namedPlace, taskRef, when, tip, current);
     }
   }
-  if (gated) {
+  if (recorded) {
     // ADR 0369 決定7: tree を先に読み、最後に今のタスクブランチが門の tip を持つことを確かめる。
-    gitWithoutHistoryOverrides(namedPlace.path, "ls-tree", "-r", "--format=%(objectmode)", recorded!);
+    gitWithoutHistoryOverrides(namedPlace.path, "ls-tree", "-r", "--format=%(objectmode)", recorded);
     const current = readRefSnapshotValue(namedPlace, taskRef);
     if (!current || current.startsWith("symref=")) throw taskRefMoved(namedPlace, taskRef, when, recorded, current);
     if (recorded !== current) {
-      if (!isAncestor(namedPlace, recorded!, current, gitWithoutHistoryOverrides)) throw taskRefMoved(namedPlace, taskRef, when, recorded, current);
+      if (!isAncestor(namedPlace, recorded, current, gitWithoutHistoryOverrides)) throw taskRefMoved(namedPlace, taskRef, when, recorded, current);
       const latest = readRefSnapshotValue(namedPlace, taskRef);
       if (latest !== current) throw taskRefMoved(namedPlace, taskRef, when, recorded, latest);
     }

@@ -20,6 +20,7 @@ import {
 import {
   breakCheckoutStaging,
   commitWork,
+  completeAsEarlierVersion,
   completeAtGate,
   completedInterviewRoot,
   completionTreePaths,
@@ -100,7 +101,7 @@ async function completedChild(earlierVersion = false) {
   const place = await prepareAtPickup(db, ws, task);
   commitWork(place.path, "child.txt", "child work\n");
   const tip = gateFetch(db, place, task);
-  if (earlierVersion) completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
+  if (earlierVersion) completeAsEarlierVersion(db, task, NOW);
   else completeAtGate(db, task, tip, NOW);
   return { db, ws, task: getTask(db, task.id)!, place, tip, parentBranch };
 }

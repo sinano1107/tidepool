@@ -462,10 +462,10 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
       );
     }
     // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
-    if (inInterviewRoomTree(deps.db, task)) return { workspace, forkSource, tip: judged.tip };
+    if (inInterviewRoomTree(deps.db, task)) return { workspace, forkSource, recordedTip: judged.tip };
     // ADR 0448 決定3: 保守役の宣言は当たりがあるときだけ registry から読む —— 当たらない完了を registry の読みの失敗で回収しない
     const maintainers = () => maintainerNames(registryReadOrReclaim(deps, task, "complete_task")?.() ?? []);
-    return { workspace, forkSource, tip: judged.tip, instructions: judgeOwnInstructionChanges(deps.db, workspace.namedPlace, task, attributedActorId(deps, task), judged, maintainers) };
+    return { workspace, forkSource, recordedTip: judged.tip, instructions: judgeOwnInstructionChanges(deps.db, workspace.namedPlace, task, attributedActorId(deps, task), judged, maintainers) };
   } catch (err) {
     if (err instanceof DomainError) throw err;
     if (workspace && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, workspace, err);
@@ -487,7 +487,7 @@ interface GatedCompletion {
   /** 門が判じた fork 元 —— 完了の記録が凍らせる(ADR 0457 決定2)。 */
   forkSource: string;
   /** 門が `task/<id>` に着けた値 —— 完了の記録の記録の tip(ADR 0478 決定5)。承認 question の記録には載せない(答えの時点の値を書く)。 */
-  tip: string;
+  recordedTip: string;
   instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
 }
 
@@ -1106,7 +1106,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           attributedTaskId,
           "complete_task",
           (task) => (actorId, now) => {
-            const { workspace, instructions, forkSource, tip } = gated ?? {};
+            const { workspace, instructions, forkSource, recordedTip } = gated ?? {};
             const records = { ...assertCompletable(deps.db, task, input), ...(forkSource !== undefined && { fork_source: forkSource }) };
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
@@ -1115,7 +1115,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
               raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", records, now);
               return { id: task.id, status: "done" };
             }
-            const done = finishTask(deps.db, task, { ...records, ...(tip !== undefined && { recorded_tip: tip }) }, actorId, now, "worker");
+            const done = finishTask(deps.db, task, { ...records, ...(recordedTip !== undefined && { recorded_tip: recordedTip }) }, actorId, now, "worker");
             // ADR 0448 決定3: 保守役の門が通した entry は、書き換えられない限り祖先の門も通す —— 完了と同じ transaction で記録する
             if (workspace && instructions?.maintainer) recordInstructionTrust(deps.db, workspace.namedPlace.name, instructions.hits, "maintainer", task.id, now);
             return { id: done.id, status: done.status };

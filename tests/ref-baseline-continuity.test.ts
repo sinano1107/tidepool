@@ -220,6 +220,27 @@ it("盤面の書き込みは値が変わった ref ごとに、旧値・新値�
   db.close();
 });
 
+it("落ちた盤面の書き込みが届いた2値行を後の盤面の書き込みが畳むと、理由不明の記録と後の書き込みの記録が両方残る(ADR 0478 決定2)", async () => {
+  const ws = await makeWorkspace("leftover-folded-by-write");
+  const db = openDb(":memory:");
+  const task = work(db, "writes");
+  await prepareAtPickup(db, ws, task);
+  const ref = "refs/heads/keep";
+  const sha = git(ws.path, "rev-parse", "main");
+  const moved = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "moved by the board");
+  const reopen = dropBoardBeforeFold(db);
+  expect(() => boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, sha, () => git(ws.path, "update-ref", ref, sha))).toThrow("the board dropped");
+  reopen();
+
+  boardRefWriter(db, ws, { reason: "merge_back", taskId: task.id, at: NOW })(ref, moved, () => git(ws.path, "update-ref", ref, moved, sha));
+
+  expect(refWrites(db, ref)).toEqual([
+    { task_id: null, payload: { kind: "ref_written_without_task", workspace: ws.name, ref, old: "", new: sha, reason: "unknown" } },
+    { task_id: task.id, payload: { kind: "ref_written", workspace: ws.name, ref, old: sha, new: moved, reason: "merge_back" } },
+  ]);
+  db.close();
+});
+
 it("保護ブランチの写しの fetch は、写しが進んだときだけ記録を残す(ADR 0478 決定3)", async () => {
   const { workspace, publish } = await makeRemoteBackedWorkspace("fetch-record");
   const db = openDb(":memory:");

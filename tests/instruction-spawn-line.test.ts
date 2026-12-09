@@ -726,7 +726,7 @@ it("approval leaves a spawn stop for an independently written identical file pen
   expect((await taskOf(second.id)).status).toBe("blocked");
 });
 
-it.each(["ready", "held", "moved tip", "restart"] as const)("approval settles a second stop carrying the same writer (%s)", async (scenario) => {
+it.each(["ready", "moved tip", "restart"] as const)("approval settles a second stop carrying the same writer (%s)", async (scenario) => {
   const { ws, task: first, checkout } = await boardWithInstructions("line-shared-writer");
   commitWork(checkout, "CLAUDE.md", "Shared rule.\n");
   const writer = git(checkout, "rev-parse", "HEAD");
@@ -769,18 +769,11 @@ it.each(["ready", "held", "moved tip", "restart"] as const)("approval settles a 
   }
   expect((await taskOf(secondStop.id)).status).toBe("done");
   expect((await taskOf(secondStop.id)).question_answer).toBeNull();
-  const approved = scenario === "ready" || scenario === "held";
-  if (scenario === "held") {
-    // 止めた完了を伝播が通す —— ADR 0478 決定5: その完了も答えの時点の task/<id> を記録の tip に持つ
-    expect((await taskOf(second.id)).status).toBe("done");
-    expect((await eventsOf(second.id)).filter(({ kind }) => kind === "task_completed").map(({ payload }) => payload.recorded_tip)).toEqual([writer]);
-  } else if (scenario !== "ready") {
-    expect((await taskOf(second.id)).status).toBe("todo");
-  }
+  if (scenario !== "ready") expect((await taskOf(second.id)).status).toBe("todo");
   expect((await eventsOf(secondStop.id)).map(({ payload }) => payload)).toContainEqual({
     kind: "instruction_stop_settled",
-    reason: approved ? "approved" : "superseded",
-    question_id: approved ? firstStop.id : null,
+    reason: scenario === "ready" ? "approved" : "superseded",
+    question_id: scenario === "ready" ? firstStop.id : null,
   });
 });
 

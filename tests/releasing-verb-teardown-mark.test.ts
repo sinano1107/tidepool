@@ -9,10 +9,13 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-/** 盤面の全 task と、その event の全部。 */
+/** 盤面の全 task と、その event の全部 —— 盤面の ref の書き込みの記録は除く: 名前の場所に書いた事実は verb が巻き戻っても真なので残る
+ *  (ADR 0478 決定2、CODING_STANDARDS.md 2つ目の外の書き込みの記録)。 */
 async function boardRecord() {
   const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
-  const events = await Promise.all(tasks.map(async (task: any) => (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json));
+  const events = await Promise.all(
+    tasks.map(async (task: any) => ((await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as any[]).filter(({ kind }) => kind !== "ref_written")),
+  );
   return { tasks, events };
 }
 
