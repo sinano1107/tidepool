@@ -16,14 +16,14 @@ const PROBE_SKILL = "tidepool-nested-discovery-probe";
 
 export type NestedDiscoveryProbeResult = ContainmentCapability & ProbeBoardCall;
 
-// 冷えた CLI の起動と model のターン2つ(Read と返答)が収まる幅
+// 冷えた CLI の起動と model のターン1つ(Read)が収まる幅
 const LIMIT_MS = 120_000;
 // stderr は CLI の起動の失敗が唯一証拠を残す面 —— 末尾だけを理由に載せる
 const STDERR_TAIL_CHARS = 2000;
 
 /** probe の出力(`null` は口が答えを返さなかった)の判定。`file` の Read が error でない結果を返した後も、実 session と同じ検出
  *  (`skillDiscovery`、ADR 0473 決定1: init の後の `commands_changed` の知らせ)が何も見なければ成立 —— 知らせは Read の結果の行より前に
- *  出るので、結果が出た後の不在が抑止の証拠で、session が予算の上限で is_error に終わっても変わらない。知らせがあれば、名前が増えなくても
+ *  出るので、結果が出た後の不在が抑止の証拠で、session が予算かターン(1ターンでの普通の終わり方)の上限で is_error に終わっても変わらない。知らせがあれば、名前が増えなくても
  *  gate が外れている不成立。どちらでもなければ、試せなかった理由を
  *  CLI の exit code と stderr の末尾ごと載せた、gate と区別できる不成立。 */
 function nestedDiscoveryVerdict(output: CallOutput | null, file: string): NestedDiscoveryProbeResult {
@@ -99,9 +99,10 @@ export const claudeNestedDiscoveryProbeThrough =
             "stream-json",
             "--verbose",
             ...pinnedModelFlags(CLAUDE_PROBE_SETTING.model, CLAUDE_PROBE_SETTING.effort),
-            // shortcut: Read が実行されるのに要るターン数は未実測で、Read と返答の2つを許す。実測で1で足りれば1に
+            // #4438 の実測(CLI 2.1.337): 1ターンで Read の結果が返って error_max_turns に終わり、sandbox 有り無しの判定は2ターンと同じ
+            // —— 知らせは起こした Read の結果より前に出る(ADR 0473 決定3)ので、返答のターンは判定に何も足さない
             "--max-turns",
-            "2",
+            "1",
             "--max-budget-usd",
             "0.1",
             "--permission-mode",
