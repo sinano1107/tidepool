@@ -1378,6 +1378,15 @@ function checkoutSubagentDeny(workspace: string[], bundled: string[], checkout: 
   ];
 }
 
+/** What one spawn enforces on skills and subagents: the per-skill and per-subagent denies (folded into --disallowedTools), whether to
+ *  --disable-slash-commands (the empty-allowlist shape), and the three skill sets the spawn record carries (ADR 0335 決定3). */
+export type SpawnEnforcement = {
+  skillDeny: string[];
+  subagentDeny: string[];
+  disableSlashCommands: boolean;
+  skills: { workspace: string[]; host: string[]; permitted: string[] };
+};
+
 /** The spawn's skill and subagent deny lists off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2), plus the
  *  three skill sets the spawn record carries (ADR 0335 決定3). start() and the skill-floor canary (#4423) share it, so the canary
  *  measures the deny the board builds. */
@@ -1387,7 +1396,7 @@ export function resolveSpawnDenies(
   bundled: InitEnumeration,
   checkout: CheckoutSkills,
   workspacePath: string,
-): { skillDeny: string[]; subagentDeny: string[]; disableSlashCommands: boolean; skills: { workspace: string[]; host: string[]; permitted: string[] } } {
+): SpawnEnforcement {
   const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
   const disableSlashCommands = skills.length === 0;
   return {
@@ -1875,12 +1884,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     place: RunPlace,
     agent: ResolvedAgent,
     registry: Registry,
-    enforcement: {
-      skillDeny: string[];
-      subagentDeny: string[];
-      disableSlashCommands: boolean;
-      skills: { workspace: string[]; host: string[]; permitted: string[] };
-    },
+    enforcement: SpawnEnforcement,
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
     injection: ReturnType<typeof spawnSkillInjection>,
