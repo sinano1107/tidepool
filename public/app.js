@@ -146,7 +146,7 @@ Commit ${reverted.commit}`,
   }
 
   // src/provider.ts
-  var PROVIDER_VALUES = ["anthropic", "moonshot", "openai"];
+  var PROVIDER_VALUES = ["anthropic", "openai", "moonshot"];
   function whyInvalidProviderRank(rank) {
     return rank.length === PROVIDER_VALUES.length && PROVIDER_VALUES.every((provider) => rank.includes(provider)) ? void 0 : `provider rank must list every provider exactly once (${PROVIDER_VALUES.join(" / ")})`;
   }
