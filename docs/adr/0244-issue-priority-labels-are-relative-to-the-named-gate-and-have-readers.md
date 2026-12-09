@@ -9,9 +9,9 @@
 
 ## 決定
 
-1. **意味は名指しの門に相対する。** 門は `docs/agents/triage-labels.md` に1行で名指し、今の門は「自分の Mac で
+1. **意味は名指しの門に相対する。** 門は `docs/agents/triage-labels.md` に1行で名指し、この ADR の時点の門は「自分の Mac で
    実運用を始める」(#1879: Lima VM の盤面で tidepool 自身を workspace に、`ready-for-agent` の issue 1件が task →
-   PR → 朝の triage で merge まで通り、かつ `priority:high` が空)。門を越えたら次の門を書いてから open 全件を
+   PR → 朝の triage で merge まで通り、かつ `priority:high` が空。次の門は #4463、ADR 0474)。門を越えたら次の門を書いてから open 全件を
    付け直す —— 2026-07 の意味が腐ったのは、門が消えても意味を書き直さなかったからである。
 2. **3段と無印。** `high` = 門を塞ぐ。機械的テストは4つ(ADR 0445 決定1 が5つに置き換える): 実装が既存の表・列の形を変える —— 列の改名・削除・移動、型・NOT NULL・
    CHECK の変更(リリース前は migration を書かず盤面を作り直すので、実運用後に残すと記録を失う。SQLite ではどれも表の
