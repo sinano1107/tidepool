@@ -234,7 +234,7 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
     proposeRoutingChange(
       db,
       parent,
-      { op: "row", row: { provider: "anthropic", model, effort: "high" }, change: { tier: model === "claude-fable-5-2" ? "economy" : "frontier" }, evidence: [rowSession(db, { provider: "anthropic", model, effort: "high" }, at)], rationale: "r" },
+      { op: "row", row: { provider: "anthropic", model, effort: "medium" }, change: { tier: model === "claude-fable-5-2" ? "economy" : "frontier" }, evidence: [rowSession(db, { provider: "anthropic", model, effort: "medium" }, at)], rationale: "r" },
       "auditor",
       at,
       declared,
@@ -262,7 +262,7 @@ it("決着した提案は回答か陳腐化が窓の中にあるものだけを 
   answer(rejected, ["approve"], "Amended.", { tier: "economy" });
   applyExecutionSettingsChange(
     db,
-    { setting: "row", key: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, row: { provider: "anthropic", tier: "frontier", model: "claude-opus-5-5", effort: "high", price_in: 5, price_out: 25 } },
+    { setting: "row", key: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, row: { provider: "anthropic", tier: "frontier", model: "claude-opus-5-5", effort: "medium", price_in: 5, price_out: 25 } },
     "webui",
     at,
   );
@@ -337,14 +337,14 @@ it("Items to judge は complete_routing_review の鍵で評価の対象を並べ
   const { db, work, spawn, exit, allocate } = board();
   register(db, true);
   const ran = work("ran");
-  recordShadow(db, ran, shadow(sol, executionSetting("anthropic", "claude-opus-5-5")), at, markPickedUp(db, ran, at));
-  allocate(ran, spawn(ran, "deckhand", executionSetting("anthropic", "claude-opus-5-5", { source: { tier: "agent", provider: "rank" } })), "overpowered");
+  recordShadow(db, ran, shadow(sol, executionSetting("anthropic", "claude-opus-5-5", { effort: "medium" })), at, markPickedUp(db, ran, at));
+  allocate(ran, spawn(ran, "deckhand", executionSetting("anthropic", "claude-opus-5-5", { effort: "medium", source: { tier: "agent", provider: "rank" } })), "overpowered");
   // session に辿り着かなかった乖離 shadow 行は走っていない
   const neverSpawned = work("never spawned");
-  recordShadow(db, neverSpawned, shadow(opus, executionSetting("openai", "gpt-6.2-sol")), at, markPickedUp(db, neverSpawned, at));
+  recordShadow(db, neverSpawned, shadow(opus, executionSetting("openai", "gpt-6.2-sol", { effort: "medium" })), at, markPickedUp(db, neverSpawned, at));
   applyExecutionSettingsChange(db, { setting: "row", row: haikuRow }, "webui", at);
   const observed = work("observed");
-  const spawned = spawn(observed, "reef-crab", executionSetting("openai", "gpt-6.1-terra", { source: { tier: "task", provider: "rank" } }));
+  const spawned = spawn(observed, "reef-crab", executionSetting("openai", "gpt-6.1-terra", { effort: "medium", source: { tier: "task", provider: "rank" } }));
   exit(observed, spawned);
   allocate(observed, spawned, "appropriate");
   const review = register(db);
@@ -352,9 +352,9 @@ it("Items to judge は complete_routing_review の鍵で評価の対象を並べ
   const { parts, section } = routingMaterialOf(db, review);
 
   expect(parts.items).toEqual([
-    { row: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, tier: "standard" },
+    { row: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, tier: "standard" },
     { row: haiku, tier: "economy" },
-    { row: { provider: "openai", model: "gpt-6.1-terra", effort: "high" }, tier: "economy" },
+    { row: { provider: "openai", model: "gpt-6.1-terra", effort: "medium" }, tier: "economy" },
     { agent: "deckhand" },
     { tier_id: tierIdOf(db, "economy"), tier: "economy" },
     { learner: true },
@@ -381,9 +381,9 @@ it("乖離 shadow 行で走った行が spawn の前に表から消されてい�
   const { db, work, spawn, allocate } = board();
   register(db, true);
   const ran = work("ran");
-  recordShadow(db, ran, shadow(opus, executionSetting("openai", "gpt-6.2-sol")), at, markPickedUp(db, ran, at));
-  spawn(ran, "deckhand", executionSetting("openai", "gpt-6.2-sol"));
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" }, "webui", at);
+  recordShadow(db, ran, shadow(opus, executionSetting("openai", "gpt-6.2-sol", { effort: "medium" })), at, markPickedUp(db, ran, at));
+  spawn(ran, "deckhand", executionSetting("openai", "gpt-6.2-sol", { effort: "medium" }));
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "medium" }, "webui", at);
   applyExecutionSettingsChange(db, { setting: "insert_tier", name: "careful", description: "Careful work.", position: 1 }, "webui", at);
   const careful = tierIdOf(db, "careful");
   const task = work("t");
@@ -402,8 +402,8 @@ it("初観測のセルに今の表の行が無ければ(人間が行を消した
   const { db, work, spawn, exit } = board();
   register(db, true);
   const task = work("t");
-  exit(task, spawn(task, "deckhand", executionSetting("openai", "gpt-6.2-sol")));
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" }, "webui", at);
+  exit(task, spawn(task, "deckhand", executionSetting("openai", "gpt-6.2-sol", { effort: "medium" })));
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "medium" }, "webui", at);
   const review = register(db);
 
   const { parts } = routingMaterialOf(db, review);
@@ -437,13 +437,13 @@ it("窓で異議された前の routing meta-review の判断の行が名指す�
   const careful = tierIdOf(db, "careful");
   const previous = register(db, true);
   applyExecutionSettingsChange(db, { setting: "row", row: haikuRow }, "webui", at);
-  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "high" }, "webui", at);
+  applyExecutionSettingsChange(db, { setting: "delete_row", provider: "openai", model: "gpt-6.2-sol", effort: "medium" }, "webui", at);
   applyExecutionSettingsChange(db, { setting: "delete_tier", name: "careful" }, "webui", at);
-  const opusRow = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "high" };
+  const opusRow = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
   for (const object of [
     { row: opusRow },
     { row: haiku },
-    { row: { provider: "openai" as const, model: "gpt-6.2-sol", effort: "high" } },
+    { row: { provider: "openai" as const, model: "gpt-6.2-sol", effort: "medium" } },
     { agent: "deckhand" },
     { agent: "gone" },
     { tier_id: tierIdOf(db, "standard") },

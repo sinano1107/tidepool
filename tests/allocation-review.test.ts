@@ -210,7 +210,7 @@ async function reviewAllocationOnBoard(allocationClient: FakeAllocationClient) {
 }
 
 /** 判定の段の Board call が撃つ行(種の表の judgement tier)で残る、配分評価1回の行。 */
-const allocationRow = (at: Date) => ({ use: "allocation_review", provider: "anthropic", model: "claude-fable-5-2", effort: "high", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() });
+const allocationRow = (at: Date) => ({ use: "allocation_review", provider: "anthropic", model: "claude-fable-5-2", effort: "medium", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() });
 
 it("配分評価は、撃った行の Provider / model / effort で allocation_review の行を1つ残す(ADR 0299 決定1)", async () => {
   const { db, at } = await reviewAllocationOnBoard(new FakeAllocationClient());
@@ -220,7 +220,7 @@ it("配分評価は、撃った行の Provider / model / effort で allocation_r
 
 it("配分評価の答えが schema に合わなくても allocation_review の行は残り、失敗は今どおり allocation_review_failed に残る(ADR 0299 決定3)", async () => {
   const allocationClient = new FakeAllocationClient();
-  allocationClient.scriptFailure(new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-2", effort: "high" }, BOARD_CALL_USAGE));
+  allocationClient.scriptFailure(new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-2", effort: "medium" }, BOARD_CALL_USAGE));
 
   const { db, work, at } = await reviewAllocationOnBoard(allocationClient);
 
@@ -331,7 +331,7 @@ it("統合点レビューを worker が MCP で完了した後の poll で、swe
       kind: "allocation_reviewed",
       review_task_id: review.id,
       worker_spawned_event_id: spawnedId,
-      judge: { provider: "anthropic", model: "claude-fable-5-2", effort: "high" },
+      judge: { provider: "anthropic", model: "claude-fable-5-2", effort: "medium" },
       allocation: "overpowered",
       cause: "uncertain",
       evidence: "a small diff, no consultations",
@@ -340,7 +340,7 @@ it("統合点レビューを worker が MCP で完了した後の poll で、swe
   expect(allocationClient.calls).toEqual([
     expect.objectContaining({
       // the board's own frontier row (seed), never the reviewed session's model
-      setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }),
+      setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "medium" }),
     }),
   ]);
 });
@@ -506,11 +506,11 @@ it("盤面設定 judgement_tier を standard にすると、次の配分評価�
   expect((await annotations(t, task.id)).map((e: any) => e.payload)).toMatchObject([
     {
       worker_spawned_event_id: spawnedId,
-      judge: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" },
+      judge: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" },
     },
   ]);
   expect(allocationClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "medium" }) }),
   ]);
 });
 
@@ -519,7 +519,7 @@ it("選んだティアの anthropic 行が無ければ、frontier に退避せ�
   t = await bootTidepool({ allocationClient });
   const { task, review } = await reviewedWork(t);
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "judgement_tier", value: "standard" })).status).toBe(200);
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "high" })).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "medium" })).status).toBe(200);
 
   await completeReview(t, review.id);
   await nextPoll(t);

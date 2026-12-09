@@ -576,7 +576,7 @@ it("起動時の照合の question は、行の effort を表で直すと回答�
 const INTERVIEW = { type: "interview", title: "interview", hypothesis: "the targets write the parser", tier: "economy" };
 const POSE = { title: "add a parser", probe: "write a parser", completion_criteria: "the parser works", rubric: "tests pass" };
 /** model は表にあるが3欄 + root の段が一致しない対象 —— 表の行ではない(ADR 0199 決定2)。2つは同じ (provider, model)。 */
-const SONNET_MEDIUM = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" };
+const SONNET_HIGH = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
 const SONNET_LOW = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "low" };
 const OPUS_46 = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
 
@@ -613,7 +613,7 @@ const queueStatus = async (id: string) => ((await api(t.baseUrl, "GET", "/api/qu
 
 it("行でない対象を pin した子が 404 で断られると、対象を名指す question が1枚立ち、子は対象の question が開いているあいだ同じ (provider, model) の子とともに skipped で拾われず、兄弟の子は走る。行の Quarantine は立たない", async () => {
   const proc = await bootClaude();
-  const { rootId, childIds: [medium, low, opus] } = await poseInterview(proc, [SONNET_MEDIUM, SONNET_LOW, OPUS_46]);
+  const { rootId, childIds: [high, low, opus] } = await poseInterview(proc, [SONNET_HIGH, SONNET_LOW, OPUS_46]);
   await t.clock.advance(HOUR);
   await refuseLatestSession(proc, REFUSED_404);
 
@@ -627,20 +627,20 @@ it("行でない対象を pin した子が 404 で断られると、対象を名
   expect(question.purpose).toContain("If the model id is misspelled, choose this and register the Interview again with the right id.");
   expect(question.question_items[0].options).toEqual(["run it again", "do not measure this target"]);
 
-  const timeline = await events(medium!);
+  const timeline = await events(high!);
   const spawned = timeline.filter((e) => e.kind === "worker_spawned");
   expect(timeline.find((e) => e.kind === "target_refused")?.payload).toMatchObject({ provider: "anthropic", model: "claude-sonnet-5-5", worker_spawned_event_id: spawned[0].id, cause: "api_404" });
   // 対象の拒否も盤面名義の task_moved を書かない(ADR 0333 決定2)
   expect(timeline.slice(timeline.findIndex((e) => e.kind === "target_refused")).map((e) => e.kind)).not.toContain("task_moved");
   // 対象の question が開いているあいだ、同じ (provider, model) の子は pickup されない
-  expect([await queueStatus(medium!), await queueStatus(low!)]).toEqual(["skipped", "skipped"]);
+  expect([await queueStatus(high!), await queueStatus(low!)]).toEqual(["skipped", "skipped"]);
   // 兄弟の子は次の pickup で走る
   expect((await events(opus!)).find((e) => e.kind === "worker_spawned")?.payload.model).toBe("claude-opus-4-6");
 });
 
 it("pin の子が Worker MCP 到達性の停止に当たると、対象の question も target_refused も立たず、子は skipped で待つ(ADR 0331 帰結)", async () => {
   const proc = await bootClaude();
-  const { childIds: [child] } = await poseInterview(proc, [SONNET_MEDIUM]);
+  const { childIds: [child] } = await poseInterview(proc, [SONNET_HIGH]);
   await t.clock.advance(HOUR);
   // 2.1.237 の実セッションの init 行で、`tidepool` だけが繋がっていない
   const index = proc.processes.length - 1;
@@ -757,7 +757,7 @@ async function refuseUnrowedTarget(targets: object[], results: ModelProbeResult[
 }
 
 it("「走らせ直す」は、その id の検査がまだ断られれば拒まれて question が開いたまま子も止まり、通れば子が pickup に戻る", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM], [{ status: "refused", reason: "API returned 404 for this model id" }, { status: "runs" }]);
+  const board = await refuseUnrowedTarget([SONNET_HIGH], [{ status: "refused", reason: "API returned 404 for this model id" }, { status: "runs" }]);
   // 子が止まっている間に初回の routing meta-review を起こして枠を握らせる(受験者の session の終了は routing の材料でない、ADR 0319 決定3)
   await routingMaterialViaWebui(t);
   await startFirstMetaReviewViaWebui(t, "routing");
@@ -800,15 +800,15 @@ it("effort の鍵の question の「走らせ直す」は一覧を読み直し�
 });
 
 it("「この対象は測らない」は検査を撃たず、その (provider, model) を pin した未決着の子だけをこの question を出自に cancel し、兄弟の子と root の status は変わらない", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM, SONNET_LOW, OPUS_46]);
-  const [medium, low, opus] = board.childIds;
+  const board = await refuseUnrowedTarget([SONNET_HIGH, SONNET_LOW, OPUS_46]);
+  const [high, low, opus] = board.childIds;
   const status = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}`)).json.status;
   const before = { opus: await status(opus!), root: await status(board.rootId) };
 
   expect((await board.answer("do not measure this target")).status).toBe(200);
 
   expect(board.probedModels).toEqual([]);
-  for (const id of [medium!, low!]) {
+  for (const id of [high!, low!]) {
     expect(await status(id)).toBe("cancelled");
     expect((await events(id)).find((e) => e.kind === "task_cancelled")?.payload).toEqual({ kind: "task_cancelled", origin_question_id: board.question.id });
   }
@@ -818,8 +818,8 @@ it("「この対象は測らない」は検査を撃たず、その (provider, m
 });
 
 it("「この対象は測らない」で cancel された子は、root が統合復帰で読む history に、model を伏せたまま Provider に断られたことと証拠の種類を見せる", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM, OPUS_46]);
-  const [medium, opus] = board.childIds;
+  const board = await refuseUnrowedTarget([SONNET_HIGH, OPUS_46]);
+  const [high, opus] = board.childIds;
   expect((await board.answer("do not measure this target")).status).toBe(200);
 
   // 残る兄弟が答案を出して枠を空け、root が統合復帰で拾われる
@@ -828,7 +828,7 @@ it("「この対象は測らない」で cancel された子は、root が統合
   await settle();
   await t.clock.advance(HOUR);
   const current = JSON.parse((await callAsTask(t, board.rootId, "get_current_task", {})).content[0].text);
-  const cancelled = current.history.flatMap((entry: any) => entry.children ?? []).find((child: any) => child.id === medium);
+  const cancelled = current.history.flatMap((entry: any) => entry.children ?? []).find((child: any) => child.id === high);
   expect(cancelled).toMatchObject({
     status: "cancelled",
     origin_question: { title: "the provider refused this child's Interview target", answer: ["do not measure this target"], cause: "api_404" },
@@ -838,7 +838,7 @@ it("「この対象は測らない」で cancel された子は、root が統合
 
 it("question が開いている間に同じ (provider, model) の対象がもう一度断られても、question は重ならず、断られた子の記録に target_refused が残る(ADR 0366 決定2)", async () => {
   const proc = await bootClaude();
-  const { childIds: [medium] } = await poseInterview(proc, [SONNET_MEDIUM]);
+  const { childIds: [high] } = await poseInterview(proc, [SONNET_HIGH]);
   await t.clock.advance(HOUR);
   // 1度目の観測で開いた question が、走っている session の途中に既にある(行の拒否の同じ形の釘に倣う)
   registerQuarantine(t.db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-5"), "first observation", t.clock.now());
@@ -846,12 +846,12 @@ it("question が開いている間に同じ (provider, model) の対象がもう
   await refuseLatestSession(proc, REFUSED_404);
 
   expect(await questions(t)).toHaveLength(1);
-  expect((await events(medium!)).map((e) => e.kind)).toContain("target_refused");
-  expect(await queueStatus(medium!)).toBe("skipped");
+  expect((await events(high!)).map((e) => e.kind)).toContain("target_refused");
+  expect(await queueStatus(high!)).toBe("skipped");
 });
 
 it("最後の対象を「この対象は測らない」で外すと、採点できる答案の無い root はこの question を出自に cancelled になる", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM]);
+  const board = await refuseUnrowedTarget([SONNET_HIGH]);
 
   expect((await board.answer("do not measure this target")).status).toBe(200);
 
@@ -866,7 +866,7 @@ const OPUS_55_MEDIUM = { provider: "anthropic", model: "claude-opus-5-5", effort
 
 it("probe の破綻の報告の retry は、「この対象は測らない」で外した対象を新しい Interview に写さず、failure の abandon で外れた対象は写す", async () => {
   // 報告なき exit の failure question は watchdog の持つ経路
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM, OPUS_46, OPUS_55_MEDIUM], [], WATCHDOG);
+  const board = await refuseUnrowedTarget([SONNET_HIGH, OPUS_46, OPUS_55_MEDIUM], [], WATCHDOG);
   const [, failing, answering] = board.childIds;
   expect((await board.answer("do not measure this target")).status).toBe(200);
   // 2つ目の対象の子は報告なく終わり、failure question を abandon する
@@ -906,7 +906,7 @@ const releases = async (questionId: string) =>
   (await events(questionId)).filter((e) => e.kind === "quarantine_released").map((e) => [e.actor_id, e.origin, e.payload]);
 
 it("対象の question が開いている間に Interview の root を直接 cancel すると、question は回答なしで決着し、root の cancel を観測とする quarantine_released が1件だけ残る", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM]);
+  const board = await refuseUnrowedTarget([SONNET_HIGH]);
 
   expect((await api(t.baseUrl, "POST", `/api/tasks/${board.rootId}/cancel`, {})).status).toBe(200);
 
@@ -918,7 +918,7 @@ it("対象の question が開いている間に Interview の root を直接 can
 });
 
 it("root の直接 cancel が決着させるのはその Interview の対象の question だけで、走らせうる Interview の無い別の鍵の question は開いたまま", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM]);
+  const board = await refuseUnrowedTarget([SONNET_HIGH]);
   // 走らせうる Interview の無い鍵の question —— この扉の観測ではないので、この cancel の event を付けて閉じない
   registerQuarantine(t.db, "interviewTarget", tableRowValue("anthropic", "claude-opus-4-6"), "another observation", t.clock.now());
   const other = (await questions(t)).find((q) => q.question_quarantine_value === "anthropic/claude-opus-4-6")!;
@@ -931,7 +931,7 @@ it("root の直接 cancel が決着させるのはその Interview の対象の 
 });
 
 it("同じ (provider, model) を pin した Interview がもう1つ残っていれば、片方の root を直接 cancel しても対象の question は開いたままで、もう片方の子は skipped のまま", async () => {
-  const board = await refuseUnrowedTarget([SONNET_MEDIUM], [], WATCHDOG);
+  const board = await refuseUnrowedTarget([SONNET_HIGH], [], WATCHDOG);
   // 子が止まっている間に拾われた周期の meta-review の枠を空けて、2つ目の root を拾わせる
   board.proc.emitExitAt(board.proc.processes.length - 1, 0, null);
   await settle();
@@ -956,7 +956,7 @@ async function refuseSonnetLowBothKeys(targets: object[]) {
 }
 
 it("model の鍵の question に「この対象は測らない」と答えて root も cancel されると、走らせうる Interview の無くなった effort の鍵の question は回答なしで決着し、root の cancel を観測とする(ADR 0199 追記、issue #1999)", async () => {
-  const board = await refuseSonnetLowBothKeys([SONNET_MEDIUM, SONNET_LOW]);
+  const board = await refuseSonnetLowBothKeys([SONNET_HIGH, SONNET_LOW]);
 
   expect((await board.answer("do not measure this target")).status).toBe(200);
 
@@ -968,7 +968,7 @@ it("model の鍵の question に「この対象は測らない」と答えて ro
 });
 
 it("root が別の対象で残っても、model の鍵への「この対象は測らない」で走らせうる受験者の無くなった effort の鍵の question は決着し、その鍵の受験者の cancel を観測とする(ADR 0199 追記、issue #1999)", async () => {
-  const board = await refuseSonnetLowBothKeys([SONNET_MEDIUM, SONNET_LOW, OPUS_46]);
+  const board = await refuseSonnetLowBothKeys([SONNET_HIGH, SONNET_LOW, OPUS_46]);
   const low = board.childIds[1]!;
 
   expect((await board.answer("do not measure this target")).status).toBe(200);
@@ -985,7 +985,7 @@ it("root が別の対象で残っても、model の鍵への「この対象は�
 // ── 表の行と一致する Interview の対象(ADR 0184 決定2 を pin の子にも、issue #1994) ──
 
 /** 種の economy 行と3欄 + root の段が一致する対象 —— 断られると行の Quarantine になる。 */
-const SONNET_ROW_TARGET = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
+const SONNET_ROW_TARGET = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" };
 
 /** 表の行と一致する対象を pin した子が 404 で断られ、次の poll も過ぎた盤面。回答時の probe は通る。 */
 async function refuseRowTarget() {
@@ -1022,25 +1022,25 @@ it("行の Quarantine の question に「the row can run again」と答えると
 // 行の Quarantine は root(economy の review —— 種の economy 行は1行だけ)が拾われてから開く。出題の扉は止まらない
 it("model ごとの行の Quarantine は、表の行と effort の違う対象を pin した子も止め、別の model の兄弟の子は走る(ADR 0200 決定5)", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const { childIds: [medium, opus] } = await poseInterview(undefined, [SONNET_MEDIUM, OPUS_46], () =>
+  const { childIds: [high, opus] } = await poseInterview(undefined, [SONNET_HIGH, OPUS_46], () =>
     registerQuarantine(t.db, "tableRow", tableRowValue("anthropic", "claude-sonnet-5-5"), "refused", t.clock.now()),
-  );
-  await t.clock.advance(HOUR);
-
-  expect(t.worker.started.map((task) => task.id)).not.toContain(medium);
-  expect(await queueStatus(medium!)).toBe("skipped");
-  expect(t.worker.started.map((task) => task.id)).toContain(opus);
-});
-
-it("effort ごとの行の Quarantine は、その effort の対象を pin した子だけを止める(ADR 0218 決定2)", async () => {
-  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
-  const { childIds: [high, low] } = await poseInterview(undefined, [SONNET_ROW_TARGET, SONNET_LOW], () =>
-    registerQuarantine(t.db, "tableRowEffort", tableRowEffortValue("anthropic", "claude-sonnet-5-5", "high"), "refused", t.clock.now()),
   );
   await t.clock.advance(HOUR);
 
   expect(t.worker.started.map((task) => task.id)).not.toContain(high);
   expect(await queueStatus(high!)).toBe("skipped");
+  expect(t.worker.started.map((task) => task.id)).toContain(opus);
+});
+
+it("effort ごとの行の Quarantine は、その effort の対象を pin した子だけを止める(ADR 0218 決定2)", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("tidepool") });
+  const { childIds: [medium, low] } = await poseInterview(undefined, [SONNET_ROW_TARGET, SONNET_LOW], () =>
+    registerQuarantine(t.db, "tableRowEffort", tableRowEffortValue("anthropic", "claude-sonnet-5-5", "medium"), "refused", t.clock.now()),
+  );
+  await t.clock.advance(HOUR);
+
+  expect(t.worker.started.map((task) => task.id)).not.toContain(medium);
+  expect(await queueStatus(medium!)).toBe("skipped");
   expect(t.worker.started.map((task) => task.id)).toContain(low);
 });
 
@@ -1063,7 +1063,7 @@ it("openai の一覧の照合が同じ poll で開いた行の Quarantine は、
 
 it("CLI の版の古さで断られた行でない対象の question は、原因を名指す(ADR 0187)", async () => {
   const proc = await bootClaude();
-  await poseInterview(proc, [SONNET_MEDIUM]);
+  await poseInterview(proc, [SONNET_HIGH]);
   await t.clock.advance(HOUR);
   await refuseLatestSession(proc, VERSION_TOO_OLD);
 

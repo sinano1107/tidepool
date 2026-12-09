@@ -792,7 +792,7 @@ describe("CodexWorker (ADR 0098)", () => {
     // 前提の破綻と自タスク外の発見の2文(ADR 0121 / issue #631)
     expect(boardText(call.args)).toContain("When the premise of the decomposition decision your task rests on turns out to be false, declare a premise breach rather than working around it or escalating it.");
     expect(boardText(call.args)).toContain("A finding outside your task's scope is not your task: record the decision not to act on it with `log_decision`, and never decompose it into a child.");
-    expect(config).toContain('model_reasoning_effort="high"');
+    expect(config).toContain('model_reasoning_effort="medium"');
     expect(config).toContain('default_permissions="tidepool-work"');
     expect(config).toContain('\":root\"=\"deny\"');
     expect(config).toContain('\":slash_tmp\"=\"deny\"');
@@ -849,7 +849,7 @@ describe("CodexWorker (ADR 0098)", () => {
       // ティアの出所(この agent は tier を書いていないので盤面既定)
       provider: "openai",
       model: "gpt-6.1-terra",
-      effort: "high",
+      effort: "medium",
       source: { tier: "board", provider: "only" },
       // openai の正準経路は advisor を提供しない(ADR 0098)
       advisor: null,

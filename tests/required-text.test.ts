@@ -122,10 +122,10 @@ it("routing row proposals normalize their required row key and rationale before 
   const db = openDb(":memory:");
   try {
     const review = registerTask(db, { type: "review", title: "routing review", purpose: "purpose", completion_criteria: "criteria", meta_review_subject: "routing" }, new Date(0), ...HUMAN_WEBUI);
-    const evidence = [rowSession(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, new Date(0))];
-    const input = { op: "row" as const, row: { provider: " anthropic ", model: " claude-opus-5-5\n", effort: " high " }, change: { tier: " frontier " }, evidence, rationale: " evidence\n" };
+    const evidence = [rowSession(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, new Date(0))];
+    const input = { op: "row" as const, row: { provider: " anthropic ", model: " claude-opus-5-5\n", effort: " medium " }, change: { tier: " frontier " }, evidence, rationale: " evidence\n" };
     const { question_id } = proposeRoutingChange(db, review.id, input, "worker", new Date(0), declared);
-    expect(getTask(db, question_id)?.question_proposal).toMatchObject({ row: { provider: "anthropic", model: "claude-opus-5-5", effort: "high" } });
+    expect(getTask(db, question_id)?.question_proposal).toMatchObject({ row: { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" } });
     expect(getTask(db, question_id)?.question_items?.[0]?.detail).toContain("Rationale: evidence\n");
     expect(() => proposeRoutingChange(db, review.id, { ...input, rationale: " \t\n" }, "worker", new Date(0), declared)).toThrow();
     await submitAnswer({ db, pollNow() {}, landing: unusedLanding }, getTask(db, question_id)!, [" approve "], undefined, () => new Date(0), "webui");
@@ -138,7 +138,7 @@ it("routing agent-tier proposals normalize supplied agent and target tier names 
   try {
     const review = registerTask(db, { type: "review", title: "routing review", purpose: "purpose", completion_criteria: "criteria", meta_review_subject: "routing" }, new Date(0), ...HUMAN_WEBUI);
     const task = registerTask(db, { type: "work", title: "evidence", purpose: "purpose", completion_criteria: "criteria" }, new Date(0), ...HUMAN_WEBUI);
-    const evidence = [appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: new Date(0), payload: { ...WORKER_SPAWNED, model: "claude-opus-5-5", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" } } })];
+    const evidence = [appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at: new Date(0), payload: { ...WORKER_SPAWNED, model: "claude-opus-5-5", effort: "medium", tier_id: tierIdOf(db, "frontier"), source: { tier: "agent", provider: "only" } } })];
     const agent: AgentView = { name: "deckhand", version: "1", authority: "standard", description: "agent", provider: "anthropic", advisor: false, skills: ["*"], unknownFields: [], systemPrompt: "prompt" };
     applyExecutionSettingsChange(db, { setting: "agent_tier", agent: "deckhand", tier: "frontier" }, "webui", new Date(0), { listAgents: () => [agent] });
     const input = { op: "agent_tier" as const, agent: " deckhand ", to: " standard\n", evidence, rationale: "evidence" };
@@ -155,11 +155,11 @@ it("routing tier-description and add-tier proposals normalize required tier name
   const db = openDb(":memory:");
   try {
     const review = registerTask(db, { type: "review", title: "routing review", purpose: "purpose", completion_criteria: "criteria", meta_review_subject: "routing" }, new Date(0), ...HUMAN_WEBUI);
-    const evidence = [rowSession(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "high" }, new Date(0))];
+    const evidence = [rowSession(db, { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" }, new Date(0))];
     const { question_id } = proposeRoutingChange(db, review.id, { op: "tier_description", tier: " standard ", description: " new definition\n", evidence, rationale: "evidence" }, "worker", new Date(0), declared);
     expect(getTask(db, question_id)?.question_proposal).toMatchObject({ description: "new definition" });
     expect(getTask(db, question_id)?.title).toBe("Rewrite tier standard's description");
-    const added = proposeRoutingChange(db, review.id, { op: "add_tier", tier: " intermediate ", description: " tier definition\n", position: 1, row: { provider: "anthropic", model: " claude-opus-5-5 ", effort: " high " }, evidence, rationale: "evidence" }, "worker", new Date(0), declared);
+    const added = proposeRoutingChange(db, review.id, { op: "add_tier", tier: " intermediate ", description: " tier definition\n", position: 1, row: { provider: "anthropic", model: " claude-opus-5-5 ", effort: " medium " }, evidence, rationale: "evidence" }, "worker", new Date(0), declared);
     expect(getTask(db, added.question_id)?.question_proposal).toMatchObject({ tier: { name: "intermediate", description: "tier definition" } });
   } finally { db.close(); }
 });

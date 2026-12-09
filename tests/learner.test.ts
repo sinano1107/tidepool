@@ -488,9 +488,9 @@ it("同じ entry の前の異議群が capability、後の異議群が preferenc
 it("行を段 T から T' へ settings で移すと T' の pickup の shadow 行は未観測(prior)、T へ戻すと T の観測がまた数えられて data に戻る(ADR 0210 決定2)", async () => {
   const b = scheduledBoard();
   // 動かすのは standard の opus の行 —— 盤面既定の economy には sonnet の行が残る
-  const key = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" } as const;
+  const key = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" } as const;
   // standard の opus の行で走り、受理された session
-  await settledSession(b, executionSetting(key.provider, key.model, { tier_id: tierIdOf(b.db, "standard") }));
+  await settledSession(b, executionSetting(key.provider, key.model, { effort: key.effort, tier_id: tierIdOf(b.db, "standard") }));
   const moveTo = (tier: Tier) =>
     applyExecutionSettingsChange(b.db, { setting: "row", key, row: { ...key, tier, price_in: 5, price_out: 25 } }, "webui", b.clock.now());
   const pickupIn = async (tier: Tier) => {
@@ -860,7 +860,7 @@ it.each([
 
 // ── 種(issue #2194 / ADR 0273 決定7)──────────────────────────────────
 
-const opusTarget = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" } as const;
+const opusTarget = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" } as const;
 
 /** 1対象の Interview を出題し、受験者を完了させる。root と受験者を返す(採点は呼び手)。 */
 function posedInterview(b: Board, tier: Tier = "standard") {

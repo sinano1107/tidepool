@@ -391,7 +391,7 @@ it("Board call は異議されたエントリ本文・steering 列・当時の d
         skills_followed: null,
       },
       // the board's own frontier row (seed) pins the judge, never the worker's model
-      setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }),
+      setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "medium" }),
     },
   ]);
 });
@@ -437,7 +437,7 @@ it("判定の段の最安の行の model 固有の窓だけが閉じていれば
   await api(t.baseUrl, "POST", "/api/triage/close");
 
   expect(attributionClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "medium" }) }),
   ]);
   expect((await attributions(t, task.id)).map((e: any) => e.payload.cause)).toEqual(["preference"]);
   expect(await attributionsFailed(t, task.id)).toEqual([]);
@@ -648,7 +648,7 @@ it.each([
           skills_followed: null,
           index: expect.stringContaining("testing/ — how tests are run"),
         },
-        setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "high" }),
+        setting: expect.objectContaining({ model: "claude-fable-5-2", effort: "medium" }),
       },
     ]);
   },
@@ -663,7 +663,7 @@ it("選んだティアの anthropic 行が無ければ、帰責も起草も clie
   const s = await objectedForDraft("tiered-draft-fail", { initial: { cause: "preference", evidence: "taste" } });
   t = s.t;
   expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "judgement_tier", value: "standard" })).status).toBe(200);
-  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "high" })).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "delete_row", provider: "anthropic", model: "claude-opus-5-5", effort: "medium" })).status).toBe(200);
 
   const { res } = await commit(t, s.task.id, "tiered-draft-fail");
 
@@ -968,10 +968,10 @@ it("盤面設定 judgement_tier を standard にすると、帰責の判定も B
   await s.commit();
 
   expect(s.attributionClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "medium" }) }),
   ]);
   expect(s.behaviorDraftClient.calls).toEqual([
-    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "high" }) }),
+    expect.objectContaining({ setting: expect.objectContaining({ model: "claude-opus-5-5", effort: "medium" }) }),
   ]);
 });
 
@@ -1910,7 +1910,7 @@ function objectedAfterReading(declaration?: Declaration) {
 }
 
 /** 判定の段の Board call が撃つ行(種の表の judgement tier)で残る、帰責1回の行。 */
-const ATTRIBUTION_ROW = { use: "attribution", provider: "anthropic", model: "claude-fable-5-2", effort: "high", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() };
+const ATTRIBUTION_ROW = { use: "attribution", provider: "anthropic", model: "claude-fable-5-2", effort: "medium", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: at.toISOString() };
 
 it("初回の帰責は、撃った行の Provider / model / effort で attribution の行を1つ残す(ADR 0299 決定1)", async () => {
   const b = objectedAfterReading();
@@ -1921,7 +1921,7 @@ it("初回の帰責は、撃った行の Provider / model / effort で attributi
 });
 
 /** schema に合わない答え(CLI は usage を報告した)を、判定の段の行で撃った失敗。 */
-const schemaMismatch = () => new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-2", effort: "high" }, BOARD_CALL_USAGE);
+const schemaMismatch = () => new BoardCallUsageError("answer did not match the schema", { provider: "anthropic", model: "claude-fable-5-2", effort: "medium" }, BOARD_CALL_USAGE);
 
 it("初回の帰責の答えが schema に合わなくても attribution の行は残り、失敗は今どおり objection_attribution_failed に残る(ADR 0299 決定3)", async () => {
   const b = objectedAfterReading();

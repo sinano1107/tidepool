@@ -1975,7 +1975,7 @@ export function auditorRcaOn(db: Db, task: Task, at: Date, worker = "auditor"): 
 }
 
 /** routing の材料の setup で走る行(段 standard)。 */
-export const OPUS_ROW = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "high" };
+export const OPUS_ROW = { provider: "anthropic" as const, model: "claude-opus-5-5", effort: "medium" };
 /** registry の agent deckhand(組み込みでない)。`deckhandOnTier` が盤面の既定ティアを書く。 */
 export const DECKHAND_AGENT: AgentView = { name: "deckhand", version: "1", authority: "standard", description: "agent", provider: "anthropic", advisor: false, skills: ["*"], unknownFields: [], systemPrompt: "p" };
 
@@ -2020,7 +2020,7 @@ export const NO_RECORD: TrackRecord = { board: { accepted: 0, rejected: 0 }, wor
 export function routedOpusSessions(db: Db, at: Date): number[] {
   deckhandOnTier(db, at);
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier: "standard", workspace: "reef" }, at, ...HUMAN_WEBUI).id;
-  recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: executionSetting("anthropic", OPUS_ROW.model), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
+  recordShadow(db, work, { recommended: executionSetting("anthropic", "claude-sonnet-5-5"), actual: executionSetting("anthropic", OPUS_ROW.model, { effort: OPUS_ROW.effort }), basis: "prior", recommended_record: NO_RECORD, actual_record: NO_RECORD, candidates: 2 }, at, markPickedUp(db, work, at));
   const spawn = (tier: "agent" | "task") =>
     appendEvent(db, { taskId: work, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, ...OPUS_ROW, advisor: null, tier_id: tierIdOf(db, "standard"), source: { tier, provider: "rank" } } });
   const evidence = [spawn("agent"), spawn("task")];
@@ -2043,7 +2043,7 @@ export function divergedSession(
   const { learner = false, tier = "standard", workspace = "reef", learnerModel = "claude-sonnet-5-5", learnerRecord = NO_RECORD, tableRecord = NO_RECORD } = options;
   const work = registerTask(db, { type: "work", title: "t", purpose: "p", completion_criteria: "c", tier, workspace: workspace ?? undefined }, at, ...HUMAN_WEBUI).id;
   const tier_id = tierIdOf(db, tier);
-  const table = executionSetting("anthropic", OPUS_ROW.model, { tier_id, source: { tier: "task", provider: "rank" } });
+  const table = executionSetting("anthropic", OPUS_ROW.model, { effort: OPUS_ROW.effort, tier_id, source: { tier: "task", provider: "rank" } });
   const chosen = executionSetting("anthropic", learnerModel, { tier_id, source: { tier: "task", provider: learner ? "learner" : "rank" } });
   const [recommended, actual] = learner ? [table, chosen] : [chosen, table];
   const [recommended_record, actual_record] = learner ? [tableRecord, learnerRecord] : [learnerRecord, tableRecord];

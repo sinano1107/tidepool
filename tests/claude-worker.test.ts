@@ -2828,7 +2828,7 @@ describe("ClaudeCodeWorker", () => {
     const { start, calls } = await makeWorker();
     start();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]!.args.join(" ")).toContain("--effort high");
+    expect(calls[0]!.args.join(" ")).toContain("--effort medium");
   });
 
   it("effort「無い」の行で走る worker は --effort 無しで spawn され、worker_spawned の effort は null(ADR 0218 決定5)", async () => {
@@ -2851,7 +2851,7 @@ describe("ClaudeCodeWorker", () => {
     ).toMatchObject({
       provider: "anthropic",
       model: "claude-sonnet-5-5",
-      effort: "high",
+      effort: "medium",
       source: { tier: "board", provider: "only" },
     });
 
@@ -5168,7 +5168,7 @@ You are Kipper, the tidepool board's Kimi work agent.
     // 実効挙動不変の根拠: モデルは env ではなくフラグでピン留めされる
     // (値の出所は盤面の表 —— ADR 0110 決定3)
     expect(calls[0]!.args.join(" ")).toContain("--model claude-sonnet-5-5");
-    expect(calls[0]!.args.join(" ")).toContain("--effort high");
+    expect(calls[0]!.args.join(" ")).toContain("--effort medium");
   });
 
   // 同じ土台の上に Moonshot の routing 一式(key file から)だけが載り、Claude の subscription は列挙に無い(ADR 0096 / ADR 0097 決定4 / ADR 0358 決定2)

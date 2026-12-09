@@ -82,15 +82,16 @@ it("登録の扉は3欄一致の対象を2つ含む一覧を拒み、effort の 
 });
 
 it("表の行と一致する対象かは3欄 + root の測る段で決まる —— 同じ3欄でも root の段に行が無ければ表の行でない(ADR 0199 決定2 / ADR 0273 決定6)", () => {
-  // 種の表は claude-opus-5-5 / high を standard に持つ
+  // 種の表は claude-opus-5-5 / medium を standard に持つ
+  const opusMedium = { ...opusHigh, effort: "medium" };
   const examineeAt = (tier: string) => {
-    const { db, root } = registerInterview(undefined, [opusHigh], { tier });
+    const { db, root } = registerInterview(undefined, [opusMedium], { tier });
     return { db, examinee: poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD)[0]! };
   };
   const rowed = examineeAt("standard");
   expect(unrowedTarget(rowed.db, rowed.examinee)).toBeUndefined();
   const unrowed = examineeAt("frontier");
-  expect(unrowedTarget(unrowed.db, unrowed.examinee)).toEqual(opusHigh);
+  expect(unrowedTarget(unrowed.db, unrowed.examinee)).toEqual(opusMedium);
 });
 
 it("空の assignee は Interviewer ポインタに type で解決され、組み込み agent を interview の assignee に名指せる(ADR 0233 追記2 / ADR 0228 追記)", async () => {
@@ -588,7 +589,7 @@ it("出題前の root・Interview でない task・受験者・決着済みの r
 });
 
 it("断られた対象の question が開いたまま root を retry すると、新しい root がその対象を持つので question は開いたままで、決着の記録も無い(ADR 0199 追記)", () => {
-  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" };
+  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
   const { db, root } = registerInterview(undefined, [unrowed], { tier: "economy" });
   poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-5"), "API error 404 for this model id", new Date(0));
@@ -649,7 +650,7 @@ it("workspace を指定しない付帯子の review が開く場所の名前は�
 
 /** 断られた対象の question が開いたまま probe の破綻を報告した root(question は直接立てる)。断られた受験者は未決着のまま(#2132 の盤面)。 */
 function brokenWithRefusedTarget() {
-  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "medium" };
+  const unrowed = { provider: "anthropic", model: "claude-sonnet-5-5", effort: "high" };
   const { db, root } = registerInterview(undefined, [unrowed], { tier: "economy" });
   poseAccepted(db, root, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   registerQuarantine(db, "interviewTarget", tableRowValue("anthropic", "claude-sonnet-5-5"), "API error 404 for this model id", new Date(0));
@@ -680,8 +681,8 @@ it("probe の破綻の報告への retry では、新しい root がその対象
 
 it("鍵の受験者が前に決着した Interview の root が、model の鍵への「この対象は測らない」で空になって cancel されても、effort の鍵の question の観測はその鍵を走らせうる最後の Interview の受験者の cancel を指す(ADR 0199 追記、issue #2219)", () => {
   const sonnet = (effort: string) => ({ provider: "anthropic", model: "claude-sonnet-5-5", effort });
-  const { db, root: a } = registerInterview(undefined, [sonnet("low"), sonnet("medium")], { tier: "economy" });
-  const [aLow, aMedium] = poseAccepted(db, a, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
+  const { db, root: a } = registerInterview(undefined, [sonnet("low"), sonnet("high")], { tier: "economy" });
+  const [aLow, aHigh] = poseAccepted(db, a, POSE, "auditor", new Date(0), "worker", POSED_HEAD);
   // A.low は前の transaction で決着する
   registerFailureQuestion(db, aLow!, "worker failed", "The worker ended without a report.", new Date(0));
   answerQuestionViaWebui(db, listChildren(db, aLow!.id)[0]!, ["abandon"], new Date(0));
@@ -693,7 +694,7 @@ it("鍵の受験者が前に決着した Interview の root が、model の鍵�
 
   answerQuestionViaWebui(db, model!, ["do not measure this target"], new Date(1));
 
-  expect([a, aMedium!, b, bLow!].map((task) => getTask(db, task.id)!.status)).toEqual(["cancelled", "cancelled", "todo", "cancelled"]);
+  expect([a, aHigh!, b, bLow!].map((task) => getTask(db, task.id)!.status)).toEqual(["cancelled", "cancelled", "todo", "cancelled"]);
   const cancelledAt = (taskId: string) => listEvents(db, taskId).find((event) => event.kind === "task_cancelled")!.id;
   // root の cancel が後に積まれても、一覧に鍵を持つだけの root は観測にならない
   expect(cancelledAt(a.id)).toBeGreaterThan(cancelledAt(bLow!.id));

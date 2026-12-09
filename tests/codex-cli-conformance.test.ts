@@ -232,10 +232,10 @@ it.each<[string, string, Partial<ConformanceObservations>, string]>([
     {
       appServer: async () => ({
         ...OBSERVED,
-        models: new Map([...OBSERVED.models].map(([id, values]) => [id, id === "gpt-6.2-sol" ? ["low", "medium"] : values])),
+        models: new Map([...OBSERVED.models].map(([id, values]) => [id, id === "gpt-6.2-sol" ? ["low", "high"] : values])),
       }),
     },
-    "gpt-6.2-sol: the Codex App Server model list (codex-cli 0.147.0, hidden models included) does not advertise effort high for this model id",
+    "gpt-6.2-sol: the Codex App Server model list (codex-cli 0.147.0, hidden models included) does not advertise effort medium for this model id",
   ],
   [
     "隠れていない model が語彙の値を欠く(隠れた gpt-5.5 が 0.147.0 で max を欠いた形)",
@@ -628,9 +628,9 @@ it("種の openai 行ごとに exec --json の1ターンを盤面の出力の読
   });
 
   expect(asked).toEqual([
-    { model: "gpt-6.1-terra", effort: "high" },
-    { model: "gpt-6.2-sol", effort: "high" },
-    { model: "gpt-6.2-astra", effort: "high" },
+    { model: "gpt-6.1-terra", effort: "medium" },
+    { model: "gpt-6.2-sol", effort: "medium" },
+    { model: "gpt-6.2-astra", effort: "medium" },
   ]);
   expect(rows).toEqual([
     { surface: "seed row gpt-6.1-terra", pass: true, detail: "turn.completed; tokens in 96991 / cached 79616 / cache write 0 / out 584" },

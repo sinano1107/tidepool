@@ -9,8 +9,8 @@ let t: Tidepool;
 afterEach(() => t?.stop());
 
 const [economy, standard, frontier] = SEED_TIERS;
-const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "high", price_in: 4, price_out: 20 };
-const OPUS_KEY = { provider: "anthropic", model: "claude-opus-5-5", effort: "high" };
+const OPUS = { provider: "anthropic", tier: "standard", model: "claude-opus-5-5", effort: "medium", price_in: 4, price_out: 20 };
+const OPUS_KEY = { provider: "anthropic", model: "claude-opus-5-5", effort: "medium" };
 const CAREFUL = { name: "careful", description: "Work where standard missed a cross-file invariant but frontier is more than needed.", position: 2 };
 
 /** routing の材料で poll させ、slot に入った routing meta-review から opus の行を standard と frontier の間の新しい段へ移す提案を立てる。 */

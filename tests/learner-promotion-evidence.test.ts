@@ -67,7 +67,7 @@ it("昇格の根拠は出所が学習器でない行(昇格前)、降格の根�
 const taskOf = (db: Db, spawned: number) => getEvent(db, spawned)!.task_id!;
 const detailOf = (db: Db, questionId: string) => getTask(db, questionId)!.question_items![0]!.detail!;
 const SONNET = "anthropic / claude-sonnet-5-5 at effort high";
-const OPUS = "anthropic / claude-opus-5-5 at effort high";
+const OPUS = "anthropic / claude-opus-5-5 at effort medium";
 
 it("昇格前の昇格の提案は、根拠を (段, workspace, 学習器のセル, 表のセル) ごとに1行にまとめ、件数・task id・直近の引用した pickup 時点の両セルの実績を出し、outcome は出さない。question_proposal は evidence を持ち pin は { promoted } のまま", () => {
   const { db, propose } = board();
