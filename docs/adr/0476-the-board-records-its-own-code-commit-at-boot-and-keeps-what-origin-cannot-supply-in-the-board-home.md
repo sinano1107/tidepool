@@ -27,7 +27,7 @@ judge の入力の話で、不具合を追う人間という読み手は検討�
 
 - **spawn ごとに盤面の版を刻む** —— 版が変わるのは再起動だけで、起動時の1回から導ける。
 - **dirty の印だけを残す(起票時の案)** —— dirty で起動した盤面の記録が、後から再構成できない事実のまま残る。
-- **keep-around を盤面の checkout に置く** —— scratch board の約束を破り、sandbox の中では書けず、checkout と一緒に版が消える。
+- **keep-around を盤面の checkout に置く** —— scratch board の約束を破り、checkout と一緒に版が消える。
 - **commit が読めなければ `commit: null` で起動を続ける** —— 壊れる運用が使っていない Pi の経路だけで、緩める理由が無い。
 
 ## 帰結
