@@ -711,6 +711,55 @@ it.each([
   expect(await stoppedByResource(task.id)).toBeUndefined();
 });
 
+// ── session の途中の skill の発見(ADR 0473 決定1・2)──────────────────────────────
+
+const SPAWN_TIME_COMMANDS: string[] = JSON.parse(initWithMcpServers([])).slash_commands;
+const commandsChanged = (...added: { name: string; description: string }[]) =>
+  `${JSON.stringify({ type: "system", subtype: "commands_changed", commands: [...SPAWN_TIME_COMMANDS.map((name) => ({ name, description: name })), ...added] })}\n`;
+const NESTED = { name: "nestprobe", description: "probe (from subdir/.claude/skills — applies when working on files under subdir/) (project)" };
+
+it.each([["work"], ["review"]] as const)("Claude adapter: %s の session の途中で skill の名前が増えたら、その場で Harness を隔離して強制回収し、failure question も残す(ADR 0473 決定2)", async (type) => {
+  const proc = await bootClaude();
+  const task = registerTask(t.db, { type, assignee: "deckhand", title: "nested skill", purpose: "inspect the repo", completion_criteria: "checked" }, t.clock.now(), ...HUMAN_WEBUI);
+  await t.clock.advance(HOUR);
+  const stdout = proc.processes[0]!.stdout;
+  const init = JSON.parse(initWithMcpServers([{ name: "tidepool", status: "connected" }]));
+  if (type === "review") init.tools = init.tools.filter((tool: string) => !["Write", "Edit", "NotebookEdit"].includes(tool));
+  stdout.write(`${JSON.stringify(init)}\n${ROOT_TURN}`);
+  stdout.write(commandsChanged(NESTED));
+  stdout.write(commandsChanged(NESTED, { name: "subdir:dup", description: "second discovery" }));
+
+  await vi.waitFor(() => expect(proc.forceReclaims).toEqual([String(sessionId(t.db, task.id))]));
+  const quarantines = await questions(t);
+  expect(quarantines).toHaveLength(1);
+  expect(quarantines[0]).toMatchObject({ registrant: "tidepool", question_quarantine_kind: "harnessContainment", question_quarantine_value: "claude-code" });
+  expect(quarantines[0].purpose).toContain(`${NESTED.name}: ${NESTED.description}`);
+  expect(proc.forceReclaims).toHaveLength(1);
+  proc.emitExit(null, "SIGKILL");
+  await settle();
+
+  const [quarantine, failure, ...more] = await questions(t);
+  expect(more).toEqual([]);
+  expect([quarantine.title, failure.title].sort()).toEqual(["claude-code Harness containment is not established", "worker exited without reporting: nested skill"]);
+  expect((quarantine.title.startsWith("worker") ? quarantine : failure).question_items[0].options).toEqual(["retry", "abandon"]);
+  expect(await status(task.id)).toBe("blocked");
+  expect(await stoppedByResource(task.id)).toBeUndefined();
+});
+
+it("Claude adapter: 名前の増えない commands_changed は、隔離も強制回収もしない(ADR 0473 決定1)", async () => {
+  const proc = await bootClaude();
+  const task = queueWork(t, "same commands");
+  await t.clock.advance(HOUR);
+  const stdout = proc.processes[0]!.stdout;
+  stdout.write(`${initWithMcpServers([{ name: "tidepool", status: "connected" }])}${ROOT_TURN}`);
+  stdout.write(commandsChanged());
+  await settle();
+
+  expect(proc.forceReclaims).toEqual([]);
+  expect(await questions(t)).toEqual([]);
+  expect(await status(task.id)).toBe("in_progress");
+});
+
 it("Claude adapter: 資源の署名を持たない0ターンの exit(exit 1、stderr だけ)は、この failure question のまま(ADR 0331 決定3)", async () => {
   const proc = await bootClaude();
   const task = queueWork(t, "died silently");

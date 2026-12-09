@@ -6,6 +6,7 @@ import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-cre
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
+import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
   type CliAuthCheck,
   type ModelProbe,
@@ -773,6 +774,8 @@ export interface QuarantineCheckDeps {
   clock?: Clock;
   /** ADR 0098: re-run the named Harness check before accepting repair. */
   harnessContainment?: HarnessContainmentCheck;
+  /** ADR 0473 決定3: claude-code の封じ込めの受理の検査に足す入れ子の探索の probe(行は `clock` の時刻)。Absent → その回答は拒まれる。 */
+  nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
   /** ADR 0331 決定8: Worker MCP 到達性の受理の実接続 probe(盤面が id を発行して撃つ形)。Absent → その回答は拒まれる。 */
   workerMcpReachability?: WorkerMcpReachabilityCheck;
   /** ADR 0259 決定5: (codex, workspace) の組の検査。Absent → その組への回答は拒まれる。 */
@@ -1204,6 +1207,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         const check = providerCliAuth[provider];
         if (!check) throw new DomainError(`${provider} authentication cannot be verified`);
         const result = await check();
+        // 拒否の前に書く記録(CODING_STANDARDS.md 2つ目): probe のターンが払われたことは回答が拒まれても真(ADR 0299 決定3)
         recordProbeBoardCall(deps.db, "cli_auth_probe", result, clock.now());
         if (result.status !== "authenticated") {
           throw new DomainError(`${provider} authentication is still unavailable: ${result.reason}`);
@@ -1236,6 +1240,14 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             `${harness} Harness containment is still not established: ${capability.reason}`,
           );
         }
+        if (harness !== "claude-code") return;
+        // ADR 0473 決定3: gate が外れたままの再開を通さない。安い検査が通った後にだけ model のターンを払う
+        const { nestedDiscoveryProbe } = deps;
+        if (!nestedDiscoveryProbe || !clock) throw new DomainError(`${harness} Harness containment cannot be verified: the nested-discovery probe is not wired`);
+        const probe = await nestedDiscoveryProbe();
+        // 拒否の前に書く記録(CODING_STANDARDS.md 2つ目): probe のターンが払われたことは回答が拒まれても真(ADR 0299 決定3)
+        recordProbeBoardCall(deps.db, "nested_discovery_probe", probe, clock.now());
+        if (!probe.available) throw new DomainError(`${harness} Harness containment is still not established: ${probe.reason}`);
       },
     }),
     ...(workerMcpReachability && {

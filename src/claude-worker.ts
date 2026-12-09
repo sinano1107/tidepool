@@ -583,8 +583,8 @@ function readMoonshotApiKey(keyFile: string): string {
  *  cannot reroute a draft, a translation or a probe to metered Kimi billing.
  *  Nor are the host's pin overrides (#2351: `ANTHROPIC_DEFAULT_HAIKU_MODEL`
  *  remaps `--model haiku`, `CLAUDE_CODE_EFFORT_LEVEL` beats `--effort`) or the
- *  refusal-swap stoppers (ADR 0323). `temp` is passed only by the call that
- *  needs `TMPDIR` off the closed `/tmp` (the Worker MCP reachability probe). */
+ *  refusal-swap stoppers (ADR 0323). `temp` is passed only by the calls that
+ *  need `TMPDIR` off the closed `/tmp` (the probes under `atSandboxedProbeDir`). */
 export function boardCallEnv(temp?: string): NodeJS.ProcessEnv {
   return { ...workerBaseEnv(temp), ...anthropicAuthEnv(), ...BOARD_CLI_CLOSED };
 }
@@ -894,7 +894,7 @@ export type EnumerateSkillsFn = (cwd: string) => Promise<InitEnumeration | null>
 
 /** Both fields off the one init line or nothing (fail-closed, like `readInitField`): a spawn's two deny lists are
  *  resolved together. */
-const readInitEnumeration = (parsed: Record<string, unknown> | null): InitEnumeration | null => {
+export const readInitEnumeration = (parsed: Record<string, unknown> | null): InitEnumeration | null => {
   const skills = readInitField(parsed, "skills");
   const agents = readInitField(parsed, "agents");
   return skills && agents && { skills, agents };
@@ -1179,6 +1179,48 @@ function workerMcpUnreachable(subject: string, servers: Array<{ name: string; st
     : `${subject} lists no \`${MCP_SERVER_NAME}\` server in its init report — such a worker could not report to the board`;
 }
 
+/** probe 名義の使い捨ての sandbox の下で撃つ Claude の Board call の場所。一時 dir を実体の綴りで workspace にし(issue #1954)、
+ *  実 session と同じ `buildSandboxSettings`(`failIfUnavailable: true`)の profile をそこへ書き、`spec` が worker の姿勢・その dir の cwd・
+ *  profile の `--settings` で注文を組む。profile は probe 名義の固定設定で task 単位の生成物ではないので、封じ込めの probe が運ばない線
+ *  (ADR 0108 決定3)の外。Worker MCP 到達性と入れ子の探索の probe が共有する。 */
+export const atSandboxedProbeDir = <T>(
+  prefix: string,
+  run: (dir: string, spec: (order: { kind: string; args: string[]; limitMs: number }) => BoardCallSpec) => Promise<T>,
+): Promise<T> =>
+  atNeutralCwd(prefix, (neutral) => atBoardOwnedConfigDir((configDir) => {
+    const dir = realpathSync(neutral);
+    const settings = join(dir, "probe.sandbox.json");
+    writeFileSync(
+      settings,
+      JSON.stringify(
+        buildSandboxSettings({
+          taskType: "work",
+          workspacePath: dir,
+          allowedDomains: [],
+          taskTemp: dir,
+          // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
+          configDir,
+          // probe は subagent を起こさず、台帳を読む門も無い
+          subagentLedger: "/dev/null",
+          lib64: existsSync("/lib64"),
+        }),
+      ),
+    );
+    return run(dir, ({ kind, args, limitMs }) =>
+      claudeBoardCallSpec({
+        kind,
+        posture: "worker-shaped",
+        configDir,
+        command: "claude",
+        args: [...args, "--settings", settings],
+        cwd: dir,
+        // sandbox.ts の taskTemp: CLI の TMPDIR もそこを指さないと proxy の socket が閉じた /tmp に残る
+        env: boardCallEnv(dir),
+        limitMs,
+      }),
+    );
+  }));
+
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Claude 側。probe 名義の一時 dir を workspace にした sandbox の profile
  *  (実 session と同じ `buildSandboxSettings`、`failIfUnavailable: true`)と、`url` の listener だけを指す MCP 設定を、
  *  実 session と同じくファイルで渡して `/usage` ping を撃ち、init 行の `tidepool` の status を読む。どちらも probe 名義の
@@ -1187,40 +1229,11 @@ function workerMcpUnreachable(subject: string, servers: Array<{ name: string; st
 export const claudeMcpReachabilityThrough =
   (call: BoardCall) =>
   (url: string): Promise<ContainmentCapability> =>
-    atNeutralCwd("tidepool-mcp-probe-", (neutral) => atBoardOwnedConfigDir(async (configDir) => {
-      // 実 session と同じく profile と cwd を実体の綴りで書く(issue #1954)
-      const dir = realpathSync(neutral);
+    atSandboxedProbeDir("tidepool-mcp-probe-", async (dir, spec) => {
       const mcpConfig = join(dir, "probe.mcp.json");
       writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: "http", url } } }));
-      const settings = join(dir, "probe.sandbox.json");
-      writeFileSync(
-        settings,
-        JSON.stringify(
-          buildSandboxSettings({
-            taskType: "work",
-            workspacePath: dir,
-            allowedDomains: [],
-            taskTemp: dir,
-            // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
-            configDir,
-            // probe は subagent を起こさず、台帳を読む門も無い
-            subagentLedger: "/dev/null",
-            lib64: existsSync("/lib64"),
-          }),
-        ),
-      );
       const servers = await call(
-        claudeBoardCallSpec({
-          kind: "Worker MCP reachability probe",
-          posture: "worker-shaped",
-          configDir,
-          command: "claude",
-          args: [...SKILL_ENUM_ARGS, "--mcp-config", mcpConfig, "--settings", settings],
-          cwd: dir,
-          // sandbox.ts の taskTemp: CLI の TMPDIR もそこを指さないと proxy の socket が閉じた /tmp に残る
-          env: boardCallEnv(dir),
-          limitMs: TOOL_SURFACE_PROBE_TIMEOUT_MS,
-        }),
+        spec({ kind: "Worker MCP reachability probe", args: [...SKILL_ENUM_ARGS, "--mcp-config", mcpConfig], limitMs: TOOL_SURFACE_PROBE_TIMEOUT_MS }),
         (proc) => readInitReport(proc.stdout, readInitMcpServers),
       );
       const reason =
@@ -1229,7 +1242,7 @@ export const claudeMcpReachabilityThrough =
             "failed to start, a stalled auth prompt, or a timeout) — whether a Claude worker reaches the board is unknown"
           : workerMcpUnreachable("a Claude worker started under the board's sandbox profile", servers);
       return reason === null ? { available: true } : { available: false, reason };
-    }));
+    });
 
 /** Claude Harness の封じ込めの問いのうち、版の一致とツール面(ADR 0186 決定2)。版が
  *  違えばツール面の probe を撃たない。版の門を `probeToolSurfaceCapability` の外に置くのは、
@@ -1296,7 +1309,7 @@ export const enumerateHostSkills = (call: BoardCall): Promise<string[] | null> =
  *  the bundled set is subtracted by. This one-directory scan is the only discovery logic tidepool keeps in-house.
  *  A checkout or `.claude/skills` that cannot be read (missing, unresolvable, EACCES) is two empty sets, not an
  *  error (a workspace need not carry any skills). */
-function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
+export function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
   const skillsDir = join(workspacePath, ".claude", "skills");
   try {
     // real paths on both sides: the workspace path itself may pass through a symlink (macOS /var -> /private/var)
@@ -1389,6 +1402,55 @@ function checkoutSubagentDeny(workspace: string[], bundled: string[], checkout: 
   return [
     ...new Set([...workspace.filter((name) => !neutral.has(name)), ...checkout.names, ...(checkout.unparsed ? bundled : [])]),
   ];
+}
+
+/** What one spawn enforces on skills and subagents: the per-skill and per-subagent denies (folded into --disallowedTools), whether to
+ *  --disable-slash-commands (the empty-allowlist shape), and the three skill sets the spawn record carries (ADR 0335 決定3). */
+export type SpawnEnforcement = {
+  skillDeny: string[];
+  subagentDeny: string[];
+  disableSlashCommands: boolean;
+  skills: { workspace: string[]; host: string[]; permitted: string[]; withheld: WithheldSkill[] };
+};
+
+/** The spawn's skill and subagent deny lists off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2) and the
+ *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). start() and the skill-floor canary (#4423) share it, so the canary
+ *  measures the deny the board builds. */
+export function resolveSpawnDenies(
+  skills: string[],
+  enumerated: InitEnumeration,
+  bundled: InitEnumeration,
+  checkout: CheckoutSkills,
+  workspacePath: string,
+): SpawnEnforcement {
+  const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
+  const disableSlashCommands = skills.length === 0;
+  // ADR 0472 決定2・4: this spawn's checkout version —— a review's, after ADR 0448 決定5's replacement
+  const withheld = withheldSkills(workspacePath, checkout.carried);
+  const withheldNames = new Set(withheld.map(({ name }) => name));
+  return {
+    // `[]` carries no per-skill deny: the flag closes every skill and command
+    skillDeny: disableSlashCommands ? [] : [...new Set([...deny, ...withheldNames])],
+    subagentDeny: checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(workspacePath)),
+    disableSlashCommands,
+    // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
+    skills: { workspace: checkout.carried, host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
+  };
+}
+
+/** The spawn's `--disallowedTools` value. Dynamic orchestration is a category ban for workers (ADR 0010 addendum / issue #31):
+ *  "Workflow" is always denied. Per-skill denies (ADR 0025 point 3: per-skill deny is the only enforcement primitive) ride the
+ *  same flag, one Skill(name) token each (both names confirmed against the installed CLI). The review harness deny (ADR 0013 追記 / issue #59) folds in too — it depends on
+ *  the task type alone, so no assignee (self RCA included) escapes it. Comma-joined (the CLI takes comma or space, --help):
+ *  a token with an inner space like "Bash(git push*)" would split if space-joined. */
+export function spawnDisallowedTools(taskType: Task["type"], skillDeny: string[], subagentDeny: string[]): string {
+  return [
+    "Workflow",
+    ...skillDeny.map((s) => `Skill(${s})`),
+    // ADR 0354 決定2: the checkout's subagents, spelled `Agent(名前)` as measured (not `Task(名前)`)
+    ...subagentDeny.map((name) => `Agent(${name})`),
+    ...reviewToolDenials(taskType),
+  ].join(",");
 }
 
 /** ADR 0335 決定1: every entry's resolved directory must be inside the checkout, even through parent links.
@@ -1755,8 +1817,6 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
     const skills = agent.definition.skills;
     const checkout = scanWorkspaceSkills(place.path);
-    // ADR 0472 決定4: this spawn's checkout version —— a review's, after ADR 0448 決定5's replacement
-    const withheld = withheldSkills(place.path, checkout.carried);
     // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
     const live = liveSession(this.options.db, task.id);
     // a rejected probe is the same "could not enumerate" as null — never the old wedge
@@ -1785,12 +1845,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         });
         return;
       }
-      const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
-      const disableSlashCommands = skills.length === 0;
-      const withheldNames = new Set(withheld.map(({ name }) => name));
-      // `[]` carries no per-skill deny: the flag closes every skill and command
-      const skillDeny = disableSlashCommands ? [] : [...new Set([...deny, ...withheldNames])];
-      const subagentDeny = checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(place.path));
+      const enforcement = resolveSpawnDenies(skills, enumerated, bundled, checkout, place.path);
+      const { skillDeny, subagentDeny } = enforcement;
       // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
       // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6)
       const unspellable = [...skillDeny, ...subagentDeny].find((name) => /[(),\\\s]/.test(name));
@@ -1806,13 +1862,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // ADR 0149 決定6: ここは scheduler の catch の外なので、launch の同期 throw をこの continuation が
       // `spawn_failed` に落とす。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
       try {
-        this.launch(task, sessionId, workspace, place, agent, registry, {
-          skillDeny,
-          subagentDeny,
-          disableSlashCommands,
-          // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
-          skills: { workspace: checkout.carried, host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
-        }, routing, query, injection);
+        this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection);
       } catch (err) {
         if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
         this.recordSpawnFailed(task, sessionId, agent, {
@@ -1864,12 +1914,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     place: RunPlace,
     agent: ResolvedAgent,
     registry: Registry,
-    enforcement: {
-      skillDeny: string[];
-      subagentDeny: string[];
-      disableSlashCommands: boolean;
-      skills: { workspace: string[]; host: string[]; permitted: string[]; withheld: WithheldSkill[] };
-    },
+    enforcement: SpawnEnforcement,
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
     injection: ReturnType<typeof spawnSkillInjection>,
@@ -1904,23 +1949,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const configDir = mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}config-`));
       sessionDirs.push(configDir);
       const prompt = taskPrompt(task);
-      // dynamic orchestration is a category ban for workers (ADR 0010 addendum /
-      // issue #31): "Workflow" is always denied. Per-skill denies (ADR 0025 point
-      // 3: per-skill deny is the only enforcement primitive) ride the same flag,
-      // one Skill(name) token each. Confirmed against the installed CLI that both
-      // "Workflow" and "Skill(名前)" are the tool names a headless session honors.
-      // review タスクの harness deny(ADR 0013 追記 / issue #59)も同じ
-      // --disallowedTools に折り込む — task.type だけで決まるので誰の assignee
-      // でも(self RCA も含め)外れない。comma 区切り(CLI は comma/space どちらも
-      // 受け付ける、--help): "Bash(git push*)" のように内部に space を含む
-      // トークンを space 区切りで畳むと1トークンが誤分割される。
-      const disallowedTools = [
-        "Workflow",
-        ...enforcement.skillDeny.map((s) => `Skill(${s})`),
-        // ADR 0354 決定2: the checkout's subagents, spelled `Agent(名前)` as measured (not `Task(名前)`)
-        ...enforcement.subagentDeny.map((name) => `Agent(${name})`),
-        ...reviewToolDenials(task.type),
-      ].join(",");
+      const disallowedTools = spawnDisallowedTools(task.type, enforcement.skillDeny, enforcement.subagentDeny);
       // ADR 0035 / 0038: what has to be lifted back out of the mode's floor. Same
       // comma join as the deny above, for the same reason — a `Bash(npm test*)`
       // token carries an internal space. Never empty now: the MCP server rides
@@ -2190,7 +2219,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const streamObserved = claudeStreamObservation();
     // init 行の照合(封じ込めと Worker MCP 到達性)は init 行1本で答えが出る(それ以降の行を JSON.parse し直す理由がない)。undefined は init 行をまだ見ていない
     let initStop: ResourceStop | null | undefined;
-    let sandboxStopped = false;
+    // 走った後の Harness の停止は1 session に1回(登録も強制回収も)
+    let harnessStopped = false;
     // 行は1度だけ decode し、読み手と live だけの tool surface の検査が同じ `parsed` を読む(issue #1301)。
     // stream のループと exit の flush が同じこれを通す
     const flushStdout = readLines(child.stdout, (line) => {
@@ -2199,10 +2229,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       if (initStop === undefined) {
         initStop = this.checkSessionInit(task, sessionId, enforcement.disableSlashCommands, parsed);
       }
-      if (streamObserved.sandboxFailure && !sandboxStopped && !initStop) {
-        sandboxStopped = true;
-        // ADR 0331 帰結(#2703): Bash のターンは走ったので、回収後も ADR 0145 の failure question を残す。
-        const reason = `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`;
+      // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
+      const reason = streamObserved.sandboxFailure
+        ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
+        : streamObserved.skillDiscovery &&
+          "this Claude worker session discovered skills mid-session that were not in its spawn-time list — the Claude CLI's " +
+            `suppression of nested skill discovery under the sandbox may be off. Added:\n${streamObserved.skillDiscovery}`;
+      if (reason && !harnessStopped && !initStop) {
+        harnessStopped = true;
         registerQuarantine(this.options.db, "harnessContainment", "claude-code", reason, this.options.clock.now());
         this.containers.forceReclaim(String(sessionId));
       }

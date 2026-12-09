@@ -10,11 +10,11 @@ import {
 import { makeRegistry } from "./registry-fixture.js";
 
 it("Provider は1つの正準 Harness に解決され、agent 定義に harness を持たない(ADR 0098)", () => {
-  expect(PROVIDER_VALUES).toEqual(["anthropic", "moonshot", "openai"]);
+  expect(PROVIDER_VALUES).toEqual(["anthropic", "openai", "moonshot"]);
   expect(PROVIDER_VALUES.map((provider) => [provider, canonicalHarness(provider)])).toEqual([
     ["anthropic", "claude-code"],
-    ["moonshot", "claude-code"],
     ["openai", "codex"],
+    ["moonshot", "claude-code"],
   ]);
 });
 

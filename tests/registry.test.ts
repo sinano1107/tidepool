@@ -237,8 +237,8 @@ describe("loadRegistry", () => {
     expect(agent.unknownFields).toEqual(["providers", "mcp_servers", "model"]);
     expect(agent.provider).toEqual([
       { name: "anthropic", advisor: false },
-      { name: "moonshot", advisor: false },
       { name: "openai", advisor: false },
+      { name: "moonshot", advisor: false },
     ]);
     expect(registry.agents.crab!.unknownFields).toEqual(["provider.advisors"]);
     expect(loadRegistry(await makeRegistry(), "purely-local").agents.deckhand!.unknownFields).toEqual([]);
