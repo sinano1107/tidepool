@@ -53,7 +53,7 @@ it("result 文言に401があっても api_error_status が401でなければ認
   });
 });
 
-it("api_error_status: 401 と subtype: error_max_budget_usd が同時に立つ envelope は unauthorized を優先する(issue #737)", async () => {
+it("401 は先に unauthorized —— envelope が subtype: error_max_budget_usd も運んでいても変わらない(issue #737)", async () => {
   const check = createClaudeCliAuthCheck(async () => ({
     exitCode: 1,
     stdout: JSON.stringify({
@@ -220,7 +220,7 @@ it("行の probe はその id を --model に載せて1ターン走らせ、404 
 
   expect(results).toEqual(["refused", "unauthorized", "runs", "unknown"]);
   expect(args[0]!.join(" ")).toContain("--model claude-fable-5-1");
-  // ADR 0475 決定1
+  // ADR 0475 決定1: 予算上限は1ターンの呼び出しを切れないので、probe は渡さない
   expect(args[0]![args[0]!.indexOf("--max-turns") + 1]).toBe("1");
   expect(args[0]).not.toContain("--max-budget-usd");
 });
@@ -245,7 +245,7 @@ it("moonshot の行の probe は --model と ANTHROPIC_MODEL の両方にその 
   expect(await probe("kimi-k2-5")).toEqual({ status: "runs" });
   expect(observed!.args.join(" ")).toContain("--model kimi-k2-5");
   expect(observed!.env.ANTHROPIC_MODEL).toBe("kimi-k2-5");
-  // ADR 0475 決定1
+  // ADR 0475 決定1: 予算上限は1ターンの呼び出しを切れないので、probe は渡さない
   expect(observed!.args[observed!.args.indexOf("--max-turns") + 1]).toBe("1");
   expect(observed!.args).not.toContain("--max-budget-usd");
 });

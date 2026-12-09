@@ -49,7 +49,8 @@ it("probe は worker の姿勢と実 session と同じ sandbox の profile で�
   expect(after("--model")).toBe("haiku");
   // #4438 の実測: 1ターンで Read の結果が返り、知らせはその前に出る(ADR 0473 決定3)
   expect(after("--max-turns")).toBe("1");
-  expect(args).not.toContain("--max-budget-usd"); // ADR 0475 決定1
+  // ADR 0475 決定1: 予算上限は1ターンの呼び出しを切れないので、probe は渡さない
+  expect(args).not.toContain("--max-budget-usd");
   expect(after("--tools").split(",")).toEqual(expect.arrayContaining(["Read", "Skill"]));
   expect(after("-p")).toContain(file);
   const settings = JSON.parse(readFileSync(after("--settings"), "utf8"));

@@ -91,6 +91,7 @@ export function createMoonshotCliAuthCheck(
       }
       throw err;
     }
+    // ADR 0475 決定1: 予算上限は1ターンを切れず、成功した認証を判定不能に化けさせるだけ —— 支出は1ターンと時間上限で抑える
     return runAuthProbe(
       command,
       { provider: "moonshot", model: MOONSHOT_DEFAULT_MODEL, effort: null },

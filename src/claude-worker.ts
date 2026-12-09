@@ -906,8 +906,9 @@ export const readInitEnumeration = (parsed: Record<string, unknown> | null): Ini
 // at its cwd under its tier flags, and `/usage` is local processing — cost
 // 0, num_turns 0, ~2s natural exit (verified, CLI 2.1.210). No budget cap: a
 // one-turn call cannot be cut by it (ADR 0475 決定1). --safe-mode is
-// deliberately absent (it would hide the very skills being enumerated). Which tiers and MCP servers the ping
-// reads is the call's posture, not these args (ADR 0341 決定2・4).
+// deliberately absent (it would hide the very skills being enumerated).
+// Which tiers and MCP servers the ping reads is the call's posture, not
+// these args (ADR 0341 決定2・4).
 const SKILL_ENUM_ARGS = [
   "-p",
   "/usage",

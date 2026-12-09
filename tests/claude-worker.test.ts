@@ -5872,7 +5872,7 @@ describe("Claude の Board call は姿勢を名指す(ADR 0341)", () => {
     expect(args[args.indexOf("--setting-sources") + 1]).toBe("project");
     expect(args).toContain("--strict-mcp-config");
     expect(args).not.toContain("--settings");
-    // ADR 0475 決定1
+    // ADR 0475 決定1: 予算上限は1ターンの呼び出しを切れないので、probe は渡さない
     expect(args[args.indexOf("--max-turns") + 1]).toBe("1");
     expect(args).not.toContain("--max-budget-usd");
   });
