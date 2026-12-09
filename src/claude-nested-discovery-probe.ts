@@ -100,7 +100,7 @@ export const claudeNestedDiscoveryProbeThrough =
             "--verbose",
             ...pinnedModelFlags(CLAUDE_PROBE_SETTING.model, CLAUDE_PROBE_SETTING.effort),
             // #4438 の実測(CLI 2.1.337): 1ターンで Read の結果が返って error_max_turns に終わり、sandbox 有り無しの判定は2ターンと同じ
-            // —— 知らせは起こした Read の結果より前に出るので、返答のターンは判定に何も足さない
+            // —— 知らせは起こした Read の結果より前に出る(ADR 0473 決定3)ので、返答のターンは判定に何も足さない
             "--max-turns",
             "1",
             "--max-budget-usd",
