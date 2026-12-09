@@ -47,6 +47,8 @@ it("probe は worker の姿勢と実 session と同じ sandbox の profile で�
   // ADR 0341 決定4 / #4432 仕様の補足2: worker の形 —— 姿勢のフラグが先頭に1度だけ
   expect(args.slice(0, 3)).toEqual(["--setting-sources", "project", "--strict-mcp-config"]);
   expect(after("--model")).toBe("haiku");
+  // #4438 の実測: 1ターンで Read の結果が返り、知らせはその前に出る
+  expect(after("--max-turns")).toBe("1");
   expect(after("--tools").split(",")).toEqual(expect.arrayContaining(["Read", "Skill"]));
   expect(after("-p")).toContain(file);
   const settings = JSON.parse(readFileSync(after("--settings"), "utf8"));
@@ -69,10 +71,13 @@ it("probe の file の Read が結果を返し、実 session と同じ検出が�
   expect(await answer((file) => lines(INIT, read(file), readResult(), RESULT))).toEqual({ available: true, boardCall: { setting: SETTING, usage: USAGE } });
 });
 
-it("予算の上限で is_error に終わっても、probe の file の Read が結果を返していれば成立し使用量を返す", async () => {
+it.each([
+  ["予算の上限", "error_max_budget_usd"],
+  ["ターンの上限(1ターンでの普通の終わり方、#4438 の実測)", "error_max_turns"],
+])("%sで is_error に終わっても、probe の file の Read が結果を返していれば成立し使用量を返す", async (_, subtype) => {
   const { answer } = await startProbe();
-  const capped = { ...RESULT, is_error: true, subtype: "error_max_budget_usd", result: undefined };
-  expect(await answer((file) => lines(INIT, read(file), readResult(), capped))).toEqual({ available: true, boardCall: { setting: SETTING, usage: USAGE } });
+  const capped = { ...RESULT, is_error: true, subtype, result: undefined };
+  expect(await answer((file) => lines(INIT, read(file), readResult(), capped), { exitCode: 1 })).toEqual({ available: true, boardCall: { setting: SETTING, usage: USAGE } });
 });
 
 it("init の後に commands_changed が出たら gate が外れている不成立で、spawn 時の一覧との名前の差を載せ、使用量は返す", async () => {
@@ -81,6 +86,14 @@ it("init の後に commands_changed が出たら gate が外れている不成�
   expect(verdict).toMatchObject({ available: false, boardCall: { setting: SETTING, usage: USAGE } });
   expect(verdict.available === false && verdict.reason).toMatch(/suppression of nested skill discovery under the sandbox may be off/);
   expect(verdict.available === false && verdict.reason).toContain("sub:anything: probe (from sub/.claude/skills) (project)");
+});
+
+it("1ターンで commands_changed が Read の結果より前に出て error_max_turns に終わった session(#4438 の sandbox 無しの実測の順)は gate が外れている不成立", async () => {
+  const { answer } = await startProbe();
+  const capped = { ...RESULT, is_error: true, subtype: "error_max_turns", result: undefined };
+  const verdict = await answer((file) => lines(INIT, read(file), DISCOVERY, readResult(), capped), { exitCode: 1 });
+  expect(verdict).toMatchObject({ available: false, boardCall: { setting: SETTING, usage: USAGE } });
+  expect(verdict.available === false && verdict.reason).toMatch(/suppression of nested skill discovery under the sandbox may be off/);
 });
 
 it.each([
