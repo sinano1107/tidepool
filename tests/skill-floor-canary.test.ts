@@ -224,6 +224,11 @@ describe("入れ子の skill の行(#4423 が #4432 の grilling から取った
     expect(judgeOrdinarySession(`${ORDINARY}\n${noAddedName}`, { subagentStarted: true, discoverable: true }).verdict).toBe("FAIL");
   });
 
+  it("ordinary-session: commands が配列でない commands_changed は盤面の読み手と同じく数えない", () => {
+    const notArray = [{ commands: "nestprobe" }, {}].map((extra) => JSON.stringify({ type: "system", subtype: "commands_changed", ...extra })).join("\n");
+    expect(judgeOrdinarySession(`${ORDINARY}\n${notArray}`, { subagentStarted: true, discoverable: true }).verdict).toBe("PASS");
+  });
+
   it("ordinary-session: Bash・Read・subagent が走り、init の後に commands_changed が無ければ PASS(discovery-observed が観測していなければ VACUOUS)", () => {
     expect(judgeOrdinarySession(ORDINARY, { subagentStarted: true, discoverable: true }).verdict).toBe("PASS");
     expect(judgeOrdinarySession(ORDINARY, { subagentStarted: true, discoverable: false }).verdict).toBe("VACUOUS");

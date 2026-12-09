@@ -75,11 +75,11 @@ it("予算の上限で is_error に終わっても、probe の file の Read が
   expect(await answer((file) => lines(INIT, read(file), readResult(), capped))).toEqual({ available: true, boardCall: { setting: SETTING, usage: USAGE } });
 });
 
-it("spawn 時の一覧に無い名前が増えたら、名前に依らず gate が外れている不成立で、増えた名前と description を載せ、使用量は返す", async () => {
+it("init の後に commands_changed が出たら gate が外れている不成立で、spawn 時の一覧との名前の差を載せ、使用量は返す", async () => {
   const { answer } = await startProbe();
   const verdict = await answer((file) => lines(INIT, read(file), DISCOVERY, readResult(), RESULT));
   expect(verdict).toMatchObject({ available: false, boardCall: { setting: SETTING, usage: USAGE } });
-  expect(verdict.available === false && verdict.reason).toMatch(/suppression of nested skill discovery is off/);
+  expect(verdict.available === false && verdict.reason).toMatch(/suppression of nested skill discovery under the sandbox may be off/);
   expect(verdict.available === false && verdict.reason).toContain("sub:anything: probe (from sub/.claude/skills) (project)");
 });
 
@@ -96,7 +96,7 @@ it.each([
   expect(verdict.available === false && verdict.reason).toContain(cause);
   expect(verdict.available === false && verdict.reason).toContain("exited with code 1");
   expect(verdict.available === false && verdict.reason).toMatch(/could not test/);
-  expect(verdict.available === false && verdict.reason).not.toMatch(/is off/);
+  expect(verdict.available === false && verdict.reason).not.toMatch(/may be off/);
 });
 
 it("stderr にだけ書いて死んだ CLI は、その stderr の末尾を理由に載せる", async () => {

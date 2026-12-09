@@ -29,7 +29,7 @@ const harnessCheck = (state: { broken: boolean }) => async (): Promise<Containme
 
 async function quarantinedBoard(probe: ReturnType<typeof countingProbe>) {
   t = await bootTidepool({ harnessContainment: async () => ({ available: true }), nestedDiscoveryProbe: probe });
-  registerQuarantine(t.db, "harnessContainment", "claude-code", "this Claude worker session discovered skills mid-session", t.clock.now());
+  registerQuarantine(t.db, "harnessContainment", "claude-code", "this Claude worker session changed its command list mid-session", t.clock.now());
   return (await servedQuarantineQuestion(t, "harnessContainment", "claude-code"))!;
 }
 

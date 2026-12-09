@@ -10,7 +10,7 @@ import { type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { readLines, readStderrTail, sendInput, settleOnOutputClose } from "./child-stream.js";
 import { claudeBoardCallSpec, configDirEnv } from "./claude-board-call-spec.js";
 import { CLAUDE_CLI_VERSION } from "./claude-cli-version.js";
-import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "./claude-stream-reader.js";
+import { claudeExitFields, claudeStreamObservation, observeClaudeLine, skillDiscoveryReason } from "./claude-stream-reader.js";
 import { cliAuthStop } from "./cli-auth.js";
 import type { Clock } from "./clock.js";
 import { AGENT_EMAIL_DOMAIN } from "./commit-references.js";
@@ -2232,9 +2232,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
       const reason = streamObserved.sandboxFailure
         ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
-        : streamObserved.skillDiscovery &&
-          "this Claude worker session changed its command list mid-session (a commands_changed after the init line) — the Claude CLI's " +
-            `suppression of nested skill discovery under the sandbox may be off. What changed:\n${streamObserved.skillDiscovery}`;
+        : streamObserved.skillDiscovery && skillDiscoveryReason("this Claude worker session", streamObserved.skillDiscovery);
       if (reason && !harnessStopped && !initStop) {
         harnessStopped = true;
         registerQuarantine(this.options.db, "harnessContainment", "claude-code", reason, this.options.clock.now());

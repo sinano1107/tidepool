@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type BoardCall, type CallOutput, readOutput } from "./board-call.js";
 import { CLAUDE_PROBE_SETTING, probeBoardCall } from "./claude-cli-auth.js";
-import { claudeExitFields, claudeStreamObservation, observeClaudeLine, pairedToolResults } from "./claude-stream-reader.js";
+import { claudeExitFields, claudeStreamObservation, observeClaudeLine, pairedToolResults, skillDiscoveryReason } from "./claude-stream-reader.js";
 import { atSandboxedProbeDir, pinnedModelFlags, spawnTools } from "./claude-worker.js";
 import type { ProbeBoardCall } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
@@ -55,9 +55,7 @@ function nestedDiscoveryVerdict(output: CallOutput | null, file: string): Nested
   if (observed.skillDiscovery) {
     return {
       available: false,
-      reason:
-        "the nested-discovery probe's session, under the board's sandbox profile, changed its command list mid-session (a commands_changed " +
-        `after the init line) — the Claude CLI's suppression of nested skill discovery is off. What changed:\n${observed.skillDiscovery}`,
+      reason: skillDiscoveryReason("the nested-discovery probe's session, under the board's sandbox profile,", observed.skillDiscovery),
       ...boardCall,
     };
   }

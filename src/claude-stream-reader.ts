@@ -217,7 +217,7 @@ function readSandboxFailure(observed: StreamObservation, parsed: Record<string, 
 
 /** The commands a `system/commands_changed` line lists, each with its `description` verbatim (null when not a string);
  *  null for any other line, or one whose `commands` is not an array. An element without a string `name` is no command. */
-function readCommandsChanged(parsed: Record<string, unknown> | null): { name: string; description: string | null }[] | null {
+export function readCommandsChanged(parsed: Record<string, unknown> | null): { name: string; description: string | null }[] | null {
   if (parsed?.type !== "system" || parsed.subtype !== "commands_changed" || !Array.isArray(parsed.commands)) return null;
   return parsed.commands
     .filter((entry): entry is { name: string; description?: unknown } => typeof entry?.name === "string")
@@ -246,6 +246,11 @@ function readSkillDiscovery(observed: StreamObservation, parsed: Record<string, 
   ];
   return difference.join("\n") || "commands_changed with no name difference from the spawn-time list";
 }
+
+/** 実 session と probe が `skillDiscovery` を載せる、Harness の封じ込めの不成立の理由。`session` は文の主語。 */
+export const skillDiscoveryReason = (session: string, discovery: string) =>
+  `${session} changed its command list mid-session (a commands_changed after the init line) — the Claude CLI's ` +
+  `suppression of nested skill discovery under the sandbox may be off. What changed:\n${discovery}`;
 
 /** What the stdout scan collected while the stream ran (ADR 0316 決定1: the
  *  one reader, fed live from the pipe or after the fact from the transcript).

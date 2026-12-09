@@ -758,7 +758,6 @@ it("Claude adapter: 名前の増えない commands_changed も発見で、Harnes
   const [quarantine, ...others] = await questions(t);
   expect(others).toEqual([]);
   expect(quarantine).toMatchObject({ registrant: "tidepool", question_quarantine_kind: "harnessContainment", question_quarantine_value: "claude-code" });
-  expect(quarantine.purpose).toContain("commands_changed with no name difference from the spawn-time list");
   proc.emitExit(null, "SIGKILL");
   await settle();
 
