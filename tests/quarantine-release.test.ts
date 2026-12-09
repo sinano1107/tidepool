@@ -98,7 +98,7 @@ it("Provider 認証の再検査は cli_auth_probe、行と Interview の対象�
     clock,
     providerCliAuth: {
       anthropic: async () => ({ status: "authenticated", ...turn("anthropic", "haiku", "low") }),
-      moonshot: async () => ({ status: "unknown", reason: "budget cap", ...turn("moonshot", "kimi-k3[1m]", null) }),
+      moonshot: async () => ({ status: "unknown", reason: "no result", ...turn("moonshot", "kimi-k3[1m]", null) }),
     },
     modelProbes: {
       anthropic: async (model) => ({ status: "runs", ...turn("anthropic", model, "low") }),

@@ -125,9 +125,9 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     expect(observedEnv?.DISABLE_AUTOUPDATER).toBe("1");
   });
 
-  it("probe の予算は $0.25 — kimi-k3[1m] の最小1ターン実測($0.057〜$0.122、issue #447)を $0.01 では必ず踏む(issue #466)", async () => {
+  it("probe は1ターンに絞り、予算上限は渡さない(ADR 0475 決定1)", async () => {
     const keyFile = await keyFileWith("sk-moonshot-test-key");
-    let observedArgs: string[] | undefined;
+    let observedArgs: string[] = [];
     const check = createMoonshotCliAuthCheck(keyFile, async (_command, args) => {
       observedArgs = args;
       return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
@@ -135,29 +135,11 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
 
     await check();
 
-    const flagIndex = observedArgs?.indexOf("--max-budget-usd") ?? -1;
-    expect(flagIndex).toBeGreaterThan(-1);
-    expect(observedArgs?.[flagIndex + 1]).toBe("0.25");
+    expect(observedArgs[observedArgs.indexOf("--max-turns") + 1]).toBe("1");
+    expect(observedArgs).not.toContain("--max-budget-usd");
   });
 
-  it("error_max_budget_usd エンベロープは unknown のまま、予算超過と判る reason を返す(issue #466)", async () => {
-    const keyFile = await keyFileWith("sk-moonshot-test-key");
-    const check = createMoonshotCliAuthCheck(keyFile, async () => ({
-      exitCode: 1,
-      stdout: JSON.stringify({
-        is_error: true,
-        subtype: "error_max_budget_usd",
-        result: "Reached max budget ($0.25)",
-      }),
-    }));
-
-    await expect(check()).resolves.toEqual({
-      status: "unknown",
-      reason: "probe hit its budget cap before returning an authentication verdict",
-    });
-  });
-
-  it("成功と予算の上限は usage と moonshot / kimi-k3[1m] / effort null を返し、401・行の拒否・envelope 無しでは返さない(ADR 0299 決定3)", async () => {
+  it("成功は usage と moonshot / kimi-k3[1m] / effort null を返し、401・行の拒否・envelope 無しでは返さない(ADR 0299 決定3)", async () => {
     const keyFile = await keyFileWith("sk-moonshot-test-key");
     const results = [];
     for (const [exitCode, envelope] of PROBE_ENVELOPES) {
@@ -167,7 +149,6 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
     const boardCall = { setting: { provider: "moonshot", model: "kimi-k3[1m]", effort: null }, usage: BOARD_CALL_USAGE };
     expect(results).toEqual([
       { status: "authenticated", boardCall },
-      { status: "unknown", reason: "probe hit its budget cap before returning an authentication verdict", boardCall },
       { status: "unauthorized", reason: "API returned 401" },
       { status: "unknown", reason: "probe did not return a successful authentication result" },
       { status: "unknown", reason: "probe did not return a JSON envelope" },

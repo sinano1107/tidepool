@@ -98,11 +98,11 @@ function usageBlindScheduler(cliAuth: CliAuthCheck) {
 }
 
 const boardCall = { setting: { provider: "anthropic" as const, model: "haiku", effort: "low" }, usage: BOARD_CALL_USAGE };
-const capped = { status: "unknown" as const, reason: "probe hit its budget cap before returning an authentication verdict", boardCall };
+const inconclusive = { status: "unknown" as const, reason: "probe did not return a successful authentication result", boardCall };
 
 it("使用量を読めない poll が撃った認証 probe は、usage を返せば cli_auth_probe の1行を残す(ADR 0299 決定1・6)", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  const { db, clock, scheduler } = usageBlindScheduler(async () => capped);
+  const { db, clock, scheduler } = usageBlindScheduler(async () => inconclusive);
 
   await scheduler.rerunPoll();
   scheduler.stop();
