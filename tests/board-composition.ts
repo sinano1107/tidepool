@@ -22,7 +22,6 @@ export function composition(): BoardComposition {
     interviewerName: "suzumedai",
     boardState: [],
     boardHomeId: TEST_BOARD_HOME,
-    boardRevision: { commit: "0".repeat(40), snapshot: null, untracked: [] },
     moonshotApiKeyFile: "/nonexistent/moonshot-api-key",
     codexHome: "/nonexistent/codex-home",
     codexExecutable: "/nonexistent/bin/codex",

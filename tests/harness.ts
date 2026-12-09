@@ -22,7 +22,6 @@ import {
 } from "../src/auth.js";
 import type { BoardCall } from "../src/board-call.js";
 import { createBoardHome, openBoardHome, resolveBoardPlaces, startBoardOnHome } from "../src/board-home.js";
-import type { BoardRevision } from "../src/board-revision.js";
 import type { BoardStatePath } from "../src/board-state.js";
 import type { Cause } from "../src/cause.js";
 import { ClaudeCodeWorker, moonshotKeyAbsence } from "../src/claude-worker.js";
@@ -387,8 +386,6 @@ export interface BootOptions {
     paths: BoardStatePath[];
     listWorkspaces: () => WorkspaceConfig[];
   };
-  /** ADR 0476 決定1: 盤面の版の固定値。Absent → `board_started` を書かない(既定)。 */
-  boardRevision?: BoardRevision;
   /** 人間面の credential(issue #153 / ADR 0036)。Absent → 既定の
    *  `TEST_CREDENTIAL`。認証が成立しない盤面の振る舞い(fail-open と、それを
    *  検出する封じ込め能力ゲート — issue #154)を駆動するテストだけが渡す。 */
@@ -501,7 +498,6 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     githubAuth: options.githubAuth,
     githubTokenFile: options.githubTokenFile,
     boardState: options.boardState,
-    boardRevision: options.boardRevision,
     boardHomeId: home.identifier,
   }));
   // 起動完了の poll は起動の収束の後に走る(ADR 0241 決定5)。GitHub を待たない起動の収束と poll はここで終わる ——

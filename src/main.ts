@@ -40,7 +40,7 @@ const { home, workspacesDir, workspacesDirSource } = resolveBoardPlaces(process.
 const opened = openBoardHome(home);
 // 運用する盤面は常に家の中の registry clone を読む —— clone が無ければ registry が読めない盤面全体の停止に落ちる(ADR 0403)。
 // registry の無い盤面(ADR 0140 決定2)はテストの足場だけに残る
-const { logDir, codexHome, apiTokenFile, registryDir, boardRevisionsDir } = opened.places;
+const { logDir, codexHome, apiTokenFile, registryDir, revisionKeepRepo } = opened.places;
 const workspaceName = process.env.TIDEPOOL_WORKSPACE ?? DEFAULT_WORKSPACE_NAME;
 // ADR 0012 / issue #36: TIDEPOOL_AGENT is a pointer to the board's default
 // agent, not "the one worker" — an unspecified assignee resolves here, but a
@@ -76,7 +76,6 @@ const boardState = boardStatePaths({
   cwd: process.cwd(),
   servedRoot: repoRoot,
   registryDir,
-  boardRevisionsDir,
 });
 
 // ADR 0043 / issue #33: worker options の口の一覧も server-options.ts が持つ。
@@ -137,12 +136,13 @@ for (const message of messages) {
 // 盤面の唯一の SQLite 接続は家を開く口が開く: server-options の resolver たちが合成の
 // 時点で盤面の行(実行設定の表、ADR 0110)を読むため、`startServer` の中で開いて
 // いては間に合わない。閉じるのは server の `stop()`。
+const clock = new SystemClock();
 const server = await startBoardOnHome(opened, async () => startServer(
   await buildServerOptions({
     port,
     mcpPort,
     credential,
-    clock: new SystemClock(),
+    clock,
     registryDir,
     registryMode: declaredRegistryMode(registryDir),
     logDir,
@@ -154,9 +154,6 @@ const server = await startBoardOnHome(opened, async () => startServer(
     interviewerName,
     boardState,
     boardHomeId: opened.identifier,
-    // ADR 0476 決定1・4: 盤面の版は走っている code の checkout(配信元と同じ repoRoot)から読む。読めなければ起動を拒む ——
-    // startBoardOnHome の中で投げるので、db を閉じて家の lock を外してから落ちる
-    boardRevision: captureBoardRevision(repoRoot, boardRevisionsDir),
     moonshotApiKeyFile,
     codexHome,
     codexExecutable,
@@ -174,6 +171,7 @@ const server = await startBoardOnHome(opened, async () => startServer(
     translationClient: translationClientFactory,
     cliAuthExpiresAt: resolveCliAuthExpiry(process.env.TIDEPOOL_CLAUDE_TOKEN_EXPIRES_AT),
   }, opened.db),
-));
+// ADR 0476 決定1・4: 盤面の版は走っている code の checkout(配信元と同じ repoRoot)から読み、合成より前に書く。読めなければ起動を拒む
+), { revision: () => captureBoardRevision(repoRoot, revisionKeepRepo), clock });
 console.log(`tidepool listening on http://127.0.0.1:${server.port}`);
 console.log(`  /mcp listening on http://127.0.0.1:${server.mcpPort}/mcp`);

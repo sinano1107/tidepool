@@ -25,7 +25,7 @@ export interface BoardState {
  *  ならないようにする。env の読み出しそのものは合成 root(main.ts)に留め、ここは解決済みの値だけを受ける。 */
 export interface BoardStatePathsInput {
   /** `TIDEPOOL_HOME` — 盤面の家。db(SQLite のサイドカーを含む)・worker logs(監査記録)・人間面の token file(書ければ
-   *  credential を偽造できる)・Codex home・registry clone・盤面の版の保管用 repo はすべてこの中にあるので、家1つの包含で守る。 */
+   *  credential を偽造できる)・Codex home・registry clone・盤面の版の keep repo(ADR 0476 決定3)はすべてこの中にあるので、家1つの包含で守る。 */
   home: string;
   /** `TIDEPOOL_GITHUB_TOKEN_FILE` — **平文**。workspace 配下に入ると work
    *  プロファイルの `allowRead` で読め、「worker は GitHub credential を一切
@@ -50,8 +50,6 @@ export interface BoardStatePathsInput {
   servedRoot: string;
   /** 家の中の registry clone(ADR 0377 決定1・3)。registry の無い盤面では落ちる。 */
   registryDir?: string;
-  /** 家の中の盤面の版の保管用 repo(ADR 0476 決定3)。家の包含がすでに守るので、重なりの文は家のものになる。 */
-  boardRevisionsDir?: string;
 }
 
 export function boardStatePaths(input: BoardStatePathsInput): BoardStatePath[] {
@@ -70,7 +68,6 @@ export function boardStatePaths(input: BoardStatePathsInput): BoardStatePath[] {
     // 重なりの答えは最初の1件なので、家の中の registry clone を家より前に置く —— その文は spec #3273 text E1(ADR 0377 決定3)
     ...(input.registryDir === undefined ? [] : [{ label: "registry clone", path: input.registryDir, kind: "registry-clone" as const }]),
     { label: "board home (TIDEPOOL_HOME)", path: input.home },
-    ...(input.boardRevisionsDir === undefined ? [] : [{ label: "board revision keep repo", path: input.boardRevisionsDir }]),
     ...(input.githubTokenFile === undefined
       ? []
       : [

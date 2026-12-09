@@ -4,8 +4,11 @@ import { homedir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { BoardHomeMissingError, createBoardHome, openBoardHome, resolveBoardPlaces } from "../src/board-home.js";
+import { BoardHomeMissingError, createBoardHome, openBoardHome, resolveBoardPlaces, startBoardOnHome } from "../src/board-home.js";
+import { appendEvent, listEventsOfKinds } from "../src/events.js";
+import type { TidepoolServer } from "../src/server.js";
 import { resolveWorkspacesBaseDir } from "../src/workspace.js";
+import { FakeClock } from "./fakes.js";
 import { tempDir } from "./temp-dir.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,9 +25,9 @@ describe("resolveBoardPlaces: env から盤面の家を解決し、家から置�
     expect(places.workspacesDirSource).toBe("default");
   });
 
-  it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・人間面の token file・registry clone がそれぞれ別の場所として導かれる", () => {
+  it("TIDEPOOL_HOME が指す家の中に、db・worker logs・Codex home・人間面の token file・registry clone・盤面の版の keep repo がそれぞれ別の場所として導かれる", () => {
     const places = resolveBoardPlaces({ TIDEPOOL_HOME: "/srv/boards/scratch" });
-    const derived = [places.dbPath, places.logDir, places.codexHome, places.apiTokenFile, places.registryDir, places.boardRevisionsDir];
+    const derived = [places.dbPath, places.logDir, places.codexHome, places.apiTokenFile, places.registryDir, places.revisionKeepRepo];
 
     expect(places.home).toBe("/srv/boards/scratch");
     for (const path of derived) expect(inside(places.home, path), path).toBe(true);
@@ -98,5 +101,54 @@ describe("openBoardHome: 家を開く口は家を作らない", () => {
 
     expect(() => openBoardHome(notAHome)).toThrow(BoardHomeMissingError);
     expect(readdirSync(notAHome)).toEqual([]);
+  });
+});
+
+describe("startBoardOnHome: 盤面の版を起動の最初に書く(ADR 0476 決定1・4)", () => {
+  const REVISION = { commit: "a".repeat(40), snapshot: "b".repeat(40), untracked: ["notes.txt"] };
+  const openedHome = async () => {
+    const home = await tempDir("tidepool-board-start-");
+    createBoardHome(home);
+    return { home, opened: openBoardHome(home) };
+  };
+  const server = (stop: () => void): TidepoolServer => ({ port: 0, mcpPort: 0, stop: async () => stop() });
+
+  it("渡された盤面の版を board_started の1行に盤面スコープで書き、起動(合成を含む)が書く行より前に置く", async () => {
+    const { opened } = await openedHome();
+    const clock = new FakeClock();
+    let startedRow = 0;
+    const started = await startBoardOnHome(
+      opened,
+      async () => {
+        startedRow = appendEvent(opened.db, { taskId: null, actorId: "tidepool", origin: "board", at: clock.now(), payload: { kind: "memory_settings_changed", injection_token_cap: 1 } });
+        return server(() => opened.db.close());
+      },
+      { revision: () => REVISION, clock },
+    );
+    const rows = listEventsOfKinds(opened.db, ["board_started"]);
+    expect(rows.map(({ task_id, actor_id, origin, payload }) => ({ task_id, actor_id, origin, payload }))).toEqual([
+      { task_id: null, actor_id: "tidepool", origin: "board", payload: { kind: "board_started", ...REVISION } },
+    ]);
+    expect(rows[0]!.id).toBeLessThan(startedRow);
+    await started.stop();
+  });
+
+  it("盤面の版が読めなければ起動せずに拒み、db を閉じて家の lock を外す", async () => {
+    const { home, opened } = await openedHome();
+    let ran = false;
+    const refused = startBoardOnHome(
+      opened,
+      async () => {
+        ran = true;
+        return server(() => {});
+      },
+      { revision: () => { throw new Error("the board refuses to start: it cannot read the commit of its checkout"); }, clock: new FakeClock() },
+    );
+    await expect(refused).rejects.toThrow(/cannot read the commit of its checkout/);
+    expect(ran).toBe(false);
+    expect(opened.db.open).toBe(false);
+    const reopened = openBoardHome(home);
+    reopened.db.close();
+    reopened.release();
   });
 });
