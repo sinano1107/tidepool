@@ -14,7 +14,8 @@
      - 後の3つは Agent Skills の標準の鍵で、CLI は読まない。
    - 次は違反とする。
      - 集合の外の鍵。vendor が次に足す鍵もここに落ちる。2.1.337 の時点で `allowed-tools`・`hooks`・`context`・`agent`・`model`・`effort`・`shell` がこれに当たる。
-     - 盤面が frontmatter を解釈できない、同じ鍵が2回ある、`---` で始まるのに閉じが無い。盤面と CLI の読み方の差の分だけ検査をすり抜けるからである。
+     - 盤面が frontmatter を解釈できない、同じ鍵が2回ある、`---` で始まるのに閉じが無い、YAML の alias・anchor・merge key(`<<:`)を使っている。盤面と CLI の読み方の差の分だけ検査をすり抜けるからである。
+   - 検査する置き場は、ADR 0448 決定2 の指示の file の集合のうち `.claude/skills/**`・`.agents/skills/**`・`.codex/skills/**`・`.claude/commands/**` で、どの Provider でも同じ集合を読む。
    - link は ADR 0335 の解決のとおり、checkout の中を指すものを辿って実体を読む。外を指す link は、もともと許可の外である。ADR 0446 決定4 の「link は違反」は写さない —— skill を checkout の中の link で両方の Harness に見せるのは規約である。
    - `.claude/commands/**` も同じ検査に掛ける。command も Skill tool から起動し、frontmatter を持ち、`Skill(<名前>)` の deny で塞がる(実測)。Skill allowlist が commands を覆うかは #2988 に残す。
    - Codex にも同じ規則を掛ける。Codex 0.174.0 はこれらの鍵を解釈しない(binary の読み)が、ADR 0446 決定4 と同じく、規則は両 Provider で揃える。
@@ -29,7 +30,8 @@
    - どの agent も許していない skill の違反は、もともと閉じているので記録だけにする。
 4. **spawn のたびに checkout の版から決定2 の deny を組み、届けなかった名前と違反した鍵を spawn の記録に残す。**
    - task のブランチにだけある違反は、ここで閉じて記録するだけにし、task を失敗させない。ADR 0360 決定3 の「task の tree で落ちたら task の失敗、保護ブランチでも落ちたら組の停止」には載せない。保護ブランチに着地した時点で、決定3 が組を止める。
-5. **指示の保守役の完了の門で、その task が変えた skill と command を決定1 で検査し、違反なら完了を拒んで理由を worker に返す。**
+5. **完了の門で、その task が変えた skill と command を決定1 で検査し、違反なら完了を拒んで理由を worker に返す。** 保守役かどうかに依らず掛け、保守役でない worker では ADR 0448 決定4 ①の承認 question より前に掛ける。
+   - Claude の保守役でない worker は指示の file への Edit が deny されているが、Codex の worker には path ごとの書き込みの制限が無い(ADR 0448 決定2)。門が無ければ、Codex の worker が書いた違反は ①の question で人間に届き、承認しても閉じたままになる。
    - 保守役でない worker が人間の見ていない保守役の編集のもとで動くことは、もともと無い。ADR 0448 の spawn の線は保守役の門の記録を数えないので、子孫が merge back した変更は承認 question で止まる。
    - この門が要るのは、承認しても床の鍵は通らない版を、人間に question として見せないためである。人間に訊く中身が無いので question にはせず、書いた本人に直させる。
    - 人間名義の commit で系譜に入った違反は人間自身の選択なので、決定4 の deny と記録に留める。

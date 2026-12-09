@@ -223,7 +223,7 @@ worker に指示や事実として届く文を書いてよいと盤面が認め�
 
 ## 指示の保守役(Instruction maintainer)
 
-指示の file を変えてよい agent。registry の agent 定義が宣言し、宣言は危険な値の門を通る。保守役の変更は門を通る(skill と command の frontmatter が盤面の許す鍵の集合の外の鍵を持つときを除く —— issue #4339 / ADR 0472)が、指示の file に触れる PR はダイヤルに依らず人間の merge を待つ —— 保守役が書いても、人間が見るまでは保守役でない worker の指示にならない(2026-11-29 の grilling、issue #4046 / ADR 0448)。
+指示の file を変えてよい agent。registry の agent 定義が宣言し、宣言は危険な値の門を通る。保守役の変更は門を通る(skill と command の frontmatter が盤面の許す鍵の集合の外の鍵を持つときを除く —— この違反は保守役かどうかに依らず完了の門が拒む、issue #4339 / ADR 0472)が、指示の file に触れる PR はダイヤルに依らず人間の merge を待つ —— 保守役が書いても、人間が見るまでは保守役でない worker の指示にならない(2026-11-29 の grilling、issue #4046 / ADR 0448)。
 
 _Avoid_: 名指された agent(subagent 定義の名指しと紛れる)
 
