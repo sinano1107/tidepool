@@ -135,7 +135,7 @@ describe("createMoonshotCliAuthCheck(issue #446 — quarantine 回答受理時�
 
     await check();
 
-    expect(observedArgs.join(" ")).toContain("--max-turns 1");
+    expect(observedArgs[observedArgs.indexOf("--max-turns") + 1]).toBe("1");
     expect(observedArgs).not.toContain("--max-budget-usd");
   });
 

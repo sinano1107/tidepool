@@ -85,7 +85,7 @@ it("probe は1ターンに絞り、予算上限は渡さない(ADR 0475 決定1)
 
   await check();
 
-  expect(observedArgs.join(" ")).toContain("--max-turns 1");
+  expect(observedArgs[observedArgs.indexOf("--max-turns") + 1]).toBe("1");
   expect(observedArgs).not.toContain("--max-budget-usd");
 });
 
@@ -221,7 +221,7 @@ it("行の probe はその id を --model に載せて1ターン走らせ、404 
   expect(results).toEqual(["refused", "unauthorized", "runs", "unknown"]);
   expect(args[0]!.join(" ")).toContain("--model claude-fable-5-1");
   // ADR 0475 決定1
-  expect(args[0]!.join(" ")).toContain("--max-turns 1");
+  expect(args[0]![args[0]!.indexOf("--max-turns") + 1]).toBe("1");
   expect(args[0]).not.toContain("--max-budget-usd");
 });
 
@@ -246,7 +246,7 @@ it("moonshot の行の probe は --model と ANTHROPIC_MODEL の両方にその 
   expect(observed!.args.join(" ")).toContain("--model kimi-k2-5");
   expect(observed!.env.ANTHROPIC_MODEL).toBe("kimi-k2-5");
   // ADR 0475 決定1
-  expect(observed!.args.join(" ")).toContain("--max-turns 1");
+  expect(observed!.args[observed!.args.indexOf("--max-turns") + 1]).toBe("1");
   expect(observed!.args).not.toContain("--max-budget-usd");
 });
 
