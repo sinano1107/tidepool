@@ -132,13 +132,6 @@ export function quarantineBoardCallRefusal(db: Db, err: unknown, use: Quarantina
   return true;
 }
 
-/** The probe died on its own spend cap, not on an authentication verdict
- * (issue #466) — the envelope's structured marker, so callers never match an
- * error-message substring. */
-export function isCliAuthBudgetCapEnvelope(value: unknown): boolean {
-  return typeof value === "object" && value !== null && "subtype" in value && value.subtype === "error_max_budget_usd";
-}
-
 /** 非ゼロ終了の `execFile` の reject が運ぶ stdout の JSON envelope。読めなければ undefined。 */
 export function execFailureEnvelope(err: unknown): unknown {
   const stdout =

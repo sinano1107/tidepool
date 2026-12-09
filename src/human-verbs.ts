@@ -1214,8 +1214,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         }
       },
     }),
-    // ADR 0184 決定5: その id で最小の1ターン。通った(予算上限で止まった = ターンは走った、を含む)
-    // ときだけ受理し、401 は Provider 認証の経路に落としてから拒む
+    // ADR 0184 決定5: その id で最小の1ターン。通ったときだけ受理し、401 は Provider 認証の経路に落としてから拒む
     ...(modelProbes && clock && {
       tableRow: (value) => recheckRow(modelProbes, clock, parseTableRowValue(value!)),
       // ADR 0218 決定2: effort ごとの行は、その effort でも検査し直す(Codex は一覧の読み直し)。起動時の照合の行は、その probe が

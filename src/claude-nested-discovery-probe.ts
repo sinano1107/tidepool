@@ -23,7 +23,7 @@ const STDERR_TAIL_CHARS = 2000;
 
 /** probe の出力(`null` は口が答えを返さなかった)の判定。`file` の Read が error でない結果を返した後も、実 session と同じ検出
  *  (`skillDiscovery`、ADR 0473 決定1: init の後の `commands_changed` の知らせ)が何も見なければ成立 —— 知らせは Read の結果の行より前に
- *  出るので、結果が出た後の不在が抑止の証拠で、session が予算かターン(1ターンでの普通の終わり方)の上限で is_error に終わっても変わらない。知らせがあれば、名前が増えなくても
+ *  出るので、結果が出た後の不在が抑止の証拠で、session がターンの上限(1ターンでの普通の終わり方)で is_error に終わっても変わらない。知らせがあれば、名前が増えなくても
  *  gate が外れている不成立。どちらでもなければ、試せなかった理由を
  *  CLI の exit code と stderr の末尾ごと載せた、gate と区別できる不成立。 */
 function nestedDiscoveryVerdict(output: CallOutput | null, file: string): NestedDiscoveryProbeResult {
@@ -103,8 +103,6 @@ export const claudeNestedDiscoveryProbeThrough =
             // —— 知らせは起こした Read の結果より前に出る(ADR 0473 決定3)ので、返答のターンは判定に何も足さない
             "--max-turns",
             "1",
-            "--max-budget-usd",
-            "0.1",
             "--permission-mode",
             "acceptEdits",
             "--tools",

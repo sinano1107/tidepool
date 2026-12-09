@@ -1772,10 +1772,9 @@ export const syntheticRefusalLine = (id: string, category?: string | null) => ({
 export const boardCallStream = (result: object) =>
   [JSON.stringify({ type: "system", subtype: "init" }), JSON.stringify({ type: "result", ...result })].join("\n");
 
-/** model turn を立てる probe の5つの envelope(成功・予算の上限・401・行の拒否・envelope 無し)を `[exitCode, envelope]` で(ADR 0299 決定3・4) */
+/** model turn を立てる probe の4つの envelope(成功・401・行の拒否・envelope 無し)を `[exitCode, envelope]` で(ADR 0299 決定3・4) */
 export const PROBE_ENVELOPES: Array<[number, object | null]> = [
   [0, { ...CLI_ENVELOPE_USAGE, is_error: false, result: "OK" }],
-  [1, { ...CLI_ENVELOPE_USAGE, is_error: true, subtype: "error_max_budget_usd" }],
   [1, { ...CLI_ENVELOPE_USAGE, is_error: true, api_error_status: 401 }],
   [1, { ...CLI_ENVELOPE_USAGE, is_error: true, api_error_status: 404 }],
   [1, null],

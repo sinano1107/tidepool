@@ -5872,6 +5872,9 @@ describe("Claude の Board call は姿勢を名指す(ADR 0341)", () => {
     expect(args[args.indexOf("--setting-sources") + 1]).toBe("project");
     expect(args).toContain("--strict-mcp-config");
     expect(args).not.toContain("--settings");
+    // ADR 0475 決定1
+    expect(args[args.indexOf("--max-turns") + 1]).toBe("1");
+    expect(args).not.toContain("--max-budget-usd");
   });
 
   it("tool-surface probe の argv は姿勢を先に置いた同じ集合のままである(封じ込めの観測は変わらない)", () => {
@@ -5884,7 +5887,7 @@ describe("Claude の Board call は姿勢を名指す(ADR 0341)", () => {
     expect(args.slice(0, 3)).toEqual(["--setting-sources", "project", "--strict-mcp-config"]);
     expect([...args].sort()).toEqual(
       [
-        "-p", "/usage", "--output-format", "stream-json", "--verbose", "--model", "haiku", "--max-turns", "1", "--max-budget-usd", "0.01",
+        "-p", "/usage", "--output-format", "stream-json", "--verbose", "--model", "haiku", "--max-turns", "1",
         "--permission-mode", "acceptEdits", "--setting-sources", "project", "--strict-mcp-config", "--settings", settings, "--tools", tools,
       ].sort(),
     );

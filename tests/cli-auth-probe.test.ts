@@ -76,8 +76,8 @@ it("成功したJSON envelope は認証済みと判定する", async () => {
   await expect(check()).resolves.toEqual({ status: "authenticated" });
 });
 
-it("probe の予算は $0.025 — haiku 最小1ターンの実測($0.0114、issue #737)を $0.01 では必ず踏む", async () => {
-  let observedArgs: string[] | undefined;
+it("probe は1ターンに絞り、予算上限は渡さない(ADR 0475 決定1)", async () => {
+  let observedArgs: string[] = [];
   const check = createClaudeCliAuthCheck(async (_command, args) => {
     observedArgs = args;
     return { exitCode: 0, stdout: JSON.stringify({ is_error: false, result: "OK" }) };
@@ -85,9 +85,8 @@ it("probe の予算は $0.025 — haiku 最小1ターンの実測($0.0114、issu
 
   await check();
 
-  const flagIndex = observedArgs?.indexOf("--max-budget-usd") ?? -1;
-  expect(flagIndex).toBeGreaterThan(-1);
-  expect(observedArgs?.[flagIndex + 1]).toBe("0.025");
+  expect(observedArgs.join(" ")).toContain("--max-turns 1");
+  expect(observedArgs).not.toContain("--max-budget-usd");
 });
 
 it("認証 probe は Board call の口を通り、口が答えを返さなければ(上限到達)判定不能に倒れる", async () => {
@@ -100,22 +99,6 @@ it("認証 probe は Board call の口を通り、口が答えを返さなけれ
   await clock.advance(60_000);
 
   await expect(result).resolves.toEqual({ status: "unknown", reason: "probe did not return a JSON envelope" });
-});
-
-it("error_max_budget_usd エンベロープは unknown のまま、予算超過と判る reason を返す(issue #737)", async () => {
-  const check = createClaudeCliAuthCheck(async () => ({
-    exitCode: 1,
-    stdout: JSON.stringify({
-      is_error: true,
-      subtype: "error_max_budget_usd",
-      result: "Reached max budget ($0.025)",
-    }),
-  }));
-
-  await expect(check()).resolves.toEqual({
-    status: "unknown",
-    reason: "probe hit its budget cap before returning an authentication verdict",
-  });
 });
 
 /** 上限到達による中断(ADR 0104 決定2)の述語。認証の述語と同じ場所・同じ確度で
@@ -218,12 +201,10 @@ it("api_error_code を伴わない 400・文言・api_error からは CLI の版
 });
 
 /** 行の Quarantine の回答時の probe(ADR 0184 決定5)。 */
-it("行の probe はその id を --model に載せて1ターン走らせ、404 は refused・401 は unauthorized・予算上限は runs(上限はターンの後に判定される)", async () => {
+it("行の probe はその id を --model に載せて1ターン走らせ、404 は refused・401 は unauthorized", async () => {
   const envelopes: Array<[number, object]> = [
     [1, { is_error: true, subtype: "success", api_error_status: 404 }],
     [1, { is_error: true, api_error_status: 401 }],
-    // 2026-10-01 実測: --max-budget-usd 0.0001 でも claude-fable-5-1 は1ターン走って上限で止まる
-    [1, { is_error: true, subtype: "error_max_budget_usd", modelUsage: { "claude-fable-5-1": {} } }],
     [0, { is_error: false, result: "OK" }],
     [1, { is_error: true, api_error_status: 500 }],
   ];
@@ -237,8 +218,11 @@ it("行の probe はその id を --model に載せて1ターン走らせ、404 
   const results = [];
   for (const _ of envelopes) results.push((await probe("claude-fable-5-1")).status);
 
-  expect(results).toEqual(["refused", "unauthorized", "runs", "runs", "unknown"]);
+  expect(results).toEqual(["refused", "unauthorized", "runs", "unknown"]);
   expect(args[0]!.join(" ")).toContain("--model claude-fable-5-1");
+  // ADR 0475 決定1
+  expect(args[0]!.join(" ")).toContain("--max-turns 1");
+  expect(args[0]).not.toContain("--max-budget-usd");
 });
 
 it("行の probe は CLI の版の古さも refused と読み、理由に原因を名指す(ADR 0187 決定3)", async () => {
@@ -261,25 +245,27 @@ it("moonshot の行の probe は --model と ANTHROPIC_MODEL の両方にその 
   expect(await probe("kimi-k2-5")).toEqual({ status: "runs" });
   expect(observed!.args.join(" ")).toContain("--model kimi-k2-5");
   expect(observed!.env.ANTHROPIC_MODEL).toBe("kimi-k2-5");
+  // ADR 0475 決定1
+  expect(observed!.args.join(" ")).toContain("--max-turns 1");
+  expect(observed!.args).not.toContain("--max-budget-usd");
 });
 
 /** model turn を立てる probe は、envelope が usage を持つときだけ status と一緒に usage と撃った設定を返す(ADR 0299 決定1・3・4)。
  *  401 / 行の拒否 / envelope 無しは usage を返さず、status の読み方は変わらない。429 はファイル末尾の4本が釘付けする。 */
-it("Claude の認証 probe は成功と予算の上限で usage と anthropic / haiku / low を返し、401・行の拒否・envelope 無しでは返さない", async () => {
+it("Claude の認証 probe は成功で usage と anthropic / haiku / low を返し、401・行の拒否・envelope 無しでは返さない", async () => {
   const results = [];
   for (const [exitCode, envelope] of PROBE_ENVELOPES) results.push(await createClaudeCliAuthCheck(probeCommand(exitCode, envelope))());
 
   const boardCall = { setting: { provider: "anthropic", model: "haiku", effort: "low" }, usage: BOARD_CALL_USAGE };
   expect(results).toEqual([
     { status: "authenticated", boardCall },
-    { status: "unknown", reason: "probe hit its budget cap before returning an authentication verdict", boardCall },
     { status: "unauthorized", reason: "API returned 401" },
     { status: "unknown", reason: "probe did not return a successful authentication result" },
     { status: "unknown", reason: "probe did not return a JSON envelope" },
   ]);
 });
 
-it("Claude の model probe は成功と予算の上限で usage と anthropic / その id / low を返し、401・行の拒否・envelope 無しでは返さない", async () => {
+it("Claude の model probe は成功で usage と anthropic / その id / low を返し、401・行の拒否・envelope 無しでは返さない", async () => {
   const results = [];
   for (const [exitCode, envelope] of PROBE_ENVELOPES) {
     results.push(await createClaudeModelProbe(probeCommand(exitCode, envelope))("claude-fable-5-1", "high"));
@@ -288,21 +274,19 @@ it("Claude の model probe は成功と予算の上限で usage と anthropic / 
   const boardCall = { setting: { provider: "anthropic", model: "claude-fable-5-1", effort: "low" }, usage: BOARD_CALL_USAGE };
   expect(results).toEqual([
     { status: "runs", boardCall },
-    { status: "runs", boardCall },
     { status: "unauthorized", reason: "API returned 401" },
     { status: "refused", reason: "API returned 404 for this model id" },
     { status: "unknown", reason: "probe did not return a JSON envelope" },
   ]);
 });
 
-it("Moonshot の model probe は成功と予算の上限で usage と moonshot / その id / effort null を返し、401・行の拒否・envelope 無しでは返さない", async () => {
+it("Moonshot の model probe は成功で usage と moonshot / その id / effort null を返し、401・行の拒否・envelope 無しでは返さない", async () => {
   const keyFile = await moonshotKeyFile();
   const results = [];
   for (const [exitCode, envelope] of PROBE_ENVELOPES) results.push(await createMoonshotModelProbe(keyFile, probeCommand(exitCode, envelope))("kimi-k2-5"));
 
   const boardCall = { setting: { provider: "moonshot", model: "kimi-k2-5", effort: null }, usage: BOARD_CALL_USAGE };
   expect(results).toEqual([
-    { status: "runs", boardCall },
     { status: "runs", boardCall },
     { status: "unauthorized", reason: "API returned 401" },
     { status: "refused", reason: "API returned 404 for this model id" },

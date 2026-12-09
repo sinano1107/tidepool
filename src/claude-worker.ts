@@ -904,9 +904,9 @@ export const readInitEnumeration = (parsed: Record<string, unknown> | null): Ini
 // of re-deriving project/user/plugin discovery on tidepool's side (which would
 // drift). A `/usage` ping's init event carries `skills` = the full resolved set
 // at its cwd under its tier flags, and `/usage` is local processing — cost
-// 0, num_turns 0, ~2s natural exit (verified, CLI 2.1.210). Guardrails mirror
-// checkUsage's old cost ceiling; --safe-mode is deliberately absent (it would
-// hide the very skills being enumerated). Which tiers and MCP servers the ping
+// 0, num_turns 0, ~2s natural exit (verified, CLI 2.1.210). No budget cap: a
+// one-turn call cannot be cut by it (ADR 0475 決定1). --safe-mode is
+// deliberately absent (it would hide the very skills being enumerated). Which tiers and MCP servers the ping
 // reads is the call's posture, not these args (ADR 0341 決定2・4).
 const SKILL_ENUM_ARGS = [
   "-p",
@@ -918,8 +918,6 @@ const SKILL_ENUM_ARGS = [
   "haiku",
   "--max-turns",
   "1",
-  "--max-budget-usd",
-  "0.01",
 ];
 
 // The /usage ping exits naturally in ~2s (ADR 0025); this is the fail-closed
