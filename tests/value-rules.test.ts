@@ -25,7 +25,7 @@ import { whyInvalidProviderRank } from "../src/provider.js";
 it("provider rank lists each provider exactly once", () => {
   expect(whyInvalidProviderRank(["openai", "anthropic", "moonshot"])).toBeUndefined();
   for (const rank of [["anthropic", "openai"], ["anthropic", "openai", "openai"], ["anthropic", "openai", "unknown"]]) {
-    expect(whyInvalidProviderRank(rank)).toBe("provider rank must list every provider exactly once (anthropic / moonshot / openai)");
+    expect(whyInvalidProviderRank(rank)).toBe("provider rank must list every provider exactly once (anthropic / openai / moonshot)");
   }
 });
 

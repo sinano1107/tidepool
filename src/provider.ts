@@ -5,7 +5,7 @@
  *
  *  A zero-dependency leaf module of its own, one per concept (ADR 0204 決定5):
  *  registry.ts and execution-setting.ts both read the list from here. */
-export const PROVIDER_VALUES = ["anthropic", "moonshot", "openai"] as const;
+export const PROVIDER_VALUES = ["anthropic", "openai", "moonshot"] as const;
 export type Provider = (typeof PROVIDER_VALUES)[number];
 
 /** Missing or repeated providers make the selector's rank ambiguous. */
