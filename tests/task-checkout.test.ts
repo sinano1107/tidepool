@@ -827,6 +827,25 @@ it("work の task の checkout は fork 元と tip の merge-base を refs/heads
   expect(listEvents(db, child.id).map((e) => e.kind)).not.toContain("task_checkout_written_after_completion");
 });
 
+it("完了の後に子孫の merge back が task/<id> を進めても、完了の記録の記録の tip は門が通した commit を名指す(ADR 0478 決定5)", async () => {
+  const named = await makeWorkspace("recorded-tip-after-merge-back");
+  db = openDb(":memory:");
+  const root = register();
+  const rootPlace = await prepareAtPickup(db, named, root);
+  commitWork(rootPlace.path, "root.txt", "root\n");
+  const passed = git(rootPlace.path, "rev-parse", "HEAD");
+  completeAndReturn(rootPlace, root);
+  const repair = register("work", root.id);
+  const repairPlace = await prepareAtPickup(db, named, repair);
+  commitWork(repairPlace.path, "repair.txt", "repair\n");
+
+  completeAndReturn(repairPlace, repair);
+
+  expect(git(named.path, "show", `task/${root.id}:repair.txt`)).toBe("repair");
+  expect(git(named.path, "rev-parse", `task/${root.id}`)).not.toBe(passed);
+  expect(latestEventOfTask(db, root.id, "task_completed")?.payload.recorded_tip).toBe(passed);
+});
+
 it("fork 元と履歴を共有しない tip の work の checkout は、差分の始点の ref を持たず、無い理由を記録する(ADR 0457 決定3・4)", async () => {
   const { named, task, place } = await pickedUp("task-diff-no-shared-history");
   git(place.path, "reset", "--hard", git(place.path, "commit-tree", git(place.path, "rev-parse", "HEAD^{tree}"), "-m", "orphan"));

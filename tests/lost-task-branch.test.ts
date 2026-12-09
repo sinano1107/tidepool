@@ -1149,9 +1149,10 @@ async function completedOwingRelease(b: Board, task: Task, earlierVersion: boole
   return { place, tip };
 }
 
-it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、解放を失敗にして checkout を残したことを刻み、notice がその在り処を言う(ADR 0480 決定3、ADR 0478 決定6)", async () => {
+it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、解放を失敗にして checkout を残したことを刻み、notice がその在り処を言い、merge back は今どおり親へ運ぶ(ADR 0480 決定3・4、ADR 0478 決定6)", async () => {
   const b = await board("earlier-version-owing");
-  const task = work(b, "root");
+  const parent = work(b, "parent");
+  const task = work(b, "child", { parent_id: parent.id });
   const { place, tip } = await completedOwingRelease(b, task, true);
   quarantineWorkspace(b.db, b.ws.name, new Error("look again"), b.clock.now());
 
@@ -1162,6 +1163,7 @@ it("記録の tip を持たない旧版の完了が解放を負う名前の場�
   expect(kindsOf(b, task)).not.toContain("task_checkout_released");
   expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
   expect(answered.notice).toContain(`The board kept the task checkout at ${place.path} and no longer touches it`);
+  expect(git(b.ws.path, "show", `task/${parent.id}:task.txt`)).toBe("task");
 });
 
 it("基準の行を失った名前の場所で門のある完了が解放を負えば、回答は記録の tip を完了の記録から読んで解放を済ませ、通る(ADR 0478 決定6、ADR 0480 帰結)", async () => {
