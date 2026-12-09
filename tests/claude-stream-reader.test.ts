@@ -67,3 +67,50 @@ it("Claude の読み手は完了済みの Bash の ID を再利用した孤立�
 
   expect(observed.sandboxFailure).toBeNull();
 });
+
+// ── session の途中の skill の発見(ADR 0473 決定1)──────────────────────────────
+const init = (slashCommands: string[]) => ({ type: "system", subtype: "init", tools: ["Read"], slash_commands: slashCommands });
+const commandsChanged = (commands: unknown[]) => ({ type: "system", subtype: "commands_changed", commands });
+const command = (name: string, description: string) => ({ name, description, argumentHint: "", descriptionEnding: "" });
+
+it("Claude の読み手は init の slash_commands に無い名前を増やした commands_changed を、増えた名前とその description のまま発見として観測する", () => {
+  const observed = claudeStreamObservation();
+  observeClaudeLine(observed, init(["simplify", "clear"]));
+  observeClaudeLine(observed, commandsChanged([
+    command("simplify", "Review the changed code"),
+    { ...command("clear", "Clear the conversation"), builtin: true },
+    command("nestprobe", "probe (from subdir/.claude/skills — applies when working on files under subdir/) (project)"),
+  ]));
+
+  expect(observed.skillDiscovery).toBe("nestprobe: probe (from subdir/.claude/skills — applies when working on files under subdir/) (project)");
+});
+
+it("Claude の読み手は description の文言に依らず、`from` を含まない増えた名前も発見にする", () => {
+  const observed = claudeStreamObservation();
+  observeClaudeLine(observed, init(["simplify"]));
+  observeClaudeLine(observed, commandsChanged([command("simplify", "x"), command("a/b:dup", "a duplicate"), command("plain", "no origin at all")]));
+
+  expect(observed.skillDiscovery).toBe("a/b:dup: a duplicate\nplain: no origin at all");
+});
+
+it.each([
+  ["同じ集合", [init(["simplify", "clear"]), commandsChanged([command("clear", "c"), command("simplify", "s")])]],
+  ["減っただけ", [init(["simplify", "clear"]), commandsChanged([command("simplify", "s")])]],
+  ["init より前の commands_changed", [commandsChanged([command("nestprobe", "p")]), init(["simplify"])]],
+  ["slash_commands の無い init", [{ type: "system", subtype: "init", tools: ["Read"] }, commandsChanged([command("nestprobe", "p")])]],
+  ["commands が配列でない", [init(["simplify"]), { type: "system", subtype: "commands_changed", commands: "nestprobe" }]],
+] as const)("Claude の読み手は %s を発見にしない", (_, lines) => {
+  const observed = claudeStreamObservation();
+  for (const line of lines) observeClaudeLine(observed, line);
+
+  expect(observed.skillDiscovery).toBeNull();
+});
+
+it("Claude の読み手は同じ session の2度目の発見で最初の発見を上書きしない", () => {
+  const observed = claudeStreamObservation();
+  observeClaudeLine(observed, init(["simplify"]));
+  observeClaudeLine(observed, commandsChanged([command("simplify", "s"), command("first", "1")]));
+  observeClaudeLine(observed, commandsChanged([command("simplify", "s"), command("first", "1"), command("second", "2")]));
+
+  expect(observed.skillDiscovery).toBe("first: 1");
+});

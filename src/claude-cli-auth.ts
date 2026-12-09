@@ -49,18 +49,20 @@ export const cliAuthCommandThrough =
       readOutput,
     )) ?? { exitCode: null, stdout: "" };
 
+/** The cheap row the Claude probes that raise a model turn run on: the authentication probe and the nested-discovery probe. */
+export const CLAUDE_PROBE_SETTING: BoardCallSetting = { provider: "anthropic", model: "haiku", effort: "low" };
+
 /** The real authentication probe (ADR 0070). It makes one minimal model call
  * because `claude auth status` validates only credential origin, not whether
  * the token can authenticate. This is a probe Board call, so it deliberately
  * does not declare an empty tool surface. */
 export function createClaudeCliAuthCheck(command: CliAuthCommand): CliAuthCheck {
-  const setting: BoardCallSetting = { provider: "anthropic", model: "haiku", effort: "low" };
   return () =>
     runAuthProbe(
       command,
-      setting,
+      CLAUDE_PROBE_SETTING,
       [
-        ...pinnedModelFlags(setting.model, setting.effort),
+        ...pinnedModelFlags(CLAUDE_PROBE_SETTING.model, CLAUDE_PROBE_SETTING.effort),
         "--max-turns",
         "1",
         // 予算は haiku 最小1ターンの実測 $0.0114(2026-09-18 Lima friend-test 実測、claude 2.1.273、
@@ -166,8 +168,7 @@ async function runModelProbe(
   return { status: "unknown", reason: "probe did not return a successful result", ...probeCall };
 }
 
-/** `boardCall` is set only when the envelope reported usage and is neither a 401, a row refusal nor a 429 —
- *  those are the observation itself, not a turn's spend (ADR 0299 決定4・追記). */
+/** The probe's JSON envelope, with its row per `probeBoardCall`. */
 async function probeEnvelope(
   command: CliAuthCommand,
   setting: BoardCallSetting,
@@ -185,11 +186,17 @@ async function probeEnvelope(
   } catch {
     return { exitCode: observed.exitCode, envelope: null };
   }
+  return { exitCode: observed.exitCode, envelope, ...probeBoardCall(envelope, setting) };
+}
+
+/** A probe's row from its result envelope: set only when the envelope reported usage and is neither a 401, a row refusal
+ *  nor a 429 — those are the observation itself, not a turn's spend (ADR 0299 決定4・追記). */
+export function probeBoardCall(envelope: Record<string, unknown>, setting: BoardCallSetting): ProbeBoardCall {
   const usage =
     isCliAuthFailureEnvelope(envelope) || rowRefusalCause(envelope) !== null || isCapInterruptionEnvelope(envelope)
       ? undefined
       : envelopeUsageSchema.safeParse(envelope).data;
-  return { exitCode: observed.exitCode, envelope, ...(usage && { boardCall: { setting, usage } }) };
+  return usage ? { boardCall: { setting, usage } } : {};
 }
 
 async function runAuthProbe(

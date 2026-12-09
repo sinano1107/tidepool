@@ -435,6 +435,7 @@ const SECTION_OF_USE = {
   translation: "human_surface",
   cli_auth_probe: "observation",
   model_probe: "observation",
+  nested_discovery_probe: "observation",
 } as const satisfies Record<BoardCallUse, "learning" | "human_surface" | "observation">;
 
 /** 走行の支出の節(ADR 0299 決定5): Board call の行は用途ごとに Provider で、記録から学ぶ session は置き場ごとに Harness で足す。

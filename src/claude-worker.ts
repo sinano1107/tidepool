@@ -581,8 +581,8 @@ function readMoonshotApiKey(keyFile: string): string {
  *  cannot reroute a draft, a translation or a probe to metered Kimi billing.
  *  Nor are the host's pin overrides (#2351: `ANTHROPIC_DEFAULT_HAIKU_MODEL`
  *  remaps `--model haiku`, `CLAUDE_CODE_EFFORT_LEVEL` beats `--effort`) or the
- *  refusal-swap stoppers (ADR 0323). `temp` is passed only by the call that
- *  needs `TMPDIR` off the closed `/tmp` (the Worker MCP reachability probe). */
+ *  refusal-swap stoppers (ADR 0323). `temp` is passed only by the calls that
+ *  need `TMPDIR` off the closed `/tmp` (the probes under `atSandboxedProbeDir`). */
 export function boardCallEnv(temp?: string): NodeJS.ProcessEnv {
   return { ...workerBaseEnv(temp), ...anthropicAuthEnv(), ...BOARD_CLI_CLOSED };
 }
@@ -1177,6 +1177,48 @@ function workerMcpUnreachable(subject: string, servers: Array<{ name: string; st
     : `${subject} lists no \`${MCP_SERVER_NAME}\` server in its init report — such a worker could not report to the board`;
 }
 
+/** probe 名義の使い捨ての sandbox の下で撃つ Claude の Board call の場所。一時 dir を実体の綴りで workspace にし(issue #1954)、
+ *  実 session と同じ `buildSandboxSettings`(`failIfUnavailable: true`)の profile をそこへ書き、`spec` が worker の姿勢・その dir の cwd・
+ *  profile の `--settings` で注文を組む。profile は probe 名義の固定設定で task 単位の生成物ではないので、封じ込めの probe が運ばない線
+ *  (ADR 0108 決定3)の外。Worker MCP 到達性と入れ子の探索の probe が共有する。 */
+export const atSandboxedProbeDir = <T>(
+  prefix: string,
+  run: (dir: string, spec: (order: { kind: string; args: string[]; limitMs: number }) => BoardCallSpec) => Promise<T>,
+): Promise<T> =>
+  atNeutralCwd(prefix, (neutral) => atBoardOwnedConfigDir((configDir) => {
+    const dir = realpathSync(neutral);
+    const settings = join(dir, "probe.sandbox.json");
+    writeFileSync(
+      settings,
+      JSON.stringify(
+        buildSandboxSettings({
+          taskType: "work",
+          workspacePath: dir,
+          allowedDomains: [],
+          taskTemp: dir,
+          // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
+          configDir,
+          // probe は subagent を起こさず、台帳を読む門も無い
+          subagentLedger: "/dev/null",
+          lib64: existsSync("/lib64"),
+        }),
+      ),
+    );
+    return run(dir, ({ kind, args, limitMs }) =>
+      claudeBoardCallSpec({
+        kind,
+        posture: "worker-shaped",
+        configDir,
+        command: "claude",
+        args: [...args, "--settings", settings],
+        cwd: dir,
+        // sandbox.ts の taskTemp: CLI の TMPDIR もそこを指さないと proxy の socket が閉じた /tmp に残る
+        env: boardCallEnv(dir),
+        limitMs,
+      }),
+    );
+  }));
+
 /** Worker MCP 到達性の probe(ADR 0331 決定8)の Claude 側。probe 名義の一時 dir を workspace にした sandbox の profile
  *  (実 session と同じ `buildSandboxSettings`、`failIfUnavailable: true`)と、`url` の listener だけを指す MCP 設定を、
  *  実 session と同じくファイルで渡して `/usage` ping を撃ち、init 行の `tidepool` の status を読む。どちらも probe 名義の
@@ -1185,40 +1227,11 @@ function workerMcpUnreachable(subject: string, servers: Array<{ name: string; st
 export const claudeMcpReachabilityThrough =
   (call: BoardCall) =>
   (url: string): Promise<ContainmentCapability> =>
-    atNeutralCwd("tidepool-mcp-probe-", (neutral) => atBoardOwnedConfigDir(async (configDir) => {
-      // 実 session と同じく profile と cwd を実体の綴りで書く(issue #1954)
-      const dir = realpathSync(neutral);
+    atSandboxedProbeDir("tidepool-mcp-probe-", async (dir, spec) => {
       const mcpConfig = join(dir, "probe.mcp.json");
       writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: "http", url } } }));
-      const settings = join(dir, "probe.sandbox.json");
-      writeFileSync(
-        settings,
-        JSON.stringify(
-          buildSandboxSettings({
-            taskType: "work",
-            workspacePath: dir,
-            allowedDomains: [],
-            taskTemp: dir,
-            // ADR 0354 決定1: settings の deny と env が同じ dir を名指す
-            configDir,
-            // probe は subagent を起こさず、台帳を読む門も無い
-            subagentLedger: "/dev/null",
-            lib64: existsSync("/lib64"),
-          }),
-        ),
-      );
       const servers = await call(
-        claudeBoardCallSpec({
-          kind: "Worker MCP reachability probe",
-          posture: "worker-shaped",
-          configDir,
-          command: "claude",
-          args: [...SKILL_ENUM_ARGS, "--mcp-config", mcpConfig, "--settings", settings],
-          cwd: dir,
-          // sandbox.ts の taskTemp: CLI の TMPDIR もそこを指さないと proxy の socket が閉じた /tmp に残る
-          env: boardCallEnv(dir),
-          limitMs: TOOL_SURFACE_PROBE_TIMEOUT_MS,
-        }),
+        spec({ kind: "Worker MCP reachability probe", args: [...SKILL_ENUM_ARGS, "--mcp-config", mcpConfig], limitMs: TOOL_SURFACE_PROBE_TIMEOUT_MS }),
         (proc) => readInitReport(proc.stdout, readInitMcpServers),
       );
       const reason =
@@ -1227,7 +1240,7 @@ export const claudeMcpReachabilityThrough =
             "failed to start, a stalled auth prompt, or a timeout) — whether a Claude worker reaches the board is unknown"
           : workerMcpUnreachable("a Claude worker started under the board's sandbox profile", servers);
       return reason === null ? { available: true } : { available: false, reason };
-    }));
+    });
 
 /** Claude Harness の封じ込めの問いのうち、版の一致とツール面(ADR 0186 決定2)。版が
  *  違えばツール面の probe を撃たない。版の門を `probeToolSurfaceCapability` の外に置くのは、
@@ -2173,7 +2186,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const streamObserved = claudeStreamObservation();
     // init 行の照合(封じ込めと Worker MCP 到達性)は init 行1本で答えが出る(それ以降の行を JSON.parse し直す理由がない)。undefined は init 行をまだ見ていない
     let initStop: ResourceStop | null | undefined;
-    let sandboxStopped = false;
+    // 走った後の Harness の停止は1 session に1回(登録も強制回収も)
+    let harnessStopped = false;
     // 行は1度だけ decode し、読み手と live だけの tool surface の検査が同じ `parsed` を読む(issue #1301)。
     // stream のループと exit の flush が同じこれを通す
     const flushStdout = readLines(child.stdout, (line) => {
@@ -2182,10 +2196,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       if (initStop === undefined) {
         initStop = this.checkSessionInit(task, sessionId, enforcement.disableSlashCommands, parsed);
       }
-      if (streamObserved.sandboxFailure && !sandboxStopped && !initStop) {
-        sandboxStopped = true;
-        // ADR 0331 帰結(#2703): Bash のターンは走ったので、回収後も ADR 0145 の failure question を残す。
-        const reason = `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`;
+      // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
+      const reason = streamObserved.sandboxFailure
+        ? `this Claude worker session reported a sandbox failure: ${streamObserved.sandboxFailure}`
+        : streamObserved.skillDiscovery &&
+          "this Claude worker session discovered skills mid-session that were not in its spawn-time list — the Claude CLI's " +
+            `suppression of nested skill discovery under the sandbox may be off. Added:\n${streamObserved.skillDiscovery}`;
+      if (reason && !harnessStopped && !initStop) {
+        harnessStopped = true;
         registerQuarantine(this.options.db, "harnessContainment", "claude-code", reason, this.options.clock.now());
         this.containers.forceReclaim(String(sessionId));
       }
