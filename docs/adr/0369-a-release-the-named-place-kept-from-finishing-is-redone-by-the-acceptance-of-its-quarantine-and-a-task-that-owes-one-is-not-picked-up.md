@@ -1,5 +1,7 @@
 # 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理がやり直す —— 済んでいない解放を持つ task は走らせない
 
+**Status 追記: 決定3 の「名前の場所の事情なら受理を理由つきで拒む」は、名前の場所の ref が動いた場合に狭まる。盤面の記録が値を名指せない失敗は拒まない —— 比べるだけの値(基準の行)が無ければ比べずに運び、運ぶものを決める値(門の tip)が無ければ解放を失敗にして checkout を残し、回答を通す。拒否文は人間に満たせない条件を言わない([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定1〜3・5、2026-12-10、issue #3227 / #3156)。**
+
 **Status 追記: 決定7 の「予告の新値から門の tip を探す」読みは置き換わった —— 解放は門の tip を `task_completed` から読み、今のタスクブランチがそれを持つことの確かめだけを残す([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定6、2026-12-10、issue #3156)。**
 
 **Status 追記: 決定7 の「運ぶ」の完了は、運んだ場所が自前で持つ object が名前の場所で欠けも破損も無く読めることを含む —— 門の取り込みも退避も、名前の場所へ入れた直後に確かめ、欠ければ pack を直に入れ直す。消す側(「着いている」の確認と checkout の削除)は変えない。運び終えた後の外からの損傷は守らない([ADR 0388](0388-carrying-into-the-named-place-is-done-only-when-the-objects-the-carried-place-holds-read-whole-there-and-later-outside-damage-is-not-guarded.md) 決定1・2・4、2026-11-21、issue #3222)。**

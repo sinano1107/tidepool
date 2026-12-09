@@ -1,5 +1,7 @@
 # Quarantine の受理は全 ref が基準と同じであることだけを確かめる —— 動いた ref は盤面が「基準へ戻す」で戻し、失われた ref だけが名指しの選択肢で基準に入る
 
+**Status 追記: 決定12 の突き合わせは、基準の行の無い名前の場所では比べずに今の値の上に運ぶ —— 決定7 が受理の比較で行の無い名前を比べないのと揃える([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定2、2026-12-10、issue #3227)。**
+
 **Status 追記: 決定12 の「完了の門は worker を拒むだけで Quarantine を立てない」のうち Quarantine を立てない点は保つ。「retry では直らない、escalate する」と言う拒否文は、failure question を登録して session を回収する形に変わる([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**
 
 **Status 追記: 決定14 の削除の扉は、通すときに、その名前の着地が終わっていない完了 task すべての着地を終える。削除から再登録までの間に盤面の持ち物でなくなるのは基準だけでなく、その名前で作られた task の着地もである([ADR 0421](0421-the-delete-door-ends-the-landing-of-every-completed-task-it-leaves-under-the-name-and-refuses-while-the-board-still-has-something-to-carry.md) 決定1、2026-11-26、issue #3890)。**

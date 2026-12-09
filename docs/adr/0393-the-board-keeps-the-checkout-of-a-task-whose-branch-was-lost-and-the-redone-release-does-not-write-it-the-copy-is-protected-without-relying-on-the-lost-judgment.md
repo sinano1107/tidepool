@@ -1,5 +1,7 @@
 # 失われた event を刻んだ task の checkout を盤面は消さず、やり直した解放は失われた `task/<id>` を書かない —— 写しの保護は「失われた」の判定に頼らない
 
+**Status 追記: 決定2 は、運ぶものを決める値を記録が名指せない解放は失敗にして checkout を残し、回答を拒まない、という一般則の一例になった。門の tip を持たない旧版の完了も同じ行き先に落ちる([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定3、2026-12-10、issue #3156)。**
+
 2026-11-21 の grilling(issue #3533)で決定。give-up と「基準へ戻す」は、名前の場所に戻す先の object が無いことで ref を失われたと
 数える(ADR 0373 決定5、remote-backed では先に origin から取る —— ADR 0380 決定4)。解放待ち(ADR 0369)の task の checkout には、その
 sha の唯一の写しが残っていることがあり、判定はそれを見ない。give-up の後のやり直した解放は、完了の成果の最後の写しである checkout を
