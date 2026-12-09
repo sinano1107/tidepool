@@ -2,12 +2,21 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { type CheckoutEntry, type CheckoutRead, checkoutFileReader, checkSkillFrontmatter, gitTreeReader, passes } from "../src/skill-frontmatter.js";
+import {
+  type CheckoutEntry,
+  type CheckoutRead,
+  checkoutFileReader,
+  checkSkillFrontmatter,
+  claudeWithheldSkills,
+  gitTreeReader,
+  passes,
+} from "../src/skill-frontmatter.js";
 import { git } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 /** ADR 0472 決定1: the board checks the frontmatter of the checkout's skills and commands against the keys it allows. The
- *  verdicts are stated here through an in-memory read port; the spawn's deny and record are stated at the adapter. */
+ *  verdicts are stated here through an in-memory read port, and what Claude withholds from the checkout files; the spawn's
+ *  deny tokens and record are stated at the server boundary. */
 
 const ROOT = "/ws";
 
@@ -68,12 +77,13 @@ describe("checkSkillFrontmatter", () => {
     expect(verdictOf(text)).toEqual({ unparseable: expect.any(String) });
   });
 
-  it("frontmatter が無い file は通る", () => {
+  it("frontmatter が無い file と、空の frontmatter は通る", () => {
     expect(verdictOf("# Just a body\n")).toEqual({ keys: [] });
+    expect(verdictOf("---\n---\nThe body.\n")).toEqual({ keys: [] });
   });
 
   it.each([
-    ["BOM", "﻿---\nname: x\nhooks: {}\n---\nbody\n"],
+    ["BOM", "\uFEFF---\nname: x\nhooks: {}\n---\nbody\n"],
     ["CRLF", "---\r\nname: x\r\nhooks: {}\r\n---\r\nbody\r\n"],
     ["末尾の改行が無い閉じ", "---\nname: x\nhooks: {}\n---"],
   ])("%s の frontmatter も鍵を読む", (_shape, text) => {
@@ -101,6 +111,29 @@ describe("checkSkillFrontmatter", () => {
       { place: ".claude/commands", path: ".claude/commands/grp/inner.md", name: "grp:inner" },
       { place: ".claude/commands", path: ".claude/commands/top.md", name: "top" },
     ]);
+  });
+
+  it("SKILL.md(大文字小文字を問わない)を持つ command の dir は dir の path を : でつないだ1つの command で、同じ dir の .md と下の dir は読まない。拡張子が大文字の file は command でない", () => {
+    const bad = skill("model: opus\n");
+    const read = checkout({
+      ".claude/commands/sk/SKILL.md": bad,
+      ".claude/commands/sk/other.md": bad,
+      ".claude/commands/a/b/SKILL.md": bad,
+      ".claude/commands/a/b/deep.md": bad,
+      ".claude/commands/a/b/c/x.md": bad,
+      ".claude/commands/grp/skill.md": bad,
+      ".claude/commands/grp/inner.md": bad,
+      ".claude/commands/UP.MD": bad,
+      ".claude/commands/mx.Md": bad,
+    });
+    expect(checkSkillFrontmatter(read, ROOT).map(({ path, name }) => ({ path, name }))).toEqual([
+      { path: ".claude/commands/a/b/SKILL.md", name: "a:b" },
+      { path: ".claude/commands/grp/skill.md", name: "grp" },
+      { path: ".claude/commands/sk/SKILL.md", name: "sk" },
+    ]);
+    // measured on 2.1.337: the place itself with a SKILL.md is the one command `commands`
+    const root = checkout({ ".claude/commands/SKILL.md": bad, ".claude/commands/top.md": bad });
+    expect(checkSkillFrontmatter(root, ROOT).map(({ path, name }) => ({ path, name }))).toEqual([{ path: ".claude/commands/SKILL.md", name: "commands" }]);
   });
 
   it("checkout の中を指す link は辿って実体を読み、entry の名前で返す。外を指す link の entry は返さない", () => {
@@ -137,7 +170,7 @@ describe("checkSkillFrontmatter", () => {
     const files: Record<string, string> = {
       ".agents/skills/inner/SKILL.md": skill("name: inner\ncontext: fork\n"),
       ".claude/skills/clean/SKILL.md": skill("name: clean\n"),
-      ".claude/skills/crlf/SKILL.md": "﻿---\r\nname: crlf\r\nhooks: {}\r\n---",
+      ".claude/skills/crlf/SKILL.md": "\uFEFF---\r\nname: crlf\r\nhooks: {}\r\n---",
       ".claude/skills/dup/SKILL.md": skill("name: a\nname: b\n"),
       ".claude/commands/grp/inner.md": skill("allowed-tools: Bash\n"),
       ".codex/skills/deep/nested/SKILL.md": skill("effort: high\n"),
@@ -166,6 +199,58 @@ describe("checkSkillFrontmatter", () => {
       ".codex/skills/deep/nested/SKILL.md",
       ".claude/commands/grp/inner.md",
     ]);
+  });
+
+  it("Claude には、違反した .claude/skills の entry と command に加え、鍵の検査が通ると判じなかった carried の entry と、CLI が link を辿って読む command を届けない", async () => {
+    const parent = await tempDir("tidepool-withheld-");
+    const root = join(parent, "ws");
+    const outside = join(parent, "outside");
+    const files: Record<string, string> = {
+      ".claude/skills/clean/SKILL.md": skill("name: clean\n"),
+      ".claude/skills/forked/SKILL.md": skill("context: fork\n"),
+      ".agents/skills/codex-only/SKILL.md": skill("effort: high\n"),
+      ".claude/commands/fine.md": skill("description: Fine.\n"),
+      ".claude/commands/bad.md": skill("allowed-tools: Bash\n"),
+      "shared/cmds/run.md": skill("description: Fine.\n"),
+    };
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), text);
+    }
+    mkdirSync(join(outside, "dir"), { recursive: true });
+    writeFileSync(join(outside, "lnk.md"), skill("description: Fine.\n"));
+    writeFileSync(join(outside, "dir", "oy.md"), skill("description: Fine.\n"));
+    const commands = join(root, ".claude/commands");
+    symlinkSync(join(outside, "lnk.md"), join(commands, "lnk.md"));
+    symlinkSync(join(outside, "dir"), join(commands, "lnd"));
+    // leaves the checkout and comes back in: the lexical check does not follow it, the CLI does
+    symlinkSync("../../../ws/shared/cmds", join(commands, "grp"));
+    symlinkSync(".", join(commands, "loop"));
+    const alias = join(parent, "alias");
+    symlinkSync(root, alias);
+    // inside by realpath, outside lexically (the spawn's `carried` reads realpath)
+    symlinkSync(join(alias, ".claude/skills/clean"), join(root, ".claude/skills/aliased"));
+
+    const withheld = claudeWithheldSkills(root, ["aliased", "clean", "forked"]);
+    expect(withheld.map(({ name, path }) => ({ name, path }))).toEqual([
+      { name: "forked", path: ".claude/skills/forked/SKILL.md" },
+      { name: "bad", path: ".claude/commands/bad.md" },
+      { name: "lnk", path: ".claude/commands/lnk.md" },
+      { name: "aliased", path: ".claude/skills/aliased/SKILL.md" },
+      { name: "grp:run", path: ".claude/commands/grp/run.md" },
+      { name: "lnd:oy", path: ".claude/commands/lnd/oy.md" },
+    ]);
+    expect(withheld.slice(2).every((entry) => "unparseable" in entry)).toBe(true);
+  });
+
+  it("link で外を指す .claude/commands の command も Claude には届けない", async () => {
+    const parent = await tempDir("tidepool-withheld-");
+    const root = join(parent, "ws");
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    mkdirSync(join(parent, "cmds"));
+    writeFileSync(join(parent, "cmds", "run.md"), "body\n");
+    symlinkSync(join(parent, "cmds"), join(root, ".claude/commands"));
+    expect(claudeWithheldSkills(root, []).map(({ name }) => name)).toEqual(["run"]);
   });
 
   it("この repo の skill は許す鍵だけなので全部通る", () => {

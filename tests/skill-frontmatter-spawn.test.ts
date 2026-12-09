@@ -20,8 +20,9 @@ import {
   WORK_COMPLETION,
 } from "./harness.js";
 
-// ADR 0472 決定4: the Claude spawn closes the checkout's violating skills from the version it runs on. The verdicts and the
-// deny/record mapping are stated below this seam; here, what the board around the spawn does with them.
+// ADR 0472 決定2・4: the Claude spawn closes the checkout's violating skills and commands from the version it runs on. The
+// verdicts are stated at the domain seam (tests/skill-frontmatter.test.ts); here, the deny tokens, the record and the
+// `permitted` set, a violation only on the task branch, and a review's replaced tree.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 

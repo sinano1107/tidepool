@@ -857,7 +857,7 @@ export function splitFrontmatter(raw: string): { frontmatter: string; body: stri
 /** A checkout file as the CLI reads it, before `splitFrontmatter`: a BOM dropped, CRLF line ends turned into LF and a
  *  closing fence at end of file given its line end. The checkout's subagent scan and skill key check share it. */
 export function normalizeCheckoutFrontmatter(raw: string): string {
-  const text = raw.replace(/^﻿/, "").replace(/\r\n/g, "\n");
+  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
   return text.endsWith("\n---") ? `${text}\n` : text;
 }
 

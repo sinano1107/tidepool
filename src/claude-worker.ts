@@ -41,7 +41,7 @@ import {
 } from "./sandbox.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
 import { type CheckoutSkills, resolveSkillAllowlist } from "./skill-allowlist.js";
-import { checkoutFileReader, checkSkillFrontmatter, passes, type WithheldSkill } from "./skill-frontmatter.js";
+import { claudeWithheldSkills, type WithheldSkill } from "./skill-frontmatter.js";
 import { parseStreamLine, readInitAutoMemoryPath, readInitField, readInitMcpServers } from "./stream-json.js";
 import { claudeLedgerPath } from "./subagent-ledger.js";
 import {
@@ -1311,9 +1311,7 @@ function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
   }
 }
 
-/** ADR 0472 決定2・4: the `.claude/skills` entries and commands the worker must not reach because their frontmatter carries
- *  keys the board does not allow, by the name the CLI's Skill tool takes. A carried entry the lexical check did not reach
- *  (the realpath scan and it disagree) is withheld too, the closed side. An unreadable checkout is none: launch fails on it. */
+/** ADR 0472 決定2・4: what this spawn withholds from the checkout. An unreadable checkout is none: launch fails on it. */
 function withheldSkills(workspacePath: string, carried: string[]): WithheldSkill[] {
   let root: string;
   try {
@@ -1321,17 +1319,7 @@ function withheldSkills(workspacePath: string, carried: string[]): WithheldSkill
   } catch {
     return [];
   }
-  // Claude loads a skill only directly under `.claude/skills`; the deeper ones and the other places are Codex's
-  const checked = checkSkillFrontmatter(checkoutFileReader(root), root).filter(
-    ({ place, name }) => place === ".claude/commands" || (place === ".claude/skills" && !name.includes("/")),
-  );
-  const judged = new Set(checked.filter(({ place }) => place === ".claude/skills").map(({ name }) => name));
-  return [
-    ...checked.filter(({ verdict }) => !passes(verdict)).map(({ name, path, verdict }) => ({ name, path, ...verdict })),
-    ...carried
-      .filter((name) => !judged.has(name))
-      .map((name) => ({ name, path: `.claude/skills/${name}/SKILL.md`, unparseable: "the board could not read this entry inside the checkout" })),
-  ];
+  return claudeWithheldSkills(root, carried);
 }
 
 /** What the checkout's `.claude/agents/` defines (ADR 0354 決定2): the frontmatter names, and whether some definition
