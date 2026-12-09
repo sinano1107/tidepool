@@ -1,5 +1,7 @@
 # Claude worker の読みの範囲は既定拒否 —— 開け直すのは workspace・task temp・OS の置き場所だけ
 
+**Status 追記: 決定2 の「task ごとに `tmpdir()` の下に作り」は [ADR 0477](0477-the-floor-bounds-how-much-a-worker-consumes-and-an-allotment-hit-stops-pickup-once.md) 決定4 で改める。task temp は worker の区画に置き、ホストの一時置き場は盤面専用になる(2026-12-10、issue #3130)。**
+
 **Status 追記: Interview の root が実環境を読みに開けるのは盤面の構造(type の権限面、ADR 0273 決定2)であって、決定4 が退けた registry の宣言ではない**(2026-10-18 の grilling、issue #2184 / ADR 0273)。
 
 **Status 追記: 決定1 の「既存の git config」は ADR 0033 の Status 追記(#3211)で、「skill のパス」は ADR 0335 決定3 で開け直す組から外れた**(2026-11-20、issue #3211)。
