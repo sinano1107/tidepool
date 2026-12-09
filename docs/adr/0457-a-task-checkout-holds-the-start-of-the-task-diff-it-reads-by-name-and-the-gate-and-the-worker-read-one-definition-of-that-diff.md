@@ -1,5 +1,7 @@
 # task の checkout は読む task の差分の始点を名前で持ち、完了の門と worker は同じ1つの差分の定義を読む
 
+**Status 追記: 決定2 の差分の始点は「fork 元と tip の merge-base」から、タスクブランチを切った commit と今の fork 元(完了した task では凍った fork 元)それぞれと tip の merge-base のうち tip に近い方に替わる。今の fork 元は祖先の着地や保護ブランチの後の変更で切り替わり、始点が過去へ戻るため。凍らせる値と「1つの定義」は残る([ADR 0479](0479-a-comparison-that-attributes-a-writer-reads-the-commits-the-board-vouched-for-not-one-value-re-derived-now.md) 決定2〜4、2026-12-10、issue #3202 / #4269)。**
+
 2026-12-05 の grilling(issue #4246、#3055 を寄せた)で決定。task の checkout は `task/<id>` だけを fetch するので、
 checkout の中では差分の固定点を名前で解けない。ADR 0455 の reviewer `same` が回す `code-review` は、その固定点から始まる。
 盤面は fork 元を知っており、完了の門(ADR 0362 決定2)はその場で fork 元と tip の merge-base を取るが、checkout には何も渡していない。
