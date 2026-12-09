@@ -1,6 +1,6 @@
 # pickup の gate を抜けた資源の故障は観測点によらず資源に帰属し、0ターンで終わった session は資源の停止を先に登録して先頭へ戻る —— Worker MCP 到達性は Harness ごとの資源
 
-**Status 追記: 帰結の「session の途中の sandbox の失敗」と同じ形の観測に、Claude の worker の session の途中の skill の発見(spawn 時の一覧に無い skill の名前が途中で現れること)が加わる** —— 資源は Claude の Harness の封じ込め能力で、ターンは走っているので決定2 のうち2枚の側に当たる([ADR 0473](0473-a-skill-the-claude-cli-discovers-mid-session-stops-the-harness-and-the-vendors-withholding-is-the-ordinary-path-not-the-floor.md)、2026-12-09、issue #4432)。
+**Status 追記: 帰結の「session の途中の sandbox の失敗」と同じ形の観測に、Claude の worker の session の途中の skill の発見(spawn の後に CLI が command の一覧を変えたと知らせること)が加わる** —— 資源は Claude の Harness の封じ込め能力で、ターンは走っているので決定2 のうち2枚の側に当たる([ADR 0473](0473-a-skill-the-claude-cli-discovers-mid-session-stops-the-harness-and-the-vendors-withholding-is-the-ordinary-path-not-the-floor.md)、2026-12-09、issue #4432)。
 
 **Status 追記: 決定8 の probe は、id を `?probe=` に載せる代わりに、合札と同じ経路(spawn の env と `Authorization: Bearer`)で送る([ADR 0439](0439-a-worker-mcp-call-is-the-workers-only-with-its-spawns-tally-and-the-tally-never-reaches-the-workers-tools.md) 決定4、2026-11-27、issue #3978)** —— probe が成り立つことが、その CLI で合札が届くことの検査になる。
 
