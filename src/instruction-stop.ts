@@ -190,8 +190,8 @@ function trustRowAt(db: Db, workspace: string, maintainerTrustScope?: { taskId: 
   };
 }
 
-/** task のブランチを切った sha(task_branch_created)。まだ切っていなければ undefined。 */
-export const forkShaOf = (db: Db, taskId: string): string | undefined => latestEventOfTask(db, taskId, "task_branch_created")?.payload.sha;
+/** タスクブランチを切った commit(最新の task_branch_created)。まだ切っていなければ undefined。 */
+export const branchCutShaOf = (db: Db, taskId: string): string | undefined => latestEventOfTask(db, taskId, "task_branch_created")?.payload.sha;
 
 /** `source` は approve なら答えた question、人間の書き込みならその task か取り込みの question、保守役ならその task。 */
 export function recordInstructionTrust(db: Db, workspace: string, entries: readonly InstructionWrite[], kind: InstructionTrustKind, source: string, now: Date): void {
@@ -208,7 +208,7 @@ function onWorkerBranch(db: Db, place: Place, commit: string): boolean {
     if (!branch) return false;
     const task = getTask(db, taskIdOfBranch(branch));
     if (!task || task.assignee === HUMAN_ACTOR_ID) return false;
-    const fork = forkShaOf(db, task.id);
+    const fork = branchCutShaOf(db, task.id);
     return !fork || !isAncestor(place, commit, fork, boardGit);
   });
 }
@@ -289,7 +289,7 @@ function recordHumanInstructionChanges(db: Db, place: Place, from: string, to: s
 /** 人間担当の task のタスクブランチ(切った sha から今の値まで)の指示の file のうち、書き手が人間 —— その task 自身か人間担当の子孫 —— の版だけを
  *  人間の書いた版として記録する(完了と作業台の取り込みの後に)。agent の子孫が merge back・escalate・退避で運んだ版は記録しない。 */
 export function recordHumanTaskInstructions(db: Db, place: Place, taskId: string, now: Date): void {
-  const fork = forkShaOf(db, taskId);
+  const fork = branchCutShaOf(db, taskId);
   if (!fork) return;
   const task = getTask(db, taskId)!;
   const writerOf = writerRecords(db, place, task, "", new Set());
@@ -318,7 +318,7 @@ function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maint
   const branches = () => (lineage ??= ids
     .map((id) => getTask(db, id)!)
     .flatMap((task) => {
-      const fork = forkShaOf(db, task.id);
+      const fork = branchCutShaOf(db, task.id);
       const tip = fork && resolvedCommit(place, `refs/heads/task/${task.id}`, boardGit);
       return tip ? [{ task, fork, tip, depth: depth(task) }] : [];
     })
@@ -332,17 +332,17 @@ function writerRecords(db: Db, place: Place, stopped: Task, agent: string, maint
   };
 }
 
-/** 門が読んだ tip(`base` から `tip` までの `delta` —— `base` は完了時の判定では task の差分の始点、ほかは fork 元との merge-base、ADR 0479 決定4)。 */
+/** 門が読んだ tip(比べる相手と `tip` の merge-base `base` から `tip` までの `delta`)。 */
 export interface JudgedTip {
   base: string;
   tip: string;
   delta: readonly TreeDeltaEntry[];
 }
 
-/** fork 元との merge-base から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点 `start` を渡し、
- *  差分は始点から `tip` まで(ADR 0479 決定4)—— 始点は `tip` の祖先なので merge-base は始点そのもの。 */
-export function judgedTip(place: Place, forkSource: string, tip: string, start?: string): JudgedTip {
-  return { base: start ?? boardGit(place.path, "merge-base", forkSource, tip), tip, delta: treeDeltaEntries(place.path, start ?? forkSource, tip) };
+/** `against` と `tip` の merge-base から `tip` までの差分を名前の場所の記録で読む。完了時の判定(門と判じ直し)は task の差分の始点を
+ *  `against` に渡す —— 始点は `tip` の祖先なので merge-base は始点そのもの(ADR 0479 決定4)。spawn の線は保護ブランチ、着地は PR の base。 */
+export function judgedTip(place: Place, against: string, tip: string): JudgedTip {
+  return { base: boardGit(place.path, "merge-base", against, tip), tip, delta: treeDeltaEntries(place.path, against, tip) };
 }
 
 /** ①と spawn の線の判定(ADR 0448 決定1・4): `base` から `tip` までの差分の指示の file の entry と、そのうち信頼できないもの。当たりが無ければ
@@ -386,7 +386,7 @@ export function judgeSpawnLine(db: Db, place: WorkspaceConfig, checkout: string,
   // ADR 0448 決定1: 承認と記録は、この pickup が開いた checkout に対するもの。
   if (tip !== namedTip) throw new Error(`task ${task.id} checkout is at ${tip}, but its recorded branch is at ${namedTip}`);
   const judged = judgeOwnInstructionChanges(db, place, task, agent, judgedTip(place, exactProtectedBranchRef(place), tip), maintainers, false);
-  const fork = forkShaOf(db, task.id);
+  const fork = branchCutShaOf(db, task.id);
   const ancestral = judged.untrusted.some(({ commit }) => fork !== undefined && isAncestor(place, commit, fork, boardGit));
   const trusted = trustRowAt(db, place.name);
   const approvals = judged.hits.filter((hit) => !judged.untrusted.includes(hit)).flatMap(({ path, version, commit }): PassedApproval[] => {

@@ -878,7 +878,7 @@ it("祖先が盤面の外で squash 着地して fork 元が祖先のブラン�
   expect(forkSource).toBe(git(named.path, "rev-parse", "refs/remotes/origin/main"));
   expect(start).toBe(cut);
   expect(diffStart(resumed.path)).toBe(cut);
-  expect(judgedTip(named, forkSource, tip, start).delta.map(({ path }) => path)).toEqual(["child.txt"]);
+  expect(judgedTip(named, start!, tip).delta.map(({ path }) => path)).toEqual(["child.txt"]);
 });
 
 it("切った commit の記録(task_branch_created)が無い task の差分の始点は、今の fork 元と tip の merge-base のまま(#4482 / ADR 0479 決定2)", async () => {

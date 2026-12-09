@@ -511,13 +511,13 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
       `the task branch tip shares no history with its fork source ${forkSource} — rebase your commits onto it and commit, then call complete_task again`,
     );
   }
-  const judged = judgedTip(namedPlace, forkSource, tip, start);
+  const judged = judgedTip(namedPlace, start, tip);
   const { delta } = judged;
   const humanOnly = humanOnlyPathChanges(delta);
   if (humanOnly.length > 0) {
     // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない —— worker の出口は今の文のまま
     throw refusalNamingPaths(
-      "the task branch tip changes a path from its fork source, and this path is written only by a human; " +
+      `the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human; ` +
         "take the change out of the task branch and commit",
       humanOnly,
       { after: " That change is put in by a human." },
@@ -527,8 +527,8 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   const gitlinks = gitlinkChanges(delta);
   if (gitlinks.length > 0) {
     throw refusalNamingPaths(
-      "the task branch tip adds or advances a submodule (gitlink) from its fork source; the record carries only this repository and " +
-        "cannot hold a submodule's commits — reset the gitlink to the fork source's value or remove the submodule, and commit",
+      `the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and ` +
+        `cannot hold a submodule's commits — reset the gitlink to its value at ${start} or remove the submodule, and commit`,
       gitlinks,
     );
   }

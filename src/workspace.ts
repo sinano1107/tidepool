@@ -103,7 +103,7 @@ import {
 } from "./github-auth.js";
 import { wrapReferencesInBackticks } from "./github-body.js";
 import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
-import { forkShaOf, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { branchCutShaOf, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -850,14 +850,15 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
 export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
   const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
   const forkSource = frozen ?? taskForkSource(db, named, task, now);
+  const read = (cwd: string, ...args: string[]) => git(cwd, "--no-replace-objects", ...args);
   const mergeBase = (candidate: string | undefined) => {
     let base: string | undefined;
-    if (candidate !== undefined) gitAnswers(() => (base = git(named.path, "--no-replace-objects", "merge-base", candidate, head)));
+    if (candidate !== undefined) gitAnswers(() => (base = read(named.path, "merge-base", candidate, head)));
     return base;
   };
   const fromForkSource = mergeBase(forkSource);
-  const fromCut = mergeBase(forkShaOf(db, task.id));
-  const cutIsNearer = fromCut !== undefined && (fromForkSource === undefined || gitAnswers(() => git(named.path, "--no-replace-objects", "merge-base", "--is-ancestor", fromForkSource, fromCut)));
+  const fromCut = mergeBase(branchCutShaOf(db, task.id));
+  const cutIsNearer = fromCut !== undefined && (fromForkSource === undefined || isAncestor(named, fromForkSource, fromCut, read));
   return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
 }
 

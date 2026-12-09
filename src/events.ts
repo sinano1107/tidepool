@@ -226,7 +226,7 @@ export type EventPayload =
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
   | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
-  // task の差分の始点を凍らせる(ADR 0457 決定2)
+  // 完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3 / ADR 0457 決定2)
   | { kind: "task_completed"; fork_source?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)

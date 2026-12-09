@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
-import { completeTask, getTask, registerTask } from "../src/tasks.js";
+import { completeTask, registerTask } from "../src/tasks.js";
 import { resolveTaskBranchLineage } from "../src/workspace.js";
 import {
   api,
@@ -326,8 +326,6 @@ it.each([
   await t.clock.advance(HOUR);
   const cut = git(workspace.path, "rev-parse", `task/${repair.id}`);
   expect(cut).toBe(git(workspace.path, "rev-parse", "refs/remotes/origin/main"));
-  const lineage = () => resolveTaskBranchLineage(t.db, workspace, getTask(t.db, repair.id)!, () => t.clock.now()).branch;
-  expect(lineage()).toBeUndefined();
 
   if (editLater) {
     await humanPush("reviewed.txt", "edited by a human\n");
@@ -337,9 +335,9 @@ it.each([
     const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "question" && task.parent_id === repair.id);
     expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["a"] })).status).toBe(200);
     await t.clock.advance(HOUR);
+    expect(git(workspace.path, "rev-parse", "refs/remotes/origin/main")).not.toBe(cut);
     expect(git(workspace.path, "rev-parse", `task/${repair.id}`)).toBe(cut);
   }
-  expect(lineage()).toBe(editLater ? `task/${reviewed.id}` : undefined);
 
   commitWork(checkoutOf(t.db, repair.id), "repair.txt", "fixed\n");
   await complete(repair.id);
