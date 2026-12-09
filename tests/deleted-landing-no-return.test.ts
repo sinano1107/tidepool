@@ -200,7 +200,7 @@ async function mergedRootAndChild(kind: "observed" | "landed" = "observed") {
   c.github.scriptMergedOutside(1);
   if (kind === "observed") await c.landing.tick("outside_merge");
   else {
-    await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now());
+    await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), null);
     await c.landing.converge();
   }
   expect(landingState(c.db, getTask(c.db, c.root.id)!)).toBe(kind === "observed" ? "merge_observed" : "landed");

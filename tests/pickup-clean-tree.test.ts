@@ -69,7 +69,7 @@ it("status.showUntrackedFiles=no でも休止後の untracked を pickup で拒�
 async function restingRoom() {
   const workspace = await makeWorkspace("pickup-room-real");
   const { root, room, place } = await pickedRoot(workspace);
-  const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id));
+  const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id, NOW));
   releaseWorkspace(db, place, root, NOW);
   return { workspace, root, room, examinee: examinee! };
 }
@@ -97,7 +97,7 @@ it.each(STAGING_FAILURES)("出題の写しで $shape を拒んだら面接室に
   writeFileSync(join(place.path, "notes.txt"), "only in the working tree\n");
   const before = gitObjectFileCount(room.path);
 
-  expect(() => commitRoomCopy(db, place, root.id)).toThrow(CheckoutUnreadableError);
+  expect(() => commitRoomCopy(db, place, root.id, NOW)).toThrow(CheckoutUnreadableError);
   expect(gitObjectFileCount(room.path)).toBe(before);
 });
 
@@ -119,7 +119,7 @@ it.each(["追加", "前進"] as const)("root の checkout が gitlink を%sし�
 
   const failure = (() => {
     try {
-      commitRoomCopy(db, place, root.id);
+      commitRoomCopy(db, place, root.id, NOW);
     } catch (err) {
       return err;
     }
@@ -138,7 +138,7 @@ it("面接室の保護ブランチの時点で gitlink があり root が触っ�
   const protectedHead = git(room.path, "rev-parse", "refs/heads/main");
   commitWork(place.path, "probe.txt", "the environment\n");
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "rev-parse", `${head}:mod`)).toBe(git(room.path, "rev-parse", `${protectedHead}:mod`));
   expect(git(room.path, "rev-parse", `${head}:probe.txt`)).not.toBe("");
@@ -151,7 +151,7 @@ it("保護ブランチと同名の注釈付きタグがあっても、出題の�
   const tag = git(room.path, "rev-parse", "refs/tags/main");
   writeFileSync(join(place.path, "probe.txt"), "the environment\n");
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "rev-parse", `${head}^`)).toBe(parent);
   expect(git(room.path, "rev-parse", "refs/tags/main")).toBe(tag);
@@ -164,7 +164,7 @@ it("保護ブランチの ref が注釈付きタグを指す場合は、出題�
   writeFileSync(join(room.path, ".git", "refs", "heads", "main"), `${tag}\n`);
   writeFileSync(join(place.path, "probe.txt"), "the environment\n");
 
-  expect(() => commitRoomCopy(db, place, root.id)).toThrow(`recorded parent ${tag} is not a commit`);
+  expect(() => commitRoomCopy(db, place, root.id, NOW)).toThrow(`recorded parent ${tag} is not a commit`);
   expect(git(room.path, "rev-parse", "refs/heads/main")).toBe(tag);
   expect(git(room.path, "for-each-ref", "refs/keep-around/")).toBe("");
 });
@@ -194,7 +194,7 @@ it.each([
 
   const failure = (() => {
     try {
-      commitRoomCopy(db, place, root.id);
+      commitRoomCopy(db, place, root.id, NOW);
     } catch (err) {
       return err;
     }
@@ -215,7 +215,7 @@ it("記録した親が commit でない出題の写しは名前の場所の側�
 
   const failure = (() => {
     try {
-      commitRoomCopy(db, place, root.id);
+      commitRoomCopy(db, place, root.id, NOW);
     } catch (err) {
       return err;
     }
@@ -242,13 +242,13 @@ it.each([
   if (when === "the same second") await fixGitDates();
   const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-reposed-tree"));
   writeFileSync(join(place.path, "notes.txt"), "not committed\n");
-  const first = commitRoomCopy(db, place, root.id);
+  const first = commitRoomCopy(db, place, root.id, NOW);
   // commit の日付は秒の粒度 —— 次の秒の出題し直しは別の commit を運ぶ
   if (when === "a later second") await new Promise((resolve) => setTimeout(resolve, 1050 - (Date.now() % 1000)));
   const tree = git(room.path, "rev-parse", `${first}^{tree}`);
   damageLoose(room.path, tree, damage);
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   if (when === "the same second") expect(head).toBe(first);
   else expect(head).not.toBe(first);
@@ -271,7 +271,7 @@ it("worktree が面接室にしか無い壊れた blob と同じ中身を持て�
   const blob = git(room.path, "hash-object", "-w", join(place.path, "notes.txt"));
   damageLoose(room.path, blob, "corrupt");
 
-  commitRoomCopy(db, place, root.id);
+  commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "cat-file", "-p", blob)).toBe("only in the room");
 });
@@ -307,7 +307,7 @@ it("root の checkout の untracked の入れ子の repo は出題の写しに�
   writeFileSync(join(place.path, "mod", ".git"), `gitdir: ${join(source, ".git")}\n`);
   commitWork(place.path, "probe.txt", "the environment\n");
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "ls-tree", head, "--", "mod")).toBe("");
   expect(git(room.path, "rev-parse", `${head}:probe.txt`)).not.toBe("");

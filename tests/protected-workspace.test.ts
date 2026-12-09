@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createLanding } from "../src/landing.js";
 import { quarantineStops } from "../src/quarantine.js";
-import { completeTask, getTask, listChildren, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
+import { getTask, listChildren, placeInAnotherWorkspace, registerTask } from "../src/tasks.js";
 import { recordTaskCheckoutTip, releaseWorkspace } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import {
@@ -9,6 +9,7 @@ import {
   api,
   bootTidepool,
   checkoutOf,
+  completeAtGate,
   completeIntegrationReviews,
   defaultingTo,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -42,8 +43,7 @@ it.each(["purely local", "open PR"])("a completed work and its review's registry
   const work = registerTask(db, { type: "work", title: "ship the feature", purpose: "p", completion_criteria: "c", workspace: "x" }, now, ...HUMAN_WEBUI);
   const place = await prepareAtPickup(db, x, work);
   addTaskChange(place.path, work.id);
-  recordTaskCheckoutTip(db, place, work.id);
-  const done = completeTask(db, getTask(db, work.id)!, WORK_COMPLETION, "deckhand", now, "worker");
+  const done = completeAtGate(db, getTask(db, work.id)!, recordTaskCheckoutTip(db, place, work.id, clock.now()), now, "deckhand");
   releaseWorkspace(db, place, done, now, true, undefined, undefined, true);
   const review = listChildren(db, done.id).find((task) => task.type === "review")!;
   const isProtectedWorkspace = (name: string) => name === "reg";

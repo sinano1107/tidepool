@@ -61,6 +61,7 @@ import {
   CLEAN_LANDING_INTAKE,
   checkoutTaskBranch,
   commitWork,
+  completeAtGate,
   completedWork,
   defaultingTo,
   dropBoardBeforeFold,
@@ -881,8 +882,7 @@ it("merge back された子を持つ task の local 着地は、作業台で mer
   const child = attachUnsettledChild(c.db, c.clock, c.work.id);
   const place = await prepareAtPickup(c.db, c.workspace, child);
   commitWork(place.path, "child.txt", "from the child\n");
-  recordTaskCheckoutTip(c.db, place, child.id);
-  finish(c.db, c.clock, child);
+  finish(c.db, c.clock, child, recordTaskCheckoutTip(c.db, place, child.id, c.clock.now()));
   releaseWorkspace(c.db, place, getTask(c.db, child.id)!, c.clock.now(), true);
   await expect(c.answer()).rejects.toThrow(c.refused());
   c.resolve();
@@ -1436,8 +1436,7 @@ async function settleAttachedChild(
   if (!repair) return completeTask(board, child, WORK_COMPLETION, "tako", clock.now(), "worker");
   const place = await prepareAtPickup(board, workspace, child);
   commitWork(place.path, `${repair}.txt`, "fixed\n");
-  recordTaskCheckoutTip(board, place, child.id);
-  const settled = completeTask(board, child, WORK_COMPLETION, "tako", clock.now(), "worker");
+  const settled = completeAtGate(board, child, recordTaskCheckoutTip(board, place, child.id, clock.now()), clock.now(), "tako");
   releaseWorkspace(board, place, settled, clock.now(), true, undefined, undefined, true);
   return settled;
 }
@@ -1496,7 +1495,7 @@ it("立て直した question への retry の時点で運ぶ内容が無けれ�
   const [reasked] = openPromotionQuestions(db, work.id);
   // 内容は盤面の外で保護ブランチに届き、盤面の fetch が写しを進める
   await squashTaskIntoOrigin(workspace, work.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
 
   await answerPromotion(db, clock, landing, workspace, reasked!, "retry");
 

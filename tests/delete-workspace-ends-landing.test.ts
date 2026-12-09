@@ -142,7 +142,7 @@ it("収束が着地を終えた根とその子は終える集合に入らず、�
   const c = await reefWithPrRootAndChild();
   await mergeOnGitHub(c.workspace, c.root.id);
   c.github.scriptMergedOutside(1);
-  await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now());
+  await refreshProtectedBranch(c.db, c.workspace, undefined, () => c.clock.now(), null);
   await c.landing.converge();
   const before = [c.root, c.child].map((task) => landingState(c.db, getTask(c.db, task.id)!));
   expect(before[0]).toBe("landed");

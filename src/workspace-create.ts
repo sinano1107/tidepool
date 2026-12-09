@@ -597,7 +597,7 @@ export async function updateWorkspace(input: UpdateWorkspaceInput, deps: UpdateW
   if (withheld) throw new HeadRepoTaskBranchesNotSentError(input.name, next.head_repo, `no task branch was sent to it: ${withheld}`);
   // the send names its records under the id the door just read and folded (ADR 0422 決定2・4)
   const nextWorkspace = { ...workspace, head_repo: next.head_repo };
-  sendTaskBranches(deps.db, { ...nextWorkspace, checkRememberedRepo: () => ({ ...nextWorkspace, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth);
+  sendTaskBranches(deps.db, { ...nextWorkspace, checkRememberedRepo: () => ({ ...nextWorkspace, head_repo_id: head!.id }) }, next.head_repo, deps.githubAuth, now());
 }
 
 /** 出元 repo へ送れなかったタスクブランチ。issue #3563: 宣言は残っていて、同じ値をもう一度通せば送り直す —— API は 502 に `saved` を付ける。 */
@@ -614,7 +614,7 @@ export class HeadRepoTaskBranchesNotSentError extends Error {
  *  宣言中の fork に記録のまだ無いタスクブランチだけ —— 記録のあるものは盤面がその fork へ一度送ったもので、その後の push は収束が持つ。
  *  前に使った fork へ戻る扉も、外した後に置き直す扉も同じ。扉は出元 repo の head を読まないので、送り直すと人間が祖先へ戻したブランチを
  *  fast-forward で元へ戻す。同じ値をもう一度通す撃ち直しは、送れなかったものだけを送る。 */
-function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, auth: GitHubAuth | undefined): void {
+function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, auth: GitHubAuth | undefined, now: Date): void {
   const id = headRepoId(workspace);
   const records = headRepoRecordRef(id, "");
   const sent = new Set(git(workspace.path, "for-each-ref", "--format=%(refname)", records).split("\n").map((ref) => ref.slice(records.length)));
@@ -631,7 +631,7 @@ function sendTaskBranches(db: Db, workspace: WorkspaceConfig, headRepo: string, 
         failures.push(`${branch} (${err instanceof Error ? err.message : String(err)})`);
       }
     }
-  });
+  }, { reason: "head_repo_send", taskId: null, at: now });
   if (failures.length > 0) throw new HeadRepoTaskBranchesNotSentError(workspace.name, headRepo, `these task branches were not sent to it: ${failures.join("; ")}.`);
 }
 
@@ -906,7 +906,7 @@ export async function publishWorkspace(input: PublishWorkspaceInput, deps: Works
     // ADR 0066 決定5: outside the rollback —— rolling back after the registry commit would leave a declared `repo:` with no origin, the drift itself
     assertRememberedRepo(deps.db, declaration, now());
   };
-  writeBoardRefs(deps.db, { name: input.name, path: dir }, writes, publish, () => announcePublishedRepo(deps.db, declaration));
+  writeBoardRefs(deps.db, { name: input.name, path: dir }, writes, publish, { reason: "publish", taskId: null, at: now() }, () => announcePublishedRepo(deps.db, declaration));
   const label = repositoryLabel(input.repo);
   return `Published workspace ${name}: sent its protected branch ${branch} to origin (${label}); task branches were not sent. ` +
     `Next, fork ${label} and set the fork as this workspace's head repo in the workspace settings; that sends the task branches to the fork.`;

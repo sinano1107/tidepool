@@ -6,7 +6,7 @@ import { type Db, openDb } from "../src/db.js";
 import { listEvents, listEventsOfKinds } from "../src/events.js";
 import { completeTask, derivedWorkspace, fillEmptyWorkspace, getTask, humanDecomposeTask, pickupTask, registerTask, returnToQueue, type Task } from "../src/tasks.js";
 import { recordTaskCheckoutTip, releaseWorkspace, resolveTaskBranchLineage, workspaceNeedsHuman } from "../src/workspace.js";
-import { api, bootTidepool, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeWorkspace, prepareAtPickup, seedTaskBranch } from "./harness.js";
+import { api, bootTidepool, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, HUMAN_WEBUI, humanDecomposeTaskViaWebui, makeWorkspace, prepareAtPickup, seedTaskBranch } from "./harness.js";
 
 // ADR 0372 決定2〜4 / ADR 0375 決定2: タスクブランチを作ったら `task_branch_created` を残し、系譜はこの event と列で読む(#3418)
 
@@ -50,7 +50,7 @@ it("木を先に登録すると、子の pickup が根の列・task/<根>・even
   expect(git(ws.path, "rev-parse", `task/${child.id}`)).toBe(main);
 
   commitWork(place.path, "child.txt", "child work\n");
-  recordTaskCheckoutTip(db, place, child.id);
+  completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
   releaseWorkspace(db, place, child, NOW, true, undefined, undefined, true);
   expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
   expect(git(ws.path, "show", `task/${root.id}:child.txt`)).toBe("child work");

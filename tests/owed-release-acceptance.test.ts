@@ -13,7 +13,7 @@ import { cancelTaskDirectly, completeTask, escalateTask, getTask, listBoard, pic
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { commitRoomCopy, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
-import { commitOnRefByHand, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitOnRefByHand, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
 
 // ADR 0369 決定1〜3・6: 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理の検査がやり直す。
 
@@ -201,8 +201,7 @@ it("やり直しが worker の repo の故障で落ちれば、task の失敗に
 
 /** 完了の門が worker の tip を名前の場所のタスクブランチへ引いて記録し、task を done にした(ADR 0359)。門の記録した tip を返す。 */
 function completeThroughGate(s: Session): string {
-  recordTaskCheckoutTip(s.db, s.place, s.task.id);
-  completeTask(s.db, s.task, WORK_COMPLETION, "deckhand", s.clock.now(), "worker");
+  completeAtGate(s.db, s.task, recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now()), s.clock.now(), "deckhand");
   return git(s.ws.path, "rev-parse", s.branch);
 }
 
@@ -398,7 +397,7 @@ async function examineeInRoom(name: string) {
   const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: ws.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, clock.now(), ...HUMAN_WEBUI);
   openTestInterviewRoom(db, root);
   const { room, base, place: rootPlace } = await pickUpInterviewRoot(db, root, ws);
-  const [posed] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", clock.now(), "worker", commitRoomCopy(db, rootPlace, root.id)) as [Task];
+  const [posed] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", clock.now(), "worker", commitRoomCopy(db, rootPlace, root.id, clock.now())) as [Task];
   releaseWorkspace(db, rootPlace, root, clock.now());
   const task = pickupTask(db, posed, "deckhand", clock.now())!;
   const place = await prepareAtPickup(db, room, task, { workspacesBaseDir: base, now: clock.now() });
@@ -429,8 +428,7 @@ it("未決着の受験者の済まなかった解放は、面接室の Quarantin
 
 it("決着した受験者の最後の checkout は、面接室の Quarantine の受理でも記録として残る(ADR 0276 決定4 / ADR 0369 決定2)", async () => {
   const s = await examineeInRoom("settled-examinee");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id);
-  completeTask(s.db, s.task, WORK_COMPLETION, "deckhand", s.clock.now(), "worker");
+  completeAtGate(s.db, s.task, recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now()), s.clock.now(), "deckhand");
   await tearDown(s);
   expect(existsSync(s.checkout)).toBe(true);
   quarantineWorkspace(s.db, s.root.id, new Error("repaired by hand"), s.clock.now());

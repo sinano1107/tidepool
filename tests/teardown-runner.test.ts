@@ -19,7 +19,7 @@ import { recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureH
 import type { WorkerExitFacts } from "../src/worker.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAtGate, failTeardownMark, failWorkerExited, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 /** 後始末の runner(ADR 0342 決定6 / ADR 0112): 後始末のどの step で盤面のバグが投げても落ちた後始末の question が1枚立ち、
  *  梯子は進まず、受理は投げた step を撃ち直す。既定は workspace を持たない盤面(tree rule は no-op)で step と枠だけを見て、
@@ -576,8 +576,7 @@ async function teardownBehindWriteStep() {
   const b = board({ workspace: ws });
   const place = await prepareAtPickup(b.db, ws, b.task);
   commitWork(place.path, "deliverable.txt", "work\n");
-  recordTaskCheckoutTip(b.db, place, b.task.id);
-  completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
+  completeAtGate(b.db, getTask(b.db, b.task.id)!, recordTaskCheckoutTip(b.db, place, b.task.id, b.clock.now()), b.clock.now(), "deckhand");
   markTeardown(b.db, b.task.id, b.clock.now());
   b.slot.enterTeardown();
   const steps = writeSteps();
@@ -754,8 +753,7 @@ describe("落ちた後始末の受理は撃ち切ってから通し、重なっ�
     const b = board({ workspace: ws });
     const place = await prepareAtPickup(b.db, ws, b.task);
     commitWork(place.path, "deliverable.txt", "work\n");
-    recordTaskCheckoutTip(b.db, place, b.task.id);
-    completeTask(b.db, getTask(b.db, b.task.id)!, WORK_COMPLETION, "deckhand", b.clock.now(), "worker");
+    completeAtGate(b.db, getTask(b.db, b.task.id)!, recordTaskCheckoutTip(b.db, place, b.task.id, b.clock.now()), b.clock.now(), "deckhand");
     markTeardown(b.db, b.task.id, b.clock.now());
     b.slot.enterTeardown();
     const repair = failTranscriptRecord(b.db);

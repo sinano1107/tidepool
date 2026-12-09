@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer } from "./workbench-fixture.js";
@@ -103,8 +103,7 @@ async function runMarkedTeardown(b: Board, taskId: string): Promise<void> {
 async function finishAgentChild(b: Board, { task, place }: Awaited<ReturnType<typeof pickedAgentChild>>, file: string, body: string): Promise<Task> {
   const { db, clock } = b;
   commitWork(place.path, file, body);
-  recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, clock.now()), clock.now());
   markTeardown(db, task.id, clock.now());
   await runMarkedTeardown(b, task.id);
   return getTask(db, task.id)!;
@@ -134,7 +133,7 @@ it("a human root's completion can be picked up for review without a parent picku
   const root = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   expect((await startWork(b, root)).ok).toBe(true);
   expect((await complete(b, root)).ok).toBe(true);
-  expect(kinds(b.db, root.id)).toEqual(["task_registered", "task_branch_created", "task_work_started", "completion_reported", "task_completed"]);
+  expect(kinds(b.db, root.id)).toEqual(["task_registered", "ref_written", "task_branch_created", "task_work_started", "completion_reported", "task_completed"]);
   const [review] = listChildren(b.db, root.id);
   expect(review).toMatchObject({ type: "review", status: "todo" });
   await expectReviewPickedUp(b, review!.id);
@@ -292,7 +291,7 @@ it("start_work は pickup の準備を通して task/<H> を保護ブランチ�
   expect(git(b.ws.path, "rev-parse", `task/${h.id}`)).toBe(git(b.ws.path, "rev-parse", "main"));
   expect([git(path, "symbolic-ref", "HEAD"), git(path, "rev-parse", "HEAD")]).toEqual([`refs/heads/task/${h.id}`, git(b.ws.path, "rev-parse", "main")]);
   expect(git(path, "rev-parse", `board/task/${h.id}`)).toBe(git(b.ws.path, "rev-parse", "main"));
-  expect(kinds(b.db, h.id)).toEqual(["task_registered", "task_branch_created", "task_work_started"]);
+  expect(kinds(b.db, h.id)).toEqual(["task_registered", "ref_written", "task_branch_created", "task_work_started"]);
   expect(getTask(b.db, h.id)!.status).toBe("todo");
   const [head, refs, status] = namedPlace(b.ws);
   expect([head, status]).toEqual([before[0], before[2]]);
@@ -317,7 +316,7 @@ it("2回目の start_work は同じ在り処を返して board/* を引き直し
   rmSync(path, { recursive: true, force: true });
   expect(await startWork(b, h)).toEqual(first);
   expect(git(path, "rev-parse", "HEAD")).toBe(git(b.ws.path, "rev-parse", `task/${h.id}`));
-  expect(kinds(b.db, h.id)).toEqual(["task_registered", "task_branch_created", "task_work_started"]);
+  expect(kinds(b.db, h.id)).toEqual(["task_registered", "ref_written", "task_branch_created", "task_work_started"]);
 });
 
 it("remote-backed では start_work の準備が origin の保護ブランチを fetch し、task/<H> は origin の今の値から切られる(ADR 0374 決定2)", async () => {
@@ -555,6 +554,8 @@ it("タスクブランチを持つ H の完了は作業台の tip を包む comm
   const wrapped = git(b.ws.path, "rev-parse", `task/${h.id}`);
   expect(git(b.ws.path, "rev-parse", `${wrapped}^1`, `${wrapped}^2`)).toBe(`${main}\n${tip}`);
   expect(takenIn(b.db)).toEqual([{ kind: "workbench_taken_in", workspace: b.ws.name, target: `refs/heads/task/${h.id}`, tip, commit: wrapped, entry: "complete_task" }]);
+  // ADR 0478 決定5: 記録の tip は完了が task/<H> に書いた包む commit
+  expect(latestEventOfTask(b.db, h.id, "task_completed")?.payload.recorded_tip).toBe(wrapped);
   expect(existsSync(path)).toBe(false);
 });
 
@@ -580,6 +581,8 @@ it("tip が task/<H> と同じなら取り込まずに完了する —— 包む
 
   expect(git(b.ws.path, "rev-parse", `task/${h.id}`)).toBe(git(b.ws.path, "rev-parse", "main"));
   expect(takenIn(b.db)).toEqual([]);
+  // ADR 0478 決定5: 取り込まなければ記録の tip は task/<H> の今の値
+  expect(latestEventOfTask(b.db, h.id, "task_completed")?.payload.recorded_tip).toBe(git(b.ws.path, "rev-parse", "main"));
   expect(existsSync(humanWorkbench(b, h))).toBe(false);
 });
 
@@ -731,9 +734,9 @@ it("H が開いたまま拾われた帰り先の持ち主 P の session の間�
   expect(await complete(b, h)).toEqual(refused(ownerOwesRelease(p, "complete")));
   expect(untouchedWithReturn(b, h, p)).toEqual(before);
 
-  recordTaskCheckoutTip(b.db, place, p.id);
+  recordTaskCheckoutTip(b.db, place, p.id, b.clock.now());
   const gateTip = git(b.ws.path, "rev-parse", `task/${p.id}`);
-  completeTask(b.db, task, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeAtGate(b.db, task, gateTip, b.clock.now());
   markTeardown(b.db, p.id, b.clock.now());
   expect(await complete(b, h)).toEqual(refused(ownerOwesRelease(p, "complete")));
   await runMarkedTeardown(b, p.id);
@@ -825,8 +828,7 @@ it("書き始めるが帰り先を git で読めなければ、固定の失敗�
   const h = work(b, "write it myself", { parent_id: p.id, assignee: HUMAN_ACTOR_ID });
   const { task, place } = await picked(b, p);
   commitWork(place.path, "plan.txt", "plan\n");
-  recordTaskCheckoutTip(b.db, place, p.id);
-  completeTask(b.db, task, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, p.id, b.clock.now()), b.clock.now());
   markTeardown(b.db, p.id, b.clock.now());
   await runMarkedTeardown(b, p.id);
 
@@ -1117,7 +1119,7 @@ it("帰り先から入った人間しか書けない path の変更を merge し
   commitWork(scratch, ".mcp.json", "{}\n");
   git(b.ws.path, "fetch", "--quiet", scratch, `task/${root.id}`);
   const advanced = git(b.ws.path, "rev-parse", "FETCH_HEAD");
-  boardRefWriter(b.db, b.ws)(`refs/heads/task/${root.id}`, advanced, () => git(b.ws.path, "update-ref", `refs/heads/task/${root.id}`, advanced));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(`refs/heads/task/${root.id}`, advanced, () => git(b.ws.path, "update-ref", `refs/heads/task/${root.id}`, advanced));
   await startWork(b, h);
   git(path, "merge", "--no-edit", `board/task/${root.id}`);
 
@@ -1231,7 +1233,7 @@ it("人間担当の work の take_in_work は、運ばれる側でない自分�
   const path = await startedWithCommit(b, h);
   const { task: child, place } = await pickedAgentChild(b, h);
   commitWork(place.path, "child.txt", "child\n");
-  recordTaskCheckoutTip(b.db, place, child.id);
+  recordTaskCheckoutTip(b.db, place, child.id, b.clock.now());
   await startWork(b, h);
   git(path, "merge", "--no-edit", `board/task/${child.id}`);
   const before = nothingWritten(b, h);
@@ -1286,14 +1288,14 @@ it("remote-backed では、盤面が読んだ origin の保護ブランチに載
   const path = await startedWithCommit(b, h);
   const { task: landed, place } = await picked(b, work(b, "landed on GitHub"));
   commitWork(place.path, "landed.txt", "landed\n");
-  recordTaskCheckoutTip(b.db, place, landed.id);
+  recordTaskCheckoutTip(b.db, place, landed.id, b.clock.now());
   // GitHub が merge commit で着地させる —— task のブランチの commit がそのまま origin の保護ブランチに載る
   const merger = await tempDir("tidepool-github-merge-");
   git(merger, "clone", "--quiet", workspace.repo!, ".");
   git(merger, "fetch", "--quiet", workspace.path, `task/${landed.id}`);
   git(merger, "merge", "--no-ff", "--no-edit", "FETCH_HEAD");
   git(merger, "push", "--quiet", "origin", "main");
-  await refreshProtectedBranch(b.db, workspace, undefined, () => b.clock.now());
+  await refreshProtectedBranch(b.db, workspace, undefined, () => b.clock.now(), null);
   await startWork(b, h);
   git(path, "merge", "--no-edit", `board/task/${landed.id}`);
 
@@ -1385,7 +1387,7 @@ it("親が別の workspace に固定された H は根として完了する —�
   git(b.ws.path, "fetch", "--quiet", scratch, "main");
   const moved = git(b.ws.path, "rev-parse", "FETCH_HEAD");
   // 名前の場所は main に居るので、作業ツリーも追わせる(盤面の口の advance と同じ姿)
-  boardRefWriter(b.db, b.ws)("refs/heads/main", moved, () => git(b.ws.path, "update-ref", "refs/heads/main", moved));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)("refs/heads/main", moved, () => git(b.ws.path, "update-ref", "refs/heads/main", moved));
   git(b.ws.path, "read-tree", "-u", "--reset", "HEAD");
 
   const result = await complete(b, h);
@@ -1534,9 +1536,9 @@ it("shallow な名前の場所で拒んだ start_work は、task/<H> の ref・t
 function crashLeftBranch(b: Board, task: Task): string {
   const old = git(b.ws.path, "rev-parse", "main");
   const ref = `refs/heads/task/${task.id}`;
-  boardRefWriter(b.db, b.ws)(ref, old, () => git(b.ws.path, "update-ref", ref, old, ""));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, old, () => git(b.ws.path, "update-ref", ref, old, ""));
   const next = git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "landed");
-  boardRefWriter(b.db, b.ws)("refs/heads/main", next, () => git(b.ws.path, "update-ref", "refs/heads/main", next, old));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)("refs/heads/main", next, () => git(b.ws.path, "update-ref", "refs/heads/main", next, old));
   return old;
 }
 
@@ -1585,7 +1587,7 @@ it("履歴の object を欠く名前の場所で拒んだ start_work は、未�
 
   writeFileSync(object, content);
   expect((await startWork(b, h)).ok).toBe(true);
-  expect(kinds(b.db, h.id)).toEqual(["task_registered", "task_branch_created", "task_work_started"]);
+  expect(kinds(b.db, h.id)).toEqual(["task_registered", "ref_written", "task_branch_created", "task_work_started"]);
 });
 
 // ADR 0414 決定2 / ADR 0329 決定2: 固定より前に読む fork 元は、同じ瞬間の固定が採る(ref を書いて event の前に落ちた)祖先のブランチも数える ——
@@ -1608,7 +1610,7 @@ function seedStrictFailingSide(b: Board): void {
   seedZeroPaddedTree(b.ws, "refs/heads/side");
   const side = git(b.ws.path, "rev-parse", "side");
   git(b.ws.path, "update-ref", "-d", "refs/heads/side");
-  boardRefWriter(b.db, b.ws)("refs/heads/side", side, () => git(b.ws.path, "update-ref", "refs/heads/side", side));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)("refs/heads/side", side, () => git(b.ws.path, "update-ref", "refs/heads/side", side));
 }
 
 // ADR 0414 決定1・2 / ADR 0411 追記(#3763): `board/*` の受け取りも複製の一部 —— 書く先でない branch の strict な検査の失敗でも何も固定しない
@@ -1635,7 +1637,7 @@ it("タスクブランチを持ち作業台が disk に無い H の start_work �
   // give-up の後の形: 祖先の失われた event が効き、ref は盤面の口で消えている
   const ref = `refs/heads/task/${parent.id}`;
   recordLost(b, parent);
-  boardRefWriter(b.db, b.ws)(ref, "", () => git(b.ws.path, "update-ref", "-d", ref));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, "", () => git(b.ws.path, "update-ref", "-d", ref));
   rmSync(humanWorkbench(b, h), { recursive: true, force: true });
   seedStrictFailingSide(b);
 
@@ -1654,7 +1656,7 @@ it.each([
   const tip = git(path, "rev-parse", "HEAD");
   const ref = `refs/heads/task/${parent.id}`;
   recordLost(b, parent);
-  boardRefWriter(b.db, b.ws)(ref, "", () => git(b.ws.path, "update-ref", "-d", ref));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, "", () => git(b.ws.path, "update-ref", "-d", ref));
   if (!existing) rmSync(path, { recursive: true, force: true });
   const allowInsert = failEventInsert(b.db, "task_branch_created");
 
@@ -1773,7 +1775,7 @@ it("帰り先から入った人間しか書けない path の変更を merge し
   commitWork(scratch, ".mcp.json", "{}\n");
   git(b.ws.path, "fetch", "--quiet", scratch, `task/${root.id}`);
   const advanced = git(b.ws.path, "rev-parse", "FETCH_HEAD");
-  boardRefWriter(b.db, b.ws)(`refs/heads/task/${root.id}`, advanced, () => git(b.ws.path, "update-ref", `refs/heads/task/${root.id}`, advanced));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(`refs/heads/task/${root.id}`, advanced, () => git(b.ws.path, "update-ref", `refs/heads/task/${root.id}`, advanced));
   await startWork(b, h);
   git(path, "merge", "--no-edit", `board/task/${root.id}`);
 

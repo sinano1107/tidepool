@@ -9,12 +9,12 @@ import { appendEvent, listEventsOfKinds } from "../src/events.js";
 import { quarantineFailedTeardown, quarantineUnclosedSession } from "../src/failed-teardown.js";
 import { listEpisodes } from "../src/precedent.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE } from "../src/quarantine.js";
-import { completeTask, getTask, listBoard } from "../src/tasks.js";
+import { getTask, listBoard } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { RECLAIM_TIMEOUT } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeContainerRuntime, recordingSpawn } from "./fakes.js";
-import { api, bootTidepool, checkoutOf, commitWork, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, servedQuarantineQuestion, sessionId, type Tidepool, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { api, bootTidepool, checkoutOf, commitWork, completeAtGate, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HOUR, makeWorkspace, QUIET_EXIT, questions, queueWork, servedQuarantineQuestion, sessionId, type Tidepool, toolCall, WORKER_SPAWNED } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -26,8 +26,7 @@ function gateCompleted(ws: WorkspaceConfig, taskId: string): string {
   const task = getTask(t.db, taskId)!;
   const place = taskRunPlace(t.db, task, ws);
   commitWork(place.path, "deliverable.txt", "the real work\n");
-  recordTaskCheckoutTip(t.db, place, taskId);
-  completeTask(t.db, task, WORK_COMPLETION, "deckhand", t.clock.now(), "worker");
+  completeAtGate(t.db, task, recordTaskCheckoutTip(t.db, place, taskId, t.clock.now()), t.clock.now(), "deckhand");
   return place.path;
 }
 

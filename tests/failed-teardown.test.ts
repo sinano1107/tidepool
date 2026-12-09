@@ -78,7 +78,7 @@ async function session(route: "complete" | "cap" | "watchdog" = "complete"): Pro
   const place = await prepareAtPickup(db, ws, picked);
   commitWork(place.path, "deliverable.txt", "the real work\n");
   // 完了の門は worker の tip を名前の場所へ引いてから done にする(ADR 0356 決定3)
-  if (route === "complete") recordTaskCheckoutTip(db, place, picked.id);
+  if (route === "complete") recordTaskCheckoutTip(db, place, picked.id, clock.now());
   const task =
     route === "complete"
       ? completeTask(db, picked, WORK_COMPLETION, "deckhand", clock.now(), "worker")

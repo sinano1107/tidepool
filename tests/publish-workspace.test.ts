@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BelongingMarkMismatchError, claimBelongingMark, readBelongingMark } from "../src/belonging-mark.js";
 import { type Db, openDb } from "../src/db.js";
+import { listEventsOfKinds } from "../src/events.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { loadRegistry } from "../src/registry.js";
@@ -191,7 +192,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     const clock = new FakeClock();
     const now = () => clock.now();
     const resolve = () => resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "sandbox", null, deps.workspacesBaseDir);
-    const refresh = () => refreshProtectedBranch(deps.db, resolve(), deps.githubAuth, now);
+    const refresh = () => refreshProtectedBranch(deps.db, resolve(), deps.githubAuth, now, null);
     const declare = async (repo?: string) => {
       await writeFile(join(registryDir, "workspaces.yaml"), `sandbox:\n  path: ${checkout}\n${repo ? `  repo: ${repo}\n` : ""}`);
       git(registryDir, "add", "workspaces.yaml");
@@ -243,6 +244,10 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     expect(git(dest, "ls-remote", "--tags", dest)).toBe("");
     expect(git(checkout, "remote", "get-url", "origin")).toBe(dest);
     expect(git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/")).toBe("refs/remotes/origin/main");
+    // ADR 0478 決定2・3: 基準の行の無い名前への publish も、書いた後に読み返した写しを盤面に付けて記録する
+    expect(listEventsOfKinds(deps.db, ["ref_written_without_task"]).map(({ payload }) => payload)).toEqual([
+      { kind: "ref_written_without_task", workspace: "sandbox", ref: "refs/remotes/origin/main", old: "", new: git(checkout, "rev-parse", "main"), reason: "publish" },
+    ]);
   });
 
   // ADR 0243 / ADR 0066 決定4: push する写しは予告され、押した値か予告の前(行が無い)の1値に畳まれる ——
@@ -300,7 +305,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
     session.release();
     const workspace = resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "sandbox", null, deps.workspacesBaseDir);
-    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, () => new Date(0));
+    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, () => new Date(0), null);
 
     expect(quarantineQuestion(deps.db, "workspace", "sandbox")).toBeUndefined();
   });
@@ -333,7 +338,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     expect(() => git(checkout, "remote", "get-url", "origin")).toThrow();
     session.release();
     const workspace = resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "sandbox", null, deps.workspacesBaseDir);
-    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, () => new Date(0));
+    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, () => new Date(0), null);
 
     expect(quarantineQuestion(deps.db, "workspace", "sandbox")).toBeUndefined();
   });
@@ -360,7 +365,7 @@ describe("publishWorkspace: 遷移そのもの(ADR 0066 決定2/6)", () => {
     expect(git(checkout, "rev-parse", copy)).toBe(earlier);
     session.release();
     const workspace = resolveExecutionWorkspace(loadRegistry(registryDir, "purely-local"), "sandbox", null, deps.workspacesBaseDir);
-    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, () => new Date(0));
+    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, () => new Date(0), null);
 
     expect(quarantineQuestion(deps.db, "workspace", "sandbox")).toBeUndefined();
   });

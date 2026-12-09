@@ -10,14 +10,14 @@ import { loadRegistry } from "../src/registry.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { completeTask, getTask, pickupTask, registerTask } from "../src/tasks.js";
+import { getTask, pickupTask, registerTask } from "../src/tasks.js";
 import { runTeardown } from "../src/teardown.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import { announcePublishedRepo, assertRememberedRepo, boardRefWriter, pickupGate, recordTaskCheckoutTip, refreshProtectedBranch, resolveExecutionWorkspace, WorkspaceRepoMismatchError, withRememberedRepoCheck } from "../src/workspace.js";
 import { createWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit, WORK_COMPLETION } from "./harness.js";
+import { announceAndFoldHeadRepo, commitWork, completeAtGate, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, MATCHING_GH, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, settleReviews, shimGit } from "./harness.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -288,7 +288,7 @@ it("remembers where a relative repo declaration resolved when the baseline was c
   const path = join(moved, "checkout");
   renameSync(workspace.path, path);
 
-  await expect(refreshProtectedBranch(db, { ...workspace, path, repo }, undefined, () => NOW)).rejects.toThrow(
+  await expect(refreshProtectedBranch(db, { ...workspace, path, repo }, undefined, () => NOW, null)).rejects.toThrow(
     `was registered for repo ${workspace.repo}, but its registry entry now says ${repo}.`,
   );
 });
@@ -327,7 +327,7 @@ it("refuses pickup and Quarantine acceptance before contacting a re-pointed orig
   const copyRef = "refs/remotes/origin/main";
   const announced = git(workspace.path, "commit-tree", `${copyRef}^{tree}`, "-p", copyRef, "-m", "announced before interruption");
   const reopen = dropBoardBeforeFold(db);
-  expect(() => boardRefWriter(db, workspace)(copyRef, announced, () => {})).toThrow("the board dropped");
+  expect(() => boardRefWriter(db, workspace, SETUP_REF_WRITE)(copyRef, announced, () => {})).toThrow("the board dropped");
   reopen();
   const task = registerTask(db, { type: "work", title: "next pickup", purpose: "p", completion_criteria: "c", workspace: workspace.name }, NOW, ...HUMAN_WEBUI);
   const base = await tempDir("tidepool-destination-checkouts-");
@@ -542,8 +542,7 @@ it("teardown uses the declared repository and landing uses its fork after origin
   commitWork(place.path, "work.txt", "work\n");
   git(workspace.path, "remote", "set-url", "origin", other.workspace.repo!);
   expect(git(place.path, "remote")).toBe("");
-  recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, NOW), clock.now());
   settleReviews(db, clock.now());
   declared.publish("merged.txt", "declared repository advanced\n", "advance the declared origin");
 

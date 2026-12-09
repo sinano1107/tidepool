@@ -3,7 +3,7 @@ import { openDb } from "../src/db.js";
 import { judgedTip, judgeIntakeInstructions, judgeOwnInstructionChanges, lastTrustedVersions, recordBoardMerge, recordInstructionTrust } from "../src/instruction-stop.js";
 import { registerTask } from "../src/tasks.js";
 import { boardRefWriter, commitTrustedVersions } from "../src/workspace.js";
-import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, SETUP_REF_WRITE } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -45,10 +45,10 @@ it("a board revert records only its requested path when the tree is unchanged (A
   try {
     const task = registerTask(db, { type: "work", title: "Update the guide", purpose: "p", completion_criteria: "c" }, new Date(0), ...HUMAN_WEBUI);
     const ref = `refs/heads/task/${task.id}`;
-    boardRefWriter(db, ws)(ref, tip, () => git(ws.path, "update-ref", ref, tip));
+    boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, tip, () => git(ws.path, "update-ref", ref, tip));
     const version = `100644 ${git(ws.path, "rev-parse", `${tip}:CLAUDE.md`)}`;
 
-    const reverted = commitTrustedVersions(db, ws, task.id, [{ path: "CLAUDE.md", version }], "Restore trusted style");
+    const reverted = commitTrustedVersions(db, ws, task.id, [{ path: "CLAUDE.md", version }], "Restore trusted style", new Date(0));
 
     expect(reverted).toBeDefined();
     expect(git(ws.path, "rev-parse", `${reverted}^{tree}`)).toBe(git(ws.path, "rev-parse", `${tip}^{tree}`));

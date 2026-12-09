@@ -13,7 +13,7 @@ import { markTeardown } from "../src/teardown.js";
 import { assertRememberedHeadRepo, boardRefWriter, quarantineWorkspace, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, shimGit } from "./harness.js";
+import { announceAndFoldHeadRepo, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, makeLandingWorkspace, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, rememberFixtureHeadRepos, restedInterviewRoom, SETUP_REF_WRITE, shimGit } from "./harness.js";
 import { fetchHeldAtToken } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -100,7 +100,7 @@ it("1回目の比較を通って後の検査で拒まれた回答は ref を書�
   const { ws, db } = await quarantinedWorkspace("by-hand-folds-then-refused");
   const tip = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "the board wrote this, then dropped");
   const reopen = dropBoardBeforeFold(db);
-  expect(() => boardRefWriter(db, ws)("refs/heads/written", tip, () => git(ws.path, "update-ref", "refs/heads/written", tip))).toThrow("the board dropped");
+  expect(() => boardRefWriter(db, ws, SETUP_REF_WRITE)("refs/heads/written", tip, () => git(ws.path, "update-ref", "refs/heads/written", tip))).toThrow("the board dropped");
   reopen();
   writeFileSync(join(ws.path, "README.md"), "uncommitted\n");
   const refsBefore = refsOf(ws);
@@ -164,9 +164,9 @@ it("`restore the baseline` の細部: HEAD と symref の行は戻すだけで�
   const commit = (message: string) => git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", message);
   const [announcedFrom, announcedTo, movedTo, human, own] = ["from", "to", "moved", "human", "own"].map(commit) as [string, string, string, string, string];
   const keep = "refs/heads/keep";
-  boardRefWriter(db, ws)(keep, announcedFrom, () => git(ws.path, "update-ref", keep, announcedFrom));
+  boardRefWriter(db, ws, SETUP_REF_WRITE)(keep, announcedFrom, () => git(ws.path, "update-ref", keep, announcedFrom));
   const reopen = dropBoardBeforeFold(db);
-  expect(() => boardRefWriter(db, ws)(keep, announcedTo, () => {})).toThrow("the board dropped");
+  expect(() => boardRefWriter(db, ws, SETUP_REF_WRITE)(keep, announcedTo, () => {})).toThrow("the board dropped");
   reopen();
   git(ws.path, "update-ref", keep, movedTo);
   // HEAD の symref の行を付け替える(tree は main と同じ)—— 名前なので戻すだけ
@@ -534,7 +534,7 @@ it.each(["repaired by hand", "restore the baseline"])("基準の行が無い名�
 it("人間が作った refs/heads/a/b を消してから基準の refs/heads/a を戻す —— 書き戻しは削除が先(ADR 0373 決定3)", async () => {
   const { ws, db } = await quarantinedWorkspace("restore-dir-file-conflict");
   const tip = git(ws.path, "rev-parse", "main");
-  boardRefWriter(db, ws)("refs/heads/a", tip, () => git(ws.path, "update-ref", "refs/heads/a", tip));
+  boardRefWriter(db, ws, SETUP_REF_WRITE)("refs/heads/a", tip, () => git(ws.path, "update-ref", "refs/heads/a", tip));
   git(ws.path, "update-ref", "-d", "refs/heads/a");
   git(ws.path, "update-ref", "refs/heads/a/b", tip);
 
@@ -619,7 +619,7 @@ it("`.git` が消えても在り処にファイルが残る面接室への `run 
 const lostEvents = (db: Db) => listEventsOfKinds(db, ["lost_refs_accepted"]).map(({ payload }) => payload);
 
 /** 盤面が口で `ref` を `sha` に書く —— 基準に入る。 */
-const boardWrites = (db: Db, ws: WorkspaceConfig, ref: string, sha: string) => boardRefWriter(db, ws)(ref, sha, () => git(ws.path, "update-ref", ref, sha));
+const boardWrites = (db: Db, ws: WorkspaceConfig, ref: string, sha: string) => boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, sha, () => git(ws.path, "update-ref", ref, sha));
 
 /** 人間が `refs` を消し、どこからも届かなくなった commit を gc で手元から失わせる。 */
 function dropAndPrune(ws: WorkspaceConfig, ...refs: string[]) {

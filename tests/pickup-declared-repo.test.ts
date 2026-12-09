@@ -470,7 +470,7 @@ it.each(["broken", "intact"] as const)("root 配下の監査 review は比べら
   const rootReads = await pickupGate(db, real, root, base, () => clock.now());
   openInterviewRoom(db, root, base, clock.now());
   const { room, place: rootPlace } = await pickUpInterviewRoot(db, root, real, { reads: rootReads });
-  const audit = poseProbe(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", clock.now(), "worker", commitRoomCopy(db, rootPlace, root.id));
+  const audit = poseProbe(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", clock.now(), "worker", commitRoomCopy(db, rootPlace, root.id, clock.now()));
   releaseWorkspace(db, rootPlace, root, clock.now());
   const auditPlace = await prepareAtPickup(db, real, audit, { reads: await pickupGate(db, real, audit, base, () => clock.now()), workspacesBaseDir: base });
   releaseWorkspace(db, auditPlace, getTask(db, audit.id)!, clock.now());

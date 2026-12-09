@@ -226,8 +226,8 @@ export type EventPayload =
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
   | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
-  // task の差分の始点を凍らせる(ADR 0457 決定2)
-  | { kind: "task_completed"; fork_source?: string }
+  // task の差分の始点を凍らせる(ADR 0457 決定2)。recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
+  | { kind: "task_completed"; fork_source?: string; recorded_tip?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
   | { kind: "instruction_reverted"; commit: string; paths: string[]; question_id: string }
@@ -251,7 +251,7 @@ export type EventPayload =
   // ADR 0356 決定1・2: 盤面が worker の形で走る task の pickup ごとに task の checkout を作った —— path はその在り処(番地の鍵は pickup の event id)
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
   // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
-  | { kind: "task_checkout_opened"; path: string; completion_gate?: "recorded_tip"; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord }
+  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた(read-only 保証を運ぶ type は残り物を記録した、ADR 0463 決定2)—— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }
@@ -262,6 +262,8 @@ export type EventPayload =
   | { kind: "task_checkout_release_failed"; path: string; reason: string }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
   | { kind: "task_checkout_kept"; path: string }
+  // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
+  | ({ kind: "ref_written" } & RefWrite)
   // ADR 0104 決定4: 走行中の session が Provider の使用量上限で断られ、タスクが
   // 位置を変えずに `todo` へ戻された(ADR 0333 決定1)。失敗ではなく環境事象なので failure question は無く、
   // これが「なぜ途中で終わったか」を次のセッションへ伝える唯一の記録である
@@ -512,6 +514,8 @@ export type EventPayload =
   // ADR 0373 決定5: `give up the lost refs and restore the baseline` が今の値で基準に入れた ref と、その戻す先だった失われた sha。
   // 盤面スコープで、基準の行と一緒に書くので、回答が後の段で拒まれても残る
   | { kind: "lost_refs_accepted"; workspace: string; lost: { ref: string; sha: string }[] }
+  // ADR 0478 決定2〜4: `ref_written` の、task の無い書き込み(盤面に付く)—— 落ちた盤面の2値行を後の比較が畳んだもの(理由 `unknown`)も
+  | ({ kind: "ref_written_without_task" } & RefWrite)
   // ADR 0371 決定2・4: 取り込みが書く先の ref(`target`)を包む commit(`commit`)へ書いた —— 人間の tip と入口も残す。盤面スコープで、名前は
   // workspace。拒否は何も残さない。actor は回答者か呼び手(spec #3273 の識別子の表 / pin A5)
   | { kind: "workbench_taken_in"; workspace: string; target: string; tip: string; commit: string; entry: IntakeEntry }
@@ -917,6 +921,31 @@ export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "p
 /** `restore the baseline` が外した値1つ —— keep-around の ref の名前は `refs/keep-around/<sha>`(ADR 0373 決定4)。 */
 export type KeptValue = { ref: string; sha: string };
 
+/** 盤面が名前の場所の ref を書いた理由(ADR 0478 決定4、書いた手が渡す閉じた語彙)。`unknown` は落ちた盤面の2値行を後の比較が
+ *  畳んだもの —— 書いた手を知らない。 */
+export type RefWriteReason =
+  | "protected_copy_fetch"
+  | "protected_branch_follow"
+  | "resting_position"
+  | "completion_gate"
+  | "release"
+  | "merge_back"
+  | "catch_up"
+  | "landing_merge"
+  | "take_in"
+  | "instruction_revert"
+  | "task_branch_create"
+  | "baseline_restore"
+  | "interview_room_copy"
+  | "head_repo_push"
+  | "head_repo_send"
+  | "publish"
+  | "unknown";
+
+/** 盤面の ref の書き込みの記録(ADR 0478 決定2・3)。`old` と `new` は基準の行と同じ綴り(HEAD は指し先、空文字は ref が無い)で、`new` は
+ *  書いた後に読み返した値。`workspace` は名前の場所の名前(面接室は root の id)。 */
+export type RefWrite = { workspace: string; ref: string; old: string; new: string; reason: RefWriteReason };
+
 /** 盤面スコープの kind —— task を持たず、task_id を NULL で書く(issue #545 / #590 / #927)。
  *  一覧はここにだけ置き、`appendEvent` の型がこの一覧と taskId の null を結ぶ。 */
 const BOARD_SCOPED_KINDS = [
@@ -931,6 +960,7 @@ const BOARD_SCOPED_KINDS = [
   "baseline_restored",
   "lost_refs_accepted",
   "workbench_taken_in",
+  "ref_written_without_task",
 ] as const satisfies readonly EventKind[];
 type BoardScopedKind = (typeof BOARD_SCOPED_KINDS)[number];
 /** task に帰属させて書く payload(`BOARD_SCOPED_KINDS` 以外)。 */

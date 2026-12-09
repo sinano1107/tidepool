@@ -863,7 +863,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0373 決定7 / ADR 0329 決定14: 比較 → 前半(全場所) → 読みだけの上乗せ(自分) → 失われた sha を origin から取る(ADR 0380 決定4) →
     // 書き戻し(ADR 0373 決定3、失われた ref を諦めるなら ADR 0373 決定5) → 後半(全場所) → 済まなかった解放の「運ぶ」(ADR 0369 決定1) →
     // 比較 → merge-back → 運んだ checkout の削除(ADR 0369 決定7)。ADR 0373 決定1: 基準は撮り直さない —— 比較の後の盤面の書き込みは全部口を通る
-    const compare = () => compareAcceptanceRefs(deps.db, target);
+    const compare = () => compareAcceptanceRefs(deps.db, target, clock.now());
     // ADR 0373 決定3・7 / spec #3273 の受理の 3: 戻す2つの選択肢は違いを書き戻しへ運ぶ —— 書き戻しの同期区間が比べ直す
     await refuseOnError(() => {
       try {
@@ -1052,7 +1052,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         return local.notice === undefined ? undefined : { notice: local.notice };
       }
       // remote-backed なら人間の push を origin から引いてから読み、fetch の間に動いた ref も比べる
-      await refuseOnError(() => refreshProtectedBranch(deps.db, target, deps.githubAuth, () => clock.now()));
+      await refuseOnError(() => refreshProtectedBranch(deps.db, target, deps.githubAuth, () => clock.now(), null));
       await refuseOnError(() => compareContainmentRefs(deps.db, target, clock.now()));
       assertEstablished(await recheck());
       return undefined;
@@ -1106,7 +1106,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
           const target = resolveWorkspaceForAnswer(deps, workspace, "cannot recheck skill injection");
           await withWorkspaceInFlightKey(deps.db, workspace, async () => {
             compareSkillInjectionRefs(deps.db, target, clock.now());
-            await refreshProtectedBranch(deps.db, target, deps.githubAuth, () => clock.now());
+            await refreshProtectedBranch(deps.db, target, deps.githubAuth, () => clock.now(), null);
           });
           return target;
         });
@@ -1272,10 +1272,11 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
 }
 
 /** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させ、commit の後に撃つ merge back を返す。
- *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。 */
-function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, workbenchBase: string, now: () => Date): () => void {
+ *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。
+ *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。 */
+function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, tip: string, workbenchBase: string, now: () => Date): () => void {
   if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
-  completeReportedTask(db, getTask(db, stop.task_id)!, stop.completion_records, BOARD_ACTOR_ID, now(), "board");
+  completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip }, BOARD_ACTOR_ID, now(), "board");
   return () => mergeBackAnsweredCompletion(db, named, getTask(db, stop.task_id)!, workbenchBase, now());
 }
 
@@ -1290,7 +1291,7 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
       const settled = settleQuestionAsObserved(db, question.id, {
         kind: "instruction_stop_settled", reason: sameTip ? "approved" : "superseded", question_id: sameTip ? approving : null,
       }, at);
-      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) return finishStoppedTask(db, named, stop, workbenchBase, now);
+      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) return finishStoppedTask(db, named, stop, tip, workbenchBase, now);
       return undefined;
     })();
     mergeBack?.();
@@ -1665,8 +1666,8 @@ export async function completeThroughHumanDoor(
         const at = now();
         const checked = assertCompletable(deps.db, fresh, input);
         const designation = checkReview(fresh);
-        return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource) => {
-          finishTask(deps.db, fresh, { ...checked, fork_source: forkSource }, HUMAN_ACTOR_ID, at, origin, designation);
+        return completeHumanWork(deps.db, named, fresh, base, { actorId: HUMAN_ACTOR_ID, origin }, at, (forkSource, recordedTip) => {
+          finishTask(deps.db, fresh, { ...checked, fork_source: forkSource, recorded_tip: recordedTip }, HUMAN_ACTOR_ID, at, origin, designation);
           // ADR 0448 決定1: 人間名義の commit は信頼できる書き手 —— 完了と同じ同期区間で、merge back の前に
           recordHumanTaskInstructions(deps.db, named, fresh.id, at);
         });
@@ -2227,11 +2228,13 @@ export async function submitAnswer(
         // 親の決裁権は transaction の前に読む —— registry が解けない担当は、割り当てに承認が要る側(空の assignable_to)として並べる
         const parent = policy.reworkAbandons && stopped.parent_id !== null ? getTask(deps.db, stopped.parent_id)! : undefined;
         const parentAuthority = parent && answers[0] === "rework" ? answerSideAuthority(deps, parent) : undefined;
+        let answeredTip = tip;
         if (answers[0] !== "approve" && !policy.reworkAbandons) {
           const reverted = lastTrustedVersions(deps.db, named, stop);
-          const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`);
+          const commit = commitTrustedVersions(deps.db, named, stop.task_id, reverted, `Revert instruction files to their last trusted versions\n\nA human answered "${answers[0]}" to question ${task.id}.`, now());
           // ADR 0405 決定3(a): ref を進めた事実は、回答が commit されなくても真。
           if (commit) appendEvent(deps.db, { taskId: stop.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "instruction_reverted", commit, paths: reverted.map(({ path }) => path), question_id: task.id }, at: now() });
+          answeredTip = commit ?? tip;
         }
         withAnswer = (questionId) => {
           if (answers[0] === "approve") recordInstructionTrust(deps.db, named.name, stop.entries, "approved", questionId, now());
@@ -2249,7 +2252,7 @@ export async function submitAnswer(
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
         if (policy.completes && answers[0] !== "rework") {
           afterAnswer = () => {
-            mergeBack = finishStoppedTask(deps.db, named, stop, workbenchBase, now);
+            mergeBack = finishStoppedTask(deps.db, named, stop, answeredTip, workbenchBase, now);
           };
         }
         afterCommit = () => {

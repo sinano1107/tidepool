@@ -27,6 +27,7 @@ import {
   queueWork,
   registerWork,
   runNow,
+  SETUP_REF_WRITE,
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
@@ -124,7 +125,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   const parentRef = `refs/heads/task/${parent.id}`;
   const parentBase = git(ws.path, "rev-parse", parentRef);
   const parentTip = git(ws.path, "commit-tree", `${parentBase}^{tree}`, "-p", parentBase, "-m", "Record parent progress");
-  boardRefWriter(t.db, ws)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
+  boardRefWriter(t.db, ws, SETUP_REF_WRITE)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
   const report = "The guide and instruction change are ready.";
   const context = [
     { name: "verification", title: "Verification", text: "Checked the guide against the task criteria." },
@@ -162,7 +163,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   }
 });
 
-it("revert and continue は盤面の名義で直前の信頼できる版(親の版)へ戻す commit を書いて完了を通し、merge back は戻した版を運ぶ(ADR 0448 決定4)", async () => {
+it("revert and continue は盤面の名義で直前の信頼できる版(親の版)へ戻す commit を書いて完了を通し、記録の tip はその commit で、merge back は戻した版を運ぶ(ADR 0448 決定4 / ADR 0478 決定5)", async () => {
   const { ws, parent, child, childCheckout } = await splitWithChild(["CLAUDE.md", "Parent's rule.\n"]);
   commitWork(childCheckout, "CLAUDE.md", "Child's rule.\n");
   await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
@@ -174,6 +175,8 @@ it("revert and continue は盤面の名義で直前の信頼できる版(親の�
   expect(git(ws.path, "log", "-1", "--format=%an <%ae>|%cn", tip)).toMatch(/^tidepool <.*tidepool-board\[bot\].*>\|tidepool$/);
   expect(showAt(ws, tip, "CLAUDE.md")).toBe("Parent's rule.");
   expect((await taskOf(child.id)).status).toBe("done");
+  const completed = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}/events`)).json.filter((e: any) => e.kind === "task_completed");
+  expect(completed.map((e: any) => e.payload.recorded_tip)).toEqual([git(ws.path, "rev-parse", tip)]);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Parent's rule.");
 });
 

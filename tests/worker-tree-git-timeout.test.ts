@@ -15,6 +15,7 @@ import {
   callAsTask,
   checkoutOf,
   commitWork,
+  completeAtGate,
   completedInterviewRoot,
   completionTreePaths,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -162,7 +163,7 @@ it.each(["ls-remote", "fetch"] as const)("旧い %s の upload-pack を止めた
   const { db, task, place } = await pickedUp(`worker-tree-fifo-${stage}`);
   const fifo = stall[stage](place.path);
 
-  const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id));
+  const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
   expect(failure).toBeInstanceOf(CheckoutUnreadableError);
   expect(failure).toMatchObject({ message: expect.stringContaining("is not a regular file") });
   await expectNoReader(fifo);
@@ -176,8 +177,8 @@ it.each([
   ["review", "view"],
 ] as const)("完了済み %s の解放で %s の FIFO があれば上限を待たずに観測を残し、quarantine も question も無い(ADR 0359 決定3・5 / ADR 0364 決定1 / ADR 0463 決定2)", async (type, stage) => {
   const { db, named, task, place } = await pickedUp(`worker-tree-completed-${type}-${stage}`, type);
-  if (type === "work") recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, type === "work" ? WORK_COMPLETION : REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
+  if (type === "work") completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, NOW), NOW);
+  else completeTask(db, task, REPORT_ONLY_COMPLETION, "worker", NOW, "worker");
   stall[stage](place.path);
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, type === "work", undefined, undefined, true);
@@ -212,7 +213,7 @@ it("objects/ の穴だらけの巨大 file の写しは上限で止まって wor
   };
   vi.stubEnv("TMPDIR", tmp);
   try {
-    const expiry = thrown(() => recordTaskCheckoutTip(db, place, task.id));
+    const expiry = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
     expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(expiry).toMatchObject({ message: "reading the git files of the worker's tree did not finish within 1 s" });
     expect(readdirSync(tmp)).toEqual([]);
@@ -233,7 +234,7 @@ it("空の loose object の名の file を数で積んでも、写しは段の1�
   const pause = new Int32Array(new SharedArrayBuffer(4));
   fsHook.beforeClose = () => void Atomics.wait(pause, 0, 0, 1);
   try {
-    const expiry = thrown(() => recordTaskCheckoutTip(db, place, task.id));
+    const expiry = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
     expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
     // 止めたのは写しそのもの —— 写しが上限を越えた後の git ではない
     expect(expiry).toMatchObject({ message: "reading the git files of the worker's tree did not finish within 1 s" });
@@ -265,7 +266,7 @@ it("root の .gitignore が FIFO なら出題の写しは上限超過の型で�
   const { db, root, room, place } = await pickedRoot("worker-tree-pose-copy");
   const fifo = mkfifo(join(place.path, ".gitignore"));
 
-  const expiry = thrown(() => commitRoomCopy(db, place, root.id));
+  const expiry = thrown(() => commitRoomCopy(db, place, root.id, NOW));
 
   expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
   expect(expiry).toMatchObject({ subcommand: "ls-files" });
@@ -291,7 +292,7 @@ exec "${realGit}" "$@"
 `, { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   try {
-    const head = commitRoomCopy(db, place, root.id);
+    const head = commitRoomCopy(db, place, root.id, NOW);
     expect(git(room.path, "rev-parse", `${head}^`)).toBe(parent);
     expect(git(room.path, "rev-parse", `refs/keep-around/${head}`)).toBe(head);
     expect(git(room.path, "show", `${head}:probe.txt`)).toBe("working tree only");
@@ -305,7 +306,7 @@ async function pickedUpAheadWip() {
   const { db, task, place } = picked;
   const initial = git(place.path, "rev-parse", "HEAD");
   commitWork(place.path, "recorded.txt", "recorded\n");
-  const parent = recordTaskCheckoutTip(db, place, task.id);
+  const parent = recordTaskCheckoutTip(db, place, task.id, NOW);
   git(place.path, "reset", "--hard", initial);
   writeFileSync(join(place.path, "wip.txt"), "working tree only\n");
   return { ...picked, parent, ref: `refs/heads/task/${task.id}` };
@@ -369,7 +370,7 @@ it.each([
   writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ "$1 $2" = '${command}' ]; then sleep 2; fi\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   try {
-    const expiry = thrown(() => commitRoomCopy(db, place, root.id));
+    const expiry = thrown(() => commitRoomCopy(db, place, root.id, NOW));
     expect(expiry).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(expiry).toMatchObject({ subcommand: "ls-tree", timeoutMs: 1000 });
   } finally {
@@ -379,7 +380,7 @@ it.each([
 
 it("未決着の受験者の解放が上限で止まれば task の失敗として checkout を残し、面接室を quarantine しない(ADR 0357 決定2 / ADR 0356 決定2)", async () => {
   const { db, root, room, place } = await pickedRoot("worker-tree-examinee-release");
-  const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id));
+  const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id, NOW));
   releaseWorkspace(db, place, root, NOW);
   const checkout = await prepareAtPickup(db, room, examinee!);
   mkfifo(join(checkout.path, ".gitignore"));
@@ -501,7 +502,7 @@ it.each([
   commitWork(place.path, "work.txt", "work\n");
   await stallCarriedVerification(repo);
   try {
-    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id));
+    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
     expect(failure).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(failure).toMatchObject({ subcommand: "pack-objects", timeoutMs: 1000 });
   } finally {
@@ -517,7 +518,7 @@ it.each([
 ])("$during が上限を越えれば、入れた pack を残し ref を書かずに worker の repo の故障にする(ADR 0423 決定5)", async ({ reader, looseRemains }) => {
   const { db, named, task, place } = await pickedUp("worker-tree-reinsert-timeout");
   commitWork(place.path, "kept.txt", "kept by the worker\n");
-  const parent = recordTaskCheckoutTip(db, place, task.id);
+  const parent = recordTaskCheckoutTip(db, place, task.id, NOW);
   const objects = join(named.path, ".git", "objects");
   const blob = git(place.path, "rev-parse", "HEAD:kept.txt");
   const loose = join(objects, blob.slice(0, 2), blob.slice(2));
@@ -543,7 +544,7 @@ exec "${realGit}" "$@"
 `, { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
   try {
-    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id));
+    const failure = thrown(() => recordTaskCheckoutTip(db, place, task.id, NOW));
     expect(failure).toBeInstanceOf(WorkerTreeGitTimeoutError);
     expect(failure).toMatchObject({ subcommand: "pack-objects", stderrLine: `checking object ${blob}` });
   } finally {

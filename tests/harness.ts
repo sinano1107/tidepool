@@ -63,6 +63,7 @@ import type { Slot } from "../src/slot.js";
 import { claudeSubagents, codexSubagents } from "../src/subagent-ledger.js";
 import {
   answerQuestion,
+  assertCompletable,
   cancelTaskDirectly,
   completeAudit,
   completeIntegrationReview,
@@ -108,6 +109,7 @@ import {
   holdsBaseline,
   openInterviewRoom,
   prepareWorkspaceAtPickup,
+  type RefWriteCause,
   type RunPlace,
   recordedInterviewRoom,
   recordTaskCheckoutTip,
@@ -1111,7 +1113,7 @@ export async function prepareAtPickup(
 /** 完了の門の記録と view(ADR 0412 決定4): worker の tip を記録し、同じ写しで未コミットの path を読む —— `complete_task` の門が名前の場所の
  *  検査の後に読むもの。 */
 export const completionTreePaths = (db: Db, place: RunPlace, taskId: string): string[] =>
-  recordTaskCheckoutTip(db, place, taskId, (_tip, changedPaths) => changedPaths());
+  recordTaskCheckoutTip(db, place, taskId, SETUP_REF_WRITE.at, (_tip, changedPaths) => changedPaths());
 
 /** setup のみ: `workspace` に盤面の基準の行を残す —— 基準の行を持つ workspace が引けないか違反している間、行の無い名前の最初の撮りは
  *  止まる(ADR 0373 決定13)。拾う task は scheduler が拾わないよう登録と同じ同期区間で取り消してから、準備と解放だけを通す。 */
@@ -1197,7 +1199,7 @@ function standInTaskBranch(db: Db, place: WorkspaceConfig, taskId: string): void
   }
   const ref = `refs/heads/task/${taskId}`;
   const head = git(path, "rev-parse", "HEAD");
-  boardRefWriter(db, place)(ref, head, () => git(path, "update-ref", ref, head));
+  boardRefWriter(db, place, SETUP_REF_WRITE)(ref, head, () => git(path, "update-ref", ref, head));
 }
 
 /** adapter の `start` を包み、まだ task の checkout が開いていない task には先に `recordCheckoutAtWorkspace` を撃つ —— workspace を
@@ -1578,7 +1580,7 @@ export async function restedInterviewRoom(name: string, pose: boolean) {
   const root = registerTask(db, { type: "interview", title: "interview", hypothesis: "h", tier: "standard", workspace: ws.name, interview_targets: [{ provider: "anthropic", model: "claude-opus-5-5", effort: "high" }] }, at, ...HUMAN_WEBUI);
   openInterviewRoom(db, root, await tempDir(`${name}-rooms-`), at);
   const { room, place } = await pickUpInterviewRoot(db, root, ws);
-  const [examinee] = pose ? (poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", at, "worker", commitRoomCopy(db, place, root.id)) as [Task]) : [];
+  const [examinee] = pose ? (poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", at, "worker", commitRoomCopy(db, place, root.id, at)) as [Task]) : [];
   releaseWorkspace(db, place, root, at);
   expect(quarantineQuestion(db, "workspace", root.id)).toBeUndefined();
   return { db, ws, root, room, base: dirname(room.path), examinee };
@@ -2191,6 +2193,16 @@ export const WORK_COMPLETION = {
   ...REPORT_ONLY_COMPLETION,
   tree_context: { verification: "checked against the completion criteria" },
 };
+
+/** setup のみ: 盤面の書き込みを模す口の記録の文脈(ADR 0478 決定4)—— 理由・task・時刻は基準の扱いに効かない。 */
+export const SETUP_REF_WRITE: RefWriteCause = { reason: "merge_back", taskId: null, at: new Date(0) };
+
+/** setup: worker の完了の門の形で完了させる —— `tip`(門が `task/<id>` に着けた値、`recordTaskCheckoutTip` の戻り値)を記録の tip として
+ *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は checkout を残す(ADR 0478 決定6)。 */
+export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
+  const current = getTask(db, task.id)!;
+  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip }, actorId, now, "worker");
+}
 
 /** WORK_COMPLETION の木の文脈を、既定でない欄名で保存し直したもの —— 読み手が保存した欄名を描くかを測る(ADR 0453 決定4)。 */
 export const STORED_TREE_CONTEXT: TreeContextField[] = [{ name: "verification", title: "Checked by hand", text: "checked against the completion criteria" }];
