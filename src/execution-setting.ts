@@ -199,7 +199,9 @@ function applyTierChange(
  *  API が 400 を返し `turn.failed` で終わる)。moonshot は kimi-k3 を economy に1行 —— 分類は価格帯では
  *  なく性能で行い(第三者の同一ハーネス測定はすべて Sonnet 5 / Terra の帯)、
  *  「moonshot に frontier 級は無い」は表の穴として正直に書く(ADR 0114 決定2)。
- *  anthropic と openai の行の effort が `medium` なのは #4254 の 2026-12-09 の決定による。
+ *  anthropic と openai の行の effort が `medium` なのは #4254 の 2026-12-09 の決定による —— maintainer は段の表を
+ *  medium で走らせるつもりで門の盤面の行も手で medium にしていたが、盤面の表は種から一度だけ初期化され以後は DB が
+ *  正本なので、種が high のままだと作り直した盤面は high に戻る。
  *  moonshot の行の `high` は、その行を種に残すかと合わせて #4254 で未決。価格は #4036(出典は 2026-12-09 の
  *  platform.claude.com/docs/en/about-claude/pricing と developers.openai.com/api/docs/pricing)。 */
 export const SEED_EXECUTION_SETTINGS: ExecutionSettingTable = [

@@ -371,7 +371,7 @@ it("list_routing_cells は窓の中で種が置かれたセルを、初観測が
   const task = work("t", "standard");
   const seen = exit(task.id, spawn(task.id, "deckhand", opus), [opus.model]);
   routingReview(true);
-  // 種つきで足し直す(表の種に opus の standard の行があるので、消してから)
+  // 種の opus の standard の行(effort medium)を消してから、本番のセルと同じ effort の行を種つきで足す
   const opusRow = { provider: "anthropic" as const, tier: "standard", model: opus.model, effort: "high", price_in: 4, price_out: 20 };
   applyExecutionSettingsChange(db, { setting: "delete_row", provider: "anthropic", model: opus.model, effort: "medium" }, "webui", at);
   const seedId = applyExecutionSettingsChange(db, { setting: "row", row: opusRow, seed: { comment: "re-measured" } }, "webui", at);
