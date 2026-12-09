@@ -1,5 +1,7 @@
 # 完了を出したことと task の完了は別の記録にする —— 完了を出すたびに `completion_reported` を書き、`task_completed` は状態の移り変わりだけを持つ
 
+**Status 追記: 決定2 の `task_completed` は、`fork_source` と対に門の tip も持つ —— 門が判じた値で、通す出口のすべてで書く([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定5、2026-12-10、issue #3156)。**
+
 2026-12-06 の triage の grilling(issue #4342、#4311 を畳む)で決定。ADR 0448 決定4 の完了の門が worker の完了を承認 question で止めると、`task_completed` は session の exit の後に盤面の名義で書かれ、どの session の窓にも入らない。Episode・meta-review の材料・帰責の入力・case 描画・過去の事例は「完了報告なし」と読み、完了の行への異議は盤面の行として帰責から外れる。根は、`task_completed` 1つが「完了を出した」(worker の行為と完了報告、session の中の事実)と「task が完了した」(盤面の状態)の2つを兼ねていたことである。普段の完了では両者は同時に起きるが、門がそれを時間で分けた。読み手の表は issue #4342 にある。
 
 決定8 の言い直しと決定9 は、同日の grilling(issue #4350)で足した。revert and continue で通った task では、完了報告が戻される前の成果物を書いたまま、task の成果として読まれていた。届いていたのは根が直接通ったときの完了時レビューだけで、それも承認 question から推論する形だった。統合に戻った親・兄弟の子・PR・Interview の root には届かなかった。根は、task が何を届けたかの記録に worker が書いた欄しか無いことである。実測と描く所の表は issue #4350 にある。
