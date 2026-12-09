@@ -54,7 +54,7 @@ Codex login — stays, so the registry's belonging mark still matches:
 limactl shell tidepool -- bash -lc 'source ~/.tidepool/env && mkdir "$TIDEPOOL_HOME/before-<version>" && mv "$TIDEPOOL_HOME"/board.sqlite* "$TIDEPOOL_HOME/before-<version>/"'
 ```
 
-## 4. Run the five canaries
+## 4. Run the six canaries
 
 ```bash
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && bash .agents/skills/deploy-pi/scripts/containment-canary.sh local'
@@ -62,11 +62,13 @@ limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/b
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && bash .agents/skills/deploy-pi/scripts/tool-floor-canary.sh local'
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && bash .agents/skills/deploy-pi/scripts/read-floor-canary.sh local'
 limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && bash .agents/skills/deploy-pi/scripts/interview-room-canary.sh local'
+limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/bin:$PATH" && npx tsx scripts/skill-floor-canary.ts'
 ```
 
 The containment canary needs the board from step 3. The deploy-pi skill explains how to read each
 canary's verdict: [containment](../.agents/skills/deploy-pi/SKILL.md#containment-canary-network-layer),
-settings-floor, tool-floor, read-floor and interview-room.
+settings-floor, tool-floor, read-floor, interview-room and
+[skill-floor](../.agents/skills/deploy-pi/SKILL.md#skill-floor-canary-adr-0472--adr-0473--re-run-after-every-claude-cli-update).
 
 ## 5. Run the conformance test
 

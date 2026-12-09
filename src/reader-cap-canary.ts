@@ -46,9 +46,9 @@ export function codexCanaryConfig(server: { command: string; args: string[] }): 
   ];
 }
 
-type Block = { type?: string; text?: string };
+export type Block = { type?: string; text?: string };
 /** 文字列か `{type:"text", text}` の列で来る本文を1つの文字列にする。 */
-const textOf = (content: unknown) =>
+export const textOf = (content: unknown) =>
   typeof content === "string" ? content : Array.isArray(content) ? (content as Block[]).map((block) => block.text ?? "").join("") : null;
 
 /** `claude -p --output-format stream-json --verbose` の stdout から、canary の tool_use に返った tool_result の本文 ——

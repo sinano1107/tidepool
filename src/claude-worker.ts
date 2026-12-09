@@ -892,7 +892,7 @@ export type EnumerateSkillsFn = (cwd: string) => Promise<InitEnumeration | null>
 
 /** Both fields off the one init line or nothing (fail-closed, like `readInitField`): a spawn's two deny lists are
  *  resolved together. */
-const readInitEnumeration = (parsed: Record<string, unknown> | null): InitEnumeration | null => {
+export const readInitEnumeration = (parsed: Record<string, unknown> | null): InitEnumeration | null => {
   const skills = readInitField(parsed, "skills");
   const agents = readInitField(parsed, "agents");
   return skills && agents && { skills, agents };
@@ -1307,7 +1307,7 @@ export const enumerateHostSkills = (call: BoardCall): Promise<string[] | null> =
  *  the bundled set is subtracted by. This one-directory scan is the only discovery logic tidepool keeps in-house.
  *  A checkout or `.claude/skills` that cannot be read (missing, unresolvable, EACCES) is two empty sets, not an
  *  error (a workspace need not carry any skills). */
-function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
+export function scanWorkspaceSkills(workspacePath: string): CheckoutSkills {
   const skillsDir = join(workspacePath, ".claude", "skills");
   try {
     // real paths on both sides: the workspace path itself may pass through a symlink (macOS /var -> /private/var)
@@ -1389,6 +1389,51 @@ function checkoutSubagentDeny(workspace: string[], bundled: string[], checkout: 
   return [
     ...new Set([...workspace.filter((name) => !neutral.has(name)), ...checkout.names, ...(checkout.unparsed ? bundled : [])]),
   ];
+}
+
+/** What one spawn enforces on skills and subagents: the per-skill and per-subagent denies (folded into --disallowedTools), whether to
+ *  --disable-slash-commands (the empty-allowlist shape), and the three skill sets the spawn record carries (ADR 0335 決定3). */
+export type SpawnEnforcement = {
+  skillDeny: string[];
+  subagentDeny: string[];
+  disableSlashCommands: boolean;
+  skills: { workspace: string[]; host: string[]; permitted: string[] };
+};
+
+/** The spawn's skill and subagent deny lists off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2), plus the
+ *  three skill sets the spawn record carries (ADR 0335 決定3). start() and the skill-floor canary (#4423) share it, so the canary
+ *  measures the deny the board builds. */
+export function resolveSpawnDenies(
+  skills: string[],
+  enumerated: InitEnumeration,
+  bundled: InitEnumeration,
+  checkout: CheckoutSkills,
+  workspacePath: string,
+): SpawnEnforcement {
+  const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
+  const disableSlashCommands = skills.length === 0;
+  return {
+    // `[]` carries no per-skill deny: the flag closes every skill
+    skillDeny: disableSlashCommands ? [] : deny,
+    subagentDeny: checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(workspacePath)),
+    disableSlashCommands,
+    skills: { workspace: checkout.carried, host, permitted },
+  };
+}
+
+/** The spawn's `--disallowedTools` value. Dynamic orchestration is a category ban for workers (ADR 0010 addendum / issue #31):
+ *  "Workflow" is always denied. Per-skill denies (ADR 0025 point 3: per-skill deny is the only enforcement primitive) ride the
+ *  same flag, one Skill(name) token each (both names confirmed against the installed CLI). The review harness deny (ADR 0013 追記 / issue #59) folds in too — it depends on
+ *  the task type alone, so no assignee (self RCA included) escapes it. Comma-joined (the CLI takes comma or space, --help):
+ *  a token with an inner space like "Bash(git push*)" would split if space-joined. */
+export function spawnDisallowedTools(taskType: Task["type"], skillDeny: string[], subagentDeny: string[]): string {
+  return [
+    "Workflow",
+    ...skillDeny.map((s) => `Skill(${s})`),
+    // ADR 0354 決定2: the checkout's subagents, spelled `Agent(名前)` as measured (not `Task(名前)`)
+    ...subagentDeny.map((name) => `Agent(${name})`),
+    ...reviewToolDenials(taskType),
+  ].join(",");
 }
 
 /** ADR 0335 決定1: every entry's resolved directory must be inside the checkout, even through parent links.
@@ -1783,11 +1828,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         });
         return;
       }
-      const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills);
-      const disableSlashCommands = skills.length === 0;
-      // `[]` carries no per-skill deny: the flag closes every skill
-      const skillDeny = disableSlashCommands ? [] : deny;
-      const subagentDeny = checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(place.path));
+      const enforcement = resolveSpawnDenies(skills, enumerated, bundled, checkout, place.path);
+      const { skillDeny, subagentDeny } = enforcement;
       // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
       // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6)
       const unspellable = [...skillDeny, ...subagentDeny].find((name) => /[(),\\\s]/.test(name));
@@ -1803,12 +1845,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       // ADR 0149 決定6: ここは scheduler の catch の外なので、launch の同期 throw をこの continuation が
       // `spawn_failed` に落とす。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
       try {
-        this.launch(task, sessionId, workspace, place, agent, registry, {
-          skillDeny,
-          subagentDeny,
-          disableSlashCommands,
-          skills: { workspace: checkout.carried, host, permitted },
-        }, routing, query, injection);
+        this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection);
       } catch (err) {
         if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
         this.recordSpawnFailed(task, sessionId, agent, {
@@ -1860,12 +1897,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     place: RunPlace,
     agent: ResolvedAgent,
     registry: Registry,
-    enforcement: {
-      skillDeny: string[];
-      subagentDeny: string[];
-      disableSlashCommands: boolean;
-      skills: { workspace: string[]; host: string[]; permitted: string[] };
-    },
+    enforcement: SpawnEnforcement,
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
     injection: ReturnType<typeof spawnSkillInjection>,
@@ -1900,23 +1932,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const configDir = mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}config-`));
       sessionDirs.push(configDir);
       const prompt = taskPrompt(task);
-      // dynamic orchestration is a category ban for workers (ADR 0010 addendum /
-      // issue #31): "Workflow" is always denied. Per-skill denies (ADR 0025 point
-      // 3: per-skill deny is the only enforcement primitive) ride the same flag,
-      // one Skill(name) token each. Confirmed against the installed CLI that both
-      // "Workflow" and "Skill(名前)" are the tool names a headless session honors.
-      // review タスクの harness deny(ADR 0013 追記 / issue #59)も同じ
-      // --disallowedTools に折り込む — task.type だけで決まるので誰の assignee
-      // でも(self RCA も含め)外れない。comma 区切り(CLI は comma/space どちらも
-      // 受け付ける、--help): "Bash(git push*)" のように内部に space を含む
-      // トークンを space 区切りで畳むと1トークンが誤分割される。
-      const disallowedTools = [
-        "Workflow",
-        ...enforcement.skillDeny.map((s) => `Skill(${s})`),
-        // ADR 0354 決定2: the checkout's subagents, spelled `Agent(名前)` as measured (not `Task(名前)`)
-        ...enforcement.subagentDeny.map((name) => `Agent(${name})`),
-        ...reviewToolDenials(task.type),
-      ].join(",");
+      const disallowedTools = spawnDisallowedTools(task.type, enforcement.skillDeny, enforcement.subagentDeny);
       // ADR 0035 / 0038: what has to be lifted back out of the mode's floor. Same
       // comma join as the deny above, for the same reason — a `Bash(npm test*)`
       // token carries an internal space. Never empty now: the MCP server rides
