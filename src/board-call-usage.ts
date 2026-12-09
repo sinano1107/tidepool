@@ -16,8 +16,11 @@ export type BoardCallUse =
   | "model_probe"
   | "nested_discovery_probe";
 
+/** The probes that raise a model turn; their rows are written by `recordProbeBoardCall` (ADR 0299 決定1・6). */
+export type ProbeBoardCallUse = "cli_auth_probe" | "model_probe" | "nested_discovery_probe";
+
 /** The uses whose refusal raises a Quarantine — translation and the probes never do (ADR 0202 帰結). */
-export type QuarantinableBoardCallUse = Exclude<BoardCallUse, "translation" | "cli_auth_probe" | "model_probe" | "nested_discovery_probe">;
+export type QuarantinableBoardCallUse = Exclude<BoardCallUse, "translation" | ProbeBoardCallUse>;
 
 /** Token usage for one Board call, same granularity as claude-worker.ts's worker_exited usage (issue #47).
  *  A null cost is "not measurable", never 0 (ADR 0296 決定5). */

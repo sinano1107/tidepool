@@ -367,7 +367,7 @@ export interface BootOptions {
   /** ADR 0331 決定8: Worker MCP 到達性の解放の probe。Absent → その確認への回答は拒まれる。 */
   workerMcpReachability?: WorkerMcpReachabilityProbe;
   /** ADR 0473 決定3: claude-code の封じ込めの回答時の入れ子の探索の probe。Absent → 使用量を報告しない成立(probe を駆動するテストだけが渡す)。 */
-  skillDiscoveryProbe?: ServerOptions["skillDiscoveryProbe"];
+  nestedDiscoveryProbe?: ServerOptions["nestedDiscoveryProbe"];
   /** ADR 0097 決定2 / issue #446: per-provider auth probes for the
    *  answer-time re-verification of a provider-auth Confirmation question. */
   providerCliAuth?: Partial<Record<Provider, CliAuthCheck>>;
@@ -489,7 +489,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
     // ここでは読まれない
     subagentLedgers: { codex: codexSubagents(join(dir, "codex")), "claude-code": claudeSubagents(dir) },
     workerMcpReachability: options.workerMcpReachability,
-    skillDiscoveryProbe: options.skillDiscoveryProbe ?? (async () => ({ available: true })),
+    nestedDiscoveryProbe: options.nestedDiscoveryProbe ?? (async () => ({ available: true })),
     providerCliAuth: options.providerCliAuth,
     modelProbes: options.modelProbes,
     registryAvailability: options.registryAvailability,

@@ -129,7 +129,7 @@ it("claude-code の封じ込めの再検査の入れ子の探索の probe は ne
     db,
     clock,
     harnessContainment: async () => ({ available: true }),
-    skillDiscoveryProbe: async () => (gateOff ? { available: false, reason: "suppression is off", boardCall } : { available: true, boardCall }),
+    nestedDiscoveryProbe: async () => (gateOff ? { available: false, reason: "suppression is off", boardCall } : { available: true, boardCall }),
   });
 
   await expect(checks.harnessContainment!("claude-code", undefined, "webui")).rejects.toThrow("suppression is off");
@@ -138,6 +138,20 @@ it("claude-code の封じ込めの再検査の入れ子の探索の probe は ne
 
   const row = { use: "nested_discovery_probe", provider: "anthropic", model: "haiku", effort: "low", fragments: null, model_swaps: [], refusals: [], usage: BOARD_CALL_USAGE, createdAt: clock.now().toISOString() };
   expect(listBoardCalls(db)).toEqual([row, row]);
+});
+
+it.each([
+  ["claude-code の Harness の検査がまだ不成立なら、probe を撃たずに拒む", "claude-code", { available: false as const, reason: "sandbox broke" }, "sandbox broke"],
+  ["Codex の Harness の回答は probe を撃たない", "codex", { available: true as const }, null],
+])("%s(ADR 0473 決定3)", async (_, harness, capability, refusal) => {
+  const probe = vi.fn(async () => ({ available: true as const }));
+  const checks = quarantineChecks({ quarantineResolvers: {}, db: openDb(":memory:"), clock: new FakeClock(), harnessContainment: async () => capability, nestedDiscoveryProbe: probe });
+
+  const answered = checks.harnessContainment!(harness, undefined, "webui");
+
+  if (refusal) await expect(answered).rejects.toThrow(refusal);
+  else await answered;
+  expect(probe).not.toHaveBeenCalled();
 });
 
 it("OpenAI の Provider 認証の回答は unauthorized なら拒まれ、確認は開いたまま1枚残る", async () => {

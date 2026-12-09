@@ -176,24 +176,35 @@ function rowRefusalOf(parsed: Record<string, unknown> | null): RowRefusalCause |
   return parsed?.type === "result" ? rowRefusalCause(parsed) : null;
 }
 
-/** ADR 0331 帰結(#2703): bridge の故障は exit でなく、Bash の error tool_result に現れる。 */
-function readSandboxFailure(observed: StreamObservation, parsed: Record<string, unknown> | null): string | null {
-  if (parsed?.type !== "assistant" && parsed?.type !== "user") return null;
+/** この行の、`pending` に控えた tool_use に対応する tool_result。`wanted` に当たる tool_use は `pending` に控え、結果が来たら外す。
+ *  tool_use_id は親スレッドごとに照合し、subagent の結果を別の呼び出しに結び付けない。sandbox の故障と入れ子の探索の probe が共有する。 */
+export function pairedToolResults(
+  pending: Set<string>,
+  parsed: Record<string, unknown> | null,
+  wanted: (toolUse: { name: unknown; input: unknown }) => boolean,
+): { is_error: unknown; text: string }[] {
+  if (parsed?.type !== "assistant" && parsed?.type !== "user") return [];
   const content = (parsed.message as { content?: unknown } | null)?.content;
-  if (!Array.isArray(content)) return null;
+  if (!Array.isArray(content)) return [];
+  const key = (id: string) => JSON.stringify([parsed.parent_tool_use_id ?? null, id]);
+  const results: { is_error: unknown; text: string }[] = [];
   for (const block of content) {
-    // tool_use_id は親スレッドごとに照合し、subagent の結果を別の Bash 呼び出しに結び付けない。
-    const key = (id: string) => JSON.stringify([parsed.parent_tool_use_id ?? null, id]);
-    if (parsed.type === "assistant" && block?.type === "tool_use" && block.name === "Bash" && typeof block.id === "string") {
-      observed.pendingBashToolUses.add(key(block.id));
-    }
+    if (parsed.type === "assistant" && block?.type === "tool_use" && typeof block.id === "string" && wanted(block)) pending.add(key(block.id));
     if (parsed.type !== "user" || block?.type !== "tool_result" || typeof block.tool_use_id !== "string") continue;
-    if (!observed.pendingBashToolUses.delete(key(block.tool_use_id))) continue;
-    if (block.is_error !== true) continue;
+    if (!pending.delete(key(block.tool_use_id))) continue;
     const resultContent: unknown = block.content;
     const text = typeof resultContent === "string" ? resultContent : Array.isArray(resultContent)
       ? resultContent.filter((part) => part?.type === "text" && typeof part.text === "string").map((part) => part.text).join("\n")
       : "";
+    results.push({ is_error: block.is_error, text });
+  }
+  return results;
+}
+
+/** ADR 0331 帰結(#2703): bridge の故障は exit でなく、Bash の error tool_result に現れる。 */
+function readSandboxFailure(observed: StreamObservation, parsed: Record<string, unknown> | null): string | null {
+  for (const { is_error, text } of pairedToolResults(observed.pendingBashToolUses, parsed, ({ name }) => name === "Bash")) {
+    if (is_error !== true) continue;
     if ([
       "Sandbox is required but failed to initialize",
       "Linux sandbox HTTP bridge socket is missing (socat may have died)",
@@ -205,7 +216,7 @@ function readSandboxFailure(observed: StreamObservation, parsed: Record<string, 
 
 /** The commands a `system/commands_changed` line lists, each with its `description` verbatim (null when not a string);
  *  null for any other line, or one whose `commands` is not an array. An element without a string `name` is no command. */
-export function readCommandsChanged(parsed: Record<string, unknown> | null): { name: string; description: string | null }[] | null {
+function readCommandsChanged(parsed: Record<string, unknown> | null): { name: string; description: string | null }[] | null {
   if (parsed?.type !== "system" || parsed.subtype !== "commands_changed" || !Array.isArray(parsed.commands)) return null;
   return parsed.commands
     .filter((entry): entry is { name: string; description?: unknown } => typeof entry?.name === "string")
@@ -213,7 +224,8 @@ export function readCommandsChanged(parsed: Record<string, unknown> | null): { n
 }
 
 /** ADR 0473 決定1: spawn 時の一覧(init の `slash_commands`)に無い名前が途中で現れたら、増えた名前とその description を1行ずつ。
- *  判定は名前だけで description の文言は読まない。減る変化・init より前の行・`slash_commands` の読めない init は数えない。 */
+ *  判定は名前だけで description の文言は読まない —— 文言の綴りが変われば、文言で判定する検査は黙って見逃す側に落ちる。
+ *  減る変化・init より前の行・`slash_commands` の読めない init は数えない。実 session と入れ子の探索の probe が同じこれで読む。 */
 function readSkillDiscovery(observed: StreamObservation, parsed: Record<string, unknown> | null): string | null {
   const slashCommands = readInitField(parsed, "slash_commands");
   if (slashCommands) observed.initSlashCommands = new Set(slashCommands);

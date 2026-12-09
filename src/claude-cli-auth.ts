@@ -49,18 +49,20 @@ export const cliAuthCommandThrough =
       readOutput,
     )) ?? { exitCode: null, stdout: "" };
 
+/** The cheap row the Claude probes that raise a model turn run on: the authentication probe and the nested-discovery probe. */
+export const CLAUDE_PROBE_SETTING: BoardCallSetting = { provider: "anthropic", model: "haiku", effort: "low" };
+
 /** The real authentication probe (ADR 0070). It makes one minimal model call
  * because `claude auth status` validates only credential origin, not whether
  * the token can authenticate. This is a probe Board call, so it deliberately
  * does not declare an empty tool surface. */
 export function createClaudeCliAuthCheck(command: CliAuthCommand): CliAuthCheck {
-  const setting: BoardCallSetting = { provider: "anthropic", model: "haiku", effort: "low" };
   return () =>
     runAuthProbe(
       command,
-      setting,
+      CLAUDE_PROBE_SETTING,
       [
-        ...pinnedModelFlags(setting.model, setting.effort),
+        ...pinnedModelFlags(CLAUDE_PROBE_SETTING.model, CLAUDE_PROBE_SETTING.effort),
         "--max-turns",
         "1",
         // 予算は haiku 最小1ターンの実測 $0.0114(2026-09-18 Lima friend-test 実測、claude 2.1.273、

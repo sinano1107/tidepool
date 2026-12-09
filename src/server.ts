@@ -9,7 +9,7 @@ import { createApiRouter } from "./api.js";
 import { createHumanSurfaceAuth, type HumanCredential } from "./auth.js";
 import { type BoardCall, createBoardCalls } from "./board-call.js";
 import type { BoardState, BoardStatePath } from "./board-state.js";
-import type { SkillDiscoveryProbeResult } from "./claude-skill-discovery-probe.js";
+import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
   CLI_AUTH_EXPIRY_WARNING_INTERVAL_MS,
   type CliAuthCheck,
@@ -233,7 +233,7 @@ export interface ServerOptions {
   workerMcpReachability?: WorkerMcpReachabilityProbe;
   /** ADR 0473 決定3: Claude の Harness の封じ込めの回答の受理時にだけ撃つ入れ子の探索の probe。起動時と pickup ごとには撃たない。
    *  Absent → claude-code の封じ込めの回答は拒まれる。 */
-  skillDiscoveryProbe?: () => Promise<SkillDiscoveryProbeResult>;
+  nestedDiscoveryProbe?: () => Promise<NestedDiscoveryProbeResult>;
   /** ADR 0452 決定3: Harness ごとの、session の台帳から走っている subagent を数える口。Absent → 台帳を持つ Harness の session の成果を
    *  記録する verb は、数えられないので回収される。 */
   subagentLedgers?: McpDeps["subagentLedgers"];
@@ -344,7 +344,7 @@ export type BoardCallers = Pick<
   | "harnessContainment"
   | "codexWorkspaceContainment"
   | "workerMcpReachability"
-  | "skillDiscoveryProbe"
+  | "nestedDiscoveryProbe"
   | "cliAuth"
   | "providerCliAuth"
   | "modelProbes"
@@ -737,7 +737,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     modelProbes,
     clock: options.clock,
     harnessContainment,
-    skillDiscoveryProbe: options.skillDiscoveryProbe,
+    nestedDiscoveryProbe: options.nestedDiscoveryProbe,
     workerMcpReachability,
     codexWorkspaceContainment: options.codexWorkspaceContainment,
     recordDir: options.transcripts.dir,

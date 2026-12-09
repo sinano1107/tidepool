@@ -24,7 +24,7 @@ import {
   createMoonshotModelProbe,
 } from "./claude-cli-auth.js";
 import { ClaudeDraftClient } from "./claude-draft-client.js";
-import { claudeSkillDiscoveryProbeThrough } from "./claude-skill-discovery-probe.js";
+import { claudeNestedDiscoveryProbeThrough } from "./claude-nested-discovery-probe.js";
 import {
   ClaudeCodeWorker,
   type ClaudeWorkerOptions,
@@ -829,7 +829,7 @@ function boardCallers(board: BoardComposition, call: BoardCall, db: Db): BoardCa
         ? codexMcpReachabilityThrough({ executable: board.codexExecutable, codexHome: board.codexHome, call })(url)
         : claudeMcpReachabilityThrough(call)(url),
     // ADR 0473 決定3: Claude の Harness の封じ込めの回答時にだけ撃つ入れ子の探索の probe
-    skillDiscoveryProbe: claudeSkillDiscoveryProbeThrough(call),
+    nestedDiscoveryProbe: claudeNestedDiscoveryProbeThrough(call),
     cliAuth: createClaudeCliAuthCheck(cliAuthCommandThrough(call, "Claude authentication probe")),
     // OpenAI is derived from the same App Server probe in server.ts; this
     // record supplies the Claude-harness Provider probes.

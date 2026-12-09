@@ -1,5 +1,5 @@
 import { BOARD_ACTOR_ID } from "./actor-id.js";
-import { type BoardCallSetting, type BoardCallUsage, type QuarantinableBoardCallUse, recordBoardCall } from "./board-call-usage.js";
+import { type BoardCallSetting, type BoardCallUsage, type ProbeBoardCallUse, type QuarantinableBoardCallUse, recordBoardCall } from "./board-call-usage.js";
 import type { Db } from "./db.js";
 import type { ResourceStop, RowRefusal, RowRefusalCause } from "./events.js";
 import { loadExecutionSettingTable } from "./execution-setting.js";
@@ -16,7 +16,7 @@ export interface ProbeBoardCall {
 }
 
 /** Writes the probe's row when it raised a model turn — the Provider-neutral callers' one step (ADR 0299 決定3・6). */
-export function recordProbeBoardCall(db: Db, use: "cli_auth_probe" | "model_probe" | "nested_discovery_probe", { boardCall }: ProbeBoardCall, now: Date): void {
+export function recordProbeBoardCall(db: Db, use: ProbeBoardCallUse, { boardCall }: ProbeBoardCall, now: Date): void {
   if (boardCall) recordBoardCall(db, use, boardCall.setting, boardCall.usage, now);
 }
 
