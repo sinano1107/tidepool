@@ -1,7 +1,7 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import type { BeyondBranchItem, Operation } from "../src/beyond-branch.js";
+import { type BeyondBranchItem, describeBeyondBranch, type Operation } from "../src/beyond-branch.js";
 import { type Db, openDb } from "../src/db.js";
 import { TASK_DIFF_START_REF } from "../src/events.js";
 import { CheckoutUnreadableError } from "../src/git.js";
@@ -108,6 +108,14 @@ it.each<[string, (checkout: string) => string]>([
   expect(verdict(s)).toEqual([{ kind: "ref", ref, sha: sha(s.checkout, ref) }]);
 });
 
+it("stash に積んだ作業は、`refs/stash` の ref でなく `stash@{0}` の entry として1度だけ当たる", async () => {
+  const s = await pickedUp();
+  writeFileSync(join(s.checkout, "stashed.txt"), "stashed\n");
+  git(s.checkout, "stash", "push", "--quiet", "--include-untracked");
+
+  expect(verdict(s)).toEqual([{ kind: "stash", entry: 0, sha: sha(s.checkout, "refs/stash") }]);
+});
+
 it("作業が `stash@{1}` だけにあれば、その entry が当たる", async () => {
   const s = await pickedUp();
   writeFileSync(join(s.checkout, "stashed.txt"), "stashed\n");
@@ -167,6 +175,91 @@ it.each<[string, Operation, (checkout: string, base: string) => void]>([
   expect(verdict(s).filter((item) => item.kind === "operation")).toEqual([{ kind: "operation", operation }]);
 });
 
+it.each<[Operation, (checkout: string, mine: string) => void]>([
+  ["cherry-pick", (checkout) => stopsInConflict(checkout, "cherry-pick", "side~1", "side")],
+  ["revert", (checkout, mine) => stopsInConflict(checkout, "revert", "--no-edit", mine, "HEAD")],
+])("複数の commit の %s で、止まった1つを `git commit` で解いた後も(印の file は消え sequencer だけが残る)、進行中の操作の項目が当たる", async (operation, stop) => {
+  const s = await pickedUp();
+  commitWork(s.checkout, "f.txt", "base\n");
+  git(s.checkout, "checkout", "--quiet", "-b", "side");
+  commitWork(s.checkout, "f.txt", "side\n");
+  commitWork(s.checkout, "g.txt", "side too\n");
+  git(s.checkout, "checkout", "--quiet", s.branch);
+  commitWork(s.checkout, "f.txt", "mine\n");
+  const mine = sha(s.checkout);
+  commitWork(s.checkout, "f.txt", "more\n");
+  stop(s.checkout, mine);
+  writeFileSync(join(s.checkout, "f.txt"), "resolved\n");
+  git(s.checkout, "add", "f.txt");
+  git(s.checkout, "commit", "--quiet", "--no-edit");
+  expect(["CHERRY_PICK_HEAD", "REVERT_HEAD"].filter((mark) => existsSync(join(s.checkout, ".git", mark)))).toEqual([]);
+  expect(existsSync(join(s.checkout, ".git", "sequencer"))).toBe(true);
+
+  expect(verdict(s).filter((item) => item.kind === "operation")).toEqual([{ kind: "operation", operation }]);
+});
+
+it("rebase が止まっていれば、HEAD より先に進行中の操作を名指す —— 最初の直し方は rebase を終えるか止めること", async () => {
+  const s = await pickedUp();
+  commitWork(s.checkout, "f.txt", "base\n");
+  git(s.checkout, "checkout", "--quiet", "-b", "side");
+  commitWork(s.checkout, "f.txt", "side\n");
+  git(s.checkout, "checkout", "--quiet", s.branch);
+  commitWork(s.checkout, "f.txt", "mine\n");
+  stopsInConflict(s.checkout, "rebase", "side");
+
+  expect(verdict(s).map((item) => item.kind).slice(0, 2)).toEqual(["operation", "head"]);
+});
+
+it("ref の項目は、書かれた順でなく名前の順に並ぶ", async () => {
+  const s = await pickedUp();
+  const aside = detachedCommit(s.checkout);
+  for (const name of ["zeta", "alpha"]) git(s.checkout, "update-ref", `refs/heads/${name}`, aside);
+  git(s.checkout, "pack-refs", "--all");
+  git(s.checkout, "update-ref", "refs/heads/beta", aside);
+
+  expect(verdict(s)).toEqual(["alpha", "beta", "zeta"].map((name) => ({ kind: "ref", ref: `refs/heads/${name}`, sha: aside })));
+});
+
+it.each<[string, (checkout: string, branch: string) => void]>([
+  ["ASCII でない名前のブランチ", (checkout) => git(checkout, "checkout", "--quiet", "-b", "機能")],
+  [
+    "pack した後に tip へ動かした ASCII でない名前のブランチ",
+    (checkout) => {
+      git(checkout, "update-ref", "refs/heads/機能", detachedCommit(checkout));
+      git(checkout, "pack-refs", "--all");
+      git(checkout, "update-ref", "refs/heads/機能", git(checkout, "rev-parse", "HEAD"));
+    },
+  ],
+  [
+    "packed-refs の古い値を覆う同じ名前の loose の symref",
+    (checkout, branch) => {
+      git(checkout, "update-ref", "refs/heads/alias", detachedCommit(checkout));
+      git(checkout, "pack-refs", "--all");
+      git(checkout, "symbolic-ref", "refs/heads/alias", `refs/heads/${branch}`);
+    },
+  ],
+  [
+    "symref を辿って tip に着く HEAD",
+    (checkout, branch) => {
+      git(checkout, "symbolic-ref", "refs/heads/alias", `refs/heads/${branch}`);
+      git(checkout, "symbolic-ref", "HEAD", "refs/heads/alias");
+    },
+  ],
+  [
+    "tip から辿れない ORIG_HEAD と FETCH_HEAD(起点ではない)",
+    (checkout) => {
+      const aside = detachedCommit(checkout);
+      git(checkout, "update-ref", "ORIG_HEAD", aside);
+      writeFileSync(join(checkout, ".git", "FETCH_HEAD"), `${aside}\t\tbranch 'side' of elsewhere\n`);
+    },
+  ],
+])("%s は当たらない", async (_, leave) => {
+  const s = await pickedUp();
+  leave(s.checkout, s.branch);
+
+  expect(verdict(s)).toEqual([]);
+});
+
 it("linked worktree があれば、その項目が当たる", async () => {
   const s = await pickedUp();
   git(s.checkout, "worktree", "add", "--quiet", "--detach", "wt");
@@ -220,4 +313,29 @@ it.each<[string, (checkout: string) => void]>([
   breakRefs(s.checkout);
 
   expect(() => verdict(s)).toThrow(CheckoutUnreadableError);
+});
+
+// ADR 0481 決定3: 項目ごとの言い方と直し方 —— 完了の門(と #4506 の後は作業台の入口)が同じ文を出す
+it.each<[BeyondBranchItem, string]>([
+  [
+    { kind: "head", sha: "a".repeat(40) },
+    `HEAD is detached at ${"a".repeat(40)}, not at the tip of task/t — check out task/t (\`git checkout task/t\`) and bring onto it the commits you need from ${"a".repeat(40)} (\`git merge\` or \`git cherry-pick\`)`,
+  ],
+  [
+    { kind: "head", symref: "refs/heads/foo", sha: "a".repeat(40) },
+    `HEAD is on refs/heads/foo at ${"a".repeat(40)}, not at the tip of task/t — check out task/t (\`git checkout task/t\`) and bring onto it the commits you need from ${"a".repeat(40)} (\`git merge\` or \`git cherry-pick\`)`,
+  ],
+  [{ kind: "head", symref: "refs/heads/fresh" }, "HEAD is on refs/heads/fresh, which has no commit — check out task/t (`git checkout task/t`) and commit your work there"],
+  [
+    { kind: "ref", ref: "refs/tags/v1", sha: "b".repeat(40) },
+    `refs/tags/v1 points at ${"b".repeat(40)}, which task/t does not contain — delete it (\`git update-ref -d refs/tags/v1\`), first bringing onto task/t what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`,
+  ],
+  [
+    { kind: "stash", entry: 1, sha: "c".repeat(40) },
+    "stash@{1} holds work that task/t does not have — apply it on task/t and commit (`git stash pop stash@{1}`) or drop it (`git stash drop stash@{1}`)",
+  ],
+  [{ kind: "operation", operation: "rebase" }, "a `git rebase` is in progress — finish it (`git rebase --continue`) or abort it (`git rebase --abort`)"],
+  [{ kind: "linked_worktree", name: "wt" }, "the linked worktree wt is open — commit what it holds on task/t, then remove it (`git worktree remove wt`)"],
+])("項目 %o は直し方とともに名指される", (item, sentence) => {
+  expect(describeBeyondBranch(item, "task/t")).toBe(sentence);
 });

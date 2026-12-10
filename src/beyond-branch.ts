@@ -25,14 +25,16 @@ export type BeyondBranchItem =
   | { kind: "linked_worktree"; name: string };
 
 /** 判定の引数: 外す盤面の ref と HEAD の条件(task の checkout は HEAD の commit が tip と同じ)。 */
-export type BeyondBranchArgs = { boardRefs: readonly BoardRef[]; headOn: (head: HeadOrigin) => boolean };
+type BeyondBranchArgs = { boardRefs: readonly BoardRef[]; headOn: (head: HeadOrigin) => boolean };
 
 /** ADR 0481 決定1: 基準(HEAD の条件・進行中の操作なし・linked worktree なし)と到達(どの起点の object も tip から辿れる)を判じる。
  *  `reached` は tip から辿れる sha の答え —— replace と grafts を効かせない答えを呼び手が渡す。 */
 export function beyondBranch(origins: CheckoutOrigins, reached: (sha: string) => boolean, { boardRefs, headOn }: BeyondBranchArgs): BeyondBranchItem[] {
-  const items: BeyondBranchItem[] = [];
+  // 進行中の操作が先 —— 止まった rebase の最初の直し方は、HEAD を戻すことでなく rebase を終えるか止めること
+  const items: BeyondBranchItem[] = origins.operations.map(({ operation }) => ({ kind: "operation", operation }));
   if (!headOn(origins.head)) items.push({ kind: "head", ...origins.head });
-  for (const [ref, sha] of origins.refs) {
+  // ref は名前の順 —— 拒否文が、worker が書いた順や packed-refs の行の順に依らない
+  for (const [ref, sha] of [...origins.refs].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (boardRefs.some((board) => board.ref === ref && board.value === sha)) continue;
     // `refs/stash` の値は stash の一番上の entry —— entry として1度だけ名指す
     if (ref === "refs/stash" && origins.stash[0] === sha) continue;
@@ -41,7 +43,6 @@ export function beyondBranch(origins: CheckoutOrigins, reached: (sha: string) =>
   origins.stash.forEach((sha, entry) => {
     if (!reached(sha)) items.push({ kind: "stash", entry, sha });
   });
-  for (const { operation } of origins.operations) items.push({ kind: "operation", operation });
   for (const { name } of origins.worktrees) items.push({ kind: "linked_worktree", name });
   return items;
 }
@@ -55,7 +56,8 @@ export function describeBeyondBranch(item: BeyondBranchItem, branch: string): st
         : `HEAD is ${item.symref ? `on ${item.symref}` : "detached"} at ${item.sha}, not at the tip of ${branch} — check out ${branch} (\`git checkout ${branch}\`) ` +
             `and bring onto it the commits you need from ${item.sha} (\`git merge\` or \`git cherry-pick\`)`;
     case "ref":
-      return `${item.ref} points at ${item.sha}, which ${branch} does not contain — bring it onto ${branch} (\`git merge\` or \`git cherry-pick\`) or delete it (\`git update-ref -d ${item.ref}\`)`;
+      return `${item.ref} points at ${item.sha}, which ${branch} does not contain — delete it (\`git update-ref -d ${item.ref}\`), ` +
+        `first bringing onto ${branch} what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`;
     case "stash":
       return `stash@{${item.entry}} holds work that ${branch} does not have — apply it on ${branch} and commit (\`git stash pop stash@{${item.entry}}\`) or drop it (\`git stash drop stash@{${item.entry}}\`)`;
     case "operation":
