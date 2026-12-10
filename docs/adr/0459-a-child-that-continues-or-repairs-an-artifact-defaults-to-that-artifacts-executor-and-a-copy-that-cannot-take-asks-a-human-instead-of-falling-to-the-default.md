@@ -1,5 +1,7 @@
 # 成果物を続ける・直す子の担当の既定は、その成果物の担い手 —— 写せなければ既定に落とさず人間に宛先を問う
 
+**Status 追記: 決定6 の通知は、ターンが走った spawn に渡ったときだけ渡ったとみなし、それまでは次の spawn へ持ち越す([ADR 0487](0487-a-zero-turn-session-did-not-run-for-the-sessions-after-it-the-exit-records-whether-a-turn-ran-and-unknown-leans-toward-telling-the-worker.md) 決定3、2026-12-10、issue #4406)。**
+
 2026-12-05 の triage → grilling(issue #4249)で決定。担当の無い task を誰が取るかは、type と経路ごとの既定で決まっていた。
 親の担い手を写していたのは、異議の修理(ADR 0237 / 0272 / 0275 / 0279)と、人間の work の統合レビューの修理子(ADR 0374 決定16 への
 2026-11-16 の追記)だけである。分解の子・agent の work の修理子・issue を子として登録したものは、既定 agent に落ちていた。

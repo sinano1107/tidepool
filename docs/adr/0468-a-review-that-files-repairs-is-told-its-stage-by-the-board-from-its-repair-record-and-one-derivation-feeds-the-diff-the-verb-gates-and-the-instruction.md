@@ -1,5 +1,7 @@
 # 修理子を立てる review の段階は盤面が修理子の記録から1つの導出で決め、差分・verb の床と面・段階の指示がそれを読む —— 完了基準は範囲だけを言う
 
+**Status 追記: 決定8 の「走らずにキューへ戻った pickup は数えない」は、ターンが走らなかった session(0ターン)は終わり方に依らず数えない、に広がった([ADR 0487](0487-a-zero-turn-session-did-not-run-for-the-sessions-after-it-the-exit-records-whether-a-turn-ran-and-unknown-leans-toward-telling-the-worker.md) 決定1・2、2026-12-10、issue #4406)。**
+
 2026-12-06 の triage の grilling(issue #4248)で決定。review は修理子を立てると `todo` に戻り、修理子が決着すると盤面は新しい session を spawn する。今 session に届くのは「再開かもしれない」という汎用の1文だけで、自分がどの段階かは伝わらない。ADR 0455 決定6「見届けでは新しい修理子を立てない」を止める床も面も無い。完了基準(`REVIEW_SCOPE`)は「修理子が決着したら差分を確かめる」と言うが、修理子が cancelled のときは読む差分が無く、偽になる。段階の材料(最後の修理子とその status)は ADR 0457・ADR 0278 Status 追記で差分の選び方と完了の値がすでに読んでいるが、独立監査と、修理子の前提の破綻で起こされる経路が漏れていた。現状の調べは issue #4248 にある。
 
 ## 決定
