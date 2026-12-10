@@ -1,5 +1,7 @@
 # 書き手の帰属を判じる比較は盤面が保証した commit の集合から相手を取り、今その場で解き直した1つの値だけで比べない
 
+**Status 追記: 解き手(conflict を解く work の付帯子)の task の差分は、ここで決めた始点でなく、受ける側と相手側の機械的な merge(conflict の印つき)から tip までになる —— 相手側から来た内容を解き手の書いたものと帰属させない([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定6、2026-12-10、issue #3189)。**
+
 2026-12-10 の grilling(issue #3202、#4269 を畳んだ)で決定。task の差分の始点は「fork 元と tip の merge-base」で、fork 元は門のたびに
 系譜の規則で解き直されていた(ADR 0457 決定2)。系譜の規則は「今どこから切るか」に答える規則で、その答えは task 自身のブランチと関係の無い
 理由 —— 祖先の盤面の外での squash 着地、保護ブランチが後からその祖先の行を書き換えたこと —— で動く。動けば始点が過去へ戻り、worker の

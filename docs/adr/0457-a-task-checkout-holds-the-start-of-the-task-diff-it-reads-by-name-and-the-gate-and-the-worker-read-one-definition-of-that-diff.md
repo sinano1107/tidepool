@@ -1,5 +1,7 @@
 # task の checkout は読む task の差分の始点を名前で持ち、完了の門と worker は同じ1つの差分の定義を読む
 
+**Status 追記: 解き手(conflict を解く work の付帯子)の task の差分は、始点の定義によらず、受ける側と相手側の機械的な merge(conflict の印つき)から tip までになる。門・review・解き手が同じ1つを読むことは変わらない([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定6、2026-12-10、issue #3189)。**
+
 **Status 追記: 決定2 の差分の始点は「fork 元と tip の merge-base」から、タスクブランチを切った commit と今の fork 元(完了した task では凍った fork 元)それぞれと tip の merge-base のうち tip に近い方に替わる。今の fork 元は祖先の着地や保護ブランチの後の変更で切り替わり、始点が過去へ戻るため。凍らせる値と「1つの定義」は残る([ADR 0479](0479-a-comparison-that-attributes-a-writer-reads-the-commits-the-board-vouched-for-not-one-value-re-derived-now.md) 決定2〜4、2026-12-10、issue #3202 / #4269)。**
 
 2026-12-05 の grilling(issue #4246、#3055 を寄せた)で決定。task の checkout は `task/<id>` だけを fetch するので、
