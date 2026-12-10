@@ -654,8 +654,8 @@ export interface RecordedSettings {
  *  file に解決するので、大文字に畳んでから照らす(`ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
 const HUMAN_ONLY_PATH = /(^|\/)(\.claude(\/settings(\.local)?\.json)?|\.mcp\.json|\.codex(\/config\.toml|\/rules(\/.*)?)?)$/is;
 
-/** `base` と `tip` の merge-base から `tip` までに entry が変わった行。`base` は完了の門では fork 元
- *  (ADR 0362 決定2 / ADR 0365 決定2)、出題の写しでは面接室の保護ブランチの head(写しの親なので merge-base はそれ自身)。
+/** `base` と `tip` の merge-base から `tip` までに entry が変わった行。`base` は完了の門では task の差分の始点
+ *  (ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)、出題の写しでは面接室の保護ブランチの head(写しの親なので merge-base はそれ自身)。
  *  merge-base が無ければ投げる。 */
 export function treeDeltaEntries(namedPlace: string, base: string, tip: string): TreeDeltaEntry[] {
   return diffTreeEntries(namedPlace, base, tip, { mergeBase: true });

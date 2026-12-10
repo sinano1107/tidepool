@@ -1,4 +1,5 @@
 import type { Allocation } from "./allocation-review.js";
+import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -226,7 +227,8 @@ export type EventPayload =
   // 完了報告と書いたときの木の文脈を持ち、session の読み手はここから読む。主体は event の actor と origin。盤面は書かない(決定2)
   | { kind: "completion_reported"; completion_report: string | null; tree_context: TreeContextField[] | null }
   // ADR 0466 決定2: task が完了した状態の移り変わりだけ。fork_source は work の完了の門が判じた fork 元 —— 親のブランチへ戻す前に解いた値で、
-  // task の差分の始点を凍らせる(ADR 0457 決定2)。recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
+  // task の差分の始点を凍らせる(ADR 0457 決定2)。完了後の task の差分の始点は、これとタスクブランチを切った commit(最新の task_branch_created)から取る(ADR 0479 決定3)。
+  // recorded_tip は記録の tip —— タスクブランチを持つ work の完了だけが持ち、門のある完了の解放はこれを運ぶ(ADR 0478 決定5・6)
   | { kind: "task_completed"; fork_source?: string; recorded_tip?: string }
   | { kind: "task_escalated"; question_id: string }
   // ADR 0448 決定4: 盤面がタスクブランチに書いた、指示の file を直前の信頼できる版に戻す commit(書き手の記録 —— 戻す commit は信頼できる書き手)
@@ -867,7 +869,9 @@ export type EventPayload =
   | { kind: "refire_retried" | "refire_dismissed"; refire: "draft" | "second_round" | "allocation" | "stop_attribution"; target: number }
   // ADR 0195 決定5 / issue #1388: 出口の床が応答予算を超えた成功の応答を切った(盤面スコープ)。読み口の欠陥の記録 ——
   // bytes = 切る前の CallToolResult を丸ごとシリアライズしたバイト数(ADR 0195 追記1)。worker の面では session の task id を載せる。
-  | { kind: "response_truncated"; surface: "management" | "worker"; verb: string; bytes: number; budget: number; task_id?: string };
+  | { kind: "response_truncated"; surface: "management" | "worker"; verb: string; bytes: number; budget: number; task_id?: string }
+  // ADR 0476 決定1・5: 盤面が起動時に1回書く盤面の版(盤面スコープ)。読み手は不具合を追う人間だけ —— push・決定ログ・judge の入力に載せない
+  | ({ kind: "board_started" } & BoardRevision);
 
 export type EventKind = EventPayload["kind"];
 
@@ -961,6 +965,7 @@ const BOARD_SCOPED_KINDS = [
   "lost_refs_accepted",
   "workbench_taken_in",
   "ref_written_without_task",
+  "board_started",
 ] as const satisfies readonly EventKind[];
 type BoardScopedKind = (typeof BOARD_SCOPED_KINDS)[number];
 /** task に帰属させて書く payload(`BOARD_SCOPED_KINDS` 以外)。 */

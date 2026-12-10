@@ -359,9 +359,9 @@ it("親が settings を変えて分解しても子は完了でき、親自身の
   expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("done");
 });
 
-const GITLINK_REFUSAL =
-  "the task branch tip adds or advances a submodule (gitlink) from its fork source; the record carries only this repository and " +
-  "cannot hold a submodule's commits — reset the gitlink to the fork source's value or remove the submodule, and commit, then call complete_task again";
+const gitlinkRefusal = (start: string) =>
+  `the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and ` +
+  `cannot hold a submodule's commits — reset the gitlink to its value at ${start} or remove the submodule, and commit, then call complete_task again`;
 
 it("記録した tip が fork 元に無い gitlink を足していれば path を名指して拒む(ADR 0365 決定2)", async () => {
   const ws = await makeWorkspace("gitlink-added");
@@ -375,7 +375,7 @@ it("記録した tip が fork 元に無い gitlink を足していれば path �
   const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError).toBe(true);
-  expect(result.content[0].text.split("\n")).toEqual([GITLINK_REFUSAL, "- mod"]);
+  expect(result.content[0].text.split("\n")).toEqual([gitlinkRefusal(git(ws.path, "rev-parse", "main")), "- mod"]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 

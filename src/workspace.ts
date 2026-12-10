@@ -66,6 +66,7 @@ import {
   gitWithInput,
   gitWithoutHistoryOverrides,
   isAncestor,
+  keepAroundRef,
   ListingUnreadableError,
   outOfSpace,
   ownWorktreeStatus,
@@ -104,7 +105,7 @@ import {
 } from "./github-auth.js";
 import { wrapReferencesInBackticks } from "./github-body.js";
 import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
-import { judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { branchCutShaOf, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -843,14 +844,23 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
   return { task: read.id, ...repairTip, start };
 }
 
-/** ADR 0457 決定2: task の差分 —— 始点は fork 元と `head` の merge-base で、履歴を共有しなければ undefined。fork 元は完了していなければ
- *  その場で解き、完了していれば完了の記録の凍った値。完了の門・指示の file の判じ直し・checkout が同じこれを読む。 */
+/** ADR 0479 決定2・3: task の差分 —— 始点はタスクブランチを切った commit と fork 元、それぞれと `head` の merge-base のうち `head` に
+ *  近い方。履歴を共有しない候補は外し、どれとも共有しなければ undefined。並ばないとき・切った commit の記録が無いときは fork 元との
+ *  merge-base。fork 元は完了していなければその場で解き、完了していれば完了の記録の凍った値(返す `forkSource` はこれ —— 凍らせる値)。
+ *  完了の門・指示の file の判じ直し・checkout が同じこれを読む(決定4)。 */
 export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
   const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
   const forkSource = frozen ?? taskForkSource(db, named, task, now);
-  let start: string | undefined;
-  gitAnswers(() => (start = git(named.path, "--no-replace-objects", "merge-base", forkSource, head)));
-  return { forkSource, start };
+  const read = (cwd: string, ...args: string[]) => git(cwd, "--no-replace-objects", ...args);
+  const mergeBase = (candidate: string | undefined) => {
+    let base: string | undefined;
+    if (candidate !== undefined) gitAnswers(() => (base = read(named.path, "merge-base", candidate, head)));
+    return base;
+  };
+  const fromForkSource = mergeBase(forkSource);
+  const fromCut = mergeBase(branchCutShaOf(db, task.id));
+  const cutIsNearer = fromCut !== undefined && (fromForkSource === undefined || isAncestor(named, fromForkSource, fromCut, read));
+  return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
 }
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
@@ -3062,7 +3072,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
       // ADR 0388 決定1: 面接室の借りは tip の写しから外し、staging repo と写しの自前の store で数える。
       borrowNamedAfterStage(verified, room);
       carryIntoNamed(room, { checkout: place.path, noun: TASK_CHECKOUT }, { source: repo, ref: "HEAD", own: repo, tip: head, staged: true, description: "the probe's environment", borrowing: verified });
-      const ref = `refs/keep-around/${head}`;
+      const ref = keepAroundRef(head);
       boardRefWriter(db, room, { reason: "interview_room_copy", taskId, at: now })(ref, head, () => git(room.path, "update-ref", ref, head));
       return head;
     }, exclude);
@@ -4557,10 +4567,10 @@ export function restoreBaseline(
   // `refs/heads/a/b` を消してからでないと基準の `refs/heads/a` を書けない)、HEAD とその指し先は最後 —— 途中で落ちても HEAD は元の tip に居て、
   // tree の巻き戻しが合う。HEAD が指していた branch の削除は HEAD を書いた後
   const headTargets = [symrefTarget(current.get("HEAD") ?? ""), symrefTarget(targets.get("HEAD") ?? "")];
-  const restores = [...targets].filter(([ref]) => !kept.some(({ sha }) => ref === `refs/keep-around/${sha}`));
+  const restores = [...targets].filter(([ref]) => !kept.some(({ sha }) => ref === keepAroundRef(sha)));
   const last = (ref: string) => ref === "HEAD" || headTargets.includes(ref);
   const writes = new Map([
-    ...kept.map(({ sha }) => [`refs/keep-around/${sha}`, sha] as const),
+    ...kept.map(({ sha }) => [keepAroundRef(sha), sha] as const),
     ...restores.filter(([ref, value]) => !last(ref) && value === ""),
     ...restores.filter(([ref, value]) => !last(ref) && value !== ""),
     ...restores.filter(([ref, value]) => last(ref) && ref !== "HEAD" && value !== ""),
@@ -4595,7 +4605,7 @@ export function restoreBaseline(
           kind: "baseline_restored",
           workspace: workspace.name,
           restored: restores.map(([ref]) => ref).filter((ref) => written.has(ref)),
-          kept: kept.filter(({ sha }) => written.has(`refs/keep-around/${sha}`)),
+          kept: kept.filter(({ sha }) => written.has(keepAroundRef(sha))),
         },
         at: now,
       });
@@ -4605,7 +4615,7 @@ export function restoreBaseline(
 }
 
 /** spec #3273 text B11: 書き戻しが外して keep-around に残した値の1行。 */
-export const keptValueNotice = ({ ref, sha }: KeptValue): string => `${ref} was ${sha}, kept as refs/keep-around/${sha}`;
+export const keptValueNotice = ({ ref, sha }: KeptValue): string => `${ref} was ${sha}, kept as ${keepAroundRef(sha)}`;
 
 /** ADR 0409 決定2: 手元の「無い」は git が `missing` と答えて何も報告しないことだけ。型を答えれば、何か報告していても在る。replace ref は在る object を
  *  黙って `missing` と見せ、lazy fetch は読みを網に出すので、どちらも切って読む。T3 が sha を名指せるよう sha ごとに読み、分からなければ拒む(text T3)。 */
