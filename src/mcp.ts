@@ -1121,7 +1121,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             const records = { ...assertCompletable(deps.db, task, input), ...(forkSource !== undefined && { fork_source: forkSource }) };
             if (workspace && instructions && instructions.untrusted.length > 0) {
               // ADR 0448 決定4 ①: 拒まず承認 question に —— 完了の拒否(記録の欠け・未完了の子)は先に掛け、worker には今の成功の応答を返す(worker は待たない)。
-              // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く —— raiseInstructionStop は回答の時点の立て直しからも盤面が呼ぶ
+              // ADR 0466 決定1・2: 完了を出した記録は受け取ったここで書く
               reportCompletion(deps.db, task, records, actorId, now, "worker");
               raiseInstructionStop(deps.db, task, workspace.namedPlace, instructions, "completion_gate", records, now);
               return { id: task.id, status: "done" };

@@ -13,8 +13,8 @@ tip に指示の file の判定だけを掛け直して question を立て直し
    tip である。task は `done` でないので merge back はしない。checkout が読めないことも、task の失敗でなく報告後の書き込みの観測になる
    (ADR 0359 決定5 と同じ)。
 2. **答えの時点でタスクブランチが止まりの tip から動いていれば、信頼できない指示の file が残るかどうかに関わらず、question を盤面が
-   閉じて task を queue へ戻す。** 次の session の complete_task が完了の門の全部に掛け直し、指示の file がまだ信頼できなければ門が
-   また①を立てる。答えの経路で question を立て直すことはしない。決定1 の後に tip を動かしうるのは、帯域外の書き込みの基準への復元や、
+   閉じて task を queue へ戻す。** 次の pickup の spawn line(ADR 0448 決定1)が指示の file を
+   判じ直し、まだ信頼できなければ②で止めて session を起こさない。走った session の complete_task は完了の門の全部に掛かる。答えの経路で question を立て直すことはしない。決定1 の後に tip を動かしうるのは、帯域外の書き込みの基準への復元や、
    届かなかった merge back の配り直しのような例外の経路だけである。
 
 ## 退けた形

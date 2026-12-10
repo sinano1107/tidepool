@@ -5019,6 +5019,12 @@ export function resolveUnlessDrifted(
   }
 }
 
+/** 解放が checkout をどう扱うか(ADR 0359 決定1・2・5 / ADR 0483 決定1)。`false` は完了の報告を受け取っていない解放で、checkout の作業を
+ *  タスクブランチへ運び、読めなければ task の失敗にする。`true` は完了で、門のある type は `task_completed` の記録の tip だけを残して報告後の
+ *  書き込みを観測し、門の無い type は運ぶ。`{ stopTip }` は完了の門が①で止めた完了で、止まりの tip だけを残して報告後の書き込みを観測する。
+ *  `true` と `{ stopTip }` は読めない checkout を観測にする。merge back は `true` だけ(呼び手が決める)。 */
+export type ReleaseSettlement = boolean | { stopTip: string };
+
 /** The releasing MCP verbs and teardown share this workspace release path.
  *  Work completion may merge the recorded tip into the ancestor branch
  *  selected from its live lineage (ADR 0053 decision 2 / ADR 0359 decision 2). */
@@ -5030,8 +5036,8 @@ export function releaseWorkspace(
   mergeBack = false,
   githubAuth?: GitHubAuth,
   tokenFailure?: unknown,
-  /** ADR 0359 決定2・5: 完了の解放は門が掛かる範囲で記録を運び、読めない checkout を観測にする。 */
-  completed = false,
+  /** ADR 0359 決定2・5 / ADR 0483 決定1: 完了の解放は門が掛かる範囲で記録を運び、読めない checkout を観測にする。 */
+  completed: ReleaseSettlement = false,
   /** 盤面の家の識別子(ADR 0436 決定3)—— 名前の場所に運ぶ前に所属の印を照らす。Absent → 照らさない。 */
   homeId?: string,
 ): void {
@@ -5066,12 +5072,13 @@ function releaseTaskCheckout(
   mergeBack: boolean,
   githubAuth: GitHubAuth | undefined,
   tokenFailure: unknown,
-  completed: boolean,
+  completed: ReleaseSettlement,
   homeId: string | undefined,
 ): void {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
-  const gated = completed && completionTreeGateApplies(task);
+  // ADR 0359 決定2 / ADR 0483 決定1: 読み直した記録の tip は merge back だけが運ぶ —— ①で止めた完了は merge back しない
+  const gated = completed === true && completionTreeGateApplies(task);
   // 決着より前に消す: 決着の失敗を覆わず、消せなければ何も書かずに投げて後始末の再実行が消し直す
   releaseReadCheckouts(db, task.id);
   // ADR 0436 決定3・4: 名前の場所へ運ぶ(タスクブランチ・merge back)前に印を照らす —— 別の家の印なら運ばずにその workspace の Quarantine。
@@ -5160,14 +5167,14 @@ function removeBoardCheckout(path: string, parents: number): void {
 /** ADR 0369 決定1〜3: workspace の Quarantine の受理の検査が、着け先が `place` の済まなかった解放の「運ぶ」だけをやり直す。後の段は
  *  撃たない —— session の間の ref の比較はやり直さず、merge back は受理がこの後にやり直し、checkout はその後で消す。名前の場所の
  *  事情の失敗は呼び手へ投げる —— Quarantine は既に開いていて、登録し直すと理由が消える。worker の repo の故障は後始末と同じく
- *  task の失敗にして続ける。記録の tip を持たない旧版の完了も解放の失敗にして続ける(ADR 0480 決定3)。決着が完了かは `completed` が後始末と同じく記録から導く。
+ *  task の失敗にして続ける。記録の tip を持たない旧版の完了も解放の失敗にして続ける(ADR 0480 決定3)。決着(完了か、①で止めた完了か —— ADR 0483 決定1)は `completed` が後始末と同じく記録から導く。
  *  ADR 0481 決定4: merge back 後の `task/<id>` と checkout の HEAD が分かれていれば、解放を失敗にして checkout を残す。 */
 export function redoOwedReleases(
   db: Db,
   place: WorkspaceConfig,
   defaultWorkspaceName: string | undefined,
   now: Date,
-  completed: (task: Task) => boolean,
+  completed: (task: Task) => ReleaseSettlement,
 ): void {
   for (const task of tasksOwingReleaseOn(db, place.name, defaultWorkspaceName)) {
     const taskPlace = taskRunPlaceForBoard(db, task, () => place);
@@ -5267,7 +5274,7 @@ function bringTaskCheckout(
   place: TaskCheckoutPlace,
   task: Task,
   now: Date,
-  completed: boolean,
+  completed: ReleaseSettlement,
   /** タスクブランチの移動を告げる文の時(後始末は「session の間」、受理のやり直しは帯域外)。 */
   when: string,
 ): boolean {
@@ -5287,8 +5294,12 @@ function bringTaskCheckout(
   }
   if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now);
   // ADR 0478 決定6: 門のある完了の記録の tip は完了の記録から読む —— 持たないのは旧版の完了で、運ぶ tip を名指せないので checkout を残す
-  // (ADR 0359 決定1)。以下 `recorded` が在ることは門のある完了であることと同じ
-  const recorded = completed && completionTreeGateApplies(task) ? latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip ?? null : undefined;
+  // (ADR 0359 決定1)。ADR 0483 決定1: ①で止めた完了は止まりの tip を残す。以下 `recorded` が在ることは門のある完了であることと同じ
+  const recorded = typeof completed === "object"
+    ? completed.stopTip
+    : completed === true && completionTreeGateApplies(task) ? latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip ?? null : undefined;
+  // ADR 0359 決定5 / ADR 0483 決定1: 完了の報告を受け取った解放(完了と①で止めた完了)は、読めない checkout を観測にする
+  const reported = completed !== false;
   if (recorded === null) throw new EarlierVersionCompletionError(checkout);
   let namedTip = "";
   let nextTip: string | undefined;
@@ -5310,8 +5321,8 @@ function bringTaskCheckout(
     }
     // ADR 0357 決定2: 上限超過は worker の repo の故障 —— 名前の場所を quarantine しない。ADR 0364 決定2: 写しの host の失敗は
     // 決着していない task の失敗、完了済みなら唯一の写しを消さずに名前の場所の失敗として投げる(#3053)
-    if (!(err instanceof CheckoutUnreadableError || err instanceof WorkerTreeGitTimeoutError || (err instanceof CheckoutHostError && !completed))) throw err;
-    if (!completed) {
+    if (!(err instanceof CheckoutUnreadableError || err instanceof WorkerTreeGitTimeoutError || (err instanceof CheckoutHostError && !reported))) throw err;
+    if (!reported) {
       failTaskOnRelease(db, task, checkout, err, now);
       return false;
     }

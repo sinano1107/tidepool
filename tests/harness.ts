@@ -2225,6 +2225,14 @@ export const WORK_COMPLETION = {
 /** setup のみ: 盤面の書き込みを模す口の記録の文脈(ADR 0478 決定4)—— 理由・task・時刻は基準の扱いに効かない。 */
 export const SETUP_REF_WRITE: RefWriteCause = { reason: "merge_back", taskId: null, at: new Date(0) };
 
+/** setup: 盤面の書き手で `task/<id>` を `from` から進める —— `tree` を持ち `from` を親にする commit を書いて返す(帯域外の書き込みにしない)。 */
+export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: string, from: string, tree: string): string {
+  const ref = `refs/heads/task/${taskId}`;
+  const moved = git(ws.path, "commit-tree", tree, "-p", from, "-m", "move the task branch");
+  boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, from));
+  return moved;
+}
+
 /** setup: worker の完了の門の形で完了させる —— `tip`(門が `task/<id>` に着けた値、`recordTaskCheckoutTip` の戻り値)を記録の tip として
  *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は checkout を残す(ADR 0478 決定6)。 */
 export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
