@@ -135,10 +135,15 @@ function stageInstruction(stage: ReviewStage, verbs: TaskVerbSwap): string {
   return withDefinitions(`This review is at the stage where its repair task settled without completing: ${refile}complete the review without it.`, "settled");
 }
 
+/** ADR 0481 決定8: commit を置く先 —— 盤面はタスクブランチだけを読むので、detached HEAD や別のブランチの作業は記録に届かない。id は埋めない ——
+ *  verb の説明は task によらず同じ(受験者の説明文は本番と同じ、ADR 0263 決定10)。 */
+export const ON_TASK_BRANCH = "on your task branch `task/<id>`, not on a detached HEAD or another branch";
+
 /** 作業ツリーの門の1文(#1941)。ADR 0462 決定2: 参照と @ を書かないとも言う —— 取りこぼしを拾うのは commit-msg hook で、この1文は hook が
  *  包む分を減らす。 */
 const COMMIT_BEFORE_COMPLETING =
-  `Commit your work before completing: \`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
+  `Commit your work before completing: \`complete_task\` refuses a dirty tree, and the commit body is where you say what changed and why. ` +
+  `Commit ${ON_TASK_BRANCH}. ${NO_REFERENCES_IN_COMMIT_MESSAGES}`;
 
 // ADR 0017: the worker protocol (rules of the road for a board worker) is a
 // board-wide doctrine, so it lives here and is injected into every session —

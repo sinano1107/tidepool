@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
@@ -89,6 +89,38 @@ it("worker が自分の .git を消した complete_task は、読めない理由
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
   expect((await questions(board)).filter((question) => question.parent_id === task.id)).toEqual([]);
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();
+});
+
+// ADR 0481 決定3: ブランチ外の作業も worker に直せる —— 未 commit より先に判じ、項目と直し方を名指して拒む。項目ごとの文と判定はドメイン層
+// (tests/beyond-branch.test.ts)
+it("detached HEAD に commit を積み worktree も汚れた complete_task は、HEAD の項目と直し方を名指して拒み、uncommitted と言わず、session は続く", async () => {
+  const { board, task, checkout } = await committedWork("complete-beyond-branch");
+  git(checkout, "checkout", "--quiet", "--detach");
+  commitWork(checkout, "detached.txt", "detached work\n");
+  writeFileSync(join(checkout, "dirty.txt"), "not committed\n");
+
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain(`your work is not all on your task branch task/${task.id}`);
+  expect(res.content[0].text).toContain(`\n- HEAD is detached at ${git(checkout, "rev-parse", "HEAD")}, not at the tip of task/${task.id}`);
+  expect(res.content[0].text).not.toContain("uncommitted");
+  expect(board.containers.forceReclaims).toEqual([]);
+  expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+});
+
+it.each<[string, (checkout: string) => void]>([
+  ["tip と同じ commit の別のブランチ名に居る", (checkout) => git(checkout, "checkout", "--quiet", "-b", "foo")],
+  // ADR 0481 決定3: linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
+  ["checkout の外に linked worktree を持つ", (checkout) => git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "..", "linked"))],
+])("%s complete_task は、ブランチ外の作業として拒まれず完了する(ADR 0481 決定1・3)", async (_, wander) => {
+  const { board, task, checkout } = await committedWork("complete-beyond-branch-passes");
+  wander(checkout);
+
+  const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError ?? false).toBe(false);
+  expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
 it("記録の上で task の checkout が開いていなければ、complete_task は素の protocol error でなく failure question を登録して回収し、後始末は解放する場所を自分で解く(ADR 0424 決定2)", async () => {

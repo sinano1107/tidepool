@@ -1,4 +1,5 @@
 import type { Allocation } from "./allocation-review.js";
+import type { BoardRef } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
@@ -253,7 +254,8 @@ export type EventPayload =
   // ADR 0356 決定1・2: 盤面が worker の形で走る task の pickup ごとに task の checkout を作った —— path はその在り処(番地の鍵は pickup の event id)
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
   // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
-  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord }
+  // board_refs は盤面が checkout に書いた ref の名前と書いた値 —— 両方合う間だけブランチ外の作業の起点から外す(ADR 0481 決定6)
+  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord; board_refs?: BoardRef[] }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた(read-only 保証を運ぶ type は残り物を記録した、ADR 0463 決定2)—— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }

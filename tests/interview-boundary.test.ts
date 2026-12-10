@@ -1682,6 +1682,23 @@ it("受験者の詳細と盤面の一覧の行は、その Interview の root �
   expect((await api(t.baseUrl, "GET", `/api/tasks/${examinee}`)).json.interview_root_id).toBe(root.id);
 });
 
+it("work 型の受験者の complete_task にも work の完了の門が掛かり、detached HEAD に積んだ答えを名指して拒む(ADR 0481 決定3)", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const [examinee] = await pose(root.id);
+  await completeMetaReviews(t);
+  expect(t.worker.started.at(-1)!.id).toBe(examinee);
+  const checkout = checkoutOf(t.db, examinee);
+  git(checkout, "checkout", "--quiet", "--detach");
+  commitWork(checkout, "answer.txt", "the answer\n");
+
+  const res = await callAsTask(t, examinee, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain(`\n- HEAD is detached at ${git(checkout, "rev-parse", "HEAD")}, not at the tip of task/${examinee}`);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${examinee}`)).json.status).toBe("in_progress");
+});
+
 it("面接室の木は指示の file の仕組みの外 —— root は出題に CLAUDE.md を組め、受験者が CLAUDE.md を変えた完了は承認 question にならず完了する(ADR 0448 決定8)", async () => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;

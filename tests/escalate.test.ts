@@ -337,6 +337,21 @@ it("answering a multi-item escalation is atomic: a partial submission is refused
   expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("in_progress");
 });
 
+// ADR 0481 決定8: 解放の前の「先に commit せよ」は、commit を置く先をタスクブランチと言う
+it("escalate と declare_premise_breach の説明は、detached HEAD や別のブランチでなく task/<id> の上に先に commit すると言う", async () => {
+  t = await bootTidepool();
+  const task = await registerWork(t, "work");
+  await t.clock.advance(HOUR);
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  const { tools } = await client.listTools();
+  await client.close();
+  const description = (name: string) => tools.find((tool) => tool.name === name)?.description;
+  const onTaskBranch = "on your task branch `task/<id>`, not on a detached HEAD or another branch.";
+
+  expect(description("escalate")).toContain(`Commit your work first, ${onTaskBranch}`);
+  expect(description("declare_premise_breach")).toContain(`commit your work first, ${onTaskBranch}`);
+});
+
 it("answering is a human steering channel: no MCP tool exposes it", async () => {
   t = await bootTidepool();
   const client = await mcpClient(t.mcpBaseUrl);

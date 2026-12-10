@@ -26,6 +26,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
+import { type BeyondBranchItem, type BoardRef, beyondBranch, type CheckoutOrigins, type GitDirOrigins, type HeadOrigin, type Operation } from "./beyond-branch.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { commitMsgHook } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
@@ -616,8 +617,9 @@ function makeCheckout({ at, named, from = named.path, source, branch, descriptio
   const boundedOnBoardCopy = from === named.path ? git : workerRepoGit;
   // ADR 0411 決定1・5: 複製は閉包の全部を受け取る —— 完了の門と同じ strict な fsck(warning も拒む)を受け取るときに当て、門で checkout の故障に
   // なる object を名前の場所の側で止める
+  // ADR 0481 決定10: tag を追わない —— 注釈付き tag の object は tip から辿れず、ブランチ外の作業として当たる
   try {
-    boundedOnBoardCopy(path, "-c", "core.logAllRefUpdates=false", ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--update-head-ok", from, `${source}:refs/heads/${branch}`);
+    boundedOnBoardCopy(path, "-c", "core.logAllRefUpdates=false", ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", "--update-head-ok", from, `${source}:refs/heads/${branch}`);
   } catch (cause) {
     throw fetchFailure ? fetchFailure(cause) : cause;
   }
@@ -800,6 +802,7 @@ function openTaskCheckout(
       ...(reads.length > 0 && { reads }),
       ...(realEnvironment && { real_environment: realEnvironment }),
       ...(diff && { task_diff: diff }),
+      ...(diff && "start" in diff && { board_refs: [{ ref: TASK_DIFF_START_REF, value: diff.start }] }),
     },
   });
 }
@@ -1066,6 +1069,127 @@ function readUntrustedTip(read: UntrustedRead, branch: string): { sha: string; r
   return { sha, ref };
 }
 
+/** worker の text file の行を全部(行の長さは `findUntrustedLine` と同じく縛る)。 */
+function untrustedLines(read: UntrustedRead, rel: string): string[] {
+  const lines: string[] = [];
+  findUntrustedLine(read, rel, (line) => void lines.push(line));
+  return lines.at(-1) === "" ? lines.slice(0, -1) : lines;
+}
+
+/** `findUntrustedLine` は byte を latin1 で読む(行の長さを byte で縛る)—— ref の名前は git が書いた UTF-8 で読み直す。 */
+const utf8 = (latin1: string) => Buffer.from(latin1, "latin1").toString("utf8");
+
+/** ref の file の値: sha か symref の先。ほかは読めない。 */
+function untrustedRefValue(read: UntrustedRead, rel: string): HeadOrigin {
+  const line = utf8(findUntrustedLine(read, rel, (line) => line) ?? "");
+  if (OID.test(line)) return { sha: line };
+  if (line.startsWith("ref: refs/")) return { symref: line.slice("ref: ".length) };
+  throw unreadable(read, `${rel} is not a ref`);
+}
+
+/** ref の名前 → 値(sha か symref)。 */
+type RefValues = Map<string, HeadOrigin>;
+
+/** `dir` の下の `under` から loose の ref を名前 → 値で集める。`.lock` は git の書きかけで ref ではない。 */
+function untrustedLooseRefs(read: UntrustedRead, dir: string, under: string, refs: RefValues): void {
+  assertBeforeDeadline(read);
+  if (!untrustedEntry(read, `${dir}/${under}`, "directory")) return;
+  for (const name of readdirSync(join(read.checkout, dir, under)).filter((name) => !name.endsWith(".lock"))) {
+    const rel = `${dir}/${under}/${name}`;
+    if (lstatSync(join(read.checkout, rel)).isDirectory()) untrustedLooseRefs(read, dir, `${under}/${name}`, refs);
+    else refs.set(`${under}/${name}`, untrustedRefValue(read, rel));
+  }
+}
+
+/** symref を先の ref の sha まで辿る —— git と同じく5段で止め、着かなければ commit が無い。 */
+function resolvedSha(refs: RefValues, value: HeadOrigin, depth = 0): string | undefined {
+  if (value.sha !== undefined || value.symref === undefined || depth === 5) return value.sha;
+  const next = refs.get(value.symref);
+  return next && resolvedSha(refs, next, depth + 1);
+}
+
+const OPERATION_MARKS = [["MERGE_HEAD", "merge"], ["CHERRY_PICK_HEAD", "cherry-pick"], ["REVERT_HEAD", "revert"]] as const;
+
+/** ADR 0481 決定1・2: git dir `dir`(`.git` か `.git/worktrees/<name>`)の HEAD・見える ref・進行中の操作。`shared` は `dir` の loose の ref の下に
+ *  見える ref —— 本体では packed-refs、linked worktree では本体の ref(loose は symref でも同じ名前を覆う)。 */
+function untrustedGitDirOrigins(read: UntrustedRead, dir: string, shared: RefValues = new Map()): GitDirOrigins & { values: RefValues } {
+  const values = new Map(shared);
+  untrustedLooseRefs(read, dir, "refs", values);
+  const value = untrustedRefValue(read, `${dir}/HEAD`);
+  const sha = resolvedSha(values, value);
+  const head = { ...value, ...(sha !== undefined && { sha }) };
+  const operations: { operation: Operation; shas: string[] }[] = [];
+  for (const [mark, operation] of OPERATION_MARKS) {
+    if (!untrustedEntry(read, `${dir}/${mark}`, "regular file")) continue;
+    const shas = untrustedLines(read, `${dir}/${mark}`);
+    if (!shas.every((sha) => OID.test(sha))) throw unreadable(read, `${dir}/${mark} is not a list of object names`);
+    operations.push({ operation, shas });
+  }
+  // 複数の commit の cherry-pick / revert は、止まった1つを `git commit` で解くと印の file が消え、sequencer だけが残る —— git status は途中と言う
+  if (!operations.some(({ operation }) => operation === "cherry-pick" || operation === "revert") && untrustedEntry(read, `${dir}/sequencer`, "directory")) {
+    const todo = untrustedEntry(read, `${dir}/sequencer/todo`, "regular file") ? findUntrustedLine(read, `${dir}/sequencer/todo`, (line) => line) : undefined;
+    operations.push({ operation: todo?.startsWith("revert") ? "revert" : "cherry-pick", shas: [] });
+  }
+  if (untrustedEntry(read, `${dir}/rebase-merge`, "directory")) operations.push({ operation: "rebase", shas: [] });
+  if (untrustedEntry(read, `${dir}/rebase-apply`, "directory")) {
+    operations.push({ operation: untrustedEntry(read, `${dir}/rebase-apply/applying`, "regular file") ? "am" : "rebase", shas: [] });
+  }
+  const refs = new Map([...values].flatMap(([name, { sha }]) => (sha === undefined ? [] : [[name, sha] as const])));
+  return { head, refs, operations, values };
+}
+
+/** ADR 0481 決定1・2: checkout の起点を `readUntrustedTip` と同じ規律で読む —— git に worker の `.git` を開かせない。packed-refs の行が
+ *  壊れていれば読めない(#3826 —— git は黙って飛ばす)。loose の ref が packed-refs の同じ名前に勝つ。symref は先の ref が数えるので起点に持たない。
+ *  linked worktree の見える ref は本体の ref を含む(在るかを確かめるだけで、項目にはしない)。
+ *  shortcut: ref と行をメモリに全部持ち、縛るのは段の上限の時刻だけ —— ref が数十万に積まれた checkout が出れば件数でも縛る。 */
+function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
+  const packed: RefValues = new Map();
+  if (untrustedEntry(read, ".git/packed-refs", "regular file")) {
+    for (const line of untrustedLines(read, ".git/packed-refs").map(utf8)) {
+      if (line.startsWith("#") || (line.startsWith("^") && OID.test(line.slice(1)))) continue;
+      const [oid, name, ...rest] = line.split(" ");
+      if (!OID.test(oid ?? "") || !name?.startsWith("refs/") || rest.length > 0) throw unreadable(read, `.git/packed-refs has a line that is not a packed ref: ${line}`);
+      packed.set(name, { sha: oid! });
+    }
+  }
+  const { values, ...main } = untrustedGitDirOrigins(read, ".git", packed);
+  const stash: string[] = [];
+  if (untrustedEntry(read, ".git/logs/refs/stash", "regular file")) {
+    for (const line of untrustedLines(read, ".git/logs/refs/stash")) {
+      const [, sha] = line.split(" ");
+      if (!OID.test(sha ?? "")) throw unreadable(read, `.git/logs/refs/stash has a line that is not a reflog entry: ${line}`);
+      if (!/^0+$/.test(sha!)) stash.unshift(sha!);
+    }
+  }
+  const worktrees: CheckoutOrigins["worktrees"] = [];
+  if (untrustedEntry(read, ".git/worktrees", "directory")) {
+    for (const name of readdirSync(join(read.checkout, ".git", "worktrees")).sort()) {
+      untrustedEntry(read, `.git/worktrees/${name}`, "directory");
+      const { values: _, ...worktree } = untrustedGitDirOrigins(read, `.git/worktrees/${name}`, values);
+      worktrees.push({ name, ...worktree });
+    }
+  }
+  return { ...main, stash, worktrees };
+}
+
+/** ADR 0481 決定1・2・9: checkout の作業が tip で表せるかを判じる。object が在るかは名前の場所の objects を借りていない自前の写し `own` で
+ *  確かめ(借りた写しでは「無い」と「辿れない」が分からない)、無い object を指す起点は読めない(#3826)。到達は tip の閉包だけを持つ検証済みの
+ *  写し `verified` が答える —— どちらも refs/replace も grafts も持たないので、replace と grafts は効かない。`verified` が名前の場所を借りる前に撃つ。 */
+function judgeBeyondBranch(read: UntrustedRead, { tip, own, verified }: VerifiedTip, boardRefs: readonly BoardRef[]): BeyondBranchItem[] {
+  try {
+    const origins = readCheckoutOrigins(read);
+    const dirShas = ({ head, refs, operations }: GitDirOrigins) => [...(head.sha ? [head.sha] : []), ...refs.values(), ...operations.flatMap(({ shas }) => shas)];
+    const shas = [...new Set([...dirShas(origins), ...origins.stash, ...origins.worktrees.flatMap(dirShas)])];
+    const [absent] = missingIn(own, shas, read.deadline);
+    if (absent !== undefined) throw unreadable(read, `it names the object ${absent}, which its object store does not have`);
+    const unreached = missingIn(verified, shas, read.deadline);
+    // task の checkout の HEAD の条件: HEAD の commit が tip そのもの —— 同じ commit の別のブランチ名も、tip ちょうどの detached も通る
+    return beyondBranch(origins, (sha) => !unreached.has(sha), { boardRefs, headOn: (head) => head.sha === tip });
+  } catch (cause) {
+    throw asUntrustedFailure(read, cause);
+  }
+}
+
 /** 写しの tmp に書けない —— worker でも名前の場所でもない host の失敗(ADR 0364 決定2、pickup と同じ線)。 */
 const copyHostError = (noun: string, cause: unknown) =>
   new CheckoutHostError(`the board cannot make its copy of ${noun}'s git files: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
@@ -1165,10 +1289,11 @@ function borrowNamedAfterStage(verified: string, named: WorkspaceConfig): void {
 
 /** 信じない checkout の tip を検証済みの写しに読んだもの: tip、写し(`verified`)、写しの ref、checkout の自前の object の写し(`own` ——
  *  運んだ後の確かめが数え、入れ直しがそこから組む、ADR 0388 決定1・2)。 */
-type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string };
+type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string; beyondBranch?: BeyondBranchItem[] };
 
-/** ADR 0364 決定1・2: checkout の `branch` の tip を検証済みの盤面所有の repo として開く。 */
-function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, branch: string, use: (read: VerifiedTip) => T): T {
+/** ADR 0364 決定1・2: checkout の `branch` の tip を検証済みの盤面所有の repo として開く。ADR 0481 決定2: `boardRefs` を渡す呼び手には、
+ *  同じ有界の段で判じたブランチ外の作業(`beyondBranch`)も渡す —— 使うかは呼び手が決める。 */
+function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, branch: string, use: (read: VerifiedTip) => T, boardRefs?: readonly BoardRef[]): T {
   const { namedPlace } = place;
   // 名前の場所の側の故障を worker の repo のせいにしない —— ここで落ちれば素の失敗(呼び手の quarantine)
   const format = git(namedPlace.path, "rev-parse", "--show-object-format");
@@ -1181,7 +1306,8 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, branch: string, u
     const [raw, verified] = [join(dir, "raw"), join(dir, "verified")];
     for (const repo of [raw, verified]) hostStep(place.noun, () => initBoardCopy(repo, format));
     copyAndVerifyUntrustedTip(read, raw, verified, sha, ref, format);
-    return use({ tip: sha, verified, tipRef: ref, own: raw });
+    const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw };
+    return use(boardRefs ? { ...verifiedTip, beyondBranch: judgeBeyondBranch(read, verifiedTip, boardRefs) } : verifiedTip);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1206,7 +1332,7 @@ type WorkerTipOtherTasks = { range: TaskRange; refuse: (branches: string[], tip:
  *  commit を持てば `otherTasks.refuse` で投げ、持たなければ検証済みの写しを開いたまま `use` に渡す。ADR 0417 決定2: 数えないのは `current`
  *  (`task/<id>` の今の値)と、保護ブランチ・帰り先の今の値にある commit。数える場所は運び終えた名前の場所 —— 検証済みの写しに名前の場所の
  *  objects を借りさせない(ADR 0412 決定2)。数える手の失敗は、上限超過を除いて名前の場所の側。 */
-function receiveWorkerTip<T>(db: Db, place: TaskCheckoutPlace, task: Task, current: string, otherTasks: WorkerTipOtherTasks, use: (read: VerifiedTip) => T): T {
+function receiveWorkerTip<T>(db: Db, place: TaskCheckoutPlace, task: Task, current: string, otherTasks: WorkerTipOtherTasks, use: (read: VerifiedTip) => T, boardRefs?: readonly BoardRef[]): T {
   const checkout = untrustedTaskCheckout(place);
   const { namedPlace } = place;
   return withVerifiedUntrustedTip(checkout, taskBranch(task.id), (read) => {
@@ -1233,7 +1359,7 @@ function receiveWorkerTip<T>(db: Db, place: TaskCheckoutPlace, task: Task, curre
     }
     if (branches.length > 0) otherTasks.refuse(branches, tip);
     return use(read);
-  });
+  }, boardRefs);
 }
 
 /** 運んだ場所の自前の object の盤面所有の写し `own`、運んだ `tip`、文の名前。`borrowing` は名前の場所の objects を借りる写し(`own` か、その
@@ -1488,8 +1614,8 @@ function unreadableBy(read: (asked: string[]) => string[], ids: string[]): strin
 }
 
 /** `ids` のうち `reader` で `cat-file --batch-check` が missing と言うもの(欠けと zlib の破損)。 */
-function missingIn(reader: string, ids: string[]): Set<string> {
-  const checked = workerRepoGitUntil(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, reader, ["cat-file", "--batch-check"], `${ids.join("\n")}\n`);
+function missingIn(reader: string, ids: string[], deadline = Date.now() + WORKER_TREE_GIT_TIMEOUT_MS): Set<string> {
+  const checked = workerRepoGitUntil(deadline, reader, ["cat-file", "--batch-check"], `${ids.join("\n")}\n`);
   return new Set(checked.split("\n").filter((line) => line.endsWith(" missing")).map((line) => line.split(" ")[0]!));
 }
 
@@ -1566,8 +1692,8 @@ function commitStagedTree(repo: string, tree: string, parent: string, subject: s
  *  同じ写しで worktree を読む view(`changedPaths`)を受ける —— 検証は1回で、view が比べる相手は記録した tip。
  *  ADR 0462 決定3: commit message は `checkBeforeRecord` で ref を進める前に調べ、worker が書き直せるようにする。 */
 export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
-export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: (tip: string, changedPaths: () => string[]) => T, checkBeforeRecord?: (tip: string, recorded: string) => void): T;
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: (tip: string, changedPaths: () => string[]) => unknown, checkBeforeRecord?: (tip: string, recorded: string) => void): unknown {
+export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>, checkBeforeRecord?: (tip: string, recorded: string) => void): T;
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>, checkBeforeRecord?: (tip: string, recorded: string) => void): unknown {
   assertTaskCheckout(place, taskId);
   const { namedPlace } = place;
   const branch = taskBranch(taskId);
@@ -1590,9 +1716,12 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
       checkBeforeRecord?.(tip, old);
       boardRefWriter(db, namedPlace, { reason: "completion_gate", taskId, at: now })(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
     }
-    return check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path)) : tip;
-  });
+    return check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!) : tip;
+  }, check && (latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? []));
 }
+
+/** 完了の門の検査: 記録した tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)。 */
+type TipCheck<T> = (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[]) => T;
 
 /** 作業台を開く(ADR 0371 決定7・9 / ADR 0382 決定5): 鍵の作業台に人間の作業が残っていなければ(作りかけを含む)消して
  *  書く先の ref から作り直し、残っていればそのまま使う —— 開いた question は数えない。読めない作業台は消さずに `WorkbenchUnreadableError`
@@ -1790,7 +1919,8 @@ function repointBoardRefs(named: WorkspaceConfig, workbench: string, carried?: C
     // shallow な名前の場所は境界の ref を黙って落とすので先に名指す
     try {
       assertNotShallow(named.path);
-      git(workbench, ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, named.path, ...refspecs);
+      // ADR 0481 決定10: tag を追わない —— 注釈付き tag の object は書く先の tip から辿れず、ブランチ外の作業として当たる
+      git(workbench, ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", named.path, ...refspecs);
     } catch (cause) {
       deleteRefs(workbench, boardRefs);
       const why = cause instanceof ShallowRepositoryError ? cause.message : `the board cannot give the named workspace's branches to the workbench as \`${boardBranch("*")}\`: ${gitFailureText(cause)}. The board opens no workbench for workspace ${named.name} until every branch of the named workspace at ${named.path} reads whole and passes that check.`;
