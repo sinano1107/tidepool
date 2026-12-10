@@ -5,7 +5,7 @@ import { latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow } from ".
 
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
-import { requeueApprovedInstructionStops } from "./instruction-stop.js";
+import { requeueApprovedInstructionStops, sessionCompletionStopTip } from "./instruction-stop.js";
 
 import type { Slot } from "./slot.js";
 import { getTask, returnToQueue, type Task } from "./tasks.js";
@@ -13,6 +13,7 @@ import {
   ensureWorkspaceToken,
   PlaceNotOpenError,
   quarantineWorkspace,
+  type ReleaseSettlement,
   releaseReadCheckouts,
   releaseWorkspace,
   removeReleasedTaskCheckout,
@@ -56,9 +57,9 @@ export interface TeardownStep {
   /** slot の再観測に加わる、経路ごとの状態の門(cap / watchdog は `in_progress` の
    *  ときだけ)。 */
   ready?: (task: Task) => boolean;
-  /** 完了経路(ADR 0109 決定1・3): 退避ではなく検査を走らせ、work タスクなら
-   *  merge-back まで進む。 */
-  completion?: boolean;
+  /** 完了経路(ADR 0109 決定1・3): 退避ではなく検査を走らせ、work タスクの完了(`true`)なら merge-back まで進む。①で止めた完了
+   *  (`{ stopTip }`)は検査だけで merge back しない(ADR 0483 決定1)。後始末と Quarantine の受理のやり直しが同じ値を読む。 */
+  completion?: ReleaseSettlement;
   /** 完了の門が検査した走る場所(ADR 0363 決定1: 門は名前が解けなければ拒むので、渡るのは解けた場所だけ)。無ければ後始末が解く。 */
   workspace?: WorkspaceConfig;
 }
@@ -97,7 +98,10 @@ export function teardownStep(db: Db, taskId: string): TeardownStep {
       transition: (current, now) => returnToQueue(db, current, { kind: "cap_interrupted" }, now),
     };
   }
-  return { completion: settlement === "completed" };
+  if (settlement === "completed") return { completion: true };
+  // ADR 0483 決定1: ①で止めた完了は done でないので released に読まれるが、解放は完了と同じく門の tip だけを残す
+  const stopTip = settlement === "released" ? sessionCompletionStopTip(db, taskId) : undefined;
+  return { completion: stopTip === undefined ? false : { stopTip } };
 }
 
 /** 後始末の一撃(ADR 0109 決定1): tree rule → 状態遷移 → slot 解放。
@@ -374,7 +378,7 @@ async function teardown(
   if (step.ready && !step.ready(task)) return;
   // 後始末は走る場所(task の checkout、ADR 0356 決定1)に効く。門が渡した workspace は解決済みの走る場所
   const workspace = step.workspace ?? runPlaceToRelease(deps, task);
-  const mergeBack = Boolean(step.completion) && task.type === "work";
+  const mergeBack = step.completion === true && task.type === "work";
   // ADR 0093: merge-back は帰り先を決めるために fetch する。その token の取得だけが
   // ネットワークなので、同期の `releaseWorkspace` の手前で撃つ。失敗は投げずに持ち越す
   // —— ここで投げると tree rule も slot の解放も走らない。
