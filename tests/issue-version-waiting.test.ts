@@ -5,7 +5,6 @@ import { listEvents } from "../src/events.js";
 import type { Issue } from "../src/github.js";
 import { registerThroughHumanDoor } from "../src/human-verbs.js";
 import {
-  completeTask,
   escalateTask,
   expandIssue,
   getTask,
@@ -21,7 +20,7 @@ import {
   type Task,
 } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
-import { answerQuestionViaWebui, decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated, WORK_COMPLETION } from "./harness.js";
+import { answerQuestionViaWebui, completeOnTaskBranch, decomposeTaskViaWorker, HUMAN_WEBUI, recordTaskBranchCreated } from "./harness.js";
 
 /** issue の版の承認 question を held で待つ task の集合と、question の面(ADR 0451 決定6 / ADR 0458 決定5〜7)を domain 層で述べる。 */
 const NOW = new Date("2026-12-03T00:00:00.000Z");
@@ -190,7 +189,7 @@ it("issue の版の承認 question の cancel は、issue つきの task の木�
   const owner = ownerWithQuestion();
   const [finished] = decomposeTaskViaWorker(db, owner, { reason: "split", children: [{ title: "finished half", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW);
   recordTaskBranchCreated(db, finished!.id);
-  completeTask(db, finished!, WORK_COMPLETION, "deckhand", NOW, "worker");
+  completeOnTaskBranch(db, finished!, "deckhand", NOW);
 
   raise(owner);
 

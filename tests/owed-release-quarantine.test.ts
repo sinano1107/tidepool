@@ -7,12 +7,12 @@ import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, getTask, listChildren, pickupTask, registerTask, returnToQueue } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, returnToQueue } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
 import { NamedPlaceSideError, recordTaskCheckoutTip, redoMergeBacks, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { answerQuestionViaWebui, checkoutOf, commitWork, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync, WORK_COMPLETION } from "./harness.js";
+import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
 import { HUMAN_ANSWERER } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -161,8 +161,7 @@ async function mergedChild(file: string) {
   const child = pickupTask(b.db, listChildren(b.db, b.parent.id)[0]!, "deckhand", b.now)!;
   const checkout = await prepareAtPickup(b.db, b.ws, child, { now: b.now, workspacesBaseDir: b.workspacesDir });
   commitWork(checkout.path, file, "child\n");
-  recordTaskCheckoutTip(b.db, checkout, child.id);
-  completeTask(b.db, child, WORK_COMPLETION, "deckhand", b.now, "worker");
+  completeAtGate(b.db, child, recordTaskCheckoutTip(b.db, checkout, child.id, b.now), b.now, "deckhand");
   releaseWorkspace(b.db, checkout, child, b.now, true, undefined, undefined, true);
   const target = `task/${b.parent.id}`;
   expect(git(b.ws.path, "show", `${target}:${file}`)).toBe("child");

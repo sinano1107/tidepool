@@ -40,6 +40,7 @@ import {
   latestEventOfTask,
   pickupSpawn,
   type ReadCheckout,
+  type RefWriteReason,
   type ResourceStop,
   TASK_DIFF_START_REF,
   type TaskCheckoutWriteObservation,
@@ -470,9 +471,9 @@ export async function firePickupPredicates(
       target = withRememberedRepoCheck(db, target, board.now);
       await ensureWorkspaceToken(target, board.githubAuth, { fresh: board.fresh });
       if (board.live?.() === false) return;
-      if (isRemoteBacked(target)) fetchBranchCopy(target, board.githubAuth, protectedBranch(target), boardRefWriter(db, target));
+      if (isRemoteBacked(target)) fetchProtectedCopy(db, target, board.githubAuth, { taskId: null, at: board.now() });
     },
-    park: (target) => parkOnProtectedBranch(db, withRememberedRepoCheck(db, target, board.now)),
+    park: (target) => parkOnProtectedBranch(db, withRememberedRepoCheck(db, target, board.now), { taskId: null, at: board.now() }),
   };
   for (const predicate of predicates) {
     if (board.live?.() === false) return;
@@ -742,7 +743,7 @@ function openTaskCheckout(
   // checkout が受け取った commit。解けない切る元は番地を作る前に `roomForkSource` の文のまま投げる(決定7)
   const copySource = role === undefined ? copySourceBeforeFixing(db, named, task, () => now, fixing.defaultWorkspaceName) : roomCopySource(db, named, task);
   const { source, forkSource } = copySource;
-  const real = fixing.realEnvironment && restingReadSource(db, fixing.realEnvironment);
+  const real = fixing.realEnvironment && restingReadSource(db, fixing.realEnvironment, now);
   const readCopies = roomsReadBy(db, task).map((room) => ({ room, at: CHECKOUT_LAYOUT.read.at(workspacesBaseDir, task.id, pickup.id, room.name) }));
   const copies = [{ at, parents: CHECKOUT_LAYOUT.task.parents }, ...readCopies.map((copy) => ({ at: copy.at, parents: CHECKOUT_LAYOUT.read.parents }))];
   let path: string;
@@ -796,7 +797,6 @@ function openTaskCheckout(
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
     payload: {
       kind: "task_checkout_opened", path,
-      ...(completionTreeGateApplies(task) && { completion_gate: "recorded_tip" as const }),
       ...(reads.length > 0 && { reads }),
       ...(realEnvironment && { real_environment: realEnvironment }),
       ...(diff && { task_diff: diff }),
@@ -864,14 +864,14 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
 }
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
-function restingReadSource(db: Db, place: WorkspaceConfig): { place: WorkspaceConfig; head: string; describe: string } {
+function restingReadSource(db: Db, place: WorkspaceConfig, now: Date): { place: WorkspaceConfig; head: string; describe: string } {
   const describe = `the protected branch \`${protectedBranch(place)}\` and its whole history can be fetched and checked out from the resting workspace.`;
   try {
     assertNotShallow(place.path);
     const ref = exactProtectedBranchRef(place);
     let revision = ref;
     if (holdsBaseline(db, place.name)) {
-      const refs = compareAndFoldBaseline(db, place, "after parking for the Interview checkout");
+      const refs = compareAndFoldBaseline(db, place, "after parking for the Interview checkout", now);
       const value = refs.get(ref) ?? "";
       const target = symrefTarget(value);
       revision = target === undefined ? value : (refs.get(target) ?? "");
@@ -935,6 +935,17 @@ export class RoomCopyGitlinkError extends Error {
 /** ADR 0433 決定4: 盤面が名前の場所の状態を観測して投げる失敗 —— 名前の場所を直せば通る。fetch の失敗(`NamedPlaceFetchError`)の読み手は
  *  子の型だけを読む: 文の整形と拒否が違う。 */
 export class NamedPlaceSideError extends Error {}
+
+/** ADR 0478 決定6: 完了の記録が記録の tip を持たない旧版の完了 —— 運ぶ tip を記録が名指せないので、解放は checkout を残す。後始末は
+ *  Quarantine にし、受理のやり直しは解放の失敗にして回答を通す(ADR 0480 決定3)。文は事実だけを言う(ADR 0480 決定5)。 */
+class EarlierVersionCompletionError extends NamedPlaceSideError {
+  constructor(checkout: string) {
+    super(
+      `The task completed under an earlier board version, whose completion record does not name the tip its completion gate passed, ` +
+        `so the board carried nothing from the task checkout at ${checkout} and did not remove it.`,
+    );
+  }
+}
 
 /** ADR 0364 決定2 / ADR 0411 決定3: 盤面所有の写しから名前の場所へ tip を fetch する段と、検証済みの写しで名前の場所の値と比べる段の失敗 ——
  *  名前の場所の側(解放なら quarantine、verb は資源の停止を登録せず回収する、ADR 0424 決定2・3)。 */
@@ -1554,9 +1565,9 @@ function commitStagedTree(repo: string, tree: string, parent: string, subject: s
 /** ADR 0359 決定1: worker の tip が名前の場所のタスクブランチになるまで完了の門を通さない。ADR 0412 決定4: 門の `check` は記録した tip と、
  *  同じ写しで worktree を読む view(`changedPaths`)を受ける —— 検証は1回で、view が比べる相手は記録した tip。
  *  ADR 0462 決定3: commit message は `checkBeforeRecord` で ref を進める前に調べ、worker が書き直せるようにする。 */
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string): string;
-export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, check: (tip: string, changedPaths: () => string[]) => T, checkBeforeRecord?: (tip: string, recorded: string) => void): T;
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, check?: (tip: string, changedPaths: () => string[]) => unknown, checkBeforeRecord?: (tip: string, recorded: string) => void): unknown {
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
+export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: (tip: string, changedPaths: () => string[]) => T, checkBeforeRecord?: (tip: string, recorded: string) => void): T;
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: (tip: string, changedPaths: () => string[]) => unknown, checkBeforeRecord?: (tip: string, recorded: string) => void): unknown {
   assertTaskCheckout(place, taskId);
   const { namedPlace } = place;
   const branch = taskBranch(taskId);
@@ -1577,7 +1588,7 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, c
     const { tip } = read;
     if (old !== tip) {
       checkBeforeRecord?.(tip, old);
-      boardRefWriter(db, namedPlace)(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
+      boardRefWriter(db, namedPlace, { reason: "completion_gate", taskId, at: now })(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
     }
     return check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path)) : tip;
   });
@@ -1971,6 +1982,8 @@ function takeInWorkbench(
   place: UntrustedCheckout,
   target: string,
   carried: Carried | undefined,
+  /** 取り込みが書く先へ運ぶ task —— 書き込みの記録が付く(ADR 0478 決定4)。人間自身の内容の入口は無い。 */
+  taskId: string | null,
   { entry, answerer, now, humanInstructionSource }: IntakeContext,
   checks: EntryChecks,
 ): { tip: string; commit: string } | undefined {
@@ -1979,7 +1992,7 @@ function takeInWorkbench(
     carryIntoNamed(named, subjectOf(place), { source: verified, ref: tipRef, own, tip, description: "the workbench tip" });
     const commit = writeBoardMerge(db, named, `${tip}^{tree}`, old, tip, `Take in ${target} from the workbench`);
     // ADR 0401 決定1: Git の書き込みが済んでから記録する。間で落ちても、信頼できると誤記しない。
-    advanceBranch(db, named, ref, old, commit);
+    advanceBranch(db, named, ref, old, commit, { reason: "take_in", taskId, at: now() });
     const record = () => {
       const at = now();
       if (humanInstructionSource !== undefined && humanInstructions.length > 0) {
@@ -2072,7 +2085,7 @@ function takeInMergeBack(db: Db, named: WorkspaceConfig, { taskId, target }: { t
     }
   };
   const otherTasks = taskWriteOtherTasks(db, named, { target, again: "answer again", carried: taskBranch(taskId), dropsOwnWork: humanWork, returnValue: humanWork ? returnValue : undefined });
-  return takeInExistingWorkbench(db, named, target, `refs/heads/${taskBranch(taskId)}`, intake, { checks: { otherTasks }, humanWork });
+  return takeInExistingWorkbench(db, named, target, `refs/heads/${taskBranch(taskId)}`, taskId, intake, { checks: { otherTasks }, humanWork });
 }
 
 /** ADR 0376 決定8: 昇格の retry は追いつきの前に、(`task/<root>`, origin の保護ブランチ) の作業台が取り込める tip を持てば先に取り込み、
@@ -2080,7 +2093,7 @@ function takeInMergeBack(db: Db, named: WorkspaceConfig, { taskId, target }: { t
 export function takeInCatchUp(db: Db, workspace: WorkspaceConfig, taskId: string, intake: IntakeContext): string | undefined {
   const [target, carried] = [taskBranch(taskId), exactProtectedBranchRef(workspace)];
   const otherTasks = taskWriteOtherTasks(db, workspace, { target, again: "answer again", carried: shortRef(carried) });
-  return takeInExistingWorkbench(db, workspace, target, carried, intake, { checks: { otherTasks } })?.kept;
+  return takeInExistingWorkbench(db, workspace, target, carried, taskId, intake, { checks: { otherTasks } })?.kept;
 }
 
 /** ADR 0382 決定1: preserve the workbench key and its `board/origin/task/*` alias for work already in progress. */
@@ -2093,7 +2106,7 @@ const outsideHead = (taskId: string, head: string, label?: string): Carried => (
 export function takeInOutsideHead(db: Db, workspace: WorkspaceConfig, taskId: string, head: string, label: string, intake: IntakeContext): { kept: string | undefined } | undefined {
   const target = taskBranch(taskId);
   const otherTasks = taskWriteOtherTasks(db, workspace, { target, again: "answer again", carried: shortRef(outsideHeadRef(taskId)) });
-  return takeInExistingWorkbench(db, workspace, target, outsideHead(taskId, head, label), intake, { checks: { otherTasks } });
+  return takeInExistingWorkbench(db, workspace, target, outsideHead(taskId, head, label), taskId, intake, { checks: { otherTasks } });
 }
 
 /** 入口に固有の検査。`approved` は書く先の値として使う ADR 0103 の突き合わせが認めた値(その後に動いた値は CAS が拒む)。`otherTasks` は
@@ -2126,6 +2139,7 @@ function takeInExistingWorkbench(
   named: WorkspaceConfig,
   target: string,
   carried: Carried,
+  taskId: string,
   intake: IntakeContext,
   /** `checks` は入口に固有の検査。`humanWork` は ADR 0382 決定3: 書く先の人間担当の work 自身の作業台で受ける —— 鍵に運ばれる側は入らず、
    *  `done` まで消さない(決定5)。 */
@@ -2133,7 +2147,7 @@ function takeInExistingWorkbench(
 ): { commit: string; kept: string | undefined } | undefined {
   const place = workbenchOnDisk(named, humanWork ? workbenchAt(named, intake.workbenchBase, target) : workbenchAt(named, intake.workbenchBase, target, carried));
   if (place === undefined) return undefined;
-  const taken = repointingOnRefusal(named, place.path, () => takeInWorkbench(db, named, place, target, carried, {
+  const taken = repointingOnRefusal(named, place.path, () => takeInWorkbench(db, named, place, target, carried, taskId, {
     ...intake, ...(humanWork && { humanInstructionSource: taskIdOfBranch(target) }),
   }, { ...checks, inKey: !humanWork }), carried);
   if (taken === undefined) return undefined;
@@ -2520,7 +2534,7 @@ const workbenchGone = (at: string, target: string, verb: string) =>
  *  拒否は task に何も書かない。`done` の後の merge back の失敗は積み残しで、後始末と同じく workspace の Quarantine を立てる。`done` では
  *  作業台を消す —— 読んだ後に tip が動いていれば残し、text C7 を返す。消せなければそう言う文を返す。ディレクトリがもう無ければ、消せたときと同じく
  *  文を返さない。 */
-export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string) => void): string | undefined {
+export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, base: string, caller: Answerer, now: Date, finish: (forkSource: string, recordedTip: string) => void): string | undefined {
   const target = taskBranch(task.id);
   const ref = `refs/heads/${target}`;
   const at = workbenchAt(named, base, target);
@@ -2547,10 +2561,11 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   // ADR 0457 決定2: 完了の記録が凍らせる fork 元は、`task/<H>` を書く前に解く —— 解けなければ何も書かずに投げ、merge back の後は H 自身を含む
   const forkSource = taskForkSource(db, named, task, () => now);
   let taken: { tip: string; commit: string } | undefined;
+  let recordedTip: string;
   try {
     if (place) {
       taken = repointingOnRefusal(named, place.path, () =>
-        takeInWorkbench(db, named, place, target, undefined, { workbenchBase: base, entry: "complete_task", answerer: caller, now: () => now }, {
+        takeInWorkbench(db, named, place, target, undefined, task.id, { workbenchBase: base, entry: "complete_task", answerer: caller, now: () => now }, {
           humanWork: { again: "complete again", gone: workbenchGone(at, target, "complete") },
           otherTasks: taskWriteOtherTasks(db, named, { target, again: "complete again", returnValue: () => returnSha }),
           returnValue: returnSha,
@@ -2559,14 +2574,16 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
       );
     }
     // tip が `task/<H>` に含まれる(取り込むものが無い)か作業台が無い —— 書く値は `task/<H>` の今の値
-    if (!taken) assertMerges(git(named.path, "rev-parse", "--verify", ref), named);
+    recordedTip = taken?.commit ?? git(named.path, "rev-parse", "--verify", ref);
+    if (!taken) assertMerges(recordedTip, named);
   } catch (err) {
     throwHumanWorkRefusal(err);
   }
-  finish(forkSource);
+  // ADR 0478 決定5: 記録の tip は完了が `task/<H>` に書いた値
+  finish(forkSource, recordedTip);
   if (lineage) {
     try {
-      mergeBackInto(db, named, base, lineage, task.id, "release");
+      mergeBackInto(db, named, base, lineage, task.id, now, "release");
     } catch (err) {
       quarantineWorkspace(db, named.name, err, now);
     }
@@ -2631,7 +2648,7 @@ export function takeInHumanWork(db: Db, named: WorkspaceConfig, task: Task, base
     taken = repointingOnRefusal(named, place.path, () => {
       // ADR 0374 決定6: 人間が merge した帰り先の値も入力の tip —— 完了と同じ
       const returnValue = returnBranchOf(db, named, task, "take in", now).sha;
-      const intaken = takeInWorkbench(db, named, place, target, undefined, { workbenchBase: base, entry: "take_in_work", answerer: caller, now: () => now }, {
+      const intaken = takeInWorkbench(db, named, place, target, undefined, task.id, { workbenchBase: base, entry: "take_in_work", answerer: caller, now: () => now }, {
         humanWork: { again: "take in again", gone },
         otherTasks: taskWriteOtherTasks(db, named, { target, again: "take in again", returnValue: () => returnValue }),
         returnValue,
@@ -2737,7 +2754,7 @@ function takeInHumanContent(
   const branch = protectedBranch(workspace);
   const place = workbenchPlace(workspace, realpathSync(at));
   const taken = repointingOnRefusal(workspace, place.path, () => {
-    const intaken = takeInWorkbench(db, workspace, place, branch, undefined, intake, humanContentChecks(db, branch, checks));
+    const intaken = takeInWorkbench(db, workspace, place, branch, undefined, null, intake, humanContentChecks(db, branch, checks));
     if (!intaken && nothingNew) throw new Error(nothingNew(place.path));
     return intaken;
   });
@@ -2823,7 +2840,7 @@ export function compareSkillInjectionRefs(db: Db, workspace: WorkspaceConfig, no
 }
 
 function compareAndNameWorkspaceStop(db: Db, workspace: WorkspaceConfig, when: string, now: Date): void {
-  compareOrRefuse(db, workspace, when, (err) => {
+  compareOrRefuse(db, workspace, when, now, (err) => {
     quarantineWorkspace(db, workspace.name, err, now);
     return new Error(`${err.message}. Answer the workspace Quarantine (question ${openQuarantineQuestion(db, "workspace", workspace.name)!.id}) first.`);
   });
@@ -2832,20 +2849,20 @@ function compareAndNameWorkspaceStop(db: Db, workspace: WorkspaceConfig, when: s
 /** ADR 0373 決定1・7: workspace の Quarantine の受理の比較 —— pickup と同じ比較器で名前の場所(面接室の名前なら面接室)の全 ref を基準と比べ、
  *  通れば2値行を畳み、違えば text B2 で拒む。基準は撮り直さない。基準の行が無い名前は比べず行も作らない。repo の無い場所は読まない ——
  *  外側の repo を読まず、前半の項がその場所を拒む(spec #3273 の受理の 3)。 */
-export function compareAcceptanceRefs(db: Db, workspace: WorkspaceConfig): void {
+export function compareAcceptanceRefs(db: Db, workspace: WorkspaceConfig, now: Date): void {
   if (!placeHasRepository(workspace.path)) return;
   // Quarantine が開く前に動いた ref(その移動が Quarantine を立てた)にも当たる時の言い方
-  compareOrRefuse(db, workspace, "since the board's baseline", (err) => new RefsMovedError(
+  compareOrRefuse(db, workspace, "since the board's baseline", now, (err) => new RefsMovedError(
     `${err.message}. The board does not accept moved refs. Answer \`${RESTORE_THE_BASELINE}\` to put them back; the values it removes stay under ` +
       "`refs/keep-around/<sha>`, and to keep that content you merge or cherry-pick it in a workbench afterwards.",
   ));
 }
 
 /** Quarantine の受理の比較の形(ADR 0373 決定7・10): 基準の行が無い名前は比べず、pickup と同じ比較器で比べ、違えば `refuse` の返す拒否を投げる。 */
-function compareOrRefuse(db: Db, workspace: WorkspaceConfig, when: string, refuse: (moved: RefsMovedError) => Error): void {
+function compareOrRefuse(db: Db, workspace: WorkspaceConfig, when: string, now: Date, refuse: (moved: RefsMovedError) => Error): void {
   if (!holdsBaseline(db, workspace.name)) return;
   try {
-    compareAndFoldBaseline(db, workspace, when);
+    compareAndFoldBaseline(db, workspace, when, now);
   } catch (err) {
     if (!(err instanceof RefsMovedError)) throw err;
     throw refuse(err);
@@ -3039,7 +3056,7 @@ export function taskBranchTip(workspace: WorkspaceConfig, taskId: string): strin
 
 /** 出題の写し(ADR 0273 決定3): root の作業ツリーを面接室の保護ブランチの head を親にした盤面名義の commit にし、
  *  受験者が fetch する ref を置く(ADR 0276 決定1)。ADR 0367 決定1: tip の検証と tree の検査は面接室へ運ぶ前に済ませる。 */
-export function commitRoomCopy(db: Db, place: RunPlace, taskId: string): string {
+export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Date): string {
   assertTaskCheckout(place, taskId);
   const room = place.namedPlace;
   return withVerifiedUntrustedTip(untrustedTaskCheckout(place), taskBranch(taskId), ({ tip, verified }) => {
@@ -3056,7 +3073,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string): string 
       borrowNamedAfterStage(verified, room);
       carryIntoNamed(room, { checkout: place.path, noun: TASK_CHECKOUT }, { source: repo, ref: "HEAD", own: repo, tip: head, staged: true, description: "the probe's environment", borrowing: verified });
       const ref = keepAroundRef(head);
-      boardRefWriter(db, room)(ref, head, () => git(room.path, "update-ref", ref, head));
+      boardRefWriter(db, room, { reason: "interview_room_copy", taskId, at: now })(ref, head, () => git(room.path, "update-ref", ref, head));
       return head;
     }, exclude);
   });
@@ -3236,7 +3253,7 @@ export function lineageTaskBranch(
 
 /** 名前の場所の HEAD を保護ブランチへ戻す1手。ADR 0345 決定2: HEAD の行に予告して畳む。ADR 0356 決定5: 人間の checkout で
  *  ignored の削除は撃たない(ADR 0352 の削除は worker が走った checkout のものだった)。 */
-function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string): void {
+function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string, by: RefWriteBy): void {
   const ref = `refs/heads/${branch}`;
   const oldTip = git(workspace.path, "rev-parse", "--verify", "HEAD");
   let tip: string;
@@ -3254,7 +3271,7 @@ function checkoutThroughGate(db: Db, workspace: WorkspaceConfig, branch: string)
       if (writes.length > 1) git(workspace.path, "update-ref", ref, tip, "");
       git(workspace.path, "symbolic-ref", "HEAD", ref);
     });
-  });
+  }, { reason: "resting_position", ...by });
 }
 
 /** ADR 0448 決定4: 盤面の名義で、task のブランチの path を渡された版(mode と blob を空白で繋いだもの)に戻す commit を書いて ref を進める
@@ -3265,6 +3282,7 @@ export function commitTrustedVersions(
   taskId: string,
   versions: readonly InstructionVersion[],
   message: string,
+  now: Date,
 ): string | undefined {
   if (versions.length === 0) return undefined;
   const ref = `refs/heads/${taskBranch(taskId)}`;
@@ -3274,7 +3292,7 @@ export function commitTrustedVersions(
     return view(["commit-tree", tree, "-p", tip, "-m", message]).trim();
   });
   recordInstructionRevert(db, named.name, commit, versions);
-  advanceBranch(db, named, ref, tip, commit);
+  advanceBranch(db, named, ref, tip, commit, { reason: "instruction_revert", taskId, at: now });
   return commit;
 }
 
@@ -3283,16 +3301,16 @@ export function commitTrustedVersions(
 export function mergeBackAnsweredCompletion(db: Db, named: WorkspaceConfig, task: Task, workbenchBase: string, now: Date): void {
   try {
     const lineage = lineageTaskBranch(db, named, task, () => now);
-    if (lineage) mergeBackInto(db, named, workbenchBase, lineage, task.id, "release");
+    if (lineage) mergeBackInto(db, named, workbenchBase, lineage, task.id, now, "release");
   } catch (err) {
     quarantineWorkspace(db, named.name, err, now);
   }
 }
 
 /** ADR 0356 決定5: advancing a checked-out branch and following it are one ref-gate step. */
-function advanceBranch(db: Db, workspace: WorkspaceConfig, ref: string, oldTip: string, tip: string): void {
+function advanceBranch(db: Db, workspace: WorkspaceConfig, ref: string, oldTip: string, tip: string, cause: RefWriteCause): void {
   const follows = headValue(workspace) === symrefValue(ref);
-  boardRefWriter(db, workspace)(ref, tip, () => {
+  boardRefWriter(db, workspace, cause)(ref, tip, () => {
     const write = () => git(workspace.path, "update-ref", ref, tip, oldTip);
     if (follows) writeWithWorktree(db, workspace, oldTip, tip, write);
     else write();
@@ -3383,7 +3401,7 @@ function createTaskBranch(db: Db, workspace: WorkspaceConfig, task: Task, now: D
   if (sha === undefined) {
     const source = forkSource ?? taskForkSource(db, workspace, task, () => now);
     // 固定の確かめの後で置かれた symref の指し先には書かない。
-    boardRefWriter(db, workspace)(ref, source, () => git(workspace.path, "update-ref", "--no-deref", ref, source, ""));
+    boardRefWriter(db, workspace, { reason: "task_branch_create", taskId: task.id, at: now })(ref, source, () => git(workspace.path, "update-ref", "--no-deref", ref, source, ""));
     sha = source;
   } else if (hasTaskBranchInForce(db, task.id)) return;
   // ADR 0273 決定8: 面接室で切る task も列の実環境の名前を残す
@@ -3473,11 +3491,16 @@ export async function ensureWorkspaceToken(
 /** ADR 0241 決定1: 収束が merge 済みの根を保護ブランチと比べる前に、保護ブランチの写しを進める —— 写しは pickup と
  *  後始末の fetch でしか動かず、merge の直後はまだ merge された内容を持たない。走っている session の基準の下で写しを
  *  動かすので、原本の sha を先に知ってから口を通して書く(ADR 0243 決定3)。失敗は投げる(呼び手の根の失敗になる)。 */
-export async function refreshProtectedBranch(db: Db, workspace: WorkspaceConfig, auth: GitHubAuth | undefined, now: () => Date): Promise<void> {
+export async function refreshProtectedBranch(db: Db, workspace: WorkspaceConfig, auth: GitHubAuth | undefined, now: () => Date, taskId: string | null): Promise<void> {
   workspace = withRememberedRepoCheck(db, workspace, now);
   if (!isRemoteBacked(workspace)) return;
   await ensureWorkspaceToken(workspace, auth);
-  fetchBranchCopy(workspace, auth, protectedBranch(workspace), boardRefWriter(db, workspace));
+  fetchProtectedCopy(db, workspace, auth, { taskId, at: now() });
+}
+
+/** 保護ブランチの写しを原本へ進める盤面の書き込み(ADR 0243 決定3)—— 口を通し、書き込みの記録を残す(ADR 0478 決定2〜4)。 */
+function fetchProtectedCopy(db: Db, workspace: WorkspaceConfig, auth: GitHubAuth | undefined, by: RefWriteBy): void {
+  fetchBranchCopy(workspace, auth, protectedBranch(workspace), boardRefWriter(db, workspace, { reason: "protected_copy_fetch", ...by }));
 }
 
 async function ensureHeadRepoToken(workspace: WorkspaceConfig, auth: GitHubAuth | undefined, options: { fresh?: boolean } = {}): Promise<void> {
@@ -3684,7 +3707,7 @@ function prepareRefBaseline(db: Db, workspace: WorkspaceConfig, board: { resolve
   const key = workspace.name;
   const first = !holdsBaseline(db, key);
   const declaration = withRememberedRepoCheck(db, workspace, board.now).checkRememberedRepo(workspace);
-  if (!first) compareAndFoldBaseline(db, workspace, "while the checkout rested since the last session");
+  if (!first) compareAndFoldBaseline(db, workspace, "while the checkout rested since the last session", board.now());
   else if (board.resolveRegistered && !isInterviewRoomName(db, key)) confirmBaselinesBeforeFirstCapture(db, board.resolveRegistered, board.now());
   const pin = storedSparsePolicy(db, key);
   if (pin !== undefined && !first) return;
@@ -3713,7 +3736,7 @@ export function compareRefsBeforeLanding(
   if (holdsBaseline(db, workspace.name)) {
     // ADR 0436 決定3・4: 最初の撮りの後の着地も、名前の場所の git を読み書きする前に印を照らす(撮りの前は上の項が照らす)
     assertWorkspaceBelongingMark(db, workspace, board.boardState?.homeId, board.now);
-    compareAndFoldBaseline(db, workspace, "before landing read them");
+    compareAndFoldBaseline(db, workspace, "before landing read them", board.now);
     return;
   }
   const held = firstCaptureHold(db, workspace.name);
@@ -3748,7 +3771,7 @@ function confirmBaselinesBeforeFirstCapture(db: Db, resolveRegistered: Workspace
       throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, err, now));
     }
     try {
-      compareAndFoldBaseline(db, place, "while the checkout rested since the last session");
+      compareAndFoldBaseline(db, place, "while the checkout rested since the last session", now);
     } catch (err) {
       // 読めない checkout も基準どおりとは言えない —— 違いと同じくその名前で止める
       throw new FirstCaptureRefusedError(quarantineWorkspace(db, name, err, now));
@@ -4170,7 +4193,7 @@ export class RefsMovedError extends Error {}
  *
  *  メッセージは**動いた ref を名指しする**。quarantine の確認 question の本文に載り、
  *  人間の修理手順がそのまま読める形になる。予告中の行は2値のまま載る。 */
-function compareAndFoldBaseline(db: Db, workspace: WorkspaceConfig, when: string): ReadonlyMap<string, string> {
+function compareAndFoldBaseline(db: Db, workspace: WorkspaceConfig, when: string, now: Date): ReadonlyMap<string, string> {
   const before = refValues(storedRefs(db, workspace.name));
   const after = refValues(currentRefs(workspace));
   const moved = [...new Set([...before.keys(), ...after.keys()])].filter((ref) => !baselineAllows(before.get(ref), after.get(ref)));
@@ -4184,7 +4207,12 @@ function compareAndFoldBaseline(db: Db, workspace: WorkspaceConfig, when: string
     );
   }
   const announced = [...before].filter(([, value]) => baselineValues(value).length > 1);
-  if (announced.length > 0) updateBaseline(db, workspace, (values) => announced.forEach(([ref]) => values.set(ref, after.get(ref) ?? "")));
+  if (announced.length > 0) {
+    db.transaction(() => {
+      updateBaseline(db, workspace, (values) => announced.forEach(([ref]) => values.set(ref, after.get(ref) ?? "")));
+      for (const [ref, value] of announced) recordLeftoverWrite(db, workspace, ref, value, after.get(ref) ?? "", now);
+    })();
+  }
   return after;
 }
 
@@ -4208,9 +4236,9 @@ function updateBaseline(db: Db, workspace: WorkspaceConfig, edit: (values: Map<s
   return true;
 }
 
-function readRef(workspace: WorkspaceConfig, ref: string, readGit = git): string {
+function readRef(workspace: WorkspaceConfig, ref: string): string {
   try {
-    return readGit(workspace.path, "rev-parse", "--verify", "--quiet", ref);
+    return git(workspace.path, "rev-parse", "--verify", "--quiet", ref);
   } catch {
     return "";
   }
@@ -4226,10 +4254,36 @@ function readCheckoutValue(workspace: WorkspaceConfig, ref: string): string {
   }
 }
 
+/** ADR 0478 決定4: 盤面の ref の書き込みを記録に残す文脈 —— 書いた理由、書いた task(無ければ盤面に付く)、時刻。 */
+export interface RefWriteCause {
+  reason: RefWriteReason;
+  taskId: string | null;
+  at: Date;
+}
+
+/** 理由を足す前の文脈 —— 1つの手が理由の違う書き込みを続けて撃つとき(休止位置と保護ブランチの追従)。 */
+type RefWriteBy = Omit<RefWriteCause, "reason">;
+
+/** 盤面の ref の書き込みの記録を1つ書く(ADR 0478 決定2〜4)。kind は task に付くか盤面に付くかで分かれ、payload は同じ形。 */
+function recordRefWrite(db: Db, workspace: WorkspaceConfig, ref: string, old: string, value: string, { reason, taskId, at }: RefWriteCause): void {
+  const write = { workspace: workspace.name, ref, old, new: value, reason };
+  if (taskId === null) appendEvent(db, { taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "ref_written_without_task", ...write } });
+  else appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "ref_written", ...write } });
+}
+
+/** ADR 0478 決定2・4: 落ちた盤面の2値行 `row` を畳むとき、ref の値 `value` が予告の前の値から動いていれば、落ちた書き込みが届いたので
+ *  書いた手を知らないまま盤面に付けて記録する —— 後の比較の畳みと、後の盤面の書き込みの畳みが同じこれを撃つ。 */
+function recordLeftoverWrite(db: Db, workspace: WorkspaceConfig, ref: string, row: string, value: string, at: Date): void {
+  const [old] = baselineValues(row);
+  if (value !== old) recordRefWrite(db, workspace, ref, old!, value, { reason: "unknown", taskId: null, at });
+}
+
 /** ADR 0243 の口: 盤面が ref を書くときはここを通る(ADR 0356 決定5 の worktree の追従も含む)。書く前に基準のその行を
  *  `<old>|<new>` に予告し、`write()` を撃ち、ref を読み返して `new` なら `{new}`、違えば `{old}` に畳む —— 読み返した
  *  値そのものを基準に入れることは無い(決定2)。`write()` が投げても畳んでから投げ直す。予告と畳みの間で盤面が
  *  落ちれば2値の行が残り、どちらの値も違反と読まれない(決定5)—— 次の比較が ref の持つ側に畳む(ADR 0351 決定4)。
+ *  ADR 0478 決定2・3: 値が変わった ref ごとに、畳みと同じ transaction で `cause` の記録を書く —— 畳みが旧値に戻した ref は書けなかった
+ *  ので残さない。基準の行の無い名前は畳まず、書いた後に読み返して変わっていれば記録だけを書く。
  *
  *  `write()` は同期に限る —— 予告→書く→畳むが1つの同期区間になり、盤面の他の書き込みと交差しない。token の取得
  *  (仲介への往復)は呼び手が予告の前に済ませる。
@@ -4240,8 +4294,11 @@ export function writeBoardRefs(
   workspace: WorkspaceConfig,
   writes: ReadonlyArray<readonly [ref: string, newValue: string]>,
   write: () => void,
+  cause: RefWriteCause,
   alsoAnnounce?: () => void,
 ): void {
+  // ADR 0243 決定5: 基準の行は落ちた盤面の予告で2値でありうる —— 記録の旧値は書く前の ref から読む
+  const old = new Map(writes.map(([ref]) => [ref, readCheckoutValue(workspace, ref)]));
   const before = new Map<string, string>();
   // ADR 0391 決定1: publish's remembered repo is announced in the same DB write as the refs, before `write()` —— a refused announcement ends before any trace exists
   const announced = db.transaction(() => {
@@ -4256,14 +4313,20 @@ export function writeBoardRefs(
       }
     });
   })();
-  if (!announced) {
-    write();
-    return;
-  }
   const fold = () =>
-    updateBaseline(db, workspace, (values) => {
-      for (const [ref, newValue] of writes) values.set(ref, readCheckoutValue(workspace, ref) === newValue ? newValue : before.get(ref)!);
-    });
+    db.transaction(() => {
+      const read = new Map(writes.map(([ref]) => [ref, readCheckoutValue(workspace, ref)]));
+      if (announced) updateBaseline(db, workspace, (values) => {
+        for (const [ref, newValue] of writes) values.set(ref, read.get(ref) === newValue ? newValue : before.get(ref)!);
+      });
+      for (const [ref, newValue] of writes) {
+        const value = read.get(ref)!;
+        const row = before.get(ref) ?? "";
+        // この書き込みが残っていた2値行を1値に畳む —— 落ちた書き込みの記録を、この書き込みの記録より先に書く
+        if (announced && value === newValue && baselineValues(row).length > 1) recordLeftoverWrite(db, workspace, ref, row, old.get(ref)!, cause.at);
+        if (value !== old.get(ref) && (!announced || value === newValue)) recordRefWrite(db, workspace, ref, old.get(ref)!, value, cause);
+      }
+    })();
   try {
     write();
   } catch (err) {
@@ -4531,7 +4594,7 @@ export function restoreBaseline(
       };
       if (tipBefore !== "" && isSha(tipRestored)) writeWithWorktree(db, workspace, tipBefore, tipRestored, write);
       else write();
-    });
+    }, { reason: "baseline_restore", taskId: null, at: now });
   } finally {
     if (written.size > 0) {
       appendEvent(db, {
@@ -4572,8 +4635,8 @@ function knownPresence(workspace: WorkspaceConfig, sha: string): boolean {
 }
 
 /** 1つの workspace の基準に束ねた1本の口(`writeBoardRefs` の1本の形)。 */
-export function boardRefWriter(db: Db, workspace: WorkspaceConfig): RefWriter {
-  return (ref, newValue, write) => writeBoardRefs(db, workspace, [[ref, newValue]], write);
+export function boardRefWriter(db: Db, workspace: WorkspaceConfig, cause: RefWriteCause): RefWriter {
+  return (ref, newValue, write) => writeBoardRefs(db, workspace, [[ref, newValue]], write, cause);
 }
 
 /** ADR 0069 の3条件 —— **既知パス・untracked・0 バイト**をすべて満たすファイルだけが
@@ -4648,13 +4711,13 @@ function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, r
 
 /** ADR 0052 決定7 / ADR 0356 決定5: the resting checkout shows the protected branch's current tree.
  *  A remote-backed place follows origin only by fast-forward, preserving ahead or diverged commits for repair. */
-function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig): void {
+function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig, by: RefWriteBy): void {
   const branch = protectedBranch(workspace);
   const remoteBacked = isRemoteBacked(workspace);
   try {
     // 盤面は名前の場所の HEAD を動かさない(ADR 0356 決定1)が、origin にしか無い保護ブランチは HEAD を保護ブランチの外に置く —— 人間が動かした
     // HEAD は受理の比較が拒む(ADR 0373 決定1)
-    if (headValue(workspace) !== symrefValue(`refs/heads/${branch}`)) checkoutThroughGate(db, workspace, branch);
+    if (headValue(workspace) !== symrefValue(`refs/heads/${branch}`)) checkoutThroughGate(db, workspace, branch, by);
   } catch (cause) {
     throw hostFailure(cause) ?? new NamedPlaceSideError(`workspace ${workspace.name}: protected branch '${branch}' cannot be checked out: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
   }
@@ -4666,7 +4729,7 @@ function parkOnProtectedBranch(db: Db, workspace: WorkspaceConfig): void {
   try {
     if (localSha === remoteSha) return;
     if (isAncestor(workspace, localSha, remoteSha)) {
-      advanceBranch(db, workspace, localRef, localSha, remoteSha);
+      advanceBranch(db, workspace, localRef, localSha, remoteSha, { reason: "protected_branch_follow", ...by });
       return;
     }
     if (!isAncestor(workspace, remoteSha, localSha)) throw new Error("the local and remote histories diverged");
@@ -4833,11 +4896,11 @@ function settleBranches(db: Db, workspace: WorkspaceConfig, task: Task, now: () 
   if (mergeBack) {
     if (tokenFailure !== undefined) throw tokenFailure;
     // ADR 0351 決定3: 基準は切れないので、後始末の fetch も口を通す
-    if (isRemoteBacked(workspace)) fetchBranchCopy(workspace, githubAuth, protectedBranch(workspace), boardRefWriter(db, workspace));
+    if (isRemoteBacked(workspace)) fetchProtectedCopy(db, workspace, githubAuth, { taskId: task.id, at: now() });
   }
   const target = mergeBack && lineageTaskBranch(db, workspace, task, now);
-  if (target) mergeBackInto(db, workspace, workbenchBase, target, task.id, "release", recordedTip);
-  parkOnProtectedBranch(db, workspace);
+  if (target) mergeBackInto(db, workspace, workbenchBase, target, task.id, now(), "release", recordedTip);
+  parkOnProtectedBranch(db, workspace, { taskId: task.id, at: now() });
 }
 
 /** ADR 0369 決定7: 成果が名前の場所のタスクブランチに着いたら(read-only 保証を運ぶ type は残り物を記録したら、ADR 0463 決定2)`task_checkout_released` を刻む。
@@ -4879,7 +4942,7 @@ function releaseTaskCheckout(
     // ADR 0064 決定5 / ADR 0356 決定4: 基準は名前の場所だけが持ち、task の checkout の ref の移動は読まない。HEAD も比べる ——
     // 盤面は名前の場所の HEAD を動かさない(ADR 0356 決定1)ので、session の間の HEAD の移動は人間の書き込み(ADR 0351)
     // ADR 0373 決定12: 退避の行は書いた値で畳まれている(`writeBoardRefs`)—— タスクブランチも除かずに比べる
-    const verifiedRefs = compareAndFoldBaseline(db, namedPlace, "during the session");
+    const verifiedRefs = compareAndFoldBaseline(db, namedPlace, "during the session", now);
     // ADR 0359 決定2・4: 基準比較が済んだ ref を読み直して、帯域外の値を merge back に運ばない。
     const verifiedTip = gated ? verifiedRefs.get(taskRef) : undefined;
     if (gated && !verifiedTip) throw new Error(`workspace ${namedPlace.name}: the recorded task ref ${taskRef} is missing`);
@@ -4944,7 +5007,7 @@ function removeBoardCheckout(path: string, parents: number): void {
 /** ADR 0369 決定1〜3: workspace の Quarantine の受理の検査が、着け先が `place` の済まなかった解放の「運ぶ」だけをやり直す。後の段は
  *  撃たない —— session の間の ref の比較はやり直さず、merge back は受理がこの後にやり直し、checkout はその後で消す。名前の場所の
  *  事情の失敗は呼び手へ投げる —— Quarantine は既に開いていて、登録し直すと理由が消える。worker の repo の故障は後始末と同じく
- *  task の失敗にして続ける。決着が完了かは `completed` が後始末と同じく記録から導く。
+ *  task の失敗にして続ける。記録の tip を持たない旧版の完了も解放の失敗にして続ける(ADR 0480 決定3)。決着が完了かは `completed` が後始末と同じく記録から導く。
  *  運ぶと `task/<id>` は子の merge back より前へ戻りうる —— 受理はこの後で merge back をやり直して戻すので、この順を崩さない。 */
 export function redoOwedReleases(
   db: Db,
@@ -4954,7 +5017,17 @@ export function redoOwedReleases(
   completed: (task: Task) => boolean,
 ): void {
   for (const task of tasksOwingReleaseOn(db, place.name, defaultWorkspaceName)) {
-    bringTaskCheckout(db, taskRunPlaceForBoard(db, task, () => place), task, now, completed(task), "out of band");
+    const taskPlace = taskRunPlaceForBoard(db, task, () => place);
+    try {
+      bringTaskCheckout(db, taskPlace, task, now, completed(task), "out of band");
+    } catch (err) {
+      // ADR 0480 決定3: 記録の欠けは人間の手で直らない —— 拒まずに解放を失敗にし、残した checkout を刻んで回答の notice に告げる(ADR 0393 決定3 と同じ形)
+      if (!(err instanceof EarlierVersionCompletionError)) throw err;
+      db.transaction(() => {
+        failTaskOnRelease(db, task, taskPlace.path, err, now, existsSync(taskPlace.path));
+        recordTaskCheckoutKept(db, task.id, taskPlace.path, now);
+      })();
+    }
   }
 }
 
@@ -4991,43 +5064,16 @@ function bringTaskCheckout(
     return false;
   }
   if (carriesReadOnly(task.type)) return releaseReadOnlyCheckout(db, place, task, now);
-  const gated = completed && completionTreeGateApplies(task);
-  let recorded: string | undefined;
-  let tipLookupFailure: unknown;
+  // ADR 0478 決定6: 門のある完了の記録の tip は完了の記録から読む —— 持たないのは旧版の完了で、運ぶ tip を名指せないので checkout を残す
+  // (ADR 0359 決定1)。以下 `recorded` が在ることは門のある完了であることと同じ
+  const recorded = completed && completionTreeGateApplies(task) ? latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip ?? null : undefined;
+  if (recorded === null) throw new EarlierVersionCompletionError(checkout);
   let evacuationBaseRef = "";
   let wipTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
   try {
-    if (gated) {
-      // ADR 0359 決定3・4: 名前の場所の帯域外の値と比べず、checkout の観測と基準比較を独立に行う
-      const candidates = baselineValues(recordedRef(db, namedPlace.name, taskRef));
-      const opened = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload;
-      const gateRecordedTip = opened?.path === checkout && opened.completion_gate === "recorded_tip";
-      if (candidates.length === 1) {
-        recorded = candidates[0];
-      } else {
-        // ADR 0359 決定3: 名前の場所が読めなくても、worker の repo が読めないことは観測する。
-        try {
-          const current = readRefSnapshotValue(namedPlace, taskRef);
-          recorded = candidates.find((tip) => tip === current);
-          if (recorded === undefined && gateRecordedTip && current && !current.startsWith("symref=")) {
-            // ADR 0369 決定7: 予告の新値から探し、今の ref が門の tip を含むことを確かめる。
-            recorded = candidates.reverse().find((tip) =>
-              tip && readRef(namedPlace, `${tip}^{commit}`, gitWithoutHistoryOverrides) && isAncestor(namedPlace, tip, current, gitWithoutHistoryOverrides));
-          }
-        } catch (err) {
-          tipLookupFailure = err;
-        }
-      }
-      observation = observeTaskCheckout(db, place, task.id, recorded ? [recorded] : []);
-      // ADR 0359 決定1: 旧版の完了では tip が記録にあるとは限らない。確認できなければ checkout を残す
-      if (!gateRecordedTip && tipLookupFailure === undefined &&
-        (!recorded || observation?.observation === "committed" || observation?.observation === "unreadable")) {
-        throw new NamedPlaceSideError(
-          `The task completed under an earlier board version and its recorded tip could not be verified against the task checkout at ${checkout}. ` +
-          "Inspect the retained checkout and restore the intended completion tip before answering.",
-        );
-      }
+    if (recorded) {
+      observation = observeTaskCheckout(db, place, task.id, [recorded]);
     } else {
       // ADR 0373 決定12: 書く前に基準の行と突き合わせる(門と同じ手)
       evacuationBaseRef = taskRefAsRecorded(db, namedPlace, taskRef, when);
@@ -5070,22 +5116,21 @@ function bringTaskCheckout(
     observation = { observation: "unreadable", reason: err.message };
   }
   if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
-  if (tipLookupFailure !== undefined) throw tipLookupFailure;
   const tip = wipTip;
   if (tip) {
     const old = readRefSnapshotValue(namedPlace, taskRef);
     if (old !== evacuationBaseRef) throw taskRefMoved(namedPlace, taskRef, when, evacuationBaseRef, old);
     if (old !== tip) {
-      boardRefWriter(db, namedPlace)(taskRef, tip, () => git(namedPlace.path, "update-ref", "--no-deref", taskRef, tip, old));
+      boardRefWriter(db, namedPlace, { reason: "release", taskId: task.id, at: now })(taskRef, tip, () => git(namedPlace.path, "update-ref", "--no-deref", taskRef, tip, old));
       const current = readRefSnapshotValue(namedPlace, taskRef);
       if (current !== tip) throw taskRefMoved(namedPlace, taskRef, when, tip, current);
     }
   }
-  if (gated) {
+  if (recorded) {
     // ADR 0369 決定7: tree を先に読み、最後に今のタスクブランチが門の tip を持つことを確かめる。
-    if (recorded) gitWithoutHistoryOverrides(namedPlace.path, "ls-tree", "-r", "--format=%(objectmode)", recorded);
+    gitWithoutHistoryOverrides(namedPlace.path, "ls-tree", "-r", "--format=%(objectmode)", recorded);
     const current = readRefSnapshotValue(namedPlace, taskRef);
-    if (!recorded || !current || current.startsWith("symref=")) throw taskRefMoved(namedPlace, taskRef, when, recorded, current);
+    if (!current || current.startsWith("symref=")) throw taskRefMoved(namedPlace, taskRef, when, recorded, current);
     if (recorded !== current) {
       if (!isAncestor(namedPlace, recorded, current, gitWithoutHistoryOverrides)) throw taskRefMoved(namedPlace, taskRef, when, recorded, current);
       const latest = readRefSnapshotValue(namedPlace, taskRef);
@@ -5205,6 +5250,7 @@ function mergeBackInto(
   workbenchBase: string,
   target: string,
   taskId: string,
+  now: Date,
   raisedBy: "release" | "acceptance",
   recordedTip?: string,
 ): void {
@@ -5217,7 +5263,7 @@ function mergeBackInto(
     ? sourceTip
     : mergeCommit(db, workspace, oldTip, sourceTip, `Merge ${source} into ${target}`);
   if (sha === undefined) throw mergeBackConflict(workspace, workbenchBase, source, target, raisedBy, humanWorkReceives(db, target));
-  advanceBranch(db, workspace, ref, oldTip, sha);
+  advanceBranch(db, workspace, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
 }
 
 /** ADR 0371 決定7・11 / ADR 0373 決定9: merge back の conflict は作業台を開き、その在り処・そこで打つ merge・tip の条件・答え直しを言う
@@ -5412,7 +5458,7 @@ export async function redoMergeBacks(
   if (running) {
     throw new Error(`a session or its teardown is still running in workspace ${workspace.name} — answer again once it has finished`);
   }
-  await refreshProtectedBranch(db, workspace, auth, intake.now);
+  await refreshProtectedBranch(db, workspace, auth, intake.now, null);
   compareRefs?.();
   // どの拒否でも休止位置へ戻す。先に落ちた理由(出口の文か git の理由)を休止の失敗より優先し、休止の失敗は運び終えたときだけ投げる
   let failure: { error: unknown } | undefined;
@@ -5430,13 +5476,13 @@ export async function redoMergeBacks(
         if (taken.kept !== undefined) kept.push(taken.kept);
         continue next;
       }
-      mergeBackInto(db, workspace, intake.workbenchBase, pending[0]!.target, pending[0]!.taskId, "acceptance");
+      mergeBackInto(db, workspace, intake.workbenchBase, pending[0]!.target, pending[0]!.taskId, intake.now(), "acceptance");
     }
   } catch (error) {
     failure = { error };
   }
   try {
-    parkOnProtectedBranch(db, workspace);
+    parkOnProtectedBranch(db, workspace, { taskId: null, at: intake.now() });
   } catch (parkError) {
     if (!failure) throw parkError;
   }
@@ -5466,7 +5512,7 @@ export class PromotionStopError extends Error {}
 /** ADR 0105 決定2: catch the task branch up to the protected ref with the task branch as first parent.
  *  ADR 0356 決定5: a checked-out branch's worktree follows its ref.
  *  ADR 0382 決定1: a conflict opens the (workspace, task branch, protected branch) workbench under `workbenchBase`. */
-export function catchUpTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: string, workbenchBase: string, answer: "retry" | "merge" = "retry"): void {
+export function catchUpTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: string, workbenchBase: string, now: Date, answer: "retry" | "merge" = "retry"): void {
   const branch = taskBranch(taskId);
   const ref = `refs/heads/${branch}`;
   const protectedRef = protectedBranchRef(workspace);
@@ -5479,7 +5525,7 @@ export function catchUpTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: st
     // 鍵は取り込み(`takeInCatchUp`)と同じ綴りの ref から
     throw new PromotionStopError(workbenchConflict(workspace, workbenchBase, { subject: protectedBranch(workspace), carried: exactProtectedBranchRef(workspace), target: branch, exit }, "."));
   }
-  advanceBranch(db, workspace, ref, taskSha, merged);
+  advanceBranch(db, workspace, ref, taskSha, merged, { reason: "catch_up", taskId, at: now });
 }
 
 /** ADR 0103 決定1: 保護ブランチの今の値が盤面の記録と一致すれば返し、一致しなければ(記録に行が無い場合も)帯域外として投げる ——
@@ -5561,7 +5607,7 @@ export function mergeTaskToProtected(db: Db, workspace: WorkspaceConfig, taskId:
   const refusalFor = (branches: string[], at: string) =>
     `the tip of the workbench at ${at} contains commits of ${branches.join(", ")}, and a task's work enters ${branch} only through its own landing. ` +
     mergeOnlyCarried(branch, task, "answer again");
-  const taken = takeInExistingWorkbench(db, workspace, branch, `refs/heads/${task}`, { ...intake, entry: "landing_merge" }, {
+  const taken = takeInExistingWorkbench(db, workspace, branch, `refs/heads/${task}`, taskId, { ...intake, entry: "landing_merge" }, {
     checks: { approved: protectedSha, otherTasks: { range: "every task", refusalFor } },
   });
   if (taken !== undefined) return { landed: taken.commit, kept: taken.kept };
@@ -5576,7 +5622,7 @@ export function mergeTaskToProtected(db: Db, workspace: WorkspaceConfig, taskId:
     throw new Error(workbenchConflict(workspace, intake.workbenchBase, { subject: task, carried: `refs/heads/${task}`, target: branch, exit }, "."));
   }
   // ADR 0064 決定4 / ADR 0356 決定5: a human landing may race with a session, so follow only if HEAD is on this ref.
-  advanceBranch(db, workspace, ref, protectedSha, landed);
+  advanceBranch(db, workspace, ref, protectedSha, landed, { reason: "landing_merge", taskId, at: intake.now() });
   return { landed, kept: undefined };
 }
 

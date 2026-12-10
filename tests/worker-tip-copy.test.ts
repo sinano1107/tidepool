@@ -131,7 +131,7 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
   commitWork(place.path, "work.txt", "work\n");
   const blob = await pointers[form](place.path, `task/${task.id}`);
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(CheckoutUnreadableError);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutUnreadableError);
   expect(inNamed(named, blob)).toBe(false);
 });
 
@@ -173,7 +173,7 @@ it.each(["commit", "gc"])("正当な worker の tip は今日どおり記録に�
     expect(existsSync(join(place.path, ".git", "refs", "heads", "task", task.id))).toBe(false);
   }
 
-  expect(recordTaskCheckoutTip(db, place, task.id)).toBe(tip);
+  expect(recordTaskCheckoutTip(db, place, task.id, NOW)).toBe(tip);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(tip);
   expect(git(named.path, "show", `task/${task.id}:more.txt`)).toBe("more");
 });
@@ -240,7 +240,7 @@ it.each([
   renameSync(dir, moved);
   symlinkSync(moved, dir);
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(CheckoutUnreadableError);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutUnreadableError);
   expect(inNamed(named, tip)).toBe(false);
 });
 
@@ -264,7 +264,7 @@ it.skipIf(process.platform !== "linux")("Linux では途中の dir が lstat の
     symlinkSync(join(outside.path, ".git", "objects", outside.blob.slice(0, 2)), dir);
   };
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(/resolves outside the task checkout/);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(/resolves outside the task checkout/);
   expect(inNamed(named, outside.blob)).toBe(false);
 });
 
@@ -279,7 +279,7 @@ it("Interview の受験者が面接室にだけある兄弟の commit を親に�
   const db = openDb(":memory:");
   onTestFinished(() => void db.close());
   const { root, room, place } = await pickedInterviewRoot(db, "tip-copy-room", NOW);
-  const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id));
+  const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id, NOW));
   releaseWorkspace(db, place, root, NOW);
   const examineePlace = await prepareAtPickup(db, room, examinee!);
   const checkout = examineePlace.path;
@@ -302,7 +302,7 @@ it("work の tip が名前の場所にあるだけで自分の branch の閉包�
   const before = git(named.path, "rev-parse", `task/${task.id}`);
   git(place.path, "update-ref", `refs/heads/task/${task.id}`, forgedCommit(place.path, elsewhere));
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(CheckoutUnreadableError);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutUnreadableError);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
 });
 
@@ -319,7 +319,7 @@ it("出題の写しが面接室に欠けた blob を root の tip に持てば�
   const blob = git(room.path, "rev-parse", "HEAD:env.txt");
   rmSync(looseObject(room.path, blob));
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "rev-parse", `refs/keep-around/${head}`)).toBe(head);
   expect(git(room.path, "cat-file", "-p", blob)).toBe("the probe's environment");
@@ -396,7 +396,7 @@ it("運んだ後の確かめが tmp の容量切れで落ちれば写しの host
   );
   vi.stubEnv("PATH", `${shim}:${process.env.PATH}`);
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(CheckoutHostError);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(CheckoutHostError);
 });
 
 it("pack の 0 の連なりは写しで穴にしても byte が保たれ、tip は記録に着く(core.compression=0、ADR 0364 決定3)", async () => {
@@ -407,7 +407,7 @@ it("pack の 0 の連なりは写しで穴にしても byte が保たれ、tip �
   git(place.path, "-c", "pack.compression=0", "repack", "-a", "-d", "-l", "-q");
   const tip = git(place.path, "rev-parse", "HEAD");
 
-  expect(recordTaskCheckoutTip(db, place, task.id)).toBe(tip);
+  expect(recordTaskCheckoutTip(db, place, task.id, NOW)).toBe(tip);
   expect(git(named.path, "cat-file", "-s", `${tip}:zeros.bin`)).toBe(String(4 << 20));
 });
 
@@ -445,7 +445,7 @@ it.each([
 
   let failure: unknown;
   try {
-    recordTaskCheckoutTip(db, place, task.id);
+    recordTaskCheckoutTip(db, place, task.id, NOW);
   } catch (err) {
     failure = err;
   }
@@ -460,7 +460,7 @@ it("名前の場所の objects に書けない tip の記録は fetch の失敗�
   const thaw = freezeObjects(named.path);
   let failure: unknown;
   try {
-    recordTaskCheckoutTip(db, place, task.id);
+    recordTaskCheckoutTip(db, place, task.id, NOW);
   } catch (err) {
     failure = err;
   } finally {

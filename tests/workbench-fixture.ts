@@ -5,12 +5,12 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { Slot } from "../src/slot.js";
-import { completeTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { recordTaskCheckoutTip, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, sessionId, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { checkoutTaskBranch, commitWork, completeAtGate, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup, quarantineQuestion, sessionId, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 作業台の試験の場(spec #3273 group A): merge back が conflict する子と、その workspace の Quarantine への回答。
@@ -49,8 +49,7 @@ export async function completedChild(b: Board, { child, file = "work.txt", body 
   appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: clock.now() });
   commitWork(place.path, file, body);
   work?.(place.path, task);
-  recordTaskCheckoutTip(db, place, task.id);
-  completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, clock.now()), clock.now());
   if (release) {
     release(place, getTask(db, task.id)!);
   } else {

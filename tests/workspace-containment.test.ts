@@ -66,6 +66,7 @@ import {
   quarantineQuestion,
   questions,
   queueWork,
+  SETUP_REF_WRITE,
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
@@ -555,7 +556,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
     writeBoardRefs(b.db, b.ws, [["refs/remotes/origin/main", git(b.ws.path, "rev-parse", "main")]], () => {
       git(b.ws.path, "remote", "add", "origin", origin);
       git(b.ws.path, "push", "--quiet", "origin", "main");
-    });
+    }, SETUP_REF_WRITE);
     const published = { ...b.ws, repo: origin };
     announcePublishedRepo(b.db, published);
     assertRememberedRepo(b.db, published, b.clock.now());
@@ -795,7 +796,7 @@ describe("封じ込めの修理の作業台(ADR 0373 決定7〜10 / ADR 0382 決
       const other = registerTask(b.db, { type: "work", title: "another task", purpose: "p", completion_criteria: "c", workspace: b.ws.name }, b.clock.now(), ...HUMAN_WEBUI);
       const place = await prepareAtPickup(b.db, b.ws, other);
       commitWork(place.path, "other.txt", "the task's\n");
-      recordTaskCheckoutTip(b.db, place as TaskCheckoutPlace, other.id);
+      recordTaskCheckoutTip(b.db, place as TaskCheckoutPlace, other.id, b.clock.now());
       const landing = registerTask(b.db, {
         type: "question", title: "land it", purpose: "a human decides", completion_criteria: "answered",
         question: [{ title: "land it", options: ["merge", "hold"], recommendation: "merge" }],

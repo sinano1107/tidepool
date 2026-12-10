@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { completeTask, getTask, listChildren, registerTask, type Task } from "../src/tasks.js";
+import { getTask, listChildren, registerTask, type Task } from "../src/tasks.js";
 import {
   bootTidepool,
+  completeOnTaskBranch,
   GIT_FIXTURE_TEST_TIMEOUT,
   HOUR,
   HUMAN_WEBUI,
@@ -12,7 +13,6 @@ import {
   runNow,
   seedTaskBranch,
   type Tidepool,
-  WORK_COMPLETION,
 } from "./harness.js";
 
 /** 統合レビューを挟む読み手の親の文面に、レビュー対象の頼まれたことが別の欄で載り、レビュー対象の未承認の版は読み手を pickup で止める
@@ -54,7 +54,7 @@ async function reviewedTask({ issueBacked = true, review_by }: { issueBacked?: b
     ...HUMAN_WEBUI,
   );
   seedTaskBranch(t.db, workspace, w.id);
-  completeTask(t.db, getTask(t.db, w.id)!, WORK_COMPLETION, "deckhand", t.clock.now(), "worker");
+  completeOnTaskBranch(t.db, getTask(t.db, w.id)!, "deckhand", t.clock.now());
   return { w, reviews: reviewsOf(w.id) };
 }
 

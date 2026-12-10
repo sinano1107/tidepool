@@ -27,6 +27,7 @@ import {
   queueWork,
   registerWork,
   runNow,
+  SETUP_REF_WRITE,
   servedQuarantineQuestion,
   sessionId,
   type Tidepool,
@@ -124,7 +125,7 @@ it("approval carries the writer through a non-fast-forward merge back (ADR 0454)
   const parentRef = `refs/heads/task/${parent.id}`;
   const parentBase = git(ws.path, "rev-parse", parentRef);
   const parentTip = git(ws.path, "commit-tree", `${parentBase}^{tree}`, "-p", parentBase, "-m", "Record parent progress");
-  boardRefWriter(t.db, ws)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
+  boardRefWriter(t.db, ws, SETUP_REF_WRITE)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip, parentBase));
   const report = "The guide and instruction change are ready.";
   const context = [
     { name: "verification", title: "Verification", text: "Checked the guide against the task criteria." },

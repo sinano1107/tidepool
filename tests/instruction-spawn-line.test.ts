@@ -31,6 +31,7 @@ import {
   queueWork,
   registerWork,
   runNow,
+  SETUP_REF_WRITE,
   seedTaskBranch,
   sessionId,
   type Tidepool,
@@ -736,7 +737,7 @@ it.each(["ready", "moved tip", "restart"] as const)("approval settles a second s
   const second = await registerWork(t, "use the same instruction write");
   seedTaskBranch(t.db, ws, second.id, "main");
   const ref = `refs/heads/task/${second.id}`;
-  boardRefWriter(t.db, ws)(ref, writer, () => git(ws.path, "update-ref", ref, writer));
+  boardRefWriter(t.db, ws, SETUP_REF_WRITE)(ref, writer, () => git(ws.path, "update-ref", ref, writer));
   if (scenario === "ready") {
     await api(t.baseUrl, "POST", "/api/pause", { paused: false });
     await t.clock.advance(HOUR);
@@ -750,7 +751,7 @@ it.each(["ready", "moved tip", "restart"] as const)("approval settles a second s
   expect(secondStop.question_instruction_stop.entries).toMatchObject([{ path: "CLAUDE.md", commit: writer }]);
   if (scenario === "moved tip") {
     const advanced = git(ws.path, "commit-tree", `${writer}^{tree}`, "-p", writer, "-m", "Record progress");
-    boardRefWriter(t.db, ws)(ref, advanced, () => git(ws.path, "update-ref", ref, advanced, writer));
+    boardRefWriter(t.db, ws, SETUP_REF_WRITE)(ref, advanced, () => git(ws.path, "update-ref", ref, advanced, writer));
   }
 
   if (scenario === "restart") {

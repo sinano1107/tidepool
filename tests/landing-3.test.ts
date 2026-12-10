@@ -22,7 +22,6 @@ import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
 import {
   cancelTaskDirectly,
-  completeTask,
   getTask,
   listBoard,
   pickupTask,
@@ -50,6 +49,8 @@ import {
   CLEAN_LANDING_INTAKE,
   checkoutTaskBranch,
   commitWork,
+  completeAtGate,
+  completeOnTaskBranch,
   failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -61,7 +62,7 @@ import {
   parentsOf,
   prepareAtPickup,
   quarantineQuestion,
-  WORK_COMPLETION,
+  SETUP_REF_WRITE,
 } from "./harness.js";
 import {
   afterEachPush,
@@ -707,7 +708,7 @@ it("門に当たった PR は面が変わっていなければキューに残り
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   expect(github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });
@@ -727,7 +728,7 @@ it("門が閉じている間にダイヤルが escalate へ変わった PR は�
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   // 外れた後の tick で何も重ならない
   await landing.tick("auto_merge");
@@ -762,7 +763,7 @@ it.each([
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child!, "worker", clock.now());
   await landing.tick("auto_merge");
   // 外れた後の tick で何も重ならない
   await landing.tick("auto_merge");
@@ -782,7 +783,7 @@ it("門が閉じている間にダイヤルが external へ変わった PR は�
   await landing.tick("auto_merge");
   expect(boardEvents(db, work.id, "auto_merge_withdrawn")).toEqual([]);
 
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   // 外れた後の tick で何も重ならない
   await landing.tick("auto_merge");
@@ -808,7 +809,7 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   git(workspace.path, "checkout", "main");
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
-  completeTask(db, repair, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, repair, "worker", clock.now());
   releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   return { ...pr, repair: getTask(db, repair.id)!, question, workbenchBase };
@@ -895,7 +896,7 @@ it("merge back が走らなかった修理は、受理の検査が帰り先へ m
   const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
   // 名前の場所が休止位置の外に居る(受理の検査が戻す)。旧: 手で出した —— HEAD の移動も ref の違いなので、ADR 0373 決定1 の後は
   // 受理が拒む。盤面の口で出す(基準の HEAD の行も付いてくる)
-  writeBoardRefs(db, workspace, [["HEAD", `symref=refs/heads/task/${work.id}`]], () => git(workspace.path, "checkout", "-q", `task/${work.id}`));
+  writeBoardRefs(db, workspace, [["HEAD", `symref=refs/heads/task/${work.id}`]], () => git(workspace.path, "checkout", "-q", `task/${work.id}`), SETUP_REF_WRITE);
   quarantineWorkspace(db, workspace.name, new Error("GitHub token acquisition failed"), clock.now());
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   const pollNow = vi.fn();
@@ -923,7 +924,7 @@ it.each([
   const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
   // 修理が分かれた後に帰り先が進む —— merge back は ff にならず merge commit を作る。進めるのは盤面の口(手で進めると受理が拒む、ADR 0373 決定1)
   const movedOn = git(workspace.path, "commit-tree", `task/${work.id}^{tree}`, "-p", `task/${work.id}`, "-m", "moved on");
-  boardRefWriter(db, workspace)(`refs/heads/task/${work.id}`, movedOn, () => git(workspace.path, "update-ref", `refs/heads/task/${work.id}`, movedOn));
+  boardRefWriter(db, workspace, SETUP_REF_WRITE)(`refs/heads/task/${work.id}`, movedOn, () => git(workspace.path, "update-ref", `refs/heads/task/${work.id}`, movedOn));
   const targetBefore = git(workspace.path, "rev-parse", `task/${work.id}`);
   // 原本の保護ブランチも進む —— やり直しの休止位置の ff がローカルの保護ブランチを動かす
   pr.publish("merged.txt", "merged on GitHub\n", "merged outside");
@@ -1013,7 +1014,7 @@ it("受理は名前の場所を自分の git で読み、見える変更を拒�
   checkoutTaskBranch(db, workspace, repair.id, `task/${work.id}`);
   commitWork(workspace.path, "README.md", "repaired\n");
   git(workspace.path, "checkout", `task/${work.id}`);
-  completeTask(db, repair, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, repair, "worker", clock.now());
   // The board sees the change before attempting merge-back or parking.
   writeFileSync(join(workspace.path, "README.md"), "local\n");
   quarantineWorkspace(db, workspace.name, new Error("GitHub token acquisition failed"), clock.now());
@@ -1663,8 +1664,7 @@ it("積み残しの retry が撃ち直す merge back が同じ帰り先へ2つ c
     const child = attachUnsettledChild(db, clock, work.id);
     const place = await prepareAtPickup(db, workspace, child);
     commitWork(place.path, "repair.txt", body);
-    recordTaskCheckoutTip(db, place, child.id);
-    completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+    completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, clock.now()), clock.now());
     children.push(child);
   }
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "from the root\n");
@@ -1729,8 +1729,7 @@ it("積み残しの retry が作業台から取り込む記録の時刻は、mer
   const child = attachUnsettledChild(db, clock, work.id);
   const place = await prepareAtPickup(db, workspace, child);
   commitWork(place.path, "repair.txt", "from the child\n");
-  recordTaskCheckoutTip(db, place, child.id);
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, clock.now()), clock.now());
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "from the root\n");
   finish(db, clock, work);
   await expect(convergeOn(landingWith(), work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
@@ -2078,8 +2077,7 @@ it("修理が done で後始末が merge back する前のローカル着地の 
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, "repair.txt", "fixed\n");
   // 完了の門が修理の tip を名前の場所へ引く(ADR 0356 決定3)
-  recordTaskCheckoutTip(db, place, repair.id);
-  finish(db, clock, repair);
+  finish(db, clock, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()));
   markTeardown(db, repair.id, clock.now());
   const protectedHead = git(workspace.path, "rev-parse", "main");
 
@@ -2478,7 +2476,7 @@ it("門が閉じている間も profile は読まれ、解決できなければ�
   expect(quarantineQuestion(db, "agent", "tako")).toBeDefined();
 
   resolveAuthority = () => profile("auto_if_ci_green");
-  completeTask(db, child, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child, "worker", clock.now());
   await landing.tick("auto_merge");
   expect(github.merged).toEqual([{ path: workspace.path, number: 1 }]);
 });

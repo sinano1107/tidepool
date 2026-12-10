@@ -8,10 +8,10 @@ import { namePickupPredicates } from "../src/pickup-predicates.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, getTask, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, recordTaskCheckoutTip, refValues, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 盤面自身の ref の書き込みは口(ADR 0243 決定4)を通り、基準の行は書いた値の1値に畳まれる(ADR 0351 決定3、#2950)。
@@ -63,7 +63,7 @@ function expectHooksAndSigningInactive(hooks: string): void {
 async function expectCaughtUp(db: Db, ws: WorkspaceConfig, taskId: string): Promise<void> {
   const head = git(ws.path, "rev-parse", "HEAD");
 
-  catchUpTaskBranch(db, ws, taskId, await tempDir("tidepool-task-checkouts-"));
+  catchUpTaskBranch(db, ws, taskId, await tempDir("tidepool-task-checkouts-"), NOW);
 
   expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
   expect(git(ws.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
@@ -106,7 +106,7 @@ it("catch-up leaves the task ref and baseline intact if merge provenance cannot 
     const workbenchBase = await tempDir("tidepool-task-checkouts-");
     db.exec("CREATE TRIGGER refuse_merge_record BEFORE INSERT ON board_merges BEGIN SELECT RAISE(ABORT, 'test refused merge provenance'); END");
 
-    expect(() => catchUpTaskBranch(db, ws, task.id, workbenchBase)).toThrow("test refused merge provenance");
+    expect(() => catchUpTaskBranch(db, ws, task.id, workbenchBase, NOW)).toThrow("test refused merge provenance");
 
     expect(git(ws.path, "rev-parse", ref)).toBe(before);
     expectRowsCurrent(db, ws.name, ws, [ref, "refs/heads/main"]);
@@ -156,7 +156,7 @@ it("merge back and parking ignore repo-local hooks, signing and merge drivers (A
     git(ws.path, "checkout", "main");
     const place = await prepareAtPickup(db, ws, child);
     commitWork(place.path, "shared.txt", shared("base", "child"));
-    recordTaskCheckoutTip(db, place, child.id);
+    completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
 
     const hooks = installHookAndSigningProbes(ws);
     writeFileSync(join(hooks, "merge-driver"), '#!/bin/sh\ntouch "$0.ran"\nexit 1\n', { mode: 0o755 });
@@ -183,12 +183,12 @@ it("local landing follows HEAD without executing a repo-local smudge command (AD
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, ".gitattributes", "landed.txt filter=probe\n");
     commitWork(place.path, "landed.txt", "landed content\n");
-    recordTaskCheckoutTip(db, place, task.id);
+    recordTaskCheckoutTip(db, place, task.id, NOW);
     releaseWorkspace(db, place, task, NOW, false, undefined, undefined, true);
     const other = work(db, "land a divergent change first");
     const otherPlace = await prepareAtPickup(db, ws, other);
     commitWork(otherPlace.path, "other.txt", "other content\n");
-    recordTaskCheckoutTip(db, otherPlace, other.id);
+    recordTaskCheckoutTip(db, otherPlace, other.id, NOW);
     releaseWorkspace(db, otherPlace, other, NOW, false, undefined, undefined, true);
     mergeTaskToProtected(db, ws, other.id, CLEAN_LANDING_INTAKE);
 
@@ -221,7 +221,7 @@ it("local landing restores the old worktree when Git cannot lock the protected r
     const before = git(ws.path, "rev-parse", "HEAD");
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, "landed.txt", "landed content\n");
-    recordTaskCheckoutTip(db, place, task.id);
+    recordTaskCheckoutTip(db, place, task.id, NOW);
     releaseWorkspace(db, place, task, NOW, false, undefined, undefined, true);
     const lock = join(ws.path, ".git", "refs", "heads", "main.lock");
     writeFileSync(lock, "");
@@ -245,7 +245,7 @@ it("remote-backed の完了の後始末の merge back の fetch の後、基準�
   const place = await prepareAtPickup(db, workspace, task);
   publish("merged.txt", "landed on the remote\n", "merge on the remote");
   commitWork(place.path, "work.txt", "work\n");
-  recordTaskCheckoutTip(db, place, task.id);
+  completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, NOW), NOW);
   const hooks = installHookAndSigningProbes(workspace);
 
   releaseWorkspace(db, place, task, NOW, true, undefined, undefined, true);
@@ -406,7 +406,7 @@ it("pickup の fetch の後に休止位置が落ちても、基準の refs/remot
   commitWork(workspace.path, "local.txt", "local commit\n");
   const local = git(workspace.path, "rev-parse", "main");
   git(workspace.path, "reset", "--quiet", "--hard", "main~1");
-  boardRefWriter(db, workspace)("refs/heads/main", local, () => git(workspace.path, "reset", "--quiet", "--hard", local));
+  boardRefWriter(db, workspace, SETUP_REF_WRITE)("refs/heads/main", local, () => git(workspace.path, "reset", "--quiet", "--hard", local));
 
   await expect(prepareAtPickup(db, workspace, work(db, "never runs"))).rejects.toThrow("cannot fast-forward");
 
@@ -422,7 +422,7 @@ async function roomWithPickedExaminee() {
   const root = interviewRoot(db, workspace, NOW);
   openTestInterviewRoom(db, root);
   const { room, place: rootPlace } = await pickUpInterviewRoot(db, root, workspace);
-  const head = commitRoomCopy(db, rootPlace, root.id);
+  const head = commitRoomCopy(db, rootPlace, root.id, NOW);
   const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", head) as [Task];
   releaseWorkspace(db, rootPlace, root, NOW);
   const checkout = await prepareAtPickup(db, room, examinee);
@@ -524,7 +524,7 @@ it("ADR 0239 帰結の手の `git merge -s ours` を quarantine 中の名前の�
   commitWork(resumedLanding.path, "repair.txt", "conflicting\n");
   releaseWorkspace(db, resumedLanding, landing, NOW);
   const resumedRepair = await prepareAtPickup(db, ws, repair);
-  completeTask(db, repair, WORK_COMPLETION, "worker", NOW, "worker");
+  completeOnTaskBranch(db, repair, "worker", NOW);
   releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true);
   const question = quarantineQuestion(db, "workspace", ws.name)!;
   expect(question.purpose).toContain(`task/${repair.id} does not merge cleanly`);

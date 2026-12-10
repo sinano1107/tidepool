@@ -3,19 +3,16 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, sy
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
 import { completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
   boardRefWriter,
   NamedPlaceFetchError,
-  NamedPlaceSideError,
   quarantineWorkspace,
   type RunPlace,
   recordTaskCheckoutTip,
-  redoOwedReleases,
   releaseWorkspace,
   type WorkspaceConfig,
   workspaceNeedsHuman,
@@ -23,6 +20,8 @@ import {
 import {
   breakCheckoutStaging,
   commitWork,
+  completeAsEarlierVersion,
+  completeAtGate,
   completedInterviewRoot,
   completionTreePaths,
   fixGitDates,
@@ -36,6 +35,7 @@ import {
   quarantineQuestion,
   REPORT_ONLY_COMPLETION,
   readOnlyResidues,
+  SETUP_REF_WRITE,
   STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
@@ -72,7 +72,7 @@ async function pickedUpSession(type: TaskType = "work", seed?: (ws: WorkspaceCon
 }
 
 /** 完了の門の記録の手(`recordTaskCheckoutTip`): worker の tip を名前の場所のタスクブランチにする。 */
-const gateFetch = (db: Db, place: RunPlace, task: Task) => recordTaskCheckoutTip(db, place, task.id);
+const gateFetch = (db: Db, place: RunPlace, task: Task) => recordTaskCheckoutTip(db, place, task.id, NOW);
 
 /** 完了経路の後始末そのもの(`runTeardown` が組み立てる引数と同じ形)—— work タスクの
  *  完了だけが merge-back まで進む。 */
@@ -89,7 +89,8 @@ async function completedCarryingSession(name: string): Promise<{ db: Db; task: T
 
 const treeIsDirty = (db: Db, place: RunPlace, task: Task) => completionTreePaths(db, place, task.id).length > 0;
 
-async function completedChild(legacy?: "stale" | "recorded") {
+/** `earlierVersion` は完了の記録が記録の tip を持たない旧版の完了(ADR 0478 決定6)。 */
+async function completedChild(earlierVersion = false) {
   const db = openDb(":memory:");
   const ws = await makeWorkspace("completed-child");
   const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
@@ -98,13 +99,10 @@ async function completedChild(legacy?: "stale" | "recorded") {
   const registered = registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
   const task = pickupTask(db, registered, "deckhand", NOW)!;
   const place = await prepareAtPickup(db, ws, task);
-  if (legacy) {
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: place.path }, at: NOW });
-  }
   commitWork(place.path, "child.txt", "child work\n");
-  const tip = git(place.path, "rev-parse", "HEAD");
-  if (legacy !== "stale") gateFetch(db, place, task);
-  completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
+  const tip = gateFetch(db, place, task);
+  if (earlierVersion) completeAsEarlierVersion(db, task, NOW);
+  else completeAtGate(db, task, tip, NOW);
   return { db, ws, task: getTask(db, task.id)!, place, tip, parentBranch };
 }
 
@@ -155,10 +153,9 @@ it("完了報告後に worker の .git が無くなっても記録の tip を運
   }
 });
 
-it.each(["stale", "unreadable", "matching"])("旧版で完了した task は worker tip と照合してから解放する (worker=%s)", async (worker) => {
-  const { db, task, ws, place, tip, parentBranch } = await completedChild(worker === "matching" ? "recorded" : "stale");
+it("完了の記録が記録の tip を持たない旧版の完了の解放は、checkout が tip を持っていても運ばずに残し、人間に満たせない条件を言わずに workspace の Quarantine で返す(ADR 0478 決定6 / ADR 0480 決定5)", async () => {
+  const { db, task, ws, place, parentBranch } = await completedChild(true);
   try {
-    if (worker === "unreadable") rmSync(join(place.path, ".git"), { recursive: true });
     const branch = `task/${task.id}`;
     const before = git(ws.path, "rev-parse", branch);
 
@@ -166,25 +163,33 @@ it.each(["stale", "unreadable", "matching"])("旧版で完了した task は wor
 
     expect(git(ws.path, "rev-parse", branch)).toBe(before);
     expect(writeObservations(db, task)).toEqual([]);
-    if (worker === "matching") {
-      expect(git(ws.path, "rev-parse", parentBranch)).toBe(tip);
-      expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-      expect(existsSync(place.path)).toBe(false);
-    } else {
-      expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain("earlier board version");
-      expect(git(ws.path, "ls-tree", "--name-only", parentBranch, "--", "child.txt")).toBe("");
-      expect(readFileSync(join(place.path, "child.txt"), "utf8")).toBe("child work\n");
-    }
+    const purpose = quarantineQuestion(db, "workspace", ws.name)?.purpose;
+    expect(purpose).toContain("earlier board version");
+    expect(purpose).toContain(place.path);
+    expect(purpose).not.toContain("restore the intended completion tip");
+    expect(git(ws.path, "ls-tree", "--name-only", parentBranch, "--", "child.txt")).toBe("");
+    expect(readFileSync(join(place.path, "child.txt"), "utf8")).toBe("child work\n");
   } finally {
     db.close();
   }
 });
 
-it("旧版で完了した task の tip を確かめられない解放のやり直しは、名前の場所の側の失敗で投げる(ADR 0433 決定4・6)", async () => {
-  const { db, task, ws } = await completedChild("stale");
+it.each([
+  ["記録の tip の子孫なら運ぶ", true],
+  ["記録の tip を持たなければ止まる", false],
+] as const)("解放は基準の行でなく完了の記録の記録の tip で判じる —— 盤面が task/<id> を書いて基準の行が記録の tip と違っても、%s(ADR 0478 決定6)", async (_, descendant) => {
+  const { db, task, ws, place, tip, parentBranch } = await completedChild();
   try {
-    expect(() => redoOwedReleases(db, ws, ws.name, NOW, () => true)).toThrow(NamedPlaceSideError);
-    expect(getTask(db, task.id)?.status).toBe("done");
+    const ref = `refs/heads/task/${task.id}`;
+    const base = descendant ? tip : git(ws.path, "rev-parse", "main");
+    const moved = git(ws.path, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "the board moved the task branch");
+    boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, tip));
+
+    releaseAfterCompletion(db, place, task);
+
+    expect(workspaceNeedsHuman(db, ws.name)).toBe(!descendant);
+    if (descendant) expect(git(ws.path, "rev-parse", parentBranch)).toBe(moved);
+    else expect(existsSync(place.path)).toBe(true);
   } finally {
     db.close();
   }
@@ -499,7 +504,7 @@ it("完了の merge back は ignored の生成物と入れ子 repo を名前の�
   writeFileSync(join(place.path, "node_modules", "cache"), "shared ignore rule\n");
   gateFetch(db, place, task);
   expect(treeIsDirty(db, place, task)).toBe(false);
-  completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
+  completeAtGate(db, task, git(ws.path, "rev-parse", `task/${task.id}`), NOW);
 
   releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
@@ -582,7 +587,7 @@ it("完了と解放の間に別の理由で workspace が Quarantine になっ�
 it("汚れが shadow 残骸の3条件だけを満たすなら、task の checkout ごと通常どおり完了する(ADR 0069 / ADR 0356 決定3)", async () => {
   const { db, task, ws, place } = await pickedUpSession();
   commitWork(place.path, "deliverable.txt", "the real work\n");
-  gateFetch(db, place, task);
+  completeAtGate(db, task, gateFetch(db, place, task), NOW);
   // ADR 0069 の3条件(既知パス・untracked・0バイト)—— サンドボックスの影であって
   // セッションの遺物ではない
   mkdirSync(join(place.path, ".claude"), { recursive: true });
@@ -604,7 +609,7 @@ it("門の view は tip を記録した写しを読み、記録の後に壊れ�
     mkdirSync(join(place.path, "nested"));
     commitWork(place.path, "nested/deliverable.txt", "the real work\n");
 
-    recordTaskCheckoutTip(db, place, task.id, (tip, changedPaths) => {
+    recordTaskCheckoutTip(db, place, task.id, NOW, (tip, changedPaths) => {
       rmSync(looseObject(ws.path, git(ws.path, "rev-parse", `${tip}^{tree}`)));
       expect(changedPaths()).toEqual([]);
     });
@@ -646,7 +651,7 @@ it("完了以外の解放では、着地後の書き込みが従来どおり WIP
 it("task の checkout を削除できなければ解放は quarantine に包まず投げ、後始末の再実行が消す(ADR 0356 決定2)", async () => {
   const { db, task, ws, place } = await pickedUpSession();
   commitWork(place.path, ".gitignore", "build/\n");
-  gateFetch(db, place, task);
+  completeAtGate(db, task, gateFetch(db, place, task), NOW);
   const build = join(place.path, "build");
   mkdirSync(build);
   writeFileSync(join(build, "out.txt"), "generated\n");
@@ -1217,13 +1222,13 @@ it("名前の場所が shallow でも、完了した子の merge back は分か�
     const place = await prepareAtPickup(db, ws, task);
     commitWork(place.path, "child.txt", "child work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
+    completeAtGate(db, task, git(ws.path, "rev-parse", `task/${task.id}`), NOW);
     // 帰り先が盤面の口を通って進む —— merge back は早送りでなく merge-tree
     const parentRef = `refs/heads/task/${parent.id}`;
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: ws.path, input: "parent\n" }).toString().trim();
     const tree = execFileSync("git", ["mktree"], { cwd: ws.path, input: `${git(ws.path, "ls-tree", parentRef)}\n100644 blob ${blob}\tparent.txt\n` }).toString().trim();
     const moved = git(ws.path, "commit-tree", tree, "-p", parentRef, "-m", "parent moved on");
-    boardRefWriter(db, ws)(parentRef, moved, () => git(ws.path, "update-ref", parentRef, moved));
+    boardRefWriter(db, ws, SETUP_REF_WRITE)(parentRef, moved, () => git(ws.path, "update-ref", parentRef, moved));
     // 名前の場所を shallow にする: 共通の祖先を境界にし、その親の commit を消す
     writeFileSync(join(ws.path, ".git", "shallow"), `${base}\n`);
     rmSync(looseObject(ws.path, root));
@@ -1274,7 +1279,7 @@ it("完了の後に名前の場所の text=auto の file の blob が壊れて�
   try {
     commitWork(place.path, "w.txt", "work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
+    completeAtGate(db, task, git(ws.path, "rev-parse", `task/${task.id}`), NOW);
     corruptLoose(ws, "HEAD:a.txt");
     crlfEdit(place);
 
@@ -1292,7 +1297,7 @@ it("完了の後に worker が自分の記録の tip の blob を壊せば、門
   try {
     commitWork(place.path, "w.txt", "work\n");
     gateFetch(db, place, task);
-    completeTask(db, task, WORK_COMPLETION, "worker", NOW, "worker");
+    completeAtGate(db, task, git(ws.path, "rev-parse", `task/${task.id}`), NOW);
     const loose = looseObject(place.path, git(place.path, "rev-parse", "HEAD:w.txt"));
     rmSync(loose);
     writeFileSync(loose, "not zlib");
@@ -1365,7 +1370,7 @@ it.each([
     const ref = `refs/heads/task/${task.id}`;
     const old = git(ws.path, "rev-parse", ref);
     const moved = commitEdits(ws.path, old, ahead(ws.path));
-    boardRefWriter(db, ws)(ref, moved, () => git(ws.path, "update-ref", ref, moved, old));
+    boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, old));
     writeFileSync(join(place.path, "wip.txt"), "wip\n");
 
     releaseWorkspace(db, place, task, NOW);
@@ -1409,7 +1414,7 @@ it.each([
     const ref = `refs/heads/task/${task.id}`;
     const old = git(ws.path, "rev-parse", ref);
     const moved = commitEdits(ws.path, old, ahead(ws.path));
-    boardRefWriter(db, ws)(ref, moved, () => git(ws.path, "update-ref", ref, moved, old));
+    boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, old));
     worktree(place.path);
     writeFileSync(join(place.path, "wip.txt"), "wip\n");
 

@@ -40,6 +40,7 @@ import { startGitHttpRemote } from "./git-http-remote.js";
 import {
   checkoutTaskBranch,
   commitWork,
+  completeOnTaskBranch,
   failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -50,10 +51,10 @@ import {
   makeWorkspace,
   prepareAtPickup,
   quarantineQuestion,
+  SETUP_REF_WRITE,
   seedTaskBranch,
   settleReviews,
   squashTaskIntoOrigin,
-  WORK_COMPLETION,
 } from "./harness.js";
 import {
   afterEachPush,
@@ -664,7 +665,7 @@ it("checks the repo before convergence can mistake a descendant's open PR for wo
   finish(db, clock, child);
   // Refresh sees the published parent result while the checkout's local main is still behind.
   await squashTaskIntoOrigin(workspace, parent.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   await expect(convergeOn(landing, child.id)).resolves.toMatchObject({ form: "pull_request_opened" });
   expect(github.stateChecks).toEqual([]);
 
@@ -710,7 +711,7 @@ it("open PR への push をまたぐ session は盤面の push を違反に数�
   git(place.path, "tag", "worker-created-tag");
   git(workspace.path, "tag", "out-of-band-tag");
   // 修理の tip は盤面が口を通して名前の場所へ引く(完了の門の前半と同じ手、ADR 0356 決定3)
-  recordTaskCheckoutTip(db, place, task.id);
+  recordTaskCheckoutTip(db, place, task.id, clock.now());
 
   // ADR 0370 決定1: 名前の場所の帯域外の tag は、解放を待たず収束の比較が止める
   await expect(convergeOn(landing, task.id)).resolves.toMatchObject({ kind: "quarantined" });
@@ -813,7 +814,7 @@ it("無人 merge キューにいる閉じた PR は、収束が閉じた観測�
   github.scriptClosedOutside(1);
   const landing = autoMerging(db, clock, workspace, github);
 
-  completeTask(db, work, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, work, "tako", clock.now());
   settleReviews(db, clock.now());
 
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ reason: "pull_request_closed" });
@@ -831,7 +832,7 @@ it("執行側が印を取っている閉じた PR は、収束が観測を刻ま
   commitWork(workspace.path, "repair.txt", "fixed\n");
   github.scriptClosedOutside(1);
   const landing = autoMerging(db, clock, workspace, github);
-  completeTask(db, work, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, work, "tako", clock.now());
   settleReviews(db, clock.now());
   const release = landing.takeInFlightMark(work.id)!;
 
@@ -935,7 +936,7 @@ it("出元 repo が返らない push は何秒の無音で切れたかを書い�
   await straddle(db, clock, workspace, async () => {
     // 行き先の検査が覚えた repo id 1 の fork(ADR 0422 決定4)
     const push = await client.preparePush({ workspace: { ...workspace, head_repo: remote, checkRememberedRepo: (place) => ({ ...place, head_repo_id: "1" }) }, branch: "task/pushed", expected: "" });
-    expect(() => boardRefWriter(db, workspace)(ref, pushed, () => push(pushed))).toThrow(/^`git push` stalled: no bytes for 1 s/);
+    expect(() => boardRefWriter(db, workspace, SETUP_REF_WRITE)(ref, pushed, () => push(pushed))).toThrow(/^`git push` stalled: no bytes for 1 s/);
     process.kill(Number(readFileSync(hookPid, "utf8")), "SIGKILL");
     // 畳みの後に写しが3つ目の値へ動く —— 予告の行が2値のまま残っていれば `was: |<押した値>` が載る
     git(workspace.path, "update-ref", ref, elsewhere);
@@ -983,7 +984,7 @@ it("書き込みが投げた後に畳みも落ちれば、口は書き込みの�
     throw new Error("push rejected");
   };
 
-  expect(() => writeBoardRefs(db, workspace, [[headRepoRecord(workspace, "task/x"), git(workspace.path, "rev-parse", "HEAD")]], write)).toThrow(
+  expect(() => writeBoardRefs(db, workspace, [[headRepoRecord(workspace, "task/x"), git(workspace.path, "rev-parse", "HEAD")]], write, SETUP_REF_WRITE)).toThrow(
     "push rejected",
   );
 });
@@ -1000,7 +1001,7 @@ it("収束前の保護ブランチの fetch は写しを原本の sha へ進め�
   const refsBesidesCopy = () => git(workspace.path, "for-each-ref", "--format=%(objectname) %(refname)").split("\n").filter((line) => !line.endsWith(` ${copy}`));
   const before = refsBesidesCopy();
 
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
 
   const original = git(workspace.path, "ls-remote", "origin", "refs/heads/main").split("\t")[0];
   expect(git(workspace.path, "rev-parse", copy)).toBe(original);
@@ -1361,7 +1362,7 @@ it("retry の時点で運ぶ内容が無ければ回答を受理し、着地対�
   github.scriptFailure(null);
   // 内容は盤面の外で保護ブランチに届き、盤面の fetch が写しを進める
   await squashTaskIntoOrigin(workspace, task.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
 
   await answerPromotion(db, clock, landing, workspace, failures[0]!, "retry");
 
@@ -1423,7 +1424,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
     ...HUMAN_WEBUI,
   );
   seedTaskBranch(db, workspace, root.id);
-  completeTask(db, getTask(db, root.id)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, getTask(db, root.id)!, "worker", clock.now());
   registerLocalMergeQuestion(db, root, "keep this settled surface", clock.now());
   const parent = registerTask(
     db,
@@ -1439,7 +1440,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
   );
   checkoutTaskBranch(db, workspace, parent.id, "main");
   commitWork(workspace.path, "feature.txt", "ready\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now(), { head: pushPrHead(github, workspace, parent.id, 1), workspace });
   commitWork(workspace.path, "repair.txt", "fixed\n");
   const settled = registerTask(
@@ -1455,7 +1456,7 @@ it("収束は open PR を持つ根を更新し、ローカル着地の question 
     ...HUMAN_WEBUI,
   );
 
-  completeTask(db, settled, { completion_report: "no findings" }, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, settled, "worker", clock.now(), { completion_report: "no findings" });
 
   await expect(landing.converge()).resolves.toEqual([
     {
@@ -1662,7 +1663,7 @@ function boardMerged(db: Db, clock: FakeClock, taskId: string, prNumber: number)
 it("merge 済みの PR の根に運ぶ内容が無ければ着地が終わった事実を1回刻み、次の回からは git も読まない", async () => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-merged-finished");
   await squashTaskIntoOrigin(workspace, root.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   boardMerged(db, clock, root.id, 1);
 
   await expect(convergeOn(landing, root.id)).resolves.toEqual({ kind: "nothing_to_land", base: "refs/remotes/origin/main" });
@@ -1726,7 +1727,7 @@ it("external の根の PR が開いている間、根のブランチへ帰る子
   releaseWorkspace(db, reopened, getTask(db, child.id)!, clock.now());
 
   await squashTaskIntoOrigin(workspace, work.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   const repair = attachUnsettledChild(db, clock, work.id);
   await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "after the merge\n");
 
@@ -1837,7 +1838,7 @@ it("merge の後に根のブランチへ帰った修理は、失敗 question を
 it("merge の後に完了して自分で根になった子孫は自分の PR を開き、merge 済みの根には偽の失敗 question が立たない", async () => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-merged-descendant");
   await squashTaskIntoOrigin(workspace, root.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   boardMerged(db, clock, root.id, 1);
   const repair = attachUnsettledChild(db, clock, root.id);
   await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "after the merge\n");
@@ -1914,7 +1915,7 @@ it.each(["closed", "abandoned"] as const)("%s の根の内容が保護ブラン�
     await answerPromotion(db, clock, landing, workspace, promotionFailures(db, root.id)[0]!, "abandon promotion");
   }
   await squashTaskIntoOrigin(workspace, root.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   const child = attachUnsettledChild(db, clock, root.id);
   await completeThroughTaskCheckout(db, clock, workspace, child, "child.txt", "the child's own change\n");
 

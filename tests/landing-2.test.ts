@@ -15,7 +15,6 @@ import {
 } from "../src/landing.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import {
-  completeTask,
   editTask,
   getTask,
   listBoard,
@@ -34,6 +33,7 @@ import { afterCiRead, awaitWindow, FakeGitHubClient, UNRESOLVABLE_AGENT, unusedL
 import {
   checkoutTaskBranch,
   commitWork,
+  completeOnTaskBranch,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -43,7 +43,6 @@ import {
   makeWorkspace,
   quarantineQuestion,
   squashTaskIntoOrigin,
-  WORK_COMPLETION,
 } from "./harness.js";
 import {
   afterEachPush,
@@ -326,7 +325,7 @@ it("fork 元が squash 着地した根は保護ブランチへ merge で追い�
   );
   checkoutTaskBranch(db, workspace, parent.id);
   commitWork(workspace.path, "feature.txt", "parent result\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now());
   const repair = registerTask(
     db,
@@ -1682,7 +1681,7 @@ it("追いつき merge をまたいで走るセッションは、盤面が動か
   const parent = landingWork(db, clock);
   checkoutTaskBranch(db, workspace, parent.id);
   commitWork(workspace.path, "feature.txt", "parent result\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now());
   const repair = attachUnsettledChild(db, clock, parent.id);
   checkoutTaskBranch(db, workspace, repair.id, `task/${parent.id}`);
@@ -2252,7 +2251,7 @@ it("CI 赤を読んでいる間に門が閉じた PR は、question なしでキ
   expect(mergeQuestions(db)).toEqual([]);
   expect(listEvents(db, work.id).map((e) => e.kind)).not.toContain("auto_merge_withdrawn");
 
-  completeTask(db, child!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, child!, "worker", clock.now());
   await landing.tick("auto_merge");
   expect(github.ciChecks).toHaveLength(2);
   expect(mergeQuestions(db).map((q) => q.pr)).toEqual([1]);

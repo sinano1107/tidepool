@@ -36,7 +36,7 @@ import {
 } from "../src/workspace.js";
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
-import { commitWork, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
+import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -66,7 +66,7 @@ it("出題の写しは、root の task の checkout の作業ツリー(commit �
   writeFileSync(join(place.path, "src", "untracked.txt"), "untracked\n");
   const before = sessionState(place);
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(sessionState(place)).toEqual(before);
   expect(git(room.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
@@ -81,7 +81,7 @@ it("空の作業ツリーの写しも、空の tree の commit になる", async
   const db = openDb(":memory:");
   const { room, root, place } = await pickedRoot(db);
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "ls-tree", "-r", head)).toBe("");
   expect(git(room.path, "rev-parse", `${head}^`)).toBe(git(room.path, "rev-parse", "main"));
@@ -96,7 +96,7 @@ it("写しは session の最中のサンドボックスの shadow 残骸(ADR 006
   writeFileSync(join(place.path, ".claude", "agents"), "");
   writeFileSync(join(place.path, ".mcp.json"), "{}\n");
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(git(room.path, "ls-tree", "-r", "--name-only", head).split("\n")).toEqual([".mcp.json"]);
   db.close();
@@ -110,7 +110,7 @@ it("root が自分の .git/config に書いた clean filter は出題の写し�
   git(place.path, "config", "filter.marker.clean", `touch ${marker}; cat`);
   writeFileSync(join(place.path, "probe.txt"), "the environment\n");
 
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
 
   expect(existsSync(marker)).toBe(false);
   expect(git(room.path, "rev-parse", "--verify", `${head}^{commit}`)).toBe(head);
@@ -225,7 +225,7 @@ it("Interview の root と受験者は alternates を書いても面接室の ob
   writeFileSync(rootAlternates, `${objects}\n`);
   expect(runPlaceReadPaths(place)).toEqual([sessionRealEnvironmentCheckout(db, root.id)!.path]);
   rmSync(rootAlternates);
-  const [examinee] = poseAccepted(db, root, POSE, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id)) as [Task];
+  const [examinee] = poseAccepted(db, root, POSE, "auditor", NOW, "worker", commitRoomCopy(db, place, root.id, NOW)) as [Task];
   releaseWorkspace(db, place, root, NOW);
 
   const examineePlace = await pickUp(db, examinee, room, base);
@@ -240,7 +240,7 @@ async function posedInRoom(db: Db, compose: (checkout: string) => void = () => {
   const { root, place } = picked;
   commitWork(place.path, "probe.txt", "the environment\n");
   compose(place.path);
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
   const examinees = poseAccepted(db, root, POSE, "auditor", NOW, "worker", head);
   releaseWorkspace(db, place, root, NOW);
   return { ...picked, head, examinees };
@@ -251,8 +251,7 @@ const pickUp = (db: Db, examinee: Task, room: WorkspaceConfig, base: string): Pr
 
 /** 退避と削除を通らない、受験者の完了の門(ADR 0359 決定1)と verb の記録。 */
 function complete(db: Db, place: RunPlace, examinee: Task): Task {
-  recordTaskCheckoutTip(db, place, examinee.id);
-  return completeTask(db, examinee, WORK_COMPLETION, "tako", NOW, "worker");
+  return completeAtGate(db, examinee, recordTaskCheckoutTip(db, place, examinee.id, NOW), NOW, "tako");
 }
 
 it("出題の後、head は面接室で引けて keep-around から到達でき、面接室の HEAD は main のまま —— 受験者の初回の pickup は面接室の外(規約の基点の下の受験者の id)に複製の checkout を開き、履歴は出題の head とその祖先だけで、兄弟・root のブランチも keep-around も alternates も持たない(ADR 0273 決定3 / ADR 0276 決定1・3 / ADR 0356 決定2)", async () => {
@@ -315,7 +314,7 @@ it("出題の写しと root の解放の間で盤面が落ちても、後始末�
   const db = openDb(":memory:");
   const { workspace, root, room, base, place } = await pickedRoot(db, "pose-crash-real");
   commitWork(place.path, "probe.txt", "the environment\n");
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
   const [examinee] = poseAccepted(db, root, POSE, "auditor", NOW, "worker", head) as [Task];
 
   // 再起動の復旧は記録から走る場所を引き直して解放する
@@ -633,7 +632,7 @@ async function auditStanding(db: Db) {
   const picked = await pickedRoot(db, "audit-reads-real");
   const { root, place } = picked;
   commitWork(place.path, "probe.txt", "the environment\n");
-  const head = commitRoomCopy(db, place, root.id);
+  const head = commitRoomCopy(db, place, root.id, NOW);
   const audit = poseProbe(db, root, POSE, "tako", NOW, "worker", head);
   releaseWorkspace(db, place, root, NOW);
   return { ...picked, head, audit };
@@ -690,7 +689,7 @@ it("却下の後に出し直した root の、却下した監査の行への RCA
   completeAudit(db, audit, { verdict: "rejected", findings: "the probe leaks the real environment" }, "fugu", NOW, "worker");
   const { place: again } = await pickUpInterviewRoot(db, root, workspace);
   commitWork(again.path, "probe.txt", "the second environment\n");
-  const latest = commitRoomCopy(db, again, root.id);
+  const latest = commitRoomCopy(db, again, root.id, NOW);
   poseProbe(db, getTask(db, root.id)!, POSE, "tako", NOW, "worker", latest);
   releaseWorkspace(db, again, root, NOW);
   const rca = rcaUnderAudit(db, getTask(db, audit.id)!);
@@ -710,7 +709,7 @@ it("retry の新しい root の pickup は実環境と各面接室(根拠の Int
   openTestInterviewRoom(db, first);
   const { place: firstPlace } = await pickUpInterviewRoot(db, first, workspace);
   commitWork(firstPlace.path, "other.txt", "the first environment\n");
-  const firstHead = commitRoomCopy(db, firstPlace, first.id);
+  const firstHead = commitRoomCopy(db, firstPlace, first.id, NOW);
   poseAccepted(db, first, POSE, "auditor", NOW, "worker", firstHead);
   releaseWorkspace(db, firstPlace, first, NOW);
   const again = retryInterviewRoot(db, getTask(db, first.id)!, undefined, NOW, {}, "webui");
@@ -872,7 +871,7 @@ async function rcaOnRejectedAudit(db: Db, beforeObjection: (rootId: string) => v
   completeAudit(db, audit, { verdict: "rejected", findings: "the probe leaks the real environment" }, "fugu", NOW, "worker");
   const { place: again } = await pickUpInterviewRoot(db, root, workspace);
   commitWork(again.path, "probe.txt", "the second environment\n");
-  const latest = commitRoomCopy(db, again, root.id);
+  const latest = commitRoomCopy(db, again, root.id, NOW);
   poseProbe(db, getTask(db, root.id)!, POSE, "tako", NOW, "worker", latest);
   releaseWorkspace(db, again, root, NOW);
   beforeObjection(root.id);

@@ -104,7 +104,7 @@ it("root 配下の監査 review が読む面接室の変更も、面接室の名
   db = openDb(":memory:");
   const { root, room, reads, base } = await reader(workspace);
   const rootPlace = (await pickUpInterviewRoot(db, root, workspace, { reads })).place;
-  const audit = poseProbe(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, rootPlace, root.id));
+  const audit = poseProbe(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, rootPlace, root.id, NOW));
   releaseWorkspace(db, rootPlace, root, NOW);
   git(room.path, "tag", "unexpected-room-tag");
   const auditReads = await pickupGate(db, workspace, audit, base, () => NOW);
@@ -174,7 +174,7 @@ it("symlink の基点で初めて開く受験者の task の checkout は、読�
   db = openDb(":memory:");
   const { root, room, reads, base } = await reader(workspace);
   const rootPlace = (await pickUpInterviewRoot(db, root, workspace, { reads })).place;
-  const audit = poseProbe(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, rootPlace, root.id));
+  const audit = poseProbe(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", commitRoomCopy(db, rootPlace, root.id, NOW));
   releaseWorkspace(db, rootPlace, root, NOW);
   completeAudit(db, audit, { verdict: "accepted", findings: "the probe measures the target" }, "auditor", NOW, "worker");
   const [examinee] = listExaminees(db, root.id);

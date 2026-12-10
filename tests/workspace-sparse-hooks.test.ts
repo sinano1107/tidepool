@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import { completeTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import {
   commitRoomCopy,
   excludeWorkspaceProjectSettings,
@@ -22,6 +22,7 @@ import {
   checkoutOf,
   claudeSpawnOf,
   commitWork,
+  completeAtGate,
   completionTreePaths,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -174,8 +175,7 @@ it("隠した settings の path にディレクトリがあっても、完了の
 
 it("隠した settings の path にディレクトリがあっても、完了後の観測は読めると記録し、その path を名指さない(ADR 0360 Status 追記、#3111)", async () => {
   const { task, place } = await directoryAtHiddenSettings("settings-directory-after-completion");
-  recordTaskCheckoutTip(db!, place, task.id);
-  completeTask(db!, task, WORK_COMPLETION, "worker", new Date(0), "worker");
+  completeAtGate(db!, task, recordTaskCheckoutTip(db!, place, task.id, new Date(0)), new Date(0));
   writeFileSync(join(place.path, "late.txt"), "written after completion\n");
 
   releaseWorkspace(db!, place, getTask(db!, task.id)!, new Date(0), true, undefined, undefined, true);
@@ -189,7 +189,7 @@ it("root の checkout で隠した settings の path にディレクトリがあ
   const { workspace: room, task: root, place, recorded } = await directoryAtHiddenSettings("settings-directory-room-copy", "interview root");
   commitWork(place.path, "probe.txt", "the environment\n");
 
-  const head = commitRoomCopy(db!, place, root.id);
+  const head = commitRoomCopy(db!, place, root.id, new Date(0));
 
   expect(git(room.path, "rev-parse", `${head}:.claude/settings.json`)).toBe(recorded);
   expect(git(room.path, "rev-parse", `${head}:probe.txt`)).not.toBe("");

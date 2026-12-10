@@ -6,12 +6,13 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { Slot } from "../src/slot.js";
-import { completeTask, escalateTask, getTask, listBoard, pickupTask, registerTask } from "../src/tasks.js";
+import { escalateTask, getTask, listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { acceptTeardownQuarantine, markTeardown, resumeUnfinishedTeardown, runTeardown, sessionInTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock } from "./fakes.js";
 import {
   commitWork,
+  completeAtGate,
   failTeardownMark,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -22,8 +23,6 @@ import {
   quarantineQuestion,
   seedTaskBranch,
   sessionId,
-
-  WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -66,8 +65,7 @@ async function settledSession(
   commitWork(place.path, "work.txt", "work\n");
   work?.(place.path);
   if (settle === "completed") {
-    recordTaskCheckoutTip(db, place, task.id);
-    completeTask(db, task, WORK_COMPLETION, "worker", clock.now(), "worker");
+    completeAtGate(db, task, recordTaskCheckoutTip(db, place, task.id, clock.now()), clock.now());
   }
   markTeardown(db, task.id, clock.now());
   const slot = new Slot();
@@ -141,7 +139,7 @@ it.each([
   expect(existsSync(s.place.path)).toBe(!containsTip);
 });
 
-it.each(["current", "old", "new"] as const)("完了の門の予告が残っていても、タスクブランチに含まれる記録から解放する (recorded tip=%s、ADR 0369 決定7)", async (recorded) => {
+it.each(["current", "old", "new"] as const)("完了の門の予告が残っていても、解放は完了の記録の記録の tip がタスクブランチに含まれれば運ぶ (row=%s、ADR 0478 決定6)", async (recorded) => {
   const s = await settledSession("completed", { parent: "delivers" });
   const ref = `refs/heads/${s.branch}`;
   const gateTip = git(s.ws.path, "rev-parse", s.branch);
@@ -153,11 +151,6 @@ it.each(["current", "old", "new"] as const)("完了の門の予告が残って�
   const announcement = { current: `${gateTip}|${current}`, old: `${gateTip}|${"a".repeat(40)}`, new: `${base}|${gateTip}` }[recorded];
   s.db.prepare("UPDATE workspace_state SET ref_snapshot = replace(ref_snapshot, ?, ?) WHERE name = ?")
     .run(`${gateTip} ${ref}`, `${announcement} ${ref}`, s.ws.name);
-  if (recorded === "current") {
-    // The worker left the tip whose gate write the board last announced.
-    git(s.place.path, "fetch", s.ws.path, s.branch);
-    git(s.place.path, "reset", "--hard", "FETCH_HEAD");
-  }
 
   await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
 
@@ -397,7 +390,7 @@ it("解放を刻んだ後に名前の場所が drift しても、再起動が Qu
 
 it("中断の解放を刻んだ後にタスクブランチが動くと、再起動は変更を基準に入れず Quarantine に落とす (ADR 0369 決定7)", async () => {
   const s = await settledSession("interrupted");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id);
+  recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
   recordReleaseBeforeRestart(s);
   const ref = `refs/heads/${s.branch}`;
   git(s.ws.path, "update-ref", ref, "main");
@@ -424,14 +417,14 @@ it.each([
   expect(head(s)).toBe("main");
 });
 
-it("基準の行を失った名前の場所の完了の解放は quarantine に落ちて checkout を残す (ADR 0369 決定7)", async () => {
+it("基準の行を失った名前の場所でも、完了の解放は記録の tip を完了の記録から読んで運び、後の基準の比較が quarantine に落ちる (ADR 0478 決定6)", async () => {
   const s = await settledSession("completed");
   s.db.exec("DELETE FROM workspace_state");
 
   await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
 
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose).toContain("changed during the session");
-  expect(existsSync(s.place.path)).toBe(true);
+  expect(listEvents(s.db, s.task.id).some(({ kind }) => kind === "task_checkout_released")).toBe(true);
 });
 
 // 旧: 盤面が HEAD を動かした後の名前の場所への書き込みを再実行が quarantine にした(ADR 0345 決定3)。worker はもう名前の場所で
@@ -523,7 +516,7 @@ it("報告後の書き込みを観測した解放の後で盤面が落ちても�
 it("退避の fetch が落ちて Quarantine に返った tree rule の受理は、同じ question を1枚のまま何も足さない(ADR 0345 決定4 / ADR 0366 決定1)", async () => {
   const s = await settledSession("interrupted");
   writeFileSync(join(s.place.path, "wip.txt"), "wip\n");
-  recordTaskCheckoutTip(s.db, s.place, s.task.id);
+  recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
   git(s.ws.path, "config", "fetch.unpackLimit", "1");
   const packDir = join(s.ws.path, ".git", "objects", "pack");
   rmSync(packDir, { recursive: true });

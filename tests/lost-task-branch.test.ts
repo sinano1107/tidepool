@@ -10,12 +10,12 @@ import { blockingRootOf, contentLeftBehindLocally, createLanding, type Landing, 
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { completeTask, countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
+import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, decomposeTaskViaWorker, dropBoardBeforeFold, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, dropBoardBeforeFold, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -92,8 +92,7 @@ const pickUp = (b: Board, task: Task) => prepareAtPickup(b.db, b.ws, task, { now
 async function completeThrough(b: Board, task: Task, file?: string, settle = true): Promise<Task> {
   const place = await pickUp(b, task);
   if (file !== undefined) commitWork(place.path, file, `${file}\n`);
-  recordTaskCheckoutTip(b.db, place, task.id);
-  completeTask(b.db, getTask(b.db, task.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeAtGate(b.db, getTask(b.db, task.id)!, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
   if (settle) settleReviews(b.db, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
   return getTask(b.db, task.id)!;
@@ -103,8 +102,7 @@ async function completeThrough(b: Board, task: Task, file?: string, settle = tru
 async function completeUndelivered(b: Board, task: Task, file: string): Promise<Task> {
   const place = await pickUp(b, task);
   commitWork(place.path, file, `${file}\n`);
-  recordTaskCheckoutTip(b.db, place, task.id);
-  completeTask(b.db, getTask(b.db, task.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeAtGate(b.db, getTask(b.db, task.id)!, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
   settleReviews(b.db, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now());
   return getTask(b.db, task.id)!;
@@ -182,7 +180,7 @@ async function seededBoard(name: string): Promise<Board> {
 /** setup のみ: 盤面の口で `task/<id>` を `sha` に書き(基準に入る)、列を埋めて `task_branch_created` を残す。 */
 function seedThroughBoard(b: Board, taskId: string, sha: string): void {
   const ref = `refs/heads/task/${taskId}`;
-  boardRefWriter(b.db, b.ws)(ref, sha, () => git(b.ws.path, "update-ref", ref, sha));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, sha, () => git(b.ws.path, "update-ref", ref, sha));
   fillEmptyWorkspace(b.db, taskId, b.ws.name);
   recordTaskBranchCreated(b.db, taskId, sha, b.ws.name);
 }
@@ -212,8 +210,8 @@ it("done の親のブランチが失われ子のブランチが残る: 編集の
   seedThroughBoard(b, grandparent.id, main);
   seedThroughBoard(b, parent.id, git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "only on the parent's branch"));
   seedThroughBoard(b, child.id, main);
-  completeTask(b.db, child, WORK_COMPLETION, "worker", b.clock.now(), "worker");
-  completeTask(b.db, getTask(b.db, parent.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, child, "worker", b.clock.now());
+  completeOnTaskBranch(b.db, getTask(b.db, parent.id)!, "worker", b.clock.now());
   const review = humanTask(b, { type: "review", title: "child's review", parent_id: child.id });
 
   await giveUp(b, parent.id);
@@ -234,9 +232,9 @@ async function deadTaskUnderLivingRoot(name: string, beforeGiveUp?: (b: Board, c
   await completeThrough(b, healthy, "healthy.txt");
   const place = await pickUp(b, dead);
   commitWork(place.path, "dead.txt", "dead\n");
-  completeTask(b.db, getTask(b.db, dead.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, getTask(b.db, dead.id)!, "worker", b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, dead.id)!, b.clock.now());
-  completeTask(b.db, getTask(b.db, root.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, getTask(b.db, root.id)!, "worker", b.clock.now());
   beforeGiveUp?.(b, child);
   await giveUp(b, dead.id);
   return { b, root, dead, healthy: getTask(b.db, healthy.id)!, child };
@@ -314,8 +312,7 @@ it("give-up は人間の値で残る done の子の失われたブランチを k
   const child = work(b, "child", { parent_id: parent.id });
   const place = await pickUp(b, child);
   commitWork(place.path, "child.txt", "child\n");
-  recordTaskCheckoutTip(b.db, place, child.id);
-  completeTask(b.db, getTask(b.db, child.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeAtGate(b.db, getTask(b.db, child.id)!, recordTaskCheckoutTip(b.db, place, child.id, b.clock.now()), b.clock.now());
   // merge back は届いていない
   releaseWorkspace(b.db, place, getTask(b.db, child.id)!, b.clock.now());
   const parentTip = git(b.ws.path, "rev-parse", `task/${parent.id}`);
@@ -357,14 +354,14 @@ async function lostUnderRootRecord(name: string, record: TaskScopedPayload, afte
   seedThroughBoard(b, dead.id, main);
   const ref = `refs/heads/task/${dead.id}`;
   const edited = git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "edited");
-  boardRefWriter(b.db, b.ws)(ref, edited, () => git(b.ws.path, "update-ref", ref, edited));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, edited, () => git(b.ws.path, "update-ref", ref, edited));
   seedThroughBoard(b, child.id, main);
   const landed = () => appendEvent(b.db, { taskId: holder === "root" ? root.id : dead.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: record, at: b.clock.now() });
-  completeTask(b.db, child, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, child, "worker", b.clock.now());
   if (!after) landed();
-  completeTask(b.db, getTask(b.db, dead.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, getTask(b.db, dead.id)!, "worker", b.clock.now());
   if (after) landed();
-  completeTask(b.db, getTask(b.db, root.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, getTask(b.db, root.id)!, "worker", b.clock.now());
   const review = humanTask(b, { type: "review", title: "review", parent_id: dead.id });
   await giveUp(b, dead.id);
   return { lineage: lineageOf(b, child), review: statusOf(b, review) };
@@ -405,13 +402,13 @@ it("`task_branch_created` が作成時の sha を持たないブランチは、�
   const main = git(b.ws.path, "rev-parse", "main");
   const lost = git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "only on the parent's branch");
   const ref = `refs/heads/task/${parent.id}`;
-  boardRefWriter(b.db, b.ws)(ref, lost, () => git(b.ws.path, "update-ref", ref, lost));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, lost, () => git(b.ws.path, "update-ref", ref, lost));
   fillEmptyWorkspace(b.db, parent.id, b.ws.name);
   // この event の実装の前に作られたブランチの記録 —— sha を持たない
   appendEvent(b.db, { taskId: parent.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_created", workspace: b.ws.name } as TaskScopedPayload, at: b.clock.now() });
   seedThroughBoard(b, child.id, main);
-  completeTask(b.db, child, WORK_COMPLETION, "worker", b.clock.now(), "worker");
-  completeTask(b.db, getTask(b.db, parent.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, child, "worker", b.clock.now());
+  completeOnTaskBranch(b.db, getTask(b.db, parent.id)!, "worker", b.clock.now());
 
   await giveUp(b, parent.id);
 
@@ -508,7 +505,7 @@ it("帰り先なしの task は閉じた根に塞がれた子と読まない —
   const dead = work(b, "dead", { parent_id: root.id });
   const child = await completeThrough(b, work(b, "child", { parent_id: dead.id }), "child.txt");
   await completeUndelivered(b, dead, "dead.txt");
-  completeTask(b.db, getTask(b.db, root.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, getTask(b.db, root.id)!, "worker", b.clock.now());
   appendEvent(b.db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_close_observed", pr_number: 1 }, at: b.clock.now() });
   // 人間が失われる ref を、同じ内容を持つ別の commit へ動かした —— git で辿れば根の閉じた PR に行き着く
   const ref = `refs/heads/task/${dead.id}`;
@@ -598,7 +595,7 @@ it("帰り先の done の親が死んだ H は give-up が work の修理子と�
   // H が切られた後に親のブランチが進んだ —— その tip は H から届かず、失われると親は死ぬ
   const ref = `refs/heads/task/${parent.id}`;
   const edited = git(b.ws.path, "commit-tree", `${ref}^{tree}`, "-p", ref, "-m", "after the child forked");
-  boardRefWriter(b.db, b.ws)(ref, edited, () => git(b.ws.path, "update-ref", ref, edited));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, edited, () => git(b.ws.path, "update-ref", ref, edited));
   await giveUp(b, parent.id);
 
   expect(statusOf(b, h)).toBe("cancelled");
@@ -697,7 +694,7 @@ it("編集の無い根(失われた sha = 作成時の sha)はレビューを残
   const b = await seededBoard("unedited-root");
   const root = work(b, "root");
   seedThroughBoard(b, root.id, git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "created here, never edited"));
-  completeTask(b.db, root, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, root, "worker", b.clock.now());
   const review = humanTask(b, { type: "review", title: "human review", parent_id: root.id });
   registerLocalMergeQuestion(b.db, getTask(b.db, root.id)!, "land it?", b.clock.now());
   registerPrPromotionFailureQuestion(b.db, getTask(b.db, root.id)!, "gh failed", b.clock.now());
@@ -1096,14 +1093,14 @@ it("開きの後に失われた event が刻まれた task の解放済みの ch
 
 /** #3533 の S2・S3: 盤面の経路で拾って commit し、門が tip を記録した後(`completed` なら完了も)、解放の前に人間が `task/<id>` を `main` の子へ
  *  動かす —— 解放の比較が Quarantine して解放待ちになり、盤面の tip は checkout にだけ残る(give-up の gc で名前の場所から失われる)。
- *  `earlierVersion` は門が tip を記録すると開きが言わない旧版の完了。 */
+ *  `earlierVersion` は完了の記録が記録の tip を持たない旧版の完了(ADR 0478 決定6)。 */
 async function movedBeforeRelease(b: Board, task: Task, completed: boolean, earlierVersion = false) {
   const place = await pickUp(b, task);
-  if (earlierVersion) appendEvent(b.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: place.path }, at: b.clock.now() });
   commitWork(place.path, "task.txt", "task\n");
-  const tip = recordTaskCheckoutTip(b.db, place, task.id);
+  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
   if (completed) {
-    completeTask(b.db, getTask(b.db, task.id)!, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+    if (earlierVersion) completeAsEarlierVersion(b.db, task, b.clock.now());
+    else completeAtGate(b.db, task, tip, b.clock.now());
     settleReviews(b.db, b.clock.now());
   }
   const human = humanMoves(b, task.id);
@@ -1138,6 +1135,50 @@ it.each([["門が tip を記録した完了", false], ["旧版の完了", true]]
   expect(next.notice).toBeUndefined();
   expect(existsSync(place.path)).toBe(true);
   expect(keptEvents(b.db)).toEqual([{ task_id: task.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
+});
+
+/** 盤面の経路で拾って commit し、門が tip を記録して完了する —— 後始末はまだ走らず、task は解放を負う。`earlierVersion` は完了の記録が記録の tip を
+ *  持たない旧版の完了(ADR 0478 決定6)。 */
+async function completedOwingRelease(b: Board, task: Task, earlierVersion: boolean) {
+  const place = await pickUp(b, task);
+  commitWork(place.path, "task.txt", "task\n");
+  const tip = recordTaskCheckoutTip(b.db, place, task.id, b.clock.now());
+  if (earlierVersion) completeAsEarlierVersion(b.db, task, b.clock.now());
+  else completeAtGate(b.db, task, tip, b.clock.now());
+  settleReviews(b.db, b.clock.now());
+  return { place, tip };
+}
+
+it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、解放を失敗にして checkout を残したことを刻み、notice がその在り処を言い、merge back は今どおり親へ運ぶ(ADR 0480 決定3・4、ADR 0478 決定6)", async () => {
+  const b = await board("earlier-version-owing");
+  const parent = work(b, "parent");
+  const task = work(b, "child", { parent_id: parent.id });
+  const { place, tip } = await completedOwingRelease(b, task, true);
+  quarantineWorkspace(b.db, b.ws.name, new Error("look again"), b.clock.now());
+
+  const answered = await answerQuarantine(b, "repaired by hand");
+
+  expect(accepted(b)).toBe(true);
+  expect(kindsOf(b, task)).toEqual(expect.arrayContaining(["task_checkout_release_failed", "task_checkout_kept"]));
+  expect(kindsOf(b, task)).not.toContain("task_checkout_released");
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
+  expect(answered.notice).toContain(`The board kept the task checkout at ${place.path} and no longer touches it`);
+  expect(git(b.ws.path, "show", `task/${parent.id}:task.txt`)).toBe("task");
+});
+
+it("基準の行を失った名前の場所で門のある完了が解放を負えば、回答は記録の tip を完了の記録から読んで解放を済ませ、通る(ADR 0478 決定6、ADR 0480 帰結)", async () => {
+  const b = await board("lost-baseline-owing");
+  const task = work(b, "root");
+  const { place } = await completedOwingRelease(b, task, false);
+  dropWorkspaceState(b.db, b.ws.name);
+  quarantineWorkspace(b.db, b.ws.name, new Error("look again"), b.clock.now());
+
+  await answerQuarantine(b, "repaired by hand");
+
+  expect(accepted(b)).toBe(true);
+  expect(kindsOf(b, task)).toContain("task_checkout_released");
+  expect(kindsOf(b, task)).not.toContain("task_checkout_release_failed");
+  expect(existsSync(place.path)).toBe(false);
 });
 
 // S1 は checkout の `.git` を消して読めない形で代える —— 2回目の session の alternates の祖先が gc で消える形そのものではない
@@ -1274,7 +1315,7 @@ it("pickup accepts the new ref value while creation is still announced in the ba
   const main = git(b.ws.path, "rev-parse", "main");
   afterTaskCopy(b, () => {
     const allowFold = dropBoardBeforeFold(b.db, { foldOnly: true });
-    expect(() => boardRefWriter(b.db, b.ws)(ref, main, () => git(b.ws.path, "update-ref", ref, main))).toThrow("the board dropped");
+    expect(() => boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)(ref, main, () => git(b.ws.path, "update-ref", ref, main))).toThrow("the board dropped");
     allowFold();
   });
 
@@ -1420,7 +1461,7 @@ it("start_work copies an interrupted ancestor recreation even after the protecte
   await expect(pickUp(b, getTask(b.db, parent.id)!)).rejects.toThrow("task_branch_created write failed");
   allowInsert();
   const advanced = git(b.ws.path, "commit-tree", "main^{tree}", "-p", recreated, "-m", "main advanced after the interruption");
-  boardRefWriter(b.db, b.ws)("refs/heads/main", advanced, () => git(b.ws.path, "update-ref", "refs/heads/main", advanced, recreated));
+  boardRefWriter(b.db, b.ws, SETUP_REF_WRITE)("refs/heads/main", advanced, () => git(b.ws.path, "update-ref", "refs/heads/main", advanced, recreated));
   const h = work(b, "write it myself", { parent_id: parent.id, assignee: HUMAN_ACTOR_ID });
 
   expect(await startWorkThroughHumanDoor(doorDeps(b), h.id, () => b.clock.now(), "webui")).toMatchObject({ ok: true });
@@ -1599,7 +1640,7 @@ async function remoteBoard(name: string, others: WorkspaceConfig[] = []): Promis
 function loseThroughBoard(c: RemoteBoard, task: Task): void {
   const ref = `refs/heads/task/${task.id}`;
   const sha = git(c.workspace.path, "rev-parse", ref);
-  boardRefWriter(c.db, c.workspace)(ref, "", () => git(c.workspace.path, "update-ref", "-d", ref));
+  boardRefWriter(c.db, c.workspace, SETUP_REF_WRITE)(ref, "", () => git(c.workspace.path, "update-ref", "-d", ref));
   appendEvent(c.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_branch_lost", sha }, at: c.clock.now() });
 }
 
@@ -1617,8 +1658,7 @@ type LoseOnRemote = (c: RemoteBoard) => Promise<void>;
 const loseUnedited: LoseOnRemote = async (c) => {
   const task = landingWork(c.db, c.clock);
   const place = await prepareAtPickup(c.db, c.workspace, task);
-  recordTaskCheckoutTip(c.db, place, task.id);
-  releaseWorkspace(c.db, place, finish(c.db, c.clock, task), c.clock.now(), true, undefined, undefined, true);
+  releaseWorkspace(c.db, place, finish(c.db, c.clock, task, recordTaskCheckoutTip(c.db, place, task.id, c.clock.now())), c.clock.now(), true, undefined, undefined, true);
   loseThroughBoard(c, task);
 };
 const loseDead: LoseOnRemote = async (c) =>
@@ -1721,7 +1761,7 @@ it("失われた PR の根の下の子孫は、開いた PR の根に外され�
   const b = await seededBoard("lost-pr-root-descendant");
   const root = work(b, "root");
   seedThroughBoard(b, root.id, git(b.ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "created here, never edited"));
-  completeTask(b.db, root, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  completeOnTaskBranch(b.db, root, "worker", b.clock.now());
   recordPrOpened(b.db, getTask(b.db, root.id)!, 1, git(b.ws.path, "rev-parse", `task/${root.id}`), b.clock.now(), { merge: "escalate" }, false);
   const child = await completeUndelivered(b, work(b, "child", { parent_id: root.id }), "child.txt");
   await giveUp(b, root.id);

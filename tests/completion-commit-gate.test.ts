@@ -422,7 +422,7 @@ async function workerBesideOtherTask(name: string) {
 /** 完了の門を撃ち、拒否なら DomainError の文を、通れば記録した tip を返す。 */
 function gate(place: RunPlace, task: Task): { refused: string } | { tip: string } {
   try {
-    return { tip: recordTaskCheckoutTip(db!, place, task.id) };
+    return { tip: recordTaskCheckoutTip(db!, place, task.id, NOW) };
   } catch (err) {
     expect(err).toBeInstanceOf(DomainError);
     return { refused: (err as Error).message };
@@ -751,20 +751,21 @@ async function childOfRoot(name: string) {
   return { ws, root, child, checkout, cut: git(checkout, "rev-parse", "HEAD") };
 }
 
-it("complete_task は門が merge back の前に判じた fork 元を完了の記録に残し、拒まれた呼び出しは何も残さず、受理された呼び出しの値だけが残る(ADR 0457 決定2)", async () => {
+it("complete_task は門が merge back の前に判じた fork 元と記録の tip を完了の記録に残し、拒まれた呼び出しは何も残さず、受理された呼び出しの値だけが残る(ADR 0457 決定2 / ADR 0478 決定5)", async () => {
   const { ws, root, child, checkout, cut } = await childOfRoot("frozen-fork-source");
   writeFileSync(join(checkout, "notes.txt"), "the deliverable\n");
   expect((await callAsTask(t, child.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
   expect(await completions(child.id)).toEqual([]);
   git(checkout, "add", "notes.txt");
   git(checkout, "commit", "-m", "write the notes");
+  const passed = git(checkout, "rev-parse", "HEAD");
 
   expect((await callAsTask(t, child.id, "complete_task", WORK_COMPLETION)).isError ?? false).toBe(false);
   await vi.waitFor(() => expect(git(ws.path, "show", `task/${root.id}:notes.txt`)).toBe("the deliverable"));
 
-  // 戻した後の親のブランチは子自身を含む —— 記録は戻す前の値
+  // 戻した後の親のブランチは子自身を含む —— 記録は戻す前の値。ADR 0478 決定5: 記録の tip は門が通した commit
   expect(git(ws.path, "rev-parse", `task/${root.id}`)).not.toBe(cut);
-  expect(await completions(child.id)).toEqual([{ kind: "task_completed", fork_source: cut }]);
+  expect(await completions(child.id)).toEqual([{ kind: "task_completed", fork_source: cut, recorded_tip: passed }]);
 });
 
 it("worker が checkout の中で差分の始点の ref を動かしても、完了の門は人間しか書けない path を fork 元との merge-base から比べる(ADR 0457 / ADR 0362 決定2)", async () => {

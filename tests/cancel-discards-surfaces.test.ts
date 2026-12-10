@@ -1,11 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cancelTaskDirectly, completeTask, getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, listChildren, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import {
   answerQuestionViaWebui,
   api,
   bootTidepool,
   callAsTask,
+  completeOnTaskBranch,
   decomposeTaskViaWorker,
   failureQuestion,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -15,7 +16,6 @@ import {
   nextPoll,
   recordTaskBranchCreated,
   type Tidepool,
-  WORK_COMPLETION,
 } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -33,7 +33,7 @@ it("GET /api/tasks/:id・question の読み・管理MCP の get_task / list_boar
   decomposeTaskViaWorker(t.db, root, { reason: "split", children: [{ title: "a", purpose: "p", completion_criteria: "c" }, { title: "b", purpose: "p", completion_criteria: "c" }] }, "deckhand", now);
   const a = listChildren(t.db, root.id).find((c) => c.title === "a")!;
   recordTaskBranchCreated(t.db, a.id);
-  completeTask(t.db, a, WORK_COMPLETION, "deckhand", now, "worker");
+  completeOnTaskBranch(t.db, a, "deckhand", now);
   const question = failureQuestion(t.db, root.id, now);
   const discards = [{ id: a.id, title: "a" }];
 
@@ -65,7 +65,7 @@ it("祖先の cancel の下の RCA の worker MCP は tools/list に分解の ve
   const root = registerTask(t.db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, now, ...HUMAN_WEBUI);
   const [a] = decomposeTaskViaWorker(t.db, root, { reason: "split", children: [{ title: "a", purpose: "p", completion_criteria: "c" }] }, "deckhand", now);
   const entry = logDecision(t.db, a!, "deckhand's call", "deckhand", now, "worker");
-  completeTask(t.db, a!, WORK_COMPLETION, "deckhand", now, "worker");
+  completeOnTaskBranch(t.db, a!, "deckhand", now);
   startTriage(t.db, now);
   raiseObjection(t.db, entry, "redo it", now);
   commitTriage(t.db, now, [], new Map());

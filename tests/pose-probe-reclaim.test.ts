@@ -73,7 +73,7 @@ it("面接室の object が壊れていれば、pose_probe は自分で quaranti
   // 前の出題の写しを面接室に置き、面接室の側のその commit を壊す —— 次の写しの閉包の外なので、運ぶ段は入れ直さない(ADR 0425 決定1)。
   // 写しの閉包の中の損傷(#3814 の形)は運ぶ段が直す —— tests/pickup-clean-tree.test.ts
   writeFileSync(join(checkout, "notes.txt"), "not committed\n");
-  const first = commitRoomCopy(board.db, taskRunPlaceForBoard(board.db, getTask(board.db, root.id)!, undefined)!, root.id);
+  const first = commitRoomCopy(board.db, taskRunPlaceForBoard(board.db, getTask(board.db, root.id)!, undefined)!, root.id, board.clock.now());
   // commit の日付は秒の粒度 —— 次の秒の出題し直しは別の commit を運ぶ
   await new Promise((resolve) => setTimeout(resolve, 1050 - (Date.now() % 1000)));
   const loose = join(room, ".git", "objects", first.slice(0, 2), first.slice(2));
@@ -157,7 +157,7 @@ it.each([
   ["the protected head commit is missing", "missing", (room: string) => git(room, "rev-parse", "refs/heads/main")],
   ["an earlier probe's kept commit outside the probe's closure is missing", "missing", (_room: string, rootId: string, board: Tidepool, checkout: string) => {
     writeFileSync(join(checkout, "notes.txt"), "first\n");
-    const first = commitRoomCopy(board.db, taskRunPlaceForBoard(board.db, getTask(board.db, rootId)!, undefined)!, rootId);
+    const first = commitRoomCopy(board.db, taskRunPlaceForBoard(board.db, getTask(board.db, rootId)!, undefined)!, rootId, board.clock.now());
     writeFileSync(join(checkout, "notes.txt"), "second\n");
     return first;
   }],

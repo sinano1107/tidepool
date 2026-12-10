@@ -31,7 +31,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -251,7 +251,7 @@ it("pickup は規約の番地(基点 / task id / pickup の event id)に task �
   const opened = listEvents(db, task.id).filter((e) => e.kind === "task_checkout_opened");
   const main = git(named.path, "rev-parse", "main");
   expect(opened.map((e) => e.payload)).toEqual([
-    { kind: "task_checkout_opened", path: place.path, completion_gate: "recorded_tip", task_diff: { task: task.id, start: main } },
+    { kind: "task_checkout_opened", path: place.path, task_diff: { task: task.id, start: main } },
   ]);
 });
 
@@ -279,7 +279,7 @@ it("assume-unchanged の変更と info/exclude で隠した untracked は解放�
   writeFileSync(join(place.path, "excluded.txt"), "hidden by info/exclude\n");
   writeFileSync(join(place.path, "ignored.txt"), "declared ignored\n");
   // 完了の門(tip を引いてから読む)は隠した2つを名指す
-  recordTaskCheckoutTip(db, place, task.id);
+  recordTaskCheckoutTip(db, place, task.id, NOW);
   expect(completionTreePaths(db, place, task.id).sort()).toEqual(["README.md", "excluded.txt"]);
 
   releaseWorkspace(db, place, task, NOW);
@@ -449,15 +449,14 @@ it("名前の場所の ref を書けなければ完了の門は拒み、lock を
   const lock = join(named.path, ".git", "refs", "heads", "task", `${child.id}.lock`);
   writeFileSync(lock, "");
 
-  expect(() => recordTaskCheckoutTip(db, place, child.id)).toThrow(/cannot lock ref/);
+  expect(() => recordTaskCheckoutTip(db, place, child.id, NOW)).toThrow(/cannot lock ref/);
   expect(git(named.path, "ls-tree", "--name-only", `task/${child.id}`)).not.toContain("child.txt");
   expect(getTask(db, child.id)?.status).toBe("in_progress");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(existsSync(join(place.path, ".git"))).toBe(true);
 
   rmSync(lock);
-  recordTaskCheckoutTip(db, place, child.id);
-  completeTask(db, child, WORK_COMPLETION, "worker", NOW, "worker");
+  completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
   releaseWorkspace(db, place, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   expect(git(named.path, "show", `task/${parent.id}:child.txt`)).toBe("child");
   expect(existsSync(place.path)).toBe(false);
@@ -487,11 +486,11 @@ it("完了の門をやり直すと、先に引いた commit ではなく現在�
   const { named, task, place, branch } = await pickedUp("task-checkout-gate-rewind");
   const base = git(place.path, "rev-parse", "HEAD");
   commitWork(place.path, "first-attempt.txt", "superseded\n");
-  recordTaskCheckoutTip(db, place, task.id);
+  recordTaskCheckoutTip(db, place, task.id, NOW);
   expect(git(named.path, "rev-parse", branch)).toBe(git(place.path, "rev-parse", "HEAD"));
 
   git(place.path, "reset", "--hard", base);
-  recordTaskCheckoutTip(db, place, task.id);
+  recordTaskCheckoutTip(db, place, task.id, NOW);
 
   expect(git(named.path, "rev-parse", branch)).toBe(base);
 });
@@ -504,7 +503,7 @@ it("完了の門は人間が進めた名前の場所のタスクブランチを�
   const humanTip = git(named.path, "rev-parse", "HEAD");
   git(named.path, "switch", "main");
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(RefsMovedError);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(RefsMovedError);
 
   expect(git(named.path, "rev-parse", ref)).toBe(humanTip);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
@@ -518,7 +517,7 @@ it("完了の門は同じ SHA を指す symbolic ref を通じて別のブラン
   commitWork(place.path, "worker.txt", "worker work\n");
   git(named.path, "symbolic-ref", ref, "refs/heads/main");
 
-  expect(() => recordTaskCheckoutTip(db, place, task.id)).toThrow(RefsMovedError);
+  expect(() => recordTaskCheckoutTip(db, place, task.id, NOW)).toThrow(RefsMovedError);
 
   expect(git(named.path, "symbolic-ref", ref)).toBe("refs/heads/main");
   expect(git(named.path, "rev-parse", "main")).toBe(before);
@@ -764,8 +763,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   expect(git(childPlace.path, "rev-parse", "HEAD")).toBe(parentTip);
   commitWork(childPlace.path, "child.txt", "child\n");
   // 完了の門が tip を名前の場所へ引く(`completionGatedPlace` の前半)
-  recordTaskCheckoutTip(db, childPlace, child.id);
-  completeTask(db, child, WORK_COMPLETION, "worker", NOW, "worker");
+  completeAtGate(db, child, recordTaskCheckoutTip(db, childPlace, child.id, NOW), NOW);
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
   const advanced = git(named.path, "rev-parse", `task/${parent.id}`);
   expect(git(named.path, "show", `${advanced}:child.txt`)).toBe("child");
@@ -779,8 +777,8 @@ const diffStart = (checkout: string): string | undefined => git(checkout, "for-e
 
 /** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、帰り先へ merge back する。 */
 function completeAndReturn(place: RunPlace, task: Task): void {
-  const forkSource = recordTaskCheckoutTip(db, place, task.id, (tip) => taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource);
-  finishTask(db, task, { ...assertCompletable(db, task, WORK_COMPLETION), fork_source: forkSource }, "worker", NOW, "worker");
+  const { forkSource, tip } = recordTaskCheckoutTip(db, place, task.id, NOW, (tip) => ({ forkSource: taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource, tip }));
+  finishTask(db, task, { ...assertCompletable(db, task, WORK_COMPLETION), fork_source: forkSource, recorded_tip: tip }, "worker", NOW, "worker");
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, true, undefined, undefined, true);
 }
 
@@ -829,6 +827,25 @@ it("work の task の checkout は fork 元と tip の merge-base を refs/heads
   // 解放は始点の ref を名前の場所へ持ち帰らず、完了の観測も始点の ref を報告後の書き込みに数えない
   expect(git(named.path, "for-each-ref", "refs/board/")).toBe("");
   expect(listEvents(db, child.id).map((e) => e.kind)).not.toContain("task_checkout_written_after_completion");
+});
+
+it("完了の後に子孫の merge back が task/<id> を進めても、完了の記録の記録の tip は門が通した commit を名指す(ADR 0478 決定5)", async () => {
+  const named = await makeWorkspace("recorded-tip-after-merge-back");
+  db = openDb(":memory:");
+  const root = register();
+  const rootPlace = await prepareAtPickup(db, named, root);
+  commitWork(rootPlace.path, "root.txt", "root\n");
+  const passed = git(rootPlace.path, "rev-parse", "HEAD");
+  completeAndReturn(rootPlace, root);
+  const repair = register("work", root.id);
+  const repairPlace = await prepareAtPickup(db, named, repair);
+  commitWork(repairPlace.path, "repair.txt", "repair\n");
+
+  completeAndReturn(repairPlace, repair);
+
+  expect(git(named.path, "show", `task/${root.id}:repair.txt`)).toBe("repair");
+  expect(git(named.path, "rev-parse", `task/${root.id}`)).not.toBe(passed);
+  expect(latestEventOfTask(db, root.id, "task_completed")?.payload.recorded_tip).toBe(passed);
 });
 
 it("fork 元と履歴を共有しない tip の work の checkout は、差分の始点の ref を持たず、無い理由を記録する(ADR 0457 決定3・4)", async () => {
@@ -931,7 +948,7 @@ it("今の fork 元へ積み直した tip の task の差分の始点は今の f
   git(named.path, "switch", "--quiet", "main");
 
   expect(taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip)).toEqual({ forkSource: advanced, start: advanced });
-  finishTask(db, getTask(db, child.id)!, { ...assertCompletable(db, getTask(db, child.id)!, WORK_COMPLETION), fork_source: advanced }, "worker", NOW, "worker");
+  finishTask(db, getTask(db, child.id)!, { ...assertCompletable(db, getTask(db, child.id)!, WORK_COMPLETION), fork_source: advanced, recorded_tip: tip }, "worker", NOW, "worker");
   // 親のブランチへ戻す —— 今の fork 元は子自身を含む
   git(named.path, "update-ref", `refs/heads/task/${parent.id}`, tip);
   expect(taskDiff(db, named, getTask(db, child.id)!, () => NOW, tip)).toEqual({ forkSource: advanced, start: advanced });

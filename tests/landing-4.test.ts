@@ -27,7 +27,6 @@ import { Slot } from "../src/slot.js";
 import {
   answerQuestion,
   cancelTaskDirectly,
-  completeTask,
   countUnsettledTasksReferencing,
   fillEmptyWorkspace,
   getTask,
@@ -61,7 +60,9 @@ import {
   CLEAN_LANDING_INTAKE,
   checkoutTaskBranch,
   commitWork,
+  completeAtGate,
   completedWork,
+  completeOnTaskBranch,
   defaultingTo,
   dropBoardBeforeFold,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -80,7 +81,6 @@ import {
   settleReviews,
   squashTaskIntoOrigin,
   tempDirSync,
-  WORK_COMPLETION,
 } from "./harness.js";
 import {
   agentQuarantines,
@@ -881,8 +881,7 @@ it("merge back された子を持つ task の local 着地は、作業台で mer
   const child = attachUnsettledChild(c.db, c.clock, c.work.id);
   const place = await prepareAtPickup(c.db, c.workspace, child);
   commitWork(place.path, "child.txt", "from the child\n");
-  recordTaskCheckoutTip(c.db, place, child.id);
-  finish(c.db, c.clock, child);
+  finish(c.db, c.clock, child, recordTaskCheckoutTip(c.db, place, child.id, c.clock.now()));
   releaseWorkspace(c.db, place, getTask(c.db, child.id)!, c.clock.now(), true);
   await expect(c.answer()).rejects.toThrow(c.refused());
   c.resolve();
@@ -1028,7 +1027,7 @@ async function observationBoard() {
 
 it("既定 agent の quarantine 回答前の観測は、assignee 未指定の work の外部 merge を記録してキューを退ける", async () => {
   const { db, clock, observationWorkspace } = await observationBoard();
-  const work = completeTask(db, landingWork(db, clock), WORK_COMPLETION, "tako", clock.now(), "worker");
+  const work = completeOnTaskBranch(db, landingWork(db, clock), "tako", clock.now());
   recordPrOpenedOutsideConvergence(db, work, 7, clock.now(), {
     authority: { merge: "auto_if_ci_green" },
     workspace: observationWorkspace,
@@ -1055,7 +1054,7 @@ it("既定 agent の quarantine 回答前の観測は、assignee 未指定の wo
 
 it("quarantine 回答前の観測は、盤面の名義で merge 済みのキューの PR を pr_merged として根に刻みキューから外す(ADR 0265 決定5)", async () => {
   const { db, clock, observationWorkspace } = await observationBoard();
-  const work = completeTask(db, landingWork(db, clock), WORK_COMPLETION, "tako", clock.now(), "worker");
+  const work = completeOnTaskBranch(db, landingWork(db, clock), "tako", clock.now());
   recordPrOpenedOutsideConvergence(db, work, 7, clock.now(), {
     authority: { merge: "auto_if_ci_green" },
     workspace: observationWorkspace,
@@ -1081,7 +1080,7 @@ it("quarantine 回答前の観測は、盤面の名義で merge 済みのキュ�
 
 it("quarantine 回答前の観測は、盤面の外で閉じられたキューの PR を閉じた観測としてキューから外す(ADR 0229 決定4)", async () => {
   const { db, clock, observationWorkspace } = await observationBoard();
-  const work = completeTask(db, landingWork(db, clock), WORK_COMPLETION, "tako", clock.now(), "worker");
+  const work = completeOnTaskBranch(db, landingWork(db, clock), "tako", clock.now());
   recordPrOpenedOutsideConvergence(db, work, 7, clock.now(), {
     authority: { merge: "auto_if_ci_green" },
     workspace: observationWorkspace,
@@ -1106,7 +1105,7 @@ it("quarantine 回答前の観測は、盤面の外で閉じられたキュー�
 it.each(["auto_merge", "promotion_failure"] as const)("assignee 未指定の完了 work が %s を待つとき、既定 agent の着地待ちに数える", (waiting) => {
   db = openDb(":memory:");
   const clock = new FakeClock();
-  const work = completeTask(db, landingWork(db, clock), WORK_COMPLETION, "tako", clock.now(), "worker");
+  const work = completeOnTaskBranch(db, landingWork(db, clock), "tako", clock.now());
   if (waiting === "auto_merge") {
     recordPrOpenedOutsideConvergence(db, work, 7, clock.now(), {
       authority: { merge: "auto_if_ci_green" },
@@ -1337,7 +1336,7 @@ it.each(["nothing_to_land", "local_merge_question"] as const)(
     );
     const parent = completedWork(db, now, "tako", grand.id, "lagoon");
     landWithoutPr(db, now, parent, form);
-    recordPrOpenedOutsideConvergence(db, completeTask(db, grand, WORK_COMPLETION, "tako", now, "worker"), 7, now, {
+    recordPrOpenedOutsideConvergence(db, completeOnTaskBranch(db, grand, "tako", now), 7, now, {
       authority: { merge: "escalate" },
     });
     settleReviews(db, now);
@@ -1369,7 +1368,7 @@ async function abandonedPromotion(name: string, { askedTip = true } = {}) {
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
   git(workspace.path, "checkout", "main");
-  completeTask(db, work, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, work, "tako", clock.now());
   // 完了時レビューを決着させてから着地する
   for (const review of listBoard(db).filter((t) => t.parent_id === work.id)) {
     settleReview(db, getTask(db, review.id)!, "shako", clock.now());
@@ -1433,11 +1432,10 @@ async function settleAttachedChild(
   repair?: string,
 ) {
   const child = attachUnsettledChild(board, clock, parentId);
-  if (!repair) return completeTask(board, child, WORK_COMPLETION, "tako", clock.now(), "worker");
+  if (!repair) return completeOnTaskBranch(board, child, "tako", clock.now());
   const place = await prepareAtPickup(board, workspace, child);
   commitWork(place.path, `${repair}.txt`, "fixed\n");
-  recordTaskCheckoutTip(board, place, child.id);
-  const settled = completeTask(board, child, WORK_COMPLETION, "tako", clock.now(), "worker");
+  const settled = completeAtGate(board, child, recordTaskCheckoutTip(board, place, child.id, clock.now()), clock.now(), "tako");
   releaseWorkspace(board, place, settled, clock.now(), true, undefined, undefined, true);
   return settled;
 }
@@ -1496,7 +1494,7 @@ it("立て直した question への retry の時点で運ぶ内容が無けれ�
   const [reasked] = openPromotionQuestions(db, work.id);
   // 内容は盤面の外で保護ブランチに届き、盤面の fetch が写しを進める
   await squashTaskIntoOrigin(workspace, work.id);
-  await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+  await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
 
   await answerPromotion(db, clock, landing, workspace, reasked!, "retry");
 
@@ -1517,7 +1515,7 @@ it("PR 昇格を abandon した後に内容が変わっても、別の付帯子�
   expect(openPromotionQuestions(db, work.id)).toEqual([]);
   expect(boardEvents(db, work.id, "landing_deferred")).toEqual([]);
 
-  completeTask(db, pending, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, pending, "tako", clock.now());
 
   await landing.converge();
   expect(openPromotionQuestions(db, work.id).map((q) => q.title)).toEqual(["PR promotion re-asked: ship"]);
@@ -1646,7 +1644,7 @@ async function abandonedPushToOpenPr(name: string) {
   const work = landingWork(db, clock);
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
-  completeTask(db, work, WORK_COMPLETION, "tako", clock.now(), "worker");
+  completeOnTaskBranch(db, work, "tako", clock.now());
   settleReviews(db, clock.now());
   await landing.converge();
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "fixed\n");
@@ -1728,7 +1726,7 @@ it("abandon → retry で PR が開く → PR の merge question に hold、の�
 /** 既定 `workspace`(省略なら workspace 未指定のまま)と既定 agent `agent` で pickup し、完了して完了時レビューを決着させる。 */
 function pickedUpAndCompleted(board: Db, clock: FakeClock, agent: string, workspace?: WorkspaceConfig): Task {
   const picked = pickupTask(board, landingWork(board, clock), agent, clock.now(), { assignee: agent, workspace: workspace?.name })!;
-  const done = completeTask(board, picked, WORK_COMPLETION, agent, clock.now(), "worker");
+  const done = completeOnTaskBranch(board, picked, agent, clock.now());
   for (const review of listBoard(board).filter((t) => t.parent_id === done.id)) {
     settleReview(board, getTask(board, review.id)!, "shako", clock.now());
   }
@@ -2726,7 +2724,7 @@ async function outlivedRootWithBaseline(name: string, prNumber?: number) {
   const parent = landingWork(db, clock);
   checkoutTaskBranch(db, workspace, parent.id);
   commitWork(workspace.path, "feature.txt", "parent result\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now(), { workspace });
   const repair = attachUnsettledChild(db, clock, parent.id);
   checkoutTaskBranch(db, workspace, repair.id, `task/${parent.id}`);

@@ -1,25 +1,27 @@
 import { rmSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { listEvents } from "../src/events.js";
+import { listEvents, listEventsOfKinds } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { conventionCheckoutPath } from "../src/pickup-predicates.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, getTask, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { queueReturnHandler } from "../src/watchdog.js";
 import {
   boardRefWriter,
   openInterviewRoom,
   quarantineWorkspace,
   recordTaskCheckoutTip,
+  refreshProtectedBranch,
   releaseWorkspace,
   taskBranchExists,
   type WorkspaceConfig,
+  writeBoardRefs,
 } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitOnRefByHand, commitWork, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, shimGit, WORK_COMPLETION } from "./harness.js";
+import { commitOnRefByHand, commitWork, completeAtGate, dropBoardBeforeFold, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, restedInterviewRoom, SETUP_REF_WRITE, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 基準は切れない(ADR 0351 決定2): 行のある pickup は全撮りの代わりに比べ、release はタスクブランチの行を書いた値で畳み(ADR 0373 決定12)、2値行は ref が持つ側に畳む(#2953)。
@@ -47,8 +49,7 @@ async function restedAfterCompletion(ws: WorkspaceConfig) {
   const done = work(db, "completes");
   const place = await prepareAtPickup(db, ws, done);
   commitWork(place.path, "done.txt", "done\n");
-  recordTaskCheckoutTip(db, place, done.id);
-  completeTask(db, done, WORK_COMPLETION, "worker", NOW, "worker");
+  completeAtGate(db, done, recordTaskCheckoutTip(db, place, done.id, NOW), NOW);
   releaseWorkspace(db, place, done, NOW, false, undefined, undefined, true);
   expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   return { ws, db, done };
@@ -186,12 +187,76 @@ it.each([
   const ref = "refs/heads/keep";
   const sha = git(ws.path, "rev-parse", "main");
   const reopen = dropBoardBeforeFold(db);
-  expect(() => boardRefWriter(db, ws)(ref, sha, () => (written ? git(ws.path, "update-ref", ref, sha) : undefined))).toThrow("the board dropped");
+  expect(() => boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, sha, () => (written ? git(ws.path, "update-ref", ref, sha) : undefined))).toThrow("the board dropped");
   reopen();
 
   const purpose = await releaseAfter(db, ws, () => (written ? git(ws.path, "update-ref", "-d", ref) : git(ws.path, "update-ref", ref, sha)));
 
   expect(purpose).toContain(written ? `was: ${sha} ${ref}` : `now: ${sha} ${ref}`);
+  // ADR 0478 決定2・4: 落ちた盤面の書き込みが ref に届いていれば、畳んだ比較が理由を知らないまま盤面に付けて記録する
+  expect(refWrites(db, ref)).toEqual(written ? [{ task_id: null, payload: { kind: "ref_written_without_task", workspace: ws.name, ref, old: "", new: sha, reason: "unknown" } }] : []);
+  db.close();
+});
+
+/** `ref` への盤面の ref の書き込みの記録(task に付くものと盤面に付くもの)。 */
+const refWrites = (db: Db, ref: string) =>
+  listEventsOfKinds(db, ["ref_written", "ref_written_without_task"]).filter(({ payload }) => payload.ref === ref).map(({ task_id, payload }) => ({ task_id, payload }));
+
+it("盤面の書き込みは値が変わった ref ごとに、旧値・新値・理由・task を持つ記録を1つ残し、値の変わらない ref と書けなかった書き込みには残さない(ADR 0478 決定2〜4)", async () => {
+  const ws = await makeWorkspace("ref-write-record");
+  const db = openDb(":memory:");
+  const task = work(db, "writes");
+  await prepareAtPickup(db, ws, task);
+  const main = git(ws.path, "rev-parse", "main");
+  const moved = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "moved by the board");
+  const cause = { reason: "merge_back", taskId: task.id, at: NOW } as const;
+
+  writeBoardRefs(db, ws, [["refs/heads/keep", moved], ["refs/heads/main", main]], () => git(ws.path, "update-ref", "refs/heads/keep", moved), cause);
+  expect(() => writeBoardRefs(db, ws, [["refs/heads/refused", moved]], () => { throw new Error("git refused"); }, cause)).toThrow("git refused");
+
+  expect(refWrites(db, "refs/heads/keep")).toEqual([{ task_id: task.id, payload: { kind: "ref_written", workspace: ws.name, ref: "refs/heads/keep", old: "", new: moved, reason: "merge_back" } }]);
+  expect(refWrites(db, "refs/heads/main")).toEqual([]);
+  expect(refWrites(db, "refs/heads/refused")).toEqual([]);
+  db.close();
+});
+
+it("落ちた盤面の書き込みが届いた2値行を後の盤面の書き込みが畳むと、理由不明の記録と後の書き込みの記録が両方残る(ADR 0478 決定2)", async () => {
+  const ws = await makeWorkspace("leftover-folded-by-write");
+  const db = openDb(":memory:");
+  const task = work(db, "writes");
+  await prepareAtPickup(db, ws, task);
+  const ref = "refs/heads/keep";
+  const sha = git(ws.path, "rev-parse", "main");
+  const moved = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "moved by the board");
+  const reopen = dropBoardBeforeFold(db);
+  expect(() => boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, sha, () => git(ws.path, "update-ref", ref, sha))).toThrow("the board dropped");
+  reopen();
+
+  boardRefWriter(db, ws, { reason: "merge_back", taskId: task.id, at: NOW })(ref, moved, () => git(ws.path, "update-ref", ref, moved, sha));
+
+  expect(refWrites(db, ref)).toEqual([
+    { task_id: null, payload: { kind: "ref_written_without_task", workspace: ws.name, ref, old: "", new: sha, reason: "unknown" } },
+    { task_id: task.id, payload: { kind: "ref_written", workspace: ws.name, ref, old: sha, new: moved, reason: "merge_back" } },
+  ]);
+  db.close();
+});
+
+it("保護ブランチの写しの fetch は、写しが進んだときだけ記録を残す(ADR 0478 決定3)", async () => {
+  const { workspace, publish } = await makeRemoteBackedWorkspace("fetch-record");
+  const db = openDb(":memory:");
+  await prepareAtPickup(db, workspace, work(db, "fetches"));
+  const copy = "refs/remotes/origin/main";
+  const before = refWrites(db, copy);
+
+  await refreshProtectedBranch(db, workspace, undefined, () => NOW, null);
+  expect(refWrites(db, copy)).toEqual(before);
+
+  const old = git(workspace.path, "rev-parse", copy);
+  publish("next.txt", "next\n", "advance the remote");
+  await refreshProtectedBranch(db, workspace, undefined, () => NOW, null);
+  expect(refWrites(db, copy).slice(before.length)).toEqual([
+    { task_id: null, payload: { kind: "ref_written_without_task", workspace: workspace.name, ref: copy, old, new: git(workspace.path, "rev-parse", copy), reason: "protected_copy_fetch" } },
+  ]);
   db.close();
 });
 
@@ -203,7 +268,7 @@ it("session 中に予告と畳みの間で落ちて2値行が残っても、rele
   const ref = "refs/heads/keep";
   const sha = git(ws.path, "rev-parse", "main");
   const reopen = dropBoardBeforeFold(db);
-  expect(() => boardRefWriter(db, ws)(ref, sha, () => git(ws.path, "update-ref", ref, sha))).toThrow("the board dropped");
+  expect(() => boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, sha, () => git(ws.path, "update-ref", ref, sha))).toThrow("the board dropped");
   reopen();
 
   releaseWorkspace(db, place, task, NOW);

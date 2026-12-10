@@ -29,6 +29,8 @@ export interface CompletionRecords {
   tree_context: TreeContextField[] | null;
   /** work の完了の門が判じた fork 元(ADR 0457 決定2)—— worker が書く欄ではない。 */
   fork_source?: string;
+  /** 記録の tip(ADR 0478 決定5)—— 完了の出口が `task/<id>` の値として通したもの。worker が書く欄ではない。 */
+  recorded_tip?: string;
 }
 
 export function completionReportRecords(report: string | undefined): CompletionRecords {
@@ -47,7 +49,7 @@ export interface InstructionFilesReverted {
 }
 
 /** task の行が持つ通した完了の記録(ADR 0466 決定6・9): 通した完了報告と木の文脈と、報告の後に盤面が戻した指示の file。 */
-export type PassedCompletion = Omit<CompletionRecords, "fork_source"> & { instruction_files_reverted_by_board: InstructionFilesReverted | null };
+export type PassedCompletion = Omit<CompletionRecords, "fork_source" | "recorded_tip"> & { instruction_files_reverted_by_board: InstructionFilesReverted | null };
 
 /** 通した完了の agent に届く形: 木の文脈は保存した欄名で描き、戻した指示の file は戻したときだけ載せる。 */
 export interface PassedCompletionView {

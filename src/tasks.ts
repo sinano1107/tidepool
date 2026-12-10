@@ -1921,7 +1921,11 @@ export function completeReportedTask(
   db.transaction(() => {
     task = getTask(db, task.id)!;
     assertCompletionState(db, task);
-    const { completion_report, tree_context, fork_source } = records;
+    const { completion_report, tree_context, fork_source, recorded_tip } = records;
+    // ADR 0478 決定5: 出口の名前でなく性質で決める —— タスクブランチを持つ work の完了は、どの出口から来ても記録の tip を持つ
+    if (task.type === "work" && hasTaskBranch(db, task.id) && recorded_tip === undefined) {
+      throw new Error(`task ${task.id} is work with a task branch, so its completion must carry the recorded tip`);
+    }
     const reported = latestEventOfTask(db, task.id, "completion_reported")?.id ?? 0;
     const reverted = latestEventOfTask(db, task.id, "instruction_reverted");
     const revertedAfterReport = reverted && reverted.id > reported ? { commit: reverted.payload.commit, paths: reverted.payload.paths } : null;
@@ -1931,7 +1935,7 @@ export function completeReportedTask(
       revertedAfterReport && JSON.stringify(revertedAfterReport),
       task.id,
     );
-    appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "task_completed", ...(fork_source !== undefined && { fork_source }) }, at: now });
+    appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "task_completed", ...(fork_source !== undefined && { fork_source }), ...(recorded_tip !== undefined && { recorded_tip }) }, at: now });
     const human = task.assignee === HUMAN_ACTOR_ID;
     const { review_by, review_tier, review_flag } = human ? humanReview : task;
     if (raisesCompletionReview({

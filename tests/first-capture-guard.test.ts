@@ -113,7 +113,7 @@ it("止まった最初の撮りは新しい名前の sparse の pin を書かず
   const task = work("passes once old is back", "new");
   const place = await prepareAtPickup(db, renamed, task, { resolveRegistered: defaultingTo(renamed, old) });
   commitWork(place.path, "README.md", "changed on the task branch\n");
-  recordTaskCheckoutTip(db, place, task.id);
+  recordTaskCheckoutTip(db, place, task.id, NOW);
 
   // pin は名前の場所の checkout 済みの branch を盤面が進めるときに効く(ADR 0356 決定5)—— 規則の外の path は作業ツリーに出ない
   mergeTaskToProtected(db, renamed, task.id, CLEAN_LANDING_INTAKE);

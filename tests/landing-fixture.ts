@@ -19,7 +19,6 @@ import {
 } from "../src/landing.js";
 import { type AuthorityProfile, loadRegistry, type MergeDial, UnknownAgentError } from "../src/registry.js";
 import {
-  completeTask,
   countUnsettledTasksReferencing,
   getTask,
   listBoard,
@@ -50,6 +49,8 @@ import { awaitWindow, FakeClock, FakeGitHubClient, fakeHead, unusedLanding } fro
 import {
   checkoutTaskBranch,
   commitWork,
+  completeAtGate,
+  completeOnTaskBranch,
   fixtureHeadRepoId,
   git,
   HUMAN_WEBUI,
@@ -58,9 +59,9 @@ import {
   makeWorkspace,
   prepareAtPickup,
   rememberFixtureHeadRepos,
+  SETUP_REF_WRITE,
   settleReviews,
   squashTaskIntoOrigin,
-  WORK_COMPLETION,
 } from "./harness.js";
 import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -161,7 +162,7 @@ export function afterEachPush(github: FakeGitHubClient, effect: () => void): voi
 /** 予告だけを残して落ちた盤面(ADR 0243 決定5): 口の書き込みの中で transaction を開き、畳みをその中に入れて捨てる ——
  *  落ちた盤面の畳みはディスクに届かない。ref は動かさない(動かすなら呼び手が後で書く)。 */
 export function announceThenCrash(board: Db, workspace: WorkspaceConfig, ref: string, newSha: string): void {
-  writeBoardRefs(board, workspace, [[ref, newSha]], () => board.exec("BEGIN"));
+  writeBoardRefs(board, workspace, [[ref, newSha]], () => board.exec("BEGIN"), SETUP_REF_WRITE);
   board.exec("ROLLBACK");
 }
 
@@ -171,9 +172,11 @@ export async function convergeOn(landing: Landing, taskId: string, answering?: s
   return verdicts.find((root) => root.taskId === taskId)?.verdict;
 }
 
-/** タスクを完了し、盤面の完了時レビューを決着させる —— 収束が根に読むのは done の work だけである。 */
-export function finish(board: Db, clock: FakeClock, task: Task): Task {
-  completeTask(board, getTask(board, task.id)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+/** タスクを完了し、盤面の完了時レビューを決着させる —— 収束が根に読むのは done の work だけである。`tip` は完了の門が `task/<id>` に着けた
+ *  記録の tip(`completeAtGate`)。 */
+export function finish(board: Db, clock: FakeClock, task: Task, tip?: string): Task {
+  if (tip === undefined) completeOnTaskBranch(board, getTask(board, task.id)!, "worker", clock.now());
+  else completeAtGate(board, task, tip, clock.now());
   settleReviews(board, clock.now());
   return getTask(board, task.id)!;
 }
@@ -191,8 +194,7 @@ export async function commitThroughTaskCheckout(board: Db, clock: FakeClock, wor
 export async function completeThroughTaskCheckout(board: Db, clock: FakeClock, workspace: WorkspaceConfig, task: Task, file: string, content: string) {
   const place = await prepareAtPickup(board, workspace, task);
   commitWork(place.path, file, content);
-  recordTaskCheckoutTip(board, place, task.id);
-  const done = finish(board, clock, task);
+  const done = finish(board, clock, task, recordTaskCheckoutTip(board, place, task.id, clock.now()));
   releaseWorkspace(board, place, done, clock.now(), true, undefined, undefined, true);
   return done;
 }
@@ -237,7 +239,7 @@ export async function catchUpConflictRoot(name: string, { openFailure = false, u
   const parent = registerTask(db, { type: "work", title: "parent", purpose: "ship the parent change", completion_criteria: "the parent PR exists" }, clock.now(), ...HUMAN_WEBUI);
   checkoutTaskBranch(db, workspace, parent.id);
   commitWork(workspace.path, "feature.txt", "parent result\n");
-  completeTask(db, parent, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeOnTaskBranch(db, parent, "worker", clock.now());
   recordPrOpenedOutsideConvergence(db, parent, 1, clock.now(), { workspace });
   const repair = registerTask(
     db,
@@ -269,7 +271,7 @@ export async function catchUpConflictRoot(name: string, { openFailure = false, u
   const advanceOrigin = async () => {
     commitWork(publisher, "later.txt", "after the human's merge\n");
     git(publisher, "push", "origin", "main");
-    await refreshProtectedBranch(db, workspace, undefined, () => clock.now());
+    await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   };
   /** 人間が作業台で origin の保護ブランチを merge し、conflict を保護ブランチの側で解いて commit する。 */
   const resolve = () => {
@@ -590,8 +592,7 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
   const repair = attachUnsettledChild(db, clock, parentId);
   const place = await prepareAtPickup(db, workspace, repair);
   commitWork(place.path, file, "fixed\n");
-  recordTaskCheckoutTip(db, place, repair.id);
-  completeTask(db, repair, WORK_COMPLETION, "worker", clock.now(), "worker");
+  completeAtGate(db, repair, recordTaskCheckoutTip(db, place, repair.id, clock.now()), clock.now());
   return getTask(db, repair.id)!;
 }
 
@@ -707,8 +708,7 @@ export async function landLocally(name: string) {
   const work = landingWork(db, clock, workspace.name);
   const place = await prepareAtPickup(db, workspace, work);
   commitWork(place.path, "feature.txt", "ready\n");
-  recordTaskCheckoutTip(db, place, work.id);
-  const done = finish(db, clock, work);
+  const done = finish(db, clock, work, recordTaskCheckoutTip(db, place, work.id, clock.now()));
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ form: "local_merge_question" });
   const question = openLocalMergeQuestions(db, work.id)[0]!;

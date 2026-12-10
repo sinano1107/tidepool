@@ -15,7 +15,7 @@ import { type Tier, tierIdOf } from "../src/tier.js";
 import { recordTaskCheckoutTip, releaseWorkspace, stampTaskRecord, taskRunPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { declared } from "./declared.js";
 import { FakeClock, fakeContainers, healthyOpenai, listedOpenaiModels, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { bundledObjection, executionSetting, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, REPORT_ONLY_COMPLETION, settleReview, tempDirSync, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { bundledObjection, completeAtGate, executionSetting, GIT_FIXTURE_TEST_TIMEOUT, HOUR, HUMAN_WEBUI, makeWorkspace, POSED_HEAD, poseAccepted, QUIET_EXIT, REPORT_ONLY_COMPLETION, settleReview, tempDirSync, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 
 const opus = executionSetting("anthropic", "claude-opus-5-5");
 const sol = executionSetting("openai", "gpt-5.6-sol");
@@ -336,9 +336,10 @@ function spawnedWork(b: Board, title: string) {
   return { task, spawnedId: recordSpawn(b, task.id) };
 }
 
-/** work を完了させる —— completeTask が統合点レビュー(review task)を立てる。 */
-const complete = (b: Board, taskId: string) => {
+/** work を完了させる —— completeTask が統合点レビュー(review task)を立てる。`tip` は完了の門が着けた記録の tip。 */
+const complete = (b: Board, taskId: string, tip?: string) => {
   const task = getTask(b.db, taskId)!;
+  if (tip !== undefined) return completeAtGate(b.db, task, tip, b.clock.now(), WORKER);
   return completeTask(b.db, task, task.type === "work" ? WORK_COMPLETION : REPORT_ONLY_COMPLETION, WORKER, b.clock.now(), "worker");
 };
 
@@ -347,8 +348,8 @@ const completeReview = (b: Board, reviewId: string) =>
   settleReview(b.db, pickupTask(b.db, getTask(b.db, reviewId)!, DEFAULT_AUDITOR_NAME, b.clock.now())!, DEFAULT_AUDITOR_NAME, b.clock.now());
 
 /** work を完了させ、立った統合点レビューもドメインで完了させる —— work は受理になる。 */
-function accept(b: Board, taskId: string) {
-  complete(b, taskId);
+function accept(b: Board, taskId: string, tip?: string) {
+  complete(b, taskId, tip);
   for (const review of listChildren(b.db, taskId).filter((r) => r.type === "review" && r.status === "todo")) completeReview(b, review.id);
 }
 
@@ -366,8 +367,7 @@ function finish(b: ScheduledBoard, taskId: string) {
   // workspace 付きの pickup は task の checkout を開く。完了の tip と解放も記録してから slot を空ける(ADR 0359 決定1・2、ADR 0369 決定7)。
   const task = getTask(b.db, taskId)!;
   const place = b.workspace && taskRunPlace(b.db, task, b.workspace);
-  if (place) recordTaskCheckoutTip(b.db, place, taskId);
-  accept(b, taskId);
+  accept(b, taskId, place && recordTaskCheckoutTip(b.db, place, taskId, b.clock.now()));
   if (place) releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, undefined, true);
   for (const review of listBoard(b.db).filter((r) => r.meta_review_subject && r.status === "todo")) completeReview(b, review.id);
   b.slot.release();

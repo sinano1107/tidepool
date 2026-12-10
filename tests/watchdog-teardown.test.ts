@@ -14,7 +14,7 @@ import { ProcessContainers } from "../src/process-container.js";
 import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineQuestion, openQuarantineValues, quarantineStops, registerQuarantine, registerResourceStop } from "../src/quarantine.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeTask, DROP_TARGET_OPTION, escalateTask, getTask, listBoard, moveTask, nextSlotTask, pickupTask, registerTask, resolveTaskAgent, returnToQueue, type Task, unrowedTarget } from "../src/tasks.js";
+import { cancelTaskDirectly, DROP_TARGET_OPTION, escalateTask, getTask, listBoard, moveTask, nextSlotTask, pickupTask, registerTask, resolveTaskAgent, returnToQueue, type Task, unrowedTarget } from "../src/tasks.js";
 import { sessionInTeardown as markedSession, markTeardown, resumeUnfinishedTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { RecordContainerError } from "../src/transcript-store.js";
 import { queueReturnHandler, recordContainerHaltHandler, recordHumanStop, spawnFailureHandler, startWatchdog, transcriptFailureHandler, type Watchdog } from "../src/watchdog.js";
@@ -30,7 +30,7 @@ import {
   workspaceNeedsHuman,
 } from "../src/workspace.js";
 import { FakeClock, FakeContainerRuntime, ScriptedWorker } from "./fakes.js";
-import { answerQuestionViaWebui, commitWork, exitToWatchdog, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, POSED_HEAD, poseAccepted, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { answerQuestionViaWebui, commitWork, completeAtGate, completeOnTaskBranch, exitToWatchdog, failTeardownMark, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, POSED_HEAD, poseAccepted, prepareAtPickup, QUIET_EXIT, sessionId, unhandledRejectionsDuring, WORKER_SPAWNED } from "./harness.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -89,12 +89,7 @@ async function sessionInTeardown(
   runtime.hold(String(sessionId(db, picked.id)));
   commitWork(place.path, "deliverable.txt", "the real work\n");
   // 完了の門は worker の tip を名前の場所へ引いてから done にする(ADR 0356 決定3)
-  if (route === "complete") recordTaskCheckoutTip(db, place, picked.id);
-
-  const task =
-    route === "complete"
-      ? completeTask(db, picked, WORK_COMPLETION, "deckhand", clock.now(), "worker")
-      : picked;
+  const task = route === "complete" ? completeAtGate(db, picked, recordTaskCheckoutTip(db, place, picked.id, clock.now()), clock.now(), "deckhand") : picked;
   if (route === "escalate") {
     escalateTask(db, picked, {
       context: "need a decision",
@@ -284,7 +279,7 @@ it.each(["slot", "status", "teardown"] as const)("分類解決時に %s を再�
     f.slot.release();
     f.slot.occupy("another-task", sessionId(f.db, "another-task"));
   } else if (gate === "status") {
-    completeTask(f.db, f.task, WORK_COMPLETION, "deckhand", f.clock.now(), "worker");
+    completeOnTaskBranch(f.db, f.task, "deckhand", f.clock.now());
   } else {
     markTeardown(f.db, f.task.id, f.clock.now());
   }
@@ -646,7 +641,7 @@ it.each([
   ["再起動を跨いで", true],
 ])("門が成功した後、後始末までの間に drift した完了の後始末は、Quarantine を1枚立てて解放を飛ばし、checkout を残す —— %s(ADR 0363 決定2 / ADR 0369 決定6)", async (_, restart) => {
   const f = await driftedAfterCheckout();
-  completeTask(f.db, f.task, WORK_COMPLETION, "deckhand", f.clock.now(), "worker");
+  completeOnTaskBranch(f.db, f.task, "deckhand", f.clock.now());
   markTeardown(f.db, f.task.id, f.clock.now());
   f.slot.enterTeardown();
 
@@ -693,7 +688,7 @@ it.each([
 ] as const)("drift の Quarantine を立てた後で印を消す前に落ちた%sの後始末の起動時の復旧は、開いた question に何も足さずに枠と印を空ける(ADR 0366 決定1)", async (_, settle_) => {
   const f = await driftedAfterCheckout();
   if (settle_ === "escalate") escalateTask(f.db, f.task, { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", f.clock.now(), "worker");
-  else completeTask(f.db, f.task, WORK_COMPLETION, "deckhand", f.clock.now(), "worker");
+  else completeOnTaskBranch(f.db, f.task, "deckhand", f.clock.now());
   markTeardown(f.db, f.task.id, f.clock.now());
   quarantineWorkspace(f.db, f.ws.name, new UnknownWorkspaceError(f.ws.name), f.clock.now());
   const question = openQuarantineQuestion(f.db, "workspace", f.ws.name)!;

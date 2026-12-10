@@ -24,7 +24,7 @@ it("落ちない検証の段は index-pack を --strict の1回だけ撃ち、�
     commitWork(place.path, "work.txt", "work\n");
     vi.mocked(execFileSync).mockClear();
 
-    recordTaskCheckoutTip(db, place, task.id);
+    recordTaskCheckoutTip(db, place, task.id, NOW);
 
     // 運んだ後の確かめ(ADR 0398 決定1 の `misnamedObjects`)も flag の無い index-pack を撃つ —— 検証の段の `--strict` と確かめ直しの
     // `--fsck-objects` だけを数える

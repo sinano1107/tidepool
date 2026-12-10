@@ -1789,7 +1789,7 @@ export function createLanding(deps: LandingDeps): Landing {
   /** merge 済みの PR の根(ADR 0241 決定1): 保護ブランチの写しを読み直してから、根自身のブランチと比べる。子孫の積み残しは
    *  読まない —— merge の後に完了した子孫は、自分で根になる。 */
   const settleMerged = async (task: Task, workspace: WorkspaceConfig, prNumber: number, ctx: RootContext) => {
-    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now);
+    await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
     stopRootIfRefsMoved(workspace);
     return taskHasContentToLand(workspace, task.id)
       ? alreadyMerged(task, prNumber, ctx)
@@ -1969,7 +1969,7 @@ export function createLanding(deps: LandingDeps): Landing {
       const mergedPr = outcome?.state === "MERGED" ? outcome.prNumber : undefined;
       // merge 済みの根は、保護ブランチの写しを読み直してから比べる —— merge の直後の写しは merge された内容をまだ持たない
       if (mergedPr !== undefined) {
-        await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now);
+        await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
         stopRootIfRefsMoved(workspace);
       }
       if (!taskHasContentToLand(workspace, task.id)) {
@@ -2029,7 +2029,7 @@ export function createLanding(deps: LandingDeps): Landing {
         const caughtUp = ctx.intake && takeInCatchUp(deps.db, workspace, task.id, ctx.intake);
         if (caughtUp) ctx.outcome.kept.push(caughtUp);
         // ADR 0371 決定11: conflict の拒否は答え直す回答を言う —— `merge` の中の追いつきなら `merge`
-        catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, ctx.intake?.entry === "landing_merge" ? "merge" : "retry");
+        catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), ctx.intake?.entry === "landing_merge" ? "merge" : "retry");
       };
       /** ADR 0376 決定1〜6・8: push すると決めた後・追いつきと push の前に GitHub の head(`prHead` は PR の読みが返した head、PR が無ければ
        *  出元 repo のブランチを読む)を確かめる。出元 repo にブランチが無ければ今どおり押す。PR の記録が無い巻き戻しは、作業台を開かずに止まる
@@ -2164,7 +2164,7 @@ export function createLanding(deps: LandingDeps): Landing {
           // ADR 0399 決定3 / ADR 0378 決定7: 行き先は比較と同じ同期区間で読み、await を挟まずに push する
           const declaredRepo = workspaceNetworkDestination(workspace);
           const headRepo = landingHeadRepo(workspace);
-          boardRefWriter(deps.db, workspace)(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
+          boardRefWriter(deps.db, workspace, { reason: "head_repo_push", taskId: task.id, at: deps.clock.now() })(headRepoRecordRef(headRepoId(workspace, headRepo), taskBranch(task.id)), sha, () => {
             if (declaredRepo) recordPublishedDeclaredRepo(deps.db, task.id, declaredRepo);
             pushBranch(sha);
             // ADR 0399 決定1(Status 追記): 記録は push が届いた後 —— 届かなかった push の出元 repo で根を止めない
