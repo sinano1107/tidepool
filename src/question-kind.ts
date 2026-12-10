@@ -45,7 +45,10 @@ export type QuestionKind<T extends TierRef = TierId> =
   | { kind: "instruction_approval"; stop: InstructionStop }
   /** ADR 0451 決定6: an untrusted edit of an issue-backed task's title or body stopped its spawn (or its children's). version is the
    *  version the question showed; "proceed with this version" approves it, cancel fells the task's tree. */
-  | { kind: "issue_version_approval"; version: IssueVersion };
+  | { kind: "issue_version_approval"; version: IssueVersion }
+  /** ADR 0481 決定5: 門の無い解放がブランチ外の作業を取り置いた —— pickup は取り置いた session の pickup の event id(取り置きの ref の鍵)。
+   *  選べる答えは列に焼かず、答える時の親の status から導く。 */
+  | { kind: "kept_work"; pickup: number };
 
 const COLUMNS = [
   "question_stop_reason_task_id",
@@ -71,6 +74,7 @@ const COLUMNS = [
   "question_cli_auth_expiry",
   "question_instruction_stop",
   "question_issue_version",
+  "question_kept_pickup",
 ] as const;
 
 export type QuestionColumns<T extends TierRef = TierId> = Pick<Task, Exclude<(typeof COLUMNS)[number], "question_proposal">> & {
@@ -123,6 +127,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
       return { ...none, question_instruction_stop: kind.stop, question_cancel_option: INSTRUCTION_STOP_POLICY[kind.stop.raised_at].reworkAbandons ? "rework" : null };
     case "issue_version_approval":
       return { ...none, question_issue_version: kind.version };
+    case "kept_work":
+      return { ...none, question_kept_pickup: kind.pickup };
   }
 }
 
@@ -190,6 +196,8 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       return { kind: "instruction_approval", stop: q.question_instruction_stop! };
     case "question_issue_version":
       return { kind: "issue_version_approval", version: q.question_issue_version! };
+    case "question_kept_pickup":
+      return { kind: "kept_work", pickup: q.question_kept_pickup! };
   }
   throw new Error(`question columns fit no question kind: ${filled}`);
 }

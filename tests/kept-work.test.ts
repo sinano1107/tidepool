@@ -1,0 +1,380 @@
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { type Db, openDb } from "../src/db.js";
+import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from "../src/events.js";
+import { gitWithInput } from "../src/git.js";
+import { questionKindOf } from "../src/question-kind.js";
+import { Slot } from "../src/slot.js";
+import { isSettled } from "../src/task-status.js";
+import {
+  completeTask,
+  continueDecomposition,
+  declarePremiseBreach,
+  escalateTask,
+  finishTask,
+  getTask,
+  KEPT_WORK_ACKNOWLEDGE,
+  KEPT_WORK_CONTINUE,
+  listChildren,
+  pickupTask,
+  presentTask,
+  redecompose,
+  registerFailureQuestion,
+  registerTask,
+  reportBrokenProbe,
+  type Task,
+} from "../src/tasks.js";
+import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
+import { recordHumanStop } from "../src/watchdog.js";
+import { commitRoomCopy, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { FakeClock } from "./fakes.js";
+import {
+  answerQuestionViaWebui,
+  commitWork,
+  decomposeTaskViaWorker,
+  GIT_FIXTURE_TEST_TIMEOUT,
+  git,
+  HUMAN_WEBUI,
+  makeRemoteBackedWorkspace,
+  makeWorkspace,
+  pickedInterviewRoot,
+  poseAccepted,
+  prepareAtPickup,
+  sessionId,
+  WORK_COMPLETION,
+  WORKER_SPAWNED,
+} from "./harness.js";
+import { tempDir } from "./temp-dir.js";
+
+// ADR 0481 決定4・5: 門の無い解放は運べないブランチ外の作業を名前の場所の refs/board/kept/<task>/<pickup>/ に取り置き、
+// 取り置きの question で人間に回す。
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+const ESCALATION = { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] };
+
+/** 走る task の形: work の根、分解の子、子が前提の破れを宣言した親。 */
+type Shape = "root" | "decomposition child" | "breached parent";
+
+/** worker が task の checkout で `work.txt` を1つ commit して走っている session。 */
+async function runningSession(shape: Shape = "root", workspace?: WorkspaceConfig) {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const clock = new FakeClock();
+  const ws = workspace ?? (await makeWorkspace("kept-work"));
+  let registered = registerTask(db, { type: "work", title: "keeps", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI);
+  if (shape !== "root") {
+    const [child] = decomposeTaskViaWorker(db, registered, { reason: "split", children: [CHILD] }, "tako", clock.now());
+    if (shape === "decomposition child") registered = child!;
+    else declarePremiseBreach(db, child!, "the split is wrong", "tako", clock.now(), "worker");
+  }
+  const task = pickupTask(db, getTask(db, registered.id)!, "deckhand", clock.now())!;
+  const place = await prepareAtPickup(db, ws, task, { now: clock.now() });
+  appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: clock.now() });
+  commitWork(place.path, "work.txt", "work\n");
+  return around(db, clock, ws, task, place, ws);
+}
+
+/** 拾った Interview の root の session —— `ws` は面接室。`posed` なら出題して答案を全部 done にしてある。 */
+async function interviewSession(posed: boolean) {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const clock = new FakeClock();
+  const { workspace, root, room, place } = await pickedInterviewRoot(db, "kept-work-interview", clock.now());
+  appendEvent(db, { taskId: root.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: clock.now() });
+  if (posed) {
+    for (const examinee of poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", clock.now(), "worker", commitRoomCopy(db, place, root.id, clock.now()))) {
+      completeTask(db, examinee, WORK_COMPLETION, "tako", clock.now(), "worker");
+    }
+  }
+  return around(db, clock, room, getTask(db, root.id)!, place, workspace);
+}
+
+/** session の後始末と、名前の場所 `ws` の取り置きを読む手。`real` は後始末が名前を解く場所。 */
+function around(db: Db, clock: FakeClock, ws: WorkspaceConfig, task: Task, place: RunPlace, real: WorkspaceConfig) {
+  const slot = new Slot();
+  const deps: TeardownDeps = { db, clock, slot, resolve: () => real, pollNow: () => {} };
+  const pickup = latestEventOfTask(db, task.id, "task_picked_up")!.id;
+  const branch = `task/${task.id}`;
+  const prefix = `refs/board/kept/${task.id}/${pickup}/`;
+  const keptShas = () => git(ws.path, "for-each-ref", "--format=%(objectname)", prefix).split("\n").filter(Boolean);
+  return {
+    db, clock, ws, place, task, pickup, branch, prefix,
+    namedTip: () => git(ws.path, "rev-parse", branch),
+    /** 名前の場所の取り置きの ref(`名前 値`)。 */
+    kept: () => git(ws.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").filter(Boolean),
+    /** 後始末(tree rule → 遷移 → slot 解放)。 */
+    teardown: async () => {
+      markTeardown(db, task.id, clock.now());
+      slot.occupy(task.id, sessionId(db, task.id));
+      slot.enterTeardown();
+      await runTeardown(deps, task.id, teardownStep(db, task.id));
+    },
+    /** 取り置きの ref のどれかから辿れる object か。 */
+    reachedFromKept: (sha: string) => git(ws.path, "rev-list", "--objects", "--no-object-names", ...keptShas()).split("\n").includes(sha),
+    keptEvents: () => listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_beyond_branch_kept").map(({ payload }) => payload),
+    keptQuestions: () => listChildren(db, task.id).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work"),
+  };
+}
+
+const CHILD = { title: "child", purpose: "part", completion_criteria: "done" };
+
+/** 起点の1つ: タスクブランチに無い別のブランチの commit。 */
+function leaveSideBranch(s: Session): string {
+  git(s.place.path, "switch", "-c", "side");
+  commitWork(s.place.path, "side.txt", "side\n");
+  const side = head(s);
+  git(s.place.path, "switch", s.branch);
+  return side;
+}
+
+type Session = Awaited<ReturnType<typeof runningSession>>;
+
+/** 名前の場所のタスクブランチを worker の今の tip にする(完了の門の記録の手)。 */
+const record = (s: Session) => recordTaskCheckoutTip(s.db, s.place, s.task.id, s.clock.now());
+
+/** 取り置きの行(#3259 の表): checkout に作業を置き、取り置きの ref から辿れるべき object と、WIP に載るべき file を返す。 */
+const KEEP_ROWS: Record<string, (s: Session) => { reach: string[]; wip?: { file: string; body: string; parent: string | null } }> = {
+  "HEAD diverged with a merge": (s) => {
+    record(s);
+    git(s.place.path, "switch", "--detach", "HEAD~1");
+    commitWork(s.place.path, "a.txt", "a\n");
+    const a = head(s);
+    git(s.place.path, "switch", "-c", "b", "HEAD~1");
+    commitWork(s.place.path, "b.txt", "b\n");
+    const b = head(s);
+    git(s.place.path, "switch", "--detach", a);
+    git(s.place.path, "merge", "--no-ff", "-m", "combine", "b");
+    git(s.place.path, "branch", "-D", "b");
+    return { reach: [head(s), a, b] };
+  },
+  "HEAD behind the tip with worktree changes": (s) => {
+    const behind = head(s);
+    commitWork(s.place.path, "ahead.txt", "ahead\n");
+    record(s);
+    git(s.place.path, "switch", "--detach", behind);
+    writeFileSync(join(s.place.path, "dirty.txt"), "dirty\n");
+    return { reach: [], wip: { file: "dirty.txt", body: "dirty", parent: behind } };
+  },
+  "orphan HEAD": (s) => {
+    git(s.place.path, "switch", "--orphan", "fresh");
+    writeFileSync(join(s.place.path, "orphan.txt"), "orphan\n");
+    return { reach: [], wip: { file: "orphan.txt", body: "orphan", parent: null } };
+  },
+  "another branch": (s) => ({ reach: [leaveSideBranch(s), head(s)] }),
+  "an annotated tag, notes, a remote-tracking ref and refs/board/foo": (s) => {
+    git(s.place.path, "tag", "-a", "v1", "-m", "tagged");
+    git(s.place.path, "notes", "add", "-m", "noted", "HEAD");
+    const loose = git(s.place.path, "commit-tree", `${head(s)}^{tree}`, "-p", head(s), "-m", "loose");
+    git(s.place.path, "update-ref", "refs/remotes/origin/x", loose);
+    git(s.place.path, "update-ref", "refs/board/foo", git(s.place.path, "commit-tree", `${head(s)}^{tree}`, "-m", "board foo"));
+    return { reach: [git(s.place.path, "rev-parse", "refs/tags/v1"), git(s.place.path, "rev-parse", "refs/notes/commits"), loose, git(s.place.path, "rev-parse", "refs/board/foo")] };
+  },
+  "work only in stash entries": (s) => {
+    writeFileSync(join(s.place.path, "one.txt"), "one\n");
+    git(s.place.path, "stash", "push", "-u", "-m", "one");
+    writeFileSync(join(s.place.path, "two.txt"), "two\n");
+    git(s.place.path, "stash", "push", "-u", "-m", "two");
+    return { reach: [git(s.place.path, "rev-parse", "stash@{0}"), git(s.place.path, "rev-parse", "stash@{1}")] };
+  },
+  "a merge in progress": (s) => {
+    git(s.place.path, "switch", "-c", "other");
+    commitWork(s.place.path, "work.txt", "other\n");
+    const other = head(s);
+    git(s.place.path, "switch", s.branch);
+    commitWork(s.place.path, "work.txt", "mine\n");
+    expect(() => git(s.place.path, "merge", "other")).toThrow();
+    git(s.place.path, "branch", "-D", "other");
+    return { reach: [other, head(s)] };
+  },
+  "a linked worktree inside the checkout": (s) => {
+    git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
+    writeFileSync(join(s.place.path, "wt", "linked.txt"), "linked\n");
+    return { reach: [head(s)], wip: { file: "linked.txt", body: "linked", parent: head(s) } };
+  },
+};
+
+const head = (s: Session) => git(s.place.path, "rev-parse", "HEAD");
+
+it.each(Object.keys(KEEP_ROWS))("escalate の解放は %s を取り置き、task/<id> を動かさず、起点の object を全部取り置きの ref から辿れるようにし、checkout を消して取り置きの question を1つ立てる", async (row) => {
+  const s = await runningSession();
+  const { reach, wip } = KEEP_ROWS[row]!(s);
+  const before = s.namedTip();
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  expect(s.namedTip()).toBe(before);
+  for (const sha of reach) expect(s.reachedFromKept(sha)).toBe(true);
+  if (wip) {
+    const kept = s.kept().map((line) => line.split(" ")[1]!).find((sha) => git(s.ws.path, "ls-tree", "--name-only", sha, "--", wip.file) === wip.file)!;
+    expect(git(s.ws.path, "show", `${kept}:${wip.file}`)).toBe(wip.body);
+    expect(git(s.ws.path, "show", "-s", "--format=%P", kept)).toBe(wip.parent ?? "");
+  }
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
+  expect(s.keptEvents()).toEqual([expect.objectContaining({ pickup: s.pickup, refs: expect.any(Array), outside_worktrees: [] })]);
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(getTask(s.db, s.task.id)!.status).toBe("todo");
+});
+
+/** 門の無い解放の経路(ADR 0481 決定5): 走る task の形と、後始末の前に経路が残す状態。 */
+const ROUTES: Record<string, { shape?: Shape | "interview" | "posed interview"; act: (s: Session) => unknown }> = {
+  escalate: { act: (s) => escalateTask(s.db, current(s), ESCALATION, "deckhand", s.clock.now(), "worker") },
+  watchdog: { act: (s) => registerFailureQuestion(s.db, current(s), "worker killed", "the watchdog killed the session", s.clock.now()) },
+  "human stop": { act: (s) => recordHumanStop(s.db, s.task.id, "enough", s.clock.now(), "webui") },
+  "cap interrupt": { act: () => undefined },
+  "premise breach": { shape: "decomposition child", act: (s) => declarePremiseBreach(s.db, current(s), "the split is wrong", "deckhand", s.clock.now(), "worker") },
+  decompose: { act: (s) => decomposeTaskViaWorker(s.db, current(s), { reason: "split", children: [CHILD] }, "deckhand", s.clock.now()) },
+  redecompose: { shape: "breached parent", act: (s) => redecompose(s.db, current(s), { reason: "split again", children: [CHILD] }, "deckhand", s.clock.now(), undefined, undefined, "worker", {}) },
+  continue_decomposition: { shape: "breached parent", act: (s) => continueDecomposition(s.db, current(s), "the split holds", "deckhand", s.clock.now(), "worker") },
+  report_broken_probe: { shape: "posed interview", act: (s) => reportBrokenProbe(s.db, current(s), { reason: "the probe leaks", recommendation: "retry" }, "deckhand", s.clock.now(), "worker") },
+  "gateless completion": { shape: "interview", act: (s) => finishTask(s.db, current(s), { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "deckhand", s.clock.now(), "worker") },
+};
+
+const current = (s: Session) => getTask(s.db, s.task.id)!;
+
+/** 経路の session を作り、別のブランチに作業を残して経路を撃つ。 */
+async function routed(route: string): Promise<Session> {
+  const { shape, act } = ROUTES[route]!;
+  const s = shape === "interview" || shape === "posed interview" ? await interviewSession(shape === "posed interview") : await runningSession(shape);
+  leaveSideBranch(s);
+  act(s);
+  return s;
+}
+
+it.each(Object.keys(ROUTES))("%s の解放で取り置けば、取り置きの question が1つだけ立って task と委ねた子を止め、status も既存の question も変えず、event を残す", async (route) => {
+  const s = await routed(route);
+  const status = current(s).status;
+  const others = () => listChildren(s.db, s.task.id).filter((child) => child.type === "question" && questionKindOf(child).kind !== "kept_work");
+  const before = others();
+
+  await s.teardown();
+
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(s.keptEvents()).toHaveLength(1);
+  // 上限到達による中断は failure question を立てない(ADR 0104)—— 後始末の遷移が位置を変えずに todo へ戻す
+  expect(others()).toEqual(before);
+  expect(current(s).status).toBe(route === "cap interrupt" ? "todo" : status);
+  if (!isSettled(current(s).status)) expect(presentTask(s.db, s.task).status).toBe("blocked");
+  const delegated = listChildren(s.db, s.task.id).filter((child) => child.type !== "question" && !isSettled(child.status));
+  for (const child of delegated) expect(presentTask(s.db, child).status).toBe("held");
+  if (["decompose", "redecompose", "continue_decomposition"].includes(route)) expect(delegated).not.toEqual([]);
+});
+
+it("未決着の task の取り置きの question は continue だけを受け、答えても task のキューの位置は変わらない(ADR 0333)", async () => {
+  const s = await routed("cap interrupt");
+  await s.teardown();
+  const [question] = s.keptQuestions();
+  const { sort_key } = current(s);
+
+  expect(() => answerQuestionViaWebui(s.db, question!, [KEPT_WORK_ACKNOWLEDGE], s.clock.now())).toThrow(`task ${s.task.id} is todo, so this question takes only "continue"`);
+  answerQuestionViaWebui(s.db, getTask(s.db, question!.id)!, [KEPT_WORK_CONTINUE], s.clock.now());
+
+  expect(current(s).sort_key).toBe(sort_key);
+  expect(presentTask(s.db, s.task).status).toBe("todo");
+});
+
+it("決着済みの task の取り置きの question は acknowledge だけを受け、status は変わらない", async () => {
+  const s = await routed("gateless completion");
+  await s.teardown();
+  const [question] = s.keptQuestions();
+  expect(question!.question_items![0]!.recommendation).toBe(KEPT_WORK_ACKNOWLEDGE);
+
+  expect(() => answerQuestionViaWebui(s.db, question!, [KEPT_WORK_CONTINUE], s.clock.now())).toThrow(`task ${s.task.id} is done, so this question takes only "acknowledge"`);
+  answerQuestionViaWebui(s.db, getTask(s.db, question!.id)!, [KEPT_WORK_ACKNOWLEDGE], s.clock.now());
+
+  expect(current(s).status).toBe("done");
+});
+
+it.each(["task_checkout_beyond_branch_kept", "task_checkout_released"])("%s を書く前に落ちた解放のやり直しは、足りない event と question だけを補い、二重に取り置かない(ADR 0481 決定4)", async (stoppedAt) => {
+  const s = await runningSession();
+  leaveSideBranch(s);
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+  s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${stoppedAt}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
+  releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+  const kept = s.kept();
+  expect(kept).not.toEqual([]);
+  expect(existsSync(s.place.path)).toBe(true);
+  s.db.exec("DROP TRIGGER stop_release");
+
+  releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+
+  expect(s.kept()).toEqual(kept);
+  const refs = kept.map((line) => line.split(" ")).map(([ref, sha]) => expect.objectContaining({ ref, sha }));
+  expect(s.keptEvents()).toEqual([expect.objectContaining({ pickup: s.pickup, refs })]);
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(existsSync(s.place.path)).toBe(false);
+});
+
+it("取り置きの ref はリモートへ push されず、他の task の commit の検査にも数えられない", async () => {
+  const { workspace } = await makeRemoteBackedWorkspace("kept-work-remote");
+  const s = await runningSession("root", workspace);
+  const side = leaveSideBranch(s);
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+  await s.teardown();
+  const [keptRef] = s.kept().find((line) => line.endsWith(side))!.split(" ");
+
+  expect(git(workspace.path, "ls-remote", "origin")).not.toContain("refs/board/");
+  // 別の task の worker が取り置きの commit を自分のブランチに取り込んでも、他の task の commit として拒まれない
+  const other = pickupTask(s.db, registerTask(s.db, { type: "work", title: "other", purpose: "why", completion_criteria: "done" }, s.clock.now(), ...HUMAN_WEBUI), "deckhand", s.clock.now())!;
+  const place = await prepareAtPickup(s.db, workspace, other, { now: s.clock.now() });
+  git(place.path, "fetch", "--quiet", workspace.path, keptRef!);
+  git(place.path, "merge", "--quiet", "--no-ff", "-m", "take the kept commit", side);
+  expect(recordTaskCheckoutTip(s.db, place, other.id, s.clock.now())).toBe(git(place.path, "rev-parse", "HEAD"));
+});
+
+it("実体が checkout の外にある linked worktree は読まず、存在と指し先だけを記録する", async () => {
+  const s = await runningSession();
+  const outside = join(await tempDir("tidepool-outside-worktree-"), "wt");
+  git(s.place.path, "worktree", "add", "-b", "outside", outside);
+  writeFileSync(join(outside, "secret.txt"), "outside the checkout\n");
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  const [event] = s.keptEvents() as Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>[];
+  expect(event!.outside_worktrees).toEqual([{ name: "wt", gitdir: expect.stringMatching(/\/wt\/\.git$/) }]);
+  for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain("secret.txt");
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(existsSync(s.place.path)).toBe(false);
+});
+
+it("blob を指す ref は在ることだけで取り置かれる", async () => {
+  const s = await runningSession();
+  const blob = gitWithInput("only a blob\n", s.place.path, "hash-object", "-w", "--stdin");
+  git(s.place.path, "update-ref", "refs/blobby", blob);
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  expect(s.kept().map((line) => line.split(" ")[1])).toContain(blob);
+  expect(git(s.ws.path, "cat-file", "-t", blob)).toBe("blob");
+  expect(existsSync(s.place.path)).toBe(false);
+});
+
+it("不正な .gitmodules を未 commit で置いた解放は、名前の場所に入る前に落ちて task の失敗になり、名前の場所は Quarantine にならず checkout が残る", async () => {
+  const s = await runningSession();
+  record(s);
+  git(s.place.path, "switch", "--detach", "HEAD~1");
+  writeFileSync(join(s.place.path, ".gitmodules"), '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n');
+  const before = s.namedTip();
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  expect(s.namedTip()).toBe(before);
+  expect(s.kept()).toEqual([]);
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
+  expect(existsSync(s.place.path)).toBe(true);
+  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: s.place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*gitmodules/) },
+  ]);
+  expect(s.keptEvents()).toEqual([]);
+  expect(s.keptQuestions()).toEqual([]);
+});

@@ -1,5 +1,5 @@
 import type { Allocation } from "./allocation-review.js";
-import type { BoardRef } from "./beyond-branch.js";
+import type { BeyondBranchItem, BoardRef } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
@@ -264,6 +264,10 @@ export type EventPayload =
   | ({ kind: "task_checkout_read_only_residue"; path: string } & TaskCheckoutWriteObservation)
   // ADR 0356 決定2: 解放で worker の repo を読めず、task の checkout を path に残した —— reason は git の失敗の本文
   | { kind: "task_checkout_release_failed"; path: string; reason: string }
+  // ADR 0481 決定4・5: 門の無い解放が path の checkout のブランチ外の作業を名前の場所に取り置いた —— pickup は鍵の pickup の event id、
+  // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の外にあって読まなかった linked worktree
+  // (gitdir は指し先、無ければ null)。取り置き済みかはこれで判じる
+  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refs: KeptRef[]; outside_worktrees: { name: string; gitdir: string | null }[] }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
   | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
@@ -923,6 +927,9 @@ export interface AuditVerdict {
 
 /** 取り込みの入口(ADR 0371 決定2 / spec #3273 の識別子)。入口ごとに自分の値を書く。 */
 export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task";
+
+/** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
+export type KeptRef = { ref: string; sha: string; holds: string };
 
 /** `restore the baseline` が外した値1つ —— keep-around の ref の名前は `refs/keep-around/<sha>`(ADR 0373 決定4)。 */
 export type KeptValue = { ref: string; sha: string };

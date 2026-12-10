@@ -377,12 +377,13 @@ function noFreeSpace(dir: string): boolean {
 /** ADR 0367 決定1: stage in a temporary board-owned repo, where the gitlink check can reject the tree before it travels.
  *  The tree is available for `use` while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string, objectsFrom: string, use: (tree: string, gitDir: string) => T, exclude: string[] = []): T {
+export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string) => T, exclude: string[] = []): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir) => {
     let tree: string;
     try {
-      seedViewIndex(view, head);
-      const excluded = [...exclude, ...nestedRepos(view, cwd, seededGitlinks(view, head))];
+      // ADR 0481 決定9: commit の無い HEAD(orphan)は空の index から読む
+      if (head !== undefined) seedViewIndex(view, head);
+      const excluded = [...exclude, ...nestedRepos(view, cwd, head === undefined ? [] : seededGitlinks(view, head))];
       const paths = viewPathspecs(excluded);
       // 入れ子の repo は worker が幾つでも作れる —— argv でなく file で渡す(E2BIG)
       const pathspecs = join(gitDir, "pathspecs");
@@ -390,7 +391,7 @@ export function boardWriteTree<T>(cwd: string, head: string, objectsFrom: string
       view(["add", "-A", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"]);
       tree = view(["write-tree"]).trim();
       // ADR 0365 決定3: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は worker の repo の故障
-      const added = gitlinkChanges(diffTreeEntries(gitDir, `${head}^{tree}`, tree, { workerTree: true }));
+      const added = gitlinkChanges(diffTreeEntries(gitDir, head === undefined ? view(["mktree"], undefined, "").trim() : `${head}^{tree}`, tree, { workerTree: true }));
       if (added.length > 0) {
         throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: the worktree has a nested repository the board does not carry: ${added.join(", ")}`);
       }

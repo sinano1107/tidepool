@@ -212,6 +212,8 @@ export interface Task {
   question_instruction_stop: InstructionStop | null;
   /** System-internal only (ADR 0451 決定6): the issue version an issue version approval question showed. */
   question_issue_version: IssueVersion | null;
+  /** System-internal only (ADR 0481 決定5): the pickup event id whose release kept a kept-work question's work. */
+  question_kept_pickup: number | null;
   /** Issue-backed task reference (issue #49, ADR 0016): the GitHub issue
    *  number this task is a live reference to, or null for an ordinary task.
    *  `workspace` doubles as the repo half of the reference for such a task. */
@@ -1698,13 +1700,13 @@ export function registerTask(
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
-         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, github_issue_number, meta_review_subject, interview_target_id, created_at)
+         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
-         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
+         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
       ...task,
       review_by: task.review_by && JSON.stringify(task.review_by),
@@ -2038,7 +2040,7 @@ interface EscalateInput {
   /** System-internal only — absent from the MCP tool schema and the JSON API: the failure question's and the
    *  premise breach's cancel option (ADR 0006 / 0121), a broken-probe report's reason (ADR 0251), or the stop an
    *  instruction approval question stands in for (ADR 0448 決定4), meaningful only for a single-item bundle. */
-  question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" | "instruction_approval" | "issue_version_approval" }>;
+  question_kind?: Extract<QuestionKind, { kind: "failure" | "premise_breach" | "broken_probe" | "instruction_approval" | "issue_version_approval" | "kept_work" }>;
 }
 
 /** Escalation: a question child carrying a bundle of 1-4 items, each with
@@ -2131,6 +2133,25 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
     return true;
   })();
   if (raised) onRaised?.();
+}
+
+/** The answers of a kept-work question (ADR 0481 決定5): the one an unsettled task takes, and the one a settled task takes. */
+export const KEPT_WORK_CONTINUE = "continue";
+export const KEPT_WORK_ACKNOWLEDGE = "acknowledge";
+
+/** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
+ *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
+ *  task takes it too, like a settled task's issue version question). The answer the human can give is derived when answering. */
+export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, context: string, now: Date): void {
+  registerQuestionChild(db, task, {
+    context,
+    questions: [{
+      title: `work kept beyond the task branch of task ${task.id}`,
+      options: [KEPT_WORK_CONTINUE, KEPT_WORK_ACKNOWLEDGE],
+      recommendation: isSettled(task.status) ? KEPT_WORK_ACKNOWLEDGE : KEPT_WORK_CONTINUE,
+    }],
+    question_kind: { kind: "kept_work", pickup },
+  }, BOARD_ACTOR_ID, now, "board");
 }
 
 /** Whether `taskId` has an open issue version approval question. */
@@ -2613,6 +2634,7 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
     case "cli_auth_expiry_warning":
     case "instruction_approval":
     case "issue_version_approval":
+    case "kept_work":
       return false;
   }
 }
@@ -2642,6 +2664,7 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "intake":
     case "instruction_approval":
     case "issue_version_approval":
+    case "kept_work":
       return true;
     case "quarantine":
       return kind.quarantine === "skillInjection";
@@ -2674,6 +2697,7 @@ export function needsComment(question: QuestionColumns<TierRef>): string[] {
     case "cli_auth_expiry_warning":
     case "instruction_approval":
     case "issue_version_approval":
+    case "kept_work":
       return [];
   }
 }
@@ -2884,6 +2908,14 @@ export function answerQuestion(
         if (answer === "retry") {
           retryInterview(db, root, { reason: kind.reason, comment }, now, origin, runnable, ' — fix the default agent\'s entry and answer "retry" again, or answer "abandon" and register the Interview again');
         }
+        break;
+      }
+      case "kept_work": {
+        // ADR 0481 決定5: 選べる答えは答える時の親の status から導く —— 後から親が倒れても追随する
+        const owner = getTask(db, question.parent_id!)!;
+        const takes = isSettled(owner.status) ? KEPT_WORK_ACKNOWLEDGE : KEPT_WORK_CONTINUE;
+        if (answer !== takes) throw new DomainError(`task ${owner.id} is ${owner.status}, so this question takes only "${takes}"`);
+        // ADR 0333: 答えはキューの位置を動かさない —— 塞ぎが外れるだけで、先頭へは戻さない
         break;
       }
       case "escalation":
@@ -5260,6 +5292,7 @@ export function approvalAnnotation(
     case "cli_auth_expiry_warning":
     case "instruction_approval":
     case "issue_version_approval":
+    case "kept_work":
       return null;
   }
 }
