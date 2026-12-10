@@ -692,7 +692,7 @@ _Avoid_: 報告後の書き込み(work の完了の事象)、WIP
 
 ## ブランチ外の作業(Work beyond the task branch)
 
-task の checkout の中にあって、タスクブランチの tip が表さない作業 —— HEAD がタスクブランチを離れていること(tip と同じ commit の detached は除く)、他の ref(ブランチ・タグ・stash)が tip から辿れない commit を指していること、進行中の merge・rebase・cherry-pick・revert を1つの事象として指す。reflog にしか無い commit は worker が捨てたものとして含めない。未コミットの変更とは別の事象で、worker は commit 済みだと思っている。worker の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、名前の場所へは盤面が運ぶか残すかしない限り届かない。完了の門と出題の門は名指して拒み、完了以外の解放は黙って畳まない —— HEAD が tip の厳密な子孫であることだけが当たるときは履歴ごと運び、それ以外は checkout を残して task の失敗にする(2026-12-10 の grilling、issue #3259 / ADR 0481)。
+task の checkout の中にあって、タスクブランチの tip が表さない作業 —— HEAD がタスクブランチを離れていること(tip と同じ commit の detached は除く)、タスクブランチ以外のどの ref でも tip から辿れない commit を指していること(stash はすべての entry)、進行中の merge・rebase・cherry-pick・revert を1つの事象として指す。stash を除き、reflog にしか無い commit は worker が捨てたものとして含めない。未コミットの変更とは別の事象で、worker は commit 済みだと思っている。worker の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、名前の場所へは盤面が運ぶか残すかしない限り届かない。完了の門と出題の門は名指して拒み、完了以外の解放は黙って畳まない —— HEAD が tip の厳密な子孫であることだけが当たるときは履歴ごと運び、それ以外は checkout を残して task の失敗にする(2026-12-10 の grilling、issue #3259 / ADR 0481)。
 _Avoid_: 未コミット(別の事象)、残骸(shadow 残骸を指す)、detached commit(4つのうち1つだけを指す)
 
 ## 記録された場所(Recorded place)
