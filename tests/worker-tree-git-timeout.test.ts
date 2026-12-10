@@ -144,6 +144,22 @@ async function completedRoot(name: string) {
 
 const questionsOf = (db: Db, taskId: string) => listChildren(db, taskId).filter(({ type }) => type === "question");
 
+it.each(["undecided work", "completed Interview root"] as const)("%s の取り置きが上限を超えれば task の失敗として checkout を残し、「読めない」観測にも Quarantine にもしない(ADR 0481 決定4)", async (form) => {
+  const { db, named, task, place } = form === "undecided work" ? await pickedUp("worker-tree-keep-limit") : await completedRoot("worker-tree-keep-limit-root");
+  git(place.path, "worktree", "add", "-b", "linked", join(place.path, "wt"));
+  mkfifo(join(place.path, "wt", ".gitignore"));
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, form === "completed Interview root");
+
+  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*did not finish within 1 s/) },
+  ]);
+  expect(writeObservations(db, task.id)).toEqual([]);
+  expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toBe(false);
+});
+
 
 /** worker の入力の読みを止める FIFO: `.git/packed-refs` は旧い ls-remote の upload-pack を、worker の commit が足した blob の
  *  loose object は旧い fetch の object の転送だけを(ref の広告は commit までしか読まない)、`.gitignore` は view を止める。 */

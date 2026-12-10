@@ -18,15 +18,16 @@ import {
   rmdirSync,
   rmSync,
   type Stats,
+  statSync,
   symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
-import { type BeyondBranchItem, type BoardRef, beyondBranch, type CheckoutOrigins, describeBeyondBranch, type GitDirOrigins, type HeadOrigin, type Operation } from "./beyond-branch.js";
+import { type BeyondBranchItem, type BoardRef, beyondBranch, beyondBranchWording, type CheckoutOrigins, type GitDirOrigins, type HeadOrigin, type Operation, unreachedOrigins } from "./beyond-branch.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { commitMsgHook } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
@@ -37,6 +38,7 @@ import {
   appendEvent,
   type EventOrigin,
   type IntakeEntry,
+  type KeptRef,
   type KeptValue,
   latestEventOfTask,
   pickupSpawn,
@@ -46,6 +48,7 @@ import {
   TASK_DIFF_START_REF,
   type TaskCheckoutWriteObservation,
   type TaskDiffRecord,
+  type UnreadWorktree,
 } from "./events.js";
 import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
@@ -57,6 +60,7 @@ import {
   CheckoutUnreadableError,
   diffTreeEntries,
   displayWorktreePath,
+  emptyTree,
   GitOutOfSpaceError,
   GitToolError,
   git,
@@ -191,6 +195,7 @@ import {
   noReturnAncestors,
   noReturnCause,
   openLocalMergeQuestionIds,
+  raiseKeptWorkQuestion,
   readableInterviewRooms,
   registerFailureQuestion,
   registerTask,
@@ -1292,7 +1297,7 @@ function borrowNamedAfterStage(verified: string, named: WorkspaceConfig): void {
 
 /** 信じない checkout の tip を検証済みの写しに読んだもの: tip、写し(`verified`)、写しの ref、checkout の自前の object の写し(`own` ——
  *  運んだ後の確かめが数え、入れ直しがそこから組む、ADR 0388 決定1・2)。 */
-type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string; beyondBranch?: BeyondBranchItem[] };
+type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string; beyondBranch?: BeyondBranchItem[]; origins?: CheckoutOrigins };
 
 /** ADR 0364 決定1・2 / ADR 0481 決定4: checkout のブランチの tip か HEAD を検証済みの盤面所有の repo として開く。ADR 0481 決定2: `boardRefs` を渡す呼び手には、
  *  同じ有界の段で判じたブランチ外の作業(`beyondBranch`)も渡す —— 使うかは呼び手が決める。 */
@@ -1315,8 +1320,8 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
   } catch (cause) {
     throw asUntrustedFailure(read, cause);
   }
-  const { sha, ref } = typeof source === "string" ? readUntrustedTip(read, source) : { sha: origins?.head.sha, ref: "HEAD" };
-  if (sha === undefined) throw new UncarryableCheckoutError("HEAD has no commit; the board cannot carry this work onto the task branch.");
+  // ADR 0481 決定9: commit の無い HEAD(orphan)は読めないのではない —— 書く先のブランチの閉包を読み、HEAD の無いことは `origins` が言う
+  const { sha, ref } = typeof source === "string" ? readUntrustedTip(read, source) : { sha: origins!.head.sha ?? workerBranch!.tip, ref: "HEAD" };
   // ADR 0364 決定1: 写しは盤面 process の tmp —— worker は書けない(task temp でも checkout の中でもない)
   const dir = hostStep(place.noun, () => mkdtempSync(join(tmpdir(), "tidepool-untrusted-tip-")));
   try {
@@ -1332,7 +1337,7 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
         throw asUntrustedFailure(read, cause);
       }
     }
-    const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw };
+    const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw, origins };
     return use(boardRefs ? { ...verifiedTip, beyondBranch: judgeBeyondBranch(read, verifiedTip, boardRefs, origins) } : verifiedTip);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1391,15 +1396,15 @@ function receiveWorkerTip(db: Db, place: TaskCheckoutPlace, task: Task, current:
  *  staging repo は commit を名前の場所を借りる前に自分で書く(`commitStagedTree` → `borrowNamedAfterStage`)ので、commit は自前にある。 */
 type CarriedCopy = { own: string; tip: string; description: string; borrowing?: string; staged?: boolean };
 
-/** 名前の場所へ運ぶ1つの段の入力: 引く元の盤面所有の repo `source` とその `ref`、確かめる写し。 */
-type Carry = CarriedCopy & { source: string; ref: string };
+/** 名前の場所へ運ぶ1つの段の入力: 引く元の盤面所有の repo `source` とその `ref`、確かめる写し。`anyObjectType` は commit でない tip も受ける(取り置き、ADR 0481 決定4)。 */
+type Carry = CarriedCopy & { source: string; ref: string; anyObjectType?: boolean };
 
 /** ADR 0425 決定1〜4: 名前の場所へ運ぶ唯一の段 —— 門の取り込み、退避の tip と WIP、作業台の取り込み、出題の写しがここを通る。fetch が名前の場所の
  *  側で落ちれば(上限超過は worker の故障、ADR 0357 決定2 / ADR 0423 決定4。host の失敗は段ごとの host の線、ADR 0433 決定5 / ADR 0441 決定1 ——
  *  どちらも入れ直さない)、集合のうち名前の場所で読めない写しを入れ直してから1度だけ撃ち
  *  直す —— 運ぶ手が読む tree・commit の損傷で入れ直しの前に落ちない。撃ち直しも落ちれば今どおり運ぶ段の失敗。運んだ後の確かめは今どおり1回。 */
-function carryIntoNamed(named: WorkspaceConfig, from: UntrustedSubject, { source, ref, ...copy }: Carry): void {
-  const fetch = () => fetchFromBoardCopy(named, source, ref, copy.tip, copy.description);
+function carryIntoNamed(named: WorkspaceConfig, from: UntrustedSubject, { source, ref, anyObjectType, ...copy }: Carry): void {
+  const fetch = () => fetchFromBoardCopy(named, source, ref, copy.tip, copy.description, anyObjectType);
   try {
     fetch();
   } catch (first) {
@@ -1680,10 +1685,11 @@ function reinsertOwnObjects(objects: string, format: string, own: string, ids: s
 }
 
 /** ADR 0364 決定2・3 / ADR 0367 決定5: worker の byte を読む fetch は、盤面所有の repo からでも有界。 */
-function fetchFromBoardCopy(namedPlace: WorkspaceConfig, repo: string, ref: string, sha: string, description: string): void {
+function fetchFromBoardCopy(namedPlace: WorkspaceConfig, repo: string, ref: string, sha: string, description: string, anyObjectType = false): void {
   try {
     workerRepoGit(namedPlace.path, "fetch", ...FETCH_FLAGS, repo, ref);
-    git(namedPlace.path, "cat-file", "-e", `${sha}^{commit}`);
+    // ADR 0481 決定4: 取り置きは commit への peel を確かめず、型を問わず在ることだけを確かめる
+    git(namedPlace.path, "cat-file", "-e", anyObjectType ? sha : `${sha}^{commit}`);
   } catch (cause) {
     // ADR 0357 決定2: 上限超過は worker の repo の故障。ADR 0433 決定5: disk が満ちた失敗は段ごとの host の線
     if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
@@ -1698,13 +1704,14 @@ function assertRecordedParentCommit(named: WorkspaceConfig, parent: string): voi
   }
 }
 
-/** ADR 0423 決定3: 親は呼び手が名前の場所で確かめた値。commit-tree -p は親を開くので、staging repo では親を開かず commit を書く。 */
-function commitStagedTree(repo: string, tree: string, parent: string, subject: string): string {
+/** ADR 0423 決定3: 親は呼び手が名前の場所で確かめた値。commit-tree -p は親を開くので、staging repo では親を開かず commit を書く。
+ *  ADR 0481 決定9: 親の無い(orphan の HEAD の)WIP は親の行を持たない。 */
+function commitStagedTree(repo: string, tree: string, parent: string | undefined, subject: string): string {
   return stagingHostStep(() => {
     // ADR 0071: 盤面の author と committer は localGitEnv が同じ名義にする。
     const ident = git(repo, "var", "GIT_AUTHOR_IDENT");
     const message = subject.endsWith("\n") ? subject : `${subject}\n`;
-    const content = `tree ${tree}\nparent ${parent}\nauthor ${ident}\ncommitter ${ident}\n\n${message}`;
+    const content = `tree ${tree}\n${parent === undefined ? "" : `parent ${parent}\n`}author ${ident}\ncommitter ${ident}\n\n${message}`;
     const commit = workerRepoGitUntil(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, repo, ["hash-object", "-t", "commit", "-w", "--stdin"], content);
     workerRepoGit(repo, "update-ref", "--no-deref", "HEAD", commit);
     return commit;
@@ -5168,7 +5175,7 @@ function removeBoardCheckout(path: string, parents: number): void {
  *  撃たない —— session の間の ref の比較はやり直さず、merge back は受理がこの後にやり直し、checkout はその後で消す。名前の場所の
  *  事情の失敗は呼び手へ投げる —— Quarantine は既に開いていて、登録し直すと理由が消える。worker の repo の故障は後始末と同じく
  *  task の失敗にして続ける。記録の tip を持たない旧版の完了も解放の失敗にして続ける(ADR 0480 決定3)。決着(完了か、①で止めた完了か —— ADR 0483 決定1)は `completed` が後始末と同じく記録から導く。
- *  ADR 0481 決定4: merge back 後の `task/<id>` と checkout の HEAD が分かれていれば、解放を失敗にして checkout を残す。 */
+ *  ADR 0481 決定4: merge back 後の `task/<id>` と checkout の HEAD が分かれていれば、後始末と同じく取り置く —— 鍵は解放を負う session の pickup。 */
 export function redoOwedReleases(
   db: Db,
   place: WorkspaceConfig,
@@ -5197,14 +5204,21 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
   for (const task of tasksReleasedOn(db, name, defaultWorkspaceName)) removeReleasedTaskCheckout(db, task.id, now);
 }
 
-/** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。 */
-function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string): string {
+/** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
+ *  取り置き(`keepBeyondBranch`)、`task/<id>` は名前の場所の値のまま返す。 */
+function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date): string {
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
   const { namedPlace } = place;
   const branch = taskBranch(task.id);
   const boardRefs = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload.board_refs ?? [];
   return withVerifiedUntrustedTip(checkout, { headForBranch: branch }, (read) => {
+    // ADR 0423 決定3: 名前の場所の履歴は名前の場所の object だけで辿る —— 要るときに1度だけ組む
+    let namedObjects: Set<string> | undefined;
+    const reached = (sha: string) =>
+      sha === namedTip || (namedObjects ??= new Set(namedTip ? gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n") : [])).has(sha);
+    const keep = () => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now);
+    if (read.origins!.head.sha === undefined) return keep();
     const { tip: head, verified } = read;
     let items = read.beyondBranch!;
     const canAdvance = !namedTip || namedTip === head || missingIn(verified, [namedTip]).size === 0;
@@ -5213,17 +5227,11 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       const knownHead = resolvedCommit(namedPlace, head, gitWithoutHistoryOverrides);
       // HEAD が名前の場所に無いときも、記録の祖先の破損とは区別する。
       if (knownHead === undefined) gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--quiet", namedTip);
-      if (knownHead !== head || !isAncestor(namedPlace, head, namedTip, gitWithoutHistoryOverrides)) {
-        throw new UncarryableCheckoutError(`HEAD ${head} and the named ${branch} at ${namedTip} have diverged.`);
-      }
+      if (knownHead !== head || !isAncestor(namedPlace, head, namedTip, gitWithoutHistoryOverrides)) return keep();
       const otherOrigin = (item: BeyondBranchItem) => item.kind === "ref" || item.kind === "stash";
-      items = items.filter((item) => !otherOrigin(item) || item.sha !== namedTip);
-      if (items.some(otherOrigin)) {
-        const reached = new Set(gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n"));
-        items = items.filter((item) => !otherOrigin(item) || !reached.has(item.sha));
-      }
+      items = items.filter((item) => !otherOrigin(item) || !reached(item.sha));
     }
-    if (items.length > 0) throw new UncarryableCheckoutError(items.map((item) => describeBeyondBranch(item, branch)).join("\n"));
+    if (items.length > 0) return keep();
     if (canAdvance) {
       // ADR 0417 決定4: 運ぶ HEAD の閉包に他の task の commit があれば `task/<id>` を書かない。
       const refuse = (branches: string[]): never => {
@@ -5236,7 +5244,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     }
     const exclude = boardViewExcludes(db, place, task.id, head, verified);
     const headTree = workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`);
-    return boardWriteTree(place.path, head, verified, (tree, repo) => {
+    const carried = boardWriteTree(place.path, head, verified, (tree, repo): string | undefined => {
       if (!canAdvance) {
         // ADR 0481 決定4: ref を書いた後に止まった解放は、同じ HEAD と tree の WIP をもう積まない。
         if (tree !== headTree) {
@@ -5254,8 +5262,8 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
           }
         }
         gitWithoutHistoryOverrides(namedPlace.path, "ls-tree", "-r", "--format=%(objectname)", namedTip);
-        if (tree !== headTree) throw new UncarryableCheckoutError(`HEAD ${head} is behind the named ${branch} at ${namedTip} and the worktree has changes.`);
-        return namedTip;
+        // HEAD が名前の場所より手前で worktree に変更がある —— 取り置く(巻き戻しの WIP を作らない)
+        return tree === headTree ? namedTip : undefined;
       }
       if (tree === headTree) return head;
       const wip = commitStagedTree(repo, tree, head, wipSubject(task));
@@ -5263,7 +5271,161 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return wip;
     }, exclude);
+    return carried ?? keep();
   }, boardRefs);
+}
+
+/** ADR 0481 決定4・5: 門の無い解放で運べないブランチ外の作業を取り置く —— `task/<id>` は名前の場所の値 `namedTip` のまま、`namedTip` から
+ *  辿れない(`reached` が偽の)起点と、本体と checkout の中の linked worktree の worktree の WIP(各自の HEAD が親、orphan は親が無い)を、
+ *  名前の場所の `refs/board/kept/<task>/<pickup>/<n>` に盤面の ref の口で書き、event と取り置きの question を同じ transaction で書く。
+ *  取り置き済みかは event で判じ、ref があって event が無いやり直しは読み直さずに event と question だけを補う。作業は名前の場所へ入れる前に
+ *  厳しい index の検査に掛け、上限超過と落第は運べない作業(task の失敗、checkout を残す)。何も取り置くものが無ければ何も書かない。
+ *  返すのは `task/<id>` の値。 */
+function keepBeyondBranch(
+  db: Db,
+  place: TaskCheckoutPlace,
+  task: Task,
+  namedTip: string,
+  read: VerifiedTip,
+  reached: (sha: string) => boolean,
+  boardRefs: readonly BoardRef[],
+  now: Date,
+): string {
+  const { namedPlace, path: checkout } = place;
+  const origins = read.origins!;
+  const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
+  if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return namedTip;
+  const prefix = `refs/board/kept/${task.id}/${pickup}/`;
+  const branch = taskBranch(task.id);
+  const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
+  const roots = unreachedOrigins(origins, reached, boardRefs);
+  const { inside, outside } = keeping(branch, () => linkedWorktrees(place, origins));
+  const existing = git(namedPlace.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").filter(Boolean);
+  let refs: KeptRef[];
+  if (existing.length > 0) {
+    // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP
+    refs = existing.map((line) => {
+      const [ref, sha] = line.split(" ") as [string, string];
+      return { ref, sha, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" };
+    });
+  } else {
+    refs = keeping(branch, () => {
+      const staged = stageKept(db, place, task, read, origins, roots, inside, prefix);
+      // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
+      for (const { ref, sha, holds } of staged) {
+        carryIntoNamed(namedPlace, subjectOf(untrustedTaskCheckout(place)), { source: read.verified, ref, own: read.verified, tip: sha, description: `the kept ${holds}`, anyObjectType: true });
+      }
+      return staged;
+    });
+    const writes = refs.map(({ ref, sha }) => [ref, sha] as const);
+    // ADR 0351 / ADR 0373: 盤面の ref の書き込みとして基準に載せる —— 1つの transaction で書く
+    if (writes.length > 0) {
+      writeBoardRefs(db, namedPlace, writes, () => gitWithInput(writes.map(([ref, sha]) => `create ${ref} ${sha}\n`).join(""), namedPlace.path, "update-ref", "--stdin"), { reason: "release", taskId: task.id, at: now });
+    }
+  }
+  if (refs.length === 0 && outside.length === 0) return namedTip;
+  db.transaction(() => {
+    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, refs, outside_worktrees: outside }, at: now });
+    raiseKeptWorkQuestion(
+      db,
+      getTask(db, task.id)!,
+      pickup,
+      `The board released the task checkout of task ${task.id} with work beyond its task branch ${branch}:\n` +
+        `${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}` +
+        (refs.length === 0 ? "" : `\n\nThat work is not on ${branch}: the board kept it in workspace ${namedPlace.name}, never pushed and never deleted:\n${refs.map(({ ref, sha, holds }) => `- ${ref} at ${sha}: ${holds}`).join("\n")}`) +
+        (outside.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${outside.map(({ name, gitdir }) => `- ${name}${gitdir === null ? "" : ` at ${dirname(gitdir)}`}`).join("\n")}`),
+      now,
+    );
+  })();
+  return namedTip;
+}
+
+/** ADR 0481 決定4: 取り置けないのは worker の repo の故障 —— 門の無い完了でも「読めない」観測に落とさず、checkout を消さない。 */
+function keeping<T>(branch: string, step: () => T): T {
+  try {
+    return step();
+  } catch (cause) {
+    if (!(cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError)) throw cause;
+    throw new UncarryableCheckoutError(`the board could not keep the work beyond ${branch}: ${cause.message}`, { cause });
+  }
+}
+
+/** 取り置く起点と WIP の値を検証済みの写し `verified` に入れ、`prefix` の番号の ref にして返す(名前の場所にはまだ書かない)。名前の場所へ入れる前の
+ *  検査(ADR 0481 決定4): 起点と WIP の親の閉包、WIP の新しい object を、checkout を作る fetch と同じ厳しさの `index-pack --strict` に掛ける。 */
+function stageKept(
+  db: Db,
+  place: TaskCheckoutPlace,
+  task: Task,
+  { tip, verified, own }: VerifiedTip,
+  origins: CheckoutOrigins,
+  roots: { sha: string; holds: string }[],
+  inside: LinkedWorktree[],
+  prefix: string,
+): KeptRef[] {
+  const subject = subjectOf(untrustedTaskCheckout(place));
+  const deadline = Date.now() + WORKER_TREE_GIT_TIMEOUT_MS;
+  const strict = (from: string, objects: () => string) => {
+    try {
+      packAndIndex(deadline, from, verified, objects());
+    } catch (cause) {
+      throw asUntrustedFailure(subject, cause);
+    }
+  };
+  const heads = [origins.head.sha, ...origins.worktrees.map(({ head }) => head.sha)].filter((sha) => sha !== undefined);
+  const wanted = [...new Set([...roots.map(({ sha }) => sha), ...heads])];
+  if (wanted.length > 0) strict(own, () => workerRepoGitUntil(deadline, own, ["rev-list", "--objects", ...wanted, "--not", tip]));
+  // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
+  const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified);
+  const wips: { sha: string; holds: string }[] = [];
+  const stage = (cwd: string, head: string | undefined, holds: string) => {
+    const wip = boardWriteTree(cwd, head, verified, (tree, repo) => {
+      if (tree === (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`))) return undefined;
+      const commit = commitStagedTree(repo, tree, head, wipSubject(task));
+      strict(repo, () => workerRepoGitUntil(deadline, repo, ["rev-list", "--objects", commit, ...(head === undefined ? [] : ["--not", head])]));
+      return commit;
+    }, exclude);
+    if (wip !== undefined) wips.push({ sha: wip, holds });
+  };
+  stage(place.path, origins.head.sha, "the worktree's uncommitted changes");
+  for (const { name, dir, head } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`);
+  const refs = [...roots, ...wips].map((kept, n) => ({ ...kept, ref: `${prefix}${n}` }));
+  for (const { ref, sha } of refs) workerRepoGit(verified, "update-ref", ref, sha);
+  return refs;
+}
+
+/** checkout の中にあって取り置きが読む linked worktree: 名前、実体の dir、その HEAD。 */
+type LinkedWorktree = { name: string; dir: string; head: string | undefined };
+
+/** ADR 0481 決定4 / ADR 0335 決定1 の線: linked worktree の指し先(`.git/worktrees/<name>/gitdir`)は worker が書ける —— 実体が checkout の中に
+ *  あるときだけ読む(外のファイルを名前の場所に入れない)。相対の指し先(git 2.48 以降の `worktree.useRelativePaths`)は `.git/worktrees/<name>/`
+ *  から解く。 */
+function linkedWorktrees(place: TaskCheckoutPlace, origins: CheckoutOrigins): { inside: LinkedWorktree[]; outside: UnreadWorktree[] } {
+  const read = untrustedRead(untrustedTaskCheckout(place));
+  const inside: LinkedWorktree[] = [];
+  const outside: UnreadWorktree[] = [];
+  for (const { name, head } of origins.worktrees) {
+    const at = `.git/worktrees/${name}`;
+    let gitdir: string | null = null;
+    // 無い・空の指し先は読まずに記録する。ADR 0481 決定9: それ以外の読めない指し先(種類の違い・上限超過)は「repo が読めない」で投げる
+    try {
+      const line = untrustedEntry(read, `${at}/gitdir`, "regular file") ? findUntrustedLine(read, `${at}/gitdir`, (line) => line) : undefined;
+      if (line) gitdir = resolve(place.path, at, utf8(line));
+    } catch (cause) {
+      throw asUntrustedFailure(read, cause);
+    }
+    if (gitdir !== null && isInside(dirname(gitdir), place.path)) inside.push({ name, dir: dirname(gitdir), head: head.sha });
+    else outside.push({ name, gitdir });
+  }
+  return { inside, outside };
+}
+
+/** `dir` の実体が `checkout` の実体の下の dir か —— symlink は辿って比べる。読めなければ外。 */
+function isInside(dir: string, checkout: string): boolean {
+  try {
+    return realpathSync(dir).startsWith(`${realpathSync(checkout)}${sep}`) && statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 /** ADR 0369 決定7: tip と WIP が名前の場所のタスクブランチに着けば —— read-only 保証を運ぶ type は残り物を記録すれば(ADR 0463 決定2)——
@@ -5311,10 +5473,11 @@ function bringTaskCheckout(
       // ADR 0373 決定12: 書く前に基準の行と突き合わせる(門と同じ手)
       namedTip = taskRefAsRecorded(db, namedPlace, taskRef, when);
       // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
-      nextTip = releaseTip(db, place, task, namedTip);
+      nextTip = releaseTip(db, place, task, namedTip, now);
     }
   } catch (err) {
-    // ADR 0417 決定4 / ADR 0481 決定4: 決着済みでも運べなかった作業の唯一の写しを消さない(#4501 で取り置く)。
+    // ADR 0417 決定4 / ADR 0481 決定4: 他の task の commit を持つ HEAD と取り置けなかった作業は、決着済みでも唯一の写しを消さない ——
+    // 門の無い完了でも「読めない」観測にしない
     if (err instanceof UncarryableCheckoutError) {
       failTaskOnRelease(db, task, checkout, err, now);
       return false;
@@ -5399,7 +5562,8 @@ function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, at: Da
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path }, at });
 }
 
-/** ADR 0417 決定4 / ADR 0481 決定4: 読めた作業をタスクブランチへ運べないので checkout を残す。 */
+/** 読めた作業を名前の場所へ入れられないので checkout を残す —— 他の task の commit を持つ HEAD(ADR 0417 決定4)か、取り置けない作業
+ *  (ADR 0481 決定4: 上限超過か厳しい検査への落第)。 */
 class UncarryableCheckoutError extends Error {}
 
 /** 盤面が `task/<id>` を書く前に、今の値が基準の行の値の直の ref であることを確かめて返す。違えば比較器と同じ `was: … / now: …` の形で名指す。 */

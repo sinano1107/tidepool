@@ -2249,6 +2249,7 @@ export async function submitAnswer(
       case "stop_reason":
       case "cli_auth_expiry_warning":
       case "issue_version_approval":
+      case "kept_work":
         break;
       default:
         kind satisfies never;

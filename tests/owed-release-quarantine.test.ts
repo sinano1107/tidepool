@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { appendEvent, listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
@@ -212,7 +212,7 @@ it("親子の成果が競合すれば、回答は作業台を開いて拒まれ�
   expect(git(b.ws.path, "show", `${b.source}:parent.txt`)).toBe("child");
 });
 
-it("子が先に merge back して親の HEAD と分かれたとき、解放のやり直しは子の成果と親の checkout を残す(ADR 0481 決定4)", async () => {
+it("子が先に merge back して親の HEAD と分かれたとき、解放のやり直しは子の成果を残し、親の HEAD と worktree を取り置く(ADR 0481 決定4)", async () => {
   const b = await completedChildOfOwedParent("child.txt", true);
   const parentHead = git(b.checkout.path, "rev-parse", "HEAD");
 
@@ -220,11 +220,12 @@ it("子が先に merge back して親の HEAD と分かれたとき、解放の�
 
   expect(git(b.ws.path, "rev-parse", b.target)).toBe(b.childTip);
   expect(git(b.ws.path, "show", `${b.target}:child.txt`)).toBe("child");
-  expect(git(b.checkout.path, "rev-parse", "HEAD")).toBe(parentHead);
-  expect(readFileSync(join(b.checkout.path, "parent.txt"), "utf8")).toBe("parent\n");
-  expect(readFileSync(join(b.checkout.path, "wip.txt"), "utf8")).toBe("wip\n");
-  const releaseEvents = listEvents(b.db, b.parent.id).filter(({ kind }) => kind.startsWith("task_checkout_release"));
-  expect(releaseEvents.map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: b.checkout.path, reason: expect.stringContaining("have diverged") },
-  ]);
+  // 鍵は解放を負う session の pickup
+  const pickup = latestEventOfTask(b.db, b.parent.id, "task_picked_up")!.id;
+  const kept = git(b.ws.path, "for-each-ref", "--format=%(objectname)", `refs/board/kept/${b.parent.id}/${pickup}/`).split("\n");
+  expect(kept).toContain(parentHead);
+  expect(kept.map((sha) => git(b.ws.path, "ls-tree", "--name-only", sha, "--", "wip.txt"))).toContain("wip.txt");
+  const releaseEvents = listEvents(b.db, b.parent.id).filter(({ kind }) => kind.startsWith("task_checkout_release") || kind === "task_checkout_beyond_branch_kept");
+  expect(releaseEvents.map(({ kind }) => kind)).toEqual(["task_checkout_beyond_branch_kept", "task_checkout_released"]);
+  expect(listChildren(b.db, b.parent.id).filter((child) => child.question_kept_pickup === pickup)).toHaveLength(1);
 });

@@ -33,11 +33,7 @@ export function beyondBranch(origins: CheckoutOrigins, reached: (sha: string) =>
   // 進行中の操作が先 —— 止まった rebase の最初の直し方は、HEAD を戻すことでなく rebase を終えるか止めること
   const items: BeyondBranchItem[] = origins.operations.map(({ operation }) => ({ kind: "operation", operation }));
   if (!headOn(origins.head)) items.push({ kind: "head", ...origins.head });
-  // ref は名前の順 —— 拒否文が、worker が書いた順や packed-refs の行の順に依らない
-  for (const [ref, sha] of [...origins.refs].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    if (boardRefs.some((board) => board.ref === ref && board.value === sha)) continue;
-    // `refs/stash` の値は stash の一番上の entry —— entry として1度だけ名指す
-    if (ref === "refs/stash" && origins.stash[0] === sha) continue;
+  for (const [ref, sha] of originRefs(origins, origins.stash, boardRefs)) {
     if (!reached(sha)) items.push({ kind: "ref", ref, sha });
   }
   origins.stash.forEach((sha, entry) => {
@@ -47,22 +43,62 @@ export function beyondBranch(origins: CheckoutOrigins, reached: (sha: string) =>
   return items;
 }
 
-/** ADR 0481 決定3: 当たった項目を直し方とともに名指す1行 —— 同じ項目は門でも作業台の入口でも同じ言い方をする。`branch` は書く先。 */
-export function describeBeyondBranch(item: BeyondBranchItem, branch: string): string {
+/** 起点として数える ref(名前の順 —— 拒否文が、worker が書いた順や packed-refs の行の順に依らない): 盤面が書いた ref は名前と値が合う間外し
+ *  (ADR 0481 決定6)、`refs/stash` の値が stash の一番上の entry なら entry として1度だけ数える。 */
+function originRefs({ refs }: GitDirOrigins, stash: readonly string[], boardRefs: readonly BoardRef[]): [string, string][] {
+  return [...refs]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .filter(([ref, sha]) => !boardRefs.some((board) => board.ref === ref && board.value === sha) && !(ref === "refs/stash" && stash[0] === sha));
+}
+
+/** ADR 0481 決定4: tip から辿れない起点の値(sha ごとに1度、最初に名指した起点の名前つき)—— 取り置きが ref を書くもの。判定(`beyondBranch`)と
+ *  同じ起点と同じ外し方で数える: HEAD・ref・進行中の操作の印、stash の entry、linked worktree の HEAD・ref・印。 */
+export function unreachedOrigins(origins: CheckoutOrigins, reached: (sha: string) => boolean, boardRefs: readonly BoardRef[]): { sha: string; holds: string }[] {
+  const kept: { sha: string; holds: string }[] = [];
+  const keep = (sha: string | undefined, holds: string) => {
+    if (sha !== undefined && !reached(sha) && !kept.some((origin) => origin.sha === sha)) kept.push({ sha, holds });
+  };
+  const walk = (dir: GitDirOrigins, where: string) => {
+    keep(dir.head.sha, `${where}HEAD`);
+    for (const [ref, sha] of originRefs(dir, origins.stash, boardRefs)) keep(sha, `${where}${ref}`);
+    for (const { operation, shas } of dir.operations) for (const sha of shas) keep(sha, `${where}the ${operation} in progress`);
+  };
+  walk(origins, "");
+  origins.stash.forEach((sha, entry) => keep(sha, `stash@{${entry}}`));
+  for (const worktree of origins.worktrees) walk(worktree, `the linked worktree ${worktree.name}: `);
+  return kept;
+}
+
+/** ADR 0481 決定3: 当たった項目を名指す事実(`fact`)と直し方(`fix`)—— 同じ項目は門でも作業台の入口でも取り置きの question でも同じ言い方をし、
+ *  人間に向ける question は直し方を見せない。`branch` は書く先。 */
+export function beyondBranchWording(item: BeyondBranchItem, branch: string): { fact: string; fix: string } {
   switch (item.kind) {
     case "head":
       return item.sha === undefined
-        ? `HEAD is on ${item.symref}, which has no commit — check out ${branch} (\`git checkout ${branch}\`) and commit your work there`
-        : `HEAD is ${item.symref ? `on ${item.symref}` : "detached"} at ${item.sha}, not at the tip of ${branch} — check out ${branch} (\`git checkout ${branch}\`) ` +
-            `and bring onto it the commits you need from ${item.sha} (\`git merge\` or \`git cherry-pick\`)`;
+        ? { fact: `HEAD is on ${item.symref}, which has no commit`, fix: `check out ${branch} (\`git checkout ${branch}\`) and commit your work there` }
+        : {
+            fact: `HEAD is ${item.symref ? `on ${item.symref}` : "detached"} at ${item.sha}, not at the tip of ${branch}`,
+            fix: `check out ${branch} (\`git checkout ${branch}\`) and bring onto it the commits you need from ${item.sha} (\`git merge\` or \`git cherry-pick\`)`,
+          };
     case "ref":
-      return `${item.ref} points at ${item.sha}, which ${branch} does not contain — delete it (\`git update-ref -d ${item.ref}\`), ` +
-        `first bringing onto ${branch} what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`;
+      return {
+        fact: `${item.ref} points at ${item.sha}, which ${branch} does not contain`,
+        fix: `delete it (\`git update-ref -d ${item.ref}\`), first bringing onto ${branch} what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`,
+      };
     case "stash":
-      return `stash@{${item.entry}} holds work that ${branch} does not have — apply it on ${branch} and commit (\`git stash pop stash@{${item.entry}}\`) or drop it (\`git stash drop stash@{${item.entry}}\`)`;
+      return {
+        fact: `stash@{${item.entry}} holds work that ${branch} does not have`,
+        fix: `apply it on ${branch} and commit (\`git stash pop stash@{${item.entry}}\`) or drop it (\`git stash drop stash@{${item.entry}}\`)`,
+      };
     case "operation":
-      return `a \`git ${item.operation}\` is in progress — finish it (\`git ${item.operation} --continue\`) or abort it (\`git ${item.operation} --abort\`)`;
+      return { fact: `a \`git ${item.operation}\` is in progress`, fix: `finish it (\`git ${item.operation} --continue\`) or abort it (\`git ${item.operation} --abort\`)` };
     case "linked_worktree":
-      return `the linked worktree ${item.name} is open — commit what it holds on ${branch}, then remove it (\`git worktree remove ${item.name}\`)`;
+      return { fact: `the linked worktree ${item.name} is open`, fix: `commit what it holds on ${branch}, then remove it (\`git worktree remove ${item.name}\`)` };
   }
+}
+
+/** ADR 0481 決定3: 当たった項目を直し方とともに名指す1行(門と作業台の入口)。 */
+export function describeBeyondBranch(item: BeyondBranchItem, branch: string): string {
+  const { fact, fix } = beyondBranchWording(item, branch);
+  return `${fact} — ${fix}`;
 }

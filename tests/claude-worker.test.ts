@@ -132,6 +132,7 @@ function makeTask(
     question_cli_auth_expiry: null,
     question_instruction_stop: null,
     question_issue_version: null,
+    question_kept_pickup: null,
     question_stop_reason_task_id: null,
     github_issue_number: null,
     meta_review_subject: null,

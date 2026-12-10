@@ -288,6 +288,9 @@ function initializeDb(db: Db): void {
       -- system-internal only (ADR 0451 決定6): the issue version (JSON IssueVersion) an issue version approval question showed ——
       -- "proceed with this version" approves exactly it.
       question_issue_version TEXT,
+      -- system-internal only (ADR 0481 決定5): the pickup event id whose release kept the work a kept-work question names
+      -- (refs/board/kept/<task>/<pickup>/).
+      question_kept_pickup INTEGER,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number
