@@ -19,13 +19,20 @@ GitHub が conflict と言う PR —— をどれも人間に解かせていた�
    ADR 0376 決定9(人間が PR の head へ外から push して解く)を上書きする。外から push する道は ADR 0387 の1回の拒否つきで残る。
 3. **解き手は盤面が人間の回答なしに立てる。** 人間に問うのは解き手が解けなかったときだけ。扉を人間が選ぶ形は、日常の conflict ごとに人間を待たせる。
 4. **解き手は自分が立った conflict が残る間だけ生きる。** PR の head が盤面の最後に push した値から外で動いた、PR が外で merge・close された、
-   と観測すれば、盤面の名義で cancel して記録する。外の merge で着地が決着した後に `task/<root>` に残った解決は運ばない。
+   と観測すれば、盤面の名義で cancel して記録する。盤面は解き手の pickup の直前にも PR の head と状態を読み直し、当たれば pickup せずに
+   cancel する —— tick の観測を待つ間に解き手が走り出さないように。PR の head がすでに外の head(ADR 0387 の question が開いている)なら、
+   解き手を立てない —— 人間が外の道を選んだ PR の conflict は、その question で人間が扱う。外の merge で着地が決着した後に `task/<root>` に
+   残った解決は運ばない。
 5. **解けなければ作業台へ倒し、立て直さない。** 解き手が託した(決定11)、failure question で abandon された、または人間が cancel した時点で、
    盤面が作業台を開いて question を立てる —— 託したときは解き手の tip から、それ以外は `task/<root>` から。決定4 の盤面の cancel は当たらない。
-   作業台を開いた根には「解けなかった」の印が付き、人間の解決が取り込まれるまで、その根には新しい解き手を立てない(人間はすでに作業台と
-   question を持っている)。取り込みの後に別の conflict が起きれば、また解き手を立てる。印は他の根の解き手を止めない(決定7 の待つ相手に当たらない)。
+   作業台を開いた根には「解けなかった」の印が付き、conflict が消えるまで、その根には新しい解き手を立てない(人間はすでに作業台と
+   question を持っている)。印は、作業台の取り込み・PR の head が外で動いて conflict が無くなった・PR が外で merge か close された、の
+   どれでも外れ、開いている作業台の question は観測で閉じる。その後に起きる conflict には、また解き手を立てる。印は他の根の解き手を
+   止めない(決定7 の待つ相手に当たらない)。
    人間しか書けない path・gitlink に当たる conflict は、解き手を立てずに初めから作業台を開く。人間担当の根の conflict も今どおり作業台で受ける。
-   例外は、解き手の作業中に保護ブランチか `task/<root>` が進んで conflict し直した場合で、最新の値で1回だけ立て直す。
+   例外は立て直しで、conflict を見つけてから盤面が conflict の無い head を push するまでを1区切りとし、1区切りに解き手は2本まで立てる
+   —— 解き手の作業中に保護ブランチが進んでも、完了後の追いつきで conflict し直しても、同じ区切りの2本目になる。3本目が要れば作業台へ倒す。
+   `task/<root>` が進んで conflict した場合は merge back と重なるので #4509 で決める。
 6. **解き手が責任を持つのは両側を合わせた後の解決の差だけ。** 相手側から来た内容と commit は、解き手の差分にも「他の task の commit」の
    拒否にも数えない —— それは人間の commit か、別の task の門とレビューを通った内容で、解き手の書いたものではない。盤面は解き手の pickup のたびに、
    その時点の `task/<root>` と保護ブランチの値を記録し、tip がまだそれを含んでいなければ checkout で merge を始め、conflict の印(`zdiff3`)を
@@ -44,8 +51,9 @@ GitHub が conflict と言う PR —— をどれも人間に解かせていた�
 9. **GitHub の conflict は、tick が開いている PR —— 無人 merge のキュー、merge question の開いている PR(`escalate`)、`external` の PR —— の
    `mergeable` を読んで知る。** 人間が答える前に解き手が解いておく。計算中なら次の tick で読み直す。merge が失敗したときも追いつきを試し、
    conflict すれば同じ道、clean で運ぶものがあれば push し、変わるものが無ければ今どおり hold の merge question に倒す(ADR 0229)。
-   `external` は merge の判断を GitHub に委ねる宣言で、PR の head に何を載せるかは委ねていない —— 解いて push するのは盤面の仕事のまま、
-   外の merge・close は決定4 の cancel にだけ使い、着地の記録には書かない。
+   `external` は merge の判断を GitHub に委ねる宣言で、PR の head に何を載せるかは委ねていない —— conflict は内容の状態で、解いて push するのは
+   盤面の仕事のまま。ADR 0079 決定2・ADR 0265「退けた形」の「`external` の PR は観測しない」を、conflict を解くための `mergeable` と PR の状態の
+   読みについてだけ上書きする。外の merge・close は決定4・5 にだけ使い、着地の記録には書かない —— merge の判断を委ねる宣言は空文にならない。
 10. **人間の `merge` 回答は、人間が見た head にだけ効く。** 無人 merge は今どおり盤面が最後に push した head を merge する(ADR 0387 決定1)。
     ローカル着地の `merge` 回答の中で conflict すれば、回答を拒んで解き手を立て、人間は解決の後に答え直す。`escalate` では新しい head の
     CI の後に答え直す。人間の回答を保留の意思として持ち、見ていない解決を盤面が merge する形は ADR 0387 決定2 と同じ理由で退けた。

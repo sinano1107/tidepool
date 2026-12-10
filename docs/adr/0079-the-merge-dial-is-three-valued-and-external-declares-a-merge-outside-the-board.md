@@ -1,5 +1,7 @@
 # merge ダイヤルは3値必須 — `external` が盤面の外の merge を宣言し、正典の主張は盤面決裁の merge に狭まる
 
+**Status 追記: 決定2 の「`external` の PR は観測もしない」は、保護ブランチとの conflict を解くための `mergeable` と PR の状態の読みについてだけ上書きされた —— 盤面は `external` の PR の conflict も解き手で解いて push し、外の merge・close は解き手の cancel にだけ使う。merge を着地の記録には書かず、merge の判断は今どおり GitHub に委ねる([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定9、2026-12-10、issue #3189)。**
+
 **Status 追記: `auto_if_ci_green` の無人 merge に床が1つ足される —— PR の差分が workspace の宣言する人間が merge する path(外せない既定は `.github/workflows/**` と CODEOWNERS)に当たれば、CI が緑でも merge question に倒れる。判定は無人 merge が固定する head の差分で行う。`external` には掛けない —— 盤面が question を立てない宣言を破らない([ADR 0395](0395-worker-content-reaches-github-only-through-a-fork-and-a-pr-touching-human-merge-paths-never-lands-unattended.md) 決定4、2026-11-21、issue #3482)。**
 
 **Status 追記: 決定1 のダイヤルは agent の authority profile の欄のままだが、面がダイヤルの外で決まる場合が1つ足される —— 人間担当の根は profile を持たず、常に盤面の merge question に住む([ADR 0374](0374-a-human-assigned-work-has-a-task-branch-its-completion-door-takes-the-workbench-tip-in-and-fires-the-merge-back-and-a-human-root-always-lands-through-a-merge-question.md) 決定13、2026-11-15、issue #3178)。**
