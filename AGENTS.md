@@ -18,8 +18,7 @@ Single-context — one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs
 ### Workflow
 
 **Read `docs/agents/workflow.md` before starting a grilling, spec, or ticket step** — it decides
-which skills run, in what order, and where this repo departs from what those skills assume. Build
-with `/implement`.
+which skills run, in what order, and where this repo departs from what those skills assume.
 
 ### Test runtime
 
