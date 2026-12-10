@@ -1,5 +1,7 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
+**Status 追記: 決定4 の「答えの時点で tip が動いていれば、①は今の tip で判じ直して question を立て直す」は置き換わった —— ①の解放は門の tip だけを残し、それでも tip が動いていれば信頼できない entry が残るかどうかに関わらず question を閉じて task を queue へ戻し、次の session の完了の門に掛ける([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1・2、2026-12-10、issue #4203)。**
+
 **Status 追記: 完了の門(決定3 の保守役の門と決定4 ①)は、その task が変えた skill と command の frontmatter を盤面の許す鍵の集合でも検査し、違反なら ①の question より前に完了を拒んで worker に返す。決定7 の写しは frontmatter を外して作る(鍵を残さない)** ([ADR 0472](0472-a-checkout-skill-reaches-the-worker-only-when-its-frontmatter-carries-keys-the-board-allows.md)、2026-12-09、issue #4339)。
 
 **Status 追記: 決定5 の「置き換えは解放の前に盤面が元に戻す」は置き換わる —— read-only 保証を運ぶ type の解放はタスクブランチに何も運ばないので、置き換えは戻さず、解放は checkout を置き換えた tree と比べて、盤面が書いたものを read-only の残り物に数えない([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1〜3、2026-12-06、issue #4286)。**

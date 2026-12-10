@@ -1,5 +1,7 @@
 # 完了を出したことと task の完了は別の記録にする —— 完了を出すたびに `completion_reported` を書き、`task_completed` は状態の移り変わりだけを持つ
 
+**Status 追記: 決定2 の「tip が動いて承認 question を立て直すときも書き直さない」は、立て直しそのものが無くなった —— tip が動いていれば question を閉じて task を queue へ戻す。`completion_reported` を盤面が書かない点は保つ([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定2、2026-12-10、issue #4203)。**
+
 **Status 追記: 決定2 の `task_completed` は、`fork_source` と対に門の tip も持つ —— 門が判じた値で、通す出口のすべてで書く([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定5、2026-12-10、issue #3156)。**
 
 2026-12-06 の triage の grilling(issue #4342、#4311 を畳む)で決定。ADR 0448 決定4 の完了の門が worker の完了を承認 question で止めると、`task_completed` は session の exit の後に盤面の名義で書かれ、どの session の窓にも入らない。Episode・meta-review の材料・帰責の入力・case 描画・過去の事例は「完了報告なし」と読み、完了の行への異議は盤面の行として帰責から外れる。根は、`task_completed` 1つが「完了を出した」(worker の行為と完了報告、session の中の事実)と「task が完了した」(盤面の状態)の2つを兼ねていたことである。普段の完了では両者は同時に起きるが、門がそれを時間で分けた。読み手の表は issue #4342 にある。

@@ -1,5 +1,7 @@
 # 完了の門は tip を記録に着けるまで `done` にせず、完了済みの解放は記録の tip だけを運ぶ —— 報告後の書き込みは記録され、名前の場所を止めない
 
+**Status 追記: 決定2・3 の「完了済みの解放」に、ADR 0448 決定4 ①で承認待ちに止めた task の解放が加わる —— worker は成功を受け取っているので、その後の checkout の変更は報告後の書き込みで、解放は止まりが持つ門の tip だけを残し、merge back はしない。決定5 の観測も同じに掛かる([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
+
 **Status 追記: 決定3・4 の、門のある完了の解放が門の tip を基準の行の候補から引く読みは置き換わった —— `task_completed` の門の tip から読み、持たない event は決定1 の旧版の完了の経路に落とす([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定6、2026-12-10、issue #3156)。**
 
 **Status 追記: 決定4 の「拒むだけ」は置き換わった —— verb の時点の名前の場所の失敗は worker に直せないので、盤面が見た失敗の文を載せた failure question を登録して session を回収する。資源の停止を verb で登録しない点は保つ([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**

@@ -687,7 +687,7 @@ _Avoid_: 持ち込み(盤面は自前の clone の path も sha も受けない)
 
 ## 報告後の書き込み(Write after the report)
 
-session が `done` と報告した後に task の checkout に起きた変更—— 未 commit の変更、タスクブランチの commit の前進、ブランチ外の作業(ブランチ外の作業 参照、issue #3259)、repo が読めなくなったこと(`.git` の消失・盤面の view の上限超過)の4つを1つの事象として指す。成果ではなく、記録(名前の場所の `task/<id>`)には届かない。盤面は解放で観測して task の event に記録し、名前の場所は止めず question も立てない —— merge back は記録の tip だけを運ぶので、祖先ブランチへ運ばれることはない。観測した checkout は解放の最後の step で消える(2026-11-08 の grilling、issue #3053 / ADR 0359)。
+session が `done` と報告した後に task の checkout に起きた変更—— 未 commit の変更、タスクブランチの commit の前進、ブランチ外の作業(ブランチ外の作業 参照、issue #3259)、repo が読めなくなったこと(`.git` の消失・盤面の view の上限超過)の4つを1つの事象として指す。成果ではなく、記録(名前の場所の `task/<id>`)には届かない。盤面は解放で観測して task の event に記録し、名前の場所は止めず question も立てない —— merge back は記録の tip だけを運ぶので、祖先ブランチへ運ばれることはない。観測した checkout は解放の最後の step で消える(2026-11-08 の grilling、issue #3053 / ADR 0359)。完了の門が指示の file の承認 question で止めた task も、worker には `done` と報告させているので同じ事象である —— task が承認待ちで `done` でなくても、記録には届かない(2026-12-10 の grilling、issue #4203)。
 _Avoid_: 残存プロセスの露見(quarantine の理由だった頃の言い方)、完了後の書き込み、post-completion write
 
 ## read-only の残り物(Read-only residue)

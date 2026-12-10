@@ -1,5 +1,7 @@
 # 書き手の帰属を判じる比較は盤面が保証した commit の集合から相手を取り、今その場で解き直した1つの値だけで比べない
 
+**Status 追記: 決定4 が挙げる「指示の file の判じ直し」は①には無くなった —— 答えの時点で tip が動いていれば、①は判じ直さず task を queue へ戻し、次の完了の門がこの始点で判じる([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定2、2026-12-10、issue #4203)。**
+
 **Status 追記: 解き手(conflict を解く work の付帯子)の task の差分は、ここで決めた始点でなく、受ける側と相手側の機械的な merge(conflict の印つき)から tip までになる —— 相手側から来た内容を解き手の書いたものと帰属させない([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定6、2026-12-10、issue #3189)。**
 
 2026-12-10 の grilling(issue #3202、#4269 を畳んだ)で決定。task の差分の始点は「fork 元と tip の merge-base」で、fork 元は門のたびに
