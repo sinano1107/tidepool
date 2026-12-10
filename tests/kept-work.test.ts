@@ -8,6 +8,7 @@ import { questionKindOf } from "../src/question-kind.js";
 import { Slot } from "../src/slot.js";
 import { isSettled } from "../src/task-status.js";
 import {
+  cancelTaskDirectly,
   completeTask,
   continueDecomposition,
   declarePremiseBreach,
@@ -228,6 +229,9 @@ const ROUTES: Record<string, { shape?: Shape | "interview" | "posed interview"; 
   escalate: { act: (s) => escalateTask(s.db, current(s), ESCALATION, "deckhand", s.clock.now(), "worker") },
   watchdog: { act: (s) => registerFailureQuestion(s.db, current(s), "worker killed", "the watchdog killed the session", s.clock.now()) },
   "human stop": { act: (s) => recordHumanStop(s.db, s.task.id, "enough", s.clock.now(), "webui") },
+  "human stop with an approved cancel": {
+    act: (s) => cancelTaskDirectly(s.db, current(s), "enough", s.clock.now(), {}, "webui", undefined, { taskId: s.task.id, stop: (cancel) => recordHumanStop(s.db, s.task.id, "enough", s.clock.now(), "webui", cancel) }),
+  },
   "cap interrupt": { act: () => undefined },
   "premise breach": { shape: "decomposition child", act: (s) => declarePremiseBreach(s.db, current(s), "the split is wrong", "deckhand", s.clock.now(), "worker") },
   decompose: { act: (s) => decomposeTaskViaWorker(s.db, current(s), { reason: "split", children: [CHILD] }, "deckhand", s.clock.now()) },
@@ -258,6 +262,8 @@ it.each(Object.keys(ROUTES))("%s の解放で取り置けば、取り置きの q
 
   expect(s.keptQuestions()).toHaveLength(1);
   expect(s.keptEvents()).toHaveLength(1);
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
   // 上限到達による中断は failure question を立てない(ADR 0104)—— 後始末の遷移が位置を変えずに todo へ戻す
   expect(others()).toEqual(before);
   expect(current(s).status).toBe(route === "cap interrupt" ? "todo" : status);
@@ -280,16 +286,17 @@ it("未決着の task の取り置きの question は continue だけを受け�
   expect(presentTask(s.db, s.task).status).toBe("todo");
 });
 
-it("決着済みの task の取り置きの question は acknowledge だけを受け、status は変わらない", async () => {
-  const s = await routed("gateless completion");
+it.each(["gateless completion", "human stop with an approved cancel"])("決着済みの task(%s)の取り置きの question は acknowledge だけを受け、status は変わらない", async (route) => {
+  const s = await routed(route);
+  const settled = current(s).status;
   await s.teardown();
   const [question] = s.keptQuestions();
   expect(question!.question_items![0]!.recommendation).toBe(KEPT_WORK_ACKNOWLEDGE);
 
-  expect(() => answerQuestionViaWebui(s.db, question!, [KEPT_WORK_CONTINUE], s.clock.now())).toThrow(`task ${s.task.id} is done, so this question takes only "acknowledge"`);
+  expect(() => answerQuestionViaWebui(s.db, question!, [KEPT_WORK_CONTINUE], s.clock.now())).toThrow(`task ${s.task.id} is ${settled}, so this question takes only "acknowledge"`);
   answerQuestionViaWebui(s.db, getTask(s.db, question!.id)!, [KEPT_WORK_ACKNOWLEDGE], s.clock.now());
 
-  expect(current(s).status).toBe("done");
+  expect(current(s).status).toBe(settled);
 });
 
 it.each(["task_checkout_beyond_branch_kept", "task_checkout_released"])("%s を書く前に落ちた解放のやり直しは、足りない event と question だけを補い、二重に取り置かない(ADR 0481 決定4)", async (stoppedAt) => {
@@ -320,6 +327,8 @@ it("取り置きの ref はリモートへ push されず、他の task の comm
   await s.teardown();
   const [keptRef] = s.kept().find((line) => line.endsWith(side))!.split(" ");
 
+  expect(workspaceNeedsHuman(s.db, workspace.name)).toBe(false);
+  expect(existsSync(s.place.path)).toBe(false);
   expect(git(workspace.path, "ls-remote", "origin")).not.toContain("refs/board/");
   // 別の task の worker が取り置きの commit を自分のブランチに取り込んでも、他の task の commit として拒まれない
   const other = pickupTask(s.db, registerTask(s.db, { type: "work", title: "other", purpose: "why", completion_criteria: "done" }, s.clock.now(), ...HUMAN_WEBUI), "deckhand", s.clock.now())!;
@@ -327,6 +336,22 @@ it("取り置きの ref はリモートへ push されず、他の task の comm
   git(place.path, "fetch", "--quiet", workspace.path, keptRef!);
   git(place.path, "merge", "--quiet", "--no-ff", "-m", "take the kept commit", side);
   expect(recordTaskCheckoutTip(s.db, place, other.id, s.clock.now())).toBe(git(place.path, "rev-parse", "HEAD"));
+});
+
+it("当たっても取り置く作業が何も無ければ(checkout の中の clean な linked worktree が tip の上にある)、何も書かず question も立てずに解放する(ADR 0481 決定4)", async () => {
+  const s = await runningSession();
+  record(s);
+  git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
+  const before = s.namedTip();
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  expect(s.namedTip()).toBe(before);
+  expect(s.kept()).toEqual([]);
+  expect(s.keptEvents()).toEqual([]);
+  expect(s.keptQuestions()).toEqual([]);
+  expect(existsSync(s.place.path)).toBe(false);
 });
 
 it("実体が checkout の外にある linked worktree は読まず、存在と指し先だけを記録する", async () => {
