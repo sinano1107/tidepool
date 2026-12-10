@@ -251,7 +251,8 @@ it("pickup は規約の番地(基点 / task id / pickup の event id)に task �
   const opened = listEvents(db, task.id).filter((e) => e.kind === "task_checkout_opened");
   const main = git(named.path, "rev-parse", "main");
   expect(opened.map((e) => e.payload)).toEqual([
-    { kind: "task_checkout_opened", path: place.path, task_diff: { task: task.id, start: main } },
+    // ADR 0481 決定6: 盤面が書いた差分の始点の ref は、名前と書いた値を記録する
+    { kind: "task_checkout_opened", path: place.path, task_diff: { task: task.id, start: main }, board_refs: [{ ref: "refs/board/diff-start", value: main }] },
   ]);
 });
 

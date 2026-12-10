@@ -4,7 +4,8 @@ import type { Router } from "express";
 import { z } from "zod";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
-import { rosterOf } from "./board-prose.js";
+import { type BeyondBranchItem, describeBeyondBranch } from "./beyond-branch.js";
+import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences } from "./commit-references.js";
@@ -142,6 +143,7 @@ import {
   recordTaskCheckoutTip,
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
+  taskBranch,
   taskCheckoutHasCommit,
   taskDiff,
   taskRunPlaceForBoard,
@@ -492,7 +494,16 @@ interface GatedCompletion {
 }
 
 /** 記録した tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
+const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
+  // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す。linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
+  const beyond = beyondBranch.filter((item) => item.kind !== "linked_worktree");
+  if (beyond.length > 0) {
+    const branch = taskBranch(task.id);
+    throw new DomainError(
+      `your work is not all on your task branch ${branch}, and the board records only that branch — fix each of these, then call complete_task again\n` +
+        beyond.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n"),
+    );
+  }
   // ADR 0360 決定4: worker の設定を隠せない tip は、記録した tree で判じて拒む
   const { unhideable } = recordedSettingsDisposition(workspace.namedPlace.path, tip);
   if (unhideable) {
@@ -1452,6 +1463,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
         "a recommendation) sharing one context, blocks the current task on it, and " +
         "frees the slot. A human answers every item in one atomic submission. " +
+        `Commit your work first, ${ON_TASK_BRANCH}. ` +
         BOARD_WRITE_LANGUAGE_RULE, "authority", "slot"),
       // the schema stays permissive: item-count, option-count, and
       // recommendation invariants are enforced inside the verb so callers get
@@ -1564,7 +1576,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "agent-authored decision returns your parent early to continue or redecompose; a " +
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
           "continue / abandon question for the human. This task stays unsettled and the slot is " +
-          "freed — commit your work first. A root task or a child outside a decomposition " +
+          `freed — commit your work first, ${ON_TASK_BRANCH}. A root task or a child outside a decomposition ` +
           "decision escalates instead. " +
           BOARD_WRITE_LANGUAGE_RULE, "settled", "slot"),
         inputSchema: { reason: requiredTextSchema },

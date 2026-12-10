@@ -1149,6 +1149,17 @@ it("complete_task の作業ツリーの1文は、commit message に issue・PR �
   );
 });
 
+// ADR 0481 決定8: commit を置く先はタスクブランチ —— detached HEAD や別のブランチに置いた作業は記録に届かない
+it("complete_task の作業ツリーの1文は、detached HEAD や別のブランチでなく task/<id> の上に commit すると言う", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-10T00:00:00.000Z");
+  const task = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+
+  expect(reviewProse(db, await boardDirs(), task, spawn(db, task, at))).toMatch(
+    new RegExp(`${DIRTY_TREE_SENTENCE}[^\\n]*Commit on your task branch \`task/<id>\`, not on a detached HEAD or another branch\\.`),
+  );
+});
+
 it.each<[string, (db: Db, at: Date) => Task]>([
   ["RCA", (db, at) => rcaUnderWork(db, at).rca],
   ["統合レビュー", (db, at) => registerTask(db, { type: "review", integration_review: true, title: "rv", purpose: "p", completion_criteria: "c", parent_id: rcaUnderWork(db, at).work.id }, at, BOARD_ACTOR_ID, "board")],
