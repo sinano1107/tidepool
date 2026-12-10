@@ -692,7 +692,7 @@ _Avoid_: 報告後の書き込み(work の完了の事象)、WIP
 
 ## ブランチ外の作業(Work beyond the task branch)
 
-checkout の作業のうち、書く先のブランチの tip で表せないもの —— task の checkout ではタスクブランチ、作業台では書く先。表せるとは2つの条件が立つことで、**到達**: checkout のどの起点(すべての ref と stash のすべての entry、HEAD、進行中の merge・cherry-pick・revert・rebase の印、linked worktree)から辿れるものも tip から辿れる、**基準**: worktree が tip の上にある(HEAD の commit が tip そのもので、進行中の操作も linked worktree も無い)。reflog と `ORIG_HEAD` は手放したものとして、盤面が書く ref は書き手のものでないとして起点にしない。未コミットの変更とは別の事象で、書き手は commit 済みだと思っている。task の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、盤面が運ぶか残すかしない限り名前の場所へ届かない。門は名指して拒み、完了以外の解放は黙って畳まない —— HEAD が tip を含み、tip を HEAD まで進めれば表せるなら履歴ごと運び、それ以外は checkout を残して task の失敗にする(2026-12-10 の grilling、issue #3259 / ADR 0481)。
+checkout の作業のうち、書く先のブランチの tip で表せないもの —— task の checkout ではタスクブランチ、作業台では書く先。表せるとは2つの条件が立つことで、**到達**: checkout のどの起点(すべての ref と stash のすべての entry、HEAD、進行中の merge・cherry-pick・revert・rebase・am の印、linked worktree)から辿れるものも tip から辿れる、**基準**: worktree が tip の上にある(HEAD の commit が tip そのもので、進行中の操作も linked worktree も無い)。reflog・`ORIG_HEAD`・`FETCH_HEAD` は手放したものとして、盤面が書く ref は書き手のものでないとして起点にしない。未コミットの変更とは別の事象で、書き手は commit 済みだと思っている。task の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、盤面が運ぶか残すかしない限り名前の場所へ届かない。門は名指して拒み、門の無い解放は黙って畳まない —— HEAD が tip を含み、tip を HEAD まで進めれば表せるなら履歴ごと運び、書き手の作業が何も無ければそのまま解放し、それ以外は checkout を残して task の失敗にする(2026-12-10 の grilling、issue #3259 / ADR 0481)。
 _Avoid_: 未コミット(別の事象)、残骸(shadow 残骸を指す)、detached commit(起点の1つだけを指す)、人間の作業が残っている(作業台の側だけの言い方)
 
 ## 記録された場所(Recorded place)
