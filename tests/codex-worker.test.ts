@@ -71,6 +71,7 @@ import {
   humanDecomposeTaskViaWebui,
   judgmentRepairTask,
   leaveBaseline,
+  leaveReadOnlyFixture,
   makeWorkspace,
   markPickedUp,
   mcpClient,
@@ -2615,6 +2616,16 @@ describe("CodexWorker (ADR 0098)", () => {
 
     exits.forEach(([code, signal], i) => f.process.emitExitAt(i, code, signal));
     expect(taskTemps.filter((dir) => existsSync(dir))).toEqual([]);
+  });
+
+  it("worker が task の一時ディレクトリに 0555 の親と中身のあるディレクトリを残しても、exit の後それは残らない(ADR 0486 決定2)", async () => {
+    const f = await fixture();
+    await f.start(task(f.db));
+    const taskTemp = f.process.calls[0]!.env.TMPDIR!;
+    leaveReadOnlyFixture(taskTemp);
+
+    f.process.emitExit(0, null);
+    expect(existsSync(taskTemp)).toBe(false);
   });
 
   it("spawn の失敗(exit が来ないことがある)の後も、task の一時ディレクトリは残らない(issue #705)", async () => {

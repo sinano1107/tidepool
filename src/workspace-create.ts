@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseDocument } from "yaml";
 import { HUMAN_ACTOR_ID } from "./actor-id.js";
@@ -50,6 +50,7 @@ import {
   DeletionConfirmationRequiredError,
   refreshRegistryForWrite,
 } from "./registry-write.js";
+import { removeTree } from "./remove-tree.js";
 import {
   carriesCredential,
   parseGitHubRepo,
@@ -257,7 +258,7 @@ export async function createWorkspace(input: CreateWorkspaceInput, deps: Workspa
   const entry = await buildEntry(input, deps);
   if (entry.branch !== undefined && (entry.branch === BOARD_BRANCHES || entry.branch.startsWith(`${BOARD_BRANCHES}/`))) {
     // この呼び出しが作った clone は消す —— 残すと次の登録が孤児として流用し、同じ理由で拒まれ続けて名前が塞がる
-    if (cloned) rmSync(path, { recursive: true, force: true });
+    if (cloned) removeTree(path);
     throw new BoardNamedProtectedBranchError(input.name, entry.branch);
   }
   // issue #383: 「人間の生きた dev checkout」の信号は `rev-parse` の**後**(git

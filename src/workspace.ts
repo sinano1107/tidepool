@@ -166,6 +166,7 @@ import {
   remoteBranchSha,
   type WorkspaceEntry,
 } from "./registry.js";
+import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
@@ -1340,7 +1341,7 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
     const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw, origins };
     return use(boardRefs ? { ...verifiedTip, beyondBranch: judgeBeyondBranch(read, verifiedTip, boardRefs, origins) } : verifiedTip);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
   }
 }
 
@@ -1670,7 +1671,7 @@ function reinsertOwnObjects(objects: string, format: string, own: string, ids: s
   // 盤面が入れ直しの途中で落ちて残った repo を消す —— 生きている入れ直しは上限の内に終わる
   for (const name of readdirSync(objects).filter((entry) => entry.startsWith(REINSERT_PREFIX))) {
     const stale = join(objects, name);
-    if (Date.now() - lstatSync(stale).mtimeMs > WORKER_TREE_GIT_TIMEOUT_MS) rmSync(stale, { recursive: true, force: true });
+    if (Date.now() - lstatSync(stale).mtimeMs > WORKER_TREE_GIT_TIMEOUT_MS) removeTree(stale);
   }
   const incoming = mkdtempSync(join(objects, REINSERT_PREFIX));
   try {
@@ -1680,7 +1681,7 @@ function reinsertOwnObjects(objects: string, format: string, own: string, ids: s
       if (existsSync(`${pack}${ext}`)) renameSync(`${pack}${ext}`, join(objects, "pack", `${basename(pack)}${ext}`));
     }
   } finally {
-    rmSync(incoming, { recursive: true, force: true });
+    removeTree(incoming);
   }
 }
 
@@ -1763,7 +1764,7 @@ function openWorkbench(named: WorkspaceConfig, base: string, target: string, car
   const at = workbenchAt(named, base, target, carried);
   // 開くのは盤面の手 —— 作りかけは作り直す(ADR 0382 決定5・6)
   const owner: WorkbenchOwner = placeHasRepository(at) ? judgeOnDisk(named, at, target, carried) : { kind: "nothing" };
-  if (owner.kind === "nothing") rmSync(at, { recursive: true, force: true, maxRetries: 3 });
+  if (owner.kind === "nothing") removeTree(at, { maxRetries: 3 });
   const made = !existsSync(at);
   const path = made ? makeWorkbench(named, at, target) : realpathSync(at);
   repointOpened(named, path, made, carried);
@@ -1842,7 +1843,7 @@ function makeWorkbench(named: WorkspaceConfig, at: string, target: string, { sou
     return makeCheckout({ at, named, source, branch: target, description: `the workbench for ${target}`, config, fetchFailure: unreadable });
   } catch (err) {
     // ADR 0382 決定5: 作りかけを残さない —— 書く先の branch まで着いた作りかけは作業ツリーが tip と違い、人間の作業と見分けられずに残り続ける
-    rmSync(at, { recursive: true, force: true, maxRetries: 3 });
+    removeTree(at, { maxRetries: 3 });
     throw err;
   }
 }
@@ -1866,7 +1867,7 @@ function repointOpened(named: WorkspaceConfig, path: string, made: boolean, carr
   try {
     repointBoardRefs(named, path, carried);
   } catch (err) {
-    if (made) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+    if (made) removeTree(path, { maxRetries: 3 });
     throw err;
   }
 }
@@ -1890,7 +1891,7 @@ const gitFailureText = (cause: unknown) => stderrOf(cause).trim() || (cause inst
 function openHumanWorkWorkbench(named: WorkspaceConfig, base: string, target: string, copy?: CopySource): { path: string; opened: boolean } {
   const at = workbenchAt(named, base, target);
   const opened = !placeHasRepository(at);
-  if (opened) rmSync(at, { recursive: true, force: true, maxRetries: 3 });
+  if (opened) removeTree(at, { maxRetries: 3 });
   const path = opened ? makeWorkbench(named, at, target, copy) : realpathSync(at);
   repointOpened(named, path, opened);
   return { path, opened };
@@ -2658,7 +2659,7 @@ export async function startHumanWork(
     } catch (err) {
       // ADR 0414 決定2: この呼び出しが作った作業台だけ消す —— 前から disk にある作業台は人間の commit を持ちうる
       try {
-        if (workbench.opened) rmSync(workbench.path, { recursive: true, force: true, maxRetries: 3 });
+        if (workbench.opened) removeTree(workbench.path, { maxRetries: 3 });
       } catch {
         // 固定が落ちた理由を消さない
       }
@@ -5161,7 +5162,7 @@ function removeWrittenWorkbench(path: string, settled: string): string | undefin
 
 /** 盤面が作った checkout を消し、`parents` 段までの空になった親も消す。同じ task の残した checkout が並ぶ親は残す。 */
 function removeBoardCheckout(path: string, parents: number): void {
-  rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+  removeTree(path, { maxRetries: 3 });
   for (let dir = dirname(path), i = 0; i < parents; i++, dir = dirname(dir)) {
     try {
       rmdirSync(dir);

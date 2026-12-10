@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { sendInput } from "./child-stream.js";
@@ -6,6 +6,7 @@ import type { Clock } from "./clock.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { ContainedProcess, ProcessContainers, PtyFn, PtyProcess } from "./process-container.js";
 import type { Harness } from "./registry.js";
+import { removeTree } from "./remove-tree.js";
 
 /** Claude の Board call の姿勢(ADR 0341 決定1): CLI が設定のどの層を読み、何を起動するか。値ごとのフラグは
  *  Claude の adapter(`claudeBoardCallSpec`)だけが導く(ADR 0341 決定2)。 */
@@ -93,7 +94,7 @@ export function atNeutralCwd<T>(prefix: string, probe: (cwd: string) => Promise<
   const dir = mkdtempSync(join(tmpdir(), prefix));
   return probe(dir).finally(() => {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      removeTree(dir);
     } catch {
       // best-effort: a leftover empty temp dir is harmless
     }
@@ -108,7 +109,7 @@ export function atBoardOwnedConfigDir<T>(call: (configDir: string) => Promise<T>
   const dir = mkdtempSync(join(realpathSync(tmpdir()), "tidepool-config-"));
   return call(dir).finally(() => {
     try {
-      rmSync(dir, { recursive: true, force: true });
+      removeTree(dir);
     } catch (error) {
       console.error(`[board-call] could not remove config dir ${dir}:`, error);
     }

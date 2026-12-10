@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
@@ -24,6 +24,7 @@ import {
   completeAtGate,
   completedInterviewRoot,
   completionTreePaths,
+  failRemovalOf,
   fixGitDates,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -45,6 +46,11 @@ import {
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
+// ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 削除の失敗は手の差し替え(`failRemovalOf`)で起こす
+vi.mock("../src/remove-tree.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/remove-tree.js")>();
+  return { ...actual, removeTree: vi.fn(actual.removeTree) };
+});
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 // ADR 0359 決定2・3: 門が記録した tip を完了の解放で運び、worker の checkout では報告後の書き込みを観測する。
@@ -645,6 +651,25 @@ it("完了以外の解放では、着地後の書き込みが従来どおり WIP
   expect(existsSync(join(resumed.path, "node_modules"))).toBe(false);
 });
 
+// #3129: worker が mode 000 のディレクトリを残しても、解放の削除は所有者の権限を足して消し切る
+it("門を通った完了の task の checkout に mode 000 のディレクトリがあっても、解放は投げずに checkout を消す(ADR 0486 決定2)", async () => {
+  const { db, task, ws, place } = await pickedUpSession();
+  commitWork(place.path, ".gitignore", "build/\n");
+  completeAtGate(db, task, gateFetch(db, place, task), NOW);
+  const build = join(place.path, "build");
+  mkdirSync(build);
+  writeFileSync(join(build, "out.txt"), "generated\n");
+  chmodSync(build, 0o000);
+  onTestFinished(() => {
+    if (existsSync(place.path)) chmodSync(build, 0o755);
+  });
+
+  releaseAfterCompletion(db, place, task);
+
+  expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
+  expect(existsSync(place.path)).toBe(false);
+});
+
 // 旧: ignored の生成物を削除できなければ checkout を動かさず workspace Quarantine に落ちた(ADR 0352 / ADR 0069 決定4)
 it("task の checkout を削除できなければ解放は quarantine に包まず投げ、後始末の再実行が消す(ADR 0356 決定2)", async () => {
   const { db, task, ws, place } = await pickedUpSession();
@@ -653,16 +678,13 @@ it("task の checkout を削除できなければ解放は quarantine に包ま�
   const build = join(place.path, "build");
   mkdirSync(build);
   writeFileSync(join(build, "out.txt"), "generated\n");
-  chmodSync(build, 0o555);
-  try {
-    expect(() => releaseAfterCompletion(db, place, task)).toThrow();
+  failRemovalOf(place.path);
 
-    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
-    expect(existsSync(join(build, "out.txt"))).toBe(true);
-  } finally {
-    chmodSync(build, 0o755);
-  }
+  expect(() => releaseAfterCompletion(db, place, task)).toThrow();
+
+  expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
+  expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  expect(existsSync(join(build, "out.txt"))).toBe(true);
 
   releaseAfterCompletion(db, place, task);
 

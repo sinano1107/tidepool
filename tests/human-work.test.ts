@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer } from "./workbench-fixture.js";
@@ -40,6 +40,11 @@ import { answer } from "./workbench-fixture.js";
 // ADR 0374 決定1〜11 / spec #3273 group C(#3293・#3294): 人間担当の work の書き始める(`start_work`)・完了を伴わない取り込み
 // (`take_in_work`)・完了の扉と、分解の警告、作業台の表示(`humanWorkbenchDisplay`・`workbenchCommands`)。domain 層の釘(ADR 0107)。
 
+// ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 作業台を消せない形は手の差し替え(`failRemovalOf`)で起こす
+vi.mock("../src/remove-tree.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/remove-tree.js")>();
+  return { ...actual, removeTree: vi.fn(actual.removeTree) };
+});
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 type Board = { db: Db; clock: FakeClock; ws: WorkspaceConfig; base: string };
@@ -1001,7 +1006,7 @@ it("done の後に作業台を消せなければ、完了は通って task は d
   const b = await board("complete-unremovable");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);
-  lockDirInside(path);
+  failRemovalOf(path, { midway: true });
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {

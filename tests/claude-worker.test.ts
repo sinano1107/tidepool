@@ -69,7 +69,7 @@ import {
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
-import { failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
+import { failEventInsert, failTeardownMark, failWorkerExited, fireWrites, GIT_FIXTURE_TEST_TIMEOUT, git, HOST_ENV_DECOYS, HUMAN_WEBUI, leaveReadOnlyFixture, makeWorkspace, opensCheckoutAtWorkspace, openTestInterviewCheckout, openTestInterviewRoom, POSED_HEAD, poseAccepted, prepareAtPickup, quarantineQuestion, recordCheckoutAtWorkspace, sessionId, stubHostEnvDecoys, WORKER_SPAWNED } from "./harness.js";
 import { breakRegistry, FIXTURE_WORKSPACE, makeRegistry, makeRemoteBackedRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -2160,6 +2160,17 @@ describe("ClaudeCodeWorker", () => {
     exits.forEach(([code, signal], i) => emitExitAt(i, code, signal));
     expect(taskTemps.filter((dir) => existsSync(dir))).toEqual([]);
     expect(files.some((file) => existsSync(file))).toBe(false);
+  });
+
+  it("worker が task temp に 0555 の親と中身のあるディレクトリを残しても、exit の後 task temp は残らない(ADR 0486 決定2)", async () => {
+    const { start, calls, emitExit } = await makeWorker();
+    start("task-temp-read-only");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    const taskTemp = calls[0]!.env.TMPDIR!;
+    leaveReadOnlyFixture(taskTemp);
+
+    emitExit(0, null);
+    expect(existsSync(taskTemp)).toBe(false);
   });
 
   it("stdinの早期切断はexit0でも既存の報告なき終了の失敗と回収を通し、CLIの逐語を保つ", async () => {

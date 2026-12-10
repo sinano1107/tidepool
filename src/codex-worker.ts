@@ -11,7 +11,6 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -58,6 +57,7 @@ import type { ContainerSpawn, ProcessContainers } from "./process-container.js";
 import { registerResourceStop, stopMissingSkillPickup } from "./quarantine.js";
 import type { RegistrySource } from "./registry.js";
 import { loadRegistryOrStop } from "./registry-unreadable.js";
+import { removeTree } from "./remove-tree.js";
 import { CODEX_OUTPUT_TOKEN_LIMIT } from "./response-budget.js";
 import { routingRepairVerbs } from "./routing-review.js";
 import { closeSessionActions, taskTempPrefix } from "./session-close.js";
@@ -1452,8 +1452,8 @@ async function probePermission(
       { cwd: workspace, env },
     );
   } finally {
-    rmSync(outsideDir, { recursive: true, force: true });
-    rmSync(homeOutsideDir, { recursive: true, force: true });
+    removeTree(outsideDir);
+    removeTree(homeOutsideDir);
   }
 }
 
@@ -1547,7 +1547,7 @@ export function codexMcpReachabilityThrough(options: { executable: string; codex
           " — such a worker could not report to the board",
       };
     } finally {
-      for (const dir of created) rmSync(dir, { recursive: true, force: true });
+      for (const dir of created) removeTree(dir);
     }
   };
 }
@@ -1624,7 +1624,7 @@ async function actualCodexCapability(options: {
       features: observedFeatures,
     };
   } finally {
-    for (const dir of created) rmSync(dir, { recursive: true, force: true });
+    for (const dir of created) removeTree(dir);
   }
 }
 
@@ -1679,7 +1679,7 @@ export function createCodexWorkspaceCheck(options: {
     } catch (error) {
       return { available: false, reason: `${SKILL_CHECK_FAILED}: ${String(error)}` };
     } finally {
-      rmSync(taskTemp, { recursive: true, force: true });
+      removeTree(taskTemp);
     }
   };
 }
@@ -1859,7 +1859,7 @@ export class CodexWorker implements WorkerAdapter {
     // 削除の失敗で session の後始末を止めない(issue #705)
     const removeTaskTemp = () => {
       try {
-        rmSync(taskTemp, { recursive: true, force: true });
+        removeTree(taskTemp);
       } catch (error) {
         console.error(`[codex-worker] could not remove ${taskTemp}:`, error);
       }

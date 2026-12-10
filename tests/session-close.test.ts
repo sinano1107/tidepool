@@ -14,7 +14,7 @@ import { parseStreamLine } from "../src/stream-json.js";
 import { listBoard, pickupTask, registerTask } from "../src/tasks.js";
 import { runTeardownSteps, sessionCloseSteps } from "../src/teardown.js";
 import { FakeClock, syntheticRefusalLine } from "./fakes.js";
-import { HUMAN_WEBUI, QUIET_EXIT, toolCall, WORKER_SPAWNED } from "./harness.js";
+import { HUMAN_WEBUI, leaveReadOnlyFixture, QUIET_EXIT, toolCall, WORKER_SPAWNED } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 const at = new Date("2026-10-27T00:00:00Z");
@@ -74,6 +74,17 @@ it("閉じた session の task の一時領域だけを消し、他の task の�
 
   expect(own.filter(existsSync)).toEqual([]);
   expect(existsSync(other)).toBe(true);
+});
+
+it("閉じ切らなかった session の task の一時領域に 0555 の親と中身のあるディレクトリが残っていても、起動時の掃除の後に残らない(ADR 0486 決定2)", async () => {
+  const b = await board();
+  const temp = join(b.tmpDir, `tidepool-codex-${b.task.id}-fixture`);
+  mkdirSync(temp);
+  leaveReadOnlyFixture(temp);
+
+  b.close();
+
+  expect(existsSync(temp)).toBe(false);
 });
 
 it("exit はあるが Episode の無い session は投影だけ補い、2つ目の exit を書かない", async () => {
