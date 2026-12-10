@@ -1,6 +1,6 @@
 # worker の作業台と盤面の記録は別の `.git` である —— task の checkout は session ごとに作って捨て、盤面は worker の `.git` を GIT_DIR にしない
 
-**Status 追記: 決定2(解放のどの失敗でも checkout は残す)は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
+**Status 追記: 決定2(解放のどの失敗でも checkout は残す)は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定2 の「解放のどの失敗でも checkout は残して既存の失敗経路へ —— worker の repo の故障は task の失敗」は、read-only 保証を運ぶ type では置き換わる —— worker の repo が読めなければ「読めない」read-only の残り物として記録して checkout を消し、task の失敗にしない。失われた ref の検査で残す checkout は ADR 0393 のまま([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定2、2026-12-06、issue #4286)。**
 

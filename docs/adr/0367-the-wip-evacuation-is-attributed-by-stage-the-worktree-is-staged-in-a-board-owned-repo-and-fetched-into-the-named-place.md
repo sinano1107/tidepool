@@ -1,5 +1,7 @@
 # WIP の退避は段で帰責する —— worktree は盤面所有の repo に stage し、名前の場所へは fetch で運ぶ
 
+**Status 追記: 決定3 の門の無い型の完了で「読めない」を観測して消す形は、取り置きに変わる —— 門の無い型の完了が運ぶ WIP は作業で、盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1、2026-12-10、issue #4340)。**
+
 **Status 追記: 決定1 の「出題の写しは verb の時点なのでどの段の失敗も拒むだけ」は、root が直せる worker の段の失敗に限る。それ以外は failure question を登録して session を回収する。資源は止めない([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**
 
 **Status 追記: 決定1 の「盤面の記録から index を作る失敗を worker の段と分ける」は要らなくなる —— stage する repo は名前の場所でなく盤面所有の写しを借り、種は worker の tip である。「名前の場所の記録を読んで除外を導く手は名前の場所の側」は、ref が tip より先にあるときに ref から除外を導き、重ねる entry を読む手に限る([ADR 0412](0412-the-boards-view-over-a-task-checkout-borrows-the-board-owned-copy-of-the-workers-tip-and-paths-the-worktree-does-not-supply-keep-the-recorded-value.md) 決定1〜3、2026-11-24、issue #3139)。**

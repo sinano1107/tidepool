@@ -1,6 +1,6 @@
 # 資源を止めるのは型で名指された資源の故障だけ —— 無人の過程の盤面のバグは、その段が帰属の分からない失敗を送る先へ行く
 
-**Status 追記: 旧版の完了で checkout を残して告げる形は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
+**Status 追記: 旧版の完了で checkout を残して告げる形は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定6 が spec に残した旧版の完了の tip を確かめられない失敗は決まった —— 旧版の完了は最新の `task_completed` が記録の tip を持たないことで判じ、後始末は名前の場所の Quarantine にして checkout を残し、受理のやり直しは解放を失敗にして checkout を残したことを告げ、回答を通す([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定6、[ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定3、2026-12-10、issue #3156)。**
 

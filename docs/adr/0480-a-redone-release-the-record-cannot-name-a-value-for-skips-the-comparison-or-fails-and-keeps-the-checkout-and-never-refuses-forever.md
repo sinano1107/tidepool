@@ -1,6 +1,6 @@
 # 受理がやり直す解放で記録が値を名指せないとき、比べるだけの値なら比べずに運び、運ぶものを決める値なら解放を失敗にして checkout を残す —— 人間に直せない理由で回答を拒み続けない
 
-**Status 追記: 決定3(失敗にして checkout を残し告げる)は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
+**Status 追記: 決定3(失敗にして checkout を残し告げる)は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 2026-12-10 の triage(issue #3227、#3156)で決定。ADR 0369 決定3 は、受理による解放の撃ち直しの失敗を2つに分けた。名前の場所の事情なら回答を拒み、worker の repo の故障なら task の失敗にして通す。どちらにも当たらない失敗がある。盤面の記録が値を名指せない場合である。それが名前の場所の事情として拒まれると、人間が名前の場所をどう直しても判定は変わらず、回答は永久に拒まれる。ADR 0393 決定2 は失われた ref についてこの穴を個別に塞いだ。#3227(基準の行の無い名前の場所)と、ADR 0478 決定6 の後の旧版の完了(門の tip を持たない `task_completed`)も同じ形である。コードの読みは #3227 と #3156 のコメントにある。
 

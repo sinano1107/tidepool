@@ -1,6 +1,6 @@
 # 受験者は出題の head から fetch した自分の checkout で解く —— 面接室は root が組む場所、決着した受験者の checkout は記録として残る
 
-**Status 追記: 決定4(決着した受験者の checkout は残す)は取り下げ、ほかの task と同じ一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
+**Status 追記: 決定4(決着した受験者の checkout は残す)は取り下げ、ほかの task と同じ一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定4 の「監査・異議・retry の新しい root が読みに開くのは面接室(環境)」は、面接室の path ではなく出題の head の checkout を読む形になる。決着した最後の checkout は残るが、人間が読む答案の記録は面接室の `task/<受験者 id>`([ADR 0361](0361-interview-readers-read-a-checkout-of-the-posed-head-not-the-rooms-git-and-the-answers-stay-in-the-room.md)、2026-11-09、issue #3071)。**
 
