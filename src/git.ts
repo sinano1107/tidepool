@@ -56,6 +56,9 @@ export function resolvedCommit(place: { path: string }, sha: string, readGit = g
   }
 }
 
+/** ADR 0373 決定4: 盤面が sha を持ち続ける ref の名前。 */
+export const keepAroundRef = (sha: string): string => `refs/keep-around/${sha}`;
+
 /** `ancestor` が `descendant` に含まれているか = ff で運べるか。 */
 export const isAncestor = (repo: { path: string }, ancestor: string, descendant: string, readGit = git): boolean =>
   gitAnswers(() => readGit(repo.path, "merge-base", "--is-ancestor", ancestor, descendant));

@@ -3,7 +3,11 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import Database from "better-sqlite3";
+import { BOARD_ACTOR_ID } from "./actor-id.js";
+import type { BoardRevision } from "./board-revision.js";
+import type { Clock } from "./clock.js";
 import { type Db, openDb } from "./db.js";
+import { appendEvent } from "./events.js";
 import type { TidepoolServer } from "./server.js";
 import { resolveWorkspacesBaseDir, type WorkspacesBaseDirSource, workspacesBaseDirSource } from "./workspace.js";
 
@@ -18,6 +22,8 @@ export interface BoardHomePlaces {
   apiTokenFile: string;
   /** registry clone の固定のパス。dir が無い家は registry を持たない盤面(ADR 0140)。 */
   registryDir: string;
+  /** 盤面の版の keep repo(ADR 0476 決定3)—— origin の main から辿れない版を `refs/keep-around/<sha>` で留める。 */
+  revisionKeepRepo: string;
 }
 
 export interface BoardPlaces extends BoardHomePlaces {
@@ -35,6 +41,7 @@ function boardHomePlaces(home: string): BoardHomePlaces {
     codexHome: join(at, "codex"),
     apiTokenFile: join(at, "api-token"),
     registryDir: join(at, "registry"),
+    revisionKeepRepo: join(at, "revision-keep.git"),
   };
 }
 
@@ -144,10 +151,22 @@ export function openBoardHome(home: string, dbOptions?: Parameters<typeof openDb
   }
 }
 
-/** 盤面を家の上で起動する。起動が途中で失敗すれば db を閉じてから lock を外して投げ直し、盤面の停止(db を閉じる時点)の後にも外す。 */
-export async function startBoardOnHome(opened: OpenedBoardHome, start: () => Promise<TidepoolServer>): Promise<TidepoolServer> {
+/** ADR 0476 決定1: 起動の最初に `board_started` へ書く盤面の版の読みと、その時刻。 */
+export interface BoardStart {
+  revision: () => BoardRevision;
+  clock: Clock;
+}
+
+/** 盤面を家の上で起動する。起動が途中で失敗すれば db を閉じてから lock を外して投げ直し、盤面の停止(db を閉じる時点)の後にも外す。
+ *  `boardStart` があれば `start` より前に盤面の版を書く —— この起動が書く行(合成の時点の行を含む)は直前の `board_started` から版を導く
+ *  (ADR 0476 決定1)。版が読めなければ起動の途中の失敗と同じく拒む(決定4)。Absent → 書かない(checkout を読まないテスト盤面)。 */
+export async function startBoardOnHome(opened: OpenedBoardHome, start: () => Promise<TidepoolServer>, boardStart?: BoardStart): Promise<TidepoolServer> {
   let server: TidepoolServer;
   try {
+    if (boardStart) {
+      const revision = boardStart.revision();
+      appendEvent(opened.db, { taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at: boardStart.clock.now(), payload: { kind: "board_started", ...revision } });
+    }
     server = await start();
   } catch (err) {
     // lock を外した瞬間に次の盤面が開けるので、この process の接続を先に閉じる

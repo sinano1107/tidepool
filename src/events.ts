@@ -1,4 +1,5 @@
 import type { Allocation } from "./allocation-review.js";
+import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
 import type { Db } from "./db.js";
@@ -863,7 +864,9 @@ export type EventPayload =
   | { kind: "refire_retried" | "refire_dismissed"; refire: "draft" | "second_round" | "allocation" | "stop_attribution"; target: number }
   // ADR 0195 決定5 / issue #1388: 出口の床が応答予算を超えた成功の応答を切った(盤面スコープ)。読み口の欠陥の記録 ——
   // bytes = 切る前の CallToolResult を丸ごとシリアライズしたバイト数(ADR 0195 追記1)。worker の面では session の task id を載せる。
-  | { kind: "response_truncated"; surface: "management" | "worker"; verb: string; bytes: number; budget: number; task_id?: string };
+  | { kind: "response_truncated"; surface: "management" | "worker"; verb: string; bytes: number; budget: number; task_id?: string }
+  // ADR 0476 決定1・5: 盤面が起動時に1回書く盤面の版(盤面スコープ)。読み手は不具合を追う人間だけ —— push・決定ログ・judge の入力に載せない
+  | ({ kind: "board_started" } & BoardRevision);
 
 export type EventKind = EventPayload["kind"];
 
@@ -931,6 +934,7 @@ const BOARD_SCOPED_KINDS = [
   "baseline_restored",
   "lost_refs_accepted",
   "workbench_taken_in",
+  "board_started",
 ] as const satisfies readonly EventKind[];
 type BoardScopedKind = (typeof BOARD_SCOPED_KINDS)[number];
 /** task に帰属させて書く payload(`BOARD_SCOPED_KINDS` 以外)。 */

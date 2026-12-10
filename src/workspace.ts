@@ -65,6 +65,7 @@ import {
   gitWithInput,
   gitWithoutHistoryOverrides,
   isAncestor,
+  keepAroundRef,
   ListingUnreadableError,
   outOfSpace,
   ownWorktreeStatus,
@@ -3045,7 +3046,7 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string): string 
       // ADR 0388 決定1: 面接室の借りは tip の写しから外し、staging repo と写しの自前の store で数える。
       borrowNamedAfterStage(verified, room);
       carryIntoNamed(room, { checkout: place.path, noun: TASK_CHECKOUT }, { source: repo, ref: "HEAD", own: repo, tip: head, staged: true, description: "the probe's environment", borrowing: verified });
-      const ref = `refs/keep-around/${head}`;
+      const ref = keepAroundRef(head);
       boardRefWriter(db, room)(ref, head, () => git(room.path, "update-ref", ref, head));
       return head;
     }, exclude);
@@ -4494,10 +4495,10 @@ export function restoreBaseline(
   // `refs/heads/a/b` を消してからでないと基準の `refs/heads/a` を書けない)、HEAD とその指し先は最後 —— 途中で落ちても HEAD は元の tip に居て、
   // tree の巻き戻しが合う。HEAD が指していた branch の削除は HEAD を書いた後
   const headTargets = [symrefTarget(current.get("HEAD") ?? ""), symrefTarget(targets.get("HEAD") ?? "")];
-  const restores = [...targets].filter(([ref]) => !kept.some(({ sha }) => ref === `refs/keep-around/${sha}`));
+  const restores = [...targets].filter(([ref]) => !kept.some(({ sha }) => ref === keepAroundRef(sha)));
   const last = (ref: string) => ref === "HEAD" || headTargets.includes(ref);
   const writes = new Map([
-    ...kept.map(({ sha }) => [`refs/keep-around/${sha}`, sha] as const),
+    ...kept.map(({ sha }) => [keepAroundRef(sha), sha] as const),
     ...restores.filter(([ref, value]) => !last(ref) && value === ""),
     ...restores.filter(([ref, value]) => !last(ref) && value !== ""),
     ...restores.filter(([ref, value]) => last(ref) && ref !== "HEAD" && value !== ""),
@@ -4532,7 +4533,7 @@ export function restoreBaseline(
           kind: "baseline_restored",
           workspace: workspace.name,
           restored: restores.map(([ref]) => ref).filter((ref) => written.has(ref)),
-          kept: kept.filter(({ sha }) => written.has(`refs/keep-around/${sha}`)),
+          kept: kept.filter(({ sha }) => written.has(keepAroundRef(sha))),
         },
         at: now,
       });
@@ -4542,7 +4543,7 @@ export function restoreBaseline(
 }
 
 /** spec #3273 text B11: 書き戻しが外して keep-around に残した値の1行。 */
-export const keptValueNotice = ({ ref, sha }: KeptValue): string => `${ref} was ${sha}, kept as refs/keep-around/${sha}`;
+export const keptValueNotice = ({ ref, sha }: KeptValue): string => `${ref} was ${sha}, kept as ${keepAroundRef(sha)}`;
 
 /** ADR 0409 決定2: 手元の「無い」は git が `missing` と答えて何も報告しないことだけ。型を答えれば、何か報告していても在る。replace ref は在る object を
  *  黙って `missing` と見せ、lazy fetch は読みを網に出すので、どちらも切って読む。T3 が sha を名指せるよう sha ごとに読み、分からなければ拒む(text T3)。 */
