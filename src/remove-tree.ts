@@ -2,7 +2,7 @@ import { chmodSync, lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 /** 盤面がディレクトリの木を消す1つの手(ADR 0486 決定2)。mode のせいで消せなければ(`EACCES` / `EPERM`)、木の中のディレクトリに所有者の
- *  rwx を足して同期に消し直す(決定3)。失敗は呼び手へ投げ、扱いは呼び手が持つ。`maxRetries` は呼び手が今渡している `rmSync` の option。 */
+ *  rwx を足して同期に消し直す(決定3)。失敗は呼び手へ投げ、扱いは呼び手が持つ。`maxRetries` は呼び手が `rmSync` へ渡す option。 */
 export function removeTree(path: string, options: { maxRetries?: number } = {}): void {
   const remove = () => rmSync(path, { recursive: true, force: true, ...options });
   try {

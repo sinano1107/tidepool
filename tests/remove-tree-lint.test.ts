@@ -38,7 +38,8 @@ const direct = 'import { rmSync } from "node:fs";\nexport const drop = (dir: str
 it.each([
   ["rmSync", direct],
   ["改行で分けた option の rmSync", 'import { rmSync } from "node:fs";\nexport const drop = (dir: string) =>\n  rmSync(dir, {\n    force: true,\n    recursive: true,\n    maxRetries: 3,\n  });\n'],
-  ["fs/promises の rm", 'import { rm } from "node:fs/promises";\nexport const drop = (dir: string) => rm(dir, { recursive: true, force: true });\n'],
+  ["callback を渡す rm", 'import { rm } from "node:fs";\nexport const drop = (dir: string) => rm(dir, { recursive: true, force: true }, () => {});\n'],
+  ["fs/promises の rm",'import { rm } from "node:fs/promises";\nexport const drop = (dir: string) => rm(dir, { recursive: true, force: true });\n'],
   ["namespace 越しの rmSync", 'import * as fs from "node:fs";\nexport const drop = (dir: string) => fs.rmSync(dir, { recursive: true });\n'],
   ["fs.promises の rm", 'import * as fs from "node:fs";\nexport const drop = (dir: string) => fs.promises.rm(dir, { recursive: true });\n'],
 ])("削除の手の module の外で木を %s で消すと、plugin が落とす", (_how, source) => {

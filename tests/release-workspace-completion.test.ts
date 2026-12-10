@@ -661,7 +661,7 @@ it("門を通った完了の task の checkout に mode 000 のディレクト�
   writeFileSync(join(build, "out.txt"), "generated\n");
   chmodSync(build, 0o000);
   onTestFinished(() => {
-    if (existsSync(place.path)) chmodSync(build, 0o755);
+    if (existsSync(build)) chmodSync(build, 0o755);
   });
 
   releaseAfterCompletion(db, place, task);

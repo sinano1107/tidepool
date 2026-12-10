@@ -5,7 +5,7 @@ language js
 // `fs.promises.rm`)でも落とす。当てない場所は biome.json の override の `includes` が外す(手の定義のある src/remove-tree.ts)。
 // 見えない形: 変数に入れた option(`const opts = { recursive: true }`)、別名の import(`import { rmSync as drop }`)、`rmdirSync` の
 // `recursive`、外の command(`rm -rf`)。
-`$fn($path, $options)` where {
+`$fn($path, $options, $...)` where {
   $fn <: or { `rmSync`, `rm`, `$_.rmSync`, `$_.rm` },
   $options <: contains `recursive`,
   register_diagnostic(span=$fn, message="Remove a directory tree through removeTree (ADR 0486 decision 2): it removes the tree whatever modes were left in it.", severity="error")

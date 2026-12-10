@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
@@ -372,6 +372,24 @@ it.each(["開いて", "閉じて"])("intake question が%sいるとき、作業�
   // 括弧の中は git の失敗だけ —— 作業台の名指しを重ねない
   await expect(refused).rejects.not.toThrow("(the workbench at ");
   expect(existsSync(b.workbench())).toBe(true);
+});
+
+// ADR 0486: 削除の手は mode を戻して消し切る —— 見えない作業台を「無い」と読んで消さない
+it("作業台の根が mode 000 で中が見えなければ、open_workbench は作業台を名指して手で消してから開き直すよう言い、作業台を残す", async () => {
+  const b = await board();
+  await b.open();
+  await b.answer("close");
+  const at = b.workbench();
+  const tip = git(at, "rev-parse", "main");
+  chmodSync(at, 0o000);
+  onTestFinished(() => chmodSync(at, 0o755));
+
+  const refused = b.open();
+
+  await expect(refused).rejects.toThrow(`the board cannot read the workbench at ${workbenchPath(b.base, { workspace: b.ws.name })} (`);
+  await expect(refused).rejects.toThrow("); remove it by hand, then open it again.");
+  chmodSync(at, 0o755);
+  expect(git(at, "rev-parse", "main")).toBe(tip);
 });
 
 // pin A7 / pin A15: 人間しか書けない path も取り込み、作業台は残してその branch を包む commit へ進め、`board/main` も新しい値になる

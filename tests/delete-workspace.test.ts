@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
@@ -641,6 +641,20 @@ describe("deleteWorkspace: 人間自身の内容の作業台と intake question(
     await expectWorkbenchUnreadable(o);
     // 括弧の中は git の失敗だけ —— 作業台の名指しを重ねない
     await expect(deleteWorkspace({ name: o.ws.name, confirm: true }, o.deps())).rejects.not.toThrow(`(the workbench at ${o.workbench} cannot be read`);
+  });
+
+  // ADR 0486: 削除の手は mode を戻して消し切る —— 見えない作業台を「無い」と読んで消さない
+  it("作業台の根が mode 000 で中が見えなければ、作業台を名指して手で消すよう言い、作業台と中身を残す", async () => {
+    const o = await openedWorkbench();
+    await o.close();
+    const tip = git(o.workbench, "rev-parse", "main");
+    chmodSync(o.workbench, 0o000);
+    onTestFinished(() => chmodSync(o.workbench, 0o755));
+
+    await expectWorkbenchUnreadable(o);
+
+    chmodSync(o.workbench, 0o755);
+    expect(git(o.workbench, "rev-parse", "main")).toBe(tip);
   });
 
   it("作業台でも名前の場所でもない失敗(盤面の写しの host)は参照の拒否にせずそのまま投げ、entry も作業台も残す", async () => {

@@ -1763,7 +1763,7 @@ type TipCheck<T> = (tip: string, changedPaths: () => string[], beyondBranch: Bey
 function openWorkbench(named: WorkspaceConfig, base: string, target: string, carried?: Carried): { path: string; owner: WorkbenchOwner } {
   const at = workbenchAt(named, base, target, carried);
   // 開くのは盤面の手 —— 作りかけは作り直す(ADR 0382 決定5・6)
-  const owner: WorkbenchOwner = placeHasRepository(at) ? judgeOnDisk(named, at, target, carried) : { kind: "nothing" };
+  const owner: WorkbenchOwner = workbenchHasRepository(at) ? judgeOnDisk(named, at, target, carried) : { kind: "nothing" };
   if (owner.kind === "nothing") removeTree(at, { maxRetries: 3 });
   const made = !existsSync(at);
   const path = made ? makeWorkbench(named, at, target) : realpathSync(at);
@@ -1795,6 +1795,18 @@ class WorkbenchUnreadableError extends Error {
 }
 
 const workbenchPlace = (named: WorkspaceConfig, path: string): UntrustedCheckout => ({ path, namedPlace: named, noun: "the workbench" });
+
+/** 「無ければ消す」入口の repo の有無 —— 見えないことを無いことと読まない(ADR 0486 決定2 の削除の手は mode を戻して消し切る)。`.git` が
+ *  ENOENT / ENOTDIR のときだけ無く、ほかの失敗は `WorkbenchUnreadableError`。 */
+function workbenchHasRepository(at: string): boolean {
+  try {
+    statSync(join(at, ".git"));
+    return true;
+  } catch (err) {
+    if (["ENOENT", "ENOTDIR"].includes((err as NodeJS.ErrnoException).code ?? "")) return false;
+    throw new WorkbenchUnreadableError(at, err);
+  }
+}
 
 /** `at` の作業台が disk にあれば、実体の綴りで読む入口。無ければ undefined。 */
 const workbenchOnDisk = (named: WorkspaceConfig, at: string): UntrustedCheckout | undefined => (placeHasRepository(at) ? workbenchPlace(named, realpathSync(at)) : undefined);
@@ -1890,7 +1902,7 @@ const gitFailureText = (cause: unknown) => stderrOf(cause).trim() || (cause inst
  *  (ADR 0414 決定2)。開くたびに `board/*` を引き直す。返すのは実体の綴りの在り処と、今作ったか。 */
 function openHumanWorkWorkbench(named: WorkspaceConfig, base: string, target: string, copy?: CopySource): { path: string; opened: boolean } {
   const at = workbenchAt(named, base, target);
-  const opened = !placeHasRepository(at);
+  const opened = !workbenchHasRepository(at);
   if (opened) removeTree(at, { maxRetries: 3 });
   const path = opened ? makeWorkbench(named, at, target, copy) : realpathSync(at);
   repointOpened(named, path, opened);
@@ -3040,11 +3052,16 @@ export type HumanContentWorkbenchLeft = { workbench: string; branch: string; unr
 export function humanContentWorkbenchLeft(named: WorkspaceConfig, base: string): HumanContentWorkbenchLeft | undefined {
   const branch = protectedBranch(named);
   const at = CHECKOUT_LAYOUT.workbench.at(base, named, branch);
-  if (!placeHasRepository(at)) return undefined;
+  if (!existsSync(at)) return undefined;
   const workbench = realpathSync(at);
   const unreadable = (place: string, err: unknown): HumanContentWorkbenchLeft => {
     return { workbench, branch, unreadable: { place, error: err instanceof Error ? err.message : String(err) } };
   };
+  try {
+    if (!workbenchHasRepository(workbench)) return undefined;
+  } catch (err) {
+    return unreadable(workbench, err);
+  }
   try {
     git(named.path, "rev-parse", "--verify", `refs/heads/${branch}`);
   } catch (err) {

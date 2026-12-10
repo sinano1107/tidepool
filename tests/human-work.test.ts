@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { quarantineContainment } from "../src/containment.js";
 import { type Db, openDb } from "../src/db.js";
@@ -322,6 +322,20 @@ it("2回目の start_work は同じ在り処を返して board/* を引き直し
   expect(await startWork(b, h)).toEqual(first);
   expect(git(path, "rev-parse", "HEAD")).toBe(git(b.ws.path, "rev-parse", `task/${h.id}`));
   expect(kinds(b.db, h.id)).toEqual(["task_registered", "ref_written", "task_branch_created", "task_work_started"]);
+});
+
+// ADR 0486: 削除の手は mode を戻して消し切る —— 見えない作業台を「無い」と読んで消さない
+it("作業台の根が mode 000 で中が見えなければ、2回目の start_work は開けないと拒み、作業台と人間の commit を残す", async () => {
+  const b = await board("start-work-unreadable");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const path = await startedWithCommit(b, h);
+  chmodSync(path, 0o000);
+  onTestFinished(() => chmodSync(path, 0o755));
+
+  expect(await startWork(b, h)).toMatchObject({ ok: false, failure: { kind: "domain_error", error: expect.stringContaining("could not open the workbench") } });
+
+  chmodSync(path, 0o755);
+  expect(git(path, "show", "HEAD:mine.txt")).toBe("mine");
 });
 
 it("remote-backed では start_work の準備が origin の保護ブランチを fetch し、task/<H> は origin の今の値から切られる(ADR 0374 決定2)", async () => {

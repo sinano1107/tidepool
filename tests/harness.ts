@@ -882,7 +882,7 @@ export function commitWork(path: string, file: string, body: string): void {
 
 /** 盤面の削除の手を差し替え、木 `at` の次の削除を mode の失敗で投げさせる —— ADR 0486 決定2 の手は木の中の mode では止まらない。
  *  `midway` なら投げる前に `.git` を消す(途中で止まった形、#3625)。ほかの木の削除と、`at` の2度目の削除は本物の手が消す。使う
- *  テストの file は `vi.mock("../src/remove-tree.js", …)` で手を `vi.fn` に包む(先例 tests/landing-4.test.ts)。 */
+ *  テストの file は `vi.mock("../src/remove-tree.js", …)` で手を `vi.fn` に包む(先例 tests/workbench-timeout.test.ts の worker-tree-git-timeout.js)。 */
 export function failRemovalOf(at: string, { midway = false } = {}): void {
   const hand = vi.mocked(removeTree);
   const original = hand.getMockImplementation()!;
