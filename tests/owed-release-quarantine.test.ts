@@ -155,32 +155,38 @@ it("worker の repo の解放が失敗した後の retry は、新しい checkou
   expect(checkoutOf(b.db, b.parent.id)).not.toBe(b.checkout.path);
 });
 
-/** 解放を負う親の枝へ子の成果が先に merge back された状態(ADR 0369 決定1)。 */
-async function mergedChild(file: string) {
+/** ADR 0369 決定1: 子の checkout は解放済みで、親の解放と子の merge back が残っている状態。 */
+async function completedChildOfOwedParent(file: string, mergeBack = false) {
   const b = await boardWithOwedRelease("decompose");
+  const target = `task/${b.parent.id}`;
+  const before = git(b.ws.path, "rev-parse", target);
   const child = pickupTask(b.db, listChildren(b.db, b.parent.id)[0]!, "deckhand", b.now)!;
+  const source = `task/${child.id}`;
   const checkout = await prepareAtPickup(b.db, b.ws, child, { now: b.now, workspacesBaseDir: b.workspacesDir });
   commitWork(checkout.path, file, "child\n");
-  completeAtGate(b.db, child, recordTaskCheckoutTip(b.db, checkout, child.id, b.now), b.now, "deckhand");
-  releaseWorkspace(b.db, checkout, child, b.now, true, undefined, undefined, true);
-  const target = `task/${b.parent.id}`;
-  expect(git(b.ws.path, "show", `${target}:${file}`)).toBe("child");
+  const childTip = recordTaskCheckoutTip(b.db, checkout, child.id, b.now);
+  completeAtGate(b.db, child, childTip, b.now, "deckhand");
+  releaseWorkspace(b.db, checkout, child, b.now, mergeBack, undefined, undefined, true);
+  expect(existsSync(checkout.path)).toBe(false);
+  expect(git(b.ws.path, "rev-parse", target)).toBe(mergeBack ? childTip : before);
   await b.start().rerunPoll();
-  return { ...b, source: `task/${child.id}`, target };
+  return { ...b, source, target, childTip };
 }
 
 it("回答は親の解放を子の merge back より先にやり直し、親子の成果を親の枝に残す", async () => {
-  const b = await mergedChild("child.txt");
+  const b = await completedChildOfOwedParent("child.txt");
 
   await b.answer();
 
+  expect(git(b.ws.path, "show", `${b.target}^1:wip.txt`)).toBe("wip");
+  expect(git(b.ws.path, "rev-parse", `${b.target}^2`)).toBe(b.childTip);
   expect(git(b.ws.path, "show", `${b.target}:parent.txt`)).toBe("parent");
   expect(git(b.ws.path, "show", `${b.target}:wip.txt`)).toBe("wip");
   expect(git(b.ws.path, "show", `${b.target}:child.txt`)).toBe("child");
 });
 
 it("親子の成果が競合した merge back の拒否は、名前の場所の側の失敗である(ADR 0433 決定4)", async () => {
-  const b = await mergedChild("parent.txt");
+  const b = await completedChildOfOwedParent("parent.txt");
   // 回答と同じ順: 親の解放をやり直してから merge back をやり直す(人間の扉は拒否文に包むので、型はその下で見る)
   redoOwedReleases(b.db, b.ws, b.ws.name, b.now, () => false);
 
@@ -188,10 +194,11 @@ it("親子の成果が競合した merge back の拒否は、名前の場所の�
 
   await expect(redone).rejects.toBeInstanceOf(NamedPlaceSideError);
   await expect(redone).rejects.toThrow(`${b.source} does not merge cleanly into '${b.target}'`);
+  expect(git(b.ws.path, "show", `${b.target}:parent.txt`)).toBe("parent");
 });
 
 it("親子の成果が競合すれば、回答は作業台を開いて拒まれ、Quarantine と子の枝の成果が残る", async () => {
-  const b = await mergedChild("parent.txt");
+  const b = await completedChildOfOwedParent("parent.txt");
   const question = b.question()!;
   const workbench = workbenchPath(b.workspacesDir, { task: b.parent.id }, b.source);
 
@@ -201,5 +208,23 @@ it("親子の成果が競合すれば、回答は作業台を開いて拒まれ�
 
   expect(b.question()?.id).toBe(question.id);
   expect(git(workbench, "branch", "--show-current")).toBe(b.target);
+  expect(git(workbench, "show", "HEAD:parent.txt")).toBe("parent");
   expect(git(b.ws.path, "show", `${b.source}:parent.txt`)).toBe("child");
+});
+
+it("子が先に merge back して親の HEAD と分かれたとき、解放のやり直しは子の成果と親の checkout を残す(ADR 0481 決定4)", async () => {
+  const b = await completedChildOfOwedParent("child.txt", true);
+  const parentHead = git(b.checkout.path, "rev-parse", "HEAD");
+
+  redoOwedReleases(b.db, b.ws, b.ws.name, b.now, () => false);
+
+  expect(git(b.ws.path, "rev-parse", b.target)).toBe(b.childTip);
+  expect(git(b.ws.path, "show", `${b.target}:child.txt`)).toBe("child");
+  expect(git(b.checkout.path, "rev-parse", "HEAD")).toBe(parentHead);
+  expect(readFileSync(join(b.checkout.path, "parent.txt"), "utf8")).toBe("parent\n");
+  expect(readFileSync(join(b.checkout.path, "wip.txt"), "utf8")).toBe("wip\n");
+  const releaseEvents = listEvents(b.db, b.parent.id).filter(({ kind }) => kind.startsWith("task_checkout_release"));
+  expect(releaseEvents.map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: b.checkout.path, reason: expect.stringContaining("have diverged") },
+  ]);
 });

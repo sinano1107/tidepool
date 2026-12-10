@@ -5161,7 +5161,7 @@ function removeBoardCheckout(path: string, parents: number): void {
  *  撃たない —— session の間の ref の比較はやり直さず、merge back は受理がこの後にやり直し、checkout はその後で消す。名前の場所の
  *  事情の失敗は呼び手へ投げる —— Quarantine は既に開いていて、登録し直すと理由が消える。worker の repo の故障は後始末と同じく
  *  task の失敗にして続ける。記録の tip を持たない旧版の完了も解放の失敗にして続ける(ADR 0480 決定3)。決着が完了かは `completed` が後始末と同じく記録から導く。
- *  運ぶと `task/<id>` は子の merge back より前へ戻りうる —— 受理はこの後で merge back をやり直して戻すので、この順を崩さない。 */
+ *  ADR 0481 決定4: merge back 後の `task/<id>` と checkout の HEAD が分かれていれば、解放を失敗にして checkout を残す。 */
 export function redoOwedReleases(
   db: Db,
   place: WorkspaceConfig,
