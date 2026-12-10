@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Operation } from "../src/beyond-branch.js";
@@ -486,6 +486,41 @@ it("実体が checkout の外にある linked worktree は読まず、存在と�
   for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain("secret.txt");
   expect(s.keptQuestions()).toHaveLength(1);
   expect(existsSync(s.place.path)).toBe(false);
+});
+
+it("空の gitdir の linked worktree は読まずに、指し先の無いものとして記録する", async () => {
+  const s = await runningSession();
+  git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
+  writeFileSync(join(s.place.path, ".git", "worktrees", "wt", "gitdir"), "");
+  writeFileSync(join(s.place.path, "wt", "linked.txt"), "linked\n");
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  expect(s.keptEvents()).toEqual([expect.objectContaining({ outside_worktrees: [{ name: "wt", gitdir: null }] })]);
+  for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain("linked.txt");
+  expect(s.keptQuestions()).toHaveLength(1);
+});
+
+it.each(["a directory", "a symlink"])("gitdir が %s の linked worktree は読めない checkout として取り置かず、task の失敗にして checkout を残す(ADR 0481 決定9)", async (form) => {
+  const s = await runningSession();
+  git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
+  const gitdir = join(s.place.path, ".git", "worktrees", "wt", "gitdir");
+  rmSync(gitdir);
+  if (form === "a directory") mkdirSync(gitdir);
+  else symlinkSync(join(s.place.path, "wt", ".git"), gitdir);
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  await s.teardown();
+
+  expect(existsSync(s.place.path)).toBe(true);
+  expect(s.kept()).toEqual([]);
+  expect(s.keptEvents()).toEqual([]);
+  expect(s.keptQuestions()).toEqual([]);
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
+  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: s.place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*gitdir is not a regular file/) },
+  ]);
 });
 
 it("blob を指す ref は在ることだけで取り置かれる", async () => {

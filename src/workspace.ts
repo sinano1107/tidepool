@@ -5299,7 +5299,7 @@ function keepBeyondBranch(
   const branch = taskBranch(task.id);
   const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
-  const { inside, outside } = linkedWorktrees(place, origins);
+  const { inside, outside } = keeping(branch, () => linkedWorktrees(place, origins));
   const existing = git(namedPlace.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").filter(Boolean);
   let refs: KeptRef[];
   if (existing.length > 0) {
@@ -5309,17 +5309,14 @@ function keepBeyondBranch(
       return { ref, sha, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" };
     });
   } else {
-    try {
-      refs = stageKept(db, place, task, read, origins, roots, inside, prefix);
+    refs = keeping(branch, () => {
+      const staged = stageKept(db, place, task, read, origins, roots, inside, prefix);
       // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
-      for (const { ref, sha, holds } of refs) {
+      for (const { ref, sha, holds } of staged) {
         carryIntoNamed(namedPlace, subjectOf(untrustedTaskCheckout(place)), { source: read.verified, ref, own: read.verified, tip: sha, description: `the kept ${holds}`, anyObjectType: true });
       }
-    } catch (cause) {
-      // ADR 0481 決定4: 取り置けないのは worker の repo の故障 —— 門の無い完了でも「読めない」観測に落とさず、checkout を消さない
-      if (!(cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError)) throw cause;
-      throw new UncarryableCheckoutError(`the board could not keep the work beyond ${branch}: ${cause.message}`, { cause });
-    }
+      return staged;
+    });
     const writes = refs.map(({ ref, sha }) => [ref, sha] as const);
     // ADR 0351 / ADR 0373: 盤面の ref の書き込みとして基準に載せる —— 1つの transaction で書く
     if (writes.length > 0) {
@@ -5341,6 +5338,16 @@ function keepBeyondBranch(
     );
   })();
   return namedTip;
+}
+
+/** ADR 0481 決定4: 取り置けないのは worker の repo の故障 —— 門の無い完了でも「読めない」観測に落とさず、checkout を消さない。 */
+function keeping<T>(branch: string, step: () => T): T {
+  try {
+    return step();
+  } catch (cause) {
+    if (!(cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError)) throw cause;
+    throw new UncarryableCheckoutError(`the board could not keep the work beyond ${branch}: ${cause.message}`, { cause });
+  }
 }
 
 /** 取り置く起点と WIP の値を検証済みの写し `verified` に入れ、`prefix` の番号の ref にして返す(名前の場所にはまだ書かない)。名前の場所へ入れる前の
@@ -5391,7 +5398,7 @@ type LinkedWorktree = { name: string; dir: string; head: string | undefined };
 
 /** ADR 0481 決定4 / ADR 0335 決定1 の線: linked worktree の指し先(`.git/worktrees/<name>/gitdir`)は worker が書ける —— 実体が checkout の中に
  *  あるときだけ読む(外のファイルを名前の場所に入れない)。相対の指し先(git 2.48 以降の `worktree.useRelativePaths`)は `.git/worktrees/<name>/`
- *  から解く。読めない・空の指し先は読まない。 */
+ *  から解く。 */
 function linkedWorktrees(place: TaskCheckoutPlace, origins: CheckoutOrigins): { inside: LinkedWorktree[]; outside: UnreadWorktree[] } {
   const read = untrustedRead(untrustedTaskCheckout(place));
   const inside: LinkedWorktree[] = [];
@@ -5399,11 +5406,12 @@ function linkedWorktrees(place: TaskCheckoutPlace, origins: CheckoutOrigins): { 
   for (const { name, head } of origins.worktrees) {
     const at = `.git/worktrees/${name}`;
     let gitdir: string | null = null;
+    // 無い・空の指し先は読まずに記録する。ADR 0481 決定9: それ以外の読めない指し先(種類の違い・上限超過)は「repo が読めない」で投げる
     try {
       const line = untrustedEntry(read, `${at}/gitdir`, "regular file") ? findUntrustedLine(read, `${at}/gitdir`, (line) => line) : undefined;
       if (line) gitdir = resolve(place.path, at, utf8(line));
-    } catch {
-      // 読めない指し先は記録して読まない —— 取り置きの判定を worker の repo の故障にしない
+    } catch (cause) {
+      throw asUntrustedFailure(read, cause);
     }
     if (gitdir !== null && isInside(dirname(gitdir), place.path)) inside.push({ name, dir: dirname(gitdir), head: head.sha });
     else outside.push({ name, gitdir });
