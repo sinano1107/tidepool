@@ -1,5 +1,7 @@
 # 人間は名前の場所に書かず、盤面が開く作業台で commit し、盤面がその tip を取り込む —— 入口は今ある回答で、sha も path も運ばない
 
+**Status 追記: 「退けた形」の「conflict を worker の task に寄せる」を上書きする —— 日常の conflict の既定の解き手は盤面が立てる agent の解き手で、決定7 の作業台は、解き手が解けなかった conflict と解き手に解けない conflict(人間しか書けない path・gitlink、人間担当の work)の戻り先になる。入口が2つになることは、門 #4463 で人間の解決が連続の数を戻すようになった代償として受け入れた([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定1・5、2026-12-10、issue #3189)。**
+
 **Status 追記: 決定5 の取り込みは、指示の file(ADR 0448)の entry のうち信頼できる書き手のもの —— 指示の保守役の門を通った entry、人間名義の commit、人間が承認した blob —— を拒まない。それ以外の指示の file の変更は、人間しか書けない path と同じく拒む([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定3、2026-11-29、issue #4046)。**
 
 **Status 追記: 作業台の取り込みは、名前の場所へ入れた直後に作業台が自前で持つ tip の閉包の object が名前の場所で欠けも破損も無く読めて済む —— 欠ければ pack を直に入れ直し、揃わなければ名前の場所へ運ぶ段の失敗である。作業台の削除は変えない([ADR 0388](0388-carrying-into-the-named-place-is-done-only-when-the-objects-the-carried-place-holds-read-whole-there-and-later-outside-damage-is-not-guarded.md) 決定1・2、2026-11-21、issue #3222)。**

@@ -673,7 +673,7 @@ _Avoid_: 作業用ディレクトリ、盤面が開く checkout、conflict の c
 
 ## 解き手(Conflict resolver)
 
-盤面が conflict を受ける側の task に付ける、conflict を解くための work の付帯子。受ける側は、保護ブランチとの conflict(昇格の追いつき・ローカル着地・GitHub が conflict と言う PR)では根の `task/<root>`、merge back の conflict では帰り先である。盤面はまず自分で merge を試し、clean なら解き手を立てない。conflict したときだけ人間の回答なしに立て、受ける側の branch を fork 元に相手側の commit を渡す。解き手が責任を持つのは両側を合わせた後の解決の差だけで、相手側から来た内容は解き手の変更ではない。成果は merge back で受ける側へ帰り、着地は付帯子として解き手を待つ。解き手は自分が立った conflict が残る間だけ生きる —— 人間が外で解いた(PR の head が外で動いた、PR が外で merge・close された)と盤面が観測すれば、盤面が cancel する。解き手の pickup は、path が重なり人間を待たずに着地へ進む根と、path が重なる先の解き手を待つ —— 人間待ちの根は待たない。解き手の作業中に受ける側か相手側が進んで conflict し直せば、最新の値で1回だけ立て直す。それ以外で解き手が解けなければ、その conflict は作業台へ倒れ、解き手は立て直さない。人間担当の work の conflict には解き手を立てない(2026-12-10 の grilling、issue #3189 / ADR 0482)。
+盤面が conflict を受ける側の task に付ける、conflict を解くための work の付帯子。受ける側は、保護ブランチとの conflict(昇格の追いつき・ローカル着地・GitHub が conflict と言う PR)では根の `task/<root>`、merge back の conflict では帰り先である。盤面はまず自分で merge を試し、clean なら解き手を立てない。conflict したときだけ人間の回答なしに立て、受ける側の branch を fork 元に、相手側との merge を始めて conflict の印を付けた checkout を渡す —— 解き手はその merge を解いて commit する。解き手が責任を持つのは両側を合わせた後の解決の差だけで、相手側から来た内容は解き手の変更ではない。解決の差にどちらの側にも無い行があれば review が付く。成果は merge back で受ける側へ帰り、着地は付帯子として解き手を待つ。解き手は自分が立った conflict が残る間だけ生きる —— 人間が外で解いた(PR の head が外で動いた、PR が外で merge・close された)と盤面が観測すれば、盤面が cancel する。解き手の pickup は、path が重なり人間を待たずに着地へ進む根と、path が重なる先の解き手を待つ —— 人間待ちの根は待たない。解き手の作業中に受ける側か相手側が進んで conflict し直せば、最新の値で1回だけ立て直す。それ以外で解き手が解けなければ、その conflict は作業台へ倒れ、解き手は立て直さない。人間担当の work の conflict には解き手を立てない(2026-12-10 の grilling、issue #3189 / ADR 0482)。
 _Avoid_: 解消 task、conflict の修理(修理子・修理は異議と review の語)、追いつき(盤面自身が撃つ merge を指す)
 
 ## 取り込み(Intake)
