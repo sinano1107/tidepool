@@ -500,24 +500,24 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
         `make ${path} a directory and commit the fix on the task branch, then call complete_task again`,
     );
   }
-  // ADR 0362 決定2: 人間しか書けない path の entry を fork 元との merge-base と比べる。task の checkout は読まず、名前の場所の
+  // ADR 0362 決定2: 人間しか書けない path の entry を task の差分の始点と比べる。task の checkout は読まず、名前の場所の
   // 盤面の git で記録だけを読む(ADR 0357 決定1 / ADR 0360 決定1)
-  // ADR 0457 決定2: worker が読む task の差分と同じ定義(checkout の中の始点の ref は読まない)
+  // ADR 0479 決定4: worker が読む task の差分と同じ定義(checkout の中の始点の ref は読まない)
   const { namedPlace } = workspace;
   const { forkSource, start } = taskDiff(deps.db, namedPlace, task, () => deps.clock.now(), tip);
-  // ADR 0424 決定1: fork 元と履歴を共有しない tip は worker が積み直せる —— delta の merge-base が取れずに回収へ落ちる前に、直し方を言って拒む
+  // ADR 0424 決定1 / ADR 0479 決定2: 切った commit とも fork 元とも履歴を共有しない tip は worker が積み直せる —— delta が取れずに回収へ落ちる前に、直し方を言って拒む
   if (start === undefined) {
     throw new DomainError(
       `the task branch tip shares no history with its fork source ${forkSource} — rebase your commits onto it and commit, then call complete_task again`,
     );
   }
-  const judged = judgedTip(namedPlace, forkSource, tip, start);
+  const judged = judgedTip(namedPlace, start, tip);
   const { delta } = judged;
   const humanOnly = humanOnlyPathChanges(delta);
   if (humanOnly.length > 0) {
     // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない —— worker の出口は今の文のまま
     throw refusalNamingPaths(
-      "the task branch tip changes a path from its fork source, and this path is written only by a human; " +
+      `the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human; ` +
         "take the change out of the task branch and commit",
       humanOnly,
       { after: " That change is put in by a human." },
@@ -527,8 +527,8 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   const gitlinks = gitlinkChanges(delta);
   if (gitlinks.length > 0) {
     throw refusalNamingPaths(
-      "the task branch tip adds or advances a submodule (gitlink) from its fork source; the record carries only this repository and " +
-        "cannot hold a submodule's commits — reset the gitlink to the fork source's value or remove the submodule, and commit",
+      `the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and ` +
+        `cannot hold a submodule's commits — reset the gitlink to its value at ${start} or remove the submodule, and commit`,
       gitlinks,
     );
   }

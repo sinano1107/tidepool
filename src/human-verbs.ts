@@ -1310,9 +1310,9 @@ function reraiseMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, nam
     throw new DomainError(`the task branch moved to ${tip} after this question was asked, so this answer was not applied and the board returned the task to the queue; its next pickup checks its instruction files again.`);
   }
   const stopped = getTask(db, stop.task_id)!;
-  // ADR 0457 決定2: 完了の門と同じ差分の定義で判じ直し、立て直す question の記録はその fork 元を凍らせる
+  // ADR 0479 決定4: 完了の門と同じ差分の定義で判じ直し、立て直す question の記録はその fork 元を凍らせる(ADR 0457 決定2)
   const { forkSource, start } = taskDiff(db, named, stopped, now, tip);
-  const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, forkSource, tip, start), () => maintainers);
+  const judged = judgeOwnInstructionChanges(db, named, stopped, agentOf(db, stopped), judgedTip(named, start ?? forkSource, tip), () => maintainers);
   const records = stop.completion_records && { ...stop.completion_records, fork_source: forkSource };
   const replacement = db.transaction(() => {
     const raised = judged.untrusted.length > 0 ? raiseInstructionStop(db, stopped, named, judged, "completion_gate", records, now()) : undefined;

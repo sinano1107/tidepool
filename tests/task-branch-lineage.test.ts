@@ -300,6 +300,50 @@ it.each(["squash", "rebase"] as const)(
   },
 );
 
+it.each([
+  ["人間が squash された行を後から書き換えると fork 元が保護ブランチから被レビューのブランチへ切り替わる", true],
+  ["切り替わりの無い対照", false],
+] as const)("#3202: 盤面の外で squash 着地した work の修理子は、人間が保護ブランチへ入れた人間しか書けない path を自分の差分に数えずに完了する —— %s(ADR 0479 決定2)", async (_label, editLater) => {
+  const { workspace } = await makeLandingWorkspace(`fork-switch-3202-${editLater}`);
+  t = await bootTidepool({ workspace });
+  const humanPush = async (path: string, body: string) => {
+    const clone = await tempDir("tidepool-3202-human-");
+    git(clone, "clone", workspace.repo!, ".");
+    commitWork(clone, path, body);
+    git(clone, "push", "origin", "HEAD:main");
+  };
+  const reviewed = await registerWork(t, "ship reviewed work");
+  await t.clock.advance(HOUR);
+  commitWork(checkoutOf(t.db, reviewed.id), "reviewed.txt", "merged work\n");
+  await complete(reviewed.id);
+  await humanPush(".mcp.json", "{}\n");
+  await squashTaskIntoOrigin(workspace, reviewed.id);
+
+  const review = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "review" && task.parent_id === reviewed.id);
+  await t.clock.advance(HOUR);
+  await decompose(review.id, "repair");
+  const repair = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === review.id);
+  await t.clock.advance(HOUR);
+  const cut = git(workspace.path, "rev-parse", `task/${repair.id}`);
+  expect(cut).toBe(git(workspace.path, "rev-parse", "refs/remotes/origin/main"));
+
+  if (editLater) {
+    await humanPush("reviewed.txt", "edited by a human\n");
+    const client = await mcpClient(t.mcpBaseUrl, repair.id);
+    await client.callTool({ name: "escalate", arguments: { context: "need a choice", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] } });
+    await client.close();
+    const question = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "question" && task.parent_id === repair.id);
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["a"] })).status).toBe(200);
+    await t.clock.advance(HOUR);
+    expect(git(workspace.path, "rev-parse", "refs/remotes/origin/main")).not.toBe(cut);
+    expect(git(workspace.path, "rev-parse", `task/${repair.id}`)).toBe(cut);
+  }
+
+  commitWork(checkoutOf(t.db, repair.id), "repair.txt", "fixed\n");
+  await complete(repair.id);
+  expect((await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.id === repair.id).status).toBe("done");
+});
+
 it("ルート review の修理子は work の祖先がないため保護ブランチから切られる", async () => {
   const workspace = await makeWorkspace("root-review-repair");
   t = await bootTidepool({ workspace });

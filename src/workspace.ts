@@ -104,7 +104,7 @@ import {
 } from "./github-auth.js";
 import { wrapReferencesInBackticks } from "./github-body.js";
 import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
-import { judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { branchCutShaOf, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -844,14 +844,23 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
   return { task: read.id, ...repairTip, start };
 }
 
-/** ADR 0457 決定2: task の差分 —— 始点は fork 元と `head` の merge-base で、履歴を共有しなければ undefined。fork 元は完了していなければ
- *  その場で解き、完了していれば完了の記録の凍った値。完了の門・指示の file の判じ直し・checkout が同じこれを読む。 */
+/** ADR 0479 決定2・3: task の差分 —— 始点はタスクブランチを切った commit と fork 元、それぞれと `head` の merge-base のうち `head` に
+ *  近い方。履歴を共有しない候補は外し、どれとも共有しなければ undefined。並ばないとき・切った commit の記録が無いときは fork 元との
+ *  merge-base。fork 元は完了していなければその場で解き、完了していれば完了の記録の凍った値(返す `forkSource` はこれ —— 凍らせる値)。
+ *  完了の門・指示の file の判じ直し・checkout が同じこれを読む(決定4)。 */
 export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
   const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
   const forkSource = frozen ?? taskForkSource(db, named, task, now);
-  let start: string | undefined;
-  gitAnswers(() => (start = git(named.path, "--no-replace-objects", "merge-base", forkSource, head)));
-  return { forkSource, start };
+  const read = (cwd: string, ...args: string[]) => git(cwd, "--no-replace-objects", ...args);
+  const mergeBase = (candidate: string | undefined) => {
+    let base: string | undefined;
+    if (candidate !== undefined) gitAnswers(() => (base = read(named.path, "merge-base", candidate, head)));
+    return base;
+  };
+  const fromForkSource = mergeBase(forkSource);
+  const fromCut = mergeBase(branchCutShaOf(db, task.id));
+  const cutIsNearer = fromCut !== undefined && (fromForkSource === undefined || isAncestor(named, fromForkSource, fromCut, read));
+  return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
 }
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
