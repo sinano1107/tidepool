@@ -16,14 +16,15 @@ merge の親は名前の場所に届かず、checkout は消え、畳んだこ�
      reflog は worker が手放したものとして起点にしない。到達は replace と grafts を効かせずに数える。
    - **基準** —— worktree が tip の上にある: HEAD の commit が tip そのもので、進行中の操作が無く、linked worktree が無い。
    範囲を絞らないのは、絞った外の作業が黙って抜けるからである。notes は tip から辿れないので、使えば当たる(意図どおり)。
-   盤面が task の checkout に書く `refs/board/diff-start` は開いたときの HEAD の祖先で、例外なしに当たらない。
+   盤面が書く ref —— `refs/board/*`(task の checkout の差分の始点、作業台の拒否の印)、作業台の `refs/heads/board/*` と取り込みの
+   一時の ref —— は起点にしない。差分の始点は開いたときの HEAD の祖先だが、worker が rebase すれば tip から外れうる。
 2. **判定は1つで、task の checkout と作業台が同じものを呼ぶ。** 違いは引数 —— 書く先(`task/<id>` / 作業台の書く先)、除く名前空間
-   (作業台は `refs/heads/board/*`)、HEAD の条件(task の checkout は commit が tip と同じ、作業台は書く先のブランチを指す)。
+   (盤面が書く ref)、HEAD の条件(task の checkout は commit が tip と同じ、作業台は書く先のブランチを指す)。
    入力は ADR 0356 / ADR 0364 の信頼しない読みで、両方とも1つの読み手で読む。作業台の読みが実測で得た性質(壊れた ref の並びを
    読めないとして拒む、#3826)は保つ。ADR 0382 決定2 の項目の列挙は、この一般則に置き換わる。
 3. **worker が生きている門 —— work の完了の門と出題の門 —— と作業台の入口は、当たった項目を直し方とともに名指して拒む。**
    同じ項目は同じ言い方をする。「未 commit」と呼ばない。
-4. **書き込む type(work・受験者・Interview の root)の完了以外の解放は、`task/<id>` を HEAD まで進めれば一般則が満たされるとき、
+4. **書き込む type(work・受験者・Interview の root)の完了以外の解放は、HEAD が tip を含み、`task/<id>` を HEAD まで進めれば一般則が満たされるとき、
    HEAD を起点に履歴ごと運ぶ。** dirty なら WIP は HEAD を親にする。ADR 0417 決定4 の他の task の commit の検査は HEAD の閉包に掛かる。
    それ以外は全体を task の失敗にして checkout を残す(ADR 0417 決定4 と同じ行き先)。何をどこまで進めるかは、名前の場所の記録が
    worker の tip より先にある場合と合わせて1つの選び方で決める。運んだ後の解放のやり直しは、名前の場所の `task/<id>` が運んだ値なら
