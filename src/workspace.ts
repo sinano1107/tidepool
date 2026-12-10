@@ -1340,10 +1340,10 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
 }
 
 /** ADR 0364 決定1・3: attest a citation against a bounded, verified copy of the task branch's closure. */
-export function taskCheckoutHasCommit(place: TaskCheckoutPlace, taskId: string, prefix: string): boolean {
+export function taskCheckoutCommit(place: TaskCheckoutPlace, taskId: string, prefix: string): string | undefined {
   return withVerifiedUntrustedTip(untrustedTaskCheckout(place), taskBranch(taskId), ({ verified }) => {
     const deadline = Date.now() + WORKER_TREE_GIT_TIMEOUT_MS;
-    return !!citedCommitObject(verified, prefix, (cwd, ...args) => workerRepoGitUntil(deadline, cwd, args));
+    return citedCommitObject(verified, prefix, (cwd, ...args) => workerRepoGitUntil(deadline, cwd, args)) ?? undefined;
   });
 }
 

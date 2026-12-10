@@ -54,7 +54,13 @@ export type InvalidationReason = "superseded" | "path_moved" | Extract<Cause, "c
 const INVALIDATION_REASONS = ["superseded", "path_moved", "capability", "environment", "requirement_change", "rejected"] as const satisfies readonly InvalidationReason[];
 
 /** 出所(spec #586 A): 参照とその型(decision = decision_logged の event id)。誰が保証しているかは型でなく SourceKind が言う。 */
-type MemorySource = { kind: "event" | "decision"; ref: number } | { kind: "commit"; ref: string };
+type MemorySource = { kind: "event" | "decision"; ref: number } | { kind: "commit"; ref: string; declared_repo?: string | null; declared_commit?: string | null };
+
+function commitCitation(ref: string, declared_repo: string | null, declared_commit: string | null): MemorySource {
+  return declared_repo === null && declared_commit === null
+    ? { kind: "commit", ref }
+    : { kind: "commit", ref, declared_repo, declared_commit };
+}
 
 /** 出所の種別(ADR 0449 決定2): 人間が書いた・人間名義の後継なら human、AI が書き手の系譜の外の実在する記録を引けば record、
  *  書き手自身の decision か系譜が書いた記録なら inference。書いた時点で決めて保存し、承認でも移動でも変えない(sourceKind)。 */
@@ -104,14 +110,14 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
   };
 }
 
-export function memoryWriteDeps(declarations: Declarations, taskHasCommit?: (workspace: Declaration, prefix: string) => boolean): MemoryWriteDeps {
+export function memoryWriteDeps(declarations: Declarations, taskCommit?: (workspace: Declaration, prefix: string) => string | undefined): MemoryWriteDeps {
   return {
     declarations,
-    classifyCommitSource: (scope, sha) => {
+    resolveCommitCitation: (scope, sha) => {
       if (scope === null) throw new DomainError("a commit source needs a workspace; cite a board event for whole-board memory");
       const workspace = declarations(scope);
       if (workspace === undefined) throw new Error(`cannot resolve workspace ${scope} to verify commit ${sha}`);
-      return protectedCommitSource(workspace, exactProtectedBranchRef(workspace), sha, taskHasCommit && (() => taskHasCommit(workspace, sha)));
+      return protectedCommitSource(workspace, exactProtectedBranchRef(workspace), sha, taskCommit && (() => taskCommit(workspace, sha)));
     },
   };
 }
@@ -184,7 +190,7 @@ interface SourceInput {
 
 export type MemoryWriteDeps = {
   declarations: Declarations;
-  classifyCommitSource: (scope: string | null, commit: string) => "landed" | "unlanded" | "missing";
+  resolveCommitCitation: (scope: string | null, commit: string) => ReturnType<typeof protectedCommitSource>;
 };
 
 interface EntryInput {
@@ -205,7 +211,7 @@ export const SOURCE_KIND_MEANINGS =
   "human (a human wrote it), record (an agent cited a board record or commit from outside its own work — checkable, but not verified), " +
   "or inference (an agent's own reasoning, or records its own work wrote)";
 
-/** 出所の種別を書いた時点で決める(ADR 0449 決定2)。新しく引用する commit は commitSourceKind が扱う。 */
+/** 出所の種別を書いた時点で決める(ADR 0449 決定2)。新しく引用する commit は保護ブランチの履歴で決める(#4066)。 */
 function sourceKind(db: Db, author: Actor, source: MemorySource | null, writerTask: string | undefined): SourceKind {
   if (author.activity === "human") return "human";
   // 出所の無い AI の Definition は書き手自身の宣言(自身の作成 event)、decision は書き手が引いた推論。meta-review の書き込みは LLM が
@@ -255,8 +261,8 @@ function inheritableSource(entry: MemoryEntry): MemorySource | undefined {
   return entry.source.ref === entry.id ? undefined : entry.source;
 }
 
-/** 置き換えられるエントリが1つに揃えて持つ継げる出所(kind と ref が同一 —— ADR 0162 決定3)。meta-review の consolidate と
- *  人間の書き込みの supersedes が共有する。workspace を跨ぐ統合は帰責 event が揃わないので無い。 */
+/** 置き換えられるエントリが1つに揃えて持つ継げる出所(kind と ref が同一 —— ADR 0162 決定3)。commit を解いた repo は比べず、
+ *  先頭の記録を継ぐ(ADR 0484 決定4)。meta-review の consolidate と人間の書き込みの supersedes が共有する。 */
 function sharedSource(entries: MemoryEntry[]): MemorySource | undefined {
   const [head, ...rest] = entries;
   return head && rest.every(({ source }) => source.kind === head.source.kind && source.ref === head.source.ref) ? inheritableSource(head) : undefined;
@@ -272,8 +278,8 @@ function insertEntry(db: Db, id: number, entry: MemoryEntryFields, carried?: num
   const source = sourceOf(entry, id);
   db.prepare(
     `INSERT INTO memory_entries (id, kind, state, scope, path, title, text, original_title, original_text, original_language,
-       addressee, annotations, source_type, source_ref, source_kind, author_activity, author, version, declared_repo, declared_commit)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       addressee, annotations, source_type, source_ref, source_declared_repo, source_declared_commit, source_kind, author_activity, author, version, declared_repo, declared_commit)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     entry.kind,
@@ -289,6 +295,8 @@ function insertEntry(db: Db, id: number, entry: MemoryEntryFields, carried?: num
     entry.annotations ? JSON.stringify(entry.annotations) : null,
     source.kind,
     String(source.ref),
+    source.kind === "commit" ? source.declared_repo ?? null : null,
+    source.kind === "commit" ? source.declared_commit ?? null : null,
     entry.source_kind,
     entry.author.activity,
     entry.author.name,
@@ -313,17 +321,12 @@ function checkedPath(path: string): string {
 /** path が枝 branch そのものか、その配下 branch/… にあるか(`branch-x` は別の枝)。 */
 const atOrUnder = (path: string, branch: string) => path === branch || path.startsWith(`${branch}/`);
 
-/** memory_entry_created を書く唯一の口(新しい書き込み・移動・復元が共有する): 記録を stampedRecord で付け、event と投影を書く。
- *  `writer` は書き手の task(記録の commit を task の fork 元から取る)。 */
+/** memory_entry_created を書く唯一の口(新しい書き込み・移動・復元が共有する): event と投影を書く。 */
 function placeEntry(
   db: Db,
-  declarations: Declarations,
-  body: Omit<MemoryEntryFields, RecordField>,
-  kept: Recorded | undefined,
+  entry: MemoryEntryFields,
   event: { actorId: string; origin: EventOrigin; at: Date; marks: { question_id?: string; activity?: Actor["activity"]; version?: number; restored_from?: number; supersedes?: number[] } },
-  writer?: string,
 ): number {
-  const entry: MemoryEntryFields = { ...body, ...stampedRecord(db, declarations, body.scope, kept, writer) };
   const id = appendEvent(db, { taskId: null, actorId: event.actorId, origin: event.origin, payload: { kind: "memory_entry_created", entry, ...event.marks }, at: event.at });
   insertEntry(db, id, entry, event.marks.version);
   return id;
@@ -334,7 +337,7 @@ function placeEntry(
 function createEntry(
   db: Db,
   declarations: Declarations,
-  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string; classifyCommitSource?: MemoryWriteDeps["classifyCommitSource"] },
+  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string; resolveCommitCitation?: MemoryWriteDeps["resolveCommitCitation"] },
   origin: EventOrigin,
   at: Date,
   mark?: { question_id: string } | { supersedes: number[] },
@@ -352,26 +355,35 @@ function createEntry(
   // 人間の Behavior は任意で、Exemplar は必ず出所の Episode を持つ(ADR 0153 決定1・3)
   const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar";
   const ownSource = fields.kind === "definition" || fields.author.activity === "human";
-  const { source, writerTask, classifyCommitSource, ...body } = fields;
+  const { source, writerTask, resolveCommitCitation, ...body } = fields;
   if (ownSource && !mayCiteSource && source !== undefined) throw new DomainError("a definition or a human-written knowledge entry has no source: it is the writer's own declaration");
   return db.transaction(() => {
     // 解決済みの出所(事例の引用・編集が継ぐ旧の出所)はそのまま
     const resolved = source !== undefined && "kind" in source ? source : ownSource && source === undefined ? null : resolveSource(db, source);
-    const commitKind = body.author.activity !== "human" && resolved?.kind === "commit" && source !== undefined && !("kind" in source)
-      ? commitSourceKind(body.scope, resolved.ref, classifyCommitSource?.(body.scope, resolved.ref))
+    const citation = body.author.activity !== "human" && resolved?.kind === "commit" && source !== undefined && !("kind" in source)
+      ? requireCommitCitation(body.scope, resolved.ref, resolveCommitCitation?.(body.scope, resolved.ref))
       : undefined;
+    const record = stampedRecord(db, declarations, body.scope, amends, writer);
+    let canonicalSource = resolved;
+    if (citation) {
+      // ADR 0484 決定2・3: fork 元が保護履歴から切れても、出所には解いた checkout の記録を残す。
+      const sourceRecord = writer !== undefined && record.declared_repo === null && record.declared_commit === null
+        ? stampedRecord(db, declarations, body.scope)
+        : record;
+      canonicalSource = commitCitation(citation.oid, sourceRecord.declared_repo, sourceRecord.declared_commit);
+    }
+    const commitKind = citation && (citation.status === "landed" ? "record" : "inference");
     // ADR 0449 決定2: 人間の承認は文言への承認で保証ではない —— 修正値つき承認の人間名義のエントリも candidate の種別を継ぐ
     const source_kind = amends?.source_kind ?? commitKind ?? sourceKind(db, body.author, resolved, writerTask);
-    const entry = { ...body, path, title: normalizeText(fields.title), text: normalizeText(fields.text), source: resolved, source_kind };
-    return placeEntry(db, declarations, entry, amends, { actorId: entry.author.name, origin, at, marks: { ...mark } }, writer);
+    const entry = { ...body, ...record, path, title: normalizeText(fields.title), text: normalizeText(fields.text), source: canonicalSource, source_kind };
+    return placeEntry(db, entry, { actorId: entry.author.name, origin, at, marks: { ...mark } });
   })();
 }
 
-/** #4066: 着地した commit は保護ブランチの記録、未着地の commit は書き手側の記録。 */
-function commitSourceKind(scope: string | null, commit: string, classification: ReturnType<MemoryWriteDeps["classifyCommitSource"]> | undefined): SourceKind {
-  if (classification === "missing") throw new DomainError(`no commit ${commit} in ${scopeText(scope)}`);
-  if (classification === undefined) throw new Error(`no commit source classifier for ${commit} in ${scopeText(scope)}`);
-  return classification === "landed" ? "record" : "inference";
+function requireCommitCitation(scope: string | null, commit: string, citation: ReturnType<MemoryWriteDeps["resolveCommitCitation"]> | undefined) {
+  if (citation === "missing") throw new DomainError(`no commit ${commit} in ${scopeText(scope)}`);
+  if (citation === undefined) throw new Error(`no commit source resolver for ${commit} in ${scopeText(scope)}`);
+  return citation;
 }
 
 /** 書き込みの `supersedes`(ADR 0162 決定1・2): write で新エントリを書き、supersedes の各要素をその superseded にするのを
@@ -581,7 +593,7 @@ function withOptionalWriteRecord<T extends object>(db: Db, writer: string | unde
  *  無効化する時で、人間は書き込みで、AI は後継の承認のとき —— 修理子の置き換えは AI でも書き込みで(ADR 0449 決定7 の例外)。 */
 export function recordKnowledge(
   db: Db,
-  { declarations, classifyCommitSource }: MemoryWriteDeps,
+  { declarations, resolveCommitCitation }: MemoryWriteDeps,
   input: EntryInput & { supersedes?: number[] },
   origin: EventOrigin,
   at: Date,
@@ -604,7 +616,7 @@ export function recordKnowledge(
         createEntry(
           db,
           declarations,
-          { ...fields, classifyCommitSource, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          { ...fields, resolveCommitCitation, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
           origin,
           at,
           pending ? { supersedes } : undefined,
@@ -887,8 +899,8 @@ function copyBody(
   mark: { version?: number; restored_from?: number },
 ): number {
   const { id: _id, version: _version, source: _source, declared_repo: _repo, declared_commit: _commit, ...body } = old;
-  const entry = { ...body, ...place, source: inheritableSource(old) ?? null };
-  return placeEntry(db, declarations, entry, kept, { actorId: actor.name, origin, at, marks: { activity: actor.activity, ...mark } });
+  const entry = { ...body, ...place, ...stampedRecord(db, declarations, place.scope, kept), source: inheritableSource(old) ?? null };
+  return placeEntry(db, entry, { actorId: actor.name, origin, at, marks: { activity: actor.activity, ...mark } });
 }
 
 /** 復元元の id → 復元の複製の id(ADR 0163 追記 #1059)。正本は複製の作成 event の restored_from で、旧の行に列は持たない。
@@ -1397,14 +1409,14 @@ export function memoryScope(board: { workspace?: { name: string } }, task: Pick<
  *  承認は question を経由するので、ここでは作らない。 */
 export function createBehaviorCandidate(
   db: Db,
-  { declarations, classifyCommitSource }: MemoryWriteDeps,
+  { declarations, resolveCommitCitation }: MemoryWriteDeps,
   input: EntryInput & { addressee: string | null },
   origin: EventOrigin,
   at: Date,
 ): { entry_id: number; event_id: number } {
   return db.transaction(() => {
     const since = memoryWatermark(db);
-    const id = createEntry(db, declarations, { ...input, classifyCommitSource, kind: "behavior", state: "candidate", original: null }, origin, at);
+    const id = createEntry(db, declarations, { ...input, resolveCommitCitation, kind: "behavior", state: "candidate", original: null }, origin, at);
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
   })();
@@ -1915,12 +1927,18 @@ export function proposeMemoryChange(
       if (openProposalsPinning(db, id, false).length > 0) throw new DomainError(`memory entry ${id} is already in an open proposal question`);
     }
     requireOneTree(db, declarations, since);
+    const source = shown.source_type === "commit" ? [
+      `Source: commit ${shown.source_ref} (${shown.source_kind})`,
+      ...(shown.source_declared_repo === null ? [] : [`Source repository: ${shown.source_declared_repo}`]),
+      ...(shown.source_declared_commit === null ? [] : [`Source workspace record: ${shown.source_declared_commit}`]),
+    ] : [];
     const detail = [
       ...heading,
       `Scope: ${shown.scope ?? "whole board"}`,
       `Path: ${shown.path}`,
       `Addressee: ${shown.addressee ?? "every agent"}`,
       `Title: ${shown.title}`,
+      ...source,
       ...(shown.kind === "exemplar" ? exemplarDetail(db, shown) : ["candidate_id" in proposal ? "New text:" : "Text:", shown.text]),
       "",
       "While this question is open, the next memory meta-review is not registered; if you cannot decide yet, answer defer with a comment.",
@@ -1964,6 +1982,8 @@ interface EntryRow {
   annotations: string | null;
   source_type: MemorySource["kind"];
   source_ref: string;
+  source_declared_repo: string | null;
+  source_declared_commit: string | null;
   source_kind: SourceKind;
   author_activity: MemoryEntryFields["author"]["activity"];
   author: string;
@@ -1987,7 +2007,7 @@ function rowToEntry(row: EntryRow): MemoryEntry {
     addressee: row.addressee,
     source:
       row.source_type === "commit"
-        ? { kind: "commit", ref: row.source_ref }
+        ? commitCitation(row.source_ref, row.source_declared_repo, row.source_declared_commit)
         : { kind: row.source_type, ref: Number(row.source_ref) },
     source_kind: row.source_kind,
     author: { activity: row.author_activity, name: row.author },
