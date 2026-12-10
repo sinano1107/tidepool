@@ -1,5 +1,7 @@
 # worker の内容は PR の出元 repo(fork)を通ってだけ GitHub に出て、人間が merge する path に当たる PR は無人で着地しない
 
+**Status 追記: 決定5 の「ADR 0376 決定9 の push 先」は、PR の conflict の既定の道ではなくなった —— GitHub が conflict と言う PR は盤面が追いつきを撃ち、conflict すれば解き手が解く。出元 repo に書ける人間が外から push して解く道は残り、決定5 はその道の誰が解けるかとして読む([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定2、2026-12-10、issue #3189)。**
+
 **Status 追記: 統合レビューの「レビューが見届けてから受理する」は、指摘1件ごとに直ったか・不採用の理由があるかを確かめ、修理の差分に指摘の外の変更が無いかを読むことで、3観点で一から見直す再レビューではない。食い違いは findings に書き、新しい修理子は立てない([ADR 0455](0455-the-implementation-review-is-a-dedicated-reviewer-named-in-review-by-not-a-shadowed-auditor-and-what-the-board-must-guarantee-is-built-as-mechanism-not-written-into-agent-bodies.md) 決定6、2026-12-04、issue #4034)。**
 
 **Status 追記: 決定3 の宣言の扉が「写しのまだ無いタスクブランチだけ送る」(#3605 の追記)の写しは、宣言中の fork に盤面が最後に push した値の記録で、fork ごとに repo id で持ち、出元 repo の差し替えでも外しでも消さない。前に使った fork へ戻る扉と、外した後に置き直す扉も、盤面が一度送ったタスクブランチを送り直さない。決定2 の覚えた出元 repo の畳みは、前方向も行を書くだけになり、行き先の検査が畳む([ADR 0422](0422-what-the-board-last-pushed-to-a-head-repo-is-kept-per-fork-by-repository-id-and-a-head-repo-change-does-not-forget-it.md)、2026-11-26、issue #3851)。**
