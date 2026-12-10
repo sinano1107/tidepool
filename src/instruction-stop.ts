@@ -1,7 +1,7 @@
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { CompletionRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
-import { latestEventOfTask } from "./events.js";
+import { latestEventOfTask, listEvents } from "./events.js";
 import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
@@ -591,19 +591,22 @@ export function requeueApprovedInstructionStops(db: Db, now: Date, taskId?: stri
   }
 }
 
-/** ADR 0483 決定1: この session の完了を門が①で止めていれば、その止まりの tip —— 開いた完了の門の承認 question と、最後の pickup の後の完了の報告で見分ける。 */
+/** ADR 0483 決定1: この session の完了を門が①で止めていれば、その止まりの tip —— 最後の pickup の後の完了の報告と、その後にこの task に
+ *  立った完了の門の承認 question で見分ける。question が閉じていても見る —— 後始末の終わりに盤面が superseded で閉じた後でも、Quarantine の
+ *  受理がやり直す解放は門の tip だけを残す。完了したかは呼び手が status で分ける。 */
 export function sessionCompletionStopTip(db: Db, taskId: string): string | undefined {
   const pickup = latestEventOfTask(db, taskId, "task_picked_up");
   const reported = latestEventOfTask(db, taskId, "completion_reported");
   if (!pickup || !reported || reported.id < pickup.id) return undefined;
-  const id = db.prepare(
-    `SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND parent_id = ?
-      AND json_extract(question_instruction_stop, '$.raised_at') = 'completion_gate' ORDER BY rowid DESC LIMIT 1`,
-  ).pluck().get(taskId) as string | undefined;
-  return id === undefined ? undefined : getTask(db, id)!.question_instruction_stop!.tip;
+  for (const event of listEvents(db, taskId)) {
+    if (event.id < reported.id || event.payload.kind !== "task_escalated") continue;
+    const stop = getTask(db, event.payload.question_id)?.question_instruction_stop;
+    if (stop?.raised_at === "completion_gate") return stop.tip;
+  }
+  return undefined;
 }
 
-/** ADR 0448 決定4: 止めた task の後始末(session の解放)が済んでいるか —— 回答はそれまで待たせる(ADR 0483 決定4)。 */
+/** ADR 0448 決定4: 止めた task の後始末(session の解放)が済んでいるか —— 答えはそれまで待たせ、解放が残した tip に当てる(#4203)。 */
 export function stoppedSessionEnded(db: Db, taskId: string): boolean {
   return db.prepare("SELECT teardown_started_at FROM tasks WHERE id = ?").pluck().get(taskId) === null;
 }

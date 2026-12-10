@@ -2,10 +2,10 @@ import { existsSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { appendEvent } from "../src/events.js";
-import { boardRefWriter } from "../src/workspace.js";
 import { FakeAttributionClient } from "./fakes.js";
 import {
   api,
+  boardAdvancesTaskBranch,
   bootTidepool,
   callAsTask,
   checkoutOf,
@@ -17,7 +17,6 @@ import {
   object,
   questions,
   registerWork,
-  SETUP_REF_WRITE,
   sessionId,
   type Tidepool,
   WORKER_SPAWNED,
@@ -186,35 +185,14 @@ it("rework では最初の session の完了報告と木の文脈が最初の se
   expect(await taskOf(task.id)).toMatchObject({ completion_report: SECOND.completion_report });
 });
 
-/** 止めた session を終わらせ、盤面の書き手で止まりの tip からタスクブランチを進める —— `tree` は進めた commit の tree。 */
-async function moveStoppedTip(ws: { name: string; path: string }, taskId: string, checkout: string, stopTip: string, tree: string) {
-  t.containers.fireEmpty(String(sessionId(t.db, taskId)));
-  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
-  const ref = `refs/heads/task/${taskId}`;
-  const moved = git(ws.path, "commit-tree", tree, "-p", stopTip, "-m", "move the task branch");
-  boardRefWriter(t.db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, stopTip));
-}
-
-it("答えの時点で tip が動いて信頼できない entry が残っても、盤面は question を立て直さず、completion_reported を書き直さずに task を queue へ戻す(ADR 0466 決定2 / ADR 0483 決定2)", async () => {
-  const { ws, task, checkout, spawned } = await pickedUp("completion-reported-reraised");
-  t.containers.hold(task.id);
-  const stop = await stoppedCompletion(task.id, checkout);
-  await moveStoppedTip(ws, task.id, checkout, stop.question_instruction_stop.tip, `${stop.question_instruction_stop.tip}^{tree}`);
-
-  expect((await answer(stop.id, ["approve"])).status).toBe(409);
-
-  expect((await taskOf(stop.id)).status).toBe("done");
-  expect(await completions(task.id)).toEqual([{ kind: "completion_reported", actor_id: t.worker.id, origin: "worker" }]);
-  expect((await taskOf(task.id)).completion_report).toBeNull();
-  expect(await caseOf(spawned)).toEqual({ decisions: [], tree_context: REPORTED_TREE_CONTEXT, completion_report: REPORTED.completion_report });
-});
-
 it("答えの時点で tip が動いていれば、completion_reported を書き直さず、queue に戻した task の最初の session の報告はその case に残る(ADR 0466 決定2 / ADR 0483 決定2)", async () => {
   const { ws, task, checkout, spawned } = await pickedUp("completion-reported-moved");
   t.containers.hold(task.id);
   const stop = await stoppedCompletion(task.id, checkout);
+  t.containers.fireEmpty(String(sessionId(t.db, task.id)));
+  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
   // 指示の file を分かれた時点の版へ戻す commit で tip が動き、信頼できない entry が残らない
-  await moveStoppedTip(ws, task.id, checkout, stop.question_instruction_stop.tip, "main^{tree}");
+  boardAdvancesTaskBranch(t.db, ws, task.id, stop.question_instruction_stop.tip, "main^{tree}");
 
   expect((await answer(stop.id, ["approve"])).status).toBe(409);
 

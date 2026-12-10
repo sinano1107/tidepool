@@ -1294,14 +1294,16 @@ function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approvin
 }
 
 /** ADR 0448 決定4: 答えの時点でタスクブランチが question の tip から動いていれば、問うた内容ではないので答えを適用せず、今の question を盤面が
- *  閉じて task を queue へ戻してから拒む。①は信頼できない entry が残るかに関わらず立て直さない —— 動いた tip は完了の門の残り(隠せない
- *  settings・人間しか書けない path・gitlink・ブランチ外の作業)を通っていないので、次の session の complete_task が門の全部に掛け直す
- *  (ADR 0483 決定2)。②③は次の pickup の線が今の tip で判じ直す(ADR 0448 決定1)。 */
-function returnMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, stop: InstructionStop, tip: string, now: () => Date): never {
+ *  閉じて task を queue へ戻してから拒む。①も信頼できない entry が残るかに関わらず立て直さない(ADR 0483 決定2)—— 動いた tip は完了の門の
+ *  残り(隠せない settings・人間しか書けない path・gitlink・ブランチ外の作業)を通っていない。次の pickup の線が今の tip で指示の file を判じ直し
+ *  (ADR 0448 決定1、entry が残れば②で止まり session は走らない)、走った session の complete_task が門の全部に掛かる。 */
+function returnMovedInstructionStop(deps: SubmitAnswerDeps, question: Task, tip: string, now: () => Date): never {
   settleQuestionAsObserved(deps.db, question.id, { kind: "instruction_stop_settled", reason: "superseded", question_id: null }, now());
   deps.pollNow();
-  const next = INSTRUCTION_STOP_POLICY[stop.raised_at].completes ? "its next session completes it through the completion checks" : "its next pickup checks its instruction files again";
-  throw new DomainError(`the task branch moved to ${tip} after this question was asked, so this answer was not applied and the board returned the task to the queue; ${next}.`);
+  throw new DomainError(
+    `the task branch moved to ${tip} after this question was asked, so this answer was not applied and the board returned the task to the queue; ` +
+      "its next pickup checks its instruction files again, and a session that runs goes through the completion checks.",
+  );
 }
 
 /** 保護ブランチへ書く回答(local 着地の `merge` と `take in`)の失敗を回答の拒否に写す。
@@ -2186,16 +2188,17 @@ export async function submitAnswer(
         mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
         if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
         const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
-        // ADR 0483 決定4: ①の解放は checkout の commit をもう運ばないが、後始末が済むまで答えを待たせる守りは残す
+        // 答えはその session の後始末が checkout を片付けるまで待たせる —— 答えが当たる tip を、解放が残した tip にする(#4203)
         if (!stoppedSessionEnded(deps.db, stop.task_id)) throw new DomainError(`task ${stop.task_id}'s session has not ended yet — try again once the session has ended.`);
+        // registry の読みより先に —— registry が読めなくても、動いた tip の question を開いたままにしない
+        const tip = taskBranchTip(named, stop.task_id);
+        if (tip !== stop.tip) returnMovedInstructionStop(deps, task, tip, now);
         let maintainers: ReadonlySet<string>;
         try {
           maintainers = maintainerNames(deps.agentAdmin?.list?.() ?? []);
         } catch (err) {
           throw new DomainError(`the registry could not be read to tell instruction maintainers apart: ${err instanceof Error ? err.message : String(err)}`);
         }
-        const tip = taskBranchTip(named, stop.task_id);
-        if (tip !== stop.tip) returnMovedInstructionStop(deps, task, stop, tip, now);
         if (answers[0] === "approve" && (stop.entries.length === 0 || stop.entries.some(({ commit }) => !commit))) {
           throw new DomainError("this question lacks a writer commit for the instructions it shows. Answer rework so the board can check the instructions again.");
         }
