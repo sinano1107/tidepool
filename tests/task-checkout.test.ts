@@ -347,6 +347,21 @@ it("worker が自分の .git を消した checkout の解放は task の失敗�
   expect(listChildren(db, task.id)).toEqual([expect.objectContaining({ type: "question", question_cancel_option: "abandon" })]);
 });
 
+it("worker のタスクブランチが blob を指す checkout は読めないとして解放を失敗にする(ADR 0481 決定9)", async () => {
+  const { named, task, place, branch } = await pickedUp("task-checkout-invalid-ref");
+  const before = git(named.path, "rev-parse", branch);
+  git(place.path, "switch", "--detach");
+  commitWork(place.path, "work.txt", "in the detached commit\n");
+  const blob = git(place.path, "rev-parse", "HEAD:work.txt");
+  writeFileSync(join(place.path, ".git", "refs", "heads", branch), `${blob}\n`);
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "rev-parse", branch)).toBe(before);
+  expect(existsSync(place.path)).toBe(true);
+  expect(releaseEvents(task.id)).toEqual([expect.objectContaining({ kind: "task_checkout_release_failed", path: place.path, reason: expect.stringContaining(`refs/heads/${branch} does not point to a commit`) })]);
+});
+
 it("cancelled の解放で読めない checkout は、唯一の写しを残して question を立てない(ADR 0359 派生)", async () => {
   const { named, task, place } = await pickedUp("task-checkout-cancelled");
   const survivingFile = join(place.path, "unfinished.txt");

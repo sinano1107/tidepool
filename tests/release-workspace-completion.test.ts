@@ -432,7 +432,7 @@ it("退避の基準に使う名前の場所の tip が読めなければ checkou
 
     releaseWorkspace(db, place, task, NOW);
 
-    expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain(tree);
+    expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain(recorded);
     expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed")).toEqual([]);
     expect(existsSync(place.path)).toBe(true);
   } finally {
@@ -1354,6 +1354,27 @@ it("完了した Interview root の checkout も、detached HEAD を面接室に
 
     expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(detached);
     expect(writeObservations(db, task)).toEqual([]);
+    expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
+it("名前の場所より手前の clean な HEAD を解放するとき、名前の場所で壊れた共通の blob を先に入れ直す(ADR 0398 決定1 / ADR 0481 決定4)", async () => {
+  const { db, task, ws, place } = await pickedUpSession();
+  try {
+    commitWork(place.path, "shared.txt", "healthy in the checkout\n");
+    const ancestor = git(place.path, "rev-parse", "HEAD");
+    commitWork(place.path, "ahead.txt", "already recorded\n");
+    const namedTip = gateFetch(db, place, task);
+    git(place.path, "switch", "--detach", ancestor);
+    corruptLoose(ws, `${ancestor}:shared.txt`);
+
+    releaseWorkspace(db, place, task, NOW);
+
+    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(namedTip);
+    expect(git(ws.path, "show", `${namedTip}:shared.txt`)).toBe("healthy in the checkout");
+    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
     expect(existsSync(place.path)).toBe(false);
   } finally {
     db.close();

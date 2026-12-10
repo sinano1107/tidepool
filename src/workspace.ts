@@ -64,6 +64,7 @@ import {
   gitListing,
   gitlinkChanges,
   gitReporting,
+  gitTextWithoutHistoryOverrides,
   gitWithInput,
   gitWithoutHistoryOverrides,
   isAncestor,
@@ -72,6 +73,7 @@ import {
   outOfSpace,
   ownWorktreeStatus,
   readCheckoutRemote,
+  resolvedCommit,
   type SparsePolicy,
   stagedGitlinkChanges,
   stagingHostStep,
@@ -81,7 +83,6 @@ import {
   withBoardGit,
   workerRepoGit,
   workerRepoGitUntil,
-  workerRepoGitWithoutHistoryOverrides,
   worktreePathsOverlap,
   writeTreeWithInstructionVersions,
 } from "./git.js";
@@ -1295,24 +1296,26 @@ type VerifiedTip = { tip: string; verified: string; tipRef: string; own: string;
 
 /** ADR 0364 決定1・2 / ADR 0481 決定4: checkout のブランチの tip か HEAD を検証済みの盤面所有の repo として開く。ADR 0481 決定2: `boardRefs` を渡す呼び手には、
  *  同じ有界の段で判じたブランチ外の作業(`beyondBranch`)も渡す —— 使うかは呼び手が決める。 */
-function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, branch: string | { headForBranch: string }, use: (read: VerifiedTip) => T, boardRefs?: readonly BoardRef[]): T {
+function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | { headForBranch: string }, use: (read: VerifiedTip) => T, boardRefs?: readonly BoardRef[]): T {
   const { namedPlace } = place;
   // 名前の場所の側の故障を worker の repo のせいにしない —— ここで落ちれば素の失敗(呼び手の quarantine)
   const format = git(namedPlace.path, "rev-parse", "--show-object-format");
   // ADR 0364 決定3: tip の読みから閉包の検証までが1つの有界の段
   const read = untrustedRead(place);
   let origins: CheckoutOrigins | undefined;
+  let workerBranch: { ref: string; tip: string } | undefined;
   try {
-    if (typeof branch !== "string") {
+    if (typeof source !== "string") {
       origins = readCheckoutOrigins(read);
-      if (!origins.refs.has(`refs/heads/${branch.headForBranch}`)) {
-        throw new BranchMissingError(`${read.noun} at ${read.checkout} has no branch ${branch.headForBranch}`);
-      }
+      const ref = `refs/heads/${source.headForBranch}`;
+      const tip = origins.refs.get(ref);
+      if (!tip) throw new BranchMissingError(`${read.noun} at ${read.checkout} has no branch ${source.headForBranch}`);
+      workerBranch = { ref, tip };
     }
   } catch (cause) {
     throw asUntrustedFailure(read, cause);
   }
-  const { sha, ref } = typeof branch === "string" ? readUntrustedTip(read, branch) : { sha: origins?.head.sha, ref: "HEAD" };
+  const { sha, ref } = typeof source === "string" ? readUntrustedTip(read, source) : { sha: origins?.head.sha, ref: "HEAD" };
   if (sha === undefined) throw new UncarryableCheckoutError("HEAD has no commit; the board cannot carry this work onto the task branch.");
   // ADR 0364 決定1: 写しは盤面 process の tmp —— worker は書けない(task temp でも checkout の中でもない)
   const dir = hostStep(place.noun, () => mkdtempSync(join(tmpdir(), "tidepool-untrusted-tip-")));
@@ -1320,6 +1323,15 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, branch: string | 
     const [raw, verified] = [join(dir, "raw"), join(dir, "verified")];
     for (const repo of [raw, verified]) hostStep(place.noun, () => initBoardCopy(repo, format));
     copyAndVerifyUntrustedTip(read, raw, verified, sha, ref, format);
+    if (workerBranch && workerBranch.tip !== sha) {
+      try {
+        if (workerRepoGitUntil(read.deadline, raw, ["cat-file", "-t", workerBranch.tip]) !== "commit") {
+          throw unreadable(read, `${workerBranch.ref} does not point to a commit`);
+        }
+      } catch (cause) {
+        throw asUntrustedFailure(read, cause);
+      }
+    }
     const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw };
     return use(boardRefs ? { ...verifiedTip, beyondBranch: judgeBeyondBranch(read, verifiedTip, boardRefs, origins) } : verifiedTip);
   } finally {
@@ -5181,48 +5193,67 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。 */
 function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string): string {
   const checkout = untrustedTaskCheckout(place);
+  const subject = subjectOf(checkout);
   const { namedPlace } = place;
   const branch = taskBranch(task.id);
   const boardRefs = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload.board_refs ?? [];
   return withVerifiedUntrustedTip(checkout, { headForBranch: branch }, (read) => {
     const { tip: head, verified } = read;
-    const items = read.beyondBranch!;
+    let items = read.beyondBranch!;
     const canAdvance = !namedTip || namedTip === head || missingIn(verified, [namedTip]).size === 0;
+    if (!canAdvance) {
+      // ADR 0423 決定3: この履歴は名前の場所の object だけで辿れる。
+      const knownHead = resolvedCommit(namedPlace, head, gitWithoutHistoryOverrides);
+      // HEAD が名前の場所に無いときも、記録の祖先の破損とは区別する。
+      if (knownHead === undefined) gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--quiet", namedTip);
+      if (knownHead !== head || !isAncestor(namedPlace, head, namedTip, gitWithoutHistoryOverrides)) {
+        throw new UncarryableCheckoutError(`HEAD ${head} and the named ${branch} at ${namedTip} have diverged.`);
+      }
+      const otherOrigin = (item: BeyondBranchItem) => item.kind === "ref" || item.kind === "stash";
+      items = items.filter((item) => !otherOrigin(item) || item.sha !== namedTip);
+      if (items.some(otherOrigin)) {
+        const reached = new Set(gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n"));
+        items = items.filter((item) => !otherOrigin(item) || !reached.has(item.sha));
+      }
+    }
+    if (items.length > 0) throw new UncarryableCheckoutError(items.map((item) => describeBeyondBranch(item, branch)).join("\n"));
     if (canAdvance) {
-      if (items.length > 0) throw new UncarryableCheckoutError(items.map((item) => describeBeyondBranch(item, branch)).join("\n"));
       // ADR 0417 決定4: 運ぶ HEAD の閉包に他の task の commit があれば `task/<id>` を書かない。
       const refuse = (branches: string[]): never => {
         throw new UncarryableCheckoutError(`the tip of the task checkout contains commits of ${branches.join(", ")}, so the board did not write refs/heads/${branch} from it — the board carries a task's work itself.`);
       };
       receiveWorkerTip(db, place, task, namedTip, { range: "every task", refuse }, read);
     } else {
-      // 名前の場所の tip は worker の写しに無いので、ここで読めなければ名前の場所の失敗。
-      let closure: string;
-      try {
-        closure = workerRepoGitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip);
-      } catch (cause) {
-        const reason = cause instanceof Error ? cause.message : String(cause);
-        throw new NamedPlaceFetchError(`workspace ${namedPlace.name}: cannot read the named ${branch} at ${namedTip}: ${reason}`, { cause });
-      }
-      const reached = new Set(closure.split("\n"));
-      if (!reached.has(head)) throw new UncarryableCheckoutError(`HEAD ${head} and the named ${branch} at ${namedTip} have diverged.`);
-      const remaining = items.filter((item) => (item.kind !== "ref" && item.kind !== "stash") || !reached.has(item.sha));
-      if (remaining.length > 0) throw new UncarryableCheckoutError(remaining.map((item) => describeBeyondBranch(item, branch)).join("\n"));
+      // ADR 0398 決定1: ref が進んでいても、checkout を消す前に共通の閉包が名前の場所で読めることを確かめる。
+      ensureCarriedWhole(namedPlace, subject, { own: verified, tip: head, description: "the task checkout HEAD" });
     }
     const exclude = boardViewExcludes(db, place, task.id, head, verified);
     const headTree = workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`);
     return boardWriteTree(place.path, head, verified, (tree, repo) => {
-      if (tree === headTree) return canAdvance ? head : namedTip;
       if (!canAdvance) {
         // ADR 0481 決定4: ref を書いた後に止まった解放は、同じ HEAD と tree の WIP をもう積まない。
-        const [parents, recordedTree, subject] = gitWithoutHistoryOverrides(namedPlace.path, "show", "-s", "--format=%P%n%T%n%s", namedTip).split("\n");
-        const marker = wipMarker(task);
-        if (parents === head && recordedTree === tree && (subject === marker || subject?.startsWith(`${marker} — `))) return namedTip;
-        throw new UncarryableCheckoutError(`HEAD ${head} is behind the named ${branch} at ${namedTip} and the worktree has changes.`);
+        if (tree !== headTree) {
+          const [parents, recordedTree, recordedSubject] = gitWithoutHistoryOverrides(namedPlace.path, "show", "-s", "--encoding=UTF-8", "--format=%P%n%T%n%s", namedTip).split("\n");
+          const marker = wipMarker(task);
+          if (parents === head && recordedTree === tree && (recordedSubject === marker || recordedSubject?.startsWith(`${marker} — `))) {
+            const commit = gitTextWithoutHistoryOverrides(namedPlace.path, "cat-file", "commit", namedTip);
+            if (gitWithInput(commit, namedPlace.path, "hash-object", "-t", "commit", "--stdin") !== namedTip) {
+              throw new NamedPlaceFetchError(`workspace ${namedPlace.name}: the WIP commit ${namedTip} does not hash to its name`);
+            }
+            if (missingIn(verified, [tree]).size > 0) {
+              ensureCarriedWhole(namedPlace, subject, { own: repo, tip: tree, staged: true, description: "the WIP tree" });
+            }
+            return namedTip;
+          }
+        }
+        gitWithoutHistoryOverrides(namedPlace.path, "ls-tree", "-r", "--format=%(objectname)", namedTip);
+        if (tree !== headTree) throw new UncarryableCheckoutError(`HEAD ${head} is behind the named ${branch} at ${namedTip} and the worktree has changes.`);
+        return namedTip;
       }
+      if (tree === headTree) return head;
       const wip = commitStagedTree(repo, tree, head, wipSubject(task));
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
-      carryIntoNamed(namedPlace, subjectOf(checkout), { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
+      carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return wip;
     }, exclude);
   }, boardRefs);

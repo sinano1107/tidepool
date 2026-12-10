@@ -117,13 +117,13 @@ it.each(["detached", "branch then detach"])("エスカレーションは %s の 
   expect(s.slot.currentTaskId).toBeNull();
 });
 
-it.each(["clean", "dirty"] as const)("HEAD を運んだ後、解放を刻む前に止まっても、%s の checkout の再解放は ref を動かさない(ADR 0481 決定4)", async (shape) => {
+it.each(["clean", "dirty", "dirty with damaged WIP", "dirty with misnamed WIP commit"] as const)("HEAD を運んだ後、解放を刻む前に止まっても、%s の checkout の再解放は ref を動かさない(ADR 0481 決定4)", async (shape) => {
   const s = await settledSession("interrupted");
   onTestFinished(() => { s.db.close(); });
   git(s.place.path, "switch", "--detach");
   commitWork(s.place.path, "detached.txt", "detached commit\n");
   const detached = git(s.place.path, "rev-parse", "HEAD");
-  if (shape === "dirty") writeFileSync(join(s.place.path, "wip.txt"), "worktree only\n");
+  if (shape !== "clean") writeFileSync(join(s.place.path, "wip.txt"), "worktree only\n");
   s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released'
     BEGIN SELECT RAISE(ABORT, 'stop before recording release'); END`);
 
@@ -139,10 +139,28 @@ it.each(["clean", "dirty"] as const)("HEAD を運んだ後、解放を刻む前�
   expect(existsSync(s.place.path)).toBe(true);
   expect(listEvents(s.db, s.task.id).map(({ kind }) => kind)).not.toContain("task_checkout_released");
 
+  const loose = (sha: string): string => join(s.ws.path, ".git", "objects", sha.slice(0, 2), sha.slice(2));
+  if (shape === "dirty with damaged WIP") {
+    const blob = loose(git(s.ws.path, "rev-parse", `${namedTip}:wip.txt`));
+    rmSync(blob);
+    writeFileSync(blob, "not zlib");
+  }
+  if (shape === "dirty with misnamed WIP commit") {
+    const mismatched = git(s.ws.path, "commit-tree", `${namedTip}^{tree}`, "-p", detached, "-m", `WIP: task ${s.task.id} — different commit`);
+    rmSync(loose(namedTip));
+    writeFileSync(loose(namedTip), readFileSync(loose(mismatched)));
+  }
+  if (shape === "dirty") git(s.ws.path, "config", "i18n.logOutputEncoding", "CP1252");
   s.db.exec("DROP TRIGGER stop_release");
   release(s);
 
   expect(git(s.ws.path, "rev-parse", s.branch)).toBe(namedTip);
+  if (shape === "dirty with misnamed WIP commit") {
+    expect(readFileSync(join(s.place.path, "wip.txt"), "utf8")).toBe("worktree only\n");
+    expect(listEvents(s.db, s.task.id).map(({ kind }) => kind)).not.toContain("task_checkout_released");
+    return;
+  }
+  if (shape !== "clean") expect(git(s.ws.path, "show", `${namedTip}:wip.txt`)).toBe("worktree only");
   expect(existsSync(s.place.path)).toBe(false);
   expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind.startsWith("task_checkout_release")).map(({ kind }) => kind)).toEqual(["task_checkout_released"]);
 });
