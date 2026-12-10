@@ -305,7 +305,7 @@ export const maintainerNames = (agents: ReadonlyArray<{ name: string; instructio
   new Set(agents.filter((agent) => agent.instructionMaintainer).map(({ name }) => name));
 
 /** その task を走らせた agent —— 盤面の記録(最後の spawn)から引く。 */
-export const agentOf = (db: Db, task: Task): string => latestEventOfTask(db, task.id, "worker_spawned")?.actor_id ?? task.assignee ?? "";
+const agentOf = (db: Db, task: Task): string => latestEventOfTask(db, task.id, "worker_spawned")?.actor_id ?? task.assignee ?? "";
 
 /** 書き手を引く記録(ADR 0448 決定1): 盤面の戻す commit と、止めた task の根の木のブランチ(分かれた sha から tip まで)。spawn の線の base は
  *  祖先のブランチの commit も含むので、祖先と、祖先へ merge back した兄弟のブランチも引く —— 深い順に当て、merge back で上の段にも届いた commit は

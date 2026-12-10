@@ -239,7 +239,7 @@ export type EventPayload =
   // ADR 0459 決定6: 宛先の question に人間が「登録しない」と答えた子(親に刻む —— 親の次の spawn に注入する。人間が担う親には刻まない)
   | { kind: "child_registration_declined"; title: string; question_id: string }
   // ADR 0448 決定4: 盤面が閉じた承認 question(その question に刻む)—— approved は同じ (path, version) を通した approve の question、
-  // superseded は答えの時点でタスクブランチが動いていたので立て直した question(無ければ判定し直して完了させた)
+  // superseded は答えず閉じて task を queue へ戻した印で question_id は null(ADR 0483 決定2 の前は、タスクブランチが動いて立て直した question を名指しえた)
   | { kind: "instruction_stop_settled"; reason: "approved" | "superseded"; question_id: string | null }
   // ADR 0121: 子が自分の乗る分解判断の前提の破綻を宣言した(人間向け kind — 判断ログに並び異議が打てる)。
   // line は宣言の理由。resolved はその宣言が閉じた帰結(question = 人間の question に渡した)。
