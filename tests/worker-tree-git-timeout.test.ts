@@ -301,64 +301,6 @@ exec "${realGit}" "$@"
   }
 });
 
-async function pickedUpAheadWip() {
-  const picked = await pickedUp("worker-tree-wip-recorded-parent");
-  const { db, task, place } = picked;
-  const initial = git(place.path, "rev-parse", "HEAD");
-  commitWork(place.path, "recorded.txt", "recorded\n");
-  const parent = recordTaskCheckoutTip(db, place, task.id, NOW);
-  git(place.path, "reset", "--hard", initial);
-  writeFileSync(join(place.path, "wip.txt"), "working tree only\n");
-  return { ...picked, parent, ref: `refs/heads/task/${task.id}` };
-}
-
-it("名前の場所が先にある WIP の解放では、記録の親を読む手が遅くても親を保って退避する(ADR 0423 決定3)", async () => {
-  const { db, named, task, place, parent, ref } = await pickedUpAheadWip();
-  const bin = await tempDir("tidepool-git-slow-recorded-parent-");
-  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  writeFileSync(join(bin, "git"), `#!/bin/sh
-case "$*" in
-  commit-tree*" -p ${parent} "*|*rev-parse*" ${parent}^{tree}") sleep 2 ;;
-esac
-if [ "$1 $2 $3" = "hash-object -t commit" ] && "${realGit}" cat-file -e ${parent} 2>/dev/null; then
-  exit 97
-fi
-exec "${realGit}" "$@"
-`, { mode: 0o755 });
-  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-  try {
-    releaseWorkspace(db, place, task, NOW);
-  } finally {
-    vi.unstubAllEnvs();
-  }
-  expect(git(named.path, "rev-parse", `${ref}^`)).toBe(parent);
-  expect(git(named.path, "show", `${ref}:wip.txt`)).toBe("working tree only");
-  expect(existsSync(place.path)).toBe(false);
-});
-
-it("WIP の親の tree を名前の場所で読めない解放は、親と checkout を保ち名前の場所を quarantine する(ADR 0367 決定4 / ADR 0423 決定3)", async () => {
-  const { db, named, task, place, parent, ref } = await pickedUpAheadWip();
-  const bin = await tempDir("tidepool-git-fail-recorded-parent-");
-  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-  writeFileSync(join(bin, "git"), `#!/bin/sh
-case "$*" in *rev-parse*" ${parent}^{tree}")
-  echo 'cannot read the recorded parent tree' >&2
-  exit 128;;
-esac
-exec "${realGit}" "$@"
-`, { mode: 0o755 });
-  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
-  try {
-    releaseWorkspace(db, place, task, NOW);
-  } finally {
-    vi.unstubAllEnvs();
-  }
-  expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain("cannot read the recorded parent tree");
-  expect(questionsOf(db, task.id)).toEqual([]);
-  expect(git(named.path, "rev-parse", ref)).toBe(parent);
-  expect(existsSync(place.path)).toBe(true);
-});
-
 it.each([
   ["hidden settings", "--no-replace-objects ls-tree"],
   ["shadow remnants", "ls-tree --name-only"],

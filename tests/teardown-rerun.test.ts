@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
@@ -94,6 +94,76 @@ function recordReleaseBeforeRestart(s: Session): void {
 
 const head = (s: Session) => git(s.ws.path, "rev-parse", "--abbrev-ref", "HEAD");
 const release = (s: Session, place: RunPlace = s.place) => releaseWorkspace(s.db, place, getTask(s.db, s.task.id)!, s.clock.now());
+
+it.each(["detached", "branch then detach"])("エスカレーションは %s の HEAD を merge の両親ごと運ぶ(ADR 0481 決定4)", async (shape) => {
+  const s = await settledSession("interrupted");
+  onTestFinished(() => { s.db.close(); });
+  const taskTip = git(s.place.path, "rev-parse", "HEAD");
+  git(s.place.path, "switch", "-c", "side");
+  commitWork(s.place.path, "side.txt", "side\n");
+  const side = git(s.place.path, "rev-parse", "HEAD");
+  git(s.place.path, "switch", ...(shape === "detached" ? ["--detach", taskTip] : ["-c", "foo", taskTip]));
+  commitWork(s.place.path, "main.txt", "main\n");
+  const first = git(s.place.path, "rev-parse", "HEAD");
+  git(s.place.path, "merge", "--no-ff", "-m", "combine worker changes", "side");
+  if (shape === "branch then detach") git(s.place.path, "switch", "--detach");
+  const merged = git(s.place.path, "rev-parse", "HEAD");
+  escalateTask(s.db, s.task, { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] }, "deckhand", s.clock.now(), "worker");
+
+  await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
+
+  expect(git(s.ws.path, "log", "-1", "--format=%H%n%P%n%s", s.branch)).toBe(`${merged}\n${first} ${side}\ncombine worker changes`);
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(s.slot.currentTaskId).toBeNull();
+});
+
+it.each(["clean", "dirty", "dirty with damaged WIP", "dirty with misnamed WIP commit"] as const)("HEAD を運んだ後、解放を刻む前に止まっても、%s の checkout の再解放は ref を動かさない(ADR 0481 決定4)", async (shape) => {
+  const s = await settledSession("interrupted");
+  onTestFinished(() => { s.db.close(); });
+  git(s.place.path, "switch", "--detach");
+  commitWork(s.place.path, "detached.txt", "detached commit\n");
+  const detached = git(s.place.path, "rev-parse", "HEAD");
+  if (shape !== "clean") writeFileSync(join(s.place.path, "wip.txt"), "worktree only\n");
+  s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_released'
+    BEGIN SELECT RAISE(ABORT, 'stop before recording release'); END`);
+
+  release(s);
+
+  const namedTip = git(s.ws.path, "rev-parse", s.branch);
+  if (shape === "clean") {
+    expect(namedTip).toBe(detached);
+  } else {
+    expect(git(s.ws.path, "rev-parse", `${namedTip}^`)).toBe(detached);
+    expect(git(s.ws.path, "show", `${namedTip}:wip.txt`)).toBe("worktree only");
+  }
+  expect(existsSync(s.place.path)).toBe(true);
+  expect(listEvents(s.db, s.task.id).map(({ kind }) => kind)).not.toContain("task_checkout_released");
+
+  const loose = (sha: string): string => join(s.ws.path, ".git", "objects", sha.slice(0, 2), sha.slice(2));
+  if (shape === "dirty with damaged WIP") {
+    const blob = loose(git(s.ws.path, "rev-parse", `${namedTip}:wip.txt`));
+    rmSync(blob);
+    writeFileSync(blob, "not zlib");
+  }
+  if (shape === "dirty with misnamed WIP commit") {
+    const mismatched = git(s.ws.path, "commit-tree", `${namedTip}^{tree}`, "-p", detached, "-m", `WIP: task ${s.task.id} — different commit`);
+    rmSync(loose(namedTip));
+    writeFileSync(loose(namedTip), readFileSync(loose(mismatched)));
+  }
+  if (shape === "dirty") git(s.ws.path, "config", "i18n.logOutputEncoding", "CP1252");
+  s.db.exec("DROP TRIGGER stop_release");
+  release(s);
+
+  expect(git(s.ws.path, "rev-parse", s.branch)).toBe(namedTip);
+  if (shape === "dirty with misnamed WIP commit") {
+    expect(readFileSync(join(s.place.path, "wip.txt"), "utf8")).toBe("worktree only\n");
+    expect(listEvents(s.db, s.task.id).map(({ kind }) => kind)).not.toContain("task_checkout_released");
+    return;
+  }
+  if (shape !== "clean") expect(git(s.ws.path, "show", `${namedTip}:wip.txt`)).toBe("worktree only");
+  expect(existsSync(s.place.path)).toBe(false);
+  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind.startsWith("task_checkout_release")).map(({ kind }) => kind)).toEqual(["task_checkout_released"]);
+});
 
 it("別の ref が動いても、作業がタスクブランチに着いた解放は刻まれ、checkout を消す (ADR 0369 決定7)", async () => {
   const s = await settledSession("interrupted");
