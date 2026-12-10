@@ -1,5 +1,7 @@
 # 祖先の cancel は完了時レビューを倒して RCA だけ残し、捨てられた成果の下に work は生えず、cancel の面は捨てる done の work を見せる
 
+**Status 追記: 親を塞ぐ子は親の生死に従う(決定3)の例外が1つ —— ブランチ外の作業の取り置きの question は、親の cancel を生き延びて `acknowledge` だけになり残る。走らず成果を持たないので、完了時レビューが倒れる線と死んだ系譜の族(#2163)は変わらない([ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md) 決定5、2026-12-10、issue #3259)。**
+
 **Status 追記: 2026-11-24 の Status 追記(cancel の扉が registry の提案に承認を問う)は対象を失う —— registry の提案は無くなった([ADR 0410](0410-an-agents-default-tier-is-held-by-the-board-and-lowering-or-renaming-a-tier-writes-nothing-to-the-registry.md) 決定4、2026-11-24、issue #3758)。**
 
 **Status 追記: 決定1 の「成果が捨てられた」は今どおり `parent_id` で読み、分解元(別の workspace に置かれた根を分解した task)を越えない —— 分解元が cancel されても、done の根の完了時レビューは倒れず、根は自分の保護ブランチへ着地する。計画の work が分解元の未決着の根は、成果ではなく計画が死んだことを理由に、分解元の cancel で一緒に倒れる。付帯子とその子孫(RCA と同じく宛先が親の生死に依らない)が分解元の根は倒れない([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定4、2026-11-19、issue #1796)。**

@@ -26,7 +26,8 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
      親にする。ADR 0417 決定4 の検査は HEAD の閉包に掛かる)。
    - それ以外は `task/<id>` を tip のまま動かさず、起点から辿れて tip から辿れない object を名前の場所の `refs/board/kept/<task>/<pickup>/`
      の下に取り置く(「取り置き」)。HEAD の上の worktree と linked worktree の未 commit は、それぞれの HEAD を親にした WIP にして同じく
-     取り置く —— linked worktree は実体が task の checkout の中にあるときだけ読む(ADR 0335 決定1 の線)。指し先は worker が書けるので、
+     取り置く —— 取り置きの閉包は名前の場所へ入れる前に、checkout を作る fetch と同じ厳しさで検査し、落ちれば worker の repo の故障と
+     する(入れてから落ちれば、その task は二度と pickup できない)。linked worktree は実体が task の checkout の中にあるときだけ読む(ADR 0335 決定1 の線)。指し先は worker が書けるので、
      外を指せば存在と指し先を記録するだけで読まない(読めば checkout の外のファイルが名前の場所に恒久に入る)。取り置きは盤面の ref の
      書き込みとして基準に載り、リモートへは push せず、消さない(タスクブランチと同じ恒久の記録)。取り置いた後は今どおり checkout を
      消して解放する。取り置きが上限(ADR 0357)を超えれば worker の repo の故障として task の失敗にし、checkout は残す。鍵の pickup は
@@ -38,14 +39,15 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
    premise_breach・failure)と決着の status の組ごとに穴が出る。
    - 開いた question の子は親を塞ぎ、親の配下の子も held にするので、どの経路でも task とその子は自動では続かない(ずれた worker の
      分解の上で子を走らせない)。status は変えない —— 決着済みの task(Interview の root の完了・cancel)にも同じく付く。
-   - 答えは、未決着の task(`in_progress` を含む)は `continue`(塞ぎを外す)、決着済みの task は `acknowledge` だけ。答えはキューの
+   - 答えは、未決着の task(`in_progress` を含む)は `continue`(塞ぎを外す)、決着済みの task は `acknowledge` だけ —— 選べる答えは
+     答える時の親の status から導く。止まった子はキューに理由つきで出す。答えはキューの
      位置を動かさない(ADR 0333)。やめるのは直接 cancel か、開いている failure / premise_breach の abandon。
-   - 親の cancel を生き延びる(修理の type と同じ側)—— agent の redecompose や abandon で task が倒れても、question は `acknowledge` だけ
+   - 親を塞ぐ子のうち唯一、親の cancel を生き延びる(ADR 0271 決定3 / ADR 0301 決定4 の例外)—— agent の redecompose や abandon で task が倒れても、question は `acknowledge` だけ
      になって残り、人間が見ずに消えることはない。本文は、作業がタスクブランチではなく取り置きにあり、これが残る限り再開しないと言う。
    - 既存の question(escalation など)はそのまま別に立つ。worker が書いた本文に盤面の文を足さない。
    - 上限到達による中断に failure question は立たないまま(ADR 0104)で、取り置きの question が task を塞ぐ。
    - event と question は解放の中で DB に書く。
-6. **pickup は、その task のすべての取り置きを新しい checkout へ同じ名前で運び、その名前と項目を worker に注入する。** 運ばなければ
+6. **pickup は、名前の場所にあるその task のすべての取り置き(記録からでなく ref から列挙する —— 面接室の作り直しで ref だけが消える)を新しい checkout へ同じ名前で運び、その名前と項目を worker に注入する。** 運ばなければ
    worker は sha しか知らず中身に届かない。盤面が checkout に書いた ref(取り置き・差分の始点)は、名前と書いたときの値の両方が
    合うときだけ起点から外す —— worker はそれを書き換えられるので、値が変わっていれば起点として数える。
 7. **完了後の観測と read-only の残り物の観測は、4つ目の値 `beyond_branch` で記録するだけで、取り置かない**(ADR 0359 —— 成果ではない)。

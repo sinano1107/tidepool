@@ -1,5 +1,7 @@
 # work が立つのは帰り先のある系譜だけで、帰り先は1本の述語と1つの表で読み、床・cascade・verb・文・画面はすべてそれを読む
 
+**Status 追記: 親が待つ子は親の生死に依る(決定4)の例外が1つ —— ブランチ外の作業の取り置きの question は親を塞ぐが、親の cancel を生き延びる([ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md) 決定5、2026-12-10、issue #3259)。**
+
 **Status 追記: 下の追記の3つ目の種類は、終わりの記録より前に、その task 自身が内容の保護ブランチへの到達の記録を持つものを数えない。子は根の記録を継がない([ADR 0421](0421-the-delete-door-ends-the-landing-of-every-completed-task-it-leaves-under-the-name-and-refuses-while-the-board-still-has-something-to-carry.md) の Status 追記、2026-11-27、issue #3895)。**
 
 **Status 追記: 帰り先の無い系譜に、3つ目の種類が加わる —— 削除の扉が着地を終えた task と、自分の系譜がそれを祖先に数える task。記録だけで読む。宛先がブランチに依存する task が立たず、依存しない task が立つ線は変えない([ADR 0421](0421-the-delete-door-ends-the-landing-of-every-completed-task-it-leaves-under-the-name-and-refuses-while-the-board-still-has-something-to-carry.md) 決定3、2026-11-26、issue #3890)。**
