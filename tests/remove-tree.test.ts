@@ -49,7 +49,8 @@ it("木の中の symlink は辿らない —— 木は消え、symlink の先の
   mkdirSync(outside);
   writeFileSync(join(outside, "kept.txt"), "the board's\n");
   lock(outside, 0o500);
-  symlinkSync(outside, join(root, "link"));
+  // 書き込めないディレクトリの中に置く —— 1度目の削除が先に symlink を外すと、権限を足す手がそれを見ない
+  symlinkSync(outside, join(root, "sub", "link"));
   lock(join(root, "sub"), 0o555);
 
   removeTree(root);
@@ -65,7 +66,8 @@ it("木の中の hard link の先のファイルの mode は変えない —— 
   const outside = join(base, "board-side.txt");
   writeFileSync(outside, "the board's\n");
   chmodSync(outside, 0o400);
-  linkSync(outside, join(root, "hard"));
+  // 書き込めないディレクトリの中に置く —— 1度目の削除が先に hard link を外すと、権限を足す手がそれを見ない
+  linkSync(outside, join(root, "sub", "hard"));
   lock(join(root, "sub"), 0o555);
 
   removeTree(root);
