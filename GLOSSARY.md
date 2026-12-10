@@ -692,12 +692,12 @@ _Avoid_: 報告後の書き込み(work の完了の事象)、WIP
 
 ## ブランチ外の作業(Work beyond the task branch)
 
-checkout の作業のうち、書く先のブランチの tip で表せないもの —— task の checkout ではタスクブランチ、作業台では書く先。表せるとは2つの条件が立つことで、**到達**: checkout のどの起点(すべての ref と stash のすべての entry、HEAD、進行中の merge・cherry-pick・revert・rebase・am の印、linked worktree)から辿れるものも tip から辿れる、**基準**: worktree が tip の上にある(HEAD の commit が tip そのもので、進行中の操作も linked worktree も無い)。reflog・`ORIG_HEAD`・`FETCH_HEAD` は手放したものとして、盤面が書く ref は書き手のものでないとして起点にしない。未コミットの変更とは別の事象で、書き手は commit 済みだと思っている。task の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、盤面が運ぶか残すかしない限り名前の場所へ届かない。門は名指して拒み、門の無い解放は黙って畳まない —— HEAD が tip を含み、tip を HEAD まで進めれば表せるなら履歴ごと運び、書き手の作業が何も無ければそのまま解放し、それ以外はタスクブランチを動かさずに取り置いて(取り置き 参照)、必ず人間の判断を通す(自動で続けない)(2026-12-10 の grilling、issue #3259 / ADR 0481)。
+checkout の作業のうち、書く先のブランチの tip で表せないもの —— task の checkout ではタスクブランチ、作業台では書く先。表せるとは2つの条件が立つことで、**到達**: checkout のどの起点(すべての ref と stash のすべての entry、HEAD、進行中の merge・cherry-pick・revert・rebase・am の印、linked worktree)から辿れるものも tip から辿れる、**基準**: worktree が tip の上にある(HEAD の commit が tip そのもので、進行中の操作も linked worktree も無い)。reflog・`ORIG_HEAD`・`FETCH_HEAD` は手放したものとして起点にしない。盤面が書いた ref は、名前と書いた値が合う間だけ書き手のものでないとして起点にしない。未コミットの変更とは別の事象で、書き手は commit 済みだと思っている。task の checkout では作ってよいもので違反ではないが(唯一の可変 ref の規律は名前の場所の ref に掛かる)、盤面が運ぶか取り置くかしない限り名前の場所へ届かない。門は名指して拒み、門の無い解放は黙って畳まない —— HEAD が tip を含み、tip を HEAD まで進めれば表せるなら履歴ごと運び、書き手の作業が何も無ければそのまま解放し、それ以外はタスクブランチを動かさずに取り置いて(取り置き 参照)、必ず人間の判断を通す(自動で続けない)(2026-12-10 の grilling、issue #3259 / ADR 0481)。
 _Avoid_: 未コミット(別の事象)、残骸(shadow 残骸を指す)、detached commit(起点の1つだけを指す)、人間の作業が残っている(作業台の側だけの言い方)
 
 ## 取り置き(Kept work)
 
-門の無い解放で、タスクブランチへ運べなかったブランチ外の作業を、盤面が名前の場所の task と pickup ごとの盤面の ref の下に置いた恒久の記録。タスクブランチは動かさず、ブランチ・着地・PR・系譜のどれにも数えず、リモートへは出さず、消さない。取り置きが起きた task には経路を問わず取り置きの question が子として立ち、task とその配下の子を塞ぐ —— 自動では続かず、親の cancel でも消えず、人間が `continue` を選ぶまで再開しない(決着済みの task には `acknowledge` だけ)。取り置きはその後のすべての pickup で checkout に同じ名前で運ばれ、worker にその名前と項目が渡る(2026-12-10 の grilling、issue #3259 / ADR 0481)。
+門の無い解放で、タスクブランチへ運べなかったブランチ外の作業を、盤面が名前の場所の task と pickup ごとの盤面の ref の下に置いた恒久の記録。タスクブランチは動かさず、ブランチ・着地・PR・系譜のどれにも数えず、リモートへは出さず、消さない(例外は面接室の作り直しで、受験者の取り置きも消える)。取り置きが起きた task には経路を問わず取り置きの question が子として立ち、task とその配下の子を塞ぐ —— 自動では続かず、親の cancel でも消えず、人間が `continue` を選ぶまで再開しない(決着済みの task には `acknowledge` だけ)。取り置きはその後のすべての pickup で checkout に同じ名前で運ばれ、worker にその名前と項目が渡る(2026-12-10 の grilling、issue #3259 / ADR 0481)。
 _Avoid_: 保存(DB に持つ値の一般語)、退避(WIP をタスクブランチに着ける行為)、kept checkout(checkout は消える)
 
 ## 記録された場所(Recorded place)

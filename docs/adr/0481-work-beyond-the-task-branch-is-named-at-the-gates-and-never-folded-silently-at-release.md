@@ -13,7 +13,7 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
 1. **一般則: checkout の作業は、書く先のブランチの tip で表せなければならない。** 崩れていれば「ブランチ外の作業」である。
    - **到達** —— checkout のどの起点から辿れる object も tip から辿れる。起点はすべての ref(stash は reflog のすべての entry)、HEAD、
      進行中の操作の印(merge・cherry-pick・revert・rebase・am)、linked worktree(その HEAD・worktree ごとの ref・印)。`ORIG_HEAD`・`FETCH_HEAD` と reflog は worker が
-     手放したものとして起点にしない(制限 参照)。到達は replace と grafts を効かせずに数える。盤面が書く ref は名前で外す(名前空間
+     手放したものとして起点にしない(制限 参照)。到達は replace と grafts を効かせずに数える。盤面が書く ref は名前と書いた値で外す(決定6。名前空間
      ごとは外さない —— worker がそこへ置いた作業が抜ける)。
    - **基準** —— worktree が tip の上にある: HEAD の commit が tip そのもので、進行中の操作が無く、linked worktree が無い。
 2. **判定は1つで、task の checkout と作業台が同じものを呼ぶ。** 違いは引数(書く先、名前で外す ref、HEAD の条件 —— task の checkout は
@@ -78,5 +78,5 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
 - ADR 0356 で黙って外れた保証を、「名指す・運ぶ・取り置いて人間に回す」に形を変えて戻す。GLOSSARY の slot-release tree rule の旧い一文
   (「ブランチを離れていれば拒否して quarantine」)は書き直した。
 - 解放で merge の親が落ちる経路(#3259 の疑い3、#3189 の前提)は無くなる。
-- 作業台の入口は、今まで通していた tag・notes・cherry-pick の途中・linked worktree を拒むようになる。worker の checkout に tag は届かない。
+- 作業台の入口は、今まで通していた tag・notes・cherry-pick の途中を拒むようになる(linked worktree は決定3 のとおり #4496 の後)。worker の checkout に tag は届かない。
 - 入れ子の repo は一般則の外(gitlink の扱い)で #4495 が、普段の worker session が起点に何を残すかは #4496 が測る。
