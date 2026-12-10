@@ -1,5 +1,7 @@
 # 受験者は出題の head から fetch した自分の checkout で解く —— 面接室は root が組む場所、決着した受験者の checkout は記録として残る
 
+**Status 追記: 決定4 の「決着した受験者の checkout は残す」は取り下げる —— 受験者もほかの task と同じに解放し、答案は面接室の `task/<受験者 id>` で読む([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定6、2026-12-10、issue #4340)。**
+
 **Status 追記: 決定4 の「監査・異議・retry の新しい root が読みに開くのは面接室(環境)」は、面接室の path ではなく出題の head の checkout を読む形になる。決着した最後の checkout は残るが、人間が読む答案の記録は面接室の `task/<受験者 id>`([ADR 0361](0361-interview-readers-read-a-checkout-of-the-posed-head-not-the-rooms-git-and-the-answers-stay-in-the-room.md)、2026-11-09、issue #3071)。**
 
 **Status 追記: 決定1 の「再開は同じ checkout」は撤回(task の checkout は session ごとに作り直す)、決定3 の受験者ごとの snapshot の鍵は要らなくなる。決定4 は保つ([ADR 0356](0356-the-workers-bench-and-the-boards-record-are-different-git-directories.md)、2026-11-07、issue #2956)。**

@@ -1,5 +1,7 @@
 # checkout の作業は書く先のブランチの tip で表せなければならない —— 外れた作業は門で名指して拒み、解放では運ぶか取り置いて人間に回し、判定は task の checkout と作業台で1つ
 
+**Status 追記: 決定4 の「上限超過は worker の repo の故障として task の失敗にし、checkout は残す」は、worktree の regular file の取り置きと、それも落ちれば記録して消すに置き換わる。取り置きを人間は WebUI の差分で読み、人間の checkout(作業台を含む)には出さない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3〜5、2026-12-10、issue #4340)。**
+
 **Status 追記: 決定4 の「完了以外のすべて」から、ADR 0448 決定4 ①で承認待ちに止めた task の解放が外れ、決定7 の完了後の観測の側に移る —— worker は成功を受け取っているので、ブランチ外の作業は `beyond_branch` で記録するだけで、運ばず取り置かない([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
 
 2026-12-10 の triage と grilling(issue #3259)で決定。#3252 の実測で、worker が task の checkout の detached HEAD に merge commit を含む
