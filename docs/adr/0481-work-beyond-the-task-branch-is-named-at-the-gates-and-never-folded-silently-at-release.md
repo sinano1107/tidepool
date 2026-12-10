@@ -1,5 +1,7 @@
 # checkout の作業は書く先のブランチの tip で表せなければならない —— 外れた作業は門で名指して拒み、解放では運ぶか取り置いて人間に回し、判定は task の checkout と作業台で1つ
 
+**Status 追記: 決定4 の「完了以外のすべて」から、ADR 0448 決定4 ①で承認待ちに止めた task の解放が外れ、決定7 の完了後の観測の側に移る —— worker は成功を受け取っているので、ブランチ外の作業は `beyond_branch` で記録するだけで、運ばず取り置かない([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
+
 2026-12-10 の triage と grilling(issue #3259)で決定。#3252 の実測で、worker が task の checkout の detached HEAD に merge commit を含む
 8 commit を積んだまま escalate し、解放はその HEAD の上の tree だけを、タスクブランチの tip を親にした WIP 1つに畳んだ。commit message と
 merge の親は名前の場所に届かず、checkout は消え、畳んだことを示す記録は残らなかった。完了の門は同じ状態を「未 commit」と名指して拒んだ。
