@@ -265,9 +265,9 @@ export type EventPayload =
   // ADR 0356 決定2: 解放で worker の repo を読めず、task の checkout を path に残した —— reason は git の失敗の本文
   | { kind: "task_checkout_release_failed"; path: string; reason: string }
   // ADR 0481 決定4・5: 門の無い解放が path の checkout のブランチ外の作業を名前の場所に取り置いた —— pickup は鍵の pickup の event id、
-  // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の外にあって読まなかった linked worktree
-  // (gitdir は指し先、無ければ null)。取り置き済みかはこれで判じる
-  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refs: KeptRef[]; outside_worktrees: { name: string; gitdir: string | null }[] }
+  // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の中に無くて読まなかった linked worktree。
+  // 取り置き済みかはこれで判じる
+  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
   | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
@@ -930,6 +930,9 @@ export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "p
 
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
 export type KeptRef = { ref: string; sha: string; holds: string };
+
+/** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
+export type UnreadWorktree = { name: string; gitdir: string | null };
 
 /** `restore the baseline` が外した値1つ —— keep-around の ref の名前は `refs/keep-around/<sha>`(ADR 0373 決定4)。 */
 export type KeptValue = { ref: string; sha: string };

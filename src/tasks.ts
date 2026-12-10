@@ -988,10 +988,11 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
     const minOptions = kind?.kind === "quarantine" || kind?.kind === "recipient" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
     if (whyBlank(item.title)) throw new DomainError("a question item carries a title");
     if (item.detail !== undefined && whyBlank(item.detail)) throw new DomainError("a supplied question detail cannot be blank");
-    // 理由 question は自由記述だけ(ADR 0310 決定7)—— quarantine の「項目 0 個」(ADR 0218 決定6)とは別の例外
-    if (kind?.kind === "stop_reason") {
+    // 理由 question は自由記述だけ(ADR 0310 決定7)、取り置きの question の答えは読む時に導く(ADR 0481 決定5)—— quarantine の
+    // 「項目 0 個」(ADR 0218 決定6)とは別の例外
+    if (kind?.kind === "stop_reason" || kind?.kind === "kept_work") {
       if (item.options.length > 0 || item.recommendation !== undefined) {
-        throw new DomainError("a stop reason question item carries no options and no recommendation");
+        throw new DomainError(`a ${kind.kind === "stop_reason" ? "stop reason" : "kept-work"} question item carries no options and no recommendation`);
       }
       continue;
     }
@@ -2135,21 +2136,23 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
   if (raised) onRaised?.();
 }
 
-/** The answers of a kept-work question (ADR 0481 決定5): the one an unsettled task takes, and the one a settled task takes. */
-export const KEPT_WORK_CONTINUE = "continue";
-export const KEPT_WORK_ACKNOWLEDGE = "acknowledge";
+/** ADR 0481 決定5: the one answer a kept-work question takes, derived from its parent's status whenever it is read or answered (never stored
+ *  in the item) —— an unsettled task (`in_progress` included) takes `continue`, a settled one only `acknowledge`. */
+function keptWorkAnswer(db: Db, question: Pick<Task, "parent_id">): { owner: Task; takes: string } {
+  const owner = getTask(db, question.parent_id!)!;
+  return { owner, takes: isSettled(owner.status) ? "acknowledge" : "continue" };
+}
 
 /** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
  *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
- *  task takes it too, like a settled task's issue version question). The answer the human can give is derived when answering. */
+ *  task takes it too, like a settled task's issue version question). `context` says what was kept; the item carries no options —— the
+ *  answer is derived (`keptWorkAnswer`). */
 export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, context: string, now: Date): void {
   registerQuestionChild(db, task, {
-    context,
-    questions: [{
-      title: `work kept beyond the task branch of task ${task.id}`,
-      options: [KEPT_WORK_CONTINUE, KEPT_WORK_ACKNOWLEDGE],
-      recommendation: isSettled(task.status) ? KEPT_WORK_ACKNOWLEDGE : KEPT_WORK_CONTINUE,
-    }],
+    context:
+      `${context}\n\nWhile this question is open, the task and the tasks it delegated do not resume. "continue" lets an unsettled task resume ` +
+      `where it stands in the queue; a settled task takes only "acknowledge".`,
+    questions: [{ title: `work kept beyond the task branch of task ${task.id}`, options: [] }],
     question_kind: { kind: "kept_work", pickup },
   }, BOARD_ACTOR_ID, now, "board");
 }
@@ -2597,8 +2600,9 @@ export function assertAnswerable(question: Task, answers: string[], comment: str
   }
   if (answers.some(whyBlank)) throw new DomainError("answers cannot be blank");
   answers = answers.map(normalizeText);
-  // 宛先の question の名前は肢に無い —— 回答の側(answerQuestion)がその時点の registry で検査する(ADR 0459 決定5)
-  if (isFixedChoiceQuestion(question) && questionKindOf(question).kind !== "recipient") {
+  // 宛先の question の名前は肢に無い —— 回答の側(answerQuestion)がその時点の registry で検査する(ADR 0459 決定5)。取り置きの question の
+  // 答えも肢に焼かず、回答の側が親の status から導く(ADR 0481 決定5)
+  if (isFixedChoiceQuestion(question) && !["recipient", "kept_work"].includes(questionKindOf(question).kind)) {
     for (let i = 0; i < items.length; i++) {
       if (!items[i]!.options.includes(answers[i]!)) {
         throw new DomainError(
@@ -2912,8 +2916,7 @@ export function answerQuestion(
       }
       case "kept_work": {
         // ADR 0481 決定5: 選べる答えは答える時の親の status から導く —— 後から親が倒れても追随する
-        const owner = getTask(db, question.parent_id!)!;
-        const takes = isSettled(owner.status) ? KEPT_WORK_ACKNOWLEDGE : KEPT_WORK_CONTINUE;
+        const { owner, takes } = keptWorkAnswer(db, question);
         if (answer !== takes) throw new DomainError(`task ${owner.id} is ${owner.status}, so this question takes only "${takes}"`);
         // ADR 0333: 答えはキューの位置を動かさない —— 塞ぎが外れるだけで、先頭へは戻さない
         break;
@@ -2935,7 +2938,8 @@ export function answerQuestion(
     if (
       unblockTarget &&
       unblockTarget.status === "todo" &&
-      !hasUnfinishedChildren(db, unblockTarget.id)
+      // 開いた取り置きの question は待たない —— 答えた順に依らず、他の塞ぎを解いた答えが先頭へ戻す(取り置きの答え自身は戻さない、ADR 0333)
+      !hasUnfinishedChildren(db, unblockTarget.id, true)
     ) {
       if (stageUnblock) stageUnblock(unblockTarget.id);
       else moveTask(db, unblockTarget, null, now, HUMAN_ACTOR_ID, origin);
@@ -4728,11 +4732,11 @@ export function editTask(
  *  escalation question — or, for a posed Interview root, its unsettled audit or a target whose answer
  *  task is unsettled (ADR 0267 決定2: 出題前の対象は task を持たないので塞がない / ADR 0273 決定3).
  *  `parentRef` is the SQL expression holding the parent's id. */
-function unfinishedChildSql(parentRef: string): string {
+function unfinishedChildSql(parentRef: string, besidesKeptWork = false): string {
   return `(EXISTS (SELECT 1 FROM tasks c
             WHERE c.parent_id = ${parentRef}
               AND ${unsettledSql("c.status")}
-              AND ${awaitedChildSql("c")})
+              AND ${awaitedChildSql("c")}${besidesKeptWork ? " AND c.question_kept_pickup IS NULL" : ""})
           OR ${unsettledAuditSql(parentRef)} OR ${unsettledExamineeSql(parentRef)})`;
 }
 
@@ -5215,9 +5219,10 @@ function settledTreeSql(idRef: string): string {
             WHERE root_id NOT IN (SELECT root_id FROM unsettled_roots))`;
 }
 
-export function hasUnfinishedChildren(db: Db, taskId: string): boolean {
+/** `besidesKeptWork`: open kept-work questions (ADR 0481 決定5) do not count. */
+export function hasUnfinishedChildren(db: Db, taskId: string, besidesKeptWork = false): boolean {
   const { blocked } = db
-    .prepare(`SELECT ${unfinishedChildSql("@taskId")} AS blocked`)
+    .prepare(`SELECT ${unfinishedChildSql("@taskId", besidesKeptWork)} AS blocked`)
     .get({ taskId }) as { blocked: number };
   return blocked === 1;
 }
@@ -5483,13 +5488,15 @@ function toBoardTask(db: Db, {
   completion_report: _completionReport, tree_context: _treeContext, instruction_files_reverted_by_board: _reverted, pr_body: _prBody, ...row
 }: BoardRow) {
   const proposal = parseJson<QuestionProposal>(row.question_proposal);
+  const items = parseJson<QuestionItem[]>(row.question_items);
   return {
     ...fillContentPlaceholder(row),
     // 出題済みの Interview の root が何を待って blocked か(ADR 0273 決定3): 監査か、受験者か
     ...(interview_waiting && { interview_waiting }),
     accepted: row.accepted === 1,
     review_by: parseJson<string[]>(row.review_by),
-    question_items: parseJson<QuestionItem[]>(row.question_items),
+    // ADR 0481 決定5: 取り置きの question は今の親の status が許す答えだけを見せる
+    question_items: row.question_kept_pickup === null ? items : items!.map((item) => ({ ...item, options: [keptWorkAnswer(db, row).takes] })),
     question_answer: parseJson<string[]>(row.question_answer),
     question_pending_child: parseJson<PendingChildSpec>(row.question_pending_child),
     question_recipient_reason: parseJson<RecipientReason>(row.question_recipient_reason),

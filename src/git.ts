@@ -391,7 +391,7 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       view(["add", "-A", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"]);
       tree = view(["write-tree"]).trim();
       // ADR 0365 決定3: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は worker の repo の故障
-      const added = gitlinkChanges(diffTreeEntries(gitDir, head === undefined ? view(["mktree"], undefined, "").trim() : `${head}^{tree}`, tree, { workerTree: true }));
+      const added = gitlinkChanges(diffTreeEntries(gitDir, head === undefined ? emptyTree(gitDir) : `${head}^{tree}`, tree, { workerTree: true }));
       if (added.length > 0) {
         throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: the worktree has a nested repository the board does not carry: ${added.join(", ")}`);
       }
@@ -404,6 +404,9 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
     return use(tree, gitDir);
   }, objectsFrom, "stage");
 }
+
+/** `repo` に空の tree を書いてその id を返す —— object format を問わない。 */
+export const emptyTree = (repo: string): string => gitWithInput("", repo, "mktree");
 
 export interface TreeDeltaEntry {
   dstMode: string;

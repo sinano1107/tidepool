@@ -6,7 +6,6 @@ import { expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
-import { questionKindOf } from "../src/question-kind.js";
 import { completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
   boardRefWriter,
@@ -1311,7 +1310,8 @@ it("完了の後に worker が自分の記録の tip の blob を壊せば、門
   }
 });
 
-it.each(["clean", "dirty", "diverged", "other origin"] as const)("名前の場所が先の %s の解放は名前の場所の ref を保ち、運べない作業は取り置いて checkout を消す(ADR 0481 決定4)", async (shape) => {
+// 運べない形(dirty・分岐・別の起点)の取り置きは tests/kept-work.test.ts が述べる
+it("名前の場所が先で worker の作業が何も無い解放は、名前の場所の ref を保ち何も書かずに checkout を消す(ADR 0481 決定4)", async () => {
   const { db, task, ws, place } = await pickedUpSession("work", seedCrlf);
   try {
     const first = git(place.path, "rev-parse", "HEAD");
@@ -1319,22 +1319,14 @@ it.each(["clean", "dirty", "diverged", "other origin"] as const)("名前の場�
     const namedTip = gateFetch(db, place, task);
     const branch = `task/${task.id}`;
     git(place.path, "switch", "--detach", first);
-    if (shape === "dirty") crlfEdit(place);
-    if (shape === "diverged" || shape === "other origin") {
-      git(place.path, "switch", "-c", "side");
-      commitWork(place.path, "side.txt", "only in the checkout\n");
-      if (shape === "other origin") git(place.path, "switch", "--detach", first);
-    }
 
     releaseWorkspace(db, place, task, NOW);
 
     expect(git(ws.path, "rev-parse", branch)).toBe(namedTip);
-    expect(git(ws.path, "show", `${branch}:a.txt`)).toBe("one\ntwo\nrecorded");
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
     expect(existsSync(place.path)).toBe(false);
+    expect(listChildren(db, task.id)).toEqual([]);
     expect(listEvents(db, task.id).map(({ kind }) => kind)).toContain("task_checkout_released");
-    expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("task_checkout_release_failed");
-    expect(listChildren(db, task.id).map((child) => questionKindOf(child).kind)).toEqual(shape === "clean" ? [] : ["kept_work"]);
   } finally {
     db.close();
   }
