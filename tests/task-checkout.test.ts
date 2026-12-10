@@ -388,8 +388,12 @@ async function mergedOtherTask(name: string, type: "work" | "review" = "work") {
 /** 開いた後の task の checkout の event(解放・失敗・残した)。 */
 const releaseEvents = (taskId: string) => listEvents(db, taskId).filter(({ kind }) => kind.startsWith("task_checkout_") && kind !== "task_checkout_opened").map(({ payload }) => payload);
 
-it("他の task のブランチの commit を持つ tip の完了以外の解放は task/<id> を書かずに失敗にし、checkout を残し、受理のやり直しは重ねず、retry はその commit を持たずに始まる(ADR 0417 決定4)", async () => {
+it.each(["on branch", "detached"])("他の task のブランチの commit を持つ HEAD (%s) の解放は task/<id> を書かずに失敗にし、checkout を残し、retry はその commit を持たずに始まる(ADR 0417 決定4)", async (shape) => {
   const { named, task, place, branch, fork, reason } = await mergedOtherTask("task-checkout-other-task");
+  if (shape === "detached") {
+    git(place.path, "switch", "--detach");
+    git(place.path, "update-ref", `refs/heads/${branch}`, fork);
+  }
 
   releaseWorkspace(db, place, task, NOW);
 
@@ -852,6 +856,7 @@ it("完了の後に子孫の merge back が task/<id> を進めても、完了�
 it("fork 元と履歴を共有しない tip の work の checkout は、差分の始点の ref を持たず、無い理由を記録する(ADR 0457 決定3・4)", async () => {
   const { named, task, place } = await pickedUp("task-diff-no-shared-history");
   git(place.path, "reset", "--hard", git(place.path, "commit-tree", git(place.path, "rev-parse", "HEAD^{tree}"), "-m", "orphan"));
+  recordTaskCheckoutTip(db, place, task.id, NOW);
   releaseWorkspace(db, place, task, NOW);
 
   const resumed = await prepareAtPickup(db, named, getTask(db, task.id)!);

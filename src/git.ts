@@ -374,22 +374,15 @@ function noFreeSpace(dir: string): boolean {
   }
 }
 
-/** ADR 0412 決定3: 名前の場所 `at` の、種の tip より先にある ref。 */
-type RecordedAhead = { ref: string; at: string };
-
 /** ADR 0367 決定1: stage in a temporary board-owned repo, where the gitlink check can reject the tree before it travels.
- *  The tree is available for `use` while that repo is open. ADR 0412 決定2・3: `head` is the worker's tip in `objectsFrom`; with
- *  `ahead`, the paths the view excludes take the ref's entries. ADR 0412 決定2: an `objectsFrom` with `objects/info/alternates` throws an
+ *  The tree is available for `use` while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
-export function boardWriteTree<T>(cwd: string, head: string, objectsFrom: string, use: (tree: string, gitDir: string) => T, exclude: string[] = [], ahead?: RecordedAhead): T {
-  // ADR 0412 決定3: ref の entry は名前の場所の側の段で読む(tree だけ、blob は読まない)—— 失敗は git の実行の出所の型のまま投げる
-  const recorded = ahead ? git(ahead.at, "--no-replace-objects", "ls-tree", "-r", "-z", ahead.ref).split("\0").filter(Boolean) : [];
-  const recordedGitlinks = gitlinkPaths(recorded);
+export function boardWriteTree<T>(cwd: string, head: string, objectsFrom: string, use: (tree: string, gitDir: string) => T, exclude: string[] = []): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir) => {
     let tree: string;
     try {
       seedViewIndex(view, head);
-      const excluded = [...exclude, ...nestedRepos(view, cwd, [...seededGitlinks(view, head), ...recordedGitlinks])];
+      const excluded = [...exclude, ...nestedRepos(view, cwd, seededGitlinks(view, head))];
       const paths = viewPathspecs(excluded);
       // 入れ子の repo は worker が幾つでも作れる —— argv でなく file で渡す(E2BIG)
       const pathspecs = join(gitDir, "pathspecs");
@@ -401,7 +394,6 @@ export function boardWriteTree<T>(cwd: string, head: string, objectsFrom: string
       if (added.length > 0) {
         throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: the worktree has a nested repository the board does not carry: ${added.join(", ")}`);
       }
-      if (ahead) tree = overlayRecorded(view, excluded, recorded, tree.length);
     } catch (cause) {
       if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
       if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError || cause instanceof CheckoutHostError) throw cause;
@@ -410,16 +402,6 @@ export function boardWriteTree<T>(cwd: string, head: string, objectsFrom: string
     }
     return use(tree, gitDir);
   }, objectsFrom, "stage");
-}
-
-/** ADR 0412 決定3: view が外した path(worktree が供給しない path)の index の entry を、名前の場所の ref の `recorded`(`ls-tree -r -z` の行)の
- *  entry に置き換え —— ref に無い path は落とす —— object を持たない entry を許して tree を書く。entry の object は名前の場所にある。 */
-function overlayRecorded(view: View, excluded: string[], recorded: string[], oidLength: number): string {
-  const inside = (path: string) => excluded.some((dir) => path === dir || path.startsWith(`${dir}/`));
-  const dropped = view(["ls-files", "-z", "--cached"]).split("\0").filter((path) => path && inside(path)).map((path) => `0 ${"0".repeat(oidLength)}\t${path}\0`);
-  const kept = recorded.filter((line) => inside(entryPath(line))).map((line) => `${line}\0`);
-  if (dropped.length + kept.length > 0) view(["update-index", "--add", "--replace", "-z", "--index-info"], undefined, [...dropped, ...kept].join(""));
-  return view(["write-tree", "--missing-ok"]).trim();
 }
 
 export interface TreeDeltaEntry {

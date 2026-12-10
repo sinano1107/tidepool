@@ -474,6 +474,8 @@ async function stoppedBeforeSpawn(taskWorkspace?: string) {
 
 it("worker を起動する前に資源の Quarantine が止めた pickup は、failure question も spawn_failed も無く位置を変えずに todo へ戻り、後始末が休止位置へ戻して枠と容器を空ける(ADR 0274 / ADR 0333 決定1)", async () => {
   const f = await stoppedBeforeSpawn();
+  const branch = `task/${f.task.id}`;
+  const tip = git(f.ws.path, "rev-parse", branch);
   // ADR 0356 決定1・2: 準備は名前の場所の HEAD を動かさず task の checkout を開く(旧: 名前の場所の HEAD がタスクブランチに乗った)
   expect(existsSync(join(f.place!.path, ".git"))).toBe(true);
   const stop = { quarantine: "workspaceContainment", value: "codex/sandbox", reason: "Codex still reports these skills enabled" } as const;
@@ -493,6 +495,7 @@ it("worker を起動する前に資源の Quarantine が止めた pickup は、f
   expect(listEvents(f.db, f.task.id).filter((e) => e.kind === "pickup_stopped").map((e) => e.payload)).toEqual([{ kind: "pickup_stopped", ...stop }]);
   expect(questions(f.db).map((q) => q.id)).toEqual([openQuarantineQuestion(f.db, "workspaceContainment", "codex/sandbox")!.id]);
   expect(git(f.ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
+  expect(git(f.ws.path, "rev-parse", branch)).toBe(tip);
   expect(existsSync(f.place!.path)).toBe(false);
   expect(f.slot.currentTaskId).toBeNull();
   expect(markedSession(f.db)).toBeUndefined();
@@ -834,9 +837,7 @@ it("準備が task の checkout を開いた後で spawn が落ちた pickup の
   expect(f.triggered).toEqual(["pollNow"]);
 });
 
-// 旧: 自分のブランチを離れて名前の場所の main に成果を残した worker は commit を拒まれ Quarantine に落ちた(#234 ケース1)。worker は
-// task の checkout で走り、盤面が読むのはタスクブランチ1本なので、離れた位置で残したものもその上の WIP に載る
-it("1度目の pickup で止まり、2度目の pickup で走ってエスカレーションした session は、走った session として退避を通る —— task の checkout で自分のブランチを離れていても、盤面はタスクブランチ1本を読んで WIP に載せる(ADR 0274 決定3 の「最後の pickup」/ ADR 0356 決定4)", async () => {
+it("1度目の pickup で止まり、2度目の pickup で走ってエスカレーションした session は、走った session として退避を通る —— 同じ commit の別ブランチに残した worktree を WIP に載せる(ADR 0274 決定3 / ADR 0481 決定4)", async () => {
   const f = await stoppedBeforeSpawn("sandbox");
   registerQuarantine(f.db, "agent", "deckhand", "unknown agent", f.clock.now());
   f.handler(f.task.id, sessionId(f.db, f.task.id), { kind: "pickup_stopped", quarantine: "agent", value: "deckhand", reason: "unknown agent" });

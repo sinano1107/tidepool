@@ -432,7 +432,7 @@ it("退避の基準に使う名前の場所の tip が読めなければ checkou
 
     releaseWorkspace(db, place, task, NOW);
 
-    expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain("ls-tree");
+    expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain(tree);
     expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed")).toEqual([]);
     expect(existsSync(place.path)).toBe(true);
   } finally {
@@ -456,9 +456,7 @@ it("完了した Interview root の退避の基準にある nested tree が読�
 
     releaseAfterCompletion(db, place, completed);
 
-    // ADR 0412 決定3・5: view は記録の tree を種にしなくなった(旧: read-tree で落ちた)が、ref の gitlink を導く手が名前の場所の ref の tree を
-    // 全部読む —— 名前の場所の側の段で見つかる
-    expect(quarantineQuestion(db, "workspace", room.name)).toMatchObject({ purpose: expect.stringContaining("ls-tree") });
+    expect(quarantineQuestion(db, "workspace", room.name)?.purpose).toContain(tree);
     expect(writeObservations(db, root)).toEqual([]);
     expect(readFileSync(join(place.path, "wip.txt"), "utf8")).toBe("only worker copy\n");
   } finally {
@@ -1312,116 +1310,50 @@ it("完了の後に worker が自分の記録の tip の blob を壊せば、門
   }
 });
 
-it("記録の後に worker が巻き戻し、巻き戻した commit の blob が名前の場所で壊れていても、未決着の解放は WIP を退避して checkout を消す(ADR 0412 決定2)", async () => {
+it.each(["clean", "dirty", "diverged", "other origin"] as const)("名前の場所が先の %s の解放は名前の場所の ref を保つ(ADR 0481 決定4)", async (shape) => {
   const { db, task, ws, place } = await pickedUpSession("work", seedCrlf);
   try {
     const first = git(place.path, "rev-parse", "HEAD");
     commitWork(place.path, "a.txt", "one\ntwo\nrecorded\n");
-    const recorded = gateFetch(db, place, task);
-    git(place.path, "reset", "--hard", first);
-    corruptLoose(ws, `task/${task.id}:a.txt`);
-    crlfEdit(place);
+    const namedTip = gateFetch(db, place, task);
+    const branch = `task/${task.id}`;
+    git(place.path, "switch", "--detach", first);
+    if (shape === "dirty") crlfEdit(place);
+    if (shape === "diverged" || shape === "other origin") {
+      git(place.path, "switch", "-c", "side");
+      commitWork(place.path, "side.txt", "only in the checkout\n");
+      if (shape === "other origin") git(place.path, "switch", "--detach", first);
+    }
 
     releaseWorkspace(db, place, task, NOW);
 
-    expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed")).toEqual([]);
-    expect(git(ws.path, "rev-parse", `task/${task.id}^`)).toBe(recorded);
-    expect(git(ws.path, "show", `task/${task.id}:a.txt`)).toBe("one\ntwo\nthree");
+    expect(git(ws.path, "rev-parse", branch)).toBe(namedTip);
+    expect(git(ws.path, "show", `${branch}:a.txt`)).toBe("one\ntwo\nrecorded");
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(existsSync(place.path)).toBe(false);
+    expect(existsSync(place.path)).toBe(shape !== "clean");
+    if (shape === "clean") {
+      expect(listChildren(db, task.id)).toEqual([]);
+      expect(listEvents(db, task.id).map(({ kind }) => kind)).toContain("task_checkout_released");
+    } else {
+      expect(listChildren(db, task.id)).toEqual([expect.objectContaining({ question_cancel_option: "abandon" })]);
+      expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({ path: place.path });
+    }
   } finally {
     db.close();
   }
 });
 
-const SETTINGS = ".claude/settings.json";
-/** 名前の場所の index を使わずに `parent` の tree を `edits` で書き換えた commit を作る。null は消す。 */
-function commitEdits(repo: string, parent: string, edits: Record<string, { mode: string; sha: string } | null>): string {
-  const env = { ...process.env, GIT_INDEX_FILE: join(repo, ".git", "edits-index") };
-  const run = (args: string[]) => execFileSync("git", args, { cwd: repo, env }).toString().trim();
-  run(["read-tree", parent]);
-  for (const [path, entry] of Object.entries(edits)) {
-    run(entry ? ["update-index", "--add", "--cacheinfo", `${entry.mode},${entry.sha},${path}`] : ["update-index", "--force-remove", "--", path]);
-  }
-  const commit = run(["-c", "user.name=test", "-c", "user.email=test@example.com", "commit-tree", run(["write-tree"]), "-p", parent, "-m", "edits"]);
-  rmSync(env.GIT_INDEX_FILE);
-  return commit;
-}
-const settingsAt = (body: string) => (repo: string) => ({
-  [SETTINGS]: { mode: "100644", sha: execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo, input: body }).toString().trim() },
-});
-// gitlink の値は別 repo の commit —— 盤面は辿らないので、時刻で変わらない固定の id を使う
-const gitlinkAt = (sha: string) => () => ({ mod: { mode: "160000", sha } });
-
-// ADR 0412 決定3: 期待値は、種を名前の場所の ref にしていた ADR 0412 の前の main(3d6bae67)で取った WIP の tree
-// —— spawn を通らないので worktree は settings を隠さず持つ: ref が消した settings は worktree の値で WIP に入る
-it.each([
-  { shape: "settings changed", seed: settingsAt("{}\n"), ahead: settingsAt('{"ahead":true}\n'), tree: ["100644 blob d533f8fba7a4302d96bdd2a94725dffa48e0a339\t.claude/settings.json", "100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"] },
-  { shape: "settings added", seed: undefined, ahead: settingsAt('{"ahead":true}\n'), tree: ["100644 blob d533f8fba7a4302d96bdd2a94725dffa48e0a339\t.claude/settings.json", "100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"] },
-  { shape: "settings removed", seed: settingsAt("{}\n"), ahead: () => ({ [SETTINGS]: null }), tree: ["100644 blob 0967ef424bce6791893e9a57bb952f80fd536e93\t.claude/settings.json", "100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"] },
-  { shape: "gitlink moved", seed: gitlinkAt("a".repeat(40)), ahead: gitlinkAt("b".repeat(40)), tree: ["100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "160000 commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tmod", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"] },
-  { shape: "gitlink removed", seed: gitlinkAt("a".repeat(40)), ahead: () => ({ mod: null }), tree: ["100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"] },
-])("名前の場所の ref が worker の tip より先にあり、間の commit が $shape なら、未決着の解放の WIP の tree は種を ref にしていたときと同じ(ADR 0412 決定3)", async ({ seed, ahead, tree }) => {
-  const { db, task, ws, place } = await pickedUpSession("work", seed && ((named) => {
-    git(named.path, "reset", "--quiet", "--soft", commitEdits(named.path, "HEAD", seed(named.path)));
-    git(named.path, "reset", "--quiet", "--hard");
-  }));
+it("完了した Interview root の checkout も、detached HEAD を面接室に履歴ごと運ぶ(ADR 0481 決定4)", async () => {
+  const { db, task, ws, place } = await completedCarryingSession("release-interview-detached");
   try {
-    const ref = `refs/heads/task/${task.id}`;
-    const old = git(ws.path, "rev-parse", ref);
-    const moved = commitEdits(ws.path, old, ahead(ws.path));
-    boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, old));
-    writeFileSync(join(place.path, "wip.txt"), "wip\n");
+    git(place.path, "switch", "--detach");
+    commitWork(place.path, "notes.txt", "root notes\n");
+    const detached = git(place.path, "rev-parse", "HEAD");
 
-    releaseWorkspace(db, place, task, NOW);
+    releaseAfterCompletion(db, place, task);
 
-    expect(git(ws.path, "rev-parse", `${ref}^`)).toBe(moved);
-    expect(git(ws.path, "ls-tree", "-r", ref)).toBe(tree.join("\n"));
-    expect(existsSync(place.path)).toBe(false);
-  } finally {
-    db.close();
-  }
-});
-
-const blobX = (repo: string) => execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: repo, input: "x\n" }).toString().trim();
-
-// ADR 0412 の追記(#3139): 外す path に入れ子の repo が絡む形では、種を ref にしていたときの WIP は ref の blob の中身に依る —— 決定2 はその読みを
-// 禁じるので、外す path は ref の entry のまま WIP に入り、worktree の中身は運ばない(決定3 の原則)
-it.each([
-  {
-    shape: "the tip's gitlink became a plain dir on the ref",
-    seed: gitlinkAt("a".repeat(40)),
-    ahead: (repo: string) => ({ mod: null, "mod/file.txt": { mode: "100644", sha: blobX(repo) } }),
-    worktree: (_checkout: string) => {},
-    tree: ["100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "100644 blob 587be6b4c3f93f93c489c0111bba5596147a26cb\tmod/file.txt", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"],
-  },
-  {
-    shape: "the ref added a dir the worktree holds as a nested repo",
-    seed: undefined,
-    ahead: (repo: string) => ({ "D/x.txt": { mode: "100644", sha: blobX(repo) } }),
-    worktree: (checkout: string) => {
-      execFileSync("git", ["init", "-q", join(checkout, "D")]);
-      writeFileSync(join(checkout, "D", "y.txt"), "inner\n");
-    },
-    tree: ["100644 blob 587be6b4c3f93f93c489c0111bba5596147a26cb\tD/x.txt", "100644 blob 9e6bf7cd693d8a666eeaefcdfb1e2354131edd0c\tREADME.md", "100644 blob e7123041ee0458f44072ab4c5f267fd370f831f0\twip.txt"],
-  },
-])("名前の場所の ref が worker の tip より先にあり、$shape なら、未決着の解放の WIP はその path に ref の entry を持つ(ADR 0412 決定3 の追記)", async ({ seed, ahead, worktree, tree }) => {
-  const { db, task, ws, place } = await pickedUpSession("work", seed && ((named) => {
-    git(named.path, "reset", "--quiet", "--soft", commitEdits(named.path, "HEAD", seed()));
-    git(named.path, "reset", "--quiet", "--hard");
-  }));
-  try {
-    const ref = `refs/heads/task/${task.id}`;
-    const old = git(ws.path, "rev-parse", ref);
-    const moved = commitEdits(ws.path, old, ahead(ws.path));
-    boardRefWriter(db, ws, SETUP_REF_WRITE)(ref, moved, () => git(ws.path, "update-ref", ref, moved, old));
-    worktree(place.path);
-    writeFileSync(join(place.path, "wip.txt"), "wip\n");
-
-    releaseWorkspace(db, place, task, NOW);
-
-    expect(git(ws.path, "rev-parse", `${ref}^`)).toBe(moved);
-    expect(git(ws.path, "ls-tree", "-r", ref)).toBe(tree.join("\n"));
+    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(detached);
+    expect(writeObservations(db, task)).toEqual([]);
     expect(existsSync(place.path)).toBe(false);
   } finally {
     db.close();
