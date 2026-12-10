@@ -154,7 +154,7 @@ it("置き換え: Knowledge は同じ scope / path の新しい本文に record_
   expect(() => repairReplace(db, fixtureMemoryWrites(declared), repairer(reviewed.id), { entry_id: moved.entry_id, title: "t", text: "x." }, at)).toThrow(DomainError);
 
   expect([entry(knowledge.entry_id), entry(definition.entry_id)]).toMatchObject([
-    { kind: "knowledge", scope: "charts", path: "build", title: "Rebase", text: "Always rebase.", source: { kind: "commit", ref: "1b57b57" }, author: worker },
+    { kind: "knowledge", scope: "charts", path: "build", title: "Rebase", text: "Always rebase.", source: { kind: "commit", ref: "1b57b57000000000000000000000000000000000" }, author: worker },
     { kind: "definition", scope: "charts", path: "build", text: "How the charts build.", author: worker },
   ]);
   expect([entry(wrote.entry_id), entry(defined.entry_id)]).toMatchObject([

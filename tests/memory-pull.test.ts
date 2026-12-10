@@ -485,7 +485,7 @@ it("read は本文・path・出所の参照と、書いた時点で決めた出�
 
   expect(readMemory(db, declared, reader, { ids: [inference, record] }, at)).toMatchObject({
     entries: [
-      { id: record, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "record", source: { kind: "commit", ref: "0a46a46" } },
+      { id: record, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "record", source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000" } },
       { id: inference, title: "esbuild was slower", path: "build", text: "esbuild was judged slower here.", source_kind: "inference", source: { kind: "decision", ref: decision } },
     ],
   });

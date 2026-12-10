@@ -567,7 +567,7 @@ export interface WireContract {
       orphaned?: "addressee" | "scope" | "both" | null;
       cause: string | null;
       /** 値集合の正本は src/memory.ts の MemorySource。event の ref が自身の id なら出所は作成 event(事例なし)。 */
-      source: { kind: "commit"; ref: string } | { kind: "event" | "decision"; ref: number };
+      source: { kind: "commit"; ref: string; declared_repo?: string | null; declared_commit?: string | null } | { kind: "event" | "decision"; ref: number };
       /** Exemplar のみ(src/memory.ts の ExemplarAnnotation)。 */
       annotations?: Array<{
         anchor: "whole" | { field: "decision" | "steering" | "tree_context" | "completion_report"; quote: string };

@@ -9,6 +9,6 @@ export const declared = (name: string): Declaration => ({ name, path: `/workspac
 export const DECLARING_BOARD = { resolveWorkspace: (name: string | null) => declared(name ?? "tidepool") };
 
 /** Synthetic commit citations in domain fixtures are treated as landed. */
-export const fixtureMemoryWrites = (declarations: Declarations): MemoryWriteDeps => ({ declarations, classifyCommitSource: () => "landed" });
+export const fixtureMemoryWrites = (declarations: Declarations): MemoryWriteDeps => ({ declarations, classifyCommitSource: (_scope, prefix) => ({ status: "landed", oid: prefix.padEnd(40, "0") }) });
 
 export const fixtureMemoryBoard = (board: Parameters<typeof currentDeclarations>[0]): MemoryWriteDeps => fixtureMemoryWrites(currentDeclarations(board));

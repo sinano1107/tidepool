@@ -76,7 +76,7 @@ it("AI の Knowledge は candidate で載り(版なし、ADR 0449 決定1)、エ
     text: "npm test fails on Node 24 because of the better-sqlite3 ABI.",
     original: null,
     addressee: null,
-    source: { kind: "commit", ref: "0a46a46" },
+    source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000", declared_repo: "fixture/tidepool", declared_commit: null },
     author: { activity: "worker_verb", name: "deckhand" },
     version: null,
     declared_repo: "fixture/tidepool",
@@ -127,7 +127,7 @@ it.each([
 it("commit は大文字の hex も受け、小文字に揃えて載せる", () => {
   const { db } = board();
   recordKnowledge(db, fixtureMemoryWrites(declared), { ...knowledge, source: { commit: "0A46A46" } }, "worker", at);
-  expect(listMemoryEntries(db, {}).map((e) => e.source)).toEqual([{ kind: "commit", ref: "0a46a46" }]);
+  expect(listMemoryEntries(db, {}).map((e) => e.source)).toEqual([{ kind: "commit", ref: "0a46a46000000000000000000000000000000000", declared_repo: "fixture/tidepool", declared_commit: null }]);
 });
 
 /** 店の機構のテストの approved な Knowledge —— 人間が書いたもの(AI の書き込みは candidate で始まる、ADR 0449 決定1)。 */
@@ -1209,7 +1209,7 @@ it("修正値つき approve は人間名義の approved エントリを作り、
     addressee: "deckhand",
     original: null,
     author: { activity: "human" },
-    source: { kind: "commit", ref: "0a46a46" },
+    source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000" },
     invalidation_reason: null,
   });
   expect(entryById(db, drafted)).toMatchObject({ state: "candidate", invalidation_reason: "superseded", successor_id: created });
@@ -1230,7 +1230,7 @@ it("修正値つき consolidate は replaces の後継も新エントリにし�
     { title: "One concern", addressee: null },
   );
 
-  expect(entryById(db, created)).toMatchObject({ state: "approved", title: "One concern", text: "One concern per commit.", addressee: null, author: { activity: "human" }, source: { kind: "commit", ref: "0a46a46" } });
+  expect(entryById(db, created)).toMatchObject({ state: "approved", title: "One concern", text: "One concern per commit.", addressee: null, author: { activity: "human" }, source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000" } });
   for (const id of [merged, ...replaced]) expect(entryById(db, id)).toMatchObject({ state: "candidate", invalidation_reason: "superseded", successor_id: created });
 });
 
@@ -1732,7 +1732,7 @@ it("復元は無効化済みのエントリの本文の側(書き手・状態・
   const after = new Map(listMemoryEntries(db, {}).map((e) => [e.id, e]));
   expect(after.get(drafted)).toEqual({ ...old, restored_as: entry_id });
   expect(after.get(entry_id)).toEqual({ ...old, id: entry_id, invalidation_reason: null, successor_id: null, invalidated_by: null, cause: null });
-  expect(old).toMatchObject({ state: "candidate", scope: "tidepool", addressee: "deckhand", author: { activity: "rca" }, source: { kind: "commit", ref: "0a46a46" } });
+  expect(old).toMatchObject({ state: "candidate", scope: "tidepool", addressee: "deckhand", author: { activity: "rca" }, source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000" } });
   const created = getEvent(db, entry_id);
   expect(created).toMatchObject({ actor_id: "human", payload: { kind: "memory_entry_created", restored_from: drafted, activity: "human" } });
   expect(created?.payload).not.toHaveProperty("version");
@@ -1846,7 +1846,7 @@ it("commit を出所に持つ AI の Knowledge(candidate)を復元すると複�
 
   const { entry_id } = restoreMemoryEntry(db, declared, { entry_id: fact, restorer: human }, "webui", at);
 
-  expect(listMemoryEntries(db, { state: "candidate" })).toMatchObject([{ id: entry_id, version: null, source: { kind: "commit", ref: "0a46a46" }, author: knowledge.author }]);
+  expect(listMemoryEntries(db, { state: "candidate" })).toMatchObject([{ id: entry_id, version: null, source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000" }, author: knowledge.author }]);
 });
 
 it("Definition の復元は同じ scope / path に生きた Definition があれば domain error で何も変わらず、その定義が落ちれば復元できる(ADR 0163 決定4)", () => {

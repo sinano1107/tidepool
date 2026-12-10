@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { listEvents } from "../src/events.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import {
+  approvedMemoryEntries,
   approveMemoryProposal,
   buildMemoryInjection,
   buildMetaReviewMaterial,
@@ -10,7 +11,7 @@ import {
   HUMAN_AUTHOR,
   invalidateMemoryEntry,
   listMemoryEntries,
-  type MemoryWriteDeps,
+  memoryWriteDeps,
   moveMemory,
   proposeMemoryChange,
   readMemory,
@@ -18,17 +19,20 @@ import {
   recordBehavior,
   recordKnowledge,
   repairReplace,
+  restoreMemoryEntry,
 } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { answerQuestion, escalateTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
+import { taskCheckoutCommit } from "../src/workspace.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
-import { approveCandidateForTest, HUMAN_WEBUI, markPickedUp } from "./harness.js";
+import { approveCandidateForTest, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, markPickedUp, tempDirSync } from "./harness.js";
 
 /** 出所の種別は誰が保証しているかの3値(issue #4065 / ADR 0449 決定2)のドメイン層。worker MCP の写像は tests/mcp-memory-pull.test.ts と
  *  tests/mcp-record-knowledge.test.ts が言う。 */
 const at = new Date("2026-12-03T00:00:00.000Z");
 const worker = { activity: "worker_verb" as const, name: "deckhand" };
+const oid = "0a46a46000000000000000000000000000000000";
 
 function board() {
   const db = openDb(":memory:");
@@ -46,16 +50,35 @@ function board() {
 /** worker が task に書いた記録(pickup の event)—— その task の系譜が書いたもの。 */
 const worked = (db: Db, t: Task) => markPickedUp(db, t.id, at);
 
-it.each([["landed", "record"] as const, ["unlanded", "inference"] as const])("AI の commit の出所が %s なら %s", (classification, kind) => {
-  const { db, task, kindOf } = board();
+it.each([["landed", "record"], ["unlanded", "inference"], ["purely local", "record"]] as const)("AI の commit の出所が %s なら %s で、完全 ID と解いた repo の記録を持つ", async (classification, kind) => {
+  const { db, task } = board();
   const writer = task("writer");
-  const commit = "0a46a46";
-  const writeDeps: MemoryWriteDeps = { declarations: declared, classifyCommitSource: (scope, ref) => scope === "charts" && ref === commit ? classification : "missing" };
+  const workspace = classification === "purely local" ? await makeWorkspace("charts") : (await makeRemoteBackedWorkspace("charts")).workspace;
+  const declarations = (name: string) => name === workspace.name ? workspace : undefined;
+  const protectedTip = git(workspace.path, "rev-parse", "main");
+  let oid = protectedTip;
+  let writeDeps = memoryWriteDeps(declarations);
+  if (classification === "unlanded") {
+    const path = tempDirSync("tidepool-memory-citation-");
+    git(workspace.path, "clone", "--no-local", "--quiet", workspace.path, path);
+    git(path, "checkout", "-b", `task/${writer.id}`);
+    commitWork(path, "tides.txt", "chart\n");
+    oid = git(path, "rev-parse", "HEAD");
+    writeDeps = memoryWriteDeps(declarations, (namedPlace, prefix) => taskCheckoutCommit({ ...workspace, path, reads: [], namedPlace }, writer.id, prefix));
+  } else {
+    commitWork(workspace.path, "protected.txt", "new tip\n");
+  }
+  const commit = oid.slice(0, 10);
 
   const { entry_id } = recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id);
 
-  expect(kindOf(writer, entry_id)).toBe(kind);
-});
+  const source = {
+    kind: "commit", ref: oid,
+    declared_repo: workspace.repo ?? null, declared_commit: workspace.repo === undefined ? git(workspace.path, "rev-parse", "main") : null,
+  };
+  expect(readMemory(db, declarations, { taskId: writer.id, scope: workspace.name, agent: "deckhand" }, { ids: [entry_id] }, at).entries)
+    .toMatchObject([{ id: entry_id, source, source_kind: kind }]);
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("実在しない commit を出所とする AI の書き込みは拒まれ、エントリも書き込みの記録も残らない", () => {
   const { db, task } = board();
@@ -66,6 +89,103 @@ it("実在しない commit を出所とする AI の書き込みは拒まれ、�
   expect(() => recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id)).toThrow(`no commit ${commit}`);
   expect(listMemoryEntries(db, {})).toEqual([]);
   expect(listEvents(db, writer.id).some((event) => event.kind === "memory_written")).toBe(false);
+});
+
+it("commit を引いた candidate の提案 question は出所の完全 ID・種別・解いた repo を示す", () => {
+  const { db } = board();
+  const review = registerMetaReview(db, "memory", at);
+  const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(declared), {
+    scope: "charts", path: "tides", title: "Check the chart", text: "Check the tide chart before setting out.", addressee: null,
+    source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" },
+  }, "worker", at).entry_id;
+  const moved = moveMemory(db, declared, { entry_id: candidate, path: "tides", scope: null, mover: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const { question_id } = proposeMemoryChange(db, declared, review.id, { op: "approve", candidate_id: moved, rationale: "Useful to every workspace." }, "auditor", at);
+
+  const detail = getTask(db, question_id)!.question_items![0]!.detail;
+  expect(detail).toContain(`Source: commit ${oid} (record)`);
+  expect(detail).toContain("Source repository: fixture/charts");
+});
+
+it.each(["consolidate", "supersedes"] as const)("%s は同じ commit の完全 ID と短縮 ID から書いた出所を揃える —— 解いた repo が違っても先頭の記録を継ぐ", (operation) => {
+  const { db } = board();
+  const create = (scope: string, title: string, commit: string) => createBehaviorCandidate(db, fixtureMemoryWrites(declared), {
+    scope, path: "tides", title, text: "Check the tide chart.", addressee: null, source: { commit }, author: { activity: "rca", name: "auditor" },
+  }, "worker", at).entry_id;
+  const reef = create("reef", "Reef tides", "0a46a46");
+  const first = moveMemory(db, declared, { entry_id: reef, scope: "charts", path: "tides", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const second = create("charts", "Chart tides", oid);
+  const draft = { scope: "charts", path: "tides", title: "Combined tide rule", text: "Check the chart before setting out.", addressee: null };
+  if (operation === "consolidate") {
+    const review = registerMetaReview(db, "memory", at);
+    proposeMemoryChange(db, declared, review.id, {
+      op: "consolidate", rationale: "One rule covers both.", replaces: [first, second],
+      based_on_decision: logDecision(db, review, "They share a citation.", "auditor", at, "worker"), text: draft,
+    }, "auditor", at);
+  } else {
+    approveCandidateForTest(db, first, [], at);
+    approveCandidateForTest(db, second, [], at);
+    recordBehavior(db, declared, { ...draft, supersedes: [first, second], author: HUMAN_AUTHOR }, "webui", at);
+  }
+
+  expect(listMemoryEntries(db, {}).find((entry) => entry.title === draft.title)).toMatchObject({
+    declared_repo: "fixture/charts",
+    source: { kind: "commit", ref: oid, declared_repo: "fixture/reef", declared_commit: null },
+  });
+});
+
+it.each([null, "reef"])("移動先が %s の commit を引くエントリを復元して承認でき、注入と読取に届く", (scope) => {
+  const { db, task } = board();
+  const candidate = createBehaviorCandidate(db, fixtureMemoryWrites(declared), {
+    scope: "charts", path: "tides", title: "Check the tide chart", text: "Read the chart before setting out.", addressee: null,
+    source: { commit: "0a46a46" }, author: { activity: "rca", name: "auditor" },
+  }, "worker", at).entry_id;
+  const now = (name: string) => name === "charts" ? { ...declared(name), repo: "fixture/new-charts" } : declared(name);
+  const moved = moveMemory(db, now, { entry_id: candidate, path: "tides", scope, mover: HUMAN_AUTHOR }, "webui", at).entry_id;
+  invalidateMemoryEntry(db, { entry_id: moved, reason: "environment" }, "human", "webui", at);
+  const restored = restoreMemoryEntry(db, now, { entry_id: moved, restorer: HUMAN_AUTHOR }, "webui", at).entry_id;
+  const source = { kind: "commit", ref: oid, declared_repo: "fixture/charts", declared_commit: null };
+  const destinationRecord = { scope, declared_repo: scope === null ? null : "fixture/reef", declared_commit: null };
+  expect(listMemoryEntries(db, {}).filter((entry) => [moved, restored].includes(entry.id))).toMatchObject([
+    { id: moved, source, ...destinationRecord }, { id: restored, source, ...destinationRecord },
+  ]);
+
+  approveMemoryProposal(db, now, { kind: "memory", op: "approve", candidate_id: restored, replaces: [] }, "question-1", "webui", at);
+  rebuildMemoryIndex(db, "human", "webui", at);
+  const reader = task("Check the tide chart");
+  const workspace = now("reef");
+  expect(buildMemoryInjection(db, reader, workspace, "deckhand").entries.map((entry) => entry.id)).toContain(restored);
+  expect(readMemory(db, now, { taskId: reader.id, scope: workspace.name, agent: "deckhand" }, { ids: [restored] }, at).entries).toMatchObject([{ id: restored, source }]);
+});
+
+it("短縮 ID と repo の記録を持たない旧い commit 出所は再生と read_memory でもそのまま残り、完全 ID の出所と揃わない", () => {
+  const { db, task } = board();
+  const legacy = { kind: "commit", ref: "0a46a46" } as const;
+  const fields = { scope: "charts", path: "tides", title: "Earlier tide chart", text: "Check the chart.", addressee: null };
+  const old = appendEvent(db, {
+    taskId: null, actorId: "auditor", origin: "worker", at,
+    payload: { kind: "memory_entry_created", entry: {
+      ...fields, kind: "behavior", state: "approved", source: legacy, source_kind: "record", author: { activity: "rca", name: "auditor" },
+      original: null, declared_repo: "fixture/charts", declared_commit: null,
+    } },
+  });
+  rebuildMemoryIndex(db, "human", "webui", at);
+
+  const reader = { taskId: task("reader").id, scope: "charts", agent: "deckhand" };
+  expect(approvedMemoryEntries(db, old)[0]?.source).toEqual(legacy);
+  expect(readMemory(db, declared, reader, { ids: [old] }, at).entries[0]?.source).toEqual(legacy);
+  const current = createBehaviorCandidate(db, fixtureMemoryWrites(declared), {
+    ...fields, title: "Current tide chart", source: { commit: oid }, author: { activity: "rca", name: "auditor" },
+  }, "worker", at).entry_id;
+  approveCandidateForTest(db, current, [], at);
+  const successor = recordBehavior(db, declared, { ...fields, supersedes: [old, current], author: HUMAN_AUTHOR }, "webui", at).entry_id;
+  expect(readMemory(db, declared, reader, { ids: [successor] }, at).entries[0]?.source).toEqual({ kind: "event", ref: successor });
+});
+
+it("盤面全体には commit を出所として直接書けない", () => {
+  const { db } = board();
+  expect(() => recordKnowledge(db, memoryWriteDeps(declared), {
+    scope: null, path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit: oid }, author: worker,
+  }, "worker", at)).toThrow("a commit source needs a workspace");
 });
 
 it("AI の event の出所は、系譜(書き手自身・祖先・子孫)の task が書いた記録なら inference、系譜の外の記録・人間が書いた記録なら record —— 書いた task の分からない記録・decision は inference", () => {

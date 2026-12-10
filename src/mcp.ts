@@ -144,7 +144,7 @@ import {
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
   taskBranch,
-  taskCheckoutHasCommit,
+  taskCheckoutCommit,
   taskDiff,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
@@ -588,11 +588,11 @@ function runCommitMemoryWrite<R>(
   return runVerb(deps, taskId, (task) => {
     let checkout: TaskCheckoutPlace | undefined;
     const memory = memoryWriteDeps(currentDeclarations(deps), (workspace, prefix) => {
-      if (workspace.name !== (task.workspace ?? deps.workspace?.name)) return false;
+      if (workspace.name !== (task.workspace ?? deps.workspace?.name)) return undefined;
       const place = taskRunPlaceForBoard(deps.db, task, () => workspace);
-      if (place.namedPlace.path !== workspace.path) return false;
+      if (place.namedPlace.path !== workspace.path) return undefined;
       checkout = place;
-      return taskCheckoutHasCommit(place, task.id, prefix);
+      return taskCheckoutCommit(place, task.id, prefix);
     });
     try {
       return write(task, memory);

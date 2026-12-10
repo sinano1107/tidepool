@@ -67,7 +67,7 @@ it("browse_memory / search_memory / read_memory は attributed task の workspac
           title: "Tests need Node 22",
           path: "build/tests",
           text: "npm test fails on Node 24.",
-          source: { kind: "commit", ref: "0a46a46" },
+          source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000", declared_repo: expect.any(String), declared_commit: null },
           source_kind: "record",
           case: null,
           // 読み手自身が書いた candidate(ADR 0449 決定3)

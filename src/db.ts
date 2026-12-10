@@ -839,6 +839,9 @@ function initializeDb(db: Db): void {
       -- 出所の参照の型。source_kind は誰が保証しているかの3値で、書いた時点で決めて変えない(ADR 0449 決定2)
       source_type         TEXT NOT NULL CHECK (source_type IN ('event', 'commit', 'decision')),
       source_ref          TEXT NOT NULL,
+      -- ADR 0484 決定2・5: commit 出所を解いた宣言の記録。旧い出所と commit 以外の出所は NULL。
+      source_declared_repo   TEXT,
+      source_declared_commit TEXT,
       source_kind         TEXT NOT NULL CHECK (source_kind IN ('human', 'record', 'inference')),
       author_activity     TEXT NOT NULL CHECK (author_activity IN ('worker_verb', 'human', 'rca', 'meta_review', 'board')),
       author              TEXT NOT NULL,

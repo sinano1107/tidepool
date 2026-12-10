@@ -291,12 +291,14 @@ export function citedCommitObject(path: string, prefix: string, readGit = gitWit
 }
 
 /** #4066: the protected history determines whether the citation is an outside record. A verified task-only commit is unlanded. */
-export function protectedCommitSource(place: { path: string }, protectedRef: string, prefix: string, taskHasCommit?: () => boolean): "landed" | "unlanded" | "missing" {
+export function protectedCommitSource(place: { path: string }, protectedRef: string, prefix: string, taskCommit?: () => string | undefined): { status: "landed" | "unlanded"; oid: string } | "missing" {
   const history = protectedHistory(place, protectedRef);
   const sha = citedCommitObject(place.path, prefix);
-  if (sha === undefined && taskHasCommit?.()) return "unlanded";
-  if (!sha) return "missing";
-  return history.has(sha) ? "landed" : "unlanded";
+  if (sha === undefined) {
+    const oid = taskCommit?.();
+    return oid === undefined ? "missing" : { status: "unlanded", oid };
+  }
+  return sha === null ? "missing" : { status: history.has(sha) ? "landed" : "unlanded", oid: sha };
 }
 
 /** ADR 0378 決定1: use the declaration even when Git runs from a task checkout, which has no origin of its own. */
