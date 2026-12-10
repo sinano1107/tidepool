@@ -9,11 +9,13 @@ Claude・Codex のどちらの記録でもコマンド文を伏せておらず�
 
 1. **盤面の記録(transcript・Hook の台帳・Episode の行動行)は、worker が書いたコマンド文と出力を伏せずに持つ。** 秘密の境界は、
    記録の文が届く読み手を限ることで引く。届くのは、元の worker と同じ workspace を見られる agent(self RCA・Auditor の RCA)と、
-   盤面の判事・起草の Board call だけで、GitHub・WebUI・HTTP API へ記録の文をそのまま出す経路は無い。前者は workspace の秘密を
-   自分で読める。後者は提供元をまたぎうるが、それは Board call の提供元の選び方の問いで、ADR 0296 の欄(#2412)と第3の提供元(#194)が持つ。
+   盤面の判事・起草の Board call だけである。前者は workspace の秘密を自分で読める。後者は提供元をまたぎうるが、それは Board call の
+   提供元の選び方の問いで、ADR 0296 の欄(#2412)と第3の提供元(#194)が持つ。起草の出力は Memory の candidate で、worker に届くのは
+   人間が文言を承認した後である。GitHub へ記録の文をそのまま出す経路は無く、人間の面(WebUI・HTTP API)に出るのは failure question の
+   運ぶ CLI の stderr の末尾と最後の発言だけで、読むのは盤面の持ち主である。
 2. **Codex の stdout 由来の行動行は、伏せ字の `args` のままにする。** ADR 0469 決定3(stdout を正とし、台帳は対応の無い呼び出しだけを足す)
    は変えない。伏せる前の文は台帳の Pre に必ず残るので、事実は失われない。
-3. **Codex の skill の本文は `aggregated_output` のまま読む(ADR 0340 決定1)。** Codex は出力を伏せないので、stdout と台帳の間に出力の
+3. **Codex の skill の本文は `aggregated_output` のまま読む(ADR 0340 決定1)。** Codex は出力を伏せない(固定版の source の読み)ので、stdout と台帳の間に出力の
    非対称は無い。
 
 ## 退けた案
