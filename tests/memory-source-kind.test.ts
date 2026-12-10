@@ -25,14 +25,13 @@ import { registerMetaReview } from "../src/meta-review.js";
 import { answerQuestion, escalateTask, getTask, listChildren, logDecision, registerTask, type Task } from "../src/tasks.js";
 import { commitTriage, listLog, raiseObjection } from "../src/triage.js";
 import { taskCheckoutCommit } from "../src/workspace.js";
-import { declared, fixtureMemoryWrites } from "./declared.js";
+import { declared, FIXTURE_COMMIT_OID, fixtureMemoryWrites } from "./declared.js";
 import { approveCandidateForTest, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, markPickedUp, tempDirSync } from "./harness.js";
 
 /** 出所の種別は誰が保証しているかの3値(issue #4065 / ADR 0449 決定2)のドメイン層。worker MCP の写像は tests/mcp-memory-pull.test.ts と
  *  tests/mcp-record-knowledge.test.ts が言う。 */
 const at = new Date("2026-12-03T00:00:00.000Z");
 const worker = { activity: "worker_verb" as const, name: "deckhand" };
-const oid = "0a46a46000000000000000000000000000000000";
 
 function board() {
   const db = openDb(":memory:");
@@ -50,41 +49,41 @@ function board() {
 /** worker が task に書いた記録(pickup の event)—— その task の系譜が書いたもの。 */
 const worked = (db: Db, t: Task) => markPickedUp(db, t.id, at);
 
-it.each([["landed", "record"], ["unlanded", "inference"], ["purely local", "record"]] as const)("AI の commit の出所が %s なら %s で、完全 ID と解いた repo の記録を持つ", async (classification, kind) => {
+it.each([["landed", "record"], ["task-only", "inference"], ["purely local", "record"]] as const)("%s の commit 引用は %s として完全 ID と解いた repo の記録を持つ", async (caseName, sourceKind) => {
   const { db, task } = board();
   const writer = task("writer");
-  const workspace = classification === "purely local" ? await makeWorkspace("charts") : (await makeRemoteBackedWorkspace("charts")).workspace;
+  const workspace = caseName === "purely local" ? await makeWorkspace("charts") : (await makeRemoteBackedWorkspace("charts")).workspace;
   const declarations = (name: string) => name === workspace.name ? workspace : undefined;
   const protectedTip = git(workspace.path, "rev-parse", "main");
-  let oid = protectedTip;
+  let citedOid = protectedTip;
   let writeDeps = memoryWriteDeps(declarations);
-  if (classification === "unlanded") {
+  if (caseName === "task-only") {
     const path = tempDirSync("tidepool-memory-citation-");
     git(workspace.path, "clone", "--no-local", "--quiet", workspace.path, path);
     git(path, "checkout", "-b", `task/${writer.id}`);
     commitWork(path, "tides.txt", "chart\n");
-    oid = git(path, "rev-parse", "HEAD");
+    citedOid = git(path, "rev-parse", "HEAD");
     writeDeps = memoryWriteDeps(declarations, (namedPlace, prefix) => taskCheckoutCommit({ ...workspace, path, reads: [], namedPlace }, writer.id, prefix));
   } else {
     commitWork(workspace.path, "protected.txt", "new tip\n");
   }
-  const commit = oid.slice(0, 10);
+  const commit = citedOid.slice(0, 10);
 
   const { entry_id } = recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id);
 
   const source = {
-    kind: "commit", ref: oid,
+    kind: "commit", ref: citedOid,
     declared_repo: workspace.repo ?? null, declared_commit: workspace.repo === undefined ? git(workspace.path, "rev-parse", "main") : null,
   };
   expect(readMemory(db, declarations, { taskId: writer.id, scope: workspace.name, agent: "deckhand" }, { ids: [entry_id] }, at).entries)
-    .toMatchObject([{ id: entry_id, source, source_kind: kind }]);
+    .toMatchObject([{ id: entry_id, source, source_kind: sourceKind }]);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("実在しない commit を出所とする AI の書き込みは拒まれ、エントリも書き込みの記録も残らない", () => {
   const { db, task } = board();
   const writer = task("writer");
   const commit = "0a46a46";
-  const writeDeps = { declarations: declared, classifyCommitSource: () => "missing" as const };
+  const writeDeps = { declarations: declared, resolveCommitCitation: () => "missing" as const };
 
   expect(() => recordKnowledge(db, writeDeps, { scope: "charts", path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit }, author: worker }, "worker", at, writer.id)).toThrow(`no commit ${commit}`);
   expect(listMemoryEntries(db, {})).toEqual([]);
@@ -102,7 +101,7 @@ it("commit を引いた candidate の提案 question は出所の完全 ID・種
   const { question_id } = proposeMemoryChange(db, declared, review.id, { op: "approve", candidate_id: moved, rationale: "Useful to every workspace." }, "auditor", at);
 
   const detail = getTask(db, question_id)!.question_items![0]!.detail;
-  expect(detail).toContain(`Source: commit ${oid} (record)`);
+  expect(detail).toContain(`Source: commit ${FIXTURE_COMMIT_OID} (record)`);
   expect(detail).toContain("Source repository: fixture/charts");
 });
 
@@ -113,7 +112,7 @@ it.each(["consolidate", "supersedes"] as const)("%s は同じ commit の完全 I
   }, "worker", at).entry_id;
   const reef = create("reef", "Reef tides", "0a46a46");
   const first = moveMemory(db, declared, { entry_id: reef, scope: "charts", path: "tides", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
-  const second = create("charts", "Chart tides", oid);
+  const second = create("charts", "Chart tides", FIXTURE_COMMIT_OID);
   const draft = { scope: "charts", path: "tides", title: "Combined tide rule", text: "Check the chart before setting out.", addressee: null };
   if (operation === "consolidate") {
     const review = registerMetaReview(db, "memory", at);
@@ -129,7 +128,7 @@ it.each(["consolidate", "supersedes"] as const)("%s は同じ commit の完全 I
 
   expect(listMemoryEntries(db, {}).find((entry) => entry.title === draft.title)).toMatchObject({
     declared_repo: "fixture/charts",
-    source: { kind: "commit", ref: oid, declared_repo: "fixture/reef", declared_commit: null },
+    source: { kind: "commit", ref: FIXTURE_COMMIT_OID, declared_repo: "fixture/reef", declared_commit: null },
   });
 });
 
@@ -143,7 +142,7 @@ it.each([null, "reef"])("移動先が %s の commit を引くエントリを復�
   const moved = moveMemory(db, now, { entry_id: candidate, path: "tides", scope, mover: HUMAN_AUTHOR }, "webui", at).entry_id;
   invalidateMemoryEntry(db, { entry_id: moved, reason: "environment" }, "human", "webui", at);
   const restored = restoreMemoryEntry(db, now, { entry_id: moved, restorer: HUMAN_AUTHOR }, "webui", at).entry_id;
-  const source = { kind: "commit", ref: oid, declared_repo: "fixture/charts", declared_commit: null };
+  const source = { kind: "commit", ref: FIXTURE_COMMIT_OID, declared_repo: "fixture/charts", declared_commit: null };
   const destinationRecord = { scope, declared_repo: scope === null ? null : "fixture/reef", declared_commit: null };
   expect(listMemoryEntries(db, {}).filter((entry) => [moved, restored].includes(entry.id))).toMatchObject([
     { id: moved, source, ...destinationRecord }, { id: restored, source, ...destinationRecord },
@@ -174,7 +173,7 @@ it("短縮 ID と repo の記録を持たない旧い commit 出所は再生と 
   expect(approvedMemoryEntries(db, old)[0]?.source).toEqual(legacy);
   expect(readMemory(db, declared, reader, { ids: [old] }, at).entries[0]?.source).toEqual(legacy);
   const current = createBehaviorCandidate(db, fixtureMemoryWrites(declared), {
-    ...fields, title: "Current tide chart", source: { commit: oid }, author: { activity: "rca", name: "auditor" },
+    ...fields, title: "Current tide chart", source: { commit: FIXTURE_COMMIT_OID }, author: { activity: "rca", name: "auditor" },
   }, "worker", at).entry_id;
   approveCandidateForTest(db, current, [], at);
   const successor = recordBehavior(db, declared, { ...fields, supersedes: [old, current], author: HUMAN_AUTHOR }, "webui", at).entry_id;
@@ -184,7 +183,7 @@ it("短縮 ID と repo の記録を持たない旧い commit 出所は再生と 
 it("盤面全体には commit を出所として直接書けない", () => {
   const { db } = board();
   expect(() => recordKnowledge(db, memoryWriteDeps(declared), {
-    scope: null, path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit: oid }, author: worker,
+    scope: null, path: "tides", title: "Tide gauge", text: "The gauge lags.", source: { commit: FIXTURE_COMMIT_OID }, author: worker,
   }, "worker", at)).toThrow("a commit source needs a workspace");
 });
 

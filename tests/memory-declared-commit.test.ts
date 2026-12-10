@@ -12,6 +12,9 @@ import {
   HUMAN_AUTHOR,
   humanEntryInput,
   invalidateMemoryEntry,
+  listMemoryEntries,
+  memoryWriteDeps,
+  moveMemory,
   OneTreeError,
   rebuildMemoryIndex,
   recordKnowledge,
@@ -216,6 +219,27 @@ it("保護ブランチの履歴を書き換えると、書き換えで外れた 
 
   expect(injected(charts)).toEqual([after]);
   expect(before).toBeLessThan(after);
+});
+
+it("fork 元の履歴が保護ブランチから切れても、commit 出所には解いた checkout の記録が残り、移動でも継ぐ", async () => {
+  const { db, task, injected } = board();
+  const charts = await localCharts();
+  const declarations = registered(charts);
+  seedTaskBranch(db, charts, task.id);
+  const cited = git(charts.path, "rev-parse", "main");
+  const rewritten = git(charts.path, "commit-tree", "main^{tree}", "-m", "Restart protected history");
+  git(charts.path, "update-ref", "refs/heads/main", rewritten);
+
+  const { entry_id } = recordKnowledge(db, memoryWriteDeps(declarations), {
+    scope: "charts", path: "tide", title: "Tide charts", text: "The chart reads tides.csv.",
+    source: { commit: cited.slice(0, 10) }, author: { activity: "worker_verb", name: "deckhand" },
+  }, "worker", at, task.id);
+
+  const source = { kind: "commit", ref: cited, declared_repo: null, declared_commit: rewritten };
+  expect(listMemoryEntries(db, {})).toMatchObject([{ id: entry_id, declared_repo: null, declared_commit: null, source }]);
+  expect(injected(charts)).toEqual([]);
+  const moved = moveMemory(db, declarations, { entry_id, scope: null, path: "tide", mover: HUMAN_AUTHOR }, "webui", at).entry_id;
+  expect(listMemoryEntries(db, { scope: null })).toMatchObject([{ id: moved, source }]);
 });
 
 it("書き込みの門は repo の無い登録中の workspace の Definition を数える —— 1枝1定義の門も一木の門も拒む", async () => {

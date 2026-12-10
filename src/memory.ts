@@ -113,7 +113,7 @@ export function currentDeclarations(board: { resolveWorkspace?: WorkspaceResolve
 export function memoryWriteDeps(declarations: Declarations, taskCommit?: (workspace: Declaration, prefix: string) => string | undefined): MemoryWriteDeps {
   return {
     declarations,
-    classifyCommitSource: (scope, sha) => {
+    resolveCommitCitation: (scope, sha) => {
       if (scope === null) throw new DomainError("a commit source needs a workspace; cite a board event for whole-board memory");
       const workspace = declarations(scope);
       if (workspace === undefined) throw new Error(`cannot resolve workspace ${scope} to verify commit ${sha}`);
@@ -190,7 +190,7 @@ interface SourceInput {
 
 export type MemoryWriteDeps = {
   declarations: Declarations;
-  classifyCommitSource: (scope: string | null, commit: string) => ReturnType<typeof protectedCommitSource>;
+  resolveCommitCitation: (scope: string | null, commit: string) => ReturnType<typeof protectedCommitSource>;
 };
 
 interface EntryInput {
@@ -337,7 +337,7 @@ function placeEntry(
 function createEntry(
   db: Db,
   declarations: Declarations,
-  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string; classifyCommitSource?: MemoryWriteDeps["classifyCommitSource"] },
+  fields: Omit<MemoryEntryFields, "source" | "source_kind" | RecordField> & { source?: SourceInput | MemorySource; writerTask?: string; resolveCommitCitation?: MemoryWriteDeps["resolveCommitCitation"] },
   origin: EventOrigin,
   at: Date,
   mark?: { question_id: string } | { supersedes: number[] },
@@ -355,17 +355,23 @@ function createEntry(
   // 人間の Behavior は任意で、Exemplar は必ず出所の Episode を持つ(ADR 0153 決定1・3)
   const mayCiteSource = (fields.kind === "behavior" && fields.author.activity === "human") || fields.kind === "exemplar";
   const ownSource = fields.kind === "definition" || fields.author.activity === "human";
-  const { source, writerTask, classifyCommitSource, ...body } = fields;
+  const { source, writerTask, resolveCommitCitation, ...body } = fields;
   if (ownSource && !mayCiteSource && source !== undefined) throw new DomainError("a definition or a human-written knowledge entry has no source: it is the writer's own declaration");
   return db.transaction(() => {
     // 解決済みの出所(事例の引用・編集が継ぐ旧の出所)はそのまま
     const resolved = source !== undefined && "kind" in source ? source : ownSource && source === undefined ? null : resolveSource(db, source);
     const citation = body.author.activity !== "human" && resolved?.kind === "commit" && source !== undefined && !("kind" in source)
-      ? requireCommitSource(body.scope, resolved.ref, classifyCommitSource?.(body.scope, resolved.ref))
+      ? requireCommitCitation(body.scope, resolved.ref, resolveCommitCitation?.(body.scope, resolved.ref))
       : undefined;
     const record = stampedRecord(db, declarations, body.scope, amends, writer);
-    // ADR 0484 決定1・2: 新たに解いた commit だけが、書いた時点の完全 ID と宣言の記録を出所に持つ。
-    const canonicalSource = citation ? commitCitation(citation.oid, record.declared_repo, record.declared_commit) : resolved;
+    let canonicalSource = resolved;
+    if (citation) {
+      // ADR 0484 決定2・3: fork 元が保護履歴から切れても、出所には解いた checkout の記録を残す。
+      const sourceRecord = writer !== undefined && record.declared_repo === null && record.declared_commit === null
+        ? stampedRecord(db, declarations, body.scope)
+        : record;
+      canonicalSource = commitCitation(citation.oid, sourceRecord.declared_repo, sourceRecord.declared_commit);
+    }
     const commitKind = citation && (citation.status === "landed" ? "record" : "inference");
     // ADR 0449 決定2: 人間の承認は文言への承認で保証ではない —— 修正値つき承認の人間名義のエントリも candidate の種別を継ぐ
     const source_kind = amends?.source_kind ?? commitKind ?? sourceKind(db, body.author, resolved, writerTask);
@@ -374,10 +380,10 @@ function createEntry(
   })();
 }
 
-function requireCommitSource(scope: string | null, commit: string, classification: ReturnType<MemoryWriteDeps["classifyCommitSource"]> | undefined) {
-  if (classification === "missing") throw new DomainError(`no commit ${commit} in ${scopeText(scope)}`);
-  if (classification === undefined) throw new Error(`no commit source classifier for ${commit} in ${scopeText(scope)}`);
-  return classification;
+function requireCommitCitation(scope: string | null, commit: string, citation: ReturnType<MemoryWriteDeps["resolveCommitCitation"]> | undefined) {
+  if (citation === "missing") throw new DomainError(`no commit ${commit} in ${scopeText(scope)}`);
+  if (citation === undefined) throw new Error(`no commit source resolver for ${commit} in ${scopeText(scope)}`);
+  return citation;
 }
 
 /** 書き込みの `supersedes`(ADR 0162 決定1・2): write で新エントリを書き、supersedes の各要素をその superseded にするのを
@@ -587,7 +593,7 @@ function withOptionalWriteRecord<T extends object>(db: Db, writer: string | unde
  *  無効化する時で、人間は書き込みで、AI は後継の承認のとき —— 修理子の置き換えは AI でも書き込みで(ADR 0449 決定7 の例外)。 */
 export function recordKnowledge(
   db: Db,
-  { declarations, classifyCommitSource }: MemoryWriteDeps,
+  { declarations, resolveCommitCitation }: MemoryWriteDeps,
   input: EntryInput & { supersedes?: number[] },
   origin: EventOrigin,
   at: Date,
@@ -610,7 +616,7 @@ export function recordKnowledge(
         createEntry(
           db,
           declarations,
-          { ...fields, classifyCommitSource, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
+          { ...fields, resolveCommitCitation, writerTask: writer ?? fields.writerTask, kind: "knowledge", state, original: inheritedOriginal(fields.original, replaced), addressee: null },
           origin,
           at,
           pending ? { supersedes } : undefined,
@@ -1403,14 +1409,14 @@ export function memoryScope(board: { workspace?: { name: string } }, task: Pick<
  *  承認は question を経由するので、ここでは作らない。 */
 export function createBehaviorCandidate(
   db: Db,
-  { declarations, classifyCommitSource }: MemoryWriteDeps,
+  { declarations, resolveCommitCitation }: MemoryWriteDeps,
   input: EntryInput & { addressee: string | null },
   origin: EventOrigin,
   at: Date,
 ): { entry_id: number; event_id: number } {
   return db.transaction(() => {
     const since = memoryWatermark(db);
-    const id = createEntry(db, declarations, { ...input, classifyCommitSource, kind: "behavior", state: "candidate", original: null }, origin, at);
+    const id = createEntry(db, declarations, { ...input, resolveCommitCitation, kind: "behavior", state: "candidate", original: null }, origin, at);
     requireOneTree(db, declarations, since);
     return { entry_id: id, event_id: id };
   })();

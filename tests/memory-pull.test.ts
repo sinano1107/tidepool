@@ -28,7 +28,7 @@ import { attributeObjections, refireRetrospectiveCalls } from "../src/retrospect
 import { getTask, logDecision, registerTask } from "../src/tasks.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import { stampTaskRecord } from "../src/workspace.js";
-import { declared, fixtureMemoryWrites } from "./declared.js";
+import { declared, FIXTURE_COMMIT_OID, fixtureMemoryWrites } from "./declared.js";
 import { FakeAttributionClient, FakeBehaviorDraftClient, noRetrospectiveCalls } from "./fakes.js";
 import { approveCandidateForTest, examineeRootId, FIXTURE_SPAWNED_EVENT_ID, FIXTURE_TASK, HUMAN_WEBUI, POSED_HEAD, poseAccepted, QUIET_EXIT, seedFixtureBoard, WORKER_SPAWNED, writeFixtureTranscript } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
@@ -485,7 +485,7 @@ it("read は本文・path・出所の参照と、書いた時点で決めた出�
 
   expect(readMemory(db, declared, reader, { ids: [inference, record] }, at)).toMatchObject({
     entries: [
-      { id: record, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "record", source: { kind: "commit", ref: "0a46a46000000000000000000000000000000000" } },
+      { id: record, title: "Build uses tsc", path: "build", text: "The build runs tsc.", source_kind: "record", source: { kind: "commit", ref: FIXTURE_COMMIT_OID } },
       { id: inference, title: "esbuild was slower", path: "build", text: "esbuild was judged slower here.", source_kind: "inference", source: { kind: "decision", ref: decision } },
     ],
   });
@@ -594,7 +594,7 @@ it("読み手が pin の子のとき、自分の event を出所に他の書き�
   ).entry_id;
   // AI の Knowledge は書き手の親の部分木にだけ届く(ADR 0449 決定1)—— 受験者の視界に入れるため受験者自身の書き込みとして組む
   // (受験者は記憶を書かない(ADR 0268 決定2)ので本番には無い形)
-  const digitsCommit = knowledge("commit", { commit: String(posed).padStart(7, "0") }, { id: examinee.taskId });
+  const digitsCommit = knowledge("commit", { commit: String(posed).padStart(40, "0") }, { id: examinee.taskId });
   const ids = [onOwnDecision, digitsCommit];
 
   expect(readMemory(db, declared, examinee, { ids }, at)).toMatchObject({ entries: [{ id: digitsCommit }], dropped: [] });

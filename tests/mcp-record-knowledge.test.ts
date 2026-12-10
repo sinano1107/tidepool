@@ -12,7 +12,7 @@ afterEach(() => t?.stop());
 
 const text = (result: any): string => result.content[0].text;
 
-it("record_knowledge は task の workspace をスコープにして、着地済みの commit は record、未着地の commit は inference として書く", async () => {
+it("record_knowledge は workspace と task checkout の commit を引用でき、task の workspace と worker の名義で書く", async () => {
   const { workspace, publish } = await makeRemoteBackedWorkspace("charts");
   const landed = git(workspace.path, "rev-parse", "refs/remotes/origin/main").slice(0, 10);
   publish("remote.txt", "landed after the citation\n", "advance protected main");
@@ -26,7 +26,7 @@ it("record_knowledge は task の workspace をスコープにして、着地済
 
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   try {
-    for (const [commit, source_kind] of [[landed, "record"], [unlanded, "inference"]] as const) {
+    for (const commit of [landed, unlanded]) {
       const result = await client.callTool({
         name: "record_knowledge",
         arguments: { path: "build/tests", title: `Build at ${commit}`, text: "npm test fails on Node 24.", source: { commit } },
@@ -38,7 +38,6 @@ it("record_knowledge は task の workspace をスコープにして、着地済
         version: null,
         scope: "charts",
         author: { activity: "worker_verb", name: t.worker.id },
-        source_kind,
       }));
     }
     expect(git(workspace.path, "rev-parse", `--disambiguate=${unlanded}`)).toBe("");
