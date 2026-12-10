@@ -1,6 +1,6 @@
 # 基準の行は今の値との比較にだけ使い、過去の事実は起きた transaction の中で event に書く —— 盤面の ref の書き込みと門の tip を記録に残す
 
-**Status 追記: 決定6 の旧版の完了で checkout を残す形は、取り置いて消すに置き換わる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定2、2026-12-10、issue #4340)。**
+**Status 追記: 決定6 の旧版の完了で checkout を残す形は、取り置いて消すに置き換わる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定2 —— 取り置けなければ決定4 で人間が捨てるまで盤面が持つ、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定6 の旧版の完了は、受理がやり直す解放では投げずに、解放を失敗にして checkout を残したことを告げ、回答を通す。後始末は今までどおり Quarantine を立てて checkout を残すが、本文は人間に満たせない条件を言わない([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定3・5、2026-12-10、issue #3156)。**
 

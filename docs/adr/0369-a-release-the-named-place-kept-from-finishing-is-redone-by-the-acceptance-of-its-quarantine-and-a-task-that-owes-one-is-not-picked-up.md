@@ -1,6 +1,6 @@
 # 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理がやり直す —— 済んでいない解放を持つ task は走らせない
 
-**Status 追記: 決定5 の「worker の repo の故障で残した checkout は変えない」と「failure question が在り処を告げ」は置き換わる —— worktree の regular file を取り置いて消し、取り置けなければ人間が捨てるまで盤面が持つ(解放は負わない)。在り処は告げない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3・4・7、2026-12-10、issue #4340)。**
+**Status 追記: 決定5 の「worker の repo の故障で残した checkout は変えない」と「failure question が在り処を告げ」は置き換わる —— worktree の regular file を取り置いて消し、取り置けなければ人間が捨てるまで盤面が持つ(解放は負わない)。決定7 の「checkout の削除は運ぶ段の完了だけに依る」には、取り置けずに盤面が持つ checkout が例外として加わる(消すのは人間の答えだけ)。在り処は告げない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3・4・7、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定3 の「名前の場所の事情なら受理を理由つきで拒む」は、名前の場所の ref が動いた場合に狭まる。盤面の記録が値を名指せない失敗は拒まない —— 比べるだけの値(基準の行)が無ければ比べずに運び、運ぶものを決める値(門の tip)が無ければ解放を失敗にして checkout を残し、回答を通す。拒否文は人間に満たせない条件を言わない([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定1〜3・5、2026-12-10、issue #3227 / #3156)。**
 

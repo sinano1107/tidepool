@@ -1,6 +1,6 @@
 # 他の task のブランチの commit を持つ worker の tip は、盤面が tip を受ける口で拒む —— 門は何も書かずに拒み、解放は書かずに失敗にして checkout を残す
 
-**Status 追記: 決定4 の運べない作業で checkout を残す形は、取り置いて消すに置き換わる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定2、2026-12-10、issue #4340)。**
+**Status 追記: 決定4 の運べない作業で checkout を残す形は、取り置いて消すに置き換わる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定2 —— 取り置けなければ決定4 で人間が捨てるまで盤面が持つ、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定4 は read-only 保証を運ぶ type には掛からない —— その解放は worker の tip を受ける口に届かず、完了済みでも決着前でも、他の task の commit を持つ tip は進んだ tip(`committed`)の read-only の残り物として記録し、checkout を消す([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1・2、2026-12-06、issue #4286)。**
 
