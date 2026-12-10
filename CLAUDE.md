@@ -1,6 +1,3 @@
-## Context Vault
-Everything about this project is gathered under `projects/tidepool` in context-vault.
-
 ## Agent skills
 
 ### Issue tracker
