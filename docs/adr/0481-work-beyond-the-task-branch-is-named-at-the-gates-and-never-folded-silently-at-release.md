@@ -12,7 +12,7 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
 
 1. **一般則: checkout の作業は、書く先のブランチの tip で表せなければならない。** 崩れていれば「ブランチ外の作業」である。
    - **到達** —— checkout のどの起点から辿れる object も tip から辿れる。起点はすべての ref(stash は reflog のすべての entry)、HEAD、
-     進行中の操作の印(merge・cherry-pick・revert・rebase・am)、linked worktree。`ORIG_HEAD`・`FETCH_HEAD` と reflog は worker が
+     進行中の操作の印(merge・cherry-pick・revert・rebase・am)、linked worktree(その HEAD・worktree ごとの ref・印)。`ORIG_HEAD`・`FETCH_HEAD` と reflog は worker が
      手放したものとして起点にしない(制限 参照)。到達は replace と grafts を効かせずに数える。盤面が書く ref は名前で外す(名前空間
      ごとは外さない —— worker がそこへ置いた作業が抜ける)。
    - **基準** —— worktree が tip の上にある: HEAD の commit が tip そのもので、進行中の操作が無く、linked worktree が無い。
@@ -29,30 +29,40 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
      取り置く —— linked worktree は実体が task の checkout の中にあるときだけ読む(ADR 0335 決定1 の線)。指し先は worker が書けるので、
      外を指せば存在と指し先を記録するだけで読まない(読めば checkout の外のファイルが名前の場所に恒久に入る)。取り置きは盤面の ref の
      書き込みとして基準に載り、リモートへは push せず、消さない(タスクブランチと同じ恒久の記録)。取り置いた後は今どおり checkout を
-     消して解放する。取り置きが上限(ADR 0357)を超えれば worker の repo の故障として task の失敗にし、checkout は残す。pickup ごとの
-     鍵なので、解放のやり直しは同じ鍵を取り置き済みと読む。
+     消して解放する。取り置きが上限(ADR 0357)を超えれば worker の repo の故障として task の失敗にし、checkout は残す。鍵の pickup は
+     その session の pickup の event で、取り置き済みかは event で判じる —— ref があって event が無いやり直しは event と question だけを補う。
+     消える例外は面接室の作り直しで、受験者の取り置きも一緒に消える。
    - 当たっても worker の作業が何も無い(HEAD が tip の祖先で worktree がその HEAD と同じで、他の起点にも無い)なら、何も書かずに解放する。
-5. **取り置きが起きたら、必ず人間の判断を通す。** 想定外の状態から退避した作業の上に、誰も見ないまま worker を続けさせない。
-   - failure question が既に開いている経路(escalate・watchdog・人間の停止)は、question を増やさず、その本文に取り置いたこと・項目・
-     取り置きの ref を足す。告知は checkout を残したとは言わない(消えている)。
-   - 人間を通らない経路(上限到達による中断・前提の破れの宣言)は、自動で続けず failure question(retry / abandon)を立てて止める。
-   - event `task_checkout_beyond_branch_kept` はどの経路でも残す。人間が retry を選んだ後の pickup は、取り置きの ref と項目を worker に注入する。
-6. **完了後の観測と read-only の残り物の観測は、4つ目の値 `beyond_branch` で記録するだけで、取り置かない**(ADR 0359 —— 成果ではない)。
+5. **取り置きが起きたら、必ず人間の判断を通す —— 経路を問わず、取り置き専用の question を1つ task の子に立てる。** 想定外の状態から
+   退避した作業の上に、誰も見ないまま worker を続けさせない。解放の経路ごとに既存の question へ写すと、question の種類(escalation・
+   premise_breach・failure)と決着の status の組ごとに穴が出る。
+   - 開いた question の子は親を塞ぐので、どの経路でも task は自動では続かない。status は変えない —— 決着済みの task(Interview の root の
+     完了・cancel)にも同じく付く。
+   - 答えは、未決着の task は `continue`(塞ぎを外す)、決着済みの task は `acknowledge` だけ。やめるのは既存の直接 cancel。
+   - 既存の question(escalation など)はそのまま別に立つ。worker が書いた本文に盤面の文を足さない。
+   - 上限到達による中断に failure question は立たないまま(ADR 0104)で、取り置きの question が task を塞ぐ。
+   - event と question は解放の中で DB に書く。
+6. **`continue` の後の pickup は、取り置きを新しい checkout へ同じ名前で運び、その名前と項目を worker に注入する。** 運ばなければ worker は
+   sha しか知らず中身に届かない。運んだ ref は盤面が書いた名前として起点から名前で外す(外す名前は記録から列挙できる)。
+7. **完了後の観測と read-only の残り物の観測は、4つ目の値 `beyond_branch` で記録するだけで、取り置かない**(ADR 0359 —— 成果ではない)。
    `committed` / `uncommitted` より先に判じ、値は1つで、当たった項目の名前を持つ。
-7. **worker に届く文は、commit を `task/<id>` の上に置くことを言う**(完了の前の commit の指示、escalate・前提の破れの宣言の「先に commit せよ」)。
-8. **判定の入力が読めなければ、既存の「repo が読めない」と同じに扱う。** commit の無い HEAD は読めないのではなく基準の崩れである。
-9. **盤面が task の checkout と作業台を作る fetch は tag を追わない**(ADR 0426 決定1 と同じ線)—— 注釈付き tag の object は tip から
+8. **worker に届く文は、commit を `task/<id>` の上に置くことを言う**(完了の前の commit の指示、escalate・前提の破れの宣言の「先に commit せよ」)。
+9. **判定の入力が読めなければ、既存の「repo が読めない」と同じに扱う。** commit の無い HEAD は読めないのではなく基準の崩れで、その WIP は
+   親の無い commit になる。
+10. **盤面が task の checkout と作業台を作る fetch は tag を追わない**(ADR 0426 決定1 と同じ線)—— 注釈付き tag の object は tip から
    辿れないので、追えば注釈付き tag を持つ workspace のすべての session が当たる。
 
 ## 制限
 
 - detached で commit した後に task ブランチへ戻ると、その commit は HEAD の reflog にしか無く、起点の外で失われる。reflog を起点にすれば
-  worker が意図して捨てたものまで当たるので、決定7 の文で予防する。
+  worker が意図して捨てたものまで当たるので、決定8 の文で予防する。
 
 ## 退けた形
 
 - **記録だけ残して今どおり畳む** —— checkout は解放で消えるので、記録した sha はどこからも辿れない。
 - **当たれば task の失敗にして checkout を残す**(この grilling で一度採った)—— 判定の穴がそのまま task の失敗と人間の手になる(テスト6)。
+- **経路ごとに既存の question へ写す(failure question を立てる・開いた question の本文に足す)** —— escalation に retry は無く、
+  worker の本文に足す口も無く、決着済みの task に failure question を立てれば `todo` に戻る。
 - **取り置いて自動で続ける** —— 想定外の状態の原因を誰も見ないまま、ずれた理解の上に作業が積まれる。
 - **一部だけ運び、残りを取り置く** —— 1つの異常の作業が、ブランチと取り置きの2箇所に分かれる。
 - **項目の列挙で判定を書く / 箇所ごと・checkout ごとに検査を書く** —— 列挙の外が黙って抜け、同じ則の写しがずれる。

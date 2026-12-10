@@ -1,5 +1,7 @@
 # 上限到達による worker の中断は失敗ではなく環境事象 —— ADR 0007 を実測の形の上で復活させる
 
+**Status 追記: 中断の解放でブランチ外の作業を取り置いたときは、failure question は立てないまま、取り置きの question が task を塞ぐ —— 人間が見るまで再開しない([ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md) 決定5、2026-12-10、issue #3259)。**
+
 **Status 追記: 決定1・3 の「`todo` 先頭」は ADR 0333 で置き換え(2026-10-31、issue #2780)** —— 中断した task は位置を変えずに `todo` へ戻り、再開の門が Throttle であることは変わらない。
 
 **Status 追記: 決定5 の「Codex の 429 の形は未観測なので建てない」は ADR 0261 で置き換え** —— Codex は報告なき exit の直後に Harness の使用量を読み直し、`turn.failed` があって窓が満杯なら上限到達による中断と認める。
