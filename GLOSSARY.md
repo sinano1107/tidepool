@@ -697,7 +697,7 @@ _Avoid_: 未コミット(別の事象)、残骸(shadow 残骸を指す)、detach
 
 ## 取り置き(Kept work)
 
-門の無い解放で、タスクブランチへ運べなかったブランチ外の作業を、盤面が名前の場所の task と pickup ごとの盤面の ref の下に置いた恒久の記録。タスクブランチは動かさず、ブランチ・着地・PR・系譜のどれにも数えず、リモートへは出さず、消さない。取り置きが起きた task には経路を問わず取り置きの question が子として立ち、task を塞ぐ —— 自動では続かず、人間が `continue` を選べば次の checkout に同じ名前で運ばれ、worker にその名前と項目が渡る(決着済みの task には `acknowledge` だけ)(2026-12-10 の grilling、issue #3259 / ADR 0481)。
+門の無い解放で、タスクブランチへ運べなかったブランチ外の作業を、盤面が名前の場所の task と pickup ごとの盤面の ref の下に置いた恒久の記録。タスクブランチは動かさず、ブランチ・着地・PR・系譜のどれにも数えず、リモートへは出さず、消さない。取り置きが起きた task には経路を問わず取り置きの question が子として立ち、task とその配下の子を塞ぐ —— 自動では続かず、親の cancel でも消えず、人間が `continue` を選ぶまで再開しない(決着済みの task には `acknowledge` だけ)。取り置きはその後のすべての pickup で checkout に同じ名前で運ばれ、worker にその名前と項目が渡る(2026-12-10 の grilling、issue #3259 / ADR 0481)。
 _Avoid_: 保存(DB に持つ値の一般語)、退避(WIP をタスクブランチに着ける行為)、kept checkout(checkout は消える)
 
 ## 記録された場所(Recorded place)

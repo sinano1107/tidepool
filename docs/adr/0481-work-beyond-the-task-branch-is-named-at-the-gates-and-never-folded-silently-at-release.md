@@ -36,14 +36,18 @@ tip の祖先にあれば、解放の WIP は tip の作業を巻き戻す。人
 5. **取り置きが起きたら、必ず人間の判断を通す —— 経路を問わず、取り置き専用の question を1つ task の子に立てる。** 想定外の状態から
    退避した作業の上に、誰も見ないまま worker を続けさせない。解放の経路ごとに既存の question へ写すと、question の種類(escalation・
    premise_breach・failure)と決着の status の組ごとに穴が出る。
-   - 開いた question の子は親を塞ぐので、どの経路でも task は自動では続かない。status は変えない —— 決着済みの task(Interview の root の
-     完了・cancel)にも同じく付く。
-   - 答えは、未決着の task は `continue`(塞ぎを外す)、決着済みの task は `acknowledge` だけ。やめるのは既存の直接 cancel。
+   - 開いた question の子は親を塞ぎ、親の配下の子も held にするので、どの経路でも task とその子は自動では続かない(ずれた worker の
+     分解の上で子を走らせない)。status は変えない —— 決着済みの task(Interview の root の完了・cancel)にも同じく付く。
+   - 答えは、未決着の task(`in_progress` を含む)は `continue`(塞ぎを外す)、決着済みの task は `acknowledge` だけ。答えはキューの
+     位置を動かさない(ADR 0333)。やめるのは直接 cancel か、開いている failure / premise_breach の abandon。
+   - 親の cancel を生き延びる(修理の type と同じ側)—— agent の redecompose や abandon で task が倒れても、question は `acknowledge` だけ
+     になって残り、人間が見ずに消えることはない。本文は、作業がタスクブランチではなく取り置きにあり、これが残る限り再開しないと言う。
    - 既存の question(escalation など)はそのまま別に立つ。worker が書いた本文に盤面の文を足さない。
    - 上限到達による中断に failure question は立たないまま(ADR 0104)で、取り置きの question が task を塞ぐ。
    - event と question は解放の中で DB に書く。
-6. **`continue` の後の pickup は、取り置きを新しい checkout へ同じ名前で運び、その名前と項目を worker に注入する。** 運ばなければ worker は
-   sha しか知らず中身に届かない。運んだ ref は盤面が書いた名前として起点から名前で外す(外す名前は記録から列挙できる)。
+6. **pickup は、その task のすべての取り置きを新しい checkout へ同じ名前で運び、その名前と項目を worker に注入する。** 運ばなければ
+   worker は sha しか知らず中身に届かない。盤面が checkout に書いた ref(取り置き・差分の始点)は、名前と書いたときの値の両方が
+   合うときだけ起点から外す —— worker はそれを書き換えられるので、値が変わっていれば起点として数える。
 7. **完了後の観測と read-only の残り物の観測は、4つ目の値 `beyond_branch` で記録するだけで、取り置かない**(ADR 0359 —— 成果ではない)。
    `committed` / `uncommitted` より先に判じ、値は1つで、当たった項目の名前を持つ。
 8. **worker に届く文は、commit を `task/<id>` の上に置くことを言う**(完了の前の commit の指示、escalate・前提の破れの宣言の「先に commit せよ」)。
