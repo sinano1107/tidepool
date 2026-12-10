@@ -1,6 +1,6 @@
 # 完了の門は tip を記録に着けるまで `done` にせず、完了済みの解放は記録の tip だけを運ぶ —— 報告後の書き込みは記録され、名前の場所を止めない
 
-**Status 追記: cancel 済みの task で checkout が読めないときに question を立てずに残す形は、worktree の regular file の取り置きと取り置きの question に置き換わる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3・4、2026-12-10、issue #4340)。**
+**Status 追記: cancel 済みの task で checkout が読めないときに question を立てずに残す形は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定2・3 の「完了済みの解放」に、ADR 0448 決定4 ①で承認待ちに止めた task の解放が加わる —— worker は成功を受け取っているので、その後の checkout の変更は報告後の書き込みで、解放は止まりが持つ門の tip だけを残し、merge back はしない。決定5 の観測も同じに掛かる([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
 

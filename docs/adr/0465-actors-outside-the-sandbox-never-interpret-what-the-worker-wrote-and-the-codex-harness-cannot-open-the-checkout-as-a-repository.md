@@ -1,6 +1,6 @@
 # sandbox の外の主体は worker の書いたものを解釈しない —— Codex harness の env では checkout を repo として開けなくし、vendor の防御に乗る枝は版上げの門で確かめる
 
-**Status 追記: 決定3 の閉じ方は決まった —— 盤面は worker が書いた repo を人間が開く対象として渡さず、運べなかった作業は取り置いて checkout を消し、人間は盤面が出す差分を読む([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md)、2026-12-10、issue #4340)。**
+**Status 追記: 決定3 の閉じ方は決まった —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 2026-12-06 の grilling(issue #4345、#4341 の族の根)で決定。#4341 で、Codex の worker が `.git/commondir` か worktree に置いた入れ子 repo の config に書いた `filter.*.clean` を、Codex harness 自身の `git status --porcelain` が sandbox の外で実行した。harness は `core.hooksPath` と `core.fsmonitor` を `-c` で塞いでいるが、filter は覆っていない。tidepool も Codex の profile で `.git/hooks` と `.git/config` だけを読むだけに戻していた(#849)。git の設定面を列挙で塞ぐ防御は、主体ごとに漏れ続けてきた。実測の表は #4341・#4346・#4347・#4348 のコメントに置く。
 

@@ -1,6 +1,6 @@
 # 盤面が worker の tree に撃つ git は有界で、上限で止まった手は worker の repo の故障である —— 観測の失敗でも名前の場所の quarantine でもない
 
-**Status 追記: 決定2 の「task は failure question へ、checkout は残す」の後半は置き換わる —— 上限で止まった手は今どおり worker の repo の故障だが、盤面は worktree の regular file を取り置いて checkout を消し、取り置けなければ人間が捨てるまで盤面が持つ。在り処は告げない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3・4・7、2026-12-10、issue #4340)。**
+**Status 追記: 決定2 の「checkout は残す」は、一般則に従う(上限で止まった手が worker の repo の故障である分類は変えない) —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定2 の「上限で止まった手」は記録として確かめ終えていない byte を読む手に限る —— 記録の byte だけで読める部分は上限を持たない名前の場所の側の手に分け、上限超過の帰責は段でなく手が読む byte で決まる。語は残し、意味は原因の断定でなく止めるものの分類である([ADR 0423](0423-a-bounded-git-call-reads-bytes-not-yet-verified-into-the-record-and-what-reads-only-the-record-runs-unbounded.md) 決定1〜4・6、2026-11-26、issue #3855)。**
 

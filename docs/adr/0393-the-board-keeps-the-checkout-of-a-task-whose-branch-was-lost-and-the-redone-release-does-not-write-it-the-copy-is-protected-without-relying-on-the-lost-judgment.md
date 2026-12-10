@@ -1,6 +1,6 @@
 # 失われた event を刻んだ task の checkout を盤面は消さず、やり直した解放は失われた `task/<id>` を書かない —— 写しの保護は「失われた」の判定に頼らない
 
-**Status 追記: 決定1 の「checkout を消さない」と決定3 の「在り処を告げる」は置き換わる —— 盤面は失われた task の checkout の作業を取り置いて checkout を消し、取り置きの question が告げる。#3536 の着地の経路は要らなくなる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定2・7、2026-12-10、issue #4340)。**
+**Status 追記: 決定1(checkout を消さない)と決定3(在り処を告げる)は、一般則に従う —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定2 は、運ぶものを決める値を記録が名指せない解放は失敗にして checkout を残し、回答を拒まない、という一般則の一例になった。門の tip を持たない旧版の完了も同じ行き先に落ちる([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定3、2026-12-10、issue #3156)。**
 
