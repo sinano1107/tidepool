@@ -194,6 +194,18 @@ it("注釈付き tag を持つ名前の場所から開いた task の checkout �
   expect(verdict(await pickedUp(named))).toEqual([]);
 });
 
+it("worker が ref を pack しても、packed-refs の ref を loose と同じに読む —— 何もしなければ当たらず、packed-refs にだけある別のブランチは当たる", async () => {
+  const s = await pickedUp();
+  commitWork(s.checkout, "work.txt", "work\n");
+  git(s.checkout, "pack-refs", "--all");
+  expect(verdict(s)).toEqual([]);
+
+  const aside = detachedCommit(s.checkout);
+  git(s.checkout, "update-ref", "refs/heads/aside", aside);
+  git(s.checkout, "pack-refs", "--all");
+  expect(verdict(s)).toEqual([{ kind: "ref", ref: "refs/heads/aside", sha: aside }]);
+});
+
 it.each<[string, (checkout: string) => void]>([
   [
     "packed-refs の壊れた行",

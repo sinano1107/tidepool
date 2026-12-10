@@ -1088,7 +1088,7 @@ function untrustedRefValue(read: UntrustedRead, rel: string): HeadOrigin {
 function untrustedLooseRefs(read: UntrustedRead, dir: string, under: string, refs: Map<string, string>): void {
   assertBeforeDeadline(read);
   if (!untrustedEntry(read, `${dir}/${under}`, "directory")) return;
-  for (const name of readdirSync(join(read.checkout, dir, under)).filter((name) => !name.endsWith(".lock"))) {
+  for (const name of readdirSync(join(read.checkout, dir, under)).filter((name) => !name.endsWith(".lock")).sort()) {
     const rel = `${dir}/${under}/${name}`;
     if (lstatSync(join(read.checkout, rel)).isDirectory()) untrustedLooseRefs(read, dir, `${under}/${name}`, refs);
     else {
@@ -1123,7 +1123,8 @@ function untrustedGitDirOrigins(read: UntrustedRead, dir: string, shared: Map<st
 }
 
 /** ADR 0481 決定1・2: checkout の起点を `readUntrustedTip` と同じ規律で読む —— git に worker の `.git` を開かせない。packed-refs の行が
- *  壊れていれば読めない(#3826 —— git は黙って飛ばす)。loose の ref が packed-refs の同じ名前に勝つ。 */
+ *  壊れていれば読めない(#3826 —— git は黙って飛ばす)。loose の ref が packed-refs の同じ名前に勝つ。並びは名前順(拒否文が安定する)。
+ *  shortcut: ref と行をメモリに全部持ち、縛るのは段の上限の時刻だけ —— ref が数十万に積まれた checkout が出れば件数でも縛る。 */
 function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
   const packed = new Map<string, string>();
   if (untrustedEntry(read, ".git/packed-refs", "regular file")) {
@@ -1146,7 +1147,7 @@ function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
   }
   const worktrees: CheckoutOrigins["worktrees"] = [];
   if (untrustedEntry(read, ".git/worktrees", "directory")) {
-    for (const name of readdirSync(join(read.checkout, ".git", "worktrees"))) {
+    for (const name of readdirSync(join(read.checkout, ".git", "worktrees")).sort()) {
       untrustedEntry(read, `.git/worktrees/${name}`, "directory");
       worktrees.push({ name, ...untrustedGitDirOrigins(read, `.git/worktrees/${name}`, refs) });
     }
