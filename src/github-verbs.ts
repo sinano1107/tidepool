@@ -65,7 +65,8 @@ export function attribution(author: VerbAuthor, taskId: string): string {
 }
 
 /** 帰属の段落を足した本文。足して上限を超えるなら、worker が使える字数を告げて拒む —— 本文を縮めれば通る失敗(ADR 0424 決定1)。
- *  字数は code point で数える —— GitHub も code point で数える(#3577 の実測)。 */
+ *  字数は code point で数える —— issue の本文は GitHub も code point で数え、コメントは UTF-8 で 262,144 バイトまでなので 65,536 code point
+ *  なら収まる(#3577 の実測)。 */
 function signedBody(body: string, author: VerbAuthor, taskId: string): string {
   const signed = `${body}\n\n${attribution(author, taskId)}`;
   const length = [...signed].length;

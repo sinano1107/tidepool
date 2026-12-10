@@ -1,6 +1,7 @@
 // #4149 / spec #4144: 盤面が GitHub に書く本文の組み立て —— agent の書いた中身では issue の参照と @ を効かなくし、定型フッタ・Closes・帰属の段落は素のまま足す。
 
-/** GitHub が issue・PR・コメントの本文に取る字数の上限(#3273 の実測: `Body is too long (maximum is 65536 characters)`)。 */
+/** GitHub が issue と PR の本文に取る字数の上限 —— code point で数える(#3273・#3577 の実測)。コメントの上限は UTF-8 で 262,144 バイトで、
+ *  この値で切れば UTF-16 の単位でも code point でも収まる(#3577 の実測。拒否の文言はコメントでも `maximum is 65536 characters`)。 */
 export const GITHUB_BODY_MAX = 65536;
 export const GITHUB_PR_TITLE_MAX = 256;
 
