@@ -1,5 +1,7 @@
 # 盤面が worker の tree に撃つ git は有界で、上限で止まった手は worker の repo の故障である —— 観測の失敗でも名前の場所の quarantine でもない
 
+**Status 追記: 決定2 の「task は failure question へ、checkout は残す」の後半は置き換わる —— 上限で止まった手は今どおり worker の repo の故障だが、盤面は worktree の regular file を取り置いて checkout を消し、取り置けなければ人間が捨てるまで盤面が持つ。在り処は告げない([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3・4・7、2026-12-10、issue #4340)。**
+
 **Status 追記: 決定2 の「上限で止まった手」は記録として確かめ終えていない byte を読む手に限る —— 記録の byte だけで読める部分は上限を持たない名前の場所の側の手に分け、上限超過の帰責は段でなく手が読む byte で決まる。語は残し、意味は原因の断定でなく止めるものの分類である([ADR 0423](0423-a-bounded-git-call-reads-bytes-not-yet-verified-into-the-record-and-what-reads-only-the-record-runs-unbounded.md) 決定1〜4・6、2026-11-26、issue #3855)。**
 
 **Status 追記: 決定1 の有界の対象は path の持ち主でなく byte の出所 —— worker の `.git` から写した盤面所有の repo からの fetch も含む。決定2 の分類は、写す段の失敗(worker の repo の故障)と名前の場所へ fetch する段の失敗(名前の場所の側)に分かれる([ADR 0364](0364-the-board-never-opens-the-workers-git-as-a-repository-and-fetches-the-tip-from-a-board-owned-copy-of-its-regular-files.md) 決定2・3、2026-11-09、issue #3097)。**

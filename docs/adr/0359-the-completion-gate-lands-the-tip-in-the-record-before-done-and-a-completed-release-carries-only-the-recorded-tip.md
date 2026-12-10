@@ -1,5 +1,7 @@
 # 完了の門は tip を記録に着けるまで `done` にせず、完了済みの解放は記録の tip だけを運ぶ —— 報告後の書き込みは記録され、名前の場所を止めない
 
+**Status 追記: cancel 済みの task で checkout が読めないときに question を立てずに残す形は、worktree の regular file の取り置きと取り置きの question に置き換わる([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定3・4、2026-12-10、issue #4340)。**
+
 **Status 追記: 決定2・3 の「完了済みの解放」に、ADR 0448 決定4 ①で承認待ちに止めた task の解放が加わる —— worker は成功を受け取っているので、その後の checkout の変更は報告後の書き込みで、解放は止まりが持つ門の tip だけを残し、merge back はしない。決定5 の観測も同じに掛かる([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
 
 **Status 追記: 決定3・4 の、門のある完了の解放が門の tip を基準の行の候補から引く読みは置き換わった —— `task_completed` の門の tip から読み、持たない event は決定1 の旧版の完了の経路に落とす([ADR 0478](0478-the-baseline-only-compares-the-current-value-and-past-facts-are-written-as-events-in-the-transaction-where-they-happen.md) 決定6、2026-12-10、issue #3156)。**

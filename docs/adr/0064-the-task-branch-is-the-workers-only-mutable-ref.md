@@ -1,5 +1,7 @@
 # タスクブランチは worker の唯一の可変 ref である
 
+**Status 追記: 決着した受験者の checkout が記録として残る線は取り下げた —— ほかの task と同じに解放する([ADR 0485](0485-the-board-never-hands-a-worker-written-repo-to-a-human-work-it-cannot-carry-is-set-aside-and-the-checkout-is-removed.md) 決定6、2026-12-10、issue #4340)。**
+
 **Status 追記: 「なぜ今か」の「自分のタスクブランチへの `git merge` は本不変条件の下で合法」は、他の task のブランチの commit を持つ tip についてだけ狭まる —— 盤面は tip を受ける口で拒む([ADR 0417](0417-a-worker-tip-holding-another-tasks-commits-is-refused-where-the-board-receives-it-the-gate-writes-nothing-and-a-release-fails-and-keeps-the-checkout.md)、2026-11-25、issue #3824)。**
 
 **Status 追記: 決定4 の「失敗した publish は `remote remove` で巻き戻る」は偽になる —— 巻き戻しは `remote add` が書いた節を外し、push の後に書いた写しを publish の前の値へ戻す。撮り直す対象がそもそも残らないことは変わらない([ADR 0066](0066-workspaces-are-born-local-and-publish-grants-the-remote.md) 決定5 の Status 追記、2026-11-19、issue #3197)。**
