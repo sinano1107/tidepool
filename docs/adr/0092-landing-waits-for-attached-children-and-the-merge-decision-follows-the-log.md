@@ -1,5 +1,7 @@
 # 着地は付帯子の決着を待ち、merge 判断はログ流し読みの後に置く
 
+**Status 追記: 決定1 の門に「子孫の書く先に生きている conflict の受け手が無い」が加わる —— 解き手は付帯子でなくなったので、未決着の付帯子の数には入らない([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定3、2026-12-11、issue #4509)。**
+
 **Status: 決定3 の「条件は起動の瞬間に読み直す」は ADR 0105 で `auto_if_ci_green` の merge 実行時にも適用されるよう拡張済み** — 門はキュー投入時だけでなく merge の直前にも読まれる。 決定1 の登録時の門の述語は ADR 0106 で「未束ねの異議ゼロ」まで広げられ、決定5・ADR 0105 決定4 と同じ述語になった。 決定3 の再発火は ADR 0225 で、PR 昇格を abandon した祖先については `land()` ではなく昇格の question の立て直しになり、abandon の時点から内容が変わったときにだけ起きる。
 
 **Status 追記: 決定3 の「走査は新設しない」は ADR 0241 で置き換わった** —— 再発火は、付帯子の決着を含む pickup の契機と毎時のティックが突く収束(盤面全体の根を記録と内容から導いて撃つ)の一部になった。

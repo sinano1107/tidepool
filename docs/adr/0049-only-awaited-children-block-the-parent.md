@@ -1,5 +1,7 @@
 # 親を塞ぐのは親が待っている子だけであり、付帯子は塞がない
 
+**Status 追記: 「この2種だけが blocked を導出し、完了を塞ぐ」に、書く先に生きている conflict の受け手(未決着の解き手か question が開いている作業台)が加わる —— 解き手は親が待つ子でも付帯子でもない独自の種類の子で、書く先の持ち主を塞ぐ([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定3・5、2026-12-11、issue #4509)。**
+
 **Status 追記: 親を塞ぐのは決定の2種に加えて、計画の work が別の workspace に置いた分解元つきの根である —— 子ではないが、委譲の読み手には子として読まれる。付帯子とその子孫が分解元の根は待たれない ([ADR 0384](0384-a-child-shares-its-parents-workspace-and-work-in-another-workspace-becomes-a-root-whose-origin-delegates-only-when-it-is-plan-work.md) 決定4・5、2026-11-20、issue #1796)。**
 
 issue #181 で決定。`completeTask` のガード(`src/tasks.ts:691`)と blocked の導出は、同じ

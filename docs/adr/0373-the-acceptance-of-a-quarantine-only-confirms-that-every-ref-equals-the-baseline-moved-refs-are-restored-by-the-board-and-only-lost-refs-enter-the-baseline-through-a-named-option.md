@@ -1,5 +1,7 @@
 # Quarantine の受理は全 ref が基準と同じであることだけを確かめる —— 動いた ref は盤面が「基準へ戻す」で戻し、失われた ref だけが名指しの選択肢で基準に入る
 
+**Status 追記: 決定9 の「merge back の conflict は解放の中でも受理の中でも作業台を開く」は外れる —— merge back の conflict は収束が立てる解き手が受け、作業台は解き手が倒れたときと人間しか書けないものに書く conflict にだけ、question つきで開く([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定2・4・7、2026-12-11、issue #4509)。**
+
 **Status 追記: 決定12 の突き合わせは、基準の行の無い名前の場所では比べずに今の値の上に運ぶ —— 決定7 が受理の比較で行の無い名前を比べないのと揃える([ADR 0480](0480-a-redone-release-the-record-cannot-name-a-value-for-skips-the-comparison-or-fails-and-keeps-the-checkout-and-never-refuses-forever.md) 決定2、2026-12-10、issue #3227)。**
 
 **Status 追記: 決定12 の「完了の門は worker を拒むだけで Quarantine を立てない」のうち Quarantine を立てない点は保つ。「retry では直らない、escalate する」と言う拒否文は、failure question を登録して session を回収する形に変わる([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**
