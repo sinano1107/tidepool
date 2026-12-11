@@ -20,7 +20,8 @@ workspace が増えても、repo のテストのコマンドが変わっても�
    数えるのは、値を足せば開く拒否だけである。明示の deny、盤面の hook、read-only 型の書き込みツールの拒否は、値では開けないので数えない。
 4. **Codex は最初から同じ語で表す。** Codex は今も review を取れるが、許可コマンドの層を持たない(ADR 0460 決定7)。
    今の Codex の session は、コマンドの床が欄なし、通信先が `null` になる。証拠が得られる日が来たら、`null` を配列に変えるだけで済む。
-5. **人間には、task を読む面に並べる。** 完了報告の行(triage の log)と、failure question・エスカレーションの question の本文の下である。
+5. **人間には、task を読む面に並べる。** 完了報告の行(triage の log)と、worker の session を持つ task についての question
+   (escalation・failure・premise_breach・stop_reason)の本文の下である。
    表示を組み立てる関数は1つにして、それらの面で共有する。拒否が1件以上ある task にだけ出し、同じ文は回数でまとめる。観測していない床は、その欄の中の一文に留める。
    PR へのコメントには出さない(読み手が repo の公開範囲に広がる)。merge の問いの本文にも入れない(review の中身を merge の問いに入れないという今の形を保つ)。
    workspace ごとの集計は作らない。読み手は task の一覧で足りる。
