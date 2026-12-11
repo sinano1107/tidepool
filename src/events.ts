@@ -880,7 +880,7 @@ export type EventPayload =
   // bytes = 切る前の CallToolResult を丸ごとシリアライズしたバイト数(ADR 0195 追記1)。worker の面では session の task id を載せる。
   | { kind: "response_truncated"; surface: "management" | "worker"; verb: string; bytes: number; budget: number; task_id?: string }
   // ADR 0476 決定1・5: 盤面が起動時に1回書く盤面の版(盤面スコープ)。読み手は不具合を追う人間だけ —— push・決定ログ・judge の入力に載せない
-  | ({ kind: "board_started" } & BoardRevision);
+  | ({ kind: "board_started"; node: string } & BoardRevision);
 
 export type EventKind = EventPayload["kind"];
 
@@ -993,6 +993,10 @@ type BoardScopedKind = (typeof BOARD_SCOPED_KINDS)[number];
 export type TaskScopedPayload = Exclude<EventPayload, { kind: BoardScopedKind }>;
 export type EventOrigin = "webui" | "mcp" | "worker" | "board";
 
+// ADR 0476 決定6: Node の版を記録する前の起動行には node が無い。
+type StoredEventPayload = Exclude<EventPayload, { kind: "board_started" }>
+  | ({ kind: "board_started"; node?: string } & BoardRevision);
+
 export interface EventRow {
   id: number;
   /** null は盤面スコープのイベント(`BOARD_SCOPED_KINDS`)。 */
@@ -1000,7 +1004,7 @@ export interface EventRow {
   actor_id: string;
   origin: EventOrigin;
   kind: EventKind;
-  payload: EventPayload;
+  payload: StoredEventPayload;
   created_at: string;
 }
 
@@ -1156,7 +1160,7 @@ export function taskDecisionLog(db: Db, taskId: string): DecisionLogEntry[] {
 /** events 表の生の行(payload が文字列)を EventRow に戻す。SELECT で足した列(listLog の workspace)は `Extra` としてそのまま通す。 */
 export function parseEventRow<Extra = unknown>(row: unknown): EventRow & Extra {
   const raw = row as Omit<EventRow, "payload"> & { payload: string };
-  return { ...raw, payload: JSON.parse(raw.payload) as EventPayload } as EventRow & Extra;
+  return { ...raw, payload: JSON.parse(raw.payload) as StoredEventPayload } as EventRow & Extra;
 }
 
 /** 盤面全体の最新の event id(無ければ 0)—— この時点より後に書かれる event を分ける線。 */
@@ -1170,7 +1174,7 @@ export function getEvent(db: Db, id: number): EventRow | undefined {
 }
 
 /** payload を kind で絞った EventRow。 */
-export type EventRowOf<K extends EventKind> = EventRow & { payload: Extract<EventPayload, { kind: K }> };
+export type EventRowOf<K extends EventKind> = EventRow & { payload: Extract<StoredEventPayload, { kind: K }> };
 
 /** kind(複数可)で盤面全体の event を id 順に引く。`after` より後(排他)・`upTo` まで(包含)に絞れる。 */
 export function listEventsOfKinds<K extends EventKind>(
