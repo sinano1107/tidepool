@@ -810,7 +810,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     try {
       return await check();
     } catch (err) {
-      throw Object.assign(new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err))), { cause: err });
+      throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
     }
   };
   // 前半の項1つが落ちるか
