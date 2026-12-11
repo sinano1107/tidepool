@@ -1224,6 +1224,56 @@ export function listEvents(db: Db, taskId: string): EventRow[] {
     .map((r) => parseEventRow(r));
 }
 
+/** ADR 0485 決定3: 人間の面で伏せる、盤面が作った task の checkout の在り処 —— どの pickup の checkout も、読む checkout と実環境の checkout も。
+ *  `taskId` が null なら盤面のどの task のものも。面接室と作業台の在り処は入らない。長い順 —— 短い在り処が長い在り処の前置きでも、長い方を先に伏せる。 */
+function taskCheckoutLocations(db: Db, taskId: string | null): string[] {
+  const opened = taskId === null ? listEventsOfKinds(db, ["task_checkout_opened"]) : listEvents(db, taskId);
+  return opened
+    .flatMap(({ payload }) =>
+      payload.kind === "task_checkout_opened" ? [payload.path, ...(payload.reads ?? []).map(({ path }) => path), ...(payload.real_environment ? [payload.real_environment.path] : [])] : [],
+    )
+    .sort((a, b) => b.length - a.length);
+}
+
+/** 伏せた在り処の印。 */
+const HIDDEN_CHECKOUT = "<task checkout>";
+
+const markLocations = (text: string, locations: readonly string[]): string => locations.reduce((hidden, location) => hidden.replaceAll(location, HIDDEN_CHECKOUT), text);
+
+/** ADR 0485 決定3: 盤面が人間に書く文から task の checkout の在り処を伏せる —— worker に届く文(在り処を持つ)から人間に届く文を組む。
+ *  主語に添えた「 at <在り処>」は落とし、ほか(git や fs の失敗の本文が名指す path)は印に置き換える。`taskId` が null なら盤面のどの task のものも
+ *  (どの task の失敗か分からない拒否の文)。 */
+export function hideTaskCheckoutLocations(db: Db, taskId: string | null, text: string): string {
+  const locations = taskCheckoutLocations(db, taskId);
+  const dropped = locations.reduce((hidden, location) => hidden.replace(new RegExp(` at ${location.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`, "g"), ""), text);
+  return markLocations(dropped, locations);
+}
+
+/** 人間の面(API・管理 MCP)が返す event の行 —— payload のどの文字列でも、その行の task の checkout の在り処を印に置き換える(ADR 0485 決定3)。
+ *  文の語は落とさない —— payload には worker が書いた文(完了の報告など)も入る。記録そのものと盤面の読み手(`listEvents`)は在り処を持ったまま。 */
+export function withCheckoutLocationsHidden<T extends { task_id: string | null; payload: unknown }>(db: Db, rows: T[]): T[] {
+  const byTask = new Map<string, string[]>();
+  const locationsOf = (taskId: string) => byTask.get(taskId) ?? byTask.set(taskId, taskCheckoutLocations(db, taskId)).get(taskId)!;
+  return rows.map((row) => {
+    if (row.task_id === null) return row;
+    const locations = locationsOf(row.task_id);
+    const hide = (value: unknown): unknown =>
+      typeof value === "string" ? markLocations(value, locations)
+      : Array.isArray(value) ? value.map(hide)
+      : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, field]) => [key, hide(field)]))
+      : value;
+    const payload = row.payload as StoredEventPayload;
+    // 取り置きが読まなかった linked worktree の指し先も checkout の在り処 —— worker が書いた値なので、文を伏せる鍵にせず欄ごと伏せる
+    const shown = payload.kind === "task_checkout_beyond_branch_kept"
+      ? { ...payload, outside_worktrees: payload.outside_worktrees.map(({ name, gitdir }) => ({ name, gitdir: gitdir === null ? null : HIDDEN_CHECKOUT })) }
+      : payload;
+    return locations.length === 0 && shown === payload ? row : { ...row, payload: hide(shown) };
+  });
+}
+
+/** 人間の面が返す task の event(`withCheckoutLocationsHidden`)。 */
+export const listEventsForHumans = (db: Db, taskId: string): EventRow[] => withCheckoutLocationsHidden(db, listEvents(db, taskId));
+
 /** spawn の後に書かれうる、process を1つも持たなかった pickup の決着(ADR 0118 決定1 の never-ran)。`pickup_stopped` は
  *  spawn より前にしか書かれないので入らない。決着の kind の対応表はこれ1つ(ADR 0316 決定4)。 */
 export const NEVER_RAN_KINDS: readonly EventKind[] = ["spawn_failed", "record_container_unwritable"];

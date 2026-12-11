@@ -21,7 +21,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { appendEvent, type EventOrigin, getEvent, latestEventId, latestEventOfTask, listEventsOfKinds, type TaskScopedPayload } from "./events.js";
+import { appendEvent, type EventOrigin, getEvent, hideTaskCheckoutLocations, latestEventId, latestEventOfTask, listEventsOfKinds, type TaskScopedPayload } from "./events.js";
 import {
   type AddTierAmendment,
   applyExecutionSettingsChange,
@@ -804,12 +804,13 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     if (result.status === "unauthorized") quarantineCliAuthForProvider(deps.db, provider, presentClock.now(), result.reason);
     throw new DomainError(`${row} still cannot run: ${result.reason}`);
   };
-  // workspace の検査の失敗は、どれも理由をそのまま人間へ返す回答の拒否である
+  // workspace の検査の失敗は、どれも理由を人間へ返す回答の拒否である。ADR 0485 決定3: 理由(解放した checkout を消せない fs の失敗など)が
+  // 名指す task の checkout の在り処は伏せる —— どの task のものかは理由から分からないので、盤面のどの task のものも
   const refuseOnError = async <T>(check: () => T | Promise<T>): Promise<T> => {
     try {
       return await check();
     } catch (err) {
-      throw new DomainError(err instanceof Error ? err.message : String(err));
+      throw new DomainError(hideTaskCheckoutLocations(deps.db, null, err instanceof Error ? err.message : String(err)));
     }
   };
   // 前半の項1つが落ちるか
@@ -954,7 +955,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         run();
       } finally {
         keptCheckouts.push(
-          ...listEventsOfKinds(deps.db, ["task_checkout_kept"], { after }).map(({ task_id, payload }) => KEPT_TASK_CHECKOUT.kept(payload.path, isSettled(getTask(deps.db, task_id!)?.status))),
+          ...listEventsOfKinds(deps.db, ["task_checkout_kept"], { after }).map(({ task_id }) => KEPT_TASK_CHECKOUT.notice(task_id!, isSettled(getTask(deps.db, task_id!)?.status))),
         );
       }
     };

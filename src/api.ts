@@ -24,7 +24,7 @@ import {
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, type DraftClient, draftCompletion, draftTask } from "./draft.js";
-import { advanceLogCursor, getLogCursor, listEvents } from "./events.js";
+import { advanceLogCursor, getLogCursor, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { type GitHubClient, OPEN_ISSUES_LIMIT } from "./github.js";
@@ -137,7 +137,6 @@ import {
   countUnsettledTasksReferencing,
   countUnsettledWorkAssignedTo,
   directCancelDiscards,
-  examineeCheckoutPath,
   getTask,
   interviewRoomPath,
   latestPosedProbe,
@@ -1779,7 +1778,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
       return passedIds.get(taskId);
     };
-    const entries = listLog(db, workspace?.name).map((entry) => ({
+    // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
+    const entries = withCheckoutLocationsHidden(db, listLog(db, workspace?.name)).map((entry) => ({
       ...entry,
       // A human-authored entry remains in the log and can still be objected
       // to, but it is never new information to that same single human.
@@ -2357,7 +2357,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   router.get("/tasks/:id/events", (req, res) => {
-    sendJson(res, listEvents(db, req.params.id));
+    sendJson(res, listEventsForHumans(db, req.params.id));
   });
 
   router.get("/tasks/:id", async (req, res) => {
@@ -2382,8 +2382,6 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       ...(task.status === "todo" && task.assignee !== HUMAN_ACTOR_ID && { blocking_root: blockingRoot(task) ?? undefined }),
       // 見えないことだけが穴(ADR 0082 の線): Interview の root の面接室のホスト上の在り処と、受験者が分岐する出題の head(ADR 0273 決定1・3)
       ...(task.type === "interview" && { interview_room: interviewRoomPath(db, task.id) ?? null, posed_head: latestPosedProbe(db, task.id)?.head ?? null }),
-      // 受験者の答案の在り処 —— 自分の checkout(ADR 0276 決定4)
-      ...(task.interview_target_id !== null && { examinee_checkout: examineeCheckoutPath(db, task.id) ?? null }),
       // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処(完了の dialog が text C4 で言う)と、開いている間のコマンド
       ...(presented.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(workspacesDir), task)),
     } satisfies WireContract["GET /api/tasks/:id"]);

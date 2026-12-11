@@ -11,7 +11,7 @@ import { namePickupPredicates, taskRoomPickupPredicates } from "../src/pickup-pr
 import { openQuarantineQuestion, type QuarantineChecks, registerQuarantine } from "../src/quarantine.js";
 import { refireRetrospectiveCalls } from "../src/retrospective.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, completeAudit, completeTask, examineeCheckoutPath, getTask, interviewRoomPath, listChildren, logDecision, poseProbe, registerTask, retryInterviewRoot, sessionRealEnvironmentCheckout, type Task, unsettledOpenersOf } from "../src/tasks.js";
+import { cancelTaskDirectly, completeAudit, completeTask, getTask, interviewRoomPath, listChildren, logDecision, poseProbe, registerTask, retryInterviewRoot, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath, taskCheckoutWasReleased, unsettledOpenersOf } from "../src/tasks.js";
 import { acceptTeardownQuarantine, runTeardown, teardownStep } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
 import {
@@ -267,7 +267,7 @@ it("出題の後、head は面接室で引けて keep-around から到達でき�
 
   const checkout = place.path;
   expect(place).toMatchObject({ name: root.id, namedPlace: room, reads: [] });
-  expect(examineeCheckoutPath(db, first.id)).toBe(checkout);
+  expect(taskCheckoutPath(db, first.id)).toBe(checkout);
   expect(dirname(checkout)).toBe(realpathSync(join(base, first.id)));
   expect(checkout.startsWith(`${room.path}/`)).toBe(false);
   expect(existsSync(join(checkout, ".git", "objects", "info", "alternates"))).toBe(false);
@@ -363,8 +363,7 @@ it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に
 
   expect(workspaceNeedsHuman(db, root.id)).toBe(false);
   expect(existsSync(place.path)).toBe(false);
-  // 受験者の詳細(examinee_checkout)は消えた在り処を指さない
-  expect(examineeCheckoutPath(db, examinee.id)).toBeUndefined();
+  expect(taskCheckoutWasReleased(db, examinee.id, place.path)).toBe(true);
   const wip = git(room.path, "rev-parse", `task/${examinee.id}`);
   expect(git(room.path, "show", `${wip}:wip.txt`)).toBe("half an answer");
   expect(git(room.path, "show", `${wip}:answer.txt`)).toBe("a committed step");
@@ -374,7 +373,7 @@ it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に
   const siblingPlace = await pickUp(db, sibling, room, base);
 
   expect(resumed.path).not.toBe(place.path);
-  expect(examineeCheckoutPath(db, examinee.id)).toBe(resumed.path);
+  expect(taskCheckoutPath(db, examinee.id)).toBe(resumed.path);
   expect(git(resumed.path, "rev-parse", "HEAD")).toBe(wip);
   expect(readFileSync(join(resumed.path, "wip.txt"), "utf8")).toBe("half an answer\n");
   expect(git(resumed.path, "status", "--porcelain")).toBe("");
@@ -452,7 +451,7 @@ it("決着した受験者の解放は最後の checkout を残し、その HEAD 
   expect(git(place.path, "rev-parse", "HEAD")).toBe(answer);
   expect(git(place.path, "show", "HEAD:answer.txt")).toBe("an answer");
   expect(git(room.path, "rev-parse", `task/${examinee.id}`)).toBe(answer);
-  expect(examineeCheckoutPath(db, examinee.id)).toBe(place.path);
+  expect(taskCheckoutPath(db, examinee.id)).toBe(place.path);
   expect(listEvents(db, examinee.id).filter((e) => e.kind === "task_checkout_released")).toEqual([]);
   expect(roomRefs()).toEqual(expect.arrayContaining(refs));
   expect(roomObjects()).toEqual(expect.arrayContaining(objects));
@@ -481,7 +480,7 @@ it("cancel で決着した受験者の解放は WIP を面接室の task/<id> �
   expect(git(room.path, "rev-parse", `${wip}^`)).toBe(head);
   expect(git(place.path, "rev-parse", "HEAD")).toBe(head);
   expect(readFileSync(join(place.path, "wip.txt"), "utf8")).toBe("half an answer\n");
-  expect(examineeCheckoutPath(db, examinee.id)).toBe(place.path);
+  expect(taskCheckoutPath(db, examinee.id)).toBe(place.path);
   expect(listEvents(db, examinee.id).filter((e) => e.kind === "task_checkout_released")).toEqual([]);
   db.close();
 });
@@ -535,7 +534,7 @@ it("global の insteadOf が面接室の path を http へ書き換えても、�
   try {
     const examinee = examinees[0] as Task;
     await pickUp(db, examinee, room, base);
-    expect(examineeCheckoutPath(db, examinee.id)).toBeDefined();
+    expect(taskCheckoutPath(db, examinee.id)).toBeDefined();
     expect({ askpass: askpass.tripped(), requests: remote.requests() }).toEqual({ askpass: false, requests: [] });
   } finally {
     vi.unstubAllEnvs();
@@ -555,7 +554,7 @@ it("出題が記録した head を面接室で引けなければ、受験者の�
   await expect(pickUp(db, examinee, room, dirname(room.path))).rejects.toThrow(
     `the protected branch head the probe recorded for ${examinee.id} (${unknown}) cannot be resolved in this checkout`,
   );
-  expect(examineeCheckoutPath(db, examinee.id)).toBeUndefined();
+  expect(taskCheckoutPath(db, examinee.id)).toBeUndefined();
   expect(existsSync(join(dirname(room.path), examinee.id))).toBe(false);
   expect(git(room.path, "branch", "--list", `task/${examinee.id}`)).toBe("");
   db.close();

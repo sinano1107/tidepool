@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
@@ -655,13 +655,6 @@ export function inInterviewRoomTree(db: Db, task: Pick<Task, "id" | "type" | "in
 /** 面接室の在り処(ADR 0273 決定1): root の最初の pickup が残した event から引く。まだ開いていなければ undefined。 */
 export function interviewRoomPath(db: Db, rootId: string): string | undefined {
   return latestEventOfTask(db, rootId, "interview_room_opened")?.payload.path;
-}
-
-/** 受験者の最後の checkout の在り処(ADR 0276 決定4 / ADR 0356 決定2): 最後に開いた task の checkout —— 決着した受験者ではそれが記録として残る。
- *  ADR 0369 決定7: まだ開いていないか、解放で削除してよい(`task_checkout_released` がその在り処を名指す)なら undefined。 */
-export function examineeCheckoutPath(db: Db, examineeId: string): string | undefined {
-  const path = latestEventOfTask(db, examineeId, "task_checkout_opened")?.payload.path;
-  return path !== undefined && !taskCheckoutWasReleased(db, examineeId, path) ? path : undefined;
 }
 
 /** この session の task の checkout の在り処(ADR 0356 決定2): 後の pickup に越されていない開いた event から引く —— 前の session が
@@ -2185,8 +2178,9 @@ export function registerFailureQuestion(
       // abandon's consequence is spelled out via abandonConsequence; it's
       // declared via the system-internal failure kind below, never exposed
       // to agents.
-      context: `${reason}\n\n${retry ?? ""}${abandonConsequence(db, task)}`,
-      questions: [retry === null ? { title, options: ["abandon"], recommendation: "abandon" } : { title, options: ["retry", "abandon"], recommendation }],
+      // ADR 0485 決定3: 題と理由(worker に届いた失敗の文や git の本文を含む)から task の checkout の在り処を伏せる
+      context: `${hideTaskCheckoutLocations(db, task.id, reason)}\n\n${retry ?? ""}${abandonConsequence(db, task)}`,
+      questions: [{ title: hideTaskCheckoutLocations(db, task.id, title), ...(retry === null ? { options: ["abandon"], recommendation: "abandon" } : { options: ["retry", "abandon"], recommendation }) }],
       question_kind: { kind: "failure", cancel_option: "abandon" },
     },
     BOARD_ACTOR_ID,

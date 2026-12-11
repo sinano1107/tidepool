@@ -182,7 +182,7 @@ it("完了報告後に worker の .git が無くなっても記録の tip を運
   }
 });
 
-it("完了の記録が記録の tip を持たない旧版の完了の解放は、checkout が tip を持っていても運ばずに残し、人間に満たせない条件を言わずに workspace の Quarantine で返す(ADR 0478 決定6 / ADR 0480 決定5)", async () => {
+it("完了の記録が記録の tip を持たない旧版の完了の解放は、checkout が tip を持っていても運ばずに残し、人間に満たせない条件も在り処も言わずに workspace の Quarantine で返す(ADR 0478 決定6 / ADR 0480 決定5 / ADR 0485 決定3)", async () => {
   const { db, task, ws, place, parentBranch } = await completedChild(true);
   try {
     const branch = `task/${task.id}`;
@@ -194,7 +194,9 @@ it("完了の記録が記録の tip を持たない旧版の完了の解放は�
     expect(writeObservations(db, task)).toEqual([]);
     const purpose = quarantineQuestion(db, "workspace", ws.name)?.purpose;
     expect(purpose).toContain("earlier board version");
-    expect(purpose).toContain(place.path);
+    // ADR 0485 決定3: 理由は残したことだけを言い、在り処を言わない
+    expect(purpose).toContain("so the board carried nothing from the task checkout and did not remove it.");
+    expect(purpose).not.toContain(place.path);
     expect(purpose).not.toContain("restore the intended completion tip");
     expect(git(ws.path, "ls-tree", "--name-only", parentBranch, "--", "child.txt")).toBe("");
     expect(readFileSync(join(place.path, "child.txt"), "utf8")).toBe("child work\n");

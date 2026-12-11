@@ -630,7 +630,8 @@ function expectDriftObservedOnce(f: Awaited<ReturnType<typeof driftedAfterChecko
   const question = openQuarantineQuestion(f.db, "workspace", f.ws.name)!;
   expect(questions(f.db).filter((q) => q.question_quarantine_kind === "workspace").map((q) => q.id)).toEqual([question.id]);
   expect(getTask(f.db, question.id)?.purpose).toContain(`unknown workspace: ${f.ws.name}`);
-  expect(getTask(f.db, question.id)?.purpose).not.toContain("The board kept the task checkout at");
+  expect(getTask(f.db, question.id)?.purpose).not.toContain("The board kept the task checkout");
+  expect(getTask(f.db, question.id)?.purpose).not.toContain(f.checkout);
   expect(getTask(f.db, question.id)?.purpose).toContain(OWED_RELEASE_SENTENCE);
   expect(listEvents(f.db, question.id).map((e) => e.kind)).not.toContain("quarantine_refired");
   expect(existsSync(f.checkout)).toBe(true);
