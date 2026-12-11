@@ -14,7 +14,7 @@ bare number (`0.151.0`).
 Update the checkout and its dependencies, as in [Update Tidepool](mac-first-boot.md#update-tidepool):
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'
+limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'
 ```
 
 ## 2. Install the new version in the VM

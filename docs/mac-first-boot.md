@@ -112,10 +112,10 @@ With git 2.53, a `git fetch origin` you run in the registry clone yourself creat
 ## Update Tidepool
 
 Updating is your decision, never a side effect of starting the VM. When you want the current
-`main`, stop the board and run:
+`main`, run this. While the board is running it refuses and says how to stop it:
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'
+limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'
 ```
 
 Every authority profile now needs an `outward_ceiling`: how far outside the board its agents may

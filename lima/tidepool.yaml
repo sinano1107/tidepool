@@ -35,7 +35,7 @@ provision:
       set -eux -o pipefail
       if [ ! -d "$HOME/tidepool" ]; then
         git clone https://github.com/sinano1107/tidepool.git "$HOME/tidepool"
-        (cd "$HOME/tidepool" && npm install)
+        (cd "$HOME/tidepool" && npm ci)
       fi
       # gh follows the version and sha256 the checkout pins (ADR 0402 決定1). Lima runs every system script before
       # the user ones, so it is installed here, after the checkout exists.
