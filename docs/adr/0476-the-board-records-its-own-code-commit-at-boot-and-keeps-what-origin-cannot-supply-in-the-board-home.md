@@ -26,7 +26,8 @@ judge の入力の話で、不具合を追う人間という読み手は検討�
    (issue #4467)で追加。VM の provision が固定するのは Node のメジャー版だけで、minor・patch は VM を作った日や手の
    `apt upgrade` で決まり、commit から導けない。入っている依存(`node_modules`)は、更新が `npm ci` を通る(#4424)ので commit の
    lock から導ける —— lock の全項目が integrity を持ち、install 時に取る native の binary は Node の ABI(メジャー版の中で不変)と
-   platform で決まる。Node の版が読めないことは無いので、決定4 の起動の拒否に足す条件は無い。
+   platform で決まる。npm は Node に同梱のものを使い、provision も更新も npm を別に上げないので、Node の版から導ける。Node の版は
+   盤面の版(commit)とは別の事実で、盤面の版には含めない。Node の版が読めないことは無いので、決定4 の起動の拒否に足す条件は無い。
 
 ## 退けた案
 

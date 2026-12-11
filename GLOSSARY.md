@@ -35,7 +35,7 @@ ADR 0048 が abandon カスケードのために切る集合(分解判断に乗�
 
 ## 盤面の版(Board revision)
 
-盤面が起動時に刻む、自身の code の commit。dirty で起動したときは、追跡済みの変更の snapshot と未追跡のパスの一覧を伴う。ある記録を書いた版は、その記録の直前の起動の記録から導く(2026-12-10 の grilling、issue #2844 / ADR 0476)。組み込み agent の当時版(本文の内容 hash)とは別のもの。
+盤面が起動時に刻む、自身の code の commit。dirty で起動したときは、追跡済みの変更の snapshot と未追跡のパスの一覧を伴う。ある記録を書いた版は、その記録の直前の起動の記録から導く(2026-12-10 の grilling、issue #2844 / ADR 0476)。組み込み agent の当時版(本文の内容 hash)とは別のもの。起動の記録は盤面の版と並べて Node の版も運ぶが、Node の版は盤面の版に含めない(issue #4467 / ADR 0476 決定6)。
 _Avoid_: 盤面の version、package version
 
 ## Cancel(キャンセル)
