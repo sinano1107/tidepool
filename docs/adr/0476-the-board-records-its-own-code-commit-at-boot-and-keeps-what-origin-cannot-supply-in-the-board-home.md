@@ -22,6 +22,11 @@ judge の入力の話で、不具合を追う人間という読み手は検討�
    作り直すので、この経路は直さない。
 5. **`board_started` は push 通知・決定ログの未読数・judge の入力のどれにも載せない。** 読み手は不具合を追う人間だけで、再起動の
    たびに未読が増えるのは雑音である。judge の入力から外すのは ADR 0291 決定4 と同じ線。
+6. **`board_started` は盤面の版に並べて、盤面を走らせている Node の版(`process.version`)を載せる。** 2026-12-11 の triage
+   (issue #4467)で追加。VM の provision が固定するのは Node のメジャー版だけで、minor・patch は VM を作った日や手の
+   `apt upgrade` で決まり、commit から導けない。入っている依存(`node_modules`)は、更新が `npm ci` を通る(#4424)ので commit の
+   lock から導ける —— lock の全項目が integrity を持ち、install 時に取る native の binary は Node の ABI(メジャー版の中で不変)と
+   platform で決まる。Node の版が読めないことは無いので、決定4 の起動の拒否に足す条件は無い。
 
 ## 退けた案
 
@@ -33,4 +38,4 @@ judge の入力の話で、不具合を追う人間という読み手は検討�
 ## 帰結
 
 - event を伴わない表の行は、`created_at` で直前の `board_started` に結ぶ。時計が再起動をまたいで戻ると、この対応は狂いうる(#4468)。
-- commit と実際に入っている依存(`node_modules`)のずれは盤面の版から追えない(#4467)。
+- commit と実際に入っている依存(`node_modules`)のずれは、更新を `npm ci` に揃えた(#4424)ことで、手順の外の操作(手の `git pull`、`npm ci` の失敗後の起動、systemd の外で走る盤面の下での更新)でしか起きない。この残りは機構で閉じない(#4467)。
