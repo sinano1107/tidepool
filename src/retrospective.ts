@@ -777,7 +777,7 @@ function stopSkills(db: Db, recordDir: string | undefined, spawned: EventRowOf<"
   return skillFields(spawned, episode ?? null, lines, stop);
 }
 
-/** 判事の skill の欄(ADR 0325 決定2・3 / ADR 0335 決定3): 見た集合 ∩ 許可した集合を spawn 記録の workspace / host の2列で正に分け
+/** 判事の skill の欄(ADR 0325 決定2・3 / ADR 0335 決定3): 見た集合(呼んだ名前を含む)∩ 許可した集合を spawn 記録の workspace / host の2列で正に分け
  *  (どちらにも無い名前は落とす)、`anchor` より前に従った skill を並べる。Episode が無い・読めない session は両方 null。 */
 function skillFields(
   spawned: EventRowOf<"worker_spawned">,
@@ -787,7 +787,9 @@ function skillFields(
 ): Pick<AttributionInput, "skills" | "skills_followed"> {
   if (!episode || episode.unrecognizedFormat) return { skills: null, skills_followed: null };
   const { workspace, host, permitted } = spawned.payload.skills;
-  const visible = episode.skillsSeen.filter((name) => permitted.includes(name));
+  // ADR 0448 決定7: 解錠の写しは init 行の `skills` に載らない(2.1.337)ので、worker が呼んだ名前も見た集合に数える
+  const seen = new Set([...episode.skillsSeen, ...episode.skillCalls.map(({ name }) => name)]);
+  const visible = [...seen].filter((name) => permitted.includes(name));
   return {
     skills: { workspace: visible.filter((name) => workspace.includes(name)), host: visible.filter((name) => host.includes(name)) },
     skills_followed: skillsFollowed(episode, lines, anchor),

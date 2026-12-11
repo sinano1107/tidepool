@@ -6016,22 +6016,24 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
   const pluginDirOf = (args: string[]) => (args.includes("--plugin-dir") ? args[args.indexOf("--plugin-dir") + 1] : undefined);
   const sandboxOf = (args: string[]) => JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
 
-  it("写しの置き場を worker と列挙の ping に同じ --plugin-dir で渡し、置き場は sandbox で読めて書けず、呼び名を許可と定義本文に入れ、settle で消す", async () => {
+  it("写しの置き場を worker と列挙の ping に同じ --plugin-dir で渡し、置き場は sandbox で読めて書けず、呼び名を定義本文と workspace の列に入れ、settle で消す", async () => {
     const { start, calls, db, pings, wsDir, emitExit } = await unlockWorker("guide");
     start("task-unlock");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
     const dir = pluginDirOf(calls[0]!.args)!;
     expect(pings).toEqual([dir]);
-    expect(readFileSync(join(dir, "skills", "guide", "SKILL.md"), "utf8")).toBe("Follow the chart.\n");
-    const { filesystem } = sandboxOf(calls[0]!.args).sandbox;
+    const { sandbox, permissions } = sandboxOf(calls[0]!.args);
+    const { filesystem } = sandbox;
+    // ADR 0354 決定1 の config dir と同じく、file の tool の書き込みも置き場に届かない
+    expect(permissions.deny).toContain(`Edit(/${dir}/**)`);
     expect(filesystem.allowRead).toContain(dir);
     expect(filesystem.allowWrite.filter((root: string) => dir === root || dir.startsWith(`${root}/`))).toEqual([]);
     expect(realpathSync(dir).startsWith(`${realpathSync(wsDir)}/`)).toBe(false);
     expect(systemText(calls[0]!.args)).toContain("Use tidepool-unlocked:guide.");
     const spawned = listEvents(db, "task-unlock").find((e) => e.kind === "worker_spawned")!;
     // 写しの持ち主は workspace —— 帰責の判事は従った skill の名前を `workspace` の列で引く(ADR 0325 決定3)
-    expect(spawned.payload).toMatchObject({ skills: { workspace: ["guide", "tidepool-unlocked:guide"], permitted: ["guide", "tidepool-unlocked:guide"] } });
+    expect(spawned.payload).toMatchObject({ skills: { workspace: ["guide", "tidepool-unlocked:guide"] } });
     expect(spawned.payload).not.toHaveProperty("unlock_missing");
 
     emitExit(0, null);
@@ -6044,8 +6046,8 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     expect(pluginDirArg()).toBeUndefined();
   });
 
-  it("名前が checkout に無ければ何も届けず spawn の記録に残し、組は止めずに --plugin-dir 無しで spawn する", async () => {
-    const { start, calls, db, pings, stops } = await unlockWorker("guide, absent");
+  it("checkout に無い名前は何も届けず spawn の記録に残し、組は止めずに残りの写しで spawn する", async () => {
+    const { start, calls, db, stops } = await unlockWorker("guide, absent");
     start("task-unlock-missing");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
@@ -6053,14 +6055,16 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     const spawned = listEvents(db, "task-unlock-missing").find((e) => e.kind === "worker_spawned")!;
     expect(spawned.payload).toMatchObject({ unlock_missing: ["absent"] });
     expect(stops).toEqual([]);
+  });
 
-    const none = await unlockWorker("absent");
-    none.start("task-unlock-none");
-    await vi.waitFor(() => expect(none.calls).toHaveLength(1));
-    expect(pluginDirOf(none.calls[0]!.args)).toBeUndefined();
-    expect(none.pings).toEqual([undefined]);
-    expect(listEvents(none.db, "task-unlock-none").find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({ unlock_missing: ["absent"] });
-    expect(pings).toHaveLength(1);
+  it("届ける写しが1つも無ければ worker にも列挙の ping にも --plugin-dir を渡さない", async () => {
+    const { start, calls, db, pings } = await unlockWorker("absent");
+    start("task-unlock-none");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(pluginDirOf(calls[0]!.args)).toBeUndefined();
+    expect(pings).toEqual([undefined]);
+    expect(listEvents(db, "task-unlock-none").find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({ unlock_missing: ["absent"] });
   });
 
   it("列挙の ping が失敗して spawn しないときも置き場を消す", async () => {

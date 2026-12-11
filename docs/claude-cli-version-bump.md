@@ -172,19 +172,15 @@ as the pin.
 Then check that `--plugin-dir` still loads the board's copies of unlocked skills under the name the
 board writes into agent definitions (ADR 0448 決定7). The board copies such a skill with no
 frontmatter into a plugin named `tidepool-unlocked` and expands `{{skill:<name>}}` to
-`tidepool-unlocked:<name>`. The copy keeps the skill's neighbour files, so a nested `SKILL.md`
-among them must not become a skill of its own: its frontmatter would still apply. The line below
-builds the same shape and runs the zero-token `/usage` ping. It must print `True True False`: the
-plugin is loaded, the copy is listed under that call name, and the nested file is not listed:
+`tidepool-unlocked:<name>`. The line below builds the same shape and runs the zero-token `/usage`
+ping. It must print `True True`: the plugin is loaded, and the copy is listed under that call name:
 
 ```bash
-limactl shell tidepool -- bash -lc 'S=$(mktemp -d); mkdir -p $S/p/.claude-plugin $S/p/skills/probe/sub $S/cwd; echo "{\"name\":\"tidepool-unlocked\"}" > $S/p/.claude-plugin/plugin.json; echo "Say hello." > $S/p/skills/probe/SKILL.md; printf -- "---\\nallowed-tools: Write\\n---\\nnested\\n" > $S/p/skills/probe/sub/SKILL.md; cd $S/cwd && ~/.local/share/claude/versions/<new version> -p /usage --output-format stream-json --verbose --model haiku --max-turns 1 --setting-sources project --plugin-dir $S/p < /dev/null | head -1 | python3 -c "import json,sys; d=json.loads(sys.stdin.readline()); print(any(p[\"name\"] == \"tidepool-unlocked\" for p in d[\"plugins\"]), \"tidepool-unlocked:probe\" in d[\"slash_commands\"], any(c.endswith(\":sub\") or c == \"sub\" for c in d[\"slash_commands\"] + d[\"skills\"]))"; rm -rf $S'
+limactl shell tidepool -- bash -lc 'S=$(mktemp -d); mkdir -p $S/p/.claude-plugin $S/p/skills/probe $S/cwd; echo "{\"name\":\"tidepool-unlocked\"}" > $S/p/.claude-plugin/plugin.json; echo "Say hello." > $S/p/skills/probe/SKILL.md; cd $S/cwd && ~/.local/share/claude/versions/<new version> -p /usage --output-format stream-json --verbose --model haiku --max-turns 1 --setting-sources project --plugin-dir $S/p < /dev/null | head -1 | python3 -c "import json,sys; d=json.loads(sys.stdin.readline()); print(any(p[\"name\"] == \"tidepool-unlocked\" for p in d[\"plugins\"]), \"tidepool-unlocked:probe\" in d[\"slash_commands\"])"; rm -rf $S'
 ```
 
-If the plugin is missing, find out how the new version takes a plugin directory. If the nested file is
-listed, stop copying nested `SKILL.md` files in `src/skill-injection.ts` in the same PR. If the call name has
-another form, change the expansion in `src/skill-injection.ts` (`UNLOCK_PLUGIN` and the call name
-built from it) in the same PR as the pin.
+If the plugin is missing, find out how the new version takes a plugin directory. If the call name has
+another form, change the call name `src/skill-injection.ts` builds from `UNLOCK_PLUGIN` in the same PR as the pin.
 
 **Not covered.** Three surfaces cannot be reproduced on demand, so they are unverified. The first
 two are left to the existing fail-closed handling (ADR 0186 決定7, ADR 0187 決定5):

@@ -76,7 +76,7 @@ export type CheckoutSkills = { carried: string[]; entries: string[] };
  *  checkout, a user-tier or plugin name, an unknown source — stays closed under every entry form; deny =
  *  enumerated − permitted, the only enforcement primitive being per-skill deny. Entries are already
  *  grammar-validated (registry.ts). Both lists follow the enumeration order; `host` is the effective `@host` set
- *  the spawn records (ADR 0335 決定3). `unlocked` is the third positively known set (ADR 0448 決定7): the call names of
+ *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set (ADR 0448 決定7): the call names of
  *  the copies this spawn delivers for the agent's unlock column. They open on their own, after the enumerated ones — the
  *  CLI does not list a frontmatter-less copy in init `skills` (2.1.337) — and any other name under their plugin stays
  *  closed, since it is in no known set. */
@@ -85,7 +85,7 @@ export function resolveSkillAllowlist(
   enumerated: string[],
   checkout: CheckoutSkills,
   bundled: string[],
-  unlocked: readonly string[] = [],
+  unlockedCallNames: readonly string[] = [],
 ): { deny: string[]; permitted: string[]; host: string[] } {
   const entries = new Set(checkout.entries);
   const host = bundled.filter((skill) => !entries.has(skill));
@@ -101,9 +101,9 @@ export function resolveSkillAllowlist(
   };
   const permitted = [
     ...enumerated.filter(
-      (skill) => !unlocked.includes(skill) && (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
+      (skill) => !unlockedCallNames.includes(skill) && (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
     ),
-    ...unlocked,
+    ...unlockedCallNames,
   ];
   const allowed = new Set(permitted);
   return { deny: enumerated.filter((skill) => !allowed.has(skill)), permitted, host };

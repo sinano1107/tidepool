@@ -1424,9 +1424,9 @@ export function resolveSpawnDenies(
   checkout: CheckoutSkills,
   workspacePath: string,
   /** ADR 0448 決定7: この spawn が届ける解錠の写しの呼び名 */
-  unlocked: readonly string[] = [],
+  unlockedCallNames: readonly string[] = [],
 ): SpawnEnforcement {
-  const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills, unlocked);
+  const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills, unlockedCallNames);
   const disableSlashCommands = skills.length === 0;
   // ADR 0472 決定2・4: this spawn's checkout version —— a review's, after ADR 0448 決定5's replacement
   const withheld = withheldSkills(workspacePath, checkout.carried);
@@ -1437,8 +1437,8 @@ export function resolveSpawnDenies(
     subagentDeny: checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(workspacePath)),
     disableSlashCommands,
     // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
-    // ADR 0448 決定7: 解錠の写しは checkout の skill の文なので、判事が呼び名で持ち主を引けるよう workspace の列にも載せる
-    skills: { workspace: [...checkout.carried, ...unlocked], host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
+    // ADR 0325 決定3: 判事は従った skill の持ち主を呼び名で workspace の列から引く —— 解錠の写しは checkout の skill の文
+    skills: { workspace: [...checkout.carried, ...unlockedCallNames], host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
   };
 }
 
@@ -1794,117 +1794,115 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       stopped,
     );
     if (!agent) return;
-    // ADR 0097 決定4 / issue #445: the provider routing is derived once, here
-    // — registry 側が resolveExecutionAgent で検証済み(ADR 0097 決定1)なので、
-    // provider の値は PROVIDER_VALUES に閉じており、値が意味するもの(URL・env
-    // 名)はアダプタの定数側(ADR 0005)。The Moonshot key read is synchronous
-    // and happens before the async skill-enumeration branch below could strand
-    // a missing-key failure inside a promise; its absence refuses the pickup
-    // (MoonshotApiKeyMissingError, a failed start) rather than spawning a
-    // worker that can only 401.
-    // ADR 0110 決定3: pickup の瞬間に盤面が選んだ実行設定をそのまま使う(#544):
-    // ここで解決し直すと、除外の文脈を持たない再解決が scheduler と違う entry
-    // —— 温存中の Provider —— を選びうる。provider の綴りもここから1つだけ取る
-    // (上の「derived once」の線)。
-    if (setting.provider === "openai") {
-      // provider は正準の harness を1つ選ぶ —— openai は codex 経路だけ(ADR 0098)
-      throw new Error('canonical route "openai -> codex" cannot run through Claude Code');
-    }
-    const routing: ProviderRouting = {
-      ...setting,
-      moonshotApiKey:
-        setting.provider === "moonshot"
-          ? readMoonshotApiKey(resolveMoonshotApiKeyFile(this.options.moonshotApiKeyFile))
-          : undefined,
-    };
-    // ADR 0025 / ADR 0335 決定1: skill access is the agent's frontmatter allowlist, enforced here as the
-    // complement deny of the CLI-enumerated set, resolved against the two positively known sets. ADR 0354 決定2: the
-    // checkout's subagent definitions are closed by name off the same two pings, so every allowlist (`[]` included)
-    // runs both ~2s zero-token /usage pings first — the enumeration at the workspace cwd and the bundled set at a
-    // neutral cwd. Either failing fails the spawn closed — never run without the deny lists (no fail-open, ADR 0025
-    // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
-    const skills = agent.definition.skills;
-    const checkout = scanWorkspaceSkills(place.path);
-    // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
-    const live = liveSession(this.options.db, task.id);
-    // ADR 0448 決定7: 解錠の列の写しの置き場。task temp の兄弟で sandbox の書き込みの外にあり、task の prefix で起動時の回収も届く。
-    // launch に渡れば settle で消え、渡る前に終わる経路はここと ping の継続で消す。写しは ping より先に置く —— ping も同じ plugin を読む
-    const madeDir = agent.definition.unlockSkills?.length
-      ? mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}plugin-`))
-      : undefined;
-    let injection: ReturnType<typeof spawnSkillInjection>;
-    try {
-      injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "claude-code", agent.definition, madeDir);
-    } catch (error) {
-      if (madeDir) removeSessionDir(madeDir);
-      throw error;
-    }
-    const pluginDir = injection.unlocked.size > 0 ? madeDir : undefined;
-    if (madeDir && !pluginDir) removeSessionDir(madeDir);
-    const discardPluginDir = () => {
+    // ADR 0448 決定7: 解錠の列の写しの置き場。写しを1つ置くときに作る、task temp の兄弟で sandbox の書き込みの外の dir で、task の
+    // prefix で起動時の回収も届く。持ち主は start → ping → launch と移り、launch に渡れば settle で消え、渡る前に終わればその持ち主が消す
+    let pluginDir: string | undefined;
+    let pluginDirOwner: "start" | "pings" | "launch" = "start";
+    const releasePluginDir = () => {
       if (pluginDir) removeSessionDir(pluginDir);
     };
-    if (injection.missing.length) {
-      discardPluginDir();
-      stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
-      return;
+    try {
+      const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "claude-code", agent.definition, () =>
+        (pluginDir ??= mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}plugin-`))),
+      );
+      if (injection.missing.length) {
+        stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
+        return;
+      }
+      // ADR 0097 決定4 / issue #445: the provider routing is derived once, here
+      // — registry 側が resolveExecutionAgent で検証済み(ADR 0097 決定1)なので、
+      // provider の値は PROVIDER_VALUES に閉じており、値が意味するもの(URL・env
+      // 名)はアダプタの定数側(ADR 0005)。The Moonshot key read is synchronous
+      // and happens before the async skill-enumeration branch below could strand
+      // a missing-key failure inside a promise; its absence refuses the pickup
+      // (MoonshotApiKeyMissingError, a failed start) rather than spawning a
+      // worker that can only 401.
+      // ADR 0110 決定3: pickup の瞬間に盤面が選んだ実行設定をそのまま使う(#544):
+      // ここで解決し直すと、除外の文脈を持たない再解決が scheduler と違う entry
+      // —— 温存中の Provider —— を選びうる。provider の綴りもここから1つだけ取る
+      // (上の「derived once」の線)。
+      if (setting.provider === "openai") {
+        // provider は正準の harness を1つ選ぶ —— openai は codex 経路だけ(ADR 0098)
+        throw new Error('canonical route "openai -> codex" cannot run through Claude Code');
+      }
+      const routing: ProviderRouting = {
+        ...setting,
+        moonshotApiKey:
+          setting.provider === "moonshot"
+            ? readMoonshotApiKey(resolveMoonshotApiKeyFile(this.options.moonshotApiKeyFile))
+            : undefined,
+      };
+      // ADR 0025 / ADR 0335 決定1: skill access is the agent's frontmatter allowlist, enforced here as the
+      // complement deny of the CLI-enumerated set, resolved against the two positively known sets. ADR 0354 決定2: the
+      // checkout's subagent definitions are closed by name off the same two pings, so every allowlist (`[]` included)
+      // runs both ~2s zero-token /usage pings first — the enumeration at the workspace cwd and the bundled set at a
+      // neutral cwd. Either failing fails the spawn closed — never run without the deny lists (no fail-open, ADR 0025
+      // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
+      const skills = agent.definition.skills;
+      const checkout = scanWorkspaceSkills(place.path);
+      // ping の間に session が終わったら(停止・解放・再 pickup)、継続は何も書かずに終わる —— 記録は停止の側が持つ(#1973)
+      const live = liveSession(this.options.db, task.id);
+      // a rejected probe is the same "could not enumerate" as null — never the old wedge
+      void Promise.all([
+        this.enumerateSkills(place.path, injection.pluginDir).catch(() => null),
+        this.enumerateHostSkills().catch(() => null),
+      ])
+        .then(([enumerated, bundled]) => {
+          if (!live()) return;
+          if (enumerated === null || bundled === null) {
+            // spawn failure with no fail-open (ADR 0025 決定6): the deny lists
+            // could not be resolved, so no process starts and the allowlist is
+            // never bypassed. This is the third observation point of ADR 0118's
+            // family (a pickup whose worker never ran): record spawn_failed now
+            // and hand the pickup to the board's one-shot, which raises the
+            // failure question and tears the session down — same shape as the
+            // Node spawn() "error" point below. Deliberately NOT degraded into a
+            // --disable-slash-commands spawn: that would silently drop the
+            // equipment the agent was promised and make the failure unobservable.
+            // ADR 0335 決定2: a failed bundled ping is this spawn's failure only, not the harness's containment.
+            this.recordSpawnFailed(task, sessionId, agent, {
+              error_code: null,
+              message:
+                `${[enumerated === null && "skill enumeration", bundled === null && "bundled skill enumeration"].filter(Boolean).join(" and ")} ` +
+                "failed, so the skill and agent deny lists " +
+                "could not be resolved and the worker was not spawned (no fail-open)",
+            });
+            return;
+          }
+          const enforcement = resolveSpawnDenies(skills, enumerated, bundled, checkout, place.path, [...injection.skillCallNames.values()]);
+          const { skillDeny, subagentDeny } = enforcement;
+          // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
+          // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6)
+          const unspellable = [...skillDeny, ...subagentDeny].find((name) => /[(),\\\s]/.test(name));
+          if (unspellable !== undefined) {
+            this.recordSpawnFailed(task, sessionId, agent, {
+              error_code: null,
+              message:
+                `the deny name ${JSON.stringify(unspellable)} cannot be spelled as a --disallowedTools token, so the skill ` +
+                "and agent deny lists could not be resolved and the worker was not spawned (no fail-open)",
+            });
+            return;
+          }
+          // ADR 0149 決定6: ここは scheduler の catch の外なので、launch の同期 throw をこの continuation が
+          // `spawn_failed` に落とす。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
+          try {
+            this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection);
+            pluginDirOwner = "launch";
+          } catch (err) {
+            if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
+            this.recordSpawnFailed(task, sessionId, agent, {
+              error_code: (err as NodeJS.ErrnoException).code ?? null,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        })
+        .finally(() => {
+          if (pluginDirOwner === "pings") releasePluginDir();
+        });
+      pluginDirOwner = "pings";
+    } finally {
+      if (pluginDirOwner === "start") releasePluginDir();
     }
-    // a rejected probe is the same "could not enumerate" as null — never the old wedge
-    void Promise.all([
-      this.enumerateSkills(place.path, pluginDir).catch(() => null),
-      this.enumerateHostSkills().catch(() => null),
-    ]).then(([enumerated, bundled]) => {
-      if (!live()) return discardPluginDir();
-      if (enumerated === null || bundled === null) {
-        // spawn failure with no fail-open (ADR 0025 決定6): the deny lists
-        // could not be resolved, so no process starts and the allowlist is
-        // never bypassed. This is the third observation point of ADR 0118's
-        // family (a pickup whose worker never ran): record spawn_failed now
-        // and hand the pickup to the board's one-shot, which raises the
-        // failure question and tears the session down — same shape as the
-        // Node spawn() "error" point below. Deliberately NOT degraded into a
-        // --disable-slash-commands spawn: that would silently drop the
-        // equipment the agent was promised and make the failure unobservable.
-        // ADR 0335 決定2: a failed bundled ping is this spawn's failure only, not the harness's containment.
-        discardPluginDir();
-        this.recordSpawnFailed(task, sessionId, agent, {
-          error_code: null,
-          message:
-            `${[enumerated === null && "skill enumeration", bundled === null && "bundled skill enumeration"].filter(Boolean).join(" and ")} ` +
-            "failed, so the skill and agent deny lists " +
-            "could not be resolved and the worker was not spawned (no fail-open)",
-        });
-        return;
-      }
-      const enforcement = resolveSpawnDenies(skills, enumerated, bundled, checkout, place.path, [...injection.unlocked.values()]);
-      const { skillDeny, subagentDeny } = enforcement;
-      // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
-      // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6)
-      const unspellable = [...skillDeny, ...subagentDeny].find((name) => /[(),\\\s]/.test(name));
-      if (unspellable !== undefined) {
-        discardPluginDir();
-        this.recordSpawnFailed(task, sessionId, agent, {
-          error_code: null,
-          message:
-            `the deny name ${JSON.stringify(unspellable)} cannot be spelled as a --disallowedTools token, so the skill ` +
-            "and agent deny lists could not be resolved and the worker was not spawned (no fail-open)",
-        });
-        return;
-      }
-      // ADR 0149 決定6: ここは scheduler の catch の外なので、launch の同期 throw をこの continuation が
-      // `spawn_failed` に落とす。transcript が開けない器の失敗だけは盤面全体の停止へ渡す(ADR 0266 決定4)
-      try {
-        this.launch(task, sessionId, workspace, place, agent, registry, enforcement, routing, query, injection, pluginDir);
-      } catch (err) {
-        // launch が置き場を抱える前に投げても消す
-        discardPluginDir();
-        if (err instanceof RecordContainerError) return this.options.onRecordContainerFailed?.(task.id, sessionId, err);
-        this.recordSpawnFailed(task, sessionId, agent, {
-          error_code: (err as NodeJS.ErrnoException).code ?? null,
-          message: err instanceof Error ? err.message : String(err),
-        });
-      }
-    });
   }
 
   /** ADR 0118: this adapter's observation points of a pickup whose worker never
@@ -1952,10 +1950,10 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     routing: ProviderRouting,
     query: InjectionQuery | undefined,
     injection: ReturnType<typeof spawnSkillInjection>,
-    /** ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir。task temp と一緒に消す */
-    pluginDir: string | undefined,
   ): void {
     const { definition, profile } = agent;
+    // ADR 0448 決定7: 解錠の列の写しを置いた plugin の dir。task temp と一緒に消す
+    const { pluginDir } = injection;
     // sandbox settings と cwd を実体の綴りで書く(issue #1954、Codex 側は #864)。無い checkout は
     // 何も作る前にここで投げ、spawn_failed に落ちる(scheduler の catch / ADR 0149 決定6)
     const workspacePath = realpathSync(place.path);
@@ -1967,7 +1965,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     // with the task temp. A sibling of it, not inside it (the task temp is in the sandbox's allowWrite); the task's
     // prefix lets the startup recovery's task-temp sweep reach it too
     const sessionDirs = [taskTemp, ...(pluginDir ? [pluginDir] : [])];
-    const removeTaskTempAndConfigDir = () => {
+    const removeSessionDirs = () => {
       for (const dir of sessionDirs) removeSessionDir(dir);
     };
     let spawnedEventId: number;
@@ -2061,7 +2059,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         spawnedEventId,
         definition,
         workspaceSkillNames: injection.carried,
-        skillCallNames: injection.unlocked,
+        skillCallNames: injection.skillCallNames,
         injectedSkills: { workspace: place.name, skills: injection.injected },
         profile,
         // ADR 0157 決定2: 委譲先は Agent tool、Workflow tool も実在するので禁止の段落が出る。decompose を伏せた task は分けない(ADR 0247 決定3)
@@ -2110,6 +2108,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             allowedDomains: workspace.allowed_domains,
             taskTemp,
             configDir,
+            pluginDir,
             // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
             subagentLedger: claudeLedgerPath(this.logDir, task.id, sessionId),
             lib64: existsSync("/lib64"),
@@ -2236,7 +2235,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         },
       );
     } catch (error) {
-      removeTaskTempAndConfigDir();
+      removeSessionDirs();
       throw error;
     }
     const transcriptPath = transcript.streamPath;
@@ -2290,7 +2289,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         return;
       }
       this.running.delete(task.id);
-      removeTaskTempAndConfigDir();
+      removeSessionDirs();
       console.error(`[worker] failed to spawn claude for task ${task.id}:`, err);
       this.recordSpawnFailed(task, sessionId, agent, { error_code: errno.code ?? null, message: err.message });
     });
@@ -2339,7 +2338,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             },
             at: exitedAt,
           }),
-          removeTaskTempAndConfigDir,
+          removeSessionDirs,
           () => projectWhenTranscriptCloses(this.options.db, transcript.stream, { workerSpawnedEventId: spawnedEventId, transcriptPath, taskId: task.id },
             (step) => this.options.onSessionCloseStep ? this.options.onSessionCloseStep(task.id, spawnedEventId, step) : step()),
         ),

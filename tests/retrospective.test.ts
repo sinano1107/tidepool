@@ -2804,6 +2804,14 @@ it.each<[string, string[], object]>([
   expect((await b.judged()).map((i) => i.skills)).toEqual([skills]);
 });
 
+it("init 行に載らない解錠の写しも、worker が呼んだ名前は見た集合に入り、spawn 記録の workspace の列で分かれる(ADR 0325 決定3 / ADR 0448 決定7)", async () => {
+  const unlocked = "tidepool-unlocked:guide";
+  const b = await skillBoard({ skills: { workspace: ["guide", unlocked], host: [], permitted: ["guide", unlocked] } });
+  b.transcript([skillsInit([]), ...skillCall(1, unlocked, "Follow the chart.")]);
+
+  expect((await b.judged()).map((i) => i.skills)).toEqual([{ workspace: [unlocked], host: [] }]);
+});
+
 /** 読むと EISDIR の transcript から入力を組めなかった失敗の reason(ADR 0336 決定4)。 */
 const UNBUILT_EISDIR = expect.stringMatching(/^Input could not be built: .*EISDIR/);
 
