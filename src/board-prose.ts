@@ -4,7 +4,7 @@
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -172,11 +172,15 @@ ${BOARD_TERMS.authority.definition}.
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
 /** ADR 0468 決定8: 今の段階が始まった event(`instructed.since`、段階を言われない task は登録から)より後、この session の spawn より前に、
- *  走った session(never-ran で決着していない spawn)があるときだけ言う。中断とは呼ばない —— work の統合復帰でも毎回真になる。 */
-function earlierSessionSentence(db: Db, task: Task, instructed: ReturnType<typeof instructedReviewStage>, spawnedEventId: number): string {
+ *  走った session があるときだけ言う。ADR 0487 決定2・5: 0ターンと never-ran を除き、ターンが不明なら跡がある側に倒す。 */
+function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instructedReviewStage>, events: readonly EventRow[], turnsBySpawn: ReadonlyMap<number, boolean | undefined>): string {
   const since = instructed?.since ?? 0;
-  const events = listEvents(db, task.id).filter((e) => e.id < spawnedEventId);
-  if (!events.some((e) => e.kind === "worker_spawned" && e.id > since && !sessionWindow(events, e).neverRan)) return "";
+  const earlierSession = events.some((e) => {
+    if (e.kind !== "worker_spawned" || e.id <= since) return false;
+    // ADR 0316 決定4: exit があれば never-ran ではない。
+    return turnsBySpawn.get(e.id) ?? (turnsBySpawn.has(e.id) || !sessionWindow(events, e).neverRan);
+  });
+  if (!earlierSession) return "";
   // ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばない
   const whereToLook = carriesReadOnly(task.type) ? "read what it left in the task history" : "inspect what it left on the task branch with `git log`";
   return `An earlier session of this task has already run${instructed ? " at this stage" : ""}: ${whereToLook} before starting work.`;
@@ -533,14 +537,17 @@ export function boardProse(input: {
   const authority = authoritySection(source === "reviewer" && roster !== undefined ? REVIEWER_ROSTER_LINE : guidance, source !== "profile");
   const instructed = instructedReviewStage(db, task);
   const stage = instructed?.stage;
+  const pastEvents = listEvents(db, task.id).filter((e) => e.id < input.spawnedEventId);
+  const turnsBySpawn = sessionTurnObservationsBySpawn(pastEvents);
+  const undelivered = eventsAfterLastSpawnWithObservedTurn(pastEvents, turnsBySpawn);
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(db, task, instructed, input.spawnedEventId))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
-    ["instruction_rework", instructionReworkSection(db, task.id, input.spawnedEventId)],
-    ["declined_children", declinedChildrenSection(db, task.id, input.spawnedEventId)],
+    ["instruction_rework", instructionReworkSection(undelivered)],
+    ["declined_children", declinedChildrenSection(db, undelivered)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" && authority !== "" ? authority : undefined)],
     ["memory", input.memory.section ? `\n\n${input.memory.section}` : ""],
@@ -599,16 +606,14 @@ function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEven
   return `\n\nThe board replaced the instruction files ${paths} with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.`;
 }
 
-/** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は、その答えが起こす session —— 答えの後の最初の spawn —— に注入する(history
- *  から引かせない)。spawn の前に答えが重なれば(③の rework の後に親の②の rework)、どれも古い順に。 */
-function instructionReworkSection(db: Db, taskId: string, spawnedEventId: number): string {
-  return eventsSincePreviousSpawn(db, taskId, spawnedEventId).flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
+/** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は history から引かせず、答えが重なれば古い順に注入する。 */
+function instructionReworkSection(events: readonly EventRow[]): string {
+  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
 }
 
-/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後に最初に走る spawn に伝える。異議の修理なら材料も渡す。
- *  ADR 0316 決定4: process を持たなかった spawn はこの通知を受け取っていない。 */
-function declinedChildrenSection(db: Db, taskId: string, spawnedEventId: number): string {
-  return eventsSincePreviousSpawn(db, taskId, spawnedEventId, { skipNeverRan: true })
+/** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後に最初に走る spawn に伝える。異議の修理なら材料も渡す。 */
+function declinedChildrenSection(db: Db, events: readonly EventRow[]): string {
+  return events
     .flatMap(({ payload }) => {
       if (payload.kind !== "child_registration_declined") return [];
       const pending = getTask(db, payload.question_id)?.question_pending_child;
@@ -619,12 +624,11 @@ function declinedChildrenSection(db: Db, taskId: string, spawnedEventId: number)
     .join("");
 }
 
-/** この spawn と1つ前の spawn の間の event(古い順)。 */
-function eventsSincePreviousSpawn(db: Db, taskId: string, spawnedEventId: number, { skipNeverRan = false } = {}) {
-  const events = listEvents(db, taskId).filter((e) => e.id < spawnedEventId);
-  const previousSpawn = events.filter((e) => e.kind === "worker_spawned").reverse()
-    .find((e) => !skipNeverRan || !sessionWindow(events, e).neverRan)?.id ?? 0;
-  return events.filter((e) => e.id > previousSpawn);
+/** ADR 0487 決定3・5: 1度だけ渡す文はターンを観測した spawn が受け取ったとみなし、不明なら持ち越す。 */
+function eventsAfterLastSpawnWithObservedTurn(events: readonly EventRow[], turnsBySpawn: ReadonlyMap<number, boolean | undefined>): EventRow[] {
+  const previousSpawnId = events.filter((e) => e.kind === "worker_spawned").reverse()
+    .find((e) => turnsBySpawn.get(e.id) === true)?.id ?? 0;
+  return events.filter((e) => e.id > previousSpawnId);
 }
 
 /** user turn に残るのは、その task に固有の指示だけ(ADR 0124 決定1)。両 Harness が同じ文で組む —— 記録した prompt の

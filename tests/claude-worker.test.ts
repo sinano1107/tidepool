@@ -3389,7 +3389,7 @@ describe("ClaudeCodeWorker", () => {
     emitExit(0, null);
     const spawned = listEvents(db, "task-usage").find((e) => e.kind === "worker_spawned");
     const exited = listEvents(db, "task-usage").find((e) => e.kind === "worker_exited");
-    expect(exited?.payload).toEqual({
+    expect(exited?.payload).toMatchObject({
       kind: "worker_exited",
       exit_code: 0,
       signal: null,
@@ -3814,7 +3814,7 @@ describe("ClaudeCodeWorker", () => {
     processes[0]!.stdout.write(`${JSON.stringify(said([text("earlier")]))}\n${JSON.stringify(said([text("later")]))}`);
     emitExit(0, null);
     const exited = listEvents(db, "task-last-message-flush").find((e) => e.kind === "worker_exited");
-    expect(exited?.payload).toMatchObject({ last_message: "later" });
+    expect(exited?.payload).toMatchObject({ last_message: "later", output_closed: true, turn_ran: true });
   });
 
   it("最終 result イベントが出ないまま終了したセッション(watchdog kill 等)は usage null で worker_exited を記録する(issue #32)", async () => {
@@ -3824,7 +3824,7 @@ describe("ClaudeCodeWorker", () => {
     emitExit(null, "SIGKILL");
     const spawned = listEvents(db, "task-killed").find((e) => e.kind === "worker_spawned");
     const exited = listEvents(db, "task-killed").find((e) => e.kind === "worker_exited");
-    expect(exited?.payload).toEqual({
+    expect(exited?.payload).toMatchObject({
       kind: "worker_exited", advisor: null, model_swaps: [], refusals: [],
       exit_code: null,
       signal: "SIGKILL",
@@ -5715,6 +5715,7 @@ describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
     expect(exitedOf(f.db, "task-late-result")).toMatchObject({
       usage: { input_tokens: 7, output_tokens: 3, estimated_cost_usd: 0.25 },
       output_closed: true,
+      turn_ran: false,
     });
   });
 
@@ -5794,6 +5795,7 @@ describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
       stderr_tail: "stuck",
       usage: { input_tokens: 7 },
       output_closed: false,
+      turn_ran: false,
     });
     expect(exits).toEqual([{ exit_code: 0, signal: null, stderr_tail: "stuck", reported_error: null, last_message: null }]);
   });

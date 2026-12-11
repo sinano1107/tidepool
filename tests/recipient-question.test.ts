@@ -209,7 +209,7 @@ async function proseAtSpawn(db: Db, task: Task): Promise<string> {
   }).map((part) => part.text).join("");
 }
 
-it("「登録しない」と答えると何も登録されずに答えが残り、親の次の spawn の文面にだけ、人間がその子を登録しないと答えた事実が入る(ADR 0459 決定6)", async () => {
+it("「登録しない」と答えると何も登録されずに答えが残り、親の次の spawn の文面に人間がその子を登録しないと答えた事実が入る(ADR 0459 決定6)", async () => {
   const { db, work, question, works } = recipientQuestion();
 
   answer(db, question, "Don't register this child");
@@ -218,7 +218,6 @@ it("「登録しない」と答えると何も登録されずに答えが残り�
   expect(getTask(db, question.id)).toMatchObject({ status: "done", question_answer: ["Don't register this child"] });
   const declined = `A human declined to register the child "slice" (question ${question.id}).`;
   expect(await proseAtSpawn(db, work)).toContain(declined);
-  expect(await proseAtSpawn(db, work)).not.toContain(declined);
 });
 
 it("人間が担う親の宛先の question に「登録しない」と答えても、親には何も注入しない(ADR 0459 決定6)", async () => {

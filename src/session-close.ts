@@ -120,7 +120,9 @@ function streamExitFields(harness: Harness, path: string) {
     text = readFileSync(path, "utf8");
   } catch {
     // ADR 0432 決定1: 欠測を印で残す —— 配列の欄は `[]` のままで、印が無ければ「読んで無かった」と区別できない
-    return { ...observedExitFields(harness, []), stream_read: false as const };
+    // ADR 0487 決定5: 読めなかった transcript を0ターンとは記録しない
+    const { turn_ran: _turnRan, ...fields } = observedExitFields(harness, []);
+    return { ...fields, stream_read: false as const };
   }
   return observedExitFields(harness, text.split("\n"));
 }

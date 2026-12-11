@@ -613,6 +613,9 @@ export type EventPayload =
       // that recovery, for either Harness; absent means the board read the stream. An empty or truncated
       // transcript was read: what it holds is the session's record.
       stream_read?: false;
+      /** ADR 0487 決定4・5: root のモデルの応答を観測したか。欄の無い古い行と読めなかった復旧では不明。
+       *  ADR 0201 決定2: live で `output_closed: false` なら、観測は読み取れた範囲だけを表す。 */
+      turn_ran?: boolean;
       /** issue #33 判断6: what the advisor **actually did** this session, as
        *  against worker_spawned.advisor's "what the board asked for". null
        *  means neither a consultation nor a failed call was observed at all
@@ -880,6 +883,12 @@ export type EventPayload =
   | ({ kind: "board_started" } & BoardRevision);
 
 export type EventKind = EventPayload["kind"];
+
+/** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
+export type WorkerStreamExitFields = Required<Pick<
+  Extract<EventPayload, { kind: "worker_exited" }>,
+  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"
+>>;
 
 /** Interview の採点の値(ADR 0181 決定4)。採点の verb の schema と学習器が同じこの1本を読む。 */
 export const INTERVIEW_VERDICTS = ["accepted", "rejected"] as const;
@@ -1249,6 +1258,19 @@ export function sessionWindow(
     hasNextSpawn: nextSpawnedId !== Number.POSITIVE_INFINITY,
     inSession: (e) => e.task_id === spawned.task_id && e.id > spawned.id && e.id < endExclusive && !foreignExitIds.has(e.id),
   };
+}
+
+/** ADR 0487 決定4・5: sessionWindow と同じく各 spawn を指す最初の exit を読む。未観測と読めなかった復旧は不明。 */
+export function sessionTurnObservationsBySpawn(events: readonly EventRow[]): ReadonlyMap<number, boolean | undefined> {
+  const turnsBySpawn = new Map<number, boolean | undefined>();
+  for (const { payload } of events) {
+    if (payload.kind !== "worker_exited" || turnsBySpawn.has(payload.worker_spawned_event_id)) continue;
+    // ADR 0201 決定2: live で読み切れなかった出力で応答を見なかったときは、0ターンか不明。
+    const partialLiveOutput = payload.output_closed === false && payload.exit_observed !== false;
+    const unknown = payload.stream_read === false || (payload.turn_ran === false && partialLiveOutput);
+    turnsBySpawn.set(payload.worker_spawned_event_id, unknown ? undefined : payload.turn_ran);
+  }
+  return turnsBySpawn;
 }
 
 /** `anchor` を含む session を開いた `worker_spawned`: anchor 自身が spawn ならそれ、そうでなければ anchor より前で最後に

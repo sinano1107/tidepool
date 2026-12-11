@@ -3,7 +3,7 @@
  *  純粋: DB もファイルも触らず、`turn.failed` の読み直し(ADR 0261)は live の呼び手だけが撃つ(決定3)。 */
 
 import { resolve } from "node:path";
-import type { EventPayload, TokenUsage } from "./events.js";
+import type { TokenUsage, WorkerStreamExitFields } from "./events.js";
 
 /** `turn.completed.usage` のうち盤面が読む 4 欄。`cached_input_tokens` と `cache_write_input_tokens` は
  *  `input_tokens` の内数(codex-rs 0.147.0)。`reasoning_output_tokens` は読まない(#2423)。 */
@@ -157,9 +157,7 @@ export function observeCodexLine(observed: CodexStreamObservation, event: unknow
 
 /** 観測 → `worker_exited` の stream 由来の欄。live の settle と起動時の復旧が同じこれを呼ぶ(ADR 0316 決定1)。
  *  Codex は advisor・差し替え・拒否を観測しないので空で正規化する。 */
-export function codexExitFields(
-  observed: CodexStreamObservation,
-): Pick<Extract<EventPayload, { kind: "worker_exited" }>, "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor"> {
+export function codexExitFields(observed: CodexStreamObservation): WorkerStreamExitFields {
   return {
     usage: observed.usage,
     advisor: null,
@@ -167,5 +165,6 @@ export function codexExitFields(
     refusals: [],
     reported_error: observed.reportedError,
     last_message: observed.lastMessage,
+    turn_ran: observed.turnRan,
   };
 }
