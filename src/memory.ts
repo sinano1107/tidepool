@@ -1114,7 +1114,7 @@ type Repairer = { taskId: string; agent: string };
  *  落としたエントリ(それ以外の無効化)。 */
 type WriteTouch = { created: number[]; moved: number[]; dropped: number[] };
 
-const objectedRows = (db: Db, taskId: string): EventPayload[] => objectedRowIds(db, taskId).flatMap((id) => getEvent(db, id)?.payload ?? []);
+const objectedRows = (db: Db, taskId: string): EventRow["payload"][] => objectedRowIds(db, taskId).flatMap((id) => getEvent(db, id)?.payload ?? []);
 
 /** 異議された記憶の書き込み(memory_written の行)がしたこと。 */
 function objectedWrites(db: Db, taskId: string): WriteTouch[] {
@@ -2810,7 +2810,7 @@ function renderCaseWithLineIds(db: Db, source: MemorySource): { rendered: Memory
 }
 
 /** case の停止の行(ADR 0308 決定3): 停止 event なら理由つきで、それ以外は欄が無い。 */
-const humanStopLine = (db: Db, stop: EventPayload | undefined) =>
+const humanStopLine = (db: Db, stop: EventRow["payload"] | undefined) =>
   stop?.kind === "session_stopped_by_human" ? { human_stop: { reason: humanStopReason(db, stop) } } : {};
 
 /** anchor を含む worker session(`sessionOf`)の events(id 順)と、その窓の完了の木の文脈 / 完了報告と人間の停止 ——
