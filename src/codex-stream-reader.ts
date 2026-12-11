@@ -159,7 +159,7 @@ export function observeCodexLine(observed: CodexStreamObservation, event: unknow
  *  Codex は advisor・差し替え・拒否を観測しないので空で正規化する。 */
 export function codexExitFields(
   observed: CodexStreamObservation,
-): Pick<Extract<EventPayload, { kind: "worker_exited" }>, "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor"> {
+): Pick<Extract<EventPayload, { kind: "worker_exited" }>, "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"> {
   return {
     usage: observed.usage,
     advisor: null,
@@ -167,5 +167,6 @@ export function codexExitFields(
     refusals: [],
     reported_error: observed.reportedError,
     last_message: observed.lastMessage,
+    turn_ran: observed.turnRan,
   };
 }

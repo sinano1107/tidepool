@@ -8,6 +8,7 @@ import { type Db, openDb } from "../src/db.js";
 import { appendEvent, listEvents, type TaskDiffRecord } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
 import {
+  answerQuestion,
   cancelTaskDirectly,
   completeAudit,
   completeTask,
@@ -21,14 +22,16 @@ import {
   poseProbe,
   REVIEW_SCOPE,
   ROUTING_REPAIR_NOTICE,
+  registerFailureQuestion,
   registerTask,
+  returnToQueue,
   type Task,
   taskVerbSwap,
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
-import { abandonRepair, auditorRcaOn, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, poseAccepted, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { abandonRepair, auditorRcaOn, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, poseAccepted, QUIET_EXIT, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -281,6 +284,11 @@ const EARLIER_SESSION_ON_BRANCH = "An earlier session of this task has already r
 const EARLIER_SESSION_AT_STAGE_IN_HISTORY = "An earlier session of this task has already run at this stage: read what it left in the task history before starting work.";
 const protocolOf = async (db: Db, task: Task, spawnedEventId: number) =>
   boardProse(reviewInput(db, await boardDirs(), getTask(db, task.id)!, spawnedEventId)).find(({ part }) => part === "protocol")!.text;
+const exitSpawn = (db: Db, task: Task, at: Date, spawned: number, turnRan: { turn_ran?: boolean }) =>
+  appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: {
+    kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true,
+    usage: null, advisor: null, model_swaps: [], refusals: [], ...turnRan,
+  } });
 
 it.each(["work", "review", "memory_repair"] as const)("%s の最初の session の規則の節は、前の session の文を持たない(ADR 0468 決定8)", async (type) => {
   const db = openDb(":memory:");
@@ -291,16 +299,34 @@ it.each(["work", "review", "memory_repair"] as const)("%s の最初の session �
   expect(await protocolOf(db, task, spawn(db, task, at))).not.toMatch(/earlier session|resumed/i);
 });
 
-it("統合復帰の後に再 spawn された work は、前の session が走ったことを言われ、タスクブランチの git log を指される(ADR 0468 決定8)", async () => {
+it.each([true, undefined])("統合復帰の後に再 spawn された work は、前の session が走ったことを言われる(turn_ran: %s、ADR 0468 決定8 / ADR 0487 決定2・5)", async (turnRan) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-08T00:00:00Z");
   const work = pickupTask(db, registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c", assignee: "deckhand" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
-  spawn(db, work, at);
+  const spawned = spawn(db, work, at);
   const [child] = decomposeTaskViaWorker(db, work, { reason: "split", children: [{ title: "part", purpose: "p", completion_criteria: "c" }] }, "deckhand", at);
+  exitSpawn(db, work, at, spawned, turnRan === undefined ? {} : { turn_ran: turnRan });
   completeTask(db, child!, WORK_COMPLETION, "deckhand", at, "worker");
   const returned = pickupTask(db, getTask(db, work.id)!, "deckhand", at)!;
 
   expect(await protocolOf(db, returned, spawn(db, returned, at))).toContain(EARLIER_SESSION_ON_BRANCH);
+});
+
+it.each(["資源の停止", "failure question への retry"])("0ターンの後に %s で復帰した work は、前の session の文を持たない(ADR 0487 決定1・2)", async (reason) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00Z");
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at)!;
+  const spawned = spawn(db, work, at);
+  exitSpawn(db, work, at, spawned, { turn_ran: false });
+  if (reason === "資源の停止") {
+    returnToQueue(db, work, { kind: "session_stopped_by_resource", worker_spawned_event_id: spawned, quarantine: "workerMcpReachability", value: "codex", reason: "MCP unavailable" }, at);
+  } else {
+    registerFailureQuestion(db, work, "worker failed", "the worker exited without reporting", at);
+    answerQuestion(db, listChildren(db, work.id)[0]!, ["retry"], at, undefined, undefined, undefined, "webui");
+  }
+  const returned = pickupTask(db, getTask(db, work.id)!, "deckhand", at)!;
+
+  expect(await protocolOf(db, returned, spawn(db, returned, at))).not.toContain("An earlier session");
 });
 
 it("前の pickup が走らずに決着しただけの task は、前の session の文を持たない(ADR 0468 決定8 / ADR 0316 決定4)", async () => {
@@ -311,6 +337,33 @@ it("前の pickup が走らずに決着しただけの task は、前の session
   appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" } });
 
   expect(await protocolOf(db, work, spawn(db, work, at))).not.toContain("An earlier session");
+});
+
+it.each(["0ターン", "ターン不明", "spawn_failed"])("最初の spawn が %s なら、子の登録を断った通知と rework の文はターンが走るまで持ち越す(ADR 0487 決定3・5)", async (outcome) => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-08T00:00:00Z");
+  const dirs = await boardDirs();
+  const work = registerTask(db, { type: "work", title: "ship", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const rework = "Rework the instruction files as requested.";
+  const declined = 'A human declined to register the child "part" (question recipient-question).';
+  appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "instruction_rework_requested", text: rework, question_id: "rework-question" } });
+  appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "child_registration_declined", title: "part", question_id: "recipient-question" } });
+  const first = spawn(db, work, at);
+  if (outcome === "spawn_failed") {
+    appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" } });
+  } else {
+    exitSpawn(db, work, at, first, outcome === "0ターン" ? { turn_ran: false } : {});
+  }
+
+  const second = spawn(db, work, at);
+  const afterSkippedSpawn = reviewProse(db, dirs, work, second);
+  expect(afterSkippedSpawn).toContain(rework);
+  expect(afterSkippedSpawn).toContain(declined);
+
+  exitSpawn(db, work, at, second, { turn_ran: true });
+  const afterObservedTurn = reviewProse(db, dirs, work, spawn(db, work, at));
+  expect(afterObservedTurn).not.toContain(rework);
+  expect(afterObservedTurn).not.toContain(declined);
 });
 
 it.each(["inspection", "premise_breach_judgment", "settled_without_completing"] as const)(

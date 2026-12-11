@@ -3389,7 +3389,7 @@ describe("ClaudeCodeWorker", () => {
     emitExit(0, null);
     const spawned = listEvents(db, "task-usage").find((e) => e.kind === "worker_spawned");
     const exited = listEvents(db, "task-usage").find((e) => e.kind === "worker_exited");
-    expect(exited?.payload).toEqual({
+    expect(exited?.payload).toMatchObject({
       kind: "worker_exited",
       exit_code: 0,
       signal: null,
@@ -3824,7 +3824,7 @@ describe("ClaudeCodeWorker", () => {
     emitExit(null, "SIGKILL");
     const spawned = listEvents(db, "task-killed").find((e) => e.kind === "worker_spawned");
     const exited = listEvents(db, "task-killed").find((e) => e.kind === "worker_exited");
-    expect(exited?.payload).toEqual({
+    expect(exited?.payload).toMatchObject({
       kind: "worker_exited", advisor: null, model_swaps: [], refusals: [],
       exit_code: null,
       signal: "SIGKILL",

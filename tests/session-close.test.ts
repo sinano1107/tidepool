@@ -57,6 +57,7 @@ it("exit の記録が無い session は、観測していない印の exit で�
     last_message: null,
     worker_spawned_event_id: b.spawns[0],
     output_closed: false,
+    turn_ran: true,
     usage: null,
   });
   expect(exited?.actor_id).toBe("deckhand");
@@ -177,6 +178,7 @@ it.each(["claude-code", "codex"] as const)("%s: transcript の無い session は
   expect(lostExits().map((e) => e.payload)).toEqual([
     expect.objectContaining({ exit_observed: false, stream_read: false, worker_spawned_event_id: lost, usage: null, reported_error: null, last_message: null }),
   ]);
+  expect(lostExits()[0]?.payload).not.toHaveProperty("turn_ran");
   expect(silenced).not.toHaveBeenCalled();
   expect(episodeOf(b.db, b.spawns[0]!)).toBeDefined();
   expect(episodeOf(b.db, lost)).toBeUndefined();
@@ -192,6 +194,7 @@ it.each(["claude-code", "codex"] as const)("%s: transcript はあるが読めな
   b.close();
 
   expect(b.exits().map((e) => e.payload)).toEqual([expect.objectContaining({ exit_observed: false, stream_read: false, usage: null, reported_error: null, last_message: null })]);
+  expect(b.exits()[0]?.payload).not.toHaveProperty("turn_ran");
   expect(questions(b.db)).toEqual([UNCLOSED_SESSION_QUESTION_TITLE]);
 });
 
@@ -245,8 +248,8 @@ function observeClaude(lines: readonly string[]) {
   for (const line of lines) observeClaudeLine(observed, parseStreamLine(line));
   return observed;
 }
-const liveClaude = (lines: string[]) => claudeExitFields(observeClaude(lines));
-function liveCodex(lines: string[]) {
+const liveClaude = (lines: readonly string[]) => claudeExitFields(observeClaude(lines));
+function liveCodex(lines: readonly string[]) {
   const observed = codexStreamObservation();
   for (const line of lines) observeCodexLine(observed, parseJsonl(line));
   return codexExitFields(observed);
@@ -283,6 +286,7 @@ it("Claude の読み手は行の列から usage 一式・CLI の報告した失�
     },
     reported_error: "API error status 500: Overloaded",
     last_message: "parser done",
+    turn_ran: true,
   });
 });
 
@@ -299,7 +303,7 @@ it.each([
   ["root の tool_use", [JSON.stringify({ type: "assistant", message: { model: "claude-sonnet-5", content: [{ type: "tool_use", id: "u1", name: "Bash", input: {} }] } })], true],
   ["実 session の実測", fixture("worker-session-2.1.237.stream.jsonl"), true],
 ] as const)("Claude の読み手は root のモデルの応答を観測したときだけターンが走ったと読む —— %s(ADR 0331 決定2)", (_, lines, ran) => {
-  expect(observeClaude(lines).turnRan).toBe(ran);
+  expect(claudeExitFields(observeClaude(lines)).turn_ran).toBe(ran);
 });
 
 it("Codex の読み手は行の列から正規化した usage・`turn.failed` の文・最後の発話を作る", () => {
@@ -308,17 +312,20 @@ it("Codex の読み手は行の列から正規化した usage・`turn.failed` �
     advisor: null, model_swaps: [], refusals: [],
     reported_error: "stream disconnected",
     last_message: "parsed",
+    turn_ran: true,
   });
 });
 
 it("Codex の読み手は消費の報告が無くても空の stream 観測を常に返す", () => {
-  expect(liveCodex([])).toEqual({ usage: null, model_swaps: [], refusals: [], advisor: null, reported_error: null, last_message: null });
+  expect(liveCodex([])).toEqual({ usage: null, model_swaps: [], refusals: [], advisor: null, reported_error: null, last_message: null, turn_ran: false });
 });
 
 it.each([
-  ["claude-code", CLAUDE_STREAM, liveClaude],
-  ["codex", CODEX_STREAM, liveCodex],
-] as const)("%s: 復旧は transcript を live と同じ読み手で読み、stream 由来の欄を live と同じに埋める —— exit の事実と `usage_recheck` は欠測(ADR 0316 決定1・2)", async (harness, lines, live) => {
+  ["claude-code", true, CLAUDE_STREAM, liveClaude],
+  ["claude-code", false, [], liveClaude],
+  ["codex", true, CODEX_STREAM, liveCodex],
+  ["codex", false, [], liveCodex],
+] as const)("%s: 復旧は transcript を live と同じ読み手で読む(ターンあり: %s) —— exit の事実と `usage_recheck` は欠測(ADR 0316 決定1・2 / ADR 0487 決定4)", async (harness, turnRan, lines, live) => {
   const b = await board(0);
   // 末尾の行は改行で終わらない —— live の flush と同じく1行として読む
   const spawned = spawnWith(b, harness, lines.join("\n"));
@@ -335,6 +342,7 @@ it.each([
     worker_spawned_event_id: spawned,
     output_closed: false,
     ...live(lines),
+    turn_ran: turnRan,
   });
 });
 

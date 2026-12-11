@@ -448,7 +448,7 @@ export function observeClaudeLine(observed: StreamObservation, parsed: Record<st
 /** 観測 → `worker_exited` の stream 由来の欄。live の settle と起動時の復旧が同じこれを呼ぶ(ADR 0316 決定1)。 */
 export function claudeExitFields(
   observed: StreamObservation,
-): Pick<Extract<EventPayload, { kind: "worker_exited" }>, "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor"> {
+): Pick<Extract<EventPayload, { kind: "worker_exited" }>, "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"> {
   return {
     usage: observed.lastResult ? toUsage(observed.lastResult) : null,
     model_swaps: observed.modelSwaps,
@@ -456,5 +456,6 @@ export function claudeExitFields(
     advisor: toAdvisorRecord(observed.lastResult, observed),
     reported_error: reportedError(observed.lastErrorResult),
     last_message: observed.lastMessage,
+    turn_ran: observed.turnRan,
   };
 }
