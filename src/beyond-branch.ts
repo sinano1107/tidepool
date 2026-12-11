@@ -113,25 +113,27 @@ export type RefusedEntry =
   | { axis: "gitlink"; path: string };
 
 /** ADR 0491 決定3: 門が拒む entry の判定 —— fork 元、task の差分の始点(取れなければ無い)、当たった entry(門の順)。始点が無いか entry が
- *  あれば当たり。 */
-export type RefusedWork = { fork_source: string; start?: string; entries: RefusedEntry[] };
+ *  あれば当たり。解放が fork 元を解けなければ(帰り先の無い系譜)fork 元は無く、`cause` が解けない理由(#4567 の spec 追記2)。 */
+export type RefusedWork = { fork_source?: string; cause?: string; start?: string; entries: RefusedEntry[] };
 
 /** ADR 0491 決定3・5: 門が拒む entry を名指す事実 —— 完了の門の拒否と、取り置きの event の読み手(question・次の pickup の注入)が同じ文で言う。
  *  直し方は門だけが足す。 */
 export const refusedEntryFact = {
   unhideable: (path: string, type: string) => `the task branch tip has ${path} as a ${type}, so the board cannot hide the Claude settings behind it`,
   noSharedHistory: (forkSource: string) => `the task branch tip shares no history with its fork source ${forkSource}`,
+  unresolvedStart: (cause: string) => `the board cannot tell where the task's changes start: ${cause}`,
   humanOnly: (start: string) => `the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human`,
   gitlink: (start: string) =>
     `the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits`,
 };
 
 /** ADR 0491 決定5: 取り置きの理由として門が拒む entry を名指す行 —— 1 entry 1行、差分の軸は事実の後に path。始点が取れなければその事実の行。 */
-export function refusedWorkFacts({ fork_source, start, entries }: RefusedWork): string[] {
+export function refusedWorkFacts({ fork_source, cause, start, entries }: RefusedWork): string[] {
   const lines = entries.map((entry) => {
     if (entry.axis === "unhideable_claude") return refusedEntryFact.unhideable(entry.path, entry.type);
     const fact = entry.axis === "human_only" ? refusedEntryFact.humanOnly : refusedEntryFact.gitlink;
     return `${fact(start!)}: ${displayWorktreePath(entry.path)}`;
   });
-  return start === undefined ? [...lines, refusedEntryFact.noSharedHistory(fork_source)] : lines;
+  if (start !== undefined) return lines;
+  return [...lines, fork_source === undefined ? refusedEntryFact.unresolvedStart(cause ?? "") : refusedEntryFact.noSharedHistory(fork_source)];
 }

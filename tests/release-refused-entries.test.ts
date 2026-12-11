@@ -3,11 +3,11 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { type EventPayload, listEvents } from "../src/events.js";
+import { appendEvent, type EventPayload, listEvents } from "../src/events.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { finishTask, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, seedTaskBranch, submoduleSource, WORK_COMPLETION } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0491: 門の無い解放は、完了の門が拒む entry を持つ作業を task/<id> へ運ばず、履歴ごと取り置いて取り置きの question を立てる
@@ -192,6 +192,34 @@ it("履歴を作り直した(orphan)tip の解放は task/<id> を動かさず�
   expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { fork_source: forkSource, entries: [] } })]);
   expect(s.keptQuestions()).toHaveLength(1);
   expect(s.keptQuestions()[0]!.purpose).toContain(`- the task branch tip shares no history with its fork source ${forkSource}`);
+});
+
+// 旧: 解放の判定が fork 元を解けず(帰り先の無い系譜)投げ、名前の場所を Quarantine にした
+it("fork 元を解けない(帰り先の無い系譜の)task の解放は、始点が取れないことを理由に名指して取り置き、名前の場所を止めない(#4567 の spec 追記2)", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-no-return");
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, parent.id, "main");
+  const child = pickupTask(db, registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI), "deckhand", NOW)!;
+  const s = observed(db, ws, child, await prepareAtPickup(db, ws, child)) as unknown as Session;
+  const before = s.namedTip();
+  commitWork(s.place.path, "work.txt", "work\n");
+  const head = s.head();
+  // 親のタスクブランチが失われた —— 子の系譜は帰り先を持たない(ADR 0380 決定3)
+  appendEvent(db, { taskId: parent.id, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha: "0".repeat(40) }, at: NOW });
+
+  s.release();
+
+  expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
+  expect(s.namedTip()).toBe(before);
+  const cause = `task ${child.id} has no branch to return to`;
+  expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { cause: expect.stringContaining(cause), entries: [] } })]);
+  expect(git(ws.path, "rev-list", "--objects", "--no-object-names", ...s.keptShas()).split("\n")).toContain(head);
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(s.keptQuestions()[0]!.purpose).toContain(`- the board cannot tell where the task's changes start: ${cause}`);
 });
 
 it("取り置きの question は当たった path と軸を、完了の門の拒否と同じ事実の文で名指す(ADR 0491 決定5)", async () => {

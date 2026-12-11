@@ -913,7 +913,7 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
  *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
  *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
  *  差分は読まない。`judged` は始点があるときの差分(門の①が読む)。 */
-export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): { refused: RefusedWork; judged?: JudgedTip } {
+export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): { refused: RefusedWork & { fork_source: string }; judged?: JudgedTip } {
   const { unhideable } = recordedSettingsDisposition(named.path, tip);
   const entries: RefusedEntry[] = unhideable ? [{ axis: "unhideable_claude", ...unhideable }] : [];
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
@@ -5328,7 +5328,13 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     let refused: RefusedWork | undefined;
     // ADR 0491 決定3: 名前の場所に入った値を門と同じ1つで判じる —— 当たれば書かずに取り置く
     const unlessRefused = (value: string) => {
-      refused = refusedEntries(db, namedPlace, task, () => now, value).refused;
+      try {
+        refused = refusedEntries(db, namedPlace, task, () => now, value).refused;
+      } catch (err) {
+        // #4567 の spec 追記2: fork 元を解けない(帰り先の無い系譜)のは始点が取れないこと —— 名前の場所を止めず取り置く
+        if (!(err instanceof NoReturnLineageError)) throw err;
+        refused = { cause: err.message, entries: [] };
+      }
       if (refuses(refused)) return undefined;
       refused = undefined;
       return value;
