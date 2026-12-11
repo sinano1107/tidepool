@@ -1,5 +1,7 @@
 # 記録は名前の場所の1 repo で閉じる —— 完了の門は fork 元から gitlink を足す・進める tip を拒み、入れ子の repo の中身は運ばない
 
+**Status 追記: 決定1 の「記録は1 repo で閉じる」の範囲はタスクブランチと保護ブランチで、取り置きは gitlink を持ちうる。決定2 の検査は完了の門だけでなく、門の無い解放が `task/<id>` へ書く直前にも同じ1つを呼び、当たれば作業を取り置く —— 「決定2 はそのまま要る」の前提(worker の commit した gitlink は門で捕まる)は、完了以外の解放の外にあった([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定1〜4、2026-12-11、issue #4567)。**
+
 **Status 追記: 決定3 の「記録の gitlink —— view の index の種」は worker の tip から読み、名前の場所の ref が tip より先にある解放では ref の gitlink の entry を重ねる —— 盤面は gitlink の値を記録からしか読まない、は変わらない([ADR 0412](0412-the-boards-view-over-a-task-checkout-borrows-the-board-owned-copy-of-the-workers-tip-and-paths-the-worktree-does-not-supply-keep-the-recorded-value.md) 決定2・3、2026-11-24、issue #3139)。**
 
 **Status 追記: 決定3 の「書いた tree の gitlink を base と比べる釘」は、名前の場所でなく worktree を stage した盤面所有の repo で確かめる —— 釘が拒む tree は名前の場所に書かれない。列挙が外さず `add -A` が落ちる形(base の file の path に置いた commit の無い入れ子の repo)は除外に足さず、worker の repo の故障である([ADR 0367](0367-the-wip-evacuation-is-attributed-by-stage-the-worktree-is-staged-in-a-board-owned-repo-and-fetched-into-the-named-place.md) 決定1・2、2026-11-10、issue #3141)。**

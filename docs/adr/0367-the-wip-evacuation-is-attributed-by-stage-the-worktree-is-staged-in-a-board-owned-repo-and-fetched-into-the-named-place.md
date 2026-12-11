@@ -1,5 +1,7 @@
 # WIP の退避は段で帰責する —— worktree は盤面所有の repo に stage し、名前の場所へは fetch で運ぶ
 
+**Status 追記: 決定1 の「gitlink の釘」で worker の段の失敗にしていた形(worktree が足した gitlink —— 窓の形と、base の file の path に置いた commit のある入れ子の repo)は、門の無い解放では取り置きになる。決定2 の `add -A` が落ちる形は変わらない([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定4、2026-12-11、issue #4567)。**
+
 **Status 追記: 決定3 の門の無い型の完了で「読めない」を観測して消す形は、取り置きに変わる —— 門の無い型の完了が運ぶ WIP は作業で、盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定1 の「出題の写しは verb の時点なのでどの段の失敗も拒むだけ」は、root が直せる worker の段の失敗に限る。それ以外は failure question を登録して session を回収する。資源は止めない([ADR 0424](0424-an-agent-verb-refuses-only-what-the-agent-can-fix-otherwise-the-board-registers-a-failure-question-and-reclaims-the-session.md) 決定2・3、2026-11-26、issue #3861)。**

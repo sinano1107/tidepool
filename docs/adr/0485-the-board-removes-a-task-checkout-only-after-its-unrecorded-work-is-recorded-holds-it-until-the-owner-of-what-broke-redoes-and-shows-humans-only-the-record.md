@@ -1,5 +1,7 @@
 # 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主がやり直すまで持ち、人間には記録と盤面が読んだデータだけを見せる
 
+**Status 追記: 決定1 の1段目(起点の全部を運ぶか取り置く)は、完了の門が拒む entry を持つ作業も取り置く —— worktree が足した gitlink は2段目へ落ちず1段目で取り置く([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定2・4、2026-12-11、issue #4567)。**
+
 2026-12-10 の grilling(issue #4340、族は #3536・#3057・#3535)で決定した。ADR 0465 決定3 は、残った checkout を開く人間も「sandbox の外の主体」に含め、閉じ方を #4340 に預けた。
 
 背景は次のとおり。盤面は解放で成果を運べないと task の checkout を残し、その在り処(path)を failure question・回答の notice・Quarantine の理由・API で人間に告げていた。拾いたい人間はそこで素の git を撃つ。#4341 の観測8では、worktree に置いた入れ子の repo の `filter.*.clean` が、superproject の素の `git status` で走った。人間の git は harness のような `-c` も付けないので、hook と fsmonitor も加わる。

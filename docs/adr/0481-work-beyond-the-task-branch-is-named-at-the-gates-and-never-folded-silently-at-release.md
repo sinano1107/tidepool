@@ -1,5 +1,7 @@
 # checkout の作業は書く先のブランチの tip で表せなければならない —— 外れた作業は門で名指して拒み、解放では運ぶか取り置いて人間に回し、判定は task の checkout と作業台で1つ
 
+**Status 追記: 決定4 の「運ぶ」枝は、完了の門が拒む entry(gitlink・人間しか書けない path・隠せない `.claude`)を持つ作業を運ばず取り置く。理由はブランチ外の作業と別の項目として名指す。帰結の「入れ子の repo は #4495 が測る」は、gitlink の形が [ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) に、中身を作業と数えるかが #4574 に移った([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定1〜5、2026-12-11、issue #4567)。**
+
 **Status 追記: 決定4 の「上限超過は task の失敗にし、checkout は残す」は、一般則に従う。取り置きは人間の checkout(作業台を含む)に出さず、盤面の出す差分で読む —— 盤面は task の checkout を、記録に無い作業を記録に入れてからでなければ消さず、入れられなければ壊れたものの持ち主(名前の場所なら Quarantine の受理、それ以外は人間の答え)がやり直すまで持ち、在り処は人間に見せない([ADR 0485](0485-the-board-removes-a-task-checkout-only-after-its-unrecorded-work-is-recorded-holds-it-until-the-owner-of-what-broke-redoes-and-shows-humans-only-the-record.md) 決定1〜3、2026-12-10、issue #4340)。**
 
 **Status 追記: 決定4 の「完了以外のすべて」から、ADR 0448 決定4 ①で承認待ちに止めた task の解放が外れ、決定7 の完了後の観測の側に移る —— worker は成功を受け取っているので、ブランチ外の作業は `beyond_branch` で記録するだけで、運ばず取り置かない([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
