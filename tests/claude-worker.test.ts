@@ -22,6 +22,7 @@ import {
   execThrough,
   PROMPT_READY_MARKER,
   pinnedModelFlags,
+  skillEnumerationSpec,
   toolSurfaceProbeSpec,
   workerSpawnEnv,
 } from "../src/claude-worker.js";
@@ -6029,11 +6030,18 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     expect(realpathSync(dir).startsWith(`${realpathSync(wsDir)}/`)).toBe(false);
     expect(systemText(calls[0]!.args)).toContain("Use tidepool-unlocked:guide.");
     const spawned = listEvents(db, "task-unlock").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { permitted: ["guide", "tidepool-unlocked:guide"] } });
+    // 写しの持ち主は workspace —— 帰責の判事は従った skill の名前を `workspace` の列で引く(ADR 0325 決定3)
+    expect(spawned.payload).toMatchObject({ skills: { workspace: ["guide", "tidepool-unlocked:guide"], permitted: ["guide", "tidepool-unlocked:guide"] } });
     expect(spawned.payload).not.toHaveProperty("unlock_missing");
 
     emitExit(0, null);
     await vi.waitFor(() => expect(existsSync(dir)).toBe(false));
+  });
+
+  it("列挙の ping の注文は置き場を --plugin-dir で運び、置き場が無ければ運ばない", () => {
+    const pluginDirArg = (pluginDir?: string) => pluginDirOf(skillEnumerationSpec("/ws", { awaitReclaimed: true, configDir: "/config", pluginDir }).args);
+    expect(pluginDirArg("/plugin")).toBe("/plugin");
+    expect(pluginDirArg()).toBeUndefined();
   });
 
   it("名前が checkout に無ければ何も届けず spawn の記録に残し、組は止めずに --plugin-dir 無しで spawn する", async () => {

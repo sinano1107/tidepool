@@ -508,7 +508,7 @@ export type EventPayload =
       skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string>; withheld?: WithheldSkill[] };
       /** ADR 0448 決定7: the agent's unlock column names this spawn delivered no copy for —— not in the checkout, a copy whose
        *  frontmatter could not be removed, or (Codex) a skill whose `agents/openai.yaml` closes implicit invocation. Claude's
-       *  delivered copies are in `skills.permitted` under their plugin call names. Absent when none was. */
+       *  delivered copies are in `skills.workspace` and `skills.permitted` under their plugin call names. Absent when none was. */
       unlock_missing?: string[];
       /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_verbs_hidden?: GitHubVerbsHidden;

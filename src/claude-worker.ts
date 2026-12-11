@@ -1437,7 +1437,8 @@ export function resolveSpawnDenies(
     subagentDeny: checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(workspacePath)),
     disableSlashCommands,
     // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
-    skills: { workspace: checkout.carried, host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
+    // ADR 0448 決定7: 解錠の写しは checkout の skill の文なので、判事が呼び名で持ち主を引けるよう workspace の列にも載せる
+    skills: { workspace: [...checkout.carried, ...unlocked], host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
   };
 }
 

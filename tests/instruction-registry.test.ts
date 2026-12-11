@@ -34,6 +34,8 @@ it("saves and clears skill injection and unlock through the WebUI without danger
   const created = await api(t.baseUrl, "POST", "/api/agents", { name, ...agent, skills: ["@host"], injectSkills: ["harbor-guide"], unlockSkills: ["tide-chart"] });
   expect(created.status).toBe(201);
   expect(loadRegistry(dir, "purely-local").agents[name]).toMatchObject({ injectSkills: ["harbor-guide"], unlockSkills: ["tide-chart"] });
+  // the edit form resubmits what the list returns, so a column missing there would be cleared by the next save
+  expect((await api(t.baseUrl, "GET", "/api/agents")).json.agents.find((listed: { name: string }) => listed.name === name)).toMatchObject({ unlockSkills: ["tide-chart"] });
 
   const client = await managementMcpClient(t.baseUrl);
   try {
