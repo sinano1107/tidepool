@@ -4900,7 +4900,8 @@ export function completionTreeGateApplies(task: Task): boolean {
 function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, recorded: readonly string[]): TaskCheckoutWriteObservation | undefined {
   const boardRefs = latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
   try {
-    // ADR 0359 決定3: 写しが名前の場所を読む前に worker の repo を読む —— 名前の場所も読めない解放でも、読めない repo の観測を刻む
+    // 写し(`withVerifiedUntrustedTip`)は名前の場所を先に読むので、その前に worker の repo を読む —— 名前の場所も読めない解放でも、
+    // 読めない worker の repo を観測にする(ADR 0359 決定5)
     readUntrustedTip(untrustedRead(untrustedTaskCheckout(place)), taskBranch(taskId));
     // ADR 0412 決定5: 写しを作る —— 完了の後に worker が壊した repo と写しの上限超過は「読めない」観測
     return withVerifiedUntrustedTip(untrustedTaskCheckout(place), taskBranch(taskId), (read): TaskCheckoutWriteObservation | undefined => {
