@@ -1,5 +1,7 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
+**Status 追記: 指示の file の集合(決定2)に `.tidepool/worker-instructions.yaml` と `.tidepool/skills/**` が入る。指示の保守役でない worker には、workspace が宣言した節を落とした版を checkout の file そのものとして渡し、決定6 の Codex への注入もその版を読む。決定8 は改める —— 出題の head から読む受験者の指示の file にも同じ除去を掛ける([ADR 0493](0493-the-board-gives-a-worker-the-instruction-files-with-the-sections-the-workspace-withholds-removed-and-worker-only-skills-live-in-tidepool-skills.md) 決定2・4・5・7、2026-12-12、issue #4526)。**
+
 **Status 追記: 決定4 の rework の文は、ターンが走った spawn に渡ったときだけ渡ったとみなし、それまでは次の spawn へ持ち越す([ADR 0487](0487-a-zero-turn-session-did-not-run-for-the-sessions-after-it-the-exit-records-whether-a-turn-ran-and-unknown-leans-toward-telling-the-worker.md) 決定3、2026-12-10、issue #4406)。**
 
 **Status 追記: 決定4 ①に足す —— ①の解放は完了の解放と同じく門の tip だけを残し、答えの時点で tip が動いていれば、信頼できない entry が残るかどうかに関わらず question を閉じて task を queue へ戻し、次の pickup の spawn line と完了の門に掛ける。実装が持っていた「動いた tip で判じ直して question を立て直す」形は退く([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1・2、2026-12-10、issue #4203)。**

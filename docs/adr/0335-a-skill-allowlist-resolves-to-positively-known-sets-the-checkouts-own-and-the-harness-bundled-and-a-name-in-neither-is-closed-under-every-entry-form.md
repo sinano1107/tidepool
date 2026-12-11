@@ -1,5 +1,7 @@
 # skill の許可は正に知った集合(checkout が運ぶ・ハーネス同梱)への解決で、どちらにも無い名前はどの entry 形でも閉じる
 
+**Status 追記: 解錠の列の集合と同じ届け方で、workspace の `.tidepool/skills/` の skill が並ぶ —— 盤面の置き場から届く写しで、どのスコープ語にも「*」にも入らず、定義の `skills` が名前で名指したときだけ開く。名指した skill が無ければ (agent, workspace) の組を止める([ADR 0493](0493-the-board-gives-a-worker-the-instruction-files-with-the-sections-the-workspace-withholds-removed-and-worker-only-skills-live-in-tidepool-skills.md) 決定6、2026-12-12、issue #4526)。**
+
 **Status 追記: 決定1 の2集合に、agent 定義の解錠の列が名指す skill の集合が並ぶ —— 盤面所有の置き場から届く写しで、@workspace にも @host にも入らない。開くのはその agent の解錠の列が名指すときだけ。`@workspace` の中身は、spawn の線が信頼できる書き手の版であることを確かめる([ADR 0448](0448-a-worker-follows-only-instruction-files-a-trusted-writer-wrote-a-spawn-line-checks-the-checkout-and-only-instruction-maintainers-change-them.md) 決定1・7、2026-11-29、issue #4046)。**
 
 **Status 追記: 決定4(workspace cwd の列挙 ping は flag 無しのまま)は ADR 0341 決定4 で反転** —— ping は worker の形(`--setting-sources project` + `--strict-mcp-config`)で撃つ。flag 無しの ping が workspace の `.mcp.json` の MCP server をホスト上で起動していた(issue #2809)。
