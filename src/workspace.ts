@@ -1277,12 +1277,14 @@ function packAndIndex(deadline: number, from: string, to: string, objects: strin
 
 /** ADR 0481 決定4 と Status 追記(#4497): 盤面が組んで名前の場所へ入れるもの(取り置きの起点と WIP、運ぶ枝の WIP、出題の写しの tree)の1つの
  *  厳しい検査 —— `repo` で `tips` から辿れ `parents` から辿れない object を pack にし、`parents` の閉包を持つ `verified` で `index-pack --strict`
- *  する。空の repo では撃たない: 親の blob を `.gitmodules` へ rename した形が fsck でなく欠けで落ちる。落第と上限超過は `subject` の故障。 */
-function indexStrictly(deadline: number, verified: string, subject: UntrustedSubject, repo: string, tips: string[], parents: string[]): void {
+ *  する。空の repo では撃たない: 親の blob を `.gitmodules` へ rename した形が fsck でなく欠けで落ちる。上限は `read` の段のもの、落第と上限超過は
+ *  `read` の checkout の故障。 */
+function indexStrictly(read: UntrustedRead, repo: string, verified: string, tips: string[], parents: string[]): void {
+  const { deadline } = read;
   try {
     packAndIndex(deadline, repo, verified, workerRepoGitUntil(deadline, repo, ["rev-list", "--objects", ...tips, ...(parents.length > 0 ? ["--not", ...parents] : [])]));
   } catch (cause) {
-    throw asUntrustedFailure(subject, cause);
+    throw asUntrustedFailure(read, cause);
   }
 }
 
@@ -3285,8 +3287,9 @@ export function taskBranchTip(workspace: WorkspaceConfig, taskId: string): strin
 export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Date): string {
   assertTaskCheckout(place, taskId);
   const room = place.namedPlace;
-  const subject = subjectOf(untrustedTaskCheckout(place));
-  return withVerifiedUntrustedTip(untrustedTaskCheckout(place), taskBranch(taskId), ({ tip, verified }) => {
+  const checkout = untrustedTaskCheckout(place);
+  const subject = subjectOf(checkout);
+  return withVerifiedUntrustedTip(checkout, taskBranch(taskId), ({ tip, verified }) => {
     const parent = git(room.path, "rev-parse", "--verify", exactProtectedBranchRef(room));
     const exclude = boardViewExcludes(db, place, taskId, tip, verified);
     return boardWriteTree(place.path, tip, verified, (tree, repo) => {
@@ -3294,12 +3297,11 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
       // ADR 0365 決定2: 受験者が populate できない gitlink を足す・進める tree は、面接室へ運ぶ前に拒む。
       const gitlinks = stagedGitlinkChanges({ at: room.path, ref: parent }, { at: repo, ref: tree });
       if (gitlinks.length > 0) throw new RoomCopyGitlinkError(gitlinks);
-      // ADR 0481 決定4 の Status 追記: 面接室を借りる前に tree を厳しい検査に掛ける —— tree は tip の index の上に組むので閉包は staging repo と
-      // `verified` にあり、面接室を読まない(借りれば面接室の壊れた写しを root の落第と読む、ADR 0425)。commit は盤面の文と確かめた親だけ。
-      // 上限超過と host の失敗は今どおり。
-      // shortcut: rev-list は裸の tree から commit の閉包を引かないので、tree の閉包を全部 pack にする —— 大きい面接室で pose_probe が遅ければ tip の tree を引く
+      // ADR 0481 決定4 の Status 追記(#4497): 面接室を借りる前に tree を厳しい検査に掛ける —— tree は tip の index の上に組むので閉包は staging
+      // repo と `verified` にあり、面接室を読まない。借りれば面接室の壊れた写しを root の落第と読む(ADR 0411 決定3: 帰責は段に従う。損傷は
+      // ADR 0425 決定1 の入れ直しが受け持つ)。commit は盤面の文と確かめた親だけ。上限超過と host の失敗は今どおり
       try {
-        indexStrictly(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, verified, subject, repo, [tree], []);
+        indexStrictly(untrustedRead(checkout), repo, verified, [tree], [`${tip}^{tree}`]);
       } catch (cause) {
         if (!(cause instanceof CheckoutUnreadableError)) throw cause;
         throw new RoomCopyStrictError(gitFailureText(cause.cause ?? cause), { cause });
@@ -5343,9 +5345,9 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       }
       if (tree === headTree) return head;
       const wip = commitStagedTree(repo, tree, head, wipSubject(task));
-      // ADR 0481 決定4 の Status 追記: 取り置きと同じ厳しい検査 —— 落第と上限超過は運べない作業(門の無い完了でも「読めない」観測にしない)
+      // ADR 0481 決定4 の Status 追記(#4497): 取り置きと同じ厳しい検査 —— 落第と上限超過は運べない作業(門の無い完了でも「読めない」観測にしない)
       uncarryable(`the board did not carry the worktree's uncommitted changes onto ${branch}`, () =>
-        indexStrictly(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, verified, subject, repo, [wip], [head]),
+        indexStrictly(untrustedRead(checkout), repo, verified, [wip], [head]),
       );
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
@@ -5379,15 +5381,15 @@ function keepBeyondBranch(
   const branch = taskBranch(task.id);
   const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
-  const notKept = `the board could not keep the work beyond ${branch}`;
-  const { inside, outside } = uncarryable(notKept, () => linkedWorktrees(place, origins));
+  const keptFailurePrefix = `the board could not keep the work beyond ${branch}`;
+  const { inside, outside } = uncarryable(keptFailurePrefix, () => linkedWorktrees(place, origins));
   const existing = listKeptRefs(namedPlace, prefix);
   let refs: KeptRef[];
   if (existing.length > 0) {
     // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP
     refs = existing.map(({ ref, value }) => ({ ref, sha: value, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" }));
   } else {
-    refs = uncarryable(notKept, () => {
+    refs = uncarryable(keptFailurePrefix, () => {
       const staged = stageKept(db, place, task, read, origins, roots, inside, prefix);
       // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
       for (const { ref, sha, holds } of staged) {
@@ -5441,11 +5443,10 @@ function stageKept(
   inside: LinkedWorktree[],
   prefix: string,
 ): KeptRef[] {
-  const subject = subjectOf(untrustedTaskCheckout(place));
-  const deadline = Date.now() + WORKER_TREE_GIT_TIMEOUT_MS;
+  const read = untrustedRead(untrustedTaskCheckout(place));
   const heads = [origins.head.sha, ...origins.worktrees.map(({ head }) => head.sha)].filter((sha) => sha !== undefined);
   const wanted = [...new Set([...roots.map(({ sha }) => sha), ...heads])];
-  if (wanted.length > 0) indexStrictly(deadline, verified, subject, own, wanted, [tip]);
+  if (wanted.length > 0) indexStrictly(read, own, verified, wanted, [tip]);
   // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
   const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified);
   const wips: { sha: string; holds: string }[] = [];
@@ -5453,7 +5454,7 @@ function stageKept(
     const wip = boardWriteTree(cwd, head, verified, (tree, repo) => {
       if (tree === (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`))) return undefined;
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
-      indexStrictly(deadline, verified, subject, repo, [commit], head === undefined ? [] : [head]);
+      indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
       return commit;
     }, exclude);
     if (wip !== undefined) wips.push({ sha: wip, holds });

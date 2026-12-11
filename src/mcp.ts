@@ -1260,10 +1260,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
                   { verb: "pose_probe" },
                 );
               }
-              // ADR 0481 決定4 の Status 追記: 厳しい検査が拒む object は root の worktree にある —— root が直して呼び直す
+              // ADR 0424 決定1 / ADR 0365 決定2 と同じ線: 厳しい検査(ADR 0481 決定4 の Status 追記、#4497)が拒む object は root の worktree にある
+              // —— root が直して呼び直す
               if (err instanceof RoomCopyStrictError) {
                 throw new DomainError(
-                  `the probe's environment holds an object the board's strict check refuses (${err.reason.trim()}), so the probe is not posed. Fix your working tree and call pose_probe again.`,
+                  `the probe's environment holds an object the board's strict check refuses (${err.reason}), so the probe is not posed. Fix your working tree and call pose_probe again.`,
                 );
               }
               // ADR 0424 決定2: 写しの host・面接室の側・盤面の不変条件・記録の食い違い・走れない対象は root に直せない。走る場所が開いて

@@ -164,6 +164,24 @@ it("root の worktree に不正な .gitmodules があれば、出題の写しは
   expect(gitObjectFileCount(room.path)).toBe(before);
 });
 
+it("root の worktree が保護ブランチの blob を .gitmodules へ rename した出題の写しも、欠けでなく fsck の落第として拒まれる", async () => {
+  const bad = '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n';
+  const { root, place } = await pickedRoot(await makeWorkspace("room-copy-strict-bad-rename"), (room) => commitWork(room, "notes.txt", bad));
+  git(place.path, "mv", "notes.txt", ".gitmodules");
+
+  const failure = (() => {
+    try {
+      commitRoomCopy(db, place, root.id, NOW);
+    } catch (err) {
+      return err;
+    }
+  })();
+
+  expect(failure).toBeInstanceOf(RoomCopyStrictError);
+  expect((failure as RoomCopyStrictError).reason).toContain("gitmodulesUrl");
+  expect((failure as RoomCopyStrictError).reason).not.toContain("did not receive expected object");
+});
+
 it("root の worktree が保護ブランチの blob を rename した正しい出題の写しは、今どおり面接室へ運ばれる", async () => {
   const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-strict-rename"), (room) => commitWork(room, "seed.txt", "seed\n"));
   const blob = git(room.path, "rev-parse", "refs/heads/main:seed.txt");
