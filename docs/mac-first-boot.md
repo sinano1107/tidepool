@@ -112,7 +112,7 @@ With git 2.53, a `git fetch origin` you run in the registry clone yourself creat
 ## Update Tidepool
 
 Updating is your decision, never a side effect of starting the VM. When you want the current
-`main`, stop the board and run this (it refuses while the board is running):
+`main`, run this. While the board is running it refuses and says how to stop it:
 
 ```bash
 limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'

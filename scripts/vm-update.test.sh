@@ -58,26 +58,26 @@ assert_not_contains() {
 }
 
 # --- stubs -----------------------------------------------------------------
-# systemctl answers "active" only to the exact query the script must send, so a wrong unit name or a missing
-# --user reads as a stopped board and the active case goes red. npm models the bug the script exists to avoid:
-# `npm install` rewrites the lock, `npm ci` only rebuilds node_modules.
+# systemctl answers only the exact query the script must send, printing $BOARD_STATE the way `is-active` does (exit 0
+# for active, 3 otherwise); `nobus` stands for a login with no user bus. Any other query prints nothing, so a wrong
+# unit name or a missing --user refuses every case. npm `ci` rebuilds node_modules and leaves the lock alone.
 
 write_stubs() {
   cat > "$STUB_DIR/systemctl" << 'STUB'
 #!/bin/bash
 echo "systemctl $*" >> "$CMD_LOG"
-case "$*" in
-  "--user is-active --quiet tidepool-board" | "--user is-active tidepool-board")
-    [ "$BOARD_STATE" = active ] && exit 0 || exit 3 ;;
+[ "$*" = "--user is-active tidepool-board" ] || exit 3
+case "$BOARD_STATE" in
+  nobus) echo "Failed to connect to bus: No medium found" >&2; exit 1 ;;
+  active) echo active; exit 0 ;;
+  *) echo "$BOARD_STATE"; exit 3 ;;
 esac
-exit 3
 STUB
 
   cat > "$STUB_DIR/npm" << 'STUB'
 #!/bin/bash
 echo "npm $*" >> "$CMD_LOG"
 case "$1" in
-  install) echo "rewritten" >> package-lock.json ;;
   ci)
     rm -rf node_modules
     [ "$NPM_CI_FAILS" = 1 ] && { echo "npm ERR! network" >&2; exit 1; }
@@ -90,7 +90,7 @@ STUB
 
 # --- case setup ------------------------------------------------------------
 
-G=(git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main)
+GIT=(git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main)
 
 CASE_N=0
 reset_case() {
@@ -106,16 +106,16 @@ reset_case() {
   BOARD_STATE=inactive
   NPM_CI_FAILS=0
 
-  "${G[@]}" init -q --bare "$REMOTE"
-  "${G[@]}" init -q "$UPSTREAM"
+  "${GIT[@]}" init -q --bare "$REMOTE"
+  "${GIT[@]}" init -q "$UPSTREAM"
   mkdir -p "$UPSTREAM/scripts"
   cp "$SCRIPT_DIR/vm-update.sh" "$UPSTREAM/scripts/vm-update.sh"
   echo '{"lockfileVersion": 3}' > "$UPSTREAM/package-lock.json"
   echo 'node_modules/' > "$UPSTREAM/.gitignore"
-  "${G[@]}" -C "$UPSTREAM" add -A
-  "${G[@]}" -C "$UPSTREAM" commit -qm initial
-  "${G[@]}" -C "$UPSTREAM" push -q "$REMOTE" HEAD:main
-  "${G[@]}" clone -q "$REMOTE" "$CHECKOUT"
+  "${GIT[@]}" -C "$UPSTREAM" add -A
+  "${GIT[@]}" -C "$UPSTREAM" commit -qm initial
+  "${GIT[@]}" -C "$UPSTREAM" push -q "$REMOTE" HEAD:main
+  "${GIT[@]}" clone -q "$REMOTE" "$CHECKOUT"
   mkdir -p "$CHECKOUT/node_modules" && touch "$CHECKOUT/node_modules/old"
 }
 
@@ -123,9 +123,9 @@ reset_case() {
 remote_commit() {
   mkdir -p "$(dirname "$UPSTREAM/$1")"
   printf '%s\n' "$2" > "$UPSTREAM/$1"
-  "${G[@]}" -C "$UPSTREAM" add -A
-  "${G[@]}" -C "$UPSTREAM" commit -qm "change $1"
-  "${G[@]}" -C "$UPSTREAM" push -q "$REMOTE" HEAD:main
+  "${GIT[@]}" -C "$UPSTREAM" add -A
+  "${GIT[@]}" -C "$UPSTREAM" commit -qm "change $1"
+  "${GIT[@]}" -C "$UPSTREAM" push -q "$REMOTE" HEAD:main
 }
 
 # run_update sets $rc, $output and $log.
@@ -139,18 +139,28 @@ run_update() {
 
 head_of() { git -C "$1" rev-parse HEAD; }
 
-# --- the board is running ----------------------------------------------------
+# --- the board is running, or its state is unknown ----------------------------
+# Only `inactive` and `failed` let the update through: a board still starting, or a login with no user bus, could
+# be running npm from the checkout the update would rebuild.
+
+for state in active activating deactivating nobus; do
+  reset_case
+  remote_commit README.md "new"
+  BOARD_STATE=$state
+  before="$(head_of "$CHECKOUT")"
+  run_update
+  assert_eq "$state: exits non-zero" "1" "$rc"
+  assert_contains "$state: says how to stop the board" "systemctl --user stop tidepool-board" "$output"
+  assert_eq "$state: leaves HEAD where it was" "$before" "$(head_of "$CHECKOUT")"
+  assert_eq "$state: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
+  assert_not_contains "$state: does not run npm" "npm" "$log"
+done
+assert_contains "nobus: shows why the state could not be read" "Failed to connect to bus" "$output"
 
 reset_case
-remote_commit README.md "new"
-BOARD_STATE=active
-before="$(head_of "$CHECKOUT")"
+BOARD_STATE=activating
 run_update
-assert_eq "active: exits non-zero" "1" "$rc"
-assert_contains "active: says to stop the board" "systemctl --user stop tidepool-board" "$output"
-assert_eq "active: leaves HEAD where it was" "$before" "$(head_of "$CHECKOUT")"
-assert_eq "active: leaves node_modules alone" "old" "$(ls "$CHECKOUT/node_modules")"
-assert_not_contains "active: does not run npm" "npm" "$log"
+assert_contains "activating: names the state it saw" "activating" "$output"
 
 # --- the board is stopped ----------------------------------------------------
 
@@ -159,11 +169,20 @@ remote_commit README.md "new"
 run_update
 assert_eq "inactive: exits 0" "0" "$rc"
 assert_eq "inactive: asks about the board, then installs from the lock" \
-  "systemctl --user is-active --quiet tidepool-board
+  "systemctl --user is-active tidepool-board
 npm ci" "$log"
 assert_eq "inactive: pulls the remote's main" "$(head_of "$REMOTE")" "$(head_of "$CHECKOUT")"
 assert_eq "inactive: leaves the checkout clean" "" "$(git -C "$CHECKOUT" status --porcelain)"
 assert_eq "inactive: rebuilds node_modules" "fresh" "$(ls "$CHECKOUT/node_modules")"
+
+# A unit that exited non-zero reads `failed` until it is unloaded; it is not running either.
+
+reset_case
+remote_commit README.md "new"
+BOARD_STATE=failed
+run_update
+assert_eq "failed: exits 0" "0" "$rc"
+assert_contains "failed: installs from the lock" "npm ci" "$log"
 
 # --- the pull fails ------------------------------------------------------------
 # The VM state the issue observed: a lock rewritten in place, and an upstream commit that changes it.
@@ -189,20 +208,24 @@ assert_eq "npm ci fails: exits non-zero" "1" "$rc"
 assert_contains "npm ci fails: says running the script again recovers" \
   "run ~/tidepool/scripts/vm-update.sh again" "$output"
 
-# --- the pull rewrites the script itself -----------------------------------------
-# bash reads a script as it runs it. The new version is every line a marker that fails the run, so wherever bash
-# resumed reading in it, the run would show it.
+# --- the pull rewrites the script in place ---------------------------------------
+# bash reads a script as it runs it. git swaps in a new file, which bash would never see, so a post-merge hook
+# writes the new version into the very file bash has open (through a hard link to it). Every line of the new
+# version is a marker that fails the run, so wherever bash resumed reading in it, the run would show it.
 
 reset_case
 rewritten="#!/usr/bin/env bash"
 for _ in $(seq 1 300); do rewritten="$rewritten
 echo REWRITTEN-RAN; exit 7"; done
 remote_commit scripts/vm-update.sh "$rewritten"
+ln "$CHECKOUT/scripts/vm-update.sh" "$CASE_DIR/running"
+printf '#!/bin/sh\ngit show HEAD:scripts/vm-update.sh > "%s"\n' "$CASE_DIR/running" > "$CHECKOUT/.git/hooks/post-merge"
+chmod +x "$CHECKOUT/.git/hooks/post-merge"
 run_update
 assert_eq "self-rewrite: exits 0" "0" "$rc"
 assert_eq "self-rewrite: runs npm ci once" "1" "$(grep -c '^npm ci$' "$CMD_LOG")"
 assert_not_contains "self-rewrite: runs none of the new version" "REWRITTEN-RAN" "$output"
-assert_eq "self-rewrite: the checkout now holds the new version" "$rewritten" "$(cat "$CHECKOUT/scripts/vm-update.sh")"
+assert_eq "self-rewrite: the file bash ran now holds the new version" "$rewritten" "$(cat "$CASE_DIR/running")"
 
 # --- summary ---------------------------------------------------------------
 

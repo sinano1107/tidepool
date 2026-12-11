@@ -5,11 +5,17 @@
 set -euo pipefail
 
 main() {
-  if systemctl --user is-active --quiet tidepool-board; then
-    echo "The board is running. Stop it first, then run this again. From the Mac:" >&2
-    echo "  limactl shell <instance> -- systemctl --user stop tidepool-board" >&2
-    return 1
-  fi
+  # Fail closed: only a board known to be down lets the pull through. A unit -G unloaded reads `inactive`.
+  local state
+  state="$(systemctl --user is-active tidepool-board || true)"
+  case "$state" in
+    inactive | failed) ;;
+    *)
+      echo "The board is not stopped (systemctl says: ${state:-nothing}). Stop it, then run this again. From the Mac:" >&2
+      echo "  limactl shell <instance> -- systemctl --user stop tidepool-board" >&2
+      return 1
+      ;;
+  esac
   cd "$HOME/tidepool"
   git pull
   # ci, not install: install rewrites package-lock.json, and the dirty lock stops the next pull.
