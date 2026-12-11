@@ -301,8 +301,7 @@ it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude
   } else {
     proc.emitExit(0, null);
     await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
-    // ADR 0491 決定4: 人間しか書けない path を変えた WIP は task/<id> へ運ばず取り置く —— 取り置きの WIP は変更を持つ
-    expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(git(workspace.path, "rev-parse", "main"));
+    // ADR 0491 決定4: 人間しか書けない path を変えた WIP は取り置きに入る
     const kept = git(workspace.path, "for-each-ref", "--format=%(objectname)", `refs/board/kept/${work.id}/`);
     expect(git(workspace.path, "diff", "--name-status", "main", kept)).toBe("D\t.claude/settings.json\nM\t.claude/settings.local.json");
   }

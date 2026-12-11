@@ -36,9 +36,6 @@ import {
   type GitDirOrigins,
   type HeadOrigin,
   type Operation,
-  type RefusedEntry,
-  type RefusedWork,
-  refusedWorkFacts,
   unreachedOrigins,
 } from "./beyond-branch.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
@@ -168,6 +165,7 @@ import {
   workspaceContainmentValue,
 } from "./quarantine.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
+import { type Refusal, type RefusedWork, refusals, refusedWorkFacts, type UnhideableEntry } from "./refused-entries.js";
 import {
   fetchBranchCopy,
   fetchCommit,
@@ -909,25 +907,40 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
   return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
 }
 
+/** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
+ *  門の①が読む差分 `judged` を持つ。 */
+type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal: Refusal; judged?: undefined } | { refusal?: undefined; judged: JudgedTip });
+
 /** ADR 0491 決定3: 完了の門が拒む entry の判定 —— 完了の門と門の無い解放が呼ぶ1つ。名前の場所に着いた `tip` を盤面の git で記録だけ読む
  *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
  *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
- *  差分は読まない。`judged` は始点があるときの差分(門の①が読む)。 */
-export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): { refused: RefusedWork & { fork_source: string }; judged?: JudgedTip } {
-  const { unhideable } = recordedSettingsDisposition(named.path, tip);
-  const entries: RefusedEntry[] = unhideable ? [{ axis: "unhideable_claude", ...unhideable }] : [];
+ *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。 */
+export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): EntryJudgement {
+  const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
-  if (start === undefined) return { refused: { fork_source: forkSource, entries } };
+  if (start === undefined) {
+    const refused = { kind: "no_shared_history" as const, fork_source: forkSource, entries: shapes };
+    return { forkSource, refused, refusal: refusals(refused)[0] };
+  }
   const judged = judgedTip(named, start, tip);
-  entries.push(
-    ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
-    ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
-  );
-  return { refused: { fork_source: forkSource, start, entries }, judged };
+  const refused: RefusedWork = {
+    kind: "diff",
+    start,
+    entries: [
+      ...shapes,
+      ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
+      ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
+    ],
+  };
+  const [refusal] = refusals(refused);
+  return refusal ? { forkSource, refused, refusal } : { forkSource, refused, judged };
 }
 
-/** 門が拒む作業か —— 始点が取れないか、entry に当たった。 */
-export const refuses = ({ start, entries }: RefusedWork): boolean => start === undefined || entries.length > 0;
+/** ADR 0360 決定4: `tip` の tree の、盤面が settings を隠せない `.claude` の形。 */
+const unhideableEntries = (named: WorkspaceConfig, tip: string): UnhideableEntry[] => {
+  const { unhideable } = recordedSettingsDisposition(named.path, tip);
+  return unhideable ? [{ axis: "unhideable_claude", ...unhideable }] : [];
+};
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
 function restingReadSource(db: Db, place: WorkspaceConfig, now: Date): { place: WorkspaceConfig; head: string; describe: string } {
@@ -5326,18 +5339,18 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     const exclude = boardViewExcludes(db, place, task.id, head, verified);
     const headTree = workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`);
     let refused: RefusedWork | undefined;
-    // ADR 0491 決定3: 名前の場所に入った値を門と同じ1つで判じる —— 当たれば書かずに取り置く
+    // ADR 0491 決定3: 名前の場所に入った値を門と同じ1つで判じる —— 当たれば書かずに取り置く(決定2)
     const unlessRefused = (value: string) => {
       try {
-        refused = refusedEntries(db, namedPlace, task, () => now, value).refused;
+        const judgement = refusedEntries(db, namedPlace, task, () => now, value);
+        if (!judgement.refusal) return value;
+        refused = judgement.refused;
       } catch (err) {
-        // #4567 の spec 追記2: fork 元を解けない(帰り先の無い系譜)のは始点が取れないこと —— 名前の場所を止めず取り置く
+        // ADR 0491 決定2 / #4567: 解けない fork 元は取れない始点として取り置く(fail-closed)—— 名前の場所を止めず、tree で当たる形も名指す
         if (!(err instanceof NoReturnLineageError)) throw err;
-        refused = { cause: err.message, entries: [] };
+        refused = { kind: "unresolved_start", reason: err.message, entries: unhideableEntries(namedPlace, value) };
       }
-      if (refuses(refused)) return undefined;
-      refused = undefined;
-      return value;
+      return undefined;
     };
     const carried = boardWriteTree(place.path, head, verified, (tree, repo): string | undefined => {
       if (!canAdvance) {
@@ -5424,6 +5437,8 @@ function keepBeyondBranch(
       db,
       getTask(db, task.id)!,
       pickup,
+      // ADR 0491 決定5: 門が拒む作業はブランチ外の作業ではない
+      refused ? `work the completion gate refuses, kept off the task branch of task ${task.id}` : `work kept beyond the task branch of task ${task.id}`,
       (refused
         ? `The board released the task checkout of task ${task.id} without carrying its work onto its task branch ${branch}, because the completion gate refuses it:\n` +
           refusedWorkFacts(refused).map((fact) => `- ${fact}`).join("\n")

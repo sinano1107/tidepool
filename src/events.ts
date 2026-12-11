@@ -1,5 +1,5 @@
 import type { Allocation } from "./allocation-review.js";
-import type { BeyondBranchItem, BoardRef, RefusedWork } from "./beyond-branch.js";
+import type { BeyondBranchItem, BoardRef } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
@@ -10,6 +10,7 @@ import type { PassedApproval, ReviewInstructionPlan } from "./instruction-files.
 import type { InvalidationReason, MemoryDropReason, MemoryEntryFields, MemoryJudgmentItem } from "./memory.js";
 import type { Provider } from "./provider.js";
 import type { PrMergeQuestionContent } from "./question-kind.js";
+import type { RefusedWork } from "./refused-entries.js";
 import type { RoutingJudgmentItem, RoutingObject } from "./routing-review.js";
 import type { WithheldSkill } from "./skill-frontmatter.js";
 import type { TaskStatus } from "./task-status.js";

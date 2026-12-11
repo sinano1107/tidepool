@@ -375,8 +375,8 @@ function noFreeSpace(dir: string): boolean {
   }
 }
 
-/** ADR 0367 決定1: stage in a temporary board-owned repo, where the gitlink check can reject the tree before it travels.
- *  The tree is available for `use` while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
+/** ADR 0367 決定1: stage in a temporary board-owned repo, so the tree is judged before it travels. ADR 0491 決定4: the tree may hold
+ *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
 export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string) => T, exclude: string[] = []): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir) => {

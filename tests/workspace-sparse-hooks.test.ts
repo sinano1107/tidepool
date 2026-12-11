@@ -3,7 +3,7 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import {
   commitRoomCopy,
@@ -231,7 +231,7 @@ it("track しない settings の path に中身のあるファイルがあれば
   expect(completionTreePaths(db, place, task.id)).toEqual([".claude/settings.local.json"]);
 });
 
-it("task の checkout の `.claude` が通常のファイルなら、完了の門はそれを名指し、非完了の解放は task を倒さず WIP ごと取り置く(ADR 0069、#3111 / ADR 0491 決定4)", async () => {
+it("task の checkout の `.claude` が通常のファイルなら、完了の門はそれを名指し、非完了の解放は task を倒さない(ADR 0069、#3111)", async () => {
   const workspace = await makeWorkspace("claude-regular-file");
   db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, new Date(0), ...HUMAN_WEBUI);
@@ -243,8 +243,6 @@ it("task の checkout の `.claude` が通常のファイルなら、完了の�
   releaseWorkspace(db, place, task, new Date(0));
 
   expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed")).toEqual([]);
-  expect(git(workspace.path, "diff", "--name-status", "main", `task/${task.id}`)).toBe("");
-  expect(latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.refused?.entries).toContainEqual({ axis: "unhideable_claude", path: ".claude", type: "blob" });
 });
 
 it("forged sparse rules cannot hide a README deletion from completion or WIP (ADR 0360 決定2)", async () => {

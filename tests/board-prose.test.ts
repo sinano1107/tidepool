@@ -1226,12 +1226,12 @@ it("spawn は門が拒む entry で取り置いた作業の path と軸を、完
   const at = new Date("2026-12-12T00:00:00.000Z");
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const ref = `refs/board/kept/${work.id}/5/0`;
-  const [start, forkSource] = ["c".repeat(40), "d".repeat(40)];
+  const start = "c".repeat(40);
   const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
     appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
   append({
     kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5, items: [],
-    refused: { fork_source: forkSource, start, entries: [{ axis: "unhideable_claude", path: ".claude", type: "symlink" }, { axis: "human_only", path: ".mcp.json" }, { axis: "gitlink", path: "mod" }] },
+    refused: { kind: "diff", start, entries: [{ axis: "unhideable_claude", path: ".claude", type: "symlink" }, { axis: "human_only", path: ".mcp.json" }, { axis: "gitlink", path: "mod" }] },
     refs: [{ ref, sha: "a".repeat(40), holds: "HEAD" }], outside_worktrees: [],
   });
   append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref, value: "a".repeat(40) }] });
