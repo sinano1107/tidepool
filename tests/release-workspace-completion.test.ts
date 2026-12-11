@@ -917,6 +917,20 @@ it("完了済み Interview root の pack に入る blob の名前に worker が�
   }
 });
 
+it("完了済み Interview root の未 commit の不正な .gitmodules は、運ぶ枝の WIP の厳しい検査に落ちて task の失敗になり、「読めない」観測にせず checkout を残す(ADR 0481 決定4 の Status 追記)", async () => {
+  const { db, task, place } = await completedCarryingSession("release-strict-wip");
+  try {
+    writeFileSync(join(place.path, ".gitmodules"), '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n');
+
+    releaseAfterCompletion(db, place, getTask(db, task.id)!);
+
+    expect(writeObservations(db, task)).toEqual([]);
+    expect(existsSync(place.path)).toBe(true);
+  } finally {
+    db.close();
+  }
+});
+
 const treeEntry = (mode: string, name: string, id: string) => Buffer.concat([Buffer.from(`${mode} ${name}\0`), Buffer.from(id, "hex")]);
 
 /** worker が `hash-object --literally` で書いた root tree(`entries` は名前順)の commit を task branch に積む —— `git commit` の検査を通さない。 */

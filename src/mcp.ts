@@ -139,6 +139,7 @@ import {
   completionTreeGateApplies,
   KEPT_TASK_CHECKOUT,
   RoomCopyGitlinkError,
+  RoomCopyStrictError,
   type RunPlace,
   recordTaskCheckoutTip,
   resolveUnlessDrifted,
@@ -1227,7 +1228,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             return { audit_id: audit.id, parent_status: "blocked" };
           },
           (task) => {
-            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink)だけを拒み、ほかは failure question を
+            // ADR 0424 決定1・2: root に直せる失敗(入力・状態の拒否、読めない task branch、gitlink、厳しい検査の落第)だけを拒み、ほかは failure question を
             // 登録して回収する —— 分けるのはこの catch 1つ。走れない対象の拒否は domain に残し(人間の扉が共有する)、ここでだけ回収に替える
             let place: TaskCheckoutPlace | undefined;
             let checkingTargets = false;
@@ -1257,6 +1258,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
                     "cannot populate it — remove the submodule from your working tree",
                   err.paths,
                   { verb: "pose_probe" },
+                );
+              }
+              // ADR 0424 決定1 / ADR 0365 決定2 と同じ線: 厳しい検査(ADR 0481 決定4 の Status 追記、#4497)が拒む object は root の worktree にある
+              // —— root が直して呼び直す
+              if (err instanceof RoomCopyStrictError) {
+                throw new DomainError(
+                  `the probe's environment holds an object the board's strict check refuses (${err.reason}), so the probe is not posed. Fix your working tree and call pose_probe again.`,
                 );
               }
               // ADR 0424 決定2: 写しの host・面接室の側・盤面の不変条件・記録の食い違い・走れない対象は root に直せない。走る場所が開いて

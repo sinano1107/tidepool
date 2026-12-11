@@ -1094,6 +1094,22 @@ it("root の checkout が gitlink を足していれば、出題は path を名�
   expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
 });
 
+// 分類は pickup-clean-tree.test.ts の domain 層が言う。ここは RoomCopyStrictError の tool error への写像だけ(ADR 0107 決定3)
+it("root の worktree に厳しい検査が拒む .gitmodules があれば、出題は git の理由と pose_probe の呼び直しを指す tool error で拒まれ、session は続き、出題の event も受験者も残らない(ADR 0481 決定4 の Status 追記)", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  writeFileSync(join(lastCheckoutOf(root.id), ".gitmodules"), '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n');
+
+  const posed: any = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(posed.isError).toBe(true);
+  expect(posed.content[0].text).toContain("gitmodulesUrl");
+  expect(posed.content[0].text).toContain("call pose_probe again");
+  expect(posed.content[0].text).not.toContain("Restore your task branch");
+  expect(t.containers.forceReclaims).toEqual([]);
+  expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
+});
+
 it("受験者の complete_task は実環境の名前が registry から消えても(drift)面接室へ書いて通る —— 面接室の task/<id> に tip を記録して done にし、drift のままの後始末は checkout を記録として残し、Quarantine を立てない(ADR 0363 決定1〜3 の Status 追記 / ADR 0356 決定1 / ADR 0276 決定4)", async () => {
   const workspace = await makeWorkspace("reef");
   const other = await makeWorkspace("other");
