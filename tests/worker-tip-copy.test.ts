@@ -154,9 +154,9 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
 
+  // 旧: alternates の形は tip を進めるので、tip の閉包を読まずに committed を記録した。ADR 0481 決定7・9 の後は判定が先に tip の閉包を読む
   expect(readOnlyResidues(db, task.id)).toEqual([
-    // alternates の形は tip を進める —— 運ばないので tip の閉包は読まず、進んだことだけを記録する
-    { kind: "task_checkout_read_only_residue", path: place.path, ...(form === "alternates" ? { observation: "committed", worker_tip: expect.any(String) } : { observation: "unreadable", reason: expect.stringContaining(place.path) }) },
+    { kind: "task_checkout_read_only_residue", path: place.path, observation: "unreadable", reason: expect.stringContaining(place.path) },
   ]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(inNamed(named, blob)).toBe(false);

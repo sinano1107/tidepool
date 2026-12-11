@@ -516,13 +516,16 @@ it("①の後に checkout に残ったブランチ外の作業は報告後の書
   const question = await stopOf(task.id);
   // タスクブランチの外の ref にだけ届く commit
   commitWork(checkout, "side.txt", "side work\n");
+  const side = git(checkout, "rev-parse", "HEAD");
   git(checkout, "branch", "side");
   git(checkout, "reset", "--hard", gateTip);
 
   t.containers.fireEmpty(String(sessionId(t.db, task.id)));
   await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
 
-  // shortcut: `beyond_branch` の観測の値がまだ無いので WIP の経路に乗らないことだけを言う、#4504 が値を足したらその観測も言う
+  expect(await payloadsOf(task.id, "task_checkout_written_after_completion")).toEqual([
+    { kind: "task_checkout_written_after_completion", path: checkout, observation: "beyond_branch", items: [{ kind: "ref", ref: "refs/heads/side", sha: side }] },
+  ]);
   expect(await payloadsOf(task.id, "task_checkout_release_failed")).toEqual([]);
   expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(gateTip);
   expect(git(ws.path, "for-each-ref", "--format=%(refname)", "refs/board/kept")).toBe("");

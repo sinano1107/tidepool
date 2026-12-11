@@ -185,6 +185,8 @@ export type ResolvedFromDefault = { assignee?: string; workspace?: string };
 export type TaskCheckoutWriteObservation =
   | { observation: "committed"; worker_tip: string }
   | { observation: "uncommitted"; paths: string[] }
+  // ADR 0481 決定7: checkout の作業が task/<id> の tip で表せない —— items は当たった項目
+  | { observation: "beyond_branch"; items: BeyondBranchItem[] }
   | { observation: "unreadable"; reason: string };
 
 /** Payloads are typed per-kind; adding a kind forces the writer through this

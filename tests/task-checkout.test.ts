@@ -1359,6 +1359,23 @@ it.each(["review", "memory_repair"] as const)("%s の checkout で進んだ tip 
   expect(existsSync(place.path)).toBe(false);
 });
 
+it.each(["review", "memory_repair"] as const)("%s の checkout で detach して積んだ commit は committed でなく HEAD の項目を持つ read-only の残り物の beyond_branch として記録し、運ばず取り置かない(ADR 0481 決定7 / ADR 0463 決定2)", async (type) => {
+  const { named, task, place, branch } = await pickedUp(`read-only-residue-beyond-branch-${type}`, type);
+  const tip = git(named.path, "rev-parse", branch);
+  git(place.path, "switch", "--detach");
+  commitWork(place.path, "notes.txt", "a review writes nothing\n");
+  const head = git(place.path, "rev-parse", "HEAD");
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(git(named.path, "for-each-ref", "--format=%(refname)", "refs/board/kept")).toBe("");
+  expect(readOnlyResidues(db, task.id)).toEqual([{ kind: "task_checkout_read_only_residue", path: place.path, observation: "beyond_branch", items: [{ kind: "head", sha: head }] }]);
+  expect(failedReleases(task.id)).toEqual([]);
+  expect(listChildren(db, task.id)).toEqual([]);
+  expect(existsSync(place.path)).toBe(false);
+});
+
 it.each(["the worker's repository is gone", "the board's copy hits a host failure"] as const)("決着前の review の解放で %s とき、read-only の残り物の unreadable として記録して checkout を消し、question を立てない(ADR 0463 決定2)", async (broken) => {
   const host = broken === "the board's copy hits a host failure";
   const { named, task, place, branch } = await pickedUp(`read-only-residue-unreadable-${host ? "host" : "repository"}`, "review");
