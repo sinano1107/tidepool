@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { appendEvent, currentAttributions, type EventPayload, type EventRow, hideCheckoutLocations, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionOf, sessionWindow } from "../src/events.js";
+import { appendEvent, currentAttributions, type EventPayload, type EventRow, hideTaskCheckoutLocations, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionOf, sessionWindow } from "../src/events.js";
 import { api, bootTidepool, bundledObjection, FIXTURE_OTHER_TASK, FIXTURE_TASK, HOUR, mcpClient, QUIET_EXIT, seedFixtureBoard, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
@@ -192,11 +192,17 @@ it("完了報告が null の経路でも completion_reported があれば sessio
 });
 
 
-// ADR 0485 決定3: 盤面が書いた文から task の checkout の在り処を伏せる
-it("hiding checkout locations drops the location after its subject, marks it inside a path, and hides the longer of two prefixed locations first", () => {
-  const text = "the task checkout at /base/t/1 cannot be read: fatal: '/base/t/1/.git/HEAD' is broken; the next session's checkout at /base/t/12: fine, as at /base/t/1.";
+// ADR 0485 決定3: 盤面が人間に書く文から task の checkout の在り処を伏せる
+it("hiding a task's checkout locations drops the location after its subject, marks it inside a path, and hides the longer of two prefixed locations first", () => {
+  const db = seedFixtureBoard();
+  try {
+    for (const path of ["/base/t/1", "/base/t/12"]) appendEvent(db, { taskId: FIXTURE_TASK, actorId: "tidepool", origin: "board", payload: { kind: "task_checkout_opened", path }, at: new Date(0) });
+    const text = "the task checkout at /base/t/1 cannot be read: fatal: '/base/t/1/.git/HEAD' is broken; the next session's checkout at /base/t/12: fine, as at /base/t/1.";
 
-  expect(hideCheckoutLocations(text, ["/base/t/1", "/base/t/12"])).toBe(
-    "the task checkout cannot be read: fatal: '<task checkout>/.git/HEAD' is broken; the next session's checkout: fine, as.",
-  );
+    expect(hideTaskCheckoutLocations(db, FIXTURE_TASK, text)).toBe(
+      "the task checkout cannot be read: fatal: '<task checkout>/.git/HEAD' is broken; the next session's checkout: fine, as.",
+    );
+  } finally {
+    db.close();
+  }
 });

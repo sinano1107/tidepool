@@ -37,6 +37,7 @@ import { DomainError } from "./domain-error.js";
 import {
   appendEvent,
   type EventOrigin,
+  hideTaskCheckoutLocations,
   type IntakeEntry,
   type KeptRef,
   type KeptValue,
@@ -5132,6 +5133,9 @@ function releaseTaskCheckout(
 ): void {
   const { namedPlace, path: checkout } = place;
   const taskRef = `refs/heads/${taskBranch(task.id)}`;
+  // ADR 0485 決定3: Quarantine の理由は人間に届く —— 失敗の本文(stage の不変条件の破れなど)が名指す task の checkout の在り処を伏せる
+  const quarantine = (err: unknown) =>
+    quarantineWorkspace(db, namedPlace.name, Object.assign(new Error(hideTaskCheckoutLocations(db, task.id, err instanceof Error ? err.message : String(err))), { cause: err }), now);
   // ADR 0359 決定2 / ADR 0483 決定1: 読み直した記録の tip は merge back だけが運ぶ —— ①で止めた完了は merge back しない
   const gated = completed === true && completionTreeGateApplies(task);
   // 決着より前に消す: 決着の失敗を覆わず、消せなければ何も書かずに投げて後始末の再実行が消し直す
@@ -5141,7 +5145,7 @@ function releaseTaskCheckout(
   try {
     if (homeId !== undefined) claimBelongingMark(namedPlace.path, homeId);
   } catch (err) {
-    quarantineWorkspace(db, namedPlace.name, err, now);
+    quarantine(err);
     return;
   }
   const released = taskCheckoutWasReleased(db, task.id, checkout);
@@ -5149,7 +5153,7 @@ function releaseTaskCheckout(
     try {
       if (!bringTaskCheckout(db, place, task, now, completed, "during the session")) return;
     } catch (err) {
-      quarantineWorkspace(db, namedPlace.name, err, now);
+      quarantine(err);
       return;
     }
   }
@@ -5164,7 +5168,7 @@ function releaseTaskCheckout(
     // 作業台は task の checkout と同じ基点の下(spec #3273 の番地)
     settleBranches(db, namedPlace, task, () => now, mergeBack, githubAuth, tokenFailure, CHECKOUT_LAYOUT.task.base(checkout), verifiedTip);
   } catch (err) {
-    quarantineWorkspace(db, namedPlace.name, err, now);
+    quarantine(err);
   }
   removeReleasedTaskCheckout(db, task.id, now);
 }
@@ -5631,7 +5635,7 @@ const BEYOND_BRANCH = "what it holds beyond the task branch (all of it, if the t
  *  ADR 0485 決定3: どの文も在り処を言わず、盤面が checkout を残したことだけを言う。 */
 export const KEPT_TASK_CHECKOUT = {
   beyondBranch: BEYOND_BRANCH,
-  kept: `The board kept the task checkout: ${BEYOND_BRANCH}`,
+  questionSentence: `The board kept the task checkout: ${BEYOND_BRANCH}`,
   retry: `"retry" picks this task up again at the queue head in a new task checkout; if its task branch was lost, the board makes it again from the fork source. `,
   // ADR 0393 決定3: 残したことの告知と、give-up の前の予告 —— 決着した task に retry は無いので言わない
   notice: (taskId: string, settled: boolean): string =>
@@ -5650,8 +5654,8 @@ function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
 
 /** ADR 0356 決定2 / ADR 0417 決定4 / ADR 0481 決定4: 解放で worker の repo を読めなかったか、読めた作業をタスクブランチへ運べなかった。
  *  checkout を残して event に在り処と理由を刻み、`todo` に戻る決着なら
- *  failure question を立てる —— 既に立っている(倒された session)なら足さない。`namesCheckout` が偽なら question は残したことを言わない。 */
-function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: Date, namesCheckout = true): void {
+ *  failure question を立てる —— 既に立っている(倒された session)なら足さない。`saysKept` が偽(checkout が disk に無い)なら question は残したことを言わない。 */
+function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: Date, saysKept = true): void {
   const reason = err instanceof Error ? err.message : String(err);
   db.transaction(() => {
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_release_failed", path, reason }, at: now });
@@ -5661,7 +5665,7 @@ function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: 
       db,
       current,
       `task checkout could not be released: ${current.title}`,
-      namesCheckout ? `${reason}\n\n${KEPT_TASK_CHECKOUT.kept}` : reason,
+      saysKept ? `${reason}\n\n${KEPT_TASK_CHECKOUT.questionSentence}` : reason,
       now,
       KEPT_TASK_CHECKOUT.retry,
     );

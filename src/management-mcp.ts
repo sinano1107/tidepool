@@ -17,7 +17,7 @@ import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { getLogCursor, listEventsForHumans } from "./events.js";
+import { getLogCursor, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
 import {
   applyExecutionSettingsChange,
   executionSettingsChangeSchema,
@@ -495,7 +495,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
     },
     async (input) =>
       readBudgeted("read_decision_log", input, (read) =>
-        packItems(read, "entries", listLog(deps.db, deps.workspace?.name).reverse(), { cursor: getLogCursor(deps.db) }, { resumeByKey: decisionLogResumesByKey }),
+        packItems(read, "entries", withCheckoutLocationsHidden(deps.db, listLog(deps.db, deps.workspace?.name)).reverse(), { cursor: getLogCursor(deps.db) }, { resumeByKey: decisionLogResumesByKey }),
       ),
   );
   server.registerTool(

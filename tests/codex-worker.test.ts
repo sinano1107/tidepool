@@ -22,7 +22,7 @@ import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_
 import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, examineeCheckoutPath, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { acceptTeardownQuarantine, acceptUnclosedSession } from "../src/teardown.js";
 import { getProviderUsage } from "../src/throttle.js";
 import { TranscriptStore } from "../src/transcript-store.js";
@@ -1062,8 +1062,8 @@ describe("CodexWorker (ADR 0098)", () => {
     await f.start(child);
 
     const args = f.process.calls[0]!.args;
-    expect(f.process.calls[0]!.cwd).toBe(examineeCheckoutPath(f.db, child.id));
-    expect(args[args.indexOf("-C") + 1]).toBe(examineeCheckoutPath(f.db, child.id));
+    expect(f.process.calls[0]!.cwd).toBe(taskCheckoutPath(f.db, child.id));
+    expect(args[args.indexOf("-C") + 1]).toBe(taskCheckoutPath(f.db, child.id));
     expect(f.process.calls[0]!.cwd).not.toContain(examineeRootId(f.db, child.id));
   });
 
@@ -1311,7 +1311,9 @@ describe("CodexWorker (ADR 0098)", () => {
       const question = failureQuestion(f.db, f.value.id);
       // retry は同じ tree を読み直すだけなので選択肢に無い(issue #3289)
       expect(question.question_items![0]).toMatchObject({ options: ["abandon"], recommendation: "abandon" });
-      expect(question.purpose).toContain(message);
+      // ADR 0485 決定3: failure question は task の checkout の在り処を伏せる
+      expect(question.purpose).toContain(message.replace(taskCheckout, "<task checkout>"));
+      expect(question.purpose).not.toContain(taskCheckout);
       expect(question.purpose).not.toContain('"retry"');
       await expect(answerFailure(f, question, "retry")).rejects.toThrow(`answer "retry" is not one of item 0's options: abandon`);
       await answerFailure(f, question, "abandon");

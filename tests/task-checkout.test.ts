@@ -432,7 +432,7 @@ it.each(["on branch", "detached"])("他の task のブランチの commit を持
   const [question] = listChildren(db, task.id);
   expect(question).toMatchObject({ type: "question", question_cancel_option: "abandon" });
   // ADR 0485 決定3: 本文は残したことだけを言い、在り処を言わない
-  expect(question!.purpose).toContain(`${reason}\n\n${KEPT_TASK_CHECKOUT.kept}`);
+  expect(question!.purpose).toContain(`${reason}\n\n${KEPT_TASK_CHECKOUT.questionSentence}`);
   expect(question!.purpose).not.toContain(place.path);
 
   redoOwedReleases(db, named, undefined, NOW, () => false);

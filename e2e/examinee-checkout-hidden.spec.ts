@@ -20,9 +20,11 @@ test("受験者の task の詳細は、走っている受験者の checkout の�
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { type: "interview", title: "interview", hypothesis: "h", tier: "frontier", interview_targets: [target] })).json;
   const [examinee] = await poseThroughAudit(t, root.id, { title: "add a parser", probe: "write a parser", completion_criteria: "it parses", rubric: "tests pass" });
   await completeMetaReviews(t);
-  // 受験者は自分の checkout を開いて走っている
+  // 受験者は自分の checkout を開いて走っている —— 開いたことは人間の面で確かめ、探す在り処は記録から引く
+  const opened = (await api(t.baseUrl, "GET", `/api/tasks/${examinee}/events`)).json.map((event: { kind: string }) => event.kind);
+  expect(opened).toContain("task_checkout_opened");
   const checkout = taskCheckoutPath(t.db, examinee!);
-  expect(checkout).toBeDefined();
+  if (checkout === undefined) throw new Error(`the examinee ${examinee} has no open task checkout`);
 
   await page.goto(t.baseUrl);
   await page.getByRole("button", { name: "Board" }).click();
@@ -33,5 +35,5 @@ test("受験者の task の詳細は、走っている受験者の checkout の�
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
   await expect(page.getByTestId("examinee-checkout")).toHaveCount(0);
-  await expect(page.locator("body")).not.toContainText(checkout!);
+  await expect(page.locator("body")).not.toContainText(checkout);
 });

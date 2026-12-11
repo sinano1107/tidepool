@@ -1,7 +1,7 @@
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { hideCheckoutLocations, latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow, taskCheckoutLocations } from "./events.js";
+import { getEvent, hideTaskCheckoutLocations, latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow } from "./events.js";
 
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
@@ -343,7 +343,7 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
     },
     overlapRefusal: "a failed teardown is already being re-run by another answer — answer again if this question stays open",
     // ADR 0485 決定3: 拒否の文は人間に届く —— 本文が名指す task の checkout の在り処を伏せる
-    threwAgain: (thrown) => `the teardown for task ${taskId} threw again: ${hideCheckoutLocations(thrown, taskCheckoutLocations(deps.db, taskId))}`,
+    threwAgain: (thrown) => `the teardown for task ${taskId} threw again: ${hideTaskCheckoutLocations(deps.db, taskId, thrown)}`,
   });
 }
 
@@ -356,7 +356,8 @@ export function acceptUnclosedSession(deps: TeardownDeps, spawnId: number, close
     fallback: () => [closeFromRecord, () => resumeUnfinishedTeardown(deps, spawnId)],
     overlapRefusal: "a worker session close or teardown is already being re-run by another answer — answer again if this question stays open",
     // 残りには session に継がれた決定と後始末も並ぶので、投げた手を閉じる手とは言わない
-    threwAgain: (thrown) => `the re-run for worker session ${spawnId} threw again: ${thrown}`,
+    // ADR 0485 決定3: 拒否の文は人間に届く —— 本文が名指すその session の task の checkout の在り処を伏せる
+    threwAgain: (thrown) => `the re-run for worker session ${spawnId} threw again: ${hideTaskCheckoutLocations(deps.db, getEvent(deps.db, spawnId)?.task_id ?? null, thrown)}`,
   });
 }
 

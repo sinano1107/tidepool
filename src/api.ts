@@ -24,7 +24,7 @@ import {
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, type DraftClient, draftCompletion, draftTask } from "./draft.js";
-import { advanceLogCursor, getLogCursor, listEventsForHumans } from "./events.js";
+import { advanceLogCursor, getLogCursor, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { type GitHubClient, OPEN_ISSUES_LIMIT } from "./github.js";
@@ -1777,7 +1777,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
       return passedIds.get(taskId);
     };
-    const entries = listLog(db, workspace?.name).map((entry) => ({
+    // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
+    const entries = withCheckoutLocationsHidden(db, listLog(db, workspace?.name)).map((entry) => ({
       ...entry,
       // A human-authored entry remains in the log and can still be objected
       // to, but it is never new information to that same single human.
