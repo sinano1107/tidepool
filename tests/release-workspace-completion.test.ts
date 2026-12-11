@@ -137,6 +137,29 @@ it("完了報告後の commit は観測し、merge back は完了の門が記録
   }
 });
 
+it("完了報告後に detach して積んだ commit は committed でなく HEAD の項目を持つ beyond_branch で観測し、運ばず取り置かない(ADR 0481 決定7)", async () => {
+  const { db, task, ws, place, tip } = await completedChild();
+  try {
+    // タスクブランチも進める —— 進んだ tip だけなら committed だが、ブランチ外の作業が先に判じられる
+    commitWork(place.path, "after-done.txt", "late commit\n");
+    git(place.path, "switch", "--detach");
+    commitWork(place.path, "detached.txt", "detached commit\n");
+    const head = git(place.path, "rev-parse", "HEAD");
+
+    releaseAfterCompletion(db, place, task);
+
+    expect(writeObservations(db, task)).toEqual([
+      { kind: "task_checkout_written_after_completion", path: place.path, observation: "beyond_branch", items: [{ kind: "head", sha: head }] },
+    ]);
+    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(tip);
+    expect(git(ws.path, "for-each-ref", "--format=%(refname)", "refs/board/kept")).toBe("");
+    expect(listChildren(db, task.id)).toEqual([]);
+    expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
 it("完了報告後に worker の .git が無くなっても記録の tip を運び、checkout を削除する(ADR 0359 決定2・3)", async () => {
   const { db, task, ws, place, parentBranch } = await completedChild();
   try {

@@ -4927,19 +4927,21 @@ export function completionTreeGateApplies(task: Task): boolean {
 }
 
 /** ADR 0359 決定3: worker の checkout は観測だけに使う。着地は名前の場所の記録から進める。read-only の残り物の観測も同じ手(ADR 0463 決定2)。
- *  `recorded` は盤面が worker に渡した tip の候補 —— 空なら tip を読むだけで比べない。 */
+ *  `recorded` は盤面が worker に渡した tip の候補。 */
 function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, recorded: readonly string[]): TaskCheckoutWriteObservation | undefined {
+  const boardRefs = latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
   try {
-    const workerTip = readUntrustedTip(untrustedRead(untrustedTaskCheckout(place)), taskBranch(taskId)).sha;
-    if (recorded.length === 0) return;
-    if (!recorded.includes(workerTip)) return { observation: "committed", worker_tip: workerTip };
+    // 写し(`withVerifiedUntrustedTip`)は名前の場所を先に読むので、その前に worker の repo を読む —— 名前の場所も読めない解放でも、
+    // 読めない worker の repo を観測にする(ADR 0359 決定5)
+    readUntrustedTip(untrustedRead(untrustedTaskCheckout(place)), taskBranch(taskId));
     // ADR 0412 決定5: 写しを作る —— 完了の後に worker が壊した repo と写しの上限超過は「読めない」観測
     return withVerifiedUntrustedTip(untrustedTaskCheckout(place), taskBranch(taskId), (read): TaskCheckoutWriteObservation | undefined => {
-      // 2つの読みの間に動いた tip を、記録との差分として読まない
+      // ADR 0481 決定7: ブランチ外の作業は committed / uncommitted より先に判じ、記録するだけで取り置かない
+      if (read.beyondBranch!.length > 0) return { observation: "beyond_branch", items: read.beyondBranch! };
       if (!recorded.includes(read.tip)) return { observation: "committed", worker_tip: read.tip };
       const paths = taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path);
       return paths.length > 0 ? { observation: "uncommitted", paths } : undefined;
-    });
+    }, boardRefs);
   } catch (err) {
     // ADR 0359 決定5: view の上限超過も、完了済みの解放では「読めない」観測
     if (!(err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError || err instanceof WorkerTreeGitTimeoutError)) throw err;

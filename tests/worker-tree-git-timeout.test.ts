@@ -199,14 +199,13 @@ it.each([
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, type === "work", undefined, undefined, true);
 
-  // ADR 0463 決定2: review の観測は read-only の残り物 —— fetch の形は tip を進めるので、運ばない解放は閉包を読まずに進んだことだけを記録する
+  // ADR 0463 決定2: review の観測は read-only の残り物。旧: fetch の形は tip を進めるので、閉包を読まずに committed を記録した ——
+  // ADR 0481 決定7・9 の後は判定が先に tip の閉包を読む
   const kind = type === "work" ? "task_checkout_written_after_completion" : "task_checkout_read_only_residue";
-  expect(listEvents(db, task.id).filter((event) => event.kind === kind).map(({ payload }) => payload)).toEqual([
-    type === "review" && stage === "fetch" ? { kind, path: place.path, observation: "committed", worker_tip: expect.any(String) } : {
-      kind, path: place.path, observation: "unreadable",
-      reason: expect.stringContaining(stage === "view" ? "`git ls-files` on the worker's tree did not finish within 1 s" : "is not a regular file"),
-    },
-  ]);
+  expect(listEvents(db, task.id).filter((event) => event.kind === kind).map(({ payload }) => payload)).toEqual([{
+    kind, path: place.path, observation: "unreadable",
+    reason: expect.stringContaining(stage === "view" ? "`git ls-files` on the worker's tree did not finish within 1 s" : "is not a regular file"),
+  }]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(questionsOf(db, task.id)).toEqual([]);
   expect(existsSync(place.path)).toBe(false);

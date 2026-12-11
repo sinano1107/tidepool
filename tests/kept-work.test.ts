@@ -553,6 +553,8 @@ it("取り置いた子を後で完了させても、merge back(系譜が解く�
   answerQuestionViaWebui(db, getTask(db, kept.id)!, ["continue"], clock.now());
 
   await completeThroughTaskCheckout(db, clock, workspace, getTask(db, child!.id)!, "child.txt", "child\n");
+  // ADR 0481 決定6・7: checkout に運んだ取り置きの ref は、書いた値のままなら完了後の観測に当たらない
+  expect(listEvents(db, child!.id).filter(({ kind }) => kind === "task_checkout_written_after_completion")).toEqual([]);
   await completeThroughTaskCheckout(db, clock, workspace, getTask(db, parent.id)!, "integrated.txt", "integrated\n");
   await expect(convergeOn(landing, parent.id)).resolves.toEqual({ kind: "landed", form: "pull_request_opened", prNumber: 1 });
 
