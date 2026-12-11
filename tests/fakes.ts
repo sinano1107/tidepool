@@ -1615,15 +1615,16 @@ export class SettlingTranscripts extends TranscriptStore {
   }
 
   /** 出力を読み切った session —— transcript へ流す子の出力が終わった(偽の子の close)もの —— の投影待ちの印が外れるまで待つ。
-   *  exit を撃たない・spawn に届かなかった session は出力が終わらず投影も走らないので待たない。 */
-  untilSettled(db: Db): Promise<void> {
-    return vi.waitFor(
-      () => {
-        const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(db, id)).map(([id]) => id);
-        expect(unsettled, "sessions whose projection never settled").toEqual([]);
-      },
-      { timeout: 5_000, interval: 10 },
-    );
+   *  exit を撃たない・spawn に届かなかった session は出力が終わらず投影も走らないので待たない。vitest に依らない ——
+   *  Playwright の e2e も `bootTidepool` の停止でここを通る。 */
+  async untilSettled(db: Db): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(db, id)).map(([id]) => id);
+      if (unsettled.length === 0) return;
+      if (Date.now() >= deadline) throw new Error(`sessions whose projection never settled: ${unsettled.join(", ")}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
   }
 
   /** transcript が閉じない(投影が走らず印が外れない)とテストが知っている session を待ちから外す。 */
