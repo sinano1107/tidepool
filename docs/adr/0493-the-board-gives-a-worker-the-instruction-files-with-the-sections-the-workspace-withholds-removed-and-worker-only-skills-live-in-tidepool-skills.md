@@ -29,6 +29,9 @@ session を前提にした行がよくある(tidepool では `gh` を使え・la
    名前が重なれば workspace を Quarantine にする。
 7. **`.tidepool/worker-instructions.yaml` と `.tidepool/skills/**` は指示の file の集合に入る(ADR 0448 決定2)。** `.tidepool/` 全体は
    入れない —— 保守役の例外を agent の定義に及ぼさない ADR 0448 決定3 を、#3759 の移設より先に崩さないため。
+8. **spawn の記録に、使った宣言の版と落とした節(file の path と見出し)を残す。** 盤面が判定に使う tip の tree には元の file が
+   残るので、tree から「worker が何を読んだか」を組み立てる読み手(帰責の判事の workspace_document、後から辿る人間)には落とした節が
+   見えたように映る。ADR 0448 決定1 が線の信頼した版を残すのと同じ。
 
 ## 採らなかった案
 
