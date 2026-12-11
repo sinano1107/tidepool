@@ -747,7 +747,6 @@ function openTaskCheckout(
   const role = interviewRole(db, task);
   const at = CHECKOUT_LAYOUT.task.at(workspacesBaseDir, role === "root" ? `${task.id}.checkout` : task.id, pickup.id);
   const branch = taskBranch(task.id);
-  const keptPrefix = keptWorkRefPrefix(task.id);
   const description = `the task checkout of ${task.id}`;
   // 面接室が提供するものの閉包は pickup の門の (task, 面接室) の項が先に確かめている。門の後に面接室から fetch する・tree を展開するのに
   // 落ちたら、この checkout でも下の読み専用の checkout でも、fetch 元の面接室の性質としてその task の項の文で面接室の名前で止まる
@@ -768,7 +767,8 @@ function openTaskCheckout(
   try {
     try {
       // ADR 0481 決定6: 名前の場所にいまある ref だけを fetch する —— 面接室の作り直しでは ref だけが消える。
-      path = makeCheckout({ at, named, source, branch, description, refspecs: [`${keptPrefix}*:${keptPrefix}*`] });
+      boardRefs = listKeptRefs(named, keptWorkRefPrefix(task.id));
+      path = makeCheckout({ at, named, source, branch, description, refspecs: boardRefs.map(({ ref, value }) => `${value}:${ref}`) });
       // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は
       // `localGitEnv`(src/git.ts)の `core.hooksPath=/dev/null` で hooks を切ったままなので、盤面の commit には効かない
       try {
@@ -803,10 +803,6 @@ function openTaskCheckout(
       fixing.checkBeforeFixing(path);
     }
     diff = writeTaskDiffStart(db, named, task, path, now, copySource);
-    boardRefs = git(path, "for-each-ref", "--format=%(refname) %(objectname)", keptPrefix).split("\n").filter(Boolean).map((line) => {
-      const [ref, value] = line.split(" ") as [string, string];
-      return { ref, value };
-    });
     if (diff && "start" in diff) boardRefs.push({ ref: TASK_DIFF_START_REF, value: diff.start });
     fixing.fix(forkSource);
   } catch (err) {
@@ -829,6 +825,15 @@ function openTaskCheckout(
       ...(diff && { task_diff: diff }),
       ...(boardRefs.length > 0 && { board_refs: boardRefs }),
     },
+  });
+}
+
+/** ADR 0427 決定1・2・6: 読めなかった ref を取り置きが無いと扱わない。fetch の広告で隠れた ref も名前の場所で列挙する。 */
+function listKeptRefs(named: WorkspaceConfig, prefix: string): BoardRef[] {
+  const refs = gitListing(named.path, ["for-each-ref", "--format=%(refname) %(objectname)", prefix]);
+  return refs.split("\n").filter(Boolean).map((line) => {
+    const [ref, value] = line.split(" ") as [string, string];
+    return { ref, value };
   });
 }
 
@@ -1165,9 +1170,10 @@ function untrustedGitDirOrigins(read: UntrustedRead, dir: string, shared: RefVal
 
 /** ADR 0481 決定1・2: checkout の起点を `readUntrustedTip` と同じ規律で読む —— git に worker の `.git` を開かせない。packed-refs の行が
  *  壊れていれば読めない(#3826 —— git は黙って飛ばす)。loose の ref が packed-refs の同じ名前に勝つ。symref は先の ref が数えるので起点に持たない。
+ *  ただし盤面が書いた名前の symref は解いた値を数え、名前と値の両方で除外する(ADR 0481 決定6)。
  *  linked worktree の見える ref は本体の ref を含む(在るかを確かめるだけで、項目にはしない)。
  *  shortcut: ref と行をメモリに全部持ち、縛るのは段の上限の時刻だけ —— ref が数十万に積まれた checkout が出れば件数でも縛る。 */
-function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
+function readCheckoutOrigins(read: UntrustedRead, boardRefs: readonly BoardRef[] = []): CheckoutOrigins {
   if (!untrustedEntry(read, ".git", "directory")) throw new CheckoutUnreadableError(`${read.noun} at ${read.checkout} has no git repository`);
   const packed: RefValues = new Map();
   if (untrustedEntry(read, ".git/packed-refs", "regular file")) {
@@ -1179,6 +1185,12 @@ function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
     }
   }
   const { values, ...main } = untrustedGitDirOrigins(read, ".git", packed);
+  for (const { ref } of boardRefs) {
+    const alias = values.get(ref);
+    if (alias?.symref === undefined) continue;
+    const sha = resolvedSha(values, alias);
+    if (sha !== undefined) main.refs.set(ref, sha);
+  }
   const stash: string[] = [];
   if (untrustedEntry(read, ".git/logs/refs/stash", "regular file")) {
     for (const line of untrustedLines(read, ".git/logs/refs/stash")) {
@@ -1203,7 +1215,7 @@ function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
  *  写し `verified` が答える —— どちらも refs/replace も grafts も持たないので、replace と grafts は効かない。`verified` が名前の場所を借りる前に撃つ。 */
 function judgeBeyondBranch(read: UntrustedRead, { tip, own, verified }: VerifiedTip, boardRefs: readonly BoardRef[], origins?: CheckoutOrigins): BeyondBranchItem[] {
   try {
-    origins ??= readCheckoutOrigins(read);
+    origins ??= readCheckoutOrigins(read, boardRefs);
     const dirShas = ({ head, refs, operations }: GitDirOrigins) => [...(head.sha ? [head.sha] : []), ...refs.values(), ...operations.flatMap(({ shas }) => shas)];
     const shas = [...new Set([...dirShas(origins), ...origins.stash, ...origins.worktrees.flatMap(dirShas)])];
     const [absent] = missingIn(own, shas, read.deadline);
@@ -1329,7 +1341,7 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
   let workerBranch: { ref: string; tip: string } | undefined;
   try {
     if (typeof source !== "string") {
-      origins = readCheckoutOrigins(read);
+      origins = readCheckoutOrigins(read, boardRefs);
       const ref = `refs/heads/${source.headForBranch}`;
       const tip = origins.refs.get(ref);
       if (!tip) throw new BranchMissingError(`${read.noun} at ${read.checkout} has no branch ${source.headForBranch}`);
@@ -5335,14 +5347,11 @@ function keepBeyondBranch(
   const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
   const { inside, outside } = keeping(branch, () => linkedWorktrees(place, origins));
-  const existing = git(namedPlace.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").filter(Boolean);
+  const existing = listKeptRefs(namedPlace, prefix);
   let refs: KeptRef[];
   if (existing.length > 0) {
     // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP
-    refs = existing.map((line) => {
-      const [ref, sha] = line.split(" ") as [string, string];
-      return { ref, sha, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" };
-    });
+    refs = existing.map(({ ref, value }) => ({ ref, sha: value, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" }));
   } else {
     refs = keeping(branch, () => {
       const staged = stageKept(db, place, task, read, origins, roots, inside, prefix);

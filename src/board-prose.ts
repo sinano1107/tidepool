@@ -592,14 +592,14 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     const matching = payload.refs.filter(({ ref, sha }) => refs.get(ref) === sha);
     if (matching.length === 0) continue;
     for (const { ref, holds } of matching) contents.set(ref, holds);
-    reasons.push(...payload.items.map((item) => `- ${beyondBranchWording(item, taskBranch(taskId)).fact}`));
+    for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
   }
   const lines = Array.from(refs, ([ref, value]) => {
     const holds = contents.get(ref);
     return `- ${ref} at ${value}${holds ? `: ${holds}` : ""}`;
   });
-  const why = reasons.length === 0 ? "" : `\n\n### Reasons recorded at earlier releases\n\n${reasons.join("\n")}`;
-  return `\n\n## Work the board saved in your checkout\n\n${lines.join("\n")}${why}`;
+  const why = reasons.length === 0 ? "" : `\n\nObservations at release\n${reasons.join("\n")}`;
+  return `\n\n## Kept work in your checkout\n\n${definitionsOf("keptWork")} Descriptions and observations come from earlier checkouts.\n\n${fenced(`${lines.join("\n")}${why}`, "text")}`;
 }
 
 /** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */

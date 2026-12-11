@@ -7,7 +7,7 @@ export type HeadOrigin = { symref?: string; sha?: string };
 /** 進行中の操作の印(ADR 0481 決定1 —— `MERGE_HEAD`・`CHERRY_PICK_HEAD`・`REVERT_HEAD`・`rebase-merge/`・`rebase-apply/`)。 */
 export type Operation = "merge" | "cherry-pick" | "revert" | "rebase" | "am";
 
-/** 1つの git dir(本体か linked worktree)の起点。`refs` は名前 → 値(symref は先の ref が数えるので持たない)、`shas` は値の読めた印の sha。 */
+/** 1つの git dir(本体か linked worktree)の起点。`refs` は名前 → 値(通常の symref は先の ref が数える)、`shas` は値の読めた印の sha。 */
 export type GitDirOrigins = { head: HeadOrigin; refs: Map<string, string>; operations: { operation: Operation; shas: string[] }[] };
 
 /** checkout の起点: 本体の git dir、stash の reflog の全 entry(新しい順 —— `stash@{n}` の n)、linked worktree。 */
@@ -83,7 +83,7 @@ export function beyondBranchWording(item: BeyondBranchItem, branch: string): { f
     case "ref":
       return {
         fact: `${item.ref} points at ${item.sha}, which ${branch} does not contain`,
-        fix: `delete it (\`git update-ref -d ${item.ref}\`), first bringing onto ${branch} what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`,
+        fix: `delete it (\`git update-ref --no-deref -d ${item.ref}\`), first bringing onto ${branch} what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`,
       };
     case "stash":
       return {

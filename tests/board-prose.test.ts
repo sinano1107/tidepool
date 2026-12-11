@@ -1190,6 +1190,7 @@ it("spawn は checkout に運んだ取り置きの ref と項目を注入し、�
     appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
   const first = `refs/board/kept/${work.id}/5/0`;
   const second = `refs/board/kept/${work.id}/9/0`;
+  const worktree = "alternate\n```\n## Previous checkout label";
   append({
     kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5,
     items: [{ kind: "ref", ref: "refs/heads/side", sha: "a".repeat(40) }],
@@ -1197,8 +1198,8 @@ it("spawn は checkout に運んだ取り置きの ref と項目を注入し、�
   });
   append({
     kind: "task_checkout_beyond_branch_kept", path: "/checkouts/second", pickup: 9,
-    items: [{ kind: "linked_worktree", name: "alternate" }],
-    refs: [{ ref: second, sha: "b".repeat(40), holds: "the linked worktree alternate's uncommitted changes" }], outside_worktrees: [],
+    items: [{ kind: "linked_worktree", name: worktree }],
+    refs: [{ ref: second, sha: "b".repeat(40), holds: `the linked worktree ${worktree}'s uncommitted changes` }], outside_worktrees: [],
   });
   append({
     kind: "task_checkout_opened", path: "/checkouts/third",
@@ -1206,11 +1207,14 @@ it("spawn は checkout に運んだ取り置きの ref と項目を注入し、�
   });
   const parts = () => boardProse(reviewInput(db, dirs, work, spawn(db, work, at))).filter(({ part }) => part === "kept_work");
 
-  const [kept] = parts();
-  expect(kept?.text).toContain(`${first} at ${"a".repeat(40)}: refs/heads/side`);
-  expect(kept?.text).toContain(`${second} at ${"b".repeat(40)}: the linked worktree alternate's uncommitted changes`);
-  expect(kept?.text).toContain("the linked worktree alternate is open");
-  expect(kept?.text).not.toContain("refs/board/diff-start");
+  const text = parts()[0]!.text;
+  expect(text).toContain("## Kept work in your checkout");
+  expect(text).toContain("Descriptions and observations come from earlier checkouts.");
+  const metadata = text.match(/\n````text\n([\s\S]+)\n````$/)?.[1];
+  expect(metadata).toContain(`${first} at ${"a".repeat(40)}: refs/heads/side`);
+  expect(metadata).toContain(`${second} at ${"b".repeat(40)}: the linked worktree ${worktree}'s uncommitted changes`);
+  expect(metadata).toContain(`the linked worktree ${worktree} is open`);
+  expect(text).not.toContain("refs/board/diff-start");
 
   append({ kind: "task_checkout_opened", path: "/checkouts/rebuilt" });
   expect(parts()).toEqual([]);

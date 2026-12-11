@@ -361,6 +361,10 @@ it("continue の後の checkout は取り置きの ref を持ち、名前と値�
   const s = await runningSession();
   record(s);
   const side = leaveSideBranch(s);
+  git(s.place.path, "switch", "-c", "third");
+  commitWork(s.place.path, "third.txt", "third\n");
+  const third = head(s);
+  git(s.place.path, "switch", s.branch);
   const resumed = await continueKeptWork(s);
   const ref = `${s.prefix}0`;
   const inspect = () => recordTaskCheckoutTip(s.db, resumed.place, s.task.id, s.clock.now(), (_tip, _paths, items) => items);
@@ -371,16 +375,25 @@ it("continue の後の checkout は取り置きの ref を持ち、名前と値�
 
   const newRef = `${s.prefix}new`;
   git(resumed.place.path, "update-ref", newRef, side);
+  const alias = "refs/heads/alias";
+  git(resumed.place.path, "symbolic-ref", alias, newRef);
   expect(inspect()).toEqual([{ kind: "ref", ref: newRef, sha: side }]);
+  git(resumed.place.path, "symbolic-ref", "-d", alias);
   git(resumed.place.path, "update-ref", "-d", newRef);
 
   const retargeted = git(resumed.place.path, "commit-tree", "HEAD^{tree}", "-p", side, "-m", "new work");
   git(resumed.place.path, "update-ref", ref, retargeted);
   expect(inspect()).toEqual([{ kind: "ref", ref, sha: retargeted }]);
+
+  const other = `${s.prefix}1`;
+  expect(git(resumed.place.path, "rev-parse", "--verify", other)).toBe(third);
+  git(resumed.place.path, "symbolic-ref", ref, other);
+  expect(inspect()).toEqual([{ kind: "ref", ref, sha: third }]);
 });
 
-it("複数の pickup の取り置きは同じ task のものだけが次の checkout に揃い、tag は追わない(ADR 0481 決定6・10)", async () => {
+it("複数の pickup の取り置きは fetch の広告で隠れていても同じ task のものが揃い、tag は追わない(ADR 0481 決定6・10)", async () => {
   const ws = await makeWorkspace("accumulated-kept-work");
+  git(ws.path, "config", "uploadpack.hideRefs", "refs/board/kept/");
   git(ws.path, "tag", "-a", "named-tag", "-m", "only in named workspace");
   git(ws.path, "update-ref", "refs/board/kept/another-task/1/0", "HEAD");
   const first = await runningSession("root", ws);

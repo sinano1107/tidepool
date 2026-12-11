@@ -328,7 +328,7 @@ it.each<[BeyondBranchItem, string]>([
   [{ kind: "head", symref: "refs/heads/fresh" }, "HEAD is on refs/heads/fresh, which has no commit — check out task/t (`git checkout task/t`) and commit your work there"],
   [
     { kind: "ref", ref: "refs/tags/v1", sha: "b".repeat(40) },
-    `refs/tags/v1 points at ${"b".repeat(40)}, which task/t does not contain — delete it (\`git update-ref -d refs/tags/v1\`), first bringing onto task/t what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`,
+    `refs/tags/v1 points at ${"b".repeat(40)}, which task/t does not contain — delete it (\`git update-ref --no-deref -d refs/tags/v1\`), first bringing onto task/t what it holds if it holds commits you need (\`git merge\` or \`git cherry-pick\`)`,
   ],
   [
     { kind: "stash", entry: 1, sha: "c".repeat(40) },
