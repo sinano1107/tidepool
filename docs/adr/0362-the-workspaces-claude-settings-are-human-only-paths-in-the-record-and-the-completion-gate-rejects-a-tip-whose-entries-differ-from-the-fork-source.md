@@ -1,5 +1,7 @@
 # workspace の Claude settings は記録の中で人間しか書けない path であり、完了の門は fork 元と entry が違う tip を harness に依らず拒む
 
+**Status 追記: 決定2 の人間しか書けない path の検査は、完了の門だけでなく、門の無い解放が `task/<id>` へ書く直前にも同じ1つを呼び、当たれば作業を取り置く([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定1〜3、2026-12-11、issue #4567)。**
+
 **Status 追記: 決定2 の比較の相手「fork 元との merge-base」は、task の差分の始点に替わる —— タスクブランチを切った commit と今の fork 元それぞれと tip の merge-base のうち tip に近い方([ADR 0479](0479-a-comparison-that-attributes-a-writer-reads-the-commits-the-board-vouched-for-not-one-value-re-derived-now.md) 決定2、2026-12-10、issue #3202)。**
 
 **Status 追記: Codex の Status 追記の「`.codex/hooks.json` は hook の hash ごとの review で守られる(docs の読み)」は source の読みで裏づけた(0.161.0 / 0.163.0 / 0.172.0)。project 層の hook が走るのは、User 層か SessionFlags にある `trusted_hash` が宣言(event・matcher・command を含む)の hash と一致するときだけ。project 層は自分を信頼済みにできず、確認を飛ばせるのは起動フラグ `--dangerously-bypass-hook-trust` だけで、config からは設定できない。`hooks.json` は人間しか書けない形に足さない。ChatGPT.app 同梱の Codex がこの上書きを送らないことは文字列の読みで、実測ではない(2026-12-03、issue #4048)。**
