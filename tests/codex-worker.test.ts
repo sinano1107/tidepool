@@ -2294,6 +2294,8 @@ describe("CodexWorker (ADR 0098)", () => {
       kind: "worker_exited",
       exit_code: 0,
       signal: null,
+      output_closed: true,
+      turn_ran: true,
       advisor: null,
       usage: {
         input_tokens: 93,
@@ -2700,7 +2702,7 @@ describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
     expect(f.process.killed).toEqual(["SIGKILL"]);
     expect(exitedOf(f, value.id)).toBeUndefined();
     f.process.emitCloseAt(0, 0, null);
-    expect(exitedOf(f, value.id)).toMatchObject({ exit_code: 0, output_closed: true });
+    expect(exitedOf(f, value.id)).toMatchObject({ exit_code: 0, output_closed: true, turn_ran: false });
   });
 
   it("読み切りが回収 timeout までに来なければ、それまでに読めた分で書く step と盤面側の一撃を渡す", async () => {
@@ -2714,7 +2716,7 @@ describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
     f.process.emitExitOnlyAt(0, 0, null);
     await f.clock.advance(RECLAIM_TIMEOUT);
 
-    expect(exitedOf(f, value.id)).toMatchObject({ exit_code: 0, stderr_tail: "stuck", output_closed: false });
+    expect(exitedOf(f, value.id)).toMatchObject({ exit_code: 0, stderr_tail: "stuck", output_closed: false, turn_ran: false });
     expect(exits).toEqual([{ exit_code: 0, signal: null, stderr_tail: "stuck", reported_error: null, last_message: null }]);
   });
 });

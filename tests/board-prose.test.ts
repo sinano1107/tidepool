@@ -5,7 +5,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { boardDoctrine, boardProse, fenced, rosterOf } from "../src/board-prose.js";
 import { BOARD_TERMS, definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, listEvents, type TaskDiffRecord } from "../src/events.js";
+import { appendEvent, type EventPayload, listEvents, type TaskDiffRecord } from "../src/events.js";
 import { type AuthorityProfile, loadRegistry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE } from "../src/registry.js";
 import {
   answerQuestion,
@@ -284,10 +284,11 @@ const EARLIER_SESSION_ON_BRANCH = "An earlier session of this task has already r
 const EARLIER_SESSION_AT_STAGE_IN_HISTORY = "An earlier session of this task has already run at this stage: read what it left in the task history before starting work.";
 const protocolOf = async (db: Db, task: Task, spawnedEventId: number) =>
   boardProse(reviewInput(db, await boardDirs(), getTask(db, task.id)!, spawnedEventId)).find(({ part }) => part === "protocol")!.text;
-const exitSpawn = (db: Db, task: Task, at: Date, spawned: number, turnRan: { turn_ran?: boolean }) =>
+type ExitObservation = Partial<Pick<Extract<EventPayload, { kind: "worker_exited" }>, "turn_ran" | "output_closed" | "exit_observed">>;
+const exitSpawn = (db: Db, task: Task, at: Date, spawned: number, observation: ExitObservation) =>
   appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: {
     kind: "worker_exited", ...QUIET_EXIT, worker_spawned_event_id: spawned, output_closed: true,
-    usage: null, advisor: null, model_swaps: [], refusals: [], ...turnRan,
+    usage: null, advisor: null, model_swaps: [], refusals: [], ...observation,
   } });
 
 it.each(["work", "review", "memory_repair"] as const)("%s の最初の session の規則の節は、前の session の文を持たない(ADR 0468 決定8)", async (type) => {
@@ -339,7 +340,14 @@ it("前の pickup が走らずに決着しただけの task は、前の session
   expect(await protocolOf(db, work, spawn(db, work, at))).not.toContain("An earlier session");
 });
 
-it.each(["0ターン", "ターン不明", "spawn_failed"])("最初の spawn が %s なら、子の登録を断った通知と rework の文はターンが走るまで持ち越す(ADR 0487 決定3・5)", async (outcome) => {
+it.each([
+  ["0ターン", { turn_ran: false }, false, true],
+  ["ターン不明", {}, true, true],
+  ["spawn_failed", null, false, true],
+  ["live で読み切れず応答は未観測", { output_closed: false, turn_ran: false }, true, true],
+  ["復旧で transcript を読み0ターン", { output_closed: false, exit_observed: false, turn_ran: false }, false, true],
+  ["live で読み切れず応答を観測済み", { output_closed: false, turn_ran: true }, true, false],
+] as const)("最初の spawn が %s のときの前の session の文と1度だけ渡す文(ADR 0487 決定2・3・5 / ADR 0201 決定2)", async (_, observation, earlierSession, carryOver) => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-08T00:00:00Z");
   const dirs = await boardDirs();
@@ -349,16 +357,17 @@ it.each(["0ターン", "ターン不明", "spawn_failed"])("最初の spawn が 
   appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "instruction_rework_requested", text: rework, question_id: "rework-question" } });
   appendEvent(db, { taskId: work.id, actorId: HUMAN_WEBUI[0], origin: "webui", at, payload: { kind: "child_registration_declined", title: "part", question_id: "recipient-question" } });
   const first = spawn(db, work, at);
-  if (outcome === "spawn_failed") {
+  if (observation === null) {
     appendEvent(db, { taskId: work.id, actorId: "deckhand", origin: "board", at, payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" } });
   } else {
-    exitSpawn(db, work, at, first, outcome === "0ターン" ? { turn_ran: false } : {});
+    exitSpawn(db, work, at, first, observation);
   }
 
   const second = spawn(db, work, at);
-  const afterSkippedSpawn = reviewProse(db, dirs, work, second);
-  expect(afterSkippedSpawn).toContain(rework);
-  expect(afterSkippedSpawn).toContain(declined);
+  const afterFirstSpawn = reviewProse(db, dirs, work, second);
+  expect(afterFirstSpawn.includes(EARLIER_SESSION_ON_BRANCH)).toBe(earlierSession);
+  expect(afterFirstSpawn.includes(rework)).toBe(carryOver);
+  expect(afterFirstSpawn.includes(declined)).toBe(carryOver);
 
   exitSpawn(db, work, at, second, { turn_ran: true });
   const afterObservedTurn = reviewProse(db, dirs, work, spawn(db, work, at));

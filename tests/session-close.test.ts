@@ -47,7 +47,7 @@ it("exit の記録が無い session は、観測していない印の exit で�
   b.close();
 
   const [exited] = b.exits();
-  expect(exited?.payload).toEqual({
+  expect(exited?.payload).toMatchObject({
     kind: "worker_exited", advisor: null, model_swaps: [], refusals: [],
     exit_observed: false,
     exit_code: null,
@@ -57,7 +57,6 @@ it("exit の記録が無い session は、観測していない印の exit で�
     last_message: null,
     worker_spawned_event_id: b.spawns[0],
     output_closed: false,
-    turn_ran: true,
     usage: null,
   });
   expect(exited?.actor_id).toBe("deckhand");

@@ -4,7 +4,7 @@
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnRan, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -173,11 +173,12 @@ ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScope
 
 /** ADR 0468 決定8: 今の段階が始まった event(`instructed.since`、段階を言われない task は登録から)より後、この session の spawn より前に、
  *  走った session があるときだけ言う。ADR 0487 決定2・5: 0ターンと never-ran を除き、ターンが不明なら跡がある側に倒す。 */
-function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instructedReviewStage>, events: readonly EventRow[]): string {
+function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instructedReviewStage>, events: readonly EventRow[], turnsBySpawn: ReadonlyMap<number, boolean | undefined>): string {
   const since = instructed?.since ?? 0;
   const earlierSession = events.some((e) => {
     if (e.kind !== "worker_spawned" || e.id <= since) return false;
-    return sessionTurnRan(events, e) ?? !sessionWindow(events, e).neverRan;
+    // ADR 0316 決定4: exit があれば never-ran ではない。
+    return turnsBySpawn.get(e.id) ?? (turnsBySpawn.has(e.id) || !sessionWindow(events, e).neverRan);
   });
   if (!earlierSession) return "";
   // ADR 0463 決定1: read-only 保証を運ぶ type のタスクブランチは前の session の跡を運ばない
@@ -537,12 +538,13 @@ export function boardProse(input: {
   const instructed = instructedReviewStage(db, task);
   const stage = instructed?.stage;
   const pastEvents = listEvents(db, task.id).filter((e) => e.id < input.spawnedEventId);
-  const undelivered = eventsSinceLastTurn(pastEvents);
+  const turnsBySpawn = sessionTurnObservationsBySpawn(pastEvents);
+  const undelivered = eventsAfterLastSpawnWithObservedTurn(pastEvents, turnsBySpawn);
   const sections: Array<[Exclude<PromptPart["part"], "definition" | "authority" | "injected_skill">, string]> = [
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
     ["instruction_rework", instructionReworkSection(undelivered)],
     ["declined_children", declinedChildrenSection(db, undelivered)],
@@ -623,9 +625,9 @@ function declinedChildrenSection(db: Db, events: readonly EventRow[]): string {
 }
 
 /** ADR 0487 決定3・5: 1度だけ渡す文はターンを観測した spawn が受け取ったとみなし、不明なら持ち越す。 */
-function eventsSinceLastTurn(events: readonly EventRow[]): EventRow[] {
+function eventsAfterLastSpawnWithObservedTurn(events: readonly EventRow[], turnsBySpawn: ReadonlyMap<number, boolean | undefined>): EventRow[] {
   const previousSpawnId = events.filter((e) => e.kind === "worker_spawned").reverse()
-    .find((e) => sessionTurnRan(events, e) === true)?.id ?? 0;
+    .find((e) => turnsBySpawn.get(e.id) === true)?.id ?? 0;
   return events.filter((e) => e.id > previousSpawnId);
 }
 

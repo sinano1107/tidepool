@@ -3,7 +3,7 @@
  *  純粋: DB もファイルも触らず、帰結(quarantine・cap・行の拒否)は live の呼び手だけが撃つ(決定3)。 */
 
 import { isCapInterruptionEnvelope, isCliAuthFailureEnvelope, rowRefusalCause } from "./cli-auth.js";
-import { type AdvisorRecord, type EventPayload, type ModelSwap, type RowRefusalCause, swapsMain } from "./events.js";
+import { type AdvisorRecord, type ModelSwap, type RowRefusalCause, swapsMain, type WorkerStreamExitFields } from "./events.js";
 import { ownEntry } from "./registry.js";
 import {
   collectRefusal,
@@ -17,7 +17,7 @@ import {
   readSubagentStart,
 } from "./stream-json.js";
 
-type WorkerExitedUsage = Extract<EventPayload, { kind: "worker_exited" }>["usage"];
+type WorkerExitedUsage = WorkerStreamExitFields["usage"];
 
 /** The stream-json CLI's own final `result` event shape (vendor-specific,
  *  hence kept private to this reader — ADR 0005) — only the fields
@@ -446,9 +446,7 @@ export function observeClaudeLine(observed: StreamObservation, parsed: Record<st
 }
 
 /** 観測 → `worker_exited` の stream 由来の欄。live の settle と起動時の復旧が同じこれを呼ぶ(ADR 0316 決定1)。 */
-export function claudeExitFields(
-  observed: StreamObservation,
-): Pick<Extract<EventPayload, { kind: "worker_exited" }>, "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"> {
+export function claudeExitFields(observed: StreamObservation): WorkerStreamExitFields {
   return {
     usage: observed.lastResult ? toUsage(observed.lastResult) : null,
     model_swaps: observed.modelSwaps,

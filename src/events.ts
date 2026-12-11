@@ -613,7 +613,8 @@ export type EventPayload =
       // that recovery, for either Harness; absent means the board read the stream. An empty or truncated
       // transcript was read: what it holds is the session's record.
       stream_read?: false;
-      /** ADR 0487 決定4・5: root のモデルの応答を観測したか。欄の無い古い行と読めなかった復旧では不明。 */
+      /** ADR 0487 決定4・5: root のモデルの応答を観測したか。欄の無い古い行と読めなかった復旧では不明。
+       *  ADR 0201 決定2: live で `output_closed: false` なら、観測は読み取れた範囲だけを表す。 */
       turn_ran?: boolean;
       /** issue #33 判断6: what the advisor **actually did** this session, as
        *  against worker_spawned.advisor's "what the board asked for". null
@@ -882,6 +883,12 @@ export type EventPayload =
   | ({ kind: "board_started" } & BoardRevision);
 
 export type EventKind = EventPayload["kind"];
+
+/** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
+export type WorkerStreamExitFields = Required<Pick<
+  Extract<EventPayload, { kind: "worker_exited" }>,
+  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"
+>>;
 
 /** Interview の採点の値(ADR 0181 決定4)。採点の verb の schema と学習器が同じこの1本を読む。 */
 export const INTERVIEW_VERDICTS = ["accepted", "rejected"] as const;
@@ -1211,12 +1218,6 @@ export const NEVER_RAN_KINDS: readonly EventKind[] = ["spawn_failed", "record_co
 /** `sessionWindow` が窓を閉じる位置を読むのに要る kind(次の pickup を含む)。kind で絞って event を引く呼び手はこれを含める。 */
 export const SESSION_WINDOW_KINDS: readonly EventKind[] = ["task_picked_up", "worker_spawned", "worker_exited", ...NEVER_RAN_KINDS];
 
-function exitOfSpawn(events: readonly EventRow[], spawnId: number): EventRowOf<"worker_exited"> | undefined {
-  return events.find(
-    (e): e is EventRowOf<"worker_exited"> => e.payload.kind === "worker_exited" && e.payload.worker_spawned_event_id === spawnId,
-  );
-}
-
 /** 1つの worker session に属するイベントの窓。窓を記録の上で閉じる位置の規則はここ1つ(ADR 0316 決定4)で、
  *  Precedent の投影・学習器・決定ログの anchor・後始末の決着・起動時の復旧が読む。
  *
@@ -1236,7 +1237,9 @@ export function sessionWindow(
   hasNextSpawn: boolean;
   inSession: (e: Pick<EventRow, "id" | "task_id">) => boolean;
 } {
-  const exited = exitOfSpawn(events, spawned.id);
+  const exited = events.find(
+    (e) => e.payload.kind === "worker_exited" && e.payload.worker_spawned_event_id === spawned.id,
+  );
   const nextOf = (kind: EventKind) =>
     events.filter((e) => e.kind === kind && e.task_id === spawned.task_id && e.id > spawned.id).reduce((first, e) => Math.min(first, e.id), Number.POSITIVE_INFINITY);
   const nextSpawnedId = nextOf("worker_spawned");
@@ -1257,10 +1260,17 @@ export function sessionWindow(
   };
 }
 
-/** ADR 0487 決定4・5: spawn を指す exit の観測。読めなかった復旧や観測の記録が無いときは不明。 */
-export function sessionTurnRan(events: readonly EventRow[], spawned: EventRow): boolean | undefined {
-  const exit = exitOfSpawn(events, spawned.id)?.payload;
-  return exit?.stream_read === false ? undefined : exit?.turn_ran;
+/** ADR 0487 決定4・5: sessionWindow と同じく各 spawn を指す最初の exit を読む。未観測と読めなかった復旧は不明。 */
+export function sessionTurnObservationsBySpawn(events: readonly EventRow[]): ReadonlyMap<number, boolean | undefined> {
+  const turnsBySpawn = new Map<number, boolean | undefined>();
+  for (const { payload } of events) {
+    if (payload.kind !== "worker_exited" || turnsBySpawn.has(payload.worker_spawned_event_id)) continue;
+    // ADR 0201 決定2: live で読み切れなかった出力で応答を見なかったときは、0ターンか不明。
+    const partialLiveOutput = payload.output_closed === false && payload.exit_observed !== false;
+    const unknown = payload.stream_read === false || (payload.turn_ran === false && partialLiveOutput);
+    turnsBySpawn.set(payload.worker_spawned_event_id, unknown ? undefined : payload.turn_ran);
+  }
+  return turnsBySpawn;
 }
 
 /** `anchor` を含む session を開いた `worker_spawned`: anchor 自身が spawn ならそれ、そうでなければ anchor より前で最後に
