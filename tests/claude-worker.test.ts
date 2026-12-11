@@ -22,6 +22,7 @@ import {
   execThrough,
   PROMPT_READY_MARKER,
   pinnedModelFlags,
+  skillEnumerationSpec,
   toolSurfaceProbeSpec,
   workerSpawnEnv,
 } from "../src/claude-worker.js";
@@ -5988,4 +5989,94 @@ it("Claude's stale settle retains its spawn identity and leaves graceful stop co
   expect(exits.mock.calls[0]?.[2]).toMatchObject({ workerSpawnedEventId: original });
   f.worker.gracefulStop(value.id);
   expect(f.killedByProcess[1]).toEqual(["SIGTERM"]);
+});
+
+// ADR 0448 決定7: 解錠の列は checkout の skill の写しを盤面所有の plugin の dir に置き、worker と列挙の ping の両方へ `--plugin-dir` で渡す。
+// 写しの中身(frontmatter を外す・隣の file)は tests/skill-injection.test.ts、許可の解決は tests/skill-denials.test.ts が言う
+describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
+  const unlockingMd = (unlock: string) =>
+    `---\nversion: 1\nauthority: standard\nprovider: anthropic\ndescription: d\nskills:\n  - "@workspace"\nunlock_skills: [${unlock}]\n---\nUse {{skill:guide}}.\n`;
+  const unlockWorker = async (unlock: string, extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}) => {
+    const wsDir = await tempDir("tidepool-ws-");
+    await mkdir(join(wsDir, ".claude", "skills", "guide"), { recursive: true });
+    await writeFile(join(wsDir, ".claude", "skills", "guide", "SKILL.md"), "---\nname: guide\ndisable-model-invocation: true\n---\nFollow the chart.\n");
+    const pings: Array<string | undefined> = [];
+    const worker = await makeWorker(
+      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": unlockingMd(unlock) },
+      {
+        enumerateSkills: async (_cwd, pluginDir) => {
+          pings.push(pluginDir);
+          return { skills: ["guide"], agents: [] };
+        },
+        ...extra,
+      },
+    );
+    return { ...worker, wsDir, pings };
+  };
+  const pluginDirOf = (args: string[]) => (args.includes("--plugin-dir") ? args[args.indexOf("--plugin-dir") + 1] : undefined);
+  const sandboxOf = (args: string[]) => JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8"));
+
+  it("写しの置き場を worker と列挙の ping に同じ --plugin-dir で渡し、置き場は sandbox で読めて書けず、呼び名を定義本文に入れ、settle で消す", async () => {
+    const { start, calls, db, pings, wsDir, emitExit } = await unlockWorker("guide");
+    start("task-unlock");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    const dir = pluginDirOf(calls[0]!.args)!;
+    expect(pings).toEqual([dir]);
+    const { sandbox, permissions } = sandboxOf(calls[0]!.args);
+    const { filesystem } = sandbox;
+    // ADR 0354 決定1 の config dir と同じく、file の tool の書き込みも置き場に届かない
+    expect(permissions.deny).toContain(`Edit(/${dir}/**)`);
+    expect(filesystem.allowRead).toContain(dir);
+    expect(filesystem.allowWrite.filter((root: string) => dir === root || dir.startsWith(`${root}/`))).toEqual([]);
+    expect(realpathSync(dir).startsWith(`${realpathSync(wsDir)}/`)).toBe(false);
+    expect(systemText(calls[0]!.args)).toContain("Use tidepool-unlocked:guide.");
+    const spawned = listEvents(db, "task-unlock").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).not.toHaveProperty("unlock_missing");
+
+    emitExit(0, null);
+    await vi.waitFor(() => expect(existsSync(dir)).toBe(false));
+  });
+
+  it("列挙の ping の注文は置き場を --plugin-dir で運び、置き場が無ければ運ばない", () => {
+    const pluginDirArg = (pluginDir?: string) => pluginDirOf(skillEnumerationSpec("/ws", { awaitReclaimed: true, configDir: "/config", pluginDir }).args);
+    expect(pluginDirArg("/plugin")).toBe("/plugin");
+    expect(pluginDirArg()).toBeUndefined();
+  });
+
+  it("checkout に無い名前は何も届けず spawn の記録に残し、組は止めずに残りの写しで spawn する", async () => {
+    const { start, calls, db, stops } = await unlockWorker("guide, absent");
+    start("task-unlock-missing");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(pluginDirOf(calls[0]!.args)).toBeDefined();
+    const spawned = listEvents(db, "task-unlock-missing").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).toMatchObject({ unlock_missing: ["absent"] });
+    expect(stops).toEqual([]);
+  });
+
+  it("届ける写しが1つも無ければ worker にも列挙の ping にも --plugin-dir を渡さない", async () => {
+    const { start, calls, db, pings } = await unlockWorker("absent");
+    start("task-unlock-none");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(pluginDirOf(calls[0]!.args)).toBeUndefined();
+    expect(pings).toEqual([undefined]);
+    expect(listEvents(db, "task-unlock-none").find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({ unlock_missing: ["absent"] });
+  });
+
+  it("列挙の ping が失敗して spawn しないときも置き場を消す", async () => {
+    const made: string[] = [];
+    const { start, calls } = await unlockWorker("guide", {
+      enumerateSkills: async (_cwd, pluginDir) => {
+        made.push(pluginDir!);
+        return null;
+      },
+      onSpawnFailed: (_taskId, _sessionId, _failure, record) => record(),
+    });
+    start("task-unlock-ping-failed");
+    await vi.waitFor(() => expect(made).toHaveLength(1));
+    await vi.waitFor(() => expect(existsSync(made[0]!)).toBe(false));
+    expect(calls).toEqual([]);
+  });
 });

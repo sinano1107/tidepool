@@ -74,6 +74,8 @@ export interface AgentDefinition {
   skills: string[];
   /** ADR 0448 決定7: spawn のとき checkout から本文を注入する skill の名前。 */
   injectSkills?: string[];
+  /** ADR 0448 決定7: frontmatter を外した写しを盤面の plugin として届け、model が呼べるようにする skill の名前(解錠の列)。 */
+  unlockSkills?: string[];
   /** 指示の保守役(ADR 0448 決定3): 指示の file を変えてよい agent。省略は保守役でない。立てるのは危険な値の門を通る。 */
   instructionMaintainer?: true;
   /** 使いたい GitHub の verb(ADR 0450 決定4 の要求 —— 効くのは外向きの上限・役の上限との交わりだけ)。名前は自由文字列のまま持ち、
@@ -327,14 +329,17 @@ export interface AgentDefinitionCheck {
   unknownFields?: readonly string[];
   skills?: readonly string[];
   injectSkills?: readonly string[];
+  unlockSkills?: readonly string[];
   githubVerbs?: readonly string[];
   systemPrompt?: string;
 }
 
 /** ADR 0448 決定7: checkout の在庫を参照できない registry 読み書きではスコープ語も名前を覆う。 */
-function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills = [], systemPrompt = "" }: AgentDefinitionCheck): void {
+function assertAllowedSkillReferences(agent: string, { skills = [], injectSkills = [], unlockSkills = [], systemPrompt = "" }: AgentDefinitionCheck): void {
   const scoped = ["*", "@workspace", "@host"].some((scope) => skills.includes(scope));
-  for (const name of [...injectSkills, ...skillReferenceNames(systemPrompt)]) {
+  const both = injectSkills.find((name) => unlockSkills.includes(name));
+  if (both !== undefined) throw new InvalidAgentDefinitionError(agent, `skill ${JSON.stringify(both)} is in both inject_skills and unlock_skills`);
+  for (const name of [...injectSkills, ...unlockSkills, ...skillReferenceNames(systemPrompt)]) {
     if (!name.trim() || name === "." || name === ".." || /[/\\*\x00\r\n]/.test(name) || name.startsWith("@")) {
       throw new InvalidAgentDefinitionError(agent, `invalid skill name ${JSON.stringify(name)}`);
     }
@@ -667,6 +672,7 @@ const agentFrontmatterSchema = z.looseObject({
     .optional(),
   skills: z.array(z.string()),
   inject_skills: z.array(z.string()).optional(),
+  unlock_skills: z.array(z.string()).optional(),
   instruction_maintainer: z.boolean().optional(),
   github_verbs: z.array(z.string()).optional(),
 });
@@ -897,6 +903,7 @@ function parseAgentFile(name: string, raw: string): AgentDefinition {
     icon: meta.icon,
     skills: meta.skills,
     ...(meta.inject_skills?.length && { injectSkills: meta.inject_skills }),
+    ...(meta.unlock_skills?.length && { unlockSkills: meta.unlock_skills }),
     ...(meta.instruction_maintainer === true && { instructionMaintainer: true as const }),
     ...(meta.github_verbs?.length && { githubVerbs: meta.github_verbs }),
     systemPrompt: body.trim(),

@@ -516,6 +516,8 @@ export function boardProse(input: {
   spawnedEventId: number;
   definition: Pick<AgentDefinition, "systemPrompt" | "version" | "builtin">;
   workspaceSkillNames?: ReadonlySet<string>;
+  /** ADR 0448 決定7: 解錠の列で届けた skill の呼び名(`expandSkillReferences`)。 */
+  skillCallNames?: ReadonlyMap<string, string>;
   injectedSkills?: { workspace: string; skills: readonly { name: string; path: string; body: string }[] };
   profile: AuthorityProfile;
   doctrine: string;
@@ -559,7 +561,7 @@ export function boardProse(input: {
   return [
     {
       part: "definition",
-      text: expandSkillReferences(definition),
+      text: expandSkillReferences(definition, input.skillCallNames),
       builtin: input.definition.builtin === true,
       registry_commit: input.registry.commit,
       definition_version: input.definition.version,

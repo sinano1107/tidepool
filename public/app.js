@@ -1835,6 +1835,7 @@ function agentDraftOf(agent) {
     // GET /api/agents already returns skills (ADR 0025)
     skills: agent.skills,
     injectSkills: agent.injectSkills ?? [],
+    unlockSkills: agent.unlockSkills ?? [],
     instructionMaintainer: agent.instructionMaintainer === true
   };
 }
@@ -1847,6 +1848,7 @@ const NEW_AGENT_DRAFT = {
   advisor: false,
   skills: ["@workspace"],
   injectSkills: [],
+  unlockSkills: [],
   instructionMaintainer: false
 };
 function agentBody(d) {
@@ -1858,12 +1860,13 @@ function agentBody(d) {
     advisor: d.advisor || void 0,
     skills: d.skills,
     injectSkills: d.injectSkills.length ? d.injectSkills : void 0,
+    unlockSkills: d.unlockSkills.length ? d.unlockSkills : void 0,
     systemPrompt: d.systemPrompt,
     instructionMaintainer: d.instructionMaintainer || void 0
   };
 }
 function agentDraftDirty(d, base) {
-  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.injectSkills, base.injectSkills) || !sameStrings(d.skills, base.skills);
+  return d.icon !== base.icon || TidepoolRules.normalizeText(d.description) !== base.description || d.systemPrompt !== base.systemPrompt || d.authority !== base.authority || d.provider !== base.provider || d.advisor !== base.advisor || d.instructionMaintainer !== base.instructionMaintainer || !sameStrings(d.injectSkills, base.injectSkills) || !sameStrings(d.unlockSkills, base.unlockSkills) || !sameStrings(d.skills, base.skills);
 }
 const PROVIDER_PLACEHOLDER = { value: "", label: "choose one \u2014 provider is required" };
 function tierOptions(tiers, blank = "board default") {
@@ -1902,6 +1905,15 @@ function AgentFields({ draft, set, authorityOptions, providerOptions, executionS
       onChange: (v) => set("injectSkills", v),
       label: "Inject skills",
       description: "These workspace skills are included in the worker prompt. A missing skill pauses this agent in that workspace.",
+      placeholder: "workspace skill name"
+    }
+  ), /* @__PURE__ */ React.createElement(
+    FreeEntryAllowlistInput,
+    {
+      values: draft.unlockSkills,
+      onChange: (v) => set("unlockSkills", v),
+      label: "Unlock skills",
+      description: "Workers can call these workspace skills even when the skill turns off model invocation. A missing skill is skipped and noted on the spawn.",
       placeholder: "workspace skill name"
     }
   ), /* @__PURE__ */ React.createElement(
@@ -1964,6 +1976,15 @@ function AgentRecord({ agent, authorityProfiles, providerOptions, executionSetti
       tags: agent.injectSkills,
       scheme: "skills",
       unsetLabel: "no skills injected"
+    }
+  ), /* @__PURE__ */ React.createElement(
+    FieldRow,
+    {
+      label: "unlocked skills",
+      kind: agent.unlockSkills?.length ? "tags" : "unset",
+      tags: agent.unlockSkills,
+      scheme: "skills",
+      unsetLabel: "no skills unlocked"
     }
   ), /* @__PURE__ */ React.createElement(
     FieldRow,

@@ -153,6 +153,22 @@ it("delivers the Codex skill by its declared name in the user turn and records i
   expect(recorded.board[0]).toMatchObject({ text: "Use harbor-guide." });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("records an unlocked skill Codex cannot call on worker_spawned and passes no plugin dir (ADR 0448 decision 7)", async () => {
+  const workspace = await makeWorkspace("work");
+  await mkdir(join(workspace.path, ".agents/skills/guide/agents"), { recursive: true });
+  commitWork(workspace.path, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
+  commitWork(workspace.path, ".agents/skills/guide/agents/openai.yaml", "policy:\n  allow_implicit_invocation: false\n");
+  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\nunlock_skills: [guide]\n---\nUse {{skill:guide}}.");
+  const work = await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${work.id}/events`)).json;
+  const spawned = events.find((event: { kind: string }) => event.kind === "worker_spawned");
+  expect(spawned.payload.unlock_missing).toEqual(["guide"]);
+  expect(proc.calls[0]!.args).not.toContain("--plugin-dir");
+  expect(new TranscriptStore(t.dir).readPrompt(work.id, spawned.id)!.board[0]).toMatchObject({ text: "Use guide." });
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("routes a missing injection skill on the posed head to the examinee's failure question", async () => {
   const workspace = await makeWorkspace("work");
   await mkdir(join(workspace.path, ".agents/skills/harbor-guide"), { recursive: true });

@@ -354,6 +354,8 @@ export interface WorkerSessionSettingsInput {
   /** ADR 0354 決定1: this session's board-owned `CLAUDE_CONFIG_DIR`, realpath'd like `taskTemp`. Required — a
    *  settings file without its deny would leave the worker able to write trust for its cwd mid-session. */
   configDir: string;
+  /** ADR 0448 決定7: this session's unlock plugin dir, outside every `allowWrite` entry. Absent when the spawn delivers no copy. */
+  pluginDir?: string;
   /** ADR 0452 決定3・5: this session's subagent ledger (`claudeLedgerPath`), outside every `allowWrite` entry. Required — a
    *  settings file without the ledger hooks would leave the running-subagent gate counting nothing. */
   subagentLedger: string;
@@ -428,7 +430,7 @@ export interface WorkerSessionSettingsInput {
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, subagentLedger, lib64, readPaths = [], instructionFiles } = input;
+  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, pluginDir, subagentLedger, lib64, readPaths = [], instructionFiles } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
     // issue #378: not keyed on the profile — a subagent can smuggle a board
@@ -451,6 +453,8 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
         `Edit(/${workspacePath}/.claude/agents/**)`,
         AUTO_MEMORY_TOOL_DENY,
         `Edit(/${configDir}/**)`,
+        // ADR 0448 決定7: the unlocked copies are the board's, read-only to the worker like the config dir
+        ...(pluginDir ? [`Edit(/${pluginDir}/**)`] : []),
         ...(instructionFiles ? instructionFileEditDeny(workspacePath, instructionFiles.declared) : []),
       ],
       ...(readPaths.length > 0 && { allow: readPaths.map((path) => `Read(/${path}/**)`) }),

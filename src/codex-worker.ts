@@ -2001,6 +2001,8 @@ export class CodexWorker implements WorkerAdapter {
               permitted: checked.translation.permitted,
               paths: checked.translation.paths,
             },
+            // ADR 0448 決定7: Codex は解錠の列で何も置かない —— 呼べない(暗黙の呼び出しを閉じた・無い)名前だけを残す
+            ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
             ...(github.hidden && { github_verbs_hidden: github.hidden }),
           },
           at: this.options.clock.now(),
