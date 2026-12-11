@@ -48,6 +48,7 @@ import {
   passthroughContainers,
   recordingSpawn,
   recordPrompt,
+  settlingTranscripts,
   unusedLanding,
   withHealthyUsage,
 } from "./fakes.js";
@@ -578,11 +579,13 @@ You are the Codex worker.`,
   });
   const db = openDb(":memory:");
   const process = recordingSpawn();
+  const codexHome = await tempDir("tidepool-codex-home-");
+  const logDir = await tempDir("tidepool-codex-logs-");
+  // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)
+  const transcripts = settlingTranscripts(db, logDir);
   // 多くの test が exit を撃たないまま終わる —— #705 の後始末は exit / spawn-error 経路
   // 止まりなので、それらは task の一時ディレクトリを os.tmpdir() に残す(issue #1001)。
   onTestFinished(() => process.emitExit(0, null));
-  const codexHome = await tempDir("tidepool-codex-home-");
-  const logDir = await tempDir("tidepool-codex-logs-");
   const appServerCall = fakeAppServerCall(appServer);
   const clock = new FakeClock();
   // 組の停止は作業台をこの基点に開く(ADR 0373 決定9)—— 共有の tmpdir に残さない
@@ -597,7 +600,7 @@ You are the Codex worker.`,
     workspace: "work",
     workspacesDir,
     mcpUrl: "http://127.0.0.1:4590/mcp",
-    transcripts: new TranscriptStore(logDir),
+    transcripts,
     codexHome,
     cliVersion: CLI_VERSION,
     executable: "/opt/tidepool/bin/codex",
@@ -639,7 +642,7 @@ You are the Codex worker.`,
       }
     });
   };
-  return { db, worker, start, process, clock, codexHome, workspace, workspacesDir, registeredWorkspace, logDir, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
+  return { db, worker, start, process, clock, codexHome, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
 }
 
 describe("CodexWorker (ADR 0098)", () => {
@@ -2370,6 +2373,25 @@ describe("CodexWorker (ADR 0098)", () => {
     await vi.waitFor(() => expect(listEpisodes(f.db, { workspace: "work", agent: "codex-agent" })).toHaveLength(1));
 
     expect(projectionPending(f.db, spawnedId)).toBe(false);
+  });
+
+  // ADR 0344 決定1: 投影は transcript の close の後に走る —— fixture の後片付けは記録の dir を消す前にその決着を待つ(#3414)
+  it("fixture の後片付けは子の exit を撃ってから投影の決着を待ち、その後で記録の dir を消す", async () => {
+    // 先に積んだ hook は後に走る —— fixture の後片付けが全部済んでから、待ちが撃たれたことを確かめる
+    let waited = false;
+    onTestFinished(() => expect(waited).toBe(true));
+    const f = await fixture();
+    const value = task(f.db, "codex-settle-order");
+    await f.start(value);
+    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
+    const untilSettled = f.transcripts.untilSettled.bind(f.transcripts);
+    vi.spyOn(f.transcripts, "untilSettled").mockImplementation(async (db) => {
+      expect(f.process.processes[0]!.stdout.writableEnded).toBe(true);
+      await untilSettled(db);
+      expect(projectionPending(f.db, spawnedId)).toBe(false);
+      expect(existsSync(f.logDir)).toBe(true);
+      waited = true;
+    });
   });
 
   it("stderr を <taskId>.<worker_spawned の event id>.stderr.log として stream.jsonl の隣に全量保存する(ADR 0149)", async () => {

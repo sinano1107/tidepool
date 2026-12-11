@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
-import { PassThrough } from "node:stream";
-import { expect, vi } from "vitest";
+import { type Duplex, PassThrough } from "node:stream";
+import { expect, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import type {
   AllocationClient,
@@ -20,6 +20,7 @@ import type { Clock } from "../src/clock.js";
 import type { CodexAppServerProbeResult } from "../src/codex-app-server.js";
 import { CODEX_CLI_VERSION, CODEX_FEATURE_SNAPSHOT, CODEX_PROMPT_MARKER, createCodexCapabilityCheck } from "../src/codex-worker.js";
 import type { CompletionInput } from "../src/completion-records.js";
+import type { Db } from "../src/db.js";
 import type {
   ChildDraftContext,
   DraftClient,
@@ -62,6 +63,7 @@ import type { HarnessContainmentCheck } from "../src/harness-containment.js";
 import type { DeliveredIssue } from "../src/issue-trust.js";
 import type { Landing } from "../src/landing.js";
 import type { InjectionQuery } from "../src/memory.js";
+import { projectionPending } from "../src/precedent.js";
 import {
   type ContainedProcess,
   type ContainerProcess,
@@ -1538,7 +1540,7 @@ export interface RecordedProcess {
 /** Scripted stand-in at the process boundary: records the spawn recipe.
  *  容器の中で走る process の代わりで、stdout / exit / close / error をテストが撃つ。spawn の
  *  たびに新しい stdio を作る —— process ごとの答えは `processes[i]` で個別に読み書き
- *  する。`emitExit` / `emitExitAt` は root の exit と出力の読み切り(close)を続けて撃つ。
+ *  する。`emitExit` / `emitExitAt` は root の exit と出力の読み切り(close)を続けて撃ち、close は stdout / stderr を終わらせてから撃つ。
  *  2つの間に出力を流すテストだけが `emitExitOnlyAt` / `emitCloseAt` を別々に撃つ(ADR 0201)。 */
 export function recordingSpawn() {
   type ExitListener = (code: number | null, signal: NodeJS.Signals | null) => void;
@@ -1573,6 +1575,9 @@ export function recordingSpawn() {
     for (const listener of exitListeners[index] ?? []) listener(code, signal);
   };
   const emitCloseAt = (index: number, code: number | null, signal: NodeJS.Signals | null) => {
+    // 本物の子の close は stdio が閉じた後にしか来ない(#3414)—— transcript への pipe もこれで閉じる
+    processes[index]?.stdout.end();
+    processes[index]?.stderr.end();
     for (const listener of closeListeners[index] ?? []) listener(code, signal);
   };
   const emitExitAt = (index: number, code: number | null, signal: NodeJS.Signals | null) => {
@@ -1595,6 +1600,45 @@ export function recordingSpawn() {
     }
   };
   return { calls, processes, killed, killedByProcess, spawn, emitExit, emitExitAt, emitExitOnlyAt, emitCloseAt, emitError, removeClaudeTaskTempsAndConfigDirs };
+}
+
+/** 出力を読み切った session の投影の決着を待てる記録の器(#3414)。ADR 0344 決定1: 投影は transcript の close の後に走る —— 記録の dir や
+ *  db を後片付けで先に消すと、消えた transcript や閉じた db を読んで未処理の例外になる。 */
+export class SettlingTranscripts extends TranscriptStore {
+  /** spawn の event id → transcript へ pipe した子の stdout(偽の子の PassThrough) */
+  private readonly outputs = new Map<number, Duplex>();
+
+  override open(...args: Parameters<TranscriptStore["open"]>) {
+    const transcript = super.open(...args);
+    transcript.stream.once("pipe", (output) => this.outputs.set(args[2], output as Duplex));
+    return transcript;
+  }
+
+  /** 出力を読み切った session —— transcript へ流す子の出力が終わった(偽の子の close)もの —— の投影待ちの印が外れるまで待つ。
+   *  exit を撃たない・spawn に届かなかった session は出力が終わらず投影も走らないので待たない。vitest に依らない ——
+   *  Playwright の e2e も `bootTidepool` の停止でここを通る。 */
+  async untilSettled(db: Db): Promise<void> {
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(db, id)).map(([id]) => id);
+      if (unsettled.length === 0) return;
+      if (Date.now() >= deadline) throw new Error(`sessions whose projection never settled: ${unsettled.join(", ")}`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+
+  /** transcript が閉じない(投影が走らず印が外れない)とテストが知っている session を待ちから外す。 */
+  unawaited(workerSpawnedEventId: number): void {
+    this.outputs.delete(workerSpawnedEventId);
+  }
+}
+
+/** 盤面の runner(`onSessionCloseStep`)を通さずに worker を組むテストの記録の器: 後片付けが記録の dir を消す前に `untilSettled` を待つ。
+ *  dir を消す `tempDir` の後、子の exit を撃つ後片付けの前に組む(onTestFinished は後に積んだものが先に走る)。 */
+export function settlingTranscripts(db: Db, dir: string): SettlingTranscripts {
+  const transcripts = new SettlingTranscripts(dir);
+  onTestFinished(() => transcripts.untilSettled(db));
+  return transcripts;
 }
 
 /** preflight の skills/list(段 1)の app-server の stdout。 */
