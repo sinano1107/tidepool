@@ -426,7 +426,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   const { db } = home;
   if (!existingBoard) rememberFixtureHeadRepos(db);
   containers.taskIdForSession = (id) => /^\d+$/.test(id) ? getEvent(db, Number(id))?.task_id ?? undefined : undefined;
-  const transcripts = options.transcripts ?? new SettlingTranscripts(db, dir);
+  const transcripts = options.transcripts ?? new SettlingTranscripts(dir);
   const server = await startBoardOnHome(home, () => startServer({
     db,
     port: 0,
@@ -515,13 +515,13 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   // 落ちる。`stopping` は1度目の呼び手が立て、以降の呼び手は同じ Promise を待つだけになる。
   let stopping: Promise<void> | undefined;
   const stopServer = () => (stopping ??= (async () => {
-    // 終了処理が始まった session の投影は transcript の close の後に走る —— 盤面が db を閉じる前に決着させる(#3414)
+    // ADR 0344 決定1: 出力を読み切った session の投影は transcript の close の後に走る —— 盤面が db を閉じる前に決着させる(#3414)
     try {
-      if (transcripts instanceof SettlingTranscripts) await transcripts.settled();
+      if (transcripts instanceof SettlingTranscripts) await transcripts.untilSettled(db);
     } finally {
       await server.stop();
+      boards.delete(mcpBaseUrl);
     }
-    boards.delete(mcpBaseUrl);
   })());
   // 同じ理由で `rm(dir)` も1度だけ —— 2度目の呼び手が同じ dir を並行に消しにいかない。
   let removing: Promise<void> | undefined;

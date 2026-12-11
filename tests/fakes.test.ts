@@ -23,6 +23,21 @@ it("2本の process を起こすと、それぞれの stdin に書けて別々�
   expect(processes[1]!.stdin.read()?.toString()).toBe("from second\n");
 });
 
+it("close は stdout / stderr を終わらせてから撃つ —— 本物の子の close は stdio が閉じた後にしか来ない(#3414)", () => {
+  const process = recordingSpawn();
+  const child = process.spawn("root", [], opts);
+  const { stdout, stderr } = process.processes[0]!;
+  const atClose: boolean[] = [];
+  child.on("close", () => atClose.push(stdout.writableEnded, stderr.writableEnded));
+
+  process.emitExitOnlyAt(0, 0, null);
+  // ADR 0201 決定1: exit と close の間は出力が流れる
+  expect([stdout.writableEnded, stderr.writableEnded]).toEqual([false, false]);
+  process.emitCloseAt(0, 0, null);
+
+  expect(atClose).toEqual([true, true]);
+});
+
 /** `withHealthyUsage()` は usage check だけを差し替え、残りは中の adapter へ素通しする(issue #1787)。 */
 
 it("withHealthyUsage: id は中の adapter のもので、start は query を含む全引数を、gracefulStop は taskId を中へ渡す", () => {

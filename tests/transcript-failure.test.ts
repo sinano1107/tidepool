@@ -9,7 +9,7 @@ import type { Provider } from "../src/provider.js";
 import type { WorkerFactory } from "../src/server.js";
 import { type PromptRecord, RecordContainerError, type Transcript, TranscriptStore } from "../src/transcript-store.js";
 
-import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, withHealthyUsage } from "./fakes.js";
+import { closedCodexSkillsCall, FakeContainerRuntime, healthyOpenai, noSkillPings, recordingSpawn, SettlingTranscripts, withHealthyUsage } from "./fakes.js";
 import {
   api,
   bootTidepool,
@@ -46,8 +46,8 @@ const status = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${
 const events = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json;
 const teardown = async () => (await api(t.baseUrl, "GET", "/api/queue")).json.teardown;
 
-/** 盤面に渡す transcript の器。テストは開かれた session の stream をここから取って落とす。 */
-class RecordingTranscripts extends TranscriptStore {
+/** 盤面に渡す transcript の器。テストは開かれた session の stream をここから取って落とす。盤面の停止は db を閉じる前に投影の決着を待つ(#3414)。 */
+class RecordingTranscripts extends SettlingTranscripts {
   readonly opened = new Map<string, Transcript>();
   override open(taskId: string, sessionId: number, workerSpawnedEventId: number, prompt: PromptRecord) {
     const opened = super.open(taskId, sessionId, workerSpawnedEventId, prompt);
@@ -295,6 +295,9 @@ for (const [harness, boot] of [HARNESSES[0], HARNESSES[2]] as const) {
     );
     const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" });
     const opened = transcripts.opened.get(task.id)!;
+    // 同期に撃つ 'error' は stream を壊さず子の出力の pipe だけを外す(本物の fd の stream は error で destroy されて閉じる)——
+    // transcript は閉じず投影も走らないので、この session の印は外れない
+    transcripts.unawaited((await events(task.id)).find((e: any) => e.kind === "worker_spawned").id);
 
     // destroy の 'error' は次の tick に撃たれ、投げると盤面の外へ抜ける —— 一撃が投げないことを見るため同期に撃つ
     expect(() => opened.stream.emit("error", enospc())).not.toThrow();

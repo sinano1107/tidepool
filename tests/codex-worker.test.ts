@@ -642,7 +642,7 @@ You are the Codex worker.`,
       }
     });
   };
-  return { db, worker, start, process, clock, codexHome, workspace, workspacesDir, registeredWorkspace, logDir, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
+  return { db, worker, start, process, clock, codexHome, workspace, workspacesDir, registeredWorkspace, logDir, transcripts, registry, containers: workerContainers, appServer: appServerCall.calls, boardCall: appServerCall.call };
 }
 
 describe("CodexWorker (ADR 0098)", () => {
@@ -2373,6 +2373,25 @@ describe("CodexWorker (ADR 0098)", () => {
     await vi.waitFor(() => expect(listEpisodes(f.db, { workspace: "work", agent: "codex-agent" })).toHaveLength(1));
 
     expect(projectionPending(f.db, spawnedId)).toBe(false);
+  });
+
+  // ADR 0344 決定1: 投影は transcript の close の後に走る —— fixture の後片付けは記録の dir を消す前にその決着を待つ(#3414)
+  it("fixture の後片付けは子の exit を撃ってから投影の決着を待ち、その後で記録の dir を消す", async () => {
+    // 先に積んだ hook は後に走る —— fixture の後片付けが全部済んでから、待ちが撃たれたことを確かめる
+    let waited = false;
+    onTestFinished(() => expect(waited).toBe(true));
+    const f = await fixture();
+    const value = task(f.db, "codex-settle-order");
+    await f.start(value);
+    const spawnedId = listEvents(f.db, value.id).find((e) => e.kind === "worker_spawned")!.id;
+    const untilSettled = f.transcripts.untilSettled.bind(f.transcripts);
+    vi.spyOn(f.transcripts, "untilSettled").mockImplementation(async (db) => {
+      expect(f.process.processes[0]!.stdout.writableEnded).toBe(true);
+      await untilSettled(db);
+      expect(projectionPending(f.db, spawnedId)).toBe(false);
+      expect(existsSync(f.logDir)).toBe(true);
+      waited = true;
+    });
   });
 
   it("stderr を <taskId>.<worker_spawned の event id>.stderr.log として stream.jsonl の隣に全量保存する(ADR 0149)", async () => {

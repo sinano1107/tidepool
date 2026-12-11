@@ -66,6 +66,7 @@ import {
   recordingSpawn,
   recordPrompt,
   ScriptedWorker,
+  SettlingTranscripts,
   settlingTranscripts,
   specRecordingCall,
   syntheticRefusalLine,
@@ -2738,18 +2739,35 @@ describe("ClaudeCodeWorker", () => {
     expect(projectionPending(db, spawnedId)).toBe(false);
   });
 
-  // 盤面の runner を通さない worker では、投影は transcript の close の listener から直に走る —— 記録の dir が先に消えると
-  // 消えた transcript を読んで未処理の ENOENT になる(#3414)
-  describe("後片付けは、終了処理が始まった session の投影の決着を待ってから記録の dir を消す(#3414)", () => {
+  // ADR 0344 決定1: 投影は transcript の close の後に走る。盤面の runner を通さない worker ではその listener から直に走るので、
+  // 記録の dir が先に消えると消えた transcript を読んで未処理の ENOENT になる(#3414)
+  describe("後片付けは、出力を読み切った session の投影の決着を待ってから記録の dir を消す(#3414)", () => {
     const spawnedOf = (db: Db, taskId: string) => listEvents(db, taskId).find((e) => e.kind === "worker_spawned")!.id;
 
-    it("exit の後、transcript の close を待って走る投影が決着するまで待つ", async () => {
+    it("fixture の後片付けは子の exit を撃ってから投影の決着を待ち、その後で記録の dir を消す", async () => {
+      // 先に積んだ hook は後に走る —— fixture の後片付けが全部済んでから、待ちが撃たれたことを確かめる
+      let waited = false;
+      onTestFinished(() => expect(waited).toBe(true));
+      const f = await makeWorker();
+      const task = f.start("task-settle-order");
+      await vi.waitFor(() => expect(f.processes).toHaveLength(1));
+      const untilSettled = f.transcripts.untilSettled.bind(f.transcripts);
+      vi.spyOn(f.transcripts, "untilSettled").mockImplementation(async (db) => {
+        expect(f.processes[0]!.stdout.writableEnded).toBe(true);
+        await untilSettled(db);
+        expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(false);
+        expect(existsSync(f.logDir)).toBe(true);
+        waited = true;
+      });
+    });
+
+    it("読み切りの後、transcript の close を待って走る投影が決着するまで待つ", async () => {
       const f = await makeWorker();
       const task = f.start("task-settle-close");
       await vi.waitFor(() => expect(f.processes).toHaveLength(1));
       f.emitExit(0, null);
 
-      await f.transcripts.settled();
+      await f.transcripts.untilSettled(f.db);
 
       expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(false);
     });
@@ -2762,7 +2780,7 @@ describe("ClaudeCodeWorker", () => {
       f.emitExit(0, null);
 
       let settled = false;
-      const settling = f.transcripts.settled().then(() => { settled = true; });
+      const settling = f.transcripts.untilSettled(f.db).then(() => { settled = true; });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(settled).toBe(false);
       fire();
@@ -2771,12 +2789,12 @@ describe("ClaudeCodeWorker", () => {
       expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(false);
     });
 
-    it("exit を撃たない session の印は待たない —— 投影は走らないので待ちの上限まで止まらない", async () => {
+    it("出力を読み切らない(exit を撃たない)session の印は待たない —— 投影は走らないので待ちの上限まで止まらない", async () => {
       const f = await makeWorker();
       const task = f.start("task-settle-never-exits");
       await vi.waitFor(() => expect(f.processes).toHaveLength(1));
 
-      await f.transcripts.settled();
+      await f.transcripts.untilSettled(f.db);
 
       expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(true);
     });
@@ -2789,7 +2807,7 @@ describe("ClaudeCodeWorker", () => {
       const task = f.start("task-settle-spawn-failed");
       await vi.waitFor(() => expect(listEvents(f.db, task.id).map((e) => e.kind)).toContain("spawn_failed"));
 
-      await f.transcripts.settled();
+      await f.transcripts.untilSettled(f.db);
 
       expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(true);
     });
@@ -2815,11 +2833,11 @@ describe("ClaudeCodeWorker", () => {
     const registryDir = await makeRegistry();
     const base = await tempDir("tidepool-relative-logs-");
     const prevCwd = process.cwd();
+    const db = openDb(":memory:");
+    const recorder = recordingSpawn();
+    const transcripts = new SettlingTranscripts("worker-logs");
     process.chdir(base);
     try {
-      const db = openDb(":memory:");
-      const recorder = recordingSpawn();
-      const transcripts = settlingTranscripts(db, "worker-logs");
       const worker = new ClaudeCodeWorker({
         db,
         clock: new FakeClock(),
@@ -2843,11 +2861,14 @@ describe("ClaudeCodeWorker", () => {
       expect(isAbsolute(configPath)).toBe(true);
       // and the file really is where the flag says it is
       await readFile(configPath, "utf8");
-      // task temp の後始末(ADR 0257)。投影は相対の transcript path を読むので、cwd を戻す前に決着させる(#3414)
-      recorder.emitExit(0, null);
-      await transcripts.settled();
     } finally {
-      process.chdir(prevCwd);
+      // task temp の後始末(ADR 0257)。ADR 0344 決定1: 投影は transcript の close の後に相対の path を読むので、cwd を戻す前に決着させる(#3414)
+      try {
+        recorder.emitExit(0, null);
+        await transcripts.untilSettled(db);
+      } finally {
+        process.chdir(prevCwd);
+      }
     }
   });
 

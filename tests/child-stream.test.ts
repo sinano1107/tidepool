@@ -115,20 +115,3 @@ describe("settleOnOutputClose", () => {
     expect(t.order).toEqual([]);
   });
 });
-
-describe("recordingSpawn", () => {
-  it("close は stdout / stderr を終わらせてから撃つ —— 本物の子の close は stdio が閉じた後にしか来ない(#3414)", () => {
-    const process = recordingSpawn();
-    const child = process.spawn("root", [], { cwd: "/", env: {} });
-    const { stdout, stderr } = process.processes[0]!;
-    const atClose: boolean[] = [];
-    child.on("close", () => atClose.push(stdout.writableEnded, stderr.writableEnded));
-
-    process.emitExitOnlyAt(0, 0, null);
-    // ADR 0201: exit と close の間は出力が流れる
-    expect([stdout.writableEnded, stderr.writableEnded]).toEqual([false, false]);
-    process.emitCloseAt(0, 0, null);
-
-    expect(atClose).toEqual([true, true]);
-  });
-});

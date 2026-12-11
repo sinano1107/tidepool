@@ -1602,18 +1602,11 @@ export function recordingSpawn() {
   return { calls, processes, killed, killedByProcess, spawn, emitExit, emitExitAt, emitExitOnlyAt, emitCloseAt, emitError, removeClaudeTaskTempsAndConfigDirs };
 }
 
-/** 終了処理の済んだ session の投影を待てる記録の器(#3414)。投影は transcript の close の後に走るので、記録の dir や db を
- *  後片付けで先に消すと、消えた transcript や閉じた db を読んで未処理の例外になる。 */
+/** 出力を読み切った session の投影の決着を待てる記録の器(#3414)。ADR 0344 決定1: 投影は transcript の close の後に走る —— 記録の dir や
+ *  db を後片付けで先に消すと、消えた transcript や閉じた db を読んで未処理の例外になる。 */
 export class SettlingTranscripts extends TranscriptStore {
   /** spawn の event id → transcript へ pipe した子の stdout(偽の子の PassThrough) */
   private readonly outputs = new Map<number, Duplex>();
-
-  constructor(
-    private readonly db: Db,
-    dir: string,
-  ) {
-    super(dir);
-  }
 
   override open(...args: Parameters<TranscriptStore["open"]>) {
     const transcript = super.open(...args);
@@ -1621,24 +1614,29 @@ export class SettlingTranscripts extends TranscriptStore {
     return transcript;
   }
 
-  /** 終了処理が始まった session —— transcript へ流す子の出力が終わった(偽の子の close)もの —— の投影待ちの印が外れるまで待つ。
+  /** 出力を読み切った session —— transcript へ流す子の出力が終わった(偽の子の close)もの —— の投影待ちの印が外れるまで待つ。
    *  exit を撃たない・spawn に届かなかった session は出力が終わらず投影も走らないので待たない。 */
-  settled(): Promise<void> {
+  untilSettled(db: Db): Promise<void> {
     return vi.waitFor(
       () => {
-        const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(this.db, id)).map(([id]) => id);
+        const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(db, id)).map(([id]) => id);
         expect(unsettled, "sessions whose projection never settled").toEqual([]);
       },
       { timeout: 5_000, interval: 10 },
     );
   }
+
+  /** transcript が閉じない(投影が走らず印が外れない)とテストが知っている session を待ちから外す。 */
+  unawaited(workerSpawnedEventId: number): void {
+    this.outputs.delete(workerSpawnedEventId);
+  }
 }
 
-/** 盤面の runner(`onSessionCloseStep`)を通さずに worker を組むテストの記録の器: 後片付けが記録の dir を消す前に `settled` を待つ。
+/** 盤面の runner(`onSessionCloseStep`)を通さずに worker を組むテストの記録の器: 後片付けが記録の dir を消す前に `untilSettled` を待つ。
  *  dir を消す `tempDir` の後、子の exit を撃つ後片付けの前に組む(onTestFinished は後に積んだものが先に走る)。 */
 export function settlingTranscripts(db: Db, dir: string): SettlingTranscripts {
-  const transcripts = new SettlingTranscripts(db, dir);
-  onTestFinished(() => transcripts.settled());
+  const transcripts = new SettlingTranscripts(dir);
+  onTestFinished(() => transcripts.untilSettled(db));
   return transcripts;
 }
 
