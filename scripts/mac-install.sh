@@ -185,7 +185,7 @@ print_next_steps() {
   log "line again; the reason is in: limactl shell $VM -- journalctl --user -u tidepool-board"
   log "To update Tidepool later (your decision, never automatic):"
   echo
-  echo "  limactl shell $VM -- bash -lc 'cd ~/tidepool && git pull && npm install'"
+  echo "  limactl shell $VM -- bash -lc '~/tidepool/scripts/vm-update.sh'"
   echo
 }
 

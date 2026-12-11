@@ -35,6 +35,13 @@ describe("Lima テンプレート", () => {
     }
   });
 
+  // #4424: npm install は package-lock.json を書き換え、変更済みの lock が次の git pull を止める
+  it("初回 clone の直後に npm ci で依存を入れ、npm install を撃たない", () => {
+    const user = (template.provision ?? []).find((entry) => entry.mode === "user")?.script ?? "";
+    expect(user.indexOf("npm ci")).toBeGreaterThan(user.indexOf("git clone"));
+    expect(user).not.toContain("npm install");
+  });
+
   // ADR 0402 決定1: apt の gh は版を指定できない(Ubuntu では 2.46.0)。固定の版は checkout の gh-cli-version を読む導入スクリプトが入れる
   it("gh を apt で入れず、checkout を作った後に固定の版の導入スクリプトで入れる", () => {
     const scripts = (template.provision ?? []).map((entry) => entry.script ?? "");
@@ -61,7 +68,7 @@ describe("Mac の初回起動手順書", () => {
     ["起動の一行", "caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board.sh'"],
     [
       "更新の一行",
-      "limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'",
+      "limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'",
     ],
     // ADR 0436 決定3: seed 済みの registry に家の印を置き直す(作り直した VM は家の識別子が変わる)
     [

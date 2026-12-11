@@ -13,7 +13,7 @@ First bring the VM checkout to the current `main` with its dependencies, as in
 [Update Tidepool](mac-first-boot.md#update-tidepool):
 
 ```bash
-limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'
+limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'
 ```
 
 ## 1. Point the VM checkout's pin at the new version

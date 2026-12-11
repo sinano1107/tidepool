@@ -282,7 +282,7 @@ assert_not_contains "fresh: the seed places the belonging mark, so no re-marking
 assert_contains "fresh: prints the start line" \
   "caffeinate -i -s limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-board.sh'" "$output"
 assert_contains "fresh: prints the update line" \
-  "limactl shell tidepool -- bash -lc 'cd ~/tidepool && git pull && npm install'" "$output"
+  "limactl shell tidepool -- bash -lc '~/tidepool/scripts/vm-update.sh'" "$output"
 assert_contains "fresh: prints the stop line" \
   "limactl shell tidepool -- systemctl --user stop tidepool-board" "$output"
 assert_not_contains "fresh: the board is no longer a scope" "tidepool-board.scope" "$output"

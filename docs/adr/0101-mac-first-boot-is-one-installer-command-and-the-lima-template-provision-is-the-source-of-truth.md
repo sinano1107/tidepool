@@ -12,8 +12,9 @@
    人が VM シェルに入る回数は 0、ブラウザは 2 回のログイン + bootstrap URL が残余。途中で止まっても再実行で
    続きから進む(各段が状態を見て skip)。
 2. **手順の正本は手順書ではなく provision スクリプト。** テンプレートは `base: template:default` を継承し、
-   apt / Node / `claude` / AppArmor / clone / `npm install` / env ファイルを provision で行う。手順書と script の
-   二重管理はしない — 手順書は読み手(友人)の操作だけを書き、実測の表は issue に残す。
+   apt / Node / `claude` / AppArmor / clone / `npm ci`(#4424 で `npm install` から変更)/ env ファイルを
+   provision で行う。手順書と script の二重管理はしない — 手順書は読み手(友人)の操作だけを書き、実測の表は
+   issue に残す。
 3. **「Node をなくす」は利用者が Node を見ないことであって、tidepool を Node 不要にすることではない。** VM が
    Node を隠すので、単一バイナリ化の利得は今は小さい。障壁の棚卸しは issue #483 に置き、研究は始めない。
 4. **更新は自動ではなく手動の一行。** Lima の provision は VM 起動のたびに走るので毎起動 `git pull` もできるが、
