@@ -1181,6 +1181,46 @@ it("差分を読む task の記録が無い checkout(RCA)の spawn の文面に�
   expect(parts.map((part) => part.part)).not.toContain("task_diff");
 });
 
+it("spawn は checkout に運んだ取り置きの ref と項目を注入し、古い記録しか無ければ注入しない(ADR 0481 決定6)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-10T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const dirs = await boardDirs();
+  const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
+    appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
+  const first = `refs/board/kept/${work.id}/5/0`;
+  const second = `refs/board/kept/${work.id}/9/0`;
+  const worktree = "alternate\n```\n## Previous checkout label";
+  append({
+    kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5,
+    items: [{ kind: "ref", ref: "refs/heads/side", sha: "a".repeat(40) }],
+    refs: [{ ref: first, sha: "a".repeat(40), holds: "refs/heads/side" }], outside_worktrees: [],
+  });
+  append({
+    kind: "task_checkout_beyond_branch_kept", path: "/checkouts/second", pickup: 9,
+    items: [{ kind: "linked_worktree", name: worktree }],
+    refs: [{ ref: second, sha: "b".repeat(40), holds: `the linked worktree ${worktree}'s uncommitted changes` }], outside_worktrees: [],
+  });
+  append({
+    kind: "task_checkout_opened", path: "/checkouts/third",
+    board_refs: [{ ref: first, value: "a".repeat(40) }, { ref: second, value: "b".repeat(40) }, { ref: "refs/board/diff-start", value: "c".repeat(40) }],
+  });
+  const parts = () => boardProse(reviewInput(db, dirs, work, spawn(db, work, at))).filter(({ part }) => part === "kept_work");
+
+  const text = parts()[0]!.text;
+  expect(text).toContain("## Kept work in your checkout");
+  expect(text).toContain("Descriptions and observations come from earlier checkouts.");
+  const metadata = text.match(/\n````text\n([\s\S]+)\n````$/)?.[1];
+  expect(metadata).toContain(`${first} at ${"a".repeat(40)}: refs/heads/side`);
+  expect(metadata).toContain(`${second} at ${"b".repeat(40)}: the linked worktree ${worktree}'s uncommitted changes`);
+  expect(metadata).toContain(`the linked worktree ${worktree} is open`);
+  expect(text).not.toContain("refs/board/diff-start");
+
+  append({ kind: "task_checkout_opened", path: "/checkouts/rebuilt" });
+  expect(parts()).toEqual([]);
+  db.close();
+});
+
 /** rules of the road の作業ツリーの1文(#1941 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */
 const DIRTY_TREE_SENTENCE = "Commit your work before completing: `complete_task` refuses a dirty tree";
 const examineeOf = (db: Db, at: Date) => {

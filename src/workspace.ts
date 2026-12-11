@@ -40,6 +40,7 @@ import {
   type IntakeEntry,
   type KeptRef,
   type KeptValue,
+  keptWorkRefPrefix,
   latestEventOfTask,
   pickupSpawn,
   type ReadCheckout,
@@ -596,16 +597,18 @@ const CHECKOUT_LAYOUT = {
 
 export { CheckoutHostError } from "./git.js";
 
-/** ADR 0356 決定2: 番地 `at` に自分の git directory を空の template から作り、`from`(既定は名前の場所)の `source`(ref の名前か sha)だけを
- *  ローカルの `branch` へ fetch して checkout する。名前の場所の objects は借りない複製で、引いたものの閉包を全部持つ(ADR 0411 決定1・2・7)。`config` は init の直後に置く git config(作業台の `receive.denyCurrentBranch=updateInstead`、
+/** ADR 0356 決定2: 番地 `at` に自分の git directory を空の template から作り、`from`(既定は名前の場所)の `source`(ref の名前か sha)を
+ *  ローカルの `branch` へ fetch して checkout する。ADR 0481 決定6 の取り置きは `refspecs` で一緒に引く。
+ *  名前の場所の objects は借りない複製で、引いたものの閉包を全部持つ(ADR 0411 決定1・2・7)。`config` は init の直後に置く git config(作業台の `receive.denyCurrentBranch=updateInstead`、
  *  ADR 0371 決定9)。番地を作れないのは host 側の失敗(`description` が文の主語)。fetch の失敗は `fetchFailure` が包み(無ければ素のまま)、
  *  tree の展開の失敗は素のまま。返すのは実体の綴りの在り処。 */
-function makeCheckout({ at, named, from = named.path, source, branch, description, config = {}, fetchFailure }: {
+function makeCheckout({ at, named, from = named.path, source, branch, refspecs = [], description, config = {}, fetchFailure }: {
   at: string;
   named: WorkspaceConfig;
   from?: string;
   source: string;
   branch: string;
+  refspecs?: readonly string[];
   description: string;
   config?: Record<string, string>;
   fetchFailure?: (cause: unknown) => unknown;
@@ -627,7 +630,7 @@ function makeCheckout({ at, named, from = named.path, source, branch, descriptio
   // なる object を名前の場所の側で止める
   // ADR 0481 決定10: tag を追わない —— 注釈付き tag の object は tip から辿れず、ブランチ外の作業として当たる
   try {
-    boundedOnBoardCopy(path, "-c", "core.logAllRefUpdates=false", ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", "--update-head-ok", from, `${source}:refs/heads/${branch}`);
+    boundedOnBoardCopy(path, "-c", "core.logAllRefUpdates=false", ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", "--update-head-ok", from, `${source}:refs/heads/${branch}`, ...refspecs);
   } catch (cause) {
     throw fetchFailure ? fetchFailure(cause) : cause;
   }
@@ -726,7 +729,7 @@ export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: 
 }
 
 /** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は基点 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
- *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチだけを引いた複製で、閉包を全部持つ(ADR 0411 決定1)
+ *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置きを引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
  *  (基点 + root id)の外 —— 面接室の内側に checkout を置かない(ADR 0276 決定1)。開いた event は repo ができた後に書く(ADR 0329)。
  *  ADR 0414 決定1・2・6: どの役でも task の checkout と読み専用の checkout を全部作ってから固定(`fixing.fix`)を書き、作れないか固定が
@@ -760,9 +763,12 @@ function openTaskCheckout(
   let reads: ReadCheckout[];
   let realEnvironment: ReadCheckout | undefined;
   let diff: TaskDiffRecord | undefined;
+  let boardRefs: BoardRef[];
   try {
     try {
-      path = makeCheckout({ at, named, source, branch, description });
+      // ADR 0481 決定6: 名前の場所にいまある ref だけを fetch する —— 面接室の作り直しでは ref だけが消える。
+      boardRefs = listKeptRefs(named, keptWorkRefPrefix(task.id));
+      path = makeCheckout({ at, named, source, branch, description, refspecs: boardRefs.map(({ ref, value }) => `${value}:${ref}`) });
       // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は
       // `localGitEnv`(src/git.ts)の `core.hooksPath=/dev/null` で hooks を切ったままなので、盤面の commit には効かない
       try {
@@ -797,6 +803,7 @@ function openTaskCheckout(
       fixing.checkBeforeFixing(path);
     }
     diff = writeTaskDiffStart(db, named, task, path, now, copySource);
+    if (diff && "start" in diff) boardRefs.push({ ref: TASK_DIFF_START_REF, value: diff.start });
     fixing.fix(forkSource);
   } catch (err) {
     // 作りかけも番地で消す(読み専用の checkout は fetch の前に番地を作る)
@@ -816,8 +823,17 @@ function openTaskCheckout(
       ...(reads.length > 0 && { reads }),
       ...(realEnvironment && { real_environment: realEnvironment }),
       ...(diff && { task_diff: diff }),
-      ...(diff && "start" in diff && { board_refs: [{ ref: TASK_DIFF_START_REF, value: diff.start }] }),
+      ...(boardRefs.length > 0 && { board_refs: boardRefs }),
     },
+  });
+}
+
+/** ADR 0427 決定1・2・6: 読めなかった ref を取り置きが無いと扱わない。fetch の広告で隠れた ref も名前の場所で列挙する。 */
+function listKeptRefs(named: WorkspaceConfig, prefix: string): BoardRef[] {
+  const refs = gitListing(named.path, ["for-each-ref", "--format=%(refname) %(objectname)", prefix]);
+  return refs.split("\n").filter(Boolean).map((line) => {
+    const [ref, value] = line.split(" ") as [string, string];
+    return { ref, value };
   });
 }
 
@@ -1154,9 +1170,10 @@ function untrustedGitDirOrigins(read: UntrustedRead, dir: string, shared: RefVal
 
 /** ADR 0481 決定1・2: checkout の起点を `readUntrustedTip` と同じ規律で読む —— git に worker の `.git` を開かせない。packed-refs の行が
  *  壊れていれば読めない(#3826 —— git は黙って飛ばす)。loose の ref が packed-refs の同じ名前に勝つ。symref は先の ref が数えるので起点に持たない。
+ *  ただし盤面が書いた名前の symref は解いた値を数え、名前と値の両方で除外する(ADR 0481 決定6)。
  *  linked worktree の見える ref は本体の ref を含む(在るかを確かめるだけで、項目にはしない)。
  *  shortcut: ref と行をメモリに全部持ち、縛るのは段の上限の時刻だけ —— ref が数十万に積まれた checkout が出れば件数でも縛る。 */
-function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
+function readCheckoutOrigins(read: UntrustedRead, boardRefs: readonly BoardRef[] = []): CheckoutOrigins {
   if (!untrustedEntry(read, ".git", "directory")) throw new CheckoutUnreadableError(`${read.noun} at ${read.checkout} has no git repository`);
   const packed: RefValues = new Map();
   if (untrustedEntry(read, ".git/packed-refs", "regular file")) {
@@ -1168,6 +1185,12 @@ function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
     }
   }
   const { values, ...main } = untrustedGitDirOrigins(read, ".git", packed);
+  for (const { ref } of boardRefs) {
+    const alias = values.get(ref);
+    if (alias?.symref === undefined) continue;
+    const sha = resolvedSha(values, alias);
+    if (sha !== undefined) main.refs.set(ref, sha);
+  }
   const stash: string[] = [];
   if (untrustedEntry(read, ".git/logs/refs/stash", "regular file")) {
     for (const line of untrustedLines(read, ".git/logs/refs/stash")) {
@@ -1192,7 +1215,7 @@ function readCheckoutOrigins(read: UntrustedRead): CheckoutOrigins {
  *  写し `verified` が答える —— どちらも refs/replace も grafts も持たないので、replace と grafts は効かない。`verified` が名前の場所を借りる前に撃つ。 */
 function judgeBeyondBranch(read: UntrustedRead, { tip, own, verified }: VerifiedTip, boardRefs: readonly BoardRef[], origins?: CheckoutOrigins): BeyondBranchItem[] {
   try {
-    origins ??= readCheckoutOrigins(read);
+    origins ??= readCheckoutOrigins(read, boardRefs);
     const dirShas = ({ head, refs, operations }: GitDirOrigins) => [...(head.sha ? [head.sha] : []), ...refs.values(), ...operations.flatMap(({ shas }) => shas)];
     const shas = [...new Set([...dirShas(origins), ...origins.stash, ...origins.worktrees.flatMap(dirShas)])];
     const [absent] = missingIn(own, shas, read.deadline);
@@ -1318,7 +1341,7 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
   let workerBranch: { ref: string; tip: string } | undefined;
   try {
     if (typeof source !== "string") {
-      origins = readCheckoutOrigins(read);
+      origins = readCheckoutOrigins(read, boardRefs);
       const ref = `refs/heads/${source.headForBranch}`;
       const tip = origins.refs.get(ref);
       if (!tip) throw new BranchMissingError(`${read.noun} at ${read.checkout} has no branch ${source.headForBranch}`);
@@ -5319,19 +5342,16 @@ function keepBeyondBranch(
   const origins = read.origins!;
   const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return namedTip;
-  const prefix = `refs/board/kept/${task.id}/${pickup}/`;
+  const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const branch = taskBranch(task.id);
   const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
   const { inside, outside } = keeping(branch, () => linkedWorktrees(place, origins));
-  const existing = git(namedPlace.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").filter(Boolean);
+  const existing = listKeptRefs(namedPlace, prefix);
   let refs: KeptRef[];
   if (existing.length > 0) {
     // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP
-    refs = existing.map((line) => {
-      const [ref, sha] = line.split(" ") as [string, string];
-      return { ref, sha, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" };
-    });
+    refs = existing.map(({ ref, value }) => ({ ref, sha: value, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" }));
   } else {
     refs = keeping(branch, () => {
       const staged = stageKept(db, place, task, read, origins, roots, inside, prefix);

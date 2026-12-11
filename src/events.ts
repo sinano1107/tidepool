@@ -940,6 +940,8 @@ export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "p
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
 export type KeptRef = { ref: string; sha: string; holds: string };
 
+export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/`;
+
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };
 

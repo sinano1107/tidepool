@@ -5,6 +5,7 @@ import type { Operation } from "../src/beyond-branch.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from "../src/events.js";
 import { gitWithInput } from "../src/git.js";
+import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding } from "../src/landing.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { Slot } from "../src/slot.js";
@@ -28,8 +29,8 @@ import {
 } from "../src/tasks.js";
 import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../src/teardown.js";
 import { recordHumanStop } from "../src/watchdog.js";
-import { commitRoomCopy, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { FakeClock, FakeGitHubClient } from "./fakes.js";
+import { commitRoomCopy, openInterviewRoom, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { FakeClock, FakeGitHubClient, unusedLanding } from "./fakes.js";
 import {
   answerQuestionViaWebui,
   commitWork,
@@ -41,8 +42,10 @@ import {
   makeRemoteBackedWorkspace,
   makeWorkspace,
   pickedInterviewRoot,
+  pickUpInterviewRoot,
   poseAccepted,
   prepareAtPickup,
+  quarantineQuestion,
   sessionId,
   WORK_COMPLETION,
   WORKER_SPAWNED,
@@ -107,7 +110,7 @@ function around(db: Db, clock: FakeClock, ws: WorkspaceConfig, task: Task, place
   const prefix = `refs/board/kept/${task.id}/${pickup}/`;
   const keptShas = () => git(ws.path, "for-each-ref", "--format=%(objectname)", prefix).split("\n").filter(Boolean);
   return {
-    db, clock, ws, place, task, pickup, branch, prefix,
+    db, clock, ws, place, task, pickup, branch, prefix, real,
     namedTip: () => git(ws.path, "rev-parse", branch),
     /** 名前の場所の取り置きの ref(`名前 値`)。 */
     kept: () => git(ws.path, "for-each-ref", "--format=%(refname) %(objectname)", prefix).split("\n").filter(Boolean),
@@ -344,6 +347,95 @@ it("未決着の task の取り置きの question は continue だけを受け�
 
   expect(current(s).sort_key).toBe(sort_key);
   expect(presentTask(s.db, s.task).status).toBe("todo");
+});
+
+async function continueKeptWork(s: Session) {
+  await s.teardown();
+  answerQuestionViaWebui(s.db, s.keptQuestions().find(({ status }) => status === "todo")!, ["continue"], s.clock.now());
+  const task = pickupTask(s.db, current(s), "deckhand", s.clock.now())!;
+  const place = await prepareAtPickup(s.db, s.ws, task, { now: s.clock.now() });
+  return around(s.db, s.clock, s.ws, task, place, s.ws);
+}
+
+it("continue の後の checkout は取り置きの ref を持ち、名前と値の両方が同じ間だけ起点から外す(ADR 0481 決定6)", async () => {
+  const s = await runningSession();
+  record(s);
+  const side = leaveSideBranch(s);
+  git(s.place.path, "switch", "-c", "third");
+  commitWork(s.place.path, "third.txt", "third\n");
+  const third = head(s);
+  git(s.place.path, "switch", s.branch);
+  const resumed = await continueKeptWork(s);
+  const ref = `${s.prefix}0`;
+  const inspect = () => recordTaskCheckoutTip(s.db, resumed.place, s.task.id, s.clock.now(), (_tip, _paths, items) => items);
+
+  expect(git(resumed.place.path, "rev-parse", "--verify", ref)).toBe(side);
+  expect(latestEventOfTask(s.db, s.task.id, "task_checkout_opened")!.payload.board_refs).toContainEqual({ ref, value: side });
+  expect(inspect()).toEqual([]);
+
+  const newRef = `${s.prefix}new`;
+  git(resumed.place.path, "update-ref", newRef, side);
+  const alias = "refs/heads/alias";
+  git(resumed.place.path, "symbolic-ref", alias, newRef);
+  expect(inspect()).toEqual([{ kind: "ref", ref: newRef, sha: side }]);
+  git(resumed.place.path, "symbolic-ref", "-d", alias);
+  git(resumed.place.path, "update-ref", "-d", newRef);
+
+  const retargeted = git(resumed.place.path, "commit-tree", "HEAD^{tree}", "-p", side, "-m", "new work");
+  git(resumed.place.path, "update-ref", ref, retargeted);
+  expect(inspect()).toEqual([{ kind: "ref", ref, sha: retargeted }]);
+
+  const other = `${s.prefix}1`;
+  expect(git(resumed.place.path, "rev-parse", "--verify", other)).toBe(third);
+  git(resumed.place.path, "symbolic-ref", ref, other);
+  expect(inspect()).toEqual([{ kind: "ref", ref, sha: third }]);
+});
+
+it("複数の pickup の取り置きは fetch の広告で隠れていても同じ task のものが揃い、tag は追わない(ADR 0481 決定6・10)", async () => {
+  const ws = await makeWorkspace("accumulated-kept-work");
+  git(ws.path, "config", "uploadpack.hideRefs", "refs/board/kept/");
+  git(ws.path, "tag", "-a", "named-tag", "-m", "only in named workspace");
+  git(ws.path, "update-ref", "refs/board/kept/another-task/1/0", "HEAD");
+  const first = await runningSession("root", ws);
+  record(first);
+  const firstTip = leaveSideBranch(first);
+  const second = await continueKeptWork(first);
+  appendEvent(second.db, { taskId: second.task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: second.clock.now() });
+  git(second.place.path, "switch", "-c", "second-side");
+  commitWork(second.place.path, "second.txt", "new work\n");
+  const secondTip = head(second);
+  git(second.place.path, "switch", second.branch);
+
+  const third = await continueKeptWork(second);
+
+  expect(git(third.place.path, "for-each-ref", "--format=%(refname) %(objectname)", "refs/board/kept/").split("\n")).toEqual(
+    [`${first.prefix}0 ${firstTip}`, `${second.prefix}0 ${secondTip}`].sort(),
+  );
+  expect(git(third.place.path, "tag", "--list")).toBe("");
+});
+
+it("面接室を作り直すと、古い取り置きの event が残っても新しい pickup は通る(ADR 0481 決定6)", async () => {
+  const s = await interviewSession(false);
+  record(s);
+  leaveSideBranch(s);
+  await s.teardown();
+  answerQuestionViaWebui(s.db, s.keptQuestions()[0]!, ["continue"], s.clock.now());
+  expect(s.kept()).not.toEqual([]);
+  expect(s.keptEvents()).toHaveLength(1);
+
+  rmSync(s.ws.path, { recursive: true, force: true });
+  quarantineWorkspace(s.db, s.ws.name, new Error("the interview room is gone"), s.clock.now());
+  const question = quarantineQuestion(s.db, "workspace", s.ws.name)!;
+  const workspacesDir = join(s.ws.path, "..");
+  const quarantine = quarantineChecks({ quarantineResolvers: {}, db: s.db, workspacesDir });
+  await submitAnswer({ db: s.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantine }, question, ["run with an empty room"], undefined, () => s.clock.now(), "webui");
+  openInterviewRoom(s.db, current(s), workspacesDir, s.clock.now());
+  const task = pickupTask(s.db, current(s), "deckhand", s.clock.now())!;
+
+  const { place } = await pickUpInterviewRoot(s.db, task, s.real, { now: s.clock.now() });
+
+  expect(git(place.path, "for-each-ref", "refs/board/kept/")).toBe("");
+  expect(s.keptEvents()).toHaveLength(1);
 });
 
 it.each(["gateless completion", "human stop with an approved cancel"])("決着済みの task(%s)の取り置きの question は acknowledge だけを受け、status は変わらない", async (route) => {

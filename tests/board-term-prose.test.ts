@@ -61,6 +61,7 @@ const PROMPT_PARTS = {
   interview_discipline: ["interview_discipline"],
   protocol: ["protocol: github verbs", "protocol: no github verbs", "protocol: review scope"],
   task_diff: ["task_diff: start", "task_diff: none"],
+  kept_work: ["kept_work"],
   instruction_rework: ["instruction_rework: rework", "instruction_rework: reassign"],
   declined_children: ["declined_children"],
   review_instruction_replacement: ["review_instruction_replacement"],
