@@ -1,7 +1,7 @@
 /** 盤面が書いた文面の正本(ADR 0157 決定3)。中身は Harness を問わず同じで、adapter が差し込むのは
  *  その Harness に実在する機構の名前だけである。 */
 
-import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
+import { type BoardRef, beyondBranchWording, refusedWorkFacts } from "./beyond-branch.js";
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
@@ -593,6 +593,8 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     if (matching.length === 0) continue;
     for (const { ref, holds } of matching) contents.set(ref, holds);
     for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
+    // ADR 0491 決定5: 門が拒む entry は完了の門と同じ事実の文で
+    for (const fact of payload.refused ? refusedWorkFacts(payload.refused) : []) reasons.push(`- ${fact}`);
   }
   const lines = Array.from(refs, ([ref, value]) => {
     const holds = contents.get(ref);

@@ -27,7 +27,20 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
-import { type BeyondBranchItem, type BoardRef, beyondBranch, beyondBranchWording, type CheckoutOrigins, type GitDirOrigins, type HeadOrigin, type Operation, unreachedOrigins } from "./beyond-branch.js";
+import {
+  type BeyondBranchItem,
+  type BoardRef,
+  beyondBranch,
+  beyondBranchWording,
+  type CheckoutOrigins,
+  type GitDirOrigins,
+  type HeadOrigin,
+  type Operation,
+  type RefusedEntry,
+  type RefusedWork,
+  refusedWorkFacts,
+  unreachedOrigins,
+} from "./beyond-branch.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
 import { commitMsgHook } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
@@ -113,7 +126,7 @@ import {
 } from "./github-auth.js";
 import { wrapReferencesInBackticks } from "./github-body.js";
 import type { InstructionVersion, InstructionWrite } from "./instruction-files.js";
-import { branchCutShaOf, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
+import { branchCutShaOf, type JudgedTip, judgedTip, judgeIntakeInstructions, recordBoardMerge, recordInstructionRevert, recordInstructionTrust, reviewInstructionVersions } from "./instruction-stop.js";
 import {
   assertHeadRemoteMatchesDeclaration,
   assertNotShallow,
@@ -895,6 +908,26 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
   const cutIsNearer = fromCut !== undefined && (fromForkSource === undefined || isAncestor(named, fromForkSource, fromCut, read));
   return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
 }
+
+/** ADR 0491 決定3: 完了の門が拒む entry の判定 —— 完了の門と門の無い解放が呼ぶ1つ。名前の場所に着いた `tip` を盤面の git で記録だけ読む
+ *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
+ *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
+ *  差分は読まない。`judged` は始点があるときの差分(門の①が読む)。 */
+export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): { refused: RefusedWork; judged?: JudgedTip } {
+  const { unhideable } = recordedSettingsDisposition(named.path, tip);
+  const entries: RefusedEntry[] = unhideable ? [{ axis: "unhideable_claude", ...unhideable }] : [];
+  const { forkSource, start } = taskDiff(db, named, task, now, tip);
+  if (start === undefined) return { refused: { fork_source: forkSource, entries } };
+  const judged = judgedTip(named, start, tip);
+  entries.push(
+    ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
+    ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
+  );
+  return { refused: { fork_source: forkSource, start, entries }, judged };
+}
+
+/** 門が拒む作業か —— 始点が取れないか、entry に当たった。 */
+export const refuses = ({ start, entries }: RefusedWork): boolean => start === undefined || entries.length > 0;
 
 /** ADR 0426 決定1: 追従後の基準で休止位置の値を確かめ、ref が後から動いても同じ commit を fetch する。 */
 function restingReadSource(db: Db, place: WorkspaceConfig, now: Date): { place: WorkspaceConfig; head: string; describe: string } {
@@ -5252,7 +5285,8 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
 }
 
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
- *  取り置き(`keepBeyondBranch`)、`task/<id>` は名前の場所の値のまま返す。 */
+ *  取り置き(`keepBeyondBranch`)、`task/<id>` は名前の場所の値のまま返す。ADR 0491 決定1〜4: `task/<id>` を進める枝は、書く値(HEAD か WIP)を
+ *  名前の場所に入れた後、書く前に1回だけ完了の門と同じ判定に掛け、当たれば同じく取り置く。 */
 function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date): string {
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
@@ -5264,7 +5298,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     let namedObjects: Set<string> | undefined;
     const reached = (sha: string) =>
       sha === namedTip || (namedObjects ??= new Set(namedTip ? gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n") : [])).has(sha);
-    const keep = () => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now);
+    const keep = (refused?: RefusedWork) => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now, refused);
     if (read.origins!.head.sha === undefined) return keep();
     const { tip: head, verified } = read;
     let items = read.beyondBranch!;
@@ -5291,6 +5325,14 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     }
     const exclude = boardViewExcludes(db, place, task.id, head, verified);
     const headTree = workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`);
+    let refused: RefusedWork | undefined;
+    // ADR 0491 決定3: 名前の場所に入った値を門と同じ1つで判じる —— 当たれば書かずに取り置く
+    const unlessRefused = (value: string) => {
+      refused = refusedEntries(db, namedPlace, task, () => now, value).refused;
+      if (refuses(refused)) return undefined;
+      refused = undefined;
+      return value;
+    };
     const carried = boardWriteTree(place.path, head, verified, (tree, repo): string | undefined => {
       if (!canAdvance) {
         // ADR 0481 決定4: ref を書いた後に止まった解放は、同じ HEAD と tree の WIP をもう積まない。
@@ -5312,13 +5354,13 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
         // HEAD が名前の場所より手前で worktree に変更がある —— 取り置く(巻き戻しの WIP を作らない)
         return tree === headTree ? namedTip : undefined;
       }
-      if (tree === headTree) return head;
+      if (tree === headTree) return head === namedTip ? head : unlessRefused(head);
       const wip = commitStagedTree(repo, tree, head, wipSubject(task));
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
-      return wip;
+      return unlessRefused(wip);
     }, exclude);
-    return carried ?? keep();
+    return carried ?? keep(refused);
   }, boardRefs);
 }
 
@@ -5337,6 +5379,8 @@ function keepBeyondBranch(
   reached: (sha: string) => boolean,
   boardRefs: readonly BoardRef[],
   now: Date,
+  /** ADR 0491 決定2・5: ブランチの上の作業を完了の門が拒むので取り置く判定 —— ブランチ外の項目は数えない(判じたときに無かった)。 */
+  refused?: RefusedWork,
 ): string {
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
@@ -5344,7 +5388,7 @@ function keepBeyondBranch(
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return namedTip;
   const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const branch = taskBranch(task.id);
-  const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
+  const items = refused ? [] : beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
   const { inside, outside } = keeping(branch, () => linkedWorktrees(place, origins));
   const existing = listKeptRefs(namedPlace, prefix);
@@ -5369,13 +5413,16 @@ function keepBeyondBranch(
   }
   if (refs.length === 0 && outside.length === 0) return namedTip;
   db.transaction(() => {
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, refs, outside_worktrees: outside }, at: now });
+    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, ...(refused && { refused }), refs, outside_worktrees: outside }, at: now });
     raiseKeptWorkQuestion(
       db,
       getTask(db, task.id)!,
       pickup,
-      `The board released the task checkout of task ${task.id} with work beyond its task branch ${branch}:\n` +
-        `${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}` +
+      (refused
+        ? `The board released the task checkout of task ${task.id} without carrying its work onto its task branch ${branch}, because the completion gate refuses it:\n` +
+          refusedWorkFacts(refused).map((fact) => `- ${fact}`).join("\n")
+        : `The board released the task checkout of task ${task.id} with work beyond its task branch ${branch}:\n` +
+          `${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}`) +
         (refs.length === 0 ? "" : `\n\nThat work is not on ${branch}: the board kept it in workspace ${namedPlace.name}, never pushed and never deleted:\n${refs.map(({ ref, sha, holds }) => `- ${ref} at ${sha}: ${holds}`).join("\n")}`) +
         (outside.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${outside.map(({ name, gitdir }) => `- ${name}${gitdir === null ? "" : ` at ${dirname(gitdir)}`}`).join("\n")}`),
       now,

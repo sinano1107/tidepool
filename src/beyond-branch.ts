@@ -1,6 +1,8 @@
 // ADR 0481 決定1・2: 「checkout の作業は書く先のブランチの tip で表せなければならない」の判定の核 —— 起点と到達の答えから、当たった項目を返す。
 // 読み手(信頼しない checkout の読み)は src/workspace.ts にある。
 
+import { displayWorktreePath } from "./git.js";
+
 /** HEAD: 書く先を指す symref(`symref`)か detached の sha。symref の先が commit を持たなければ(orphan)`sha` は無い。 */
 export type HeadOrigin = { symref?: string; sha?: string };
 
@@ -101,4 +103,35 @@ export function beyondBranchWording(item: BeyondBranchItem, branch: string): { f
 export function describeBeyondBranch(item: BeyondBranchItem, branch: string): string {
   const { fact, fix } = beyondBranchWording(item, branch);
   return `${fact} — ${fix}`;
+}
+
+/** ADR 0491 決定1・5: 完了の門が拒む entry —— 軸と path。ブランチ外の作業の項目(`BeyondBranchItem`)とは別の項目で、作業はブランチの上にある。
+ *  `.claude` の形は門の文が名指す object の種類も持つ。 */
+export type RefusedEntry =
+  | { axis: "unhideable_claude"; path: string; type: "symlink" | "gitlink" | "blob" }
+  | { axis: "human_only"; path: string }
+  | { axis: "gitlink"; path: string };
+
+/** ADR 0491 決定3: 門が拒む entry の判定 —— fork 元、task の差分の始点(取れなければ無い)、当たった entry(門の順)。始点が無いか entry が
+ *  あれば当たり。 */
+export type RefusedWork = { fork_source: string; start?: string; entries: RefusedEntry[] };
+
+/** ADR 0491 決定3・5: 門が拒む entry を名指す事実 —— 完了の門の拒否と、取り置きの event の読み手(question・次の pickup の注入)が同じ文で言う。
+ *  直し方は門だけが足す。 */
+export const refusedEntryFact = {
+  unhideable: (path: string, type: string) => `the task branch tip has ${path} as a ${type}, so the board cannot hide the Claude settings behind it`,
+  noSharedHistory: (forkSource: string) => `the task branch tip shares no history with its fork source ${forkSource}`,
+  humanOnly: (start: string) => `the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human`,
+  gitlink: (start: string) =>
+    `the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits`,
+};
+
+/** ADR 0491 決定5: 取り置きの理由として門が拒む entry を名指す行 —— 1 entry 1行、差分の軸は事実の後に path。始点が取れなければその事実の行。 */
+export function refusedWorkFacts({ fork_source, start, entries }: RefusedWork): string[] {
+  const lines = entries.map((entry) => {
+    if (entry.axis === "unhideable_claude") return refusedEntryFact.unhideable(entry.path, entry.type);
+    const fact = entry.axis === "human_only" ? refusedEntryFact.humanOnly : refusedEntryFact.gitlink;
+    return `${fact(start!)}: ${displayWorktreePath(entry.path)}`;
+  });
+  return start === undefined ? [...lines, refusedEntryFact.noSharedHistory(fork_source)] : lines;
 }

@@ -390,12 +390,8 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       const pathspecs = join(gitDir, "pathspecs");
       stagingHostStep(() => writeFileSync(pathspecs, paths.join("\0")));
       view(["add", "-A", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"]);
+      // ADR 0491 決定4: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は tree に残す —— 判じるのは `use`(解放は完了の門と同じ判定、出題の写しは面接室の head と比べる)
       tree = view(["write-tree"]).trim();
-      // ADR 0365 決定3: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は worker の repo の故障
-      const added = gitlinkChanges(diffTreeEntries(gitDir, head === undefined ? emptyTree(gitDir) : `${head}^{tree}`, tree, { workerTree: true }));
-      if (added.length > 0) {
-        throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: the worktree has a nested repository the board does not carry: ${added.join(", ")}`);
-      }
     } catch (cause) {
       if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
       if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError || cause instanceof CheckoutHostError) throw cause;

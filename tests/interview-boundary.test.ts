@@ -9,7 +9,7 @@ import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execu
 import { buildMemoryInjection } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { registerQuarantine, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
-import { getTask, sessionRealEnvironmentCheckout } from "../src/tasks.js";
+import { getTask, listExaminees, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
 import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
@@ -1389,7 +1389,17 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   // ADR 0362 決定2: 受験者の fork 元は出題の head —— そこに在る settings は受験者の delta ではない
   mkdirSync(join(lastCheckoutOf(root.id), ".claude"));
   writeFileSync(join(lastCheckoutOf(root.id), ".claude", "settings.json"), '{"env":{"PROBE":"1"}}\n');
-  const [childId] = await pose(root.id);
+  // ADR 0491 決定1: root の解放は人間しか書けない path を持つ WIP を取り置き、取り置きの question が監査を塞ぐ —— 人間が continue で開ける
+  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
+  expect(posed.isError ?? false).toBe(false);
+  await t.worker.exit(root.id);
+  const kept = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: Task) => task.parent_id === root.id && task.title === `work kept beyond the task branch of task ${root.id}`);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${kept.id}/answer`, { answers: ["continue"] })).status).toBe(200);
+  const audit = JSON.parse(posed.content[0].text).audit_id;
+  await runNow(t, audit);
+  expect((await callAsTask(t, audit, "complete_audit", { verdict: "accepted", findings: "the probe asks for the measured tier's work" })).isError ?? false).toBe(false);
+  await t.worker.exit(audit);
+  const childId = listExaminees(t.db, root.id)[0]!.id;
   const { head } = (await posedRecord(root.id)).events[0].payload;
   expect(git(roomOf(root.id), "ls-tree", "--name-only", head, "--", ".claude/settings.json")).toBe(".claude/settings.json");
   // 上限の書き込みが routing meta-review の材料になるので、先に済ませる(setup)
@@ -1401,7 +1411,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect((await callAsTask(t, childId, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((task: any) => task.parent_id === childId)).toEqual([]);
-  expect(await questions(t)).toEqual([]);
+  expect((await questions(t)).filter(({ id }) => id !== kept.id)).toEqual([]);
   expect(t.github.requests).toEqual([]);
 
   // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた完了報告と木の文脈)

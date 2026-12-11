@@ -1221,6 +1221,32 @@ it("spawn は checkout に運んだ取り置きの ref と項目を注入し、�
   db.close();
 });
 
+it("spawn は門が拒む entry で取り置いた作業の path と軸を、完了の門の拒否と同じ事実の文で注入する(ADR 0491 決定5)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-12T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const ref = `refs/board/kept/${work.id}/5/0`;
+  const [start, forkSource] = ["c".repeat(40), "d".repeat(40)];
+  const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
+    appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
+  append({
+    kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5, items: [],
+    refused: { fork_source: forkSource, start, entries: [{ axis: "unhideable_claude", path: ".claude", type: "symlink" }, { axis: "human_only", path: ".mcp.json" }, { axis: "gitlink", path: "mod" }] },
+    refs: [{ ref, sha: "a".repeat(40), holds: "HEAD" }], outside_worktrees: [],
+  });
+  append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref, value: "a".repeat(40) }] });
+
+  const text = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at))).find(({ part }) => part === "kept_work")!.text;
+
+  expect(text).toContain("- the task branch tip has .claude as a symlink, so the board cannot hide the Claude settings behind it\n");
+  expect(text).toContain(`- the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human: .mcp.json\n`);
+  expect(text).toContain(
+    `- the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits: mod`,
+  );
+  expect(text).not.toContain("complete_task");
+  db.close();
+});
+
 /** rules of the road の作業ツリーの1文(#1941 / ADR 0438 決定1): complete_task が見え、作業ツリーの門が掛かる読み手にだけ届く。 */
 const DIRTY_TREE_SENTENCE = "Commit your work before completing: `complete_task` refuses a dirty tree";
 const examineeOf = (db: Db, at: Date) => {

@@ -371,24 +371,6 @@ it.each(["undecided", "completed Interview root"] as const)("commit の無い入
   }
 });
 
-it("記録が持てない入れ子の repo で落ちた未決着の解放は、読めない理由を1度だけ書いて task の失敗にする(ADR 0365 決定3)", async () => {
-  const { db, task, ws, place } = await pickedUpSession();
-  try {
-    commitWork(place.path, "mod", "a file\n");
-    rmSync(join(place.path, "mod"));
-    git(place.path, "clone", "--quiet", (await makeWorkspace("release-nested-over-file-source")).path, "mod");
-
-    releaseWorkspace(db, place, task, NOW);
-
-    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({
-      reason: `the task checkout at ${place.path} cannot be read: the worktree has a nested repository the board does not carry: mod`,
-    });
-  } finally {
-    db.close();
-  }
-});
-
 it.each(STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として checkout を残す(ADR 0367 決定1・2)", async (failure) => {
   const { db, task, ws, place } = await pickedUpSession();
   try {

@@ -1,5 +1,5 @@
 import type { Allocation } from "./allocation-review.js";
-import type { BeyondBranchItem, BoardRef } from "./beyond-branch.js";
+import type { BeyondBranchItem, BoardRef, RefusedWork } from "./beyond-branch.js";
 import type { BoardRevision } from "./board-revision.js";
 import type { Cause } from "./cause.js";
 import type { TreeContextField } from "./completion-records.js";
@@ -266,8 +266,8 @@ export type EventPayload =
   | { kind: "task_checkout_release_failed"; path: string; reason: string }
   // ADR 0481 決定4・5: 門の無い解放が path の checkout のブランチ外の作業を名前の場所に取り置いた —— pickup は鍵の pickup の event id、
   // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の中に無くて読まなかった linked worktree。
-  // 取り置き済みかはこれで判じる
-  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
+  // 取り置き済みかはこれで判じる。ADR 0491 決定5: refused はブランチの上の作業を完了の門が拒むので取り置いたときの判定(items とは別の項目)
+  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
   | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
