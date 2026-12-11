@@ -103,6 +103,8 @@ export function resolveSkillAllowlist(
     ...enumerated.filter(
       (skill) => !unlockedCallNames.includes(skill) && (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
     ),
+    // shortcut: 帰責の判事はこの呼び名を見ない —— ADR 0325 決定2 の見た集合は init 行で、写しは init の `skills` に載らず、workspace の
+    // 列は checkout の scan。issue を起票して決める
     ...unlockedCallNames,
   ];
   const allowed = new Set(permitted);
