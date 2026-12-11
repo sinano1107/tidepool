@@ -2,7 +2,7 @@
 
 2026-12-11 の triage → grilling(issue #4462)で決定。#1879 の門の1周で、review の worker の Bash 24 回のうち 12 回が承認待ちで拒まれ、
 テストを走らせないままレビューを終えた。拒否の大半(9回)は `npx vitest run` が `review_allowed_commands` に無かったことによる。
-値は人間が足して直した(registry `f1532c8`)。しかし人間がそれに気づけたのは transcript を読んだからで、盤面は拒否を1つも記録していない。
+値は人間が足した(registry `f1532c8`。足した後に review がテストを通せるかは #4564 で確かめる)。しかし人間がそれに気づけたのは transcript を読んだからで、盤面は拒否を1つも記録していない。
 Claude CLI は結果の行に `permission_denials` を出すが誰も読まず、Codex の stream の読み手はコマンドの status も終了コードも読まない。値を書く人間に拒否が届かないので、
 workspace が増えても、repo のテストのコマンドが変わっても、同じことが黙って繰り返される。拒否の内訳と、調べた読み手・面のコードの位置は #4462 に置く。
 
