@@ -6,7 +6,7 @@ import { boardReadTree, boardWriteTree, CheckoutHostError, CheckoutUnreadableErr
 import { checkoutPickupPredicates, discardUncommitted } from "../src/pickup-predicates.js";
 import { registerTask } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
-import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, PickupGateError, RoomCopyGitlinkError, recordedInterviewRoom, releaseWorkspace, verifyWorkspaceClean, type WorkspaceConfig } from "../src/workspace.js";
+import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, PickupGateError, RoomCopyGitlinkError, RoomCopyStrictError, recordedInterviewRoom, releaseWorkspace, verifyWorkspaceClean, type WorkspaceConfig } from "../src/workspace.js";
 import { addSubmodule, breakCheckoutStaging, commitWork, fixGitDates, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, STAGING_FAILURES, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -142,6 +142,37 @@ it("面接室の保護ブランチの時点で gitlink があり root が触っ�
 
   expect(git(room.path, "rev-parse", `${head}:mod`)).toBe(git(room.path, "rev-parse", `${protectedHead}:mod`));
   expect(git(room.path, "rev-parse", `${head}:probe.txt`)).not.toBe("");
+});
+
+// ADR 0481 決定4 の Status 追記(#4497): 出題の写しも面接室へ運ぶ前に、取り置きと同じ厳しい検査に掛ける
+it("root の worktree に不正な .gitmodules があれば、出題の写しは git の理由を持つ型で拒み、面接室に object も keep-around の ref も増えない", async () => {
+  const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-strict"));
+  writeFileSync(join(place.path, ".gitmodules"), '[submodule "evil"]\n\tpath = evil\n\turl = --upload-pack=touch /tmp/pwned\n');
+  const before = gitObjectFileCount(room.path);
+
+  const failure = (() => {
+    try {
+      commitRoomCopy(db, place, root.id, NOW);
+    } catch (err) {
+      return err;
+    }
+  })();
+
+  expect(failure).toBeInstanceOf(RoomCopyStrictError);
+  expect((failure as RoomCopyStrictError).reason).toContain("gitmodulesUrl");
+  expect(git(room.path, "for-each-ref", "refs/keep-around/")).toBe("");
+  expect(gitObjectFileCount(room.path)).toBe(before);
+});
+
+it("root の worktree が保護ブランチの blob を rename した正しい出題の写しは、今どおり面接室へ運ばれる", async () => {
+  const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-strict-rename"), (room) => commitWork(room, "seed.txt", "seed\n"));
+  const blob = git(room.path, "rev-parse", "refs/heads/main:seed.txt");
+  git(place.path, "mv", "seed.txt", "MOVED.txt");
+
+  const head = commitRoomCopy(db, place, root.id, NOW);
+
+  expect(git(room.path, "rev-parse", `${head}:MOVED.txt`)).toBe(blob);
+  expect(git(room.path, "rev-parse", `refs/keep-around/${head}`)).toBe(head);
 });
 
 it("保護ブランチと同名の注釈付きタグがあっても、出題の写しの親はブランチの commit になる(ADR 0360 決定3・5)", async () => {
