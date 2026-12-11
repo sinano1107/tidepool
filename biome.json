@@ -52,6 +52,10 @@
 			"plugins": ["./no-network-git-outside-github-auth.grit"]
 		},
 		{
+			"includes": ["src/**", "!src/remove-tree.ts"],
+			"plugins": ["./no-recursive-rm-outside-remove-tree.grit"]
+		},
+		{
 			"includes": ["src/mcp.ts", "src/management-mcp.ts"],
 			"plugins": ["./no-raw-tool-content.grit"]
 		},

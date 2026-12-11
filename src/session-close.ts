@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stderrTail } from "./child-stream.js";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "./claude-stream-reader.js";
@@ -8,6 +8,7 @@ import { appendEvent, type EventPayload, type EventRow, listEventsOfKinds, SESSI
 import { quarantineUnclosedSession } from "./failed-teardown.js";
 import { hasEpisodeOfAnyVersion, projectAndPersist } from "./precedent.js";
 import type { Harness } from "./registry.js";
+import { removeTree } from "./remove-tree.js";
 import { parseStreamLine } from "./stream-json.js";
 import type { TeardownAction } from "./teardown.js";
 
@@ -156,7 +157,7 @@ function removeTaskTemps(tmpDir: string, taskId: string): void {
   for (const name of names) {
     if (!prefixes.some((p) => name.startsWith(p))) continue;
     try {
-      rmSync(join(tmpDir, name), { recursive: true, force: true });
+      removeTree(join(tmpDir, name));
     } catch (error) {
       console.error(`[recovery] could not remove ${join(tmpDir, name)}:`, error);
     }

@@ -1,7 +1,8 @@
-import { copyFileSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { git, gitReporting, isAncestor, keepAroundRef, resolvedCommit } from "./git.js";
+import { removeTree } from "./remove-tree.js";
 
 /** 盤面の版(ADR 0476 決定1・2): 盤面の実行 checkout の HEAD の commit。dirty なら追跡済みの変更の snapshot と、未追跡のパスの一覧(中身は持たない)。 */
 export interface BoardRevision {
@@ -63,7 +64,7 @@ export function captureBoardRevision(checkout: string, revisionKeepRepo: string)
     refuseBootUnless(cannotKeep, () => keep(snapshot));
     return { commit, snapshot, untracked };
   } finally {
-    rmSync(scratch, { recursive: true, force: true });
+    removeTree(scratch);
   }
 }
 

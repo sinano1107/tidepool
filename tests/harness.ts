@@ -54,6 +54,7 @@ import {
   type RegistryMode,
   type RosterAgent,
 } from "../src/registry.js";
+import { removeTree } from "../src/remove-tree.js";
 import { type AttributionClient, type BehaviorDraftClient, completeRca } from "../src/retrospective.js";
 import { completeRoutingReview, judgmentKey, type RegistryAgent, type RoutingObject } from "../src/routing-review.js";
 import { HOURLY, type TaskExecutionCandidates } from "../src/scheduler.js";
@@ -879,15 +880,33 @@ export function commitWork(path: string, file: string, body: string): void {
   git(path, "commit", "-m", `add ${file}`);
 }
 
-/** 作業台 `workbench` の中に書けない subdir を commit して置く —— 盤面の削除はその中の file で EACCES に止まる。作業台の親を 0555 に
- *  しても macOS では作業台が無傷で残り、途中で止まる形にならない(#3625)。権限はテストの終わりに戻す —— `onTestFinished` は登録の逆順に
- *  走るので、先に登録した `tempDir` の削除より先。 */
-export function lockDirInside(workbench: string): void {
-  const dir = join(workbench, "locked");
-  mkdirSync(dir);
-  commitWork(workbench, "locked/file.txt", "cannot be unlinked\n");
-  chmodSync(dir, 0o555);
-  onTestFinished(() => chmodSync(dir, 0o755));
+/** 盤面の削除の手を差し替え、木 `at` の次の削除を mode の失敗で投げさせる —— ADR 0486 決定2 の手は木の中の mode では止まらない。
+ *  `midway` なら投げる前に `.git` を消す(途中で止まった形、#3625)。ほかの木の削除と、`at` の2度目の削除は本物の手が消す。使う
+ *  テストの file は `vi.mock("../src/remove-tree.js", …)` で手を `vi.fn` に包む(先例 tests/workbench-timeout.test.ts の worker-tree-git-timeout.js)。 */
+export function failRemovalOf(at: string, { midway = false } = {}): void {
+  const hand = vi.mocked(removeTree);
+  const original = hand.getMockImplementation()!;
+  hand.mockImplementation((path, options) => {
+    if (path !== at) return original(path, options);
+    hand.mockImplementation(original);
+    if (midway) rmSync(join(at, ".git"), { recursive: true, force: true });
+    throw Object.assign(new Error(`EACCES: permission denied, rmdir '${at}'`), { code: "EACCES" });
+  });
+  onTestFinished(() => {
+    hand.mockImplementation(original);
+  });
+}
+
+/** worker のテストの共有 fixture の形を `dir` の中に置く: 0555 の親の下に中身のあるディレクトリ(#4361)。消し残ったときに備え、権限は
+ *  テストの終わりに戻す。 */
+export function leaveReadOnlyFixture(dir: string): void {
+  const parent = join(dir, "fixtures");
+  mkdirSync(join(parent, "shared"), { recursive: true });
+  writeFileSync(join(parent, "shared", "data.txt"), "fixture\n");
+  chmodSync(parent, 0o555);
+  onTestFinished(() => {
+    if (existsSync(parent)) chmodSync(parent, 0o755);
+  });
 }
 
 /** 作業台を消せなかったと言う文の、原因の前と後(原因の綴りは OS と Node で違う)。`settled` は済んだことを言う文。 */

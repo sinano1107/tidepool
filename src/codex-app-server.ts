@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -6,6 +6,7 @@ import { atNeutralCwd, type BoardCall, readOutput } from "./board-call.js";
 import { cliAuthStop } from "./cli-auth.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { ResourceStop } from "./events.js";
+import { removeTree } from "./remove-tree.js";
 import { workerBaseEnv } from "./worker.js";
 
 export const CODEX_APP_SERVER_VERSION = "codex-cli 0.174.0";
@@ -320,7 +321,7 @@ export async function compatibilityCheck(options: {
   } catch (error) {
     return { ok: false, cliVersion: version, reason: `could not inspect generated schema: ${String(error)}` };
   } finally {
-    rmSync(schemaDir, { recursive: true, force: true });
+    removeTree(schemaDir);
   }
 }
 

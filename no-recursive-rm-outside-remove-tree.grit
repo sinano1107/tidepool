@@ -1,0 +1,12 @@
+language js
+
+// ADR 0486 決定2: 盤面がディレクトリの木を消すときは、すべて削除の手(src/remove-tree.ts の `removeTree`)を通す —— 中に残された mode で
+// 止まらない消し直しはそこにだけある。option に `recursive` を書いた `rmSync` / `rm` を、名前のままでも namespace 越し(`fs.rmSync`・
+// `fs.promises.rm`)でも落とす。当てない場所は biome.json の override の `includes` が外す(手の定義のある src/remove-tree.ts)。
+// 見えない形: 変数に入れた option(`const opts = { recursive: true }`)、別名の import(`import { rmSync as drop }`)、`rmdirSync` の
+// `recursive`、外の command(`rm -rf`)。
+`$fn($path, $options, $...)` where {
+  $fn <: or { `rmSync`, `rm`, `$_.rmSync`, `$_.rm` },
+  $options <: contains `recursive`,
+  register_diagnostic(span=$fn, message="Remove a directory tree through removeTree (ADR 0486 decision 2): it removes the tree whatever modes were left in it.", severity="error")
+}

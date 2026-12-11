@@ -65,11 +65,11 @@ import {
   completeOnTaskBranch,
   defaultingTo,
   dropBoardBeforeFold,
+  failRemovalOf,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
   leaveBaseline,
-  lockDirInside,
   makeLandingWorkspace,
   makeWorkspace,
   notRemoved,
@@ -125,6 +125,11 @@ import {
 import { makeRegistry } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
+// ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 作業台を消せない形は手の差し替え(`failRemovalOf`)で起こす
+vi.mock("../src/remove-tree.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/remove-tree.js")>();
+  return { ...actual, removeTree: vi.fn(actual.removeTree) };
+});
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 let db: Db | undefined;
@@ -689,9 +694,9 @@ it("local 着地の取り込みの後に作業台を消せなければ、回答�
   const before = git(c.workspace.path, "rev-parse", "refs/heads/main");
   await expect(c.answer()).rejects.toThrow(c.refused());
   c.resolve();
-  lockDirInside(c.workbench());
   const tip = git(c.workbench(), "rev-parse", "HEAD");
   const at = c.workbench();
+  failRemovalOf(at, { midway: true });
 
   const answered = await c.answer();
 
@@ -706,13 +711,11 @@ it("local 着地の取り込みの後に作業台を消せなければ、回答�
 
 // ADR 0401 決定4: 取り込みで着地した後・記録の前に死んだ盤面の答え直しは、取り込みの後の片付けと同じに、人間の作業が残る作業台は残して
 // text C6 を言い、残っていなければ消す
-/** 作業台の取り込みで着地し、人間の別の branch が残るので作業台は残った盤面 —— 回答の記録は刻まない(question は開いたまま)。
- *  `beforeLanding` は解決の後・着地の前に作業台へ掛ける手。 */
-async function landedThroughKeptWorkbench(name: string, beforeLanding?: (workbench: string) => void) {
+/** 作業台の取り込みで着地し、人間の別の branch が残るので作業台は残った盤面 —— 回答の記録は刻まない(question は開いたまま)。 */
+async function landedThroughKeptWorkbench(name: string) {
   const c = await localLandingConflict(name);
   await expect(c.answer()).rejects.toThrow(c.refused());
   c.resolve();
-  beforeLanding?.(c.workbench());
   const tip = git(c.workbench(), "rev-parse", "HEAD");
   git(c.workbench(), "checkout", "--quiet", "-b", "side");
   commitWork(c.workbench(), "side.txt", "the human's other work\n");
@@ -770,9 +773,10 @@ it("取り込みで着地した後に作業台の tip が新しい commit なし
 
 // ADR 0401 決定1 の (3) / 決定4: 答え直しの片付けも、作業台を消せなければ黙らずに在り処と原因を言う
 it("取り込みで着地した task をもう一度着地させるとき作業台を消せなければ、kept が作業台を消せなかったことと在り処を言う", async () => {
-  const c = await landedThroughKeptWorkbench("local-landing-reanswer-unremovable", lockDirInside);
+  const c = await landedThroughKeptWorkbench("local-landing-reanswer-unremovable");
   git(c.workbench(), "branch", "--quiet", "-D", "side");
   const at = c.workbench();
+  failRemovalOf(at, { midway: true });
 
   const again = c.again();
 

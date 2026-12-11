@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { quarantineContainment } from "../src/containment.js";
 import { type Db, openDb } from "../src/db.js";
@@ -32,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, lockDirInside, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer } from "./workbench-fixture.js";
@@ -40,6 +40,11 @@ import { answer } from "./workbench-fixture.js";
 // ADR 0374 決定1〜11 / spec #3273 group C(#3293・#3294): 人間担当の work の書き始める(`start_work`)・完了を伴わない取り込み
 // (`take_in_work`)・完了の扉と、分解の警告、作業台の表示(`humanWorkbenchDisplay`・`workbenchCommands`)。domain 層の釘(ADR 0107)。
 
+// ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 作業台を消せない形は手の差し替え(`failRemovalOf`)で起こす
+vi.mock("../src/remove-tree.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/remove-tree.js")>();
+  return { ...actual, removeTree: vi.fn(actual.removeTree) };
+});
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 type Board = { db: Db; clock: FakeClock; ws: WorkspaceConfig; base: string };
@@ -317,6 +322,20 @@ it("2回目の start_work は同じ在り処を返して board/* を引き直し
   expect(await startWork(b, h)).toEqual(first);
   expect(git(path, "rev-parse", "HEAD")).toBe(git(b.ws.path, "rev-parse", `task/${h.id}`));
   expect(kinds(b.db, h.id)).toEqual(["task_registered", "ref_written", "task_branch_created", "task_work_started"]);
+});
+
+// ADR 0486: 削除の手は mode を戻して消し切る —— 見えない作業台を「無い」と読んで消さない
+it("作業台の根が mode 000 で中が見えなければ、2回目の start_work は開けないと拒み、作業台と人間の commit を残す", async () => {
+  const b = await board("start-work-unreadable");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const path = await startedWithCommit(b, h);
+  chmodSync(path, 0o000);
+  onTestFinished(() => chmodSync(path, 0o755));
+
+  expect(await startWork(b, h)).toMatchObject({ ok: false, failure: { kind: "domain_error", error: expect.stringContaining("could not open the workbench") } });
+
+  chmodSync(path, 0o755);
+  expect(git(path, "show", "HEAD:mine.txt")).toBe("mine");
 });
 
 it("remote-backed では start_work の準備が origin の保護ブランチを fetch し、task/<H> は origin の今の値から切られる(ADR 0374 決定2)", async () => {
@@ -1001,7 +1020,7 @@ it("done の後に作業台を消せなければ、完了は通って task は d
   const b = await board("complete-unremovable");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);
-  lockDirInside(path);
+  failRemovalOf(path, { midway: true });
   await prepareHumanWork(b.db, b.ws, h, "complete", { workspacesBaseDir: b.base, now: () => b.clock.now(), resolveRegistered: undefined, defaultWorkspaceName: b.ws.name });
 
   const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {

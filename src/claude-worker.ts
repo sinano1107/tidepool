@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, type Stats, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -32,6 +32,7 @@ import {
   splitFrontmatter,
 } from "./registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "./registry-unreadable.js";
+import { removeTree } from "./remove-tree.js";
 import {
   AUTO_MEMORY_CLOSED,
   buildSandboxSettings,
@@ -1933,7 +1934,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const removeTaskTempAndConfigDir = () => {
       for (const dir of sessionDirs) {
         try {
-          rmSync(dir, { recursive: true, force: true });
+          removeTree(dir);
         } catch (error) {
           console.error(`[worker] could not remove ${dir}:`, error);
         }

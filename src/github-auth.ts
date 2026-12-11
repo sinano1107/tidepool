@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { GitOutOfSpaceError, GitToolError, git, gitAnswers, gitWithoutHistoryOverrides, isAncestor, networkGit, readOriginConfig, resolvedCommit } from "./git.js";
 import type { RepoSlug } from "./github.js";
+import { removeTree } from "./remove-tree.js";
 import { parseGitHubRepo, repositoryLabel, sameRepository } from "./repo-access.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
@@ -440,7 +441,7 @@ function inBoardRepo<T>(
     const record = head ? (branch: string) => headRepoRecordRef(headRepoId(source as WorkspaceConfig, head), branch) : remoteTrackingRef;
     return run({ env, boardRepo, where: checkout, timeoutMs, origin: destination.source, remote, record }, destination.url);
   } finally {
-    rmSync(boardRepo, { recursive: true, force: true });
+    removeTree(boardRepo);
   }
 }
 
