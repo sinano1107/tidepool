@@ -7,6 +7,7 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit } from "../src/git.js";
+import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { quarantineWorkspace, type RunPlace, recordTaskCheckoutTip } from "../src/workspace.js";
 import {
@@ -90,18 +91,17 @@ it("pickup で開いた checkout で agent の身元が commit すると、messa
   expect(git(checkout, "log", "-1", "--format=%B")).toBe("Fixes `#12`");
 });
 
-// #4460: sandbox-runtime#139 の stub を worker 自身の git status / add から外す
+// #4460: sandbox が置く stub を worker 自身の git status / add から外す
 it("pickup で開いた task の checkout の info/exclude は、checkout に無い sandbox の stub の path を根に固定して並べる", async () => {
   t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
   const task = await registerWork(t, "build the thing");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
 
+  // fixture の tip は README.md だけなので、一覧の全部が無い path(一覧の中身は #4365 が広げうる)
   expect(readFileSync(join(checkout, ".git", "info", "exclude"), "utf8")).toBe([
     "# tidepool: sandbox stubs (sandbox-runtime#139); a real file here needs git add -f",
-    "/.bash_profile", "/.bashrc", "/.gitconfig", "/.profile", "/.zprofile", "/.zshrc", "/.ripgreprc", "/.gitmodules", "/.idea", "/.mcp.json",
-    "/.vscode", "/.claude/agents", "/.claude/commands", "/.claude/hooks", "/.claude/launch.json", "/.claude/loop.md", "/.claude/output-styles",
-    "/.claude/routines", "/.claude/scheduled_tasks.json", "/.claude/workflows", "/.claude/settings.json", "/.claude/settings.local.json",
+    ...SANDBOX_STUB_PATHS.map((path) => `/${path}`),
     "",
   ].join("\n"));
 });

@@ -44,6 +44,8 @@ it("作業台は空の template から作った git repo で hook を持たず `
 
   expect(git(workbench, "config", "receive.denyCurrentBranch")).toBe("updateInstead");
   expect(existsSync(join(workbench, ".git", "hooks"))).toBe(false);
+  // #4460: sandbox の stub の exclude は worker の走る task の checkout にだけ書く
+  expect(existsSync(join(workbench, ".git", "info", "exclude"))).toBe(false);
   expect(git(workbench, "symbolic-ref", "HEAD")).toBe(`refs/heads/${c.target}`);
   expect(git(workbench, "rev-parse", "HEAD")).toBe(git(c.ws.path, "rev-parse", c.target));
   expect(git(workbench, "ls-files")).toBe("README.md\nwork.txt");
