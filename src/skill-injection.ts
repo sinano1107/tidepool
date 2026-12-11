@@ -1,5 +1,5 @@
-import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
 import { type AgentDefinition, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
@@ -131,9 +131,49 @@ export function assertCheckoutInjectionSkills(checkout: string, harness: Harness
   if (missing.length > 0) throw new MissingInjectionSkillsError(missing);
 }
 
-export function checkoutSkillInjection(checkout: string, harness: Harness, definition: Pick<AgentDefinition, "injectSkills" | "systemPrompt">) {
+/** ADR 0448 決定7: 解錠の列の写しを置く plugin の名前。呼び名は `<plugin>:<skill>`(固定版 2.1.337 の init 行と Skill の呼び出しで実測)。 */
+export const UNLOCK_PLUGIN = "tidepool-unlocked";
+
+/** ADR 0448 決定7 / ADR 0472: frontmatter を全部外した写しを `pluginDir` の plugin に置き、隣の file も写す(link は写さない)。
+ *  外した後も先頭が `---` なら CLI が frontmatter と読んで鍵が効くので、何も置かない。 */
+function copyUnlockedSkill(file: SkillFile, name: string, pluginDir: string): boolean {
+  const text = readRegularSkill(file, (fd) => normalizeCheckoutFrontmatter(readFileSync(fd, "utf8")));
+  const body = text?.startsWith("---") ? splitFrontmatter(text)?.body : text;
+  if (body === undefined || /^\s*---/.test(body)) return false;
+  const target = join(pluginDir, "skills", name);
+  cpSync(dirname(file.source), target, { recursive: true, filter: (source) => !lstatSync(source).isSymbolicLink() });
+  writeFileSync(join(target, "SKILL.md"), body);
+  mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(pluginDir, ".claude-plugin/plugin.json"), JSON.stringify({ name: UNLOCK_PLUGIN }));
+  return true;
+}
+
+/** ADR 0448 決定7: Codex の model がその skill を自分から呼べないのは、skill の `agents/openai.yaml` が
+ *  `policy.allow_implicit_invocation: false` を書くときだけ。読めない YAML は閉じる側に数える。 */
+function codexImplicitInvocationClosed(file: SkillFile): boolean {
+  let raw: string;
+  try {
+    raw = readFileSync(join(dirname(file.source), "agents/openai.yaml"), "utf8");
+  } catch (error) {
+    if (missingPath(error)) return false;
+    throw error;
+  }
+  try {
+    return parseYaml(raw)?.policy?.allow_implicit_invocation === false;
+  } catch {
+    return true;
+  }
+}
+
+export function checkoutSkillInjection(
+  checkout: string,
+  harness: Harness,
+  definition: Pick<AgentDefinition, "injectSkills" | "unlockSkills" | "systemPrompt">,
+  /** Claude の解錠の列の写しを置く盤面所有の dir。 */
+  pluginDir?: string,
+) {
   const required = new Set(definition.injectSkills);
-  const files = resolveSkillFiles(checkout, harness, new Set([...required, ...skillReferenceNames(definition.systemPrompt)]));
+  const files = resolveSkillFiles(checkout, harness, new Set([...required, ...(definition.unlockSkills ?? []), ...skillReferenceNames(definition.systemPrompt)]));
   const injected: SkillBody[] = [];
   const missing: string[] = [];
   for (const name of required) {
@@ -145,5 +185,19 @@ export function checkoutSkillInjection(checkout: string, harness: Harness, defin
       missing.push(name);
     }
   }
-  return { injected, missing, carried: new Set(files.keys()) };
+  // ADR 0448 決定7: 解錠の列で届かない名前は組を止めず、spawn の記録に残すだけ
+  const unlocked = new Map<string, string>();
+  const unlockMissing: string[] = [];
+  for (const name of definition.unlockSkills ?? []) {
+    const file = files.get(name);
+    if (harness === "codex") {
+      // Codex は何もしない —— 暗黙の呼び出しを閉じた skill を届ける置き場はまだ無いので、それだけを記録する
+      if (!file || codexImplicitInvocationClosed(file)) unlockMissing.push(name);
+    } else if (file && pluginDir && copyUnlockedSkill(file, name, pluginDir)) {
+      unlocked.set(name, `${UNLOCK_PLUGIN}:${name}`);
+    } else {
+      unlockMissing.push(name);
+    }
+  }
+  return { injected, missing, carried: new Set(files.keys()), unlocked, unlockMissing };
 }

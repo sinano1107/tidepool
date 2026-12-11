@@ -484,6 +484,7 @@ export interface WireContract {
       advisor: boolean;
       skills: string[];
       injectSkills?: string[];
+      unlockSkills?: string[];
       /** 指示の保守役(ADR 0448 決定3)。 */
       instructionMaintainer?: true;
       builtin?: true;

@@ -52,6 +52,7 @@ export interface CreateAgentInput {
    *  to carry the value through. */
   skills: string[];
   injectSkills?: string[];
+  unlockSkills?: string[];
   systemPrompt: string;
   /** 指示の保守役の宣言(ADR 0448 決定3)。省略・false は保守役でない。 */
   instructionMaintainer?: boolean;
@@ -219,6 +220,7 @@ function sameEffectiveFields(
     existing.icon === input.icon &&
     sameSkills(existing.skills, input.skills) &&
     sameSkills(existing.injectSkills ?? [], input.injectSkills ?? []) &&
+    sameSkills(existing.unlockSkills ?? [], input.unlockSkills ?? []) &&
     sameSkills(existing.githubVerbs ?? [], input.githubVerbs ?? []) &&
     existing.instructionMaintainer === input.instructionMaintainer &&
     existing.systemPrompt === input.systemPrompt.trim()
@@ -423,6 +425,7 @@ function serializeAgentFile(definition: AgentDefinition): string {
   };
   if (definition.icon !== undefined) meta.icon = definition.icon;
   if (definition.injectSkills?.length) meta.inject_skills = definition.injectSkills;
+  if (definition.unlockSkills?.length) meta.unlock_skills = definition.unlockSkills;
   if (definition.instructionMaintainer) meta.instruction_maintainer = true;
   if (definition.githubVerbs?.length) meta.github_verbs = definition.githubVerbs;
   // 外側の空白は trim して書く: parseAgentFile が body.trim() で読む以上、

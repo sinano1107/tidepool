@@ -254,7 +254,7 @@ describe("loadRegistry", () => {
     expect(check("deckhand")).toThrow(InvalidAgentDefinitionError);
     expect(check("deckhand")).toThrow(
       "agent deckhand: agent.md has keys it does not accept: providers / mcp_servers. Accepted keys: " +
-        "version / authority / description / provider / icon / skills / inject_skills / instruction_maintainer / github_verbs (and name / advisor inside a provider entry)",
+        "version / authority / description / provider / icon / skills / inject_skills / unlock_skills / instruction_maintainer / github_verbs (and name / advisor inside a provider entry)",
     );
     expect(check("crab")).toThrow("agent.md has keys it does not accept: provider.advisors.");
   });
@@ -331,13 +331,22 @@ describe("loadRegistry", () => {
 
   it.each([
     ["inject_skills: [ponytail]\n", "Body."],
+    ["unlock_skills: [ponytail]\n", "Body."],
     ["", "Use {{skill:ponytail}}."],
-  ])("rejects a committed injection or definition reference outside the skill allowlist (ADR 0448 decision 7)", async (injection, body) => {
+  ])("rejects a committed injection, unlock or definition reference outside the skill allowlist (ADR 0448 decision 7)", async (injection, body) => {
     const dir = await makeRegistry({
       "agents/deckhand.md": `---\nversion: 1\nauthority: standard\ndescription: d\nskills: [tdd]\n${injection}---\n${body}\n`,
     });
 
     expect(() => loadRegistry(dir, "purely-local")).toThrow(/ponytail.*skills/);
+  });
+
+  it("rejects a committed skill named in both the injection and the unlock column (ADR 0448 decision 7)", async () => {
+    const dir = await makeRegistry({
+      "agents/deckhand.md": "---\nversion: 1\nauthority: standard\ndescription: d\nskills: [tdd]\ninject_skills: [tdd]\nunlock_skills: [tdd]\n---\nBody.\n",
+    });
+
+    expect(() => loadRegistry(dir, "purely-local")).toThrow(/"tdd".*both/);
   });
 
   it("frontmatter の skills は必須: 欠落は登録時にエラーになる(省略=無制限のフットガンを作らない・issue #41 の線 / ADR 0025)", async () => {

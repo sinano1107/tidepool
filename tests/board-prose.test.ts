@@ -251,15 +251,20 @@ function reviewInput(db: Db, { registryDir, recordDir }: BoardDirs, task: Task, 
   };
 }
 
-it("expands skill references in the agent definition only and records missing checkout names (ADR 0448 decision 7)", async () => {
+it("expands skill references in the agent definition only, an unlocked one to its plugin call name, and records missing checkout names (ADR 0448 decision 7)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-02T00:00:00Z");
-  const reference = "{{skill:ponytail}} and {{skill:tdd}}";
+  const reference = "{{skill:ponytail}} and {{skill:tdd}} and {{skill:guide}}";
   const task = registerTask(db, { type: "work", title: reference, purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
   const input = reviewInput(db, await boardDirs(), task, spawn(db, task, at), reference);
-  const parts = boardProse({ ...input, doctrine: reference, workspaceSkillNames: new Set(["ponytail"]) });
+  const parts = boardProse({
+    ...input,
+    doctrine: reference,
+    workspaceSkillNames: new Set(["ponytail", "guide"]),
+    skillCallNames: new Map([["guide", "tidepool-unlocked:guide"]]),
+  });
 
-  expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and tdd", missing_skill_references: ["tdd"] });
+  expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and tdd and tidepool-unlocked:guide", missing_skill_references: ["tdd"] });
   expect(parts.find(({ part }) => part === "doctrine")?.text).toContain(reference);
 });
 

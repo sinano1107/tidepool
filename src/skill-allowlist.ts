@@ -18,8 +18,9 @@ export function skillReferenceNames(definition: string): string[] {
   return [...new Set(Array.from(definition.matchAll(SKILL_REFERENCE), ([, name]) => name!))];
 }
 
-export function expandSkillReferences(definition: string): string {
-  return definition.replace(SKILL_REFERENCE, (_match, name: string) => name);
+/** ADR 0448 決定7: `callNames` は解錠した skill の、その Provider で呼べる名前(Claude では plugin 名つき)。無い名前はそのまま。 */
+export function expandSkillReferences(definition: string, callNames?: ReadonlyMap<string, string>): string {
+  return definition.replace(SKILL_REFERENCE, (_match, name: string) => callNames?.get(name) ?? name);
 }
 
 /** A `名前:*` plugin glob (ADR 0025): a non-empty plugin name with no `*`/`@`
@@ -75,12 +76,16 @@ export type CheckoutSkills = { carried: string[]; entries: string[] };
  *  checkout, a user-tier or plugin name, an unknown source — stays closed under every entry form; deny =
  *  enumerated − permitted, the only enforcement primitive being per-skill deny. Entries are already
  *  grammar-validated (registry.ts). Both lists follow the enumeration order; `host` is the effective `@host` set
- *  the spawn records (ADR 0335 決定3). */
+ *  the spawn records (ADR 0335 決定3). `unlocked` is the third positively known set (ADR 0448 決定7): the call names of
+ *  the copies this spawn delivers for the agent's unlock column. They open on their own, after the enumerated ones — the
+ *  CLI does not list a frontmatter-less copy in init `skills` (2.1.337) — and any other name under their plugin stays
+ *  closed, since it is in no known set. */
 export function resolveSkillAllowlist(
   allowlist: string[],
   enumerated: string[],
   checkout: CheckoutSkills,
   bundled: string[],
+  unlocked: readonly string[] = [],
 ): { deny: string[]; permitted: string[]; host: string[] } {
   const entries = new Set(checkout.entries);
   const host = bundled.filter((skill) => !entries.has(skill));
@@ -94,9 +99,12 @@ export function resolveSkillAllowlist(
     if (isPluginGlob(entry)) return skill.startsWith(entry.slice(0, -1));
     return entry === skill;
   };
-  const permitted = enumerated.filter(
-    (skill) => (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
-  );
+  const permitted = [
+    ...enumerated.filter(
+      (skill) => !unlocked.includes(skill) && (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
+    ),
+    ...unlocked,
+  ];
   const allowed = new Set(permitted);
   return { deny: enumerated.filter((skill) => !allowed.has(skill)), permitted, host };
 }

@@ -421,6 +421,7 @@ const createAgentSchema = z.object({
   // in is issue #54.
   skills: z.array(z.string()),
   injectSkills: z.array(z.string()).optional(),
+  unlockSkills: z.array(z.string()).optional(),
   // no min(1): ADR 0017's empty-specialty default agent has an empty body,
   // and the empty string is that regular form, not a missing value (issue #75)
   systemPrompt: z.string(),

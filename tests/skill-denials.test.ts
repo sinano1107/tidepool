@@ -74,4 +74,13 @@ describe("resolveSkillAllowlist", () => {
       "other:x",
     ]);
   });
+
+  it.each([
+    ["@workspace", ["tidepool-unlocked:stray"], ["guide", "tidepool-unlocked:guide"]],
+    ["*", ["tidepool-unlocked:stray"], ["guide", "tidepool-unlocked:guide"]],
+    ["tidepool-unlocked:*", ["guide", "tidepool-unlocked:stray"], ["tidepool-unlocked:guide"]],
+  ])("解錠した集合は列挙に無くても許可に入り、同じ plugin の解錠していない名前は %s でも deny に残る(ADR 0448 決定7)", (entry, deny, permitted) => {
+    const enumerated = ["guide", "tidepool-unlocked:stray"];
+    expect(resolveSkillAllowlist([entry], enumerated, checkout(["guide"]), [], ["tidepool-unlocked:guide"])).toMatchObject({ deny, permitted });
+  });
 });

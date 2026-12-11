@@ -689,14 +689,24 @@ export const withProtectedTipCheckout = <T>(named: WorkspaceConfig, base: string
   inThrowawayCheckout(openThrowawayCheckout(named, base, exactProtectedBranchRef(named)), use);
 
 /** ADR 0448 決定8: 再実行で受験者自身の branch が進んでも、注入は出題の head から読む。 */
-export function spawnSkillInjection(db: Db, place: RunPlace, task: Task, base: string, harness: Harness, definition: Parameters<typeof checkoutSkillInjection>[2]) {
-  if (task.interview_target_id === null || (!definition.injectSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
-    return checkoutSkillInjection(place.path, harness, definition);
+export function spawnSkillInjection(
+  db: Db,
+  place: RunPlace,
+  task: Task,
+  base: string,
+  harness: Harness,
+  definition: Parameters<typeof checkoutSkillInjection>[2],
+  pluginDir?: string,
+) {
+  const inject = (checkout: string) => checkoutSkillInjection(checkout, harness, definition, pluginDir);
+  if (task.interview_target_id === null || (!definition.injectSkills?.length && !definition.unlockSkills?.length && !skillReferenceNames(definition.systemPrompt).length)) {
+    return inject(place.path);
   }
   const room = place.namedPlace!;
   const head = roomForkSource(db, room, task);
-  if (gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD") === head) return checkoutSkillInjection(place.path, harness, definition);
-  return inspectSkillCheckout(room, base, head, (checkout) => checkoutSkillInjection(checkout, harness, definition));
+  if (gitWithoutHistoryOverrides(place.path, "rev-parse", "--verify", "HEAD") === head) return inject(place.path);
+  // 解錠の列の写しも、使い捨ての checkout が消える前にこの中で作る
+  return inspectSkillCheckout(room, base, head, inject);
 }
 
 function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, source: string, check: (checkout: string) => T): T {
