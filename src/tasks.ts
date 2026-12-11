@@ -2145,14 +2145,14 @@ function keptWorkAnswer(db: Db, question: Pick<Task, "parent_id">): { owner: Tas
 
 /** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
  *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
- *  task takes it too, like a settled task's issue version question). `context` says what was kept; the item carries no options —— the
- *  answer is derived (`keptWorkAnswer`). */
-export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, context: string, now: Date): void {
+ *  task takes it too, like a settled task's issue version question). `title` and `context` say what was kept and why (ADR 0491 決定5 —— work
+ *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswer`). */
+export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, title: string, context: string, now: Date): void {
   registerQuestionChild(db, task, {
     context:
       `${context}\n\nWhile this question is open, the task and the tasks it delegated do not resume. "continue" lets an unsettled task resume ` +
       `where it stands in the queue; a settled task takes only "acknowledge".`,
-    questions: [{ title: `work kept beyond the task branch of task ${task.id}`, options: [] }],
+    questions: [{ title, options: [] }],
     question_kind: { kind: "kept_work", pickup },
   }, BOARD_ACTOR_ID, now, "board");
 }

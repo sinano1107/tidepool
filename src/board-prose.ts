@@ -7,6 +7,7 @@ import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
+import { refusedWorkFacts } from "./refused-entries.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
 import { expandSkillReferences, skillReferenceNames } from "./skill-allowlist.js";
@@ -595,6 +596,8 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     if (matching.length === 0) continue;
     for (const { ref, holds } of matching) contents.set(ref, holds);
     for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
+    // ADR 0491 決定5: 門が拒む entry は完了の門と同じ事実の文で
+    for (const fact of payload.refused ? refusedWorkFacts(payload.refused) : []) reasons.push(`- ${fact}`);
   }
   const lines = Array.from(refs, ([ref, value]) => {
     const holds = contents.get(ref);

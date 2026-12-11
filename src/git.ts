@@ -375,8 +375,8 @@ function noFreeSpace(dir: string): boolean {
   }
 }
 
-/** ADR 0367 決定1: stage in a temporary board-owned repo, where the gitlink check can reject the tree before it travels.
- *  The tree is available for `use` while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
+/** ADR 0367 決定1: stage in a temporary board-owned repo, so the tree is judged before it travels. ADR 0491 決定4: the tree may hold
+ *  gitlinks a nested repo in the worktree added —— each caller's `use` judges them while that repo is open. ADR 0412 決定2: `head` is the worker's tip in `objectsFrom`, and an `objectsFrom` with `objects/info/alternates` throws an
  *  untyped Error before the worktree is read —— borrow the named place's objects inside `use`, after the stage. */
 export function boardWriteTree<T>(cwd: string, head: string | undefined, objectsFrom: string, use: (tree: string, gitDir: string) => T, exclude: string[] = []): T {
   return viewWith(runOnWorkerTree, cwd, (view, gitDir) => {
@@ -390,12 +390,8 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       const pathspecs = join(gitDir, "pathspecs");
       stagingHostStep(() => writeFileSync(pathspecs, paths.join("\0")));
       view(["add", "-A", `--pathspec-from-file=${pathspecs}`, "--pathspec-file-nul"]);
+      // ADR 0491 決定4: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は tree に残す —— 判じるのは `use`(解放は完了の門と同じ判定、出題の写しは面接室の head と比べる)
       tree = view(["write-tree"]).trim();
-      // ADR 0365 決定3: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は worker の repo の故障
-      const added = gitlinkChanges(diffTreeEntries(gitDir, head === undefined ? emptyTree(gitDir) : `${head}^{tree}`, tree, { workerTree: true }));
-      if (added.length > 0) {
-        throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: the worktree has a nested repository the board does not carry: ${added.join(", ")}`);
-      }
     } catch (cause) {
       if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
       if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError || cause instanceof CheckoutHostError) throw cause;

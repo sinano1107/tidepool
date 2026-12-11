@@ -1,0 +1,262 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { openDb } from "../src/db.js";
+import { appendEvent, type EventPayload, listEvents } from "../src/events.js";
+import { questionKindOf } from "../src/question-kind.js";
+import type { RefusedEntry } from "../src/refused-entries.js";
+import { finishTask, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, seedTaskBranch, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
+
+// ADR 0491: 門の無い解放は、完了の門が拒む entry を持つ作業を task/<id> へ運ばず、履歴ごと取り置いて取り置きの question を立てる
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+const NOW = new Date("2026-12-12T00:00:00.000Z");
+
+type Kept = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
+
+/** `seed` は pickup の前に名前の場所へ置く setup。 */
+async function session(seed?: (ws: WorkspaceConfig) => void | Promise<void>) {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-entries");
+  await seed?.(ws);
+  const task = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI), "deckhand", NOW)!;
+  const place = await prepareAtPickup(db, ws, task);
+  return observed(db, ws, task, place);
+}
+
+/** 拾って完了した Interview の root —— 門の無い type の完了(ADR 0491 決定1)。`ws` は面接室。 */
+async function interviewSession() {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const { root, room, place } = await pickedInterviewRoot(db, "refused-entries-interview", NOW);
+  return observed(db, room, root, place);
+}
+
+function observed(db: ReturnType<typeof openDb>, ws: WorkspaceConfig, task: Task, place: RunPlace) {
+  const branch = `task/${task.id}`;
+  return {
+    db, ws, task, place, branch,
+    namedTip: () => git(ws.path, "rev-parse", branch),
+    head: () => git(place.path, "rev-parse", "HEAD"),
+    kept: () => listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_beyond_branch_kept").map(({ payload }) => payload as Kept),
+    keptQuestions: () => listChildren(db, task.id).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work"),
+    keptShas: () => git(ws.path, "for-each-ref", "--format=%(objectname)", `refs/board/kept/${task.id}/`).split("\n").filter(Boolean),
+    release: (completed = false) => releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, completed),
+  };
+}
+
+type Session = ReturnType<typeof observed>;
+
+/** 解放が `task/<id>` を動かさず、`entries` を名指して取り置き、取り置きの question を1つ立てたこと。 */
+function expectKeptFor(s: Session, before: string, entries: RefusedEntry[]) {
+  expect(s.namedTip()).toBe(before);
+  expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { kind: "diff", start: expect.any(String), entries: expect.arrayContaining(entries) } })]);
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
+  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed")).toEqual([]);
+}
+
+/** `.claude` を checkout の外を指す symlink にする。 */
+const claudeSymlink = (path: string) => symlinkSync("../elsewhere", join(path, ".claude"));
+
+const COMMITTED: Record<string, { arrange: (s: Session) => Promise<void> | void; entry: RefusedEntry }> = {
+  gitlink: {
+    arrange: async (s) => {
+      addSubmodule(s.place.path, await submoduleSource("refused-committed-gitlink-source"));
+      git(s.place.path, "commit", "-m", "add the library as a submodule");
+    },
+    entry: { axis: "gitlink", path: "mod" },
+  },
+  "human-only path": { arrange: (s) => commitWork(s.place.path, ".mcp.json", "{}\n"), entry: { axis: "human_only", path: ".mcp.json" } },
+  "unhideable .claude": {
+    arrange: (s) => {
+      claudeSymlink(s.place.path);
+      commitWork(s.place.path, ".claude", "");
+    },
+    entry: { axis: "unhideable_claude", path: ".claude", type: "symlink" },
+  },
+};
+
+it.each(Object.keys(COMMITTED))("未決着の解放は worker が commit した %s を task/<id> へ運ばず、commit ごと取り置く(ADR 0491 決定1・2)", async (axis) => {
+  const s = await session();
+  const before = s.namedTip();
+  commitWork(s.place.path, "work.txt", "work\n");
+  await COMMITTED[axis]!.arrange(s);
+  const head = s.head();
+
+  s.release();
+
+  expectKeptFor(s, before, [COMMITTED[axis]!.entry]);
+  expect(git(s.ws.path, "rev-list", "--objects", "--no-object-names", ...s.keptShas()).split("\n")).toContain(head);
+});
+
+/** `add -A` の直前に `mod/.git` の gitfile を置く git を PATH に挟む —— 盤面の列挙はもう済んでいる(列挙と add -A の間の窓)。 */
+async function gitfileBeforeAdd(mod: string) {
+  const other = await submoduleSource("refused-window-source");
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const bin = await tempDir("tidepool-git-window-");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\n[ "$1" = add ] && printf 'gitdir: %s\\n' '${join(other, ".git")}' > '${join(mod, ".git")}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const original = process.env.PATH;
+  process.env.PATH = `${bin}:${original}`;
+  onTestFinished(() => {
+    process.env.PATH = original;
+  });
+}
+
+// 旧: worktree の gitlink は boardWriteTree が worker の repo の故障として投げ、未決着の解放は task の失敗だった(ADR 0365 決定3)
+const UNCOMMITTED: Record<string, { arrange: (s: Session) => Promise<void> | void; entry: RefusedEntry }> = {
+  "a gitlink in the window between the listing and add -A": {
+    arrange: async (s) => {
+      mkdirSync(join(s.place.path, "mod"));
+      await gitfileBeforeAdd(join(s.place.path, "mod"));
+    },
+    entry: { axis: "gitlink", path: "mod" },
+  },
+  "a gitlink of a nested repo with commits at a base file's path": {
+    arrange: async (s) => {
+      commitWork(s.place.path, "mod", "a file\n");
+      rmSync(join(s.place.path, "mod"));
+      git(s.place.path, "clone", "--quiet", await submoduleSource("refused-over-file-source"), "mod");
+    },
+    entry: { axis: "gitlink", path: "mod" },
+  },
+  "a human-only path": { arrange: (s) => writeFileSync(join(s.place.path, ".mcp.json"), "{}\n"), entry: { axis: "human_only", path: ".mcp.json" } },
+  "an unhideable .claude": { arrange: (s) => claudeSymlink(s.place.path), entry: { axis: "unhideable_claude", path: ".claude", type: "symlink" } },
+};
+
+it.each(Object.keys(UNCOMMITTED))("未決着の解放は worktree の %s を運ばず、WIP ごと取り置く(ADR 0491 決定4)", async (shape) => {
+  const s = await session();
+  const before = s.namedTip();
+  writeFileSync(join(s.place.path, "work.txt"), "work in progress\n");
+  await UNCOMMITTED[shape]!.arrange(s);
+
+  s.release();
+
+  expectKeptFor(s, before, [UNCOMMITTED[shape]!.entry]);
+  const wip = s.keptShas().find((sha) => git(s.ws.path, "ls-tree", "--name-only", sha, "--", "work.txt") === "work.txt");
+  expect(wip).toBeDefined();
+});
+
+it("fork 元から受け継いだだけの gitlink と人間しか書けない path では当たらず、fork 元が後から進んでも今どおり運ぶ(ADR 0491 決定3)", async () => {
+  const s = await session(async (ws) => {
+    addSubmodule(ws.path, await submoduleSource("refused-inherited-source"));
+    git(ws.path, "commit", "-m", "add the library as a submodule");
+    commitWork(ws.path, ".mcp.json", "{}\n");
+  });
+  commitWork(s.ws.path, "later.txt", "the protected branch moves on\n");
+  commitWork(s.place.path, "work.txt", "work\n");
+  writeFileSync(join(s.place.path, "wip.txt"), "work in progress\n");
+
+  s.release();
+
+  expect(s.kept()).toEqual([]);
+  expect(git(s.ws.path, "show", `${s.branch}:work.txt`)).toBe("work");
+  expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("work in progress");
+});
+
+it("門の無い type の完了(Interview の root)の解放も、commit した人間しか書けない path を運ばずに取り置く(ADR 0491 決定1)", async () => {
+  const s = await interviewSession();
+  const before = s.namedTip();
+  commitWork(s.place.path, ".mcp.json", "{}\n");
+  finishTask(s.db, s.task, { completion_report: WORK_COMPLETION.completion_report, tree_context: null }, "worker", NOW, "worker");
+
+  s.release(true);
+
+  expectKeptFor(s, before, [{ axis: "human_only", path: ".mcp.json" }]);
+});
+
+it("履歴を作り直した(orphan)tip の解放は task/<id> を動かさず、始点が取れないことを名指して取り置く(ADR 0491 決定3、#4567 の spec 追記2)", async () => {
+  const s = await session();
+  git(s.place.path, "switch", "--quiet", "--orphan", "fresh");
+  commitWork(s.place.path, "orphan.txt", "orphan\n");
+  git(s.place.path, "switch", "--quiet", "-C", s.branch);
+  git(s.place.path, "branch", "-D", "fresh");
+  // 完了の門の記録の手が orphan の tip を task/<id> にした後で、worker がその上に積む
+  recordTaskCheckoutTip(s.db, s.place, s.task.id, NOW);
+  const before = s.namedTip();
+  commitWork(s.place.path, "more.txt", "more\n");
+  const forkSource = git(s.ws.path, "rev-parse", "main");
+
+  s.release();
+
+  expect(s.namedTip()).toBe(before);
+  expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { kind: "no_shared_history", fork_source: forkSource, entries: [] } })]);
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(s.keptQuestions()[0]!.purpose).toContain(`- the task branch tip shares no history with its fork source ${forkSource}`);
+});
+
+/** 親のタスクブランチが失われ、帰り先の無い系譜で拾った子(ADR 0380 決定3)—— 解放は子の fork 元を解けない。`arrange` は親を失う前の子の作業。 */
+async function noReturnSession(arrange: (s: Session) => void) {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-no-return");
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, parent.id, "main");
+  const child = pickupTask(db, registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI), "deckhand", NOW)!;
+  const s = observed(db, ws, child, await prepareAtPickup(db, ws, child));
+  arrange(s);
+  appendEvent(db, { taskId: parent.id, actorId: "board", origin: "board", payload: { kind: "task_branch_lost", sha: "0".repeat(40) }, at: NOW });
+  return s;
+}
+
+// 旧: 解放は判定せずに作業を task/<id> へ運んだ
+it("fork 元を解けない(帰り先の無い系譜の)task の解放は、始点が取れないことを理由に名指して取り置き、名前の場所を止めない(ADR 0491 決定2 / #4567)", async () => {
+  const s = await noReturnSession((s) => commitWork(s.place.path, "work.txt", "work\n"));
+  const before = s.namedTip();
+  const head = s.head();
+
+  s.release();
+
+  expect(workspaceNeedsHuman(s.db, s.ws.name)).toBe(false);
+  expect(s.namedTip()).toBe(before);
+  const reason = `task ${s.task.id} has no branch to return to`;
+  expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { kind: "unresolved_start", reason: expect.stringContaining(reason), entries: [] } })]);
+  expect(git(s.ws.path, "rev-list", "--objects", "--no-object-names", ...s.keptShas()).split("\n")).toContain(head);
+  expect(s.keptQuestions()).toHaveLength(1);
+  expect(s.keptQuestions()[0]!.purpose).toContain(`- the board cannot tell where the task's changes start: ${reason}`);
+});
+
+it("fork 元を解けない task の解放も、tip の tree で当たる隠せない .claude を名指す(ADR 0491 決定5)", async () => {
+  const s = await noReturnSession((s) => {
+    claudeSymlink(s.place.path);
+    commitWork(s.place.path, ".claude", "");
+  });
+
+  s.release();
+
+  expect(s.kept()).toEqual([expect.objectContaining({ refused: expect.objectContaining({ kind: "unresolved_start", entries: [{ axis: "unhideable_claude", path: ".claude", type: "symlink" }] }) })]);
+  expect(s.keptQuestions()[0]!.purpose).toContain("- the task branch tip has .claude as a symlink, so the board cannot hide the Claude settings behind it\n");
+});
+
+it("取り置きの question は当たった path と軸を、完了の門の拒否と同じ事実の文で名指す(ADR 0491 決定5)", async () => {
+  const s = await session();
+  commitWork(s.place.path, ".mcp.json", "{}\n");
+  addSubmodule(s.place.path, await submoduleSource("refused-wording-source"));
+  git(s.place.path, "commit", "-m", "add the library as a submodule");
+
+  const start = git(s.ws.path, "rev-parse", "main");
+
+  s.release();
+
+  const [question] = s.keptQuestions();
+  expect(question!.title).toBe(`work the completion gate refuses, kept off the task branch of task ${s.task.id}`);
+  const context = question!.purpose;
+  expect(context).toContain(`- the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human: .mcp.json`);
+  expect(context).toContain(
+    `- the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits: mod`,
+  );
+  expect(context).not.toContain("complete_task");
+  expect(context).not.toContain("beyond its task branch");
+});

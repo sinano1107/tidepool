@@ -398,6 +398,8 @@ it("親が settings を変えて分解しても子は完了でき、親自身の
   const forkSource = git(ws.path, "rev-parse", "main");
   // 分解の WIP 退避は作業ツリーから取るので、plumbing でなく作業ツリーに書いて commit する
   commitWork(checkoutOf(t.db, parent.id), ".claude/settings.json", '{"env":{"PARENT":"1"}}\n');
+  // ADR 0491 決定1: 分解の解放は門が拒む entry を運ばない —— 親のブランチに載るのは、門が拒む前に記録した tip だけ
+  expect(humanOnlyRefusal(await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION))).toEqual(["- .claude/settings.json"]);
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the slice is independent",
     children: [{ title: "write the notes", purpose: "finish one part", completion_criteria: "the notes exist" }],
@@ -567,6 +569,8 @@ it("親の work branch が gitlink を進めていても、子の tip が触っ�
   const parentCheckout = checkoutOf(t.db, parent.id);
   git(parentCheckout, "update-index", "--cacheinfo", `160000,${advanced},mod`);
   git(parentCheckout, "commit", "-m", "bump the library");
+  // ADR 0491 決定1: 分解の解放は門が拒む entry を運ばない —— 親のブランチに載るのは、門が拒む前に記録した tip だけ
+  expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the slice is independent",
     children: [{ title: "write the notes", purpose: "finish one part", completion_criteria: "the notes exist" }],

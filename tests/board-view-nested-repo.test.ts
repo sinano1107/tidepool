@@ -176,7 +176,8 @@ it("stage の git が disk の満杯で落ちれば、staging の文で包んだ
   expect(() => boardWriteTree(path, head, path, () => undefined)).toThrow("the board cannot stage the task checkout's working tree: the host is out of space: ");
 });
 
-it("列挙と add -A の間に worker が入れ子の .git を作れば、WIP は書いた tree の gitlink を base と比べて worker の repo の故障として投げる", async () => {
+// 旧: 書いた tree が足した gitlink は worker の repo の故障として投げた。ADR 0491 決定4: tree に残して `use`(解放の判定・出題の写しの比較)へ渡す
+it("列挙と add -A の間に worker が入れ子の .git を作れば、WIP の tree はその gitlink を持って use に渡る", async () => {
   const { path, head } = await checkout("nested-window");
   const mod = join(path, "mod");
   mkdirSync(mod);
@@ -192,7 +193,9 @@ it("列挙と add -A の間に worker が入れ子の .git を作れば、WIP �
   const original = process.env.PATH;
   process.env.PATH = `${bin}:${original}`;
   try {
-    expect(() => boardWriteTree(path, head, path, () => undefined)).toThrow(CheckoutUnreadableError);
+    boardWriteTree(path, head, path, (tree, staged) => {
+      expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["160000 mod"]);
+    });
   } finally {
     process.env.PATH = original;
   }
@@ -235,7 +238,7 @@ it("argv に収まらない数の untracked の入れ子の repo でも WIP は�
   });
 });
 
-it("head の regular file を clone した repo に置き換えれば、WIP は記録が持てない入れ子の repo を名指して投げる", async () => {
+it("head の regular file を clone した repo に置き換えれば、WIP の tree はその gitlink を持って use に渡り、checkout に object を書かない", async () => {
   const { path } = await checkout("nested-over-file");
   commitWork(path, "mod", "a file\n");
   const head = git(path, "rev-parse", "HEAD");
@@ -244,8 +247,8 @@ it("head の regular file を clone した repo に置き換えれば、WIP は�
   writeFileSync(join(path, "README.md"), "only in the working tree\n");
   const before = gitObjectFileCount(path);
 
-  expect(() => boardWriteTree(path, head, path, () => undefined)).toThrow(
-    new CheckoutUnreadableError(`the task checkout at ${path} cannot be read: the worktree has a nested repository the board does not carry: mod`),
-  );
+  boardWriteTree(path, head, path, (tree, staged) => {
+    expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["160000 mod"]);
+  });
   expect(gitObjectFileCount(path)).toBe(before);
 });

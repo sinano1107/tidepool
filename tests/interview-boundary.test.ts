@@ -9,7 +9,8 @@ import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execu
 import { buildMemoryInjection } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
 import { registerQuarantine, tableRowValue, workspaceContainmentValue } from "../src/quarantine.js";
-import { getTask, sessionRealEnvironmentCheckout } from "../src/tasks.js";
+import { questionKindOf } from "../src/question-kind.js";
+import { getTask, listChildren, sessionRealEnvironmentCheckout, type Task } from "../src/tasks.js";
 import { tierIdOf } from "../src/tier.js";
 import type { WatchdogConfig } from "../src/watchdog.js";
 import { UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
@@ -1405,7 +1406,14 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   // ADR 0362 決定2: 受験者の fork 元は出題の head —— そこに在る settings は受験者の delta ではない
   mkdirSync(join(lastCheckoutOf(root.id), ".claude"));
   writeFileSync(join(lastCheckoutOf(root.id), ".claude", "settings.json"), '{"env":{"PROBE":"1"}}\n');
-  const [childId] = await pose(root.id);
+  // ADR 0491 決定1: root の解放は人間しか書けない path を持つ WIP を取り置き、取り置きの question が監査を塞ぐ —— 人間が continue で開ける
+  let kept: Task | undefined;
+  const [childId] = (await poseThroughAudit(t, root.id, POSE, async (taskId) => {
+    await t.worker.exit(taskId);
+    if (taskId !== root.id) return;
+    kept = listChildren(t.db, root.id).find((child) => child.type === "question" && questionKindOf(child).kind === "kept_work")!;
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${kept.id}/answer`, { answers: ["continue"] })).status).toBe(200);
+  })) as [string];
   const { head } = (await posedRecord(root.id)).events[0].payload;
   expect(git(roomOf(root.id), "ls-tree", "--name-only", head, "--", ".claude/settings.json")).toBe(".claude/settings.json");
   // 上限の書き込みが routing meta-review の材料になるので、先に済ませる(setup)
@@ -1417,7 +1425,7 @@ it("出題で立った受験者は対象で spawn され、PR も完了時レビ
   expect((await callAsTask(t, childId, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
   const board = (await api(t.baseUrl, "GET", "/api/tasks")).json;
   expect(board.filter((task: any) => task.parent_id === childId)).toEqual([]);
-  expect(await questions(t)).toEqual([]);
+  expect((await questions(t)).filter(({ id }) => id !== kept!.id)).toEqual([]);
   expect(t.github.requests).toEqual([]);
 
   // 統合復帰: 採点の読み口(get_current_task の応答の全体)は agent 名も model id も持たない(伏せた完了報告と木の文脈)

@@ -231,7 +231,7 @@ it("track しない settings の path に中身のあるファイルがあれば
   expect(completionTreePaths(db, place, task.id)).toEqual([".claude/settings.local.json"]);
 });
 
-it("task の checkout の `.claude` が通常のファイルなら、完了の門はそれを名指し、非完了の解放は task を倒さず WIP に運ぶ(ADR 0069、#3111)", async () => {
+it("task の checkout の `.claude` が通常のファイルなら、完了の門はそれを名指し、非完了の解放は task を倒さない(ADR 0069、#3111)", async () => {
   const workspace = await makeWorkspace("claude-regular-file");
   db = openDb(":memory:");
   const task = registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, new Date(0), ...HUMAN_WEBUI);
@@ -243,7 +243,6 @@ it("task の checkout の `.claude` が通常のファイルなら、完了の�
   releaseWorkspace(db, place, task, new Date(0));
 
   expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed")).toEqual([]);
-  expect(git(workspace.path, "diff", "--name-status", "main", `task/${task.id}`)).toBe("A\t.claude");
 });
 
 it("forged sparse rules cannot hide a README deletion from completion or WIP (ADR 0360 決定2)", async () => {

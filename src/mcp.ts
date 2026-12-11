@@ -18,12 +18,12 @@ import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
 import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
-import { CheckoutUnreadableError, displayWorktreePath, gitlinkChanges, WorktreeStatusError } from "./git.js";
+import { CheckoutUnreadableError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubAuth } from "./github-auth.js";
 import { type GitHubVerbCallInputs, type GitHubVerbInput, githubVerbSurface, runGitHubVerb } from "./github-verbs.js";
 import { assertMemoryReferencesKnown, assertReviewersKnown, assertWorkspaceKnown } from "./human-verbs.js";
-import { type JudgedTip, judgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
+import { type JudgedTip, judgeOwnInstructionChanges, maintainerNames, raiseInstructionStop, recordInstructionTrust } from "./instruction-stop.js";
 import {
   ANCHOR_FIELDS,
   browseMemory,
@@ -64,6 +64,7 @@ import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITI
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
+import { describeRefusal } from "./refused-entries.js";
 import {
   type AuthorityProfile,
   type GitHubVerb,
@@ -77,7 +78,6 @@ import { nextDescription, packItems, readPosition } from "./response-budget.js";
 import { completeRca, materialStop, proposeFromMaterial, rcaMaterial, stopMaterialActions } from "./retrospective.js";
 import { type EffectiveAuthority, effectiveAuthority, roleOfTask } from "./role.js";
 import { completeRoutingReview, listAllocations, listRoutingCells, listRoutingShadow, proposeRoutingChange, readRoutingSettings, routingRepairVerbs } from "./routing-review.js";
-import { humanOnlyPathChanges, recordedSettingsDisposition } from "./sandbox.js";
 import type { TaskExecutionCandidates } from "./scheduler.js";
 import type { Slot } from "./slot.js";
 import { createStatelessMcpRouter, wrapEveryVerb } from "./stateless-mcp.js";
@@ -142,11 +142,11 @@ import {
   RoomCopyStrictError,
   type RunPlace,
   recordTaskCheckoutTip,
+  refusedEntries,
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
   taskBranch,
   taskCheckoutCommit,
-  taskDiff,
   taskRunPlaceForBoard,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -505,53 +505,16 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
         beyond.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n"),
     );
   }
-  // ADR 0360 決定4: worker の設定を隠せない tip は、記録した tree で判じて拒む
-  const { unhideable } = recordedSettingsDisposition(workspace.namedPlace.path, tip);
-  if (unhideable) {
-    const { path, type } = unhideable;
-    throw new DomainError(
-      `the task branch tip has ${path} as a ${type}, so the board cannot hide the Claude settings behind it — ` +
-        `make ${path} a directory and commit the fix on the task branch, then call complete_task again`,
-    );
-  }
-  // ADR 0362 決定2: 人間しか書けない path の entry を task の差分の始点と比べる。task の checkout は読まず、名前の場所の
-  // 盤面の git で記録だけを読む(ADR 0357 決定1 / ADR 0360 決定1)
-  // ADR 0479 決定4: worker が読む task の差分と同じ定義(checkout の中の始点の ref は読まない)
-  const { namedPlace } = workspace;
-  const { forkSource, start } = taskDiff(deps.db, namedPlace, task, () => deps.clock.now(), tip);
-  // ADR 0424 決定1 / ADR 0479 決定2: 切った commit とも fork 元とも履歴を共有しない tip は worker が積み直せる —— delta が取れずに回収へ落ちる前に、直し方を言って拒む
-  if (start === undefined) {
-    throw new DomainError(
-      `the task branch tip shares no history with its fork source ${forkSource} — rebase your commits onto it and commit, then call complete_task again`,
-    );
-  }
-  const judged = judgedTip(namedPlace, start, tip);
-  const { delta } = judged;
-  const humanOnly = humanOnlyPathChanges(delta);
-  if (humanOnly.length > 0) {
-    // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない —— worker の出口は今の文のまま
-    throw refusalNamingPaths(
-      `the task branch tip changes a path from ${start}, where the task's changes start, and this path is written only by a human; ` +
-        "take the change out of the task branch and commit",
-      humanOnly,
-      { after: " That change is put in by a human." },
-    );
-  }
-  // ADR 0365 決定2: 同じ delta で、記録が持てない entry(gitlink の参照先は別 repo の commit)を足した・進めた tip を拒む
-  const gitlinks = gitlinkChanges(delta);
-  if (gitlinks.length > 0) {
-    throw refusalNamingPaths(
-      `the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and ` +
-        `cannot hold a submodule's commits — reset the gitlink to its value at ${start} or remove the submodule, and commit`,
-      gitlinks,
-    );
-  }
-  return { changed: changedPaths(), judged, forkSource };
+  // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
+  // ADR 0424 決定1 / ADR 0479 決定2: 始点の取れない tip も worker が積み直せる —— delta が取れずに回収へ落ちる前に、直し方を言って拒む
+  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip);
+  if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
+  return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };
 };
 
-/** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。`after` は呼び直しの文の後に足す文。 */
-const refusalNamingPaths = (fix: string, paths: string[], { verb = "complete_task", after = "" }: { verb?: string; after?: string } = {}) =>
-  new DomainError(`${fix}, then call ${verb} again${after && `.${after}`}\n${paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
+/** 「直して呼び直せ」の拒否: 直し方の文の後に path を1行ずつ名指す。既定の verb は完了の門の complete_task。 */
+const refusalNamingPaths = (fix: string, paths: string[], { verb = "complete_task" }: { verb?: string } = {}) =>
+  new DomainError(`${fix}, then call ${verb} again\n${paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
 
 /** ADR 0357 決定2: 門で盤面の git が上限に達したら、拒まずに session を強制回収で決着させる —— 拒めば worker
  *  は verb を繰り返して凍結を起こし直せる。failure question と後始末の印を1つの transaction で書き、強制回収の回収済み観測に

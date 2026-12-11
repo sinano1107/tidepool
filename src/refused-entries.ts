@@ -1,0 +1,83 @@
+// ADR 0491 決定1・3・5: 完了の門が拒む entry —— 門と門の無い解放が共有する判定の結果と、その言い方。ブランチ外の作業の項目
+// (src/beyond-branch.ts)とは別の項目で、作業はブランチの上にある。判定そのもの(記録を読む手)は src/workspace.ts の `refusedEntries`。
+
+import { displayWorktreePath } from "./git.js";
+import type { RecordedSettings } from "./sandbox.js";
+
+/** 盤面が settings を隠せない `.claude` の形(ADR 0360 決定4)—— 門の文が名指す object の種類を持つ。 */
+export type UnhideableEntry = { axis: "unhideable_claude" } & NonNullable<RecordedSettings["unhideable"]>;
+
+/** 門が拒む entry —— 軸と path。人間しか書けない path(ADR 0362 決定2)と gitlink(ADR 0365 決定2)は task の差分の始点からの差分で当たる。 */
+export type RefusedEntry = UnhideableEntry | { axis: "human_only" | "gitlink"; path: string };
+
+/** 判定の3つの形: 始点が取れて差分を読んだ(`diff`)、fork 元と履歴を共有しない(`no_shared_history`)、fork 元を解けない(`unresolved_start` ——
+ *  解放だけが取る形、`reason` は解けない理由)。始点が無い形の entry は tip の tree だけで当たる `.claude` の形。当たりは entry か始点の無いこと。 */
+export type RefusedWork =
+  | { kind: "diff"; start: string; entries: RefusedEntry[] }
+  | { kind: "no_shared_history"; fork_source: string; entries: UnhideableEntry[] }
+  | { kind: "unresolved_start"; reason: string; entries: UnhideableEntry[] };
+
+/** 門が1つずつ拒む当たり —— `.claude` の形、始点の無いこと、差分の軸ごとの path の束。 */
+export type Refusal =
+  | UnhideableEntry
+  | { axis: "no_shared_history"; fork_source: string }
+  | { axis: "unresolved_start"; reason: string }
+  | { axis: "human_only" | "gitlink"; start: string; paths: string[] };
+
+/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink)に。始点の無い形は必ず当たる。 */
+export function refusals(work: Exclude<RefusedWork, { kind: "diff" }>): [Refusal, ...Refusal[]];
+export function refusals(work: RefusedWork): Refusal[];
+export function refusals(work: RefusedWork): Refusal[] {
+  const all: readonly RefusedEntry[] = work.entries;
+  const shapes = all.filter((entry): entry is UnhideableEntry => entry.axis === "unhideable_claude");
+  if (work.kind === "no_shared_history") return [...shapes, { axis: "no_shared_history", fork_source: work.fork_source }];
+  if (work.kind === "unresolved_start") return [...shapes, { axis: "unresolved_start", reason: work.reason }];
+  const { start, entries } = work;
+  const group = (axis: "human_only" | "gitlink"): Refusal[] => {
+    const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);
+    return paths.length === 0 ? [] : [{ axis, start, paths }];
+  };
+  return [...shapes, ...group("human_only"), ...group("gitlink")];
+}
+
+/** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
+ *  同じ文で言い、直し方は門だけが言う。始点を解けないのは解放だけが取る形で、門には来ない。 */
+export function refusalWording(refusal: Refusal): { fact: string; fix: string } {
+  switch (refusal.axis) {
+    case "unhideable_claude":
+      return {
+        fact: `the task branch tip has ${refusal.path} as a ${refusal.type}, so the board cannot hide the Claude settings behind it`,
+        fix: `make ${refusal.path} a directory and commit the fix on the task branch, then call complete_task again`,
+      };
+    case "no_shared_history":
+      return { fact: `the task branch tip shares no history with its fork source ${refusal.fork_source}`, fix: "rebase your commits onto it and commit, then call complete_task again" };
+    case "unresolved_start":
+      return { fact: `the board cannot tell where the task's changes start: ${refusal.reason}`, fix: "escalate" };
+    case "human_only":
+      // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない
+      return {
+        fact: `the task branch tip changes a path from ${refusal.start}, where the task's changes start, and this path is written only by a human`,
+        fix: "take the change out of the task branch and commit, then call complete_task again. That change is put in by a human.",
+      };
+    case "gitlink":
+      return {
+        fact: `the task branch tip adds or advances a submodule (gitlink) from ${refusal.start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits`,
+        fix: `reset the gitlink to its value at ${refusal.start} or remove the submodule, and commit, then call complete_task again`,
+      };
+  }
+}
+
+/** 完了の門の拒否文: 事実と直し方、path の束は1行ずつ。 */
+export function describeRefusal(refusal: Refusal): string {
+  const { fact, fix } = refusalWording(refusal);
+  const lines = "paths" in refusal ? `\n${refusal.paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}` : "";
+  return `${fact}${refusal.axis === "human_only" ? ";" : " —"} ${fix}${lines}`;
+}
+
+/** ADR 0491 決定5: 取り置きの理由として名指す行 —— 1つの path に1行、事実の後に path。 */
+export function refusedWorkFacts(work: RefusedWork): string[] {
+  return refusals(work).flatMap((refusal) => {
+    const { fact } = refusalWording(refusal);
+    return "paths" in refusal ? refusal.paths.map((path) => `${fact}: ${displayWorktreePath(path)}`) : [fact];
+  });
+}
