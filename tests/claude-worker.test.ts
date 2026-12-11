@@ -2780,6 +2780,19 @@ describe("ClaudeCodeWorker", () => {
 
       expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(true);
     });
+
+    it("transcript を開いた後で spawn が落ちた session(spawn_failed)の印も待たない", async () => {
+      const f = await makeWorker({}, {
+        containers: passthroughContainers(() => { throw new Error("spawn blew up"); }),
+        onSpawnFailed: (_taskId, _sessionId, _failure, record) => record(),
+      });
+      const task = f.start("task-settle-spawn-failed");
+      await vi.waitFor(() => expect(listEvents(f.db, task.id).map((e) => e.kind)).toContain("spawn_failed"));
+
+      await f.transcripts.settled();
+
+      expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(true);
+    });
   });
 
   it("worker_exited は自分を開いた worker_spawned の event id を持ち、そのセッションの transcript ファイル名を再構成できる(issue #379 code review)", async () => {

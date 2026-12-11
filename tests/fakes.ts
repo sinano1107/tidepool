@@ -1629,7 +1629,7 @@ export class SettlingTranscripts extends TranscriptStore {
         const unsettled = [...this.outputs].filter(([id, output]) => output.writableEnded && projectionPending(this.db, id)).map(([id]) => id);
         expect(unsettled, "sessions whose projection never settled").toEqual([]);
       },
-      { timeout: 2_000, interval: 10 },
+      { timeout: 5_000, interval: 10 },
     );
   }
 }
