@@ -1,0 +1,273 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import type { AgentView } from "../src/agent-create.js";
+import { listEvents } from "../src/events.js";
+import { applyExecutionSettingsChange, executionSettingsFor } from "../src/execution-setting.js";
+import { GIVE_UP_THE_LOST_REFS, RESTORE_THE_BASELINE } from "../src/quarantine.js";
+import { getTask, listChildren, registerTask } from "../src/tasks.js";
+import { recordTaskCheckoutTip, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import {
+  api,
+  bootTidepool,
+  callAsTask,
+  checkoutOf,
+  commitWork,
+  completeAsEarlierVersion,
+  completeMetaReviews,
+  GIT_FIXTURE_TEST_TIMEOUT,
+  git,
+  HOUR,
+  HUMAN_WEBUI,
+  makeWorkspace,
+  managementMcpClient,
+  poseThroughAudit,
+  prepareAtPickup,
+  questions,
+  readFollowingNext,
+  registerWork,
+  sessionId,
+  type Tidepool,
+  WORK_COMPLETION,
+} from "./harness.js";
+import { tempDir } from "./temp-dir.js";
+
+// ADR 0485 決定3: 人間に届く面に、その場面の task の checkout の在り処が一度も出ない —— 今ある出口の場面を横断する1つの検査
+// (spec #4533 の Testing Decisions)。場面(SCENES)は盤面を出口へ運び、面(SURFACES)は人間が読む文字列を集める。後の ticket が足す面は
+// SURFACES に足す。基点の dir そのものは鍵にしない —— 面接室と作業台の在り処が正当に含む。
+
+vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/worker-tree-git-timeout.js")>(),
+  WORKER_TREE_GIT_TIMEOUT_MS: 1000,
+}));
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+let t: Tidepool | undefined;
+afterEach(async () => {
+  await t?.stop();
+  t = undefined;
+});
+
+/** 場面が出口へ運んだ task(と答えた question)、人間の扉が返した文(notice・拒否)、checkout の外の在り処で伏せるもの。 */
+type Scene = { tasks: string[]; said: string[]; hidden?: string[] };
+
+/** 人間が読む面。後の ticket が足す面(取り置きの読みの API など)もここに足す。 */
+const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknown>> = {
+  // failure・取り置き・Quarantine の理由を含む、盤面が今持つ question の本文
+  "question bodies": async (board) => (await questions(board)).map((question) => question.purpose),
+  // 回答の notice、give-up の予告を含む拒否
+  "notices and refusals": async (_board, scene) => scene.said,
+  "GET /api/tasks/:id": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}`)).json)),
+  "GET /api/tasks/:id/events": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/events`)).json)),
+  "admin MCP get_task": async (board, scene) => {
+    const client = await managementMcpClient(board.baseUrl);
+    try {
+      return await Promise.all(scene.tasks.map((task_id) => readFollowingNext(client, "get_task", { task_id })));
+    } finally {
+      await client.close();
+    }
+  },
+};
+
+const settle = (board: Tidepool) =>
+  vi.waitFor(async () => expect((await api(board.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined(), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+const ESCALATION = { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] };
+
+/** 盤面が拾って task の checkout で走らせている work。 */
+async function running(name: string) {
+  const ws = await makeWorkspace(name);
+  const board = (t = await bootTidepool({ workspace: ws }));
+  const task = await registerWork(board, "a task");
+  await board.clock.advance(HOUR);
+  return { ws, board, task, checkout: checkoutOf(board.db, task.id) };
+}
+
+/** 盤面の pickup の準備だけを通した、走っていない work —— 人間の扉の登録は pickup の契機なので、扉を通さずに置く。 */
+async function prepared(name: string) {
+  const ws = await makeWorkspace(name);
+  const board = (t = await bootTidepool({ workspace: ws }));
+  const now = board.clock.now();
+  const task = registerTask(board.db, { type: "work", title: "a task", purpose: "why", completion_criteria: "done", workspace: ws.name }, now, ...HUMAN_WEBUI);
+  const place = await prepareAtPickup(board.db, ws, task, { now, workspacesBaseDir: join(board.dir, "workspaces"), defaultWorkspaceName: ws.name });
+  return { ws, board, task, place: place as TaskCheckoutPlace };
+}
+
+/** 盤面の答えの扉で答え、notice か拒否の文を返す。 */
+async function answer(board: Tidepool, questionId: string, option: string): Promise<string> {
+  const res = await api(board.baseUrl, "POST", `/api/tasks/${questionId}/answer`, { answers: [option] });
+  return res.status === 200 ? (res.json.notice ?? "") : res.json.error;
+}
+
+const workspaceQuarantine = async (board: Tidepool, ws: WorkspaceConfig) =>
+  (await questions(board)).find((q) => q.question_quarantine_kind === "workspace" && q.question_quarantine_value === ws.name && q.status === "todo");
+
+const SCENES: Record<string, (kind: string) => Promise<Scene>> = {
+  // ADR 0356 決定2: 解放が worker の repo を読めず checkout を残し、failure question が立つ
+  "the worker removed its .git and the session ended": async (kind) => {
+    const { board, task, checkout } = await running("hidden-unreadable");
+    rmSync(join(checkout, ".git"), { recursive: true });
+    await callAsTask(board, task.id, "escalate", ESCALATION);
+    board.worker.exit(task.id);
+    await settle(board);
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
+  },
+  // ADR 0481 決定4・5: checkout の外の linked worktree は読まず、取り置きの question が名指す —— 指し先も checkout の在り処
+  "the worker left a linked worktree outside the task checkout": async (kind) => {
+    const { board, task, checkout } = await running("hidden-outside-worktree");
+    const outside = join(await tempDir("tidepool-outside-worktree-"), "wt");
+    git(checkout, "worktree", "add", "-b", "outside", outside);
+    await callAsTask(board, task.id, "escalate", ESCALATION);
+    board.worker.exit(task.id);
+    await settle(board);
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [], hidden: [outside, realpathSync(outside)] };
+  },
+  // ADR 0478 決定6 / ADR 0480 決定3: 旧版の完了の解放は workspace の Quarantine、受理のやり直しは解放を失敗にして残したことを告げる
+  "an earlier-version completion is released, then the workspace Quarantine is answered": async (kind) => {
+    const { ws, board, task, place } = await prepared("hidden-earlier-version");
+    commitWork(place.path, "task.txt", "task\n");
+    completeAsEarlierVersion(board.db, task, board.clock.now());
+    releaseWorkspace(board.db, place, getTask(board.db, task.id)!, board.clock.now(), true, undefined, undefined, true);
+    const quarantine = await workspaceQuarantine(board, ws);
+    const said = [await answer(board, quarantine.id, "repaired by hand")];
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id, quarantine.id], said };
+  },
+  // ADR 0393 決定3: 失われたタスクブランチの checkout は残る —— restore の拒否が give-up しても残ると言い、give-up の notice が残したと告げる
+  "a human moved a task branch that then got lost, and gave it up": async (kind) => {
+    const { ws, board, task, place } = await prepared("hidden-lost-branch");
+    commitWork(place.path, "task.txt", "task\n");
+    recordTaskCheckoutTip(board.db, place, task.id, board.clock.now());
+    const human = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "a human moved the task branch here");
+    git(ws.path, "update-ref", `refs/heads/task/${task.id}`, human);
+    releaseWorkspace(board.db, place, getTask(board.db, task.id)!, board.clock.now());
+    git(ws.path, "update-ref", "-d", `refs/heads/task/${task.id}`);
+    git(ws.path, "reflog", "expire", "--expire=now", "--all");
+    git(ws.path, "gc", "--quiet", "--prune=now");
+    const quarantine = await workspaceQuarantine(board, ws);
+    const said = [await answer(board, quarantine.id, RESTORE_THE_BASELINE), await answer(board, quarantine.id, GIVE_UP_THE_LOST_REFS)];
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id, quarantine.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said };
+  },
+  // ADR 0112 決定2・3: 解放した checkout を消せない後始末は failedTeardown の Quarantine になり、消せないままの回答は投げた本文で拒まれる
+  "the board cannot remove a released task checkout": async (kind) => {
+    const { board, task, checkout } = await running("hidden-unremovable");
+    commitWork(checkout, "task.txt", "task\n");
+    chmodSync(dirname(checkout), 0o555);
+    try {
+      await callAsTask(board, task.id, "escalate", ESCALATION);
+      board.worker.exit(task.id);
+      const quarantine = await vi.waitFor(async () => (await questions(board)).find((q) => q.question_quarantine_kind === "failedTeardown")!, { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+      const said = [await answer(board, quarantine.id, "repaired by hand")];
+      expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+      return { tasks: [task.id, quarantine.id], said };
+    } finally {
+      chmodSync(dirname(checkout), 0o755);
+    }
+  },
+  // ADR 0481 決定9: 種類の違う linked worktree の指し先は取り置けない —— 包んだ失敗の文の途中に在り処が入る
+  "the worker made a linked worktree's gitdir a directory": async (kind) => {
+    const { board, task, checkout } = await running("hidden-gitdir-directory");
+    git(checkout, "worktree", "add", "-b", "inside", join(checkout, "wt"));
+    const gitdir = join(checkout, ".git", "worktrees", "wt", "gitdir");
+    rmSync(gitdir);
+    mkdirSync(gitdir);
+    await callAsTask(board, task.id, "escalate", ESCALATION);
+    board.worker.exit(task.id);
+    await settle(board);
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
+  },
+  // ADR 0357 決定2: 門の git が上限に当たれば session を回収し、failure question が続く解放のことを言う
+  "the completion gate's git hit the time limit": async (kind) => {
+    const { board, task, checkout } = await running("hidden-gate-timeout");
+    rmSync(join(checkout, ".gitignore"), { force: true });
+    execFileSync("mkfifo", [join(checkout, ".gitignore")]);
+    await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+    await settle(board);
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
+  },
+  // ADR 0359 決定5: 完了の後に checkout が読めなければ観測を残して解放する
+  "a completed task's checkout cannot be read at its release": async (kind) => {
+    const { board, task, checkout } = await running("hidden-completed-unreadable");
+    commitWork(checkout, "task.txt", "task\n");
+    board.containers.hold(task.id);
+    await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+    rmSync(join(checkout, ".git"), { recursive: true });
+    board.containers.fireEmpty(String(sessionId(board.db, task.id)));
+    await settle(board);
+    expect(listEvents(board.db, task.id).map((e) => e.kind)).toContain(kind);
+    return { tasks: [task.id], said: [] };
+  },
+  // ADR 0361 決定1 / ADR 0426 決定3 / ADR 0276: root は実環境を、監査は面接室を読む checkout を持ち、受験者は自分の checkout で走る
+  "an Interview root poses and the examinee runs": async (kind) => {
+    const ws = await makeWorkspace("hidden-interview");
+    const definition = { provider: [{ name: "anthropic", advisor: true }], tier: undefined };
+    const board: Tidepool = (t = await bootTidepool({
+      workspace: ws,
+      agentAdmin: { list: () => [{ name: "fake-worker", provider: "anthropic" } as AgentView] },
+      taskExecutionCandidates: (task) => executionSettingsFor(board.db, definition, task),
+    }));
+    applyExecutionSettingsChange(board.db, { setting: "advisor_ceiling", value: "fable" }, "webui", board.clock.now());
+    applyExecutionSettingsChange(board.db, { setting: "learner_promoted", value: true }, "webui", board.clock.now());
+    const target = { provider: "anthropic", model: "claude-opus-4-6", effort: "high" };
+    const root = (await api(board.baseUrl, "POST", "/api/tasks", { type: "interview", title: "interview", hypothesis: "h", tier: "frontier", interview_targets: [target] })).json;
+    const [examinee] = await poseThroughAudit(board, root.id, { title: "add a parser", probe: "write a parser", completion_criteria: "it parses", rubric: "tests pass" });
+    const audit = listChildren(board.db, root.id).find((child) => child.type === "review")!;
+    await completeMetaReviews(board);
+    expect(listEvents(board.db, examinee!).map((e) => e.kind)).toContain(kind);
+    const opened = [root.id, audit.id].flatMap((id) => listEvents(board.db, id).flatMap(({ payload }) => (payload.kind === "task_checkout_opened" ? [payload] : [])));
+    expect(opened.some((payload) => payload.real_environment) && opened.some((payload) => payload.reads?.length)).toBe(true);
+    // 面接室の在り処は今どおり人間に出る —— task の詳細にも、events の応答と管理 MCP の event にも
+    const room = realpathSync(join(board.dir, "workspaces", root.id));
+    expect((await api(board.baseUrl, "GET", `/api/tasks/${root.id}`)).json.interview_room).toBe(room);
+    const roomOpened = (events: any[]) => events.find((event) => event.kind === "interview_room_opened")?.payload.path;
+    expect(roomOpened((await api(board.baseUrl, "GET", `/api/tasks/${root.id}/events`)).json)).toBe(room);
+    const client = await managementMcpClient(board.baseUrl);
+    try {
+      expect(roomOpened((await readFollowingNext(client, "get_task", { task_id: root.id })).flatMap(({ payload }) => payload.events))).toBe(room);
+    } finally {
+      await client.close();
+    }
+    return { tasks: [root.id, audit.id, examinee!], said: [] };
+  },
+};
+
+const EXITS: Array<[string, string]> = [
+  ["the worker removed its .git and the session ended", "task_checkout_release_failed"],
+  ["the worker left a linked worktree outside the task checkout", "task_checkout_beyond_branch_kept"],
+  ["an earlier-version completion is released, then the workspace Quarantine is answered", "task_checkout_kept"],
+  ["a human moved a task branch that then got lost, and gave it up", "task_checkout_kept"],
+  ["the board cannot remove a released task checkout", "task_checkout_released"],
+  ["the worker made a linked worktree's gitdir a directory", "task_checkout_release_failed"],
+  ["the completion gate's git hit the time limit", "task_checkout_release_failed"],
+  ["a completed task's checkout cannot be read at its release", "task_checkout_written_after_completion"],
+  ["an Interview root poses and the examinee runs", "task_checkout_opened"],
+];
+
+/** 場面の task の checkout の在り処: 基点 + key + pickup、読む checkout、実環境の checkout —— 記録の綴りと、基点を解かない綴りの両方。 */
+function checkoutPaths(board: Tidepool, scene: Scene): string[] {
+  const base = join(board.dir, "workspaces");
+  const realBase = realpathSync(base);
+  const recorded = scene.tasks.flatMap((id) =>
+    listEvents(board.db, id).flatMap(({ payload }) =>
+      payload.kind === "task_checkout_opened" ? [payload.path, ...(payload.reads ?? []).map((read) => read.path), ...(payload.real_environment ? [payload.real_environment.path] : [])] : [],
+    ),
+  );
+  return [...recorded, ...recorded.filter((path) => path.startsWith(`${realBase}/`)).map((path) => base + path.slice(realBase.length)), ...(scene.hidden ?? [])];
+}
+
+it.each(EXITS)("%s: no human surface shows the scene's task checkout location (ADR 0485 決定3)", async (name, kind) => {
+  const scene = await SCENES[name]!(kind);
+  const needles = checkoutPaths(t!, scene);
+  expect(needles.length).toBeGreaterThan(0);
+
+  for (const [surface, read] of Object.entries(SURFACES)) {
+    const text = JSON.stringify(await read(t!, scene));
+    for (const needle of needles) expect(text, `${surface} shows ${needle}`).not.toContain(needle);
+  }
+});

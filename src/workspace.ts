@@ -972,10 +972,11 @@ export class NamedPlaceSideError extends Error {}
 /** ADR 0478 決定6: 完了の記録が記録の tip を持たない旧版の完了 —— 運ぶ tip を記録が名指せないので、解放は checkout を残す。後始末は
  *  Quarantine にし、受理のやり直しは解放の失敗にして回答を通す(ADR 0480 決定3)。文は事実だけを言う(ADR 0480 決定5)。 */
 class EarlierVersionCompletionError extends NamedPlaceSideError {
-  constructor(checkout: string) {
+  constructor() {
+    // ADR 0485 決定3: 文は Quarantine の理由と failure question で人間に届く —— 在り処を言わない
     super(
       `The task completed under an earlier board version, whose completion record does not name the tip its completion gate passed, ` +
-        `so the board carried nothing from the task checkout at ${checkout} and did not remove it.`,
+        `so the board carried nothing from the task checkout and did not remove it.`,
     );
   }
 }
@@ -4716,7 +4717,7 @@ export function restoreBaseline(
   const keptOnGiveUp = (ref: string) => {
     const task = lostTask(ref);
     const checkout = task && taskCheckoutPath(db, task.id);
-    return checkout && existsSync(checkout) ? ` ${KEPT_TASK_CHECKOUT.onGiveUp(checkout)}` : "";
+    return checkout && existsSync(checkout) ? ` ${KEPT_TASK_CHECKOUT.onGiveUp(task.id)}` : "";
   };
   if (giveUp) {
     if (lost.length === 0) throw new Error(`no ref of workspace ${workspace.name} is lost — answer \`${RESTORE_THE_BASELINE}\`.`);
@@ -5377,7 +5378,8 @@ function keepBeyondBranch(
       `The board released the task checkout of task ${task.id} with work beyond its task branch ${branch}:\n` +
         `${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}` +
         (refs.length === 0 ? "" : `\n\nThat work is not on ${branch}: the board kept it in workspace ${namedPlace.name}, never pushed and never deleted:\n${refs.map(({ ref, sha, holds }) => `- ${ref} at ${sha}: ${holds}`).join("\n")}`) +
-        (outside.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${outside.map(({ name, gitdir }) => `- ${name}${gitdir === null ? "" : ` at ${dirname(gitdir)}`}`).join("\n")}`),
+        // ADR 0485 決定3: 指し先は checkout の在り処 —— 名前だけを言う
+        (outside.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${outside.map(({ name }) => `- ${name}`).join("\n")}`),
       now,
     );
   })();
@@ -5506,7 +5508,7 @@ function bringTaskCheckout(
     : completed === true && completionTreeGateApplies(task) ? latestEventOfTask(db, task.id, "task_completed")?.payload.recorded_tip ?? null : undefined;
   // ADR 0359 決定5 / ADR 0483 決定1: 完了の報告を受け取った解放(完了と①で止めた完了)は、読めない checkout を観測にする
   const reported = completed !== false;
-  if (recorded === null) throw new EarlierVersionCompletionError(checkout);
+  if (recorded === null) throw new EarlierVersionCompletionError();
   let namedTip = "";
   let nextTip: string | undefined;
   let observation: TaskCheckoutWriteObservation | undefined;
@@ -5622,16 +5624,19 @@ function taskRefMoved(workspace: WorkspaceConfig, ref: string, when: string, exp
   return new RefsMovedError(`workspace ${workspace.name}: refs changed ${when} — was: ${expected || "absent"} ${ref}, now: ${current || "absent"} ${ref}`);
 }
 
-/** ADR 0356 決定2: 残った task の checkout を failure question が言う文 —— 中身はタスクブランチに無く、retry は新しい checkout で走る。 */
+// ADR 0393 決定3: タスクブランチが失われた場面でも正しい文
+const BEYOND_BRANCH = "what it holds beyond the task branch (all of it, if the task branch was lost) is not on the task branch.";
+
+/** ADR 0356 決定2: 残った task の checkout を failure question が言う文 —— 中身はタスクブランチに無く、retry は新しい checkout で走る。
+ *  ADR 0485 決定3: どの文も在り処を言わず、盤面が checkout を残したことだけを言う。 */
 export const KEPT_TASK_CHECKOUT = {
-  // ADR 0393 決定3: タスクブランチが失われた場面でも正しい文
-  beyondBranch: "what it holds beyond the task branch (all of it, if the task branch was lost) is not on the task branch.",
-  at: (path: string): string => `The board kept the task checkout at ${path}: ${KEPT_TASK_CHECKOUT.beyondBranch}`,
+  beyondBranch: BEYOND_BRANCH,
+  kept: `The board kept the task checkout: ${BEYOND_BRANCH}`,
   retry: `"retry" picks this task up again at the queue head in a new task checkout; if its task branch was lost, the board makes it again from the fork source. `,
   // ADR 0393 決定3: 残したことの告知と、give-up の前の予告 —— 決着した task に retry は無いので言わない
-  kept: (path: string, settled: boolean): string =>
-    `The board kept the task checkout at ${path} and no longer touches it; you may delete it.${settled ? "" : ` ${KEPT_TASK_CHECKOUT.retry.trimEnd()}`}`,
-  onGiveUp: (path: string): string => `The task checkout at ${path} stays even if you give up the lost refs.`,
+  notice: (taskId: string, settled: boolean): string =>
+    `The board kept the task checkout of task ${taskId} and no longer touches it.${settled ? "" : ` ${KEPT_TASK_CHECKOUT.retry.trimEnd()}`}`,
+  onGiveUp: (taskId: string): string => `The task checkout of task ${taskId} stays even if you give up the lost refs.`,
 } as const;
 
 function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
@@ -5645,7 +5650,7 @@ function hasOpenFailureQuestion(db: Db, taskId: string): boolean {
 
 /** ADR 0356 決定2 / ADR 0417 決定4 / ADR 0481 決定4: 解放で worker の repo を読めなかったか、読めた作業をタスクブランチへ運べなかった。
  *  checkout を残して event に在り処と理由を刻み、`todo` に戻る決着なら
- *  failure question を立てる —— 既に立っている(倒された session)なら足さない。`namesCheckout` が偽なら question は在り処を名指さない。 */
+ *  failure question を立てる —— 既に立っている(倒された session)なら足さない。`namesCheckout` が偽なら question は残したことを言わない。 */
 function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: Date, namesCheckout = true): void {
   const reason = err instanceof Error ? err.message : String(err);
   db.transaction(() => {
@@ -5656,7 +5661,7 @@ function failTaskOnRelease(db: Db, task: Task, path: string, err: unknown, now: 
       db,
       current,
       `task checkout could not be released: ${current.title}`,
-      namesCheckout ? `${reason}\n\n${KEPT_TASK_CHECKOUT.at(path)}` : reason,
+      namesCheckout ? `${reason}\n\n${KEPT_TASK_CHECKOUT.kept}` : reason,
       now,
       KEPT_TASK_CHECKOUT.retry,
     );

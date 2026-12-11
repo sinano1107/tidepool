@@ -954,7 +954,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         run();
       } finally {
         keptCheckouts.push(
-          ...listEventsOfKinds(deps.db, ["task_checkout_kept"], { after }).map(({ task_id, payload }) => KEPT_TASK_CHECKOUT.kept(payload.path, isSettled(getTask(deps.db, task_id!)?.status))),
+          ...listEventsOfKinds(deps.db, ["task_checkout_kept"], { after }).map(({ task_id }) => KEPT_TASK_CHECKOUT.notice(task_id!, isSettled(getTask(deps.db, task_id!)?.status))),
         );
       }
     };

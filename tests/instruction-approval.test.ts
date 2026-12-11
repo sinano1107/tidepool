@@ -395,6 +395,7 @@ it("止めた task の session が終わる前の答えは拒み、終わった�
 });
 
 const eventsOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ kind: string; payload: any }>;
+// ADR 0485 決定3: events の応答は task の checkout の在り処を伏せる
 const payloadsOf = async (id: string, kind: string) => (await eventsOf(id)).filter((e) => e.kind === kind).map((e) => e.payload);
 
 /** complete_task が①で止まった後、worker が checkout に人間しか書けない path を commit する —— 報告後の書き込み。 */
@@ -420,7 +421,7 @@ it("①で止めた task の解放は報告後の書き込みを観測するだ�
 
   expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(gateTip);
   expect(await payloadsOf(task.id, "task_checkout_written_after_completion")).toEqual([
-    { kind: "task_checkout_written_after_completion", path: checkout, observation: "committed", worker_tip: workerTip },
+    { kind: "task_checkout_written_after_completion", path: "<task checkout>", observation: "committed", worker_tip: workerTip },
   ]);
   expect(await payloadsOf(task.id, "task_checkout_release_failed")).toEqual([]);
 
@@ -455,7 +456,7 @@ it("①で止めた task の解放が名前の場所の事情で済まず、Quar
   expect(existsSync(checkout)).toBe(false);
   expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(gateTip);
   expect(await payloadsOf(task.id, "task_checkout_written_after_completion")).toEqual([
-    { kind: "task_checkout_written_after_completion", path: checkout, observation: "committed", worker_tip: workerTip },
+    { kind: "task_checkout_written_after_completion", path: "<task checkout>", observation: "committed", worker_tip: workerTip },
   ]);
   expect((await answer((await stopOf(task.id)).id, ["approve"])).status).toBe(200);
   expect((await payloadsOf(task.id, "task_completed")).map((p) => p.recorded_tip)).toEqual([gateTip]);
@@ -499,7 +500,7 @@ it("①の後に checkout が読めなくなっても、解放は task を失敗
   await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
 
   expect(await payloadsOf(task.id, "task_checkout_written_after_completion")).toEqual([
-    { kind: "task_checkout_written_after_completion", path: checkout, observation: "unreadable", reason: expect.stringContaining("has no git repository") },
+    { kind: "task_checkout_written_after_completion", path: "<task checkout>", observation: "unreadable", reason: expect.stringContaining("has no git repository") },
   ]);
   expect(await payloadsOf(task.id, "task_checkout_release_failed")).toEqual([]);
   expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(gateTip);

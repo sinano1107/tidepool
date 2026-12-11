@@ -1,7 +1,7 @@
 import type { Clock } from "./clock.js";
 import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
-import { latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow } from "./events.js";
+import { hideCheckoutLocations, latestEventOfTask, listEvents, NEVER_RAN_KINDS, sessionWindow, taskCheckoutLocations } from "./events.js";
 
 import { quarantineFailedTeardown, quarantineUnclosedSession, sessionHaltQuestion, spawnOfCurrentPickup } from "./failed-teardown.js";
 import type { GitHubAuth } from "./github-auth.js";
@@ -342,7 +342,8 @@ export function acceptTeardownQuarantine(deps: TeardownDeps, taskId: string): Pr
       return [() => teardown(deps, taskId, teardownStep(deps.db, taskId))];
     },
     overlapRefusal: "a failed teardown is already being re-run by another answer — answer again if this question stays open",
-    threwAgain: (thrown) => `the teardown for task ${taskId} threw again: ${thrown}`,
+    // ADR 0485 決定3: 拒否の文は人間に届く —— 本文が名指す task の checkout の在り処を伏せる
+    threwAgain: (thrown) => `the teardown for task ${taskId} threw again: ${hideCheckoutLocations(thrown, taskCheckoutLocations(deps.db, taskId))}`,
   });
 }
 

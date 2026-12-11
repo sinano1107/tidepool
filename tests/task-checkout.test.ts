@@ -381,6 +381,19 @@ it("cancelled の解放で読めない checkout は、唯一の写しを残し�
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
+// ADR 0485 決定3: 在り処を自分の文に持つ失敗は、記録(worker に届く文と同じ)には在り処を持ち、人間に届く failure question は持たない
+it("worker の repo を読めない解放の failure question は在り処を言わずに読めないことを言い、記録の理由は在り処を持つ", async () => {
+  const { task, place } = await pickedUp("task-checkout-unreadable-human-text");
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({ reason: `the task checkout at ${place.path} has no git repository` });
+  const [question] = listChildren(db, task.id);
+  expect(question!.purpose).toContain("the task checkout has no git repository\n\nThe board kept the task checkout: ");
+  expect(question!.purpose).not.toContain(place.path);
+});
+
 /** 別の根の `task/<other>` を pickup の前に名前の場所へ置き、worker が盤面の外の道(#3824 —— ここでは名前の場所から直に fetch)で
  *  それを merge し、未 commit の WIP も持つ checkout。 */
 async function mergedOtherTask(name: string, type: "work" | "review" = "work") {
@@ -418,7 +431,9 @@ it.each(["on branch", "detached"])("他の task のブランチの commit を持
   expect(releaseEvents(task.id)).toEqual([{ kind: "task_checkout_release_failed", path: place.path, reason }]);
   const [question] = listChildren(db, task.id);
   expect(question).toMatchObject({ type: "question", question_cancel_option: "abandon" });
-  expect(question!.purpose).toContain(`${reason}\n\n${KEPT_TASK_CHECKOUT.at(place.path)}`);
+  // ADR 0485 決定3: 本文は残したことだけを言い、在り処を言わない
+  expect(question!.purpose).toContain(`${reason}\n\n${KEPT_TASK_CHECKOUT.kept}`);
+  expect(question!.purpose).not.toContain(place.path);
 
   redoOwedReleases(db, named, undefined, NOW, () => false);
   expect(releaseEvents(task.id)).toHaveLength(1);

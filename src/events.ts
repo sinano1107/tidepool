@@ -1217,6 +1217,45 @@ export function listEvents(db: Db, taskId: string): EventRow[] {
     .map((r) => parseEventRow(r));
 }
 
+/** ADR 0485 決定3: 人間の面で伏せる、盤面が作った task の checkout の在り処 —— どの pickup の checkout も、読む checkout と実環境の checkout も。
+ *  面接室と作業台の在り処は入らない。 */
+export function taskCheckoutLocations(db: Db, taskId: string): string[] {
+  return listEvents(db, taskId).flatMap(({ payload }) =>
+    payload.kind === "task_checkout_opened" ? [payload.path, ...(payload.reads ?? []).map(({ path }) => path), ...(payload.real_environment ? [payload.real_environment.path] : [])] : [],
+  );
+}
+
+/** 伏せた在り処の印。 */
+export const HIDDEN_CHECKOUT = "<task checkout>";
+
+/** ADR 0485 決定3: 盤面が書いた文から在り処を伏せる —— worker に届く文(在り処を持つ)から人間に届く文を組む。主語に添えた「 at <在り処>」は
+ *  落とし、ほか(git や fs の失敗の本文が名指す path)は印に置き換える。長い在り処から伏せる —— 短い在り処が長い在り処の前置きでも長い方を残さない。 */
+export function hideCheckoutLocations(text: string, locations: readonly string[]): string {
+  return [...locations].sort((a, b) => b.length - a.length).reduce((hidden, location) => {
+    const escaped = location.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return hidden.replace(new RegExp(` at ${escaped}(?![\\w/-]|\\.\\w)`, "g"), "").replaceAll(location, HIDDEN_CHECKOUT);
+  }, text);
+}
+
+/** 人間の面(API・管理 MCP)が返す task の event —— payload のどの文字列からも task の checkout の在り処を伏せる(ADR 0485 決定3)。
+ *  記録そのものと盤面の読み手(`listEvents`)は在り処を持ったまま。 */
+export function listEventsForHumans(db: Db, taskId: string): EventRow[] {
+  const locations = taskCheckoutLocations(db, taskId);
+  const hide = (value: unknown): unknown =>
+    typeof value === "string" ? hideCheckoutLocations(value, locations)
+    : Array.isArray(value) ? value.map(hide)
+    : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, field]) => [key, hide(field)]))
+    : value;
+  return listEvents(db, taskId).map((event) => {
+    const { payload } = event;
+    // 取り置きが読まなかった linked worktree の指し先も checkout の在り処 —— worker が書いた値なので、文を伏せる鍵にせず欄ごと伏せる
+    const shown = payload.kind === "task_checkout_beyond_branch_kept"
+      ? { ...payload, outside_worktrees: payload.outside_worktrees.map(({ name, gitdir }) => ({ name, gitdir: gitdir === null ? null : HIDDEN_CHECKOUT })) }
+      : payload;
+    return locations.length === 0 && shown === payload ? event : { ...event, payload: hide(shown) as StoredEventPayload };
+  });
+}
+
 /** spawn の後に書かれうる、process を1つも持たなかった pickup の決着(ADR 0118 決定1 の never-ran)。`pickup_stopped` は
  *  spawn より前にしか書かれないので入らない。決着の kind の対応表はこれ1つ(ADR 0316 決定4)。 */
 export const NEVER_RAN_KINDS: readonly EventKind[] = ["spawn_failed", "record_container_unwritable"];

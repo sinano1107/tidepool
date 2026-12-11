@@ -669,9 +669,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
 }) {
   const { Button, IdChip } = window.TidepoolDesignSystem_8a0ead;
   const review = completionReviewLine(task);
-  // Interview の root の面接室の在り処と出題の head、受験者の checkout の在り処は詳細だけが運ぶ(ADR 0273 決定1・3 / ADR 0276 決定1 / ADR 0082)
+  // Interview の root の面接室の在り処と出題の head は詳細だけが運ぶ(ADR 0273 決定1・3 / ADR 0082)。受験者の checkout の在り処は出さない(ADR 0485 決定3)
   const [interview, setInterview] = React.useState<{ room: string; head: string } | null>(null);
-  const [checkout, setCheckout] = React.useState<string | null>(null);
   const [humanStops, setHumanStops] = React.useState<WireContract['GET /api/tasks/:id']['human_stops']>([]);
   // ADR 0374 決定2: 開いている作業台の在り処と、そこへ移るコマンドと clone の remote に足すコマンド
   const [workbench, setWorkbench] = React.useState<{ path: string; commands: string[] } | null>(null);
@@ -684,7 +683,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [issueTexts, setIssueTexts] = React.useState<NonNullable<WireContract['GET /api/tasks/:id']['issue_texts']>>([]);
   React.useEffect(() => {
     setInterview(null);
-    setCheckout(null);
     setHumanStops([]);
     setWorkbench(null);
     setBlockingRoot(null);
@@ -700,7 +698,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setBlockingRoot(full.blocking_root ?? null);
         if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
         if (task.type === 'interview') setInterview({ room: full.interview_room ?? 'not opened yet', head: full.posed_head ?? 'not posed yet' });
-        else if (task.interview_root_id != null) setCheckout(full.examinee_checkout ?? 'not opened yet');
       })
       .catch(() => {});
   }, [task.id]);
@@ -722,7 +719,6 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         </p>
       ))}
       {interview && <p style={meta} data-testid="interview-room">interview room: {interview.room}<br />posed head: {interview.head}</p>}
-      {checkout && <p style={meta} data-testid="examinee-checkout">checkout: {checkout}</p>}
       {blockingRoot && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="blocking-root">
           {BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, <IdChip id={blockingRoot.task_id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}

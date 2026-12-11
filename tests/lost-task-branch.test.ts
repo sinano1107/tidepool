@@ -1112,7 +1112,7 @@ async function movedBeforeRelease(b: Board, task: Task, completed: boolean, earl
 const kindsOf = (b: Board, task: Task) => listEvents(b.db, task.id).map(({ kind }) => kind);
 const openQuestionOf = (b: Board, task: Task) => listChildren(b.db, task.id).find((child) => child.type === "question" && child.status === "todo");
 
-it.each([["門が tip を記録した完了", false], ["旧版の完了", true]] as const)("S2(%s): 解放の前に人間が `task/<id>` を動かし盤面の tip が checkout にだけ残る完了済みの task で、give-up の回答は通り、`task/<id>` を書かず checkout を残して在り処を1回だけ告げる(ADR 0393 決定2・3、ADR 0392 決定3)", async (_, earlierVersion) => {
+it.each([["門が tip を記録した完了", false], ["旧版の完了", true]] as const)("S2(%s): 解放の前に人間が `task/<id>` を動かし盤面の tip が checkout にだけ残る完了済みの task で、give-up の回答は通り、`task/<id>` を書かず checkout を残したことを在り処を言わずに1回だけ告げる(ADR 0393 決定2・3、ADR 0392 決定3、ADR 0485 決定3)", async (_, earlierVersion) => {
   const b = await board("s2-completed");
   const task = work(b, "root");
   const { place, tip, human } = await movedBeforeRelease(b, task, true, earlierVersion);
@@ -1126,7 +1126,9 @@ it.each([["門が tip を記録した完了", false], ["旧版の完了", true]]
   expect(git(b.ws.path, "rev-parse", `refs/keep-around/${human}`)).toBe(human);
   expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
   expect(openQuestionOf(b, task)).toBeUndefined();
-  expect(answered.notice).toContain(place.path);
+  // ADR 0485 決定3: 告げるのは残したことだけで、在り処は言わない
+  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
+  expect(answered.notice).not.toContain(place.path);
   expect(answered.notice).not.toContain('"retry"');
 
   const next = await answerRepairedByHand(b);
@@ -1149,7 +1151,7 @@ async function completedOwingRelease(b: Board, task: Task, earlierVersion: boole
   return { place, tip };
 }
 
-it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、解放を失敗にして checkout を残したことを刻み、notice がその在り処を言い、merge back は今どおり親へ運ぶ(ADR 0480 決定3・4、ADR 0478 決定6)", async () => {
+it("記録の tip を持たない旧版の完了が解放を負う名前の場所で、workspace の Quarantine の回答は通り、解放を失敗にして checkout を残したことを刻み、notice が在り処を言わずに残したことを告げ、merge back は今どおり親へ運ぶ(ADR 0480 決定3・4、ADR 0478 決定6、ADR 0485 決定3)", async () => {
   const b = await board("earlier-version-owing");
   const parent = work(b, "parent");
   const task = work(b, "child", { parent_id: parent.id });
@@ -1162,7 +1164,8 @@ it("記録の tip を持たない旧版の完了が解放を負う名前の場�
   expect(kindsOf(b, task)).toEqual(expect.arrayContaining(["task_checkout_release_failed", "task_checkout_kept"]));
   expect(kindsOf(b, task)).not.toContain("task_checkout_released");
   expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
-  expect(answered.notice).toContain(`The board kept the task checkout at ${place.path} and no longer touches it`);
+  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
+  expect(answered.notice).not.toContain(place.path);
   expect(git(b.ws.path, "show", `task/${parent.id}:task.txt`)).toBe("task");
 });
 
@@ -1195,9 +1198,11 @@ it.each([["S3: checkout が tip を持つ", false], ["S1: checkout が読めな�
   expect(git(b.ws.path, "rev-parse", `refs/keep-around/${human}`)).toBe(human);
   if (!unreadable) expect(git(place.path, "rev-parse", "HEAD")).toBe(tip);
   expect(kindsOf(b, task)).toEqual(expect.arrayContaining(["task_checkout_release_failed", "task_checkout_kept"]));
-  expect(answered.notice).toContain(`The board kept the task checkout at ${place.path} and no longer touches it; you may delete it. "retry" picks this task up again`);
+  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it. "retry" picks this task up again`);
+  expect(answered.notice).not.toContain(place.path);
   const question = openQuestionOf(b, task)!;
-  expect(question.purpose).toContain(`The board kept the task checkout at ${place.path}`);
+  expect(question.purpose).toContain("The board kept the task checkout: what it holds beyond the task branch (all of it, if the task branch was lost) is not on the task branch.");
+  expect(question.purpose).not.toContain(place.path);
   expect(question.purpose).toContain("if its task branch was lost, the board makes it again from the fork source");
 
   await answer(b, question.id, "retry");
@@ -1235,7 +1240,7 @@ it("解放済みで削除が落ちて残る checkout の task で give-up して
   expect(accepted(b)).toBe(true);
   expect(existsSync(place.path)).toBe(true);
   expect(keptEvents(b.db)).toEqual([{ task_id: task.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
-  expect(answered.notice).toContain(`The board kept the task checkout at ${place.path} and no longer touches it`);
+  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
   expect(next.notice).toBeUndefined();
 });
 
@@ -1261,10 +1266,10 @@ it("give-up が失われた event を刻んだ後、同じ回答の後半で拒�
 
   expect(accepted(b)).toBe(true);
   expect(keptEvents(b.db)).toEqual([{ task_id: task.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
-  expect(answered.notice).toContain(`The board kept the task checkout at ${place.path} and no longer touches it`);
+  expect(answered.notice).toContain(`The board kept the task checkout of task ${task.id} and no longer touches it.`);
 });
 
-it.each([["disk に在る", true], ["disk に無い", false]] as const)("give-up の前の `restore the baseline` の拒否は、失われた `task/<id>` の checkout が%sときだけ、その在り処と give-up しても残ることを言う(ADR 0393 決定3)", async (_, onDisk) => {
+it.each([["disk に在る", true], ["disk に無い", false]] as const)("give-up の前の `restore the baseline` の拒否は、失われた `task/<id>` の checkout が%sときだけ、その task の checkout が give-up しても残ることを在り処を言わずに言う(ADR 0393 決定3、ADR 0485 決定3)", async (_, onDisk) => {
   const b = await board("restore-names-kept-checkout");
   const task = work(b, "root");
   const { place } = await movedBeforeRelease(b, task, true);
@@ -1275,9 +1280,10 @@ it.each([["disk に在る", true], ["disk に無い", false]] as const)("give-up
   const refusal = answerQuarantine(b, "restore the baseline");
 
   await expect(refusal).rejects.toThrow(`cannot restore refs/heads/task/${task.id} to `);
-  const says = `The task checkout at ${place.path} stays even if you give up the lost refs`;
+  const says = `The task checkout of task ${task.id} stays even if you give up the lost refs`;
   if (onDisk) await expect(refusal).rejects.toThrow(says);
   else await expect(refusal).rejects.not.toThrow(says);
+  await expect(refusal).rejects.not.toThrow(place.path);
 });
 
 it.each(["first creation", "recreation"])("pickup records the branch left by interrupted %s (ADR 0428 decision 1)", async (operation) => {
@@ -1372,7 +1378,7 @@ it("pickup never writes through a dangling symref placed after the fixing check 
   expect(createdShas(b, task)).toEqual([main]);
 });
 
-it("give-up の回答が checkout を残したと刻んだ後に後の task のやり直しで拒まれても、拒否の文が在り処を言い、次に通る回答は告げ直さない(ADR 0393 決定3)", async () => {
+it("give-up の回答が checkout を残したと刻んだ後に後の task のやり直しで拒まれても、拒否の文が在り処を言わずに残したことを言い、次に通る回答は告げ直さない(ADR 0393 決定3、ADR 0485 決定3)", async () => {
   const b = await board("kept-then-refused");
   // 解放のやり直しは task の id 順 —— 完了した task が先に残され、名前の場所の事情(残った ref の lock)で解放を負う後の task が拒む
   const [done, owing] = [work(b, "done"), work(b, "owing")].sort((p, q) => (p.id < q.id ? -1 : 1)) as [Task, Task];
@@ -1387,7 +1393,8 @@ it("give-up の回答が checkout を残したと刻んだ後に後の task の�
   const refusal = giveUpAfter(b, () => writeFileSync(lock, ""));
 
   await expect(refusal).rejects.toThrow(DomainError);
-  await expect(refusal).rejects.toThrow(`The board kept the task checkout at ${place.path} and no longer touches it; you may delete it.`);
+  await expect(refusal).rejects.toThrow(`The board kept the task checkout of task ${done.id} and no longer touches it.`);
+  await expect(refusal).rejects.not.toThrow(place.path);
   expect(keptEvents(b.db)).toEqual([{ task_id: done.id, payload: { kind: "task_checkout_kept", path: place.path } }]);
   rmSync(lock);
 

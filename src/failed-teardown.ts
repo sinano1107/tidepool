@@ -1,9 +1,13 @@
 import type { Db } from "./db.js";
-import { latestEventOfTask } from "./events.js";
+import { hideCheckoutLocations, latestEventOfTask, taskCheckoutLocations } from "./events.js";
 import { openQuarantineQuestion, registerQuarantine } from "./quarantine.js";
 
 /** failedTeardown / unclosedSession の reason(question 本文)の前置きと、投げた手の例外本文の境。2つの書き手がこの1つを共有する。 */
 const THROWN_TEXT_FOLLOWS = ":\n\n";
+
+/** 後始末が投げた例外本文 —— ADR 0485 決定3: 本文(解放した checkout を消せない fs の失敗など)が名指す task の checkout の在り処を伏せる。 */
+const thrownTeardownText = (db: Db, taskId: string, thrown: unknown): string =>
+  hideCheckoutLocations(thrown instanceof Error ? thrown.message : String(thrown), taskCheckoutLocations(db, taskId));
 
 /** 落ちた後始末を Quarantine の failedTeardown 行で立てる(ADR 0112 決定2)。既存
  *  quarantine 族の**機構だけ**を借りた形である —— 鍵は後始末のタスク id で、1件に
@@ -28,8 +32,7 @@ export function quarantineFailedTeardown(db: Db, taskId: string, err: unknown, n
     db,
     "failedTeardown",
     taskId,
-    `that teardown has been unfinished since ${startedAt}${THROWN_TEXT_FOLLOWS}` +
-      (err instanceof Error ? err.message : String(err)),
+    `that teardown has been unfinished since ${startedAt}${THROWN_TEXT_FOLLOWS}${thrownTeardownText(db, taskId, err)}`,
     now,
   );
 }

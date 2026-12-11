@@ -351,7 +351,7 @@ const readCheckoutAt = (taskId: string, rootId: string) => {
 };
 
 // 旧: root は面接室で走り、面接室の HEAD が root のブランチに乗った(ADR 0273 決定1)。ADR 0356 決定1 の後は root も受験者も面接室から開いた task の checkout で走り、面接室の HEAD は main のまま
-it("root の pickup は面接室を盤面の規約の基点の下に root の id で作り、root は面接室の外の task の checkout で走り、受験者は同じ基点の下の自分の id の checkout で走る —— 面接室の HEAD は main、実環境に受験者のブランチは立たず、受験者の workspace 列は実環境の名前で、受験者の詳細は checkout の在り処を運び、決着した後の実環境の削除の門は残った面接室を数えない(ADR 0273 決定1・8 / ADR 0276 決定1・4 / ADR 0356 決定1)", async () => {
+it("root の pickup は面接室を盤面の規約の基点の下に root の id で作り、root は面接室の外の task の checkout で走り、受験者は同じ基点の下の自分の id の checkout で走る —— 面接室の HEAD は main、実環境に受験者のブランチは立たず、受験者の workspace 列は実環境の名前で、受験者の詳細は checkout の在り処を運ばず、決着した後の実環境の削除の門は残った面接室を数えない(ADR 0273 決定1・8 / ADR 0276 決定1 / ADR 0356 決定1 / ADR 0485 決定3)", async () => {
   const deletions: WorkspaceDeletionReferences[] = [];
   t = await boot({ workspaceAdmin: { delete: async (_input, references) => (deletions.push(references), "/checkout") } });
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
@@ -369,8 +369,9 @@ it("root の pickup は面接室を盤面の規約の基点の下に root の id
   expect(git(workspacePath, "branch", "--list", `task/${root.id}`, `task/${childId}`)).toBe("");
   const detail = (await api(t.baseUrl, "GET", `/api/tasks/${childId}`)).json;
   expect(detail.workspace).toBe("reef");
-  expect(detail.examinee_checkout).toBe(lastCheckoutOf(childId));
-  expect(dirname(detail.examinee_checkout)).toBe(realpathSync(join(t.dir, "workspaces", childId)));
+  // ADR 0485 決定3: 詳細は受験者の checkout の在り処を運ばない
+  expect(detail).not.toHaveProperty("examinee_checkout");
+  expect(dirname(lastCheckoutOf(childId))).toBe(realpathSync(join(t.dir, "workspaces", childId)));
 
   await callAsTask(t, childId, "escalate", { context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }] });
   t.worker.exit(childId);

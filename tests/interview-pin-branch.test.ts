@@ -363,7 +363,7 @@ it("受験者の escalate・上限の解放は WIP を面接室の task/<id> に
 
   expect(workspaceNeedsHuman(db, root.id)).toBe(false);
   expect(existsSync(place.path)).toBe(false);
-  // 受験者の詳細(examinee_checkout)は消えた在り処を指さない
+  // 受験者の checkout の在り処は消えた在り処を指さない
   expect(examineeCheckoutPath(db, examinee.id)).toBeUndefined();
   const wip = git(room.path, "rev-parse", `task/${examinee.id}`);
   expect(git(room.path, "show", `${wip}:wip.txt`)).toBe("half an answer");

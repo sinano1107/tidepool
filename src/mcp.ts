@@ -562,7 +562,8 @@ function forceReclaimOnWorkerTreeTimeout(deps: McpDeps, task: Task, workspace: R
     task,
     `${err.message}: ${task.title}`,
     `${err.message} ${at}, so the board ended this session.` +
-      ` If the release cannot read the task checkout at ${workspace.path} either, the board keeps it; ${KEPT_TASK_CHECKOUT.beyondBranch}`,
+      // ADR 0485 決定3: failure question は人間に届く —— 在り処を言わない
+      ` If the release cannot read the task checkout either, the board keeps it; ${KEPT_TASK_CHECKOUT.beyondBranch}`,
     workspace,
   );
 }

@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskCheckoutLocations, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
@@ -2185,7 +2185,8 @@ export function registerFailureQuestion(
       // abandon's consequence is spelled out via abandonConsequence; it's
       // declared via the system-internal failure kind below, never exposed
       // to agents.
-      context: `${reason}\n\n${retry ?? ""}${abandonConsequence(db, task)}`,
+      // ADR 0485 決定3: 理由(worker に届いた失敗の文や git の本文を含む)から task の checkout の在り処を伏せる
+      context: `${hideCheckoutLocations(reason, taskCheckoutLocations(db, task.id))}\n\n${retry ?? ""}${abandonConsequence(db, task)}`,
       questions: [retry === null ? { title, options: ["abandon"], recommendation: "abandon" } : { title, options: ["retry", "abandon"], recommendation }],
       question_kind: { kind: "failure", cancel_option: "abandon" },
     },

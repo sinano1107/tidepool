@@ -17,7 +17,7 @@ import type { Db } from "./db.js";
 import { SUPPORTED_DISPLAY_LANGUAGES } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import type { DraftClient } from "./draft.js";
-import { getLogCursor, listEvents } from "./events.js";
+import { getLogCursor, listEventsForHumans } from "./events.js";
 import {
   applyExecutionSettingsChange,
   executionSettingsChangeSchema,
@@ -481,7 +481,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
           // ADR 0374 決定2: 人間担当の work 自身の作業台の在り処とコマンド —— HTTP の task の読みと同じ
           ...(presented.has_task_branch && humanWorkbenchDisplay(resolveWorkspacesBaseDir(deps.workspacesDir), task)),
         };
-        return packItems(read, "events", listEvents(deps.db, task.id).reverse(), envelope, { resumeByKey: getTaskResumesByKey });
+        return packItems(read, "events", listEventsForHumans(deps.db, task.id).reverse(), envelope, { resumeByKey: getTaskResumesByKey });
       }),
   );
   const decisionLogResumesByKey = true;

@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { appendEvent, currentAttributions, type EventPayload, type EventRow, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionOf, sessionWindow } from "../src/events.js";
+import { appendEvent, currentAttributions, type EventPayload, type EventRow, hideCheckoutLocations, latestEventOfTask, listEventsOfKinds, SESSION_WINDOW_KINDS, sessionOf, sessionWindow } from "../src/events.js";
 import { api, bootTidepool, bundledObjection, FIXTURE_OTHER_TASK, FIXTURE_TASK, HOUR, mcpClient, QUIET_EXIT, seedFixtureBoard, type Tidepool, WORKER_SPAWNED } from "./harness.js";
 
 let t: Tidepool;
@@ -191,3 +191,12 @@ it("完了報告が null の経路でも completion_reported があれば sessio
   expect(sessionOf(events, events[4]!)?.completed).toMatchObject({ id: 6, payload: { completion_report: "second try" } });
 });
 
+
+// ADR 0485 決定3: 盤面が書いた文から task の checkout の在り処を伏せる
+it("hiding checkout locations drops the location after its subject, marks it inside a path, and hides the longer of two prefixed locations first", () => {
+  const text = "the task checkout at /base/t/1 cannot be read: fatal: '/base/t/1/.git/HEAD' is broken; the next session's checkout at /base/t/12: fine, as at /base/t/1.";
+
+  expect(hideCheckoutLocations(text, ["/base/t/1", "/base/t/12"])).toBe(
+    "the task checkout cannot be read: fatal: '<task checkout>/.git/HEAD' is broken; the next session's checkout: fine, as.",
+  );
+});
