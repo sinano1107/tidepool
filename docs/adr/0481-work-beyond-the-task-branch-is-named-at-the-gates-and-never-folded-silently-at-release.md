@@ -6,6 +6,8 @@
 
 **Status 追記: 決定4 の「完了以外のすべて」から、ADR 0448 決定4 ①で承認待ちに止めた task の解放が外れ、決定7 の完了後の観測の側に移る —— worker は成功を受け取っているので、ブランチ外の作業は `beyond_branch` で記録するだけで、運ばず取り置かない([ADR 0483](0483-a-completion-stopped-for-instruction-approval-releases-like-a-completion-and-a-moved-tip-goes-back-to-the-queue.md) 決定1、2026-12-10、issue #4203)。**
 
+**Status 追記: 決定4 の「名前の場所へ入れる前に厳しい index の検査に掛ける」は取り置きに限らない —— 盤面が worktree から組んで名前の場所へ運ぶ commit(運ぶ枝の WIP、出題の写し)はすべて、運ぶ段で worker の commit と同じ厳しさの `index-pack --strict` に commit と tree の閉包の全部を掛け、落ちれば worker の repo の故障(task の失敗、checkout を残す)にする。名前の場所の側の故障にはしない(2026-12-11、issue #4497)。**
+
 2026-12-10 の triage と grilling(issue #3259)で決定。#3252 の実測で、worker が task の checkout の detached HEAD に merge commit を含む
 8 commit を積んだまま escalate し、解放はその HEAD の上の tree だけを、タスクブランチの tip を親にした WIP 1つに畳んだ。commit message と
 merge の親は名前の場所に届かず、checkout は消え、畳んだことを示す記録は残らなかった。完了の門は同じ状態を「未 commit」と名指して拒んだ。
