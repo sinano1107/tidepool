@@ -11,7 +11,7 @@ session を前提にした行がよくある(tidepool では `gh` を使え・la
 1. **worker 用の指示の file の版は、repo の宣言から盤面が spawn のたびに作る。** 生成物は commit しない。どの workspace にも効く盤面の
    機能で、宣言の無い workspace では今と同じ。
 2. **宣言は `.tidepool/worker-instructions.yaml` に置き、file の path と見出しの節の組で落とすものを名指す。** 名指せるのは指示の file の
-   集合に入る md の file だけで、単位は見出しの節だけ。落とすだけで、文字列の置き換えも代わりの文も持たない —— worker の環境の事実
+   集合に入る md の regular file だけで(symlink を辿って書かない)、単位は見出しの節だけ。落とすだけで、文字列の置き換えも代わりの文も持たない —— worker の環境の事実
    (GitHub の口・network・権限)は盤面が自分の文で session ごとに言う。置き換えの文は verb が隠された session で偽になる。
 3. **宣言が合わなければ workspace を Quarantine にする。** 名指した file や見出しが無い、宣言が読めない、範囲の外を名指している、の
    どれでも。壊れるのはほとんど保護ブランチの宣言で、task ごとに止めると同じ question が並ぶ(ADR 0274)。
@@ -30,8 +30,8 @@ session を前提にした行がよくある(tidepool では `gh` を使え・la
 7. **`.tidepool/worker-instructions.yaml` と `.tidepool/skills/**` は指示の file の集合に入る(ADR 0448 決定2)。** `.tidepool/` 全体は
    入れない —— 保守役の例外を agent の定義に及ぼさない ADR 0448 決定3 を、#3759 の移設より先に崩さないため。
 8. **spawn の記録に、使った宣言の版と落とした節(file の path と見出し)を残す。** 盤面が判定に使う tip の tree には元の file が
-   残るので、tree から「worker が何を読んだか」を組み立てる読み手(帰責の判事の workspace_document、後から辿る人間)には落とした節が
-   見えたように映る。ADR 0448 決定1 が線の信頼した版を残すのと同じ。
+   残るので、tree から「worker が何を読んだか」を組み立てる人間には落とした節が見えたように映る(帰責の判事は
+   worker が引用した文書だけを見て、届いた版は transcript に残るので、判事の材料は足さない)。ADR 0448 決定1 が線の信頼した版を残すのと同じ。
 
 ## 採らなかった案
 
