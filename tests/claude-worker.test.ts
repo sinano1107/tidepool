@@ -66,6 +66,7 @@ import {
   recordingSpawn,
   recordPrompt,
   ScriptedWorker,
+  settlingTranscripts,
   specRecordingCall,
   syntheticRefusalLine,
 } from "./fakes.js";
@@ -247,17 +248,18 @@ function registryGit(cwd: string) {
 async function makeUsageWorker(pty: PtyFn) {
   const registryDir = await makeRegistry();
   const logDir = await tempDir("tidepool-worker-logs-");
+  const db = openDb(":memory:");
   const clock = new FakeClock();
   const runtime = new FakeContainerRuntime();
   const worker = new ClaudeCodeWorker({
-    db: openDb(":memory:"),
+    db,
     clock,
     registry: { dir: registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME },
     agent: "deckhand",
     workspace: "tidepool",
     mcpUrl: "http://127.0.0.1:4589/mcp",
     logDir,
-    transcripts: new TranscriptStore(logDir),
+    transcripts: settlingTranscripts(db, logDir),
     ...containerHarness(new ProcessContainers(runtime), clock),
     pty,
   });
@@ -277,10 +279,10 @@ async function makeWorker(
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig,
 ) {
   const registryDir = await makeRegistry(registryFiles);
-  // 後始末の待ち責務(spawn 本数ぶんのログ open を待つ)はこの fixture に置く(issue #908)。
-  // onTestFinished は後から積んだものが先に走るので、下の待ちが済んでから `tempDir` が消す。
   const logDir = await tempDir("tidepool-worker-logs-");
   const db = openDb(":memory:");
+  // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)
+  const transcripts = settlingTranscripts(db, logDir);
   const clock = new FakeClock();
   const slot = new Slot();
   const recorder = recordingSpawn();
@@ -288,37 +290,6 @@ async function makeWorker(
   // から組む —— 既定から組むと、テストが hold した容器と launch の門が見る帳簿が
   // ずれて、門が効いていなくてもテストが緑になる。
   const containers = extraOptions.containers ?? passthroughContainers(recorder.spawn);
-  onTestFinished(async () => {
-    // spawn 1回ごとに worker は stream.jsonl / stderr.log の2本を非同期に open
-    // する(issue #908)。open が rm と競合すると ENOTEMPTY / ENOENT になるので、
-    // spawn 本数ぶんのファイルが揃うまで待ってから消す。揃わなければ諦めて消す
-    // (`vi.waitFor` は条件待ちで、タイムアウトしても投げるだけでハングしない)。
-    // 本数は `recorder` でなく worker_spawned で数える —— containers を差し替える
-    // テストは fixture の recorder を通らずに spawn する。数えるのは worker 自身が
-    // 書いた origin = 'board' だけ —— 当時版注入のテスト(ADR 0020 part 4)が手で
-    // 積む過去 session の worker_spawned はファイルを作らないので、数えると揃わない
-    // ファイルを timeout まで待つことになる(issue #983)。
-    const { n } = db
-      .prepare(
-        "SELECT COUNT(*) AS n FROM events WHERE kind = 'worker_spawned' AND origin = 'board'",
-      )
-      .get() as { n: number };
-    const want = n * 2;
-    if (want > 0) {
-      await vi
-        .waitFor(
-          async () => {
-            const files = await readdir(logDir).catch(() => []);
-            const ready = files.filter(
-              (name) => name.endsWith(".stream.jsonl") || name.endsWith(".stderr.log"),
-            ).length;
-            expect(ready).toBeGreaterThanOrEqual(want);
-          },
-          { timeout: 2_000, interval: 20 },
-        )
-        .catch(() => {});
-    }
-  });
   // 多くの test が exit を撃たないまま終わる —— task temp の後始末は exit / spawn-error 経路止まりなので、
   // 本番と同じ exit 経路で消す(ADR 0257。Codex 側の issue #1001 と同じ形)。上の待ちより先に走る
   onTestFinished(() => recorder.emitExit(0, null));
@@ -337,7 +308,7 @@ async function makeWorker(
     workspace: "tidepool",
     mcpUrl: "http://127.0.0.1:4589/mcp",
     logDir,
-    transcripts: new TranscriptStore(logDir),
+    transcripts,
     ...containerHarness(containers, clock),
     // Claude の分類は解決済みの値で渡る(ADR 0309)ので、Promise を真と読まないよう値で比べる
     onWorkerExited: (taskId, exit, facts) => { if (!(facts.classification instanceof Promise) && facts.classification.capInterrupted) watchdog.onWorkerExited(taskId, exit, facts); else fireWrites(facts); },
@@ -385,7 +356,7 @@ async function makeWorker(
       extraOptions.agent,
       extraOptions.auditorName,
     );
-  return { worker, start, startInCheckout, setting, logDir, db, slot, clock, registryDir, containers, stops, watchdog, enumeration, bundled, ...recorder };
+  return { worker, start, startInCheckout, setting, logDir, transcripts, db, slot, clock, registryDir, containers, stops, watchdog, enumeration, bundled, ...recorder };
 }
 
 /** Scripted stand-in at the skill-enumeration boundary (issue #56 / ADR 0025):
@@ -1814,13 +1785,14 @@ describe("ClaudeCodeWorker", () => {
   // 全部見えるので ADR 0107 の最下位 seam であるここに置く。
   const skillEnumOnFakeContainers = async (extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}) => {
     const recorder = recordingSpawn();
-    onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const runtime = new FakeContainerRuntime(recorder.spawn);
     const worker = await makeWorker(
       { "agents/deckhand.md": skilledMd("  - code-review\n") },
       // 列挙だけ実物に戻す(`undefined` で constructor の既定へ落ちる)。同梱 ping は偽物のまま(subagent は空)なので、口を通る spawn は列挙の1本
       { containers: new ProcessContainers(runtime), enumerateSkills: undefined, ...extra },
     );
+    // 記録の dir を消す makeWorker の後片付けより先に走るよう、その後に積む(#3414)
+    onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     return { ...worker, recorder, runtime };
   };
   // 実物の init 行は `agents` も持つ(ADR 0354 決定2 の列挙が読む)
@@ -2502,9 +2474,9 @@ describe("ClaudeCodeWorker", () => {
     // session を終わらせる経路が2つある以上、回収の書き方が2つあってはならない。
     // adapter が signal を直に撃たないことまで含めてここで測る。
     const recorder = recordingSpawn();
-    onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const runtime = new FakeContainerRuntime(recorder.spawn);
     const { start, db } = await makeWorker({}, { containers: new ProcessContainers(runtime) });
+    onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const task = start("task-init-container-kill", null, "deckhand", "work");
     await vi.waitFor(() => expect(recorder.processes).toHaveLength(1));
     recorder.processes[0]!.stdout.write(initLine(["Bash", "Read", "CronCreate"]));
@@ -2543,9 +2515,9 @@ describe("ClaudeCodeWorker", () => {
 
   it("ずれたまま何セッション走っても question は1枚(封じ込めは1資源につき確認1枚)", async () => {
     const recorder = recordingSpawn();
-    onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const runtime = new FakeContainerRuntime(recorder.spawn);
     const { start, db } = await makeWorker({}, { containers: new ProcessContainers(runtime) });
+    onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const { processes } = recorder;
     const reclaimedSessions = (...tasks: Task[]) => tasks.map((task) => String(sessionId(db, task.id)));
     const first = start("task-init-dup-1", null, "deckhand", "work");
@@ -2766,6 +2738,50 @@ describe("ClaudeCodeWorker", () => {
     expect(projectionPending(db, spawnedId)).toBe(false);
   });
 
+  // 盤面の runner を通さない worker では、投影は transcript の close の listener から直に走る —— 記録の dir が先に消えると
+  // 消えた transcript を読んで未処理の ENOENT になる(#3414)
+  describe("後片付けは、終了処理が始まった session の投影の決着を待ってから記録の dir を消す(#3414)", () => {
+    const spawnedOf = (db: Db, taskId: string) => listEvents(db, taskId).find((e) => e.kind === "worker_spawned")!.id;
+
+    it("exit の後、transcript の close を待って走る投影が決着するまで待つ", async () => {
+      const f = await makeWorker();
+      const task = f.start("task-settle-close");
+      await vi.waitFor(() => expect(f.processes).toHaveLength(1));
+      f.emitExit(0, null);
+
+      await f.transcripts.settled();
+
+      expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(false);
+    });
+
+    it("worker_exited と投影の束が分類の決着の後に撃たれても、その投影の決着まで待つ", async () => {
+      let fire = () => {};
+      const f = await makeWorker({}, { onWorkerExited: (_taskId, _exit, facts) => { fire = () => fireWrites(facts); } });
+      const task = f.start("task-settle-late-writes");
+      await vi.waitFor(() => expect(f.processes).toHaveLength(1));
+      f.emitExit(0, null);
+
+      let settled = false;
+      const settling = f.transcripts.settled().then(() => { settled = true; });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(settled).toBe(false);
+      fire();
+      await settling;
+
+      expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(false);
+    });
+
+    it("exit を撃たない session の印は待たない —— 投影は走らないので待ちの上限まで止まらない", async () => {
+      const f = await makeWorker();
+      const task = f.start("task-settle-never-exits");
+      await vi.waitFor(() => expect(f.processes).toHaveLength(1));
+
+      await f.transcripts.settled();
+
+      expect(projectionPending(f.db, spawnedOf(f.db, task.id))).toBe(true);
+    });
+  });
+
   it("worker_exited は自分を開いた worker_spawned の event id を持ち、そのセッションの transcript ファイル名を再構成できる(issue #379 code review)", async () => {
     const { calls, start, emitExit, db, logDir } = await makeWorker();
     const task = start("task-exit-pointer");
@@ -2790,7 +2806,7 @@ describe("ClaudeCodeWorker", () => {
     try {
       const db = openDb(":memory:");
       const recorder = recordingSpawn();
-      onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
+      const transcripts = settlingTranscripts(db, "worker-logs");
       const worker = new ClaudeCodeWorker({
         db,
         clock: new FakeClock(),
@@ -2799,7 +2815,7 @@ describe("ClaudeCodeWorker", () => {
         workspace: "tidepool",
         mcpUrl: "http://127.0.0.1:4589/mcp",
         logDir: "worker-logs",
-        transcripts: new TranscriptStore("worker-logs"),
+        transcripts,
         ...containerHarness(passthroughContainers(recorder.spawn)),
         ...noSkillPings,
       });
@@ -2814,6 +2830,9 @@ describe("ClaudeCodeWorker", () => {
       expect(isAbsolute(configPath)).toBe(true);
       // and the file really is where the flag says it is
       await readFile(configPath, "utf8");
+      // task temp の後始末(ADR 0257)。投影は相対の transcript path を読むので、cwd を戻す前に決着させる(#3414)
+      recorder.emitExit(0, null);
+      await transcripts.settled();
     } finally {
       process.chdir(prevCwd);
     }
@@ -3929,6 +3948,8 @@ describe("ClaudeCodeWorker", () => {
 
     const db = openDb(":memory:");
     const recorder = recordingSpawn();
+    const logDir = await tempDir("tidepool-worker-logs-");
+    const transcripts = settlingTranscripts(db, logDir);
     onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     const worker = new ClaudeCodeWorker({
       db,
@@ -3937,8 +3958,8 @@ describe("ClaudeCodeWorker", () => {
       agent: "deckhand",
       workspace: "tidepool",
       mcpUrl: "http://127.0.0.1:4589/mcp",
-      logDir: await tempDir("tidepool-worker-logs-"),
-      transcripts: new TranscriptStore(await tempDir("tidepool-worker-logs-")),
+      logDir,
+      transcripts,
       ...containerHarness(passthroughContainers(recorder.spawn)),
       ...noSkillPings,
     });

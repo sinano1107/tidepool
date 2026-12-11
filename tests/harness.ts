@@ -136,6 +136,7 @@ import {
   pinnedCliVersions,
   recordingSpawn,
   ScriptedWorker,
+  SettlingTranscripts,
   withHealthyUsage,
 } from "./fakes.js";
 import { makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
@@ -425,6 +426,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   const { db } = home;
   if (!existingBoard) rememberFixtureHeadRepos(db);
   containers.taskIdForSession = (id) => /^\d+$/.test(id) ? getEvent(db, Number(id))?.task_id ?? undefined : undefined;
+  const transcripts = options.transcripts ?? new SettlingTranscripts(db, dir);
   const server = await startBoardOnHome(home, () => startServer({
     db,
     port: 0,
@@ -447,7 +449,7 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
       return worker;
     }),
     containerRuntime: options.containerRuntime ?? containers,
-    transcripts: options.transcripts ?? new TranscriptStore(dir),
+    transcripts,
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
     // 面接室(ADR 0273 決定1)は盤面の家の下に作る —— テストがホームの既定の基点に書かない
@@ -512,7 +514,15 @@ export async function bootTidepool(options: BootOptions = {}): Promise<Tidepool>
   // 途中に来た2度目が撃ち直しを起こし、2度目の `close()` が ERR_SERVER_NOT_RUNNING で
   // 落ちる。`stopping` は1度目の呼び手が立て、以降の呼び手は同じ Promise を待つだけになる。
   let stopping: Promise<void> | undefined;
-  const stopServer = () => (stopping ??= server.stop().then(() => { boards.delete(mcpBaseUrl); }));
+  const stopServer = () => (stopping ??= (async () => {
+    // 終了処理が始まった session の投影は transcript の close の後に走る —— 盤面が db を閉じる前に決着させる(#3414)
+    try {
+      if (transcripts instanceof SettlingTranscripts) await transcripts.settled();
+    } finally {
+      await server.stop();
+    }
+    boards.delete(mcpBaseUrl);
+  })());
   // 同じ理由で `rm(dir)` も1度だけ —— 2度目の呼び手が同じ dir を並行に消しにいかない。
   let removing: Promise<void> | undefined;
   return {

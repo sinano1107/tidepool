@@ -48,6 +48,7 @@ import {
   passthroughContainers,
   recordingSpawn,
   recordPrompt,
+  settlingTranscripts,
   unusedLanding,
   withHealthyUsage,
 } from "./fakes.js";
@@ -578,11 +579,13 @@ You are the Codex worker.`,
   });
   const db = openDb(":memory:");
   const process = recordingSpawn();
+  const codexHome = await tempDir("tidepool-codex-home-");
+  const logDir = await tempDir("tidepool-codex-logs-");
+  // 下で積む exit の後片付けより後に走り、`tempDir` が dir を消すより先に投影の決着を待つ(#3414)
+  const transcripts = settlingTranscripts(db, logDir);
   // 多くの test が exit を撃たないまま終わる —— #705 の後始末は exit / spawn-error 経路
   // 止まりなので、それらは task の一時ディレクトリを os.tmpdir() に残す(issue #1001)。
   onTestFinished(() => process.emitExit(0, null));
-  const codexHome = await tempDir("tidepool-codex-home-");
-  const logDir = await tempDir("tidepool-codex-logs-");
   const appServerCall = fakeAppServerCall(appServer);
   const clock = new FakeClock();
   // 組の停止は作業台をこの基点に開く(ADR 0373 決定9)—— 共有の tmpdir に残さない
@@ -597,7 +600,7 @@ You are the Codex worker.`,
     workspace: "work",
     workspacesDir,
     mcpUrl: "http://127.0.0.1:4590/mcp",
-    transcripts: new TranscriptStore(logDir),
+    transcripts,
     codexHome,
     cliVersion: CLI_VERSION,
     executable: "/opt/tidepool/bin/codex",
