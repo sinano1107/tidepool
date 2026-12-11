@@ -768,6 +768,12 @@ function openTaskCheckout(
       try {
         mkdirSync(join(path, ".git", "hooks"), { recursive: true });
         writeFileSync(join(path, ".git", "hooks", "commit-msg"), commitMsgHook(process.execPath), { mode: 0o755 });
+        // #4460: sandbox が置く stub(runtime#139 の shadow と settingsDenyWrite の bind、ADR 0360 Status 追記)を worker 自身の
+        // git status / add -A から外す。checkout に無い path だけを書く —— 在る path まで外すとそこに足した本物の file が add -A から漏れ、
+        // `/` で固定しないと深い同名も隠れる。盤面の検査は盤面の view で読むのでこの exclude は効かない(ADR 0356 決定3)
+        const stubs = SANDBOX_STUB_PATHS.filter((stub) => !existsSync(join(path, stub))).map((stub) => `/${stub}\n`).join("");
+        mkdirSync(join(path, ".git", "info"), { recursive: true });
+        writeFileSync(join(path, ".git", "info", "exclude"), `# tidepool: sandbox stubs (sandbox-runtime#139); a real file here needs git add -f\n${stubs}`);
       } catch (cause) {
         throw new CheckoutHostError(`${description} cannot be created: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
       }

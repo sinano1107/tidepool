@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { agentGitIdentityEnv } from "../src/claude-worker.js";
@@ -7,6 +7,7 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit } from "../src/git.js";
+import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { quarantineWorkspace, type RunPlace, recordTaskCheckoutTip } from "../src/workspace.js";
 import {
@@ -88,6 +89,71 @@ it("pickup で開いた checkout で agent の身元が commit すると、messa
   commitAsAgent(checkout, "--allow-empty", "-m", "Fixes #12");
 
   expect(git(checkout, "log", "-1", "--format=%B")).toBe("Fixes `#12`");
+});
+
+// #4460: sandbox が置く stub を worker 自身の git status / add から外す
+it("pickup で開いた task の checkout の info/exclude は、checkout に無い sandbox の stub の path を根に固定して並べる", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
+  const task = await registerWork(t, "build the thing");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+
+  // fixture の tip は README.md だけなので、一覧の全部が無い path(一覧の中身は #4365 が広げうる)
+  expect(readFileSync(join(checkout, ".git", "info", "exclude"), "utf8")).toBe([
+    "# tidepool: sandbox stubs (sandbox-runtime#139); a real file here needs git add -f",
+    ...SANDBOX_STUB_PATHS.map((path) => `/${path}`),
+    "",
+  ].join("\n"));
+});
+
+it("task の checkout の根の 0 byte の stub は checkout 自身の git status にも add -A にも出ず、深い同名の file は出る", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
+  const task = await registerWork(t, "build the thing");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  writeFileSync(join(checkout, ".bashrc"), "");
+  mkdirSync(join(checkout, ".claude"));
+  writeFileSync(join(checkout, ".claude", "agents"), "");
+  mkdirSync(join(checkout, "sub"));
+  writeFileSync(join(checkout, "sub", ".bashrc"), "");
+
+  expect(git(checkout, "status", "--porcelain", "--untracked-files=all")).toBe("?? sub/.bashrc");
+  git(checkout, "add", "-A");
+  expect(git(checkout, "diff", "--cached", "--name-only")).toBe("sub/.bashrc");
+});
+
+it("tip が .claude/agents/ を追跡する task の checkout は exclude にその path を持たず、そこに足した file は add -A で stage される", async () => {
+  const ws = await makeWorkspace("sandbox");
+  mkdirSync(join(ws.path, ".claude", "agents"), { recursive: true });
+  commitWork(ws.path, ".claude/agents/reviewer.md", "reviewer\n");
+  t = await bootTidepool({ workspace: ws });
+  const task = await registerWork(t, "add an agent");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+
+  expect(readFileSync(join(checkout, ".git", "info", "exclude"), "utf8").split("\n")).not.toContain("/.claude/agents");
+  writeFileSync(join(checkout, ".claude", "agents", "writer.md"), "writer\n");
+  git(checkout, "add", "-A");
+  expect(git(checkout, "diff", "--cached", "--name-only")).toBe(".claude/agents/writer.md");
+});
+
+// exclude は worker 自身の git だけに効く —— 門は盤面の view で読み、stub の path の本物の file を今までどおり名指す(ADR 0356 決定3 / ADR 0360)
+it("stub の path に中身のある file を置いて add -A で commit すると、file は漏れて完了の門がその path を名指して拒む", async () => {
+  t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
+  const task = await registerWork(t, "configure the editor");
+  await t.clock.advance(HOUR);
+  const checkout = checkoutOf(t.db, task.id);
+  mkdirSync(join(checkout, ".vscode"));
+  writeFileSync(join(checkout, ".vscode", "settings.json"), "{}\n");
+  writeFileSync(join(checkout, "notes.txt"), "the deliverable\n");
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-m", "configure the editor");
+
+  const res = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain(".vscode/settings.json");
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 
 function commitAsAgent(checkout: string, ...args: string[]) {
