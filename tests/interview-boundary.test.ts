@@ -259,6 +259,18 @@ it("root の get_current_task は仮説・測る仕事・根拠の id・測る�
   });
 });
 
+// #4460: worker の走らない読み専用の checkout には sandbox の stub の exclude を書かない
+it("root の pickup は task の checkout にだけ info/exclude を書き、実環境を読む checkout には書かない", async () => {
+  t = await boot({ workspace: await makeWorkspace("reef") });
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  await runNow(t, root.id);
+  const checkout = checkoutOf(t.db, root.id);
+  const realEnvironment = sessionRealEnvironmentCheckout(t.db, root.id)!.path;
+
+  expect(existsSync(join(checkout, ".git", "info", "exclude"))).toBe(true);
+  expect(existsSync(join(realEnvironment, ".git", "info", "exclude"))).toBe(false);
+});
+
 it("実環境の名前が registry から消えた(drift)root の get_current_task は、記録した在り処を載せて許可ドメインを空にし、Quarantine を立てない(ADR 0426 決定3 / ADR 0363 決定2)", async () => {
   const workspace = { ...(await makeWorkspace("reef")), allowed_domains: ["registry.npmjs.org"] };
   const registry = driftable(workspace);

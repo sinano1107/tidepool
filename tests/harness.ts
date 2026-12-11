@@ -885,8 +885,8 @@ export async function withPushDuringWrap<T>(workbench: string, run: () => Promis
 export function commitWork(path: string, file: string, body: string): void {
   writeFileSync(join(path, file), body);
   // その1ファイルだけを stage する: `add -A` だと、テストがわざと untracked のまま
-  // 残している sandbox shadow まで巻き込んで測りたい差を消す
-  git(path, "add", "--", file);
+  // 残している sandbox shadow まで巻き込んで測りたい差を消す。-f: task の checkout の info/exclude が stub の path を外す(#4460)
+  git(path, "add", "-f", "--", file);
   git(path, "commit", "-m", `add ${file}`);
 }
 
