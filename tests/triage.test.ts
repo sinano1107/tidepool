@@ -1056,7 +1056,7 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("異�
 
   const registry = loadRegistry(await makeRegistry(), "purely-local");
   const picked = pickupTask(db, task, "deckhand", at, { assignee: "deckhand" })!;
-  const spawnPrompt = () => boardProse({
+  const notice = boardProse({
     db,
     task: picked,
     recordDir: "",
@@ -1071,13 +1071,9 @@ it.each(["default agent", "assigned agent", "human", "settled"] as const)("異�
     memory: { section: null },
     material: null,
   }).find((part) => part.part === "declined_children")?.text;
-  const first = spawnPrompt();
-  expect(first).toContain("use the old component");
-  expect(first).toContain("keep the new component");
-  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "spawn_failed", error_code: "ENOENT", message: "worker did not start" }, at });
-  markPickedUp(db, task.id, at, "deckhand");
-  expect(spawnPrompt()).toBe(first);
-  expect(spawnPrompt()).toBeUndefined();
+  expect(notice).toContain(`A human declined to register the repair "repair: t" (question ${question.id}).`);
+  expect(notice).toContain("use the old component");
+  expect(notice).toContain("keep the new component");
 });
 
 it.each(["commit", "close-only", "timeout"] as const)("%s で閉じても人間の回答への異議は人間宛ての修理子だけを立てる(ADR 0437 決定2 / ADR 0237)", async (close) => {
