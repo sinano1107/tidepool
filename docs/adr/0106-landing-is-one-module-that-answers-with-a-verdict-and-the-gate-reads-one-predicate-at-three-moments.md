@@ -1,6 +1,6 @@
 # 着地は1つの module が verdict で答え、門は3時点で同じ述語を読む
 
-**Status 追記: 決定3 の門の述語に「子孫の書く先に生きている conflict の受け手が無い」が加わる([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定3、2026-12-11、issue #4509)。**
+**Status 追記: 決定3 の門の述語に「根自身とその子孫の書く先に生きている conflict の受け手が無い」が加わる([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定3、2026-12-11、issue #4509)。**
 
 **Status 追記: 決定4 の「呼び手は2つの扉だけ」は ADR 0241 で置き換わった** —— 入口は着地する相手を名指しせず収束を突くだけになり、起動と毎時のティックも突く。決定1 の verdict と決定5 の「回答中の question を除く」は、収束の1回の結果として残る。
 

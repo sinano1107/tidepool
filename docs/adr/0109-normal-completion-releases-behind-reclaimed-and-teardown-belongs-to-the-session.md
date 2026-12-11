@@ -1,5 +1,7 @@
 # 通常完了の解放も回収済み観測を門とし、後始末は worker session の一部である
 
+**Status 追記: 決定1 の解放(tree rule / merge-back / 休止位置)と追記1 の起動時復旧の順から merge back が外れる —— 後始末は収束を突き、merge back は収束が書く先ごとに運ぶ。着地が失われないことは、収束が記録と内容から導くことで変わらない([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定4、2026-12-11、issue #4509)。**
+
 **Status 追記: 決定3 の「review の完了・`escalate`・`decompose` は従来どおり退避する」は、read-only 保証を運ぶ type では置き換わる —— どの経路でもタスクブランチに何も運ばず、残っていた変更は記録して checkout を消す。再開した review の HEAD と read-only の子の fork 元が `task/<review>` を読むので、「タスクブランチに留まる」は無害でなくなった([ADR 0463](0463-a-release-of-a-type-carrying-the-read-only-guarantee-carries-nothing-to-its-task-branch-and-records-what-it-left.md) 決定1・2、2026-12-06、issue #4286)。**
 
 **Status 追記: 決定3 の「退避せず quarantine に落とす」は task の checkout では「記録の tip だけを運び、報告後の書き込みは event に記録する」に替わる —— 名前の場所は worker が書けず、merge back は記録の tip しか運ばない([ADR 0359](0359-the-completion-gate-lands-the-tip-in-the-record-before-done-and-a-completed-release-carries-only-the-recorded-tip.md) 決定2・3、2026-11-08、issue #3053)。**
