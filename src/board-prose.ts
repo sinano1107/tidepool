@@ -1,10 +1,11 @@
 /** 盤面が書いた文面の正本(ADR 0157 決定3)。中身は Harness を問わず同じで、adapter が差し込むのは
  *  その Harness に実在する機構の名前だけである。 */
 
+import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
 import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
-import { type EventRow, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { type EventRow, keptWorkRefPrefix, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
 import { effectiveAuthority, roleOfTask } from "./role.js";
@@ -26,7 +27,7 @@ import {
   whyNoReturnDestination,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
-import { completionTreeGateApplies } from "./workspace.js";
+import { completionTreeGateApplies, taskBranch } from "./workspace.js";
 
 /** doctrine の Harness の語のスロット(ADR 0157 決定3)。「委譲先の語」と「Workflow 段落の有無」の2つだけ。
  *  task ごとに変わるのは別の引数 `verbs`(task ごとの verb の差し替え —— ADR 0245 決定2 / ADR 0253 決定5)で、Harness の語ではない。 */
@@ -491,7 +492,7 @@ export type PromptPart =
   | { part: "authority"; text: string; source: "profile" | "reviewer" | "repair"; profile?: string }
   | { part: "injected_skill"; text: string; workspace: string; name: string; path: string }
   | {
-      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
+      part: "roster" | "doctrine" | "interview_discipline" | "protocol" | "task_diff" | "kept_work" | "instruction_rework" | "declined_children" | "review_instruction_replacement" | "historical_definition" | "memory" | "meta_review_material";
       text: string;
     };
 
@@ -537,6 +538,7 @@ export function boardProse(input: {
   const authority = authoritySection(source === "reviewer" && roster !== undefined ? REVIEWER_ROSTER_LINE : guidance, source !== "profile");
   const instructed = instructedReviewStage(db, task);
   const stage = instructed?.stage;
+  const opened = latestEventOfTask(db, task.id, "task_checkout_opened", input.spawnedEventId)?.payload;
   const pastEvents = listEvents(db, task.id).filter((e) => e.id < input.spawnedEventId);
   const turnsBySpawn = sessionTurnObservationsBySpawn(pastEvents);
   const undelivered = eventsAfterLastSpawnWithObservedTurn(pastEvents, turnsBySpawn);
@@ -545,7 +547,8 @@ export function boardProse(input: {
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
-    ["task_diff", taskDiffSection(db, task.id, input.spawnedEventId)],
+    ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff)}` : ""],
+    ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered)],
     ["declined_children", declinedChildrenSection(db, undelivered)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
@@ -577,10 +580,26 @@ export function boardProse(input: {
   ];
 }
 
-/** ADR 0457 決定4: この session の checkout が差分を読む task を持つときだけ、その差分の始点を checkout の事実の1文で伝える。 */
-function taskDiffSection(db: Db, taskId: string, spawnedEventId: number): string {
-  const diff = latestEventOfTask(db, taskId, "task_checkout_opened", spawnedEventId)?.payload.task_diff;
-  return diff ? `\n\n${taskDiffSentence(diff)}` : "";
+/** ADR 0481 決定6: 項目は取り置きの記録で補い、この checkout へ運んだ ref だけを伝える。 */
+function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events: readonly EventRow[]): string {
+  const prefix = keptWorkRefPrefix(taskId);
+  const refs = new Map(boardRefs.filter(({ ref }) => ref.startsWith(prefix)).map(({ ref, value }) => [ref, value]));
+  if (refs.size === 0) return "";
+  const contents = new Map<string, string>();
+  const reasons: string[] = [];
+  for (const { payload } of events) {
+    if (payload.kind !== "task_checkout_beyond_branch_kept") continue;
+    const matching = payload.refs.filter(({ ref, sha }) => refs.get(ref) === sha);
+    if (matching.length === 0) continue;
+    for (const { ref, holds } of matching) contents.set(ref, holds);
+    reasons.push(...payload.items.map((item) => `- ${beyondBranchWording(item, taskBranch(taskId)).fact}`));
+  }
+  const lines = Array.from(refs, ([ref, value]) => {
+    const holds = contents.get(ref);
+    return `- ${ref} at ${value}${holds ? `: ${holds}` : ""}`;
+  });
+  const why = reasons.length === 0 ? "" : `\n\n### Reasons recorded at earlier releases\n\n${reasons.join("\n")}`;
+  return `\n\n## Work the board saved in your checkout\n\n${lines.join("\n")}${why}`;
 }
 
 /** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */

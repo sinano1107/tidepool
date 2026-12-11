@@ -87,6 +87,16 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
   recordKnowledge(db, fixtureMemoryWrites(declared), { scope: null, path: "build", title: "Run the tests", text: "Run the tests.", source: { commit: "0a46a46" }, author: { activity: "worker_verb", name: "deckhand" } }, "worker", at);
   recordBehavior(db, declared, humanEntryInput(db, { workspace: null, path: "review", title: "Fold duplicates first", text: "x", addressee: null }), "webui", at);
   const ship = work("ship");
+  // ADR 0481 決定6: 前の解放で取り置いた ref と項目を、開いた checkout の記録で注入する。
+  const ref = `refs/board/kept/${ship.id}/1/0`;
+  const sha = "a".repeat(40);
+  appendEvent(db, {
+    taskId: ship.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: {
+      kind: "task_checkout_beyond_branch_kept", path: "/before", pickup: 1,
+      items: [{ kind: "ref", ref: "refs/heads/side", sha }], refs: [{ ref, sha, holds: "refs/heads/side" }], outside_worktrees: [],
+    },
+  });
+  appendEvent(db, { taskId: ship.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkout", board_refs: [{ ref, value: sha }] } });
   const shipped = work("shipped");
   completeTask(db, shipped, WORK_COMPLETION, "reef-crab", at, "worker");
   const integration = listChildren(db, shipped.id).find((child) => child.type === "review")!;

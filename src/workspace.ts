@@ -40,6 +40,7 @@ import {
   type IntakeEntry,
   type KeptRef,
   type KeptValue,
+  keptWorkRefPrefix,
   latestEventOfTask,
   pickupSpawn,
   type ReadCheckout,
@@ -596,16 +597,18 @@ const CHECKOUT_LAYOUT = {
 
 export { CheckoutHostError } from "./git.js";
 
-/** ADR 0356 決定2: 番地 `at` に自分の git directory を空の template から作り、`from`(既定は名前の場所)の `source`(ref の名前か sha)だけを
- *  ローカルの `branch` へ fetch して checkout する。名前の場所の objects は借りない複製で、引いたものの閉包を全部持つ(ADR 0411 決定1・2・7)。`config` は init の直後に置く git config(作業台の `receive.denyCurrentBranch=updateInstead`、
+/** ADR 0356 決定2: 番地 `at` に自分の git directory を空の template から作り、`from`(既定は名前の場所)の `source`(ref の名前か sha)を
+ *  ローカルの `branch` へ fetch して checkout する。ADR 0481 決定6 の取り置きは `refspecs` で一緒に引く。
+ *  名前の場所の objects は借りない複製で、引いたものの閉包を全部持つ(ADR 0411 決定1・2・7)。`config` は init の直後に置く git config(作業台の `receive.denyCurrentBranch=updateInstead`、
  *  ADR 0371 決定9)。番地を作れないのは host 側の失敗(`description` が文の主語)。fetch の失敗は `fetchFailure` が包み(無ければ素のまま)、
  *  tree の展開の失敗は素のまま。返すのは実体の綴りの在り処。 */
-function makeCheckout({ at, named, from = named.path, source, branch, description, config = {}, fetchFailure }: {
+function makeCheckout({ at, named, from = named.path, source, branch, refspecs = [], description, config = {}, fetchFailure }: {
   at: string;
   named: WorkspaceConfig;
   from?: string;
   source: string;
   branch: string;
+  refspecs?: readonly string[];
   description: string;
   config?: Record<string, string>;
   fetchFailure?: (cause: unknown) => unknown;
@@ -627,7 +630,7 @@ function makeCheckout({ at, named, from = named.path, source, branch, descriptio
   // なる object を名前の場所の側で止める
   // ADR 0481 決定10: tag を追わない —— 注釈付き tag の object は tip から辿れず、ブランチ外の作業として当たる
   try {
-    boundedOnBoardCopy(path, "-c", "core.logAllRefUpdates=false", ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", "--update-head-ok", from, `${source}:refs/heads/${branch}`);
+    boundedOnBoardCopy(path, "-c", "core.logAllRefUpdates=false", ...STRICT_FETCH, "fetch", ...FETCH_FLAGS, "--no-tags", "--update-head-ok", from, `${source}:refs/heads/${branch}`, ...refspecs);
   } catch (cause) {
     throw fetchFailure ? fetchFailure(cause) : cause;
   }
@@ -726,7 +729,7 @@ export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: 
 }
 
 /** ADR 0356 決定2: pickup ごとに task の checkout を作る。番地は基点 + task id + pickup の event id(ADR 0353 と同じ鍵)なので、
- *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチだけを引いた複製で、閉包を全部持つ(ADR 0411 決定1)
+ *  前の session が残した checkout は動かさず再利用もしない。どの type でもタスクブランチとその task の取り置きを引いた複製で、閉包を全部持つ(ADR 0411 決定1 / ADR 0481 決定6)
  *  —— Interview の役は兄弟の答案を見ない。閉包が読めない名前の場所では fetch が落ち、呼び手の quarantine へ(ADR 0411 決定5)。root の番地は面接室
  *  (基点 + root id)の外 —— 面接室の内側に checkout を置かない(ADR 0276 決定1)。開いた event は repo ができた後に書く(ADR 0329)。
  *  ADR 0414 決定1・2・6: どの役でも task の checkout と読み専用の checkout を全部作ってから固定(`fixing.fix`)を書き、作れないか固定が
@@ -744,6 +747,7 @@ function openTaskCheckout(
   const role = interviewRole(db, task);
   const at = CHECKOUT_LAYOUT.task.at(workspacesBaseDir, role === "root" ? `${task.id}.checkout` : task.id, pickup.id);
   const branch = taskBranch(task.id);
+  const keptPrefix = keptWorkRefPrefix(task.id);
   const description = `the task checkout of ${task.id}`;
   // 面接室が提供するものの閉包は pickup の門の (task, 面接室) の項が先に確かめている。門の後に面接室から fetch する・tree を展開するのに
   // 落ちたら、この checkout でも下の読み専用の checkout でも、fetch 元の面接室の性質としてその task の項の文で面接室の名前で止まる
@@ -760,9 +764,11 @@ function openTaskCheckout(
   let reads: ReadCheckout[];
   let realEnvironment: ReadCheckout | undefined;
   let diff: TaskDiffRecord | undefined;
+  let boardRefs: BoardRef[];
   try {
     try {
-      path = makeCheckout({ at, named, source, branch, description });
+      // ADR 0481 決定6: 名前の場所にいまある ref だけを fetch する —— 面接室の作り直しでは ref だけが消える。
+      path = makeCheckout({ at, named, source, branch, description, refspecs: [`${keptPrefix}*:${keptPrefix}*`] });
       // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は
       // `localGitEnv`(src/git.ts)の `core.hooksPath=/dev/null` で hooks を切ったままなので、盤面の commit には効かない
       try {
@@ -797,6 +803,11 @@ function openTaskCheckout(
       fixing.checkBeforeFixing(path);
     }
     diff = writeTaskDiffStart(db, named, task, path, now, copySource);
+    boardRefs = git(path, "for-each-ref", "--format=%(refname) %(objectname)", keptPrefix).split("\n").filter(Boolean).map((line) => {
+      const [ref, value] = line.split(" ") as [string, string];
+      return { ref, value };
+    });
+    if (diff && "start" in diff) boardRefs.push({ ref: TASK_DIFF_START_REF, value: diff.start });
     fixing.fix(forkSource);
   } catch (err) {
     // 作りかけも番地で消す(読み専用の checkout は fetch の前に番地を作る)
@@ -816,7 +827,7 @@ function openTaskCheckout(
       ...(reads.length > 0 && { reads }),
       ...(realEnvironment && { real_environment: realEnvironment }),
       ...(diff && { task_diff: diff }),
-      ...(diff && "start" in diff && { board_refs: [{ ref: TASK_DIFF_START_REF, value: diff.start }] }),
+      ...(boardRefs.length > 0 && { board_refs: boardRefs }),
     },
   });
 }
@@ -5319,7 +5330,7 @@ function keepBeyondBranch(
   const origins = read.origins!;
   const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return namedTip;
-  const prefix = `refs/board/kept/${task.id}/${pickup}/`;
+  const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
   const branch = taskBranch(task.id);
   const items = beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
