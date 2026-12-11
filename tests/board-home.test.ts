@@ -127,7 +127,7 @@ describe("startBoardOnHome: 盤面の版を起動の最初に書く(ADR 0476 決
     );
     const rows = listEventsOfKinds(opened.db, ["board_started"]);
     expect(rows.map(({ task_id, actor_id, origin, payload }) => ({ task_id, actor_id, origin, payload }))).toEqual([
-      { task_id: null, actor_id: "tidepool", origin: "board", payload: { kind: "board_started", ...REVISION } },
+      { task_id: null, actor_id: "tidepool", origin: "board", payload: { kind: "board_started", ...REVISION, node: process.version } },
     ]);
     expect(rows[0]!.id).toBeLessThan(startedRow);
     await started.stop();

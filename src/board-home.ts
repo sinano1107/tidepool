@@ -165,7 +165,7 @@ export async function startBoardOnHome(opened: OpenedBoardHome, start: () => Pro
   try {
     if (boardStart) {
       const revision = boardStart.revision();
-      appendEvent(opened.db, { taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at: boardStart.clock.now(), payload: { kind: "board_started", ...revision } });
+      appendEvent(opened.db, { taskId: null, actorId: BOARD_ACTOR_ID, origin: "board", at: boardStart.clock.now(), payload: { kind: "board_started", ...revision, node: process.version } });
     }
     server = await start();
   } catch (err) {

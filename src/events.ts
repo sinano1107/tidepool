@@ -880,7 +880,7 @@ export type EventPayload =
   // bytes = 切る前の CallToolResult を丸ごとシリアライズしたバイト数(ADR 0195 追記1)。worker の面では session の task id を載せる。
   | { kind: "response_truncated"; surface: "management" | "worker"; verb: string; bytes: number; budget: number; task_id?: string }
   // ADR 0476 決定1・5: 盤面が起動時に1回書く盤面の版(盤面スコープ)。読み手は不具合を追う人間だけ —— push・決定ログ・judge の入力に載せない
-  | ({ kind: "board_started" } & BoardRevision);
+  | ({ kind: "board_started"; node: string } & BoardRevision);
 
 export type EventKind = EventPayload["kind"];
 

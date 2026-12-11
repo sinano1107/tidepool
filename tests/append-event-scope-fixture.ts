@@ -14,7 +14,7 @@ declare const at: Date;
   appendEvent(db, { taskId: "t", actorId: "w", origin: "mcp", payload: { kind: "memory_settings_changed", injection_token_cap: 1 }, at });
   // ADR 0476 決定5: 盤面の版は task に帰属しない —— judge の入力(task の event 列、`listEvents(db, taskId)`)に載らない
   // @ts-expect-error
-  appendEvent(db, { taskId: "t", actorId: "tidepool", origin: "board", payload: { kind: "board_started", commit: "c", snapshot: null, untracked: [] }, at });
+  appendEvent(db, { taskId: "t", actorId: "tidepool", origin: "board", payload: { kind: "board_started", commit: "c", snapshot: null, untracked: [], node: "v22.0.0" }, at });
   // ADR 0476 決定5: 決定ログ・未読数・push の一覧(HUMAN_FACING_KINDS)に入らない
   // @ts-expect-error
   const humanFacing: (typeof HUMAN_FACING_KINDS)[number] = "board_started";
