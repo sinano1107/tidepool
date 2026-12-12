@@ -12,7 +12,8 @@ worker の GitHub の verb(ADR 0450)には edge を張る口が無かった。re
    に固定する。作る時に設定できるもの(タイトル・本文・label・edge・コメント)は直せる。状態・assignee のように作る時に設定できないものは持たない。
 2. **権限の単位は verb でなく操作である。** agent 定義は `github_operations` に操作の名前を列挙する(`github_verbs` を改名し、互換の表記は
    持たない)。操作は `issue_list` / `issue_view` / `issue_create` / `issue_comment` / `dependency_add` / `issue_edit` / `comment_edit` /
-   `dependency_remove`。要求していない操作は欄として面に出さず、渡されれば床で拒む。verb の欄と説明文は、その session に開いた操作と段から作る。
+   `dependency_remove`。要求していない操作は欄として面に出さず、渡されれば床で拒む。要求した段が上限を超えるときは、上限の中で届く
+   最も上の段まで開き、削った段は伏せた事実として残す —— 丸ごと伏せると、許された範囲の修正まで失う。verb の欄と説明文は、その session に開いた操作と段から作る。
 3. **直す操作は編集の段 `:session` < `:task` < `:agent` < `:any` で要求し、上の段は下を含む。** 「書いたもの」はその欄の最後の書き手が段の中に
    いるときだけで、人間や他の者が後から変えたもの(triage が付け替えた label を含む)は `:any` が要る。edge は張った書き手で数える。
 4. **外向きの上限の分類は `read` < `external_append` < `external_write` < `workspace_or_host_write` にする。** 軸は「他の書き手が書いたものに
