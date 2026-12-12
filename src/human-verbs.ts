@@ -130,6 +130,7 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   openedPlaceNames,
+  openMergeBackWorkbenchUnder,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   type ProposalAmendment,
@@ -1376,10 +1377,14 @@ function humanCancelDefaults(
 function assertLandingAllowed(db: Db, landingTaskId: string): void {
   const block = landingBlock(db, landingTaskId);
   if (!block) return;
+  // ADR 0492 決定4: 受け手が作業台なら、内容を持つその question を名指す —— 人間が答えるまで閉じない
+  const workbench = block.kind === "live_receivers" ? openMergeBackWorkbenchUnder(db, landingTaskId) : undefined;
   throw new DomainError(
     {
       attached_children: `cannot merge yet: ${block.count} attached child task(s) unsettled`,
-      live_receivers: `cannot merge yet: ${liveReceiversWait(block.count)}`,
+      live_receivers: workbench
+        ? `cannot merge yet: the open merge back workbench question (${workbench}) holds content this lands; answer that question first, then answer again`
+        : `cannot merge yet: ${liveReceiversWait(block.count)}`,
       objections: `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
     }[block.kind],
   );

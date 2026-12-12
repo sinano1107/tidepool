@@ -69,6 +69,7 @@ import {
   escalateTask,
   expandIssue,
   getTask,
+  hasDoneWorkUnder,
   inInterviewRoomTree,
   interviewRootIdOf,
   isWorkSide,
@@ -130,6 +131,7 @@ import {
   settleCleanResolverAtPickup,
   taskNamedPlace,
   UnknownWorkspaceError,
+  undeliveredInto,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
   type WorkspaceResolver,
@@ -919,21 +921,31 @@ export function startScheduler(deps: {
     return { skip: "head" };
   }
 
-  /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
-   *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
-  async function resolverSettledCleanly(head: Task, entered: EnteredPlace | undefined): Promise<boolean> {
+  /** 入口を通った head の名前の場所で `read` を読む。true は head を外す。読めなければ、入口の他の項と同じく修復案内つきの Quarantine にして
+   *  head を外す —— 盤面全体の pickup を止めない。 */
+  async function readAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>): Promise<boolean> {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
-    if (!resolve || resolverMarkOf(db, head.id) === undefined) return false;
+    if (!resolve) return false;
     const named = resolve(derivedWorkspace(db, head));
     try {
-      return await settleCleanResolverAtPickup(db, entered ? enteredAt(entered, named) : named, head, githubAuth, () => clock.now());
+      return await read(entered ? enteredAt(entered, named) : named);
     } catch (err) {
-      // 入口の他の項と同じく、読めない名前の場所は修復案内つきの Quarantine にして head を外す —— 盤面全体の pickup を止めない
       if (err instanceof DeclaredRepoMismatchError || err instanceof WorkspaceRepoMismatchError) throw err;
       await quarantineWithRepoAccessGuidance(named, err, () => true);
       return true;
     }
   }
+
+  /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
+   *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
+  const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
+    resolverMarkOf(db, head.id) !== undefined && readAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
+
+  /** ADR 0492 決定6: 内容の床 —— 帰り先が head である子孫の done の work の内容が `task/<head>` に届くまで head を外す。収束の pass の間に走る
+   *  pickup でも、受け手が立つ前の head を拾わない。 */
+  const belowContentFloor = (head: Task, entered: EnteredPlace | undefined) =>
+    hasDoneWorkUnder(db, head.id) &&
+    readAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
 
   /** task の性質の門を順に通す: 入口の読み → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
@@ -941,7 +953,7 @@ export function startScheduler(deps: {
       const entrance = await pickupEntranceOf(head);
       if (!("pass" in entrance)) return entrance;
       const entered = entrance.pass;
-      if (await resolverSettledCleanly(head, entered)) return { skip: "head" };
+      if ((await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);

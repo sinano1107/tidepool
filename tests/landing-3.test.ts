@@ -69,7 +69,6 @@ import {
   agentQuarantines,
   answerLocalMerge,
   answerMergeQuestion,
-  answerPromotion,
   answerWorkspaceQuarantine,
   attachUnsettledChild,
   autoMerging,
@@ -1602,10 +1601,9 @@ it("基準と ref が比べられない workspace では、PR の内容を比べ
   expect(pr.github.merged).toEqual([]);
 });
 
-// ADR 0241 決定7: push しても積み残しが消えなければ、着地したとは言わない。push はする
-// ADR 0371 決定10: 積み残しの retry は、その根の分解ツリーの merge back を撃ち直してから収束する —— 人間は名前の場所で merge しない
-// ADR 0492 決定4: clean な内容は根の push より先に運ばれるので、積み残しに残るのは受け手が持つ conflict の内容
-it("PR を開いた後に積み残しが残れば landed を返さず、内容の届いていない子孫を名指す失敗 question を1枚立て、受け手の取り込みの後の retry が着地する", async () => {
+// ADR 0492 決定3・4: 決着済みの書く先(根)に生きている受け手(question が開いている作業台)がいる間、根の着地は待つ —— push も PR も
+// 積み残しの question も無い(旧: ADR 0241 決定7 の先例で push し、受け手の持つ内容に積み残しの question が立った)
+it("帰り先と conflict する修理の作業台の question が開いている間、根は PR を開かず live_receivers で待ち、積み残しの question を立てず、取り込みの後の収束が着地する", async () => {
   const { workspace } = await makeLandingWorkspace("left-behind-after-open");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -1618,55 +1616,37 @@ it("PR を開いた後に積み残しが残れば landed を返さず、内容�
   const repair = await settleConflictingRepair(db, clock, workspace, getTask(db, work.id)!);
   finish(db, clock, work);
 
-  await expect(convergeOn(landing, work.id)).resolves.toEqual({
-    kind: "failed",
-    reason: "content_left_behind",
-    error: `pushed task/${work.id}, but the content of task/${repair.id} has not reached it`,
-  });
-  expect(github.requests).toHaveLength(1);
-  expect(getTask(db, work.id)?.pr_number).toBe(1);
-  const failures = promotionFailures(db, work.id);
-  expect(failures.map((q) => q.purpose)).toEqual([expect.stringContaining(`task/${repair.id}`)]);
-  // 受け手が生きている間の retry は受け手のいる書く先を撃ち直さず、2つ目の作業台も開かず、積み残しの verdict で拒まれる(ADR 0492 決定5)
-  const root = git(workspace.path, "rev-parse", `task/${work.id}`);
-  await expect(answerPromotion(db, clock, landing, workspace, failures[0]!, "retry")).rejects.toThrow(
-    `pushed task/${work.id}, but the content of task/${repair.id} has not reached it`,
-  );
-  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(root);
+  await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "deferred", reason: "live_receivers", count: 1 });
+  expect(github.requests).toEqual([]);
+  expect(promotionFailures(db, work.id)).toEqual([]);
   expect(openReceivers(db, { target: `task/${work.id}` })).toHaveLength(1);
-  expect(listEventsOfKinds(db, ["workbench_taken_in"])).toEqual([]);
   await takeInConflictingRepair(db, clock, workspace, workbenchBase, work, repair);
 
-  await answerPromotion(db, clock, landing, workspace, failures[0]!, "retry");
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "landed", form: "pull_request_opened" });
 
-  expect(getTask(db, failures[0]!.id)?.status).toBe("done");
   expect(git(workspace.head_repo!, "show", `task/${work.id}:repair.txt`)).toBe("from the root\nfixed");
   expect(git(workspace.path, "ls-remote", "head-repo", `refs/heads/task/${work.id}`).split("\t")[0]).toBe(git(workspace.path, "rev-parse", `task/${work.id}`));
-  expect(git(workspace.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+  expect(promotionFailures(db, work.id)).toEqual([]);
 });
 
-it("開いている PR へ push した後に積み残しが残れば landed を返さず、失敗 question を1枚立てる", async () => {
-  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-after-push", "escalate");
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
-  const repair = await settleConflictingRepair(db, clock, workspace, work);
+it("開いている PR の根の書く先に作業台の question が開いている間、根は push も無人 merge もせず、積み残しの question を立てない", async () => {
+  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-after-push", "auto_if_ci_green");
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("auto_if_ci_green"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
+  await settleConflictingRepair(db, clock, workspace, work);
   finish(db, clock, work);
+  github.scriptCiStatus("success");
 
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
-  expect(github.pushes).toHaveLength(1);
-  expect(promotionFailures(db, work.id).map(({ title, purpose }) => ({ title, purpose }))).toEqual([
-    {
-      title: "PR promotion left content behind: ship",
-      purpose:
-        `Pushing task/${work.id} for completed task "ship" left content behind: the content of task/${repair.id} ` +
-        `has not reached task/${work.id}. Answer \`retry\` and the board re-fires those merge backs. If one conflicts, the answer is ` +
-        "refused and the refusal says where to resolve it.",
-    },
-  ]);
+  await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "deferred", reason: "live_receivers", count: 1 });
+  await landing.tick("auto_merge");
+
+  expect(github.pushes).toEqual([]);
+  expect(github.merged).toEqual([]);
+  expect(promotionFailures(db, work.id)).toEqual([]);
 });
 
 // ADR 0492 決定5: 書く先の受け手は1つ —— 同じ帰り先へ conflict する子が2つなら、収束は受け手を1つずつ立てる(旧: 積み残しの retry が回答ごとに
 // 1つずつ作業台で拒んだ、ADR 0371 決定10 / spec #3273 pin A12)
-it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1つずつ立て、取り込みの回答の後の収束が次の受け手を立て、最後の取り込みの後の retry が push する", async () => {
+it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1つずつ立て、取り込みの回答の後の収束が次の受け手を立て、最後の取り込みの後の収束が push する", async () => {
   const { workspace, db, clock, github, work } = await openPushedPr("left-behind-two-conflicts", "escalate");
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: workbenchBase });
@@ -1691,9 +1671,8 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
   };
   const takeIn = (source: string) => takeInReceiver({ db, clock, ws: workspace, base: workbenchBase }, openReceiver(db, { carried: source })!.id);
 
-  // 新しい子から運ぶ(子孫を先に運ぶ順)—— 受け手は2つ目の子の1つだけ
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
-  const [leftover] = promotionFailures(db, work.id);
+  // 新しい子から運ぶ(子孫を先に運ぶ順)—— 受け手は2つ目の子の1つだけで、根の着地はそれを待つ
+  await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "deferred", reason: "live_receivers", count: 1 });
   expect(receivers()).toEqual([second]);
 
   // 作業台に書きかけがあれば、tip が書く先のままでも取り込みは拒まれ、作業台は作り直されない —— 書きかけは残る(ADR 0382 決定2・5)
@@ -1708,15 +1687,14 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
   await takeIn(second);
   await landing.converge();
   expect(receivers()).toEqual([first]);
-  // 失敗 question が開いている根は撃たない(ADR 0240 決定2)
-  expect(github.pushes).toHaveLength(1);
+  expect(github.pushes).toEqual([]);
 
   resolve(first);
   await takeIn(first);
-  await answerPromotion(db, clock, landing, workspace, leftover!, "retry");
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
 
-  expect(getTask(db, leftover!.id)?.status).toBe("done");
-  expect(github.pushes).toHaveLength(2);
+  expect(promotionFailures(db, work.id)).toEqual([]);
+  expect(github.pushes).toHaveLength(1);
   expect(listEventsOfKinds(db, ["workbench_taken_in"]).map(({ payload }) => payload)).toEqual([
     expect.objectContaining({ target: `refs/heads/${target}`, entry: "merge_back_workbench" }),
     expect.objectContaining({ target: `refs/heads/${target}`, entry: "merge_back_workbench" }),
@@ -1761,20 +1739,6 @@ it("受理が作業台から取り込む記録の時刻は、merge back のや�
   await answering;
 
   expect(listEventsOfKinds(db, ["workbench_taken_in"]).map(({ created_at }) => created_at)).toEqual([afterTheToken]);
-});
-
-it("push の後に積み残しが残っても、workspace の quarantine が抱えていれば失敗 question を立てず、その quarantine を名乗る", async () => {
-  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-quarantined", "escalate");
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
-  await settleConflictingRepair(db, clock, workspace, work);
-  finish(db, clock, work);
-  afterEachPush(github, () => quarantineWorkspace(db, workspace.name, new Error("repair the checkout"), clock.now()));
-
-  await expect(convergeOn(landing, work.id)).resolves.toEqual({
-    kind: "quarantined",
-    error: `workspace "${workspace.name}" is quarantined and needs human attention before landing; answer its quarantine question`,
-  });
-  expect(promotionFailures(db, work.id)).toEqual([]);
 });
 
 // ADR 0241 決定6: push の後に積み残しを比べられなくても、workspace の quarantine が抱えていれば失敗 question を重ねない。

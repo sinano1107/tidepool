@@ -2936,7 +2936,7 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   const unfinished = teardownUnfinishedUnder(db, task.id);
   if (unfinished) throw new DomainError(`task ${unfinished.id} "${unfinished.title}" under this task is still being torn down — complete again once it has finished.`);
   // ADR 0374 決定9 / ADR 0492 決定4: 下の done の task の内容が task/<H> に届くまで(収束が運ぶ)完了しない —— 届く前の done は子の成果を落として帰る
-  const undelivered = undeliveredMergeBacks(db, named, named.name, task.id, () => now).find(({ target }) => target === taskBranch(task.id));
+  const undelivered = undeliveredInto(db, named, named.name, task.id, () => now);
   if (undelivered) {
     const { title } = getTask(db, undelivered.taskId)!;
     throw new DomainError(`the work of task ${undelivered.taskId} "${title}" under this task has not reached ${taskBranch(task.id)} yet — complete again in a moment.`);
@@ -6280,6 +6280,11 @@ function undeliveredMergeBacks(
     return branchMergeEffect(workspace, target, taskBranch(id)).changesCandidate ? [{ taskId: id, target }] : [];
   });
 }
+
+/** ADR 0492 決定6: 帰り先が `task/<taskId>` である子孫の done の work のうち、内容がまだ届いていない最初のもの —— 完了の門と内容の床(pickup)が読む。
+ *  比べられなければ投げる。 */
+export const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, taskId: string, now: () => Date) =>
+  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, taskId, now).find(({ target }) => target === taskBranch(taskId));
 
 /** ADR 0492 決定5: 書く先を今ほかの手が専有している —— 持ち主の session か後始末が走っているか、生きている受け手がいる。運ばれる側の後始末が
  *  未了なら、その後始末の終わりの突きを待つ。 */
