@@ -905,7 +905,7 @@ export async function settleCleanResolverAtPickup(db: Db, named: WorkspaceConfig
   const merged = isAncestor(named, counterpart, target) ? target : mergeCommit(db, named, target, counterpart, `Merge ${mark.counterpart} into ${mark.target}`);
   if (merged === undefined) return false;
   if (merged !== target) advanceBranch(db, named, ref, target, merged, { reason: "catch_up", taskId: task.parent_id, at: now() });
-  cancelResolverByBoard(db, task.id, merged, now());
+  cancelResolverByBoard(db, task.id, { resolver_merged_cleanly: merged }, now());
   return true;
 }
 
@@ -995,7 +995,7 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
 }
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)—— 解き手でないか、まだ pickup していなければ undefined。 */
-function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
+export function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
   return resolverMarkOf(db, taskId) && latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.resolver_values;
 }
 

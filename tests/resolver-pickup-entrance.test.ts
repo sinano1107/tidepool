@@ -8,7 +8,7 @@ import { getTask, registerResolver, registerTask } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
+import { commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, settleReviews, shimGit } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0482 決定6: 解き手の pickup の入口で相手側を引き直すのに落ちても、その名前の場所だけを止め、盤面全体の pickup は止めない
@@ -69,5 +69,62 @@ it("入口で解き手の相手側の fetch が落ちれば、その workspace �
   await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toContain(next.id));
   expect(quarantineQuestion(db, "workspace", broken.name)).toBeDefined();
   expect(quarantineQuestion(db, "workspace", other.name)).toBeUndefined();
+  expect(getTask(db, resolver.id)?.status).toBe("todo");
+});
+
+// ADR 0482 決定4: pickup の直前の読み直しで盤面が解き手を cancel したら、その解き手の session は始まらず、次の task が拾われる
+it("pickup の直前の読み直しで外の変化を読んだ解き手は拾われず、次の task が拾われる", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("resolver-entrance-outside-change");
+  await leaveBaseline(db, ws);
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c", workspace: ws.name }, NOW, ...HUMAN_WEBUI);
+  const place = await prepareAtPickup(db, ws, root);
+  commitWork(place.path, "root.txt", "root\n");
+  completeAtGate(db, root, recordTaskCheckoutTip(db, place, root.id, NOW), NOW);
+  releaseWorkspace(db, place, getTask(db, root.id)!, NOW, false, undefined, undefined, true);
+  settleReviews(db, NOW);
+  const tip = git(ws.path, "rev-parse", `task/${root.id}`);
+  const resolver = registerResolver(db, getTask(db, root.id)!, { mark: { target: `task/${root.id}`, counterpart: "refs/heads/main" }, conflicted: ["root.txt"], prNumber: 1 }, NOW)!;
+  const next = registerTask(db, { type: "work", title: "next", purpose: "p", completion_criteria: "c", workspace: ws.name }, NOW, ...HUMAN_WEBUI);
+  const reread: string[] = [];
+  const clock = new FakeClock();
+  const worker = new ScriptedWorker(clock);
+  const slot = new Slot();
+  const containers = fakeContainers();
+  const resolve = () => ws;
+  const scheduler = startScheduler({
+    retrospectiveCalls: noRetrospectiveCalls,
+    converge: async () => [],
+    cancelResolverOnOutsideChange: async (head) => {
+      reread.push(head.id);
+      return head.id === resolver.id;
+    },
+    db,
+    clock,
+    slot,
+    worker,
+    containers,
+    onSpawnFailed: spawnFailureHandler({ db, clock, slot, resolve, pollNow: () => scheduler.pollNow() }, containers),
+    onRecordContainerFailed: () => {},
+    onPickupStopped: queueReturnHandler({ db, clock, slot, resolve, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: ws.name }),
+    onInstructionStop: () => {},
+    taskExecutionCandidates: implicitTaskExecutionCandidates(db),
+    workspace: ws,
+    resolveWorkspace: resolve,
+    workspacesDir: await tempDir("resolver-entrance-rooms-"),
+  });
+  onTestFinished(() => scheduler.stop());
+
+  await clock.advance(HOURLY);
+
+  await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toContain(next.id));
+  // 拾わない解き手(読み直しが確かめられなかったときも同じ true)はその回に1度だけ読み、同じ回の次の task が拾われる —— 読み直しは後の pickup の回だけ
+  expect(reread.filter((id) => id === resolver.id)).toHaveLength(1);
+  expect(worker.started.map((s) => s.id)).not.toContain(resolver.id);
+  // 読み直しは入口の clean な merge より先 —— 外で決着した PR の根の task/<root> を盤面が進めない
+  expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(tip);
   expect(getTask(db, resolver.id)?.status).toBe("todo");
 });

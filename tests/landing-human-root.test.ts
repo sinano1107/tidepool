@@ -7,7 +7,7 @@ import { type AuthorityProfile, type MergeDial, UnknownAgentError } from "../src
 import { getTask, landingSurface, listBoard, registerTask } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, makeWorkspace, WORK_COMPLETION } from "./harness.js";
-import { agentQuarantines, answerMergeQuestion, convergeOn, mergeQuestions, openBoard, profile, pushPrHead, readOnNextTick } from "./landing-fixture.js";
+import { agentQuarantines, answerMergeQuestion, convergeOn, mergeQuestions, openBoard, profile, pushPrHead, readOnNextTick, settleRepairNotMergedBack, tearDownRepair } from "./landing-fixture.js";
 
 // ADR 0374 決定12・13 / spec #3273 group C(#3295): タスクブランチを持つ人間担当の work は根になり、profile なしで、常に merge question で
 // 着地する。domain 層の釘(ADR 0107)。
@@ -117,4 +117,21 @@ it("人間の根の merge question は merge の回答の時点で CI を読み�
 
   expect(held.status).toBe("done");
   expect(agentQuarantines(root.db)).toEqual([]);
+});
+
+// ADR 0374 決定13: 人間の根は profile を引かない —— merge 済みの PR の決着を記録するかを決める dial の読み(ADR 0482 決定9)も registry に当たらない
+it("外で merge された人間の根の PR は、registry を読まずに決着を記録する", async () => {
+  const resolveAuthority = vi.fn((assignee: string | null): AuthorityProfile => {
+    throw new UnknownAgentError(assignee ?? "unset");
+  });
+  const { workspace, db, clock, github, landing, root } = await humanRoot("landing-human-root-merged-outside", { resolveAuthority });
+  await convergeOn(landing, root.id);
+  tearDownRepair(db, clock, workspace, await settleRepairNotMergedBack(db, clock, workspace, root.id));
+  github.scriptMergedOutside(1);
+
+  await convergeOn(landing, root.id);
+
+  expect(listEventsOfKinds(db, ["pr_merge_observed"]).map(({ task_id }) => task_id)).toEqual([root.id]);
+  expect(resolveAuthority).not.toHaveBeenCalled();
+  expect(agentQuarantines(db)).toEqual([]);
 });
