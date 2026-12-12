@@ -2,14 +2,15 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { agentGitIdentityEnv } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
 import { git as boardGit } from "../src/git.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
-import { quarantineWorkspace, type RunPlace, recordTaskCheckoutTip } from "../src/workspace.js";
+import { boardRefWriter, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip } from "../src/workspace.js";
 import {
   addSubmodule,
   api,
@@ -29,6 +30,7 @@ import {
   prepareAtPickup,
   questions,
   registerWork,
+  SETUP_REF_WRITE,
   seedOtherTaskBranch,
   sessionId,
   submoduleSource,
@@ -589,24 +591,76 @@ it("親の work branch が gitlink を進めていても、子の tip が触っ�
   expect((await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json.status).toBe("done");
 });
 
-it("記録した tip が fork 元と履歴を共有しなければ、complete_task は fork 元へ積み直す手を言って拒み、session は続く(ADR 0362 決定2 / ADR 0424 決定1)", async () => {
-  const ws = await makeWorkspace("settings-no-merge-base");
+/** pickup の後に保護ブランチが1つ進み(進んだ sha は task の checkout に無い)、worker が履歴を作り直した(orphan)tip を持つ走行中の work。 */
+async function orphanAfterForkSourceAdvanced(name: string) {
+  const ws = await makeWorkspace(name);
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "rewrite the history");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
-  const fork = git(ws.path, "rev-parse", `task/${task.id}`);
-  // 保護ブランチと履歴を共有しない tip
+  const advanced = git(ws.path, "commit-tree", "main^{tree}", "-p", "main", "-m", "landed");
+  boardRefWriter(t.db, ws, SETUP_REF_WRITE)("refs/heads/main", advanced, () => git(ws.path, "update-ref", "refs/heads/main", advanced));
+  commitWork(checkout, "work.txt", "the deliverable\n");
   git(checkout, "reset", "--hard", git(checkout, "commit-tree", git(checkout, "rev-parse", "HEAD^{tree}"), "-m", "orphan"));
+  return { ws, task, checkout, advanced };
+}
+
+const recordedDiffStart = (taskId: string) => latestEventOfTask(t.db, taskId, "task_checkout_opened")!.payload.task_diff;
+
+it("pickup の後に fork 元が進んで履歴を共有しない tip になれば、complete_task は pickup が checkout に書いた始点へ積み直す手を言って拒み、session は続く(ADR 0424 決定1 / ADR 0411 決定1、#4575)", async () => {
+  const { task, checkout, advanced } = await orphanAfterForkSourceAdvanced("no-shared-history-advanced");
+  const start = (recordedDiffStart(task.id) as { start: string }).start;
+  expect(git(checkout, "rev-parse", "refs/board/diff-start")).toBe(start);
+  git(checkout, "cat-file", "-e", start);
+  expect(() => git(checkout, "cat-file", "-e", advanced)).toThrow();
 
   const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toBe(
-    `the task branch tip shares no history with its fork source ${fork} — rebase your commits onto it and commit, then call complete_task again`,
+    `the task branch tip shares no history with its fork source — rebase your commits onto ${start} (the ref refs/board/diff-start in your checkout) and commit, then call complete_task again`,
   );
   expect(t.containers.forceReclaims).toEqual([]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+});
+
+it("拒否文が名指した始点へ積み直して commit すれば、同じ session の complete_task は通る(#4575)", async () => {
+  const { task, checkout } = await orphanAfterForkSourceAdvanced("no-shared-history-rebased");
+  const client = await mcpClient(t.mcpBaseUrl, task.id);
+  const refused: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
+  const named = /rebase your commits onto ([0-9a-f]{40})/.exec(refused.content[0].text)![1]!;
+  git(checkout, "rebase", "--quiet", "--root", "--onto", named);
+
+  const retry: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
+  await client.close();
+
+  expect(retry.isError ?? false).toBe(false);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
+it("最新の pickup が始点を書けなかった task の履歴を共有しない tip は、拒否文を返さず session を回収し failure question を1つ立てる(ADR 0424 決定2、#4575)", async () => {
+  const { task, checkout } = await orphanAfterForkSourceAdvanced("no-shared-history-no-start");
+  const session = String(sessionId(t.db, task.id));
+  // 始点を書けなかった pickup(履歴を共有しない task/<id> の上に開いた checkout、ADR 0457 決定3)の記録と ref の形だけを置く —— 盤面の口で
+  // 次の pickup まで進めると、spawn の線の判定が保護ブランチとの merge-base で落ちて worker が走らない。
+  // shortcut: 本物の2回目の pickup でなく記録を手で置く、orphan の task/<id> の上の pickup が worker を走らせるようになったら本物の pickup に替える
+  const { payload } = latestEventOfTask(t.db, task.id, "task_checkout_opened")!;
+  appendEvent(t.db, {
+    taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: t.clock.now(),
+    payload: { ...payload, task_diff: { task: task.id, none: "no_shared_history" }, board_refs: undefined },
+  });
+  git(checkout, "update-ref", "-d", "refs/board/diff-start");
+
+  const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(result.isError).toBe(true);
+  expect(result.content[0].text).toContain("this session is over");
+  expect(t.containers.forceReclaims).toEqual([session]);
+  const failures = (await questions(t)).filter((q: any) => q.parent_id === task.id && q.question_cancel_option === "abandon");
+  expect(failures).toHaveLength(1);
+  expect(failures[0].title).toContain("complete_task");
+  expect(failures[0].purpose).toContain("the task branch tip shares no history with its fork source");
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).not.toBe("done");
 });
 
 it("workspace が Quarantine 中でも dirty な work の完了は拒み、commit 後の呼び直しは通る(ADR 0350 決定1)", async () => {

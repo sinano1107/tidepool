@@ -41,7 +41,8 @@ export function refusals(work: RefusedWork): Refusal[] {
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
- *  同じ文で言い、直し方は門だけが言う。始点を解けないのは解放だけが取る形で、門には来ない。 */
+ *  同じ文で言い、直し方は門だけが言う。始点を解けないのは解放だけが取る形で、門には来ない。始点の無い形の門の文は事実も直し方も
+ *  ここを使わず、最新の pickup が checkout に書いた始点を名指す(src/mcp.ts の `recordedTipCheck`、#4575)—— ここの直し方は読まれない。 */
 export function refusalWording(refusal: Refusal): { fact: string; fix: string } {
   switch (refusal.axis) {
     case "unhideable_claude":
