@@ -51,7 +51,7 @@ it("GET /api/settings/execution は種の表と盤面既定(advisor の上限 of
     tiers: SEED_TIERS,
     agentTiers: [],
     priorities: ["quality", "cost"],
-    advisorCeilings: ["off", "sonnet", "opus", "fable", "fable_then_opus"],
+    advisorCeilings: ["off", "sonnet", "opus", "fable"],
   });
 });
 
@@ -181,22 +181,22 @@ it("不正値(未知の Provider / ティア / 優先順位、負の価格、順
   expect(await state()).toEqual(before);
 });
 
-it("advisor の上限は settings タブと管理MCP の両方の扉で検証を通った値だけが書かれ、拒まれた値は設定を変えない(ADR 0208 決定1)", async () => {
+it("advisor の上限は settings タブと管理MCP の両方の扉で検証を通った値だけが書かれ、退役した fable_then_opus を含む拒まれた値は設定を変えない(ADR 0208 決定1 / ADR 0489 決定2)", async () => {
   t = await bootTidepool();
   const client = await managementMcpClient(t.baseUrl);
   try {
     const viaMcp = async (change: object) => (await client.callTool({ name: "change_execution_settings", arguments: { change } })) as any;
     expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "advisor_ceiling", value: "opus" })).status).toBe(200);
-    expect((await viaMcp({ setting: "advisor_ceiling", value: "fable_then_opus" })).isError).not.toBe(true);
-    expect((await state()).advisorCeiling).toBe("fable_then_opus");
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "advisor_ceiling", value: "fable_then_opus" })).status).toBe(200);
-    const bad = { setting: "advisor_ceiling", value: true };
-    expect((await api(t.baseUrl, "POST", "/api/settings/execution", bad)).status).toBe(400);
-    expect((await viaMcp(bad)).isError).toBe(true);
+    expect((await viaMcp({ setting: "advisor_ceiling", value: "fable" })).isError).not.toBe(true);
+    expect((await state()).advisorCeiling).toBe("fable");
+    for (const bad of [{ setting: "advisor_ceiling", value: true }, { setting: "advisor_ceiling", value: "fable_then_opus" }]) {
+      expect((await api(t.baseUrl, "POST", "/api/settings/execution", bad)).status).toBe(400);
+      expect((await viaMcp(bad)).isError).toBe(true);
+    }
   } finally {
     await client.close();
   }
-  expect((await state()).advisorCeiling).toBe("fable_then_opus");
+  expect((await state()).advisorCeiling).toBe("fable");
 });
 
 it("anthropic の alias の行は settings タブと管理MCP の両方の扉で拒まれ表は変わらない —— 具体 id の行と openai の行は通る(ADR 0182 決定1)", async () => {

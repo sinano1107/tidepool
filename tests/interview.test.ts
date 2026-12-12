@@ -734,13 +734,12 @@ it("pin の advisor は本番と同じ導出 —— 上限の alias、上限よ�
   expect(advisorOf({ ...opus46, model: "claude-ghost-1-0" }, "fable")).toEqual([]);
 });
 
-it("pin にも Fable の窓の下げと除外が当たる —— fable_then_opus は Fable の窓のあいだ opus の上限の導出に下がり、Provider の除外で候補が尽きる(ADR 0208 決定5)", () => {
-  const { db, child } = pinnedChild(opus46, "fable_then_opus");
+it("pin の Fable の advisor は Fable の窓で下がらず外れもせず、Provider の除外で候補が尽きる(ADR 0489 決定1)", () => {
+  const { db, child } = pinnedChild(opus46, "fable");
   const candidates = executionSettingsFor(db, agent(true, "anthropic"), child);
-  expect(firstSelectable(candidates, { providers: [], models: [] })).toMatchObject({ advisor: "fable", source: { advisor: "ceiling" } });
   expect(firstSelectable(candidates, { providers: [], models: [{ provider: "anthropic", model: "fable" }] })).toMatchObject({
-    advisor: "claude-opus-4-6",
-    source: { advisor: "window_downgraded" },
+    advisor: "fable",
+    source: { advisor: "ceiling" },
   });
   expect(firstSelectable(candidates, { providers: ["anthropic"], models: [] })).toBeNull();
 });

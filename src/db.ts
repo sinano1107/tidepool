@@ -483,7 +483,7 @@ function initializeDb(db: Db): void {
     -- settings タブと管理MCP が書く(#545)。
     CREATE TABLE IF NOT EXISTS execution_defaults (
       id               INTEGER PRIMARY KEY CHECK (id = 1),
-      advisor_ceiling  TEXT NOT NULL DEFAULT 'off' CHECK (advisor_ceiling IN ('off', 'sonnet', 'opus', 'fable', 'fable_then_opus')),
+      advisor_ceiling  TEXT NOT NULL DEFAULT 'off' CHECK (advisor_ceiling IN ('off', 'sonnet', 'opus', 'fable')),
       provider_rank    TEXT,
       priority         TEXT CHECK (priority IN ('quality', 'cost')),
       -- review task の並べ方(ADR 0111 追記10)。work 用の priority とは別の値で、未設定は priority と同じく BOARD_DEFAULT_PRIORITY に倒れる

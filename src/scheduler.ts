@@ -21,7 +21,7 @@ import {
   pinnedTargetRowQuarantined,
   readExecutionSettings,
   selectable,
-  windowMatchesSetting,
+  windowMatchesModel,
 } from "./execution-setting.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { gitWithoutHistoryOverrides } from "./git.js";
@@ -1270,10 +1270,10 @@ export function startScheduler(deps: {
           const current = setting;
           const relevant = observation.windows.filter(
             // provider 全体の窓(model === null)は常に関係する。model 固有の窓の
-            // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesSetting`、advisor の model も含む)——
+            // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesModel`、main の model だけ —— ADR 0489 決定1)——
             // ここに別の式を書くと、保存された観測を読む skipped 表示と同じ poll
             // で観測し直すゲートが、非 fable の model 名で黙ってズレる。
-            (window) => window.model === null || windowMatchesSetting(window.model, current),
+            (window) => window.model === null || windowMatchesModel(window.model, current.model),
           );
           if (observation.status === "observed" && !relevant.some((window) => window.throttled)) break;
           for (const window of relevant) {
@@ -1285,7 +1285,7 @@ export function startScheduler(deps: {
             }
           }
           // 観測不能は provider 全体の fail-closed、model 窓はその窓の綴りで —— 保存された観測を読む
-          // `pickupExclusions` と同じ綴りなので、advisor の窓(ADR 0208 決定5)も同じ式で外れる
+          // `pickupExclusions` と同じ綴りなので、main の model の窓(ADR 0489 決定1)が同じ式で外れる
           const providerWide =
             observation.status !== "observed" ||
             relevant.some((window) => window.model === null && window.throttled);

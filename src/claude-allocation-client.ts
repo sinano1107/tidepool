@@ -46,7 +46,6 @@ const ADVISOR_SOURCES = {
   ceiling: "the ceiling's model, or the worker's own model when it is in the ceiling's family",
   unknown_generation: "the worker's own model, since the board cannot tell whether the ceiling covers its generation",
   main_above_ceiling: "no advisor, since the worker's model ranks above the ceiling",
-  window_downgraded: "opus, while the Fable window keeps the fable advisor out",
 } satisfies Record<AdvisorSource, string>;
 
 const sourceValues = (values: Record<string, string>) =>
