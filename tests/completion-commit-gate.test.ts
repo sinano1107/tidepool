@@ -81,13 +81,23 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
 });
 
 // ADR 0494 決定1・2: 記録が持てない入れ子の repo は、完了の門が path を名指して拒む —— 直して呼び直せば完了する
-it("checkout に入れ子の repo を残したまま完了しようとすると path と2つの直し方で拒否され、.git を消して commit すれば完了する", async () => {
+it.each([
+  ["untracked な dir", "scaffold"],
+  ["tracked な dir", "src"],
+  ["tracked な file", "README.md"],
+])("checkout に入れ子の repo(%s)を残したまま完了しようとすると path と2つの直し方で拒否され、.git を消して commit すれば完了する", async (_, path) => {
   t = await bootTidepool({ workspace: await makeWorkspace("sandbox") });
   const task = await registerWork(t, "scaffold the crate");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
-  const nested = join(checkout, "scaffold");
-  mkdirSync(nested);
+  const nested = join(checkout, path);
+  if (path === "src") {
+    mkdirSync(nested);
+    commitWork(checkout, "src/lib.rs", "pub fn f() {}\n");
+  } else if (path === "README.md") {
+    rmSync(nested);
+    mkdirSync(nested);
+  } else mkdirSync(nested);
   git(nested, "init", "--quiet");
   writeFileSync(join(nested, "main.rs"), "fn main() {}\n");
   git(nested, "add", "-A");
@@ -97,7 +107,7 @@ it("checkout に入れ子の repo を残したまま完了しようとすると 
   const res: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
 
   expect(res.isError).toBe(true);
-  expect(res.content[0].text).toMatch(/git repositories of their own.*delete its `\.git` and commit its contents as ordinary files.*delete it.*\$TMPDIR.*then call complete_task again\n- scaffold$/);
+  expect(res.content[0].text).toMatch(new RegExp(`git repositories of their own.*delete its \`\\.git\` and commit its contents as ordinary files.*delete it.*\\$TMPDIR.*then call complete_task again\n- ${path}$`));
   expect(res.content[0].text).not.toMatch(/outside|ignore/);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
   expect(readFileSync(join(nested, "main.rs"), "utf8")).toBe("fn main() {}\n");

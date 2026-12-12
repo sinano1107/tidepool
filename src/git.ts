@@ -401,39 +401,33 @@ export function boardViewNestedRepos(cwd: string, head: string, objectsFrom: str
       return [...untrackedNestedRepos(view), ...tracked].sort();
     } catch (cause) {
       if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
-      // boardWriteTree の同じ列挙の失敗と同じ: worker が直せる、読めない checkout
+      // ADR 0356 決定2: boardWriteTree の同じ列挙の失敗と同じく、盤面が信じない checkout が読めない(worker が直せる)
       throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }
   }, objectsFrom);
 }
 
-/** ADR 0494 決定1: `ls-tree -r -z` の行のうち gitlink でない path(とその祖先の dir)を入れ子の repo にした形 —— untracked の列挙に出ないので、
- *  git を使わず `<path>/.git`(dir・gitfile・symlink)を lstat で確かめる。祖先まで symlink でない dir の path だけを見て、入れ子の中へは降りない。 */
+/** ADR 0494 決定1: `ls-tree -r -z` の行の path とその祖先の dir(gitlink は祖先の dir だけ —— gitlink の path は base の submodule)を入れ子の
+ *  repo にした形 —— untracked の列挙に出ないので、git を使わず `<path>/.git`(dir・gitfile・symlink)を lstat で確かめる。祖先まで symlink でない
+ *  dir の path だけを見て、入れ子の中へは降りない。 */
 function trackedNestedRepos(cwd: string, lines: string[]): string[] {
   const paths = new Set<string>();
   for (const line of lines) {
-    if (!line || line.startsWith(`${GITLINK_MODE} `)) continue;
+    if (!line) continue;
     const parts = entryPath(line).split("/");
-    for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join("/"));
+    const depth = line.startsWith(`${GITLINK_MODE} `) ? parts.length - 1 : parts.length;
+    for (let i = 1; i <= depth; i++) paths.add(parts.slice(0, i).join("/"));
   }
-  const lstat = (path: string) => {
+  const hasGit = (path: string) => {
     try {
-      return lstatSync(join(cwd, path), { throwIfNoEntry: false });
+      return lstatSync(join(cwd, path, ".git"), { throwIfNoEntry: false }) !== undefined;
     } catch {
-      return undefined;
+      return false;
     }
   };
-  // 祖先が先に来る順で、dir でない path と入れ子の repo の下を飛ばす
-  const skipped = new Set<string>();
   const nested: string[] = [];
   for (const path of [...paths].sort()) {
-    const parent = path.slice(0, Math.max(path.lastIndexOf("/"), 0));
-    if (skipped.has(parent) || !lstat(path)?.isDirectory()) {
-      skipped.add(path);
-    } else if (lstat(join(path, ".git"))) {
-      nested.push(path);
-      skipped.add(path);
-    }
+    if (!nested.some((repo) => path.startsWith(`${repo}/`)) && isDirectoryBeneath(cwd, path) && hasGit(path)) nested.push(path);
   }
   return nested;
 }

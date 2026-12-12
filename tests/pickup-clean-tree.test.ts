@@ -363,7 +363,7 @@ it.each(["untracked の dir", "tracked な file"])("root の checkout の入れ�
 
   expect(() => commitRoomCopy(db, place, root.id, NOW)).toThrow(expect.objectContaining({
     constructor: DomainError,
-    message: expect.stringMatching(new RegExp(`delete its \`\\.git\` and commit its contents as ordinary files.*delete it.*\\$TMPDIR.*then call pose_probe again\n- ${path}$`)),
+    message: expect.stringMatching(new RegExp(`\n- ${path}$`)),
   }));
   expect(git(room.path, "for-each-ref")).toBe(refs);
 });

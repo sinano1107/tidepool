@@ -1080,6 +1080,35 @@ it.each(STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo"))(
   expect((await posedRecord(root.id)).events).toHaveLength(1);
 });
 
+// ADR 0494 決定2: 形の分類は pickup-clean-tree.test.ts の domain 層が言う。ここは verb を通した文と、同じ session で直して出題できること
+it("root の checkout に入れ子の repo があれば、出題は path と2つの直し方の tool error で拒まれ、.git を消して commit すれば出題できる(ADR 0494 決定2)", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  const nested = join(checkout, "fixture");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  writeFileSync(join(nested, "data.txt"), "sample\n");
+  git(nested, "add", "-A");
+  git(nested, "commit", "--quiet", "-m", "fixture");
+
+  const refused: any = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/delete its `\.git` and commit its contents as ordinary files.*delete it.*\$TMPDIR.*then call pose_probe again\n- fixture$/);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.status).toBe("in_progress");
+  expect(t.containers.forceReclaims).toEqual([]);
+  expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
+
+  rmSync(join(nested, ".git"), { recursive: true });
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-m", "keep the fixture as ordinary files");
+  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(posed.isError).toBeFalsy();
+  expect((await posedRecord(root.id)).events).toHaveLength(1);
+});
+
 // 分類は pickup-clean-tree.test.ts の domain 層が言う。ここは RoomCopyGitlinkError の tool error への写像だけ(ADR 0107 決定3)
 it("root の checkout が gitlink を足していれば、出題は path を名指して pose_probe の呼び直しを指す tool error で拒まれ、出題の event も受験者も残らない(ADR 0365 決定2)", async () => {
   t = await boot();

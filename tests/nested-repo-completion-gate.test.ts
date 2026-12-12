@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
@@ -39,11 +39,30 @@ function nestedRepo(dir: string) {
   git(dir, "commit", "--quiet", "-m", "scaffold");
 }
 
-it("checkout に置いた untracked の入れ子の repo を、完了の門の判定は path で名指して拒む", async () => {
+it.each([
+  ["commit のある repo", (dir: string) => nestedRepo(dir)],
+  ["git init だけの unborn な repo", (dir: string) => void git(dir, "init", "--quiet")],
+  ["無関係の repo を指す gitfile", async (dir: string) => writeFileSync(join(dir, ".git"), `gitdir: ${join(await submoduleSource("nested-gate-gitfile-source"), ".git")}\n`)],
+  [".git が他の repo への symlink", async (dir: string) => symlinkSync(join(await submoduleSource("nested-gate-symlink-source"), ".git"), join(dir, ".git"))],
+])("checkout に置いた untracked の入れ子の repo(%s)を、完了の門の判定は path で名指して拒む", async (_, arrange) => {
   const s = await session();
-  nestedRepo(join(s.place.path, "scaffold"));
+  const dir = join(s.place.path, "scaffold");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "main.rs"), "fn main() {}\n");
+  await arrange(dir);
 
   expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["scaffold"] });
+});
+
+it("submodule だけを持つ tracked な dir を入れ子の repo にした形も名指す", async () => {
+  const source = await submoduleSource("nested-gate-gitlink-parent-source");
+  const s = await session((ws) => {
+    git(ws.path, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", source, "vendor/lib");
+    git(ws.path, "commit", "-m", "add the library as a submodule");
+  });
+  git(join(s.place.path, "vendor"), "init", "--quiet");
+
+  expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["vendor"] });
 });
 
 it.each([
@@ -93,6 +112,16 @@ it("checkout の中に実体がある linked worktree は入れ子の repo に�
   expect(beyond).toContainEqual({ kind: "linked_worktree", name: "side" });
 });
 
+it("linked worktree の登録が残る path に作り直した入れ子の repo は、linked worktree とせず名指す", async () => {
+  const s = await session();
+  const side = join(s.place.path, "side");
+  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", side);
+  rmSync(side, { recursive: true });
+  nestedRepo(side);
+
+  expect(s.judge()).toEqual({ axis: "nested_repo", paths: ["side"] });
+});
+
 it.each(["scaffold", "src", "README.md"])("入れ子の repo %s の .git/config の filter.*.clean と hook は、判定の間に走らない", async (path) => {
   const s = await session();
   if (path === "src") {
@@ -114,12 +143,12 @@ it.each(["scaffold", "src", "README.md"])("入れ子の repo %s の .git/config 
   expect(existsSync(marker)).toBe(false);
 });
 
-it("tracked な path に置いた linked worktree も入れ子の repo に数えず、門の status の読みはその path を外す(ADR 0494 決定1)", async () => {
+it("tracked な path に置いた linked worktree は入れ子の repo に数えず、門の status の読みが変更として名指す", async () => {
   const s = await session();
   rmSync(join(s.place.path, "README.md"));
   git(s.place.path, "worktree", "add", "--quiet", "-b", "side", join(s.place.path, "README.md"));
 
   const read = recordTaskCheckoutTip(s.db, s.place, s.task.id, NOW, (_tip, changed, _beyond, nestedRepos) => ({ nested: nestedRepos(), changed: changed() }));
 
-  expect(read).toEqual({ nested: [], changed: [] });
+  expect(read).toEqual({ nested: [], changed: ["README.md"] });
 });

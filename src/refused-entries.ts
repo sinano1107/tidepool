@@ -47,7 +47,8 @@ export function refusals(work: RefusedWork): Refusal[] {
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
- *  同じ文で言い、直し方は門だけが言う。始点を解けないのは解放だけが取る形で、門には来ない。 */
+ *  同じ文で言い、直し方は拒む口(完了の門、入れ子の repo では出題の写しも —— ADR 0494 決定2)だけが言う。`verb` は呼び直す verb。始点を解けない
+ *  のは解放だけが取る形で、門には来ない。 */
 export function refusalWording(refusal: Refusal, verb = "complete_task"): { fact: string; fix: string } {
   switch (refusal.axis) {
     case "unhideable_claude":
@@ -91,7 +92,7 @@ export function refusalWording(refusal: Refusal, verb = "complete_task"): { fact
   }
 }
 
-/** 完了の門の拒否文: 事実と直し方、path の束は1行ずつ。 */
+/** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、path の束は1行ずつ。 */
 export function describeRefusal(refusal: Refusal, verb?: string): string {
   const { fact, fix } = refusalWording(refusal, verb);
   const lines = "paths" in refusal ? `\n${refusal.paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}` : "";
