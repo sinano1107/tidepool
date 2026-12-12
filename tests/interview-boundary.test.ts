@@ -1056,7 +1056,8 @@ it("root の workspace が registry から消えた(registry drift)まま出題�
   expect(await servedQuarantineQuestion(t, "workspace", workspace.name)).toBeUndefined();
 });
 
-it.each(STAGING_FAILURES)("出題の $shape は修理を促す tool error になり、同じ session で直して出題できる(ADR 0367 決定1)", async (failure) => {
+// 旧: tracked な path の unborn nested repo も stage の失敗で拒んだ。ADR 0494 決定2 の後は stage の前に入れ子の repo として拒む(pickup-clean-tree.test.ts)
+it.each(STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo"))("出題の $shape は修理を促す tool error になり、同じ session で直して出題できる(ADR 0367 決定1)", async (failure) => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const checkout = lastCheckoutOf(root.id);

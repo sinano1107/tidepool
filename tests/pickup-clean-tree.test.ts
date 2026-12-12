@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
+import { DomainError } from "../src/domain-error.js";
 import { boardReadTree, boardWriteTree, CheckoutHostError, CheckoutUnreadableError } from "../src/git.js";
 import { checkoutPickupPredicates, discardUncommitted } from "../src/pickup-predicates.js";
 import { registerTask } from "../src/tasks.js";
@@ -91,7 +92,8 @@ const commitSubmodule = (checkout: string, source: string) => {
   git(checkout, "commit", "-m", "add the library as a submodule");
 };
 
-it.each(STAGING_FAILURES)("出題の写しで $shape を拒んだら面接室に object は増えない(ADR 0367 決定1)", async (failure) => {
+// 旧: tracked な path の unborn nested repo も stage の失敗で拒んだ。ADR 0494 決定2 の後は stage の前に入れ子の repo として拒む(下の ADR 0494 の釘)
+it.each(STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo"))("出題の写しで $shape を拒んだら面接室に object は増えない(ADR 0367 決定1)", async (failure) => {
   const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-stage-failure"));
   breakCheckoutStaging(place.path, failure);
   writeFileSync(join(place.path, "notes.txt"), "only in the working tree\n");
@@ -348,18 +350,22 @@ it("objects を借りる repo を渡した stage は、worktree を読む前に�
   expect(use).not.toHaveBeenCalled();
 });
 
-// ADR 0365 決定3: 出題の写しも盤面の view —— worktree の入れ子の repo は gitlink の値を供給しない
-it("root の checkout の untracked の入れ子の repo は出題の写しに入らない(ADR 0365 決定3)", async () => {
+// 旧: root の checkout の untracked の入れ子の repo は、出題の写しに黙って入らなかった(ADR 0365 決定3)。ADR 0494 決定2 の後は path を名指して拒む
+it.each(["untracked の dir", "tracked な file"])("root の checkout の入れ子の repo(%s)は、出題の写しが path を名指して拒み、面接室に何も書かない(ADR 0494 決定2)", async (shape) => {
   const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-nested"));
   const source = await submoduleSource("room-copy-nested-source");
-  mkdirSync(join(place.path, "mod"));
-  writeFileSync(join(place.path, "mod", ".git"), `gitdir: ${join(source, ".git")}\n`);
   commitWork(place.path, "probe.txt", "the environment\n");
+  const path = shape === "untracked の dir" ? "mod" : "probe.txt";
+  rmSync(join(place.path, path), { force: true });
+  mkdirSync(join(place.path, path));
+  writeFileSync(join(place.path, path, ".git"), `gitdir: ${join(source, ".git")}\n`);
+  const refs = git(room.path, "for-each-ref");
 
-  const head = commitRoomCopy(db, place, root.id, NOW);
-
-  expect(git(room.path, "ls-tree", head, "--", "mod")).toBe("");
-  expect(git(room.path, "rev-parse", `${head}:probe.txt`)).not.toBe("");
+  expect(() => commitRoomCopy(db, place, root.id, NOW)).toThrow(expect.objectContaining({
+    constructor: DomainError,
+    message: expect.stringMatching(new RegExp(`delete its \`\\.git\` and commit its contents as ordinary files.*delete it.*\\$TMPDIR.*then call pose_probe again\n- ${path}$`)),
+  }));
+  expect(git(room.path, "for-each-ref")).toBe(refs);
 });
 
 // 旧: 受験者の記録用 checkout が dirty でも pickup は通した(ADR 0276)。ADR 0356 決定1・2 の後は受験者も面接室から作り直す task の checkout で

@@ -384,8 +384,58 @@ function seededGitlinks(view: View, head: string): string[] {
  *  gitlink(無い・file・symlink・読めない path は削除や置き換えとして記録できるので add -A に任せる)と、untracked の列挙が中へ降りない
  *  dir として返す entry。 */
 function nestedRepos(view: View, cwd: string, gitlinks: string[]): string[] {
-  const untracked = view(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path.endsWith("/"));
-  return [...gitlinks.filter((path) => isDirectoryBeneath(cwd, path)), ...untracked.map((path) => path.slice(0, -1))];
+  return [...gitlinks.filter((path) => isDirectoryBeneath(cwd, path)), ...untrackedNestedRepos(view)];
+}
+
+/** untracked の列挙が中へ降りない dir として返す entry —— git が repository と認める dir。ignore されたものは返らない。 */
+const untrackedNestedRepos = (view: View) =>
+  view(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path.endsWith("/")).map((path) => path.slice(0, -1));
+
+/** ADR 0494 決定1: 記録が持てない入れ子の repo の候補 —— 盤面の view で読む `head` の上の、untracked の列挙が返す入れ子の repo と、`head` の
+ *  tree の path を入れ子の repo にした形。base の gitlink は数えない。盤面は入れ子の repo の git を開かない。 */
+export function boardViewNestedRepos(cwd: string, head: string, objectsFrom: string): string[] {
+  return withWorkerTreeGit(cwd, (view) => {
+    seedViewIndex(view, head);
+    const tracked = trackedNestedRepos(cwd, view(["ls-tree", "-r", "-z", head]).split("\0"));
+    try {
+      return [...untrackedNestedRepos(view), ...tracked].sort();
+    } catch (cause) {
+      if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
+      // boardWriteTree の同じ列挙の失敗と同じ: worker が直せる、読めない checkout
+      throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
+  }, objectsFrom);
+}
+
+/** ADR 0494 決定1: `ls-tree -r -z` の行のうち gitlink でない path(とその祖先の dir)を入れ子の repo にした形 —— untracked の列挙に出ないので、
+ *  git を使わず `<path>/.git`(dir・gitfile・symlink)を lstat で確かめる。祖先まで symlink でない dir の path だけを見て、入れ子の中へは降りない。 */
+function trackedNestedRepos(cwd: string, lines: string[]): string[] {
+  const paths = new Set<string>();
+  for (const line of lines) {
+    if (!line || line.startsWith(`${GITLINK_MODE} `)) continue;
+    const parts = entryPath(line).split("/");
+    for (let i = 1; i <= parts.length; i++) paths.add(parts.slice(0, i).join("/"));
+  }
+  const lstat = (path: string) => {
+    try {
+      return lstatSync(join(cwd, path), { throwIfNoEntry: false });
+    } catch {
+      return undefined;
+    }
+  };
+  // 祖先が先に来る順で、dir でない path と入れ子の repo の下を飛ばす
+  const skipped = new Set<string>();
+  const nested: string[] = [];
+  for (const path of [...paths].sort()) {
+    const parent = path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+    if (skipped.has(parent) || !lstat(path)?.isDirectory()) {
+      skipped.add(path);
+    } else if (lstat(join(path, ".git"))) {
+      nested.push(path);
+      skipped.add(path);
+    }
+  }
+  return nested;
 }
 
 /** `rel` の各段が symlink でない dir か —— 祖先の symlink も辿らない。読めない段は dir と見なさず add -A に任せる(書いた tree の検査が後ろを守る)。 */
