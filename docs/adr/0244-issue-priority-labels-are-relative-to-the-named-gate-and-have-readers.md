@@ -1,5 +1,7 @@
 # issue の優先度 label は名指しの門に相対し、読み手を持つ
 
+**Status 追記: 決定5 の門の issue への blocked-by の edge はやめ、`priority:high` の label だけが門の blocker の一覧になる([ADR 0496](0496-the-gate-issue-carries-no-blocked-by-edges-and-the-priority-high-label-alone-is-its-blocker-list.md)、#4590)。**
+
 2026-10-13 の grilling(issue #1879)で決定。open issue が 220 件、毎月の起票が close を 50〜100 件上回り、
 `priority:*` label は 2026-07-17 の docs commit(de40e81d、ADR 無し)で「Tidepool が Tidepool を開発するのを妨げる
 もの」を high と決めたまま、読む skill が1本も無く(sweep は番号の新しい順、implement は見ない)、high が全部 close

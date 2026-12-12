@@ -1,5 +1,7 @@
 # 2つ目の門は委任の連続10件で、high のテストは常用で読む
 
+**Status 追記: 門 #4463 への blocked-by の edge はやめ、`priority:high` の label だけが門の blocker の一覧になる([ADR 0496](0496-the-gate-issue-carries-no-blocked-by-edges-and-the-priority-high-label-alone-is-its-blocker-list.md)、#4590)。**
+
 2026-12-09 の grilling(issue #4463)で決定。門 #1879(Mac で実運用を始める)は 2026-12-09 に委任の1周を観測して閉じた。
 ADR 0244 決定1 に従い、次の門を名指してから open 全件の priority を付け直す。ADR 0445 の5つのテストは「実運用が始まった後に
 直したら何が失われるか」を問う形で、実運用が始まった今はその前提が変わった。1周目で見えた摩擦(#4462 の review でテストが

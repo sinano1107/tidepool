@@ -2,7 +2,7 @@
 
 2026-12-12 の triage と grilling(issue #4590、#4526 の派生)で決定。ADR 0450 決定4・5、ADR 0327 決定3 の review の既定、ADR 0451 決定2・5 の書き手の判定を改める。タスク間の依存は GitHub の native blocked-by で表すと決まっているのに、
 worker の GitHub の verb(ADR 0450)には edge を張る口が無かった。repo の triage の手順で救う案(依存は本文に書かせ triage が張る)は
-その repo だけの特殊解なので、盤面の機能として決める。門の edge の照合は #4652(sweep の開始時に label と揃える)で先に切り離した。
+その repo だけの特殊解なので、盤面の機能として決める。門の issue への edge は ADR 0496 でやめた。
 実測(verb の定義・信頼の判定・`gh` の欄)は #4590 のコメントに置く。
 
 ## 決定
@@ -40,6 +40,6 @@ worker の GitHub の verb(ADR 0450)には edge を張る口が無かった。re
 
 - 盤面は blocked-by を読まないので、worker の edge が止めるのは人間の pick と sweep の queue だけで、盤面の task は止まらない(#4624)。
 - tidepool では、未評価の発見に `blocked_by` を張ると sweep の queue から消えるので、worker は依存を本文に書き、`blocking` は評価済みの
-  issue と門の issue に張る。`triage-labels.md` の「worker は edge を張れない」と #4598 の起票の skill は実装の後に直す。
+  issue に張る。`triage-labels.md` の「worker は edge を張れない」と #4598 の起票の skill は実装の後に直す。
 - 改名した欄を盤面が先に読むと、registry を直すまで kani と same が止まる。registry の変更は盤面の配備と同じ窓で行う。
 - 一覧は #4081 が作るものに edge と編集を足す。GitHub App の権限で dependencies API と他人のコメントの編集が通るかは、実装の最初に測る。
