@@ -6,7 +6,7 @@ import type { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, logDecision, nextSlotTask, pickupTask, presentTask, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, logDecision, nextSlotTask, pickupTask, presentTask, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
@@ -316,4 +316,26 @@ it("受け手が持つ内容しか届いていないとき、merge back の撃�
   const intake = { workbenchBase: b.base, entry: "workspace_quarantine" as const, answerer: { actorId: HUMAN_ACTOR_ID, origin: "webui" as const }, now: () => b.clock.now() };
 
   await expect(redoMergeBacks(b.db, b.ws, b.ws.name, auth, intake)).resolves.toEqual([]);
+});
+
+// ADR 0492 決定5: 書く先の受け手は1つ —— 根の解き手(ADR 0482)が生きている間は、同じ `task/<root>` への merge back も待つ
+it("解き手が生きている書く先には兄弟の子の clean な内容も運ばず受け手も立てず、解き手が決着した後の収束が運ぶ", async () => {
+  const b = await boardWithParent();
+  const resolver = registerResolver(
+    b.db,
+    getTask(b.db, b.parent.id)!,
+    { mark: { target: `task/${b.parent.id}`, counterpart: "refs/remotes/origin/main" }, conflicted: ["work.txt"], prNumber: null },
+    b.clock.now(),
+  )!;
+  const child = await completedChild(b, { release: tornDown(b), file: "child.txt" });
+
+  await receivingLanding(b).converge();
+
+  expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(false);
+  expect(openReceivers(b.db, { target: `task/${b.parent.id}` })).toEqual([]);
+  cancelTaskDirectly(b.db, getTask(b.db, resolver.id)!, null, b.clock.now(), {}, "webui");
+
+  await receivingLanding(b).converge();
+
+  expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(true);
 });

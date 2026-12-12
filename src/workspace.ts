@@ -212,6 +212,7 @@ import {
   interviewRootIdOf,
   keepsCheckoutAsRecord,
   landedForLineage,
+  liveResolverOn,
   type NoReturnAncestor,
   nearestFilledAncestor,
   noReturnAncestors,
@@ -5970,11 +5971,13 @@ function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
 /** merge back の作業台の question の選択肢 —— 取り込みの道(ADR 0371 決定2)の1つの入口。 */
 const MERGE_BACK_WORKBENCH_OPTIONS = ["take in"] as const;
 
-/** ADR 0492 決定6: 書く先 `target` の生きている受け手 —— question が開いている作業台(ディスクの在不在では数えない)。その question の id。 */
+/** ADR 0492 決定5・6: 書く先 `target` の生きている受け手 —— question が開いている作業台(ディスクの在不在では数えない)か、未決着の解き手(ADR 0482 の
+ *  根の解き手も、同じ `task/<root>` への merge back の受け手と直列になる)。その question か解き手の id。 */
 function liveMergeBackReceiver(db: Db, target: string): string | undefined {
-  return db.prepare("SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND question_merge_back_target = ? ORDER BY rowid LIMIT 1").pluck().get(target) as
+  const question = db.prepare("SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND question_merge_back_target = ? ORDER BY rowid LIMIT 1").pluck().get(target) as
     | string
     | undefined;
+  return question ?? liveResolverOn(db, target);
 }
 
 /** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `answer`(答える手の文)で終える文(spec #3273

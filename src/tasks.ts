@@ -4819,6 +4819,17 @@ function resolverSql(rowRef: string): string {
   return `EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = ${rowRef}.id AND mark.kind = 'task_registered' AND json_extract(mark.payload, '$.resolver') IS NOT NULL)`;
 }
 
+/** ADR 0492 決定5: 書く先 `target`(`task/<id>`)を受けている未決着の解き手 —— 書く先の生きている受け手の1つ。無ければ undefined。 */
+export function liveResolverOn(db: Db, target: string): string | undefined {
+  return db
+    .prepare(
+      `SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND ${resolverSql("t")}
+         AND (SELECT json_extract(m.payload, '$.resolver.target') FROM events m WHERE m.task_id = t.id AND m.kind = 'task_registered') = ? LIMIT 1`,
+    )
+    .pluck()
+    .get(target) as string | undefined;
+}
+
 /** 解き手の印(受ける書く先と相手側の ref)。解き手でなければ undefined。 */
 export function resolverMarkOf(db: Db, taskId: string): ResolverMark | undefined {
   return latestEventOfTask(db, taskId, "task_registered")?.payload.resolver;
