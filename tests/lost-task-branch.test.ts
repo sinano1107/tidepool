@@ -10,14 +10,15 @@ import { blockingRootOf, contentLeftBehindLocally, createLanding, type Landing, 
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
+import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, recordPrOpened, registerTask, settleQuestionAsObserved, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, dropBoardBeforeFold, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
+import { openReceiver, openReceivers, receivingLanding } from "./workbench-fixture.js";
 
 // 失われたタスクブランチを系譜が記録で読む(ADR 0375 決定1・2、ADR 0380 決定1・3、spec #3273 group H、#3297)。domain 層の釘(ADR 0107)。
 
@@ -88,13 +89,15 @@ function work(b: Board, title: string, extra: Partial<RegisterTaskInput> = {}): 
 /** 盤面の pickup の準備(系譜の帰り先から fork、未着手の祖先も固定 —— ADR 0372 決定3)。 */
 const pickUp = (b: Board, task: Task) => prepareAtPickup(b.db, b.ws, task, { now: b.clock.now(), workspacesBaseDir: b.base, defaultWorkspaceName: b.ws.name });
 
-/** 盤面の経路で拾い(系譜の帰り先から fork、未着手の祖先も固定 —— ADR 0372 決定3)、`file` があれば commit し、完了して後始末の merge back まで通す。 */
-async function completeThrough(b: Board, task: Task, file?: string, settle = true): Promise<Task> {
+/** 盤面の経路で拾い(系譜の帰り先から fork、未着手の祖先も固定 —— ADR 0372 決定3)、`file` があれば commit し、完了して後始末と、それが突く
+ *  収束の書く先の pass の merge back まで通す(ADR 0492 決定4)。 */
+async function completeThrough(b: Board, task: Task, file?: string, settle = true, deliver = true): Promise<Task> {
   const place = await pickUp(b, task);
   if (file !== undefined) commitWork(place.path, file, `${file}\n`);
   completeAtGate(b.db, getTask(b.db, task.id)!, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
   if (settle) settleReviews(b.db, b.clock.now());
   releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
+  if (deliver) deliverMergeBacksNow(b.db, b.ws, b.clock.now(), b.base);
   return getTask(b.db, task.id)!;
 }
 
@@ -636,6 +639,7 @@ it("give-up は死んだ task と、死んだ祖先を系譜に数える task �
 });
 
 const landingFor = (b: Board) => createLanding({ defaultAgentName: "deckhand", db: b.db, clock: b.clock, workspace: b.ws, github: null });
+
 const answer = (b: Board, questionId: string, option: string) =>
   submitAnswer({ db: b.db, pollNow: () => {}, landing: unusedLanding, workspace: b.ws, workspacesDir: b.base }, getTask(b.db, questionId)!, [option], undefined, () => b.clock.now(), "webui");
 /** 盤面に見える、根を名指す開いた着地の question(local 着地・昇格失敗・merge)。 */
@@ -796,7 +800,8 @@ it.each(PARENT_INCIDENT)("親のブランチが残り子のブランチだけが
   const b = await board("lost-child-living-parent");
   const parent = work(b, "parent");
   const child = await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "child.txt");
-  await completeThrough(b, parent, "parent.txt");
+  // 子の merge back は届かないまま(収束を突かない)
+  await completeThrough(b, parent, "parent.txt", true, false);
   const parentTip = git(b.ws.path, "rev-parse", `task/${parent.id}`);
   const parentReview = humanTask(b, { type: "review", title: "parent's review", parent_id: parent.id });
 
@@ -813,16 +818,18 @@ it.each(PARENT_INCIDENT)("親のブランチが残り子のブランチだけが
 
 it("event・倒したもの・閉じた question は書き戻しと一緒に書かれ、後の段(merge back のやり直しの conflict)で回答が拒まれても残る(ADR 0375 決定9、ADR 0407 決定2、pin H6)", async () => {
   const b = await board("lost-records-survive-refusal");
-  // 届いていない子の merge back が親と conflict する —— spec #3273 受理の 11 が拒む
+  // 届いていない子の merge back が親と conflict する —— 受け手のいない conflict は spec #3273 受理の 11 が拒む(収束が受け手を立てる前)
   const parent = work(b, "parent");
   await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "same.txt");
   const place = await pickUp(b, parent);
   commitWork(place.path, "same.txt", "the parent's\n");
   releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
   const dead = await completeThrough(b, work(b, "dead"), "dead.txt");
-  await landingFor(b).converge();
+  await receivingLanding(b).converge();
   const open = openLandingQuestions(b, dead);
   const review = humanTask(b, { type: "review", title: "human review", parent_id: dead.id });
+  // 受け手の question が閉じた(受け手のいない)conflict にする —— 受け手のいる書く先は受理が飛ばす
+  for (const question of openReceivers(b.db)) settleQuestionAsObserved(b.db, question.id, null, b.clock.now());
 
   await expect(giveUp(b, dead.id)).rejects.toThrow(/does not merge cleanly/);
 
@@ -831,6 +838,41 @@ it("event・倒したもの・閉じた question は書き戻しと一緒に書�
   expect(statusOf(b, review)).toBe("cancelled");
   expect(openLandingQuestions(b, dead)).toEqual([]);
   expect(settledMarks(b, open)).toEqual(closedByLostBranch(open));
+});
+
+// ADR 0492 決定6: 書く先のブランチの喪失でも、merge back の作業台の question(生きている受け手)は閉じる
+it("書く先のブランチを諦めると、その merge back の作業台の question が閉じる", async () => {
+  const b = await board("lost-target-closes-receiver");
+  const parent = work(b, "parent");
+  const child = await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "same.txt");
+  const place = await pickUp(b, parent);
+  commitWork(place.path, "same.txt", "the parent's\n");
+  releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
+  await receivingLanding(b).converge();
+  const receiver = openReceiver(b.db);
+  expect(receiver?.question_merge_back_carried).toBe(`task/${child.id}`);
+
+  await giveUp(b, parent.id);
+
+  expect(getTask(b.db, receiver!.id)!.status).toBe("done");
+});
+
+// ADR 0492 決定6: 運ばれる側のブランチの喪失で、merge back の作業台の question(生きている受け手)は閉じる
+it("運ばれる側のブランチを諦めると、その merge back の作業台の question が閉じ、受理は受け手のいる書く先を撃ち直さない", async () => {
+  const b = await board("lost-carried-closes-receiver");
+  const parent = work(b, "parent");
+  const child = await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "same.txt");
+  const place = await pickUp(b, parent);
+  commitWork(place.path, "same.txt", "the parent's\n");
+  releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
+  await receivingLanding(b).converge();
+  const receiver = openReceiver(b.db, { carried: `task/${child.id}` });
+  expect(receiver?.status).toBe("todo");
+
+  await giveUp(b, child.id);
+
+  expect(accepted(b)).toBe(true);
+  expect(getTask(b.db, receiver!.id)!.status).toBe("done");
 });
 
 /** PR の無い死んだ根に `openLanding` で着地の question を開かせ(既定は収束が立てる local 着地の question)、その `task/<id>` を失わせ、

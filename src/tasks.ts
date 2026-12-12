@@ -215,6 +215,9 @@ export interface Task {
   question_issue_version: IssueVersion | null;
   /** System-internal only (ADR 0481 決定5): the pickup event id whose release kept a kept-work question's work. */
   question_kept_pickup: number | null;
+  /** System-internal only (ADR 0492 決定6): the write target and the carried side of a merge-back workbench question. */
+  question_merge_back_target: string | null;
+  question_merge_back_carried: string | null;
   /** Issue-backed task reference (issue #49, ADR 0016): the GitHub issue
    *  number this task is a live reference to, or null for an ordinary task.
    *  `workspace` doubles as the repo half of the reference for such a task. */
@@ -981,7 +984,7 @@ function assertQuestionSpec(input: RegisterTaskInput): void {
     throw new DomainError("a question carries 1 to 4 items");
   }
   for (const item of items) {
-    const minOptions = kind?.kind === "quarantine" || kind?.kind === "recipient" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
+    const minOptions = kind?.kind === "quarantine" || kind?.kind === "recipient" || kind?.kind === "merge_back_workbench" || (kind?.kind === "failure" && item.options.length === 1 && item.options[0] === kind.cancel_option) ? 1 : 2;
     if (whyBlank(item.title)) throw new DomainError("a question item carries a title");
     if (item.detail !== undefined && whyBlank(item.detail)) throw new DomainError("a supplied question detail cannot be blank");
     // 理由 question は自由記述だけ(ADR 0310 決定7)、取り置きの question の答えは読む時に導く(ADR 0481 決定5)—— quarantine の
@@ -1346,7 +1349,7 @@ export function hasStartedWork(db: Db, taskId: string): boolean {
   return latestEventOfTask(db, taskId, "task_work_started") !== undefined;
 }
 
-/** 木(`taskId` 自身を含む)の中で後始末が未了の task —— その後始末の merge back がまだ帰っていない(ADR 0240 決定2)。着地の根の木と、
+/** 木(`taskId` 自身を含む)の中で後始末が未了の task —— その内容を帰り先へ運ぶ収束の merge back はまだ撃てない(ADR 0240 決定2 / ADR 0492 決定5)。着地の根の木と、
  *  人間担当の work の完了の扉(ADR 0374 決定9)が同じ述語を読む。無ければ undefined。 */
 export function teardownUnfinishedUnder(db: Db, taskId: string): { id: string; title: string } | undefined {
   return db.prepare(`${subtreeSql("?")} SELECT id, title FROM tasks WHERE id IN (SELECT id FROM subtree) AND teardown_started_at IS NOT NULL LIMIT 1`).get(taskId) as
@@ -1697,13 +1700,13 @@ export function registerTask(
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
-         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, github_issue_number, meta_review_subject, interview_target_id, created_at)
+         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
-         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
+         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @question_merge_back_target, @question_merge_back_carried, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
       ...task,
       review_by: task.review_by && JSON.stringify(task.review_by),
@@ -2637,6 +2640,7 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
     case "instruction_approval":
     case "issue_version_approval":
     case "kept_work":
+    case "merge_back_workbench":
       return false;
   }
 }
@@ -2667,6 +2671,7 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "instruction_approval":
     case "issue_version_approval":
     case "kept_work":
+    case "merge_back_workbench":
       return true;
     case "quarantine":
       return kind.quarantine === "skillInjection";
@@ -2700,6 +2705,7 @@ export function needsComment(question: QuestionColumns<TierRef>): string[] {
     case "instruction_approval":
     case "issue_version_approval":
     case "kept_work":
+    case "merge_back_workbench":
       return [];
   }
 }
@@ -2927,6 +2933,7 @@ export function answerQuestion(
       case "stop_reason":
       case "intake":
       case "cli_auth_expiry_warning":
+      case "merge_back_workbench":
         unblockTarget = blockedParent();
         break;
       default:
@@ -4812,6 +4819,17 @@ function resolverSql(rowRef: string): string {
   return `EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = ${rowRef}.id AND mark.kind = 'task_registered' AND json_extract(mark.payload, '$.resolver') IS NOT NULL)`;
 }
 
+/** ADR 0492 決定5: 書く先 `target`(`task/<id>`)を受けている未決着の解き手 —— 書く先の生きている受け手の1つ。無ければ undefined。 */
+export function liveResolverOn(db: Db, target: string): string | undefined {
+  return db
+    .prepare(
+      `SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND ${resolverSql("t")}
+         AND (SELECT json_extract(m.payload, '$.resolver.target') FROM events m WHERE m.task_id = t.id AND m.kind = 'task_registered') = ? LIMIT 1`,
+    )
+    .pluck()
+    .get(target) as string | undefined;
+}
+
 /** 解き手の印(受ける書く先と相手側の ref)。解き手でなければ undefined。 */
 export function resolverMarkOf(db: Db, taskId: string): ResolverMark | undefined {
   return latestEventOfTask(db, taskId, "task_registered")?.payload.resolver;
@@ -5385,6 +5403,7 @@ export function approvalAnnotation(
     case "instruction_approval":
     case "issue_version_approval":
     case "kept_work":
+    case "merge_back_workbench":
       return null;
   }
 }

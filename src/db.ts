@@ -291,6 +291,10 @@ function initializeDb(db: Db): void {
       -- system-internal only (ADR 0481 決定5): the pickup event id whose release kept the work a kept-work question names
       -- (refs/board/kept/<task>/<pickup>/).
       question_kept_pickup INTEGER,
+      -- system-internal only (ADR 0492 決定6 / ADR 0382 決定1): the write target (\`task/<id>\`) and the carried side (\`task/<id>\`) of a
+      -- merge-back workbench question —— the workbench is a live receiver for that write target while this question is open.
+      question_merge_back_target TEXT,
+      question_merge_back_carried TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number
@@ -483,7 +487,7 @@ function initializeDb(db: Db): void {
     -- settings タブと管理MCP が書く(#545)。
     CREATE TABLE IF NOT EXISTS execution_defaults (
       id               INTEGER PRIMARY KEY CHECK (id = 1),
-      advisor_ceiling  TEXT NOT NULL DEFAULT 'off' CHECK (advisor_ceiling IN ('off', 'sonnet', 'opus', 'fable', 'fable_then_opus')),
+      advisor_ceiling  TEXT NOT NULL DEFAULT 'off' CHECK (advisor_ceiling IN ('off', 'sonnet', 'opus', 'fable')),
       provider_rank    TEXT,
       priority         TEXT CHECK (priority IN ('quality', 'cost')),
       -- review task の並べ方(ADR 0111 追記10)。work 用の priority とは別の値で、未設定は priority と同じく BOARD_DEFAULT_PRIORITY に倒れる

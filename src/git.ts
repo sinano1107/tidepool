@@ -286,33 +286,39 @@ export function worktreePathsOverlap(left: string, right: string): boolean {
   return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
 
-/** ADR 0448 決定5: swap worktree entries to the replacement using a board-owned index. ADR 0463 決定2: nothing swaps them back — the
- *  release carries nothing from a review's checkout and compares it with the replacement tree, so the board's writes are not residue. */
-export function applyInstructionReplacement(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan): void {
-  withWorkerTreeGit(cwd, (view) => {
+/** ADR 0448 決定5: swap worktree entries to the replacement using a board-owned index. Release compares review checkouts with the
+ *  replacement tree (ADR 0463 決定2). Only another spawn in the same checkout reverses a withheld-section write (ADR 0493 決定4). */
+export function applyInstructionReplacement(cwd: string, objectsFrom: string, { tip, versions }: ReviewInstructionPlan, direction: "apply" | "restore" = "apply"): string {
+  return withWorkerTreeGit(cwd, (view) => {
     const replacement = writeTreeWithInstructionVersions(view, tip, versions);
+    const [from, to] = direction === "restore" ? [replacement, tip] : [tip, replacement];
     const treePaths = (filter: string) =>
-      view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", `--diff-filter=${filter}`, tip, replacement]).split("\0").filter(Boolean);
+      view(["diff-tree", "--no-renames", "--no-commit-id", "-r", "--name-only", "-z", `--diff-filter=${filter}`, from, to]).split("\0").filter(Boolean);
     const removed = treePaths("D");
     const written = treePaths("d");
     // Remove the outgoing spelling before writing its replacement on a case-insensitive checkout.
     if (removed.length > 0) {
       const nullTree = view(["mktree"], undefined, "").trim();
-      view(["read-tree", tip]);
+      view(["read-tree", from]);
       reviewWorktreeStep(cwd, () => view(["--literal-pathspecs", "restore", `--source=${nullTree}`, "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"], undefined, `${removed.join("\0")}\0`));
     }
     if (written.length > 0) {
-      view(["read-tree", replacement]);
+      view(["read-tree", to]);
       reviewWorktreeStep(cwd, () => view(["checkout-index", "--force", "-z", "--stdin"], undefined, `${written.join("\0")}\0`));
     }
+    return replacement;
   }, objectsFrom);
 }
 
 /** ADR 0493 決定4: the worker's own git neither shows nor restores the board's rewrite — measured on git 2.47: with the bit, `status` is
  *  clean, `checkout -- <path>` / `restore` / `stash` / `reset --hard` leave the file and `add` refuses it. Under a sparse checkout the
  *  path must also sit outside the patterns (`reset --hard` reapplies them), and `sparse-checkout set` clears the bit, so it is marked after. */
-export function markSkipWorktree(cwd: string, paths: readonly string[]): void {
-  if (paths.length > 0) git(cwd, "--literal-pathspecs", "update-index", "--skip-worktree", "--", ...paths);
+export function markSkipWorktree(cwd: string, paths: readonly string[], action: "mark" | "clear" = "mark"): string[] {
+  if (paths.length === 0) return [];
+  // ADR 0448 決定5: a trusted file restored in a review may be absent from its index.
+  const tracked = new Set(gitTextWithoutHistoryOverrides(cwd, "--literal-pathspecs", "ls-files", "--cached", "-z", "--", ...paths).split("\0").filter((path) => paths.includes(path)));
+  if (tracked.size > 0) git(cwd, "--literal-pathspecs", "update-index", action === "mark" ? "--skip-worktree" : "--no-skip-worktree", "--", ...tracked);
+  return paths.filter((path) => !tracked.has(path));
 }
 
 /** ADR 0493 決定4: whether the worktree file at `path` still holds `blob` as the board's view would stage it (`hash-object` reads the same

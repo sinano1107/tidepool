@@ -252,20 +252,14 @@ const NO_EXCLUSIONS: ExecutionExclusions = { providers: [], models: [] };
 /** 観測された1つの窓が、この model に当たるか。**綴りはここ1つ**(issue #544):
  *  除外を当てる `firstSelectable` と、scheduler が「この設定に関係する窓」を絞る
  *  filter が別々の式を持つと、保存された観測を読む表示と同じ poll で観測し直す
- *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。
+ *  ゲートが、全テスト緑のまま非 fable の model 名でズレる。実行設定に当てるときは
+ *  main の model だけを渡す —— advisor の model と、相談がどの窓に入るかは別の事実(ADR 0489 決定1)。
  *
  *  部分一致を持つのは、Throttle の窓が系列単位の枠だから —— `fable` の窓は
  *  `claude-fable-5-2` の行に当たる。学習器の行との照合は完全一致で、この式を
  *  使わない(ADR 0182 決定3)。 */
 export function windowMatchesModel(windowModel: string, model: string): boolean {
   return windowModel === model || model.toLowerCase().includes(windowModel.toLowerCase());
-}
-
-/** 観測された1つの窓が、この実行設定に当たるか —— main の model か advisor の model のどちらか(ADR 0208 決定5:
- *  advisor は自分の model の枠を消費する)。除外の式(`selectable`)と、scheduler が観測から関係する窓を絞る filter の
- *  両方がこれを通る。 */
-export function windowMatchesSetting(windowModel: string, setting: Pick<ExecutionSetting, "model" | "advisor">): boolean {
-  return windowMatchesModel(windowModel, setting.model) || (setting.advisor !== undefined && windowMatchesModel(windowModel, setting.advisor));
 }
 
 /** 1回の pickup が決める実行設定の入力(GLOSSARY.md「Selector」)。
@@ -341,18 +335,15 @@ export function anthropicBoardCallRow(db: Db, tier: Tier, windowClosed: (model: 
 }
 
 /** 1つの main に付く advisor の候補(ADR 0208): 真の entry だけが main と盤面の上限から導出する。導出できない main
- *  (`undefined`)は候補にならず、上限の `off` と main が上限より上は advisor 無しで残る。fable_then_opus は `fable` の advisor の
- *  隣に、Fable の窓で外れたときの下げ先を並べる(決定5)—— どちらが残るかは除外の式(`selectable`)が決める。表の行の候補と
+ *  は候補にならず(`undefined`)、上限の `off` と main が上限より上は advisor 無しで残る。表の行の候補と
  *  Interview の pin の候補が同じこの1本を通る(ADR 0199 決定2)。 */
 function withAdvisor<M extends { model: string }>(
   entry: { advisor: boolean },
   main: M,
   ceiling: AdvisorCeiling,
-): { main: M; advisor: string | undefined; source?: AdvisorSource }[] {
+): { main: M; advisor: string | undefined; source?: AdvisorSource } | undefined {
   const derived = entry.advisor ? claudeAdvisorFor(main.model, ceiling) : { advisor: undefined };
-  if (!derived) return [];
-  const downgraded = ceiling === "fable_then_opus" && derived.advisor === "fable" && claudeAdvisorFor(main.model, "opus");
-  return [{ main, ...derived }, ...(downgraded ? [{ main, advisor: downgraded.advisor, source: "window_downgraded" as const }] : [])];
+  return derived && { main, ...derived };
 }
 
 /** Interview の対象の綴り(ADR 0199 決定2 / ADR 0273 決定6): 人間の登録の扉の一覧の形。段は対象でなく root の tier。値の検査は
@@ -366,15 +357,19 @@ type PinnedTarget = { provider: Provider; model: string; effort: string | null; 
  *  advisor は本番と同じ導出で、表も段も読まない。pin の Provider の entry を持たない agent には候補が無い。 */
 function pinnedCandidates(request: SelectorInput, pin: PinnedTarget): ExecutionSetting[] {
   const entry = request.entries.find((e) => e.provider === pin.provider);
-  if (!entry) return [];
-  return withAdvisor(entry, pin, request.advisorCeiling).map(({ advisor, source }) => ({
-    provider: pin.provider,
-    model: pin.model,
-    effort: pin.effort,
-    advisor,
-    tier_id: pin.tier_id,
-    source: { tier: "interview", provider: "interview", ...(source && { advisor: source }) },
-  }));
+  const candidate = entry && withAdvisor(entry, pin, request.advisorCeiling);
+  if (!candidate) return [];
+  const { advisor, source } = candidate;
+  return [
+    {
+      provider: pin.provider,
+      model: pin.model,
+      effort: pin.effort,
+      advisor,
+      tier_id: pin.tier_id,
+      source: { tier: "interview", provider: "interview", ...(source && { advisor: source }) },
+    },
+  ];
 }
 
 /** entry 集合から要求ティアの行を全部集め、優先順位の鍵で並べる(ADR 0110 決定3 /
@@ -406,7 +401,7 @@ function executionSettingCandidates(
     request.providerRank.indexOf(a.provider) - request.providerRank.indexOf(b.provider);
   return request.entries
     .flatMap((entry) =>
-      rowsFor(table, entry.provider, tier).flatMap((main) => withAdvisor(entry, main, request.advisorCeiling)),
+      rowsFor(table, entry.provider, tier).flatMap((main) => withAdvisor(entry, main, request.advisorCeiling) ?? []),
     )
     .sort((a, b) =>
       priority === "cost" ? byPrice(a.main, b.main) || byRank(a.main, b.main) : byRank(a.main, b.main) || byPrice(a.main, b.main),
@@ -441,10 +436,7 @@ export function selectable(
   return candidates.filter(
     (candidate) =>
       !excluded.providers.includes(candidate.provider) &&
-      !excluded.models.some((window) => window.provider === candidate.provider && windowMatchesSetting(window.model, candidate)) &&
-      // 窓で下げた候補は、Fable の窓が `fable` の advisor を外しているあいだだけ選べる(ADR 0208 決定5)
-      (candidate.source.advisor !== "window_downgraded" ||
-        excluded.models.some((window) => window.provider === candidate.provider && windowMatchesModel(window.model, "fable"))),
+      !excluded.models.some((window) => window.provider === candidate.provider && windowMatchesModel(window.model, candidate.model)),
   );
 }
 

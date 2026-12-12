@@ -83,6 +83,7 @@ import {
   stopContainmentPair,
   taskBranch,
   taskRunPlace,
+  withheldWrites,
   withProtectedTipCheckout,
   withRememberedRepoCheck,
 } from "./workspace.js";
@@ -1735,13 +1736,14 @@ function checkoutInstructions(checkout: string) {
   }
 }
 
-/** ADR 0448 決定8: 受験者の checkout が再実行で進んでも、指示の出所は出題の head。 */
-function posedInstructions(room: string, head: string) {
+/** ADR 0493 決定5: 受験者の checkout が再実行で進んでも、出題の head を元にした版を注入する。 */
+function posedInstructions(room: string, head: string, written: ReturnType<typeof withheldWrites>) {
   const entries = gitWithoutHistoryOverrides(room, "--literal-pathspecs", "ls-tree", "-z", head, "--", ...ROOT_INSTRUCTION_PATHS).split("\0");
   for (const path of ROOT_INSTRUCTION_PATHS) {
     const entry = entries.find((line) => line.endsWith(`\t${path}`));
     if (entry?.startsWith("100644 blob ") || entry?.startsWith("100755 blob ")) {
-      return { path, text: gitTextWithoutHistoryOverrides(room, "cat-file", "blob", `${head}:${path}`) };
+      const blob = written.find((file) => file.path === path)?.blob;
+      return { path, text: gitTextWithoutHistoryOverrides(room, "cat-file", "blob", blob ?? `${head}:${path}`) };
     }
   }
 }
@@ -1814,7 +1816,7 @@ export class CodexWorker implements WorkerAdapter {
     const rootReads = checkoutRootReads(task.type, workspacePath);
     const instructions = task.interview_target_id === null
       ? checkoutInstructions(workspacePath)
-      : posedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task));
+      : posedInstructions(place.namedPlace.path, roomForkSource(this.options.db, place.namedPlace, task), withheldWrites(this.options.db, task.id, place.path));
     const workspaceInstructions = instructions && `\n\n## Workspace instructions (${instructions.path})\n\n${instructions.text}`;
     installBoardHooks(this.options.codexHome);
     const subject = metaReviewSubjectOf(this.options.db, task.id); // 自身の列: 問いは「この task は meta-review か」で、行の主題ではない(ADR 0283 決定1)

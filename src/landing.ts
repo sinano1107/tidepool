@@ -82,10 +82,12 @@ import {
   clearRefusedOnce,
   compareRefsBeforeLanding,
   DeclaredRepoMismatchError,
+  deliverMergeBacks,
   FirstCaptureRefusedError,
   FirstCaptureRegistryReadError,
   type IntakeContext,
   lineageTaskBranch,
+  mergeBackWorkspaceNames,
   noReturnAncestor,
   outsideCommitsStop,
   outsidePushRefusal,
@@ -632,6 +634,7 @@ export function landingAnnotation(
     case "instruction_approval":
     case "issue_version_approval":
     case "kept_work":
+    case "merge_back_workbench":
       return null;
   }
   return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null };
@@ -1974,6 +1977,14 @@ export function createLanding(deps: LandingDeps): Landing {
         return rootStop(workspace.name, { record: true, quarantine: true }) ?? failed(task, "promotion_failed", lineageError, ctx);
       }
       stopRootIfRefsMoved(workspace);
+      // ADR 0492 決定4: push の前に、この根の分解ツリーの書く先の pass をもう一度 —— 回の初めの pass の後(前の根の push を待つ間)に後始末を
+      // 終えた子の内容を、根の push が追い越さない。比較は今済んだ。運べなければ(内容を比べられない、conflict でない失敗)workspace の Quarantine
+      try {
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
+      } catch (error) {
+        quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
+        return quarantined("workspace", workspace.name);
+      }
       // ADR 0371 決定10: retry は根の分解ツリーの届いていない merge back を受理と同じ条件(前半の項と clean を含む)で撃ち直してから収束する
       // (積み残しの question、text A5)。
       // conflict は作業台を開いて回答を拒む(text A1)
@@ -2373,9 +2384,44 @@ export function createLanding(deps: LandingDeps): Landing {
       return failed(task, "promotion_failed", error, ctx);
     }
   };
+  /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
+   *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、conflict でない
+   *  運びの失敗も workspace の Quarantine(決定1)。 */
+  const deliverToWriteTargets = () => {
+    const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+    if (!resolve) return;
+    for (const name of mergeBackWorkspaceNames(deps.db, deps.workspace?.name)) {
+      let workspace: WorkspaceConfig;
+      try {
+        workspace = resolve(name);
+      } catch {
+        continue;
+      }
+      // 比較の止まり(Quarantine に落とすものは比較自身が落とす)と、根ごとの食い違いは根の pass が名指す —— この回は書かない
+      const compared = () => {
+        try {
+          stopRootIfRefsMoved(workspace);
+          return true;
+        } catch (error) {
+          if (!(error instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before the write-target pass:`, error);
+          return false;
+        }
+      };
+      try {
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared);
+      } catch (error) {
+        quarantineWorkspace(deps.db, workspace.name, error, now());
+      }
+    }
+  };
   /** 収束の1回(ADR 0241 決定1): 根を導き、根ごとに撃つ。根ごとの失敗はその根に閉じ込め、回は残りの根へ進む。
    *  候補の読み取りそのものの失敗はログに出して回を終え、次の突きで走り直す。 */
   const pass = async (answering: ReadonlyMap<string, Answerer>): Promise<RootVerdict[]> => {
+    try {
+      deliverToWriteTargets();
+    } catch (error) {
+      console.error("[landing] the write-target pass failed; the next trigger runs it again:", error);
+    }
     let ids: string[];
     try {
       ids = landingCandidateIds(deps.db);
