@@ -13,7 +13,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { refValues, releaseWorkspace, runPlaceReadPaths, type WorkspaceConfig, withProtectedTipCheckout } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
-import { answer, type Board, boardWithParent, type Conflicted, childOf, completedChild, conflicted, resolveInWorkbench } from "./workbench-fixture.js";
+import { answer, type Board, boardWithParent, type Conflicted, childOf, completedChild, conflicted, openReceiver, resolveInWorkbench } from "./workbench-fixture.js";
 
 // 作業台と取り込み(ADR 0371、spec #3273 group A): merge back の conflict は作業台を開き、人間がそこで merge を commit して答えると
 // 盤面がその tip を取り込む。入口は workspace の Quarantine の回答(受理の 11)。
@@ -189,14 +189,14 @@ it.each<[string, (c: Conflicted, workbench: string) => void, (c: Conflicted, wor
   for (const element of says(c, workbench)) expect(message).toContain(element);
   expect(refsOf(c.ws)).toBe(refs);
   expect(latestEventId(c.db)).toBe(events);
-  expect(quarantineQuestion(c.db, "workspace", c.ws.name)).toBeDefined();
+  expect(openReceiver(c.db)).toBeDefined();
 });
 
-it("解放が立てた Quarantine の理由は作業台を名指し、そこで merge を commit した後の1回の回答で取り込まれて受理され、作業台は消える(pin A5・A8)", async () => {
+it("収束が立てた作業台の question の本文は作業台を名指し、そこで merge を commit した後の1回の `take in` で取り込まれて閉じ、作業台は消える(pin A5・A8、ADR 0492 決定6)", async () => {
   const c = await conflicted();
   const workbench = c.workbench();
   const old = git(c.ws.path, "rev-parse", c.target);
-  const question = quarantineQuestion(c.db, "workspace", c.ws.name)!;
+  const question = openReceiver(c.db)!;
   expect(question.purpose).toContain(`The board opened the workbench at ${workbench} for it. There, on ${c.target}, run \`git merge board/${c.source}\``);
   resolveInWorkbench(workbench, c.source);
   const tip = git(workbench, "rev-parse", "HEAD");
@@ -212,7 +212,7 @@ it("解放が立てた Quarantine の理由は作業台を名指し、そこで 
     {
       actor_id: HUMAN_ACTOR_ID,
       origin: "webui",
-      payload: { kind: "workbench_taken_in", workspace: c.ws.name, target: `refs/heads/${c.target}`, tip, commit, entry: "workspace_quarantine" },
+      payload: { kind: "workbench_taken_in", workspace: c.ws.name, target: `refs/heads/${c.target}`, tip, commit, entry: "merge_back_workbench" },
     },
   ]);
   expect(existsSync(workbench)).toBe(false);
@@ -347,9 +347,9 @@ it("作業台を開けなくても conflict の拒否は立ち、その理由を
   writeFileSync(segment, "in the way\n");
   const child = await completedChild(b);
   const source = `task/${child.id}`;
-  const purpose = quarantineQuestion(b.db, "workspace", b.ws.name)!.purpose;
+  const purpose = openReceiver(b.db)!.purpose;
   expect(purpose).toContain(`${source} does not merge cleanly into 'task/${b.parent.id}'. The board could not open the workbench (`);
-  expect(purpose).toContain("answer again and it opens it again. ");
+  expect(purpose).toContain("answer again and it opens it again.");
   expect(purpose).not.toContain("opened the workbench");
   rmSync(segment);
 
@@ -403,10 +403,10 @@ it.each<[string, (leftover: string, b: Board) => void, "remade" | "kept" | "unre
     },
   });
 
-  const purpose = quarantineQuestion(b.db, "workspace", b.ws.name)!.purpose;
+  const purpose = openReceiver(b.db)!.purpose;
   if (outcome === "unreadable") {
     expect(purpose).toContain(`${source} does not merge cleanly into '${target}'. The board cannot read the workbench at ${realpathSync(leftover)} (`);
-    expect(purpose).toContain("); remove it by hand, then answer again. ");
+    expect(purpose).toContain("); remove it by hand, then answer again.");
     expect(readFileSync(join(leftover, ".git"), "utf8")).toBe("gitdir: elsewhere\n");
     return;
   }
@@ -440,7 +440,7 @@ it("取り込みの間に作業台へ着いた commit があれば、作業台�
     `took ${tip} in as ${commit} on ${c.target}. In a clone, fetch the workbench and fast-forward to \`board/${c.target}\` before you write on. ` +
       `Merge \`board/${c.target}\` into your branch before the next take-in.`,
   );
-  expect(quarantineQuestion(c.db, "workspace", c.ws.name)).toBeUndefined();
+  expect(openReceiver(c.db)).toBeUndefined();
   expect(git(workbench, "show", `${c.target}:late.txt`)).toBe("committed while the answer ran");
   expect(git(workbench, "rev-parse", `${c.target}^`)).toBe(tip);
   expect(git(workbench, "rev-parse", `board/${c.target}`)).toBe(commit);
@@ -531,13 +531,15 @@ it.each<[string, (b: Board, clean: string) => string]>([
 it.each([
   ["X の登録が先", true],
   ["Y の登録が先", false],
-])("子 X の作業台で人間が X を merge し、子 Y が clean なら、回答は X を取り込み Y を盤面が運んで1回で受理される —— %s", async (_case, xFirst) => {
+])("受け手のいない conflict の子 X の作業台で人間が X を merge し、子 Y が clean なら、受理の回答は X を取り込み Y を盤面が運んで受理される —— %s", async (_case, xFirst) => {
   const b = await boardWithParent();
   // 登録の新しいほうから運ぶ —— X が古ければ盤面は Y を先に運ぼうとする
   const [x, y] = xFirst ? [childOf(b), childOf(b)] : [childOf(b), childOf(b)].reverse() as [Task, Task];
-  await completedChild(b, { child: x });
+  await completedChild(b, { child: x, release: deferMergeBack(b) });
   await completedChild(b, { child: y, file: "y.txt", release: deferMergeBack(b) });
   const target = `task/${b.parent.id}`;
+  // 最初の受理は X の conflict で作業台を開いて拒まれる(受け手のいない conflict の拒否は #4586 まで)
+  await expect(answer(b)).rejects.toThrow(DomainError);
   resolveInWorkbench(realpathSync(workbenchPath(b.base, { task: b.parent.id }, `task/${x.id}`)), `task/${x.id}`);
 
   await answer(b);

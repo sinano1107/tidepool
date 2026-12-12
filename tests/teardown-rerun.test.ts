@@ -13,6 +13,7 @@ import { FakeClock } from "./fakes.js";
 import {
   commitWork,
   completeAtGate,
+  deliverMergeBacksNow,
   failTeardownMark,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -93,6 +94,9 @@ function recordReleaseBeforeRestart(s: Session): void {
 }
 
 const head = (s: Session) => git(s.ws.path, "rev-parse", "--abbrev-ref", "HEAD");
+
+/** 後始末が突く収束の書く先の pass —— 後始末は帰り先へ運ばない(ADR 0492 決定4)。 */
+const deliver = (s: Session) => deliverMergeBacksNow(s.db, s.ws, s.clock.now());
 const release = (s: Session, place: RunPlace = s.place) => releaseWorkspace(s.db, place, getTask(s.db, s.task.id)!, s.clock.now());
 
 it.each(["detached", "branch then detach"])("エスカレーションは %s の HEAD を merge の両親ごと運ぶ(ADR 0481 決定4)", async (shape) => {
@@ -229,6 +233,8 @@ it.each(["current", "old", "new"] as const)("完了の門の予告が残って�
   expect(events.some(({ kind }) => kind === "task_checkout_released")).toBe(true);
   expect(existsSync(s.place.path)).toBe(false);
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose?.includes(ref) ?? false).toBe(recorded !== "current");
+  // 収束は Quarantine の開いた workspace に書かない
+  if (recorded === "current") deliver(s);
   expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(recorded === "current" ? current : base);
 });
 
@@ -429,7 +435,7 @@ it("完了の tree rule の後に question も無く落ちた盤面の次の起�
   expectCleanRerun(s, deps, "done");
 });
 
-it("解放を刻んだ直後に停止しても、再起動が merge back と休止位置への追従を済ませて checkout を消す (ADR 0369 決定7)", async () => {
+it("解放を刻んだ直後に停止しても、再起動が休止位置への追従を済ませて checkout を消し、その後に収束が帰り先へ運ぶ (ADR 0369 決定7)", async () => {
   const { workspace, publish } = await makeRemoteBackedWorkspace("teardown-restart-after-release");
   const s = await settledSession("completed", { workspace, parent: "delivers" });
   publish("merged.txt", "merged on GitHub\n", "merged before the teardown");
@@ -440,6 +446,7 @@ it("解放を刻んだ直後に停止しても、再起動が merge back と休�
   await resumeUnfinishedTeardown(deps);
 
   expectCleanRerun(s, deps, "done");
+  deliver(s);
   expect(git(s.ws.path, "show", `${s.parentBranch}:work.txt`)).toBe("work");
   expect(readFileSync(join(s.ws.path, "merged.txt"), "utf8")).toBe("merged on GitHub\n");
   expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_released")).toHaveLength(1);
@@ -552,6 +559,7 @@ function expectOneQuestionUnchanged(s: Session, reason: string): void {
 
 function expectLateWriteRecorded(s: Session, deps: TeardownDeps): void {
   expectCleanRerun(s, deps, "done");
+  deliver(s);
   expect(listEvents(s.db, s.task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion")).toEqual([
     { kind: "task_checkout_written_after_completion", path: s.place.path, observation: "uncommitted", paths: ["late.txt"] },
   ]);
@@ -600,15 +608,15 @@ it("退避の fetch が落ちて Quarantine に返った tree rule の受理は�
   expect(head(s)).toBe("main");
 });
 
-it("merge back の conflict で checkout を消し、後始末の受理では同じ Quarantine を保つ (ADR 0369 決定7 / ADR 0366 決定1)", async () => {
+// ADR 0492 決定1・4: 後始末は帰り先へ merge back しない —— 帰り先と conflict する完了でも Quarantine を立てずに checkout を消す
+it("帰り先と conflict する完了の後始末は Quarantine を立てずに checkout を消し、名前の場所は休止位置に clean に居る(ADR 0369 決定7)", async () => {
   const s = await settledSession("completed", { parent: "conflicts" });
   writeFileSync(join(s.place.path, "late.txt"), "written after completion\n");
-  await teardownThrewAfterTreeRule(s);
+
+  await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
+
   expect(existsSync(s.place.path)).toBe(false);
-
-  await acceptTeardownQuarantine(s.deps, s.task.id);
-
-  expectOneQuestionUnchanged(s, "does not merge cleanly");
+  expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
   expect(head(s)).toBe("main");
   expect(git(s.ws.path, "status", "--porcelain")).toBe("");
   expect(git(s.ws.path, "show", `${s.branch}:work.txt`)).toBe("work");
@@ -649,7 +657,7 @@ it("WIP のタスクブランチの書き込みの予告と畳みの間で落ち
 });
 
 // 旧: merge back の conflict は HEAD を動かさず、ignored の入れ子 repo は名前の場所に残った(ADR 0352 決定1 / ADR 0356 決定5)
-it("merge back の conflict は名前の場所の HEAD を動かさず、ignored の入れ子 repo は task の checkout にだけあって名前の場所に届かない(ADR 0356 決定2・5)", async () => {
+it("帰り先と conflict する完了の後始末は名前の場所の HEAD を動かさず、ignored の入れ子 repo は task の checkout にだけあって名前の場所に届かない(ADR 0356 決定2・5)", async () => {
   const s = await settledSession("completed", {
     parent: "conflicts",
     work: (checkout) => {
@@ -663,24 +671,28 @@ it("merge back の conflict は名前の場所の HEAD を動かさず、ignored
 
   await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
 
-  expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose).toContain("does not merge cleanly");
+  expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
   expect(head(s)).toBe("main");
   expect(existsSync(join(s.ws.path, "build"))).toBe(false);
 });
 
-it("帰り先へ届いた merge back の後の再実行は、帰り先を動かさず休止位置に居る(ADR 0345 決定3 / ADR 0356 決定2)", async () => {
+// ADR 0492 決定5: 運ばれる側の後始末が未了の間は、収束の書く先の pass はその内容を運ばない —— 後始末の終わりの突きを待つ
+it("後始末が未了の間は収束が帰り先へ運ばず、受理の再実行が後始末を済ませた後に運ぶ(ADR 0345 決定3 / ADR 0356 決定2)", async () => {
   const s = await settledSession("completed", { parent: "delivers" });
+  const before = git(s.ws.path, "rev-parse", s.parentBranch);
   await teardownThrewAfterTreeRule(s);
-  const delivered = git(s.ws.path, "rev-parse", s.branch);
-  expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(delivered);
+  const tip = git(s.ws.path, "rev-parse", s.branch);
+  deliver(s);
+  expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(before);
 
   await acceptTeardownQuarantine(s.deps, s.task.id);
 
   expectCleanRerun(s, s.deps, "done");
-  expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(delivered);
+  deliver(s);
+  expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(tip);
 });
 
-it("checkout の削除が投げた時点で merge back と休止位置への追従は済んでいる (ADR 0369 決定7)", async () => {
+it("checkout の削除が投げた時点で休止位置への追従は済んでいて、受理の再実行の後に収束が帰り先へ運ぶ (ADR 0369 決定7)", async () => {
   const { workspace, publish } = await makeRemoteBackedWorkspace("teardown-delete-failure");
   const s = await settledSession("completed", { workspace, parent: "delivers" });
   publish("merged.txt", "merged on GitHub\n", "merged before the teardown");
@@ -691,7 +703,6 @@ it("checkout の削除が投げた時点で merge back と休止位置への追�
     expect(sessionInTeardown(s.db)).toBeDefined();
     expect(existsSync(s.place.path)).toBe(true);
     expect(listEvents(s.db, s.task.id).map(({ kind }) => kind)).toContain("task_checkout_released");
-    expect(git(s.ws.path, "show", `${s.parentBranch}:work.txt`)).toBe("work");
     expect(readFileSync(join(s.ws.path, "merged.txt"), "utf8")).toBe("merged on GitHub\n");
   } finally {
     chmodSync(parent, 0o755);
@@ -700,21 +711,23 @@ it("checkout の削除が投げた時点で merge back と休止位置への追�
   await acceptTeardownQuarantine(s.deps, s.task.id);
 
   expectCleanRerun(s, s.deps, "done");
+  deliver(s);
+  expect(git(s.ws.path, "show", `${s.parentBranch}:work.txt`)).toBe("work");
 });
 
-it("remote-backed の完了の再実行は済んだ merge back を保ち、休止位置を最新の remote に追従させる (ADR 0369 決定7)", async () => {
+it("remote-backed の完了の再実行は休止位置を最新の remote に追従させ、その後に収束が帰り先へ運ぶ (ADR 0369 決定7)", async () => {
   const { workspace, publish } = await makeRemoteBackedWorkspace("teardown-rerun-remote");
   const s = await settledSession("completed", { workspace, parent: "delivers" });
   // 後始末の前に remote が進み、1度目の fetch が写しを動かす
   publish("first.txt", "merged on GitHub\n", "merged before the teardown");
   await teardownThrewAfterTreeRule(s);
   const delivered = git(s.ws.path, "rev-parse", s.branch);
-  expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(delivered);
   publish("merged.txt", "merged on GitHub\n", "merged outside");
 
   await acceptTeardownQuarantine(s.deps, s.task.id);
 
   expectCleanRerun(s, s.deps, "done");
+  deliver(s);
   expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(delivered);
   expect(git(s.ws.path, "rev-parse", "main")).toBe(git(s.ws.path, "rev-parse", "origin/main"));
   expect(git(s.ws.path, "show", "main:merged.txt")).toBe("merged on GitHub");

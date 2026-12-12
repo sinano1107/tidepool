@@ -942,7 +942,7 @@ export interface AuditVerdict {
 }
 
 /** 取り込みの入口(ADR 0371 決定2 / spec #3273 の識別子)。入口ごとに自分の値を書く。 */
-export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task";
+export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
 export type KeptRef = { ref: string; sha: string; holds: string };

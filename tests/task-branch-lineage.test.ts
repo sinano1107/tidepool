@@ -531,7 +531,8 @@ it("付帯子の実行中に祖先が着地したら、完了時の再解決で�
   );
 });
 
-it("merge back が conflict すると完了は維持したまま workspace を quarantine する", async () => {
+// ADR 0492 決定1・2: conflict は書く先だけを止める —— 後始末が突く収束が作業台と question を立て、関係の無い根は走り続ける
+it("後始末の merge back が conflict しても完了は維持し、workspace の Quarantine は立たず、帰り先に作業台の question が立って関係の無い根の task が pickup される", async () => {
   const workspace = await makeWorkspace("lineage-conflict");
   t = await bootTidepool({ workspace });
   const parent = await registerWork(t, "conflicting integration");
@@ -584,12 +585,19 @@ it("merge back が conflict すると完了は維持したまま workspace を q
 
   await api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["mine"] });
   commitWork(checkoutOf(t.db, child.id), "shared.txt", "child version\n");
+  const unrelated = queueWork(t, "an unrelated root");
 
   await complete(child.id);
 
+  await vi.waitFor(() => expect(t.worker.started.map((task) => task.id)).toContain(unrelated.id));
   const done = (await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json;
   expect(done.status).toBe("done");
-  expect((await servedQuarantineQuestion(t, "workspace", "lineage-conflict"))?.title).toContain("lineage-conflict");
+  expect(await servedQuarantineQuestion(t, "workspace", "lineage-conflict")).toBeUndefined();
+  const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
+  expect(tasks.filter((task: any) => task.type === "question" && task.status === "todo" && task.parent_id === parent.id).map((task: any) => task.title)).toEqual([
+    `take in the merge of task/${child.id} into task/${parent.id}`,
+  ]);
+  expect(tasks.find((task: any) => task.id === parent.id).status).toBe("blocked");
   expect(t.github.requests).toEqual([]);
 });
 

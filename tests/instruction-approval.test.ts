@@ -756,14 +756,19 @@ it("a merge-back repair in a human parent's own workbench takes in and records t
   expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/take-in`, {})).status).toBe(200);
   commitWork(checkout, "example.txt", "from the child\n");
   await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
-  const quarantine = await servedQuarantineQuestion(t, "workspace", ws.name);
-  expect(quarantine.purpose).toContain(path);
+  // ADR 0492 決定7: 書き始めた人間担当の親への conflict は、後始末が突く収束がその作業台と question で受ける
+  const receiver = await vi.waitFor(async () => {
+    const found = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "question" && task.status === "todo" && task.parent_id === parent.id);
+    expect(found).toBeDefined();
+    return found;
+  });
+  expect(receiver.purpose).toContain(path);
 
   const body = "Instructions written by the parent.\n";
   commitOwn(path, "CLAUDE.md", body, "human parent");
   expect(() => git(path, "merge", `board/task/${child.id}`)).toThrow();
   commitWork(path, "example.txt", "from both\n");
-  const accepted = await answer(quarantine.id, ["repaired by hand"]);
+  const accepted = await answer(receiver.id, ["take in"]);
   expect(accepted.status, accepted.json.error).toBe(200);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
 

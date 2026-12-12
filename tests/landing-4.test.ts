@@ -64,6 +64,7 @@ import {
   completedWork,
   completeOnTaskBranch,
   defaultingTo,
+  deliverMergeBacksNow,
   dropBoardBeforeFold,
   failRemovalOf,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -119,7 +120,7 @@ import {
   pushPrHead,
   queueAutoMerge,
   recordPrOpenedOutsideConvergence,
-  settleRepairNotMergedBack,
+  settleConflictingRepair,
   unreadableRefsRefusal,
 } from "./landing-fixture.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -887,6 +888,7 @@ it("merge back された子を持つ task の local 着地は、作業台で mer
   commitWork(place.path, "child.txt", "from the child\n");
   finish(c.db, c.clock, child, recordTaskCheckoutTip(c.db, place, child.id, c.clock.now()));
   releaseWorkspace(c.db, place, getTask(c.db, child.id)!, c.clock.now(), true);
+  deliverMergeBacksNow(c.db, c.workspace, c.clock.now());
   await expect(c.answer()).rejects.toThrow(c.refused());
   c.resolve();
 
@@ -2692,7 +2694,8 @@ it("着地の比較: 積み残しの retry は、保護ブランチの fetch を
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
   git(workspace.path, "checkout", "main");
-  const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
+  // 積み残しに残るのは受け手が持つ conflict の内容(clean な内容は根の push より先に運ばれる —— ADR 0492 決定4)
+  const repair = await settleConflictingRepair(db, clock, workspace, getTask(db, work.id)!);
   finish(db, clock, work);
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
   const [failure] = promotionFailures(db, work.id);

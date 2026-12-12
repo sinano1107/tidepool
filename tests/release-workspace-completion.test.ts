@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
+import { createLanding } from "../src/landing.js";
 import { completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
   boardRefWriter,
@@ -17,6 +18,7 @@ import {
   type WorkspaceConfig,
   workspaceNeedsHuman,
 } from "../src/workspace.js";
+import { FakeClock } from "./fakes.js";
 import {
   breakCheckoutStaging,
   commitWork,
@@ -24,6 +26,7 @@ import {
   completeAtGate,
   completedInterviewRoot,
   completionTreePaths,
+  deliverMergeBacksNow,
   failRemovalOf,
   fixGitDates,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -80,10 +83,12 @@ async function pickedUpSession(type: TaskType = "work", seed?: (ws: WorkspaceCon
 /** 完了の門の記録の手(`recordTaskCheckoutTip`): worker の tip を名前の場所のタスクブランチにする。 */
 const gateFetch = (db: Db, place: RunPlace, task: Task) => recordTaskCheckoutTip(db, place, task.id, NOW);
 
-/** 完了経路の後始末そのもの(`runTeardown` が組み立てる引数と同じ形)—— work タスクの
- *  完了だけが merge-back まで進む。 */
+/** 完了経路の後始末そのもの(`runTeardown` が組み立てる引数と同じ形)と、それが突く収束の書く先の pass —— work タスクの完了だけが帰り先へ
+ *  運ばれ、名前の場所の Quarantine が開いていれば運ばれない(ADR 0492 決定4)。 */
 function releaseAfterCompletion(db: Db, place: RunPlace, task: Task): void {
   releaseWorkspace(db, place, task, NOW, task.type === "work", undefined, undefined, true);
+  const named = place.namedPlace;
+  if (named && !workspaceNeedsHuman(db, named.name)) deliverMergeBacksNow(db, named, NOW);
 }
 
 /** `pickedUpSession` の形の完了した Interview の root(`completedInterviewRoot`)。`ws` は面接室。 */
@@ -226,38 +231,23 @@ it.each([
   }
 });
 
-it("基準比較の直後に人間がタスクブランチを動かしても、確認済みの tip だけを merge back する(ADR 0359 決定2・4)", async () => {
+// ADR 0492 決定4: 解放は帰り先へ運ばない —— 運ぶ収束の書く先の pass は、書く前に基準と比べる(ADR 0370 決定1)
+it("解放の後に人間がタスクブランチを動かせば、収束はそれを帰り先へ運ばずに workspace の Quarantine で止まる(ADR 0359 決定2・4)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
   try {
+    releaseWorkspace(db, place, task, NOW, true, undefined, undefined, true);
     git(ws.path, "switch", "--detach", tip);
     commitWork(ws.path, "human.txt", "human work\n");
     const humanTip = git(ws.path, "rev-parse", "HEAD");
     git(ws.path, "switch", "main");
+    git(ws.path, "update-ref", `refs/heads/task/${task.id}`, humanTip);
+    const parentBefore = git(ws.path, "rev-parse", parentBranch);
 
-    // 基準比較の後、merge back の帰り先を読む Git の呼び出しに人間の書き込みを挟む。
-    const bin = await tempDir("tidepool-completion-ref-move-");
-    const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
-    writeFileSync(join(bin, "move-ref"), `${realGit}\nrefs/heads/task/${task.id}\n${humanTip}\nrefs/heads/${parentBranch}\n`);
-    writeFileSync(join(bin, "git"), [
-      "#!/bin/sh",
-      '{ IFS= read -r git; IFS= read -r ref; IFS= read -r tip; IFS= read -r target; } < "${0%/*}/move-ref"',
-      'if [ "$1" = rev-parse ] && [ "$2" = "$target" ]; then',
-      '  "$git" update-ref "$ref" "$tip" || exit',
-      "fi",
-      'exec "$git" "$@"',
-      "",
-    ].join("\n"), { mode: 0o755 });
-    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    await createLanding({ defaultAgentName: "tako", db, clock: new FakeClock(), workspace: ws, github: null, workspacesDir: await tempDir("tidepool-workbenches-") }).converge();
 
-    releaseAfterCompletion(db, place, task);
-    vi.unstubAllEnvs();
-
-    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(humanTip);
-    expect(git(ws.path, "rev-parse", parentBranch)).toBe(tip);
-    const next = registerTask(db, { type: "work", title: "next", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
-    await expect(prepareAtPickup(db, ws, next)).rejects.toThrow(/refs changed while the checkout rested/);
+    expect(git(ws.path, "rev-parse", parentBranch)).toBe(parentBefore);
+    expect(workspaceNeedsHuman(db, ws.name)).toBe(true);
   } finally {
-    vi.unstubAllEnvs();
     db.close();
   }
 });
@@ -571,7 +561,7 @@ it("完了報告後の未コミットの書き込みは退避せず、記録の 
   }
 });
 
-it("完了と解放の間に別の理由で workspace が Quarantine になっても、観測を記録して merge back する(ADR 0350 決定1 / ADR 0359 決定3)", async () => {
+it("完了と解放の間に別の理由で workspace が Quarantine になっても、観測を記録し、帰り先へは運ばない —— 運ぶのは受理の検査(ADR 0350 決定1 / ADR 0359 決定3 / ADR 0492 決定4)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
   try {
     writeFileSync(join(place.path, "late.txt"), "written after completion\n");
@@ -586,8 +576,7 @@ it("完了と解放の間に別の理由で workspace が Quarantine になっ�
       { kind: "task_checkout_written_after_completion", path: place.path, observation: "uncommitted", paths: ["late.txt"] },
     ]);
     expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(tip);
-    expect(git(ws.path, "show", `${parentBranch}:child.txt`)).toBe("child work");
-    expect(git(ws.path, "ls-tree", "--name-only", parentBranch, "--", "late.txt")).toBe("");
+    expect(git(ws.path, "ls-tree", "--name-only", parentBranch, "--", "child.txt")).toBe("");
     expect(git(ws.path, "rev-parse", "--abbrev-ref", "HEAD")).toBe("main");
     expect(existsSync(place.path)).toBe(false);
   } finally {

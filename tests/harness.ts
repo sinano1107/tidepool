@@ -107,6 +107,7 @@ import {
   assertRememberedHeadRepo,
   boardRefWriter,
   commitRoomCopy,
+  deliverMergeBacks,
   holdsBaseline,
   openInterviewRoom,
   prepareWorkspaceAtPickup,
@@ -794,6 +795,13 @@ export function dropBoardBeforeFold(db: Db, { foldOnly = false }: { foldOnly?: b
 export function failWorkerExited(db: Db): () => void {
   db.exec("CREATE TRIGGER fail_exited BEFORE INSERT ON events WHEN NEW.kind = 'worker_exited' BEGIN SELECT RAISE(ABORT, 'worker_exited write failed'); END");
   return () => db.exec("DROP TRIGGER fail_exited");
+}
+
+/** 後始末が突く収束の書く先の pass(ADR 0492 決定4)を、根の pass を撃たずに通す —— 届いていない内容を帰り先へ運び、conflict すれば
+ *  `workbenchBase`(既定は使い捨ての dir)の下に作業台を開いて受け手を立てる。基準の比較は掛けない(収束が掛ける —— 解放の比較を通った後の
+ *  名前の場所が前提)。 */
+export function deliverMergeBacksNow(db: Db, workspace: WorkspaceConfig, now: Date, workbenchBase = mkdtempSync(join(tmpdir(), "tidepool-workbenches-"))): void {
+  deliverMergeBacks(db, workspace, workspace.name, workbenchBase, () => now, () => {});
 }
 
 /** `kind` の event の INSERT を `RAISE(ABORT, '<kind> write failed')` で落とす。返り値は trigger を外す関数。 */

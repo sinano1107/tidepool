@@ -381,7 +381,7 @@ async function teardown(
   // 後始末は走る場所(task の checkout、ADR 0356 決定1)に効く。門が渡した workspace は解決済みの走る場所
   const workspace = step.workspace ?? runPlaceToRelease(deps, task);
   const mergeBack = step.completion === true && task.type === "work";
-  // ADR 0093: merge-back は帰り先を決めるために fetch する。その token の取得だけが
+  // ADR 0093: 完了の後始末は保護ブランチの写しを fetch する(帰り先へ運ぶのは収束、ADR 0492 決定4)。その token の取得だけが
   // ネットワークなので、同期の `releaseWorkspace` の手前で撃つ。失敗は投げずに持ち越す
   // —— ここで投げると tree rule も slot の解放も走らない。
   let tokenFailure: unknown;

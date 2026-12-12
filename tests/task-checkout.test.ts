@@ -31,7 +31,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -493,6 +493,7 @@ it("名前の場所の ref を書けなければ完了の門は拒み、lock を
   rmSync(lock);
   completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
   releaseWorkspace(db, place, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
+  deliverMergeBacksNow(db, named, NOW);
   expect(git(named.path, "show", `task/${parent.id}:child.txt`)).toBe("child");
   expect(existsSync(place.path)).toBe(false);
 });
@@ -800,6 +801,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   // 完了の門が tip を名前の場所へ引く(`completionGatedPlace` の前半)
   completeAtGate(db, child, recordTaskCheckoutTip(db, childPlace, child.id, NOW), NOW);
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
+  deliverMergeBacksNow(db, named, NOW);
   const advanced = git(named.path, "rev-parse", `task/${parent.id}`);
   expect(git(named.path, "show", `${advanced}:child.txt`)).toBe("child");
 
@@ -810,11 +812,13 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
 /** task の checkout の差分の始点(ADR 0457 決定3)—— 無ければ undefined。 */
 const diffStart = (checkout: string): string | undefined => git(checkout, "for-each-ref", "--format=%(objectname)", "refs/board/diff-start") || undefined;
 
-/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、帰り先へ merge back する。 */
+/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、後始末が突く収束の
+ *  書く先の pass で帰り先へ運ぶ。 */
 function completeAndReturn(place: RunPlace, task: Task): void {
   const { forkSource, tip } = recordTaskCheckoutTip(db, place, task.id, NOW, (tip) => ({ forkSource: taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource, tip }));
   finishTask(db, task, { ...assertCompletable(db, task, WORK_COMPLETION), fork_source: forkSource, recorded_tip: tip }, "worker", NOW, "worker");
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, true, undefined, undefined, true);
+  deliverMergeBacksNow(db, place.namedPlace!, NOW);
 }
 
 const openedDiff = (taskId: string) => latestEventOfTask(db, taskId, "task_checkout_opened")!.payload.task_diff;

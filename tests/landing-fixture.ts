@@ -51,6 +51,7 @@ import {
   commitWork,
   completeAtGate,
   completeOnTaskBranch,
+  deliverMergeBacksNow,
   fixtureHeadRepoId,
   git,
   HUMAN_WEBUI,
@@ -196,7 +197,8 @@ export async function completeThroughTaskCheckout(board: Db, clock: FakeClock, w
   commitWork(place.path, file, content);
   const done = finish(board, clock, task, recordTaskCheckoutTip(board, place, task.id, clock.now()));
   releaseWorkspace(board, place, done, clock.now(), true, undefined, undefined, true);
-  return done;
+  deliverMergeBacksNow(board, workspace, clock.now());
+  return getTask(board, task.id)!;
 }
 
 // issue #1851: 盤面の停止は列を閉じ、走っている回と列に入った回の終わりを待つ
@@ -230,7 +232,7 @@ export async function mergeOnGitHub(workspace: WorkspaceConfig, taskId: string) 
 
 /** 追いつきの conflict(H6): fork 元が squash 着地した後、origin の保護ブランチが修理と同じ行を変えた根。`openFailure` なら収束の前に
  *  別の失敗で昇格失敗 question が開いている(回答が先に conflict に当たる)。 */
-export async function catchUpConflictRoot(name: string, { openFailure = false, undeliveredChild = false } = {}) {
+export async function catchUpConflictRoot(name: string, { openFailure = false } = {}) {
   const { workspace } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -256,8 +258,6 @@ export async function catchUpConflictRoot(name: string, { openFailure = false, u
   git(workspace.path, "fetch", "origin", "main");
   commitWork(workspace.path, "repair.txt", "task version\n");
   git(workspace.path, "checkout", "main");
-  // 根の分解ツリーに、merge back が根へ届いていない done の子(#3347 の形)
-  if (undeliveredChild) await settleRepairNotMergedBack(db, clock, workspace, repair.id, "child.txt");
   finish(db, clock, repair);
   if (openFailure) registerPrPromotionFailureQuestion(db, getTask(db, repair.id)!, "push failed", clock.now());
   const target = `task/${repair.id}`;
@@ -596,9 +596,28 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
   return getTask(db, repair.id)!;
 }
 
-/** `settleRepairNotMergedBack` の修理の後始末: 完了の後始末と同じ旗で解放し、記録した tip を帰り先へ merge back する(ADR 0053 決定2)。 */
+/** 帰り先 `parent` と conflict する done の修理(`repair.txt`)—— 修理が分かれた後に `parent` のブランチが盤面の経路で同じ file を変える。
+ *  収束の書く先の pass は運べず、受け手(作業台と question)を立て、その内容は根の積み残しに残る(ADR 0492 決定2)。 */
+export async function settleConflictingRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parent: Task) {
+  const repair = await settleRepairNotMergedBack(db, clock, workspace, parent.id);
+  await commitThroughTaskCheckout(db, clock, workspace, parent, "repair.txt", "from the root\n");
+  return repair;
+}
+
+/** 書く先 `target` の受け手の作業台で人間が修理 `repair` を merge して解き、question に `take in` と答える(取り込みの回答、ADR 0492 決定6)。 */
+export async function takeInConflictingRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, workbenchBase: string, target: Task, repair: Task) {
+  const workbench = realpathSync(workbenchPath(workbenchBase, { task: target.id }, `task/${repair.id}`));
+  expect(() => git(workbench, "merge", `board/task/${repair.id}`)).toThrow();
+  writeFileSync(join(workbench, "repair.txt"), "from the root\nfixed\n");
+  git(workbench, "commit", "-am", `resolve task/${repair.id}`);
+  const question = listBoard(db).find((task) => task.status === "todo" && task.question_merge_back_carried === `task/${repair.id}`)!;
+  return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace, workspacesDir: workbenchBase }, getTask(db, question.id)!, ["take in"], undefined, () => clock.now(), "webui");
+}
+
+/** `settleRepairNotMergedBack` の修理の後始末: 完了の後始末と同じ旗で解放し、後始末が突く収束の書く先の pass で帰り先へ運ぶ(ADR 0492 決定4)。 */
 export function tearDownRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, repair: Task) {
   releaseWorkspace(db, taskRunPlaceForBoard(db, repair, () => workspace), getTask(db, repair.id)!, clock.now(), true, undefined, undefined, true);
+  deliverMergeBacksNow(db, workspace, clock.now());
 }
 
 // ADR 0240 決定4: workspace の quarantine の受理の検査は、内容が帰り先に届いていない done の work の merge back を
