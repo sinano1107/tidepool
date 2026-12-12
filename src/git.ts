@@ -359,6 +359,19 @@ const GITLINK_MODE = "160000";
 /** `ls-tree -z` の1行の path。 */
 const entryPath = (line: string) => line.slice(line.indexOf("\t") + 1);
 
+/** conflict した path 1つ —— `gitlink` はどちらかの側(stage 2・3)でその entry が gitlink であること(ADR 0482 決定5)。 */
+export type ConflictedPath = { path: string; gitlink: boolean };
+
+/** `merge-tree --write-tree -z` の conflict の entry(`<mode> <object> <stage>\t<path>`、path ごとに stage の数だけ並ぶ)を path ごとに畳む。 */
+export function conflictedEntries(lines: string[]): ConflictedPath[] {
+  const paths = new Map<string, boolean>();
+  for (const line of lines) {
+    const [mode, , stage] = line.slice(0, line.indexOf("\t")).split(" ");
+    paths.set(entryPath(line), paths.get(entryPath(line)) || (mode === GITLINK_MODE && stage !== "1"));
+  }
+  return [...paths].map(([path, gitlink]) => ({ path, gitlink }));
+}
+
 /** `ls-tree -r -z` の行のうち gitlink の path。 */
 const gitlinkPaths = (lines: string[]) => lines.filter((line) => line.startsWith(`${GITLINK_MODE} `)).map(entryPath);
 

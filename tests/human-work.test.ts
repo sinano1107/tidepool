@@ -14,7 +14,7 @@ import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.j
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, presentTask, type RegisterTaskInput, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, presentTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
@@ -34,7 +34,7 @@ import {
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
-import { openLocalMergeQuestions } from "./landing-fixture.js";
+import { openLocalMergeQuestions, resolversOf } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer, openReceiver, openReceivers, receivingLanding, takeInReceiver } from "./workbench-fixture.js";
 
@@ -1828,7 +1828,7 @@ it("人間担当の根のローカル着地の merge が conflict しても、�
   await expect(answerLocalMerge(b, openLocalMergeQuestions(b.db, second.id)[0]!.id)).rejects.toThrow(
     `task/${second.id} does not merge cleanly into 'main'. The board opened the workbench at`,
   );
-  expect(listChildren(b.db, second.id).filter(({ id }) => resolverMarkOf(b.db, id) !== undefined)).toEqual([]);
+  expect(resolversOf(b.db, second.id)).toEqual([]);
 });
 
 // ADR 0418 決定1・2 / ADR 0401 決定4(#3646): 保護ブランチを動かした後・記録の前に死んだ根 A の着地の後に、人間担当の根 H が保護ブランチを

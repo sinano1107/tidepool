@@ -665,7 +665,10 @@ export function treeDeltaEntries(namedPlace: string, base: string, tip: string):
   return diffTreeEntries(namedPlace, base, tip, { mergeBase: true });
 }
 
+/** 人間しか書けない path か(`HUMAN_ONLY_PATH`)。 */
+export const isHumanOnlyPath = (path: string): boolean => HUMAN_ONLY_PATH.test(path.toUpperCase());
+
 /** ADR 0362 決定2: fork 元から entry が変わった、人間しか書けない path。 */
 export function humanOnlyPathChanges(delta: readonly TreeDeltaEntry[]): string[] {
-  return delta.map(({ path }) => path).filter((path) => HUMAN_ONLY_PATH.test(path.toUpperCase()));
+  return delta.map(({ path }) => path).filter(isHumanOnlyPath);
 }

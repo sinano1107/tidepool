@@ -212,7 +212,7 @@ it("収束が立てた作業台の question の本文は作業台を名指し、
     {
       actor_id: HUMAN_ACTOR_ID,
       origin: "webui",
-      payload: { kind: "workbench_taken_in", workspace: c.ws.name, target: `refs/heads/${c.target}`, tip, commit, entry: "merge_back_workbench" },
+      payload: { kind: "workbench_taken_in", workspace: c.ws.name, target: `refs/heads/${c.target}`, tip, commit, entry: "merge_back_workbench", carried: `refs/heads/${c.source}` },
     },
   ]);
   expect(existsSync(workbench)).toBe(false);

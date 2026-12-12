@@ -57,6 +57,7 @@ import {
   latestPickupBoardRefs,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
+  RESOLVER_OURS_LABEL,
   type ReadCheckout,
   type RefWriteReason,
   type ResolverValues,
@@ -74,6 +75,8 @@ import {
   boardWriteTree,
   CheckoutHostError,
   CheckoutUnreadableError,
+  type ConflictedPath,
+  conflictedEntries,
   diffTreeEntries,
   displayWorktreePath,
   emptyTree,
@@ -190,6 +193,7 @@ import {
 } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
+import { pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError } from "./skill-injection.js";
@@ -214,6 +218,7 @@ import {
   interviewRootIdOf,
   keepsCheckoutAsRecord,
   landedForLineage,
+  liveCatchUpWorkbench,
   liveResolverOn,
   type NoReturnAncestor,
   nearestFilledAncestor,
@@ -995,16 +1000,22 @@ function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
 /** ADR 0482 決定6: 解き手の task の差分の始点 —— 記録した書く先の値と相手側の値の機械的な merge(`zdiff3` の conflict の印つき)を、親をこの順に
  *  持つ commit にしたもの。`repo` の objects に書く。名前の場所(門)と解き手の checkout(始点の ref)が同じこれを呼び、同じ commit を得る ——
  *  印のラベルは checkout で盤面が打つ `git merge` と同じ名前(`HEAD` と相手側の ref)、時刻は固定。 */
-function resolverDiffStart(repo: string, { target, counterpart }: ResolverValues): string {
-  // 終了 1(conflict)でも印の付いた tree は書かれている
-  const { listed } = runMergeTree(repo, [...RESOLVER_MERGE_CONFIG, "merge-tree", "--write-tree", "HEAD", RESOLVER_COUNTERPART_REF], { HEAD: target, [RESOLVER_COUNTERPART_REF]: counterpart });
-  const tree = listed.split("\n")[0]!.trim();
+function resolverDiffStart(repo: string, values: ResolverValues): string {
+  const { target, counterpart } = values;
+  const tree = resolverMergeTree(repo, values).split("\n")[0]!.trim();
   const fixed = { GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000" };
   return withBoardGit(repo, (view) => view(["commit-tree", tree, "-p", target, "-p", counterpart, "-m", `Merge ${RESOLVER_COUNTERPART_REF} (the resolver's diff start)`], fixed).trim());
 }
 
 /** 解き手の merge の設定 —— 印は共通の祖先つき(`zdiff3`)、祖先のラベルの長さは repo の object の数に依らない。 */
 const RESOLVER_MERGE_CONFIG = ["-c", "merge.conflictStyle=zdiff3", "-c", "core.abbrev=12"];
+
+/** 記録した2つの値の機械的な merge を merge-tree に書かせ、その出力を返す(終了 1 の conflict でも印の付いた tree は書かれている)。印のラベルは
+ *  checkout で盤面が打つ `git merge` と同じ名前。`config` は設定の上書き、`output` は出力の形の引数。 */
+function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues, config: string[] = [], output: string[] = []): string {
+  const args = [...RESOLVER_MERGE_CONFIG, ...config, "merge-tree", "--write-tree", ...output, RESOLVER_OURS_LABEL, RESOLVER_COUNTERPART_REF];
+  return runMergeTree(repo, args, { [RESOLVER_OURS_LABEL]: target, [RESOLVER_COUNTERPART_REF]: counterpart }).listed;
+}
 
 /** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
  *  門の①が読む差分 `judged` を持つ。 */
@@ -1043,6 +1054,33 @@ export function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: strin
   const values = resolverValuesOf(db, taskId);
   const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
   return missing.length > 0 ? { axis: "lacks_recorded_values", missing } : undefined;
+}
+
+/** ADR 0482 決定8: 門が判じた解き手の解決(`judged` —— 始点は記録した2つの値の機械的な merge)に review が要るか。読むのは、機械的な merge が
+ *  conflict した path(手を付けずに印を残した path も)と始点から変わった path。同じ merge を diff3 の印でも書き、zdiff3 が外へ出した共通の行を
+ *  述語に渡す。内容を null にする規則は述語の入力(`pathsNeedingReview`)が言う。解き手でなければ false。 */
+export function resolutionNeedsReview(db: Db, named: WorkspaceConfig, taskId: string, { base: start, tip, delta }: JudgedTip): boolean {
+  const values = resolverValuesOf(db, taskId);
+  if (!values) return false;
+  const [untrimmedTree, ...listed] = resolverMergeTree(named.path, values, ["-c", "merge.conflictStyle=diff3"], ["--name-only", "--no-messages", "-z"]).split("\0");
+  const conflicted = new Set(listed.filter(Boolean));
+  const paths = new Set([...conflicted, ...delta.map(({ path }) => path)]);
+  const text = (entry: ReturnType<typeof entryAt>) => {
+    if (entry?.type !== "blob" || !["100644", "100755"].includes(entry.mode)) return null;
+    const content = gitTextWithoutHistoryOverrides(named.path, "cat-file", "blob", entry.sha);
+    return /[\0\uFFFD]/.test(content) ? null : content;
+  };
+  return pathsNeedingReview([...paths].map((path) => {
+    const [from, to] = [entryAt(named.path, start, path), entryAt(named.path, tip, path)];
+    const modeChanged = from !== undefined && to !== undefined && from.mode !== to.mode;
+    return {
+      path,
+      conflicted: conflicted.has(path),
+      start: modeChanged ? null : text(from),
+      tip: modeChanged ? null : text(to),
+      untrimmed: conflicted.has(path) ? text(entryAt(named.path, untrimmedTree!.trim(), path)) : null,
+    };
+  })).length > 0;
 }
 
 /** ADR 0360 決定4: `tip` の tree の、盤面が settings を隠せない `.claude` の形。 */
@@ -2384,7 +2422,12 @@ function takeInWorkbench(
       if (humanInstructionSource !== undefined && humanInstructions.length > 0) {
         recordInstructionTrust(db, named.name, humanInstructions, "human", humanInstructionSource, at);
       }
-      appendEvent(db, { taskId: null, ...answerer, at, payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry } });
+      appendEvent(db, {
+        taskId: null,
+        ...answerer,
+        at,
+        payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry, ...(carried !== undefined && { carried: carriedRef(carried) }) },
+      });
     };
     // ADR 0405 決定1: 取り込みの event と人間名義の版を同じ transaction に刻む。
     if (humanInstructionSource === undefined || humanInstructions.length === 0) record();
@@ -3417,9 +3460,9 @@ function runMergeTree(repo: string, args: string[], refs: Record<string, string>
 }
 
 /** `left` に `right` を merge すると conflict する path —— 解き手に届く文が名指す(ADR 0482 決定2)。`-z` で path を引用せずに読む。 */
-function conflictedPaths(workspace: WorkspaceConfig, left: string, right: string): string[] {
-  const { listed } = runMergeTree(workspace.path, ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", ...mergeTips(workspace, left, right)]);
-  return [...new Set(listed.split("\0").slice(1).filter(Boolean))];
+function conflictedPaths(workspace: WorkspaceConfig, left: string, right: string): ConflictedPath[] {
+  const { listed } = runMergeTree(workspace.path, ["merge-tree", "--write-tree", "--no-messages", "-z", ...mergeTips(workspace, left, right)]);
+  return conflictedEntries(listed.split("\0").slice(1).filter(Boolean));
 }
 
 /** ADR 0103 決定3 / ADR 0243 決定4: `firstParent` と `secondParent` の merge commit を、ref を書く**前に**作る —— index も
@@ -6067,13 +6110,13 @@ function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
 /** merge back の作業台の question の選択肢 —— 取り込みの道(ADR 0371 決定2)の1つの入口。 */
 const MERGE_BACK_WORKBENCH_OPTIONS = ["take in"] as const;
 
-/** ADR 0492 決定5・6: 書く先 `target` の生きている受け手 —— question が開いている作業台(ディスクの在不在では数えない)か、未決着の解き手(ADR 0482 の
- *  根の解き手も、同じ `task/<root>` への merge back の受け手と直列になる)。その question か解き手の id。 */
-function liveMergeBackReceiver(db: Db, target: string): string | undefined {
+/** ADR 0492 決定5・6: 書く先 `target` の生きている受け手 —— question が開いている作業台(merge back の作業台か、根の追いつきの作業台 —— ディスクの在不在では
+ *  数えない)か、未決着の解き手(ADR 0482 の根の解き手も、同じ `task/<root>` への merge back の受け手と直列になる)。その question か解き手の id。 */
+function liveMergeBackReceiver(db: Db, workspace: WorkspaceConfig, target: string): string | undefined {
   const question = db.prepare("SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND question_merge_back_target = ? ORDER BY rowid LIMIT 1").pluck().get(target) as
     | string
     | undefined;
-  return question ?? liveResolverOn(db, target);
+  return question ?? liveCatchUpWorkbench(db, taskIdOfBranch(target), exactProtectedBranchRef(workspace)) ?? liveResolverOn(db, target);
 }
 
 /** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `answer`(答える手の文)で終える文(spec #3273
@@ -6288,13 +6331,13 @@ export const undeliveredInto = (db: Db, workspace: WorkspaceConfig, defaultWorks
 
 /** ADR 0492 決定5: 書く先を今ほかの手が専有している —— 持ち主の session か後始末が走っているか、生きている受け手がいる。運ばれる側の後始末が
  *  未了なら、その後始末の終わりの突きを待つ。 */
-const heldByAnotherHand = (db: Db, { taskId, target }: { taskId: string; target: string }) =>
-  liveMergeBackReceiver(db, target) !== undefined ||
+const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target }: { taskId: string; target: string }) =>
+  liveMergeBackReceiver(db, workspace, target) !== undefined ||
   db.prepare("SELECT 1 FROM tasks WHERE id IN (?, ?) AND (status = 'in_progress' OR teardown_started_at IS NOT NULL)").get(taskIdOfBranch(target), taskId) !== undefined;
 
 /** 今運べる届いていない内容 —— ほかの手が専有する書く先を除く(ADR 0492 決定5)。 */
 const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date) =>
-  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, candidate));
+  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, workspace, candidate));
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
  *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に渡してこの回はもう書かない。`takeIn` があれば
@@ -6456,13 +6499,17 @@ export class OutOfBandProtectedBranchError extends Error {
  *  (H6、text A2。作業台を開けなければ A7d)、origin の盤面の知らない commit(text D1)、巻き戻し(text D2)。 */
 export class PromotionStopError extends Error {}
 
+/** 追いつきの conflict が (`task/<root>`, 保護ブランチ) の作業台を開いた止まり —— 立つ question がその作業台を `task/<root>` の生きている受け手にする
+ *  (ADR 0482 決定5 / ADR 0492 決定6。作業台を開けなくても question が受け手で、答え直しが開き直す)。 */
+export class CatchUpConflictStop extends PromotionStopError {}
+
 /** ADR 0105 決定2: catch the task branch up to the protected ref with the task branch as first parent.
  *  ADR 0356 決定5: a checked-out branch's worktree follows its ref.
  *  ADR 0382 決定1: a conflict opens the (workspace, task branch, protected branch) workbench under `workbenchBase`. */
 export function catchUpTaskBranch(
   db: Db, workspace: WorkspaceConfig, taskId: string, workbenchBase: string, now: Date, answer: "retry" | "merge" = "retry",
   /** ADR 0482 決定2: conflict を解き手に渡す手(conflict した path を受け、立てたかを返す)。立てれば作業台を開かない。 */
-  raiseResolver?: (conflicted: string[]) => boolean,
+  raiseResolver?: (conflicted: ConflictedPath[]) => boolean,
 ): "caught up" | "resolver raised" {
   const branch = taskBranch(taskId);
   const ref = `refs/heads/${branch}`;
@@ -6475,7 +6522,7 @@ export function catchUpTaskBranch(
     // 捨てる文は無い —— もう1つの出口は `abandon promotion` のまま(text A2)。`merge` の中の追いつきは `merge` を言い直させる(text A3 の形)
     const exit = () => (answer === "merge" ? "Then answer `merge` again." : "Then answer `retry`.");
     // 鍵は取り込み(`takeInCatchUp`)と同じ綴りの ref から
-    throw new PromotionStopError(workbenchConflict(workspace, workbenchBase, { subject: protectedBranch(workspace), carried: exactProtectedBranchRef(workspace), target: branch, exit }, "."));
+    throw new CatchUpConflictStop(workbenchConflict(workspace, workbenchBase, { subject: protectedBranch(workspace), carried: exactProtectedBranchRef(workspace), target: branch, exit }, "."));
   }
   advanceBranch(db, workspace, ref, taskSha, merged, { reason: "catch_up", taskId, at: now });
   return "caught up";
@@ -6546,7 +6593,7 @@ function settleLandedWorkbench(named: WorkspaceConfig, base: string, target: str
 export function mergeTaskToProtected(
   db: Db, workspace: WorkspaceConfig, taskId: string, intake: Omit<IntakeContext, "entry">,
   /** ADR 0482 決定10: conflict を解き手に渡す手(`catchUpTaskBranch` と同じ形)。立てれば作業台を開かずに回答を拒む。 */
-  raiseResolver?: (conflicted: string[]) => boolean,
+  raiseResolver?: (conflicted: ConflictedPath[]) => boolean,
 ): { landed: string; kept: string | undefined } {
   if (isRemoteBacked(withRememberedRepoCheck(db, workspace, intake.now))) {
     throw new Error(`workspace ${workspace.name} is remote-backed, not purely-local`);
