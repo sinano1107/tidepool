@@ -76,6 +76,7 @@ import {
   diffTreeEntries,
   displayWorktreePath,
   emptyTree,
+  entryAt,
   GitOutOfSpaceError,
   GitToolError,
   git,
@@ -3878,7 +3879,7 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
  *  alone cannot. */
 export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[], withheld: readonly string[]): void {
   assertTaskCheckout(place, taskId);
-  if (hide.length > 0) {
+  if (hide.length > 0 || configEnabled(place, "core.sparseCheckout")) {
     // ADR 0493 決定4: 節を落とした file も pattern の外に置く(`reset --hard` が pattern を当て直す)。set は在る file の bit を外すので付け直す
     gitWithInput(boardSparsePattern([...hide, ...withheld]), place.path, "sparse-checkout", "set", "--no-cone", "--stdin");
     markSkipWorktree(place.path, withheld);
@@ -3976,38 +3977,63 @@ export async function prepareWorkspaceAtPickup(db: Db, workspace: WorkspaceConfi
 }
 
 /** ADR 0448 決定5 / ADR 0401 決定1: 作業ツリーを触る前に同じ checkout の置き換えを記録する —— spawn の文が名指し、解放はその path を残り物に数えない(ADR 0463 決定2)。 */
-export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: Task, harness: Harness, now: Date): void {
+export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: Task, harness: Harness, now: Date): string {
   const { path: checkout } = taskRunPlaceForBoard(db, task, () => named);
   const plan = reviewInstructionPlan(db, named, task, checkout, harness);
-  if (plan.versions.length === 0) return;
+  if (plan.versions.length === 0) return plan.tip;
   appendEvent(db, {
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
     payload: { kind: "review_instruction_replacement", checkout, ...plan },
   });
-  applyInstructionReplacement(checkout, named.path, plan);
+  return applyInstructionReplacement(checkout, named.path, plan);
 }
 
-/** ADR 0493 決定4・8 / ADR 0401 決定1: 線の後の tip の tree から節を落とした版を作り、作業ツリーを触る前に記録してから checkout の file そのものを
- *  書き換える。源は tip の blob で作業ツリーではない —— 同じ checkout の2度目の spawn が書き換え済みの file を読まない。 */
-export function prepareWithheldSections(db: Db, named: WorkspaceConfig, task: Task, checkout: string, tip: string, now: Date): void {
-  const plan = withheldSectionsPlan(named, tip, withheldSectionsRepair(named, taskBranch(task.id)));
-  if (!plan || plan.files.length === 0) return;
+/** ADR 0493 決定4・8 / ADR 0401 決定1: worker が従う版の tree から節を落とし、記録してから checkout の file を書き換える。
+ *  同じ checkout の2度目の spawn も tree の blob を読み、前回の書き換えを重ねない。 */
+export function prepareWithheldSections(
+  db: Db, named: WorkspaceConfig, task: Task,
+  { checkout, source, checkoutTree }: { checkout: string; source: string | undefined; checkoutTree: string },
+  now: Date,
+): void {
+  const previous = withheldWrites(db, task.id, checkout);
+  if (previous.length > 0) {
+    // ADR 0493 決定4: 同じ checkout は盤面が書いたままの file だけを元に戻す。途中で落ちても前の記録から残りを判別できる。
+    markSkipWorktree(checkout, previous.map(({ path }) => path), false);
+    const versions = previous.filter((file) => holdsWithheldFile(checkout, file, named.path))
+      .map(({ path, blob }) => ({ path, version: `100644 ${blob}` }));
+    if (versions.length > 0) applyInstructionReplacement(checkout, named.path, { tip: checkoutTree, versions }, true);
+  }
+  const repair = task.interview_target_id === null
+    ? withheldSectionsRepair(named, taskBranch(task.id))
+    : "Fix the declaration in the probe and run the Interview again.";
+  const plan = source === undefined ? undefined : withheldSectionsPlan(named, source, repair);
+  const files = plan?.files ?? [];
+  if (files.length === 0 && previous.length === 0) return;
+  for (const { path } of files) {
+    if (!previous.some((file) => file.path === path)) continue;
+    const original = entryAt(named.path, checkoutTree, path);
+    const intact = original === undefined
+      ? !lstatSync(join(checkout, path), { throwIfNoEntry: false })
+      : holdsWithheldFile(checkout, { path, blob: original.sha }, named.path);
+    if (!intact) throw new Error(`The task checkout has changes to ${JSON.stringify(path)} from the previous spawn.`);
+  }
   // 落とした版の blob は tip の履歴に無いので、置き換えの view が読める名前の場所に書く
-  const written = plan.files.map(({ path, mode, body }) => ({ path, mode, blob: gitWithInput(body, named.path, "hash-object", "-w", "--stdin") }));
+  const written = files.map(({ path, mode, body }) => ({ path, mode, blob: gitWithInput(body, named.path, "hash-object", "-w", "--stdin") }));
   appendEvent(db, {
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
     payload: {
-      kind: "worker_withheld_sections", checkout, declaration: plan.declaration,
-      sections: plan.files.flatMap(({ path, headings }) => headings.map((heading) => ({ path, heading }))),
+      kind: "worker_withheld_sections", checkout, declaration: plan?.declaration ?? null,
+      sections: files.flatMap(({ path, headings }) => headings.map((heading) => ({ path, heading }))),
       written: written.map(({ path, blob }) => ({ path, blob })),
     },
   });
-  applyInstructionReplacement(checkout, named.path, { tip, versions: written.map(({ path, mode, blob }) => ({ path, version: `${mode} ${blob}` })) });
+  if (written.length === 0) return;
+  applyInstructionReplacement(checkout, named.path, { tip: checkoutTree, versions: written.map(({ path, mode, blob }) => ({ path, version: `${mode} ${blob}` })) });
   markSkipWorktree(checkout, written.map(({ path }) => path));
 }
 
 /** ADR 0493 決定4: この checkout で盤面が節を落とした版(spawn の記録から)。 */
-function withheldWrites(db: Db, taskId: string, checkout: string): { path: string; blob: string }[] {
+export function withheldWrites(db: Db, taskId: string, checkout: string): { path: string; blob: string }[] {
   const record = latestEventOfTask(db, taskId, "worker_withheld_sections")?.payload;
   return record?.checkout === checkout ? record.written : [];
 }
@@ -4018,16 +4044,22 @@ export const withheldPaths = (db: Db, taskId: string, checkout: string): string[
 /** ADR 0493 決定4: 作業ツリーがまだ盤面の書いた版のままの path —— 盤面の書き換えは運ばず数えない。worker がその path に書いた(版が違う、
  *  regular file でない)なら外さず、worker の変更として退避・取り置き・門・spawn の線に今どおり現れる。 */
 function standingWithheldPaths(db: Db, place: TaskCheckoutPlace, taskId: string, verifiedTipRepo: string): string[] {
-  return withheldWrites(db, taskId, place.path).filter(({ path, blob }) => {
-    let stat: Stats | undefined;
-    try {
-      stat = lstatSync(join(place.path, path), { throwIfNoEntry: false });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return false;
-      throw asUntrustedFailure({ checkout: place.path, noun: TASK_CHECKOUT }, err);
+  return withheldWrites(db, taskId, place.path).filter((file) => holdsWithheldFile(place.path, file, verifiedTipRepo)).map(({ path }) => path);
+}
+
+function holdsWithheldFile(checkout: string, { path, blob }: { path: string; blob: string }, objectsFrom: string): boolean {
+  const parts = path.split("/");
+  const file = parts.pop()!;
+  let parent = checkout;
+  try {
+    for (const part of parts) {
+      parent = join(parent, part);
+      if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return false;
     }
-    return stat?.isFile() === true && worktreeHoldsBlob(place.path, path, blob, verifiedTipRepo);
-  }).map(({ path }) => path);
+    return lstatSync(join(parent, file), { throwIfNoEntry: false })?.isFile() === true && worktreeHoldsBlob(checkout, path, blob, objectsFrom);
+  } catch (err) {
+    throw asUntrustedFailure({ checkout, noun: TASK_CHECKOUT }, err);
+  }
 }
 
 function reviewInstructionPlan(db: Db, named: WorkspaceConfig, task: Task, checkout: string, harness: Harness) {

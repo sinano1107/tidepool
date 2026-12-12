@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
+import { prepareWithheldSections } from "../src/workspace.js";
 import {
   api,
   bootClaudeOn,
@@ -16,8 +17,10 @@ import {
   HOUR,
   makeRemoteBackedWorkspace,
   makeWorkspace,
+  poseThroughAudit,
   questions,
   registerWork,
+  runNow,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -227,6 +230,95 @@ it("指示の保守役の spawn の checkout は書き換えない", async () =>
 
   expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(GUIDE);
   expect((await eventsOf(task.id)).some(({ kind }) => kind === "worker_withheld_sections")).toBe(false);
+});
+
+it("Claude の受験者の checkout は出題の head の指示から宣言した節を落とす", async () => {
+  const ws = await declaredWorkspace("withheld-claude-exam");
+  const board = await bootClaudeOn(ws);
+  t = board.t;
+  const registered = await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "interview", title: "parser interview", hypothesis: "the target can write a parser", tier: "frontier",
+    interview_targets: [{ provider: "anthropic", model: "claude-opus-4-6", effort: "high" }],
+  });
+  expect(registered.status).toBe(201);
+  const rootId = registered.json.id;
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, rootId)).toBeDefined());
+  const rootCheckout = checkoutOf(t.db, rootId);
+  commitWork(rootCheckout, "CLAUDE.md", GUIDE);
+  mkdirSync(join(rootCheckout, ".tidepool"), { recursive: true });
+  commitWork(rootCheckout, ".tidepool/worker-instructions.yaml", DECLARATION.replace("AGENTS.md", "CLAUDE.md"));
+  let processIndex = 0;
+  const [examinee] = await poseThroughAudit(t, rootId, {
+    title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass",
+  }, async (taskId) => {
+    const call = await vi.waitFor(() => {
+      const spawn = claudeSpawnOf(board.proc, taskId);
+      expect(spawn).toBeDefined();
+      return spawn!;
+    });
+    if (taskId !== rootId) expect(readFileSync(join(call.cwd, "AGENTS.md"), "utf8")).toBe(WITHHELD);
+    board.proc.emitExitAt(processIndex++, 0, null);
+  });
+  await runNow(t, examinee!);
+  const spawn = await vi.waitFor(() => {
+    const call = claudeSpawnOf(board.proc, examinee!);
+    expect(call).toBeDefined();
+    return call!;
+  });
+
+  expect(readFileSync(join(spawn.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
+  expect(git(spawn.cwd, "show", "HEAD:CLAUDE.md")).toBe(GUIDE.trimEnd());
+  expect((await callAsTask(t, examinee!, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
+  board.proc.emitExitAt(processIndex++, 0, null);
+  const resumed = await vi.waitFor(() => {
+    const call = board.proc.calls.at(-1)!;
+    expect(call.args.some((arg) => arg.endsWith(`${rootId}.sandbox.json`))).toBe(true);
+    return call;
+  });
+  expect(readFileSync(join(resumed.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
+});
+
+// Pickups always create new checkouts. Reapply the production spawn preparation to the Board's open checkout.
+it.each(["empty", "removed", "maintainer"] as const)("同じ checkout の空・削除済み宣言や保守役の再実行で元の版を復元する (%s)", async (declaration) => {
+  const { ws, task, checkout } = await runningWork(`withheld-replay-${declaration}`);
+  const tip = git(checkout, "rev-parse", "HEAD");
+  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(WITHHELD);
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Testing"]\n');
+
+  prepareWithheldSections(t.db, ws, task, { checkout, source: git(ws.path, "rev-parse", "HEAD"), checkoutTree: tip }, t.clock.now());
+
+  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(
+    "# Guide\n\n## Agent skills\n\n### Issue tracker\n\nUse gh.\n\n### Workflow\n\nRead workflow.md first.\n\n",
+  );
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+  if (declaration === "empty") commitWork(ws.path, ".tidepool/worker-instructions.yaml", "# Nothing to withhold.\n");
+  else if (declaration === "removed") {
+    git(ws.path, "rm", ".tidepool/worker-instructions.yaml");
+    git(ws.path, "commit", "-m", "remove the declaration");
+  }
+
+  const source = declaration === "maintainer" ? undefined : git(ws.path, "rev-parse", "HEAD");
+  prepareWithheldSections(t.db, ws, task, { checkout, source, checkoutTree: tip }, t.clock.now());
+
+  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(GUIDE);
+  expect(git(checkout, "ls-files", "-v", "--", "AGENTS.md")).toBe("H AGENTS.md");
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+});
+
+it("同じ checkout で前の worker が書いた指示の file は、再実行の準備で書き換えない", async () => {
+  const { ws, task, checkout } = await runningWork("withheld-replay-worker-edit");
+  const tip = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(join(checkout, "AGENTS.md"), "The worker's own guide.\n");
+
+  let refusal: unknown;
+  try {
+    prepareWithheldSections(t.db, ws, task, { checkout, source: tip, checkoutTree: tip }, t.clock.now());
+  } catch (error) {
+    refusal = error;
+  }
+  expect(refusal).toMatchObject({ message: expect.stringContaining('changes to "AGENTS.md"') });
+  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe("The worker's own guide.\n");
+  expect(git(checkout, "status", "--porcelain")).toBe("M AGENTS.md");
 });
 
 it("task のブランチの宣言が合わなければ、spawn の線を通った後でも spawn せずに workspace の Quarantine になる", async () => {
