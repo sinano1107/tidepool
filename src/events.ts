@@ -1210,6 +1210,11 @@ export function latestEventOfTask<K extends EventKind>(
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
 }
 
+/** 最新の pickup が task の checkout に書いた ref の名前と値(ADR 0457 決定3 / ADR 0481 決定6)。記録が無ければ空。 */
+export function latestPickupBoardRefs(db: Db, taskId: string): readonly BoardRef[] {
+  return latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
+}
+
 /** 今の pickup の spawn —— 最新の `task_picked_up` の後に書かれた `worker_spawned`。無ければ今の pickup はまだ spawn していない。
  *  実際に選ばれた Harness はここにある(ADR 0098)。 */
 export function pickupSpawn(db: Db, taskId: string): EventRowOf<"worker_spawned"> | undefined {

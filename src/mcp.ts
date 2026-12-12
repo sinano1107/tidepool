@@ -16,7 +16,7 @@ import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { INTERVIEW_VERDICTS, latestEventOfTask, pickupSpawn, TASK_DIFF_START_REF } from "./events.js";
+import { INTERVIEW_VERDICTS, latestPickupBoardRefs, pickupSpawn, TASK_DIFF_START_REF } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
@@ -510,11 +510,9 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   if (judgement.refusal?.axis === "no_shared_history") {
     // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
     // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)
-    const start = latestEventOfTask(deps.db, task.id, "task_checkout_opened")?.payload.board_refs?.find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
+    const start = latestPickupBoardRefs(deps.db, task.id).find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
     if (start === undefined) throw new Error(`${refusalWording(judgement.refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
-    throw new DomainError(
-      `the task branch tip shares no history with its fork source — rebase your commits onto ${start} (the ref ${TASK_DIFF_START_REF} in your checkout) and commit, then call complete_task again`,
-    );
+    throw new DomainError(describeRefusal({ ...judgement.refusal, start }));
   }
   if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
   return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };

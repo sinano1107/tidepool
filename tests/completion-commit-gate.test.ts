@@ -6,7 +6,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { agentGitIdentityEnv } from "../src/claude-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
+import { appendEvent, latestEventOfTask, latestPickupBoardRefs, listEvents } from "../src/events.js";
 import { git as boardGit } from "../src/git.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
@@ -605,11 +605,9 @@ async function orphanAfterForkSourceAdvanced(name: string) {
   return { ws, task, checkout, advanced };
 }
 
-const recordedDiffStart = (taskId: string) => latestEventOfTask(t.db, taskId, "task_checkout_opened")!.payload.task_diff;
-
 it("pickup の後に fork 元が進んで履歴を共有しない tip になれば、complete_task は pickup が checkout に書いた始点へ積み直す手を言って拒み、session は続く(ADR 0424 決定1 / ADR 0411 決定1、#4575)", async () => {
   const { task, checkout, advanced } = await orphanAfterForkSourceAdvanced("no-shared-history-advanced");
-  const start = (recordedDiffStart(task.id) as { start: string }).start;
+  const start = latestPickupBoardRefs(t.db, task.id).find(({ ref }) => ref === "refs/board/diff-start")!.value;
   expect(git(checkout, "rev-parse", "refs/board/diff-start")).toBe(start);
   git(checkout, "cat-file", "-e", start);
   expect(() => git(checkout, "cat-file", "-e", advanced)).toThrow();
