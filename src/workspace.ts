@@ -1055,12 +1055,13 @@ export function resolutionNeedsReview(db: Db, named: WorkspaceConfig, taskId: st
   const paths = new Set([...conflicted, ...diffTreeEntries(named.path, start, tip).map(({ path }) => path)]);
   return pathsNeedingReview([...paths].map((path) => {
     const [from, to] = [entryAt(named.path, start, path), entryAt(named.path, tip, path)];
-    // 行で比べられるのは regular file の blob で、mode が変わらず NUL を含まないものだけ —— 他は null(review が要る)
+    // 行で比べられるのは regular file の blob で、mode が変わらず NUL も UTF-8 で読めない byte(U+FFFD に潰れて違う行が同じに見える)も含まないものだけ
+    // —— 他は null(review が要る)
     const modeChanged = from !== undefined && to !== undefined && from.mode !== to.mode;
     const text = (entry: typeof from) => {
       if (modeChanged || entry?.type !== "blob" || !["100644", "100755"].includes(entry.mode)) return null;
       const content = gitTextWithoutHistoryOverrides(named.path, "cat-file", "blob", entry.sha);
-      return content.includes("\0") ? null : content;
+      return /[\0\uFFFD]/.test(content) ? null : content;
     };
     return { path, conflicted: conflicted.has(path), start: text(from), tip: text(to) };
   })).length > 0;
