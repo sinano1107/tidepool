@@ -32,7 +32,7 @@ Stay in this thread for all three:
 
 ## The implementation sub-agent
 
-Dispatch one `ponytail-implementer` sub-agent at the decided implementation model and effort. Give it the issue number and resolving comments, the test seams, governing ADRs, and the current branch. Instruct it to read `GLOSSARY.md`, implement with `/tdd` one red-green slice at a time, run the touched test files and typecheck. Follow `AGENTS.md` for the Node version and test permissions; the full suite runs in CI after the PR opens (ADR 0155).
+Dispatch one `ponytail-implementer` sub-agent at the decided implementation model and effort. Give it the issue number and resolving comments, the test seams, governing ADRs, and the current branch. Instruct it to read `GLOSSARY.md`, implement with `/tdd` one red-green slice at a time, run the touched test files and typecheck. The full suite runs in CI after the PR opens (ADR 0155).
 
 - **Claude Code:** select `.claude/agents/ponytail-implementer.md`, passing the decided model and effort.
 - **Codex:** select `.codex/agents/ponytail-implementer.toml`, passing the decided model and effort.
@@ -55,7 +55,7 @@ Send the findings you decided to apply to the same implementation agent, continu
 
 ## Filing what the run found
 
-Before opening the PR, gather everything the run surfaced, wherever it came from: the implementation agent's report (what it skipped or did not check included — check it yourself or file it as suspected), the review sub-agents' notes on what the diff did not cause, every review finding you left unapplied because it lies outside the issue, and what you noticed yourself — reading the issue and ADRs, deciding the seams, applying findings. Search the tracker for each and settle matches as `docs/agents/issue-tracker.md` says. Settle what is new:
+Before opening the PR, gather everything the run surfaced, wherever it came from: the implementation agent's report (what it skipped or did not check included — check it yourself or file it as suspected), the review sub-agents' notes on what the diff did not cause, every review finding you left unapplied because it lies outside the issue, and what you noticed yourself — reading the issue and ADRs, deciding the seams, applying findings. Search the tracker for each and settle matches as `docs/agents/triage-labels.md` says. Settle what is new:
 
 - **New** — file it with the state label `docs/agents/triage-labels.md` gives (observed or only suspected), the body citing the originating issue.
 - **Not worth an issue** — say so in the PR, with a reason held to the same bar as a review finding.
