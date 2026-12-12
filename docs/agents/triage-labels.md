@@ -49,7 +49,7 @@ old labels are not read.
 
 | Label             | Meaning                                                                                                   |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `priority:high`   | Blocks the gate. Also a blocker of the gate issue (`high` ⇔ blocked-by edge on #4463).                     |
+| `priority:high`   | Blocks the gate. The label alone is the gate's blocker list — no edge on the gate issue (ADR 0496).        |
 | `priority:medium` | Does not block the gate, but friction the maintainer will hit in the coming weeks of delegation.           |
 | `priority:low`    | Looked at after the gate. Not in any human queue until then.                                              |
 | (none)            | Forgotten. The sweep picks these first and labels them.                                                   |
@@ -78,9 +78,7 @@ human's and is not kept here. A ticket split from a spec does not inherit the sp
 ticket. The spec stays on `high` only while one of its tickets does. No sub-ranking inside `high`: take the
 oldest `high` with no open blocker.
 
-GitHub caps an issue at 100 blocked-by relations, and closed blockers count toward the cap. When adding an edge to the
-gate issue fails with that limit, remove the edges to closed issues and add it again. The closed edges are not needed
-as history: each `high` issue's own comment says which test put it there.
+What remains before the gate is `gh issue list --label priority:high --state open`, less the gate issue itself.
 
 **Default is `low`** when it is unclear whether a test applies. Whoever files an issue labels it; raising it needs one line saying what it blocks.
 Readers: `/triage-sweep` orders its queue unlabeled → `high` → `medium` and leaves `low` out unless invoked
