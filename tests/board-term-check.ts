@@ -211,7 +211,5 @@ export const TERM_EXCEPTIONS: Readonly<Record<string, string>> = {
   "force reclaim": "(d) list_queue の欄名(pendingReclaim)の説明",
   Intake: "(d) 使う文自身が「`take in` の答えが tip を書く question」と言う",
   absent: "(d) 平叙の英語「無い」",
-  Throttle: "(d) throttled の文の中でだけ出る",
-  throttled: "(d) 平叙の英語「絞られている」: advisor の値 fable_then_opus の説明で、窓が絞られている間 opus に落ちることを同じ文が言う",
   "Start work": "(d) その名の verb 自身の説明",
 };
