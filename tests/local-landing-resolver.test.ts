@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { boardRefWriter, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
   bootTidepool,
@@ -12,8 +13,10 @@ import {
   makeWorkspace,
   questions,
   registerWork,
+  SETUP_REF_WRITE,
   type Tidepool,
 } from "./harness.js";
+import { tempDir } from "./temp-dir.js";
 
 // ADR 0482 決定10: purely-local のローカル着地の `merge` 回答が conflict すれば、回答を拒んで解き手を立て、人間は解決の後に答え直す
 
@@ -85,4 +88,30 @@ it("拒まれた merge が立てた解き手はすぐ拾われ、MCP で解い�
 
   expect(git(workspace.path, "show", "main:feature.txt")).toBe("from the first task\nfrom the second task");
   expect(git(workspace.path, "rev-parse", "main^1")).toBe(protectedSha);
+});
+
+/** setup のみ: 名前の場所の `branch` に盤面の口を通して `file` の commit を足す —— worker の完了の門は人間しか書けない path を拒むので、門の外で置く。 */
+async function commitThroughBoardRef(board: Tidepool, workspace: WorkspaceConfig, branch: string, file: string, body: string) {
+  const scratch = await tempDir("tidepool-board-ref-commit-");
+  git(scratch, "clone", "--quiet", "--branch", branch, workspace.path, ".");
+  commitWork(scratch, file, body);
+  git(workspace.path, "fetch", "--quiet", scratch, branch);
+  const sha = git(workspace.path, "rev-parse", "FETCH_HEAD");
+  boardRefWriter(board.db, workspace, SETUP_REF_WRITE)(`refs/heads/${branch}`, sha, () => git(workspace.path, "update-ref", `refs/heads/${branch}`, sha));
+}
+
+// ADR 0482 決定5・10: ローカル着地の `merge` 回答の conflict も根の解き手の口を通る —— 人間しか書けない path に当たれば解き手を立てず、作業台を開いて拒む
+it("ローカル着地の merge 回答の conflict が人間しか書けない path に当たれば、解き手を立てず作業台を開いて回答を拒む", async () => {
+  const workspace = await makeWorkspace("local-landing-resolver-human-only");
+  t = await bootTidepool({ workspace });
+  const { second, question } = await conflictingSecondLanding(t);
+  await commitThroughBoardRef(t, workspace, `task/${second.id}`, ".mcp.json", '{"from": "the second task"}\n');
+  await commitThroughBoardRef(t, workspace, "main", ".mcp.json", '{"from": "main"}\n');
+  git(workspace.path, "read-tree", "-u", "--reset", "HEAD");
+
+  const refused = await answer(t, question.id);
+
+  expect(refused.status).toBe(409);
+  expect(JSON.stringify(refused.json)).toContain(`task/${second.id} does not merge cleanly into 'main'. The board opened the workbench at `);
+  expect(await resolversOf(t, second.id)).toEqual([]);
 });

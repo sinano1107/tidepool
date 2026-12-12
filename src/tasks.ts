@@ -4875,20 +4875,47 @@ export function registerResolver(
 }
 
 /** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く(人間が実装した根は ADR 0459 決定5 で作業台)。区切り(conflict を見つけてから conflict の無い head を push する
- *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)の後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
- *  された(failure question の abandon か人間の cancel)なら作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える
- *  (決定5 の上限は区切りに立てる解き手の数)。 */
-export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workbench" {
+ *  まで)に解き手は2本まで。3本目が要るか、最後の解き手が cancel された(failure question の abandon か人間の cancel)か、作業台を開いた根の印が残って
+ *  いれば作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える(決定5 の上限は区切りに立てる解き手の数)。数えるのは
+ *  `countStart` から。`protectedRef` は運ばれる側の保護ブランチの ref。 */
+export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string): "resolver" | "workbench" {
   // ADR 0459 決定5: 写せない担い手は人間に問う —— 人間が実装した根の担い手は agent でないので、その conflict は人間の道(作業台)が受ける
   const carrier = lineageCarrier(db, getTask(db, rootId)!);
   if (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) return "workbench";
-  const raised = resolversInPeriod(db, rootId);
+  // 印: 作業台へ倒れた後、着地の question(昇格の失敗か local 着地)が開いている間
+  if (fellToWorkbench(db, rootId, protectedRef) && openPrPromotionQuestionIds(db, rootId).length + openLocalMergeQuestionIds(db, rootId).length > 0) return "workbench";
+  const raised = resolversInPeriod(db, rootId, protectedRef);
   return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
 }
 
-/** ADR 0482 決定5: 根の今の区切り(最後の push の後)に立った解き手の状態、登録順 —— 盤面の名義でない cancel は `fell`。 */
-function resolversInPeriod(db: Db, rootId: string): string[] {
-  const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
+/** 根の解き手と印を数え始める event id —— 区切りを閉じる push(`pr_opened`・`pr_branch_pushed`)か、根の着地が `task/<root>` へ取り込んだ作業台
+ *  (保護ブランチを運ぶ追いつきの作業台か、`merge` 回答の取り込み)。ADR 0482 決定5: 取り込みは印を外し、その後に起きる conflict にはまた解き手を
+ *  立てるので、数えるのもそこから始め直す。`retry` の中の子の merge back や外の head の作業台の取り込みは数えない。 */
+function countStart(db: Db, rootId: string, protectedRef: string): number {
+  return db
+    .prepare(
+      `SELECT COALESCE(MAX(id), 0) FROM events
+        WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed'))
+           OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
+               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'))`,
+    )
+    .pluck()
+    .get({ root: rootId, protectedRef }) as number;
+}
+
+/** ADR 0482 決定5: 根の conflict が `countStart` の後に作業台へ倒れた(`conflict_fell_to_workbench`)。 */
+const fellToWorkbench = (db: Db, rootId: string, protectedRef: string): boolean =>
+  db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'conflict_fell_to_workbench' AND id > ?").get(rootId, countStart(db, rootId, protectedRef)) !== undefined;
+
+/** ADR 0482 決定5 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id —— 追いつきの conflict が作業台へ倒れた後で、
+ *  昇格の失敗の question が開いている(その間に取り込みが無い)。ディスクの作業台は数えない。 */
+export function liveCatchUpWorkbench(db: Db, rootId: string, protectedRef: string): string | undefined {
+  return fellToWorkbench(db, rootId, protectedRef) ? openPrPromotionQuestionIds(db, rootId)[0] : undefined;
+}
+
+/** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。 */
+function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string[] {
+  const start = countStart(db, rootId, protectedRef);
   return db
     .prepare(
       `SELECT CASE WHEN t.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = t.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}')
@@ -4897,11 +4924,11 @@ function resolversInPeriod(db: Db, rootId: string): string[] {
         WHERE t.parent_id = ? AND ${resolverSql("t")} AND reg.id > ? ORDER BY reg.id`,
     )
     .pluck()
-    .all(rootId, pushed) as string[];
+    .all(rootId, start) as string[];
 }
 
 /** ADR 0482 決定5: 根の今の区切りに解き手が立ったか —— 立っていれば、区切りを閉じる push の前に追いつきを撃つ(conflict し直せば同じ区切りに数える)。 */
-export const resolverRaisedInPeriod = (db: Db, rootId: string): boolean => resolversInPeriod(db, rootId).length > 0;
+export const resolverRaisedInPeriod = (db: Db, rootId: string, protectedRef: string): boolean => resolversInPeriod(db, rootId, protectedRef).length > 0;
 
 /** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`merged` は書く先を進めた merge)。 */
 export function cancelResolverByBoard(db: Db, resolverId: string, merged: string, now: Date): void {
