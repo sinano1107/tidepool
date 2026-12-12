@@ -14,6 +14,8 @@ When a skill mentions a role (e.g. "apply the AFK-ready triage label"), use the 
 
 Edit the "Label in our tracker" column to match whatever vocabulary you actually use.
 
+Before filing, search existing issues, closed ones included (`gh issue list --state all --search "<words>"`). An open match gets a comment instead of a new issue. A match closed as a duplicate points at the issue that holds it: apply these rules to that one. A match closed as not planned means the finding was judged not worth an issue: do not file it again without a new reason, and cite it where you record that. A match closed as completed means the fix missed this case: file a new issue that cites it. Otherwise, file a new one, labelled as below.
+
 An issue filed for something found along the way (during an implementation, a review, a triage) takes its state from what backs it, and a priority label as below: `needs-triage` when it was observed (cite where — file, test, commit), `needs-info` when it is only suspected (say what observation would settle it; an issue is not an observation, ADR 0102). A confirmation that a symptom observed in the real environment is gone is a `needs-info` issue naming its venue, with `verify:production` when only a running board can show it (ADR 0126).
 
 A `needs-info` issue waits on an observation, so where it goes when the observation lands depends on
