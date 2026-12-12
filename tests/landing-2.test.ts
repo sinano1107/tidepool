@@ -87,6 +87,7 @@ import {
   textA4c,
 } from "./landing-fixture.js";
 import { makeRegistry } from "./registry-fixture.js";
+import { openReceivers, takeInReceiver } from "./workbench-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -552,8 +553,9 @@ it("追いつきの作業台の question が開いている間に子の merge ba
   expect(git(c.workspace.path, "ls-remote", "head-repo", `refs/heads/${c.target}`).split("\t")[0]).toBe(git(c.workspace.path, "rev-parse", c.target));
 });
 
-// ADR 0492 決定4: 取り込みの後に運ぶ子が conflict すれば、受け手が受け、その内容は積み残しに残る(ADR 0241 決定7: push はする)
-it("retry が追いつきの作業台の tip を取り込んだ後に運ぶ子が conflict すれば、書く先に受け手を立て、回答は積み残しで拒まれる", async () => {
+// ADR 0492 決定3・4: 取り込みの後に運ぶ子が conflict すれば受け手が受け、根の着地はその受け手を待つ —— push も積み残しの question も無く、
+// 拒否文が受け手の question を名指す(旧: ADR 0241 決定7 の先例で push し、積み残しで拒んだ)
+it("retry が追いつきの作業台の tip を取り込んだ後に運ぶ子が conflict すれば、書く先に受け手を立て、回答は push せずその question を名指して拒まれ、取り込みの後の retry が push する", async () => {
   const c = await catchUpConflictRoot("catch-up-intake-then-child-conflicts", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const child = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id);
@@ -562,9 +564,23 @@ it("retry が追いつきの作業台の tip を取り込んだ後に運ぶ子�
 
   const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
 
-  expect((refusal as Error).message).toContain(`pushed ${c.target}, but the content of task/${child.id} has not reached it`);
+  const [receiver, ...more] = openReceivers(c.db, { target: c.target });
+  expect(more).toEqual([]);
+  expect((refusal as Error).message).toBe(`cannot land yet: the open merge back workbench question(s) (${receiver!.id}) hold content this lands; answer them first, then answer again.`);
+  expect(c.github.requests).toEqual([]);
   expect(listEventsOfKinds(c.db, ["workbench_taken_in"])).toHaveLength(1);
-  expect(listBoard(c.db).filter(({ question_merge_back_target, status }) => question_merge_back_target === c.target && status === "todo")).toHaveLength(1);
+  expect(promotionFailures(c.db, c.repair.id)).toEqual([failure]);
+  const workbench = realpathSync(workbenchPath(c.workbenchBase, { task: c.repair.id }, `task/${child.id}`));
+  expect(() => git(workbench, "merge", `board/task/${child.id}`)).toThrow();
+  writeFileSync(join(workbench, "repair.txt"), "protected version\nfixed\n");
+  git(workbench, "commit", "-am", `resolve task/${child.id}`);
+  await takeInReceiver({ db: c.db, clock: c.clock, ws: c.workspace, base: c.workbenchBase }, receiver!.id);
+
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry");
+
+  expect(getTask(c.db, failure!.id)?.status).toBe("done");
+  expect(c.github.requests).toEqual([expect.objectContaining({ branch: c.target, base: "main" })]);
+  expect(git(c.workspace.head_repo!, "show", `${c.target}:repair.txt`)).toBe("protected version\nfixed");
 });
 
 // ADR 0376 決定1・4 / spec #3273 pin D1・D6: PR の無い出元 repo のブランチに盤面の知らない commit があれば、clean に merge できても盤面は merge も

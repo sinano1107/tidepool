@@ -643,7 +643,7 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
 }
 
 /** 帰り先 `parent` と conflict する done の修理(`repair.txt`)—— 修理が分かれた後に `parent` のブランチが盤面の経路で同じ file を変える。
- *  収束の書く先の pass は運べず、受け手(作業台と question)を立て、その内容は根の積み残しに残る(ADR 0492 決定4)。 */
+ *  収束の書く先の pass は運べず、受け手(作業台と question)を立て、根の着地はその受け手を待つ(ADR 0492 決定3・4)。 */
 export async function settleConflictingRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parent: Task) {
   const repair = await settleRepairNotMergedBack(db, clock, workspace, parent.id);
   await commitThroughTaskCheckout(db, clock, workspace, parent, "repair.txt", "from the root\n");
