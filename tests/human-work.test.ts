@@ -14,7 +14,7 @@ import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.j
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
+import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, type RegisterTaskInput, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
@@ -1800,6 +1800,26 @@ it("帰り先から入った人間しか書けない path の変更を merge し
 
   expect((await takeIn(b, h)).ok).toBe(true);
   expect(git(b.ws.path, "show", `task/${h.id}:.mcp.json`)).toBe("{}");
+});
+
+// ADR 0482 決定5・10: 人間担当の根のローカル着地の conflict は解き手を立てず、今どおり作業台が受ける
+it("人間担当の根のローカル着地の merge が conflict しても、解き手を立てず作業台を開いて拒む", async () => {
+  const b = await board("human-root-local-landing-conflict");
+  const roots: Task[] = [];
+  for (const title of ["first", "second"]) {
+    const root = work(b, title, { assignee: HUMAN_ACTOR_ID });
+    await startedWithCommit(b, root, "same.txt", `${title}\n`);
+    expect((await complete(b, root)).ok).toBe(true);
+    roots.push(root);
+  }
+  await localLanding(b).converge();
+  const [first, second] = roots as [Task, Task];
+  expect((await answerLocalMerge(b, openLocalMergeQuestions(b.db, first.id)[0]!.id)).status).toBe("done");
+
+  await expect(answerLocalMerge(b, openLocalMergeQuestions(b.db, second.id)[0]!.id)).rejects.toThrow(
+    `task/${second.id} does not merge cleanly into 'main'. The board opened the workbench at`,
+  );
+  expect(listChildren(b.db, second.id).filter(({ id }) => resolverMarkOf(b.db, id) !== undefined)).toEqual([]);
 });
 
 // ADR 0418 決定1・2 / ADR 0401 決定4(#3646): 保護ブランチを動かした後・記録の前に死んだ根 A の着地の後に、人間担当の根 H が保護ブランチを

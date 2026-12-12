@@ -1937,17 +1937,14 @@ export async function submitAnswer(
           }
           if (left.length > 0) throw new DomainError(leftBehindRefusal(deps.db, mergeWorkspace.name, kind.task_id, `the task branch ${branch}`));
           // ADR 0482 決定10: conflict は回答を拒んで解き手を立てる。解き手の登録は拒否の前に書く事実で、回答の transaction の外に残る
-          // (立った解き手は回答が拒まれても生きている受け手)
-          const mark = { target: branch, counterpart: exactProtectedBranchRef(mergeWorkspace) };
-          const raise = rootResolverRaiser(deps.db, getTask(deps.db, kind.task_id)!, mark, now(), deps);
-          // ADR 0119 決定1: 立った解き手は拾える —— 拒む回答も poll を撃つ(`returnMovedInstructionStop` と同じ)
-          const raiseResolver =
-            raise &&
-            ((conflicted: string[]) => {
-              if (!raise(conflicted)) return false;
-              deps.pollNow();
-              return true;
-            });
+          // (立った解き手は回答が拒まれても生きている受け手)。区切りは conflict したときだけ読む
+          const raiseResolver = (conflicted: string[]) => {
+            const mark = { target: branch, counterpart: exactProtectedBranchRef(mergeWorkspace) };
+            if (!rootResolverRaiser(deps.db, getTask(deps.db, kind.task_id)!, mark, now(), deps)?.(conflicted)) return false;
+            // ADR 0119 決定1: 立った解き手は拾える —— 拒む回答も poll を撃つ(`returnMovedInstructionStop` と同じ)
+            deps.pollNow();
+            return true;
+          };
           try {
             // ADR 0371 決定4 / ADR 0373 決定8: 同時の回答は旧値の CAS で守る —— `merge` は in-flight の守りの対象ではない
             const { landed, kept } = mergeTaskToProtected(deps.db, mergeWorkspace, kind.task_id, {
