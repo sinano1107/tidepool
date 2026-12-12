@@ -1,16 +1,7 @@
 import { spawnSync } from "node:child_process";
-import net from "node:net";
+import { exitOnWrongNodeVersion } from "./test-runtime-check.mjs";
 
-const expectedNodeMajor = 22;
-const actualNodeMajor = Number(process.versions.node.split(".")[0]);
-
-if (actualNodeMajor !== expectedNodeMajor) {
-  console.error(
-    `Tidepool tests require Node ${expectedNodeMajor}.x; found ${process.version}. ` +
-      "Run `nvm use` in the repository (see .nvmrc) before running npm test.",
-  );
-  process.exit(1);
-}
+exitOnWrongNodeVersion();
 
 async function loadBetterSqlite3() {
   try {
@@ -34,20 +25,3 @@ if (!(await loadBetterSqlite3())) {
     process.exit(1);
   }
 }
-
-await new Promise((resolve, reject) => {
-  const server = net.createServer();
-  server.once("error", (error) => {
-    if (error.code === "EPERM") {
-      reject(
-        new Error(
-          "Tidepool tests need permission to bind localhost. " +
-            "Run `npm test` with the sandbox/network permission enabled.",
-        ),
-      );
-    } else {
-      reject(error);
-    }
-  });
-  server.listen(0, "127.0.0.1", () => server.close(resolve));
-});
