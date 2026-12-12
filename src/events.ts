@@ -203,7 +203,8 @@ export type EventPayload =
   // child rests on — stamped at registration so provenance never needs a join.
   // opened_on_event_ids: the events a repair / RCA child was opened on — its material objections (ADR 0171 決定1), or an RCA's one human stop (ADR 0310 決定4)
   // audited_probe: Interview の監査 review(ADR 0273 決定3・4)が監査する出題の event —— 監査の印はこれだけ
-  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number }
+  // resolver: 解き手(ADR 0482 決定2 / ADR 0492 決定3)の印 —— 受ける書く先と、そこへ merge する相手側の ref。解き手の印はこれだけ
+  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number; resolver?: ResolverMark }
   // interview_probe: Interview の root の出題(ADR 0253 決定1)。line は盤面が4つ全部から組む文で、読み手は今までどおり line を読む。
   // head は面接室の写しの commit —— 受験者は全部ここから分岐する(ADR 0263 決定6 / ADR 0273 決定3)。head の無い出題は無い(追記5)
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
@@ -258,7 +259,8 @@ export type EventPayload =
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
   // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
   // board_refs は盤面が checkout に書いた ref の名前と書いた値 —— 両方合う間だけブランチ外の作業の起点から外す(ADR 0481 決定6)
-  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord; board_refs?: BoardRef[] }
+  // resolver_values は解き手の pickup が記録した、その時点の書く先と相手側の値(ADR 0482 決定6)—— 解き手の task の差分と完了の門が読む
+  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord; board_refs?: BoardRef[]; resolver_values?: ResolverValues }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた(read-only 保証を運ぶ type は残り物を記録した、ADR 0463 決定2)—— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }
@@ -934,7 +936,17 @@ export const TASK_DIFF_START_REF = "refs/board/diff-start";
 /** checkout が差分を読む task(ADR 0457 決定1〜4): `start` は始点の commit。始点が無ければ理由 —— 読む task がブランチを持たない(`no_branch`)、
  *  fork 元と履歴を共有しない(`no_shared_history`)、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。`repair_tip` は見届けの
  *  checkout が立つ修理子の tip —— 解放はこれを `task/<review>` へ運ばない。 */
-export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
+export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string; merge?: true } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
+
+/** 解き手の印(ADR 0482 決定2 / ADR 0492 決定2・3): 受ける書く先のブランチ(`task/<id>`)と、そこへ merge する相手側の ref。根の昇格の追いつきでは
+ *  相手側は保護ブランチ、merge back では運ばれる側のブランチ。 */
+export type ResolverMark = { target: string; counterpart: string };
+
+/** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)。 */
+export type ResolverValues = { target: string; counterpart: string };
+
+/** 解き手の checkout で相手側の値を置く ref —— 盤面が始める merge はこの名前を merge する(conflict の印のラベルもこの名前)。 */
+export const RESOLVER_COUNTERPART_REF = "refs/board/counterpart";
 
 export interface AuditVerdict {
   verdict: InterviewVerdict;

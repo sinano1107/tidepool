@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type ReadCheckout, type ResolvedFromDefault, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
@@ -490,6 +490,8 @@ export interface RegisterTaskInput extends Partial<TaskContent>, Partial<Intervi
   assignee_from_lineage?: LineageCopy;
   /** Board-internal only (ADR 0273 決定3・4): the posed event an Interview's audit review audits. */
   audited_probe?: number;
+  /** Board-internal only (ADR 0482 決定2 / ADR 0492 決定3): the resolver's write target and counterpart —— `registerResolver` writes it. */
+  resolver?: ResolverMark;
   /** Board-internal only (ADR 0430 決定1): the repo the registration door read the issue from, as compared (ADR 0378 決定4). */
   issue_repo?: string;
   /** Board-internal only (ADR 0451 決定6・10): the title and body versions of that read, which the registration approves, and its
@@ -1747,6 +1749,7 @@ export function registerTask(
         ...(input.opened_on_event_ids && { opened_on_event_ids: input.opened_on_event_ids }),
         ...(input.assignee_from_lineage && { assignee_from_lineage: input.assignee_from_lineage }),
         ...(input.audited_probe !== undefined && { audited_probe: input.audited_probe }),
+        ...(input.resolver && { resolver: input.resolver }),
         ...(task.based_on_decision !== null && {
           based_on_decision: task.based_on_decision,
         }),
@@ -4797,6 +4800,47 @@ function survivesParentCancelSql(rowRef: string): string {
 function rcaSql(rowRef: string): string {
   return `(${rowRef}.type = 'review' AND EXISTS (SELECT 1 FROM events registered WHERE registered.task_id = ${rowRef}.id
     AND registered.kind = 'task_registered' AND json_array_length(registered.payload, '$.opened_on_event_ids') > 0))`;
+}
+
+/** 解き手の印(受ける書く先と相手側の ref)。解き手でなければ undefined。 */
+export function resolverMarkOf(db: Db, taskId: string): ResolverMark | undefined {
+  return latestEventOfTask(db, taskId, "task_registered")?.payload.resolver;
+}
+
+/** ADR 0482 決定2・3 / ADR 0492 決定3: 盤面が人間の回答なしに、書く先の持ち主 `owner` へ解き手を登録する。名義は盤面(解き手を立てると決めたのは
+ *  盤面の規則)。assignee は持ち主の担い手(ADR 0459 決定1)—— 担い手がいなければ既定。解き手に届く文は英語で、根と PR・conflict した path・
+ *  進行中の merge を解いて commit することだけを言う。 */
+export function registerResolver(
+  db: Db,
+  owner: Task,
+  { mark, conflicted, prNumber }: { mark: ResolverMark; conflicted: string[]; prNumber: number | null },
+  now: Date,
+): Task {
+  const carrier = lineageCarrier(db, owner);
+  const copy = carrier.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined;
+  const counterpart = mark.counterpart.replace(/^refs\/(heads|remotes)\//, "");
+  const pr = prNumber === null ? "" : ` (PR #${prNumber})`;
+  return registerTask(
+    db,
+    {
+      type: "work",
+      parent_id: owner.id,
+      title: `Resolve the merge of ${counterpart} into ${mark.target}`,
+      purpose:
+        `${counterpart} does not merge cleanly into ${mark.target}, the branch of task "${owner.title}"${pr}. ` +
+        `When your checkout opens, the board has started merging ${counterpart} — its value as recorded, at ${RESOLVER_COUNTERPART_REF} in your checkout — into your task branch, ` +
+        "unless the branch already contains it; " +
+        `these paths conflicted, with zdiff3 conflict markers: ${conflicted.join(", ")}. Resolve the in-progress merge and commit it.`,
+      completion_criteria:
+        `The merge is committed on your task branch: its tip contains both ${mark.target} and ${counterpart} as the board recorded them when your checkout opened, ` +
+        "and no conflict markers remain.",
+      ...(copy && { assignee: copy.name, assignee_from_lineage: copy }),
+      resolver: mark,
+    },
+    now,
+    BOARD_ACTOR_ID,
+    "board",
+  );
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */

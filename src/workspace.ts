@@ -54,8 +54,10 @@ import {
   keptWorkRefPrefix,
   latestEventOfTask,
   pickupSpawn,
+  RESOLVER_COUNTERPART_REF,
   type ReadCheckout,
   type RefWriteReason,
+  type ResolverValues,
   type ResourceStop,
   TASK_DIFF_START_REF,
   type TaskCheckoutWriteObservation,
@@ -214,6 +216,7 @@ import {
   registerFailureQuestion,
   registerTask,
   releaseOwedBy,
+  resolverMarkOf,
   retireLandingDecisions,
   reviewOtherThanRcaOrProbeAudit,
   reviewRepairHistory,
@@ -786,10 +789,17 @@ function openTaskCheckout(
   let realEnvironment: ReadCheckout | undefined;
   let diff: TaskDiffRecord | undefined;
   let boardRefs: BoardRef[];
+  // ADR 0482 決定6: 解き手の pickup は、その時点の書く先と相手側の値を記録し、相手側の閉包も checkout に入れる
+  const resolver = resolverMarkOf(db, task.id);
+  const resolverValues = resolver && {
+    target: git(named.path, "rev-parse", "--verify", `refs/heads/${resolver.target}^{commit}`),
+    counterpart: git(named.path, "rev-parse", "--verify", `${resolver.counterpart}^{commit}`),
+  };
   try {
     try {
       // ADR 0481 決定6: 名前の場所にいまある ref だけを fetch する —— 面接室の作り直しでは ref だけが消える。
       boardRefs = listKeptRefs(named, keptWorkRefPrefix(task.id));
+      if (resolverValues) boardRefs.push({ ref: RESOLVER_COUNTERPART_REF, value: resolverValues.counterpart });
       path = makeCheckout({ at, named, source, branch, description, refspecs: boardRefs.map(({ ref, value }) => `${value}:${ref}`) });
       // ADR 0462 決定2: `.git` は makeCheckout が init したこの checkout だけの dir —— 人間の clone や作業台には届かない。盤面の git は
       // `localGitEnv`(src/git.ts)の `core.hooksPath=/dev/null` で hooks を切ったままなので、盤面の commit には効かない
@@ -824,9 +834,10 @@ function openTaskCheckout(
     if (fixing.checkBeforeFixing && forkSource !== undefined && "branch" in copySource && copySource.branch === protectedBranch(named)) {
       fixing.checkBeforeFixing(path);
     }
-    diff = writeTaskDiffStart(db, named, task, path, now, copySource);
+    diff = resolverValues ? writeResolverDiffStart(task, path, resolverValues) : writeTaskDiffStart(db, named, task, path, now, copySource);
     if (diff && "start" in diff) boardRefs.push({ ref: TASK_DIFF_START_REF, value: diff.start });
     fixing.fix(forkSource);
+    if (resolverValues) startResolverMerge(path);
   } catch (err) {
     // 作りかけも番地で消す(読み専用の checkout は fetch の前に番地を作る)
     for (const copy of copies) {
@@ -846,8 +857,28 @@ function openTaskCheckout(
       ...(realEnvironment && { real_environment: realEnvironment }),
       ...(diff && { task_diff: diff }),
       ...(boardRefs.length > 0 && { board_refs: boardRefs }),
+      ...(resolverValues && { resolver_values: resolverValues }),
     },
   });
+}
+
+/** ADR 0482 決定6: 解き手の checkout の差分の始点 —— 門と同じ定義(`resolverDiffStart`)を checkout の objects に書き、名前で持たせる。 */
+function writeResolverDiffStart(task: Task, checkout: string, values: ResolverValues): TaskDiffRecord {
+  const start = resolverDiffStart(checkout, values);
+  git(checkout, "update-ref", TASK_DIFF_START_REF, start);
+  return { task: task.id, start, merge: true };
+}
+
+/** ADR 0482 決定6: tip がまだ相手側の値を含まなければ、checkout で merge を始めて conflict の印を残す —— 解き手の仕事は進行中の merge を解いて
+ *  commit すること。 */
+function startResolverMerge(checkout: string): void {
+  if (isAncestor({ path: checkout }, RESOLVER_COUNTERPART_REF, "HEAD")) return;
+  try {
+    git(checkout, ...RESOLVER_MERGE_CONFIG, "merge", "--quiet", "--no-ff", "--no-commit", RESOLVER_COUNTERPART_REF);
+  } catch (err) {
+    // 終了 1 は conflict —— 印を残した進行中の merge が、解き手に渡すもの
+    if ((err as { status?: number }).status !== 1) throw err;
+  }
 }
 
 /** ADR 0427 決定1・2・6: 読めなかった ref を取り置きが無いと扱わない。fetch の広告で隠れた ref も名前の場所で列挙する。 */
@@ -893,6 +924,8 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
   // ADR 0414 決定1: 固定より前に書く —— 初回の pickup の checkout は固定が切る fork 元そのものに立つので、始点は HEAD
   if (read.id === task.id && copy.forkSource !== undefined) start = copy.forkSource;
   else if (!taskBranchExists(named, read.id)) return { task: read.id, none: "no_branch" };
+  // ADR 0482 決定6: 解き手を読む review も同じ始点 —— 門を通った tip は2つの値を祖先に持つので、checkout に閉包がある
+  else if (resolverValuesOf(db, read.id)) return { ...writeResolverDiffStart(read, checkout, resolverValuesOf(db, read.id)!), ...repairTip };
   else start = taskDiff(db, named, read, () => now, head).start;
   if (start === undefined) return { task: read.id, ...repairTip, none: "no_shared_history" };
   git(checkout, "update-ref", TASK_DIFF_START_REF, start);
@@ -906,6 +939,9 @@ function writeTaskDiffStart(db: Db, named: WorkspaceConfig, task: Task, checkout
 export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, head: string): { forkSource: string; start: string | undefined } {
   const frozen = task.status === "done" ? latestEventOfTask(db, task.id, "task_completed")?.payload.fork_source : undefined;
   const forkSource = frozen ?? taskForkSource(db, named, task, now);
+  // ADR 0482 決定6: 解き手の差分は記録した2つの値の機械的な merge から —— 相手側から来た内容を解き手の書いたものと数えない
+  const values = resolverValuesOf(db, task.id);
+  if (values) return { forkSource, start: resolverDiffStart(named.path, values) };
   const read = (cwd: string, ...args: string[]) => git(cwd, "--no-replace-objects", ...args);
   const mergeBase = (candidate: string | undefined) => {
     let base: string | undefined;
@@ -918,6 +954,35 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
   return { forkSource, start: cutIsNearer ? fromCut : fromForkSource };
 }
 
+/** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)—— 解き手でないか、まだ pickup していなければ undefined。 */
+function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
+  return resolverMarkOf(db, taskId) && latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.resolver_values;
+}
+
+/** ADR 0482 決定6: 解き手の task の差分の始点 —— 記録した書く先の値と相手側の値の機械的な merge(`zdiff3` の conflict の印つき)を、親をこの順に
+ *  持つ commit にしたもの。`repo` の objects に書く。名前の場所(門)と解き手の checkout(始点の ref)が同じこれを呼び、同じ commit を得る ——
+ *  印のラベルは checkout で盤面が打つ `git merge` と同じ名前(`HEAD` と相手側の ref)、時刻は固定。 */
+export function resolverDiffStart(repo: string, { target, counterpart }: ResolverValues): string {
+  return withBoardGit(repo, (view) => {
+    view(["update-ref", "HEAD", target]);
+    view(["update-ref", RESOLVER_COUNTERPART_REF, counterpart]);
+    let listed: string;
+    try {
+      listed = view([...RESOLVER_MERGE_CONFIG, "merge-tree", "--write-tree", "HEAD", RESOLVER_COUNTERPART_REF]);
+    } catch (err) {
+      // 終了 1 は conflict の答え —— 印の付いた tree はそれでも書かれている
+      if ((err as { status?: number }).status !== 1) throw err;
+      listed = String((err as { stdout?: unknown }).stdout);
+    }
+    const tree = listed.split("\n")[0]!.trim();
+    const fixed = { GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000" };
+    return view(["commit-tree", tree, "-p", target, "-p", counterpart, "-m", `Merge ${RESOLVER_COUNTERPART_REF} (the resolver's diff start)`], fixed).trim();
+  });
+}
+
+/** 解き手の merge の設定 —— 印は共通の祖先つき(`zdiff3`)、祖先のラベルの長さは repo の object の数に依らない。 */
+const RESOLVER_MERGE_CONFIG = ["-c", "merge.conflictStyle=zdiff3", "-c", "core.abbrev=12"];
+
 /** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
  *  門の①が読む差分 `judged` を持つ。 */
 type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal: Refusal; judged?: undefined } | { refusal?: undefined; judged: JudgedTip });
@@ -929,11 +994,19 @@ type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal:
 export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
+  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 片側を捨てた tip を返させない
+  const values = resolverValuesOf(db, task.id);
+  const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
+  if (missing.length > 0) {
+    const refused = { kind: "lacks_recorded_values" as const, missing, entries: shapes };
+    return { forkSource, refused, refusal: refusals(refused)[0] };
+  }
   if (start === undefined) {
     const refused = { kind: "no_shared_history" as const, fork_source: forkSource, entries: shapes };
     return { forkSource, refused, refusal: refusals(refused)[0] };
   }
-  const judged = judgedTip(named, start, tip);
+  // ADR 0482 決定6: 解き手の始点は tip の祖先でない —— merge-base を取らずに始点から tip までを読む
+  const judged = values ? { base: start, tip, delta: diffTreeEntries(named.path, start, tip) } : judgedTip(named, start, tip);
   const refused: RefusedWork = {
     kind: "diff",
     start,
