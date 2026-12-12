@@ -1,6 +1,7 @@
 // ADR 0491 決定1・3・5: 完了の門が拒む entry —— 門と門の無い解放が共有する判定の結果と、その言い方。ブランチ外の作業の項目
 // (src/beyond-branch.ts)とは別の項目で、作業はブランチの上にある。判定そのもの(記録を読む手)は src/workspace.ts の `refusedEntries`。
 
+import { TASK_DIFF_START_REF } from "./events.js";
 import { displayWorktreePath } from "./git.js";
 import type { RecordedSettings } from "./sandbox.js";
 
@@ -20,7 +21,7 @@ export type RefusedWork =
 /** 門が1つずつ拒む当たり —— `.claude` の形、始点の無いこと、差分の軸ごとの path の束。 */
 export type Refusal =
   | UnhideableEntry
-  | { axis: "no_shared_history"; fork_source: string }
+  | { axis: "no_shared_history"; fork_source: string; start?: string }
   | { axis: "unresolved_start"; reason: string }
   | { axis: "human_only" | "gitlink"; start: string; paths: string[] };
 
@@ -50,7 +51,12 @@ export function refusalWording(refusal: Refusal): { fact: string; fix: string } 
         fix: `make ${refusal.path} a directory and commit the fix on the task branch, then call complete_task again`,
       };
     case "no_shared_history":
-      return { fact: `the task branch tip shares no history with its fork source ${refusal.fork_source}`, fix: "rebase your commits onto it and commit, then call complete_task again" };
+      // ADR 0411 決定1 / #4575: 今の fork 元は checkout に無いことがある —— 事実は fork 元を名指さず、直し方は門が最新の pickup の記録から
+      // 埋める始点(checkout の TASK_DIFF_START_REF)を名指す
+      return {
+        fact: "the task branch tip shares no history with its fork source",
+        fix: `rebase your commits onto ${refusal.start} (the ref ${TASK_DIFF_START_REF} in your checkout) and commit, then call complete_task again`,
+      };
     case "unresolved_start":
       return { fact: `the board cannot tell where the task's changes start: ${refusal.reason}`, fix: "escalate" };
     case "human_only":
