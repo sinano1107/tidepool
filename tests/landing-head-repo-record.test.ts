@@ -392,7 +392,8 @@ function holdFind(github: FakeGitHubClient) {
 
 // #3643: 収束が PR 番号の記録が無い根の PR を探す await の間、名前を別の repo へ移す扉は削除の扉だけで、その扉はこの根を
 // 着地待ちに数えて拒む(ADR 0241 決定6)。足し替えられる出元 repo は、記録の前に今の宣言と比べて刻まない(ADR 0399 決定3)
-it("PR 番号の記録が無い根は、作る前の探索を待つ間に削除の扉で名前を移せず、見つけた決着した PR を刻んで着地を終える", async () => {
+// ADR 0482 決定9: fixture の dial は external —— 見つけた PR の番号は刻むが、外の決着は着地の記録に書かない
+it("PR 番号の記録が無い根は、作る前の探索を待つ間に削除の扉で名前を移せず、見つけた決着した PR の番号を刻む", async () => {
   const { addFork, db, doors, github, landing, registerAgain, root } = await lagoonWithPurelyLocalDoneRoot();
   await publishWorkspace({ name: "lagoon", repo: REPO }, doors);
   await addFork();
@@ -407,7 +408,7 @@ it("PR 番号の記録が無い根は、作る前の探索を待つ間に削除�
   await converging;
 
   expect(getTask(db, root.id)?.pr_number).toBe(7);
-  expect(rootPrOutcome(db, root.id)).toMatchObject({ state: "MERGED", prNumber: 7 });
+  expect(rootPrOutcome(db, root.id)).toBeNull();
 });
 
 it("PR 番号の記録が無い根は、作る前の探索を待つ間に設定の扉で出元 repo を差し替えると、旧い出元 repo で見つけた決着した PR を刻まない", async () => {
