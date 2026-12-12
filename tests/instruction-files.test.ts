@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { instructionFileChanges, reassignableMaintainersText, untrustedInstructionEntries } from "../src/instruction-files.js";
+import { instructionFileChanges, reassignableMaintainersText, untrustedInstructionEntries, withholdSections } from "../src/instruction-files.js";
 
 const entries = (...paths: string[]) => paths.map((path) => ({ path, dstMode: "100644" }));
 const tree = (files: Record<string, string>) => ({ paths: Object.keys(files), read: (path: string) => files[path] });
@@ -127,4 +127,89 @@ it("保守役が registry に居なければ、割り当てられる agent が�
   expect(reassignableMaintainersText([], () => false)).toBe(
     `No agent in the registry is an instruction maintainer, so no agent can be assigned to change these files.\n${CAVEAT}`,
   );
+});
+
+it("`.tidepool/` では worker-instructions.yaml と skills の下だけが指示の file で、root に限る(ADR 0493 決定7)", () => {
+  const delta = [
+    ...entries(".tidepool/worker-instructions.yaml", ".tidepool/skills/file-issue/SKILL.md", ".TIDEPOOL/Skills/x.md"),
+    { path: ".tidepool", dstMode: "120000" },
+    { path: ".tidepool/skills", dstMode: "120000" },
+    ...entries(".tidepool/agents/kani.md", ".tidepool/config.yaml", "docs/worker-instructions.yaml", "pkg/.tidepool/skills/x.md", ".tidepool/skillset/a.md"),
+  ];
+  expect(instructionFileChanges(delta).map(({ path }) => path)).toEqual([
+    ".tidepool/worker-instructions.yaml",
+    ".tidepool/skills/file-issue/SKILL.md",
+    ".TIDEPOOL/Skills/x.md",
+    ".tidepool",
+    ".tidepool/skills",
+  ]);
+});
+
+const GUIDE = [
+  "# Guide",
+  "intro",
+  "## Agent skills",
+  "### Issue tracker",
+  "use gh",
+  "### Workflow",
+  "read workflow.md",
+  "```sh",
+  "# not a heading",
+  "## also not a heading",
+  "```",
+  "#### Deeper",
+  "deep line",
+  "### Test runtime",
+  "use node 22",
+  "## Workflow",
+  "top-level workflow",
+  "",
+].join("\n");
+
+it("名指した見出しの節を、同じかそれより上の階層の次の見出しの直前まで落とし、fenced code の中の # は見出しと読まない(ADR 0493 決定2)", () => {
+  const { body, results } = withholdSections(GUIDE, ["## Agent skills > ### Workflow"]);
+  expect(body).toBe(["# Guide", "intro", "## Agent skills", "### Issue tracker", "use gh", "### Test runtime", "use node 22", "## Workflow", "top-level workflow", ""].join("\n"));
+  expect(results).toEqual([{ name: "## Agent skills > ### Workflow", dropped: true }]);
+});
+
+it("入れ子の名指しは親の節の中だけを探し、見つからない名指しを報告する", () => {
+  const { body, results } = withholdSections(GUIDE, ["## Workflow", "## Agent skills > ### Missing", "### Deeper", "## Agent skills"]);
+  expect(results).toEqual([
+    { name: "## Workflow", dropped: true },
+    { name: "## Agent skills > ### Missing", dropped: false, step: "### Missing", matches: 0 },
+    { name: "### Deeper", dropped: false, step: "### Deeper", matches: 0 },
+    { name: "## Agent skills", dropped: true },
+  ]);
+  expect(body).toBe(["# Guide", "intro", ""].join("\n"));
+});
+
+it("親と子を両方名指しても、両方を落としたと報告する", () => {
+  const { body, results } = withholdSections(GUIDE, ["## Agent skills", "## Agent skills > ### Workflow"]);
+  expect(results.map(({ dropped }) => dropped)).toEqual([true, true]);
+  expect(body).toBe(["# Guide", "intro", "## Workflow", "top-level workflow", ""].join("\n"));
+});
+
+it("段が2つ以上の見出しに当たれば落とさず、当たった数を報告する —— 親を名指せば1つに絞れる", () => {
+  const body = "# Guide\n## Claude\n### Setup\nclaude setup\n## Codex\n### Setup\ncodex setup\n";
+  expect(withholdSections(body, ["### Setup"])).toEqual({ body, results: [{ name: "### Setup", dropped: false, step: "### Setup", matches: 2 }] });
+  expect(withholdSections(body, ["## Codex > ### Setup"]).body).toBe("# Guide\n## Claude\n### Setup\nclaude setup\n## Codex\n");
+});
+
+it("CRLF と BOM の file でも見出しに当たり、残す行は元の byte のまま", () => {
+  const body = "\uFEFF## Drop\r\ndropped\r\n## Keep\r\nkept\r\n";
+  expect(withholdSections(body, ["## Drop"])).toEqual({ body: "\uFEFF## Keep\r\nkept\r\n", results: [{ name: "## Drop", dropped: true }] });
+  expect(withholdSections(body, ["## Keep"]).body).toBe("\uFEFF## Drop\r\ndropped\r\n");
+});
+
+it("setext の見出しも節の終わりになり、名指せる", () => {
+  const body = "Guide\n=====\n\nWorkflow\n--------\nread workflow.md\n\nTesting\n-------\nrun npm test\n";
+  expect(withholdSections(body, ["## Workflow"]).body).toBe("Guide\n=====\n\nTesting\n-------\nrun npm test\n");
+  expect(withholdSections(body, ["# Guide > ## Testing"]).body).toBe("Guide\n=====\n\nWorkflow\n--------\nread workflow.md\n\n");
+});
+
+it("HTML コメントの中の # の行は見出しと読まない", () => {
+  const body = "## Drop\n<!--\n## Hidden\n-->\nstill dropped\n## Keep\nkept\n";
+  const { body: kept, results } = withholdSections(body, ["## Drop", "## Hidden"]);
+  expect(results).toEqual([{ name: "## Drop", dropped: true }, { name: "## Hidden", dropped: false, step: "## Hidden", matches: 0 }]);
+  expect(kept).toBe("## Keep\nkept\n");
 });

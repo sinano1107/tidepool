@@ -87,6 +87,7 @@ import {
   isAncestor,
   keepAroundRef,
   ListingUnreadableError,
+  markSkipWorktree,
   outOfSpace,
   ownWorktreeStatus,
   readCheckoutRemote,
@@ -100,6 +101,7 @@ import {
   withBoardGit,
   workerRepoGit,
   workerRepoGitUntil,
+  worktreeHoldsBlob,
   worktreePathsOverlap,
   writeTreeWithInstructionVersions,
 } from "./git.js";
@@ -154,6 +156,7 @@ import {
   taskBranchExists,
   taskIdOfBranch,
   taskRoomPickupPredicates,
+  withheldSectionsRepair,
 } from "./pickup-predicates.js";
 import {
   endSentence,
@@ -233,6 +236,7 @@ import {
   tasksReleasedOn,
   teardownUnfinishedUnder,
 } from "./tasks.js";
+import { WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -2660,6 +2664,11 @@ export function refuseWhileHeld(db: Db, name: string, verb: string): void {
  *  指していない(非 GitHub の remote / remote 正本の宣言そのものが無い)。撃ち直しはしない —— install も push 権限も GitHub 側の人間の
  *  操作であり、盤面がこの場で直せる手は無い。`live` は pickup の継続の門(#1973): 失敗が届いた時点か修復の問い合わせの後に session が
  *  終わっていれば、問い合わせも quarantine もせず undefined —— 資源の事実は次の pickup が同じ準備でやり直す。 */
+/** ADR 0378 決定3・6〜8: a different origin or declared repo is a local repair, and so is a worker-withheld sections declaration that does
+ *  not apply (ADR 0493 決定3). A token probe cannot change the result, so no repo-access guidance is added. */
+export const isLocalRepair = (cause: unknown): boolean =>
+  cause instanceof RemoteRepositoryMismatchError || cause instanceof WorkspaceRepoMismatchError || cause instanceof WithheldSectionsMismatchError;
+
 export async function quarantineWithRepoAccessGuidance(
   db: Db,
   github: GitHubClient | undefined,
@@ -2673,10 +2682,7 @@ export async function quarantineWithRepoAccessGuidance(
   // ADR 0377 決定4: keep the fixed-point refusal when a workspace also has repo drift.
   // ADR 0436 決定4: 別の家の印も、直すのは人間の付け替えで、token の問い合わせは結果を変えない
   if (pickupCause instanceof BoardStateOverlapError || pickupCause instanceof BelongingMarkMismatchError) return quarantineWorkspace(db, workspace.name, err, now());
-  // ADR 0378 決定3・6〜8: a different origin or declared repo is a local repair. A token probe cannot change the result.
-  if (pickupCause instanceof RemoteRepositoryMismatchError || pickupCause instanceof WorkspaceRepoMismatchError) {
-    return quarantineWorkspace(db, workspace.name, err, now());
-  }
+  if (isLocalRepair(pickupCause)) return quarantineWorkspace(db, workspace.name, err, now());
   // 宣言そのものが無い(`isRemoteBacked` が偽)workspace も、非 GitHub の remote と同じ `undefined` に落ちる —— どちらもこの扉を持たない
   let ref: RepoSlug | undefined;
   try {
@@ -3721,8 +3727,9 @@ function sparsePatternPath(workspace: WorkspaceConfig): string {
   return resolve(workspace.path, git(workspace.path, "rev-parse", "--git-path", "info/sparse-checkout"));
 }
 
-/** ADR 0360 決定1・2: spawn は外す settings の entry 1つにつき除外の行を1つ書く。 */
-const boardSparsePattern = (hide: string[]) => ["/*", ...hide.map((path) => `!/${path}`), ""].join("\n");
+/** ADR 0360 決定1・2: spawn は外す entry 1つにつき除外の行を1つ書く。pattern は gitignore の綴りなので glob の文字を逃がす —— 逃がさないと
+ *  `app/[id]/CLAUDE.md` が pattern に当たらず、`reset --hard` が元の版を戻す(git 2.47 で再現)。 */
+const boardSparsePattern = (hide: readonly string[]) => ["/*", ...hide.map((path) => `!/${path.replace(/[\\*?[]/g, "\\$&")}`), ""].join("\n");
 
 const configEnabled = (workspace: WorkspaceConfig, key: string) =>
   git(workspace.path, "config", "--type=bool", "--default=false", "--get", key) === "true";
@@ -3743,7 +3750,8 @@ function describeChanges(changes: WorktreeChange[], separator: string): string {
   return changes.map(({ path, status }) => `${status} ${displayWorktreePath(path)}`).join(separator);
 }
 
-/** 盤面の view が運ばない path(ADR 0360 Status 追記、#3111): 検証済みの写しの `tip` から導く hidden settings と、ADR 0069 の shadow 残骸。
+/** 盤面の view が運ばない path(ADR 0360 Status 追記、#3111): 検証済みの写しの `tip` から導く hidden settings と、ADR 0069 の shadow 残骸と、
+ *  盤面が節を落としたままの file(ADR 0493 決定4)。
  *  出題の写し・非完了の退避・完了の門・完了後の観測・read-only の残り物の観測は同じこの集合を外す —— 綴りが割れれば門が名指すものを退避が運ばない。
  *  入れ子の repo は view 自身が外す(ADR 0365 決定3)。 */
 function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo: string): string[] {
@@ -3751,17 +3759,23 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
   const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
   const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, workerRepoGit).hide;
   const remnants = taskCheckoutRemnants(place.path, (path) => workerRepoGit(verifiedTipRepo, "ls-tree", "--name-only", tip, "--", path) !== "");
-  return [...hide, ...remnants];
+  return [...hide, ...remnants, ...standingWithheldPaths(db, place, taskId, verifiedTipRepo)];
 }
 
 /** Keep the recorded settings entries `hide` (ADR 0360 決定1) in Git but out of the worker's physical checkout by
- *  writing the task checkout's own sparse-checkout before spawn. The checkout is board-made and recreated at every
+ *  writing the task checkout's own sparse-checkout before spawn, and keep the files the board withheld sections from (`withheld`,
+ *  ADR 0493 決定4) outside the same patterns, with their skip-worktree bit re-marked after the set clears it. `withheld` is required: a
+ *  caller that forgot it would run the set and silently clear the bit. The checkout is board-made and recreated at every
  *  pickup, so there is no human sparse state to copy or restore (ADR 0356 決定2、ADR 0293 追記、issue #3032). The
  *  worker's Git env preserves the sparse S bit despite the sandbox's settings stub (ADR 0037 機構2); sparse-checkout
  *  alone cannot. */
-export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[]): void {
+export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[], withheld: readonly string[]): void {
   assertTaskCheckout(place, taskId);
-  if (hide.length > 0) gitWithInput(boardSparsePattern(hide), place.path, "sparse-checkout", "set", "--no-cone", "--stdin");
+  if (hide.length > 0) {
+    // ADR 0493 決定4: 節を落とした file も pattern の外に置く(`reset --hard` が pattern を当て直す)。set は在る file の bit を外すので付け直す
+    gitWithInput(boardSparsePattern([...hide, ...withheld]), place.path, "sparse-checkout", "set", "--no-cone", "--stdin");
+    markSkipWorktree(place.path, withheld);
+  }
   // ADR 0360 決定2: 隠したか否かに依らず盤面自身の実体化を確かめる —— 残れば CLI が読む(ADR 0346 決定1)ので spawn しない
   for (const path of PROJECT_SETTINGS_PATHS) {
     if (!lstatSync(join(place.path, path), { throwIfNoEntry: false })) continue;
@@ -3864,6 +3878,49 @@ export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: 
     payload: { kind: "review_instruction_replacement", checkout, ...plan },
   });
   applyInstructionReplacement(checkout, named.path, plan);
+}
+
+/** ADR 0493 決定4・8 / ADR 0401 決定1: 線の後の tip の tree から節を落とした版を作り、作業ツリーを触る前に記録してから checkout の file そのものを
+ *  書き換える。源は tip の blob で作業ツリーではない —— 同じ checkout の2度目の spawn が書き換え済みの file を読まない。 */
+export function prepareWithheldSections(db: Db, named: WorkspaceConfig, task: Task, checkout: string, tip: string, now: Date): void {
+  const plan = withheldSectionsPlan(named, tip, withheldSectionsRepair(named, taskBranch(task.id)));
+  if (!plan || plan.files.length === 0) return;
+  // 落とした版の blob は tip の履歴に無いので、置き換えの view が読める名前の場所に書く
+  const written = plan.files.map(({ path, mode, body }) => ({ path, mode, blob: gitWithInput(body, named.path, "hash-object", "-w", "--stdin") }));
+  appendEvent(db, {
+    taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
+    payload: {
+      kind: "worker_withheld_sections", checkout, declaration: plan.declaration,
+      sections: plan.files.flatMap(({ path, headings }) => headings.map((heading) => ({ path, heading }))),
+      written: written.map(({ path, blob }) => ({ path, blob })),
+    },
+  });
+  applyInstructionReplacement(checkout, named.path, { tip, versions: written.map(({ path, mode, blob }) => ({ path, version: `${mode} ${blob}` })) });
+  markSkipWorktree(checkout, written.map(({ path }) => path));
+}
+
+/** ADR 0493 決定4: この checkout で盤面が節を落とした版(spawn の記録から)。 */
+function withheldWrites(db: Db, taskId: string, checkout: string): { path: string; blob: string }[] {
+  const record = latestEventOfTask(db, taskId, "worker_withheld_sections")?.payload;
+  return record?.checkout === checkout ? record.written : [];
+}
+
+/** ADR 0493 決定4: この checkout で盤面が節を落とした path —— Claude の sparse の pattern の外に置く。 */
+export const withheldPaths = (db: Db, taskId: string, checkout: string): string[] => withheldWrites(db, taskId, checkout).map(({ path }) => path);
+
+/** ADR 0493 決定4: 作業ツリーがまだ盤面の書いた版のままの path —— 盤面の書き換えは運ばず数えない。worker がその path に書いた(版が違う、
+ *  regular file でない)なら外さず、worker の変更として退避・取り置き・門・spawn の線に今どおり現れる。 */
+function standingWithheldPaths(db: Db, place: TaskCheckoutPlace, taskId: string, verifiedTipRepo: string): string[] {
+  return withheldWrites(db, taskId, place.path).filter(({ path, blob }) => {
+    let stat: Stats | undefined;
+    try {
+      stat = lstatSync(join(place.path, path), { throwIfNoEntry: false });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+      throw asUntrustedFailure({ checkout: place.path, noun: TASK_CHECKOUT }, err);
+    }
+    return stat?.isFile() === true && worktreeHoldsBlob(place.path, path, blob, verifiedTipRepo);
+  }).map(({ path }) => path);
 }
 
 function reviewInstructionPlan(db: Db, named: WorkspaceConfig, task: Task, checkout: string, harness: Harness) {

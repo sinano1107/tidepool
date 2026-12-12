@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
+import type { InstructionTree, InstructionVersion, ReviewInstructionPlan } from "./instruction-files.js";
 import { removeTree } from "./remove-tree.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -219,6 +219,35 @@ function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: stri
   }
 }
 
+/** `commit` の tree を `@import` を辿る版として読む(ADR 0448 決定2)。`read` は呼び手の側の読み(記録か worker の写し)。 */
+export function instructionTreeAt(repo: string, commit: string, read: (repo: string, ...args: string[]) => string): InstructionTree {
+  const blobs = new Set<string>();
+  const paths = read(repo, "ls-tree", "-r", "-z", commit)
+    .split("\0")
+    .filter(Boolean)
+    .map((line) => {
+      const separator = line.indexOf("\t");
+      const path = line.slice(separator + 1);
+      if (line.slice(0, separator).split(" ")[1] === "blob") blobs.add(path);
+      return path;
+    });
+  return { paths, read: (path) => (blobs.has(path) ? read(repo, "cat-file", "blob", `${commit}:${path}`) : undefined) };
+}
+
+/** 指示の file を読む場所(ADR 0448 決定2): 名前と在り処と、workspace が宣言する指示の path。 */
+export type InstructionPlace = { name: string; path: string; instruction_paths?: string[] };
+
+/** ADR 0360 決定1 / ADR 0369 決定7: 記録の読みでは履歴の差し替えを通さず、path を字義どおりに読む。 */
+export const boardGit = (repo: string, ...args: string[]): string => gitWithoutHistoryOverrides(repo, "--literal-pathspecs", ...args);
+
+/** 記録の tree のちょうどその path の entry。無ければ undefined —— `.` や `a/..` の綴りは別の entry に当たるので数えない。 */
+export function entryAt(repo: string, commit: string, path: string, read = boardGit): { mode: string; type: string; sha: string } | undefined {
+  const line = read(repo, "ls-tree", "-z", commit, "--", path).split("\0")[0];
+  if (!line || line.slice(line.indexOf("\t") + 1) !== path) return undefined;
+  const [mode, type, sha] = line.split("\t")[0]!.split(" ");
+  return { mode: mode!, type: type!, sha: sha! };
+}
+
 export type SparsePolicy = { pattern: string; cone: boolean };
 
 function sparseOptions(gitDir: string, sparse: SparsePolicy | undefined): string[] {
@@ -274,6 +303,21 @@ export function applyInstructionReplacement(cwd: string, objectsFrom: string, { 
       reviewWorktreeStep(cwd, () => view(["checkout-index", "--force", "-z", "--stdin"], undefined, `${written.join("\0")}\0`));
     }
   }, objectsFrom);
+}
+
+/** ADR 0493 決定4: the worker's own git neither shows nor restores the board's rewrite — measured on git 2.47: with the bit, `status` is
+ *  clean, `checkout -- <path>` / `restore` / `stash` / `reset --hard` leave the file and `add` refuses it. Under a sparse checkout the
+ *  path must also sit outside the patterns (`reset --hard` reapplies them), and `sparse-checkout set` clears the bit, so it is marked after. */
+export function markSkipWorktree(cwd: string, paths: readonly string[]): void {
+  if (paths.length > 0) git(cwd, "--literal-pathspecs", "update-index", "--skip-worktree", "--", ...paths);
+}
+
+/** ADR 0493 決定4: whether the worktree file at `path` still holds `blob` as the board's view would stage it (`hash-object` reads the same
+ *  attributes as `add`). The caller has already checked that the path is a regular file. */
+export function worktreeHoldsBlob(cwd: string, path: string, blob: string, objectsFrom: string): boolean {
+  let held = false;
+  withWorkerTreeGit(cwd, (view) => reviewWorktreeStep(cwd, () => void (held = view(["hash-object", "--", join(resolve(cwd), path)]).trim() === blob)), objectsFrom);
+  return held;
 }
 
 /** ADR 0367 決定1・3: write the worktree on the worker side of the boundary. */
