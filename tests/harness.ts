@@ -890,7 +890,7 @@ export async function withPushDuringWrap<T>(workbench: string, run: () => Promis
 /** 「ワーカーが成果を書き、本文を付けてコミットした」の fixture(ADR 0084)。完了を
  *  測るテストはこれを使う —— 書きっぱなしのツリーは完了の門に弾かれる。逆に WIP 退避を
  *  測るテストは素の `writeFileSync` のままでよい(escalate / decompose / review)。 */
-export function commitWork(path: string, file: string, body: string): void {
+export function commitWork(path: string, file: string, body: string | Buffer): void {
   writeFileSync(join(path, file), body);
   // その1ファイルだけを stage する: `add -A` だと、テストがわざと untracked のまま
   // 残している sandbox shadow まで巻き込んで測りたい差を消す。-f: task の checkout の info/exclude が stub の path を外す(#4460)

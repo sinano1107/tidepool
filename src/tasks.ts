@@ -1941,7 +1941,7 @@ export function completeReportedTask(
     appendEvent(db, { taskId: task.id, actorId, origin, payload: { kind: "task_completed", ...(fork_source !== undefined && { fork_source }), ...(recorded_tip !== undefined && { recorded_tip }) }, at: now });
     const human = task.assignee === HUMAN_ACTOR_ID;
     const { review_by, review_tier } = human ? humanReview : task;
-    // ADR 0482 決定8: 門が判じた解き手の解決の review は子の既定に従う —— review_by は解き手自身のもの(持ち主のものを継がない)
+    // ADR 0482 決定8: 門が判じた解き手の解決の review。review_by は解き手自身のもの —— 子の既定に従い、持ち主のものを継がない(spec #4512「review の条件」)
     const review_flag = human ? humanReview.review_flag : task.review_flag === 1 || records.resolution_review === true;
     if (raisesCompletionReview({
       ...task, examinee: task.interview_target_id !== null, has_task_branch: human && hasTaskBranch(db, task.id), review_flag,

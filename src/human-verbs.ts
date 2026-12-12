@@ -1274,7 +1274,8 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
  *  (ADR 0492 決定4)。
  *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。
  *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。
- *  ADR 0482 決定8: 盤面が戻した版(revert and continue)で tip が門の判じた解決から動いた解き手は、判じていない解決として review に回す(fail-closed)。 */
+ *  #4516: 解き手の解決に review が要るかは門が判じた tip でだけ分かる —— 盤面が戻した版(revert and continue)で tip が動いた解き手は、判じていない
+ *  解決として review に回す(fail-closed)。 */
 function finishStoppedTask(db: Db, stop: InstructionStop, tip: string, now: () => Date): void {
   if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
   const unjudged = tip !== stop.tip && resolverMarkOf(db, stop.task_id) !== undefined;

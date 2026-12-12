@@ -467,7 +467,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
       );
     }
     // ADR 0482 決定8: 解き手の解決に review が要るかは門が通した tip で判じ、完了の記録に載せる —— 承認 question で止めた完了もこの記録で完了する
-    const gated = { workspace, forkSource, recordedTip: judged.tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged.base, judged.tip) && { resolutionReview: true as const }) };
+    const gated = { workspace, forkSource, recordedTip: judged.tip, ...(resolutionNeedsReview(deps.db, namedPlace, task.id, judged) && { resolutionReview: true as const }) };
     // ADR 0448 決定4・8: ①は未 commit の検査の後に掛ける(先に掛けると未 commit の作業が解放の退避に入る)。面接室の木には掛けない
     if (inInterviewRoomTree(deps.db, task)) return gated;
     // ADR 0448 決定3: 保守役の宣言は当たりがあるときだけ registry から読む —— 当たらない完了を registry の読みの失敗で回収しない

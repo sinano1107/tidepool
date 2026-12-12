@@ -251,8 +251,7 @@ export async function completeResolver(db: Db, clock: FakeClock, workspace: Work
   const judged = recordTaskCheckoutTip(db, place, resolver.id, clock.now(), (tip) => refusedEntries(db, workspace, getTask(db, resolver.id)!, () => clock.now(), tip));
   expect(judged.refusal).toBeUndefined();
   // complete_task の門と同じく、解決に review が要るかを門の tip で判じて完了の記録に載せる(ADR 0482 決定8)
-  const { base, tip } = judged.judged!;
-  const done = completeAtGate(db, resolver, tip, clock.now(), "worker", resolutionNeedsReview(db, workspace, resolver.id, base, tip) ? { resolution_review: true } : {});
+  const done = completeAtGate(db, resolver, judged.judged!.tip, clock.now(), "worker", resolutionNeedsReview(db, workspace, resolver.id, judged.judged!) ? { resolution_review: true } : {});
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
   deliverMergeBacksNow(db, workspace, clock.now());
 }
