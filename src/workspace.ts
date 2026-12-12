@@ -2482,6 +2482,10 @@ export function takeInCatchUp(db: Db, workspace: WorkspaceConfig, taskId: string
   return takeInExistingWorkbench(db, workspace, target, carried, taskId, intake, { checks: { otherTasks } })?.kept;
 }
 
+/** ADR 0376 決定8: (`task/<root>`, origin の保護ブランチ) の追いつきの作業台が在るか —— 在れば retry は取り込みと追いつきへ進む。 */
+export const catchUpWorkbenchExists = (workspace: WorkspaceConfig, taskId: string, workbenchBase: string): boolean =>
+  placeHasRepository(workbenchAt(workspace, workbenchBase, taskBranch(taskId), exactProtectedBranchRef(workspace)));
+
 /** ADR 0382 決定1: preserve the workbench key and its `board/origin/task/*` alias for work already in progress. */
 const outsideHeadRef = (taskId: string) => remoteTrackingRef(taskBranch(taskId));
 const outsideHead = (taskId: string, head: string, label?: string): Carried => ({ ref: outsideHeadRef(taskId), sha: head, label });

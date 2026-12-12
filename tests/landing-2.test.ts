@@ -2314,8 +2314,8 @@ it("merge に失敗した開いたままの PR は、tick を落とさずキュ�
       pr: 1,
       registrant: [BOARD_ACTOR_ID, "board"],
       recommendation: "hold",
-      // spec #3273 text A6: どの失敗でも、conflict した PR を head への merge で解く道を足す
-      purpose: `"ship"'s auto_if_ci_green auto-merge could not merge PR #1: ${CONFLICT}. Merge once it is fixed, or hold? If PR #1 conflicts with main, merge main into the PR's head in your own clone and push it — do not rebase or force-push; the board treats such a head as rewritten outside — then answer \`merge\`: the board refuses it, listing the commits you pushed, and closes this question — answer \`merge\` on the new question it names to merge.`,
+      // spec #3273 text A6 / ADR 0482 決定9: どの失敗でも、conflict した PR を盤面が解くことと、外から head への merge で解く道を足す
+      purpose: `"ship"'s auto_if_ci_green auto-merge could not merge PR #1: ${CONFLICT}. Merge once it is fixed, or hold? If PR #1 conflicts with main and its head is the one the board last pushed, the board resolves that: it merges main into the head and pushes the result when that merge is clean; otherwise it raises a conflict resolver to resolve the merge, or opens a workbench and asks you in a question when a resolver cannot take it. Answer again once the board has pushed the new head and its CI has reported. To resolve it yourself instead, merge main into the PR's head in your own clone and push it — do not rebase or force-push; the board treats such a head as rewritten outside — then answer \`merge\`: the board refuses it once, listing the commits you pushed, and closes this question — answer \`merge\` on the new question it names to merge. A conflict resolver is an agent task the board raises, without asking a human, to resolve one merge conflict into a task branch; while it is unsettled, that branch's content does not land, and cancelling it hands the conflict to a human in a workbench.`,
     },
   ]);
 });

@@ -176,14 +176,18 @@ export interface PrHeadRef {
   repo: string;
 }
 
-/** The PR's state, who merged it, head and live base, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4).
- *  `mergedBy` is `gh`'s `mergedBy.login`, null unless merged. */
+/** GitHub's `mergeable` of a PR (ADR 0482 決定9): CONFLICTING is a conflict with its base; UNKNOWN is still being computed. */
+export type PrMergeable = "CONFLICTING" | "MERGEABLE" | "UNKNOWN";
+
+/** The PR's state, who merged it, head, live base and `mergeable`, read together (ADR 0265 決定5 / ADR 0376 決定1 / ADR 0395 決定4 /
+ *  ADR 0482 決定9). `mergedBy` is `gh`'s `mergedBy.login`, null unless merged. */
 export interface PrStateRead {
   state: PrState;
   mergedBy: string | null;
   head: string;
   headRef?: PrHeadRef;
   base?: PrBase;
+  mergeable?: PrMergeable;
 }
 
 /** The PR found on a task branch, whatever its state (ADR 0241 決定4). */
@@ -207,14 +211,19 @@ type GhPrState = {
   mergedBy: { login: string } | null;
   baseRefName?: string | null;
   baseRefOid?: string | null;
+  mergeable?: PrMergeable;
 };
 
+/** The `gh pr view --json` fields `prStateRead` parses. */
+const PR_STATE_FIELDS = "state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable";
+
 function prStateRead(parsed: GhPrState): PrStateRead {
-  const { state, mergedBy, headRefOid, headRefName, headRepository, baseRefName, baseRefOid } = parsed;
+  const { state, mergedBy, headRefOid, headRefName, headRepository, baseRefName, baseRefOid, mergeable } = parsed;
   return {
     state,
     mergedBy: mergedBy?.login ?? null,
     head: headRefOid,
+    ...(mergeable && { mergeable }),
     ...(headRefName && headRepository?.nameWithOwner && { headRef: { branch: headRefName, repo: headRepository.nameWithOwner } }),
     ...(baseRefName && baseRefOid && { base: { branch: baseRefName, sha: baseRefOid } }),
   };
@@ -325,8 +334,8 @@ export interface GitHubClient {
   /** The PR's state and who merged it (ADR 0079 決定3 / ADR 0229 / ADR 0265 決定5) — the read the board needs to
    *  tell "the merge is still mine to make" from "someone merged or closed it
    *  outside the board". Only asked on the two surfaces the board holds a
-   *  decision on (an open merge question, the auto-merge queue) and before
-   *  pushing a repair onto a still-open PR (issue #400), never as a standing
+   *  decision on (an open merge question, the auto-merge queue), on open `external` PRs for a conflict only
+   *  (ADR 0482 決定9), and before pushing a repair onto a still-open PR (issue #400), never as a standing
    *  watch over every open PR. The same read gives the head convergence checks before that push (ADR 0376 決定1).
    *  Throws when it cannot be read. */
   getPullRequestState(ref: PrRef): Promise<PrStateRead>;
@@ -707,7 +716,7 @@ export class GhCliClient implements GitHubClient {
     let parsed: GhPrState & { statusCheckRollup?: RollupEntry[] };
     try {
       parsed = JSON.parse(
-        await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", "state,statusCheckRollup,headRefOid,mergedBy,baseRefName,baseRefOid,headRefName,headRepository"]),
+        await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", `${PR_STATE_FIELDS},statusCheckRollup`]),
       );
     } catch (err) {
       // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 呼び手が待つか拒むかを決める
@@ -731,7 +740,7 @@ export class GhCliClient implements GitHubClient {
   }
 
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
-    const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", "state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository"]);
+    const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]);
     return prStateRead(JSON.parse(output) as GhPrState);
   }
 

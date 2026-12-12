@@ -48,6 +48,7 @@ import type {
   OpenIssue,
   PostedComment,
   PreparePushInput,
+  PrMergeable,
   PrRef,
   PrResult,
   PrState,
@@ -514,6 +515,7 @@ interface FakePr {
   closed?: true;
   mergeFailure?: Error;
   stateReadFailure?: Error;
+  mergeable?: PrMergeable;
 }
 
 /** The writer of a scripted issue and its string comments: a login with write on the repo. */
@@ -759,6 +761,7 @@ export class FakeGitHubClient implements GitHubClient {
     const repo = this.field(workspace, number, "headRepo");
     const state = {
       state: this.stateOf(workspace, number), mergedBy: this.field(workspace, number, "merger") ?? null, head: this.headOf(workspace, number),
+      mergeable: this.field(workspace, number, "mergeable") ?? "MERGEABLE",
       ...(repo && branchName && { headRef: { repo, branch: branchName } }),
     };
     if (workspace.repo === undefined) return state;
@@ -778,6 +781,13 @@ export class FakeGitHubClient implements GitHubClient {
    *  The combined read (readPullRequest) is untouched. */
   scriptStateReadFailure(number: number, err: Error): void {
     this.scripted(number).stateReadFailure = err;
+  }
+
+  /** GitHub's `mergeable` on one PR from here on (ADR 0482 決定9) —— default MERGEABLE, so tests unrelated to conflicts never script it.
+   *  The fake does not compute it from git: the git state is the test's to build, and a test may script CONFLICTING over a clean merge to
+   *  reach the board's clean catch-up. */
+  scriptMergeable(number: number, mergeable: PrMergeable): void {
+    this.scripted(number).mergeable = mergeable;
   }
 
   /** Makes merging one still-open PR fail — a conflict, a protection refusal. */

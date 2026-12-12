@@ -29,7 +29,7 @@ async function recordGhCommands() {
   return () => readFileSync(calls, "utf8");
 }
 
-async function reefWithPr(merge: "auto_if_ci_green" | "escalate", declaredRepo?: string) {
+async function reefWithPr(merge: "auto_if_ci_green" | "escalate" | "external", declaredRepo?: string) {
   const { db, clock } = await openBoard();
   const { workspace: old } = await makeLandingWorkspace("reef-old");
   if (declaredRepo) {
@@ -149,6 +149,8 @@ const openStops = {
 const repoReaders = {
   "無人 merge の tick": { merge: "auto_if_ci_green", read: (landing: Landing) => landing.tick("auto_merge") },
   "外の merge の走査": { merge: "escalate", read: (landing: Landing) => landing.tick("outside_merge") },
+  // ADR 0482 決定9: external の PR の conflict の読みも同じ食い違いで根を止める
+  "external の conflict の走査": { merge: "external", read: (landing: Landing) => landing.tick("outside_merge") },
   "無人 merge の観測": { merge: "auto_if_ci_green", read: (landing: Landing) => landing.observeAutoMergeOutcomes("tako") },
 } as const;
 const stoppedReads = Object.keys(openStops).flatMap((stop) => Object.keys(repoReaders).map((reader) => [stop, reader] as [keyof typeof openStops, keyof typeof repoReaders]));

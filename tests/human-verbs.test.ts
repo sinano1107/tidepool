@@ -18,7 +18,7 @@ import {
   registerThroughHumanDoor,
   submitAnswer,
 } from "../src/human-verbs.js";
-import { createLanding, type LandingDeps, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding } from "../src/landing.js";
+import { conflictedPrRoute, createLanding, type LandingDeps, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding } from "../src/landing.js";
 import { quarantineAgent } from "../src/quarantine.js";
 import {
   approvalAnnotation,
@@ -1543,10 +1543,8 @@ it("merge 回答の merge が失敗したら印は放され、次の merge 回�
     };
   };
 
-  // spec #3273 text A6
-  await expect(answer()).rejects.toThrow(
-    "merging PR #42 failed: Pull request is not mergeable: merge conflict. If PR #42 conflicts with main, merge main into the PR's head in your own clone and push it — do not rebase or force-push; the board treats such a head as rewritten outside — then answer `merge`: the board refuses it, listing the commits you pushed, and closes this question — answer `merge` on the new question it names to merge.",
-  );
+  // spec #3273 text A6: 失敗の文の後ろに conflict の道を足す —— 道の全文は landing-2.test.ts が持つ
+  await expect(answer()).rejects.toThrow(`merging PR #42 failed: Pull request is not mergeable: merge conflict.${conflictedPrRoute(42, PRODUCT, undefined)}`);
   await expect(answer()).resolves.toMatchObject({ status: "done" });
   expect(github.merged).toEqual([{ path: PRODUCT.path, number: 42 }]);
   expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }]);
