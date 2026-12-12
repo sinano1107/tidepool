@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { checkLocalhostBind, checkNodeVersion } from "./test-runtime-check.mjs";
+import { exitOnWrongNodeVersion } from "./test-runtime-check.mjs";
 
-checkNodeVersion();
+exitOnWrongNodeVersion();
 
 async function loadBetterSqlite3() {
   try {
@@ -25,5 +25,3 @@ if (!(await loadBetterSqlite3())) {
     process.exit(1);
   }
 }
-
-await checkLocalhostBind();
