@@ -6,8 +6,8 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import { landingBlock } from "../src/landing.js";
-import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { type RunPlace, recordTaskCheckoutTip, refusedEntries, resolverTipRefusal, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
   checkoutTaskBranch,
@@ -74,7 +74,7 @@ async function childMergingProtected(db: ReturnType<typeof openDb>, ws: Workspac
 
 /** 完了の門の形(`complete_task`): tip を記録してから、拒む entry を判じる。他の task の commit は記録の前に DomainError で拒まれる。 */
 const gate = (db: ReturnType<typeof openDb>, ws: WorkspaceConfig, child: Task, place: RunPlace) =>
-  recordTaskCheckoutTip(db, place, child.id, NOW, (tip) => refusedEntries(db, ws, getTask(db, child.id)!, () => NOW, tip));
+  recordTaskCheckoutTip(db, place, child.id, NOW, (tip, _changed, beyondBranch) => ({ ...refusedEntries(db, ws, getTask(db, child.id)!, () => NOW, tip), beyondBranch }));
 
 // 解き手でない子は今どおり —— 保護ブランチ側から来た path も子の差分に数える(ADR 0482 決定6 は解き手の始点だけを置き換える)
 it("解き手でない子が保護ブランチを merge すると、門は、保護ブランチ側の人間しか書けない path を子の変更として拒む", async () => {
@@ -170,6 +170,8 @@ it("解き手の門は始点を記録した2つの値の機械的な merge に�
   const judged = gate(db, ws, resolver, place);
 
   expect(judged.refusal).toBeUndefined();
+  // 盤面が始めた merge と書いた ref(相手側・始点)は、commit した後にブランチ外の作業として当たらない
+  expect(judged.beyondBranch).toEqual([]);
   const start = git(place.path, "rev-parse", TASK_DIFF_START_REF);
   expect(taskDiff(db, ws, getTask(db, resolver.id)!, () => NOW, judged.judged!.tip).start).toBe(start);
   expect(judged.refused).toEqual({ kind: "diff", start, entries: [] });
@@ -232,3 +234,30 @@ it("未決着の持ち主は、未決着の解き手がいる間 blocked で完�
   expect(getTask(db, resolver.id)?.status).toBe("cancelled");
 });
 
+
+// 観測の固定(ADR 0481 との関係は未決): 完了せずに終わった解き手の解放は、盤面が始めた merge を「ブランチ外の作業」として取り置き、question を立てる
+it("完了せずに終わった解き手の解放は、進行中の merge をブランチ外の作業として取り置き、task/<id> を動かさずに question を立てる", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-release-unfinished");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const before = git(ws.path, "rev-parse", `task/${resolver.id}`);
+
+  releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);
+
+  expect(git(ws.path, "rev-parse", `task/${resolver.id}`)).toBe(before);
+  const [kept] = listChildren(db, resolver.id).filter(({ type }) => type === "question");
+  expect(kept?.purpose).toContain("a `git merge` is in progress");
+});
+
+it("人間が実装した根の追いつきの conflict は、解き手でなく作業台が受ける", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const agentRoot = registerTask(db, { type: "work", title: "agent root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const humanRoot = registerTask(db, { type: "work", title: "human root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, agentRoot, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  completeTask(db, humanRoot, WORK_COMPLETION, HUMAN_WEBUI[0], NOW, "webui");
+
+  expect(nextCatchUpReceiver(db, agentRoot.id)).toBe("resolver");
+  expect(nextCatchUpReceiver(db, humanRoot.id)).toBe("workbench");
+});

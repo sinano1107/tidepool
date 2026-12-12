@@ -117,4 +117,9 @@ it("別の失敗で開いていた昇格失敗 question への retry が追い�
   expect(getTask(c.db, failure!.id)?.status).toBe("todo");
   expect(workbenchOpened(c)).toBe(false);
   expect(c.github.requests).toEqual([]);
+
+  // 解き手が生きている間の答え直しは、着地の門の待ちを言って拒まれる
+  const again = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+  expect((again as Error).message).toBe("cannot land yet: 1 conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished");
+  expect(resolversOf(c)).toHaveLength(1);
 });

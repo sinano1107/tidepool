@@ -1377,9 +1377,11 @@ function assertLandingAllowed(db: Db, landingTaskId: string): void {
   const block = landingBlock(db, landingTaskId);
   if (!block) return;
   throw new DomainError(
-    block.kind === "attached_children"
-      ? `cannot merge yet: ${block.count} attached child task(s) unsettled`
-      : `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
+    {
+      attached_children: `cannot merge yet: ${block.count} attached child task(s) unsettled`,
+      live_receivers: `cannot merge yet: ${LIVE_RECEIVERS(block.count)}`,
+      objections: `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
+    }[block.kind],
   );
 }
 
@@ -1417,11 +1419,16 @@ function convergenceRefusal(verdict: LandingVerdict | undefined): string | undef
     case "awaiting_held_question":
       return `PR #${verdict.prNumber} waits on its held merge question ${verdict.question}: the board asks again only once the PR's head or the task's content changes`;
     case "deferred":
-      return verdict.reason === "attached_children"
-        ? `review still running: ${verdict.count} attached child task(s) unsettled`
-        : `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`;
+      return {
+        attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
+        live_receivers: `cannot land yet: ${LIVE_RECEIVERS(verdict.count)}`,
+        objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
+      }[verdict.reason];
   }
 }
+
+/** ADR 0492 決定3: 着地の門の生きている受け手の待ちを言う句。 */
+const LIVE_RECEIVERS = (count: number) => `${count} conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished`;
 
 /** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。spec #3273 text C6: 作業台を残した(か消せなかった)取り込みは、回答が
  *  後で拒まれても書いた後なので、拒否にも添える。 */

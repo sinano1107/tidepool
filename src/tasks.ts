@@ -4849,10 +4849,13 @@ export function registerResolver(
   );
 }
 
-/** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く。区切り(conflict を見つけてから conflict の無い head を push する
+/** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く。人間が実装した根は作業台。区切り(conflict を見つけてから conflict の無い head を push する
  *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)の後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
  *  された(failure question の abandon か人間の cancel)なら作業台。 */
 export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workbench" {
+  // 人間担当の根と同じく、人間が実装した根の conflict も作業台が受ける —— 担い手を写した解き手を agent が拾わない
+  const carrier = lineageCarrier(db, getTask(db, rootId)!);
+  if (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) return "workbench";
   const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
   const raised = db
     .prepare(

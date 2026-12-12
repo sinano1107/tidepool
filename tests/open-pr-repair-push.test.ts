@@ -1,6 +1,7 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { cancelTaskDirectly, getTask, registerResolver } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
 import {
@@ -213,6 +214,10 @@ it("追いつき merge の conflict は盤面の workspacesDir の下に作業�
   await changeProtectedFile(workspace, "repair.txt", "protected version\n");
   t.github.scriptMergedOutside(work.pr_number);
   commitWork(checkoutOf(t.db, repair.id), "repair.txt", "task version\n");
+  // ADR 0482 決定5: この区切りの解き手を人間が cancel した後 —— 追いつきの conflict は作業台と question が受ける
+  const mark = { target: `task/${repair.id}`, counterpart: "refs/remotes/origin/main" };
+  const resolver = registerResolver(t.db, getTask(t.db, repair.id)!, { mark, conflicted: ["repair.txt"], prNumber: null }, t.clock.now());
+  cancelTaskDirectly(t.db, resolver, null, t.clock.now(), {}, "webui");
   const completed: any = await completeViaMcp(t, repair.id);
   expect(completed.isError ?? false).toBe(false);
   const failure = (await questions(t)).find(
