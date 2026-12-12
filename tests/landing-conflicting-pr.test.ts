@@ -5,10 +5,11 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion, settledByObservation } from "../src/landing.js";
-import type { MergeDial } from "../src/registry.js";
+import type { AuthorityProfile, MergeDial } from "../src/registry.js";
 import { completeTask, getTask, nextCatchUpReceiver, pickupTask, recordPrOpened, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
+import { DeclaredRepoMismatchError } from "../src/workspace.js";
 import { FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, WORK_COMPLETION } from "./harness.js";
 import {
@@ -31,6 +32,7 @@ import {
   resolversOf,
   settleRepairNotMergedBack,
   tearDownRepair,
+  unresolvable,
 } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -43,7 +45,13 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 async function prOnMovedProtected(
   name: string,
   merge: MergeDial,
-  { conflict = true, moved = true, assigneeDeps, stopSession }: { conflict?: boolean; moved?: boolean; assigneeDeps?: AssigneeDeps; stopSession?: StopSession } = {},
+  {
+    conflict = true,
+    moved = true,
+    assigneeDeps,
+    stopSession,
+    authority = () => profile(merge),
+  }: { conflict?: boolean; moved?: boolean; assigneeDeps?: AssigneeDeps; stopSession?: StopSession; authority?: () => AuthorityProfile } = {},
 ) {
   const { workspace, publish } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
@@ -51,7 +59,7 @@ async function prOnMovedProtected(
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   let converged = 0;
   const pickupIdle = async () => void converged++;
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase, assigneeDeps, pickupIdle, stopSession, resolveAuthority: () => profile(merge) });
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase, assigneeDeps, pickupIdle, stopSession, resolveAuthority: authority });
   const work = landingWork(db, clock);
   const target = `task/${work.id}`;
   checkoutTaskBranch(db, workspace, work.id);
@@ -425,7 +433,6 @@ it.each([
   expect(getTask(c.db, resolver!.id)?.status).toBe("cancelled");
   expect(listEvents(c.db, resolver!.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_observed: observed } });
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
-  expect(nextCatchUpReceiver(c.db, c.work.id, "refs/remotes/origin/main")).toBe("resolver");
 });
 
 it("走っている解き手は、外の merge を読んだ tick が watchdog にその session を止めさせ、止める手の中で盤面の名義で cancel する", async () => {
@@ -588,4 +595,57 @@ it("外の push で解き手が cancel された PR は、次の収束が解き�
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
   expect(mergeQuestions(c.db)).toEqual(asked);
   expect(c.github.pushes).toEqual([]);
+});
+
+// ADR 0482 決定4: pickup の直前の読み直しは fail-closed —— 確かめられなければ拾わず、解き手は次の pickup か tick を待つ
+it("pickup の直前の読み直しで PR の状態が読めなければ、解き手を拾わせず cancel もしない", async () => {
+  const c = await prOnMovedProtected("resolver-pickup-unreadable", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  c.github.scriptStateReadFailure(1, new Error("GitHub is unreachable"));
+
+  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
+
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+});
+
+it("pickup の直前の読み直しが根の記録と宣言の食い違いに当たれば、tick と同じく根を question で止め、解き手を拾わせない", async () => {
+  const c = await prOnMovedProtected("resolver-pickup-repo-mismatch", "escalate");
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  c.github.scriptStateReadFailure(1, new DeclaredRepoMismatchError("the root's recorded repo differs from the declaration"));
+
+  expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
+
+  expect(getTask(c.db, resolver!.id)?.status).toBe("todo");
+  expect(promotionFailures(c.db, c.work.id).map(({ question_pr_promotion_repo_mismatch }) => question_pr_promotion_repo_mismatch)).toEqual([1]);
+});
+
+// ADR 0482 決定9 / ADR 0217 決定3: dial は決着を記録するかを決めるときだけ読み、読めなければ記録しない(fail-closed)
+it("外で merge された PR の収束が根の dial を読めなければ、決着を着地の記録に書かず agent の Quarantine で止まる", async () => {
+  const c = await prOnMovedProtected("merged-dial-unreadable", "external", { moved: false, authority: unresolvable });
+  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
+  c.github.scriptMergedOutside(1);
+
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "quarantined" });
+
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
+});
+
+// ADR 0482 決定4: 運ばないのは解き手の解決だけ —— 最後に push した head の後に届いた修理の内容は、外の merge の後も今どおり積み残しとして問う
+it("最後に push した head の後に修理が帰った根は、解き手の解決が上に載っていても、外の merge の後に修理の内容を積み残しとして問う", async () => {
+  const c = await prOnMovedProtected("repair-and-resolution-after-outside-merge", "escalate");
+  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [resolver] = c.resolvers();
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
+  await resolveAndMergeOutside(c);
+
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed", reason: "pull_request_already_merged" });
+
+  expect(promotionFailures(c.db, c.work.id)).toHaveLength(1);
 });

@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, type ResolverObservation, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type PrOutsideChange, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
@@ -2233,7 +2233,10 @@ export function stopForRepoDisagreement(db: Db, candidate: Task, workspaceName: 
  *  under an RCA carries a refused target's key (an Interview is always a root
  *  and an examinee has no parent), so the sweep would find nothing — and
  *  `fellLostBranchAttachments` (ADR 0375 決定4), for the same reason: its roots sit under
- *  a work task that lost its branch, so none is an Interview root or an examinee. */
+ *  a work task that lost its branch, so none is an Interview root or an examinee — and
+ *  `cancelResolverByBoard` (ADR 0482 決定4・6: the clean merge at pickup and the board's
+ *  cancel on an outside change), for the same reason: its root is a resolver, a child of
+ *  a work task, so neither it nor anything under it is an Interview root or an examinee. */
 function cancelUnsettledSubtree(
   db: Db,
   rootTaskIds: string[],
@@ -4891,15 +4894,17 @@ export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string
 }
 
 /** 根の解き手と印を数え始める event id —— 区切りを閉じる push(`pr_opened`・`pr_branch_pushed`)か、根の着地が `task/<root>` へ取り込んだ作業台
- *  (保護ブランチを運ぶ追いつきの作業台か、`merge` 回答の取り込み)。ADR 0482 決定5: 取り込みは印を外し、その後に起きる conflict にはまた解き手を
- *  立てるので、数えるのもそこから始め直す。`retry` の中の子の merge back や外の head の作業台の取り込みは数えない。 */
+ *  (保護ブランチを運ぶ追いつきの作業台か、`merge` 回答の取り込み)か、根の作業台の question を外の観測で閉じたこと(`conflict_settled_outside_observed`)。
+ *  ADR 0482 決定5: 取り込みも外の観測も印を外し、その後に起きる conflict にはまた解き手を立てるので、数えるのもそこから始め直す。`retry` の中の子の merge back や外の head の作業台の取り込みは数えない。 */
 function countStart(db: Db, rootId: string, protectedRef: string): number {
   return db
     .prepare(
       `SELECT COALESCE(MAX(id), 0) FROM events
         WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed'))
            OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
-               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'))`,
+               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'))
+           OR (kind = 'conflict_settled_outside_observed'
+               AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root))`,
     )
     .pluck()
     .get({ root: rootId, protectedRef }) as number;
@@ -4913,6 +4918,20 @@ const fellToWorkbench = (db: Db, rootId: string, protectedRef: string): boolean 
  *  昇格の失敗の question が開いている(その間に取り込みが無い)。ディスクの作業台は数えない。 */
 export function liveCatchUpWorkbench(db: Db, rootId: string, protectedRef: string): string | undefined {
   return fellToWorkbench(db, rootId, protectedRef) ? openPrPromotionQuestionIds(db, rootId)[0] : undefined;
+}
+
+/** ADR 0482 決定4: 解き手 `taskId` が、持ち主(根)の書く先 `task/<root>` に保護ブランチ `protectedRef` を merge する解き手か —— 外の変化の観測と、
+ *  外の merge の後に運ばない解決の読みが当てる範囲。merge back の解き手(ADR 0492)は違う。 */
+export function isRootResolver(db: Db, taskId: string, protectedRef: string): boolean {
+  const owner = getTask(db, taskId)?.parent_id;
+  const mark = resolverMarkOf(db, taskId);
+  return owner != null && mark?.target === `task/${owner}` && mark.counterpart === protectedRef;
+}
+
+/** ADR 0482 決定4: 根の書く先 `task/<root>` を受けている未決着の、保護ブランチ `protectedRef` との解き手(`isRootResolver`)。無ければ undefined。 */
+export function liveRootResolver(db: Db, rootId: string, protectedRef: string): string | undefined {
+  const resolver = liveResolverOn(db, `task/${rootId}`);
+  return resolver !== undefined && isRootResolver(db, resolver, protectedRef) ? resolver : undefined;
 }
 
 /** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。 */
@@ -4933,15 +4952,15 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string
 export const resolverRaisedInPeriod = (db: Db, rootId: string, protectedRef: string): boolean => resolversInPeriod(db, rootId, protectedRef).length > 0;
 
 /** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`resolver_merged_cleanly` は書く先を進めた merge)か、
- *  外の変化を観測した(`resolver_observed`)。走っている解き手は、その session を止める手(`stoppedTaskId`)の中でだけ cancel できる。 */
+ *  外の変化を観測した(`resolver_observed`)。走っている解き手は、その session を止める手(`approvedStopTaskId`)の中でだけ cancel できる。 */
 export function cancelResolverByBoard(
   db: Db,
   resolverId: string,
-  reason: { resolver_merged_cleanly: string } | { resolver_observed: ResolverObservation },
+  reason: { resolver_merged_cleanly: string } | { resolver_observed: PrOutsideChange },
   now: Date,
-  stoppedTaskId?: string,
+  approvedStopTaskId?: string,
 ): void {
-  cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ...reason }, "board", stoppedTaskId);
+  cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ...reason }, "board", approvedStopTaskId);
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */

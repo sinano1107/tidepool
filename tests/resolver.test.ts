@@ -7,7 +7,7 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import type { ConflictedPath } from "../src/git.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task, taskHistoryRows } from "../src/tasks.js";
+import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
@@ -397,6 +397,25 @@ it("外の変化を観測して盤面が cancel した解き手は、根の hist
   expect(cancelled?.status).toBe("cancelled");
   expect(cancelled).not.toHaveProperty("origin_question");
   expect(cancelled).not.toHaveProperty("origin_direct_cancel");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
+});
+
+// ADR 0482 決定5: 印は外の観測でも外れ、その後に起きる conflict にはまた解き手を立てる —— 観測で閉じた作業台の question から数え直す
+it("倒れた解き手で作業台を開いた根は、作業台の question が外の観測で閉じれば、次の受け手が解き手に戻る", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  cancelTaskDirectly(db, registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!, null, NOW, {}, "webui");
+  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW);
+  const [workbench] = openPrPromotionQuestionIds(db, root.id);
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
+
+  settleQuestionAsObserved(db, workbench!, { kind: "conflict_settled_outside_observed", observed: "pr_head_moved" }, NOW);
+
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
 });
 

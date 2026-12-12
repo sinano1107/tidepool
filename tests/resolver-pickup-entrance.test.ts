@@ -100,7 +100,7 @@ it("pickup の直前の読み直しで外の変化を読んだ解き手は拾わ
     converge: async () => [],
     cancelResolverOnOutsideChange: async (head) => {
       reread.push(head.id);
-      return true;
+      return head.id === resolver.id;
     },
     db,
     clock,

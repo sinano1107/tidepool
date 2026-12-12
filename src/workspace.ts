@@ -993,7 +993,7 @@ export function taskDiff(db: Db, named: WorkspaceConfig, task: Task, now: () => 
 }
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)—— 解き手でないか、まだ pickup していなければ undefined。 */
-function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
+export function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
   return resolverMarkOf(db, taskId) && latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.resolver_values;
 }
 
