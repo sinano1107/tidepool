@@ -859,6 +859,7 @@ const S_QUEUE = 3;
 const S_COMMIT = 4;
 const TP_LANDING_BLOCKED = {
   attached_children: "attached children unsettled",
+  live_receivers: "conflict resolver at work",
   objections: "objections await commit"
 };
 const LOG_READ_BATCH = 8;

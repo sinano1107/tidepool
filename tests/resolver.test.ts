@@ -5,7 +5,8 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
-import { getTask, listChildren, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { landingBlock } from "../src/landing.js";
+import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { type RunPlace, recordTaskCheckoutTip, refusedEntries, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
@@ -19,7 +20,9 @@ import {
   makeLandingWorkspace,
   prepareAtPickup,
   rememberFixtureHeadRepos,
+  settleReviews,
   submoduleSource,
+  WORK_COMPLETION,
 } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -46,6 +49,7 @@ async function conflictedRoot(name: string, protectedSide: (publisher: string, w
   commitWork(ws.path, "conflict.txt", "root version\n");
   git(ws.path, "checkout", "main");
   completeOnTaskBranch(db, root, EXECUTOR, NOW);
+  settleReviews(db, NOW);
   const publisher = await tempDir("tidepool-protected-side-");
   git(publisher, "clone", ws.repo!, ".");
   commitWork(publisher, "conflict.txt", "protected version\n");
@@ -194,4 +198,33 @@ it("完了した解き手を読む review の checkout も、同じ始点(記録
 
   expect(latestEventOfTask(db, review.id, "task_checkout_opened")?.payload.task_diff).toEqual({ task: resolver.id, start, merge: true });
   expect(git(reviewPlace.path, "rev-parse", TASK_DIFF_START_REF)).toBe(start);
+});
+
+const ROOT_MARK = (root: Task) => ({ target: `task/${root.id}`, counterpart: COUNTERPART });
+
+// ADR 0492 決定3: 解き手は付帯子でない独自の種類の子 —— 決着済みの持ち主にはその着地を待たせ、付帯子の数には入らない
+it("決着済みの根の着地は、未決着の解き手を付帯子でなく書く先の生きている受け手として待ち、解き手が決着すれば待たない", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-landing-gate");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+
+  expect(landingBlock(db, root.id)).toEqual({ kind: "live_receivers", count: 1 });
+
+  resolveAndCommit(place);
+  completeAtGate(db, resolver, gate(db, ws, resolver, place).judged!.tip, NOW);
+  expect(landingBlock(db, root.id)).toBeNull();
+});
+
+it("未決着の持ち主は、未決着の解き手がいる間 blocked で完了できず、持ち主の cancel で解き手も倒れる", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const resolver = registerResolver(db, owner, { mark: ROOT_MARK(owner), conflicted: ["a.txt"], prNumber: null }, NOW);
+
+  expect(hasUnfinishedChildren(db, owner.id)).toBe(true);
+  expect(() => completeTask(db, getTask(db, owner.id)!, WORK_COMPLETION, "kani", NOW, "worker")).toThrow("a task with unfinished children cannot complete");
+
+  cancelTaskDirectly(db, getTask(db, owner.id)!, null, NOW, {}, "webui");
+  expect(getTask(db, resolver.id)?.status).toBe("cancelled");
 });

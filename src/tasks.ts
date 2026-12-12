@@ -4733,7 +4733,7 @@ function unfinishedChildSql(parentRef: string, besidesKeptWork = false): string 
   return `(EXISTS (SELECT 1 FROM tasks c
             WHERE c.parent_id = ${parentRef}
               AND ${unsettledSql("c.status")}
-              AND ${awaitedChildSql("c")}${besidesKeptWork ? " AND c.question_kept_pickup IS NULL" : ""})
+              AND (${awaitedChildSql("c")} OR ${resolverSql("c")})${besidesKeptWork ? " AND c.question_kept_pickup IS NULL" : ""})
           OR ${unsettledAuditSql(parentRef)} OR ${unsettledExamineeSql(parentRef)})`;
 }
 
@@ -4800,6 +4800,11 @@ function survivesParentCancelSql(rowRef: string): string {
 function rcaSql(rowRef: string): string {
   return `(${rowRef}.type = 'review' AND EXISTS (SELECT 1 FROM events registered WHERE registered.task_id = ${rowRef}.id
     AND registered.kind = 'task_registered' AND json_array_length(registered.payload, '$.opened_on_event_ids') > 0))`;
+}
+
+/** 解き手か(ADR 0492 決定3): 印は登録の event の resolver だけ —— `resolverMarkOf` の SQL 側。付帯子でも分解の子でもない独自の種類の子。 */
+function resolverSql(rowRef: string): string {
+  return `EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = ${rowRef}.id AND mark.kind = 'task_registered' AND json_extract(mark.payload, '$.resolver') IS NOT NULL)`;
 }
 
 /** 解き手の印(受ける書く先と相手側の ref)。解き手でなければ undefined。 */
@@ -5023,7 +5028,7 @@ export function countUnsettledAttachedChildren(db: Db, taskId: string): number {
     .prepare(
       `${subtreeSql("@root")}
        SELECT COUNT(*) AS n FROM tasks attached JOIN subtree s ON attached.parent_id = s.id
-        WHERE ${unsettledSql("attached.status")} AND NOT ${awaitedChildSql("attached")}
+        WHERE ${unsettledSql("attached.status")} AND NOT ${awaitedChildSql("attached")} AND NOT ${resolverSql("attached")}
           AND NOT (attached.parent_id = @root AND attached.type = 'review'
                    AND EXISTS (SELECT 1 FROM tasks root WHERE root.id = @root AND root.type = 'work' AND root.assignee = '${HUMAN_ACTOR_ID}')
                    AND ${integrationReviewSql("attached.id")}
@@ -5031,6 +5036,15 @@ export function countUnsettledAttachedChildren(db: Db, taskId: string): number {
     )
     .get({ root: taskId }) as { n: number };
   return n;
+}
+
+/** ADR 0492 決定3・5: 着地の門のもう1つの条件 —— 根自身とその子孫の書く先に生きている受け手(未決着の解き手)の数。解き手の親は受ける書く先の
+ *  持ち主なので、根の分解ツリーの task を親に持つ未決着の解き手を数える。作業台の question を受け手に数えるのは #4584・#4585。 */
+export function countLiveReceivers(db: Db, rootId: string): number {
+  return db
+    .prepare(`${subtreeSql("?")} SELECT COUNT(*) FROM tasks r JOIN subtree s ON r.parent_id = s.id WHERE ${unsettledSql("r.status")} AND ${resolverSql("r")}`)
+    .pluck()
+    .get(rootId) as number;
 }
 
 /** Resolve the execution agent for a task that can enter the slot

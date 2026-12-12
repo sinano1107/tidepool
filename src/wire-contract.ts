@@ -216,7 +216,7 @@ interface ApprovalAnnotation {
 /** 着地 question の注釈(ADR 0092 決定4, src/landing.ts の landingAnnotation)。question 行にだけ載り、着地 question なら非 null で
  *  `blocked_by` が回答可否、一般 question は null。 */
 interface LandingAnnotation {
-  blocked_by: "attached_children" | "objections" | null;
+  blocked_by: "attached_children" | "live_receivers" | "objections" | null;
 }
 
 /** cancel で成果が捨てられる done の work(ADR 0271 決定4、src/tasks.ts の Discard)。タスクブランチに成果を持つもの(`task_branch_created`、ADR 0374 決定17)だけ、盤面の順。 */

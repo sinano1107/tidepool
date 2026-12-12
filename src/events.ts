@@ -323,10 +323,10 @@ export type EventPayload =
   // ダイヤルは盤面の外の merge を観測しない)は `content`。内容で終わっても決裁(キューの行・merge question)は引退しない。
   // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content" }
-  // ADR 0092 / ADR 0106: 着地を1つの門(付帯子 / 未束ねの異議)で見送った事実。
+  // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
   | {
       kind: "landing_deferred";
-      reason: "attached_children" | "objections";
+      reason: "attached_children" | "live_receivers" | "objections";
       count: number;
     }
   // issue #11: a completed work task's completion opened this PR — pr_number is

@@ -30,6 +30,7 @@ import {
   type BlockingRoot,
   type BlockingRootOf,
   clearPendingAutoMerge,
+  countLiveReceivers,
   countUnsettledAttachedChildren,
   derivedWorkspace,
   doneTaskIdsInWorkspace,
@@ -145,7 +146,7 @@ export type LandingVerdict =
       error: string;
     };
 
-export type LandingBlock = { kind: "attached_children" | "objections"; count: number };
+export type LandingBlock = { kind: "attached_children" | "live_receivers" | "objections"; count: number };
 
 /** 比較で止まった根(ADR 0370 決定1)—— 着地の読みの catch を素通りして、回の verdict になる。 */
 class RootStopped extends Error {
@@ -318,6 +319,9 @@ function declineInForce(db: Db, taskId: string, kind: DeclinableQuestion["kind"]
 export function landingBlock(db: Db, taskId: string): LandingBlock | null {
   const attached = countUnsettledAttachedChildren(db, taskId);
   if (attached > 0) return { kind: "attached_children", count: attached };
+  // ADR 0492 決定3: 書く先に生きている受け手がいる間は、その内容を運ぶ根の着地を待たせる
+  const receivers = countLiveReceivers(db, taskId);
+  if (receivers > 0) return { kind: "live_receivers", count: receivers };
   const objections = countUnbundledObjections(db, taskId);
   return objections > 0 ? { kind: "objections", count: objections } : null;
 }
@@ -1501,7 +1505,7 @@ export function unreportedCiGraceElapsed(db: Db, taskId: string, head: string, n
 function recordLandingDeferred(
   db: Db,
   taskId: string,
-  block: { kind: "attached_children" | "objections"; count: number },
+  block: LandingBlock,
   now: Date,
 ): void {
   if (latestEventOfTask(db, taskId, "landing_deferred")) return;
