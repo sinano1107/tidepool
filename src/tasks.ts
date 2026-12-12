@@ -4824,6 +4824,11 @@ function resolverSql(rowRef: string): string {
   return `EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = ${rowRef}.id AND mark.kind = 'task_registered' AND json_extract(mark.payload, '$.resolver') IS NOT NULL)`;
 }
 
+/** ADR 0492 決定6: question が開いている merge back の作業台か —— 書く先の生きている受け手の1つ(ディスクの在不在では数えない)。 */
+export function mergeBackWorkbenchSql(rowRef: string): string {
+  return `(${rowRef}.type = 'question' AND ${rowRef}.status = 'todo' AND ${rowRef}.question_merge_back_target IS NOT NULL)`;
+}
+
 /** ADR 0492 決定5: 書く先 `target`(`task/<id>`)を受けている未決着の解き手 —— 書く先の生きている受け手の1つ。無ければ undefined。 */
 export function liveResolverOn(db: Db, target: string): string | undefined {
   return db
@@ -5153,13 +5158,25 @@ export function countUnsettledAttachedChildren(db: Db, taskId: string): number {
   return n;
 }
 
-/** ADR 0492 決定3・5: 着地の門のもう1つの条件 —— 根自身とその子孫の書く先に生きている受け手(未決着の解き手)の数。解き手の親は受ける書く先の
- *  持ち主なので、根の分解ツリーの task を親に持つ未決着の解き手を数える。作業台の question を受け手に数えるのは #4584・#4585。 */
+/** ADR 0492 決定3・5・6: 着地の門のもう1つの条件 —— 根自身とその子孫の書く先に生きている受け手(未決着の解き手か、question が開いている merge back の
+ *  作業台)の数。どちらも親は受ける書く先の持ち主なので、根の分解ツリーの task を親に持つものを数える。根自身の追いつきの作業台(`pr_promotion_retry`)は
+ *  数えない —— それに答える `retry` を門が塞ぐ。 */
 export function countLiveReceivers(db: Db, rootId: string): number {
   return db
-    .prepare(`${subtreeSql("?")} SELECT COUNT(*) FROM tasks r JOIN subtree s ON r.parent_id = s.id WHERE ${unsettledSql("r.status")} AND ${resolverSql("r")}`)
+    .prepare(
+      `${subtreeSql("?")} SELECT COUNT(*) FROM tasks r JOIN subtree s ON r.parent_id = s.id
+        WHERE (${unsettledSql("r.status")} AND ${resolverSql("r")}) OR ${mergeBackWorkbenchSql("r")}`,
+    )
     .pluck()
     .get(rootId) as number;
+}
+
+/** ADR 0492 決定4: 根自身とその子孫の書く先で開いている merge back の作業台の question、古い順 —— 着地の門の拒否文が名指す受け手。 */
+export function openMergeBackWorkbenchesUnder(db: Db, rootId: string): string[] {
+  return db
+    .prepare(`${subtreeSql("?")} SELECT q.id FROM tasks q JOIN subtree s ON q.parent_id = s.id WHERE ${mergeBackWorkbenchSql("q")} ORDER BY q.rowid`)
+    .pluck()
+    .all(rootId) as string[];
 }
 
 /** Resolve the execution agent for a task that can enter the slot

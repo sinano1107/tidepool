@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { getTask } from "../src/tasks.js";
 import { TRIAGE_TIMEOUT } from "../src/triage.js";
 import {
   api,
@@ -10,6 +11,7 @@ import {
   completeIntegrationReviews,
   completeIntegrationReviewViaMcp,
   completeViaMcp,
+  deliverMergeBacksNow,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HOUR,
@@ -20,6 +22,7 @@ import {
   registerWork,
   type Tidepool,
 } from "./harness.js";
+import { settleConflictingRepair } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -470,6 +473,30 @@ it("着地 question への merge 回答は、後から付いた未決着の付�
     question_answer: null,
   });
   expect(git(workspace.path, "rev-list", "--count", `main..task/${task.id}`)).toBe("1");
+});
+
+// ADR 0492 決定3・4: 決着済みの書く先の生きている受け手は根の着地を待たせる —— 拒否文そのものは landing-3 のローカル着地の回答が言う(ADR 0107 決定3)
+it("決着済みの根の書く先に merge back の作業台の question が開いている間、着地 question への merge 回答は 409 になり question は開いたまま", async () => {
+  const workspace = await makeWorkspace("sandbox");
+  t = await bootTidepool({ workspace });
+  const task = await registerWork(t, "ship the feature");
+  await t.clock.advance(HOUR);
+  commitWork(checkoutOf(t.db, task.id), "feature.txt", "finished\n");
+  await completeViaMcp(t, task.id);
+  await completeIntegrationReviews(t, task.id);
+  const [landing] = await questions(t);
+  // setup: 根の書く先と conflict する done の修理 —— 収束の書く先の pass が作業台の question で受ける
+  await settleConflictingRepair(t.db, t.clock, workspace, getTask(t.db, task.id)!);
+  deliverMergeBacksNow(t.db, workspace, t.clock.now());
+  const receiver = (await questions(t)).find((q: any) => q.status === "todo" && q.question_merge_back_target === `task/${task.id}`);
+
+  const answered = await api(t.baseUrl, "POST", `/api/tasks/${landing.id}/answer`, { answers: ["merge"] });
+
+  expect(answered).toMatchObject({
+    status: 409,
+    json: { error: expect.stringContaining(`the open merge back workbench question(s) (${receiver.id})`) },
+  });
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${landing.id}`)).json).toMatchObject({ status: "todo", question_answer: null });
 });
 
 it("hold は付帯子が未決着でも受理される — 着地しない決定はいつでもできる", async () => {
