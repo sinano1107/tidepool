@@ -4821,6 +4821,11 @@ function resolverSql(rowRef: string): string {
   return `EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = ${rowRef}.id AND mark.kind = 'task_registered' AND json_extract(mark.payload, '$.resolver') IS NOT NULL)`;
 }
 
+/** ADR 0492 決定6: question が開いている merge back の作業台か —— 書く先の生きている受け手の1つ(ディスクの在不在では数えない)。 */
+export function mergeBackWorkbenchSql(rowRef: string): string {
+  return `(${rowRef}.type = 'question' AND ${rowRef}.status = 'todo' AND ${rowRef}.question_merge_back_target IS NOT NULL)`;
+}
+
 /** ADR 0492 決定5: 書く先 `target`(`task/<id>`)を受けている未決着の解き手 —— 書く先の生きている受け手の1つ。無ければ undefined。 */
 export function liveResolverOn(db: Db, target: string): string | undefined {
   return db
@@ -5134,21 +5139,18 @@ export function countLiveReceivers(db: Db, rootId: string): number {
   return db
     .prepare(
       `${subtreeSql("?")} SELECT COUNT(*) FROM tasks r JOIN subtree s ON r.parent_id = s.id
-        WHERE ${unsettledSql("r.status")} AND (${resolverSql("r")} OR r.question_merge_back_target IS NOT NULL)`,
+        WHERE (${unsettledSql("r.status")} AND ${resolverSql("r")}) OR ${mergeBackWorkbenchSql("r")}`,
     )
     .pluck()
     .get(rootId) as number;
 }
 
-/** ADR 0492 決定4: 根自身とその子孫の書く先で開いている merge back の作業台の question のうち最も古いもの —— `merge` 回答の拒否文が名指す受け手。 */
-export function openMergeBackWorkbenchUnder(db: Db, rootId: string): string | undefined {
+/** ADR 0492 決定4: 根自身とその子孫の書く先で開いている merge back の作業台の question、古い順 —— 着地の門の拒否文が名指す受け手。 */
+export function openMergeBackWorkbenchesUnder(db: Db, rootId: string): string[] {
   return db
-    .prepare(
-      `${subtreeSql("?")} SELECT q.id FROM tasks q JOIN subtree s ON q.parent_id = s.id
-        WHERE q.type = 'question' AND q.status = 'todo' AND q.question_merge_back_target IS NOT NULL ORDER BY q.rowid LIMIT 1`,
-    )
+    .prepare(`${subtreeSql("?")} SELECT q.id FROM tasks q JOIN subtree s ON q.parent_id = s.id WHERE ${mergeBackWorkbenchSql("q")} ORDER BY q.rowid`)
     .pluck()
-    .get(rootId) as string | undefined;
+    .all(rootId) as string[];
 }
 
 /** Resolve the execution agent for a task that can enter the slot

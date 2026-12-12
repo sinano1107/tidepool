@@ -475,8 +475,8 @@ it("着地 question への merge 回答は、後から付いた未決着の付�
   expect(git(workspace.path, "rev-list", "--count", `main..task/${task.id}`)).toBe("1");
 });
 
-// ADR 0492 決定3・4: 決着済みの書く先の生きている受け手は根の着地を待たせ、拒否文は内容を持つ作業台の question を名指す
-it("決着済みの根の書く先に merge back の作業台の question が開いている間、着地 question への merge 回答は 409 で、拒否文がその question を名指す", async () => {
+// ADR 0492 決定3・4: 決着済みの書く先の生きている受け手は根の着地を待たせる —— 拒否文そのものは landing-3 のローカル着地の回答が言う(ADR 0107 決定3)
+it("決着済みの根の書く先に merge back の作業台の question が開いている間、着地 question への merge 回答は 409 になり question は開いたまま", async () => {
   const workspace = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace });
   const task = await registerWork(t, "ship the feature");
@@ -494,7 +494,7 @@ it("決着済みの根の書く先に merge back の作業台の question が開
 
   expect(answered).toMatchObject({
     status: 409,
-    json: { error: `cannot merge yet: the open merge back workbench question (${receiver.id}) holds content this lands; answer that question first, then answer again` },
+    json: { error: expect.stringContaining(`the open merge back workbench question(s) (${receiver.id})`) },
   });
   expect((await api(t.baseUrl, "GET", `/api/tasks/${landing.id}`)).json).toMatchObject({ status: "todo", question_answer: null });
 });

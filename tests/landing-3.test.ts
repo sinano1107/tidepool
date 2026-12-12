@@ -3,6 +3,7 @@ import { readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "n
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { definitionsOf } from "../src/board-terms.js";
 import { type Db, } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
@@ -23,7 +24,9 @@ import {
   cancelTaskDirectly,
   getTask,
   listBoard,
+  listChildren,
   pickupTask,
+  registerResolver,
   registerTask,
   type Task,
 } from "../src/tasks.js";
@@ -1741,6 +1744,57 @@ it("受理が作業台から取り込む記録の時刻は、merge back のや�
   expect(listEventsOfKinds(db, ["workbench_taken_in"]).map(({ created_at }) => created_at)).toEqual([afterTheToken]);
 });
 
+/** push の直前(push の準備を待つ間 —— 収束の書く先の pass も着地の門の最初の読みも済んだ後)に修理が done になり、受け手のいない積み残しが根の木に
+ *  残る。`also` は push の直後の別の出来事。 */
+function leaveUnheldContentBeforePush({ workspace, db, clock, github, work }: Awaited<ReturnType<typeof openPushedPr>>, also: () => void = () => {}) {
+  const prepare = github.preparePush.bind(github);
+  github.preparePush = async (input) => {
+    const push = await prepare(input);
+    await settleRepairNotMergedBack(db, clock, workspace, work.id);
+    return (sha) => {
+      push(sha);
+      also();
+    };
+  };
+}
+
+// ADR 0241 決定7: push しても受け手の持たない積み残しが消えなければ、着地したとは言わない —— 着地の門の後に残る網
+it("push の後に受け手の持たない積み残しが残れば landed を返さず、内容の届いていない子孫を名指す失敗 question を1枚立てる", async () => {
+  const pr = await openPushedPr("left-behind-unheld-after-push", "escalate");
+  const { workspace, db, clock, github, work, landing } = pr;
+  commitWork(workspace.path, "feature-2.txt", "more\n");
+  finish(db, clock, work);
+  leaveUnheldContentBeforePush(pr);
+
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
+
+  expect(github.pushes).toHaveLength(1);
+  const [repair] = listChildren(db, work.id).filter((child) => child.type === "work");
+  expect(promotionFailures(db, work.id).map(({ title, purpose }) => ({ title, purpose }))).toEqual([
+    {
+      title: "PR promotion left content behind: ship",
+      purpose:
+        `Pushing task/${work.id} for completed task "ship" left content behind: the content of task/${repair!.id} ` +
+        `has not reached task/${work.id}. Answer \`retry\` and the board re-fires those merge backs. If one conflicts, the answer is ` +
+        "refused and the refusal says where to resolve it.",
+    },
+  ]);
+});
+
+it("push の後に受け手の持たない積み残しが残っても、workspace の quarantine が抱えていれば失敗 question を立てず、その quarantine を名乗る", async () => {
+  const pr = await openPushedPr("left-behind-quarantined", "escalate");
+  const { workspace, db, clock, work, landing } = pr;
+  commitWork(workspace.path, "feature-2.txt", "more\n");
+  finish(db, clock, work);
+  leaveUnheldContentBeforePush(pr, () => quarantineWorkspace(db, workspace.name, new Error("repair the checkout"), clock.now()));
+
+  await expect(convergeOn(landing, work.id)).resolves.toEqual({
+    kind: "quarantined",
+    error: `workspace "${workspace.name}" is quarantined and needs human attention before landing; answer its quarantine question`,
+  });
+  expect(promotionFailures(db, work.id)).toEqual([]);
+});
+
 // ADR 0241 決定6: push の後に積み残しを比べられなくても、workspace の quarantine が抱えていれば失敗 question を重ねない。
 // 抱えていなければ失敗 question を立てる(fail-closed)。比較を落とすのは積み残しの対象の読み —— ref 検査は通る
 it.each([
@@ -2002,6 +2056,30 @@ it.each<[string, (pr: Awaited<ReturnType<typeof openPushedPr>>) => string | Prom
 
 const localLeftBehind = (workId: string, carrier: string) =>
   new DomainError(`cannot merge yet: the task branch task/${workId} does not carry all of the task's content yet — ${carrier}`);
+
+// ADR 0492 決定3・4: 着地の門の受け手の待ちは、人間が答えるまで閉じない作業台の question を名指し、解き手を含む受け手の全部を言う
+it.each([false, true])("決着済みの根の書く先に作業台の question が開いている間のローカル着地の merge 回答は、その question を名指して拒まれる(解き手も生きている: %s)", async (withResolver) => {
+  const local = await landLocally("local-merge-live-workbench");
+  const { workspace, db, clock, work, question } = local;
+  await settleConflictingRepair(db, clock, workspace, getTask(db, work.id)!);
+  deliverMergeBacksNow(db, workspace, clock.now(), local.base);
+  const [receiver] = openReceivers(db, { target: `task/${work.id}` });
+  if (withResolver) {
+    registerResolver(db, getTask(db, work.id)!, { mark: { target: `task/${work.id}`, counterpart: "refs/heads/main" }, conflicted: ["feature.txt"], prNumber: null }, clock.now());
+  }
+  const workbench = `the open merge back workbench question(s) (${receiver!.id}) hold content this lands`;
+
+  await expect(answerLocalMerge(local)).rejects.toThrow(
+    new DomainError(
+      withResolver
+        ? `cannot merge yet: ${workbench}, and 1 conflict resolver(s) on the branches this lands are unsettled; ` +
+            `answer those questions first, then answer again once the resolvers have finished. ${definitionsOf("conflictResolver")}`
+        : `cannot merge yet: ${workbench}; answer them first, then answer again.`,
+    ),
+  );
+
+  expect(getTask(db, question.id)?.status).toBe("todo");
+});
 
 it("別の ref が動いたら、ローカル着地の merge 回答を拒み workspace の Quarantine を立てる", async () => {
   const local = await landLocally("local-merge-raises-quarantine");

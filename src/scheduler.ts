@@ -920,12 +920,14 @@ export function startScheduler(deps: {
     return { skip: "head" };
   }
 
-  /** 入口を通った head の名前の場所で `read` を読む。true は head を外す。読めなければ、入口の他の項と同じく修復案内つきの Quarantine にして
-   *  head を外す —— 盤面全体の pickup を止めない。 */
-  async function readAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>): Promise<boolean> {
+  /** 入口を通った head の名前の場所で `read` を読み、head を外すか(true)を返す。名前が registry から消えていればその名前を Quarantine にして外す。
+   *  読めなければ、入口の他の項と同じく修復案内つきの workspace の Quarantine にして外す —— 内容を比べられないのは名前の場所の資源の故障で
+   *  (ADR 0492 決定1)、盤面全体の pickup を止めない。 */
+  async function skipsAtPickupPlace(head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>): Promise<boolean> {
     const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
     if (!resolve) return false;
-    const named = resolve(derivedWorkspace(db, head));
+    const named = resolveOrQuarantine(db, resolve, derivedWorkspace(db, head), clock.now());
+    if (!named) return true;
     try {
       return await read(entered ? enteredAt(entered, named) : named);
     } catch (err) {
@@ -938,14 +940,14 @@ export function startScheduler(deps: {
   /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
    *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
   const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
-    resolverMarkOf(db, head.id) !== undefined && readAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
+    resolverMarkOf(db, head.id) !== undefined && skipsAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
 
   /** ADR 0492 決定6: 内容の床 —— 帰り先が head である子孫の done の work の内容が `task/<head>` に届くまで head を外す。収束の pass の間に走る
-   *  pickup でも、受け手が立つ前の head を拾わない。入口が比べなかった head(タスクブランチの無い task・Interview の task)は帰り先に
-   *  ならないので読まない —— 名前を引き直さない。 */
+   *  pickup でも、受け手が立つ前の head を拾わない。入口が比べた場所でだけ読む(ADR 0419 決定3: 比較を持つ場所は門の戻り値としてだけ得られる)——
+   *  入口が比べない head(Interview の task と、タスクブランチの記録の無い task —— `pickupRepoCheck`)は床を読まない。 */
   const belowContentFloor = (head: Task, entered: EnteredPlace | undefined) =>
     entered !== undefined &&
-    readAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
+    skipsAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
 
   /** task の性質の門を順に通す: 入口の読み → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {

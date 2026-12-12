@@ -131,7 +131,7 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   openedPlaceNames,
-  openMergeBackWorkbenchUnder,
+  openMergeBackWorkbenchesUnder,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   type ProposalAmendment,
@@ -1382,14 +1382,10 @@ function humanCancelDefaults(
 function assertLandingAllowed(db: Db, landingTaskId: string): void {
   const block = landingBlock(db, landingTaskId);
   if (!block) return;
-  // ADR 0492 決定4: 受け手が作業台なら、内容を持つその question を名指す —— 人間が答えるまで閉じない
-  const workbench = block.kind === "live_receivers" ? openMergeBackWorkbenchUnder(db, landingTaskId) : undefined;
   throw new DomainError(
     {
       attached_children: `cannot merge yet: ${block.count} attached child task(s) unsettled`,
-      live_receivers: workbench
-        ? `cannot merge yet: the open merge back workbench question (${workbench}) holds content this lands; answer that question first, then answer again`
-        : `cannot merge yet: ${liveReceiversWait(block.count)}`,
+      live_receivers: `cannot merge yet: ${liveReceiversWait(db, landingTaskId, block.count)}`,
       objections: `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
     }[block.kind],
   );
@@ -1413,7 +1409,7 @@ function leftBehindRefusal(db: Db, workspaceName: string, landingTaskId: string,
 
 /** 収束を通す回答(retry と、外の push が落とした内容への `merge`)の受理・拒否(ADR 0241 決定5)。verdict が無いのは、候補の読み取り
  *  そのものが失敗した回だけである。 */
-function convergenceRefusal(verdict: LandingVerdict | undefined): string | undefined {
+function convergenceRefusal(db: Db, taskId: string, verdict: LandingVerdict | undefined): string | undefined {
   if (!verdict) return "the board could not read its landing roots; answer again";
   switch (verdict.kind) {
     case "landed":
@@ -1431,22 +1427,29 @@ function convergenceRefusal(verdict: LandingVerdict | undefined): string | undef
     case "deferred":
       return {
         attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
-        live_receivers: `cannot land yet: ${liveReceiversWait(verdict.count)}`,
+        live_receivers: `cannot land yet: ${liveReceiversWait(db, taskId, verdict.count)}`,
         objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
       }[verdict.reason];
   }
 }
 
-/** ADR 0492 決定3: 着地の門の生きている受け手の待ちを言う句。 */
-const liveReceiversWait = (count: number) =>
-  withDefinitions(`${count} conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished.`, "conflictResolver");
+/** ADR 0492 決定3・4: 着地の門の生きている受け手の待ちを言う句(`merge` と `retry` の拒否が共有)—— 作業台の question は人間が答えるまで閉じないので
+ *  名指し、残りの数を解き手として言う。 */
+function liveReceiversWait(db: Db, rootId: string, count: number): string {
+  const workbenches = openMergeBackWorkbenchesUnder(db, rootId);
+  const resolvers = `${count - workbenches.length} conflict resolver(s) on the branches this lands are unsettled`;
+  if (workbenches.length === 0) return withDefinitions(`${resolvers}; answer again once they have finished.`, "conflictResolver");
+  const questions = `the open merge back workbench question(s) (${workbenches.join(", ")}) hold content this lands`;
+  if (workbenches.length === count) return `${questions}; answer them first, then answer again.`;
+  return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
+}
 
 /** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。spec #3273 text C6: 作業台を残した(か消せなかった)取り込みは、回答が
  *  後で拒まれても書いた後なので、拒否にも添える。 */
-async function answerThroughConvergence(landing: Landing, question: string, origin: EventOrigin, taskId: string): Promise<RootVerdict | undefined> {
+async function answerThroughConvergence(db: Db, landing: Landing, question: string, origin: EventOrigin, taskId: string): Promise<RootVerdict | undefined> {
   const verdicts = await landing.converge({ answering: { question, answerer: { actorId: HUMAN_ACTOR_ID, origin } } });
   const root = verdicts.find((verdict) => verdict.taskId === taskId);
-  const error = convergenceRefusal(root?.verdict);
+  const error = convergenceRefusal(db, taskId, root?.verdict);
   if (error) throw new (root?.reraised ? ReraisedRefusal : DomainError)(withNotice(error, root?.notice));
   return root;
 }
@@ -1908,7 +1911,7 @@ export async function submitAnswer(
       case "pr_promotion_retry":
         if (answers[0] === PR_PROMOTION_FAILURE_OPTIONS[0]) {
           // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
-          const verdict = await answerThroughConvergence(deps.landing, task.id, origin, kind.task_id).catch((err: unknown) => {
+          const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id).catch((err: unknown) => {
             deps.pollNow();
             throw err;
           });
@@ -2096,7 +2099,7 @@ export async function submitAnswer(
           if (head.kind === "rewritten") {
             // ADR 0376 決定7・8 / ADR 0371 決定10: 外の push が head から落とした内容は、最初の `merge` が作業台を開いて拒まれ、次の `merge` が
             // 取り込み → 追いつき → push を収束で通す —— 昇格失敗 question を名指して返さない(#3250 の loop)
-            const root = await answerThroughConvergence(deps.landing, task.id, origin, kind.task_id);
+            const root = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id);
             notice = root?.notice;
             pushed = `${root?.takenIn ? "took your merge in and pushed" : "pushed"} ${taskBranch(kind.task_id)}; `;
             ({ pr, left, head } = await readAndCompare());
