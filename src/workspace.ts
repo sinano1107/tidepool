@@ -39,6 +39,7 @@ import {
   unreachedOrigins,
 } from "./beyond-branch.js";
 import { type BoardState, BoardStateOverlapError, type BoardStatePath, boardStateOverlap } from "./board-state.js";
+import { withDefinitions } from "./board-terms.js";
 import { commitMsgHook } from "./commit-references.js";
 import type { ContainmentCapability } from "./containment.js";
 import type { Db } from "./db.js";
@@ -6300,7 +6301,11 @@ function settleLandedWorkbench(named: WorkspaceConfig, base: string, target: str
  *
  *  保護ブランチに置いた commit を返す —— 回答はこれを執行の記録として根に刻む(ADR 0289 決定1)。作業台を残した取り込みなら、その text C6 も、
  *  作業台を消せなかったならそう言う文も返す。 */
-export function mergeTaskToProtected(db: Db, workspace: WorkspaceConfig, taskId: string, intake: Omit<IntakeContext, "entry">): { landed: string; kept: string | undefined } {
+export function mergeTaskToProtected(
+  db: Db, workspace: WorkspaceConfig, taskId: string, intake: Omit<IntakeContext, "entry">,
+  /** ADR 0482 決定10: conflict を解き手に渡す手(`catchUpTaskBranch` と同じ形)。立てれば作業台を開かずに回答を拒む。 */
+  raiseResolver?: (conflicted: string[]) => boolean,
+): { landed: string; kept: string | undefined } {
   if (isRemoteBacked(withRememberedRepoCheck(db, workspace, intake.now))) {
     throw new Error(`workspace ${workspace.name} is remote-backed, not purely-local`);
   }
@@ -6327,6 +6332,16 @@ export function mergeTaskToProtected(db: Db, workspace: WorkspaceConfig, taskId:
   git(workspace.path, "cat-file", "-e", task);
   // ADR 0418 決定1: ff できる場合も ff しない —— 第1親が旧値の merge commit で、保護ブランチの first-parent の列を着地の並びにする
   const landed = mergeCommit(db, workspace, protectedSha, `refs/heads/${task}`, `Merge ${task} into ${branch}`);
+  if (landed === undefined && raiseResolver?.(conflictedPaths(workspace, git(workspace.path, "rev-parse", `refs/heads/${task}`), protectedSha))) {
+    // ADR 0482 決定10: 人間の回答は見た内容にだけ効く —— 保留の意思として持たず、解決の後に答え直させる
+    throw new Error(
+      withDefinitions(
+        `${task} does not merge cleanly into '${branch}', so the board raised a conflict resolver to merge ${branch} into ${task}; ` +
+          "this answer is refused. Answer `merge` again once the conflict resolver has finished.",
+        "conflictResolver",
+      ),
+    );
+  }
   if (landed === undefined) {
     // ADR 0103 決定4: 合わないと分かっただけ —— 回答の拒否であって隔離ではない。捨てる文は無い、もう1つの出口は `hold`(text A3)
     const exit = () => "Then answer `merge` again.";

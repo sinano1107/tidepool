@@ -27,12 +27,16 @@ import { Slot } from "../src/slot.js";
 import {
   answerQuestion,
   cancelTaskDirectly,
+  completeTask,
   countUnsettledTasksReferencing,
   fillEmptyWorkspace,
   getTask,
   listBoard,
+  listChildren,
   pickupTask,
+  registerResolver,
   registerTask,
+  resolverMarkOf,
   type Task,
   type TaskType,
 } from "../src/tasks.js";
@@ -81,6 +85,7 @@ import {
   settleReviews,
   squashTaskIntoOrigin,
   tempDirSync,
+  WORK_COMPLETION,
 } from "./harness.js";
 import {
   agentQuarantines,
@@ -191,6 +196,13 @@ async function recordedWork(
   commitWork(place.path, file, content);
   releaseWorkspace(board, place, work, clock.now());
   return work;
+}
+
+/** ADR 0482 決定5: この着地の解き手を人間が cancel した後の根 —— 次の conflict は解き手でなく今の作業台が受ける。 */
+function fellToWorkbench(board: Db, clock: FakeClock, work: Task): void {
+  const mark = { target: `task/${work.id}`, counterpart: "refs/heads/main" };
+  const resolver = registerResolver(board, getTask(board, work.id)!, { mark, conflicted: ["feature.txt"], prNumber: null }, clock.now())!;
+  cancelTaskDirectly(board, resolver, null, clock.now(), {}, "webui");
 }
 
 /** ADR 0356 決定5: intercept the symbolic HEAD read to move the ref between the baseline comparison and the plumbing write. */
@@ -477,6 +489,7 @@ it.each([
   const base = await tempDir("tidepool-task-checkouts-");
   const first = await recordedWork(db, clock, workspace, "from the first task\n");
   const second = await recordedWork(db, clock, workspace, "from the second task\n");
+  fellToWorkbench(db, clock, second);
   const firstQuestion = mergeQuestion(db, clock, { pending_local_merge_task_id: first.id });
   const secondQuestion = mergeQuestion(db, clock, { pending_local_merge_task_id: second.id });
   await answerMerge(db, clock, workspace, firstQuestion);
@@ -578,6 +591,7 @@ it("休止中の着地がコンフリクトしても、中断した merge を残
   const base = await tempDir("tidepool-task-checkouts-");
   const first = await recordedWork(db, clock, workspace, "from the first task\n");
   const second = await recordedWork(db, clock, workspace, "from the second task\n");
+  fellToWorkbench(db, clock, second);
   await answerMerge(db, clock, workspace, mergeQuestion(db, clock, { pending_local_merge_task_id: first.id }));
 
   await expect(
@@ -588,8 +602,32 @@ it("休止中の着地がコンフリクトしても、中断した merge を残
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
 });
 
+// ADR 0482 決定5・10: purely-local の根は push しないので、着地の全体が1区切り —— 3本目の解き手が要る conflict は作業台が受ける
+it("local 着地の merge の conflict に解き手が2本立った後の答え直しは、3本目を立てず作業台を開いて拒む", async () => {
+  const workspace = await makeWorkspace("local-landing-third-resolver");
+  const { db, clock } = await openBoard();
+  const base = await tempDir("tidepool-workbenches-");
+  const first = await recordedWork(db, clock, workspace, "from the first task\n");
+  const second = await recordedWork(db, clock, workspace, "from the second task\n");
+  await answerMerge(db, clock, workspace, mergeQuestion(db, clock, { pending_local_merge_task_id: first.id }));
+  const question = mergeQuestion(db, clock, { pending_local_merge_task_id: second.id });
+  const resolvers = () => listChildren(db, second.id).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
+  for (let raised = 1; raised <= 2; raised++) {
+    await expect(answerMerge(db, clock, workspace, question, base)).rejects.toThrow("so the board raised a conflict resolver");
+    expect(resolvers()).toHaveLength(raised);
+    // 解き手が何も運ばずに完了した —— 答え直しはまた conflict する
+    completeTask(db, resolvers().at(-1)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+  }
+
+  await expect(answerMerge(db, clock, workspace, question, base)).rejects.toThrow(
+    `task/${second.id} does not merge cleanly into 'main'. The board opened the workbench at ${realpathSync(workbenchPath(base, { workspace: workspace.name }, `task/${second.id}`))} for it.`,
+  );
+  expect(resolvers()).toHaveLength(2);
+});
+
 /** local 着地の conflict(H7): 先の task が着地した保護ブランチへ、同じファイルを変えた task の `merge` が conflict する盤面。`others` は
- *  先の着地の前に作る別の task(既定の file は同じなのでそれも conflict する)。作業台の基点は回答が渡す `workspacesDir`。 */
+ *  先の着地の前に作る別の task(既定の file は同じなのでそれも conflict する)。作業台の基点は回答が渡す `workspacesDir`。どの task もこの着地の
+ *  解き手を人間が cancel した後で、conflict は作業台が受ける(ADR 0482 決定5)。 */
 async function localLandingConflict(name: string, others: Array<[content: string, file?: string]> = []) {
   const workspace = await makeWorkspace(name);
   const { db, clock } = await openBoard();
@@ -599,6 +637,7 @@ async function localLandingConflict(name: string, others: Array<[content: string
   /** 着地を待つ task: その merge question、作業台、text A3、作業台での解決、回答。 */
   const landing = async (content: string, file?: string) => {
     const work = await recordedWork(db, clock, workspace, content, file);
+    fellToWorkbench(db, clock, work);
     const question = mergeQuestion(db, clock, { pending_local_merge_task_id: work.id });
     const source = `task/${work.id}`;
     const workbench = () => realpathSync(workbenchPath(base, { workspace: workspace.name }, source));

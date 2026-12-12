@@ -51,7 +51,6 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   namedMergeReferenceDigest,
-  nextCatchUpReceiver,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   prTitleOf,
@@ -59,8 +58,8 @@ import {
   recordPrNumber,
   recordPrOpened,
   registerMergeQuestion,
-  registerResolver,
   registerTask,
+  rootResolverRaiser,
   settleQuestionAsObserved,
   subtreeSql,
   type Task,
@@ -2043,9 +2042,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // ADR 0482 決定2・5: conflict は盤面が立てる解き手が受ける。今の作業台と question が受けるのは、人間担当の根、区切りの3本目・cancel された
         // 解き手の後、担い手を写せないとき(ADR 0459 決定5)、外の head への `merge` 回答(ADR 0482 決定4: 外の head の PR には解き手を立てない)
         const mark = { target: taskBranch(task.id), counterpart: exactProtectedBranchRef(workspace) };
-        const raiseResolver = answer === "retry" && !isHumanAssigned(task) && nextCatchUpReceiver(deps.db, task.id) === "resolver"
-          ? (conflicted: string[]) => registerResolver(deps.db, task, { mark, conflicted, prNumber: task.pr_number }, deps.clock.now(), deps.assigneeDeps) !== undefined
-          : undefined;
+        const raiseResolver = answer === "retry" ? rootResolverRaiser(deps.db, task, mark, deps.clock.now(), deps.assigneeDeps) : undefined;
         if (catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver) === "caught up") return undefined;
         // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
         // 立てない —— 根の着地は書く先の生きている受け手を待つ
