@@ -596,7 +596,9 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   const ws = await makeWorkspace("review-instruction-prompt");
   commitWork(ws.path, "CLAUDE.md", "Use the short style guide.\n");
   commitWork(ws.path, "CLAUDE.local.md", "Keep the examples short.\n");
-  commitWork(ws.path, "AGENTS.override.md", "Use the published examples.\n");
+  commitWork(ws.path, "AGENTS.override.md", "# Examples\n\nUse the published examples.\n\n## Local workflow\n\nOpen the editor.\n");
+  mkdirSync(join(ws.path, ".tidepool"), { recursive: true });
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'AGENTS.override.md: ["## Local workflow"]\n');
   mkdirSync(join(ws.path, "guide"));
   commitWork(ws.path, "guide/AGENTS.md", "Use the guide templates.\n");
   const booted = await bootClaudeOn(ws, { agentAdmin: { list: () => [{ name: "deckhand", instructionMaintainer: true } as AgentView] } });
@@ -607,6 +609,7 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   const checkout = checkoutOf(t.db, parent.id);
   commitWork(checkout, "CLAUDE.md", "Use the extended style guide.\n");
   commitWork(checkout, "AGENTS.md", "Use the extended examples.\n");
+  commitWork(checkout, ".tidepool/worker-instructions.yaml", 'AGENTS.override.md: ["## Proposed workflow"]\n');
   git(checkout, "rm", "CLAUDE.local.md", "AGENTS.override.md");
   git(checkout, "mv", "-f", "guide/AGENTS.md", "guide/agents.md");
   mkdirSync(join(checkout, "CLAUDE.local.md"));
@@ -622,11 +625,12 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   const { args, cwd: reviewCheckout } = claudeSpawnOf(booted.proc, reviewId)!;
   const system = readFileSync(args[args.indexOf("--append-system-prompt-file") + 1]!, "utf8");
   expect(system.split("\n").filter((line) => line.includes("The board replaced the instruction files"))).toEqual([
-    'The board replaced the instruction files "AGENTS.md", "AGENTS.override.md", "CLAUDE.local.md", "CLAUDE.md", "guide/AGENTS.md", "guide/agents.md" with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.',
+    'The board replaced the instruction files ".tidepool/worker-instructions.yaml", "AGENTS.md", "AGENTS.override.md", "CLAUDE.local.md", "CLAUDE.md", "guide/AGENTS.md", "guide/agents.md" with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.',
   ]);
   expect(args[args.indexOf("--setting-sources") + 1]).toBe("project");
   expect(existsSync(join(reviewCheckout, "AGENTS.md"))).toBe(false);
-  expect(readFileSync(join(reviewCheckout, "AGENTS.override.md"), "utf8")).toBe("Use the published examples.\n");
+  expect(readFileSync(join(reviewCheckout, "AGENTS.override.md"), "utf8")).toBe("# Examples\n\nUse the published examples.\n\n");
+  expect(git(reviewCheckout, "status", "--porcelain", "--", "AGENTS.override.md")).toBe("");
   expect(readFileSync(join(reviewCheckout, "CLAUDE.local.md"), "utf8")).toBe("Keep the examples short.\n");
   expect(readdirSync(join(reviewCheckout, "guide"))).toEqual(["AGENTS.md"]);
   expect(git(reviewCheckout, "diff", "--cached", "--name-only")).toBe("");
@@ -644,6 +648,7 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   }
   await vi.waitFor(() => expect(existsSync(reviewCheckout)).toBe(false));
   expect(git(ws.path, "rev-parse", `task/${reviewId}`)).toBe(tip);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${reviewId}/events`)).json.map(({ kind }: { kind: string }) => kind)).not.toContain("task_checkout_read_only_residue");
   expect(git(ws.path, "diff", "--cached", "--name-only")).toBe("");
 });
 
@@ -668,7 +673,9 @@ it("置き換えが0件の人間登録 review の spawn には、置き換えの
 
 it("RCA は置き換えた指示の file の1文を受け取り、削除済みの Claude settings は実体化しない(ADR 0448 決定5 / ADR 0360 決定1)", async () => {
   const ws = { ...(await makeWorkspace("rca-instructions")), instruction_paths: [".claude/settings.json", ".claude/settings.local.json"] };
-  commitWork(ws.path, "CLAUDE.md", "Use the published guide.\n");
+  commitWork(ws.path, "CLAUDE.md", "# Guide\nUse the published guide.\n## Local workflow\nUse the editor.\n");
+  mkdirSync(join(ws.path, ".tidepool"), { recursive: true });
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'CLAUDE.md: ["## Local workflow"]\n');
   mkdirSync(join(ws.path, ".claude"));
   commitWork(ws.path, ".claude/settings.json", "{}\n");
   writeFileSync(join(ws.path, ".claude/settings.local.json"), "{}\n");
@@ -683,7 +690,10 @@ it("RCA は置き換えた指示の file の1文を受け取り、削除済み�
   const entry = await loggedEntry(t, parent.id, "use longer examples");
   // Simulate a recorded task tip from before completion enforced the settings gate.
   git(checkout, "rm", "--sparse", "-f", ".claude/settings.json", ".claude/settings.local.json");
-  commitWork(checkout, "CLAUDE.md", "Use longer examples.\n");
+  git(checkout, "update-index", "--no-skip-worktree", "CLAUDE.md");
+  writeFileSync(join(checkout, "CLAUDE.md"), "Use longer examples.\n");
+  git(checkout, "add", "--sparse", "--", "CLAUDE.md");
+  git(checkout, "commit", "-m", "use longer examples");
   // ADR 0491 決定1: escalate の解放は人間しか書けない path の変更を運ばない —— 記録の tip は門が拒む前に書く
   expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
@@ -705,7 +715,7 @@ it("RCA は置き換えた指示の file の1文を受け取り、削除済み�
   expect(system.split("\n").find((line) => line.includes("The board replaced the instruction files"))).toBe(
     'The board replaced the instruction files "CLAUDE.md" with their last trusted versions, and you can read the task’s changes by diffing them against those replacements.',
   );
-  expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe("Use the published guide.\n");
+  expect(readFileSync(join(cwd, "CLAUDE.md"), "utf8")).toBe("# Guide\nUse the published guide.\n");
   expect(existsSync(join(cwd, ".claude/settings.json"))).toBe(false);
   expect(existsSync(join(cwd, ".claude/settings.local.json"))).toBe(false);
 });

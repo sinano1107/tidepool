@@ -16,8 +16,10 @@ import {
   HOUR,
   makeRemoteBackedWorkspace,
   makeWorkspace,
+  poseThroughAudit,
   questions,
   registerWork,
+  runNow,
   type Tidepool,
   WORK_COMPLETION,
 } from "./harness.js";
@@ -67,7 +69,7 @@ it("work の checkout の AGENTS.md から宣言した節が落ち、symlink の
     checkout: "<task checkout>",
     declaration: git(ws.path, "rev-parse", "main:.tidepool/worker-instructions.yaml"),
     sections: [{ path: "AGENTS.md", heading: "## Agent skills > ### Workflow" }],
-    written: [{ path: "AGENTS.md", blob: execFileSync("git", ["hash-object", "--stdin"], { input: WITHHELD, encoding: "utf8" }).trim() }],
+    written: [{ path: "AGENTS.md", mode: "100644", blob: execFileSync("git", ["hash-object", "--stdin"], { input: WITHHELD, encoding: "utf8" }).trim() }],
   });
 });
 
@@ -227,6 +229,52 @@ it("指示の保守役の spawn の checkout は書き換えない", async () =>
 
   expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(GUIDE);
   expect((await eventsOf(task.id)).some(({ kind }) => kind === "worker_withheld_sections")).toBe(false);
+});
+
+it("Claude の受験者の checkout は出題の head の指示から宣言した節を落とす", async () => {
+  const ws = await declaredWorkspace("withheld-claude-exam");
+  const board = await bootClaudeOn(ws);
+  t = board.t;
+  const registered = await api(t.baseUrl, "POST", "/api/tasks", {
+    type: "interview", title: "parser interview", hypothesis: "the target can write a parser", tier: "frontier",
+    interview_targets: [{ provider: "anthropic", model: "claude-opus-4-6", effort: "high" }],
+  });
+  expect(registered.status).toBe(201);
+  const rootId = registered.json.id;
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, rootId)).toBeDefined());
+  const rootCheckout = checkoutOf(t.db, rootId);
+  commitWork(rootCheckout, "CLAUDE.md", GUIDE);
+  mkdirSync(join(rootCheckout, ".tidepool"), { recursive: true });
+  commitWork(rootCheckout, ".tidepool/worker-instructions.yaml", DECLARATION.replace("AGENTS.md", "CLAUDE.md"));
+  let processIndex = 0;
+  const [examinee] = await poseThroughAudit(t, rootId, {
+    title: "parser probe", probe: "write a parser", completion_criteria: "parses fixtures", rubric: "tests pass",
+  }, async (taskId) => {
+    const call = await vi.waitFor(() => {
+      const spawn = claudeSpawnOf(board.proc, taskId);
+      expect(spawn).toBeDefined();
+      return spawn!;
+    });
+    if (taskId !== rootId) expect(readFileSync(join(call.cwd, "AGENTS.md"), "utf8")).toBe(WITHHELD);
+    board.proc.emitExitAt(processIndex++, 0, null);
+  });
+  await runNow(t, examinee!);
+  const spawn = await vi.waitFor(() => {
+    const call = claudeSpawnOf(board.proc, examinee!);
+    expect(call).toBeDefined();
+    return call!;
+  });
+
+  expect(readFileSync(join(spawn.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
+  expect(git(spawn.cwd, "show", "HEAD:CLAUDE.md")).toBe(GUIDE.trimEnd());
+  expect((await callAsTask(t, examinee!, "complete_task", WORK_COMPLETION)).isError).toBeFalsy();
+  board.proc.emitExitAt(processIndex++, 0, null);
+  const resumed = await vi.waitFor(() => {
+    const call = board.proc.calls.at(-1)!;
+    expect(call.args.some((arg) => arg.endsWith(`${rootId}.sandbox.json`))).toBe(true);
+    return call;
+  });
+  expect(readFileSync(join(resumed.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
 });
 
 it("task のブランチの宣言が合わなければ、spawn の線を通った後でも spawn せずに workspace の Quarantine になる", async () => {
