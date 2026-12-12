@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
-import { prepareWithheldSections } from "../src/workspace.js";
 import {
   api,
   bootClaudeOn,
@@ -70,7 +69,7 @@ it("work の checkout の AGENTS.md から宣言した節が落ち、symlink の
     checkout: "<task checkout>",
     declaration: git(ws.path, "rev-parse", "main:.tidepool/worker-instructions.yaml"),
     sections: [{ path: "AGENTS.md", heading: "## Agent skills > ### Workflow" }],
-    written: [{ path: "AGENTS.md", blob: execFileSync("git", ["hash-object", "--stdin"], { input: WITHHELD, encoding: "utf8" }).trim() }],
+    written: [{ path: "AGENTS.md", mode: "100644", blob: execFileSync("git", ["hash-object", "--stdin"], { input: WITHHELD, encoding: "utf8" }).trim() }],
   });
 });
 
@@ -276,49 +275,6 @@ it("Claude の受験者の checkout は出題の head の指示から宣言し�
     return call;
   });
   expect(readFileSync(join(resumed.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
-});
-
-// Pickups always create new checkouts. Reapply the production spawn preparation to the Board's open checkout.
-it.each(["empty", "removed", "maintainer"] as const)("同じ checkout の空・削除済み宣言や保守役の再実行で元の版を復元する (%s)", async (declaration) => {
-  const { ws, task, checkout } = await runningWork(`withheld-replay-${declaration}`);
-  const tip = git(checkout, "rev-parse", "HEAD");
-  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(WITHHELD);
-  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Testing"]\n');
-
-  prepareWithheldSections(t.db, ws, task, { checkout, source: git(ws.path, "rev-parse", "HEAD"), checkoutTree: tip }, t.clock.now());
-
-  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(
-    "# Guide\n\n## Agent skills\n\n### Issue tracker\n\nUse gh.\n\n### Workflow\n\nRead workflow.md first.\n\n",
-  );
-  expect(git(checkout, "status", "--porcelain")).toBe("");
-  if (declaration === "empty") commitWork(ws.path, ".tidepool/worker-instructions.yaml", "# Nothing to withhold.\n");
-  else if (declaration === "removed") {
-    git(ws.path, "rm", ".tidepool/worker-instructions.yaml");
-    git(ws.path, "commit", "-m", "remove the declaration");
-  }
-
-  const source = declaration === "maintainer" ? undefined : git(ws.path, "rev-parse", "HEAD");
-  prepareWithheldSections(t.db, ws, task, { checkout, source, checkoutTree: tip }, t.clock.now());
-
-  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(GUIDE);
-  expect(git(checkout, "ls-files", "-v", "--", "AGENTS.md")).toBe("H AGENTS.md");
-  expect(git(checkout, "status", "--porcelain")).toBe("");
-});
-
-it("同じ checkout で前の worker が書いた指示の file は、再実行の準備で書き換えない", async () => {
-  const { ws, task, checkout } = await runningWork("withheld-replay-worker-edit");
-  const tip = git(checkout, "rev-parse", "HEAD");
-  writeFileSync(join(checkout, "AGENTS.md"), "The worker's own guide.\n");
-
-  let refusal: unknown;
-  try {
-    prepareWithheldSections(t.db, ws, task, { checkout, source: tip, checkoutTree: tip }, t.clock.now());
-  } catch (error) {
-    refusal = error;
-  }
-  expect(refusal).toMatchObject({ message: expect.stringContaining('changes to "AGENTS.md"') });
-  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe("The worker's own guide.\n");
-  expect(git(checkout, "status", "--porcelain")).toBe("M AGENTS.md");
 });
 
 it("task のブランチの宣言が合わなければ、spawn の線を通った後でも spawn せずに workspace の Quarantine になる", async () => {

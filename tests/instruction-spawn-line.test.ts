@@ -630,6 +630,7 @@ it.each([false, true])("review は置き換えた path と diff の読み方を�
   expect(args[args.indexOf("--setting-sources") + 1]).toBe("project");
   expect(existsSync(join(reviewCheckout, "AGENTS.md"))).toBe(false);
   expect(readFileSync(join(reviewCheckout, "AGENTS.override.md"), "utf8")).toBe("# Examples\n\nUse the published examples.\n\n");
+  expect(git(reviewCheckout, "status", "--porcelain", "--", "AGENTS.override.md")).toBe("");
   expect(readFileSync(join(reviewCheckout, "CLAUDE.local.md"), "utf8")).toBe("Keep the examples short.\n");
   expect(readdirSync(join(reviewCheckout, "guide"))).toEqual(["AGENTS.md"]);
   expect(git(reviewCheckout, "diff", "--cached", "--name-only")).toBe("");

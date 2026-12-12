@@ -285,7 +285,8 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md から節�
   expect(firstTurn).not.toContain("Use the examiner's editor.");
 
   git(checkoutOf(t.db, examinee!), "update-index", "--no-skip-worktree", "AGENTS.md");
-  commitWork(checkoutOf(t.db, examinee!), "AGENTS.md", "Use the answer writer's parser guide.\n");
+  git(checkoutOf(t.db, examinee!), "rm", "-f", "AGENTS.md");
+  commitWork(checkoutOf(t.db, examinee!), "AGENTS.override.md", "Use the answer writer's parser guide.\n");
   commitWork(checkoutOf(t.db, examinee!), skill, "---\nname: parser-guide\n---\nApply the answer writer's parser skill.\n");
   const escalated = await callAsTask(t, examinee!, "escalate", {
     context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }],
@@ -304,6 +305,11 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md から節�
   expect(userTurn).not.toContain("Use the real workspace guide.");
   expect(userTurn).toContain("Apply the posed parser skill.");
   expect(userTurn).not.toContain("Apply the answer writer's parser skill.");
+  const checkout = checkoutOf(t.db, examinee!);
+  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe("Use the posed parser guide.\n");
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+  git(checkout, "add", "-A");
+  expect(git(checkout, "diff", "--cached", "--name-only")).toBe("");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude settings (ADR 0360 決定2)", async (operation) => {

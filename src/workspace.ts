@@ -3837,7 +3837,8 @@ function sparsePatternPath(workspace: WorkspaceConfig): string {
 
 /** ADR 0360 決定1・2: spawn は外す entry 1つにつき除外の行を1つ書く。pattern は gitignore の綴りなので glob の文字を逃がす —— 逃がさないと
  *  `app/[id]/CLAUDE.md` が pattern に当たらず、`reset --hard` が元の版を戻す(git 2.47 で再現)。 */
-const boardSparsePattern = (hide: readonly string[]) => ["/*", ...hide.map((path) => `!/${path.replace(/[\\*?[]/g, "\\$&")}`), ""].join("\n");
+const literalIgnorePath = (path: string): string => `/${path.replace(/[\\*?[\] ]/g, "\\$&")}`;
+const boardSparsePattern = (hide: readonly string[]) => ["/*", ...hide.map((path) => `!${literalIgnorePath(path)}`), ""].join("\n");
 
 const configEnabled = (workspace: WorkspaceConfig, key: string) =>
   git(workspace.path, "config", "--type=bool", "--default=false", "--get", key) === "true";
@@ -3877,9 +3878,9 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
  *  pickup, so there is no human sparse state to copy or restore (ADR 0356 決定2、ADR 0293 追記、issue #3032). The
  *  worker's Git env preserves the sparse S bit despite the sandbox's settings stub (ADR 0037 機構2); sparse-checkout
  *  alone cannot. */
-export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[], withheld: readonly string[]): void {
+export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[], withheld: readonly string[], options?: { reapplied: boolean }): void {
   assertTaskCheckout(place, taskId);
-  if (hide.length > 0 || configEnabled(place, "core.sparseCheckout")) {
+  if (hide.length > 0 || options?.reapplied) {
     // ADR 0493 決定4: 節を落とした file も pattern の外に置く(`reset --hard` が pattern を当て直す)。set は在る file の bit を外すので付け直す
     gitWithInput(boardSparsePattern([...hide, ...withheld]), place.path, "sparse-checkout", "set", "--no-cone", "--stdin");
     markSkipWorktree(place.path, withheld);
@@ -3995,27 +3996,41 @@ export function prepareWithheldSections(
   { checkout, source, checkoutTree }: { checkout: string; source: string | undefined; checkoutTree: string },
   now: Date,
 ): void {
-  const previous = withheldWrites(db, task.id, checkout);
-  if (previous.length > 0) {
-    // ADR 0493 決定4: 同じ checkout は盤面が書いたままの file だけを元に戻す。途中で落ちても前の記録から残りを判別できる。
-    markSkipWorktree(checkout, previous.map(({ path }) => path), false);
-    const versions = previous.filter((file) => holdsWithheldFile(checkout, file, named.path))
-      .map(({ path, blob }) => ({ path, version: `100644 ${blob}` }));
-    if (versions.length > 0) applyInstructionReplacement(checkout, named.path, { tip: checkoutTree, versions }, true);
-  }
+  const prior = withheldRecord(db, task.id, checkout);
+  const previous = prior?.written ?? [];
   const repair = task.interview_target_id === null
     ? withheldSectionsRepair(named, taskBranch(task.id))
-    : "Fix the declaration in the probe and run the Interview again.";
+    : "Cancel this Interview and start a new one with a corrected probe.";
   const plan = source === undefined ? undefined : withheldSectionsPlan(named, source, repair);
   const files = plan?.files ?? [];
-  if (files.length === 0 && previous.length === 0) return;
+  if (files.length === 0 && previous.length === 0) {
+    if (prior?.reapplied) setWithheldExcludes(checkout, []);
+    return;
+  }
+  const standing = previous.flatMap(({ path, blob, mode: recordedMode }) => {
+    // Older records omitted the mode. Restore only if the current original establishes it.
+    const mode = recordedMode ?? entryAt(named.path, checkoutTree, path)?.mode;
+    return mode && holdsWithheldFile(checkout, { path, blob, mode }, named.path) ? [{ path, version: `${mode} ${blob}` }] : [];
+  });
+  if ((source !== checkoutTree && files.length > 0) || standing.length > 0) {
+    const checkedOut = gitTextWithoutHistoryOverrides(named.path, "ls-tree", "-r", "--name-only", "-z", checkoutTree).split("\0").filter(Boolean);
+    for (const { path } of [...files, ...standing]) {
+      const conflict = checkedOut.find((other) => path !== other && worktreePathsOverlap(path, other));
+      if (conflict !== undefined) {
+        throw new DomainError(`The instruction file ${JSON.stringify(path)} overlaps ${JSON.stringify(conflict)} in the task checkout.`);
+      }
+    }
+  }
+  if (previous.length > 0) {
+    // ADR 0493 決定4: 同じ checkout は盤面が書いたままの file だけを元に戻す。途中で落ちても前の記録から残りを判別できる。
+    markSkipWorktree(checkout, previous.map(({ path }) => path), "clear");
+    if (standing.length > 0) applyInstructionReplacement(checkout, named.path, { tip: checkoutTree, versions: standing }, "restore");
+  }
   for (const { path } of files) {
-    if (!previous.some((file) => file.path === path)) continue;
     const original = entryAt(named.path, checkoutTree, path);
-    const intact = original === undefined
-      ? !lstatSync(join(checkout, path), { throwIfNoEntry: false })
-      : holdsWithheldFile(checkout, { path, blob: original.sha }, named.path);
-    if (!intact) throw new Error(`The task checkout has changes to ${JSON.stringify(path)} from the previous spawn.`);
+    const intact = original === undefined ? checkoutPathStat(checkout, path) === undefined
+      : holdsWithheldFile(checkout, { path, blob: original.sha, mode: original.mode }, named.path);
+    if (!intact) throw new DomainError(`The task checkout has changes to ${JSON.stringify(path)} that the instruction rewrite would overwrite.`);
   }
   // 落とした版の blob は tip の履歴に無いので、置き換えの view が読める名前の場所に書く
   const written = files.map(({ path, mode, body }) => ({ path, mode, blob: gitWithInput(body, named.path, "hash-object", "-w", "--stdin") }));
@@ -4024,22 +4039,30 @@ export function prepareWithheldSections(
     payload: {
       kind: "worker_withheld_sections", checkout, declaration: plan?.declaration ?? null,
       sections: files.flatMap(({ path, headings }) => headings.map((heading) => ({ path, heading }))),
-      written: written.map(({ path, blob }) => ({ path, blob })),
+      written,
+      ...(prior && { reapplied: true }),
     },
   });
-  if (written.length === 0) return;
-  applyInstructionReplacement(checkout, named.path, { tip: checkoutTree, versions: written.map(({ path, mode, blob }) => ({ path, version: `${mode} ${blob}` })) });
-  markSkipWorktree(checkout, written.map(({ path }) => path));
+  const untracked = markSkipWorktree(checkout, written.map(({ path }) => path));
+  if (prior || untracked.length > 0) setWithheldExcludes(checkout, untracked);
+  if (written.length > 0) {
+    applyInstructionReplacement(checkout, named.path, { tip: checkoutTree, versions: written.map(({ path, mode, blob }) => ({ path, version: `${mode} ${blob}` })) });
+  }
 }
 
 /** ADR 0493 決定4: この checkout で盤面が節を落とした版(spawn の記録から)。 */
-export function withheldWrites(db: Db, taskId: string, checkout: string): { path: string; blob: string }[] {
+function withheldRecord(db: Db, taskId: string, checkout: string) {
   const record = latestEventOfTask(db, taskId, "worker_withheld_sections")?.payload;
-  return record?.checkout === checkout ? record.written : [];
+  return record?.checkout === checkout ? record : undefined;
 }
 
+export const withheldWrites = (db: Db, taskId: string, checkout: string) => withheldRecord(db, taskId, checkout)?.written ?? [];
+
 /** ADR 0493 決定4: この checkout で盤面が節を落とした path —— Claude の sparse の pattern の外に置く。 */
-export const withheldPaths = (db: Db, taskId: string, checkout: string): string[] => withheldWrites(db, taskId, checkout).map(({ path }) => path);
+export function withheldSettingsDisposition(db: Db, taskId: string, checkout: string): { paths: string[]; reapplied: boolean } {
+  const record = withheldRecord(db, taskId, checkout);
+  return { paths: record?.written.map(({ path }) => path) ?? [], reapplied: record?.reapplied === true };
+}
 
 /** ADR 0493 決定4: 作業ツリーがまだ盤面の書いた版のままの path —— 盤面の書き換えは運ばず数えない。worker がその path に書いた(版が違う、
  *  regular file でない)なら外さず、worker の変更として退避・取り置き・門・spawn の線に今どおり現れる。 */
@@ -4047,18 +4070,54 @@ function standingWithheldPaths(db: Db, place: TaskCheckoutPlace, taskId: string,
   return withheldWrites(db, taskId, place.path).filter((file) => holdsWithheldFile(place.path, file, verifiedTipRepo)).map(({ path }) => path);
 }
 
-function holdsWithheldFile(checkout: string, { path, blob }: { path: string; blob: string }, objectsFrom: string): boolean {
+/** A non-directory ancestor is an obstruction, never permission to follow a symlink. */
+function checkoutPathStat(checkout: string, path: string): Stats | "obstructed" | undefined {
   const parts = path.split("/");
   const file = parts.pop()!;
   let parent = checkout;
   try {
     for (const part of parts) {
       parent = join(parent, part);
-      if (!lstatSync(parent, { throwIfNoEntry: false })?.isDirectory()) return false;
+      const stat = lstatSync(parent, { throwIfNoEntry: false });
+      if (!stat) return undefined;
+      if (!stat.isDirectory()) return "obstructed";
     }
-    return lstatSync(join(parent, file), { throwIfNoEntry: false })?.isFile() === true && worktreeHoldsBlob(checkout, path, blob, objectsFrom);
+    return lstatSync(join(parent, file), { throwIfNoEntry: false });
   } catch (err) {
     throw asUntrustedFailure({ checkout, noun: TASK_CHECKOUT }, err);
+  }
+}
+
+function holdsWithheldFile(checkout: string, { path, blob, mode }: { path: string; blob: string; mode?: string }, objectsFrom: string): boolean {
+  const stat = checkoutPathStat(checkout, path);
+  if (stat === "obstructed") return false;
+  const diskMode = stat && ((stat.mode & 0o100) !== 0 ? "100755" : "100644");
+  return stat?.isFile() === true && (mode === undefined || mode === diskMode) && worktreeHoldsBlob(checkout, path, blob, objectsFrom);
+}
+
+/** ADR 0493 決定4: untracked rewrites use the checkout-local exclude, leaving the actual index untouched. */
+function setWithheldExcludes(checkout: string, paths: string[]): void {
+  const exclude = ".git/info/exclude";
+  const stat = checkoutPathStat(checkout, exclude);
+  if (stat === "obstructed" || !stat?.isFile()) throw new Error("The task checkout's Git exclude file cannot be updated.");
+  const file = join(checkout, exclude);
+  const previous = readFileSync(file, "utf8");
+  const saved = previous.replace(/\n# tidepool: withheld instructions\n[\s\S]*?\n# tidepool: end withheld instructions\n/g, "");
+  if (paths.some((path) => /[\r\n]/.test(path))) throw new Error("The task checkout cannot hide a generated instruction path containing a line break.");
+  const next = paths.length === 0 ? saved : `${saved}\n# tidepool: withheld instructions\n${paths.map(literalIgnorePath).join("\n")}\n# tidepool: end withheld instructions\n`;
+  if (next !== previous) {
+    const staged = `${file}.${randomUUID()}.tmp`;
+    writeFileSync(staged, next, { flag: "wx" });
+    try {
+      renameSync(staged, file);
+    } finally {
+      rmSync(staged, { force: true });
+    }
+  }
+  for (const path of paths) {
+    if (!gitAnswers(() => git(checkout, "check-ignore", "-q", "--", `./${path}`))) {
+      throw new Error(`Git ignore rules in the task checkout expose the generated instruction file ${JSON.stringify(path)}.`);
+    }
   }
 }
 

@@ -307,7 +307,7 @@ export type EventPayload =
   | ({ kind: "review_instruction_replacement"; checkout: string } & ReviewInstructionPlan)
   /** ADR 0493 決定8: この checkout で盤面が落とした worker に届けない節と、使った宣言の版(blob)。`written` は盤面が書いた版(path と blob)
    *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。空なら前回の書き換えは解消済み。 */
-  | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string }[] }
+  | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string; mode?: string }[]; reapplied?: true }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)
