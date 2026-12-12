@@ -433,6 +433,8 @@ export function startScheduler(deps: {
   converge: () => Promise<unknown>;
   /** 表示時翻訳と同じ Board call(ADR 0175 決定1): 注入の関連 leaf を引く英語の view を pickup で作る。 */
   translationClient?: TranslationClient;
+  /** ADR 0482 決定4: 解き手の pickup の直前の読み直し(着地の `cancelResolverOnOutsideChange`)。true は盤面が解き手を cancel した。Absent → 読み直さない。 */
+  cancelResolverOnOutsideChange?: (resolver: Task) => Promise<boolean>;
 }): Scheduler {
   const {
     db,
@@ -466,6 +468,7 @@ export function startScheduler(deps: {
     retrospectiveCalls,
     translationClient,
     converge,
+    cancelResolverOnOutsideChange,
   } = deps;
   let inFlight = false;
   let lastPollFailure: PollFailure | undefined;
@@ -941,6 +944,8 @@ export function startScheduler(deps: {
       const entrance = await pickupEntranceOf(head);
       if (!("pass" in entrance)) return entrance;
       const entered = entrance.pass;
+      // ADR 0482 決定4: 解き手の pickup の直前に根の PR を読み直し、外の push・merge・close なら盤面が cancel して拾わない
+      if (resolverMarkOf(db, head.id) !== undefined && (await cancelResolverOnOutsideChange?.(head))) return { skip: "head" };
       if (await resolverSettledCleanly(head, entered)) return { skip: "head" };
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;

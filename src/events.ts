@@ -416,6 +416,9 @@ export type EventPayload =
   // ADR 0482 決定4・6: 解き手の pickup の時点で書く先と相手側の merge が clean だった —— 盤面がその merge(`merged`)で書く先を進め、盤面の名義で
   // 解き手を cancel した(人間の cancel と違い、作業台を開かない)
   | { kind: "task_cancelled"; resolver_merged_cleanly: string }
+  // ADR 0482 決定4: 解き手の立った conflict を人間が外で扱ったと盤面が観測した —— PR の head が盤面の最後に push した値から外で動いた・PR が外で
+  // merge か close された。盤面の名義で cancel し、作業台を開かない
+  | { kind: "task_cancelled"; resolver_observed: ResolverObservation }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free
   // text (null when they gave none). Shared by every task the cascade touches
@@ -950,6 +953,9 @@ export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: s
 /** 解き手の印(ADR 0482 決定2 / ADR 0492 決定2・3): 受ける書く先のブランチ(`task/<id>`)と、そこへ merge する相手側の ref。根の昇格の追いつきでは
  *  相手側は保護ブランチ、merge back では運ばれる側のブランチ。 */
 export type ResolverMark = { target: string; counterpart: string };
+
+/** ADR 0482 決定4: 盤面が解き手を cancel した外の観測 —— PR の head が盤面の最後に push した値から外で動いた・PR が外で merge・close された。 */
+export type ResolverObservation = "pr_head_moved" | "pr_merged" | "pr_closed";
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)。 */
 export type ResolverValues = { target: string; counterpart: string };

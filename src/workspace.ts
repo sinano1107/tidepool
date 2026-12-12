@@ -903,7 +903,7 @@ export async function settleCleanResolverAtPickup(db: Db, named: WorkspaceConfig
   const merged = isAncestor(named, counterpart, target) ? target : mergeCommit(db, named, target, counterpart, `Merge ${mark.counterpart} into ${mark.target}`);
   if (merged === undefined) return false;
   if (merged !== target) advanceBranch(db, named, ref, target, merged, { reason: "catch_up", taskId: task.parent_id, at: now() });
-  cancelResolverByBoard(db, task.id, merged, now());
+  cancelResolverByBoard(db, task.id, { resolver_merged_cleanly: merged }, now());
   return true;
 }
 

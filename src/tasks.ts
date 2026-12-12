@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, type ResolverObservation, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
@@ -4932,9 +4932,16 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string
 /** ADR 0482 決定5: 根の今の区切りに解き手が立ったか —— 立っていれば、区切りを閉じる push の前に追いつきを撃つ(conflict し直せば同じ区切りに数える)。 */
 export const resolverRaisedInPeriod = (db: Db, rootId: string, protectedRef: string): boolean => resolversInPeriod(db, rootId, protectedRef).length > 0;
 
-/** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`merged` は書く先を進めた merge)。 */
-export function cancelResolverByBoard(db: Db, resolverId: string, merged: string, now: Date): void {
-  cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", resolver_merged_cleanly: merged }, "board");
+/** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`resolver_merged_cleanly` は書く先を進めた merge)か、
+ *  外の変化を観測した(`resolver_observed`)。走っている解き手は、その session を止める手(`stoppedTaskId`)の中でだけ cancel できる。 */
+export function cancelResolverByBoard(
+  db: Db,
+  resolverId: string,
+  reason: { resolver_merged_cleanly: string } | { resolver_observed: ResolverObservation },
+  now: Date,
+  stoppedTaskId?: string,
+): void {
+  cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ...reason }, "board", stoppedTaskId);
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */
@@ -5994,8 +6001,8 @@ function cancelOrigin(
     const { reason } = latestEventOfTask(db, taskId, "task_cancelled_directly")!.payload;
     return { origin_direct_cancel: { reason } };
   }
-  // ADR 0482 決定4・6: 盤面が clean な merge で書く先を進めて倒した解き手 —— 人間の判断の一跳びは無い
-  if ("resolver_merged_cleanly" in payload) return {};
+  // ADR 0482 決定4・6: 盤面が clean な merge で書く先を進めた、または外の変化を観測して倒した解き手 —— 人間の判断の一跳びは無い
+  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

@@ -564,6 +564,8 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     boardState: placeBoardState,
     // scheduler は後で組まれ、起動完了で解決される(pollNow と同じ遅延束縛)
     pickupIdle: () => startedScheduler?.idle() ?? Promise.resolve(),
+    // ADR 0482 決定4: 外の変化を観測した走っている解き手を止める —— watchdog は後で組まれる(人間の停止と同じ口、梯子を持つ盤面だけ)
+    stopSession: (taskId, recordStop) => (options.watchdog && watchdog ? watchdog.stopSession(taskId, recordStop) : "nothing running"),
   });
   // ADR 0109 決定5: 後始末の未了は再起動をまたぐ事実である。in-memory の callback は
   // 盤面の crash を越えないので、行に残った未了をここで拾い、**容器機構の前提検査が
@@ -686,6 +688,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     retrospectiveCalls,
     translationClient: options.translationClient,
     converge: () => landing.converge(),
+    cancelResolverOnOutsideChange: (resolver) => landing.cancelResolverOnOutsideChange(resolver),
   });
   // an abandoned triage session may not pause pickup forever: the watchdog
   // closes it past the timeout, and reopening pickup is a "run now" trigger
