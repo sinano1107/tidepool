@@ -6,7 +6,7 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import { landingBlock } from "../src/landing.js";
-import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
@@ -15,6 +15,7 @@ import {
   commitWork,
   completeAtGate,
   completeOnTaskBranch,
+  decomposeTaskViaWorker,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
@@ -362,4 +363,21 @@ it("書く先が進んだ後に拾い直した解き手は、前に記録した�
   expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(moved);
   expect(latestEventOfTask(db, resolver.id, "task_checkout_opened")?.payload.resolver_values).toEqual(first);
   expect(git(again.path, "rev-parse", "MERGE_HEAD")).toBe(first.counterpart);
+});
+
+// ADR 0492 決定3: 早期統合復帰(ADR 0121)の例外も、未決着の解き手を持つ持ち主を pickup に戻さない
+it("待っている子がすべて破綻した判断の範囲に入っても、未決着の解き手がいる持ち主は早期統合復帰で拾われない", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const [a, b] = decomposeTaskViaWorker(db, owner, { reason: "split", children: ["A", "B"].map((title) => ({ title, purpose: "p", completion_criteria: "c" })) }, EXECUTOR, NOW);
+  completeTask(db, getTask(db, b!.id)!, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  declarePremiseBreach(db, getTask(db, a!.id)!, "module M is broken", EXECUTOR, NOW, "worker");
+  expect(nextSlotTask(db)?.id).toBe(owner.id);
+  const resolver = registerResolver(db, getTask(db, owner.id)!, { mark: ROOT_MARK(owner), conflicted: ["a.txt"], prNumber: null }, NOW)!;
+
+  // 解き手そのものは候補から外し、持ち主が拾われるかだけを見る
+  expect(nextSlotTask(db, undefined, undefined, undefined, undefined, [resolver.id])).toBeUndefined();
 });

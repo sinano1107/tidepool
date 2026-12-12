@@ -4766,8 +4766,8 @@ function earlyIntegrationReturnSql(parentRef: string): string {
               AND NOT EXISTS (SELECT 1 FROM tasks c
                 WHERE c.parent_id = ${parentRef}
                   AND ${unsettledSql("c.status")}
-                  AND (${awaitedChildSql("c")} OR ${resolverSql("c")})
-                  AND NOT ${abandonScopeSql("d", "c")}))`;
+                  -- ADR 0492 決定3: 解き手は分解判断に乗らないので破綻の abandon の範囲に入らない —— 範囲の判定(NULL を返しうる)に通さず、それだけで塞ぐ
+                  AND ((${awaitedChildSql("c")} AND NOT ${abandonScopeSql("d", "c")}) OR ${resolverSql("c")})))`;
 }
 
 /** Just the child-side half of that rule (ADR 0049): "is this row a child its
