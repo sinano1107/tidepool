@@ -8,7 +8,7 @@ import { submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, registerFailureQuestion, resolverMarkOf, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, WORK_COMPLETION } from "./harness.js";
-import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, promotionFailures, resolversOf } from "./landing-fixture.js";
+import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
 
 // ADR 0482 決定2・5 / ADR 0492 決定3: 昇格の追いつきの conflict は、作業台の代わりに盤面が立てる解き手が受ける
 
@@ -164,6 +164,33 @@ it("追いつきの作業台の question が開いている根は、取り込み
   expect(refusal).toBeInstanceOf(DomainError);
   c.expectA2((refusal as Error).message);
   expect(resolvers(c)).toEqual([]);
+});
+
+// ADR 0482 決定5: 回答の中で作業台へ倒れても(question を新しく立てない)、開いている question が根の印を持つ
+it("別の失敗で開いていた question への retry が作業台へ倒れた根は、取り込みの無い次の retry でも解き手を立てない", async () => {
+  let registered = false;
+  const c = await catchUpConflictRoot("resolver-held-after-answer-fall", { openFailure: true, assigneeDeps: { agentRegistered: () => registered } });
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  const first = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+  c.expectA2((first as Error).message);
+  registered = true;
+
+  const again = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+
+  c.expectA2((again as Error).message);
+  expect(resolvers(c)).toEqual([]);
+});
+
+// ADR 0492 決定5・6: 回答の中で開いた作業台も、question が開いている間は `task/<root>` の生きている受け手 —— 盤面は子を運ばない
+it("別の失敗で開いていた question への retry が作業台へ倒れた後に届いていない子は、作業台が開いている間 task/<root> へ運ばれない", async () => {
+  const c = await catchUpConflictRoot("resolver-hold-after-answer-fall", { openFailure: true, fallen: true });
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").catch(() => undefined);
+  await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id, "child.txt");
+
+  await convergeOn(c.landing, c.repair.id);
+
+  expect(() => git(c.workspace.path, "show", `${c.target}:child.txt`)).toThrow();
 });
 
 // ADR 0482 決定5: 印は作業台の取り込みで外れる —— 取り込みは区切りを始め直し、その後に起きた conflict にはまた解き手を立てる

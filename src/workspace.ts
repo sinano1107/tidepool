@@ -74,6 +74,8 @@ import {
   boardWriteTree,
   CheckoutHostError,
   CheckoutUnreadableError,
+  type ConflictedPath,
+  conflictedEntries,
   diffTreeEntries,
   displayWorktreePath,
   emptyTree,
@@ -2385,7 +2387,12 @@ function takeInWorkbench(
       if (humanInstructionSource !== undefined && humanInstructions.length > 0) {
         recordInstructionTrust(db, named.name, humanInstructions, "human", humanInstructionSource, at);
       }
-      appendEvent(db, { taskId: null, ...answerer, at, payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry } });
+      appendEvent(db, {
+        taskId: null,
+        ...answerer,
+        at,
+        payload: { kind: "workbench_taken_in", workspace: named.name, target: ref, tip, commit, entry, ...(carried !== undefined && { carried: carriedRef(carried) }) },
+      });
     };
     // ADR 0405 決定1: 取り込みの event と人間名義の版を同じ transaction に刻む。
     if (humanInstructionSource === undefined || humanInstructions.length === 0) record();
@@ -3417,21 +3424,10 @@ function runMergeTree(repo: string, args: string[], refs: Record<string, string>
   }
 }
 
-/** conflict した path 1つ —— `gitlink` はどちらかの側(stage 2・3)でその entry が gitlink であること(ADR 0482 決定5)。 */
-export type ConflictedPath = { path: string; gitlink: boolean };
-
-/** `left` に `right` を merge すると conflict する path —— 解き手に届く文が名指す(ADR 0482 決定2)。`-z` で path を引用せずに読む。
- *  entry は `<mode> <object> <stage>\t<path>` で、path ごとに stage の数だけ並ぶ。 */
+/** `left` に `right` を merge すると conflict する path —— 解き手に届く文が名指す(ADR 0482 決定2)。`-z` で path を引用せずに読む。 */
 function conflictedPaths(workspace: WorkspaceConfig, left: string, right: string): ConflictedPath[] {
   const { listed } = runMergeTree(workspace.path, ["merge-tree", "--write-tree", "--no-messages", "-z", ...mergeTips(workspace, left, right)]);
-  const paths = new Map<string, boolean>();
-  for (const entry of listed.split("\0").slice(1).filter(Boolean)) {
-    const tab = entry.indexOf("\t");
-    const [mode, , stage] = entry.slice(0, tab).split(" ");
-    const path = entry.slice(tab + 1);
-    paths.set(path, paths.get(path) || (mode === "160000" && stage !== "1"));
-  }
-  return [...paths].map(([path, gitlink]) => ({ path, gitlink }));
+  return conflictedEntries(listed.split("\0").slice(1).filter(Boolean));
 }
 
 /** ADR 0103 決定3 / ADR 0243 決定4: `firstParent` と `secondParent` の merge commit を、ref を書く**前に**作る —— index も
@@ -6081,11 +6077,11 @@ const MERGE_BACK_WORKBENCH_OPTIONS = ["take in"] as const;
 
 /** ADR 0492 決定5・6: 書く先 `target` の生きている受け手 —— question が開いている作業台(merge back の作業台か、根の追いつきの作業台 —— ディスクの在不在では
  *  数えない)か、未決着の解き手(ADR 0482 の根の解き手も、同じ `task/<root>` への merge back の受け手と直列になる)。その question か解き手の id。 */
-function liveMergeBackReceiver(db: Db, target: string): string | undefined {
+function liveMergeBackReceiver(db: Db, workspace: WorkspaceConfig, target: string): string | undefined {
   const question = db.prepare("SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND question_merge_back_target = ? ORDER BY rowid LIMIT 1").pluck().get(target) as
     | string
     | undefined;
-  return question ?? liveCatchUpWorkbench(db, taskIdOfBranch(target)) ?? liveResolverOn(db, target);
+  return question ?? liveCatchUpWorkbench(db, taskIdOfBranch(target), exactProtectedBranchRef(workspace)) ?? liveResolverOn(db, target);
 }
 
 /** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `answer`(答える手の文)で終える文(spec #3273
@@ -6295,13 +6291,13 @@ function undeliveredMergeBacks(
 
 /** ADR 0492 決定5: 書く先を今ほかの手が専有している —— 持ち主の session か後始末が走っているか、生きている受け手がいる。運ばれる側の後始末が
  *  未了なら、その後始末の終わりの突きを待つ。 */
-const heldByAnotherHand = (db: Db, { taskId, target }: { taskId: string; target: string }) =>
-  liveMergeBackReceiver(db, target) !== undefined ||
+const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target }: { taskId: string; target: string }) =>
+  liveMergeBackReceiver(db, workspace, target) !== undefined ||
   db.prepare("SELECT 1 FROM tasks WHERE id IN (?, ?) AND (status = 'in_progress' OR teardown_started_at IS NOT NULL)").get(taskIdOfBranch(target), taskId) !== undefined;
 
 /** 今運べる届いていない内容 —— ほかの手が専有する書く先を除く(ADR 0492 決定5)。 */
 const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date) =>
-  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, candidate));
+  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, workspace, candidate));
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
  *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に渡してこの回はもう書かない。`takeIn` があれば

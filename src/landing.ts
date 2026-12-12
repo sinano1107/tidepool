@@ -12,7 +12,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, parseEventRow, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { type ConflictedPath, git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
@@ -80,7 +80,6 @@ import {
   branchMergeEffect,
   buildWorkspaceResolver,
   CatchUpConflictStop,
-  type ConflictedPath,
   catchUpTaskBranch,
   catchUpWorkbenchExists,
   checkAcceptanceFirstHalf,
@@ -1042,13 +1041,10 @@ export function registerPrPromotionFailureQuestion(
   now: Date,
   purpose = `Creating a PR for completed task "${task.title}" failed: ${error}`,
   tip: string | null = null,
-  marks: PromotionQuestionMarks = {},
+  repoMismatch = false,
 ): void {
-  registerPrPromotionQuestion(db, task, `PR promotion failed: ${task.title}`, purpose, now, tip, marks);
+  registerPrPromotionQuestion(db, task, `PR promotion failed: ${task.title}`, purpose, now, tip, repoMismatch);
 }
-
-/** 昇格の question が立った止まりの印(`pr_promotion_retry` の repo_mismatch / catch_up_workbench)。 */
-type PromotionQuestionMarks = Pick<Extract<QuestionKind, { kind: "pr_promotion_retry" }>, "repo_mismatch" | "catch_up_workbench">;
 
 function registerPrPromotionQuestion(
   db: Db,
@@ -1057,7 +1053,7 @@ function registerPrPromotionQuestion(
   purpose: string,
   now: Date,
   tip: string | null,
-  marks: PromotionQuestionMarks = {},
+  repoMismatch = false,
 ): void {
   // ADR 0399 決定5: PR を記録した根にだけ着地を終える出口を足す(行は読み直す —— 同じ回に PR を記録した根もある)。記録と宣言の食い違いで
   // 止まった PR の根には断念を出さない —— 断念はキューの行と merge question を残し、次の tick が同じ食い違いを問い直す。他の止まりは
@@ -1065,7 +1061,7 @@ function registerPrPromotionQuestion(
   const options: string[] =
     getTask(db, task.id)?.pr_number == null
       ? [...PR_PROMOTION_FAILURE_OPTIONS]
-      : marks.repo_mismatch
+      : repoMismatch
         ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION]
         : [...PR_PROMOTION_FAILURE_OPTIONS, END_LANDING_OPTION];
   registerTask(
@@ -1082,7 +1078,7 @@ function registerPrPromotionQuestion(
           recommendation: "retry",
         },
       ],
-      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...marks },
+      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(repoMismatch && { repo_mismatch: true as const }) },
       workspace: task.workspace ?? undefined,
     },
     now,
@@ -1552,12 +1548,12 @@ function recordLandingDeferred(
 }
 
 /** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡し、立てたかを返す。
- *  人間担当の根、人間しか書けない path か gitlink に当たる conflict、区切りが作業台に倒れた根、担い手を写せない根(ADR 0459 決定5)には
- *  立てない —— 呼び手は今の作業台へ倒す。区切りは conflict したときだけ読む。 */
+ *  人間担当の根、人間しか書けない path か gitlink に当たる conflict、次の受け手が作業台の根(区切りの上限・倒れた解き手・作業台を開いた根の印)、
+ *  担い手を写せない根(ADR 0459 決定5)には立てない —— 呼び手は今の作業台へ倒す。記録は conflict したときだけ読む。 */
 export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: ConflictedPath[], now: Date, assigneeDeps?: AssigneeDeps): boolean {
   if (isHumanAssigned(root) || conflicted.some(({ path, gitlink }) => gitlink || isHumanOnlyPath(path))) return false;
-  if (nextCatchUpReceiver(db, root.id) === "workbench") return false;
   const mark = { target: taskBranch(root.id), counterpart: exactProtectedBranchRef(workspace) };
+  if (nextCatchUpReceiver(db, root.id, mark.counterpart) === "workbench") return false;
   return registerResolver(db, root, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: root.pr_number }, now, assigneeDeps) !== undefined;
 }
 
@@ -1690,13 +1686,12 @@ export function createLanding(deps: LandingDeps): Landing {
     settlePrPromotionQuestionsAsObserved(deps.db, taskId, deps.clock.now(), ctx.answering);
   const failed = (task: Task, reason: LandingFailureReason, error: unknown, ctx: RootContext): LandingVerdict => {
     const message = error instanceof Error ? error.message : String(error);
+    // ADR 0482 決定5: 作業台へ倒れた事実は、回答の中(question を立てない)でも外でも根に刻む —— 印はこれと開いている昇格の question から導く
+    if (error instanceof CatchUpConflictStop) recordBoardFact(task.id, { kind: "conflict_fell_to_workbench" });
     return stopOrAsk(ctx.workspaceName(), ctx.intake !== undefined, () =>
       // ADR 0371 決定11: 作業台を開いた時点で question が立つ場面は、本文がその在り処を言う —— 追いつきの conflict(text A2)と出元 repo の盤面の
       // 知らない commit(text D1)の文そのもの。巻き戻しの文(text D2)も本文になる(ADR 0376 決定6)
-      registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError ? message : undefined, readQuestionTip(task), {
-        ...(error instanceof DeclaredRepoMismatchError && { repo_mismatch: true }),
-        ...(error instanceof CatchUpConflictStop && { catch_up_workbench: true }),
-      }),
+      registerPrPromotionFailureQuestion(deps.db, task, message, deps.clock.now(), error instanceof PromotionStopError ? message : undefined, readQuestionTip(task), error instanceof DeclaredRepoMismatchError),
     ) ?? { kind: "failed", reason, error: message };
   };
   // ADR 0399 決定5: 食い違った根だけに問う。ADR 0456 決定3: 食い違いの question が開いている間は、中身が変わっても tick は問い直さない
@@ -1704,7 +1699,7 @@ export function createLanding(deps: LandingDeps): Landing {
     try {
       const task = getTask(deps.db, root);
       if (!task || openPrPromotionQuestionIds(deps.db, root).some((id) => getTask(deps.db, id)?.question_pr_promotion_repo_mismatch === 1)) return;
-      registerPrPromotionFailureQuestion(deps.db, task, error.message, now, error.message, null, { repo_mismatch: true });
+      registerPrPromotionFailureQuestion(deps.db, task, error.message, now, error.message, null, true);
     } catch (questionError) {
       console.error(`[landing] could not ask about the repo mismatch for root ${root}:`, questionError);
     }
@@ -2008,14 +2003,20 @@ export function createLanding(deps: LandingDeps): Landing {
         return rootStop(workspace.name, { record: true, quarantine: true }) ?? failed(task, "promotion_failed", lineageError, ctx);
       }
       stopRootIfRefsMoved(workspace);
+      /** この根の分解ツリーの書く先の pass(比較は呼び手が済ませた)。運べなければ(内容を比べられない、conflict でない失敗)workspace の Quarantine の verdict。 */
+      const deliverTree = (): LandingVerdict | undefined => {
+        try {
+          deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
+          return undefined;
+        } catch (error) {
+          quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
+          return quarantined("workspace", workspace.name);
+        }
+      };
       // ADR 0492 決定4: push の前に、この根の分解ツリーの書く先の pass をもう一度 —— 回の初めの pass の後(前の根の push を待つ間)に後始末を
-      // 終えた子の内容を、根の push が追い越さない。比較は今済んだ。運べなければ(内容を比べられない、conflict でない失敗)workspace の Quarantine
-      try {
-        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
-      } catch (error) {
-        quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
-        return quarantined("workspace", workspace.name);
-      }
+      // 終えた子の内容を、根の push が追い越さない
+      const undelivered = deliverTree();
+      if (undelivered) return undelivered;
       // ADR 0371 決定10: retry は根の分解ツリーの届いていない merge back を受理と同じ条件(前半の項と clean を含む)で撃ち直してから収束する
       // (積み残しの question、text A5)。
       // conflict は作業台を開いて回答を拒む(text A1)
@@ -2078,7 +2079,7 @@ export function createLanding(deps: LandingDeps): Landing {
       // 外の push が落とした内容の `merge` は、最後に push した値と同じ tip でも head に戻す(ADR 0376 決定7)
       // 追いつきを撃つ回: tick が conflict と読んだ(ADR 0482 決定9)、区切りの解き手の後の push(決定5 —— conflict し直せば同じ区切りに数える)、
       // 追いつきの作業台を取り込む retry(ADR 0376 決定8)
-      const catchUpDue = conflictedPr || resolverRaisedInPeriod(deps.db, task.id) ||
+      const catchUpDue = conflictedPr || resolverRaisedInPeriod(deps.db, task.id, exactProtectedBranchRef(workspace)) ||
         (ctx.intake?.entry === "promotion_retry" && catchUpWorkbenchExists(workspace, task.id, workbenchBase));
       // 追いつきのためだけに進んだ回(積み残しも回答も無い)は、追いつきだけを撃つ
       let catchUpOnly = false;
@@ -2102,14 +2103,8 @@ export function createLanding(deps: LandingDeps): Landing {
         if (caughtUp) ctx.outcome.kept.push(caughtUp);
         // ADR 0492 決定5・6: 取り込みが追いつきの作業台の専有を解く —— その間待たせた配達を、追いつきと push の前に運ぶ(人間の tip を先に取り込む順)。
         // 取り込みが無ければ作業台はまだ専有していて、この pass は書かない
-        if (ctx.intake) {
-          try {
-            deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
-          } catch (error) {
-            quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
-            return quarantined("workspace", workspace.name);
-          }
-        }
+        const notDelivered = ctx.intake && deliverTree();
+        if (notDelivered) return notDelivered;
         // ADR 0371 決定11: conflict の拒否は答え直す回答を言う —— `merge` の中の追いつきなら `merge`
         const answer = ctx.intake?.entry === "landing_merge" ? "merge" : "retry";
         // ADR 0482 決定2・5: conflict は盤面が立てる解き手が受ける。今の作業台と question が受けるのは、人間担当の根、区切りの3本目・cancel された
@@ -2562,7 +2557,6 @@ export function createLanding(deps: LandingDeps): Landing {
   let tail: Promise<unknown> = Promise.resolve();
   let queued: { answering: Map<string, Answerer>; run: Promise<RootVerdict[]> } | undefined;
   let stopped = false;
-  /** ADR 0482 決定9: tick が conflict と読んだ PR の根へ、収束の1回で追いつきを撃つ。回の失敗は tick を落とさず、次の tick が読み直す。 */
   /** ADR 0482 決定9: tick の1回が conflict と読んだ根に追いつきの印を付け(`mark`)、tick の終わりに収束を1回だけ突く(`run`)—— 印をすべて
    *  放した後に突くのは、収束の push が根の処理中の印を取るから(ADR 0387 決定4)。作業台に倒れて昇格の失敗の question が開いている根は、
    *  人間の retry を待つので印を付けない —— 付ければ tick ごとに何もしない収束を回す。回の失敗は tick を落とさず、次の tick が読み直す。 */

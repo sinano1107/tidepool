@@ -255,9 +255,6 @@ function initializeDb(db: Db): void {
       -- ADR 0456 決定3: the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5); 1 or NULL.
       -- 1-or-NULL, not NOT NULL DEFAULT 0: questionKindOf derives the question kind from which columns are non-null.
       question_pr_promotion_repo_mismatch INTEGER CHECK (question_pr_promotion_repo_mismatch = 1),
-      -- ADR 0482 決定5 / ADR 0492 決定6: the question was raised because the catch-up conflicted and opened the (task/<root>, protected
-      -- branch) workbench — while open it is that branch's live receiver; 1 or NULL, like the column above.
-      question_pr_promotion_catch_up_workbench INTEGER CHECK (question_pr_promotion_catch_up_workbench = 1),
       -- ADR 0394 決定1: 着地の question を立てた時点に問うた内容。
       question_landing_tip TEXT,
       question_pr_merge_outside_sha TEXT,

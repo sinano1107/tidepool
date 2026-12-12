@@ -1,7 +1,8 @@
 import { realpathSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
-import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
+import { appendEvent } from "../src/events.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
@@ -68,7 +69,8 @@ it("根に PR が開いていて failure question がある間も、その下の
 it("根の追いつきの作業台の question が開いている間は、その根の書く先へ配達しない", async () => {
   const { workspace, db, clock, work, landing } = await openPushedPr("deliver-held-by-catch-up-workbench", "escalate");
   finish(db, clock, work);
-  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now(), undefined, null, { catch_up_workbench: true });
+  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now());
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: clock.now() });
   const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
   releaseWorkspace(db, taskRunPlaceForBoard(db, repair, () => workspace), getTask(db, repair.id)!, clock.now(), true, undefined, undefined, true);
 

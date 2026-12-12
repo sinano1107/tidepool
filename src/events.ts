@@ -326,6 +326,9 @@ export type EventPayload =
   // ダイヤルは盤面の外の merge を観測しない)は `content`。内容で終わっても決裁(キューの行・merge question)は引退しない。
   // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content" }
+  // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
+  // 開いている着地の question から導く
+  | { kind: "conflict_fell_to_workbench" }
   // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
   | {
       kind: "landing_deferred";
@@ -540,8 +543,8 @@ export type EventPayload =
   // ADR 0478 決定2〜4: `ref_written` の、task の無い書き込み(盤面に付く)—— 落ちた盤面の2値行を後の比較が畳んだもの(理由 `unknown`)も
   | ({ kind: "ref_written_without_task" } & RefWrite)
   // ADR 0371 決定2・4: 取り込みが書く先の ref(`target`)を包む commit(`commit`)へ書いた —— 人間の tip と入口も残す。盤面スコープで、名前は
-  // workspace。拒否は何も残さない。actor は回答者か呼び手(spec #3273 の識別子の表 / pin A5)
-  | { kind: "workbench_taken_in"; workspace: string; target: string; tip: string; commit: string; entry: IntakeEntry }
+  // workspace。拒否は何も残さない。actor は回答者か呼び手(spec #3273 の識別子の表 / pin A5)。`carried` は運ばれる側の ref(人間自身の内容の作業台には無い)
+  | { kind: "workbench_taken_in"; workspace: string; target: string; tip: string; commit: string; entry: IntakeEntry; carried?: string }
   // issue #32: pairs with worker_spawned to close out a worker session
   // (spawn~exit) — usage is null when the session ended without a final
   // stream-json `result` event (e.g. watchdog kill), or when its report cannot be

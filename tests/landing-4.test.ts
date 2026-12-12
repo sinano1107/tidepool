@@ -32,7 +32,6 @@ import {
   fillEmptyWorkspace,
   getTask,
   listBoard,
-  listChildren,
   pickupTask,
   registerResolver,
   registerTask,
@@ -125,6 +124,7 @@ import {
   pushPrHead,
   queueAutoMerge,
   recordPrOpenedOutsideConvergence,
+  resolversOf,
   unreadableRefsRefusal,
 } from "./landing-fixture.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -611,7 +611,7 @@ async function conflictForResolver(name: string) {
   const second = await recordedWork(db, clock, workspace, "from the second task\n");
   await answerMerge(db, clock, workspace, mergeQuestion(db, clock, { pending_local_merge_task_id: first.id }));
   const question = mergeQuestion(db, clock, { pending_local_merge_task_id: second.id });
-  const resolvers = () => listChildren(db, second.id).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
+  const resolvers = () => resolversOf(db, second.id);
   const workbench = workbenchPath(base, { workspace: workspace.name }, `task/${second.id}`);
   return { workspace, db, clock, base, second, question, resolvers, workbench, answer: () => answerMerge(db, clock, workspace, question, base) };
 }
@@ -732,7 +732,7 @@ it("local 着地の merge が conflict すれば作業台を名指して拒み�
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
   expect(boardEvents(db, c.work.id, "local_merge_executed")).toEqual([{ actor_id: HUMAN_ACTOR_ID, origin: "webui", payload: { kind: "local_merge_executed", sha: landed } }]);
   expect(listEventsOfKinds(db, ["workbench_taken_in"]).map(({ actor_id, payload }) => ({ actor_id, payload }))).toEqual([
-    { actor_id: HUMAN_ACTOR_ID, payload: { kind: "workbench_taken_in", workspace: workspace.name, target: "refs/heads/main", tip, commit: landed, entry: "landing_merge" } },
+    { actor_id: HUMAN_ACTOR_ID, payload: { kind: "workbench_taken_in", workspace: workspace.name, target: "refs/heads/main", tip, commit: landed, entry: "landing_merge", carried: `refs/heads/${c.source}` } },
   ]);
   expect(getTask(db, c.question.id)?.status).toBe("done");
   expect(existsSync(workbenchPath(c.base, { workspace: workspace.name }, c.source))).toBe(false);

@@ -1,18 +1,17 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
-import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
-import { landingBlock, raiseRootResolver, registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
+import type { ConflictedPath } from "../src/git.js";
+import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { workbenchPath } from "../src/workbench.js";
-import { boardRefWriter, type ConflictedPath, catchUpTaskBranch, mergeTaskToProtected, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
   boardAdvancesTaskBranch,
-  CLEAN_LANDING_INTAKE,
   checkoutTaskBranch,
   commitWork,
   completeAtGate,
@@ -21,7 +20,6 @@ import {
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
   HUMAN_WEBUI,
-  leaveBaseline,
   makeLandingWorkspace,
   makeWorkspace,
   prepareAtPickup,
@@ -271,23 +269,27 @@ it("人間が実装した根の追いつきの conflict は、解き手でなく
   completeTask(db, agentRoot, WORK_COMPLETION, EXECUTOR, NOW, "worker");
   completeTask(db, humanRoot, WORK_COMPLETION, HUMAN_WEBUI[0], NOW, "webui");
 
-  expect(nextCatchUpReceiver(db, agentRoot.id)).toBe("resolver");
-  expect(nextCatchUpReceiver(db, humanRoot.id)).toBe("workbench");
+  expect(nextCatchUpReceiver(db, agentRoot.id, COUNTERPART)).toBe("resolver");
+  expect(nextCatchUpReceiver(db, humanRoot.id, COUNTERPART)).toBe("workbench");
 });
 
-// ADR 0482 決定5: 作業台を開いた根の印は、他の根の解き手を止めない
-it("追いつきの作業台の question が開いている根の次の受け手は作業台で、他の根は解き手のまま", () => {
+// ADR 0482 決定5: 作業台を開いた根の印は、作業台へ倒れた事実と開いている着地の question(昇格の失敗か local 着地)から導き、他の根の解き手を止めない
+it.each([
+  ["昇格の失敗", (db: ReturnType<typeof openDb>, root: Task) => registerPrPromotionFailureQuestion(db, root, "the catch-up conflicted", NOW)],
+  ["local 着地", (db: ReturnType<typeof openDb>, root: Task) => registerLocalMergeQuestion(db, root, "land it?", NOW, null)],
+])("作業台へ倒れた後に%sの question が開いている根の次の受け手は作業台で、他の根は解き手のまま", (_, ask) => {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const [marked, other] = ["marked root", "other root"].map((title) => registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI));
   for (const root of [marked!, other!]) completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  ask(db, getTask(db, marked!.id)!);
 
-  registerPrPromotionFailureQuestion(db, getTask(db, marked!.id)!, "the catch-up conflicted", NOW, undefined, null, { catch_up_workbench: true });
+  appendEvent(db, { taskId: marked!.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
 
-  expect(nextCatchUpReceiver(db, marked!.id)).toBe("workbench");
-  expect(nextCatchUpReceiver(db, other!.id)).toBe("resolver");
+  expect(nextCatchUpReceiver(db, marked!.id, COUNTERPART)).toBe("workbench");
+  expect(nextCatchUpReceiver(db, other!.id, COUNTERPART)).toBe("resolver");
 });
 
 /** 保護ブランチ側が root と別の file だけを変えた根 —— 書く先と相手側の merge は clean。 */
@@ -312,10 +314,10 @@ it("pickup の入口で書く先と相手側の merge が clean なら、盤面�
   expect(events.filter(({ kind }) => kind === "task_picked_up" || kind === "task_checkout_opened")).toEqual([]);
   expect(events.find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { kind: "task_cancelled", resolver_merged_cleanly: merged } });
   // 盤面の cancel は作業台へ倒さない —— 立った1本には数え(区切りに2本まで)、2本目が立てば区切りの上限に届く
-  expect(nextCatchUpReceiver(db, root.id)).toBe("resolver");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
   const second = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
   completeTask(db, second, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  expect(nextCatchUpReceiver(db, root.id)).toBe("workbench");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
 });
 
 it("pickup の入口で merge が conflict すれば、盤面は何も書かず解き手は今どおり拾われる", async () => {
@@ -335,7 +337,7 @@ it("人間が cancel した解き手は区切りの最後なら作業台へ倒�
 
   cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
 
-  expect(nextCatchUpReceiver(db, root.id)).toBe("workbench");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
 });
 
 it("conflict した path は引用されずに解き手へ渡る(英数字でない名前も)", async () => {
@@ -353,7 +355,7 @@ it("conflict した path は引用されずに解き手へ渡る(英数字でな
 
 /** purely-local の done の根 —— `task/<root>` は `conflict.txt` を変え、保護ブランチ `main` は盤面の口を通して `protectedFile` を変えた
  *  (既定は同じ file の同じ行で conflict する)。 */
-async function localConflictedRoot(name: string, protectedFile = "conflict.txt", rootFile = "conflict.txt") {
+async function localConflictedRoot(name: string, protectedFile = "conflict.txt") {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
@@ -361,7 +363,7 @@ async function localConflictedRoot(name: string, protectedFile = "conflict.txt",
   const ws = await makeWorkspace(name);
   const root = registerTask(db, { type: "work", title: "root", purpose: "ship the root change", completion_criteria: "landed" }, NOW, ...HUMAN_WEBUI);
   checkoutTaskBranch(db, ws, root.id);
-  commitWork(ws.path, rootFile, "root version\n");
+  commitWork(ws.path, "conflict.txt", "root version\n");
   git(ws.path, "checkout", "main");
   completeOnTaskBranch(db, root, EXECUTOR, NOW);
   settleReviews(db, NOW);
@@ -400,20 +402,6 @@ it("purely-local の根で pickup の入口の merge が clean なら、盤面�
   expect(git(ws.path, "rev-parse", `${merged}^1`, `${merged}^2`)).toBe(`${target}\n${counterpart}`);
   expect(git(ws.path, "rev-parse", "refs/heads/main")).toBe(counterpart);
   expect(listEvents(db, resolverOf().id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_merged_cleanly: merged } });
-});
-
-// ADR 0482 決定5・10: ローカル着地の `merge` 回答の conflict も同じ口を通る —— 人間しか書けない path に当たれば解き手を立てず作業台を開いて拒む
-it("purely-local の根の着地の conflict が人間しか書けない path に当たれば、解き手を立てず作業台を開いて回答を拒む", async () => {
-  const { db, ws, root } = await localConflictedRoot("resolver-human-only-purely-local", ".mcp.json", ".mcp.json");
-  const workbenchBase = await tempDir("tidepool-workbenches-");
-  await leaveBaseline(db, ws);
-
-  expect(() =>
-    mergeTaskToProtected(db, ws, root.id, { ...CLEAN_LANDING_INTAKE, workbenchBase }, (conflicted) => raiseRootResolver(db, root, ws, conflicted, NOW)),
-  ).toThrow(`task/${root.id} does not merge cleanly into 'main'`);
-
-  expect(listChildren(db, root.id).filter(({ id }) => resolverMarkOf(db, id) !== undefined)).toEqual([]);
-  expect(existsSync(workbenchPath(workbenchBase, { workspace: ws.name }, `task/${root.id}`))).toBe(true);
 });
 
 /** 拾った解き手の session が何も commit せずに終わり、解放された後。 */

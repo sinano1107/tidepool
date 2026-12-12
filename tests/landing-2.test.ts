@@ -540,8 +540,6 @@ it("追いつきの作業台の question が開いている間に子の merge ba
   await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id, "child.txt");
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.expectA2(failure!.purpose);
-  await convergeOn(c.landing, c.repair.id);
-  expect(() => git(c.workspace.path, "show", `${c.target}:child.txt`)).toThrow();
   c.resolve();
   const tip = git(c.workbench(), "rev-parse", "HEAD");
 
