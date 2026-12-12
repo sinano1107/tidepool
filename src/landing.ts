@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { AssigneeDeps } from "./assignee.js";
 import type { BoardState } from "./board-state.js";
+import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
 import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
@@ -531,17 +532,23 @@ export function inFlightRefusalOf(db: Db, landing: Pick<Landing, "isMarked"> | u
 const headBranchLabel = (head: PrHeadRef) => `${head.branch} on head repo ${repositoryLabel(head.repo)}`;
 const headLocation = (head: PrHeadRef | undefined) => head === undefined ? "" : ` (${headBranchLabel(head)})`;
 
-/** spec #3273 text A6(ADR 0376 決定9): PR の merge の失敗の拒否と tick の question 本文に、失敗が何でも足す —— GitHub 上で conflict した PR
- *  は head への merge で解き、rebase・force-push した head は書き換えとして扱われる(決定7)。ADR 0387 決定3 / ADR 0394 決定3: 盤面は人間の push
- *  を見分けないので、答え直した `merge` は push した commit を列挙して拒まれ、question が立て直されることを前もって言う。 */
+/** spec #3273 text A6: PR の merge の失敗の拒否と tick の question 本文に、失敗が何でも足す。ADR 0482 決定2・4・9・10: GitHub が保護ブランチとの
+ *  conflict と言う、盤面が最後に push した head の PR は盤面が追いつき、clean なら push、conflict なら解き手(受けられなければ作業台と question)が
+ *  解き、人間は新しい head の CI の後に答え直す。外から head への merge で解く道も残る(ADR 0376 決定9)—— rebase・force-push した head は書き換えと
+ *  して扱われ(決定7)、盤面は人間の push を見分けないので、答え直した `merge` は push した commit を列挙して1回拒まれ、question が立て直される
+ *  (ADR 0387 決定3 / ADR 0394 決定3)。 */
 export function conflictedPrRoute(prNumber: number, workspace: WorkspaceConfig, head: PrHeadRef | undefined): string {
   const protectedName = protectedBranch(workspace);
   const instructions = head === undefined
     ? "the PR's head in your own clone and push it"
     : `${head.branch} in your own clone and push it to head repo ${repositoryLabel(head.repo)}`;
-  return ` If PR #${prNumber} conflicts with ${protectedName}, merge ${protectedName} into ${instructions} — ` +
+  // ADR 0438 決定2・3: 待つか外から解くか(解き手を cancel するか)の選択に語の意味が要るので、定義を挿す
+  return withDefinitions(` If PR #${prNumber} conflicts with ${protectedName} and its head is the one the board last pushed, the board resolves that: ` +
+    `it merges ${protectedName} into the head and pushes the result when that merge is clean; otherwise it raises a conflict resolver to resolve the merge, ` +
+    "or opens a workbench and asks you in a question when a resolver cannot take it. Answer again once the board has pushed the new head and its CI has reported. " +
+    `To resolve it yourself instead, merge ${protectedName} into ${instructions} — ` +
     "do not rebase or force-push; the board treats such a head as rewritten outside — " +
-    "then answer `merge`: the board refuses it, listing the commits you pushed, and closes this question — answer `merge` on the new question it names to merge.";
+    "then answer `merge`: the board refuses it once, listing the commits you pushed, and closes this question — answer `merge` on the new question it names to merge.", "conflictResolver");
 }
 
 /** ADR 0387 決定1・2: 盤面の記録に無い head の question の本文と `merge` の拒否文が共有する句。ADR 0401 決定3: push の後・記録の前に
@@ -1197,15 +1204,29 @@ function listPendingAutoMerges(db: Db): PendingAutoMerge[] {
 }
 
 /** The merge decisions the board still holds (ADR 0079 決定3) — the slow
- *  outside-merge scan's whole reading list. `external` never registers one,
+ *  outside-merge scan's reading list for settling. `external` never registers one,
  *  so a dial that declared the merge outside the board is out of scope by
- *  construction, not by a filter that could drift. Empty means the scan makes
- *  no network call at all. */
+ *  construction, not by a filter that could drift. The scan also reads open
+ *  `external` PRs, for conflicts only (ADR 0482 決定9). */
 interface OpenMergeQuestion {
   id: string;
   pr_number: number;
   workspace: string | null;
   root: string;
+}
+
+/** ADR 0482 決定9: PR を記録して決着の無い根のうち、無人 merge のキューにも開いている merge question にも載らないもの —— `external` の PR の
+ *  候補。dial は読み手が引く。 */
+function openPrRootsOffTheBoardSurfaces(db: Db): Array<{ id: string; pr_number: number }> {
+  const rows = db
+    .prepare(
+      `SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND ${landingUnendedSql("t")}
+         AND NOT EXISTS (SELECT 1 FROM pending_auto_merges p WHERE p.task_id = t.id)
+         AND NOT EXISTS (SELECT 1 FROM tasks q WHERE q.type = 'question' AND q.status = 'todo' AND q.question_pending_merge_task_id = t.id)
+       ORDER BY t.rowid`,
+    )
+    .all() as Array<{ id: string; pr_number: number }>;
+  return rows.filter(({ id }) => rootPrOutcome(db, id) === null);
 }
 
 function listOpenMergeQuestions(db: Db): OpenMergeQuestion[] {
@@ -1807,6 +1828,8 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   // ADR 0236: 処理中の印。決着を書く経路はすべてこのプロセスの中にあるので、DB には持たない
   const inFlight = new Map<string, "write" | "auto_merge_read">();
+  // ADR 0482 決定9: tick が保護ブランチとの conflict と読んだ PR の根 —— 次の収束がその根に1回だけ追いつきを撃つ。tick が毎回読み直すので DB には持たない
+  const conflicted = new Set<string>();
   // ADR 0399 決定2: 鍵は PR を開いた根の id —— 登録し直した名前では、別の根が同じ番号の PR を持ちうる
   const isMarked = (rootId: string) => inFlight.has(rootId);
   // ADR 0407 決定2 追記(#3732): 収束が今着地させている根の id を、根の workspace の名前で。印(ADR 0236)とは別に持ち、印の読み手は読まない
@@ -1829,6 +1852,7 @@ export function createLanding(deps: LandingDeps): Landing {
     answering: ReadonlyMap<string, Answerer>,
     outcome: IntakeOutcome,
   ): Promise<LandingVerdict | undefined> => {
+    const conflictedPr = conflicted.delete(task.id);
     const open = openPrPromotionQuestionIds(deps.db, task.id);
     // ADR 0376 決定7・8: 外の push が落とした内容の merge question への `merge` は、取り込み → 追いつき → push をこの収束で通す
     const merging = [...answering.keys()].find((id) => {
@@ -2024,7 +2048,8 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // ADR 0241: 開いている PR の根は、積み残しがあるときだけ push する —— 無ければ GitHub を呼ばない
       // 外の push が落とした内容の `merge` は、最後に push した値と同じ tip でも head に戻す(ADR 0376 決定7)
-      if (task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id))) {
+      // ADR 0482 決定9: conflict と読まれた PR は、積み残しが無くても追いつきへ進む
+      if (task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !conflictedPr && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id))) {
         retireFailures(task.id, ctx);
         return { kind: "up_to_date", prNumber: task.pr_number };
       }
@@ -2034,8 +2059,9 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // 追いつきは PR の状態を読んだ後に置く —— 閉じた・merge 済みの PR の根のタスクブランチは動かさない。
       // ADR 0376 決定8: retry は人間の tip の取り込み → 追いつき → push の順。conflict は作業台を開く(text A2)
+      // ADR 0482 決定2・9(ADR 0105 決定2 の上書き): fork 元に先立たれた根に加え、GitHub が conflict と言う PR の根にも撃つ
       const catchUp = (): LandingVerdict | undefined => {
-        if (!outlivedForkSource) return undefined;
+        if (!outlivedForkSource && !conflictedPr) return undefined;
         const caughtUp = ctx.intake && takeInCatchUp(deps.db, workspace, task.id, ctx.intake);
         if (caughtUp) ctx.outcome.kept.push(caughtUp);
         // ADR 0371 決定11: conflict の拒否は答え直す回答を言う —— `merge` の中の追いつきなら `merge`
@@ -2211,12 +2237,19 @@ export function createLanding(deps: LandingDeps): Landing {
         // 自身の merge は執行(ADR 0265 決定5)。
         // 印の付いた PR の決着は執行側が書く。印と根の決着は await の後に見る —— 読んでいる間に遅い走査が
         // 根へ刻んだ観測を重ねない(ADR 0236 決定3)
+        // ADR 0482 決定9: conflict の入口は追いつきだけを撃つ —— 決着は記録しない(`external` の PR の merge・close は着地の記録に書かない)
+        if (state !== "OPEN" && conflictedPr && !ctx.intake) return undefined;
         if (state !== "OPEN" && !isMarked(task.id) && rootPrOutcome(deps.db, task.id) === null) {
           retire(task.id, { kind: prOutcomeKind(state, mergedBy), pr_number: task.pr_number }, deps.clock.now());
         }
         if (state === "MERGED") return await settleMerged(task, workspace, task.pr_number, ctx);
         // ADR 0241 決定3: 盤面の外で閉じられた PR には push しない。人間の close を question で問い返さない
         if (state === "CLOSED") return closedPr(task.pr_number);
+        // ADR 0482 決定9: GitHub の保護ブランチが手元の写しより進んで conflict しているので、追いつきの前に写しを読み直す
+        if (conflictedPr) {
+          await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
+          stopRootIfRefsMoved(workspace);
+        }
         // ADR 0395 決定1: a recorded PR whose head is not on the declared fork is not pushed to. After a fork replacement the head repo
         // record already stops the root (ADR 0399 決定3); this stays as the second line, from the PR's own head.
         const branch = taskBranch(task.id);
@@ -2230,6 +2263,8 @@ export function createLanding(deps: LandingDeps): Landing {
         const resolverWait = catchUp();
         if (resolverWait) return resolverWait;
         const sha = taskBranchTip(workspace, task.id);
+        // 追いつきが何も変えなければ push しない —— 同じ head の push の記録は区切り(ADR 0482 決定5)を閉じ、tick ごとに積もる
+        if (conflictedPr && !ctx.intake && sha === expected) return { kind: "up_to_date", prNumber };
         // ADR 0387 決定4: push の前から最後に push した値を書くまで、tick と人間の merge 回答と同じ根の印を持つ —— その間に読まれた
         // 盤面自身の head を、盤面の push していない head と読ませない。取れなければ撃たず次の突きへ回す(回答の中の収束なら答え直させる)。
         // 決着の読み(上の `isMarked`)は印を取る前に読んだ
@@ -2444,6 +2479,12 @@ export function createLanding(deps: LandingDeps): Landing {
   let tail: Promise<unknown> = Promise.resolve();
   let queued: { answering: Map<string, Answerer>; run: Promise<RootVerdict[]> } | undefined;
   let stopped = false;
+  /** ADR 0482 決定9: tick が conflict と読んだ PR の根へ、収束の1回で追いつきを撃つ。回の失敗は tick を落とさず、次の tick が読み直す。 */
+  const catchUpConflicted = () =>
+    landing.converge().then(
+      () => undefined,
+      (error: unknown) => console.error("[landing] the catch-up of conflicting PRs failed; the next tick reads them again:", error),
+    );
   const landing: Landing = {
     reviewMergePaths,
     converge(options) {
@@ -2519,6 +2560,14 @@ export function createLanding(deps: LandingDeps): Landing {
       const github = deps.github;
       if (!resolve || !github) return;
       if (kind === "outside_merge") {
+        let conflicting = false;
+        /** ADR 0482 決定9: 盤面が最後に push した head の開いている PR が保護ブランチと conflict していれば、追いつきへ渡す。外の head は
+         *  今の question の道のまま(決定4)、UNKNOWN は次の tick で読み直す。 */
+        const markIfConflicting = (root: string, read: PrStateRead | null) => {
+          if (read?.state !== "OPEN" || read.mergeable !== "CONFLICTING" || read.head !== lastPushedHead(deps.db, root)) return;
+          conflicted.add(root);
+          conflicting = true;
+        };
         for (const question of listOpenMergeQuestions(deps.db)) {
           const { id, pr_number, workspace: taskWorkspace } = question;
           try {
@@ -2533,6 +2582,7 @@ export function createLanding(deps: LandingDeps): Landing {
             if (read && read.state !== "OPEN" && !isMarked(question.root)) {
               settleObserved(question, prOutcomeKind(read.state, read.mergedBy), deps.clock.now());
             }
+            markIfConflicting(question.root, read);
           } catch (error) {
             if (error instanceof DeclaredRepoMismatchError) {
               if (!isMarked(question.root) && getTask(deps.db, id)?.status === "todo") stopForRepoMismatch(question.root, error, deps.clock.now());
@@ -2542,9 +2592,20 @@ export function createLanding(deps: LandingDeps): Landing {
             console.error(`[landing] outside-merge scan of PR #${pr_number} (question ${id}) failed; it stays open:`, error);
           }
         }
+        // ADR 0482 決定9(ADR 0079 決定2・ADR 0265 の上書きはこの読みだけ): `external` の開いている PR も conflict を読む。読めない・決着した PR は
+        // 何もしない —— 決着は着地の記録に書かず、question も立てない
+        for (const { id, pr_number } of openPrRootsOffTheBoardSurfaces(deps.db)) {
+          try {
+            const task = getTask(deps.db, id)!;
+            if (isHumanAssigned(task) || deps.resolveAuthority?.(task.assignee, task.type)?.merge !== "external") continue;
+            markIfConflicting(id, await readPrState(github, checkedRoot(resolve(task.workspace), id), pr_number));
+          } catch {}
+        }
+        if (conflicting) await catchUpConflicted();
         return;
       }
       // ADR 0229 決定1: 失敗は PR ごとに閉じ込める —— 分類できない失敗はログに出し、その行はキューに残る
+      let conflicting = false;
       for (const { task_id, pr_number } of listPendingAutoMerges(deps.db)) {
         let release: (() => void) | null = null;
         try {
@@ -2594,6 +2655,12 @@ export function createLanding(deps: LandingDeps): Landing {
           };
           // tick は印を持って読むので、収束の push と記録の間の値を読まない(ADR 0387 決定4)
           const lastPushed = lastPushedHead(deps.db, task_id);
+          // ADR 0482 決定9: 保護ブランチとの conflict は収束の追いつきへ渡し、この回は CI も merge も見ない。外の head は今の question の道のまま(決定4)
+          if (pr.mergeable === "CONFLICTING" && head === lastPushed) {
+            conflicted.add(task_id);
+            conflicting = true;
+            continue;
+          }
           const red = ci === "failure" || (ci === "unreported" && unreportedCiGraceElapsed(deps.db, task_id, head, deps.clock.now()));
           const ciPrompt: MergeQuestionPrompt | undefined = red
             ? {
@@ -2708,6 +2775,18 @@ export function createLanding(deps: LandingDeps): Landing {
             observePrHead(deps.db, task_id, pr_number, after.head, deps.clock.now());
             // head が動いただけなら、次の tick で新しい head の CI を読む(ADR 0231 決定1)。gh の文面では見分けない
             if (after.head !== head) return;
+            // ADR 0482 決定9: merge の失敗も追いつきを試す —— GitHub の保護ブランチが head に入っていなければ収束の追いつきへ渡し(clean なら
+            // push、conflict なら解き手)、question は立てない。入っていれば変わるものが無く、今どおり hold の question(ADR 0229)。読めなければ question
+            const base = protectedPrBaseSha(workspace, pr);
+            let carries = false;
+            try {
+              carries = base !== undefined && !isAncestor(workspace, base, head);
+            } catch {}
+            if (carries) {
+              conflicted.add(task_id);
+              conflicting = true;
+              return;
+            }
             const askFailure = () => ask({
               detail: `"${task.title}"'s auto_if_ci_green auto-merge could not merge PR #${pr_number}: ${failure}.`,
               question: `Merge once it is fixed, or hold?${conflictedPrRoute(pr_number, workspace, after.headRef ?? pr.headRef)}`,
@@ -2729,6 +2808,8 @@ export function createLanding(deps: LandingDeps): Landing {
           release?.();
         }
       }
+      // 印をすべて放した後に1回 —— 収束の push は根の印を取る。conflict した PR は他の PR の merge を待たせない
+      if (conflicting) await catchUpConflicted();
     },
     isMarked,
     takeInFlightMark,
