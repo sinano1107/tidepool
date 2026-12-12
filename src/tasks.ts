@@ -4890,8 +4890,10 @@ export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workb
   return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
 }
 
-/** ADR 0482 決定5: 根の今の区切りの始まりの event id —— 最後の push か、`task/<root>` への着地の作業台の取り込み(人間が conflict を解いた —— 印が外れ、
- *  push の無い purely-local の根も区切りを始め直す)。子の merge back の作業台の取り込みは保護ブランチとの conflict を解かないので数えない。 */
+/** ADR 0482 決定5: 根の今の区切りの始まりの event id —— 最後の push か、着地の回答(`retry`・`merge`)が `task/<root>` へ取り込んだ作業台(人間が conflict を
+ *  解いた —— 印が外れる)。回答の外の取り込み(merge back の `take in`・人間担当の扉)は数えない。
+ *  shortcut: 取り込みの event は運ばれる側を持たないので、`retry` が撃ち直す子の merge back や外の head の作業台の取り込みも区切りを始め直す ——
+ *  そこで上限と cancel の倒れが外れる根が観測されたら、event に運ばれる側を足して追いつきの作業台だけに絞る。 */
 function periodStart(db: Db, rootId: string): number {
   return db
     .prepare(
