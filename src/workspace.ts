@@ -71,6 +71,7 @@ import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
   applyInstructionReplacement,
   boardReadTree,
+  boardViewNestedRepos,
   boardViewStatus,
   boardWriteTree,
   CheckoutHostError,
@@ -178,7 +179,7 @@ import {
   workspaceContainmentValue,
 } from "./quarantine.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
-import { type Refusal, type RefusedWork, refusals, refusedWorkFacts, type UnhideableEntry } from "./refused-entries.js";
+import { describeRefusal, type Refusal, type RefusedEntry, type RefusedWork, refusals, refusedWorkFacts, type UnhideableEntry } from "./refused-entries.js";
 import {
   fetchBranchCopy,
   fetchCommit,
@@ -1025,8 +1026,9 @@ type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal:
 /** ADR 0491 決定3: 完了の門が拒む entry の判定 —— 完了の門と門の無い解放が呼ぶ1つ。名前の場所に着いた `tip` を盤面の git で記録だけ読む
  *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
  *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
- *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。 */
-export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): EntryJudgement {
+ *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。ADR 0494 決定1: 4つ目の軸の入れ子の repo は
+ *  worktree の読み `unrecordableNested` が答え、記録の軸が当たらなかったときだけ読む —— 門の無い解放はまだ渡さない(#4646)。 */
+export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string, unrecordableNested?: () => string[]): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
   const values = resolverValuesOf(db, task.id);
@@ -1036,15 +1038,13 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
   }
   // ADR 0482 決定6: 解き手の始点は tip の祖先でない —— merge-base を取らずに始点から tip までを読む
   const judged = values ? { base: start, tip, delta: diffTreeEntries(named.path, start, tip) } : judgedTip(named, start, tip);
-  const refused: RefusedWork = {
-    kind: "diff",
-    start,
-    entries: [
-      ...shapes,
-      ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
-      ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
-    ],
-  };
+  const entries: RefusedEntry[] = [
+    ...shapes,
+    ...humanOnlyPathChanges(judged.delta).map((path) => ({ axis: "human_only" as const, path })),
+    ...gitlinkChanges(judged.delta).map((path) => ({ axis: "gitlink" as const, path })),
+  ];
+  if (entries.length === 0 && unrecordableNested) entries.push(...unrecordableNested().map((path) => ({ axis: "nested_repo" as const, path })));
+  const refused: RefusedWork = { kind: "diff", start, entries };
   const [refusal] = refusals(refused);
   return refusal ? { forkSource, refused, refusal } : { forkSource, refused, judged };
 }
@@ -2000,12 +2000,43 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
       checkBeforeRecord?.(tip, old);
       boardRefWriter(db, namedPlace, { reason: "completion_gate", taskId, at: now })(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
     }
-    return check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!) : tip;
+    // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
+    return check
+      ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!, () => unrecordableNestedRepos(place, read))
+      : tip;
   }, check && latestPickupBoardRefs(db, taskId));
 }
 
-/** 完了の門の検査: 記録した tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)。 */
-type TipCheck<T> = (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[]) => T;
+/** 完了の門の検査: 記録した tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの view で
+ *  数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)。 */
+type TipCheck<T> = (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]) => T;
+
+/** ADR 0494 決定1: 記録が持てない入れ子の repo —— checkout 自身の repo の linked worktree で実体が checkout の中にあるものは数えない(ADR 0481 の
+ *  ブランチ外の作業が扱う)。登録は dir より長く残るので、`.git` が gitfile でその worktree の git dir を指すときだけ外す。linked worktree の
+ *  指し先は候補があるときだけ、盤面の git を使わず有界に読む。 */
+function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: VerifiedTip): string[] {
+  const candidates = boardViewNestedRepos(place.path, tip, verified);
+  if (candidates.length === 0) return [];
+  const read = untrustedRead(untrustedTaskCheckout(place));
+  const real = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return path;
+    }
+  };
+  try {
+    const gitDirs = new Map(linkedWorktrees(place, readCheckoutOrigins(read)).inside.map(({ name, dir }) => [real(dir), real(join(place.path, ".git", "worktrees", name))]));
+    return candidates.filter((path) => {
+      const gitDir = gitDirs.get(real(join(place.path, path)));
+      if (gitDir === undefined || !lstatSync(join(place.path, path, ".git"), { throwIfNoEntry: false })?.isFile()) return true;
+      const line = findUntrustedLine(read, `${path}/.git`, (line) => line);
+      return !(line?.startsWith("gitdir: ") && real(resolve(place.path, path, utf8(line.slice("gitdir: ".length)))) === gitDir);
+    });
+  } catch (cause) {
+    throw asUntrustedFailure(read, cause);
+  }
+}
 
 /** 作業台を開く(ADR 0371 決定7・9 / ADR 0382 決定5): 鍵の作業台に人間の作業が残っていなければ(作りかけを含む)消して
  *  書く先の ref から作り直し、残っていればそのまま使う —— 開いた question は数えない。読めない作業台は消さずに `WorkbenchUnreadableError`
@@ -3521,7 +3552,11 @@ export function commitRoomCopy(db: Db, place: RunPlace, taskId: string, now: Dat
   const room = place.namedPlace;
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
-  return withVerifiedUntrustedTip(checkout, taskBranch(taskId), ({ tip, verified }) => {
+  return withVerifiedUntrustedTip(checkout, taskBranch(taskId), (read) => {
+    const { tip, verified } = read;
+    // ADR 0494 決定2: 記録が持てない入れ子の repo は stage の前に拒む —— stage は入れ子の中を読み通すか、入れ子の HEAD を読む
+    const nested = unrecordableNestedRepos(place, read);
+    if (nested.length > 0) throw new DomainError(describeRefusal({ axis: "nested_repo", paths: nested }, "pose_probe"));
     const parent = git(room.path, "rev-parse", "--verify", exactProtectedBranchRef(room));
     const exclude = boardViewExcludes(db, place, taskId, tip, verified);
     return boardWriteTree(place.path, tip, verified, (tree, repo) => {

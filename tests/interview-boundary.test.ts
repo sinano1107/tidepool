@@ -1056,7 +1056,8 @@ it("root の workspace が registry から消えた(registry drift)まま出題�
   expect(await servedQuarantineQuestion(t, "workspace", workspace.name)).toBeUndefined();
 });
 
-it.each(STAGING_FAILURES)("出題の $shape は修理を促す tool error になり、同じ session で直して出題できる(ADR 0367 決定1)", async (failure) => {
+// 旧: tracked な path の unborn nested repo も stage の失敗で拒んだ。ADR 0494 決定2 の後は stage の前に入れ子の repo として拒む(pickup-clean-tree.test.ts)
+it.each(STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo"))("出題の $shape は修理を促す tool error になり、同じ session で直して出題できる(ADR 0367 決定1)", async (failure) => {
   t = await boot();
   const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
   const checkout = lastCheckoutOf(root.id);
@@ -1073,6 +1074,35 @@ it.each(STAGING_FAILURES)("出題の $shape は修理を促す tool error にな
   expect(await servedQuarantineQuestion(t, "workspace", root.id)).toBeUndefined();
 
   repair();
+  const posed = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(posed.isError).toBeFalsy();
+  expect((await posedRecord(root.id)).events).toHaveLength(1);
+});
+
+// ADR 0494 決定2: 形の分類は pickup-clean-tree.test.ts の domain 層が言う。ここは verb を通した文と、同じ session で直して出題できること
+it("root の checkout に入れ子の repo があれば、出題は path と2つの直し方の tool error で拒まれ、.git を消して commit すれば出題できる(ADR 0494 決定2)", async () => {
+  t = await boot();
+  const root = (await api(t.baseUrl, "POST", "/api/tasks", { ...INTERVIEW, interview_targets: [opus46] })).json;
+  const checkout = lastCheckoutOf(root.id);
+  const nested = join(checkout, "fixture");
+  mkdirSync(nested);
+  git(nested, "init", "--quiet");
+  writeFileSync(join(nested, "data.txt"), "sample\n");
+  git(nested, "add", "-A");
+  git(nested, "commit", "--quiet", "-m", "fixture");
+
+  const refused: any = await callAsTask(t, root.id, "pose_probe", POSE);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toMatch(/delete its `\.git` and commit its contents as ordinary files.*delete it.*\$TMPDIR.*then call pose_probe again\n- fixture$/);
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${root.id}`)).json.status).toBe("in_progress");
+  expect(t.containers.forceReclaims).toEqual([]);
+  expect(await posedRecord(root.id)).toEqual({ events: [], examinees: [] });
+
+  rmSync(join(nested, ".git"), { recursive: true });
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "-m", "keep the fixture as ordinary files");
   const posed = await callAsTask(t, root.id, "pose_probe", POSE);
 
   expect(posed.isError).toBeFalsy();

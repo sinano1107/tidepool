@@ -8,8 +8,9 @@ import type { RecordedSettings } from "./sandbox.js";
 /** 盤面が settings を隠せない `.claude` の形(ADR 0360 決定4)—— 門の文が名指す object の種類を持つ。 */
 export type UnhideableEntry = { axis: "unhideable_claude" } & NonNullable<RecordedSettings["unhideable"]>;
 
-/** 門が拒む entry —— 軸と path。人間しか書けない path(ADR 0362 決定2)と gitlink(ADR 0365 決定2)は task の差分の始点からの差分で当たる。 */
-export type RefusedEntry = UnhideableEntry | { axis: "human_only" | "gitlink"; path: string };
+/** 門が拒む entry —— 軸と path。人間しか書けない path(ADR 0362 決定2)と gitlink(ADR 0365 決定2)は task の差分の始点からの差分で当たる。
+ *  記録が持てない入れ子の repo(ADR 0494 決定1)は worktree で当たる。 */
+export type RefusedEntry = UnhideableEntry | { axis: "human_only" | "gitlink" | "nested_repo"; path: string };
 
 /** 判定の3つの形: 始点が取れて差分を読んだ(`diff`)、fork 元と履歴を共有しない(`no_shared_history`)、fork 元を解けない(`unresolved_start` ——
  *  解放だけが取る形、`reason` は解けない理由)。始点が無い形の entry は tip の tree だけで当たる `.claude` の形。当たりは entry か始点の無いこと。 */
@@ -25,9 +26,10 @@ export type Refusal =
   | { axis: "unresolved_start"; reason: string }
   // ADR 0482 決定6: 完了の門だけが掛ける —— 解き手の tip が pickup で記録した値(`missing` はそのうち tip に無いもの)を祖先に持たない
   | { axis: "lacks_recorded_values"; missing: string[] }
-  | { axis: "human_only" | "gitlink"; start: string; paths: string[] };
+  | { axis: "human_only" | "gitlink"; start: string; paths: string[] }
+  | { axis: "nested_repo"; paths: string[] };
 
-/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink)に。始点の無い形は必ず当たる。 */
+/** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink → 入れ子の repo)に。始点の無い形は必ず当たる。 */
 export function refusals(work: Exclude<RefusedWork, { kind: "diff" }>): [Refusal, ...Refusal[]];
 export function refusals(work: RefusedWork): Refusal[];
 export function refusals(work: RefusedWork): Refusal[] {
@@ -40,49 +42,59 @@ export function refusals(work: RefusedWork): Refusal[] {
     const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);
     return paths.length === 0 ? [] : [{ axis, start, paths }];
   };
-  return [...shapes, ...group("human_only"), ...group("gitlink")];
+  const nested = entries.filter((entry) => entry.axis === "nested_repo").map(({ path }) => path);
+  return [...shapes, ...group("human_only"), ...group("gitlink"), ...(nested.length === 0 ? [] : [{ axis: "nested_repo" as const, paths: nested }])];
 }
 
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
- *  同じ文で言い、直し方は門だけが言う。始点を解けないのは解放だけが取る形で、門には来ない。 */
-export function refusalWording(refusal: Refusal): { fact: string; fix: string } {
+ *  同じ文で言い、直し方は拒む口(完了の門、入れ子の repo では出題の写しも —— ADR 0494 決定2)だけが言う。`verb` は呼び直す verb。始点を解けない
+ *  のは解放だけが取る形で、門には来ない。 */
+export function refusalWording(refusal: Refusal, verb = "complete_task"): { fact: string; fix: string } {
   switch (refusal.axis) {
     case "unhideable_claude":
       return {
         fact: `the task branch tip has ${refusal.path} as a ${refusal.type}, so the board cannot hide the Claude settings behind it`,
-        fix: `make ${refusal.path} a directory and commit the fix on the task branch, then call complete_task again`,
+        fix: `make ${refusal.path} a directory and commit the fix on the task branch, then call ${verb} again`,
       };
     case "no_shared_history":
       // ADR 0411 決定1 / #4575: 今の fork 元は checkout に無いことがある —— 事実は fork 元を名指さず、直し方は門が最新の pickup の記録から
       // 埋める始点(checkout の TASK_DIFF_START_REF)を名指す
       return {
         fact: "the task branch tip shares no history with its fork source",
-        fix: `rebase your commits onto ${refusal.start} (the ref ${TASK_DIFF_START_REF} in your checkout) and commit, then call complete_task again`,
+        fix: `rebase your commits onto ${refusal.start} (the ref ${TASK_DIFF_START_REF} in your checkout) and commit, then call ${verb} again`,
       };
     case "unresolved_start":
       return { fact: `the board cannot tell where the task's changes start: ${refusal.reason}`, fix: "escalate" };
     case "lacks_recorded_values":
       return {
         fact: `the task branch tip does not contain ${refusal.missing.join(" and ")}, which the board recorded for the merge you resolve`,
-        fix: "finish the merge so that your tip contains both values, and commit, then call complete_task again",
+        fix: `finish the merge so that your tip contains both values, and commit, then call ${verb} again`,
       };
     case "human_only":
       // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない
       return {
         fact: `the task branch tip changes a path from ${refusal.start}, where the task's changes start, and this path is written only by a human`,
-        fix: "take the change out of the task branch and commit, then call complete_task again. That change is put in by a human.",
+        fix: `take the change out of the task branch and commit, then call ${verb} again. That change is put in by a human.`,
       };
     case "gitlink":
       return {
         fact: `the task branch tip adds or advances a submodule (gitlink) from ${refusal.start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits`,
-        fix: `reset the gitlink to its value at ${refusal.start} or remove the submodule, and commit, then call complete_task again`,
+        fix: `reset the gitlink to its value at ${refusal.start} or remove the submodule, and commit, then call ${verb} again`,
+      };
+    case "nested_repo":
+      // ADR 0494 決定2: 直し方は2つだけ —— checkout の外へ移す手と ignore で隠す手は示さない
+      return {
+        fact: "these directories in your checkout are git repositories of their own, and the board carries none of their contents",
+        fix:
+          "to keep one, delete its `.git` and commit its contents as ordinary files; if you do not need it, delete it " +
+          `(put throwaway repositories in your task temp, $TMPDIR, which is removed when the session ends and is never recorded), then call ${verb} again`,
       };
   }
 }
 
-/** 完了の門の拒否文: 事実と直し方、path の束は1行ずつ。 */
-export function describeRefusal(refusal: Refusal): string {
-  const { fact, fix } = refusalWording(refusal);
+/** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、path の束は1行ずつ。 */
+export function describeRefusal(refusal: Refusal, verb?: string): string {
+  const { fact, fix } = refusalWording(refusal, verb);
   const lines = "paths" in refusal ? `\n${refusal.paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}` : "";
   return `${fact}${refusal.axis === "human_only" ? ";" : " —"} ${fix}${lines}`;
 }

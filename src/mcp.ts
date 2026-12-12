@@ -501,7 +501,7 @@ interface GatedCompletion {
 }
 
 /** 記録した tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
+const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
   // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す。linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
   const beyond = beyondBranch.filter((item) => item.kind !== "linked_worktree");
   if (beyond.length > 0) {
@@ -516,7 +516,7 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   // 相手側の path を消したと読まれ、人間しか書けない path の誤った拒否になる)
   const lacking = resolverTipRefusal(deps.db, workspace.namedPlace, task.id, tip);
   if (lacking) throw new DomainError(describeRefusal(lacking));
-  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip);
+  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip, unrecordableNested);
   if (judgement.refusal?.axis === "no_shared_history") {
     // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
     // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)
