@@ -1931,7 +1931,10 @@ export function createLanding(deps: LandingDeps): Landing {
    *  止められなければ(止める口が無い・走っていない・終わりかけ)cancel せず、次の観測が読み直す。 */
   const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): void => {
     const reason = { resolver_observed: observed };
-    if (getTask(deps.db, resolverId)?.status !== "in_progress") return cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
+    if (getTask(deps.db, resolverId)?.status !== "in_progress") {
+      cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
+      return;
+    }
     deps.stopSession?.(resolverId, () =>
       deps.db.transaction(() => {
         cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId);
