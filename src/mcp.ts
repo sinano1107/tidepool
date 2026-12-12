@@ -143,6 +143,7 @@ import {
   type RunPlace,
   recordTaskCheckoutTip,
   refusedEntries,
+  resolverTipRefusal,
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
   taskBranch,
@@ -509,6 +510,9 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   // ADR 0424 決定1 / ADR 0479 決定2: 始点の取れない tip も worker が積み直せる —— delta が取れずに回収へ落ちる前に、直し方を言って拒む
   const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip);
   if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
+  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 門だけが掛ける
+  const lacking = resolverTipRefusal(deps.db, workspace.namedPlace, task.id, tip);
+  if (lacking) throw new DomainError(describeRefusal(lacking));
   return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };
 };
 

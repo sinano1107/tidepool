@@ -15,15 +15,14 @@ export type RefusedEntry = UnhideableEntry | { axis: "human_only" | "gitlink"; p
 export type RefusedWork =
   | { kind: "diff"; start: string; entries: RefusedEntry[] }
   | { kind: "no_shared_history"; fork_source: string; entries: UnhideableEntry[] }
-  | { kind: "unresolved_start"; reason: string; entries: UnhideableEntry[] }
-  // ADR 0482 決定6: 解き手の tip が、pickup で記録した書く先と相手側の値(`missing` はそのうち tip に無いもの)を祖先に持たない
-  | { kind: "lacks_recorded_values"; missing: string[]; entries: UnhideableEntry[] };
+  | { kind: "unresolved_start"; reason: string; entries: UnhideableEntry[] };
 
 /** 門が1つずつ拒む当たり —— `.claude` の形、始点の無いこと、差分の軸ごとの path の束。 */
 export type Refusal =
   | UnhideableEntry
   | { axis: "no_shared_history"; fork_source: string }
   | { axis: "unresolved_start"; reason: string }
+  // ADR 0482 決定6: 完了の門だけが掛ける —— 解き手の tip が pickup で記録した値(`missing` はそのうち tip に無いもの)を祖先に持たない
   | { axis: "lacks_recorded_values"; missing: string[] }
   | { axis: "human_only" | "gitlink"; start: string; paths: string[] };
 
@@ -35,7 +34,6 @@ export function refusals(work: RefusedWork): Refusal[] {
   const shapes = all.filter((entry): entry is UnhideableEntry => entry.axis === "unhideable_claude");
   if (work.kind === "no_shared_history") return [...shapes, { axis: "no_shared_history", fork_source: work.fork_source }];
   if (work.kind === "unresolved_start") return [...shapes, { axis: "unresolved_start", reason: work.reason }];
-  if (work.kind === "lacks_recorded_values") return [...shapes, { axis: "lacks_recorded_values", missing: work.missing }];
   const { start, entries } = work;
   const group = (axis: "human_only" | "gitlink"): Refusal[] => {
     const paths = entries.filter((entry) => entry.axis === axis).map(({ path }) => path);

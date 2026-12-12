@@ -7,7 +7,7 @@ import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import { landingBlock } from "../src/landing.js";
 import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { type RunPlace, recordTaskCheckoutTip, refusedEntries, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { type RunPlace, recordTaskCheckoutTip, refusedEntries, resolverTipRefusal, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
   checkoutTaskBranch,
@@ -182,7 +182,10 @@ it("解き手の門は、記録した相手側の値を祖先に持たない tip
   git(place.path, "merge", "--abort");
   commitWork(place.path, "conflict.txt", "root version only\n");
 
-  expect(gate(db, ws, resolver, place).refusal).toEqual({ axis: "lacks_recorded_values", missing: [counterpart] });
+  const judged = gate(db, ws, resolver, place);
+
+  expect(judged.refusal).toBeUndefined();
+  expect(resolverTipRefusal(db, ws, resolver.id, judged.judged!.tip)).toEqual({ axis: "lacks_recorded_values", missing: [counterpart] });
 });
 
 it("完了した解き手を読む review の checkout も、同じ始点(記録した2つの値の機械的な merge)を持つ", async () => {
@@ -228,3 +231,4 @@ it("未決着の持ち主は、未決着の解き手がいる間 blocked で完�
   cancelTaskDirectly(db, getTask(db, owner.id)!, null, NOW, {}, "webui");
   expect(getTask(db, resolver.id)?.status).toBe("cancelled");
 });
+

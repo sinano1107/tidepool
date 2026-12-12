@@ -1094,7 +1094,7 @@ function buildManagementMcpServer(deps: ManagementMcpDeps): McpServer {
   server.registerTool(
     "cancel_task",
     {
-      description: withDefinitions(`Cancel a task and its unsettled descendants. The task must be human-authored, a board-registered root other than a question, or a task stranded under a root whose PR was closed outside the board or whose landing a human ended. A running task refuses with its id; after the human explicitly approves stopping it, call again with that id as stop_approval. ${TASK_ACK_DESCRIPTION} The ack also carries \`discarded\`: the done work (\`id\`, \`title\`) whose artifact on its task branch this cancel discarded — relay it to the human.`, "settled"),
+      description: withDefinitions(`Cancel a task and its unsettled descendants. The task must be human-authored, a board-registered root other than a question, a conflict resolver, or a task stranded under a root whose PR was closed outside the board or whose landing a human ended. A running task refuses with its id; after the human explicitly approves stopping it, call again with that id as stop_approval. ${TASK_ACK_DESCRIPTION} The ack also carries \`discarded\`: the done work (\`id\`, \`title\`) whose artifact on its task branch this cancel discarded — relay it to the human.`, "settled"),
       inputSchema: { task_id: z.string(), reason: requiredTextSchema.optional(), stop_approval: requiredTextSchema.optional() },
     },
     async ({ task_id, reason, stop_approval }) => {

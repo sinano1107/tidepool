@@ -4464,10 +4464,11 @@ function assertHumanEditableScope(db: Db, task: Task): void {
 function assertDirectlyCancellableScope(db: Db, task: Task, blockingRootOf: BlockingRootOf | undefined): void {
   // 受験者は親を持たないが root ではない —— root の agent が登録した答案で、外すのは failure の abandon か対象外し(ADR 0267 決定1)
   const root = task.parent_id === null && task.interview_target_id === null && task.type !== "question";
-  const inScope = getTextAuthor(db, task.id) === HUMAN_ACTOR_ID || root || !!blockingRootOf?.(task);
+  // ADR 0482 決定5: 盤面が立てた解き手も人間が cancel できる —— 盤面はその時点で作業台へ倒す
+  const inScope = getTextAuthor(db, task.id) === HUMAN_ACTOR_ID || root || resolverMarkOf(db, task.id) !== undefined || !!blockingRootOf?.(task);
   if (!inScope) {
     throw new DomainError(
-      "only a human-authored task, a board-registered root other than a question, or a task stranded under a root whose PR " +
+      "only a human-authored task, a board-registered root other than a question, a conflict resolver, or a task stranded under a root whose PR " +
         "was closed outside the board or whose landing a human ended can be directly cancelled — an agent-authored child (including an approved child), " +
         "an Interview examinee, a board-named attached child, and a board-named question are out of scope",
     );
@@ -4846,6 +4847,21 @@ export function registerResolver(
     BOARD_ACTOR_ID,
     "board",
   );
+}
+
+/** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く。区切り(conflict を見つけてから conflict の無い head を push する
+ *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)の後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
+ *  された(failure question の abandon か人間の cancel)なら作業台。 */
+export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workbench" {
+  const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
+  const raised = db
+    .prepare(
+      `SELECT t.status FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
+        WHERE t.parent_id = ? AND json_extract(reg.payload, '$.resolver') IS NOT NULL AND reg.id > ? ORDER BY reg.id`,
+    )
+    .pluck()
+    .all(rootId, pushed) as Task["status"][];
+  return raised.length >= 2 || raised.at(-1) === "cancelled" ? "workbench" : "resolver";
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */

@@ -994,13 +994,7 @@ type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal:
 export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
-  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 片側を捨てた tip を返させない
   const values = resolverValuesOf(db, task.id);
-  const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
-  if (missing.length > 0) {
-    const refused = { kind: "lacks_recorded_values" as const, missing, entries: shapes };
-    return { forkSource, refused, refusal: refusals(refused)[0] };
-  }
   if (start === undefined) {
     const refused = { kind: "no_shared_history" as const, fork_source: forkSource, entries: shapes };
     return { forkSource, refused, refusal: refusals(refused)[0] };
@@ -1018,6 +1012,14 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
   };
   const [refusal] = refusals(refused);
   return refusal ? { forkSource, refused, refusal } : { forkSource, refused, judged };
+}
+
+/** ADR 0482 決定6: 完了の門は、解き手の tip が pickup で記録した2つの値を祖先に持つことを要求する —— 片側を捨てた tip を返させない。門の無い
+ *  解放は掛けない(進行中の merge の WIP は相手側を親に持たない)。解き手でなければ undefined。 */
+export function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: string, tip: string): Refusal | undefined {
+  const values = resolverValuesOf(db, taskId);
+  const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
+  return missing.length > 0 ? { axis: "lacks_recorded_values", missing } : undefined;
 }
 
 /** ADR 0360 決定4: `tip` の tree の、盤面が settings を隠せない `.claude` の形。 */
@@ -3349,20 +3351,35 @@ function writeMergeTree(
   left: string,
   right: string,
 ): string | undefined {
+  const { clean, listed } = runMergeTree(workspace, left, right, []);
+  return clean ? listed.trim() : undefined;
+}
+
+/** `merge-tree --write-tree` の出力と、clean だったか(終了 1 は conflict の答え)。 */
+function runMergeTree(workspace: WorkspaceConfig, left: string, right: string, options: string[]): { clean: boolean; listed: string } {
   const [leftTip, rightTip] = git(workspace.path, "rev-parse", `${left}^{commit}`, `${right}^{commit}`).split("\n");
   try {
     // ADR 0356 決定5: merge-tree can run a repository's custom merge driver even though it leaves the worktree alone.
-    return withBoardGit(workspace.path, (view, gitDir) => {
-      // pickup・登録・作業台は shallow な名前の場所を拒む(ADR 0411 決定5)。解放の merge back(session の途中で shallow になった名前の場所)と
-      // 追いつき(`catchUpTaskBranch`)はまだ届く(#3788)—— 隔離 view に shallow の境界を引き継ぐ
-      const shallow = git(workspace.path, "rev-parse", "--path-format=absolute", "--git-path", "shallow");
-      if (existsSync(shallow)) writeFileSync(join(gitDir, "shallow"), readFileSync(shallow));
-      return view(["merge-tree", "--write-tree", leftTip!, rightTip!]).trim();
-    });
+    return {
+      clean: true,
+      listed: withBoardGit(workspace.path, (view, gitDir) => {
+        // pickup・登録・作業台は shallow な名前の場所を拒む(ADR 0411 決定5)。解放の merge back(session の途中で shallow になった名前の場所)と
+        // 追いつき(`catchUpTaskBranch`)はまだ届く(#3788)—— 隔離 view に shallow の境界を引き継ぐ
+        const shallow = git(workspace.path, "rev-parse", "--path-format=absolute", "--git-path", "shallow");
+        if (existsSync(shallow)) writeFileSync(join(gitDir, "shallow"), readFileSync(shallow));
+        return view(["merge-tree", "--write-tree", ...options, leftTip!, rightTip!]);
+      }),
+    };
   } catch (err) {
     if ((err as { status?: number } | null)?.status !== 1) throw err;
-    return undefined;
+    return { clean: false, listed: String((err as { stdout?: unknown }).stdout ?? "") };
   }
+}
+
+/** `left` に `right` を merge すると conflict する path —— 解き手に届く文が名指す(ADR 0482 決定2)。 */
+function conflictedPaths(workspace: WorkspaceConfig, left: string, right: string): string[] {
+  const { listed } = runMergeTree(workspace, left, right, ["--name-only", "--no-messages"]);
+  return [...new Set(listed.split("\n").slice(1).filter(Boolean))];
 }
 
 /** ADR 0103 決定3 / ADR 0243 決定4: `firstParent` と `secondParent` の merge commit を、ref を書く**前に**作る —— index も
@@ -6124,13 +6141,21 @@ export class PromotionStopError extends Error {}
 /** ADR 0105 決定2: catch the task branch up to the protected ref with the task branch as first parent.
  *  ADR 0356 決定5: a checked-out branch's worktree follows its ref.
  *  ADR 0382 決定1: a conflict opens the (workspace, task branch, protected branch) workbench under `workbenchBase`. */
-export function catchUpTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: string, workbenchBase: string, now: Date, answer: "retry" | "merge" = "retry"): void {
+export function catchUpTaskBranch(
+  db: Db, workspace: WorkspaceConfig, taskId: string, workbenchBase: string, now: Date, answer: "retry" | "merge" = "retry",
+  /** ADR 0482 決定2: conflict を解き手に渡す手(conflict した path を受ける)。渡されれば作業台を開かず、解き手を立てたとして true を返す。 */
+  raiseResolver?: (conflicted: string[]) => void,
+): boolean {
   const branch = taskBranch(taskId);
   const ref = `refs/heads/${branch}`;
   const protectedRef = protectedBranchRef(workspace);
-  if (isAncestor(workspace, protectedRef, ref)) return;
+  if (isAncestor(workspace, protectedRef, ref)) return false;
   const taskSha = git(workspace.path, "rev-parse", ref);
   const merged = mergeCommit(db, workspace, taskSha, protectedRef, `Merge ${protectedRef} into ${branch}`);
+  if (merged === undefined && raiseResolver) {
+    raiseResolver(conflictedPaths(workspace, taskSha, protectedRef));
+    return true;
+  }
   if (merged === undefined) {
     // 捨てる文は無い —— もう1つの出口は `abandon promotion` のまま(text A2)。`merge` の中の追いつきは `merge` を言い直させる(text A3 の形)
     const exit = () => (answer === "merge" ? "Then answer `merge` again." : "Then answer `retry`.");
@@ -6138,7 +6163,9 @@ export function catchUpTaskBranch(db: Db, workspace: WorkspaceConfig, taskId: st
     throw new PromotionStopError(workbenchConflict(workspace, workbenchBase, { subject: protectedBranch(workspace), carried: exactProtectedBranchRef(workspace), target: branch, exit }, "."));
   }
   advanceBranch(db, workspace, ref, taskSha, merged, { reason: "catch_up", taskId, at: now });
+  return false;
 }
+
 
 /** ADR 0103 決定1: 保護ブランチの今の値が盤面の記録と一致すれば返し、一致しなければ(記録に行が無い場合も)帯域外として投げる ——
  *  local 着地と `take in` が書く先の値として使う。 */
