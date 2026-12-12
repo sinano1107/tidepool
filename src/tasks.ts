@@ -5111,11 +5111,6 @@ export function countLiveReceivers(db: Db, rootId: string): number {
     .get(rootId) as number;
 }
 
-/** ADR 0492 決定6: 内容の床が名前の場所を読む前の短絡 —— 子孫に done の work があるか。無ければ届いていない内容も無い。 */
-export function hasDoneWorkUnder(db: Db, rootId: string): boolean {
-  return db.prepare(`${subtreeSql("?")} SELECT 1 FROM tasks t JOIN subtree s ON t.id = s.id WHERE t.id <> ? AND t.type = 'work' AND t.status = 'done' LIMIT 1`).get(rootId, rootId) !== undefined;
-}
-
 /** ADR 0492 決定4: 根自身とその子孫の書く先で開いている merge back の作業台の question のうち最も古いもの —— `merge` 回答の拒否文が名指す受け手。 */
 export function openMergeBackWorkbenchUnder(db: Db, rootId: string): string | undefined {
   return db

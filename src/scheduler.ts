@@ -69,7 +69,6 @@ import {
   escalateTask,
   expandIssue,
   getTask,
-  hasDoneWorkUnder,
   inInterviewRoomTree,
   interviewRootIdOf,
   isWorkSide,
@@ -942,9 +941,10 @@ export function startScheduler(deps: {
     resolverMarkOf(db, head.id) !== undefined && readAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
 
   /** ADR 0492 決定6: 内容の床 —— 帰り先が head である子孫の done の work の内容が `task/<head>` に届くまで head を外す。収束の pass の間に走る
-   *  pickup でも、受け手が立つ前の head を拾わない。 */
+   *  pickup でも、受け手が立つ前の head を拾わない。入口が比べなかった head(タスクブランチの無い task・Interview の task)は帰り先に
+   *  ならないので読まない —— 名前を引き直さない。 */
   const belowContentFloor = (head: Task, entered: EnteredPlace | undefined) =>
-    hasDoneWorkUnder(db, head.id) &&
+    entered !== undefined &&
     readAtPickupPlace(head, entered, (named) => undeliveredInto(db, named, workspace?.name, head.id, () => clock.now()) !== undefined);
 
   /** task の性質の門を順に通す: 入口の読み → issue の展開 → 親の文面。 */
