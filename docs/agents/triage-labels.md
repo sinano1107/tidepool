@@ -85,7 +85,7 @@ as history: each `high` issue's own comment says which test put it there.
 **Default is `low`** when it is unclear whether a test applies. Whoever files an issue labels it; raising it needs one line saying what it blocks.
 Whoever sets `high` also draws the gate issue's edge when it can. A filer that cannot — a board worker, whose GitHub verbs
 have no blocked-by — sets the label only. `/triage-sweep` reconciles the two forms at its start: every open `high` issue the
-gate issue is not blocked by gets its edge, whatever its state labels.
+gate issue is not blocked by gets its edge, whatever its state labels, and an edge to an open issue not on `high` is removed.
 Readers: `/triage-sweep` orders its queue unlabeled → `high` → `medium` and leaves `low` out unless invoked
 as `/triage-sweep <N> low`, which sweeps only the `low` set; the sweep
 applies the label itself (it is not a state move, so no approval is involved); filing steps in `/triage`,
