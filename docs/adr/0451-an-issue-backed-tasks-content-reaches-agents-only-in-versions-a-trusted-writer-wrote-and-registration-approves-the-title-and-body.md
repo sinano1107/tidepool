@@ -2,6 +2,8 @@
 
 **Status 追記: 決定6 の版の question は、決着した issue-backed task にも状態を変えずに子として立ち(走っている task には今どおり立てない)、読み手は held で待つ。答えは「進める / 直して読み直す」に、未決着の task だけ cancel を足し、推奨は「直して読み直す」になる。決定10 の PR タイトルの線は変わらない([ADR 0458](0458-a-child-under-an-integration-review-receives-what-the-reviewed-task-was-asked-and-an-issue-version-question-is-a-child-of-the-issue-backed-task-that-holds-its-readers.md)、2026-12-05、issue #4247)。**
 
+**Status 追記: 決定2・5 の書き手の判定は、worker が GitHub の verb で直した文を記録で worker の文と読む —— 扉の文を App の身元で書き換えても `human_door` のまま信頼されないようにする。扉の文は worker の verb で直せない([ADR 0495](0495-a-worker-records-and-fixes-issue-dependencies-through-board-github-verbs-and-its-reach-is-granted-per-operation-and-edit-scope.md)、#4590)。**
+
 2026-11-29 の triage / grilling(issue #4074、#4045 / ADR 0450 の派生)で決定。issue に連動した task の内容は、タイトル・本文・全コメントを
 書き手を問わず展開して worker に渡している。ADR 0016 が live 参照を選んだ根拠(issue を磨けば届き、コメント1本で追加の指示が渡る)は、
 スレッドの書き手がみな指示の持ち主であることを前提にしていた。この repo は PUBLIC で、GitHub の誰でもコメントでき、自分の issue の本文と

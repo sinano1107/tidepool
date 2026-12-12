@@ -2,6 +2,8 @@
 
 **Status 追記: GitHub は代理 MCP の対象から外れ、盤面の GitHub の verb になる —— 決定1 の「唯一の形」は GitHub 以外のサーバについての決定になり、決定5 の GitHub wrapper は置き換わる。決定3 の付与は agent 定義の要求のまま、review の最大 `external_write` はコードの定数として残り、authority profile の外向きの上限と、人間が盤面設定で決める役の上限との交わりで効く([ADR 0450](0450-a-worker-files-and-reads-issues-through-board-github-verbs-and-what-it-may-reach-is-the-intersection-of-its-request-its-authority-ceiling-and-its-roles-ceiling.md) 決定1・4・5、2026-11-29、issue #4045)。**
 
+**Status 追記: 決定3 の分類に `external_append` が入り、review 系の代理 MCP の既定は `external_append` になる(最大は `external_write` のまま、[ADR 0495](0495-a-worker-records-and-fixes-issue-dependencies-through-board-github-verbs-and-its-reach-is-granted-per-operation-and-edit-scope.md)、#4590)。**
+
 **Status 追記: 決定5 の task と spawn への帰属は、spawn ごとの合札で読む([ADR 0439](0439-a-worker-mcp-call-is-the-workers-only-with-its-spawns-tally-and-the-tally-never-reaches-the-workers-tools.md) 決定7、2026-11-27、issue #3978)。**
 
 2026-10-29 の grilling(issue #2695)で決定。本人の Mac で使っている MCP(GitHub・context-vault・context7)と Mac にしか無い道具(Blender、
