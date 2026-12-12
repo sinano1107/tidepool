@@ -7,7 +7,7 @@ import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import { landingBlock } from "../src/landing.js";
 import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
   checkoutTaskBranch,
@@ -260,4 +260,52 @@ it("人間が実装した根の追いつきの conflict は、解き手でなく
 
   expect(nextCatchUpReceiver(db, agentRoot.id)).toBe("resolver");
   expect(nextCatchUpReceiver(db, humanRoot.id)).toBe("workbench");
+});
+
+/** 保護ブランチ側が root と別の file だけを変えた根 —— 書く先と相手側の merge は clean。 */
+const cleanRoot = (name: string) =>
+  conflictedRoot(name, (publisher) => {
+    git(publisher, "reset", "--quiet", "--hard", "HEAD~1");
+    commitWork(publisher, "protected.txt", "protected\n");
+  });
+
+// ADR 0482 決定4・6: pickup の時点で merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session は始まらない
+it("pickup の入口で書く先と相手側の merge が clean なら、盤面がその merge で task/<root> を進め、解き手を拾わずに盤面の名義で cancel する", async () => {
+  const { db, ws, root } = await cleanRoot("resolver-clean-at-pickup");
+  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  const [target, counterpart] = [git(ws.path, "rev-parse", `task/${root.id}`), git(ws.path, "rev-parse", COUNTERPART)];
+
+  expect(await settleCleanResolverAtPickup(db, ws, resolver, undefined, () => NOW)).toBe(true);
+
+  const merged = git(ws.path, "rev-parse", `task/${root.id}`);
+  expect(git(ws.path, "rev-parse", `${merged}^1`, `${merged}^2`)).toBe(`${target}\n${counterpart}`);
+  expect(getTask(db, resolver.id)?.status).toBe("cancelled");
+  const events = listEvents(db, resolver.id);
+  expect(events.filter(({ kind }) => kind === "task_picked_up" || kind === "task_checkout_opened")).toEqual([]);
+  expect(events.find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { kind: "task_cancelled", resolver_merged_cleanly: merged } });
+  // 盤面の cancel は作業台へ倒さない —— 立った1本には数え(区切りに2本まで)、2本目が立てば区切りの上限に届く
+  expect(nextCatchUpReceiver(db, root.id)).toBe("resolver");
+  const second = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  completeTask(db, second, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  expect(nextCatchUpReceiver(db, root.id)).toBe("workbench");
+});
+
+it("pickup の入口で merge が conflict すれば、盤面は何も書かず解き手は今どおり拾われる", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-conflict-at-pickup");
+  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  const target = git(ws.path, "rev-parse", `task/${root.id}`);
+
+  expect(await settleCleanResolverAtPickup(db, ws, resolver, undefined, () => NOW)).toBe(false);
+
+  expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(target);
+  expect(getTask(db, resolver.id)?.status).toBe("todo");
+});
+
+it("人間が cancel した解き手は区切りの最後なら作業台へ倒す(盤面の cancel との違い)", async () => {
+  const { db, root } = await conflictedRoot("resolver-human-cancel-falls");
+  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+
+  cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
+
+  expect(nextCatchUpReceiver(db, root.id)).toBe("workbench");
 });

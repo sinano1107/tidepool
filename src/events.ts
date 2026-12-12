@@ -407,6 +407,9 @@ export type EventPayload =
   | { kind: "task_cancelled"; origin_question_id: string; missing_head: string }
   // ADR 0121: 再分解が破棄した旧判断の子 —— origin_breach_task_id は前提の破綻を宣言した子
   | { kind: "task_cancelled"; origin_breach_task_id: string }
+  // ADR 0482 決定4・6: 解き手の pickup の時点で書く先と相手側の merge が clean だった —— 盤面がその merge(`merged`)で書く先を進め、盤面の名義で
+  // 解き手を cancel した(人間の cancel と違い、作業台を開かない)
+  | { kind: "task_cancelled"; resolver_merged_cleanly: string }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free
   // text (null when they gave none). Shared by every task the cascade touches

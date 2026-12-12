@@ -190,6 +190,7 @@ import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
+  cancelResolverByBoard,
   carriesReadOnly,
   countedAncestors,
   derivedWorkspace,
@@ -867,6 +868,23 @@ function writeResolverDiffStart(task: Task, checkout: string, values: ResolverVa
   const start = resolverDiffStart(checkout, values);
   git(checkout, "update-ref", TASK_DIFF_START_REF, start);
   return { task: task.id, start, merge: true };
+}
+
+/** ADR 0482 決定4・6: 解き手の pickup の入口で、その時点の書く先と相手側の値の merge が clean なら、盤面がその merge で書く先を進め(次の収束が今の道で
+ *  push する)、解き手を盤面の名義で cancel して true を返す —— worker の session は始まらない。書く先がすでに相手側を含めば進めずに cancel する。
+ *  自分のブランチを持つ解き手(拾い直し)は対象外 —— 途中の解決を門を通さずに書く先へ運ばない。相手側は読む前に引き直す。 */
+export async function settleCleanResolverAtPickup(db: Db, named: WorkspaceConfig, task: Task, auth: GitHubAuth | undefined, now: () => Date): Promise<boolean> {
+  const mark = resolverMarkOf(db, task.id);
+  if (!mark || hasTaskBranch(db, task.id)) return false;
+  await refreshProtectedBranch(db, named, auth, now, task.id);
+  const ref = `refs/heads/${mark.target}`;
+  const target = git(named.path, "rev-parse", "--verify", `${ref}^{commit}`);
+  const counterpart = git(named.path, "rev-parse", "--verify", `${mark.counterpart}^{commit}`);
+  const merged = isAncestor(named, counterpart, target) ? target : mergeCommit(db, named, target, counterpart, `Merge ${mark.counterpart} into ${mark.target}`);
+  if (merged === undefined) return false;
+  if (merged !== target) advanceBranch(db, named, ref, target, merged, { reason: "catch_up", taskId: task.parent_id, at: now() });
+  cancelResolverByBoard(db, task.id, merged, now());
+  return true;
 }
 
 /** ADR 0482 決定6: tip がまだ相手側の値を含まなければ、checkout で merge を始めて conflict の印を残す —— 解き手の仕事は進行中の merge を解いて

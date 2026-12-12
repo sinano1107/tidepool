@@ -4851,7 +4851,8 @@ export function registerResolver(
 
 /** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く。人間が実装した根は作業台。区切り(conflict を見つけてから conflict の無い head を push する
  *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)の後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
- *  された(failure question の abandon か人間の cancel)なら作業台。 */
+ *  された(failure question の abandon か人間の cancel)なら作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える
+ *  (決定5 の上限は区切りに立てる解き手の数)。 */
 export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workbench" {
   // 人間担当の根と同じく、人間が実装した根の conflict も作業台が受ける —— 担い手を写した解き手を agent が拾わない
   const carrier = lineageCarrier(db, getTask(db, rootId)!);
@@ -4859,12 +4860,19 @@ export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workb
   const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
   const raised = db
     .prepare(
-      `SELECT t.status FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
+      `SELECT CASE WHEN t.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = t.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}')
+                   THEN 'fell' ELSE t.status END
+         FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
         WHERE t.parent_id = ? AND json_extract(reg.payload, '$.resolver') IS NOT NULL AND reg.id > ? ORDER BY reg.id`,
     )
     .pluck()
-    .all(rootId, pushed) as Task["status"][];
-  return raised.length >= 2 || raised.at(-1) === "cancelled" ? "workbench" : "resolver";
+    .all(rootId, pushed) as string[];
+  return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
+}
+
+/** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`merged` は書く先を進めた merge)。 */
+export function cancelResolverByBoard(db: Db, resolverId: string, merged: string, now: Date): void {
+  cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", resolver_merged_cleanly: merged }, "board");
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */
@@ -5922,6 +5930,8 @@ function cancelOrigin(
     const { reason } = latestEventOfTask(db, taskId, "task_cancelled_directly")!.payload;
     return { origin_direct_cancel: { reason } };
   }
+  // ADR 0482 決定4・6: 盤面が clean な merge で書く先を進めて倒した解き手 —— 人間の判断の一跳びは無い
+  if ("resolver_merged_cleanly" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

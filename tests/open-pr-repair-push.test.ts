@@ -243,6 +243,37 @@ it("追いつき merge の conflict は盤面の workspacesDir の下に作業�
   expect(git(occupantCheckout, "status", "--porcelain")).toBe("");
 });
 
+// ADR 0482 決定6: 解き手の pickup の時点で merge が clean になっていれば、盤面が書く先を進めて解き手を cancel し、worker を起動しない
+it("追いつきの conflict で立った解き手は、pickup の時点で merge が clean になっていれば起動されず、盤面が task/<root> を進めて cancel し、昇格が進む", async () => {
+  const { workspace } = await makeLandingWorkspace("squash-catch-up-clean-at-pickup");
+  const work = await landedWork(workspace);
+  const repair = attachChild(t, work.id, "repair conflicting after squash");
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/move`, { after: null });
+  await t.clock.advance(HOUR);
+  await squashTaskIntoOrigin(workspace, work.id);
+  await changeProtectedFile(workspace, "repair.txt", "protected version\n");
+  t.github.scriptMergedOutside(work.pr_number);
+  commitWork(checkoutOf(t.db, repair.id), "repair-extra.txt", "more of the repair\n");
+  commitWork(checkoutOf(t.db, repair.id), "repair.txt", "task version\n");
+  // 収束は止めず、pickup だけを止めて、解き手が拾われる前の窓を作る
+  await api(t.baseUrl, "POST", "/api/pause", { paused: true });
+  expect((await completeViaMcp(t, repair.id)).isError ?? false).toBe(false);
+  const resolverOf = async () => (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === repair.id && task.type === "work");
+  await vi.waitFor(async () => expect(await resolverOf()).toBeDefined());
+  const resolver = await resolverOf();
+  // 解き手が拾われる前に、保護ブランチ側が task の版に揃った —— merge は clean になる
+  await changeProtectedFile(workspace, "repair.txt", "task version\n");
+
+  await api(t.baseUrl, "POST", "/api/pause", { paused: false });
+
+  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", `/api/tasks/${resolver.id}`)).json.status).toBe("cancelled"));
+  expect(t.worker.started.map((s) => s.id)).not.toContain(resolver.id);
+  expect(git(workspace.path, "merge-base", "--is-ancestor", "refs/remotes/origin/main", `task/${repair.id}`)).toBe("");
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(t.github.requests).toContainEqual(expect.objectContaining({ branch: `task/${repair.id}`, base: "main" })));
+  expect((await questions(t)).filter((q: any) => q.status === "todo" && q.question_pending_pr_promotion_task_id === repair.id)).toEqual([]);
+});
+
 it("追いつきの git 道具が壊れた失敗を conflict と偽らず PR 昇格失敗 question に残す", async () => {
   const { workspace } = await makeLandingWorkspace("squash-catch-up-tool-error");
   const work = await landedWork(workspace);
