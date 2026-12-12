@@ -551,6 +551,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   const landing = createLanding({
     db,
     clock: options.clock,
+    assigneeDeps: { agentRegistered: options.agentRegistered, resolvesToBuiltIn: options.resolvesToBuiltIn },
     workspace: options.workspace,
     resolveWorkspace: options.resolveWorkspace,
     github: options.github ?? null,

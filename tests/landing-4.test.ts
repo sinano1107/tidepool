@@ -2914,7 +2914,7 @@ it("着地の比較: tip を読めずに立った question を断念した根は
 });
 
 it("着地の比較: 追いつきが作業台の tip を取り込んだ retry が push の準備の間に動いた ref で止まれば、拒否文は ref を名指し text C6 も言う", async () => {
-  const c = await catchUpConflictRoot("catch-up-taken-in-then-moved");
+  const c = await catchUpConflictRoot("catch-up-taken-in-then-moved", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.resolve();

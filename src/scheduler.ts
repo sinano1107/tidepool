@@ -80,6 +80,7 @@ import {
   pickupTask,
   raiseIssueVersionQuestion,
   recordPrTitle,
+  resolverMarkOf,
   resolveTaskAgent,
   reviewTargetOf,
   settleQuestionAsObserved,
@@ -126,6 +127,7 @@ import {
   RefsMovedError,
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
+  settleCleanResolverAtPickup,
   taskNamedPlace,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -914,12 +916,29 @@ export function startScheduler(deps: {
     return { skip: "head" };
   }
 
+  /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
+   *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
+  async function resolverSettledCleanly(head: Task, entered: EnteredPlace | undefined): Promise<boolean> {
+    const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
+    if (!resolve || resolverMarkOf(db, head.id) === undefined) return false;
+    const named = resolve(derivedWorkspace(db, head));
+    try {
+      return await settleCleanResolverAtPickup(db, entered ? enteredAt(entered, named) : named, head, githubAuth, () => clock.now());
+    } catch (err) {
+      // 入口の他の項と同じく、読めない名前の場所は修復案内つきの Quarantine にして head を外す —— 盤面全体の pickup を止めない
+      if (err instanceof DeclaredRepoMismatchError || err instanceof WorkspaceRepoMismatchError) throw err;
+      await quarantineWithRepoAccessGuidance(named, err, () => true);
+      return true;
+    }
+  }
+
   /** task の性質の門を順に通す: 入口の読み → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
     try {
       const entrance = await pickupEntranceOf(head);
       if (!("pass" in entrance)) return entrance;
       const entered = entrance.pass;
+      if (await resolverSettledCleanly(head, entered)) return { skip: "head" };
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);

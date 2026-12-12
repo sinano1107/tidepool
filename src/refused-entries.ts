@@ -23,6 +23,8 @@ export type Refusal =
   | UnhideableEntry
   | { axis: "no_shared_history"; fork_source: string; start?: string }
   | { axis: "unresolved_start"; reason: string }
+  // ADR 0482 決定6: 完了の門だけが掛ける —— 解き手の tip が pickup で記録した値(`missing` はそのうち tip に無いもの)を祖先に持たない
+  | { axis: "lacks_recorded_values"; missing: string[] }
   | { axis: "human_only" | "gitlink"; start: string; paths: string[] };
 
 /** 判定の当たりを門の順(`.claude` の形 → 始点 → 人間しか書けない path → gitlink)に。始点の無い形は必ず当たる。 */
@@ -59,6 +61,11 @@ export function refusalWording(refusal: Refusal): { fact: string; fix: string } 
       };
     case "unresolved_start":
       return { fact: `the board cannot tell where the task's changes start: ${refusal.reason}`, fix: "escalate" };
+    case "lacks_recorded_values":
+      return {
+        fact: `the task branch tip does not contain ${refusal.missing.join(" and ")}, which the board recorded for the merge you resolve`,
+        fix: "finish the merge so that your tip contains both values, and commit, then call complete_task again",
+      };
     case "human_only":
       // spec #3273 text A11(ADR 0371 決定11 / ADR 0376 決定12): 人間が入れることだけを言い、その手順は言わない
       return {

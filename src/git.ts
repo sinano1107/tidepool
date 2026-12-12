@@ -61,6 +61,9 @@ export function resolvedCommit(place: { path: string }, sha: string, readGit = g
 export const keepAroundRef = (sha: string): string => `refs/keep-around/${sha}`;
 
 /** `ancestor` が `descendant` に含まれているか = ff で運べるか。 */
+/** ref の短い名前(`refs/heads/x` → `x`、`refs/remotes/origin/x` → `origin/x`)。 */
+export const shortRef = (ref: string) => ref.replace(/^refs\/(heads|remotes)\//, "");
+
 export const isAncestor = (repo: { path: string }, ancestor: string, descendant: string, readGit = git): boolean =>
   gitAnswers(() => readGit(repo.path, "merge-base", "--is-ancestor", ancestor, descendant));
 

@@ -18,6 +18,7 @@ import {
   editTask,
   getTask,
   listBoard,
+  listChildren,
   recordPrOpened,
   registerTask,
   type Task,
@@ -307,7 +308,7 @@ it("走っている回の途中で届いた retry は、その後に始まる回
   expect(getTask(db, failed.id)?.pr_number).not.toBeNull();
 });
 
-it("fork 元が squash 着地した根は保護ブランチへ merge で追いついてから PR を開く", async () => {
+it("fork 元が squash 着地した根は保護ブランチへ merge で追いついてから PR を開き、clean な追いつきには解き手を立てない", async () => {
   const { workspace } = await makeLandingWorkspace("landing-catch-up");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -350,6 +351,7 @@ it("fork 元が squash 着地した根は保護ブランチへ merge で追い�
     kind: "landed",
     form: "pull_request_opened",
   });
+  expect(listChildren(db, repair.id).filter(({ type }) => type === "work")).toEqual([]);
   expect(
     git(
       workspace.path,
@@ -373,7 +375,7 @@ it("fork 元が squash 着地した根は保護ブランチへ merge で追い�
 // ADR 0371 決定7・11 / spec #3273 pin A9: 追いつきの conflict は昇格の失敗の中で作業台を開き、question の本文がそれを言う(text A2)。
 // retry は人間の merge を取り込み、追いついてから push する(ADR 0376 決定8)
 it("追いつきの conflict は作業台を開いて本文が名指し、作業台で merge して retry すると取り込んで PR を開く", async () => {
-  const c = await catchUpConflictRoot("catch-up-conflict-workbench");
+  const c = await catchUpConflictRoot("catch-up-conflict-workbench", { fallen: true });
 
   const verdict = await convergeOn(c.landing, c.repair.id);
 
@@ -401,7 +403,7 @@ it("追いつきの conflict は作業台を開いて本文が名指し、作業
 
 // spec #3273 text C6: 作業台を残す追いつきの取り込みは、retry の回答の応答が C6 を言う
 it("追いつきの取り込みの後に作業台に人間の作業が残れば、作業台の branch を包む commit へ進め、retry の応答が text C6 を言う", async () => {
-  const c = await catchUpConflictRoot("catch-up-conflict-kept-workbench");
+  const c = await catchUpConflictRoot("catch-up-conflict-kept-workbench", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.resolve();
@@ -419,7 +421,7 @@ it("追いつきの取り込みの後に作業台に人間の作業が残れば�
 });
 
 it("追いつきの conflict で作業台を開けなくても本文はその理由を言い、retry の答え直しが作業台を開く(text A7d)", async () => {
-  const c = await catchUpConflictRoot("catch-up-conflict-no-workbench");
+  const c = await catchUpConflictRoot("catch-up-conflict-no-workbench", { fallen: true });
   // 段の場所にファイルがあって作業台の dir を作れない
   const segment = dirname(workbenchPath(c.workbenchBase, { task: c.repair.id }, "origin/main"));
   writeFileSync(segment, "in the way\n");
@@ -440,7 +442,7 @@ it("追いつきの conflict で作業台を開けなくても本文はその理
 });
 
 it("別の失敗で開いていた昇格失敗 question への retry は追いつきの conflict に当たって拒まれ、作業台を開き、作業台で merge した次の retry が通る", async () => {
-  const c = await catchUpConflictRoot("catch-up-conflict-on-retry", { openFailure: true });
+  const c = await catchUpConflictRoot("catch-up-conflict-on-retry", { openFailure: true, fallen: true });
   const [failure] = promotionFailures(c.db, c.repair.id);
   const before = git(c.workspace.path, "rev-parse", c.target);
 
@@ -462,7 +464,7 @@ it("別の失敗で開いていた昇格失敗 question への retry は追い�
 });
 
 it("作業台で merge した後に origin の保護ブランチが進めば、retry は `board/origin/main` を名指して拒まれ、その ref を新しい値へ引き直し、何も書かない", async () => {
-  const c = await catchUpConflictRoot("catch-up-conflict-origin-moved");
+  const c = await catchUpConflictRoot("catch-up-conflict-origin-moved", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.resolve();
@@ -482,7 +484,7 @@ it("作業台で merge した後に origin の保護ブランチが進めば、r
 
 // spec #3273 text A7c / D6(ADR 0376 決定12): remote-backed の入口の人間しか書けない path の拒否は origin への道を言う
 it("追いつきの作業台の tip が人間しか書けない path を変えていれば、retry は text D6 の道を言って拒み何も書かない", async () => {
-  const c = await catchUpConflictRoot("catch-up-conflict-human-only");
+  const c = await catchUpConflictRoot("catch-up-conflict-human-only", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.resolve();
@@ -503,7 +505,7 @@ it("追いつきの作業台の tip が人間しか書けない path を変え�
 
 // ADR 0382 追記(#3769): 追いつきの作業台も、他の task のブランチの commit を持つ tip を拒む —— 運ばれる側だけを merge し直す手を言う
 it("追いつきの作業台で別の task のブランチを merge した tip は、retry が `board/origin/main` だけを merge し直す手を言って拒み何も書かない", async () => {
-  const c = await catchUpConflictRoot("catch-up-carries-other-task");
+  const c = await catchUpConflictRoot("catch-up-carries-other-task", { fallen: true });
   const other = landingWork(c.db, c.clock);
   await commitThroughTaskCheckout(c.db, c.clock, c.workspace, other, "other.txt", "other\n");
   await convergeOn(c.landing, c.repair.id);
@@ -528,7 +530,7 @@ it("追いつきの作業台で別の task のブランチを merge した tip �
 // ADR 0382 決定1・2(#3347): 追いつきの作業台と子の merge back の作業台は別の鍵 —— 子は盤面が運び、人間の追いつきの tip はその後の
 // 書く先を欠いて A7a で1回増える
 it("追いつきの作業台に人間の `board/origin/main` の merge があり子の merge back が根に届いていなければ、retry は子を盤面が運び、追いつきの取り込みを `board/task/<root>` を名指して拒み、それを merge した次の retry が通る", async () => {
-  const c = await catchUpConflictRoot("catch-up-with-undelivered-child", { undeliveredChild: true });
+  const c = await catchUpConflictRoot("catch-up-with-undelivered-child", { undeliveredChild: true, fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.expectA2(failure!.purpose);
@@ -1647,7 +1649,7 @@ it("作業台で merge した後に出元 repo のタスクブランチがまた
 // ADR 0376 決定8 / spec #3273 pin D7: 順は「人間の tip の取り込み → 追いつき → push」—— 追いつきが先なら、収束は conflict の文(text A2)で
 // 止まり、retry は人間の tip が書く先の新しい値を欠くとして拒む
 it("追いつきが conflict する根でも収束は先に出元 repo の head を確かめて text D1 で止まり、人間の tip が origin の保護ブランチも含めば、retry の追いつきは何も足さず取り込んだ commit がそのまま push される", async () => {
-  const c = await catchUpConflictRoot("outside-commits-before-catch-up");
+  const c = await catchUpConflictRoot("outside-commits-before-catch-up", { fallen: true });
   git(c.workspace.path, "push", "head-repo", c.target);
   const head = await pushOutsideBoard(c.workspace, c.repair.id);
   const before = git(c.workspace.path, "rev-parse", c.target);
