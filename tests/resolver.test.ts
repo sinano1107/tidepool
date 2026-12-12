@@ -8,7 +8,7 @@ import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from 
 import type { ConflictedPath } from "../src/git.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
   boardAdvancesTaskBranch,
@@ -40,12 +40,13 @@ const NOW = new Date("2026-12-12T00:00:00.000Z");
 const EXECUTOR = "kani";
 const COUNTERPART = "refs/remotes/origin/main";
 
-/** done の根 —— `task/<root>` は `conflict.txt` を変え、origin の保護ブランチも同じ行を変えた。`protectedSide` は保護ブランチ側に
- *  足す内容(publisher の clone で commit して push する)。名前の場所の写し `refs/remotes/origin/main` はその後に引く。 */
+/** done の根 —— `task/<root>` は `file` を変え、origin の保護ブランチも同じ行を変えた(内容は `sides` の根の側・保護ブランチの側)。`protectedSide` は
+ *  保護ブランチ側に足す内容(publisher の clone で commit して push する)。名前の場所の写し `refs/remotes/origin/main` はその後に引く。 */
 async function conflictedRoot(
   name: string,
   protectedSide: (publisher: string, ws: WorkspaceConfig, db: ReturnType<typeof openDb>) => void | Promise<void> = () => {},
   file = "conflict.txt",
+  sides: [string | Buffer, string | Buffer] = ["root version\n", "protected version\n"],
 ) {
   const db = openDb(":memory:");
   onTestFinished(() => {
@@ -55,13 +56,13 @@ async function conflictedRoot(
   rememberFixtureHeadRepos(db);
   const root = registerTask(db, { type: "work", title: "root", purpose: "ship the root change", completion_criteria: "the PR exists" }, NOW, ...HUMAN_WEBUI);
   checkoutTaskBranch(db, ws, root.id);
-  commitWork(ws.path, file, "root version\n");
+  commitWork(ws.path, file, sides[0]);
   git(ws.path, "checkout", "main");
   completeOnTaskBranch(db, root, EXECUTOR, NOW);
   settleReviews(db, NOW);
   const publisher = await tempDir("tidepool-protected-side-");
   git(publisher, "clone", ws.repo!, ".");
-  commitWork(publisher, file, "protected version\n");
+  commitWork(publisher, file, sides[1]);
   await protectedSide(publisher, ws, db);
   git(publisher, "push", "origin", "main");
   git(ws.path, "fetch", "origin", "main");
@@ -212,6 +213,30 @@ it("完了した解き手を読む review の checkout も、同じ始点(記録
 
   expect(latestEventOfTask(db, review.id, "task_checkout_opened")?.payload.task_diff).toEqual({ task: resolver.id, start, merge: true });
   expect(git(reviewPlace.path, "rev-parse", TASK_DIFF_START_REF)).toBe(start);
+});
+
+// ADR 0482 決定8: 門の tip から述語の入力を読む手 —— 述語そのものの場合分けは tests/resolution-review.test.ts
+it("門は、両側を並べた解決には review が要らないと判じ、同じ解決でも file の mode を変えれば要ると判じる", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-review-mode");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  resolveAndCommit(place);
+  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, ws, resolver, place).judged!)).toBe(false);
+
+  git(place.path, "update-index", "--chmod=+x", "conflict.txt");
+  git(place.path, "commit", "--quiet", "-m", "make the resolved file executable");
+
+  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, ws, resolver, place).judged!)).toBe(true);
+});
+
+it("門は、UTF-8 で読めない byte の行を片側の2つに揃えた解決を判じずに review が要ると判じる", async () => {
+  const latin1 = (text: string) => Buffer.from(text, "latin1");
+  const { db, ws, root } = await conflictedRoot("resolver-review-latin1", undefined, "conflict.txt", [latin1('name = "Jos\xe9"\n'), latin1('name = "Jos\xe8"\n')]);
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  writeFileSync(join(place.path, "conflict.txt"), latin1('name = "Jos\xe9"\nname = "Jos\xe9"\n'));
+  git(place.path, "add", "-A");
+  git(place.path, "commit", "--quiet", "--no-edit");
+
+  expect(resolutionNeedsReview(db, ws, resolver.id, gate(db, ws, resolver, place).judged!)).toBe(true);
 });
 
 const ROOT_MARK = (root: Task) => ({ target: `task/${root.id}`, counterpart: COUNTERPART });

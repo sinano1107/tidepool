@@ -28,7 +28,7 @@ import { ClaudeCodeWorker, moonshotKeyAbsence } from "../src/claude-worker.js";
 import type { CliAuthCheck, ModelProbe } from "../src/cli-auth.js";
 import type { Clock } from "../src/clock.js";
 import { type CodexAppServerProbe, codexLoginAbsence } from "../src/codex-app-server.js";
-import type { CompletionInput, TreeContextField } from "../src/completion-records.js";
+import type { CompletionInput, CompletionRecords, TreeContextField } from "../src/completion-records.js";
 import { type Db, openDb } from "../src/db.js";
 import type { Declarations } from "../src/declarations.js";
 import type { DraftClient } from "../src/draft.js";
@@ -890,7 +890,7 @@ export async function withPushDuringWrap<T>(workbench: string, run: () => Promis
 /** 「ワーカーが成果を書き、本文を付けてコミットした」の fixture(ADR 0084)。完了を
  *  測るテストはこれを使う —— 書きっぱなしのツリーは完了の門に弾かれる。逆に WIP 退避を
  *  測るテストは素の `writeFileSync` のままでよい(escalate / decompose / review)。 */
-export function commitWork(path: string, file: string, body: string): void {
+export function commitWork(path: string, file: string, body: string | Buffer): void {
   writeFileSync(join(path, file), body);
   // その1ファイルだけを stage する: `add -A` だと、テストがわざと untracked のまま
   // 残している sandbox shadow まで巻き込んで測りたい差を消す。-f: task の checkout の info/exclude が stub の path を外す(#4460)
@@ -2271,10 +2271,10 @@ export function boardAdvancesTaskBranch(db: Db, ws: WorkspaceConfig, taskId: str
 }
 
 /** setup: worker の完了の門の形で完了させる —— `tip`(門が `task/<id>` に着けた値、`recordTaskCheckoutTip` の戻り値)を記録の tip として
- *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は checkout を残す(ADR 0478 決定6)。 */
-export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker"): Task {
+ *  完了の記録に持たせる(ADR 0478 決定5)。`tip` の無い完了は旧版の完了で、解放は checkout を残す(ADR 0478 決定6)。`gated` は門が判じて記録に載せる欄。 */
+export function completeAtGate(db: Db, task: Task, tip: string, now: Date, actorId = "worker", gated: Pick<CompletionRecords, "resolution_review"> = {}): Task {
   const current = getTask(db, task.id)!;
-  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip }, actorId, now, "worker");
+  return finishTask(db, current, { ...assertCompletable(db, current, WORK_COMPLETION), recorded_tip: tip, ...gated }, actorId, now, "worker");
 }
 
 /** setup のみ: 旧版の盤面が書いた完了 —— 完了の記録が記録の tip を持たない(ADR 0478 決定6)。今の完了の出口はタスクブランチを持つ work を

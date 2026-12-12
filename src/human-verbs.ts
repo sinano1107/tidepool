@@ -140,6 +140,7 @@ import {
   type RecipientRegistry,
   type RegisterTaskInput,
   registerTask,
+  resolverMarkOf,
   resolveTaskAgent,
   retireLandingDecisions,
   retryInterviewRoot,
@@ -1273,10 +1274,13 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
 /** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させる —— merge back は撃たず、回答が突く収束が運ぶ
  *  (ADR 0492 決定4)。
  *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。
- *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。 */
+ *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。
+ *  #4516: 解き手の解決に review が要るかは門が判じた tip でだけ分かる —— 盤面が戻した版(revert and continue)で tip が動いた解き手は、判じていない
+ *  解決として review に回す(fail-closed)。 */
 function finishStoppedTask(db: Db, stop: InstructionStop, tip: string, now: () => Date): void {
   if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
-  completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip }, BOARD_ACTOR_ID, now(), "board");
+  const unjudged = tip !== stop.tip && resolverMarkOf(db, stop.task_id) !== undefined;
+  completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip, ...(unjudged && { resolution_review: true as const }) }, BOARD_ACTOR_ID, now(), "board");
 }
 
 /** ADR 0454 決定3: approve が同じ workspace の同じ (path, commit) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、

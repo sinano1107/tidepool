@@ -43,6 +43,7 @@ import {
   refreshProtectedBranch,
   refusedEntries,
   releaseWorkspace,
+  resolutionNeedsReview,
   resolveExecutionWorkspace,
   stampTaskRecord,
   taskRunPlaceForBoard,
@@ -249,7 +250,8 @@ export async function completeResolver(db: Db, clock: FakeClock, workspace: Work
   git(place.path, "commit", "--quiet", "--no-edit");
   const judged = recordTaskCheckoutTip(db, place, resolver.id, clock.now(), (tip) => refusedEntries(db, workspace, getTask(db, resolver.id)!, () => clock.now(), tip));
   expect(judged.refusal).toBeUndefined();
-  const done = completeAtGate(db, resolver, judged.judged!.tip, clock.now());
+  // complete_task の門と同じく、解決に review が要るかを門の tip で判じて完了の記録に載せる(ADR 0482 決定8)
+  const done = completeAtGate(db, resolver, judged.judged!.tip, clock.now(), "worker", resolutionNeedsReview(db, workspace, resolver.id, judged.judged!) ? { resolution_review: true } : {});
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
   deliverMergeBacksNow(db, workspace, clock.now());
 }

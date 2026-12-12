@@ -1,6 +1,7 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "../src/defaults.js";
 import { cancelTaskDirectly, getTask, registerResolver } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import type { WorkspaceConfig } from "../src/workspace.js";
@@ -297,6 +298,95 @@ it("merge を捨てて commit した解き手の complete_task は、相手側�
   expect(res.content[0].text).toContain("the task branch tip does not contain ");
   expect(res.content[0].text).toContain("which the board recorded for the merge you resolve");
   expect(res.content[0].text).not.toContain("written only by a human");
+});
+
+/** 追いつきの conflict で立った解き手が拾われ、checkout に進行中の merge がある所まで進める。書く先の持ち主(修理)は自分の review_by を持つ。 */
+async function resolverAtWork(name: string) {
+  const { workspace } = await makeLandingWorkspace(name);
+  const work = await landedWork(workspace);
+  const repair = attachChild(t, work.id, "repair conflicting after squash");
+  expect((await api(t.baseUrl, "PATCH", `/api/tasks/${repair.id}`, { review_flag: true, review_by: [OWNER_REVIEWER] })).status).toBe(200);
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/move`, { after: null });
+  await t.clock.advance(HOUR);
+  await squashTaskIntoOrigin(workspace, work.id);
+  await changeProtectedFile(workspace, "repair.txt", "protected version\n");
+  t.github.scriptMergedOutside(work.pr_number);
+  commitWork(checkoutOf(t.db, repair.id), "repair.txt", "task version\n");
+  expect((await completeViaMcp(t, repair.id)).isError ?? false).toBe(false);
+  await teardownDone();
+  await completeIntegrationReviews(t, repair.id);
+  return { ...(await startedResolverOf(repair.id)), workspace };
+}
+
+/** 持ち主 `ownerId` に立った解き手が拾われるまで待ち、その行と checkout を返す。 */
+async function startedResolverOf(ownerId: string) {
+  const resolverOf = async () => (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === ownerId && task.type === "work");
+  await vi.waitFor(async () => expect(t.worker.started.map((s) => s.id)).toContain((await resolverOf())?.id));
+  const resolver = await resolverOf();
+  return { resolver, checkout: checkoutOf(t.db, resolver.id) };
+}
+
+/** 後始末(merge back と収束)が終わるまで待つ —— 負荷の下では、後始末が走っている間の盤面への読みが接続を落とすことがある(読み直す)。 */
+const teardownDone = () => vi.waitFor(async () => expect((await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined());
+
+/** task の完了を止めた指示の file の承認 question に、止めた session が終わってから答える(ADR 0448 決定4)。 */
+async function answerInstructionStop(taskId: string, answer: string) {
+  const stop = (await questions(t)).find((q: any) => q.parent_id === taskId && q.status === "todo");
+  await t.clock.advance(HOUR);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${stop.id}/answer`, { answers: [answer] })).status).toBe(200);
+}
+
+/** Auditor でない、盤面の知っている reviewer(組み込みの Interviewer)。 */
+const OWNER_REVIEWER = DEFAULT_INTERVIEWER_NAME;
+const reviewsOf = async (taskId: string) => (await api(t.baseUrl, "GET", "/api/tasks")).json.filter((task: any) => task.parent_id === taskId && task.type === "review");
+/** 回答や後始末が突いた収束が走る間の読みは接続を落としうる —— 読み直して待つ。 */
+const expectReviewsOf = (taskId: string, expected: unknown) => vi.waitFor(async () => expect(await reviewsOf(taskId)).toEqual(expected));
+const AUDITOR_REVIEW = [expect.objectContaining({ raw_assignee: null, assignee: DEFAULT_AUDITOR_NAME })];
+
+// ADR 0482 決定8: 解き手の解決が新しい行を持てば review が付く。review_by は解き手自身のもの —— 子の既定に従い、書く先の持ち主のものを継がず
+// Auditor に落ちる(spec #4512「review の条件」)
+it("新しい行を持つ解決で完了した解き手には完了時レビューが立ち、その担い手は持ち主の review_by でなく Auditor", async () => {
+  const { resolver, checkout } = await resolverAtWork("resolver-review-new-line");
+  writeFileSync(join(checkout, "repair.txt"), "task version\nprotected version\nwritten by the resolver\n");
+  git(checkout, "commit", "--quiet", "-am", "resolve the merge");
+
+  expect((await completeViaMcp(t, resolver.id)).isError ?? false).toBe(false);
+  await teardownDone();
+
+  await expectReviewsOf(resolver.id, AUDITOR_REVIEW);
+});
+
+// ADR 0448 決定4 ①: 指示の file で止めた完了は、門が判じた記録で後から完了する —— 解決の review もその記録に乗る
+it("指示の file を変えて完了が止まった解き手を approve で通すと、conflict していない箇所を変えた解決に完了時レビューが立つ", async () => {
+  const { resolver, checkout } = await resolverAtWork("resolver-review-approved");
+  writeFileSync(join(checkout, "repair.txt"), "protected version\ntask version\n");
+  writeFileSync(join(checkout, "CLAUDE.md"), "A rule the resolver wrote.\n");
+  git(checkout, "add", "-A");
+  git(checkout, "commit", "--quiet", "-m", "resolve the merge");
+  expect((await completeViaMcp(t, resolver.id)).isError ?? false).toBe(false);
+  await teardownDone();
+  expect(await reviewsOf(resolver.id)).toEqual([]);
+
+  await answerInstructionStop(resolver.id, "approve");
+
+  await expectReviewsOf(resolver.id, AUDITOR_REVIEW);
+});
+
+// #4516: review の要否は門が判じた tip でだけ分かる —— 指示の file の conflict を並べて解いた解決(門は review を要らないと判じる)を、盤面が戻した
+// 版で完了させるなら、判じていない解決として review に回す(fail-closed)
+it("指示の file の conflict を並べて解いた解き手を revert and continue で通すと、盤面が戻した版に完了時レビューが立つ", async () => {
+  const { resolver, checkout, workspace } = await resolverAtWork("resolver-review-reverted");
+  // setup: 解き手が走っている間に、conflict した file を installer が指示の file と宣言した(ADR 0448 決定2)
+  workspace.instruction_paths = ["repair.txt"];
+  writeFileSync(join(checkout, "repair.txt"), "protected version\ntask version\n");
+  git(checkout, "commit", "--quiet", "-am", "resolve the merge");
+  expect((await completeViaMcp(t, resolver.id)).isError ?? false).toBe(false);
+  await teardownDone();
+  expect(await reviewsOf(resolver.id)).toEqual([]);
+
+  await answerInstructionStop(resolver.id, "revert and continue");
+
+  await expectReviewsOf(resolver.id, AUDITOR_REVIEW);
 });
 
 it("追いつきの git 道具が壊れた失敗を conflict と偽らず PR 昇格失敗 question に残す", async () => {

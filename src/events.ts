@@ -956,6 +956,8 @@ export type ResolverValues = { target: string; counterpart: string };
 
 /** 解き手の checkout で相手側の値を置く ref —— 盤面が始める merge はこの名前を merge する(conflict の印のラベルもこの名前)。 */
 export const RESOLVER_COUNTERPART_REF = "refs/board/counterpart";
+/** 解き手の merge の ours の側の印のラベル —— checkout で盤面が打つ `git merge` が書く名前で、差分の始点の merge-tree も同じ名前の ref を置いて揃える。 */
+export const RESOLVER_OURS_LABEL = "HEAD";
 
 export interface AuditVerdict {
   verdict: InterviewVerdict;

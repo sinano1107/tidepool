@@ -57,6 +57,7 @@ import {
   latestPickupBoardRefs,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
+  RESOLVER_OURS_LABEL,
   type ReadCheckout,
   type RefWriteReason,
   type ResolverValues,
@@ -192,6 +193,7 @@ import {
 } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
+import { pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError } from "./skill-injection.js";
@@ -998,16 +1000,22 @@ function resolverValuesOf(db: Db, taskId: string): ResolverValues | undefined {
 /** ADR 0482 決定6: 解き手の task の差分の始点 —— 記録した書く先の値と相手側の値の機械的な merge(`zdiff3` の conflict の印つき)を、親をこの順に
  *  持つ commit にしたもの。`repo` の objects に書く。名前の場所(門)と解き手の checkout(始点の ref)が同じこれを呼び、同じ commit を得る ——
  *  印のラベルは checkout で盤面が打つ `git merge` と同じ名前(`HEAD` と相手側の ref)、時刻は固定。 */
-function resolverDiffStart(repo: string, { target, counterpart }: ResolverValues): string {
-  // 終了 1(conflict)でも印の付いた tree は書かれている
-  const { listed } = runMergeTree(repo, [...RESOLVER_MERGE_CONFIG, "merge-tree", "--write-tree", "HEAD", RESOLVER_COUNTERPART_REF], { HEAD: target, [RESOLVER_COUNTERPART_REF]: counterpart });
-  const tree = listed.split("\n")[0]!.trim();
+function resolverDiffStart(repo: string, values: ResolverValues): string {
+  const { target, counterpart } = values;
+  const tree = resolverMergeTree(repo, values).split("\n")[0]!.trim();
   const fixed = { GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000" };
   return withBoardGit(repo, (view) => view(["commit-tree", tree, "-p", target, "-p", counterpart, "-m", `Merge ${RESOLVER_COUNTERPART_REF} (the resolver's diff start)`], fixed).trim());
 }
 
 /** 解き手の merge の設定 —— 印は共通の祖先つき(`zdiff3`)、祖先のラベルの長さは repo の object の数に依らない。 */
 const RESOLVER_MERGE_CONFIG = ["-c", "merge.conflictStyle=zdiff3", "-c", "core.abbrev=12"];
+
+/** 記録した2つの値の機械的な merge を merge-tree に書かせ、その出力を返す(終了 1 の conflict でも印の付いた tree は書かれている)。印のラベルは
+ *  checkout で盤面が打つ `git merge` と同じ名前。`config` は設定の上書き、`output` は出力の形の引数。 */
+function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues, config: string[] = [], output: string[] = []): string {
+  const args = [...RESOLVER_MERGE_CONFIG, ...config, "merge-tree", "--write-tree", ...output, RESOLVER_OURS_LABEL, RESOLVER_COUNTERPART_REF];
+  return runMergeTree(repo, args, { [RESOLVER_OURS_LABEL]: target, [RESOLVER_COUNTERPART_REF]: counterpart }).listed;
+}
 
 /** 完了の門が拒む entry の判定(`refusedEntries`)の答え: 判じた fork 元と判定、門の順の最初の当たり。当たりが無ければ始点が取れていて、
  *  門の①が読む差分 `judged` を持つ。 */
@@ -1046,6 +1054,33 @@ export function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: strin
   const values = resolverValuesOf(db, taskId);
   const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
   return missing.length > 0 ? { axis: "lacks_recorded_values", missing } : undefined;
+}
+
+/** ADR 0482 決定8: 門が判じた解き手の解決(`judged` —— 始点は記録した2つの値の機械的な merge)に review が要るか。読むのは、機械的な merge が
+ *  conflict した path(手を付けずに印を残した path も)と始点から変わった path。同じ merge を diff3 の印でも書き、zdiff3 が外へ出した共通の行を
+ *  述語に渡す。内容を null にする規則は述語の入力(`pathsNeedingReview`)が言う。解き手でなければ false。 */
+export function resolutionNeedsReview(db: Db, named: WorkspaceConfig, taskId: string, { base: start, tip, delta }: JudgedTip): boolean {
+  const values = resolverValuesOf(db, taskId);
+  if (!values) return false;
+  const [untrimmedTree, ...listed] = resolverMergeTree(named.path, values, ["-c", "merge.conflictStyle=diff3"], ["--name-only", "--no-messages", "-z"]).split("\0");
+  const conflicted = new Set(listed.filter(Boolean));
+  const paths = new Set([...conflicted, ...delta.map(({ path }) => path)]);
+  const text = (entry: ReturnType<typeof entryAt>) => {
+    if (entry?.type !== "blob" || !["100644", "100755"].includes(entry.mode)) return null;
+    const content = gitTextWithoutHistoryOverrides(named.path, "cat-file", "blob", entry.sha);
+    return /[\0\uFFFD]/.test(content) ? null : content;
+  };
+  return pathsNeedingReview([...paths].map((path) => {
+    const [from, to] = [entryAt(named.path, start, path), entryAt(named.path, tip, path)];
+    const modeChanged = from !== undefined && to !== undefined && from.mode !== to.mode;
+    return {
+      path,
+      conflicted: conflicted.has(path),
+      start: modeChanged ? null : text(from),
+      tip: modeChanged ? null : text(to),
+      untrimmed: conflicted.has(path) ? text(entryAt(named.path, untrimmedTree!.trim(), path)) : null,
+    };
+  })).length > 0;
 }
 
 /** ADR 0360 決定4: `tip` の tree の、盤面が settings を隠せない `.claude` の形。 */
