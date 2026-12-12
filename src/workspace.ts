@@ -190,6 +190,7 @@ import {
 } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
+import { pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError } from "./skill-injection.js";
@@ -1043,6 +1044,26 @@ export function resolverTipRefusal(db: Db, named: WorkspaceConfig, taskId: strin
   const values = resolverValuesOf(db, taskId);
   const missing = values ? [values.target, values.counterpart].filter((value) => !isAncestor(named, value, tip)) : [];
   return missing.length > 0 ? { axis: "lacks_recorded_values", missing } : undefined;
+}
+
+/** ADR 0482 決定8: 解き手の解決(始点 `start` —— 記録した2つの値の機械的な merge —— から `tip` まで)に review が要るか。読むのは、機械的な
+ *  merge が conflict した path(手を付けずに印を残した path も)と始点から変わった path。解き手でなければ false。 */
+export function resolutionNeedsReview(db: Db, named: WorkspaceConfig, taskId: string, start: string, tip: string): boolean {
+  const values = resolverValuesOf(db, taskId);
+  if (!values) return false;
+  const conflicted = new Set(conflictedPaths(named, values.target, values.counterpart));
+  const paths = new Set([...conflicted, ...diffTreeEntries(named.path, start, tip).map(({ path }) => path)]);
+  return pathsNeedingReview([...paths].map((path) => {
+    const [from, to] = [entryAt(named.path, start, path), entryAt(named.path, tip, path)];
+    // 行で比べられるのは regular file の blob で、mode が変わらず NUL を含まないものだけ —— 他は null(review が要る)
+    const modeChanged = from !== undefined && to !== undefined && from.mode !== to.mode;
+    const text = (entry: typeof from) => {
+      if (modeChanged || entry?.type !== "blob" || !["100644", "100755"].includes(entry.mode)) return null;
+      const content = gitTextWithoutHistoryOverrides(named.path, "cat-file", "blob", entry.sha);
+      return content.includes("\0") ? null : content;
+    };
+    return { path, conflicted: conflicted.has(path), start: text(from), tip: text(to) };
+  })).length > 0;
 }
 
 /** ADR 0360 決定4: `tip` の tree の、盤面が settings を隠せない `.claude` の形。 */

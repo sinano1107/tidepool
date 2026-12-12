@@ -7,7 +7,7 @@ import { listEvents } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, registerFailureQuestion, resolverMarkOf, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, WORK_COMPLETION } from "./harness.js";
+import { GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, WORK_COMPLETION } from "./harness.js";
 import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, promotionFailures, resolversOf } from "./landing-fixture.js";
 
 // ADR 0482 決定2・5 / ADR 0492 決定3: 昇格の追いつきの conflict は、作業台の代わりに盤面が立てる解き手が受ける
@@ -53,6 +53,20 @@ it("解き手が merge を解いて完了すると、merge back で task/<root> 
   expect(git(c.workspace.path, "show", `${c.target}:repair.txt`)).toBe("protected version\ntask version");
   expect(c.github.requests).toEqual([expect.objectContaining({ branch: c.target, base: "main" })]);
   expect(promotionFailures(c.db, c.repair.id)).toEqual([]);
+});
+
+// ADR 0482 決定8 / ADR 0092 決定1: 解き手の完了時レビューは done の解き手の付帯子で、根の着地の門の数に入る
+it("新しい行を持つ解決で完了した解き手の review が決着するまで根の着地は待ち、決着すれば PR が開く", async () => {
+  const c = await catchUpConflictRoot("resolver-review-holds-landing");
+  await convergeOn(c.landing, c.repair.id);
+  const [resolver] = resolvers(c);
+  await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "repair.txt"), "protected version\ntask version\nwritten by the resolver\n"));
+
+  expect(await convergeOn(c.landing, c.repair.id)).toEqual({ kind: "deferred", reason: "attached_children", count: 1 });
+  expect(c.github.requests).toEqual([]);
+
+  settleReviews(c.db, c.clock.now());
+  expect(await convergeOn(c.landing, c.repair.id)).toMatchObject({ kind: "landed", form: "pull_request_opened" });
 });
 
 it("区切りに3本目の解き手が要れば、作業台を開いて昇格の失敗の question を立てる", async () => {
