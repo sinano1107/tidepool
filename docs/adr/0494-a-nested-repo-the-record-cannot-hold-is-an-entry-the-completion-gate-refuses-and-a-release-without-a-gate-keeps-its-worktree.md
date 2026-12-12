@@ -10,7 +10,7 @@ ADR 0365 決定3 は「中身を観測するには入れ子の repo で git を�
 
 1. **ignore されておらず、base の tree の gitlink にも当たらない入れ子の repo は、完了の門が拒む entry の4つ目の軸である**(ADR 0491 決定1 の3つに並ぶ)。tracked な path を入れ子にした形も含む。盤面はその path で入れ子の repo の git を開かない。checkout 自身の repo の linked worktree で、実体が checkout の中にあるものは数えない —— ブランチ外の作業(ADR 0481)が扱う。
 2. **完了の門と出題の写しは path を名指して拒む。** 直し方は2つだけ示す。「残したいなら、その dir の `.git` を消し、中身を普通の file として commit する」と「要らないなら消す。使い捨ての repo は task temp に置く(session の終わりに消え、記録には残らない)」。checkout の外へ移す手と ignore で隠す手は示さない。作業台の取り込みには掛けない(ADR 0491 決定3 と同じく起点が違う)。
-3. **門の無い解放は作業を取り置き(ADR 0491 決定2)、入れ子の repo ごとに、その worktree の regular file を履歴の無い最後の状態として取り置きに入れる。** 取り置きのブランチ外の作業とも門が拒む entry とも別の項目として、event・取り置きの question・次の pickup の worker への注入で path を名指す。入れ子の履歴は運ばない。ignore は、親の規則のうちその path に届くものと入れ子自身の規則の両方を効かせる。入れ子の中の入れ子も同じ取り方で取る。ADR 0485 決定1 の2段目(worktree の regular file だけ)も、入れ子の dir を除かず同じ取り方で取る。
+3. **門の無い解放は `task/<id>` を動かさず、作業を丸ごと取り置き(ADR 0491 決定2)、入れ子の repo ごとに、その worktree の regular file を履歴の無い最後の状態として同じ取り置きに入れる。** worker の commit と WIP だけを `task/<id>` へ運び、入れ子の worktree だけを取り置く形は、1つの作業がブランチと取り置きに分かれる(ADR 0481・0491 が退けた形)ので採らない。 取り置きのブランチ外の作業とも門が拒む entry とも別の項目として、event・取り置きの question・次の pickup の worker への注入で path を名指す。入れ子の履歴は運ばない。ignore は、親の規則のうちその path に届くものと入れ子自身の規則の両方を効かせる。入れ子の中の入れ子も同じ取り方で取る。ADR 0485 決定1 の2段目(worktree の regular file だけ)も、入れ子の dir を除かず同じ取り方で取る。
 4. **入れ子の stage は、その解放の取り置きと同じ1つの時間上限と大きさの上限を分け合う**(ADR 0357)。入れ子の数で上限は増えない。入れられなければ、ADR 0485 決定2 どおり盤面が checkout を持つ。
 
 ## 退けた形
