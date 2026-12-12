@@ -203,7 +203,8 @@ export type EventPayload =
   // child rests on — stamped at registration so provenance never needs a join.
   // opened_on_event_ids: the events a repair / RCA child was opened on — its material objections (ADR 0171 決定1), or an RCA's one human stop (ADR 0310 決定4)
   // audited_probe: Interview の監査 review(ADR 0273 決定3・4)が監査する出題の event —— 監査の印はこれだけ
-  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number }
+  // resolver: 解き手(ADR 0482 決定2 / ADR 0492 決定3)の印 —— 受ける書く先と、そこへ merge する相手側の ref。解き手の印はこれだけ
+  | { kind: "task_registered"; type: TaskType; title: string; based_on_decision?: number; integration_review?: boolean; opened_on_event_ids?: number[]; assignee_not_copied?: { name: string; reason: string }; assignee_from_lineage?: LineageCopy; audited_probe?: number; resolver?: ResolverMark }
   // interview_probe: Interview の root の出題(ADR 0253 決定1)。line は盤面が4つ全部から組む文で、読み手は今までどおり line を読む。
   // head は面接室の写しの commit —— 受験者は全部ここから分岐する(ADR 0263 決定6 / ADR 0273 決定3)。head の無い出題は無い(追記5)
   // judgment: 完了の verb が運ぶ判断(ADR 0278 決定4)。line は盤面が組む文で、読み手は今までどおり line を読む
@@ -258,7 +259,8 @@ export type EventPayload =
   // reads は同じ session が読む面接室の checkout(ADR 0361 決定1)。real_environment は root が読む実環境の checkout(ADR 0426 決定3)
   // task_diff は checkout が差分を読む task とその差分の始点(ADR 0457 決定1〜3)—— 始点は checkout の TASK_DIFF_START_REF、無ければ理由
   // board_refs は盤面が checkout に書いた ref の名前と書いた値 —— 両方合う間だけブランチ外の作業の起点から外す(ADR 0481 決定6)
-  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord; board_refs?: BoardRef[] }
+  // resolver_values は解き手の pickup が記録した、その時点の書く先と相手側の値(ADR 0482 決定6)—— 解き手の task の差分と完了の門が読む
+  | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord; board_refs?: BoardRef[]; resolver_values?: ResolverValues }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた(read-only 保証を運ぶ type は残り物を記録した、ADR 0463 決定2)—— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
   | { kind: "task_checkout_released"; path: string }
@@ -303,6 +305,9 @@ export type EventPayload =
   // ADR 0448 決定5 / ADR 0401: worktree だけの置き換えの予告。spawn の文が置き換えた path を名指し、解放はこの checkout を置き換えた tree と
   // 比べて盤面の書いたものを read-only の残り物に数えない(ADR 0463 決定2)
   | ({ kind: "review_instruction_replacement"; checkout: string } & ReviewInstructionPlan)
+  /** ADR 0493 決定8: この checkout で盤面が落とした worker に届けない節と、使った宣言の版(blob)。`written` は盤面が書いた版(path と blob)
+   *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。 */
+  | { kind: "worker_withheld_sections"; checkout: string; declaration: string; sections: { path: string; heading: string }[]; written: { path: string; blob: string }[] }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)
@@ -321,10 +326,10 @@ export type EventPayload =
   // ダイヤルは盤面の外の merge を観測しない)は `content`。内容で終わっても決裁(キューの行・merge question)は引退しない。
   // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content" }
-  // ADR 0092 / ADR 0106: 着地を1つの門(付帯子 / 未束ねの異議)で見送った事実。
+  // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
   | {
       kind: "landing_deferred";
-      reason: "attached_children" | "objections";
+      reason: "attached_children" | "live_receivers" | "objections";
       count: number;
     }
   // issue #11: a completed work task's completion opened this PR — pr_number is
@@ -405,6 +410,9 @@ export type EventPayload =
   | { kind: "task_cancelled"; origin_question_id: string; missing_head: string }
   // ADR 0121: 再分解が破棄した旧判断の子 —— origin_breach_task_id は前提の破綻を宣言した子
   | { kind: "task_cancelled"; origin_breach_task_id: string }
+  // ADR 0482 決定4・6: 解き手の pickup の時点で書く先と相手側の merge が clean だった —— 盤面がその merge(`merged`)で書く先を進め、盤面の名義で
+  // 解き手を cancel した(人間の cancel と違い、作業台を開かない)
+  | { kind: "task_cancelled"; resolver_merged_cleanly: string }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free
   // text (null when they gave none). Shared by every task the cascade touches
@@ -934,7 +942,17 @@ export const TASK_DIFF_START_REF = "refs/board/diff-start";
 /** checkout が差分を読む task(ADR 0457 決定1〜4): `start` は始点の commit。始点が無ければ理由 —— 読む task がブランチを持たない(`no_branch`)、
  *  fork 元と履歴を共有しない(`no_shared_history`)、修理子が完了せずに決着した(`repair_not_completed`、`task` は修理子)。`repair_tip` は見届けの
  *  checkout が立つ修理子の tip —— 解放はこれを `task/<review>` へ運ばない。 */
-export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
+export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: string; merge?: true } | { none: "no_branch" | "no_shared_history" | "repair_not_completed" });
+
+/** 解き手の印(ADR 0482 決定2 / ADR 0492 決定2・3): 受ける書く先のブランチ(`task/<id>`)と、そこへ merge する相手側の ref。根の昇格の追いつきでは
+ *  相手側は保護ブランチ、merge back では運ばれる側のブランチ。 */
+export type ResolverMark = { target: string; counterpart: string };
+
+/** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)。 */
+export type ResolverValues = { target: string; counterpart: string };
+
+/** 解き手の checkout で相手側の値を置く ref —— 盤面が始める merge はこの名前を merge する(conflict の印のラベルもこの名前)。 */
+export const RESOLVER_COUNTERPART_REF = "refs/board/counterpart";
 
 export interface AuditVerdict {
   verdict: InterviewVerdict;
@@ -1208,6 +1226,11 @@ export function latestEventOfTask<K extends EventKind>(
     .prepare("SELECT * FROM events WHERE task_id = ? AND kind = ? AND id < ? ORDER BY id DESC LIMIT 1")
     .get(taskId, kind, before);
   return row === undefined ? undefined : (parseEventRow(row) as EventRowOf<K>);
+}
+
+/** 最新の pickup が task の checkout に書いた ref の名前と値(ADR 0457 決定3 / ADR 0481 決定6)。記録が無ければ空。 */
+export function latestPickupBoardRefs(db: Db, taskId: string): readonly BoardRef[] {
+  return latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
 }
 
 /** 今の pickup の spawn —— 最新の `task_picked_up` の後に書かれた `worker_spawned`。無ければ今の pickup はまだ spawn していない。

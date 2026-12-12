@@ -192,7 +192,7 @@ it("履歴を作り直した(orphan)tip の解放は task/<id> を動かさず�
   expect(s.namedTip()).toBe(before);
   expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { kind: "no_shared_history", fork_source: forkSource, entries: [] } })]);
   expect(s.keptQuestions()).toHaveLength(1);
-  expect(s.keptQuestions()[0]!.purpose).toContain(`- the task branch tip shares no history with its fork source ${forkSource}`);
+  expect(s.keptQuestions()[0]!.purpose).toContain("- the task branch tip shares no history with its fork source\n");
 });
 
 /** 親のタスクブランチが失われ、帰り先の無い系譜で拾った子(ADR 0380 決定3)—— 解放は子の fork 元を解けない。`arrange` は親を失う前の子の作業。 */

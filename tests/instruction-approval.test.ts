@@ -554,7 +554,7 @@ it("①の後に checkout に残ったブランチ外の作業は報告後の書
   await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
 
   expect(await payloadsOf(task.id, "task_checkout_written_after_completion")).toEqual([
-    { kind: "task_checkout_written_after_completion", path: checkout, observation: "beyond_branch", items: [{ kind: "ref", ref: "refs/heads/side", sha: side }] },
+    { kind: "task_checkout_written_after_completion", path: "<task checkout>", observation: "beyond_branch", items: [{ kind: "ref", ref: "refs/heads/side", sha: side }] },
   ]);
   expect(await payloadsOf(task.id, "task_checkout_release_failed")).toEqual([]);
   expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(gateTip);

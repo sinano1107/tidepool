@@ -216,6 +216,20 @@ it("Codex の user turn と prompt 記録は盤面の文の後に workspace の 
   expect(recorded.task).not.toContain(instructions);
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
+it("Codex の work の user turn の Workspace instructions は、workspace が宣言した節を落とした AGENTS.md である(ADR 0493 決定4)", async () => {
+  const workspace = await makeWorkspace("work");
+  commitWork(workspace.path, "AGENTS.md", "# Guide\n\n## Workflow\n\nRead workflow.md first.\n\n## Style\n\nUse the harbor terminology.\n");
+  await mkdir(join(workspace.path, ".tidepool"), { recursive: true });
+  commitWork(workspace.path, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Workflow"]\n');
+  const proc = await bootCodexOn(workspace);
+  await registerWork(t, "tidy the docs", workspace.name);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const userTurn = proc.processes[0]!.stdin.read()?.toString();
+  expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\n# Guide\n\n## Style\n\nUse the harbor terminology.\n");
+  expect(userTurn).not.toContain("Read workflow.md first.");
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("Codex の review は置き換え後の AGENTS.md と注入する skill を user turn で受け取る(ADR 0448 決定5・6・7)", async () => {
   const workspace = await makeWorkspace("work");
   const skill = ".agents/skills/style-guide/SKILL.md";

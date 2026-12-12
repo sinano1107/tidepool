@@ -80,6 +80,7 @@ import {
   pickupTask,
   raiseIssueVersionQuestion,
   recordPrTitle,
+  resolverMarkOf,
   resolveTaskAgent,
   reviewTargetOf,
   settleQuestionAsObserved,
@@ -103,6 +104,7 @@ import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
 import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
+import { WithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
   buildWorkspaceResolver,
@@ -118,12 +120,14 @@ import {
   pickupEntrance,
   pickupGate,
   prepareReviewInstructions,
+  prepareWithheldSections,
   prepareWorkspaceAtPickup,
   quarantineWithRepoAccessGuidance as quarantineWithGuidance,
   quarantineWorkspace,
   RefsMovedError,
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
+  settleCleanResolverAtPickup,
   taskNamedPlace,
   UnknownWorkspaceError,
   type WorkspaceConfig,
@@ -755,9 +759,19 @@ export function startScheduler(deps: {
           } else {
             const checkout = taskCheckoutPath(db, picked.id);
             if (checkout === undefined) throw new Error(`the task checkout of ${picked.id} is not open`);
-            const judged = judgeSpawnLine(db, place, checkout, picked, agent, () => maintainerNames(listAgents?.() ?? []));
+            const maintainers = maintainerNames(listAgents?.() ?? []);
+            const judged = judgeSpawnLine(db, place, checkout, picked, agent, () => maintainers);
             if (judged.untrusted.length > 0) {
               return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
+            }
+            // ADR 0493 決定3〜5: 線の後、起動の前に worker に届けない節を落とす。保守役は元の file を編集する役なので全文を受け取る
+            if (!maintainers.has(agent)) {
+              try {
+                prepareWithheldSections(db, place, picked, checkout, judged.tip, clock.now());
+              } catch (err) {
+                if (!(err instanceof WithheldSectionsMismatchError)) throw err;
+                return stopped(quarantineWorkspace(db, place.name, err, clock.now()));
+              }
             }
             line = { checkout, tip: judged.tip, passed: { base: judged.base, approvals: judged.approvals } };
           }
@@ -902,12 +916,29 @@ export function startScheduler(deps: {
     return { skip: "head" };
   }
 
+  /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
+   *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
+  async function resolverSettledCleanly(head: Task, entered: EnteredPlace | undefined): Promise<boolean> {
+    const resolve = buildWorkspaceResolver(resolveWorkspace, workspace);
+    if (!resolve || resolverMarkOf(db, head.id) === undefined) return false;
+    const named = resolve(derivedWorkspace(db, head));
+    try {
+      return await settleCleanResolverAtPickup(db, entered ? enteredAt(entered, named) : named, head, githubAuth, () => clock.now());
+    } catch (err) {
+      // 入口の他の項と同じく、読めない名前の場所は修復案内つきの Quarantine にして head を外す —— 盤面全体の pickup を止めない
+      if (err instanceof DeclaredRepoMismatchError || err instanceof WorkspaceRepoMismatchError) throw err;
+      await quarantineWithRepoAccessGuidance(named, err, () => true);
+      return true;
+    }
+  }
+
   /** task の性質の門を順に通す: 入口の読み → issue の展開 → 親の文面。 */
   async function taskGates(head: Task): Promise<GateVerdict<TaskGated>> {
     try {
       const entrance = await pickupEntranceOf(head);
       if (!("pass" in entrance)) return entrance;
       const entered = entrance.pass;
+      if (await resolverSettledCleanly(head, entered)) return { skip: "head" };
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);

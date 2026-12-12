@@ -6,6 +6,7 @@ import { type AgentAdmin, type AgentView, agentViewProviders } from "./agent-cre
 import { type AssigneeDeps, assertAssigneeCanTake } from "./assignee.js";
 import { recordedAnswer } from "./board-call-usage.js";
 import type { BoardState } from "./board-state.js";
+import { withDefinitions } from "./board-terms.js";
 import type { NestedDiscoveryProbeResult } from "./claude-nested-discovery-probe.js";
 import {
   type CliAuthCheck,
@@ -176,6 +177,7 @@ import {
   type HumanWorkPreparation,
   INTAKE_OPTIONS,
   type IntakeContext,
+  isLocalRepair,
   KEPT_TASK_CHECKOUT,
   keptValueNotice,
   localLandingCommit,
@@ -897,7 +899,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         await firePickupPredicates(deps.db, target, predicates, phase, { githubAuth: deps.githubAuth, fresh: true, now: () => clock.now() });
       } catch (err) {
         let message = err instanceof Error ? err.message : String(err);
-        if (phase === "after-open" && deps.github && !(err instanceof PickupGateError && err.cause instanceof WorkspaceRepoMismatchError)) {
+        if (phase === "after-open" && deps.github && !(err instanceof PickupGateError && isLocalRepair(err.cause))) {
           const ref = workspaceNetworkDestination(err instanceof PickupGateError ? err.place : checked)?.github;
           if (ref) {
             const { guidance } = await repairRepoAccess(deps.github, ref);
@@ -1375,9 +1377,11 @@ function assertLandingAllowed(db: Db, landingTaskId: string): void {
   const block = landingBlock(db, landingTaskId);
   if (!block) return;
   throw new DomainError(
-    block.kind === "attached_children"
-      ? `cannot merge yet: ${block.count} attached child task(s) unsettled`
-      : `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
+    {
+      attached_children: `cannot merge yet: ${block.count} attached child task(s) unsettled`,
+      live_receivers: `cannot merge yet: ${liveReceiversWait(block.count)}`,
+      objections: `cannot merge yet: ${block.count} objection(s) raised in this triage await commit`,
+    }[block.kind],
   );
 }
 
@@ -1415,11 +1419,17 @@ function convergenceRefusal(verdict: LandingVerdict | undefined): string | undef
     case "awaiting_held_question":
       return `PR #${verdict.prNumber} waits on its held merge question ${verdict.question}: the board asks again only once the PR's head or the task's content changes`;
     case "deferred":
-      return verdict.reason === "attached_children"
-        ? `review still running: ${verdict.count} attached child task(s) unsettled`
-        : `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`;
+      return {
+        attached_children: `review still running: ${verdict.count} attached child task(s) unsettled`,
+        live_receivers: `cannot land yet: ${liveReceiversWait(verdict.count)}`,
+        objections: `cannot land yet: ${verdict.count} objection(s) raised in this triage await commit`,
+      }[verdict.reason];
   }
 }
+
+/** ADR 0492 決定3: 着地の門の生きている受け手の待ちを言う句。 */
+const liveReceiversWait = (count: number) =>
+  withDefinitions(`${count} conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished.`, "conflictResolver");
 
 /** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。spec #3273 text C6: 作業台を残した(か消せなかった)取り込みは、回答が
  *  後で拒まれても書いた後なので、拒否にも添える。 */

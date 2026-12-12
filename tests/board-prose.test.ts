@@ -1163,6 +1163,8 @@ it.each<[string, TaskDiffRecord, string]>([
   ["読む task がブランチを持たない", { task: "t-1", none: "no_branch" }, "Your checkout has no ref where the changes start: task t-1, whose changes it reads, has no branch."],
   ["読む task が fork 元と履歴を共有しない", { task: "t-1", none: "no_shared_history" }, "Your checkout has no ref where the changes start: the branch of task t-1 shares no history with its fork source."],
   ["修理子が完了せずに決着した", { task: "t-2", none: "repair_not_completed" }, `Your checkout has no ref where the changes start: repair task t-2 settled without completing. ${definitionsOf("settled")}`],
+  // ADR 0482 決定6: 解き手の差分を読む別の task(review)には commit を促さない
+  ["解き手の差分を別の task が読む", { task: "t-1", start: "s", merge: true }, "In your checkout, the changes of task t-1 run from the ref refs/board/diff-start — the board's mechanical merge of the two recorded values, conflict markers included — to HEAD: `git diff refs/board/diff-start HEAD` shows them."],
 ])("%s checkout の spawn の文面は task_diff の部分に、checkout の事実を英語で述べ skill を名指さない1文を持つ(ADR 0457 決定4)", async (_, diff, sentence) => {
   const db = openDb(":memory:");
   const at = new Date("2026-10-26T00:00:00.000Z");
@@ -1172,6 +1174,17 @@ it.each<[string, TaskDiffRecord, string]>([
   const parts = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at)));
 
   expect(parts.filter((part) => part.part === "task_diff")).toEqual([{ part: "task_diff", text: `\n\n${sentence}` }]);
+});
+
+it("解き手自身の checkout の spawn の文面は、差分が commit した後に見えると言う(ADR 0482 決定6)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-10-26T00:00:00.000Z");
+  const work = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI), "deckhand", at, { assignee: "deckhand" })!;
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkouts/work", task_diff: { task: work.id, start: "s", merge: true } } });
+
+  const parts = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at)));
+
+  expect(parts.find((part) => part.part === "task_diff")?.text).toMatch(/`git diff refs\/board\/diff-start HEAD` shows them once you commit\.$/);
 });
 
 it("差分を読む task の記録が無い checkout(RCA)の spawn の文面には task_diff の部分が無い(ADR 0457 決定4)", async () => {

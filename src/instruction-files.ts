@@ -9,6 +9,10 @@ const INSTRUCTION_DIRS = [...CHECKOUT_SKILL_DIRS, ".claude/rules", ".claude/comm
 
 const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** ADR 0493 決定7: `.tidepool/` は root のこの2つだけ —— 保守役の例外を `.tidepool/` の他(#3759 の agent の定義)に及ぼさない。 */
+export const WORKER_INSTRUCTIONS_PATH = ".tidepool/worker-instructions.yaml";
+const TIDEPOOL_SKILLS_DIR = ".tidepool/skills";
+
 /** 深さを問わない basename と、dir の下(dir 自身と、その祖先の tree でない entry を含む —— `diff-tree -r` は tree を行に出さないので、
  *  その名前で終わる行は tree でない entry)。大文字に畳んでから照らす(ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
 const INSTRUCTION_PATH = new RegExp(
@@ -16,7 +20,7 @@ const INSTRUCTION_PATH = new RegExp(
     ...INSTRUCTION_BASENAMES.map(escaped),
     ...new Set(INSTRUCTION_DIRS.map((dir) => escaped(dir.split("/")[0]!))),
     ...INSTRUCTION_DIRS.map((dir) => `${escaped(dir)}(/.*)?`),
-  ].join("|")})$`,
+  ].join("|")})$|^(${[escaped(".tidepool"), escaped(WORKER_INSTRUCTIONS_PATH), `${escaped(TIDEPOOL_SKILLS_DIR)}(/.*)?`].join("|")})$`,
   "s",
 );
 
@@ -29,19 +33,24 @@ export interface InstructionTree {
   read: (path: string) => string | undefined;
 }
 
-/** ADR 0448 決定2: 指示の file の集合 —— 完了の門・取り込み・spawn の線・置き換えが同じものを数える。`declared` は workspace の
+type InstructionFileSources = { declared?: readonly string[]; trees?: readonly InstructionTree[] };
+
+/** ADR 0448 決定2: 指示の file の集合 —— 完了の門・取り込み・spawn の線・置き換え・届けない節の宣言が同じものを数える。`declared` は workspace の
  *  `instruction_paths`(repo 相対の glob)、`trees` は `@import` を辿る版(どの版の CLAUDE.md の取り込みの先も数える)。 */
-export function instructionFileChanges<E extends TreeDeltaEntry>(
-  delta: readonly E[],
-  { declared = [], trees = [] }: { declared?: readonly string[]; trees?: readonly InstructionTree[] } = {},
-): E[] {
+export function instructionFilePathTest({ declared = [], trees = [] }: InstructionFileSources = {}): (path: string) => boolean {
   const globs = declared.map((glob) => glob.toUpperCase());
   const imported = importedPaths(trees);
-  return delta.filter(({ path }) => {
+  return (path) => {
     const folded = path.toUpperCase();
     // tree でない entry は先の path を読ませるので、glob の先に当たる dir も数える
     return INSTRUCTION_PATH.test(folded) || imported.has(folded) || globs.some((glob) => posix.matchesGlob(folded, glob) || posix.matchesGlob(`${folded}/X`, glob));
-  });
+  };
+}
+
+/** 差分の entry のうち指示の file に当たるもの(`instructionFilePathTest`)。 */
+export function instructionFileChanges<E extends TreeDeltaEntry>(delta: readonly E[], sources: InstructionFileSources = {}): E[] {
+  const isInstructionFile = instructionFilePathTest(sources);
+  return delta.filter(({ path }) => isInstructionFile(path));
 }
 
 /** CLAUDE.md の `@import` の先(大文字に畳んだ path)。CLI と同じく取り込んだ file も辿り、その hop の上限は置かず閉路だけを止める。
@@ -85,6 +94,8 @@ export function instructionFileEditDeny(workspacePath: string, declared: readonl
   return [
     ...INSTRUCTION_BASENAMES.flatMap((name) => [`Edit(/${workspacePath}/${name})`, `Edit(/${workspacePath}/**/${name})`]),
     ...INSTRUCTION_DIRS.flatMap((dir) => [`Edit(/${workspacePath}/${dir}/**)`, `Edit(/${workspacePath}/**/${dir}/**)`]),
+    `Edit(/${workspacePath}/${WORKER_INSTRUCTIONS_PATH})`,
+    `Edit(/${workspacePath}/${TIDEPOOL_SKILLS_DIR}/**)`,
     ...declared.map((glob) => `Edit(/${workspacePath}/${glob})`),
   ];
 }
@@ -170,4 +181,81 @@ export function reassignableMaintainersText(maintainers: readonly string[], outs
         ...(beyond.length > 0 ? [`Instruction maintainers outside your assignable_to (assigning one becomes an approval question): ${names(beyond)}.`] : []),
       ];
   return `${lines.join("\n")}\nIf an agent that is not an instruction maintainer wrote a change on an ancestor's branch, a maintainer's spawn stops on that change too.`;
+}
+
+const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const SETEXT_UNDERLINE = /^ {0,3}(=+|-+)[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/** 名指しの1つの結果。落とせないときは止まった段(`step`)と、その段に当たった見出しの数(0 は無い、2 以上は曖昧)。 */
+export type WithholdResult = { name: string; dropped: true } | { name: string; dropped: false; step: string; matches: number };
+
+/** ADR 0493 決定2: 名指した見出しの節を落とす。名指しは `## A > ### B` の形で、後ろの見出しは前の見出しの節の中だけを探す。
+ *  節はその見出しから、同じかそれより上の階層の次の見出しの直前まで。ATX と setext の見出しを読み、fenced code と HTML コメントの中の
+ *  行は見出しと読まない。見出しは行末の `\r` と先頭の BOM を外して照らし、出力は元の byte のまま。段が2つ以上の見出しに当たれば落とさない
+ *  —— どれを指したかが曖昧。範囲は全部を元の本文で決めてから落とす —— 親と子を両方名指しても子が見つからないことにならない。 */
+export function withholdSections(body: string, names: readonly string[]): { body: string; results: WithholdResult[] } {
+  // 末尾の改行は最後の節のものでなく file のもの
+  const trailing = body.endsWith("\n") ? "\n" : "";
+  const lines = body.slice(0, body.length - trailing.length).split("\n");
+  const bom = lines[0]!.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const headings: { line: number; level: number; text: string }[] = [];
+  let fence: string | undefined;
+  let comment = false;
+  let paragraph: { line: number; text: string } | undefined;
+  lines.forEach((raw, index) => {
+    const line = (index === 0 ? raw.slice(bom.length) : raw).replace(/\r$/, "");
+    const before = paragraph;
+    paragraph = undefined;
+    if (comment) {
+      comment = !line.includes("-->");
+      return;
+    }
+    const marker = FENCE.exec(line)?.[1];
+    if (fence !== undefined) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = undefined;
+      return;
+    }
+    if (marker) {
+      fence = marker;
+      return;
+    }
+    const opens = line.lastIndexOf("<!--");
+    if (opens >= 0 && !line.includes("-->", opens)) {
+      comment = true;
+      if (line.trimStart().startsWith("<!--")) return;
+    }
+    const heading = ATX_HEADING.exec(line);
+    if (heading) {
+      headings.push({ line: index, level: heading[1]!.length, text: (heading[2] ?? "").trim() });
+      return;
+    }
+    const underline = SETEXT_UNDERLINE.exec(line);
+    if (underline && before) {
+      headings.push({ line: before.line, level: underline[1]![0] === "=" ? 1 : 2, text: before.text });
+      return;
+    }
+    if (line.trim() !== "") paragraph = { line: index, text: line.trim() };
+  });
+  const sectionEnd = (at: number) => headings.slice(at + 1).find(({ level }) => level <= headings[at]!.level)?.line ?? lines.length;
+  const drop = new Set<number>();
+  const results = names.map((name): WithholdResult => {
+    let from = 0;
+    let to = lines.length;
+    let found = -1;
+    for (const step of name.split(/\s*>\s*(?=#)/)) {
+      const [, hashes = "", text = ""] = /^\s*(#{1,6})\s+(.*?)\s*$/.exec(step) ?? [];
+      const matches = headings.flatMap(({ line, level, text: t }, at) => (line >= from && line < to && level === hashes.length && t === text ? [at] : []));
+      if (matches.length !== 1) return { name, dropped: false, step: step.trim(), matches: matches.length };
+      found = matches[0]!;
+      from = headings[found]!.line + 1;
+      to = sectionEnd(found);
+    }
+    for (let line = headings[found]!.line; line < to; line++) drop.add(line);
+    return { name, dropped: true };
+  });
+  const kept = lines.filter((_, index) => !drop.has(index));
+  if (kept.length === 0) return { body: "", results };
+  // 先頭の行を落としても file の BOM は残す
+  return { body: `${drop.has(0) ? bom : ""}${kept.join("\n")}${trailing}`, results };
 }

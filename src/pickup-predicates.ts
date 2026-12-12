@@ -6,9 +6,11 @@ import { type BoardState, BoardStateOverlapError, boardStateOverlap } from "./bo
 import type { Db } from "./db.js";
 import { git, readCheckoutRemote, resolvedCommit } from "./git.js";
 import { HEAD_REPO_REMOTE, networkDestination, remoteTrackingRef, workspaceNetworkDestination } from "./github-auth.js";
+import { WORKER_INSTRUCTIONS_PATH } from "./instruction-files.js";
 import { placeHasRepository, recordedPlace } from "./recorded-place.js";
 import { repositoryLabel, sameRepository } from "./repo-access.js";
 import { auditedPosedEventId, getTask, interviewRole, interviewRoomPath, interviewRootIdOf, isRca, latestPosedProbe, posedProbe, type Task, unsettledOpenersOf } from "./tasks.js";
+import { withheldSectionsPlan } from "./withheld-sections.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
 /** 面接室の Quarantine の、項が落ちた RCA を倒す回答(ADR 0385 決定2)。項の出口の文と受理と表示が同じ1つを読む。 */
@@ -156,6 +158,14 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
         fire.park(place);
       },
     },
+    // ADR 0493 決定3: 壊れるのはほとんど保護ブランチの宣言 —— task のブランチを固定する前に止め、回答はここで検査し直す
+    ...(kind !== "workspace" ? [] : [{
+      phase: "after-open" as const, place,
+      describe: `${prefix}the worker-withheld sections declared in \`${WORKER_INSTRUCTIONS_PATH}\` on the ${branch}, if any, name only Markdown instruction files in its tree, with no symlink at or along their paths, and headings those files have.`,
+      check: () => {
+        if (placeHasRepository(place.path)) withheldSectionsPlan(place, exactProtectedBranchRef(place), withheldSectionsRepair(place, protectedBranch(place)));
+      },
+    }]),
   ];
 }
 
@@ -378,6 +388,17 @@ function recordedRoomPredicates(
 }
 
 /** ADR 0378 決定6〜8: an edited declaration cannot silently switch between local and remote. */
+/** ADR 0493 決定3: 宣言の直し方 —— 読んだ branch を名指す。保護ブランチの直し方は skill の注入の止まり(`skillInjectionRepair`)と同じ道。 */
+export function withheldSectionsRepair(workspace: WorkspaceConfig, branch: string): string {
+  const protectedName = protectedBranch(workspace);
+  const repair = branch !== protectedName
+    ? `Fix ${WORKER_INSTRUCTIONS_PATH} on ${JSON.stringify(branch)} — the next pickup reads that branch, and changes to ${JSON.stringify(protectedName)} alone do not change it.`
+    : isRemoteBacked(workspace)
+      ? `Merge the fix to ${WORKER_INSTRUCTIONS_PATH} into the repository's ${JSON.stringify(protectedName)} branch.`
+      : `Use \`open_workbench\` for ${workspace.name}, commit the fix to ${WORKER_INSTRUCTIONS_PATH} there, and answer \`take in\` on the workbench question.`;
+  return `${repair} Then answer \`repaired\`.`;
+}
+
 export function isRemoteBacked(workspace: WorkspaceConfig): boolean {
   return workspaceNetworkDestination(workspace) !== undefined;
 }

@@ -16,7 +16,7 @@ import type { Declarations } from "./declarations.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { EFFORT_LEVELS } from "./effort.js";
-import { INTERVIEW_VERDICTS, pickupSpawn } from "./events.js";
+import { INTERVIEW_VERDICTS, latestPickupBoardRefs, pickupSpawn, TASK_DIFF_START_REF } from "./events.js";
 import { PRIORITY_FIELD_DESCRIPTION, rowKeySchema, tierFieldDescriptions } from "./execution-setting.js";
 import { CheckoutUnreadableError, displayWorktreePath, WorktreeStatusError } from "./git.js";
 import type { GitHubClient } from "./github.js";
@@ -64,7 +64,7 @@ import { injectedMaterial, type MetaReviewSubject, PROMOTION_RULE, TIER_DEFINITI
 import { exactProtectedBranchRef } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import { quarantineAgent } from "./quarantine.js";
-import { describeRefusal } from "./refused-entries.js";
+import { describeRefusal, refusalWording } from "./refused-entries.js";
 import {
   type AuthorityProfile,
   type GitHubVerb,
@@ -143,6 +143,7 @@ import {
   type RunPlace,
   recordTaskCheckoutTip,
   refusedEntries,
+  resolverTipRefusal,
   resolveUnlessDrifted,
   type TaskCheckoutPlace,
   taskBranch,
@@ -506,8 +507,18 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
     );
   }
   // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
-  // ADR 0424 決定1 / ADR 0479 決定2: 始点の取れない tip も worker が積み直せる —— delta が取れずに回収へ落ちる前に、直し方を言って拒む
+  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 門だけが掛け、差分の判定より先に掛ける(相手側を捨てた tip は、始点にある
+  // 相手側の path を消したと読まれ、人間しか書けない path の誤った拒否になる)
+  const lacking = resolverTipRefusal(deps.db, workspace.namedPlace, task.id, tip);
+  if (lacking) throw new DomainError(describeRefusal(lacking));
   const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip);
+  if (judgement.refusal?.axis === "no_shared_history") {
+    // ADR 0424 決定1・2 / ADR 0411 決定1: 今の fork 元は checkout に無いことがある —— 最新の pickup が checkout に書いた始点へ積み直させ、
+    // 始点が無ければ worker に直す手が無いので回収へ落とす(DomainError でない throw)
+    const start = latestPickupBoardRefs(deps.db, task.id).find(({ ref }) => ref === TASK_DIFF_START_REF)?.value;
+    if (start === undefined) throw new Error(`${refusalWording(judgement.refusal).fact}, and the latest pickup wrote no start of the task's changes into the task checkout to rebase onto`);
+    throw new DomainError(describeRefusal({ ...judgement.refusal, start }));
+  }
   if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
   return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };
 };

@@ -1,0 +1,68 @@
+import { parse as parseYaml } from "yaml";
+import { boardGit, entryAt, gitTextWithoutHistoryOverrides, type InstructionPlace, instructionTreeAt } from "./git.js";
+import { instructionFilePathTest, WORKER_INSTRUCTIONS_PATH, withholdSections } from "./instruction-files.js";
+
+/** ADR 0493 決定3: 宣言が合わない —— workspace の Quarantine にする。 */
+export class WithheldSectionsMismatchError extends Error {}
+
+/** 節を落とした1つの file: tree の mode、落とした後の本文、落とした見出しの名指し。 */
+type WithheldFile = { path: string; mode: string; body: string; headings: string[] };
+
+/** ADR 0493 決定2: path は tree の regular file で、その途中にも symlink が無い —— 盤面は symlink を辿って書かない。 */
+function regularFileAt(repo: string, commit: string, path: string, fail: (reason: string) => never): { mode: string; sha: string } | undefined {
+  const parts = path.split("/");
+  for (let depth = 1; depth <= parts.length; depth++) {
+    const prefix = parts.slice(0, depth).join("/");
+    const entry = entryAt(repo, commit, prefix);
+    if (!entry) return undefined;
+    if (entry.mode === "120000") fail(`${prefix} is a symlink — the board does not write through symlinks`);
+    const last = depth === parts.length;
+    if (!last && entry.type !== "tree") return undefined;
+    if (last && (entry.type !== "blob" || !["100644", "100755"].includes(entry.mode))) fail(`${path} is not a regular file`);
+    if (last) return entry;
+  }
+  return undefined;
+}
+
+/** ADR 0493 決定2・3: `commit` の tree の宣言から、節を落とした file の列を作る。宣言が無ければ undefined(今と同じ)、中身が空(null)なら落とす節は無い。
+ *  宣言が読めない、指示の file の集合の外や md 以外を名指す、名指した file や見出しが無い・曖昧、名指した path かその途中が symlink —— のどれでも
+ *  投げる。`repair` は読んだ branch を名指す直し方の文。 */
+export function withheldSectionsPlan(place: InstructionPlace, commit: string, repair: string): { declaration: string; files: WithheldFile[] } | undefined {
+  const fail = (reason: string): never => {
+    throw new WithheldSectionsMismatchError(
+      `workspace ${place.name}: the worker-withheld sections declared in ${WORKER_INSTRUCTIONS_PATH} at ${commit} cannot be applied: ${reason}. ${repair}`,
+    );
+  };
+  const declaration = regularFileAt(place.path, commit, WORKER_INSTRUCTIONS_PATH, fail);
+  if (!declaration) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = parseYaml(gitTextWithoutHistoryOverrides(place.path, "cat-file", "blob", declaration.sha));
+  } catch (error) {
+    return fail(`it is not valid YAML (${error instanceof Error ? error.message : String(error)})`);
+  }
+  // コメントだけの宣言は null —— 落とす節が無いという宣言
+  if (parsed === null) return { declaration: declaration.sha, files: [] };
+  if (typeof parsed !== "object" || Array.isArray(parsed)) return fail("it is not a mapping from file paths to lists of headings");
+  const declared = Object.entries(parsed);
+  for (const [path, headings] of declared) {
+    if (!Array.isArray(headings) || !headings.every((heading) => typeof heading === "string" && heading.trim() !== "")) {
+      fail(`the entry for ${path} is not a list of headings`);
+    }
+  }
+  const isInstructionFile = instructionFilePathTest({ declared: place.instruction_paths, trees: [instructionTreeAt(place.path, commit, boardGit)] });
+  const files = declared.map(([path, headings]: [string, string[]]): WithheldFile => {
+    if (!path.toLowerCase().endsWith(".md")) fail(`it names ${path}, which is not a Markdown file`);
+    if (!isInstructionFile(path)) fail(`it names ${path}, which is not an instruction file`);
+    const entry = regularFileAt(place.path, commit, path, fail) ?? fail(`it names ${path}, which is not in the tree`);
+    const { body, results } = withholdSections(gitTextWithoutHistoryOverrides(place.path, "cat-file", "blob", entry.sha), headings);
+    for (const result of results) {
+      if (result.dropped) continue;
+      const name = JSON.stringify(result.name);
+      if (result.matches === 0) fail(`${path} has no heading ${name}`);
+      fail(`${path} has the heading ${JSON.stringify(result.step)} ${result.matches} times, so ${name} is ambiguous — name its parent heading too`);
+    }
+    return { path, mode: entry.mode, body, headings };
+  });
+  return { declaration: declaration.sha, files: files.filter(({ headings }) => headings.length > 0) };
+}

@@ -719,6 +719,7 @@ const S_COMMIT = 4;
 // 影響を受けない」と定義されており、同じ画面の `hold` 回答とも読み違えられる。
 const TP_LANDING_BLOCKED: Record<string, string> = {
   attached_children: 'attached children unsettled',
+  live_receivers: 'conflict resolver at work',
   objections: 'objections await commit',
 };
 
