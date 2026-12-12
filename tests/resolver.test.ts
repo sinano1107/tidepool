@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
+import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
@@ -329,6 +329,30 @@ it("pickup の入口で merge が conflict すれば、盤面は何も書かず�
 
   expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(target);
   expect(getTask(db, resolver.id)?.status).toBe("todo");
+});
+
+// ADR 0482 決定5: 数え直すのは保護ブランチを運ぶ追いつきの作業台(か `merge` 回答)の取り込みだけ —— 子のブランチを運んだ取り込みは倒れた解き手を消さない
+it.each([
+  ["子のブランチを運んだものなら、次の受け手は作業台のまま", "refs/heads/task/child", "workbench"],
+  ["保護ブランチを運んだものなら、次の受け手は解き手に戻る", COUNTERPART, "resolver"],
+] as const)("倒れた解き手の後の task/<root> への取り込みが%s", (_, carried, expected) => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  cancelTaskDirectly(db, registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!, null, NOW, {}, "webui");
+
+  appendEvent(db, {
+    taskId: null,
+    actorId: HUMAN_ACTOR_ID,
+    origin: "webui",
+    payload: { kind: "workbench_taken_in", workspace: "w", target: `refs/heads/task/${root.id}`, tip: "a".repeat(40), commit: "b".repeat(40), entry: "promotion_retry", carried },
+    at: NOW,
+  });
+
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe(expected);
 });
 
 it("人間が cancel した解き手は区切りの最後なら作業台へ倒す(盤面の cancel との違い)", async () => {
