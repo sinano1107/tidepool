@@ -1716,15 +1716,11 @@ it("external の根の PR が開いている間、根のブランチへ帰る子
   stampTaskRecord(db, nested.id, workspace);
   finish(db, clock, nested);
   finish(db, clock, child);
-  // 読めば壊れていると分かる checkout でも、PR の開いた根の子孫の lineage は読まれない(記録で外れる)
-  git(workspace.path, "branch", "-D", `task/${child.id}`);
+  // 旧: 子のブランチを消した checkout でも子孫の lineage は読まれなかった —— 収束の書く先の pass は届いていない内容を導くので読む
+  // (読めなければ workspace の Quarantine、ADR 0492 決定1)
   await expect(landing.converge()).resolves.toEqual([
     { taskId: work.id, verdict: { kind: "landed", form: "open_pull_request_updated", prNumber: 1 } },
   ]);
-  // 消えた子のブランチは、拾い直しが lineage の帰り先(子の内容を merge 済みの根のブランチ)から盤面の書き込みで作り直す ——
-  // 手で書き戻すと基準の後の帯域外の移動になる(ADR 0370 決定1)
-  const reopened = await prepareAtPickup(db, workspace, child);
-  releaseWorkspace(db, reopened, getTask(db, child.id)!, clock.now());
 
   await squashTaskIntoOrigin(workspace, work.id);
   await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
@@ -2046,7 +2042,8 @@ it("workspace を解決できない、親を持つ完了 work は、workspace �
   expect(quarantineQuestion(db, "workspace", "ghost")).toBeDefined();
 });
 
-it("lineage が読めない完了 work は、その根の失敗として失敗 question を1枚立て、他の根は着地する", async () => {
+// ADR 0492 決定1: 帰り先を読めない(内容を比べられない)のは名前の場所の故障 —— 収束の書く先の pass が workspace の Quarantine で1回止める
+it("lineage が読めない完了 work は、書く先の pass が workspace の Quarantine にし、その workspace の根は Quarantine で止まって失敗 question を立てない", async () => {
   const { workspace } = await makeLandingWorkspace("landing-lineage-unreadable");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -2066,13 +2063,15 @@ it("lineage が読めない完了 work は、その根の失敗として失敗 q
 
   const verdicts = await landing.converge();
 
-  expect(verdicts.find((root) => root.taskId === child.id)?.verdict).toMatchObject({ kind: "failed", reason: "promotion_failed" });
-  expect(verdicts.find((root) => root.taskId === healthy.id)?.verdict).toMatchObject({ kind: "landed", form: "pull_request_opened" });
-  expect(promotionFailures(db, child.id)).toHaveLength(1);
+  expect(quarantineQuestion(db, "workspace", workspace.name)).toBeDefined();
+  expect(verdicts.find((root) => root.taskId === child.id)?.verdict).toMatchObject({ kind: "quarantined" });
+  expect(verdicts.find((root) => root.taskId === healthy.id)?.verdict).toMatchObject({ kind: "quarantined" });
+  expect(promotionFailures(db, child.id)).toEqual([]);
 });
 
 // ADR 0241 決定6: lineage が読めない根の失敗 question も、workspace の Quarantine が抱えていれば重ねない
-it.each([true, false])("基準の行を持つ workspace で lineage が読めない根は、Quarantine が開いていれば(%s)失敗 question を立てずその Quarantine で止まり、無ければ1つ立てる", async (quarantine) => {
+// ADR 0492 決定1: Quarantine が開いていなければ、書く先の pass が読めない帰り先でその workspace を Quarantine にする —— どちらでも失敗 question は立てない
+it.each([true, false])("基準の行を持つ workspace で lineage が読めない根は、Quarantine が開いていても(%s)いなくても失敗 question を立てずその workspace の Quarantine で止まる", async (quarantine) => {
   const { workspace } = await makeLandingWorkspace("landing-lineage-unreadable-quarantined");
   const { db, clock } = await openBoard();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: new FakeGitHubClient() });
@@ -2091,16 +2090,11 @@ it.each([true, false])("基準の行を持つ workspace で lineage が読めな
 
   const verdict = await convergeOn(landing, child.id);
 
-  if (quarantine) {
-    expect(verdict).toEqual({
-      kind: "quarantined",
-      error: `workspace "${workspace.name}" is quarantined and needs human attention before landing; answer its quarantine question`,
-    });
-    expect(promotionFailures(db, child.id)).toEqual([]);
-  } else {
-    expect(verdict).toMatchObject({ kind: "failed", reason: "promotion_failed" });
-    expect(promotionFailures(db, child.id)).toHaveLength(1);
-  }
+  expect(verdict).toEqual({
+    kind: "quarantined",
+    error: `workspace "${workspace.name}" is quarantined and needs human attention before landing; answer its quarantine question`,
+  });
+  expect(promotionFailures(db, child.id)).toEqual([]);
 });
 
 // ADR 0241 決定3 / GLOSSARY.md「収束」: lineage が読めない根も、門が閉じていれば失敗を見せる前に待つ —— Quarantine より先に

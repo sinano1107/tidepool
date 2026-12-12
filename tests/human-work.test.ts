@@ -14,7 +14,7 @@ import { REVIEWER_AUTHORITY_PROFILE, UnknownAgentError } from "../src/registry.j
 import { startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
+import { type CompletionReviewRequest, cancelTaskDirectly, decomposeTask, editTask, getTask, listBoard, listChildren, pickupTask, presentTask, type RegisterTaskInput, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
 import { workbenchCommands, workbenchPath } from "../src/workbench.js";
 import {
@@ -28,14 +28,15 @@ import {
   quarantineWorkspace,
   recordTaskCheckoutTip,
   refreshProtectedBranch,
+  releaseWorkspace,
   takeWorkspaceInFlightKey,
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, failEventInsert, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
-import { answer } from "./workbench-fixture.js";
+import { answer, openReceiver, openReceivers, receivingLanding, takeInReceiver } from "./workbench-fixture.js";
 
 // ADR 0374 決定1〜11 / spec #3273 group C(#3293・#3294): 人間担当の work の書き始める(`start_work`)・完了を伴わない取り込み
 // (`take_in_work`)・完了の扉と、分解の警告、作業台の表示(`humanWorkbenchDisplay`・`workbenchCommands`)。domain 層の釘(ADR 0107)。
@@ -64,8 +65,11 @@ async function startWork(b: Board, task: Task) {
   return startWorkThroughHumanDoor(deps(b), task.id, () => b.clock.now(), "webui");
 }
 
+/** 人間担当の work の完了の扉と、それが突く収束の書く先の pass —— 扉は帰り先へ自分で merge back しない(ADR 0492 決定4)。 */
 async function complete(b: Board, task: Task, input: HumanCompletionInput = WORK_COMPLETION, review?: CompletionReviewRequest) {
-  return completeThroughHumanDoor(deps(b), task.id, { ...input, ...review }, () => b.clock.now(), "webui");
+  const result = await completeThroughHumanDoor(deps(b), task.id, { ...input, ...review }, () => b.clock.now(), "webui");
+  if (result.ok) deliverMergeBacksNow(b.db, b.ws, b.clock.now(), b.base);
+  return result;
 }
 
 async function takeIn(b: Board, task: Task) {
@@ -96,15 +100,16 @@ async function picked(b: Board, task: Task) {
 
 const pickedAgentChild = (b: Board, parent: Task) => picked(b, work(b, "child", { parent_id: parent.id }));
 
-/** 後始末の印が立った task の後始末(解放と merge back)を、slot を握った形で通す。 */
+/** 後始末の印が立った task の後始末(解放)を、slot を握った形で通し、後始末が突く収束で帰り先へ運ぶ(ADR 0492 決定4)。 */
 async function runMarkedTeardown(b: Board, taskId: string): Promise<void> {
   const slot = new Slot();
   slot.occupy(taskId, sessionId(b.db, taskId));
   slot.enterTeardown();
   await runTeardown({ db: b.db, clock: b.clock, slot, resolve: () => b.ws, pollNow: () => {} }, taskId, teardownStep(b.db, taskId));
+  await receivingLanding(b).converge();
 }
 
-/** 拾った子の task の checkout で `file` を書いて完了させ、後始末(merge back)まで通す。 */
+/** 拾った子の task の checkout で `file` を書いて完了させ、後始末と収束の merge back まで通す。 */
 async function finishAgentChild(b: Board, { task, place }: Awaited<ReturnType<typeof pickedAgentChild>>, file: string, body: string): Promise<Task> {
   const { db, clock } = b;
   commitWork(place.path, file, body);
@@ -1146,7 +1151,7 @@ it("帰り先から入った人間しか書けない path の変更を merge し
   expect(git(b.ws.path, "show", `task/${root.id}:mine.txt`)).toBe("mine");
 });
 
-it("書き始めた H の task/<H> への子の merge back の conflict は H 自身の作業台で受け、その Quarantine の回答は人間の書きかけの commit も取り込む —— 回答までは H の完了も take_in_work も準備が拒み何も書かない(pin C20・C6)", async () => {
+it("書き始めた H の task/<H> への子の merge back の conflict は Quarantine を立てず H 自身の作業台と question で受け、H は blocked —— 盤面の配達と人間の取り込みは人間の tip を先に取り込む順で交互に書き、取り込みの回答は人間の書きかけの commit も取り込む(pin C20・C6、ADR 0492 決定5・7)", async () => {
   const b = await board("child-conflict-into-human");
   const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);
@@ -1155,21 +1160,27 @@ it("書き始めた H の task/<H> への子の merge back の conflict は H �
   await finishAgentChild(b, first, "work.txt", "first\n");
   await finishAgentChild(b, second, "work.txt", "second\n");
 
-  const question = quarantineQuestion(b.db, "workspace", b.ws.name)!;
-  expect(question.purpose).toContain(
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  // 盤面の配達が先の子を運び、後の子は作業台と question が受ける
+  expect(git(b.ws.path, "show", `task/${h.id}:work.txt`)).toBe("first");
+  const [question, ...more] = openReceivers(b.db, { target: `task/${h.id}` });
+  expect(more).toEqual([]);
+  expect(question).toMatchObject({ parent_id: h.id, question_merge_back_carried: `task/${second.task.id}` });
+  expect(question!.purpose).toContain(
     `task/${second.task.id} does not merge cleanly into 'task/${h.id}'. The board opened the workbench at ${path} for it; its tip does not contain task/${second.task.id}.`,
   );
-  expect(await complete(b, h)).toEqual(refused(`cannot complete: workspace ${b.ws.name} is quarantined — answer question ${question.id} first.`));
+  expect(presentTask(b.db, getTask(b.db, h.id)!).status).toBe("blocked");
   const before = untouched(b, h);
-  expect(await takeIn(b, h)).toEqual(refused(`cannot take in: workspace ${b.ws.name} is quarantined — answer question ${question.id} first.`));
+  expect((await complete(b, h)).ok).toBe(false);
   expect(untouched(b, h)).toEqual(before);
 
   git(path, "merge", "--no-edit", `board/task/${h.id}`);
   expect(() => git(path, "merge", `board/task/${second.task.id}`)).toThrow();
   writeFileSync(join(path, "work.txt"), "first\nsecond\n");
   git(path, "commit", "-am", "resolve");
-  expect((await answer(b)).status).toBe("done");
+  await takeInReceiver(b, question!.id);
 
+  expect(getTask(b.db, question!.id)!.status).toBe("done");
   expect([git(b.ws.path, "show", `task/${h.id}:mine.txt`), git(b.ws.path, "show", `task/${h.id}:work.txt`)]).toEqual(["mine", "first\nsecond"]);
   expect(existsSync(path)).toBe(true);
   expect((await complete(b, h)).ok).toBe(true);
@@ -1357,7 +1368,7 @@ it("非根の H が帰り先 task/<P> を merge した書きかけを持つ作�
   const second = await pickedAgentChild(b, h);
   await finishAgentChild(b, first, "work.txt", "first\n");
   await finishAgentChild(b, second, "work.txt", "second\n");
-  expect(quarantineQuestion(b.db, "workspace", b.ws.name)?.purpose).toContain(`The board opened the workbench at ${path} for it`);
+  expect(openReceiver(b.db)?.purpose).toContain(`The board opened the workbench at ${path} for it`);
 
   git(path, "merge", "--no-edit", `board/task/${h.id}`);
   expect(() => git(path, "merge", `board/task/${second.task.id}`)).toThrow();
@@ -1368,25 +1379,23 @@ it("非根の H が帰り先 task/<P> を merge した書きかけを持つ作�
   expect(["mine.txt", "sibling.txt", "work.txt"].map((file) => git(b.ws.path, "show", `task/${h.id}:${file}`))).toEqual(["mine", "sibling", "first\nsecond"]);
 });
 
-it("done の後に落ちた H の merge back は積み残しになり、workspace の Quarantine の受理のやり直しが運ぶ", async () => {
+// ADR 0492 決定4・ADR 0374 決定8 の上書き: 扉は done の後に帰り先へ merge back せず、収束が運ぶ。運ぶ書き込みが落ちれば今どおり workspace の Quarantine(決定1)
+it("人間担当の work の完了の扉は done の後に帰り先へ自分で merge back しない —— 収束の書く先の pass が運び、その ref の書き込みが落ちれば workspace の Quarantine で、受理のやり直しが運ぶ", async () => {
   const b = await board("complete-leftover");
   const root = work(b, "plan");
   const h = work(b, "write it myself", { parent_id: root.id, assignee: HUMAN_ACTOR_ID });
   const path = await startedWithCommit(b, h);
-  let first = true;
 
-  // 書く区間の検査の後、H の merge back の直前に帰り先の ref を一度だけ塞ぐ(盤面の外の故障)—— done は書かれた後
-  const notice = completeHumanWork(b.db, b.ws, getTask(b.db, h.id)!, b.base, { actorId: HUMAN_ACTOR_ID, origin: "webui" }, b.clock.now(), () => {
-    completeOnTaskBranch(b.db, getTask(b.db, h.id)!, HUMAN_ACTOR_ID, b.clock.now(), WORK_COMPLETION, "webui");
-    if (first) writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${root.id}.lock`), "");
-    first = false;
-  });
+  expect((await completeThroughHumanDoor(deps(b), h.id, WORK_COMPLETION, () => b.clock.now(), "webui")).ok).toBe(true);
 
-  expect(notice).toBeUndefined();
   expect(getTask(b.db, h.id)!.status).toBe("done");
   expect(() => git(b.ws.path, "show", `task/${root.id}:mine.txt`)).toThrow();
-  expect(quarantineQuestion(b.db, "workspace", b.ws.name)?.purpose).toMatch(new RegExp(`task/${root.id}`));
   expect(existsSync(path)).toBe(false);
+  // 帰り先の ref を塞ぐ(盤面の外の故障)
+  writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${root.id}.lock`), "");
+  await receivingLanding(b).converge();
+  expect(() => git(b.ws.path, "show", `task/${root.id}:mine.txt`)).toThrow();
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)?.purpose).toMatch(new RegExp(`task/${root.id}`));
 
   rmSync(join(b.ws.path, ".git", "refs", "heads", "task", `${root.id}.lock`));
   expect((await answer(b)).status).toBe("done");
@@ -1831,4 +1840,27 @@ it.each([
   expect(executed(a)).toEqual([landed]);
   expect(executed(h)).toHaveLength(1);
   expect(executed(h)).not.toEqual(executed(a));
+});
+
+// ADR 0374 決定9 / ADR 0492 決定4: 下の done の task の内容は収束が運ぶ —— 届く前の完了は子の成果を落として帰るので拒む
+it("下の done の子の内容が task/<H> に届く前の完了は拒まれ何も書かず、収束が運んだ後は通る", async () => {
+  const b = await board("complete-before-delivery");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  const path = await startedWithCommit(b, h);
+  const { task, place } = await pickedAgentChild(b, h);
+  commitWork(place.path, "child.txt", "child\n");
+  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
+  const before = untouched(b, h);
+
+  expect(await completeThroughHumanDoor(deps(b), h.id, WORK_COMPLETION, () => b.clock.now(), "webui")).toEqual(
+    refused(`the work of task ${task.id} "child" under this task has not reached task/${h.id} yet — complete again in a moment.`),
+  );
+  expect(untouched(b, h)).toEqual(before);
+
+  deliverMergeBacksNow(b.db, b.ws, b.clock.now(), b.base);
+  // 届いた子の内容を作業台で merge してから(text C2a の拒否が `board/*` を引き直す)
+  expect((await complete(b, h)).ok).toBe(false);
+  git(path, "merge", "--no-edit", `board/task/${h.id}`);
+  expect((await complete(b, h)).ok).toBe(true);
 });

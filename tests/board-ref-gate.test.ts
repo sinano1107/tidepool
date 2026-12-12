@@ -11,7 +11,7 @@ import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, commitRoomCopy, firePickupPredicates, mergeTaskToProtected, quarantineWorkspace, recordTaskCheckoutTip, refValues, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // 盤面自身の ref の書き込みは口(ADR 0243 決定4)を通り、基準の行は書いた値の1値に畳まれる(ADR 0351 決定3、#2950)。
@@ -163,6 +163,8 @@ it("merge back and parking ignore repo-local hooks, signing and merge drivers (A
     git(ws.path, "config", "merge.probe.driver", `"${join(hooks, "merge-driver")}"`);
 
     releaseWorkspace(db, place, child, NOW, true, undefined, undefined, true);
+    // 後始末が突く収束の書く先の pass が帰り先へ運ぶ(ADR 0492 決定4)
+    deliverMergeBacksNow(db, ws, NOW);
 
     expect(existsSync(join(hooks, "merge-driver.ran"))).toBe(false);
     expectHooksAndSigningInactive(hooks);
@@ -525,9 +527,9 @@ it("ADR 0239 帰結の手の `git merge -s ours` を quarantine 中の名前の�
   releaseWorkspace(db, resumedLanding, landing, NOW);
   const resumedRepair = await prepareAtPickup(db, ws, repair);
   completeOnTaskBranch(db, repair, "worker", NOW);
-  releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true);
+  // 受け手のいない conflict が別の理由の Quarantine の下に残る(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)
+  releaseWorkspace(db, resumedRepair, getTask(db, repair.id)!, NOW, true, undefined, new Error("GitHub token acquisition failed"));
   const question = quarantineQuestion(db, "workspace", ws.name)!;
-  expect(question.purpose).toContain(`task/${repair.id} does not merge cleanly`);
   const before = baseline(db, ws.name);
   git(ws.path, "checkout", `task/${landing.id}`);
   git(ws.path, "merge", "-s", "ours", "--no-edit", `task/${repair.id}`);

@@ -222,9 +222,11 @@ it("「retry」が待つ回で候補の読みそのものが失敗すれば、�
   const [failure] = promotionFailures(c.db, c.work.id);
   vi.spyOn(console, "error").mockImplementation(() => {});
   const landing = landingThatFirst(c, () => {
-    vi.spyOn(c.db, "prepare").mockImplementationOnce(() => {
+    // 書く先の pass の読みと、候補の読み(ADR 0492 決定4: 書く先の pass が先に走る)
+    const locked = () => {
       throw new Error("database is locked");
-    });
+    };
+    vi.spyOn(c.db, "prepare").mockImplementationOnce(locked).mockImplementationOnce(locked);
   });
 
   expect(await refusalOf(answerPromotion(c.db, c.clock, landing, c.workspace, failure!, "retry"))).toBe(
@@ -263,9 +265,11 @@ it("候補の読み取りそのものが失敗した回は、ログに出して�
   commitWork(workspace.path, "feature.txt", "ready\n");
   finish(db, clock, work);
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-  vi.spyOn(db, "prepare").mockImplementationOnce(() => {
+  // 書く先の pass の読みと、候補の読み(ADR 0492 決定4: 書く先の pass が先に走る)
+  const locked = () => {
     throw new Error("database is locked");
-  });
+  };
+  vi.spyOn(db, "prepare").mockImplementationOnce(locked).mockImplementationOnce(locked);
 
   await expect(landing.converge()).resolves.toEqual([]);
   expect(logged).toHaveBeenCalledWith(expect.stringContaining("[landing]"), expect.objectContaining({ message: "database is locked" }));
@@ -530,8 +534,10 @@ it("追いつきの作業台で別の task のブランチを merge した tip �
 // ADR 0382 決定1・2(#3347): 追いつきの作業台と子の merge back の作業台は別の鍵 —— 子は盤面が運び、人間の追いつきの tip はその後の
 // 書く先を欠いて A7a で1回増える
 it("追いつきの作業台に人間の `board/origin/main` の merge があり子の merge back が根に届いていなければ、retry は子を盤面が運び、追いつきの取り込みを `board/task/<root>` を名指して拒み、それを merge した次の retry が通る", async () => {
-  const c = await catchUpConflictRoot("catch-up-with-undelivered-child", { undeliveredChild: true, fallen: true });
+  const c = await catchUpConflictRoot("catch-up-with-undelivered-child", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
+  // 追いつきの作業台が開いた後に、merge back が根へ届いていない done の子(#3347 の形)—— retry の収束の書く先の pass が運ぶ
+  await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id, "child.txt");
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.expectA2(failure!.purpose);
   c.resolve();
