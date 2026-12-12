@@ -53,6 +53,7 @@ import {
   type KeptValue,
   keptWorkRefPrefix,
   latestEventOfTask,
+  latestPickupBoardRefs,
   pickupSpawn,
   RESOLVER_COUNTERPART_REF,
   type ReadCheckout,
@@ -1945,7 +1946,7 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
       boardRefWriter(db, namedPlace, { reason: "completion_gate", taskId, at: now })(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
     }
     return check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!) : tip;
-  }, check && (latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? []));
+  }, check && latestPickupBoardRefs(db, taskId));
 }
 
 /** 完了の門の検査: 記録した tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)。 */
@@ -5094,7 +5095,7 @@ export function completionTreeGateApplies(task: Task): boolean {
 /** ADR 0359 決定3: worker の checkout は観測だけに使う。着地は名前の場所の記録から進める。read-only の残り物の観測も同じ手(ADR 0463 決定2)。
  *  `recorded` は盤面が worker に渡した tip の候補。 */
 function observeTaskCheckout(db: Db, place: TaskCheckoutPlace, taskId: string, recorded: readonly string[]): TaskCheckoutWriteObservation | undefined {
-  const boardRefs = latestEventOfTask(db, taskId, "task_checkout_opened")?.payload.board_refs ?? [];
+  const boardRefs = latestPickupBoardRefs(db, taskId);
   try {
     // 写し(`withVerifiedUntrustedTip`)は名前の場所を先に読むので、その前に worker の repo を読む —— 名前の場所も読めない解放でも、
     // 読めない worker の repo を観測にする(ADR 0359 決定5)
@@ -5460,7 +5461,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
   const subject = subjectOf(checkout);
   const { namedPlace } = place;
   const branch = taskBranch(task.id);
-  const boardRefs = latestEventOfTask(db, task.id, "task_checkout_opened")?.payload.board_refs ?? [];
+  const boardRefs = latestPickupBoardRefs(db, task.id);
   return withVerifiedUntrustedTip(checkout, { headForBranch: branch }, (read) => {
     // ADR 0423 決定3: 名前の場所の履歴は名前の場所の object だけで辿る —— 要るときに1度だけ組む
     let namedObjects: Set<string> | undefined;
