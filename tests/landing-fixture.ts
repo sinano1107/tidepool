@@ -66,6 +66,7 @@ import {
 } from "./harness.js";
 import { commitWorkspaceDeletion, makeRegistry, setWorkspaceEntry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
+import { openReceiver, takeInReceiver } from "./workbench-fixture.js";
 
 let opened: Db | undefined;
 
@@ -597,7 +598,7 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
 }
 
 /** 帰り先 `parent` と conflict する done の修理(`repair.txt`)—— 修理が分かれた後に `parent` のブランチが盤面の経路で同じ file を変える。
- *  収束の書く先の pass は運べず、受け手(作業台と question)を立て、その内容は根の積み残しに残る(ADR 0492 決定2)。 */
+ *  収束の書く先の pass は運べず、受け手(作業台と question)を立て、その内容は根の積み残しに残る(ADR 0492 決定4)。 */
 export async function settleConflictingRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parent: Task) {
   const repair = await settleRepairNotMergedBack(db, clock, workspace, parent.id);
   await commitThroughTaskCheckout(db, clock, workspace, parent, "repair.txt", "from the root\n");
@@ -610,8 +611,7 @@ export async function takeInConflictingRepair(db: Db, clock: FakeClock, workspac
   expect(() => git(workbench, "merge", `board/task/${repair.id}`)).toThrow();
   writeFileSync(join(workbench, "repair.txt"), "from the root\nfixed\n");
   git(workbench, "commit", "-am", `resolve task/${repair.id}`);
-  const question = listBoard(db).find((task) => task.status === "todo" && task.question_merge_back_carried === `task/${repair.id}`)!;
-  return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace, workspacesDir: workbenchBase }, getTask(db, question.id)!, ["take in"], undefined, () => clock.now(), "webui");
+  return takeInReceiver({ db, clock, ws: workspace, base: workbenchBase }, openReceiver(db, { carried: `task/${repair.id}` })!.id);
 }
 
 /** `settleRepairNotMergedBack` の修理の後始末: 完了の後始末と同じ旗で解放し、後始末が突く収束の書く先の pass で帰り先へ運ぶ(ADR 0492 決定4)。 */

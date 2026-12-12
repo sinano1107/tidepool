@@ -1958,6 +1958,14 @@ export function createLanding(deps: LandingDeps): Landing {
         return rootStop(workspace.name, { record: true, quarantine: true }) ?? failed(task, "promotion_failed", lineageError, ctx);
       }
       stopRootIfRefsMoved(workspace);
+      // ADR 0492 決定4: push の前に、この根の分解ツリーの書く先の pass をもう一度 —— 回の初めの pass の後(前の根の push を待つ間)に後始末を
+      // 終えた子の内容を、根の push が追い越さない。比較は今済んだ。運べなければ(内容を比べられない、conflict でない失敗)workspace の Quarantine
+      try {
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
+      } catch (error) {
+        quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
+        return quarantined("workspace", workspace.name);
+      }
       // ADR 0371 決定10: retry は根の分解ツリーの届いていない merge back を受理と同じ条件(前半の項と clean を含む)で撃ち直してから収束する
       // (積み残しの question、text A5)。
       // conflict は作業台を開いて回答を拒む(text A1)
@@ -2351,7 +2359,6 @@ export function createLanding(deps: LandingDeps): Landing {
       } catch {
         continue;
       }
-      if (quarantinedRoot(workspace.name)) continue;
       // 比較の止まり(Quarantine に落とすものは比較自身が落とす)と、根ごとの食い違いは根の pass が名指す —— この回は書かない
       const compared = () => {
         try {

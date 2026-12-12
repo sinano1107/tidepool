@@ -1346,7 +1346,7 @@ export function hasStartedWork(db: Db, taskId: string): boolean {
   return latestEventOfTask(db, taskId, "task_work_started") !== undefined;
 }
 
-/** 木(`taskId` 自身を含む)の中で後始末が未了の task —— その後始末の merge back がまだ帰っていない(ADR 0240 決定2)。着地の根の木と、
+/** 木(`taskId` 自身を含む)の中で後始末が未了の task —— その内容を帰り先へ運ぶ収束の merge back はまだ撃てない(ADR 0240 決定2 / ADR 0492 決定5)。着地の根の木と、
  *  人間担当の work の完了の扉(ADR 0374 決定9)が同じ述語を読む。無ければ undefined。 */
 export function teardownUnfinishedUnder(db: Db, taskId: string): { id: string; title: string } | undefined {
   return db.prepare(`${subtreeSql("?")} SELECT id, title FROM tasks WHERE id IN (SELECT id FROM subtree) AND teardown_started_at IS NOT NULL LIMIT 1`).get(taskId) as

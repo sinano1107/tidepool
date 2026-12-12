@@ -7,7 +7,6 @@ import { resolveExecutionAgent } from "../src/agent.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
-import { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import {
   blockingRootOf,
@@ -120,7 +119,6 @@ import {
   pushPrHead,
   queueAutoMerge,
   recordPrOpenedOutsideConvergence,
-  settleConflictingRepair,
   unreadableRefsRefusal,
 } from "./landing-fixture.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -2676,39 +2674,6 @@ it("基準の行が無い workspace のローカル着地の merge 回答は、�
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain("overlaps the board's board home (TIDEPOOL_HOME)");
   expect(getTask(db, question.id)?.status).toBe("todo");
   expect(git(workspace.path, "rev-parse", "main")).toBe(main);
-});
-
-it("着地の比較: 積み残しの retry は、保護ブランチの fetch を待つ間に動いた ref があれば merge back を撃ち直さない", async () => {
-  const { workspace } = await makeLandingWorkspace("landing-compare-retry-wait");
-  const { db, clock } = await openBoard();
-  const window = awaitWindow();
-  let holdFetch = false;
-  const githubAuth = {
-    ensureToken: async () => {
-      if (holdFetch) await window.hold();
-    },
-    env: () => process.env,
-  } as unknown as GitHubAuth;
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: new FakeGitHubClient(), githubAuth, workspacesDir: await tempDir("tidepool-task-checkouts-") });
-  const work = landingWork(db, clock);
-  checkoutTaskBranch(db, workspace, work.id);
-  commitWork(workspace.path, "feature.txt", "ready\n");
-  git(workspace.path, "checkout", "main");
-  // 積み残しに残るのは受け手が持つ conflict の内容(clean な内容は根の push より先に運ばれる —— ADR 0492 決定4)
-  const repair = await settleConflictingRepair(db, clock, workspace, getTask(db, work.id)!);
-  finish(db, clock, work);
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
-  const [failure] = promotionFailures(db, work.id);
-  holdFetch = true;
-
-  const converging = convergeOn(landing, work.id, failure!.id);
-  await window.entered;
-  const moved = commitOutOfBand(workspace, `task/${work.id}`);
-  window.open();
-
-  await expect(converging).resolves.toMatchObject({ kind: "quarantined", error: expect.stringContaining(moved) });
-  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(moved);
-  expect(() => git(workspace.path, "merge-base", "--is-ancestor", `task/${repair.id}`, `task/${work.id}`)).toThrow();
 });
 
 it("着地の比較: hold した内容のままの根も、別の ref が動いていれば Quarantine で止まる", async () => {

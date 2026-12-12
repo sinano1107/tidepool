@@ -4,6 +4,7 @@ import { expect } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { createLanding } from "../src/landing.js";
 import { Slot } from "../src/slot.js";
 import { getTask, listBoard, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown, runTeardown, teardownStep } from "../src/teardown.js";
@@ -76,21 +77,40 @@ export type Conflicted = Awaited<ReturnType<typeof conflicted>>;
 
 /** 開いた merge back の作業台の question があれば `take in` と、無ければ開いた workspace の Quarantine に人間が答える(回答の経路、作業台の基点は
  *  解放と同じ)。 */
-export function answer({ db, clock, ws, base }: Omit<Board, "parent">) {
+export function answer(board: Omit<Board, "parent">) {
+  const { db, clock, ws, base } = board;
   const receiver = openReceiver(db);
-  const question = receiver ?? quarantineQuestion(db, "workspace", ws.name)!;
+  if (receiver) return takeInReceiver(board, receiver.id);
   return submitAnswer(
-    { db, pollNow: () => {}, landing: unusedLanding, workspace: ws, workspacesDir: base, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace: ws, workspacesDir: base }) },
-    getTask(db, question.id)!,
-    [receiver ? "take in" : "repaired by hand"],
+    { db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace: ws, workspacesDir: base }) },
+    quarantineQuestion(db, "workspace", ws.name)!,
+    ["repaired by hand"],
     undefined,
     () => clock.now(),
     "webui",
   );
 }
 
-/** 開いている merge back の作業台の question(生きている受け手、ADR 0492 決定6)。 */
-export const openReceiver = (db: Db) => listBoard(db).find((task) => task.status === "todo" && task.question_merge_back_target !== null);
+/** 開いている merge back の作業台の question(生きている受け手、ADR 0492 決定6)—— `match` の書く先・運ばれる側(`task/<id>`)のもの。 */
+export const openReceivers = (db: Db, match: { target?: string; carried?: string } = {}) =>
+  listBoard(db).filter(
+    (task) =>
+      task.status === "todo" &&
+      task.question_merge_back_target !== null &&
+      (match.target === undefined || task.question_merge_back_target === match.target) &&
+      (match.carried === undefined || task.question_merge_back_carried === match.carried),
+  );
+
+export const openReceiver = (db: Db, match: { target?: string; carried?: string } = {}) => openReceivers(db, match)[0];
+
+/** 受け手の question `questionId` に人間が `take in` と答える(取り込みの回答、作業台の基点は `base`)。 */
+export function takeInReceiver({ db, clock, ws, base }: Omit<Board, "parent">, questionId: string) {
+  return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace: ws, workspacesDir: base }, getTask(db, questionId)!, ["take in"], undefined, () => clock.now(), "webui");
+}
+
+/** 書く先の pass を持つ収束(作業台は `base` の下)。 */
+export const receivingLanding = ({ db, clock, ws, base }: Omit<Board, "parent">) =>
+  createLanding({ defaultAgentName: "tako", db, clock, workspace: ws, github: null, workspacesDir: base });
 
 /** 作業台の書く先の branch の上で子を merge し、conflict を両方の行で解いて commit する(人間の手)。 */
 export function resolveInWorkbench(workbench: string, source: string): void {

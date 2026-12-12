@@ -40,26 +40,17 @@ function registerParentWithBranch(db: Db, ws: WorkspaceConfig, now: Date): strin
   return id;
 }
 
-/** 親のブランチに `work.txt` の別の内容を commit し、子は main から分ける —— 子の merge back は conflict する。 */
-function conflictOnParentBranch(ws: WorkspaceConfig, parentBranch: string, taskId: string): void {
-  git(ws.path, "checkout", parentBranch);
-  commitWork(ws.path, "work.txt", "conflicting\n");
-  git(ws.path, "checkout", "main");
-  git(ws.path, "branch", `task/${taskId}`, "main");
-}
-
 /** pickup の準備まで済み、worker が task の checkout で `work.txt` を1つ commit して決着した session。完了なら完了の門が tip を
  *  名前の場所へ引いてある。`work` は決着の前に task の checkout で撃つ。枠を握って後始末の印が立っている。 */
 async function settledSession(
   settle: "completed" | "interrupted",
-  { workspace, parent, work }: { workspace?: WorkspaceConfig; parent?: "delivers" | "conflicts"; work?: (checkout: string) => void } = {},
+  { workspace, parent, work }: { workspace?: WorkspaceConfig; parent?: "delivers"; work?: (checkout: string) => void } = {},
 ) {
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const ws = workspace ?? (await makeWorkspace("teardown-rerun"));
   const parentId = parent && registerParentWithBranch(db, ws, clock.now());
   const registered = registerTask(db, { type: "work", title: "rerun", purpose: "why", completion_criteria: "done", parent_id: parentId }, clock.now(), ...HUMAN_WEBUI);
-  if (parent === "conflicts") conflictOnParentBranch(ws, `task/${parentId}`, registered.id);
   const task = pickupTask(db, registered, "deckhand", clock.now())!;
   const place = await prepareAtPickup(db, ws, task, { now: clock.now() });
   appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: WORKER_SPAWNED, at: clock.now() });
@@ -234,7 +225,7 @@ it.each(["current", "old", "new"] as const)("完了の門の予告が残って�
   expect(existsSync(s.place.path)).toBe(false);
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose?.includes(ref) ?? false).toBe(recorded !== "current");
   // 収束は Quarantine の開いた workspace に書かない
-  if (recorded === "current") deliver(s);
+  deliver(s);
   expect(git(s.ws.path, "rev-parse", s.parentBranch)).toBe(recorded === "current" ? current : base);
 });
 
@@ -608,24 +599,6 @@ it("退避の fetch が落ちて Quarantine に返った tree rule の受理は�
   expect(head(s)).toBe("main");
 });
 
-// ADR 0492 決定1・4: 後始末は帰り先へ merge back しない —— 帰り先と conflict する完了でも Quarantine を立てずに checkout を消す
-it("帰り先と conflict する完了の後始末は Quarantine を立てずに checkout を消し、名前の場所は休止位置に clean に居る(ADR 0369 決定7)", async () => {
-  const s = await settledSession("completed", { parent: "conflicts" });
-  writeFileSync(join(s.place.path, "late.txt"), "written after completion\n");
-
-  await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
-
-  expect(existsSync(s.place.path)).toBe(false);
-  expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
-  expect(head(s)).toBe("main");
-  expect(git(s.ws.path, "status", "--porcelain")).toBe("");
-  expect(git(s.ws.path, "show", `${s.branch}:work.txt`)).toBe("work");
-  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_written_after_completion" || kind === "task_checkout_released").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_written_after_completion", path: s.place.path, observation: "uncommitted", paths: ["late.txt"] },
-    { kind: "task_checkout_released", path: s.place.path },
-  ]);
-});
-
 // 旧: HEAD の2値行(予告と畳みの間で落ちた休止)と parking の回復(ADR 0243 決定2 / ADR 0345 決定3 / ADR 0356 決定5)。名前の場所の
 // HEAD は動かなくなったので、予告と畳みの間で落ちうる盤面の書き込みはタスクブランチの WIP の1本になった
 it("WIP のタスクブランチの書き込みの予告と畳みの間で落ちた解放の再実行は、2つ目の WIP を積まず、残った2値の行で次の pickup は止まらない(ADR 0243 決定2 / ADR 0351 決定4 / ADR 0356 決定2)", async () => {
@@ -657,9 +630,9 @@ it("WIP のタスクブランチの書き込みの予告と畳みの間で落ち
 });
 
 // 旧: merge back の conflict は HEAD を動かさず、ignored の入れ子 repo は名前の場所に残った(ADR 0352 決定1 / ADR 0356 決定5)
-it("帰り先と conflict する完了の後始末は名前の場所の HEAD を動かさず、ignored の入れ子 repo は task の checkout にだけあって名前の場所に届かない(ADR 0356 決定2・5)", async () => {
+it("完了の後始末は名前の場所の HEAD を動かさず、ignored の入れ子 repo は task の checkout にだけあって名前の場所に届かない(ADR 0356 決定2・5)", async () => {
   const s = await settledSession("completed", {
-    parent: "conflicts",
+    parent: "delivers",
     work: (checkout) => {
       commitWork(checkout, ".gitignore", "build/\n");
       const nested = join(checkout, "build", "nested");
@@ -671,7 +644,6 @@ it("帰り先と conflict する完了の後始末は名前の場所の HEAD を
 
   await runTeardown(s.deps, s.task.id, teardownStep(s.db, s.task.id));
 
-  expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
   expect(head(s)).toBe("main");
   expect(existsSync(join(s.ws.path, "build"))).toBe(false);
 });

@@ -87,8 +87,7 @@ const gateFetch = (db: Db, place: RunPlace, task: Task) => recordTaskCheckoutTip
  *  運ばれ、名前の場所の Quarantine が開いていれば運ばれない(ADR 0492 決定4)。 */
 function releaseAfterCompletion(db: Db, place: RunPlace, task: Task): void {
   releaseWorkspace(db, place, task, NOW, task.type === "work", undefined, undefined, true);
-  const named = place.namedPlace;
-  if (named && !workspaceNeedsHuman(db, named.name)) deliverMergeBacksNow(db, named, NOW);
+  if (task.type === "work" && place.namedPlace) deliverMergeBacksNow(db, place.namedPlace, NOW);
 }
 
 /** `pickedUpSession` の形の完了した Interview の root(`completedInterviewRoot`)。`ws` は面接室。 */
@@ -231,8 +230,8 @@ it.each([
   }
 });
 
-// ADR 0492 決定4: 解放は帰り先へ運ばない —— 運ぶ収束の書く先の pass は、書く前に基準と比べる(ADR 0370 決定1)
-it("解放の後に人間がタスクブランチを動かせば、収束はそれを帰り先へ運ばずに workspace の Quarantine で止まる(ADR 0359 決定2・4)", async () => {
+// ADR 0359 決定2・4 / ADR 0492 決定4: 帰り先へ運ぶ収束の書く先の pass は、基準と比べた値を運ぶ —— 比べた後に動いた ref は運ばない
+it("基準比較の直後に人間がタスクブランチを動かしても、収束は確認済みの tip 以外を帰り先へ運ばず workspace の Quarantine で止まる(ADR 0359 決定2・4)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();
   try {
     releaseWorkspace(db, place, task, NOW, true, undefined, undefined, true);
@@ -240,14 +239,31 @@ it("解放の後に人間がタスクブランチを動かせば、収束はそ�
     commitWork(ws.path, "human.txt", "human work\n");
     const humanTip = git(ws.path, "rev-parse", "HEAD");
     git(ws.path, "switch", "main");
-    git(ws.path, "update-ref", `refs/heads/task/${task.id}`, humanTip);
     const parentBefore = git(ws.path, "rev-parse", parentBranch);
 
-    await createLanding({ defaultAgentName: "tako", db, clock: new FakeClock(), workspace: ws, github: null, workspacesDir: await tempDir("tidepool-workbenches-") }).converge();
+    // 基準比較の後、merge back の帰り先を読む Git の呼び出しに人間の書き込みを挟む。
+    const bin = await tempDir("tidepool-completion-ref-move-");
+    const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    writeFileSync(join(bin, "move-ref"), `${realGit}\nrefs/heads/task/${task.id}\n${humanTip}\nrefs/heads/${parentBranch}\n`);
+    writeFileSync(join(bin, "git"), [
+      "#!/bin/sh",
+      '{ IFS= read -r git; IFS= read -r ref; IFS= read -r tip; IFS= read -r target; } < "${0%/*}/move-ref"',
+      'if [ "$1" = rev-parse ] && [ "$2" = "$target" ]; then',
+      '  "$git" update-ref "$ref" "$tip" || exit',
+      "fi",
+      'exec "$git" "$@"',
+      "",
+    ].join("\n"), { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
 
+    await createLanding({ defaultAgentName: "tako", db, clock: new FakeClock(), workspace: ws, github: null, workspacesDir: await tempDir("tidepool-workbenches-") }).converge();
+    vi.unstubAllEnvs();
+
+    expect(git(ws.path, "rev-parse", `task/${task.id}`)).toBe(humanTip);
     expect(git(ws.path, "rev-parse", parentBranch)).toBe(parentBefore);
     expect(workspaceNeedsHuman(db, ws.name)).toBe(true);
   } finally {
+    vi.unstubAllEnvs();
     db.close();
   }
 });

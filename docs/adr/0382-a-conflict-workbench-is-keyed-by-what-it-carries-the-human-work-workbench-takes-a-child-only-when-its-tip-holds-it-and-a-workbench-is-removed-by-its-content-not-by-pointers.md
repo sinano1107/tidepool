@@ -1,5 +1,7 @@
 # conflict を受ける作業台は運ばれる側で鍵を分け、人間担当の work の作業台は子を含む tip だけを子の入口が取り込む —— 作業台の寿命は指し手でなく中身で決める
 
+**Status 追記: 追記2 の「D の merge back が conflict していれば取り込めない。release が workspace を隔離し…受理の検査は merge back をやり直す(帰り先が cancel 済みでも)」は外れる —— merge back の conflict は workspace を隔離せず、収束が書く先に作業台と question を受け手として立てる。cancel 済みの持ち主の書く先には、収束も受理のやり直しも運ばず受け手も立てない(持ち主の cancel は受け手を閉じる)([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定1・4・6、2026-12-12、issue #4584)。**
+
 **Status 追記: 決定2 の「取り込むものが無い」の項目の列挙(作業ツリーが clean、HEAD が書く先の branch、`board/*` 以外の branch と stash に書く先に無い commit が無い)は、[ADR 0481](0481-work-beyond-the-task-branch-is-named-at-the-gates-and-never-folded-silently-at-release.md) の一般則(到達と基準)と task の checkout と共有する1つの判定に置き換わる —— 列挙の外の tag・notes・cherry-pick の途中・linked worktree も拒む。worktree が clean であることは作業台の側の条件として残り、決定6(書く先の branch が無い作りかけ)は判定の外で変わらない(2026-12-10、issue #3259)。**
 
 **Status 追記: 2026-11-25 の追記(#3769)の「local 着地の ff と merge…は今のまま」のうち ff は無くなる —— local 着地は常に merge commit を書く。着地の側に他の task の検査を足さないことは変わらない([ADR 0418](0418-a-purely-local-landing-never-fast-forwards-it-always-writes-a-merge-commit-whose-first-parent-is-the-old-protected-value.md)、2026-11-25、issue #3646)。**

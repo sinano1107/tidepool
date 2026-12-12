@@ -16,7 +16,6 @@ import {
   registerPrPromotionFailureQuestion,
   taskIdsAwaitingLandingInWorkspace,
 } from "../src/landing.js";
-import { discardUncommitted } from "../src/pickup-predicates.js";
 import { openQuarantineValues, RESTORE_THE_BASELINE } from "../src/quarantine.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
@@ -116,6 +115,7 @@ import {
 } from "./landing-fixture.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
+import { openReceiver, openReceivers, takeInReceiver } from "./workbench-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -846,7 +846,7 @@ it("帰り先が決着済みの根の修理の merge back が conflict しても
   await createLanding({ defaultAgentName: "tako", db, clock, workspace, github: pr.github, resolveAuthority: () => profile("escalate"), workspacesDir: workbenchBase }).converge();
 
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
-  const [question] = listBoard(db).filter((task) => task.status === "todo" && task.question_merge_back_target === `task/${work.id}`);
+  const [question] = openReceivers(db, { target: `task/${work.id}` });
   expect(question).toMatchObject({ parent_id: work.id, question_merge_back_carried: `task/${repair.id}` });
   // まだ答えていない question なので、出口の文は `take in` を言う
   expect(question!.purpose).toContain(`record that with \`git merge -s ours board/task/${repair.id}\`. Then answer \`take in\`.`);
@@ -1604,7 +1604,7 @@ it("基準と ref が比べられない workspace では、PR の内容を比べ
 
 // ADR 0241 決定7: push しても積み残しが消えなければ、着地したとは言わない。push はする
 // ADR 0371 決定10: 積み残しの retry は、その根の分解ツリーの merge back を撃ち直してから収束する —— 人間は名前の場所で merge しない
-// ADR 0492 決定2: clean な内容は根の push より先に運ばれるので、積み残しに残るのは受け手が持つ conflict の内容
+// ADR 0492 決定4: clean な内容は根の push より先に運ばれるので、積み残しに残るのは受け手が持つ conflict の内容
 it("PR を開いた後に積み残しが残れば landed を返さず、内容の届いていない子孫を名指す失敗 question を1枚立て、受け手の取り込みの後の retry が着地する", async () => {
   const { workspace } = await makeLandingWorkspace("left-behind-after-open");
   const { db, clock } = await openBoard();
@@ -1633,7 +1633,7 @@ it("PR を開いた後に積み残しが残れば landed を返さず、内容�
     `pushed task/${work.id}, but the content of task/${repair.id} has not reached it`,
   );
   expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(root);
-  expect(listBoard(db).filter((task) => task.status === "todo" && task.question_merge_back_target === `task/${work.id}`)).toHaveLength(1);
+  expect(openReceivers(db, { target: `task/${work.id}` })).toHaveLength(1);
   expect(listEventsOfKinds(db, ["workbench_taken_in"])).toEqual([]);
   await takeInConflictingRepair(db, clock, workspace, workbenchBase, work, repair);
 
@@ -1643,26 +1643,6 @@ it("PR を開いた後に積み残しが残れば landed を返さず、内容�
   expect(git(workspace.head_repo!, "show", `task/${work.id}:repair.txt`)).toBe("from the root\nfixed");
   expect(git(workspace.path, "ls-remote", "head-repo", `refs/heads/task/${work.id}`).split("\t")[0]).toBe(git(workspace.path, "rev-parse", `task/${work.id}`));
   expect(git(workspace.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
-});
-
-// ADR 0371 決定10「受理と同じ条件で」: 撃ち直す前に受理の前半(名前に掛かる前半の項と clean)を掛ける
-it("積み残しの retry は、名前の場所に未 commit の変更があれば merge back を撃ち直さずに拒まれ、何も書かない", async () => {
-  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-dirty-named-place", "escalate");
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
-  await settleConflictingRepair(db, clock, workspace, work);
-  finish(db, clock, work);
-  await convergeOn(landing, work.id);
-  const [leftover] = promotionFailures(db, work.id);
-  writeFileSync(join(workspace.path, "stray.txt"), "left by hand\n");
-  const root = git(workspace.path, "rev-parse", `task/${work.id}`);
-
-  await expect(answerPromotion(db, clock, landing, workspace, leftover!, "retry")).rejects.toThrow(
-    new DomainError(`workspace ${workspace.name} still has uncommitted changes.${discardUncommitted()}`),
-  );
-
-  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(root);
-  expect(getTask(db, leftover!.id)?.status).toBe("todo");
-  expect(github.pushes).toHaveLength(1);
 });
 
 it("開いている PR へ push した後に積み残しが残れば landed を返さず、失敗 question を1枚立てる", async () => {
@@ -1702,17 +1682,14 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
   finish(db, clock, work);
   const target = `task/${work.id}`;
   const [first, second] = children.map((child) => `task/${child.id}`) as [string, string];
-  const receivers = () => listBoard(db).filter((task) => task.status === "todo" && task.question_merge_back_target === target).map((task) => task.question_merge_back_carried);
+  const receivers = () => openReceivers(db, { target }).map((task) => task.question_merge_back_carried);
   const workbench = (source: string) => realpathSync(workbenchPath(workbenchBase, { task: work.id }, source));
   const resolve = (source: string) => {
     expect(() => git(workbench(source), "merge", `board/${source}`)).toThrow();
     writeFileSync(join(workbench(source), "repair.txt"), `${readFileSync(join(workbench(source), "repair.txt"), "utf8").replace(/^[<=>|].*\n/gm, "")}`);
     git(workbench(source), "commit", "-am", `resolve ${source}`);
   };
-  const takeIn = (source: string) => {
-    const question = listBoard(db).find((task) => task.status === "todo" && task.question_merge_back_carried === source)!;
-    return submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace, workspacesDir: workbenchBase }, getTask(db, question.id)!, ["take in"], undefined, () => clock.now(), "webui");
-  };
+  const takeIn = (source: string) => takeInReceiver({ db, clock, ws: workspace, base: workbenchBase }, openReceiver(db, { carried: source })!.id);
 
   // 新しい子から運ぶ(子孫を先に運ぶ順)—— 受け手は2つ目の子の1つだけ
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
