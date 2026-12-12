@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { instructionFileChanges, reassignableMaintainersText, untrustedInstructionEntries } from "../src/instruction-files.js";
+import { instructionFileChanges, reassignableMaintainersText, untrustedInstructionEntries, withholdSections } from "../src/instruction-files.js";
 
 const entries = (...paths: string[]) => paths.map((path) => ({ path, dstMode: "100644" }));
 const tree = (files: Record<string, string>) => ({ paths: Object.keys(files), read: (path: string) => files[path] });
@@ -127,4 +127,64 @@ it("保守役が registry に居なければ、割り当てられる agent が�
   expect(reassignableMaintainersText([], () => false)).toBe(
     `No agent in the registry is an instruction maintainer, so no agent can be assigned to change these files.\n${CAVEAT}`,
   );
+});
+
+it("`.tidepool/` では worker-instructions.yaml と skills の下だけが指示の file で、root に限る(ADR 0493 決定7)", () => {
+  const delta = [
+    ...entries(".tidepool/worker-instructions.yaml", ".tidepool/skills/file-issue/SKILL.md", ".TIDEPOOL/Skills/x.md"),
+    { path: ".tidepool", dstMode: "120000" },
+    { path: ".tidepool/skills", dstMode: "120000" },
+    ...entries(".tidepool/agents/kani.md", ".tidepool/config.yaml", "docs/worker-instructions.yaml", "pkg/.tidepool/skills/x.md", ".tidepool/skillset/a.md"),
+  ];
+  expect(instructionFileChanges(delta).map(({ path }) => path)).toEqual([
+    ".tidepool/worker-instructions.yaml",
+    ".tidepool/skills/file-issue/SKILL.md",
+    ".TIDEPOOL/Skills/x.md",
+    ".tidepool",
+    ".tidepool/skills",
+  ]);
+});
+
+const GUIDE = [
+  "# Guide",
+  "intro",
+  "## Agent skills",
+  "### Issue tracker",
+  "use gh",
+  "### Workflow",
+  "read workflow.md",
+  "```sh",
+  "# not a heading",
+  "## also not a heading",
+  "```",
+  "#### Deeper",
+  "deep line",
+  "### Test runtime",
+  "use node 22",
+  "## Workflow",
+  "top-level workflow",
+  "",
+].join("\n");
+
+it("名指した見出しの節を、同じかそれより上の階層の次の見出しの直前まで落とし、fenced code の中の # は見出しと読まない(ADR 0493 決定2)", () => {
+  const { body, results } = withholdSections(GUIDE, ["## Agent skills > ### Workflow"]);
+  expect(body).toBe(["# Guide", "intro", "## Agent skills", "### Issue tracker", "use gh", "### Test runtime", "use node 22", "## Workflow", "top-level workflow", ""].join("\n"));
+  expect(results).toEqual([{ name: "## Agent skills > ### Workflow", dropped: true }]);
+});
+
+it("入れ子の名指しは親の節の中だけを探し、見つからない名指しを報告する", () => {
+  const { body, results } = withholdSections(GUIDE, ["## Workflow", "## Agent skills > ### Missing", "### Deeper", "## Agent skills"]);
+  expect(results).toEqual([
+    { name: "## Workflow", dropped: true },
+    { name: "## Agent skills > ### Missing", dropped: false },
+    { name: "### Deeper", dropped: false },
+    { name: "## Agent skills", dropped: true },
+  ]);
+  expect(body).toBe(["# Guide", "intro", ""].join("\n"));
+});
+
+it("親と子を両方名指しても、両方を落としたと報告する", () => {
+  const { body, results } = withholdSections(GUIDE, ["## Agent skills", "## Agent skills > ### Workflow"]);
+  expect(results.map(({ dropped }) => dropped)).toEqual([true, true]);
+  expect(body).toBe(["# Guide", "intro", "## Workflow", "top-level workflow", ""].join("\n"));
 });

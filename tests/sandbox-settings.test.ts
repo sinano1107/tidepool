@@ -261,6 +261,8 @@ describe("buildSandboxSettings の指示の file の Edit の deny(ADR 0448 決�
       `Edit(/${WS}/**/.claude/rules/**)`,
       `Edit(/${WS}/.claude/commands/**)`,
       `Edit(/${WS}/**/.claude/commands/**)`,
+      `Edit(/${WS}/.tidepool/worker-instructions.yaml)`,
+      `Edit(/${WS}/.tidepool/skills/**)`,
       `Edit(/${WS}/CODING_STANDARDS.md)`,
       `Edit(/${WS}/docs/agents/**)`,
     ]);

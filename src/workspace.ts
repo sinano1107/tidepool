@@ -86,6 +86,7 @@ import {
   isAncestor,
   keepAroundRef,
   ListingUnreadableError,
+  markSkipWorktree,
   outOfSpace,
   ownWorktreeStatus,
   readCheckoutRemote,
@@ -232,6 +233,7 @@ import {
   tasksReleasedOn,
   teardownUnfinishedUnder,
 } from "./tasks.js";
+import { WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -2673,7 +2675,8 @@ export async function quarantineWithRepoAccessGuidance(
   // ADR 0436 決定4: 別の家の印も、直すのは人間の付け替えで、token の問い合わせは結果を変えない
   if (pickupCause instanceof BoardStateOverlapError || pickupCause instanceof BelongingMarkMismatchError) return quarantineWorkspace(db, workspace.name, err, now());
   // ADR 0378 決定3・6〜8: a different origin or declared repo is a local repair. A token probe cannot change the result.
-  if (pickupCause instanceof RemoteRepositoryMismatchError || pickupCause instanceof WorkspaceRepoMismatchError) {
+  // ADR 0493 決定3: 宣言を直すのも repo の中の手で、token の問い合わせは結果を変えない
+  if (pickupCause instanceof RemoteRepositoryMismatchError || pickupCause instanceof WorkspaceRepoMismatchError || pickupCause instanceof WithheldSectionsMismatchError) {
     return quarantineWorkspace(db, workspace.name, err, now());
   }
   // 宣言そのものが無い(`isRemoteBacked` が偽)workspace も、非 GitHub の remote と同じ `undefined` に落ちる —— どちらもこの扉を持たない
@@ -3742,7 +3745,8 @@ function describeChanges(changes: WorktreeChange[], separator: string): string {
   return changes.map(({ path, status }) => `${status} ${displayWorktreePath(path)}`).join(separator);
 }
 
-/** 盤面の view が運ばない path(ADR 0360 Status 追記、#3111): 検証済みの写しの `tip` から導く hidden settings と、ADR 0069 の shadow 残骸。
+/** 盤面の view が運ばない path(ADR 0360 Status 追記、#3111): 検証済みの写しの `tip` から導く hidden settings と、ADR 0069 の shadow 残骸と、
+ *  盤面が節を落とした file(ADR 0493 決定4)。
  *  出題の写し・非完了の退避・完了の門・完了後の観測・read-only の残り物の観測は同じこの集合を外す —— 綴りが割れれば門が名指すものを退避が運ばない。
  *  入れ子の repo は view 自身が外す(ADR 0365 決定3)。 */
 function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip: string, verifiedTipRepo: string): string[] {
@@ -3750,7 +3754,8 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
   const codexPickup = pickupSpawn(db, taskId)?.payload.harness === "codex";
   const hide = codexPickup ? [] : recordedSettingsDisposition(verifiedTipRepo, tip, workerRepoGit).hide;
   const remnants = taskCheckoutRemnants(place.path, (path) => workerRepoGit(verifiedTipRepo, "ls-tree", "--name-only", tip, "--", path) !== "");
-  return [...hide, ...remnants];
+  // ADR 0493 決定4: 盤面が節を落とした file は運ばず数えない —— その path への worker の未 commit の書き込みも運ばない
+  return [...hide, ...remnants, ...withheldPaths(db, taskId, place.path)];
 }
 
 /** Keep the recorded settings entries `hide` (ADR 0360 決定1) in Git but out of the worker's physical checkout by
@@ -3758,9 +3763,13 @@ function boardViewExcludes(db: Db, place: TaskCheckoutPlace, taskId: string, tip
  *  pickup, so there is no human sparse state to copy or restore (ADR 0356 決定2、ADR 0293 追記、issue #3032). The
  *  worker's Git env preserves the sparse S bit despite the sandbox's settings stub (ADR 0037 機構2); sparse-checkout
  *  alone cannot. */
-export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[]): void {
+export function excludeWorkspaceProjectSettings(place: RunPlace, taskId: string, hide: string[], withheld: readonly string[] = []): void {
   assertTaskCheckout(place, taskId);
-  if (hide.length > 0) gitWithInput(boardSparsePattern(hide), place.path, "sparse-checkout", "set", "--no-cone", "--stdin");
+  if (hide.length > 0) {
+    // ADR 0493 決定4: 節を落とした file も pattern の外に置く(`reset --hard` が pattern を当て直す)。set は在る file の bit を外すので付け直す
+    gitWithInput(boardSparsePattern([...hide, ...withheld]), place.path, "sparse-checkout", "set", "--no-cone", "--stdin");
+    markSkipWorktree(place.path, withheld);
+  }
   // ADR 0360 決定2: 隠したか否かに依らず盤面自身の実体化を確かめる —— 残れば CLI が読む(ADR 0346 決定1)ので spawn しない
   for (const path of PROJECT_SETTINGS_PATHS) {
     if (!lstatSync(join(place.path, path), { throwIfNoEntry: false })) continue;
@@ -3863,6 +3872,27 @@ export function prepareReviewInstructions(db: Db, named: WorkspaceConfig, task: 
     payload: { kind: "review_instruction_replacement", checkout, ...plan },
   });
   applyInstructionReplacement(checkout, named.path, plan);
+}
+
+/** ADR 0493 決定4・8 / ADR 0401 決定1: 線の後の tip の tree から節を落とした版を作り、作業ツリーを触る前に記録してから checkout の file そのものを
+ *  書き換える。源は tip の blob で作業ツリーではない —— 同じ checkout の2度目の spawn が書き換え済みの file を読まない。 */
+export function prepareWithheldSections(db: Db, named: WorkspaceConfig, task: Task, checkout: string, tip: string, now: Date): void {
+  const plan = withheldSectionsPlan(named, tip);
+  if (!plan || plan.files.length === 0) return;
+  // 落とした版の blob は tip の履歴に無いので、置き換えの view が読める名前の場所に書く
+  const versions = plan.files.map(({ path, mode, body }) => ({ path, version: `${mode} ${gitWithInput(body, named.path, "hash-object", "-w", "--stdin")}` }));
+  appendEvent(db, {
+    taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now,
+    payload: { kind: "worker_withheld_sections", checkout, declaration: plan.declaration, sections: plan.files.flatMap(({ path, headings }) => headings.map((heading) => ({ path, heading }))) },
+  });
+  applyInstructionReplacement(checkout, named.path, { tip, versions });
+  markSkipWorktree(checkout, plan.files.map(({ path }) => path));
+}
+
+/** ADR 0493 決定4: この checkout で盤面が節を落とした path(spawn の記録から)。 */
+export function withheldPaths(db: Db, taskId: string, checkout: string): string[] {
+  const record = latestEventOfTask(db, taskId, "worker_withheld_sections")?.payload;
+  return record?.checkout === checkout ? [...new Set(record.sections.map(({ path }) => path))] : [];
 }
 
 function reviewInstructionPlan(db: Db, named: WorkspaceConfig, task: Task, checkout: string, harness: Harness) {

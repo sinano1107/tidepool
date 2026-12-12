@@ -103,6 +103,7 @@ import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
 import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
+import { WithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
   buildWorkspaceResolver,
@@ -118,6 +119,7 @@ import {
   pickupEntrance,
   pickupGate,
   prepareReviewInstructions,
+  prepareWithheldSections,
   prepareWorkspaceAtPickup,
   quarantineWithRepoAccessGuidance as quarantineWithGuidance,
   quarantineWorkspace,
@@ -755,9 +757,19 @@ export function startScheduler(deps: {
           } else {
             const checkout = taskCheckoutPath(db, picked.id);
             if (checkout === undefined) throw new Error(`the task checkout of ${picked.id} is not open`);
-            const judged = judgeSpawnLine(db, place, checkout, picked, agent, () => maintainerNames(listAgents?.() ?? []));
+            const maintainers = maintainerNames(listAgents?.() ?? []);
+            const judged = judgeSpawnLine(db, place, checkout, picked, agent, () => maintainers);
             if (judged.untrusted.length > 0) {
               return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
+            }
+            // ADR 0493 決定3〜5: 線の後、起動の前に worker に届けない節を落とす。保守役は元の file を編集する役なので全文を受け取る
+            if (!maintainers.has(agent)) {
+              try {
+                prepareWithheldSections(db, place, picked, checkout, judged.tip, clock.now());
+              } catch (err) {
+                if (!(err instanceof WithheldSectionsMismatchError)) throw err;
+                return stopped(quarantineWorkspace(db, place.name, err, clock.now()));
+              }
             }
             line = { checkout, tip: judged.tip, passed: { base: judged.base, approvals: judged.approvals } };
           }

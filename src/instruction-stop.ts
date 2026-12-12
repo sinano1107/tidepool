@@ -2,14 +2,13 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { CompletionRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
+import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, instructionTreeAt, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   INSTRUCTION_STOP_POLICY,
   type InstructionEntry,
   type InstructionStop,
   type InstructionStopSite,
-  type InstructionTree,
   type InstructionTrustKind,
   type InstructionVersion,
   type InstructionWrite,
@@ -37,25 +36,11 @@ function versionAt(repo: string, commit: string, path: string, read = boardGit):
   return type === "tree" ? null : `${mode} ${sha}`;
 }
 
-function treeAt(repo: string, commit: string, read: typeof boardGit): InstructionTree {
-  const blobs = new Set<string>();
-  const paths = read(repo, "ls-tree", "-r", "-z", commit)
-    .split("\0")
-    .filter(Boolean)
-    .map((line) => {
-      const separator = line.indexOf("\t");
-      const path = line.slice(separator + 1);
-      if (line.slice(0, separator).split(" ")[1] === "blob") blobs.add(path);
-      return path;
-    });
-  return { paths, read: (path) => (blobs.has(path) ? read(repo, "cat-file", "blob", `${commit}:${path}`) : undefined) };
-}
-
 /** 比較する tree のどれかで指示の file に当たる差分の entry。 */
 export function changedInstructionFiles(place: Place, delta: readonly TreeDeltaEntry[], commits: readonly string[]): TreeDeltaEntry[] {
   // 差分が無ければ `@import` を辿る tree の全読みを撃たない
   if (delta.length === 0) return [];
-  return instructionFileChanges(delta, { declared: place.instruction_paths, trees: [...new Set(commits)].map((commit) => treeAt(place.path, commit, boardGit)) });
+  return instructionFileChanges(delta, { declared: place.instruction_paths, trees: [...new Set(commits)].map((commit) => instructionTreeAt(place.path, commit, boardGit)) });
 }
 
 /** ADR 0405 決定3(a) / ADR 0454 決定4: merge を作った事実は ref の更新に依らない。公開前に記録する。 */
@@ -244,8 +229,8 @@ export function judgeIntakeInstructions(
       }
     }
   };
-  const trees = [...new Set(inputs)].map((input) => treeAt(named.path, input, readInput));
-  trees.push(treeAt(verified, tip, workbenchGit));
+  const trees = [...new Set(inputs)].map((input) => instructionTreeAt(named.path, input, readInput));
+  trees.push(instructionTreeAt(verified, tip, workbenchGit));
   const entries = instructionFileChanges(differing, { declared: named.instruction_paths, trees });
   if (entries.length === 0) return { untrusted, human };
   const history = instructionHistory(db, named.name, verified, workbenchGit);

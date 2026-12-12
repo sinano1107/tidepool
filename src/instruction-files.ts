@@ -9,6 +9,10 @@ const INSTRUCTION_DIRS = [...CHECKOUT_SKILL_DIRS, ".claude/rules", ".claude/comm
 
 const escaped = (text: string) => text.toUpperCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** ADR 0493 決定7: `.tidepool/` は root のこの2つだけ —— 保守役の例外を `.tidepool/` の他(#3759 の agent の定義)に及ぼさない。 */
+export const WORKER_INSTRUCTIONS_PATH = ".tidepool/worker-instructions.yaml";
+const TIDEPOOL_SKILLS_DIR = ".tidepool/skills";
+
 /** 深さを問わない basename と、dir の下(dir 自身と、その祖先の tree でない entry を含む —— `diff-tree -r` は tree を行に出さないので、
  *  その名前で終わる行は tree でない entry)。大文字に畳んでから照らす(ADR 0362 の Status 追記: `ſ` → `S`、`ﬁ` → `FI` も畳まれる)。 */
 const INSTRUCTION_PATH = new RegExp(
@@ -16,7 +20,7 @@ const INSTRUCTION_PATH = new RegExp(
     ...INSTRUCTION_BASENAMES.map(escaped),
     ...new Set(INSTRUCTION_DIRS.map((dir) => escaped(dir.split("/")[0]!))),
     ...INSTRUCTION_DIRS.map((dir) => `${escaped(dir)}(/.*)?`),
-  ].join("|")})$`,
+  ].join("|")})$|^(${[escaped(".tidepool"), escaped(WORKER_INSTRUCTIONS_PATH), `${escaped(TIDEPOOL_SKILLS_DIR)}(/.*)?`].join("|")})$`,
   "s",
 );
 
@@ -85,6 +89,8 @@ export function instructionFileEditDeny(workspacePath: string, declared: readonl
   return [
     ...INSTRUCTION_BASENAMES.flatMap((name) => [`Edit(/${workspacePath}/${name})`, `Edit(/${workspacePath}/**/${name})`]),
     ...INSTRUCTION_DIRS.flatMap((dir) => [`Edit(/${workspacePath}/${dir}/**)`, `Edit(/${workspacePath}/**/${dir}/**)`]),
+    `Edit(/${workspacePath}/${WORKER_INSTRUCTIONS_PATH})`,
+    `Edit(/${workspacePath}/${TIDEPOOL_SKILLS_DIR}/**)`,
     ...declared.map((glob) => `Edit(/${workspacePath}/${glob})`),
   ];
 }
@@ -170,4 +176,49 @@ export function reassignableMaintainersText(maintainers: readonly string[], outs
         ...(beyond.length > 0 ? [`Instruction maintainers outside your assignable_to (assigning one becomes an approval question): ${names(beyond)}.`] : []),
       ];
   return `${lines.join("\n")}\nIf an agent that is not an instruction maintainer wrote a change on an ancestor's branch, a maintainer's spawn stops on that change too.`;
+}
+
+const ATX_HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+
+/** ADR 0493 決定2: 名指した見出しの節を落とす。名指しは `## A > ### B` の形で、後ろの見出しは前の見出しの節の中だけを探す。
+ *  節はその見出しから、同じかそれより上の階層の次の見出しの直前まで。fenced code の中の `#` の行は見出しと読まない。
+ *  範囲は全部を元の本文で決めてから落とす —— 親と子を両方名指しても子が見つからないことにならない。 */
+export function withholdSections(body: string, names: readonly string[]): { body: string; results: { name: string; dropped: boolean }[] } {
+  // 末尾の改行は最後の節のものでなく file のもの
+  const trailing = body.endsWith("\n") ? "\n" : "";
+  const lines = body.slice(0, body.length - trailing.length).split("\n");
+  const headings: { line: number; level: number; text: string }[] = [];
+  let fence: string | undefined;
+  lines.forEach((line, index) => {
+    const marker = FENCE.exec(line)?.[1];
+    if (fence !== undefined) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = undefined;
+      return;
+    }
+    if (marker) {
+      fence = marker;
+      return;
+    }
+    const heading = ATX_HEADING.exec(line);
+    if (heading) headings.push({ line: index, level: heading[1]!.length, text: (heading[2] ?? "").trim() });
+  });
+  const sectionEnd = (at: number) => headings.slice(at + 1).find(({ level }) => level <= headings[at]!.level)?.line ?? lines.length;
+  const drop = new Set<number>();
+  const results = names.map((name) => {
+    let from = 0;
+    let to = lines.length;
+    let found: number | undefined;
+    for (const part of name.split(/\s*>\s*(?=#)/)) {
+      const [, hashes = "", text = ""] = /^\s*(#{1,6})\s+(.*?)\s*$/.exec(part) ?? [];
+      found = headings.findIndex(({ line, level, text: t }) => line >= from && line < to && level === hashes.length && t === text);
+      if (found < 0) return { name, dropped: false };
+      from = headings[found]!.line + 1;
+      to = sectionEnd(found);
+    }
+    for (let line = headings[found!]!.line; line < to; line++) drop.add(line);
+    return { name, dropped: true };
+  });
+  const kept = lines.filter((_, index) => !drop.has(index));
+  return { body: kept.length > 0 ? `${kept.join("\n")}${trailing}` : "", results };
 }
