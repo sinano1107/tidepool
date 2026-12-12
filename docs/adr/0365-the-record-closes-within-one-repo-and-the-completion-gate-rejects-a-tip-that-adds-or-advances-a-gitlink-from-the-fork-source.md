@@ -1,5 +1,7 @@
 # 記録は名前の場所の1 repo で閉じる —— 完了の門は fork 元から gitlink を足す・進める tip を拒み、入れ子の repo の中身は運ばない
 
+**Status 追記: 決定3 の「入れ子の repo の中身は記録の外で運ばれない」と「観測できないものは記録にも残さない」は、入れ子の履歴と populated な submodule に絞る —— 入れ子の worktree の regular file は盤面所有の repo で stage でき、観測に git を撃つ必要は無い。ignore されず base の gitlink にも当たらない入れ子の repo は完了の門と出題の写しが path を名指して拒み、門の無い解放は入れ子の worktree を履歴の無い最後の状態として取り置く。「untracked の入れ子の repo は記録に入らない」は黙って除くことを意味しなくなる([ADR 0494](0494-a-nested-repo-the-record-cannot-hold-is-an-entry-the-completion-gate-refuses-and-a-release-without-a-gate-keeps-its-worktree.md) 決定1〜3、2026-12-12、issue #4574)。**
+
 **Status 追記: 決定1 の「記録は1 repo で閉じる」の範囲はタスクブランチと保護ブランチで、取り置きは gitlink を持ちうる。決定2 の検査は完了の門だけでなく、門の無い解放が `task/<id>` へ書く直前にも同じ1つを呼び、当たれば作業を取り置く —— 「決定2 はそのまま要る」の前提(worker の commit した gitlink は門で捕まる)は、完了以外の解放の外にあった([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定1〜4、2026-12-11、issue #4567)。**
 
 **Status 追記: 決定3 の「違えば worker の repo の故障」は、worktree が足した gitlink(列挙と `add -A` の間の窓の形と、base の file の path に置いた commit のある入れ子の repo)では門の無い解放の取り置きに替わる —— stage は tree の gitlink を拒まず、解放は完了の門と同じ判定で、出題の写しは面接室の head と比べて判じる([ADR 0491](0491-a-release-without-a-gate-keeps-work-whose-entries-the-completion-gate-refuses-instead-of-carrying-it-onto-the-task-branch.md) 決定4、2026-12-11、issue #4567)。**
