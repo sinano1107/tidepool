@@ -51,6 +51,7 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
     { kind: "issue_version_approval", version: { title: { by: null, at: "2026-12-03T00:00:00Z" }, body: { by: "stranger", at: "2026-12-03T00:00:00Z" } } },
   ],
   kept_work: [{ kind: "kept_work", pickup: 42 }],
+  merge_back_workbench: [{ kind: "merge_back_workbench", target: "task/t-3", carried: "task/t-4" }],
 };
 const kinds: QuestionKind[] = Object.values(examples).flat();
 

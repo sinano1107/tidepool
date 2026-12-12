@@ -255,7 +255,7 @@ it("Codex の review は置き換え後の AGENTS.md と注入する skill を u
   expect(userTurn).not.toContain("Apply the proposed skill.");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-it("Codex の受験者は再実行でも出題の head の AGENTS.md と注入する skill を受け取る(ADR 0448 決定6・7・8)", async () => {
+it("Codex の受験者は再実行でも出題の head の AGENTS.md から節を落とした版と注入する skill を受け取る(ADR 0493 決定5)", async () => {
   const workspace = await makeWorkspace("work");
   commitWork(workspace.path, "AGENTS.md", "Use the real workspace guide.\n");
   const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\ninject_skills: [parser-guide]\n---\nCodex worker.");
@@ -265,7 +265,9 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md と注入�
   expect(registered.status, JSON.stringify(registered.json)).toBe(201);
   const root = registered.json;
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
-  commitWork(checkoutOf(t.db, root.id), "AGENTS.md", "Use the posed parser guide.\n");
+  commitWork(checkoutOf(t.db, root.id), "AGENTS.md", "Use the posed parser guide.\n## Local workflow\nUse the examiner's editor.\n");
+  await mkdir(join(checkoutOf(t.db, root.id), ".tidepool"), { recursive: true });
+  commitWork(checkoutOf(t.db, root.id), ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Local workflow"]\n');
   const skill = ".agents/skills/parser-guide/SKILL.md";
   await mkdir(join(checkoutOf(t.db, root.id), ".agents/skills/parser-guide"), { recursive: true });
   commitWork(checkoutOf(t.db, root.id), skill, "---\nname: parser-guide\n---\nApply the posed parser skill.\n");
@@ -278,9 +280,13 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md と注入�
   });
   await runNow(t, examinee!);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(3));
-  expect(proc.processes[2]!.stdin.read()?.toString()).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
+  const firstTurn = proc.processes[2]!.stdin.read()?.toString();
+  expect(firstTurn).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
+  expect(firstTurn).not.toContain("Use the examiner's editor.");
 
-  commitWork(checkoutOf(t.db, examinee!), "AGENTS.md", "Use the answer writer's parser guide.\n");
+  git(checkoutOf(t.db, examinee!), "update-index", "--no-skip-worktree", "AGENTS.md");
+  git(checkoutOf(t.db, examinee!), "rm", "-f", "AGENTS.md");
+  commitWork(checkoutOf(t.db, examinee!), "AGENTS.override.md", "Use the answer writer's parser guide.\n");
   commitWork(checkoutOf(t.db, examinee!), skill, "---\nname: parser-guide\n---\nApply the answer writer's parser skill.\n");
   const escalated = await callAsTask(t, examinee!, "escalate", {
     context: "which format?", questions: [{ title: "which format?", options: ["yaml", "toml"], recommendation: "yaml" }],
@@ -294,10 +300,16 @@ it("Codex の受験者は再実行でも出題の head の AGENTS.md と注入�
 
   const userTurn = proc.processes[3]!.stdin.read()?.toString();
   expect(userTurn).toContain("## Workspace instructions (AGENTS.md)\n\nUse the posed parser guide.\n");
+  expect(userTurn).not.toContain("Use the examiner's editor.");
   expect(userTurn).not.toContain("Use the answer writer's parser guide.");
   expect(userTurn).not.toContain("Use the real workspace guide.");
   expect(userTurn).toContain("Apply the posed parser skill.");
   expect(userTurn).not.toContain("Apply the answer writer's parser skill.");
+  const checkout = checkoutOf(t.db, examinee!);
+  expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe("Use the posed parser guide.\n");
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+  git(checkout, "add", "-A");
+  expect(git(checkout, "diff", "--cached", "--name-only")).toBe("");
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it.each(["completion", "WIP"] as const)("Codex %s sees changes to tracked Claude settings (ADR 0360 決定2)", async (operation) => {

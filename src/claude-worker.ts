@@ -71,7 +71,7 @@ import {
   taskBranch,
   taskRunPlace,
   type WorkspaceConfig,
-  withheldPaths,
+  withheldSettingsDisposition,
   withRememberedRepoCheck,
 } from "./workspace.js";
 
@@ -1768,7 +1768,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       throw new UnhideableTaskSettingsError(`the recorded tree of ${branch} has ${path} as a ${type}, so the board cannot hide the Claude settings behind it`);
     }
     try {
-      excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheldPaths(this.options.db, task.id, place.path));
+      const withheld = withheldSettingsDisposition(this.options.db, task.id, place.path);
+      excludeWorkspaceProjectSettings(place, task.id, recorded.hide, withheld.paths, { reapplied: withheld.reapplied });
     } catch (err) {
       stopped(quarantineWorkspace(this.options.db, place.name, err, this.options.clock.now()));
       return;

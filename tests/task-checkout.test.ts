@@ -6,7 +6,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { checkoutRootReads, permissionConfig } from "../src/codex-worker.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent, latestEventOfTask, listEvents } from "../src/events.js";
-import { judgedTip } from "../src/instruction-stop.js";
+import { judgedTip, judgeSpawnLine } from "../src/instruction-stop.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
@@ -20,6 +20,7 @@ import {
   PickupGateError,
   pickupGate,
   prepareReviewInstructions,
+  prepareWithheldSections,
   RefsMovedError,
   type RunPlace,
   recordTaskCheckoutTip,
@@ -31,7 +32,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
-import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -53,6 +54,119 @@ async function pickedUp(name: string, type: "work" | "review" | "memory_repair" 
   const place = await prepareAtPickup(db, named, task);
   return { named, task, place, branch: `task/${task.id}` };
 }
+
+// ADR 0356 決定2: pickup は毎回新しい checkout を開く。同じ checkout の再適用は spawn の準備の境界で測る。
+const REPLAY_GUIDE_PATH = " leading/AGENTS.md";
+const WITHHELD_DECLARATION = ".tidepool/worker-instructions.yaml";
+const REPLAY_GUIDE = "# Guide\n## Local\nUse the editor.\n## Tests\nRun the tests.\n";
+const declareWithheld = (named: WorkspaceConfig, path: string, heading: string) =>
+  commitWork(named.path, WITHHELD_DECLARATION, `${JSON.stringify(path)}: [${JSON.stringify(heading)}]\n`);
+
+async function prepareReplay(name: string) {
+  const named = await makeWorkspace(name);
+  mkdirSync(join(named.path, dirname(REPLAY_GUIDE_PATH)), { recursive: true });
+  mkdirSync(join(named.path, ".tidepool"));
+  commitWork(named.path, REPLAY_GUIDE_PATH, REPLAY_GUIDE);
+  commitWork(named.path, "CLAUDE.md", REPLAY_GUIDE);
+  declareWithheld(named, REPLAY_GUIDE_PATH, "## Local");
+  db = openDb(":memory:");
+  const task = register();
+  const { path: checkout } = await prepareAtPickup(db, named, task);
+  const tip = git(checkout, "rev-parse", "HEAD");
+  const prepare = (source: string | undefined) => prepareWithheldSections(db, named, task, { checkout, source, checkoutTree: tip }, NOW);
+  prepare(tip);
+  return { named, task, checkout, prepare };
+}
+
+it.each(["empty", "removed", "maintainer"] as const)("同じ checkout は再適用の後に元の指示と Git の表示を復元する (%s)", async (declaration) => {
+  const { named, task, checkout, prepare } = await prepareReplay(`withheld-replay-${declaration}`);
+  expect(judgeSpawnLine(db, named, checkout, task, "deckhand", () => new Set()).untrusted).toEqual([]);
+  expect(git(checkout, "ls-files", "-v", "--", REPLAY_GUIDE_PATH)).toBe(`S ${REPLAY_GUIDE_PATH}`);
+  declareWithheld(named, REPLAY_GUIDE_PATH, "## Tests");
+
+  prepare(git(named.path, "rev-parse", "HEAD"));
+
+  expect(readFileSync(join(checkout, REPLAY_GUIDE_PATH), "utf8")).toBe("# Guide\n## Local\nUse the editor.\n");
+  if (declaration === "empty") commitWork(named.path, WITHHELD_DECLARATION, "# Nothing to withhold.\n");
+  if (declaration === "removed") {
+    git(named.path, "rm", WITHHELD_DECLARATION);
+    git(named.path, "commit", "-m", "remove the declaration");
+  }
+
+  prepare(declaration === "maintainer" ? undefined : git(named.path, "rev-parse", "HEAD"));
+
+  expect(readFileSync(join(checkout, REPLAY_GUIDE_PATH), "utf8")).toBe(REPLAY_GUIDE);
+  expect(git(checkout, "ls-files", "-v", "--", REPLAY_GUIDE_PATH)).toBe(`H ${REPLAY_GUIDE_PATH}`);
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+});
+
+it.each([REPLAY_GUIDE_PATH, "CLAUDE.md"])("再適用で worker が編集した指示を上書きしない (%s)", async (path) => {
+  const { named, checkout, prepare } = await prepareReplay("withheld-worker-edit");
+  writeFileSync(join(checkout, path), "The worker's own guide.\n");
+  if (path !== REPLAY_GUIDE_PATH) declareWithheld(named, path, "## Local");
+
+  expect(() => prepare(git(named.path, "rev-parse", "HEAD"))).toThrow(`changes to ${JSON.stringify(path)}`);
+  expect(readFileSync(join(checkout, path), "utf8")).toBe("The worker's own guide.\n");
+});
+
+it("再適用は worker が実行可能にした指示を盤面の書き込みとみなさない", async () => {
+  const { checkout, prepare } = await prepareReplay("withheld-worker-mode");
+  chmodSync(join(checkout, REPLAY_GUIDE_PATH), 0o755);
+
+  prepare(undefined);
+
+  expect(readFileSync(join(checkout, REPLAY_GUIDE_PATH), "utf8")).toBe("# Guide\n## Tests\nRun the tests.\n");
+  expect(git(checkout, "diff", "--summary")).toContain("mode change 100644 => 100755");
+});
+
+it("再適用は untracked の盤面の書き込みと専用の Git exclude を外す", async () => {
+  const { named, checkout, prepare } = await prepareReplay("withheld-replay-exclude");
+  const path = "guide [local]/AGENTS.md";
+  mkdirSync(join(named.path, dirname(path)), { recursive: true });
+  commitWork(named.path, path, REPLAY_GUIDE);
+  declareWithheld(named, path, "## Local");
+  const source = git(named.path, "rev-parse", "HEAD");
+  const ignore = join(checkout, ".gitignore");
+  writeFileSync(ignore, "!**/AGENTS.md\n");
+  expect(() => prepare(source)).toThrow("Git ignore rules");
+  expect(existsSync(join(checkout, path))).toBe(false);
+  rmSync(ignore);
+
+  prepare(source);
+
+  expect(git(checkout, "status", "--porcelain")).toBe("");
+
+  prepare(undefined);
+
+  expect(existsSync(join(checkout, path))).toBe(false);
+  mkdirSync(join(checkout, dirname(path)), { recursive: true });
+  writeFileSync(join(checkout, path), "The worker's new guide.\n");
+  git(checkout, "add", "-A");
+  expect(git(checkout, "diff", "--cached", "--name-only")).toBe(path);
+});
+
+it.each([
+  { instruction: "AGENTS.md", answer: "AGENTS.md/answer.txt" },
+  { instruction: "guide/AGENTS.md", answer: "guide" },
+])("出題の指示が答えの path $answer と重なれば checkout を上書きしない", async ({ instruction, answer }) => {
+  const named = await makeWorkspace("withheld-answer-conflict");
+  mkdirSync(join(named.path, dirname(answer)), { recursive: true });
+  commitWork(named.path, answer, "The examinee's answer.\n");
+  db = openDb(":memory:");
+  const task = register();
+  const { path: checkout } = await prepareAtPickup(db, named, task);
+  const checkoutTree = git(checkout, "rev-parse", "HEAD");
+  git(named.path, "rm", "-r", answer);
+  mkdirSync(join(named.path, dirname(instruction)), { recursive: true });
+  mkdirSync(join(named.path, ".tidepool"));
+  commitWork(named.path, instruction, REPLAY_GUIDE);
+  declareWithheld(named, instruction, "## Local");
+  const source = git(named.path, "rev-parse", "HEAD");
+
+  expect(() => prepareWithheldSections(db, named, task, { checkout, source, checkoutTree }, NOW))
+    .toThrow(`overlaps ${JSON.stringify(answer)} in the task checkout`);
+  expect(readFileSync(join(checkout, answer), "utf8")).toBe("The examinee's answer.\n");
+});
 
 const objectsOf = (named: WorkspaceConfig) => realpathSync(join(named.path, ".git", "objects"));
 const subjects = (named: WorkspaceConfig, ref: string) => git(named.path, "log", "--format=%s", ref).split("\n");
@@ -493,6 +607,7 @@ it("名前の場所の ref を書けなければ完了の門は拒み、lock を
   rmSync(lock);
   completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, NOW), NOW);
   releaseWorkspace(db, place, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
+  deliverMergeBacksNow(db, named, NOW);
   expect(git(named.path, "show", `task/${parent.id}:child.txt`)).toBe("child");
   expect(existsSync(place.path)).toBe(false);
 });
@@ -800,6 +915,7 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
   // 完了の門が tip を名前の場所へ引く(`completionGatedPlace` の前半)
   completeAtGate(db, child, recordTaskCheckoutTip(db, childPlace, child.id, NOW), NOW);
   releaseWorkspace(db, childPlace, getTask(db, child.id)!, NOW, true, undefined, undefined, true);
+  deliverMergeBacksNow(db, named, NOW);
   const advanced = git(named.path, "rev-parse", `task/${parent.id}`);
   expect(git(named.path, "show", `${advanced}:child.txt`)).toBe("child");
 
@@ -810,11 +926,13 @@ it("子は名前の場所の親のブランチから fork し、子の done の�
 /** task の checkout の差分の始点(ADR 0457 決定3)—— 無ければ undefined。 */
 const diffStart = (checkout: string): string | undefined => git(checkout, "for-each-ref", "--format=%(objectname)", "refs/board/diff-start") || undefined;
 
-/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、帰り先へ merge back する。 */
+/** 完了の門と同じ順の完了 —— tip を名前の場所へ引き、門が判じた fork 元を完了の記録に凍らせ(`completionGatedPlace`)、後始末が突く収束の
+ *  書く先の pass で帰り先へ運ぶ。 */
 function completeAndReturn(place: RunPlace, task: Task): void {
   const { forkSource, tip } = recordTaskCheckoutTip(db, place, task.id, NOW, (tip) => ({ forkSource: taskDiff(db, place.namedPlace!, task, () => NOW, tip).forkSource, tip }));
   finishTask(db, task, { ...assertCompletable(db, task, WORK_COMPLETION), fork_source: forkSource, recorded_tip: tip }, "worker", NOW, "worker");
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, true, undefined, undefined, true);
+  deliverMergeBacksNow(db, place.namedPlace!, NOW);
 }
 
 const openedDiff = (taskId: string) => latestEventOfTask(db, taskId, "task_checkout_opened")!.payload.task_diff;

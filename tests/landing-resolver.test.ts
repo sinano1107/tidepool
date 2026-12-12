@@ -101,13 +101,18 @@ it("別の失敗で開いていた昇格失敗 question への retry が追い�
   const c = await catchUpConflictRoot("resolver-on-retry", { openFailure: true });
   const [failure] = promotionFailures(c.db, c.repair.id);
 
-  const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+  const pollNow = vi.fn();
+
+  const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry", pollNow).then(() => undefined, (err: unknown) => err);
 
   expect(refusal).toBeInstanceOf(DomainError);
   expect((refusal as Error).message).toContain(
-    `main does not merge cleanly into ${c.target}, so the board raised a resolver to resolve that merge; this answer is refused. Answer \`retry\` again once the resolver has finished.`,
+    `main does not merge cleanly into ${c.target}, so the board raised a conflict resolver to resolve that merge; this answer is refused. ` +
+      "Answer `retry` again once the conflict resolver has finished. A conflict resolver is ",
   );
   expect(resolvers(c)).toHaveLength(1);
+  // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒まれた回答も poll を撃つ
+  expect(pollNow).toHaveBeenCalled();
   expect(getTask(c.db, failure!.id)?.status).toBe("todo");
   expect(workbenchOpened(c)).toBe(false);
   expect(c.github.requests).toEqual([]);

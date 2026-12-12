@@ -48,7 +48,10 @@ export type QuestionKind<T extends TierRef = TierId> =
   | { kind: "issue_version_approval"; version: IssueVersion }
   /** ADR 0481 決定5: 門の無い解放がブランチ外の作業を取り置いた —— pickup は取り置いた session の pickup の event id(取り置きの ref の鍵)。
    *  選べる答えは列に焼かず、答える時の親の status から導く。 */
-  | { kind: "kept_work"; pickup: number };
+  | { kind: "kept_work"; pickup: number }
+  /** ADR 0492 決定6 / ADR 0382 決定1: merge back の conflict を受ける作業台の question —— 書く先と運ばれる側(どちらも `task/<id>`)が作業台の鍵で、
+   *  開いている間その作業台は書く先の生きている受け手。`take in` が作業台の取り込みの道(ADR 0371)で答える。 */
+  | { kind: "merge_back_workbench"; target: string; carried: string };
 
 const COLUMNS = [
   "question_stop_reason_task_id",
@@ -75,6 +78,8 @@ const COLUMNS = [
   "question_instruction_stop",
   "question_issue_version",
   "question_kept_pickup",
+  "question_merge_back_target",
+  "question_merge_back_carried",
 ] as const;
 
 export type QuestionColumns<T extends TierRef = TierId> = Pick<Task, Exclude<(typeof COLUMNS)[number], "question_proposal">> & {
@@ -129,6 +134,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
       return { ...none, question_issue_version: kind.version };
     case "kept_work":
       return { ...none, question_kept_pickup: kind.pickup };
+    case "merge_back_workbench":
+      return { ...none, question_merge_back_target: kind.target, question_merge_back_carried: kind.carried };
   }
 }
 
@@ -198,6 +205,8 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       return { kind: "issue_version_approval", version: q.question_issue_version! };
     case "question_kept_pickup":
       return { kind: "kept_work", pickup: q.question_kept_pickup! };
+    case "question_merge_back_target + question_merge_back_carried":
+      return { kind: "merge_back_workbench", target: q.question_merge_back_target!, carried: q.question_merge_back_carried! };
   }
   throw new Error(`question columns fit no question kind: ${filled}`);
 }

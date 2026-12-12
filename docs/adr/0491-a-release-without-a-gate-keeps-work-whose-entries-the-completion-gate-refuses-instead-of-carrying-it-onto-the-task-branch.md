@@ -1,5 +1,7 @@
 # 門の無い解放は、完了の門が拒む entry を持つ作業をタスクブランチへ運ばず取り置く —— 判定は完了の門と同じ1つ
 
+**Status 追記: 決定1 の拒む entry に、記録が持てない入れ子の repo(ignore されず base の gitlink にも当たらないもの)を4つ目の軸として加える。門の無い解放は、その入れ子の worktree を取り置きに別の項目として入れて名指す。帰結の「入れ子の repo の中身は、この ADR の後も運ばれない」は改まる([ADR 0494](0494-a-nested-repo-the-record-cannot-hold-is-an-entry-the-completion-gate-refuses-and-a-release-without-a-gate-keeps-its-worktree.md) 決定1〜3、2026-12-12、issue #4574)。**
+
 2026-12-11 の triage と grilling(issue #4567。#4495・#4531 の観測を畳んだ根)で決めた。
 
 記録に入る entry を拒む検査は、完了の門と作業台の取り込みにだけ写されていた。門の無い解放(完了以外のすべてと、門の無い type の完了)は、worker の commit 済みの tip と WIP を、その検査を通さずに `task/<id>` へ運んでいた。実測では次の2つが運ばれた。

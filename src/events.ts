@@ -306,8 +306,8 @@ export type EventPayload =
   // 比べて盤面の書いたものを read-only の残り物に数えない(ADR 0463 決定2)
   | ({ kind: "review_instruction_replacement"; checkout: string } & ReviewInstructionPlan)
   /** ADR 0493 決定8: この checkout で盤面が落とした worker に届けない節と、使った宣言の版(blob)。`written` は盤面が書いた版(path と blob)
-   *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。 */
-  | { kind: "worker_withheld_sections"; checkout: string; declaration: string; sections: { path: string; heading: string }[]; written: { path: string; blob: string }[] }
+   *  —— 盤面の view は作業ツリーがこの版のままの path だけを運ばない(決定4)。空なら前回の書き換えは解消済み。 */
+  | { kind: "worker_withheld_sections"; checkout: string; declaration: string | null; sections: { path: string; heading: string }[]; written: { path: string; blob: string; mode?: string }[]; reapplied?: true }
   // ADR 0331 決定2・9: process は起きたが0ターンで終わった session が資源の署名を持ち、止めた資源を先に登録して位置を変えずに
   // `todo` へ戻された。pickup_stopped は流用しない —— 後始末が「process を持たなかった」と読み、checkout を休止位置へ戻さなくなる
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)
@@ -960,7 +960,7 @@ export interface AuditVerdict {
 }
 
 /** 取り込みの入口(ADR 0371 決定2 / spec #3273 の識別子)。入口ごとに自分の値を書く。 */
-export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task";
+export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
 export type KeptRef = { ref: string; sha: string; holds: string };

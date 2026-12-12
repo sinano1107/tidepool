@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { resolveExecutionAgent } from "../src/agent.js";
+import { definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
-import { GitHubAuth } from "../src/github-auth.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import {
   blockingRootOf,
@@ -27,12 +27,16 @@ import { Slot } from "../src/slot.js";
 import {
   answerQuestion,
   cancelTaskDirectly,
+  completeTask,
   countUnsettledTasksReferencing,
   fillEmptyWorkspace,
   getTask,
   listBoard,
+  listChildren,
   pickupTask,
+  registerResolver,
   registerTask,
+  resolverMarkOf,
   type Task,
   type TaskType,
 } from "../src/tasks.js";
@@ -64,6 +68,7 @@ import {
   completedWork,
   completeOnTaskBranch,
   defaultingTo,
+  deliverMergeBacksNow,
   dropBoardBeforeFold,
   failRemovalOf,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -81,6 +86,7 @@ import {
   settleReviews,
   squashTaskIntoOrigin,
   tempDirSync,
+  WORK_COMPLETION,
 } from "./harness.js";
 import {
   agentQuarantines,
@@ -119,7 +125,6 @@ import {
   pushPrHead,
   queueAutoMerge,
   recordPrOpenedOutsideConvergence,
-  settleRepairNotMergedBack,
   unreadableRefsRefusal,
 } from "./landing-fixture.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -191,6 +196,13 @@ async function recordedWork(
   commitWork(place.path, file, content);
   releaseWorkspace(board, place, work, clock.now());
   return work;
+}
+
+/** ADR 0482 決定5: この着地の解き手を人間が cancel した後の根 —— 次の conflict は解き手でなく今の作業台が受ける。 */
+function fellToWorkbench(board: Db, clock: FakeClock, work: Task): void {
+  const mark = { target: `task/${work.id}`, counterpart: "refs/heads/main" };
+  const resolver = registerResolver(board, getTask(board, work.id)!, { mark, conflicted: ["feature.txt"], prNumber: null }, clock.now())!;
+  cancelTaskDirectly(board, resolver, null, clock.now(), {}, "webui");
 }
 
 /** ADR 0356 決定5: intercept the symbolic HEAD read to move the ref between the baseline comparison and the plumbing write. */
@@ -477,6 +489,7 @@ it.each([
   const base = await tempDir("tidepool-task-checkouts-");
   const first = await recordedWork(db, clock, workspace, "from the first task\n");
   const second = await recordedWork(db, clock, workspace, "from the second task\n");
+  fellToWorkbench(db, clock, second);
   const firstQuestion = mergeQuestion(db, clock, { pending_local_merge_task_id: first.id });
   const secondQuestion = mergeQuestion(db, clock, { pending_local_merge_task_id: second.id });
   await answerMerge(db, clock, workspace, firstQuestion);
@@ -578,6 +591,7 @@ it("休止中の着地がコンフリクトしても、中断した merge を残
   const base = await tempDir("tidepool-task-checkouts-");
   const first = await recordedWork(db, clock, workspace, "from the first task\n");
   const second = await recordedWork(db, clock, workspace, "from the second task\n");
+  fellToWorkbench(db, clock, second);
   await answerMerge(db, clock, workspace, mergeQuestion(db, clock, { pending_local_merge_task_id: first.id }));
 
   await expect(
@@ -588,8 +602,61 @@ it("休止中の着地がコンフリクトしても、中断した merge を残
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
 });
 
+/** 解き手が受ける local 着地の conflict: 先の task が着地した保護ブランチへ、同じファイルを変えた2件目の `merge` が conflict する盤面。 */
+async function conflictForResolver(name: string) {
+  const workspace = await makeWorkspace(name);
+  const { db, clock } = await openBoard();
+  const base = await tempDir("tidepool-workbenches-");
+  const first = await recordedWork(db, clock, workspace, "from the first task\n");
+  const second = await recordedWork(db, clock, workspace, "from the second task\n");
+  await answerMerge(db, clock, workspace, mergeQuestion(db, clock, { pending_local_merge_task_id: first.id }));
+  const question = mergeQuestion(db, clock, { pending_local_merge_task_id: second.id });
+  const resolvers = () => listChildren(db, second.id).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
+  const workbench = workbenchPath(base, { workspace: workspace.name }, `task/${second.id}`);
+  return { workspace, db, clock, base, second, question, resolvers, workbench, answer: () => answerMerge(db, clock, workspace, question, base) };
+}
+
+// ADR 0482 決定10: 人間の `merge` 回答は見た内容にだけ効く —— conflict すれば回答を拒んで盤面が解き手を立て、着地もせず作業台も開かない
+it("local 着地の merge が conflict すると、回答を拒んで盤面が根に解き手を立て、保護ブランチを動かさず作業台も開かない", async () => {
+  const c = await conflictForResolver("local-landing-resolver-raised");
+  const protectedSha = git(c.workspace.path, "rev-parse", "refs/heads/main");
+
+  await expect(c.answer()).rejects.toThrow(
+    new DomainError(
+      `task/${c.second.id} does not merge cleanly into 'main', so the board raised a conflict resolver to merge main into task/${c.second.id}; ` +
+        `this answer is refused. Answer \`merge\` again once the conflict resolver has finished. ${definitionsOf("conflictResolver")}`,
+    ),
+  );
+
+  const [resolver] = c.resolvers();
+  expect(resolverMarkOf(c.db, resolver!.id)).toEqual({ target: `task/${c.second.id}`, counterpart: "refs/heads/main" });
+  expect(listEvents(c.db, resolver!.id).find(({ kind }) => kind === "task_registered")?.actor_id).toBe(BOARD_ACTOR_ID);
+  expect(existsSync(c.workbench)).toBe(false);
+  expect(git(c.workspace.path, "rev-parse", "refs/heads/main")).toBe(protectedSha);
+  expect(boardEvents(c.db, c.second.id, "local_merge_executed")).toEqual([]);
+  expect(getTask(c.db, c.question.id)?.status).toBe("todo");
+  // ADR 0492 決定3: 解き手が生きている間の答え直しは、着地の門の待ちを言って拒まれ、解き手を重ねない
+  await expect(c.answer()).rejects.toThrow("cannot merge yet: 1 conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished.");
+  expect(c.resolvers()).toHaveLength(1);
+});
+
+// ADR 0482 決定5・10: purely-local の根は push しないので、着地の全体が1区切り —— 3本目の解き手が要る conflict は作業台が受ける
+it("local 着地の merge の conflict に解き手が2本立った後の答え直しは、3本目を立てず作業台を開いて拒む", async () => {
+  const c = await conflictForResolver("local-landing-third-resolver");
+  for (let raised = 1; raised <= 2; raised++) {
+    await expect(c.answer()).rejects.toThrow("so the board raised a conflict resolver");
+    expect(c.resolvers()).toHaveLength(raised);
+    // 解き手が何も運ばずに完了した —— 答え直しはまた conflict する
+    completeTask(c.db, c.resolvers().at(-1)!, WORK_COMPLETION, "worker", c.clock.now(), "worker");
+  }
+
+  await expect(c.answer()).rejects.toThrow(`task/${c.second.id} does not merge cleanly into 'main'. The board opened the workbench at ${realpathSync(c.workbench)} for it.`);
+  expect(c.resolvers()).toHaveLength(2);
+});
+
 /** local 着地の conflict(H7): 先の task が着地した保護ブランチへ、同じファイルを変えた task の `merge` が conflict する盤面。`others` は
- *  先の着地の前に作る別の task(既定の file は同じなのでそれも conflict する)。作業台の基点は回答が渡す `workspacesDir`。 */
+ *  先の着地の前に作る別の task(既定の file は同じなのでそれも conflict する)。作業台の基点は回答が渡す `workspacesDir`。どの task もこの着地の
+ *  解き手を人間が cancel した後で、conflict は作業台が受ける(ADR 0482 決定5)。 */
 async function localLandingConflict(name: string, others: Array<[content: string, file?: string]> = []) {
   const workspace = await makeWorkspace(name);
   const { db, clock } = await openBoard();
@@ -599,6 +666,7 @@ async function localLandingConflict(name: string, others: Array<[content: string
   /** 着地を待つ task: その merge question、作業台、text A3、作業台での解決、回答。 */
   const landing = async (content: string, file?: string) => {
     const work = await recordedWork(db, clock, workspace, content, file);
+    fellToWorkbench(db, clock, work);
     const question = mergeQuestion(db, clock, { pending_local_merge_task_id: work.id });
     const source = `task/${work.id}`;
     const workbench = () => realpathSync(workbenchPath(base, { workspace: workspace.name }, source));
@@ -887,6 +955,7 @@ it("merge back された子を持つ task の local 着地は、作業台で mer
   commitWork(place.path, "child.txt", "from the child\n");
   finish(c.db, c.clock, child, recordTaskCheckoutTip(c.db, place, child.id, c.clock.now()));
   releaseWorkspace(c.db, place, getTask(c.db, child.id)!, c.clock.now(), true);
+  deliverMergeBacksNow(c.db, c.workspace, c.clock.now());
   await expect(c.answer()).rejects.toThrow(c.refused());
   c.resolve();
 
@@ -2674,38 +2743,6 @@ it("基準の行が無い workspace のローカル着地の merge 回答は、�
   expect(quarantineQuestion(db, "workspace", workspace.name)?.purpose).toContain("overlaps the board's board home (TIDEPOOL_HOME)");
   expect(getTask(db, question.id)?.status).toBe("todo");
   expect(git(workspace.path, "rev-parse", "main")).toBe(main);
-});
-
-it("着地の比較: 積み残しの retry は、保護ブランチの fetch を待つ間に動いた ref があれば merge back を撃ち直さない", async () => {
-  const { workspace } = await makeLandingWorkspace("landing-compare-retry-wait");
-  const { db, clock } = await openBoard();
-  const window = awaitWindow();
-  let holdFetch = false;
-  const githubAuth = {
-    ensureToken: async () => {
-      if (holdFetch) await window.hold();
-    },
-    env: () => process.env,
-  } as unknown as GitHubAuth;
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: new FakeGitHubClient(), githubAuth, workspacesDir: await tempDir("tidepool-task-checkouts-") });
-  const work = landingWork(db, clock);
-  checkoutTaskBranch(db, workspace, work.id);
-  commitWork(workspace.path, "feature.txt", "ready\n");
-  git(workspace.path, "checkout", "main");
-  const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
-  finish(db, clock, work);
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
-  const [failure] = promotionFailures(db, work.id);
-  holdFetch = true;
-
-  const converging = convergeOn(landing, work.id, failure!.id);
-  await window.entered;
-  const moved = commitOutOfBand(workspace, `task/${work.id}`);
-  window.open();
-
-  await expect(converging).resolves.toMatchObject({ kind: "quarantined", error: expect.stringContaining(moved) });
-  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(moved);
-  expect(() => git(workspace.path, "merge-base", "--is-ancestor", `task/${repair.id}`, `task/${work.id}`)).toThrow();
 });
 
 it("着地の比較: hold した内容のままの根も、別の ref が動いていれば Quarantine で止まる", async () => {

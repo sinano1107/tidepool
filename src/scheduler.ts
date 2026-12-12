@@ -21,7 +21,7 @@ import {
   pinnedTargetRowQuarantined,
   readExecutionSettings,
   selectable,
-  windowMatchesSetting,
+  windowMatchesModel,
 } from "./execution-setting.js";
 import { GhVersionError } from "./gh-cli-version.js";
 import { gitWithoutHistoryOverrides } from "./git.js";
@@ -34,7 +34,7 @@ import { blockingRootOf } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
 import { registerDueMetaReviews } from "./meta-review.js";
-import { RemoteRepositoryMismatchError } from "./pickup-predicates.js";
+import { RemoteRepositoryMismatchError, roomForkSource } from "./pickup-predicates.js";
 import type { ProcessContainers } from "./process-container.js";
 import type { Provider } from "./provider.js";
 import {
@@ -752,29 +752,32 @@ export function startScheduler(deps: {
           return stopped(await quarantineWithRepoAccessGuidance(failedPlace, err, live));
         }
         if (!live()) return;
-        // ADR 0448 決定1・5・8: 両 Harness の起動前に、review は置き換え、他は spawn の線。面接室の木はそのまま読む。
+        const checkout = taskCheckoutPath(db, picked.id);
+        if (checkout === undefined) throw new Error(`the task checkout of ${picked.id} is not open`);
+        const maintainers = maintainerNames(listAgents?.() ?? []);
+        let instructionTree: string;
+        // ADR 0448 決定1・5・8: review は置き換え、他は spawn の線。面接室の木はその信頼の判定の外。
         if (!inInterviewRoomTree(db, picked)) {
           if (picked.type === "review") {
-            prepareReviewInstructions(db, place, picked, canonicalHarness(setting.provider), clock.now());
+            instructionTree = prepareReviewInstructions(db, place, picked, canonicalHarness(setting.provider), clock.now());
           } else {
-            const checkout = taskCheckoutPath(db, picked.id);
-            if (checkout === undefined) throw new Error(`the task checkout of ${picked.id} is not open`);
-            const maintainers = maintainerNames(listAgents?.() ?? []);
             const judged = judgeSpawnLine(db, place, checkout, picked, agent, () => maintainers);
             if (judged.untrusted.length > 0) {
               return oneShot(() => onInstructionStop(picked.id, sessionId, (task, now) => raiseInstructionStop(db, task, place, judged, judged.raisedAt, undefined, now)));
             }
-            // ADR 0493 決定3〜5: 線の後、起動の前に worker に届けない節を落とす。保守役は元の file を編集する役なので全文を受け取る
-            if (!maintainers.has(agent)) {
-              try {
-                prepareWithheldSections(db, place, picked, checkout, judged.tip, clock.now());
-              } catch (err) {
-                if (!(err instanceof WithheldSectionsMismatchError)) throw err;
-                return stopped(quarantineWorkspace(db, place.name, err, clock.now()));
-              }
-            }
+            instructionTree = judged.tip;
             line = { checkout, tip: judged.tip, passed: { base: judged.base, approvals: judged.approvals } };
           }
+        } else {
+          instructionTree = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
+        }
+        // ADR 0493 決定3〜5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
+        const source = maintainers.has(agent) ? undefined : picked.interview_target_id === null ? instructionTree : roomForkSource(db, place, picked);
+        try {
+          prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source, checkoutTree: instructionTree }, clock.now());
+        } catch (err) {
+          if (!(err instanceof WithheldSectionsMismatchError)) throw err;
+          return stopped(quarantineWorkspace(db, place.name, err, clock.now()));
         }
       }
       const query = await injectionQuery(started);
@@ -1270,10 +1273,10 @@ export function startScheduler(deps: {
           const current = setting;
           const relevant = observation.windows.filter(
             // provider 全体の窓(model === null)は常に関係する。model 固有の窓の
-            // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesSetting`、advisor の model も含む)——
+            // 照合は除外を当てる側と同じ1つの式を通す(`windowMatchesModel`、main の model だけ —— ADR 0489 決定1)——
             // ここに別の式を書くと、保存された観測を読む skipped 表示と同じ poll
             // で観測し直すゲートが、非 fable の model 名で黙ってズレる。
-            (window) => window.model === null || windowMatchesSetting(window.model, current),
+            (window) => window.model === null || windowMatchesModel(window.model, current.model),
           );
           if (observation.status === "observed" && !relevant.some((window) => window.throttled)) break;
           for (const window of relevant) {
@@ -1285,7 +1288,7 @@ export function startScheduler(deps: {
             }
           }
           // 観測不能は provider 全体の fail-closed、model 窓はその窓の綴りで —— 保存された観測を読む
-          // `pickupExclusions` と同じ綴りなので、advisor の窓(ADR 0208 決定5)も同じ式で外れる
+          // `pickupExclusions` と同じ綴りなので、main の model の窓(ADR 0489 決定1)が同じ式で外れる
           const providerWide =
             observation.status !== "observed" ||
             relevant.some((window) => window.model === null && window.throttled);

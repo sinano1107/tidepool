@@ -59,7 +59,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -182,7 +182,6 @@ import {
   keptValueNotice,
   localLandingCommit,
   lostBranchRefusal,
-  mergeBackAnsweredCompletion,
   mergeTaskToProtected,
   NO_WORKBENCH,
   notTakenInWarning,
@@ -205,6 +204,7 @@ import {
   takeInContainmentRepair,
   takeInHumanContentWorkbench,
   takeInHumanWork,
+  takeInMergeBackWorkbench,
   takeWorkspaceInFlightKey,
   taskBranch,
   taskBranchTip,
@@ -1269,30 +1269,28 @@ function answerSideAuthority(deps: SubmitAnswerDeps, task: Task): Pick<Effective
   }
 }
 
-/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させ、commit の後に撃つ merge back を返す。
+/** 承認 question が止めた完了を盤面が通す(ADR 0448 決定4): worker が出した記録で完了させる —— merge back は撃たず、回答が突く収束が運ぶ
+ *  (ADR 0492 決定4)。
  *  ADR 0466 決定2: 完了を出した記録は止めたときに worker の session の中で書いてある —— 盤面は task が完了した記録だけを書く。
  *  ADR 0478 決定5: 記録の tip は答えの時点の `task/<id>`(`tip`)—— 止めた時点の記録からは取らない。 */
-function finishStoppedTask(db: Db, named: WorkspaceConfig, stop: InstructionStop, tip: string, workbenchBase: string, now: () => Date): () => void {
+function finishStoppedTask(db: Db, stop: InstructionStop, tip: string, now: () => Date): void {
   if (!stop.completion_records) throw new DomainError("completion records are missing from this instruction stop");
   completeReportedTask(db, getTask(db, stop.task_id)!, { ...stop.completion_records, recorded_tip: tip }, BOARD_ACTOR_ID, now(), "board");
-  return () => mergeBackAnsweredCompletion(db, named, getTask(db, stop.task_id)!, workbenchBase, now());
 }
 
 /** ADR 0454 決定3: approve が同じ workspace の同じ (path, commit) の止まりも通す —— 今の記録でどの entry も信頼できる開いた承認 question を、
  *  人間の回答としてではなく盤面の観測として閉じ(通した approve の question を刻む)、①なら止めた完了を通す。②③は閉じるだけで、task は次の
  *  pickup で spawn する。tip が動いた止まりは閉じて次の検査に戻す。question ごとに1つの transaction。 */
-function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approving: string, approved: InstructionStop["entries"], workbenchBase: string, now: () => Date): void {
+function settleApprovedInstructionStops(db: Db, named: WorkspaceConfig, approving: string, approved: InstructionStop["entries"], now: () => Date): void {
   for (const { question, stop, tip } of settledInstructionStops(db, named, approved)) {
     const sameTip = tip === stop.tip;
-    const mergeBack = db.transaction(() => {
+    db.transaction(() => {
       const at = now();
       const settled = settleQuestionAsObserved(db, question.id, {
         kind: "instruction_stop_settled", reason: sameTip ? "approved" : "superseded", question_id: sameTip ? approving : null,
       }, at);
-      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) return finishStoppedTask(db, named, stop, tip, workbenchBase, now);
-      return undefined;
+      if (settled && sameTip && INSTRUCTION_STOP_POLICY[stop.raised_at].completes) finishStoppedTask(db, stop, tip, now);
     })();
-    mergeBack?.();
   }
 }
 
@@ -1626,8 +1624,8 @@ export const humanCompletionInputSchema = z.strictObject({
 export type HumanCompletionInput = z.infer<typeof humanCompletionInputSchema>;
 
 /** Shared human-surface completion for human-assignee tasks. ADR 0374 決定1: 動作は「タスクブランチを持つか」で分ける —— 持たなければ
- *  今どおり記録だけを閉じ、持てば in-flight の鍵を取って準備を通し、作業台の取り込み・`done`・H の merge back を `completeHumanWork` に
- *  任せ、収束を突く。作業台を残した完了は text C7 を、作業台を消せなかった完了はそう言う文を `notice` に添える。 */
+ *  今どおり記録だけを閉じ、持てば in-flight の鍵を取って準備を通し、作業台の取り込みと `done` を `completeHumanWork` に
+ *  任せ、収束を突く —— H の merge back は収束の書く先の pass が運ぶ(ADR 0492 決定4)。作業台を残した完了は text C7 を、作業台を消せなかった完了はそう言う文を `notice` に添える。 */
 export async function completeThroughHumanDoor(
   deps: HumanWorkDeps,
   taskId: string,
@@ -1899,7 +1897,12 @@ export async function submitAnswer(
     switch (kind.kind) {
       case "pr_promotion_retry":
         if (answers[0] === PR_PROMOTION_FAILURE_OPTIONS[0]) {
-          notice = (await answerThroughConvergence(deps.landing, task.id, origin, kind.task_id))?.notice;
+          // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
+          const verdict = await answerThroughConvergence(deps.landing, task.id, origin, kind.task_id).catch((err: unknown) => {
+            deps.pollNow();
+            throw err;
+          });
+          notice = verdict?.notice;
         } else if (answers[0] === END_LANDING_OPTION) {
           const root = kind.task_id;
           // 無人 merge の tick は await をまたいで処理中の印を持つ。印がある間に終えると、キューの行の取り下げ(ADR 0399 決定6)が執行中の merge と競る
@@ -1935,13 +1938,21 @@ export async function submitAnswer(
             );
           }
           if (left.length > 0) throw new DomainError(leftBehindRefusal(deps.db, mergeWorkspace.name, kind.task_id, `the task branch ${branch}`));
+          // ADR 0482 決定10: conflict は回答を拒んで解き手を立てる。ADR 0405 決定3(a): 解き手の登録は回答が commit されなくても真の事実で、
+          // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
+          const raiseResolver = (conflicted: string[]) => {
+            if (!raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps)) return false;
+            // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
+            deps.pollNow();
+            return true;
+          };
           try {
             // ADR 0371 決定4 / ADR 0373 決定8: 同時の回答は旧値の CAS で守る —— `merge` は in-flight の守りの対象ではない
             const { landed, kept } = mergeTaskToProtected(deps.db, mergeWorkspace, kind.task_id, {
               workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
               answerer: { actorId: HUMAN_ACTOR_ID, origin },
               now,
-            });
+            }, raiseResolver);
             rootRecord = { root: kind.task_id, payload: { kind: "local_merge_executed", sha: landed } };
             notice = kept;
           } catch (err) {
@@ -2198,7 +2209,6 @@ export async function submitAnswer(
         refuseWhileHeld(deps.db, named.name, "settle the instruction files");
         mark.release = takeWorkspaceInFlightKey(deps.db, named.name);
         if (!mark.release) throw new DomainError(`another answer or operation for workspace ${named.name} is being checked — try again once it has finished.`);
-        const workbenchBase = resolveWorkspacesBaseDir(deps.workspacesDir);
         // 答えはその session の後始末が checkout を片付けるまで待たせる —— 答えが当たる tip を、解放が残した tip にする(#4203)
         if (!stoppedSessionEnded(deps.db, stop.task_id)) throw new DomainError(`task ${stop.task_id}'s session has not ended yet — try again once the session has ended.`);
         // registry の読みより先に —— registry が読めなくても、動いた tip の question を開いたままにしない
@@ -2238,16 +2248,12 @@ export async function submitAnswer(
             at: now(),
           });
         };
-        let mergeBack: () => void = () => {};
         // ①は approve と revert and continue で完了を通す。②③は何も完了させない —— 回答が task を先頭へ戻し、次の pickup で spawn する
         if (policy.completes && answers[0] !== "rework") {
-          afterAnswer = () => {
-            mergeBack = finishStoppedTask(deps.db, named, stop, answeredTip, workbenchBase, now);
-          };
+          afterAnswer = () => finishStoppedTask(deps.db, stop, answeredTip, now);
         }
         afterCommit = () => {
-          mergeBack();
-          if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, workbenchBase, now);
+          if (answers[0] === "approve") settleApprovedInstructionStops(deps.db, named, task.id, stop.entries, now);
         };
         break;
       }
@@ -2262,6 +2268,21 @@ export async function submitAnswer(
       case "issue_version_approval":
       case "kept_work":
         break;
+      case "merge_back_workbench": {
+        // ADR 0492 決定6: 取り込みの回答が受け手を閉じる —— 持ち主の塞ぎが解け、回答が突く収束が残りを運ぶ
+        const named = resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, getTask(deps.db, task.parent_id!)!), "cannot take in");
+        // 名前の場所の ref を書く回答なので、人間担当の work の扉と同じく Quarantine の間は拒む
+        refuseWhileHeld(deps.db, named.name, "take in");
+        notice = await withWorkspaceInFlightKey(deps.db, named.name, () =>
+          takeInMergeBackWorkbench(deps.db, named, kind, {
+            workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
+            entry: "merge_back_workbench",
+            answerer: { actorId: HUMAN_ACTOR_ID, origin },
+            now,
+          }),
+        );
+        break;
+      }
       default:
         kind satisfies never;
     }

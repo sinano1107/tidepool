@@ -12,7 +12,7 @@ import { registerRcaReview } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
 import { NamedPlaceSideError, recordTaskCheckoutTip, redoMergeBacks, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
+import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
 import { HUMAN_ANSWERER } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -167,6 +167,8 @@ async function completedChildOfOwedParent(file: string, mergeBack = false) {
   const childTip = recordTaskCheckoutTip(b.db, checkout, child.id, b.now);
   completeAtGate(b.db, child, childTip, b.now, "deckhand");
   releaseWorkspace(b.db, checkout, child, b.now, mergeBack, undefined, undefined, true);
+  // 後始末が突く収束の書く先の pass(ADR 0492 決定4)
+  if (mergeBack) deliverMergeBacksNow(b.db, b.ws, b.now, b.workspacesDir);
   expect(existsSync(checkout.path)).toBe(false);
   expect(git(b.ws.path, "rev-parse", target)).toBe(mergeBack ? childTip : before);
   await b.start().rerunPoll();

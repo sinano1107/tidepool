@@ -84,10 +84,12 @@ import {
   clearRefusedOnce,
   compareRefsBeforeLanding,
   DeclaredRepoMismatchError,
+  deliverMergeBacks,
   FirstCaptureRefusedError,
   FirstCaptureRegistryReadError,
   type IntakeContext,
   lineageTaskBranch,
+  mergeBackWorkspaceNames,
   noReturnAncestor,
   outsideCommitsStop,
   outsidePushRefusal,
@@ -640,6 +642,7 @@ export function landingAnnotation(
     case "instruction_approval":
     case "issue_version_approval":
     case "kept_work":
+    case "merge_back_workbench":
       return null;
   }
   return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null };
@@ -1542,6 +1545,15 @@ function recordLandingDeferred(
   });
 }
 
+/** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡し、立てたかを返す。
+ *  人間担当の根、区切りが作業台に倒れた根、担い手を写せない根(ADR 0459 決定5)には立てない —— 呼び手は今の作業台へ倒す。区切りは
+ *  conflict したときだけ読む。 */
+export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: string[], now: Date, assigneeDeps?: AssigneeDeps): boolean {
+  if (isHumanAssigned(root) || nextCatchUpReceiver(db, root.id) === "workbench") return false;
+  const mark = { target: taskBranch(root.id), counterpart: exactProtectedBranchRef(workspace) };
+  return registerResolver(db, root, { mark, conflicted, prNumber: root.pr_number }, now, assigneeDeps) !== undefined;
+}
+
 export function createLanding(deps: LandingDeps): Landing {
   const now = () => deps.clock.now();
   const checked = (workspace: WorkspaceConfig) => withRememberedRepoCheck(deps.db, workspace, now, deps.resolveWorkspace);
@@ -1986,6 +1998,14 @@ export function createLanding(deps: LandingDeps): Landing {
         return rootStop(workspace.name, { record: true, quarantine: true }) ?? failed(task, "promotion_failed", lineageError, ctx);
       }
       stopRootIfRefsMoved(workspace);
+      // ADR 0492 決定4: push の前に、この根の分解ツリーの書く先の pass をもう一度 —— 回の初めの pass の後(前の根の push を待つ間)に後始末を
+      // 終えた子の内容を、根の push が追い越さない。比較は今済んだ。運べなければ(内容を比べられない、conflict でない失敗)workspace の Quarantine
+      try {
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
+      } catch (error) {
+        quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
+        return quarantined("workspace", workspace.name);
+      }
       // ADR 0371 決定10: retry は根の分解ツリーの届いていない merge back を受理と同じ条件(前半の項と clean を含む)で撃ち直してから収束する
       // (積み残しの question、text A5)。
       // conflict は作業台を開いて回答を拒む(text A1)
@@ -2074,17 +2094,18 @@ export function createLanding(deps: LandingDeps): Landing {
         const answer = ctx.intake?.entry === "landing_merge" ? "merge" : "retry";
         // ADR 0482 決定2・5: conflict は盤面が立てる解き手が受ける。今の作業台と question が受けるのは、人間担当の根、区切りの3本目・cancel された
         // 解き手の後、担い手を写せないとき(ADR 0459 決定5)、外の head への `merge` 回答(ADR 0482 決定4: 外の head の PR には解き手を立てない)
-        const mark = { target: taskBranch(task.id), counterpart: exactProtectedBranchRef(workspace) };
-        const raiseResolver = answer === "retry" && !isHumanAssigned(task) && nextCatchUpReceiver(deps.db, task.id) === "resolver"
-          ? (conflicted: string[]) => registerResolver(deps.db, task, { mark, conflicted, prNumber: task.pr_number }, deps.clock.now(), deps.assigneeDeps) !== undefined
-          : undefined;
+        const raiseResolver =
+          answer === "retry" ? (conflicted: string[]) => raiseRootResolver(deps.db, task, workspace, conflicted, deps.clock.now(), deps.assigneeDeps) : undefined;
         if (catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver) === "caught up") return undefined;
         // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
         // 立てない —— 根の着地は書く先の生きている受け手を待つ
         if (ctx.intake) {
           return failedAnswer(
-            `${protectedBranch(workspace)} does not merge cleanly into ${mark.target}, so the board raised a resolver to resolve that merge; ` +
-              "this answer is refused. Answer `retry` again once the resolver has finished.",
+            withDefinitions(
+              `${protectedBranch(workspace)} does not merge cleanly into ${taskBranch(task.id)}, so the board raised a conflict resolver to resolve that merge; ` +
+                "this answer is refused. Answer `retry` again once the conflict resolver has finished.",
+              "conflictResolver",
+            ),
           );
         }
         return rootStop(workspace.name, { record: true, quarantine: false });
@@ -2404,9 +2425,44 @@ export function createLanding(deps: LandingDeps): Landing {
       return failed(task, "promotion_failed", error, ctx);
     }
   };
+  /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
+   *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、conflict でない
+   *  運びの失敗も workspace の Quarantine(決定1)。 */
+  const deliverToWriteTargets = () => {
+    const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
+    if (!resolve) return;
+    for (const name of mergeBackWorkspaceNames(deps.db, deps.workspace?.name)) {
+      let workspace: WorkspaceConfig;
+      try {
+        workspace = resolve(name);
+      } catch {
+        continue;
+      }
+      // 比較の止まり(Quarantine に落とすものは比較自身が落とす)と、根ごとの食い違いは根の pass が名指す —— この回は書かない
+      const compared = () => {
+        try {
+          stopRootIfRefsMoved(workspace);
+          return true;
+        } catch (error) {
+          if (!(error instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before the write-target pass:`, error);
+          return false;
+        }
+      };
+      try {
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared);
+      } catch (error) {
+        quarantineWorkspace(deps.db, workspace.name, error, now());
+      }
+    }
+  };
   /** 収束の1回(ADR 0241 決定1): 根を導き、根ごとに撃つ。根ごとの失敗はその根に閉じ込め、回は残りの根へ進む。
    *  候補の読み取りそのものの失敗はログに出して回を終え、次の突きで走り直す。 */
   const pass = async (answering: ReadonlyMap<string, Answerer>): Promise<RootVerdict[]> => {
+    try {
+      deliverToWriteTargets();
+    } catch (error) {
+      console.error("[landing] the write-target pass failed; the next trigger runs it again:", error);
+    }
     let ids: string[];
     try {
       ids = landingCandidateIds(deps.db);

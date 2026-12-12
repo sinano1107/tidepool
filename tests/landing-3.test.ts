@@ -16,7 +16,6 @@ import {
   registerPrPromotionFailureQuestion,
   taskIdsAwaitingLandingInWorkspace,
 } from "../src/landing.js";
-import { discardUncommitted } from "../src/pickup-predicates.js";
 import { openQuarantineValues, RESTORE_THE_BASELINE } from "../src/quarantine.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import { loadRegistryOrStop, RegistryUnreadableError } from "../src/registry-unreadable.js";
@@ -51,6 +50,7 @@ import {
   commitWork,
   completeAtGate,
   completeOnTaskBranch,
+  deliverMergeBacksNow,
   failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -104,7 +104,9 @@ import {
   queueAutoMerge,
   readOnNextTick,
   recordPrOpenedOutsideConvergence,
+  settleConflictingRepair,
   settleRepairNotMergedBack,
+  takeInConflictingRepair,
   tearDownRepair,
   textA4a,
   textA4c,
@@ -113,6 +115,7 @@ import {
 } from "./landing-fixture.js";
 import { breakRegistry, makeRegistry, TEST_BOARD_HOME } from "./registry-fixture.js";
 import { tempDir } from "./temp-dir.js";
+import { openReceiver, openReceivers, takeInReceiver } from "./workbench-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -794,9 +797,9 @@ it("門が閉じている間にダイヤルが external へ変わった PR は�
   ]);
 });
 
-/** #1777 の形: 修理の merge back が後始末で conflict し、workspace が quarantine に落ちる。名前の場所は保護ブランチに、
- *  中断状態なしで残る(ADR 0356 決定5 —— 旧: 着地するタスクのブランチの tip に残った)。解放は修理の task の checkout の基点の下に
- *  作業台を開き(ADR 0373 決定9)、受理も同じ基点を読む(`workbenchBase`)。 */
+/** #1777 の形: 帰り先と conflict する修理の後始末が別の理由(token の失敗)で workspace を quarantine に落とす —— 受け手のいない conflict
+ *  (ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)。名前の場所は保護ブランチに、中断状態なしで残る(ADR 0356 決定5)。
+ *  受理は修理の task の checkout の基点の下に作業台を開く(ADR 0373 決定9、`workbenchBase`)。 */
 async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   const pr = await openPushedPr(name, merge);
   const { workspace, db, clock, work } = pr;
@@ -810,28 +813,43 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
   completeOnTaskBranch(db, repair, "worker", clock.now());
-  releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true);
+  releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   return { ...pr, repair: getTask(db, repair.id)!, question, workbenchBase };
 }
 
 it("merge back が conflict して後始末が閉じても、修理の内容が merge される head に無ければ積み残しで、CI 緑でも無人 merge されない", async () => {
-  const { github, repair, question, landing } = await quarantinedByMergeBackConflict(
+  const { github, landing } = await quarantinedByMergeBackConflict(
     "left-behind-merge-back-conflict",
     "auto_if_ci_green",
   );
-  expect(question.purpose).toContain(`task/${repair.id} does not merge cleanly`);
 
   await landing.tick("auto_merge");
 
   expect(github.merged).toEqual([]);
 });
 
-it("後始末の merge back が conflict しても、MERGE_HEAD を残さず quarantine に落ちる(ADR 0356 決定5)", async () => {
-  const { workspace, repair, question } = await quarantinedByMergeBackConflict("merge-back-conflict-leaves-nothing", "escalate");
+// ADR 0492 決定1・3: 帰り先が決着済みの根でも、conflict は Quarantine にせず根の子として受け手を立てる
+it("帰り先が決着済みの根の修理の merge back が conflict しても、収束は MERGE_HEAD を残さず Quarantine を立てず、根に作業台の question を立てる(ADR 0356 決定5)", async () => {
+  const pr = await openPushedPr("merge-back-conflict-leaves-nothing", "escalate");
+  const { workspace, db, clock, work } = pr;
+  finish(db, clock, work);
+  const repair = attachUnsettledChild(db, clock, work.id);
+  checkoutTaskBranch(db, workspace, repair.id, `task/${work.id}`);
+  commitWork(workspace.path, "repair.txt", "fixed\n");
+  git(workspace.path, "checkout", `task/${work.id}`);
+  commitWork(workspace.path, "repair.txt", "conflicting\n");
+  git(workspace.path, "checkout", "main");
+  completeOnTaskBranch(db, repair, "worker", clock.now());
+  const workbenchBase = await tempDir("tidepool-task-checkouts-");
 
-  // まだ答えていない question なので、出口の文は「答え直す」と結ばない(spec #3273 text A1)
-  expect(question.purpose).toContain(`record that with \`git merge -s ours board/task/${repair.id}\`. Then answer. `);
+  await createLanding({ defaultAgentName: "tako", db, clock, workspace, github: pr.github, resolveAuthority: () => profile("escalate"), workspacesDir: workbenchBase }).converge();
+
+  expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
+  const [question] = openReceivers(db, { target: `task/${work.id}` });
+  expect(question).toMatchObject({ parent_id: work.id, question_merge_back_carried: `task/${repair.id}` });
+  // まだ答えていない question なので、出口の文は `take in` を言う
+  expect(question!.purpose).toContain(`record that with \`git merge -s ours board/task/${repair.id}\`. Then answer \`take in\`.`);
   expect(() => git(workspace.path, "rev-parse", "--verify", "--quiet", "MERGE_HEAD")).toThrow();
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
 });
@@ -841,10 +859,10 @@ it("merge back の conflict に手を付けないままの受理は、merge back
   const pr = await quarantinedByMergeBackConflict("redo-merge-back-conflict", "escalate");
   const { workspace, db, work, repair, question } = pr;
 
-  const refused = answerWorkspaceQuarantine(pr, question);
+  const refused = await answerWorkspaceQuarantine(pr, question).then(() => undefined, (err: unknown) => err);
 
   const workbench = realpathSync(workbenchPath(pr.workbenchBase, { task: work.id }, `task/${repair.id}`));
-  await expect(refused).rejects.toThrow(
+  expect(refused).toEqual(
     new DomainError(
       `task/${repair.id} does not merge cleanly into 'task/${work.id}'. The board opened the workbench at ${workbench} for it. ` +
         `There, on task/${work.id}, run \`git merge board/task/${repair.id}\` and resolve the conflict (or, in your own clone with the ` +
@@ -1586,15 +1604,18 @@ it("基準と ref が比べられない workspace では、PR の内容を比べ
 
 // ADR 0241 決定7: push しても積み残しが消えなければ、着地したとは言わない。push はする
 // ADR 0371 決定10: 積み残しの retry は、その根の分解ツリーの merge back を撃ち直してから収束する —— 人間は名前の場所で merge しない
-it("PR を開いた後に積み残しが残れば landed を返さず、内容の届いていない子孫を名指す失敗 question を1枚立て、retry が merge back を撃ち直して着地する", async () => {
+// ADR 0492 決定4: clean な内容は根の push より先に運ばれるので、積み残しに残るのは受け手が持つ conflict の内容
+it("PR を開いた後に積み残しが残れば landed を返さず、内容の届いていない子孫を名指す失敗 question を1枚立て、受け手の取り込みの後の retry が着地する", async () => {
   const { workspace } = await makeLandingWorkspace("left-behind-after-open");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: await tempDir("tidepool-task-checkouts-") });
+  const workbenchBase = await tempDir("tidepool-task-checkouts-");
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase });
   const work = landingWork(db, clock);
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
-  const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
+  git(workspace.path, "checkout", "main");
+  const repair = await settleConflictingRepair(db, clock, workspace, getTask(db, work.id)!);
   finish(db, clock, work);
 
   await expect(convergeOn(landing, work.id)).resolves.toEqual({
@@ -1606,38 +1627,28 @@ it("PR を開いた後に積み残しが残れば landed を返さず、内容�
   expect(getTask(db, work.id)?.pr_number).toBe(1);
   const failures = promotionFailures(db, work.id);
   expect(failures.map((q) => q.purpose)).toEqual([expect.stringContaining(`task/${repair.id}`)]);
+  // 受け手が生きている間の retry は受け手のいる書く先を撃ち直さず、2つ目の作業台も開かず、積み残しの verdict で拒まれる(ADR 0492 決定5)
+  const root = git(workspace.path, "rev-parse", `task/${work.id}`);
+  await expect(answerPromotion(db, clock, landing, workspace, failures[0]!, "retry")).rejects.toThrow(
+    `pushed task/${work.id}, but the content of task/${repair.id} has not reached it`,
+  );
+  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(root);
+  expect(openReceivers(db, { target: `task/${work.id}` })).toHaveLength(1);
+  expect(listEventsOfKinds(db, ["workbench_taken_in"])).toEqual([]);
+  await takeInConflictingRepair(db, clock, workspace, workbenchBase, work, repair);
 
   await answerPromotion(db, clock, landing, workspace, failures[0]!, "retry");
 
   expect(getTask(db, failures[0]!.id)?.status).toBe("done");
-  expect(git(workspace.head_repo!, "show", `task/${work.id}:repair.txt`)).toBe("fixed");
+  expect(git(workspace.head_repo!, "show", `task/${work.id}:repair.txt`)).toBe("from the root\nfixed");
   expect(git(workspace.path, "ls-remote", "head-repo", `refs/heads/task/${work.id}`).split("\t")[0]).toBe(git(workspace.path, "rev-parse", `task/${work.id}`));
   expect(git(workspace.path, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
 });
 
-// ADR 0371 決定10「受理と同じ条件で」: 撃ち直す前に受理の前半(名前に掛かる前半の項と clean)を掛ける
-it("積み残しの retry は、名前の場所に未 commit の変更があれば merge back を撃ち直さずに拒まれ、何も書かない", async () => {
-  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-dirty-named-place", "escalate");
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
-  await settleRepairNotMergedBack(db, clock, workspace, work.id);
-  finish(db, clock, work);
-  await convergeOn(landing, work.id);
-  const [leftover] = promotionFailures(db, work.id);
-  writeFileSync(join(workspace.path, "stray.txt"), "left by hand\n");
-  const root = git(workspace.path, "rev-parse", `task/${work.id}`);
-
-  await expect(answerPromotion(db, clock, landing, workspace, leftover!, "retry")).rejects.toThrow(
-    new DomainError(`workspace ${workspace.name} still has uncommitted changes.${discardUncommitted()}`),
-  );
-
-  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(root);
-  expect(getTask(db, leftover!.id)?.status).toBe("todo");
-  expect(github.pushes).toHaveLength(1);
-});
-
 it("開いている PR へ push した後に積み残しが残れば landed を返さず、失敗 question を1枚立てる", async () => {
-  const { workspace, db, clock, github, work, landing } = await openPushedPr("left-behind-after-push", "escalate");
-  const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
+  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-after-push", "escalate");
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
+  const repair = await settleConflictingRepair(db, clock, workspace, work);
   finish(db, clock, work);
 
   await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
@@ -1653,9 +1664,9 @@ it("開いている PR へ push した後に積み残しが残れば landed を�
   ]);
 });
 
-// ADR 0371 決定10 / spec #3273 pin A12: 積み残しの retry は merge back を撃ち直し、conflict は作業台を開いて拒む(text A1)。同じ帰り先へ
-// conflict する子が2つなら、1回の回答で1つの conflict
-it("積み残しの retry が撃ち直す merge back が同じ帰り先へ2つ conflict すれば、回答ごとに1つずつ作業台で拒み、解いた分を取り込んで最後の回答で push する", async () => {
+// ADR 0492 決定5: 書く先の受け手は1つ —— 同じ帰り先へ conflict する子が2つなら、収束は受け手を1つずつ立てる(旧: 積み残しの retry が回答ごとに
+// 1つずつ作業台で拒んだ、ADR 0371 決定10 / spec #3273 pin A12)
+it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1つずつ立て、取り込みの回答の後の収束が次の受け手を立て、最後の取り込みの後の retry が push する", async () => {
   const { workspace, db, clock, github, work } = await openPushedPr("left-behind-two-conflicts", "escalate");
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: workbenchBase });
@@ -1669,80 +1680,80 @@ it("積み残しの retry が撃ち直す merge back が同じ帰り先へ2つ c
   }
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "from the root\n");
   finish(db, clock, work);
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
-  const [leftover] = promotionFailures(db, work.id);
   const target = `task/${work.id}`;
+  const [first, second] = children.map((child) => `task/${child.id}`) as [string, string];
+  const receivers = () => openReceivers(db, { target }).map((task) => task.question_merge_back_carried);
   const workbench = (source: string) => realpathSync(workbenchPath(workbenchBase, { task: work.id }, source));
-  const refused = (source: string) =>
-    `${source} does not merge cleanly into '${target}'. The board opened the workbench at ${workbench(source)} for it. There, on ${target}, ` +
-    `run \`git merge board/${source}\` and resolve the conflict (or, in your own clone with the workbench as a remote: fetch it, ` +
-    `\`git merge <remote>/board/${source}\`, and push ${target} to it). Your tip must contain both ${target} as the board has it now ` +
-    `(\`board/${target}\`) and ${source}, with nothing uncommitted. To discard ${source}'s work instead, record that with ` +
-    `\`git merge -s ours board/${source}\`. Then answer again.`;
   const resolve = (source: string) => {
     expect(() => git(workbench(source), "merge", `board/${source}`)).toThrow();
     writeFileSync(join(workbench(source), "repair.txt"), `${readFileSync(join(workbench(source), "repair.txt"), "utf8").replace(/^[<=>|].*\n/gm, "")}`);
     git(workbench(source), "commit", "-am", `resolve ${source}`);
   };
-  const retryRefusal = () => answerPromotion(db, clock, landing, workspace, leftover!, "retry").then(() => undefined, (err: unknown) => err);
-  const [first, second] = children.map((child) => `task/${child.id}`) as [string, string];
-  const rootBefore = git(workspace.path, "rev-parse", target);
+  const takeIn = (source: string) => takeInReceiver({ db, clock, ws: workspace, base: workbenchBase }, openReceiver(db, { carried: source })!.id);
 
-  // 新しい子から運ぶ(子孫を先に運ぶ順)—— 1回目は2つ目の子の conflict だけを言い、何も書かない
-  expect(await retryRefusal()).toEqual(new DomainError(refused(second)));
-  expect(git(workspace.path, "rev-parse", target)).toBe(rootBefore);
-  expect(listEventsOfKinds(db, ["workbench_taken_in"])).toEqual([]);
-  expect(getTask(db, leftover!.id)?.status).toBe("todo");
+  // 新しい子から運ぶ(子孫を先に運ぶ順)—— 受け手は2つ目の子の1つだけ
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
+  const [leftover] = promotionFailures(db, work.id);
+  expect(receivers()).toEqual([second]);
 
-  // 作業台に書きかけがあれば、tip が書く先のままでも答え直しは拒まれ、作業台は作り直されない —— 書きかけは残る(ADR 0382 決定2・5)
+  // 作業台に書きかけがあれば、tip が書く先のままでも取り込みは拒まれ、作業台は作り直されない —— 書きかけは残る(ADR 0382 決定2・5)
   writeFileSync(join(workbench(second), "draft.txt"), "half-made\n");
-  expect(((await retryRefusal()) as Error).message).toBe(
+  await expect(takeIn(second)).rejects.toThrow(
     `the workbench at ${workbench(second)} has nothing new on ${target}, but it has uncommitted changes — commit them on ${target} or discard them. Then answer again.`,
   );
   expect(readFileSync(join(workbench(second), "draft.txt"), "utf8")).toBe("half-made\n");
   rmSync(join(workbench(second), "draft.txt"));
 
   resolve(second);
-  expect(await retryRefusal()).toEqual(new DomainError(refused(first)));
-  expect(listEventsOfKinds(db, ["workbench_taken_in"]).map(({ payload }) => payload)).toEqual([expect.objectContaining({ target: `refs/heads/${target}`, entry: "promotion_retry" })]);
-  expect(getTask(db, leftover!.id)?.status).toBe("todo");
+  await takeIn(second);
+  await landing.converge();
+  expect(receivers()).toEqual([first]);
+  // 失敗 question が開いている根は撃たない(ADR 0240 決定2)
   expect(github.pushes).toHaveLength(1);
 
   resolve(first);
+  await takeIn(first);
   await answerPromotion(db, clock, landing, workspace, leftover!, "retry");
 
   expect(getTask(db, leftover!.id)?.status).toBe("done");
-  expect(listEventsOfKinds(db, ["workbench_taken_in"])).toHaveLength(2);
   expect(github.pushes).toHaveLength(2);
+  expect(listEventsOfKinds(db, ["workbench_taken_in"]).map(({ payload }) => payload)).toEqual([
+    expect.objectContaining({ target: `refs/heads/${target}`, entry: "merge_back_workbench" }),
+    expect.objectContaining({ target: `refs/heads/${target}`, entry: "merge_back_workbench" }),
+  ]);
   for (const source of [first, second]) {
     expect(git(workspace.head_repo!, "merge-base", "--is-ancestor", git(workspace.path, "rev-parse", source), target)).toBe("");
   }
   expect(git(workspace.path, "ls-remote", "head-repo", `refs/heads/${target}`).split("\t")[0]).toBe(git(workspace.path, "rev-parse", target));
 });
 
-// #3384: 取り込みの時刻は `redoMergeBacks` の中の await(前半・保護ブランチの fetch の token)の後、書く瞬間に読む —— 呼び手が渡す前に読んだ値ではない
-it("積み残しの retry が作業台から取り込む記録の時刻は、merge back のやり直しの中の token を待った後の時刻", async () => {
-  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-intake-time", "escalate");
+// #3384: 取り込みの時刻は `redoMergeBacks` の中の await(前半・保護ブランチの fetch の token)の後、書く瞬間に読む —— 呼び手が渡す前に読んだ値ではない。
+// 受け手のいない conflict を作業台から取り込むのは受理のやり直し(収束は受け手を立てる —— ADR 0492 決定4)
+it("受理が作業台から取り込む記録の時刻は、merge back のやり直しの中の token を待った後の時刻", async () => {
+  const pr = await openPushedPr("left-behind-intake-time", "escalate");
+  const { workspace, db, clock, work } = pr;
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
-  const landingWith = (githubAuth?: GitHubAuth) =>
-    createLanding({ defaultAgentName: "tako", db, clock, workspace, github, githubAuth, resolveAuthority: () => profile("escalate"), workspacesDir: workbenchBase });
   const child = attachUnsettledChild(db, clock, work.id);
   const place = await prepareAtPickup(db, workspace, child);
   commitWork(place.path, "repair.txt", "from the child\n");
   completeAtGate(db, child, recordTaskCheckoutTip(db, place, child.id, clock.now()), clock.now());
   await commitThroughTaskCheckout(db, clock, workspace, work, "repair.txt", "from the root\n");
-  finish(db, clock, work);
-  await expect(convergeOn(landingWith(), work.id)).resolves.toMatchObject({ kind: "failed", reason: "content_left_behind" });
-  const [leftover] = promotionFailures(db, work.id);
+  quarantineWorkspace(db, workspace.name, new Error("GitHub token acquisition failed"), clock.now());
+  const question = quarantineQuestion(db, "workspace", workspace.name)!;
+  const accept = (githubAuth?: GitHubAuth) =>
+    submitAnswer(
+      { db, pollNow: () => {}, landing: pr.landing, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db, workspace, githubAuth, workspacesDir: workbenchBase, clock }) },
+      getTask(db, question.id)!, ["repaired by hand"], undefined, () => clock.now(), "webui",
+    );
   const source = `task/${child.id}`;
-  await expect(answerPromotion(db, clock, landingWith(), workspace, leftover!, "retry")).rejects.toThrow(DomainError);
+  await expect(accept()).rejects.toThrow(DomainError);
   const workbench = realpathSync(workbenchPath(workbenchBase, { task: work.id }, source));
   expect(() => git(workbench, "merge", `board/${source}`)).toThrow();
   writeFileSync(join(workbench, "repair.txt"), "from the root\nfrom the child\n");
   git(workbench, "commit", "-am", `resolve ${source}`);
   const { window, githubAuth } = fetchHeldAtToken();
 
-  const answering = answerPromotion(db, clock, landingWith(githubAuth), workspace, leftover!, "retry");
+  const answering = accept(githubAuth);
   await window.entered;
   await clock.advance(60_000);
   const afterTheToken = clock.now().toISOString();
@@ -1753,8 +1764,9 @@ it("積み残しの retry が作業台から取り込む記録の時刻は、mer
 });
 
 it("push の後に積み残しが残っても、workspace の quarantine が抱えていれば失敗 question を立てず、その quarantine を名乗る", async () => {
-  const { workspace, db, clock, github, work, landing } = await openPushedPr("left-behind-quarantined", "escalate");
-  await settleRepairNotMergedBack(db, clock, workspace, work.id);
+  const { workspace, db, clock, github, work } = await openPushedPr("left-behind-quarantined", "escalate");
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate"), workspacesDir: await tempDir("tidepool-task-checkouts-") });
+  await settleConflictingRepair(db, clock, workspace, work);
   finish(db, clock, work);
   afterEachPush(github, () => quarantineWorkspace(db, workspace.name, new Error("repair the checkout"), clock.now()));
 
@@ -2086,13 +2098,16 @@ it("修理が done で後始末が merge back する前のローカル着地の 
   expect(getTask(db, question.id)!.status).toBe("todo");
 
   releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true);
+  // 後始末が印を消して収束を突く(setup: 印を消す書き込みは後始末の中にしか無い)
+  db.prepare("UPDATE tasks SET teardown_started_at = NULL WHERE id = ?").run(repair.id);
+  deliverMergeBacksNow(db, workspace, clock.now());
   await answerLocalMerge(local);
   expect(getTask(db, question.id)!.status).toBe("done");
   expect(git(workspace.path, "show", "main:repair.txt")).toBe("fixed");
 });
 
 // ADR 0371 決定1・2: 旧形は人間が名前の場所で merge を解いてから Quarantine に答えた —— 解く場所は Quarantine が名指す作業台(ADR 0373 決定9)
-it("修理の merge back が conflict して quarantine に落ちた間のローカル着地の merge 回答は、その quarantine question を名指して拒まれ、作業台で conflict を解いた受理の後の回答で修理ごと載る", async () => {
+it("帰り先と conflict する修理の後始末が別の理由で quarantine に落ちた間のローカル着地の merge 回答は、その quarantine question を名指して拒まれ、作業台で conflict を解いた受理の後の回答で修理ごと載る", async () => {
   const local = await landLocally("local-left-behind-conflict");
   const { workspace, db, clock, work, question, base } = local;
   // 実経路の順: 修理が W から分かれて commit し中断した後、兄弟の修理が同じファイルを W へ merge back し、修理が再開して完了する
@@ -2105,12 +2120,13 @@ it("修理の merge back が conflict して quarantine に落ちた間のロー
   commitWork(siblingPlace.path, "repair.txt", "conflicting\n");
   finish(db, clock, sibling);
   releaseWorkspace(db, siblingPlace, getTask(db, sibling.id)!, clock.now(), true);
+  deliverMergeBacksNow(db, workspace, clock.now(), base);
   const resumed = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: base });
   finish(db, clock, repair);
-  releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true);
+  // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)
+  releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
   const quarantine = quarantineQuestion(db, "workspace", workspace.name)!;
-  const workbench = realpathSync(workbenchPath(base, { task: work.id }, `task/${repair.id}`));
-  expect(quarantine.purpose).toContain(`The board opened the workbench at ${workbench} for it.`);
+  const workbench = () => realpathSync(workbenchPath(base, { task: work.id }, `task/${repair.id}`));
   const protectedHead = git(workspace.path, "rev-parse", "main");
 
   await expect(answerLocalMerge(local)).rejects.toThrow(
@@ -2119,8 +2135,11 @@ it("修理の merge back が conflict して quarantine に落ちた間のロー
   expect(git(workspace.path, "rev-parse", "main")).toBe(protectedHead);
   expect(getTask(db, question.id)!.status).toBe("todo");
 
-  expect(() => git(workbench, "merge", `board/task/${repair.id}`)).toThrow();
-  commitWork(workbench, "repair.txt", "fixed and conflicting\n");
+  // 最初の受理は conflict に当たって作業台を開いて拒まれる
+  const refused = await answerWorkspaceQuarantine({ db, clock, workspace, landing: unusedLanding, workbenchBase: base }, quarantine).then(() => "", (err: Error) => err.message);
+  expect(refused).toContain(`The board opened the workbench at ${workbench()} for it.`);
+  expect(() => git(workbench(), "merge", `board/task/${repair.id}`)).toThrow();
+  commitWork(workbench(), "repair.txt", "fixed and conflicting\n");
   await answerWorkspaceQuarantine({ db, clock, workspace, landing: unusedLanding, workbenchBase: base }, quarantine);
   await answerLocalMerge(local);
   expect(getTask(db, question.id)!.status).toBe("done");
@@ -2333,6 +2352,7 @@ async function mergeBackRepair({ db, clock, workspace, work }: Awaited<ReturnTyp
   commitWork(place.path, "repair.txt", "fixed\n");
   finish(db, clock, repair);
   releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true);
+  deliverMergeBacksNow(db, workspace, clock.now());
   return repair;
 }
 

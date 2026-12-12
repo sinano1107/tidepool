@@ -9,8 +9,10 @@ import { recordInstructionTrust } from "../src/instruction-stop.js";
 import { getTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { announcePublishedRepo, boardRefWriter, openHumanContentWorkbench, quarantineWorkspace, type WorkspaceConfig } from "../src/workspace.js";
+import { awaitWindow } from "./fakes.js";
 import {
   api,
+  type BootOptions,
   boardAdvancesTaskBranch,
   bootClaudeOn,
   bootTidepool,
@@ -56,13 +58,13 @@ const taskOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${
 const stopOf = async (id: string) => (await questions(t)).find((q: any) => q.parent_id === id && q.status === "todo");
 
 /** CLAUDE.md を持つ workspace の盤面で work を1つ pickup させる。 */
-async function boardWithInstructions(name: string, files: Record<string, string> = { "CLAUDE.md": "Follow the house rules.\n" }) {
+async function boardWithInstructions(name: string, files: Record<string, string> = { "CLAUDE.md": "Follow the house rules.\n" }, boot: Omit<BootOptions, "workspace"> = {}) {
   const ws = await makeWorkspace(name);
   for (const [path, body] of Object.entries(files)) {
     mkdirSync(dirname(join(ws.path, path)), { recursive: true });
     commitWork(ws.path, path, body);
   }
-  t = await bootTidepool({ workspace: ws });
+  t = await bootTidepool({ workspace: ws, ...boot });
   const task = await registerWork(t, "tidy the docs");
   await t.clock.advance(HOUR);
   return { ws, task, checkout: checkoutOf(t.db, task.id) };
@@ -98,8 +100,8 @@ const answer = (questionId: string, answers: string[], comment?: string) =>
 const showAt = (ws: { path: string }, ref: string, path: string) => git(ws.path, "show", `${ref}:${path}`);
 
 /** 親を分解し、子を pickup させる。親の checkout で `parentChange` を commit してから分解する。 */
-async function splitWithChild(parentChange?: [string, string]) {
-  const { ws, task: parent, checkout } = await boardWithInstructions("instruction-lineage");
+async function splitWithChild(parentChange?: [string, string], boot: Omit<BootOptions, "workspace"> = {}) {
+  const { ws, task: parent, checkout } = await boardWithInstructions("instruction-lineage", undefined, boot);
   if (parentChange) {
     commitWork(checkout, ...parentChange);
     // 親の版は承認済み —— 子の spawn の線を通る(ADR 0448 決定1)
@@ -178,6 +180,33 @@ it("revert and continue は盤面の名義で直前の信頼できる版(親の�
   expect(showAt(ws, tip, "CLAUDE.md")).toBe("Parent's rule.");
   expect((await taskOf(child.id)).status).toBe("done");
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Parent's rule.");
+});
+
+// ADR 0492 決定4: 回答で done にした完了は帰り先へ自分で merge back せず、回答が突く収束の書く先の pass が運ぶ —— 収束が pickup の poll を待つ間は届かない
+it("approve で done にした完了は帰り先へ自分で merge back せず、収束の書く先の pass が運ぶ", async () => {
+  const poll = awaitWindow();
+  let holdPoll = false;
+  const { ws, parent, child, childCheckout } = await splitWithChild(undefined, {
+    registryAvailability: async () => {
+      if (holdPoll) await poll.hold();
+      return { available: true };
+    },
+  });
+  commitWork(childCheckout, "CLAUDE.md", "Write short sentences.\n");
+  await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
+  const question = await stopOf(child.id);
+  // pickup の poll を registry の読みで止める —— 回答が突く収束はその poll の終わりを待つ(GLOSSARY.md「収束」)
+  queueWork(t, "next");
+  holdPoll = true;
+  void t.clock.advance(HOUR);
+  await poll.entered;
+
+  expect((await answer(question.id, ["approve"])).status).toBe(200);
+
+  expect((await taskOf(child.id)).status).toBe("done");
+  expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Follow the house rules.");
+  poll.open();
+  await vi.waitFor(() => expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe("Write short sentences."));
 });
 
 it("中身が同じで path だけ変わった指示の file は移動として示し、revert and continue を出さない(ADR 0448 決定4)", async () => {
@@ -756,14 +785,19 @@ it("a merge-back repair in a human parent's own workbench takes in and records t
   expect((await api(t.baseUrl, "POST", `/api/tasks/${parent.id}/take-in`, {})).status).toBe(200);
   commitWork(checkout, "example.txt", "from the child\n");
   await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
-  const quarantine = await servedQuarantineQuestion(t, "workspace", ws.name);
-  expect(quarantine.purpose).toContain(path);
+  // ADR 0492 決定7: 書き始めた人間担当の親への conflict は、後始末が突く収束がその作業台と question で受ける
+  const receiver = await vi.waitFor(async () => {
+    const found = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.type === "question" && task.status === "todo" && task.parent_id === parent.id);
+    expect(found).toBeDefined();
+    return found;
+  });
+  expect(receiver.purpose).toContain(path);
 
   const body = "Instructions written by the parent.\n";
   commitOwn(path, "CLAUDE.md", body, "human parent");
   expect(() => git(path, "merge", `board/task/${child.id}`)).toThrow();
   commitWork(path, "example.txt", "from both\n");
-  const accepted = await answer(quarantine.id, ["repaired by hand"]);
+  const accepted = await answer(receiver.id, ["take in"]);
   expect(accepted.status, accepted.json.error).toBe(200);
   expect(showAt(ws, `task/${parent.id}`, "CLAUDE.md")).toBe(body.trim());
 
