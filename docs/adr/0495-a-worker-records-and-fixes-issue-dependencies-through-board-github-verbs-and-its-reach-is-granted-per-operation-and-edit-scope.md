@@ -40,6 +40,6 @@ worker の GitHub の verb(ADR 0450)には edge を張る口が無かった。re
 
 - 盤面は blocked-by を読まないので、worker の edge が止めるのは人間の pick と sweep の queue だけで、盤面の task は止まらない(#4624)。
 - tidepool では、未評価の発見に `blocked_by` を張ると sweep の queue から消えるので、worker は依存を本文に書き、`blocking` は評価済みの
-  issue に張る。`triage-labels.md` の「worker は edge を張れない」と #4598 の起票の skill は実装の後に直す。
+  issue に張る。#4598 の起票の skill は実装の後にこの使い方を書く。
 - 改名した欄を盤面が先に読むと、registry を直すまで kani と same が止まる。registry の変更は盤面の配備と同じ窓で行う。
 - 一覧は #4081 が作るものに edge と編集を足す。GitHub App の権限で dependencies API と他人のコメントの編集が通るかは、実装の最初に測る。
