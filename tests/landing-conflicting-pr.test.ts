@@ -188,16 +188,29 @@ it("ある PR が conflict しても、同じ tick で後ろの PR は merge さ
 });
 
 it("CONFLICTING の読みが続いても、追いつきが何も変えなければ盤面は push し直さない", async () => {
-  const c = await prOnMovedProtected("conflicting-nothing-changes", "auto_if_ci_green", { conflict: false });
+  const c = await prOnMovedProtected("conflicting-nothing-changes", "escalate", { conflict: false });
   c.github.scriptMergeable(1, "CONFLICTING");
-  await c.landing.tick("auto_merge");
+  await c.landing.tick("outside_merge");
   const pushed = listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed");
   expect(pushed).toHaveLength(1);
 
-  await c.landing.tick("auto_merge");
+  await c.landing.tick("outside_merge");
 
   expect(listEvents(c.db, c.work.id).filter(({ kind }) => kind === "pr_branch_pushed")).toEqual(pushed);
   expect(c.github.pushes).toHaveLength(1);
+});
+
+// 古い CONFLICTING の読みでキューの PR を黙って止めない —— 運ぶものが無ければ今の道(merge、失敗すれば hold の question)
+it("キューの PR を CONFLICTING と読んでも、GitHub の保護ブランチが head に入っていれば追いつきへ渡さず、今どおり merge する", async () => {
+  const c = await prOnMovedProtected("conflicting-stale-queue", "auto_if_ci_green", { conflict: false });
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("auto_merge");
+  const head = forkHead(c.workspace, c.work.id);
+
+  await c.landing.tick("auto_merge");
+
+  expect(c.github.pushes).toHaveLength(1);
+  expect(c.github.mergedHeads).toEqual([head]);
 });
 
 // ADR 0482 決定10: 解き手の解決は merge back で task/<root> に帰って収束が push し、`escalate` は新しい head の CI の後に答え直す(今と同じ)

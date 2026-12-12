@@ -2048,11 +2048,13 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // ADR 0241: 開いている PR の根は、積み残しがあるときだけ push する —— 無ければ GitHub を呼ばない
       // 外の push が落とした内容の `merge` は、最後に push した値と同じ tip でも head に戻す(ADR 0376 決定7)
-      // ADR 0482 決定9: conflict と読まれた PR は、積み残しが無くても追いつきへ進む
-      if (task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !conflictedPr && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id))) {
+      const carriesNothing = task.pr_number !== null && ctx.intake?.entry !== "landing_merge" && !hasContentLeftBehind(deps.db, workspace, task.id, lastPushedHead(deps.db, task.id));
+      if (carriesNothing && !conflictedPr) {
         retireFailures(task.id, ctx);
-        return { kind: "up_to_date", prNumber: task.pr_number };
+        return { kind: "up_to_date", prNumber: task.pr_number! };
       }
+      // ADR 0482 決定9: conflict と読まれた PR は、積み残しが無くても追いつきへ進む —— その印だけで進んだ回は追いつきだけを撃つ
+      const conflictOnly = carriesNothing && !ctx.intake;
       const headRepoLabel = repositoryLabel(landingHeadRepo(workspace).source);
       if (!deps.github) {
         return failed(task, "github_not_configured", "GitHub is not configured for PR promotion", ctx);
@@ -2238,7 +2240,7 @@ export function createLanding(deps: LandingDeps): Landing {
         // 印の付いた PR の決着は執行側が書く。印と根の決着は await の後に見る —— 読んでいる間に遅い走査が
         // 根へ刻んだ観測を重ねない(ADR 0236 決定3)
         // ADR 0482 決定9: conflict の入口は追いつきだけを撃つ —— 決着は記録しない(`external` の PR の merge・close は着地の記録に書かない)
-        if (state !== "OPEN" && conflictedPr && !ctx.intake) return undefined;
+        if (state !== "OPEN" && conflictOnly) return undefined;
         if (state !== "OPEN" && !isMarked(task.id) && rootPrOutcome(deps.db, task.id) === null) {
           retire(task.id, { kind: prOutcomeKind(state, mergedBy), pr_number: task.pr_number }, deps.clock.now());
         }
@@ -2264,7 +2266,7 @@ export function createLanding(deps: LandingDeps): Landing {
         if (resolverWait) return resolverWait;
         const sha = taskBranchTip(workspace, task.id);
         // 追いつきが何も変えなければ push しない —— 同じ head の push の記録は区切り(ADR 0482 決定5)を閉じ、tick ごとに積もる
-        if (conflictedPr && !ctx.intake && sha === expected) return { kind: "up_to_date", prNumber };
+        if (conflictOnly && sha === expected) return { kind: "up_to_date", prNumber };
         // ADR 0387 決定4: push の前から最後に push した値を書くまで、tick と人間の merge 回答と同じ根の印を持つ —— その間に読まれた
         // 盤面自身の head を、盤面の push していない head と読ませない。取れなければ撃たず次の突きへ回す(回答の中の収束なら答え直させる)。
         // 決着の読み(上の `isMarked`)は印を取る前に読んだ
@@ -2655,12 +2657,6 @@ export function createLanding(deps: LandingDeps): Landing {
           };
           // tick は印を持って読むので、収束の push と記録の間の値を読まない(ADR 0387 決定4)
           const lastPushed = lastPushedHead(deps.db, task_id);
-          // ADR 0482 決定9: 保護ブランチとの conflict は収束の追いつきへ渡し、この回は CI も merge も見ない。外の head は今の question の道のまま(決定4)
-          if (pr.mergeable === "CONFLICTING" && head === lastPushed) {
-            conflicted.add(task_id);
-            conflicting = true;
-            continue;
-          }
           const red = ci === "failure" || (ci === "unreported" && unreportedCiGraceElapsed(deps.db, task_id, head, deps.clock.now()));
           const ciPrompt: MergeQuestionPrompt | undefined = red
             ? {
@@ -2696,6 +2692,21 @@ export function createLanding(deps: LandingDeps): Landing {
             assertLandingRefs(deps.db, workspace, deps.resolveWorkspace, deps.boardState, deps.clock.now());
             fetch?.();
           }
+          /** ADR 0482 決定9: GitHub の保護ブランチが head に入っていなければ、収束の追いつきへ渡す(clean なら push、conflict なら解き手)。
+           *  入っていれば追いつきは何も運ばないので今の道へ —— 読めなければ入っていると読む。 */
+          const catchUpIfBehind = (observed: PrDiff) => {
+            const base = protectedPrBaseSha(workspace, observed);
+            try {
+              if (base === undefined || isAncestor(workspace, base, observed.head)) return false;
+            } catch {
+              return false;
+            }
+            conflicted.add(task_id);
+            conflicting = true;
+            return true;
+          };
+          // ADR 0482 決定9: 保護ブランチとの conflict は追いつきへ渡し、この回は merge も question もしない。外の head は今の question の道のまま(決定4)
+          if (pr.mergeable === "CONFLICTING" && head === lastPushed && catchUpIfBehind(pr)) continue;
           // 比べられなかった head は、最後に push した値と違えば祖先関係を確かめられない head と読む(ADR 0387 決定1)
           const origin: PrHeadOrigin = content?.head ?? (head === lastPushed ? { kind: "pushed" } : { kind: "not_pushed", lastPushed });
           const ask = (prompt?: MergeQuestionPrompt, referenceWarning?: MergeReferenceWarning) =>
@@ -2775,18 +2786,8 @@ export function createLanding(deps: LandingDeps): Landing {
             observePrHead(deps.db, task_id, pr_number, after.head, deps.clock.now());
             // head が動いただけなら、次の tick で新しい head の CI を読む(ADR 0231 決定1)。gh の文面では見分けない
             if (after.head !== head) return;
-            // ADR 0482 決定9: merge の失敗も追いつきを試す —— GitHub の保護ブランチが head に入っていなければ収束の追いつきへ渡し(clean なら
-            // push、conflict なら解き手)、question は立てない。入っていれば変わるものが無く、今どおり hold の question(ADR 0229)。読めなければ question
-            const base = protectedPrBaseSha(workspace, pr);
-            let carries = false;
-            try {
-              carries = base !== undefined && !isAncestor(workspace, base, head);
-            } catch {}
-            if (carries) {
-              conflicted.add(task_id);
-              conflicting = true;
-              return;
-            }
+            // ADR 0482 決定9: merge の失敗も追いつきを試し、question は立てない。変わるものが無ければ今どおり hold の question(ADR 0229)
+            if (catchUpIfBehind(pr)) return;
             const askFailure = () => ask({
               detail: `"${task.title}"'s auto_if_ci_green auto-merge could not merge PR #${pr_number}: ${failure}.`,
               question: `Merge once it is fixed, or hold?${conflictedPrRoute(pr_number, workspace, after.headRef ?? pr.headRef)}`,

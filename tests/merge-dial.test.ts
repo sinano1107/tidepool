@@ -544,7 +544,8 @@ it("走査中に1枚の PR が読めなくても、走査は倒れず残りの q
   expect((await byPr(2)).status).toBe("done");
 });
 
-it("external の PR は open な merge question を残さないので、走査は GitHub に1リクエストも撃たない(ADR 0079 決定2/3)", async () => {
+// ADR 0482 決定9: `external` の PR は conflict を解くための状態の読みだけを受け(ADR 0079 決定2 の上書き)、外の merge は記録しない
+it("external の PR は open な merge question を残さず、走査は conflict の状態の読みを1回撃つだけで、外の merge を記録しない(ADR 0079 決定2/3)", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
@@ -564,7 +565,7 @@ it("external の PR は open な merge question を残さないので、走査�
   t.github.scriptMergedOutside(1);
   await t.clock.advance(SCAN);
 
-  expect(t.github.stateChecks).toEqual([]);
+  expect(t.github.stateChecks.map(({ number }) => number)).toEqual([1]);
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   expect(events.filter((e: any) => e.kind === "pr_merge_observed")).toEqual([]);
 });
