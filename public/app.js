@@ -4289,6 +4289,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_merge_observed: "observed \xB7 PR merged",
   pr_close_observed: "observed \xB7 PR closed",
   pr_promotion_observed: "observed \xB7 PR promoted",
+  conflict_settled_outside_observed: "observed \xB7 conflict settled outside the board",
   task_branch_lost_observed: "observed \xB7 task branch lost",
   workspace_deleted_observed: "observed \xB7 workspace registration deleted",
   quarantine_released: "observed \xB7 quarantine lifted",

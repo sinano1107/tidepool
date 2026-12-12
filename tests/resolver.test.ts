@@ -7,7 +7,7 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import type { ConflictedPath } from "../src/git.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task, taskHistoryRows } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
@@ -378,6 +378,26 @@ it.each([
   });
 
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe(expected);
+});
+
+// ADR 0482 決定4・5: 外の変化を観測した盤面の cancel は人間の判断の cancel と区別され、作業台へ倒れる理由に数えない
+it("外の変化を観測して盤面が cancel した解き手は、根の history に人間の判断の一跳びを持たず、次の受け手を作業台にしない", () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+  const resolver = registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!;
+
+  cancelResolverByBoard(db, resolver.id, { resolver_observed: "pr_head_moved" }, NOW);
+
+  const child = taskHistoryRows(db, root.id).flatMap(({ entry }) => ("child_outside_the_decomposition" in entry ? [entry.child_outside_the_decomposition] : []));
+  const cancelled = child.find(({ id }) => id === resolver.id);
+  expect(cancelled?.status).toBe("cancelled");
+  expect(cancelled).not.toHaveProperty("origin_question");
+  expect(cancelled).not.toHaveProperty("origin_direct_cancel");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
 });
 
 it("人間が cancel した解き手は区切りの最後なら作業台へ倒す(盤面の cancel との違い)", async () => {

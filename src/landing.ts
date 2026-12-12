@@ -764,6 +764,7 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
 /** question 自身の記録に残る観測(ADR 0265 決定1)。根から導く種類を除いた印の全部 —— 種類を足してここを足さないと typecheck が落ちる。 */
 const QUESTION_RECORDED_SQL = Object.keys({
   pr_promotion_observed: true,
+  conflict_settled_outside_observed: true,
   task_branch_lost_observed: true,
   workspace_deleted_observed: true,
   quarantine_released: true,
@@ -1064,6 +1065,12 @@ function onlyResolutionsAfterPush(db: Db, workspace: WorkspaceConfig, rootId: st
   for (let target = resolutions.get(value); target !== undefined; target = resolutions.get(value)) value = target;
   const pushed = lastPushedHead(db, rootId);
   return value !== tip && pushed !== undefined && isAncestor(workspace, value, pushed);
+}
+
+/** merge 済みの PR の根(ADR 0241 決定1)に保護ブランチへ運ぶ内容が残るか —— 根自身のブランチを保護ブランチと比べる。ADR 0482 決定4: 外の merge
+ *  (`outside`)の後は、最後に push した head の後の解き手の解決だけなら運ばない。 */
+function mergedContentToLand(db: Db, workspace: WorkspaceConfig, rootId: string, outside: boolean): boolean {
+  return !(outside && onlyResolutionsAfterPush(db, workspace, rootId)) && taskHasContentToLand(workspace, rootId);
 }
 
 /** A PR promotion failure never rolls back completion or the tree rule (issue
@@ -1879,7 +1886,7 @@ export function createLanding(deps: LandingDeps): Landing {
   ) => {
     await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
     stopRootIfRefsMoved(workspace);
-    return !(outside && onlyResolutionsAfterPush(deps.db, workspace, task.id)) && taskHasContentToLand(workspace, task.id)
+    return mergedContentToLand(deps.db, workspace, task.id, outside)
       ? alreadyMerged(task, prNumber, ctx)
       : finishLanding(task, workspace, prNumber, basis, ctx);
   };
@@ -1916,8 +1923,8 @@ export function createLanding(deps: LandingDeps): Landing {
    *  いれば盤面自身の push の途中か直後なので判じず、無ければ最後に push した値をその場で読む。 */
   const outsideChangeOf = (root: string, read: PrStateRead, pushedBefore: string | undefined): ResolverObservation | undefined => {
     if (isMarked(root) || lastPushedHead(deps.db, root) !== pushedBefore) return undefined;
-    if (read.state === "CLOSED") return "pr_closed";
-    if (read.state === "MERGED") return prOutcomeKind(read.state, read.mergedBy) === "pr_merged" ? undefined : "pr_merged";
+    if (read.state === "CLOSED") return "pr_close_observed";
+    if (read.state === "MERGED") return prOutcomeKind(read.state, read.mergedBy) === "pr_merged" ? undefined : "pr_merge_observed";
     return read.head === lastPushedHead(deps.db, root) ? undefined : "pr_head_moved";
   };
   /** ADR 0482 決定4: 外の変化を観測した解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
@@ -1939,7 +1946,7 @@ export function createLanding(deps: LandingDeps): Landing {
     const observed = outsideChangeOf(root, read, pushedBefore);
     if (observed === undefined) return false;
     if (liveCatchUpWorkbench(deps.db, root, protectedRef) !== undefined && (observed !== "pr_head_moved" || read.mergeable === "MERGEABLE")) {
-      settlePrPromotionQuestionsAsObserved(deps.db, root, deps.clock.now(), new Set());
+      for (const id of openPrPromotionQuestionIds(deps.db, root)) settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
     }
     const resolver = liveRootResolver(root, protectedRef);
     if (resolver === undefined) return false;
@@ -2142,7 +2149,7 @@ export function createLanding(deps: LandingDeps): Landing {
         await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
         stopRootIfRefsMoved(workspace);
       }
-      if (!taskHasContentToLand(workspace, task.id)) {
+      if (outcome?.state === "MERGED" ? !mergedContentToLand(deps.db, workspace, task.id, outcome.observed) : !taskHasContentToLand(workspace, task.id)) {
         if (mergedPr !== undefined) return finishLanding(task, workspace, mergedPr, "merge", ctx);
         // ADR 0265 決定3: merge の記録が無い PR の根は内容で終わる。キューの行と merge question は PR の状態の読み取りが閉じる
         if (task.pr_number !== null) return finishLanding(task, workspace, task.pr_number, "content", ctx);

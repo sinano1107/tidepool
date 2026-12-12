@@ -381,6 +381,9 @@ export type EventPayload =
   // 着地そのもの(`pr_opened` / `nothing_to_land`)は question が指すタスクの側に
   // 残っているので、この行は payload を持たない
   | { kind: "pr_promotion_observed" }
+  // ADR 0482 決定5: 作業台へ倒れた根の開いている作業台の question を、人間が conflict を外で扱ったという観測(外の merge・close、外で動いて conflict の
+  // 無くなった head)で閉じた —— 「解けなかった」の印が外れる。question 自身に刻む
+  | { kind: "conflict_settled_outside_observed"; observed: ResolverObservation }
   // ADR 0407 決定2: 失われた ref を諦める受理が、ブランチを失った task を指すこの着地の question(local 着地・昇格失敗・merge)を回答なしで閉じた ——
   // ブランチが無ければ答えようが無い。task_id は閉じた question で、閉じた理由を question 自身に刻む(#3490)
   | { kind: "task_branch_lost_observed" }
@@ -955,7 +958,7 @@ export type TaskDiffRecord = { task: string; repair_tip?: string } & ({ start: s
 export type ResolverMark = { target: string; counterpart: string };
 
 /** ADR 0482 決定4: 盤面が解き手を cancel した外の観測 —— PR の head が盤面の最後に push した値から外で動いた・PR が外で merge・close された。 */
-export type ResolverObservation = "pr_head_moved" | "pr_merged" | "pr_closed";
+export type ResolverObservation = "pr_head_moved" | "pr_merge_observed" | "pr_close_observed";
 
 /** 解き手の pickup が記録した書く先と相手側の値(ADR 0482 決定6)。 */
 export type ResolverValues = { target: string; counterpart: string };

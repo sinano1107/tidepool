@@ -73,6 +73,7 @@ export type AgentTierRow = { agent: string; tier: string };
 export type SettledByObservation =
   | RootSettledByObservation
   | "pr_promotion_observed"
+  | "conflict_settled_outside_observed"
   | "task_branch_lost_observed"
   | "workspace_deleted_observed"
   | "quarantine_released"

@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion, settledByObservation } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
 import { completeTask, getTask, nextCatchUpReceiver, pickupTask, recordPrOpened, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
@@ -410,8 +410,8 @@ it("外で merge された external の PR は、次の走査から読まない"
 
 // ADR 0482 決定4: 解き手は自分が立った conflict が残る間だけ生きる —— 外の push・merge・close を tick が観測すれば盤面の名義で cancel し、観測の種類を記録する
 it.each([
-  ["escalate", "外で merge された", "pr_merged", (c: Conflicting) => c.github.scriptMergedOutside(1)],
-  ["external", "外で close された", "pr_closed", (c: Conflicting) => c.github.scriptClosedOutside(1)],
+  ["escalate", "外で merge された", "pr_merge_observed", (c: Conflicting) => c.github.scriptMergedOutside(1)],
+  ["external", "外で close された", "pr_close_observed", (c: Conflicting) => c.github.scriptClosedOutside(1)],
   ["auto_if_ci_green", "head が外で動いた", "pr_head_moved", (c: Conflicting) => pushOutsideBoard(c.workspace, c.work.id)],
 ] as const)("%s の PR が%sと tick が読めば、pickup 待ちの解き手を盤面の名義で cancel して観測の種類を記録し、作業台へ倒さない", async (dial, _, observed, change) => {
   const c = await prOnMovedProtected(`resolver-observed-${observed}`, dial);
@@ -445,7 +445,7 @@ it("走っている解き手は、外の merge を読んだ tick が watchdog �
 
   expect(stopped).toEqual([resolver.id]);
   expect(getTask(c.db, resolver.id)?.status).toBe("cancelled");
-  expect(listEvents(c.db, resolver.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_observed: "pr_merged" } });
+  expect(listEvents(c.db, resolver.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_observed: "pr_merge_observed" } });
 });
 
 // ADR 0482 決定4: pickup の直前の読み直し —— tick の観測を待つ間に解き手が走り出さない
@@ -458,7 +458,7 @@ it("pickup の直前の読み直しで PR が外で merge されていれば、�
 
   expect(await c.landing.cancelResolverOnOutsideChange(resolver!)).toBe(true);
 
-  expect(listEvents(c.db, resolver!.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_observed: "pr_merged" } });
+  expect(listEvents(c.db, resolver!.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_observed: "pr_merge_observed" } });
 });
 
 // ADR 0387 決定4 と Status 追記(2): 盤面自身の push を外の head と読まない —— 印がある間は判じず、読む間に最後に push した値が変われば判じない
@@ -509,12 +509,14 @@ it.each([
   await c.landing.tick("outside_merge");
   expect(promotionFailures(c.db, c.work.id).filter(({ status }) => status === "todo")).toHaveLength(1);
   expect(nextCatchUpReceiver(c.db, c.work.id, "refs/remotes/origin/main")).toBe("workbench");
+  const [question] = promotionFailures(c.db, c.work.id);
   await change(c);
 
   await c.landing.tick("outside_merge");
 
   const open = promotionFailures(c.db, c.work.id).filter(({ status }) => status === "todo");
   expect(open).toHaveLength(expected === "open" ? 1 : 0);
+  expect(settledByObservation(c.db, getTask(c.db, question!.id)!)).toBe(expected === "open" ? null : "conflict_settled_outside_observed");
   expect(nextCatchUpReceiver(c.db, c.work.id, "refs/remotes/origin/main")).toBe(expected === "open" ? "workbench" : "resolver");
   expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
 });
@@ -548,13 +550,19 @@ async function resolveAndMergeOutside(c: Conflicting) {
 }
 
 // ADR 0482 決定4: 外の merge で着地が決着した後に task/<root> に残った解き手の解決は運ばない(spec の確かめる点: 積み残しの読みが拾うか)
-it.each(["external", "escalate"] as const)("%s の PR を人間が外で解いて merge した後、task/<root> に帰った解き手の解決は積み残しとして運ばれず、着地が終わる", async (dial) => {
-  const c = await prOnMovedProtected(`resolution-left-after-outside-merge-${dial}`, dial);
+it.each([
+  ["external", "収束が PR を読む"],
+  ["escalate", "収束が PR を読む"],
+  // tick の走査が merge question を観測で閉じて根に決着を刻んだ後の収束は、PR を読まずに記録から merge 済みと読む
+  ["escalate", "tick が先に決着を刻む"],
+] as const)("%s の PR を人間が外で解いて merge した後(%s)、task/<root> に帰った解き手の解決は積み残しとして運ばれず、着地が終わる", async (dial, order) => {
+  const c = await prOnMovedProtected(`resolution-left-after-outside-merge-${dial}-${order === "収束が PR を読む" ? "converge" : "tick"}`, dial);
   c.github.scriptMergeable(1, "CONFLICTING");
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
   await resolveAndMergeOutside(c);
+  if (order === "tick が先に決着を刻む") await c.landing.tick("outside_merge");
 
   expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "nothing_to_land" });
 

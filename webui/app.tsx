@@ -18,6 +18,7 @@ const SETTLED_BY_OBSERVATION_COPY = {
   pr_merge_observed: 'observed · PR merged',
   pr_close_observed: 'observed · PR closed',
   pr_promotion_observed: 'observed · PR promoted',
+  conflict_settled_outside_observed: 'observed · conflict settled outside the board',
   task_branch_lost_observed: 'observed · task branch lost',
   workspace_deleted_observed: 'observed · workspace registration deleted',
   quarantine_released: 'observed · quarantine lifted',
