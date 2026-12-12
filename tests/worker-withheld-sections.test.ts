@@ -31,7 +31,7 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let t: Tidepool;
 const eventsOf = async (id: string) => (await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ kind: string; payload: unknown }>;
 /** 開いている workspace の Quarantine の question(server の境界から)。 */
-const workspaceQuarantine = async (name: string) =>
+const openWorkspaceQuarantine = async (name: string) =>
   (await questions(t)).find((q: any) => q.question_quarantine_kind === "workspace" && q.question_quarantine_value === name && q.status === "todo");
 afterEach(async () => {
   await t?.stop();
@@ -67,6 +67,7 @@ it("work の checkout の AGENTS.md から宣言した節が落ち、symlink の
     checkout: "<task checkout>",
     declaration: git(ws.path, "rev-parse", "main:.tidepool/worker-instructions.yaml"),
     sections: [{ path: "AGENTS.md", heading: "## Agent skills > ### Workflow" }],
+    written: [{ path: "AGENTS.md", blob: execFileSync("git", ["hash-object", "--stdin"], { input: WITHHELD, encoding: "utf8" }).trim() }],
   });
 });
 
@@ -107,15 +108,27 @@ it("worker が bit を外して書き換えを commit しても黙って運ば�
   expect(stop.purpose).toContain('"AGENTS.md"');
 });
 
-it("commit の無い作業の退避は書き換えを運ばず、worker がその file に書いた未 commit の変更も運ばない", async () => {
+it("commit の無い作業の退避は書き換えを運ばない", async () => {
   const { ws, task, checkout } = await runningWork("withheld-evacuate");
   writeFileSync(join(checkout, "notes.txt"), "notes\n");
-  writeFileSync(join(checkout, "AGENTS.md"), "The worker's own guide.\n");
 
   expect((await escalate(task.id)).isError ?? false).toBe(false);
 
   expect(git(ws.path, "show", `task/${task.id}:notes.txt`)).toBe("notes");
   expect(git(ws.path, "show", `task/${task.id}:AGENTS.md`)).toBe(GUIDE.trimEnd());
+});
+
+it("worker が節を落とした file に書いた未 commit の変更は worker の変更として退避に運ばれ、次の spawn の線に止まる", async () => {
+  const { ws, task, checkout } = await runningWork("withheld-worker-write");
+  writeFileSync(join(checkout, "AGENTS.md"), "The worker's own guide.\n");
+
+  expect((await escalate(task.id)).isError ?? false).toBe(false);
+
+  expect(git(ws.path, "show", `task/${task.id}:AGENTS.md`)).toBe("The worker's own guide.");
+  const stopOf = async () => (await questions(t)).find((q: any) => q.parent_id === task.id && q.status === "todo");
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${(await stopOf()).id}/answer`, { answers: ["plain"] })).status).toBe(200);
+  await t.clock.advance(HOUR);
+  expect((await stopOf()).question_instruction_stop.raised_at).toBe("spawn_line_own_branch");
 });
 
 it("ブランチ外の作業の取り置きにも書き換えは混ざらない", async () => {
@@ -133,9 +146,12 @@ it("ブランチ外の作業の取り置きにも書き換えは混ざらない"
 });
 
 it("Claude の spawn が settings を sparse で隠す checkout でも、worker の git は書き換えを見せず reset --hard でも戻さない", async () => {
-  const ws = await declaredWorkspace("withheld-claude-sparse");
+  const ws = await declaredWorkspace("withheld-claude-sparse", `${DECLARATION}app/[id]/CLAUDE.md: ["## Testing"]\n`);
   mkdirSync(join(ws.path, ".claude"), { recursive: true });
   commitWork(ws.path, ".claude/settings.json", "{}\n");
+  // sparse の pattern は gitignore の綴り —— glob の文字を含む path も pattern の外に置けている
+  mkdirSync(join(ws.path, "app/[id]"), { recursive: true });
+  commitWork(ws.path, "app/[id]/CLAUDE.md", GUIDE);
   const board = await bootClaudeOn(ws);
   t = board.t;
   const task = await registerWork(t, "tidy the docs");
@@ -149,64 +165,35 @@ it("Claude の spawn が settings を sparse で隠す checkout でも、worker 
   expect(() => workerGit("checkout", "--", "AGENTS.md")).toThrow();
   workerGit("reset", "--hard");
   expect(readFileSync(join(checkout, "AGENTS.md"), "utf8")).toBe(WITHHELD);
+  expect(readFileSync(join(checkout, "app/[id]/CLAUDE.md"), "utf8")).not.toContain("Run npm test.");
   expect(workerGit("status", "--porcelain")).toBe("");
 });
 
-/** 宣言が合わない形: 宣言の本文と、それが名指す tree を整える手。 */
-const MISMATCHES: Record<string, { declaration: string; reason: string; arrange?: (path: string, outside: string) => void }> = {
-  "an unreadable declaration": { declaration: "AGENTS.md: [unclosed\n", reason: "is not valid YAML" },
-  "a missing file": { declaration: 'docs/AGENTS.md: ["## Agent skills"]\n', reason: "docs/AGENTS.md, which is not in the tree" },
-  "a missing heading": { declaration: 'AGENTS.md: ["## Agent skills > ### Release"]\n', reason: 'AGENTS.md has no heading "## Agent skills > ### Release"' },
-  "a file outside the instruction file set": {
-    declaration: 'README.md: ["## Agent skills"]\n',
-    reason: "README.md, which is not an instruction file",
-    arrange: (path) => commitWork(path, "README.md", GUIDE),
-  },
-  "a file that is not Markdown": {
-    declaration: '.claude/rules/style.txt: ["## Agent skills"]\n',
-    reason: ".claude/rules/style.txt, which is not a Markdown file",
-    arrange: (path) => {
-      mkdirSync(join(path, ".claude/rules"), { recursive: true });
-      commitWork(path, ".claude/rules/style.txt", GUIDE);
-    },
-  },
-  "a symlink at the named path": { declaration: 'CLAUDE.md: ["## Agent skills"]\n', reason: "CLAUDE.md is a symlink" },
-  "a symlink along the named path": {
-    declaration: 'linked/AGENTS.md: ["## Agent skills"]\n',
-    reason: "linked is a symlink",
-    arrange: (path) => {
-      mkdirSync(join(path, "sub"));
-      commitWork(path, "sub/AGENTS.md", GUIDE);
-      symlinkSync("sub", join(path, "linked"));
-      git(path, "add", "linked");
-      git(path, "commit", "-m", "link sub");
-    },
-  },
-  "a symlink pointing outside the checkout": {
-    declaration: 'outside/AGENTS.md: ["## Agent skills"]\n',
-    reason: "outside is a symlink",
-    arrange: (path, outside) => {
-      symlinkSync(outside, join(path, "outside"));
-      git(path, "add", "outside");
-      git(path, "commit", "-m", "link outside");
-    },
-  },
-};
-
-it.each(Object.keys(MISMATCHES))("宣言が %s を名指せば workspace の Quarantine になり、spawn せず task を todo に戻し、盤面は checkout の外を書かない", async (row) => {
-  const { declaration, reason, arrange } = MISMATCHES[row]!;
-  const outside = await tempDir("tidepool-withheld-outside-");
-  writeFileSync(join(outside, "AGENTS.md"), GUIDE);
-  const ws = await declaredWorkspace(`withheld-${row.replace(/\W+/g, "-")}`, DECLARATION);
-  arrange?.(ws.path, outside);
-  commitWork(ws.path, ".tidepool/worker-instructions.yaml", declaration);
+// 合わない形ごとの理由は tests/withheld-sections.test.ts が述べる。ここは Quarantine への写しと、盤面が checkout の外を書かないこと。
+it("宣言が合わなければ workspace の Quarantine になり、spawn せず task を todo に戻す", async () => {
+  const ws = await declaredWorkspace("withheld-mismatch", 'AGENTS.md: ["## Agent skills > ### Release"]\n');
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "tidy the docs");
   await t.clock.advance(HOUR);
 
-  expect((await workspaceQuarantine(ws.name))?.purpose).toContain(reason);
+  expect((await openWorkspaceQuarantine(ws.name))?.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
   expect(t.worker.started.some(({ id }) => id === task.id)).toBe(false);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("todo");
+});
+
+it("宣言が checkout の外を指す symlink の先を名指しても、盤面は外を書かない", async () => {
+  const outside = await tempDir("tidepool-withheld-outside-");
+  writeFileSync(join(outside, "AGENTS.md"), GUIDE);
+  const ws = await declaredWorkspace("withheld-outside");
+  symlinkSync(outside, join(ws.path, "outside"));
+  git(ws.path, "add", "outside");
+  git(ws.path, "commit", "-m", "link outside");
+  commitWork(ws.path, ".tidepool/worker-instructions.yaml", 'outside/AGENTS.md: ["## Agent skills > ### Workflow"]\n');
+  t = await bootTidepool({ workspace: ws });
+  await registerWork(t, "tidy the docs");
+  await t.clock.advance(HOUR);
+
+  expect((await openWorkspaceQuarantine(ws.name))?.purpose).toContain("outside is a symlink");
   expect(readFileSync(join(outside, "AGENTS.md"), "utf8")).toBe(GUIDE);
 });
 
@@ -217,7 +204,7 @@ it("宣言を直して答えると検査し直して pickup が再開し、直�
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "tidy the docs");
   await t.clock.advance(HOUR);
-  const question = (await workspaceQuarantine(ws.name))!;
+  const question = (await openWorkspaceQuarantine(ws.name))!;
   const answer = () => api(t.baseUrl, "POST", `/api/tasks/${question.id}/answer`, { answers: ["repaired"] });
 
   expect((await answer()).json.error).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
@@ -253,7 +240,7 @@ it("task のブランチの宣言が合わなければ、spawn の線を通っ�
   expect((await api(t.baseUrl, "POST", `/api/tasks/${(await stopOf()).id}/answer`, { answers: ["approve"] })).status).toBe(200);
   await t.clock.advance(HOUR);
 
-  expect((await workspaceQuarantine(ws.name))?.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
+  expect((await openWorkspaceQuarantine(ws.name))?.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
   expect(t.worker.started.filter(({ id }) => id === task.id)).toHaveLength(1);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("todo");
 });

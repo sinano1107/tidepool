@@ -157,7 +157,6 @@ import { stageFrontInsert, triageActivity } from "./triage.js";
 import { type PendingReclaim, recordHumanStop, type StopSession } from "./watchdog.js";
 import { hasWorkspaceField } from "./webui-rules.js";
 import type { SettledMark } from "./wire-contract.js";
-import { WithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { WorkerMcpReachabilityCheck } from "./worker-mcp-reachability.js";
 import {
   buildWorkspaceResolver,
@@ -177,6 +176,7 @@ import {
   type HumanWorkPreparation,
   INTAKE_OPTIONS,
   type IntakeContext,
+  isLocalRepair,
   KEPT_TASK_CHECKOUT,
   keptValueNotice,
   localLandingCommit,
@@ -898,7 +898,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
         await firePickupPredicates(deps.db, target, predicates, phase, { githubAuth: deps.githubAuth, fresh: true, now: () => clock.now() });
       } catch (err) {
         let message = err instanceof Error ? err.message : String(err);
-        if (phase === "after-open" && deps.github && !(err instanceof PickupGateError && (err.cause instanceof WorkspaceRepoMismatchError || err.cause instanceof WithheldSectionsMismatchError))) {
+        if (phase === "after-open" && deps.github && !(err instanceof PickupGateError && isLocalRepair(err.cause))) {
           const ref = workspaceNetworkDestination(err instanceof PickupGateError ? err.place : checked)?.github;
           if (ref) {
             const { guidance } = await repairRepoAccess(deps.github, ref);

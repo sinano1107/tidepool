@@ -176,8 +176,8 @@ it("入れ子の名指しは親の節の中だけを探し、見つからない�
   const { body, results } = withholdSections(GUIDE, ["## Workflow", "## Agent skills > ### Missing", "### Deeper", "## Agent skills"]);
   expect(results).toEqual([
     { name: "## Workflow", dropped: true },
-    { name: "## Agent skills > ### Missing", dropped: false },
-    { name: "### Deeper", dropped: false },
+    { name: "## Agent skills > ### Missing", dropped: false, step: "### Missing", matches: 0 },
+    { name: "### Deeper", dropped: false, step: "### Deeper", matches: 0 },
     { name: "## Agent skills", dropped: true },
   ]);
   expect(body).toBe(["# Guide", "intro", ""].join("\n"));
@@ -187,4 +187,29 @@ it("親と子を両方名指しても、両方を落としたと報告する", (
   const { body, results } = withholdSections(GUIDE, ["## Agent skills", "## Agent skills > ### Workflow"]);
   expect(results.map(({ dropped }) => dropped)).toEqual([true, true]);
   expect(body).toBe(["# Guide", "intro", "## Workflow", "top-level workflow", ""].join("\n"));
+});
+
+it("段が2つ以上の見出しに当たれば落とさず、当たった数を報告する —— 親を名指せば1つに絞れる", () => {
+  const body = "# Guide\n## Claude\n### Setup\nclaude setup\n## Codex\n### Setup\ncodex setup\n";
+  expect(withholdSections(body, ["### Setup"])).toEqual({ body, results: [{ name: "### Setup", dropped: false, step: "### Setup", matches: 2 }] });
+  expect(withholdSections(body, ["## Codex > ### Setup"]).body).toBe("# Guide\n## Claude\n### Setup\nclaude setup\n## Codex\n");
+});
+
+it("CRLF と BOM の file でも見出しに当たり、残す行は元の byte のまま", () => {
+  const body = "\uFEFF## Drop\r\ndropped\r\n## Keep\r\nkept\r\n";
+  expect(withholdSections(body, ["## Drop"])).toEqual({ body: "\uFEFF## Keep\r\nkept\r\n", results: [{ name: "## Drop", dropped: true }] });
+  expect(withholdSections(body, ["## Keep"]).body).toBe("\uFEFF## Drop\r\ndropped\r\n");
+});
+
+it("setext の見出しも節の終わりになり、名指せる", () => {
+  const body = "Guide\n=====\n\nWorkflow\n--------\nread workflow.md\n\nTesting\n-------\nrun npm test\n";
+  expect(withholdSections(body, ["## Workflow"]).body).toBe("Guide\n=====\n\nTesting\n-------\nrun npm test\n");
+  expect(withholdSections(body, ["# Guide > ## Testing"]).body).toBe("Guide\n=====\n\nWorkflow\n--------\nread workflow.md\n\n");
+});
+
+it("HTML コメントの中の # の行は見出しと読まない", () => {
+  const body = "## Drop\n<!--\n## Hidden\n-->\nstill dropped\n## Keep\nkept\n";
+  const { body: kept, results } = withholdSections(body, ["## Drop", "## Hidden"]);
+  expect(results).toEqual([{ name: "## Drop", dropped: true }, { name: "## Hidden", dropped: false, step: "## Hidden", matches: 0 }]);
+  expect(kept).toBe("## Keep\nkept\n");
 });

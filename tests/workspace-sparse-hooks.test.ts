@@ -89,7 +89,7 @@ it("完了の門には index で隠した tracked な変更も見える(ADR 0356
   const task = registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, now, ...HUMAN_WEBUI);
   // ADR 0356 決定2: settings.json を隠すのは名前の場所でなく、盤面が作った task の checkout の sparse-checkout
   const place = await prepareAtPickup(db, workspace, task);
-  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json"]);
+  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json"], []);
 
   expect(git(place.path, "sparse-checkout", "list").split("\n")).toEqual(["/*", "!/.claude/settings.json"]);
   expect(completionTreePaths(db, place, task.id)).toEqual([]);
@@ -110,7 +110,7 @@ it.each([
   await shareBothSettings(workspace.path);
   const task = registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, new Date(0), ...HUMAN_WEBUI);
   const place = await prepareAtPickup(db, workspace, task);
-  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json", ".claude/settings.local.json"]);
+  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json", ".claude/settings.local.json"], []);
   const recorded = git(workspace.path, "rev-parse", `task/${task.id}:${hidden}`);
   // sandbox の stub(0 byte)も worker の中身も、worker の git env では S bit のまま clean に見える(ADR 0293 追記)
   mkdirSync(join(place.path, ".claude"), { recursive: true });
@@ -148,7 +148,7 @@ async function directoryAtHiddenSettings(name: string, role: "work" | "interview
     await shareBothSettings(recordedInterviewRoom(db, task.id)!.path);
     ({ room: workspace, place } = await pickUpInterviewRoot(db, task, real));
   }
-  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json", ".claude/settings.local.json"]);
+  excludeWorkspaceProjectSettings(place, task.id, [".claude/settings.json", ".claude/settings.local.json"], []);
   const recorded = git(workspace.path, "rev-parse", `task/${task.id}:.claude/settings.json`);
   mkdirSync(join(place.path, ".claude", "settings.json", "x"), { recursive: true });
   writeFileSync(join(place.path, ".claude", "settings.json", "x", "file"), "inside\n");
@@ -207,7 +207,7 @@ it.each([
   const task = registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, new Date(0), ...HUMAN_WEBUI);
   const place = await prepareAtPickup(db, workspace, task);
   if (harness === "codex") appendEvent(db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { ...WORKER_SPAWNED, harness }, at: new Date(0) });
-  else excludeWorkspaceProjectSettings(place, task.id, [...tracked]);
+  else excludeWorkspaceProjectSettings(place, task.id, [...tracked], []);
   // settingsDenyWrite は tip に settings があっても無くても両 path に stub を bind する
   mkdirSync(join(place.path, ".claude"), { recursive: true });
   for (const path of stubs) writeFileSync(join(place.path, path), "");
@@ -293,7 +293,7 @@ it("hooks settings は task の checkout でだけ隠れ、親子の WIP に混�
   );
 
   const parentPlace = await prepareAtPickup(db, workspace, parent);
-  excludeWorkspaceProjectSettings(parentPlace, parent.id, [".claude/settings.json"]);
+  excludeWorkspaceProjectSettings(parentPlace, parent.id, [".claude/settings.json"], []);
   expect(existsSync(join(parentPlace.path, ".claude", "settings.json"))).toBe(false);
   commitWork(parentPlace.path, "parent.txt", "parent work\n");
   releaseWorkspace(db, parentPlace, parent, now);
@@ -312,7 +312,7 @@ it("hooks settings は task の checkout でだけ隠れ、親子の WIP に混�
     ...HUMAN_WEBUI,
   );
   const childPlace = await prepareAtPickup(db, workspace, child);
-  excludeWorkspaceProjectSettings(childPlace, child.id, [".claude/settings.json"]);
+  excludeWorkspaceProjectSettings(childPlace, child.id, [".claude/settings.json"], []);
   expect(readFileSync(join(childPlace.path, "parent.txt"), "utf8")).toBe("parent work\n");
   writeFileSync(join(childPlace.path, "child.txt"), "child work\n");
   releaseWorkspace(db, childPlace, child, now);

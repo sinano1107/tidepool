@@ -163,7 +163,7 @@ function afterOpenPredicates(place: WorkspaceConfig, scope: string, kind: Checko
       phase: "after-open" as const, place,
       describe: `${prefix}the worker-withheld sections declared in \`${WORKER_INSTRUCTIONS_PATH}\` on the ${branch}, if any, name only Markdown instruction files in its tree, with no symlink at or along their paths, and headings those files have.`,
       check: () => {
-        if (placeHasRepository(place.path)) withheldSectionsPlan(place, exactProtectedBranchRef(place));
+        if (placeHasRepository(place.path)) withheldSectionsPlan(place, exactProtectedBranchRef(place), withheldSectionsRepair(place, protectedBranch(place)));
       },
     }]),
   ];
@@ -388,6 +388,17 @@ function recordedRoomPredicates(
 }
 
 /** ADR 0378 決定6〜8: an edited declaration cannot silently switch between local and remote. */
+/** ADR 0493 決定3: 宣言の直し方 —— 読んだ branch を名指す。保護ブランチの直し方は skill の注入の止まり(`skillInjectionRepair`)と同じ道。 */
+export function withheldSectionsRepair(workspace: WorkspaceConfig, branch: string): string {
+  const protectedName = protectedBranch(workspace);
+  const repair = branch !== protectedName
+    ? `Fix ${WORKER_INSTRUCTIONS_PATH} on ${JSON.stringify(branch)} — the next pickup reads that branch, and changes to ${JSON.stringify(protectedName)} alone do not change it.`
+    : isRemoteBacked(workspace)
+      ? `Merge the fix to ${WORKER_INSTRUCTIONS_PATH} into the repository's ${JSON.stringify(protectedName)} branch.`
+      : `Use \`open_workbench\` for ${workspace.name}, commit the fix to ${WORKER_INSTRUCTIONS_PATH} there, and answer \`take in\` on the workbench question.`;
+  return `${repair} Then answer \`repaired\`.`;
+}
+
 export function isRemoteBacked(workspace: WorkspaceConfig): boolean {
   return workspaceNetworkDestination(workspace) !== undefined;
 }

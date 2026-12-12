@@ -2,7 +2,7 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { CompletionRecords } from "./completion-records.js";
 import type { Db } from "./db.js";
 import { latestEventOfTask, listEvents } from "./events.js";
-import { diffTreeEntries, GitToolError, gitWithoutHistoryOverrides, instructionTreeAt, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
+import { boardGit, diffTreeEntries, entryAt, GitToolError, type InstructionPlace, instructionTreeAt, isAncestor, resolvedCommit, type TreeDeltaEntry, withBoardGit, workerRepoGitUntil, writeTreeWithInstructionVersions } from "./git.js";
 import {
   INSTRUCTION_APPROVAL_OPTIONS,
   INSTRUCTION_STOP_POLICY,
@@ -23,17 +23,12 @@ import { abandonConsequence, escalateTask, getTask, settleQuestionAsObserved, su
 import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
 import type { WorkspaceConfig } from "./workspace.js";
 
-type Place = { name: string; path: string; instruction_paths?: string[] };
-
-/** ADR 0360 決定1 / ADR 0369 決定7: 記録の読みでは履歴の差し替えを通さず、path を字義どおりに読む。 */
-const boardGit = (repo: string, ...args: string[]) => gitWithoutHistoryOverrides(repo, "--literal-pathspecs", ...args);
+type Place = InstructionPlace;
 
 /** path の版 —— mode と blob(`<mode> <sha>`)。無い path と tree の entry(dir)は null —— 戻すときは消す。 */
 function versionAt(repo: string, commit: string, path: string, read = boardGit): string | null {
-  const line = read(repo, "ls-tree", "-z", commit, "--", path).split("\0")[0];
-  if (!line) return null;
-  const [mode, type, sha] = line.split("\t")[0]!.split(" ");
-  return type === "tree" ? null : `${mode} ${sha}`;
+  const entry = entryAt(repo, commit, path, read);
+  return !entry || entry.type === "tree" ? null : `${entry.mode} ${entry.sha}`;
 }
 
 /** 比較する tree のどれかで指示の file に当たる差分の entry。 */
