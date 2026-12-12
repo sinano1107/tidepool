@@ -778,9 +778,10 @@ export function answerPromotion(
   workspace: WorkspaceConfig | undefined,
   question: { id: string },
   answer: "retry" | "abandon promotion",
+  pollNow: () => void = () => {},
 ) {
   return submitAnswer(
-    { db: board, pollNow: () => {}, landing, workspace },
+    { db: board, pollNow, landing, workspace },
     getTask(board, question.id)!,
     [answer],
     undefined,

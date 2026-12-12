@@ -4877,15 +4877,6 @@ export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workb
   return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
 }
 
-/** ADR 0482 決定2・5: 根の保護ブランチとの conflict を解き手に渡す手(conflict した path を受け、立てたかを返す)。人間担当の根と、区切りが
- *  作業台に倒れた根には無い —— 今の作業台が受ける。立てられなければ(ADR 0459 決定5)手が false を返し、呼び手は作業台へ倒す。 */
-export function rootResolverRaiser(
-  db: Db, root: Task, mark: ResolverMark, now: Date, assigneeDeps?: AssigneeDeps,
-): ((conflicted: string[]) => boolean) | undefined {
-  if (isHumanAssigned(root) || nextCatchUpReceiver(db, root.id) === "workbench") return undefined;
-  return (conflicted) => registerResolver(db, root, { mark, conflicted, prNumber: root.pr_number }, now, assigneeDeps) !== undefined;
-}
-
 /** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`merged` は書く先を進めた merge)。 */
 export function cancelResolverByBoard(db: Db, resolverId: string, merged: string, now: Date): void {
   cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", resolver_merged_cleanly: merged }, "board");

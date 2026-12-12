@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { resolveExecutionAgent } from "../src/agent.js";
+import { definitionsOf } from "../src/board-terms.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, listEventsOfKinds } from "../src/events.js";
@@ -602,9 +603,9 @@ it("休止中の着地がコンフリクトしても、中断した merge を残
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
 });
 
-// ADR 0482 決定5・10: purely-local の根は push しないので、着地の全体が1区切り —— 3本目の解き手が要る conflict は作業台が受ける
-it("local 着地の merge の conflict に解き手が2本立った後の答え直しは、3本目を立てず作業台を開いて拒む", async () => {
-  const workspace = await makeWorkspace("local-landing-third-resolver");
+/** 解き手が受ける local 着地の conflict: 先の task が着地した保護ブランチへ、同じファイルを変えた2件目の `merge` が conflict する盤面。 */
+async function conflictForResolver(name: string) {
+  const workspace = await makeWorkspace(name);
   const { db, clock } = await openBoard();
   const base = await tempDir("tidepool-workbenches-");
   const first = await recordedWork(db, clock, workspace, "from the first task\n");
@@ -612,17 +613,46 @@ it("local 着地の merge の conflict に解き手が2本立った後の答え�
   await answerMerge(db, clock, workspace, mergeQuestion(db, clock, { pending_local_merge_task_id: first.id }));
   const question = mergeQuestion(db, clock, { pending_local_merge_task_id: second.id });
   const resolvers = () => listChildren(db, second.id).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
+  const workbench = workbenchPath(base, { workspace: workspace.name }, `task/${second.id}`);
+  return { workspace, db, clock, base, second, question, resolvers, workbench, answer: () => answerMerge(db, clock, workspace, question, base) };
+}
+
+// ADR 0482 決定10: 人間の `merge` 回答は見た内容にだけ効く —— conflict すれば回答を拒んで盤面が解き手を立て、着地もせず作業台も開かない
+it("local 着地の merge が conflict すると、回答を拒んで盤面が根に解き手を立て、保護ブランチを動かさず作業台も開かない", async () => {
+  const c = await conflictForResolver("local-landing-resolver-raised");
+  const protectedSha = git(c.workspace.path, "rev-parse", "refs/heads/main");
+
+  await expect(c.answer()).rejects.toThrow(
+    new DomainError(
+      `task/${c.second.id} does not merge cleanly into 'main', so the board raised a conflict resolver to merge main into task/${c.second.id}; ` +
+        `this answer is refused. Answer \`merge\` again once the conflict resolver has finished. ${definitionsOf("conflictResolver")}`,
+    ),
+  );
+
+  const [resolver] = c.resolvers();
+  expect(resolverMarkOf(c.db, resolver!.id)).toEqual({ target: `task/${c.second.id}`, counterpart: "refs/heads/main" });
+  expect(listEvents(c.db, resolver!.id).find(({ kind }) => kind === "task_registered")?.actor_id).toBe(BOARD_ACTOR_ID);
+  expect(existsSync(c.workbench)).toBe(false);
+  expect(git(c.workspace.path, "rev-parse", "refs/heads/main")).toBe(protectedSha);
+  expect(boardEvents(c.db, c.second.id, "local_merge_executed")).toEqual([]);
+  expect(getTask(c.db, c.question.id)?.status).toBe("todo");
+  // ADR 0492 決定3: 解き手が生きている間の答え直しは、着地の門の待ちを言って拒まれ、解き手を重ねない
+  await expect(c.answer()).rejects.toThrow("cannot merge yet: 1 conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished.");
+  expect(c.resolvers()).toHaveLength(1);
+});
+
+// ADR 0482 決定5・10: purely-local の根は push しないので、着地の全体が1区切り —— 3本目の解き手が要る conflict は作業台が受ける
+it("local 着地の merge の conflict に解き手が2本立った後の答え直しは、3本目を立てず作業台を開いて拒む", async () => {
+  const c = await conflictForResolver("local-landing-third-resolver");
   for (let raised = 1; raised <= 2; raised++) {
-    await expect(answerMerge(db, clock, workspace, question, base)).rejects.toThrow("so the board raised a conflict resolver");
-    expect(resolvers()).toHaveLength(raised);
+    await expect(c.answer()).rejects.toThrow("so the board raised a conflict resolver");
+    expect(c.resolvers()).toHaveLength(raised);
     // 解き手が何も運ばずに完了した —— 答え直しはまた conflict する
-    completeTask(db, resolvers().at(-1)!, WORK_COMPLETION, "worker", clock.now(), "worker");
+    completeTask(c.db, c.resolvers().at(-1)!, WORK_COMPLETION, "worker", c.clock.now(), "worker");
   }
 
-  await expect(answerMerge(db, clock, workspace, question, base)).rejects.toThrow(
-    `task/${second.id} does not merge cleanly into 'main'. The board opened the workbench at ${realpathSync(workbenchPath(base, { workspace: workspace.name }, `task/${second.id}`))} for it.`,
-  );
-  expect(resolvers()).toHaveLength(2);
+  await expect(c.answer()).rejects.toThrow(`task/${c.second.id} does not merge cleanly into 'main'. The board opened the workbench at ${realpathSync(c.workbench)} for it.`);
+  expect(c.resolvers()).toHaveLength(2);
 });
 
 /** local 着地の conflict(H7): 先の task が着地した保護ブランチへ、同じファイルを変えた task の `merge` が conflict する盤面。`others` は

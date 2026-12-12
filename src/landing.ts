@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
 import type { AssigneeDeps } from "./assignee.js";
 import type { BoardState } from "./board-state.js";
+import { withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
 import { type PassedCompletion, renderPassedCompletionDoc } from "./completion-records.js";
@@ -51,6 +52,7 @@ import {
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
   namedMergeReferenceDigest,
+  nextCatchUpReceiver,
   openPrPromotionQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   prTitleOf,
@@ -58,8 +60,8 @@ import {
   recordPrNumber,
   recordPrOpened,
   registerMergeQuestion,
+  registerResolver,
   registerTask,
-  rootResolverRaiser,
   settleQuestionAsObserved,
   subtreeSql,
   type Task,
@@ -1522,6 +1524,15 @@ function recordLandingDeferred(
   });
 }
 
+/** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡し、立てたかを返す。
+ *  人間担当の根、区切りが作業台に倒れた根、担い手を写せない根(ADR 0459 決定5)には立てない —— 呼び手は今の作業台へ倒す。区切りは
+ *  conflict したときだけ読む。 */
+export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: string[], now: Date, assigneeDeps?: AssigneeDeps): boolean {
+  if (isHumanAssigned(root) || nextCatchUpReceiver(db, root.id) === "workbench") return false;
+  const mark = { target: taskBranch(root.id), counterpart: exactProtectedBranchRef(workspace) };
+  return registerResolver(db, root, { mark, conflicted, prNumber: root.pr_number }, now, assigneeDeps) !== undefined;
+}
+
 export function createLanding(deps: LandingDeps): Landing {
   const now = () => deps.clock.now();
   const checked = (workspace: WorkspaceConfig) => withRememberedRepoCheck(deps.db, workspace, now, deps.resolveWorkspace);
@@ -2041,15 +2052,18 @@ export function createLanding(deps: LandingDeps): Landing {
         const answer = ctx.intake?.entry === "landing_merge" ? "merge" : "retry";
         // ADR 0482 決定2・5: conflict は盤面が立てる解き手が受ける。今の作業台と question が受けるのは、人間担当の根、区切りの3本目・cancel された
         // 解き手の後、担い手を写せないとき(ADR 0459 決定5)、外の head への `merge` 回答(ADR 0482 決定4: 外の head の PR には解き手を立てない)
-        const mark = { target: taskBranch(task.id), counterpart: exactProtectedBranchRef(workspace) };
-        const raiseResolver = answer === "retry" ? rootResolverRaiser(deps.db, task, mark, deps.clock.now(), deps.assigneeDeps) : undefined;
+        const raiseResolver =
+          answer === "retry" ? (conflicted: string[]) => raiseRootResolver(deps.db, task, workspace, conflicted, deps.clock.now(), deps.assigneeDeps) : undefined;
         if (catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver) === "caught up") return undefined;
         // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
         // 立てない —— 根の着地は書く先の生きている受け手を待つ
         if (ctx.intake) {
           return failedAnswer(
-            `${protectedBranch(workspace)} does not merge cleanly into ${mark.target}, so the board raised a resolver to resolve that merge; ` +
-              "this answer is refused. Answer `retry` again once the resolver has finished.",
+            withDefinitions(
+              `${protectedBranch(workspace)} does not merge cleanly into ${taskBranch(task.id)}, so the board raised a conflict resolver to resolve that merge; ` +
+                "this answer is refused. Answer `retry` again once the conflict resolver has finished.",
+              "conflictResolver",
+            ),
           );
         }
         return rootStop(workspace.name, { record: true, quarantine: false });

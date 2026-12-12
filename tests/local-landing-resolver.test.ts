@@ -1,8 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { workbenchPath } from "../src/workbench.js";
 import {
   api,
   bootTidepool,
@@ -64,52 +60,15 @@ async function resolversOf(board: Tidepool, rootId: string): Promise<Array<{ id:
 
 const statusOf = async (board: Tidepool, taskId: string) => (await api(board.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
 
-it("ローカル着地の merge が conflict すると、回答を拒んで盤面が解き手を立て、作業台は開かない", async () => {
-  const workspace = await makeWorkspace("local-landing-resolver");
-  t = await bootTidepool({ workspace });
-  const { second, question } = await conflictingSecondLanding(t);
-  const protectedSha = git(workspace.path, "rev-parse", "refs/heads/main");
-
-  const refused = await answer(t, question.id);
-
-  expect(refused.status).toBe(409);
-  expect(refused.json.error).toContain(
-    `task/${second.id} does not merge cleanly into 'main', so the board raised a conflict resolver to merge main into task/${second.id}; ` +
-      "this answer is refused. Answer `merge` again once the conflict resolver has finished. A conflict resolver is ",
-  );
-  const [resolver] = await resolversOf(t, second.id);
-  expect(resolver!.registered).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver: { target: `task/${second.id}`, counterpart: "refs/heads/main" } } });
-  expect(existsSync(workbenchPath(join(t.dir, "workspaces"), { workspace: workspace.name }, `task/${second.id}`))).toBe(false);
-  expect(git(workspace.path, "rev-parse", "refs/heads/main")).toBe(protectedSha);
-  expect((await landingQuestionFor(t, second.id))?.id).toBe(question.id);
-});
-
-it("解き手は進行中の merge と zdiff3 の印の付いた checkout で拾われる", async () => {
-  const workspace = await makeWorkspace("local-landing-resolver-pickup");
-  t = await bootTidepool({ workspace });
-  const { second, question } = await conflictingSecondLanding(t);
-  await answer(t, question.id);
-  const [resolver] = await resolversOf(t, second.id);
-
-  await vi.waitFor(async () => expect(await statusOf(t, resolver!.id)).toBe("in_progress"));
-
-  const checkout = checkoutOf(t.db, resolver!.id);
-  expect(git(checkout, "rev-parse", "MERGE_HEAD")).toBe(git(workspace.path, "rev-parse", "refs/heads/main"));
-  expect(readFileSync(join(checkout, "feature.txt"), "utf8")).toContain("|||||||");
-});
-
-it("解き手が merge を解いて完了すると解決が task/<root> に帰り、盤面は自分で着地せず、答え直しの merge が着地する", async () => {
+it("拒まれた merge が立てた解き手はすぐ拾われ、MCP で解いて完了すると解決が task/<root> に帰り、盤面は自分で着地せず、答え直しの merge が着地する", async () => {
   const workspace = await makeWorkspace("local-landing-resolver-resolves");
   t = await bootTidepool({ workspace });
   const { second, question } = await conflictingSecondLanding(t);
   const protectedSha = git(workspace.path, "rev-parse", "refs/heads/main");
-  await answer(t, question.id);
+  expect((await answer(t, question.id)).status).toBe(409);
   const [resolver] = await resolversOf(t, second.id);
+  // ADR 0119 決定2: 拒んだ回答が pickup を撃つ —— 毎時の poll を待たずに解き手の checkout が開く(時計は進めない)
   await vi.waitFor(async () => expect(await statusOf(t, resolver!.id)).toBe("in_progress"));
-  // ADR 0492 決定3: 解き手が生きている間の答え直しは、着地の門の待ちを言って拒まれる
-  expect((await answer(t, question.id)).json.error).toContain(
-    "cannot merge yet: 1 conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished. A conflict resolver is ",
-  );
   commitWork(checkoutOf(t.db, resolver!.id), "feature.txt", "from the first task\nfrom the second task\n");
 
   const completed = await completeViaMcp(t, resolver!.id);
