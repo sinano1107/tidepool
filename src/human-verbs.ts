@@ -59,7 +59,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -1897,7 +1897,12 @@ export async function submitAnswer(
     switch (kind.kind) {
       case "pr_promotion_retry":
         if (answers[0] === PR_PROMOTION_FAILURE_OPTIONS[0]) {
-          notice = (await answerThroughConvergence(deps.landing, task.id, origin, kind.task_id))?.notice;
+          // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
+          const verdict = await answerThroughConvergence(deps.landing, task.id, origin, kind.task_id).catch((err: unknown) => {
+            deps.pollNow();
+            throw err;
+          });
+          notice = verdict?.notice;
         } else if (answers[0] === END_LANDING_OPTION) {
           const root = kind.task_id;
           // 無人 merge の tick は await をまたいで処理中の印を持つ。印がある間に終えると、キューの行の取り下げ(ADR 0399 決定6)が執行中の merge と競る
@@ -1933,13 +1938,21 @@ export async function submitAnswer(
             );
           }
           if (left.length > 0) throw new DomainError(leftBehindRefusal(deps.db, mergeWorkspace.name, kind.task_id, `the task branch ${branch}`));
+          // ADR 0482 決定10: conflict は回答を拒んで解き手を立てる。ADR 0405 決定3(a): 解き手の登録は回答が commit されなくても真の事実で、
+          // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
+          const raiseResolver = (conflicted: string[]) => {
+            if (!raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps)) return false;
+            // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
+            deps.pollNow();
+            return true;
+          };
           try {
             // ADR 0371 決定4 / ADR 0373 決定8: 同時の回答は旧値の CAS で守る —— `merge` は in-flight の守りの対象ではない
             const { landed, kept } = mergeTaskToProtected(deps.db, mergeWorkspace, kind.task_id, {
               workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
               answerer: { actorId: HUMAN_ACTOR_ID, origin },
               now,
-            });
+            }, raiseResolver);
             rootRecord = { root: kind.task_id, payload: { kind: "local_merge_executed", sha: landed } };
             notice = kept;
           } catch (err) {

@@ -5,9 +5,9 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
-import { landingBlock } from "../src/landing.js";
+import { landingBlock, raiseRootResolver } from "../src/landing.js";
 import { cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
   boardAdvancesTaskBranch,
@@ -20,8 +20,10 @@ import {
   git,
   HUMAN_WEBUI,
   makeLandingWorkspace,
+  makeWorkspace,
   prepareAtPickup,
   rememberFixtureHeadRepos,
+  SETUP_REF_WRITE,
   settleReviews,
   submoduleSource,
   WORK_COMPLETION,
@@ -329,6 +331,57 @@ it("conflict した path は引用されずに解き手へ渡る(英数字でな
 
   expect(outcome).toBe("resolver raised");
   expect(named).toEqual(["解き手.txt"]);
+});
+
+/** purely-local の done の根 —— `task/<root>` は `conflict.txt` を変え、保護ブランチ `main` は盤面の口を通して `protectedFile` を変えた
+ *  (既定は同じ file の同じ行で conflict する)。 */
+async function localConflictedRoot(name: string, protectedFile = "conflict.txt") {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace(name);
+  const root = registerTask(db, { type: "work", title: "root", purpose: "ship the root change", completion_criteria: "landed" }, NOW, ...HUMAN_WEBUI);
+  checkoutTaskBranch(db, ws, root.id);
+  commitWork(ws.path, "conflict.txt", "root version\n");
+  git(ws.path, "checkout", "main");
+  completeOnTaskBranch(db, root, EXECUTOR, NOW);
+  settleReviews(db, NOW);
+  const scratch = await tempDir("tidepool-protected-side-");
+  git(scratch, "clone", "--quiet", ws.path, ".");
+  commitWork(scratch, protectedFile, "protected version\n");
+  git(ws.path, "fetch", "--quiet", scratch, "main");
+  const moved = git(ws.path, "rev-parse", "FETCH_HEAD");
+  boardRefWriter(db, ws, SETUP_REF_WRITE)("refs/heads/main", moved, () => git(ws.path, "update-ref", "refs/heads/main", moved));
+  git(ws.path, "read-tree", "-u", "--reset", "HEAD");
+  const resolverOf = () => listChildren(db, root.id).find(({ id }) => resolverMarkOf(db, id) !== undefined)!;
+  return { db, ws, root: getTask(db, root.id)!, resolverOf };
+}
+
+// ADR 0482 決定10: purely-local の根の解き手の相手側は保護ブランチそのもの(`refs/heads/<protected>`)
+it("purely-local の根の解き手は相手側を refs/heads/main にし、その pickup の checkout に conflict の印(zdiff3)つきの進行中の merge を置く", async () => {
+  const { db, ws, root, resolverOf } = await localConflictedRoot("resolver-pickup-purely-local");
+  expect(raiseRootResolver(db, root, ws, ["conflict.txt"], NOW)).toBe(true);
+  expect(resolverMarkOf(db, resolverOf().id)).toEqual({ target: `task/${root.id}`, counterpart: "refs/heads/main" });
+
+  const place = await prepareAtPickup(db, ws, pickupTask(db, resolverOf(), "deckhand", NOW)!);
+
+  expect(git(place.path, "rev-parse", "HEAD")).toBe(git(ws.path, "rev-parse", `task/${root.id}`));
+  expect(git(place.path, "rev-parse", "MERGE_HEAD")).toBe(git(ws.path, "rev-parse", "refs/heads/main"));
+  expect(readFileSync(join(place.path, "conflict.txt"), "utf8")).toMatch(/^<<<<<<< HEAD\nroot version\n\|\|\|\|\|\|\| [0-9a-f]{12}\n=======\nprotected version\n>>>>>>> refs\/board\/counterpart\n$/);
+});
+
+it("purely-local の根で pickup の入口の merge が clean なら、盤面が task/<root> を進めて解き手を盤面の名義で cancel し、保護ブランチは動かさない", async () => {
+  const { db, ws, root, resolverOf } = await localConflictedRoot("resolver-clean-at-pickup-purely-local", "protected.txt");
+  raiseRootResolver(db, root, ws, ["conflict.txt"], NOW);
+  const [target, counterpart] = [git(ws.path, "rev-parse", `task/${root.id}`), git(ws.path, "rev-parse", "refs/heads/main")];
+
+  expect(await settleCleanResolverAtPickup(db, ws, resolverOf(), undefined, () => NOW)).toBe(true);
+
+  const merged = git(ws.path, "rev-parse", `task/${root.id}`);
+  expect(git(ws.path, "rev-parse", `${merged}^1`, `${merged}^2`)).toBe(`${target}\n${counterpart}`);
+  expect(git(ws.path, "rev-parse", "refs/heads/main")).toBe(counterpart);
+  expect(listEvents(db, resolverOf().id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_merged_cleanly: merged } });
 });
 
 /** 拾った解き手の session が何も commit せずに終わり、解放された後。 */
