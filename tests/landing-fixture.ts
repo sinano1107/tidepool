@@ -240,8 +240,8 @@ export async function mergeOnGitHub(workspace: WorkspaceConfig, taskId: string) 
 /** `rootId` に立った解き手(ADR 0482 決定2)。 */
 export const resolversOf = (db: Db, rootId: string) => listChildren(db, rootId).filter(({ id }) => resolverMarkOf(db, id) !== undefined);
 
-/** 解き手が盤面の経路で完了する: 拾い(checkout に進行中の merge)、`resolve` が checkout の file を書き、commit し、完了の門を通って解放の
- *  merge back が `task/<root>` へ帰る。 */
+/** 解き手が盤面の経路で完了する: 拾い(checkout に進行中の merge)、`resolve` が checkout の file を書き、commit し、完了の門を通って解放し、
+ *  後始末が突く収束の書く先の pass で `task/<root>` へ帰る(ADR 0492 決定4)。 */
 export async function completeResolver(db: Db, clock: FakeClock, workspace: WorkspaceConfig, resolver: Task, resolve: (checkout: string) => void) {
   const place = await prepareAtPickup(db, workspace, resolver);
   resolve(place.path);
@@ -251,6 +251,7 @@ export async function completeResolver(db: Db, clock: FakeClock, workspace: Work
   expect(judged.refusal).toBeUndefined();
   const done = completeAtGate(db, resolver, judged.judged!.tip, clock.now());
   releaseWorkspace(db, place, done, clock.now(), true, undefined, undefined, true);
+  deliverMergeBacksNow(db, workspace, clock.now());
 }
 
 /** 追いつきの conflict(H6): fork 元が squash 着地した後、origin の保護ブランチが修理と同じ行を変えた根。`openFailure` なら収束の前に
