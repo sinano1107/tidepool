@@ -182,7 +182,7 @@ limactl shell tidepool -- bash -lc 'S=$(mktemp -d); mkdir -p $S/p/.claude-plugin
 If the plugin is missing, find out how the new version takes a plugin directory. If the call name has
 another form, change the call name `src/skill-injection.ts` builds from `UNLOCK_PLUGIN` in the same PR as the pin.
 
-Then check that a symlinked `CLAUDE.md` is still read under `--setting-sources project` (ADR 0493). The
+Then check that a symlinked `CLAUDE.md` is still read under `--setting-sources project` (#4593). The
 repo's `CLAUDE.md` is a symlink to `AGENTS.md`, and the board's workers start with that flag. The line
 below builds the same shape with a marker in `AGENTS.md` and asks haiku for it, which costs one short
 turn (`/usage` does not show which instruction files were loaded). It must print `tako-probe`:
@@ -191,7 +191,7 @@ turn (`/usage` does not show which instruction files were loaded). It must print
 limactl shell tidepool -- bash -lc 'S=$(mktemp -d); echo "The marker word is tako-probe." > $S/AGENTS.md; ln -s AGENTS.md $S/CLAUDE.md; cd $S && ~/.local/share/claude/versions/<new version> -p "What is the marker word? Reply with only that word, or NONE." --model haiku --max-turns 1 --tools "" --setting-sources project < /dev/null; rm -rf $S'
 ```
 
-If it prints `NONE`, run it again with `cp AGENTS.md $S/CLAUDE.md` in place of the `ln -s`. If the copy
+If it prints `NONE`, run it again with `cp $S/AGENTS.md $S/CLAUDE.md` in place of the `ln -s`. If the copy
 prints the marker, the new version no longer follows a symlinked `CLAUDE.md`, and no Claude session would
 read the repo's instructions. Do not raise the pin; file an issue. If the copy prints `NONE` too, find out
 how the new version loads project instructions under `--setting-sources project` before raising the pin.
