@@ -201,6 +201,7 @@ import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
   ancestorsSql,
+  cancelledOnOutsideChange,
   cancelResolverByBoard,
   carriesReadOnly,
   countedAncestors,
@@ -5783,6 +5784,8 @@ function keepBeyondBranch(
   if (refs.length === 0 && outside.length === 0) return namedTip;
   db.transaction(() => {
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, ...(refused && { refused }), refs, outside_worktrees: outside }, at: now });
+    // ADR 0482 決定4・5: 外の変化を観測して盤面が cancel した解き手の途中の解決は取り置くだけ —— 人間はすでに外で解いており、盤面の cancel は人間に問わない
+    if (cancelledOnOutsideChange(db, task.id)) return;
     raiseKeptWorkQuestion(
       db,
       getTask(db, task.id)!,

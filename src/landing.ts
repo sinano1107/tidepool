@@ -1950,7 +1950,12 @@ export function createLanding(deps: LandingDeps): Landing {
     const observed = outsideChangeOf(root, read, pushedBefore);
     if (observed === undefined) return false;
     if (liveCatchUpWorkbench(deps.db, root, protectedRef) !== undefined && (observed !== "pr_head_moved" || read.mergeable === "MERGEABLE")) {
-      for (const id of openPrPromotionQuestionIds(deps.db, root)) settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
+      // 食い違いの question(ADR 0399 決定5)は作業台の question でなく、外の観測では解けない —— 閉じない
+      for (const id of openPrPromotionQuestionIds(deps.db, root)) {
+        if (getTask(deps.db, id)?.question_pr_promotion_repo_mismatch !== 1) {
+          settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
+        }
+      }
     }
     const resolver = liveRootResolver(deps.db, root, protectedRef);
     return resolver !== undefined && cancelObservedResolver(resolver, observed);

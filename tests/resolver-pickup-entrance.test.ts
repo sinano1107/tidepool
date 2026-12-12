@@ -121,7 +121,8 @@ it("pickup の直前の読み直しで外の変化を読んだ解き手は拾わ
   await clock.advance(HOURLY);
 
   await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toContain(next.id));
-  expect(reread).toContain(resolver.id);
+  // 拾わない解き手(読み直しが確かめられなかったときも同じ true)はその回に1度だけ読み、同じ回の次の task が拾われる —— 読み直しは後の pickup の回だけ
+  expect(reread.filter((id) => id === resolver.id)).toHaveLength(1);
   expect(worker.started.map((s) => s.id)).not.toContain(resolver.id);
   // 読み直しは入口の clean な merge より先 —— 外で決着した PR の根の task/<root> を盤面が進めない
   expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(tip);

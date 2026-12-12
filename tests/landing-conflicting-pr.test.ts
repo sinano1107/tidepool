@@ -649,3 +649,37 @@ it("最後に push した head の後に修理が帰った根は、解き手の�
 
   expect(promotionFailures(c.db, c.work.id)).toHaveLength(1);
 });
+
+// ADR 0482 決定5: 外の観測が閉じるのは作業台の question だけ —— 同じ根に開いている食い違いの question(ADR 0399 決定5)は閉じず、数え直しの起点にもしない
+it("作業台へ倒れた根に食い違いの question も開いていれば、外の merge の観測は作業台の question だけを閉じる", async () => {
+  const c = await prOnMovedProtected("resolver-mark-with-repo-mismatch", "external", { assigneeDeps: { agentRegistered: () => false } });
+  c.github.scriptMergeable(1, "CONFLICTING");
+  await c.landing.tick("outside_merge");
+  const [workbench] = promotionFailures(c.db, c.work.id);
+  c.github.scriptStateReadFailure(1, new DeclaredRepoMismatchError("the root's recorded repo differs from the declaration"));
+  await c.landing.tick("outside_merge");
+  const mismatch = promotionFailures(c.db, c.work.id).find(({ question_pr_promotion_repo_mismatch }) => question_pr_promotion_repo_mismatch === 1);
+  expect(mismatch).toBeDefined();
+  c.github.scriptStateReadFailure(1, undefined as unknown as Error);
+  c.github.scriptMergedOutside(1);
+
+  await c.landing.tick("outside_merge");
+
+  expect(getTask(c.db, workbench!.id)?.status).toBe("done");
+  expect(getTask(c.db, mismatch!.id)?.status).toBe("todo");
+  expect(settledByObservation(c.db, getTask(c.db, workbench!.id)!)).toBe("conflict_settled_outside_observed");
+});
+
+it("dial が読めずに決着を書かなかった merge 済みの根は、profile が読めるようになった次の収束で決着を記録する", async () => {
+  let readable = false;
+  const c = await prOnMovedProtected("merged-dial-recovers", "escalate", { moved: false, authority: () => (readable ? profile("escalate") : unresolvable()) });
+  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
+  c.github.scriptMergedOutside(1);
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "quarantined" });
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
+  readable = true;
+
+  await convergeOn(c.landing, c.work.id);
+
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind)).map(({ kind }) => kind)).toEqual(["pr_merge_observed"]);
+});
