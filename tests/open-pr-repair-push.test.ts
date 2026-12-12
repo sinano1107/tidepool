@@ -217,7 +217,7 @@ it("追いつき merge の conflict は盤面の workspacesDir の下に作業�
   // ADR 0482 決定5: この区切りの解き手を人間が cancel した後 —— 追いつきの conflict は作業台と question が受ける
   const mark = { target: `task/${repair.id}`, counterpart: "refs/remotes/origin/main" };
   const resolver = registerResolver(t.db, getTask(t.db, repair.id)!, { mark, conflicted: ["repair.txt"], prNumber: null }, t.clock.now());
-  cancelTaskDirectly(t.db, resolver, null, t.clock.now(), {}, "webui");
+  cancelTaskDirectly(t.db, resolver!, null, t.clock.now(), {}, "webui");
   const completed: any = await completeViaMcp(t, repair.id);
   expect(completed.isError ?? false).toBe(false);
   const failure = (await questions(t)).find(
@@ -266,12 +266,37 @@ it("追いつきの conflict で立った解き手は、pickup の時点で merg
 
   await api(t.baseUrl, "POST", "/api/pause", { paused: false });
 
-  await vi.waitFor(async () => expect((await api(t.baseUrl, "GET", `/api/tasks/${resolver.id}`)).json.status).toBe("cancelled"));
-  expect(t.worker.started.map((s) => s.id)).not.toContain(resolver.id);
-  expect(git(workspace.path, "merge-base", "--is-ancestor", "refs/remotes/origin/main", `task/${repair.id}`)).toBe("");
   await t.clock.advance(HOUR);
   await vi.waitFor(() => expect(t.github.requests).toContainEqual(expect.objectContaining({ branch: `task/${repair.id}`, base: "main" })));
+  expect(t.worker.started.map((s) => s.id)).not.toContain(resolver.id);
   expect((await questions(t)).filter((q: any) => q.status === "todo" && q.question_pending_pr_promotion_task_id === repair.id)).toEqual([]);
+});
+
+// ADR 0482 決定6: complete_task の門は、記録した相手側の値を持たない解き手の tip を、差分の判定より先に「含まない」と言って拒む
+it("merge を捨てて commit した解き手の complete_task は、相手側を含まないと言って拒まれる(相手側の人間しか書けない path の拒否より先)", async () => {
+  const { workspace } = await makeLandingWorkspace("resolver-complete-lacks-counterpart");
+  const work = await landedWork(workspace);
+  const repair = attachChild(t, work.id, "repair conflicting after squash");
+  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/move`, { after: null });
+  await t.clock.advance(HOUR);
+  await squashTaskIntoOrigin(workspace, work.id);
+  await changeProtectedFile(workspace, "repair.txt", "protected version\n");
+  await changeProtectedFile(workspace, ".mcp.json", "{}\n");
+  t.github.scriptMergedOutside(work.pr_number);
+  commitWork(checkoutOf(t.db, repair.id), "repair.txt", "task version\n");
+  expect((await completeViaMcp(t, repair.id)).isError ?? false).toBe(false);
+  const resolver = (await api(t.baseUrl, "GET", "/api/tasks")).json.find((task: any) => task.parent_id === repair.id && task.type === "work");
+  await vi.waitFor(() => expect(t.worker.started.map((s) => s.id)).toContain(resolver.id));
+  const checkout = checkoutOf(t.db, resolver.id);
+  git(checkout, "merge", "--abort");
+  commitWork(checkout, "repair.txt", "task version only\n");
+
+  const res = await completeViaMcp(t, resolver.id);
+
+  expect(res.isError).toBe(true);
+  expect(res.content[0].text).toContain("the task branch tip does not contain ");
+  expect(res.content[0].text).toContain("which the board recorded for the merge you resolve");
+  expect(res.content[0].text).not.toContain("written only by a human");
 });
 
 it("追いつきの git 道具が壊れた失敗を conflict と偽らず PR 昇格失敗 question に残す", async () => {

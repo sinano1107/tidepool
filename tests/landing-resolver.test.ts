@@ -120,6 +120,16 @@ it("別の失敗で開いていた昇格失敗 question への retry が追い�
 
   // 解き手が生きている間の答え直しは、着地の門の待ちを言って拒まれる
   const again = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
-  expect((again as Error).message).toBe("cannot land yet: 1 conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished");
+  expect((again as Error).message).toContain("cannot land yet: 1 conflict resolver(s) on the branches this lands are unsettled; answer again once they have finished. A conflict resolver is ");
   expect(resolversOf(c)).toHaveLength(1);
+});
+
+// ADR 0459 決定5: 写した担い手が assignee の門を通らなければ、解き手を立てずに人間の道(作業台と question)へ倒す
+it("根の担い手が assignee の門を通らなければ、解き手を立てず作業台を開いて昇格の失敗の question を立てる", async () => {
+  const c = await catchUpConflictRoot("resolver-assignee-refused", { assigneeDeps: { agentRegistered: () => false } });
+
+  expect(await convergeOn(c.landing, c.repair.id)).toMatchObject({ kind: "failed", reason: "promotion_failed" });
+
+  expect(resolversOf(c)).toEqual([]);
+  c.expectA2(promotionFailures(c.db, c.repair.id)[0]!.purpose);
 });

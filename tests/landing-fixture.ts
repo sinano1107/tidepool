@@ -3,6 +3,7 @@ import { appendFileSync, readFileSync, realpathSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { afterEach, expect, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
+import type { AssigneeDeps } from "../src/assignee.js";
 import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents, listEventsOfKinds } from "../src/events.js";
@@ -233,12 +234,15 @@ export async function mergeOnGitHub(workspace: WorkspaceConfig, taskId: string) 
 /** 追いつきの conflict(H6): fork 元が squash 着地した後、origin の保護ブランチが修理と同じ行を変えた根。`openFailure` なら収束の前に
  *  別の失敗で昇格失敗 question が開いている(回答が先に conflict に当たる)。`fallen` なら、この区切りの解き手を人間が cancel した後 ——
  *  次の conflict は解き手でなく作業台と question が受ける(ADR 0482 決定5)。 */
-export async function catchUpConflictRoot(name: string, { openFailure = false, undeliveredChild = false, fallen = false } = {}) {
+export async function catchUpConflictRoot(
+  name: string,
+  { openFailure = false, undeliveredChild = false, fallen = false, assigneeDeps }: { openFailure?: boolean; undeliveredChild?: boolean; fallen?: boolean; assigneeDeps?: AssigneeDeps } = {},
+) {
   const { workspace } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
   const workbenchBase = await tempDir("tidepool-task-checkouts-");
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase });
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, workspacesDir: workbenchBase, assigneeDeps });
   const parent = registerTask(db, { type: "work", title: "parent", purpose: "ship the parent change", completion_criteria: "the parent PR exists" }, clock.now(), ...HUMAN_WEBUI);
   checkoutTaskBranch(db, workspace, parent.id);
   commitWork(workspace.path, "feature.txt", "parent result\n");
@@ -265,7 +269,7 @@ export async function catchUpConflictRoot(name: string, { openFailure = false, u
   if (fallen) {
     const mark = { target: `task/${repair.id}`, counterpart: "refs/remotes/origin/main" };
     const resolver = registerResolver(db, getTask(db, repair.id)!, { mark, conflicted: ["repair.txt"], prNumber: null }, clock.now());
-    cancelTaskDirectly(db, resolver, null, clock.now(), {}, "webui");
+    cancelTaskDirectly(db, resolver!, null, clock.now(), {}, "webui");
   }
   if (openFailure) registerPrPromotionFailureQuestion(db, getTask(db, repair.id)!, "push failed", clock.now());
   const target = `task/${repair.id}`;

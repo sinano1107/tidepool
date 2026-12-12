@@ -12,6 +12,7 @@ import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
 import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
+import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
 import { recordedForm } from "./github-auth.js";
 import { type HumanMergePathReview, humanMergePathExplanation } from "./human-merge-paths.js";
@@ -4468,9 +4469,12 @@ function assertDirectlyCancellableScope(db: Db, task: Task, blockingRootOf: Bloc
   const inScope = getTextAuthor(db, task.id) === HUMAN_ACTOR_ID || root || resolverMarkOf(db, task.id) !== undefined || !!blockingRootOf?.(task);
   if (!inScope) {
     throw new DomainError(
+      withDefinitions(
       "only a human-authored task, a board-registered root other than a question, a conflict resolver, or a task stranded under a root whose PR " +
         "was closed outside the board or whose landing a human ended can be directly cancelled — an agent-authored child (including an approved child), " +
-        "an Interview examinee, a board-named attached child, and a board-named question are out of scope",
+        "an Interview examinee, a board-named attached child, and a board-named question are out of scope.",
+        "conflictResolver",
+      ),
     );
   }
   assertUnsettled(task, "cancelled");
@@ -4762,7 +4766,7 @@ function earlyIntegrationReturnSql(parentRef: string): string {
               AND NOT EXISTS (SELECT 1 FROM tasks c
                 WHERE c.parent_id = ${parentRef}
                   AND ${unsettledSql("c.status")}
-                  AND ${awaitedChildSql("c")}
+                  AND (${awaitedChildSql("c")} OR ${resolverSql("c")})
                   AND NOT ${abandonScopeSql("d", "c")}))`;
 }
 
@@ -4821,10 +4825,13 @@ export function registerResolver(
   owner: Task,
   { mark, conflicted, prNumber }: { mark: ResolverMark; conflicted: string[]; prNumber: number | null },
   now: Date,
-): Task {
-  const carrier = lineageCarrier(db, owner);
-  const copy = carrier.kind === "executor" ? { name: carrier.name, ancestor_id: carrier.ancestor_id } : undefined;
-  const counterpart = mark.counterpart.replace(/^refs\/(heads|remotes)\//, "");
+  assigneeDeps: AssigneeDeps = {},
+): Task | undefined {
+  // ADR 0459 決定5: 写した担い手も人間の登録と同じ門を通す —— 通らなければ登録せず(undefined)、呼び手は人間の道(作業台)へ倒す
+  const gated = lineageCarrier(db, owner).kind === "executor" ? gatedLineageCopy(db, owner, BOARD_ACTOR_ID, assigneeDeps, { onRefusal: "ask" }) : undefined;
+  if (gated?.kind === "refused") return undefined;
+  const copy = gated?.copy;
+  const counterpart = shortRef(mark.counterpart);
   const pr = prNumber === null ? "" : ` (PR #${prNumber})`;
   return registerTask(
     db,
@@ -4849,12 +4856,12 @@ export function registerResolver(
   );
 }
 
-/** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く。人間が実装した根は作業台。区切り(conflict を見つけてから conflict の無い head を push する
+/** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く(人間が実装した根は ADR 0459 決定5 で作業台)。区切り(conflict を見つけてから conflict の無い head を push する
  *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)の後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
  *  された(failure question の abandon か人間の cancel)なら作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える
  *  (決定5 の上限は区切りに立てる解き手の数)。 */
 export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workbench" {
-  // 人間担当の根と同じく、人間が実装した根の conflict も作業台が受ける —— 担い手を写した解き手を agent が拾わない
+  // ADR 0459 決定5: 写せない担い手は人間に問う —— 人間が実装した根の担い手は agent でないので、その conflict は人間の道(作業台)が受ける
   const carrier = lineageCarrier(db, getTask(db, rootId)!);
   if (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) return "workbench";
   const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
@@ -4863,7 +4870,7 @@ export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workb
       `SELECT CASE WHEN t.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = t.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}')
                    THEN 'fell' ELSE t.status END
          FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
-        WHERE t.parent_id = ? AND json_extract(reg.payload, '$.resolver') IS NOT NULL AND reg.id > ? ORDER BY reg.id`,
+        WHERE t.parent_id = ? AND ${resolverSql("t")} AND reg.id > ? ORDER BY reg.id`,
     )
     .pluck()
     .all(rootId, pushed) as string[];
@@ -5028,7 +5035,7 @@ function assertReturnDestination(db: Db, input: Pick<RegisterTaskInput, "type" |
 /** The parent this row is holding up, or NULL — `listYourTasks` and `questionBlocking` share it. A settled parent waits on nothing
  *  (ADR 0458 決定5: a version question under a settled task holds its readers, not the task). */
 function blockingSql(rowRef: string): string {
-  return `CASE WHEN ${awaitedChildSql(rowRef)} AND EXISTS (SELECT 1 FROM tasks bp WHERE bp.id = ${rowRef}.parent_id AND ${unsettledSql("bp.status")})
+  return `CASE WHEN (${awaitedChildSql(rowRef)} OR ${resolverSql(rowRef)}) AND EXISTS (SELECT 1 FROM tasks bp WHERE bp.id = ${rowRef}.parent_id AND ${unsettledSql("bp.status")})
     THEN ${rowRef}.parent_id END`;
 }
 
@@ -5216,7 +5223,8 @@ export function openedPlaceNames(db: Db, taskId: string, defaultWorkspaceName: s
   return (JSON.parse(names) as (string | null)[]).filter((name): name is string => name !== null);
 }
 
-/** 計画の work か(ADR 0384 決定4): type が work で、自身も `parent_id` をたどった祖先も付帯子でない。`idRef` は task の id の SQL 式。 */
+/** 計画の work か(ADR 0384 決定4): type が work で、自身も `parent_id` をたどった祖先も親が待つ子(分解の子)の系譜にある —— 付帯子も解き手
+ *  (ADR 0492 決定3、付帯子でない独自の種類)も計画の work ではない。`idRef` は task の id の SQL 式。 */
 function planWorkSql(idRef: string): string {
   return `(EXISTS (SELECT 1 FROM tasks w WHERE w.id = ${idRef} AND w.type = 'work')
     AND NOT EXISTS (WITH RECURSIVE up(id, parent_id) AS (

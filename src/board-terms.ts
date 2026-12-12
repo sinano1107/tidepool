@@ -93,6 +93,12 @@ export const BOARD_TERMS = {
     definition:
       "The learner is the board's statistical recommender: at each pickup it records, in shadow, the cell (provider, model, effort) it would have chosen beside the cell that actually ran, and it chooses cells only once promoted — the board's periodic routing review proposes that and a human approves it",
   },
+  /** 着地の待ちと直接 cancel の範囲を言う文が名指す(ADR 0482 / ADR 0492 決定3)。 */
+  conflictResolver: {
+    glossary: "Conflict resolver",
+    definition:
+      "A conflict resolver is an agent task the board raises, without asking a human, to resolve one merge conflict into a task branch; while it is unsettled, that branch's content does not land, and cancelling it hands the conflict to a human in a workbench",
+  },
   /** 管理MCP の question の注釈が名指す(ADR 0459 決定5、#4300)。 */
   recipientQuestion: {
     glossary: "recipient question",

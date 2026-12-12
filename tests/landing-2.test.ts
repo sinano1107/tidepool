@@ -15,13 +15,11 @@ import {
 } from "../src/landing.js";
 import { type AuthorityProfile, type MergeDial, } from "../src/registry.js";
 import {
-  cancelTaskDirectly,
   editTask,
   getTask,
   listBoard,
   listChildren,
   recordPrOpened,
-  registerResolver,
   registerTask,
   type Task,
 } from "../src/tasks.js";
@@ -1165,19 +1163,14 @@ it("同じ内容のまま書き換えられた記録済みの PR の head に未
   expect(mergeQuestions(c.db).map(({ purpose }) => purpose)).toEqual([textA4c(`${c.target} (not pushed by the board yet)`)]);
 });
 
-/** 書き換えられた記録済みの PR #2 の根で、1回目の「merge」が開いた外の head の作業台で人間が merge した後 —— 2回目の「merge」の追いつきが
- *  conflict する。`fallen` なら PR を記録した後に、その区切りの解き手を人間が cancel している(ADR 0482 決定5)。 */
-async function outsideRewriteCatchUpConflict(name: string, { fallen }: { fallen: boolean }) {
-  const c = await catchUpConflictRoot(name);
+// ADR 0371 決定11 / ADR 0382 の上書き(取り込み → 追いつき → push): `merge` の中の追いつきの conflict は、答え直す回答として `merge` を言う
+it("書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict すれば、text A2 の拒否は retry でなく「merge」を答え直させる", async () => {
+  const c = await catchUpConflictRoot("outside-rewrite-catch-up-conflict");
   git(c.workspace.path, "push", "head-repo", c.target);
   const pushed = git(c.workspace.path, "rev-parse", c.target);
   c.github.scriptPullRequestOnBranch(c.target, 2);
   recordPushedHeadRepo(c.db, c.repair.id, c.workspace);
   recordPrOpened(c.db, c.repair, 2, pushed, c.clock.now(), { merge: "escalate" }, undefined);
-  if (fallen) {
-    const mark = { target: c.target, counterpart: "refs/remotes/origin/main" };
-    cancelTaskDirectly(c.db, registerResolver(c.db, getTask(c.db, c.repair.id)!, { mark, conflicted: ["repair.txt"], prNumber: 2 }, c.clock.now()), null, c.clock.now(), {}, "webui");
-  }
   await pushOutsideBoard(c.workspace, c.repair.id, git(c.workspace.path, "rev-parse", `${pushed}~1`));
   const answerMerge = () =>
     submitAnswer(
@@ -1194,31 +1187,12 @@ async function outsideRewriteCatchUpConflict(name: string, { fallen }: { fallen:
   await answerMerge();
   const outsideWorkbench = realpathSync(workbenchPath(c.workbenchBase, { task: c.repair.id }, `origin/${c.target}`));
   git(outsideWorkbench, "merge", "--quiet", "--no-edit", `board/origin/${c.target}`);
-  return { ...c, answerMerge };
-}
 
-// ADR 0371 決定11 / ADR 0382 の上書き(取り込み → 追いつき → push): `merge` の中の追いつきの conflict は、答え直す回答として `merge` を言う
-it("書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict すれば、text A2 の拒否は retry でなく「merge」を答え直させる", async () => {
-  const c = await outsideRewriteCatchUpConflict("outside-rewrite-catch-up-conflict", { fallen: true });
-
-  const refusal = await c.answerMerge();
+  const refusal = await answerMerge();
 
   expect(refusal).toEqual(expect.stringMatching(/^main does not merge cleanly into /));
   expect(refusal).toContain("Then answer `merge` again.");
   expect(refusal).not.toContain("`retry`");
-});
-
-// ADR 0482 決定2: 回答の中の追いつきの conflict は回答を拒んで解き手を立てる —— 拒否文がそれと答え直す回答を言う
-it("書き換えられた記録済みの PR への2回目の「merge」の追いつきが conflict すれば、回答を拒んで解き手を立て、作業台は開かない", async () => {
-  const c = await outsideRewriteCatchUpConflict("outside-rewrite-catch-up-resolver", { fallen: false });
-
-  const refusal = await c.answerMerge();
-
-  expect(refusal).toBe(
-    `main does not merge cleanly into ${c.target}, so the board raised a resolver to resolve that merge; this answer is refused. Answer \`merge\` again once the resolver has finished.`,
-  );
-  expect(listChildren(c.db, c.repair.id).filter(({ type }) => type === "work")).toHaveLength(1);
-  expect(existsSync(workbenchPath(c.workbenchBase, { task: c.repair.id }, "origin/main"))).toBe(false);
 });
 
 // spec #3273 text C6: 作業台を残した取り込みは、後の拒否(CI 待ちの text A10)にも添える

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { BOARD_ACTOR_ID } from "./actor-id.js";
+import type { AssigneeDeps } from "./assignee.js";
 import type { BoardState } from "./board-state.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences, type MergeReferenceWarning } from "./commit-references.js";
@@ -921,6 +922,8 @@ export interface Landing {
 export interface LandingDeps {
   db: Db;
   clock: Clock;
+  /** ADR 0459 決定5: 解き手に写す担い手が通る assignee の門 —— 人間の登録と同じ registry の読み。 */
+  assigneeDeps?: AssigneeDeps;
   workspace?: WorkspaceConfig;
   resolveWorkspace?: (taskWorkspace: string | null) => WorkspaceConfig;
   github: GitHubClient | null;
@@ -2037,17 +2040,19 @@ export function createLanding(deps: LandingDeps): Landing {
         if (caughtUp) ctx.outcome.kept.push(caughtUp);
         // ADR 0371 決定11: conflict の拒否は答え直す回答を言う —— `merge` の中の追いつきなら `merge`
         const answer = ctx.intake?.entry === "landing_merge" ? "merge" : "retry";
-        // ADR 0482 決定2・5: conflict は盤面が立てる解き手が受ける —— 人間担当の根、区切りの3本目、cancel された解き手の後は今の作業台と question
+        // ADR 0482 決定2・5: conflict は盤面が立てる解き手が受ける。今の作業台と question が受けるのは、人間担当の根、区切りの3本目・cancel された
+        // 解き手の後、担い手を写せないとき(ADR 0459 決定5)、外の head への `merge` 回答(ADR 0482 決定4: 外の head の PR には解き手を立てない)
         const mark = { target: taskBranch(task.id), counterpart: exactProtectedBranchRef(workspace) };
-        const raiseResolver = !isHumanAssigned(task) && nextCatchUpReceiver(deps.db, task.id) === "resolver"
-          ? (conflicted: string[]) => registerResolver(deps.db, task, { mark, conflicted, prNumber: task.pr_number }, deps.clock.now())
+        const raiseResolver = answer === "retry" && !isHumanAssigned(task) && nextCatchUpReceiver(deps.db, task.id) === "resolver"
+          ? (conflicted: string[]) => registerResolver(deps.db, task, { mark, conflicted, prNumber: task.pr_number }, deps.clock.now(), deps.assigneeDeps) !== undefined
           : undefined;
-        if (!catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver)) return undefined;
-        // 解き手を立てたら昇格の失敗の question は立てない —— 根の着地は書く先の生きている受け手を待つ。回答はそれを言って拒む
+        if (catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver) === "caught up") return undefined;
+        // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
+        // 立てない —— 根の着地は書く先の生きている受け手を待つ
         if (ctx.intake) {
           return failedAnswer(
             `${protectedBranch(workspace)} does not merge cleanly into ${mark.target}, so the board raised a resolver to resolve that merge; ` +
-              `this answer is refused. Answer \`${answer}\` again once the resolver has finished.`,
+              "this answer is refused. Answer `retry` again once the resolver has finished.",
           );
         }
         return rootStop(workspace.name, { record: true, quarantine: false });
@@ -2222,8 +2227,8 @@ export function createLanding(deps: LandingDeps): Landing {
         if (typeof expected !== "string") return expected;
         const closed = closedMergeAnswer();
         if (closed) return closed;
-        const raised = catchUp();
-        if (raised) return raised;
+        const resolverWait = catchUp();
+        if (resolverWait) return resolverWait;
         const sha = taskBranchTip(workspace, task.id);
         // ADR 0387 決定4: push の前から最後に push した値を書くまで、tick と人間の merge 回答と同じ根の印を持つ —— その間に読まれた
         // 盤面自身の head を、盤面の push していない head と読ませない。取れなければ撃たず次の突きへ回す(回答の中の収束なら答え直させる)。
@@ -2277,8 +2282,8 @@ export function createLanding(deps: LandingDeps): Landing {
         }
         const expected = await judgeHeadBeforePush(found ?? undefined, found?.number);
         if (typeof expected !== "string") return expected;
-        const raised = catchUp();
-        if (raised) return raised;
+        const resolverWait = catchUp();
+        if (resolverWait) return resolverWait;
         // profile を読むのは面を開く時点だけ —— 開いている PR への push は読まない(ADR 0217 決定3)
         const resolved = readAuthority(task, deps.clock.now());
         if (!("profile" in resolved)) return quarantined("agent", resolved.quarantinedAgent);

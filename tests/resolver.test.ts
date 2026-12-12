@@ -6,10 +6,11 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import { landingBlock } from "../src/landing.js";
-import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, pickupTask, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
-import { type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { cancelTaskDirectly, completeTask, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
+  boardAdvancesTaskBranch,
   checkoutTaskBranch,
   commitWork,
   completeAtGate,
@@ -37,7 +38,11 @@ const COUNTERPART = "refs/remotes/origin/main";
 
 /** done の根 —— `task/<root>` は `conflict.txt` を変え、origin の保護ブランチも同じ行を変えた。`protectedSide` は保護ブランチ側に
  *  足す内容(publisher の clone で commit して push する)。名前の場所の写し `refs/remotes/origin/main` はその後に引く。 */
-async function conflictedRoot(name: string, protectedSide: (publisher: string, ws: WorkspaceConfig, db: ReturnType<typeof openDb>) => void | Promise<void> = () => {}) {
+async function conflictedRoot(
+  name: string,
+  protectedSide: (publisher: string, ws: WorkspaceConfig, db: ReturnType<typeof openDb>) => void | Promise<void> = () => {},
+  file = "conflict.txt",
+) {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
@@ -46,13 +51,13 @@ async function conflictedRoot(name: string, protectedSide: (publisher: string, w
   rememberFixtureHeadRepos(db);
   const root = registerTask(db, { type: "work", title: "root", purpose: "ship the root change", completion_criteria: "the PR exists" }, NOW, ...HUMAN_WEBUI);
   checkoutTaskBranch(db, ws, root.id);
-  commitWork(ws.path, "conflict.txt", "root version\n");
+  commitWork(ws.path, file, "root version\n");
   git(ws.path, "checkout", "main");
   completeOnTaskBranch(db, root, EXECUTOR, NOW);
   settleReviews(db, NOW);
   const publisher = await tempDir("tidepool-protected-side-");
   git(publisher, "clone", ws.repo!, ".");
-  commitWork(publisher, "conflict.txt", "protected version\n");
+  commitWork(publisher, file, "protected version\n");
   await protectedSide(publisher, ws, db);
   git(publisher, "push", "origin", "main");
   git(ws.path, "fetch", "origin", "main");
@@ -113,7 +118,7 @@ it("保護ブランチの履歴にある別の task の commit は、保護ブ�
 
 /** 根の解き手を登録して拾い、checkout を開く(相手側は名前の場所の origin の保護ブランチの写し)。 */
 async function pickedResolver(db: ReturnType<typeof openDb>, ws: WorkspaceConfig, root: Task) {
-  const registered = registerResolver(db, root, { mark: { target: `task/${root.id}`, counterpart: COUNTERPART }, conflicted: ["conflict.txt"], prNumber: 7 }, NOW);
+  const registered = registerResolver(db, root, { mark: { target: `task/${root.id}`, counterpart: COUNTERPART }, conflicted: ["conflict.txt"], prNumber: 7 }, NOW)!;
   const resolver = pickupTask(db, registered, "deckhand", NOW)!;
   const place = await prepareAtPickup(db, ws, resolver);
   return { resolver, place };
@@ -129,7 +134,7 @@ function resolveAndCommit(place: RunPlace) {
 it("盤面が人間の回答なしに根へ解き手を登録する —— 名義は盤面、印は書く先と相手側、assignee は根の担い手、question は立てない", async () => {
   const { db, root } = await conflictedRoot("resolver-registration");
 
-  const resolver = registerResolver(db, root, { mark: { target: `task/${root.id}`, counterpart: COUNTERPART }, conflicted: ["conflict.txt", "lib/b.ts"], prNumber: 7 }, NOW);
+  const resolver = registerResolver(db, root, { mark: { target: `task/${root.id}`, counterpart: COUNTERPART }, conflicted: ["conflict.txt", "lib/b.ts"], prNumber: 7 }, NOW)!;
 
   expect(resolver).toMatchObject({ type: "work", parent_id: root.id, assignee: EXECUTOR });
   expect(resolverMarkOf(db, resolver.id)).toEqual({ target: `task/${root.id}`, counterpart: COUNTERPART });
@@ -225,9 +230,11 @@ it("未決着の持ち主は、未決着の解き手がいる間 blocked で完�
     db.close();
   });
   const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  const resolver = registerResolver(db, owner, { mark: ROOT_MARK(owner), conflicted: ["a.txt"], prNumber: null }, NOW);
+  const resolver = registerResolver(db, owner, { mark: ROOT_MARK(owner), conflicted: ["a.txt"], prNumber: null }, NOW)!;
 
   expect(hasUnfinishedChildren(db, owner.id)).toBe(true);
+  // 共有の blocked 述語の行の側: 解き手の行は塞いでいる持ち主を名指す
+  expect(questionBlocking(db, resolver.id)).toBe(owner.id);
   expect(() => completeTask(db, getTask(db, owner.id)!, WORK_COMPLETION, "kani", NOW, "worker")).toThrow("a task with unfinished children cannot complete");
 
   cancelTaskDirectly(db, getTask(db, owner.id)!, null, NOW, {}, "webui");
@@ -272,7 +279,7 @@ const cleanRoot = (name: string) =>
 // ADR 0482 決定4・6: pickup の時点で merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session は始まらない
 it("pickup の入口で書く先と相手側の merge が clean なら、盤面がその merge で task/<root> を進め、解き手を拾わずに盤面の名義で cancel する", async () => {
   const { db, ws, root } = await cleanRoot("resolver-clean-at-pickup");
-  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
   const [target, counterpart] = [git(ws.path, "rev-parse", `task/${root.id}`), git(ws.path, "rev-parse", COUNTERPART)];
 
   expect(await settleCleanResolverAtPickup(db, ws, resolver, undefined, () => NOW)).toBe(true);
@@ -285,14 +292,14 @@ it("pickup の入口で書く先と相手側の merge が clean なら、盤面�
   expect(events.find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { kind: "task_cancelled", resolver_merged_cleanly: merged } });
   // 盤面の cancel は作業台へ倒さない —— 立った1本には数え(区切りに2本まで)、2本目が立てば区切りの上限に届く
   expect(nextCatchUpReceiver(db, root.id)).toBe("resolver");
-  const second = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  const second = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
   completeTask(db, second, WORK_COMPLETION, EXECUTOR, NOW, "worker");
   expect(nextCatchUpReceiver(db, root.id)).toBe("workbench");
 });
 
 it("pickup の入口で merge が conflict すれば、盤面は何も書かず解き手は今どおり拾われる", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-conflict-at-pickup");
-  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
   const target = git(ws.path, "rev-parse", `task/${root.id}`);
 
   expect(await settleCleanResolverAtPickup(db, ws, resolver, undefined, () => NOW)).toBe(false);
@@ -303,9 +310,56 @@ it("pickup の入口で merge が conflict すれば、盤面は何も書かず�
 
 it("人間が cancel した解き手は区切りの最後なら作業台へ倒す(盤面の cancel との違い)", async () => {
   const { db, root } = await conflictedRoot("resolver-human-cancel-falls");
-  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW);
+  const resolver = registerResolver(db, root, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: null }, NOW)!;
 
   cancelTaskDirectly(db, resolver, null, NOW, {}, "webui");
 
   expect(nextCatchUpReceiver(db, root.id)).toBe("workbench");
+});
+
+it("conflict した path は引用されずに解き手へ渡る(英数字でない名前も)", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-non-ascii-path", undefined, "解き手.txt");
+  let named: string[] = [];
+
+  const outcome = catchUpTaskBranch(db, ws, root.id, await tempDir("tidepool-workbenches-"), NOW, "retry", (conflicted) => {
+    named = conflicted;
+    return true;
+  });
+
+  expect(outcome).toBe("resolver raised");
+  expect(named).toEqual(["解き手.txt"]);
+});
+
+/** 拾った解き手の session が何も commit せずに終わり、解放された後。 */
+async function releasedUnfinished(name: string) {
+  const { db, ws, root } = await conflictedRoot(name);
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const first = latestEventOfTask(db, resolver.id, "task_checkout_opened")!.payload.resolver_values!;
+  releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);
+  return { db, ws, root, resolver, first };
+}
+
+// spec story 42: 拾い直しても盤面が同じ merge を始め直す。解放は進行中の merge を取り置くので task/<id> に印つきの WIP は載らず、印は入れ子にならない
+it("拾い直した解き手の checkout にも、記録した値と1重の conflict の印つきの進行中の merge がある", async () => {
+  const { db, ws, resolver, first } = await releasedUnfinished("resolver-repickup");
+
+  const again = await prepareAtPickup(db, ws, getTask(db, resolver.id)!);
+
+  expect(latestEventOfTask(db, resolver.id, "task_checkout_opened")?.payload.resolver_values).toEqual(first);
+  expect(git(again.path, "rev-parse", "MERGE_HEAD")).toBe(first.counterpart);
+  const marked = readFileSync(join(again.path, "conflict.txt"), "utf8");
+  expect(marked.match(/^<<<<<<< /gm)).toHaveLength(1);
+  expect(git(again.path, "show", `${TASK_DIFF_START_REF}:conflict.txt`)).toBe(marked.trimEnd());
+});
+
+// ADR 0482 決定6 の終わりの文: 作業中に書く先が進んだ分は完了後の追いつきが受ける —— 拾い直しは前に記録した書く先の値のまま
+it("書く先が進んだ後に拾い直した解き手は、前に記録した書く先の値のまま merge を始め直す", async () => {
+  const { db, ws, root, resolver, first } = await releasedUnfinished("resolver-repickup-moved");
+  const moved = boardAdvancesTaskBranch(db, ws, root.id, first.target, git(ws.path, "rev-parse", `${first.target}^{tree}`));
+
+  const again = await prepareAtPickup(db, ws, getTask(db, resolver.id)!);
+
+  expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(moved);
+  expect(latestEventOfTask(db, resolver.id, "task_checkout_opened")?.payload.resolver_values).toEqual(first);
+  expect(git(again.path, "rev-parse", "MERGE_HEAD")).toBe(first.counterpart);
 });

@@ -508,11 +508,12 @@ const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   }
   // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
   // ADR 0424 決定1 / ADR 0479 決定2: 始点の取れない tip も worker が積み直せる —— delta が取れずに回収へ落ちる前に、直し方を言って拒む
-  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip);
-  if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
-  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 門だけが掛ける
+  // ADR 0482 決定6: 解き手の tip は記録した2つの値を祖先に持つ —— 門だけが掛け、差分の判定より先に掛ける(相手側を捨てた tip は、始点にある
+  // 相手側の path を消したと読まれ、人間しか書けない path の誤った拒否になる)
   const lacking = resolverTipRefusal(deps.db, workspace.namedPlace, task.id, tip);
   if (lacking) throw new DomainError(describeRefusal(lacking));
+  const judgement = refusedEntries(deps.db, workspace.namedPlace, task, () => deps.clock.now(), tip);
+  if (judgement.refusal) throw new DomainError(describeRefusal(judgement.refusal));
   return { changed: changedPaths(), judged: judgement.judged, forkSource: judgement.forkSource };
 };
 

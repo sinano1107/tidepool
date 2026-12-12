@@ -550,7 +550,7 @@ export function boardProse(input: {
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
-    ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff)}` : ""],
+    ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered)],
     ["declined_children", declinedChildrenSection(db, undelivered)],
@@ -608,11 +608,11 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
 }
 
 /** ADR 0457 決定4: checkout の事実を述べ、skill の名前は出さない —— どの workspace でも同じ文。始点が無ければ無いことと理由。 */
-function taskDiffSentence(diff: TaskDiffRecord): string {
-  // ADR 0482 決定6: 解き手の始点は2つの値の機械的な merge で HEAD の祖先ではない —— merge-base を取る `...` でなく直に比べる
+function taskDiffSentence(diff: TaskDiffRecord, readerId: string): string {
+  // ADR 0482 決定6: 解き手の始点は2つの値の機械的な merge で HEAD の祖先ではない —— merge-base を取る `...` でなく直に比べる。commit するのは解き手自身
   if ("start" in diff && diff.merge) {
     return `In your checkout, the changes of task ${diff.task} run from the ref ${TASK_DIFF_START_REF} — the board's mechanical merge of the two recorded values, ` +
-      `conflict markers included — to HEAD: \`git diff ${TASK_DIFF_START_REF} HEAD\` shows them once you commit.`;
+      `conflict markers included — to HEAD: \`git diff ${TASK_DIFF_START_REF} HEAD\` shows them${diff.task === readerId ? " once you commit" : ""}.`;
   }
   if ("start" in diff) {
     return `In your checkout, the changes of task ${diff.task} run from the ref ${TASK_DIFF_START_REF} to HEAD: \`git diff ${TASK_DIFF_START_REF}...HEAD\` shows them.`;
