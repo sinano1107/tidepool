@@ -83,6 +83,9 @@ gate issue fails with that limit, remove the edges to closed issues and add it a
 as history: each `high` issue's own comment says which test put it there.
 
 **Default is `low`** when it is unclear whether a test applies. Whoever files an issue labels it; raising it needs one line saying what it blocks.
+The filer also draws the gate issue's edge when it can. A filer that cannot — a board worker, whose GitHub verbs have no
+blocked-by — sets the label only; its issue arrives on `needs-triage` or `needs-info`, and triage draws the missing edge:
+whoever triages an issue (`/triage`, `/triage-sweep`) and leaves it on `high` makes sure the gate issue is blocked by it.
 Readers: `/triage-sweep` orders its queue unlabeled → `high` → `medium` and leaves `low` out unless invoked
 as `/triage-sweep <N> low`, which sweeps only the `low` set; the sweep
 applies the label itself (it is not a state move, so no approval is involved); filing steps in `/triage`,
