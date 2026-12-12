@@ -2352,10 +2352,19 @@ export function createLanding(deps: LandingDeps): Landing {
         continue;
       }
       if (quarantinedRoot(workspace.name)) continue;
+      // 比較の止まり(Quarantine に落とすものは比較自身が落とす)と、根ごとの食い違いは根の pass が名指す —— この回は書かない
+      const compared = () => {
+        try {
+          stopRootIfRefsMoved(workspace);
+          return true;
+        } catch (error) {
+          if (!(error instanceof RootStopped)) console.error(`[landing] could not compare the refs of workspace ${workspace.name} before the write-target pass:`, error);
+          return false;
+        }
+      };
       try {
-        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => stopRootIfRefsMoved(workspace));
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared);
       } catch (error) {
-        if (error instanceof RootStopped) continue;
         quarantineWorkspace(deps.db, workspace.name, error, now());
       }
     }

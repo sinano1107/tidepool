@@ -243,3 +243,14 @@ it("別の理由の Quarantine の受理は、生きている受け手のいる�
   expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(false);
   expect(getTask(b.db, question!.id)!.status).toBe("todo");
 });
+
+it("cancel 済みの持ち主の書く先への conflict には受け手を立てず、Quarantine も立てない", async () => {
+  const b = await boardWithParent();
+  await completedChild(b, { release: tornDown(b) });
+  cancelTaskDirectly(b.db, getTask(b.db, b.parent.id)!, null, b.clock.now(), {}, "webui");
+
+  await convergence(b).converge();
+
+  expect(receivers(b.db, `task/${b.parent.id}`)).toEqual([]);
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+});

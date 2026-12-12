@@ -1627,6 +1627,14 @@ it("PR を開いた後に積み残しが残れば landed を返さず、内容�
   expect(getTask(db, work.id)?.pr_number).toBe(1);
   const failures = promotionFailures(db, work.id);
   expect(failures.map((q) => q.purpose)).toEqual([expect.stringContaining(`task/${repair.id}`)]);
+  // 受け手が生きている間の retry は受け手のいる書く先を撃ち直さず、2つ目の作業台も開かず、積み残しの verdict で拒まれる(ADR 0492 決定5)
+  const root = git(workspace.path, "rev-parse", `task/${work.id}`);
+  await expect(answerPromotion(db, clock, landing, workspace, failures[0]!, "retry")).rejects.toThrow(
+    `pushed task/${work.id}, but the content of task/${repair.id} has not reached it`,
+  );
+  expect(git(workspace.path, "rev-parse", `task/${work.id}`)).toBe(root);
+  expect(listBoard(db).filter((task) => task.status === "todo" && task.question_merge_back_target === `task/${work.id}`)).toHaveLength(1);
+  expect(listEventsOfKinds(db, ["workbench_taken_in"])).toEqual([]);
   await takeInConflictingRepair(db, clock, workspace, workbenchBase, work, repair);
 
   await answerPromotion(db, clock, landing, workspace, failures[0]!, "retry");

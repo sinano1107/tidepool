@@ -5984,7 +5984,7 @@ export function rewindStop(workspace: WorkspaceConfig, taskId: string, head: str
 
 /** ADR 0240 決定4: 内容が帰り先(lineage が指す祖先のタスクブランチ)に届いていない done の work と、その帰り先。`root` があれば
  *  その分解ツリーの中だけ(ADR 0371 決定10)。新しい行から並べる —— 子孫の内容を先に子へ運んでから、子を親へ運ぶ。読めなければ投げる(fail-closed)。
- *  shortcut: その workspace の done の子をすべて読む。回答のたびなので、遅くなれば着地の終わった木を SQL で外す。 */
+ *  shortcut: その workspace の done の子をすべて git で読む —— 収束の書く先の pass は突きのたびに読む。収束が遅くなれば着地の終わった木を SQL で外す。 */
 function undeliveredMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6071,13 +6071,15 @@ export function deliverMergeBacks(
   /** 作業台を開く基点(ADR 0373 決定9)。 */
   workbenchBase: string,
   now: () => Date,
-  /** 運ぶものがあるときだけ、最初の書き込みの前に掛ける基準の比較(ADR 0370 決定1)—— 帯域外の値を運ばない。 */
-  compareRefs: () => void,
+  /** 運ぶものがあるときだけ、最初の書き込みの前に掛ける基準の比較(ADR 0370 決定1)—— 帯域外の値を運ばない。偽ならこの回は書かない。 */
+  compareRefs: () => boolean,
 ): void {
-  if (undeliveredMergeBacks(db, workspace, defaultWorkspaceName, undefined, now, true).length === 0) return;
-  compareRefs();
+  if (undeliveredMergeBacks(db, workspace, defaultWorkspaceName, undefined, now, true).length === 0 || !compareRefs()) return;
   carryMergeBacks(db, workspace, defaultWorkspaceName, undefined, now, {
-    onConflict: (conflict) => raiseMergeBackReceiver(db, workspace, workbenchBase, conflict, now()),
+    // ADR 0492 決定6: 持ち主の cancel は受け手を閉じる —— cancel 済みの持ち主には受け手を立てない
+    onConflict: (conflict) => {
+      if (getTask(db, taskIdOfBranch(conflict.target))?.status !== "cancelled") raiseMergeBackReceiver(db, workspace, workbenchBase, conflict, now());
+    },
     skipUnreadable: true,
   });
 }
