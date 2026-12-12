@@ -544,8 +544,8 @@ it("走査中に1枚の PR が読めなくても、走査は倒れず残りの q
   expect((await byPr(2)).status).toBe("done");
 });
 
-// ADR 0482 決定9: `external` の PR は conflict を解くための状態の読みだけを受け(ADR 0079 決定2 の上書き)、外の merge は記録しない
-it("external の PR は open な merge question を残さず、走査は conflict の状態の読みを1回撃つだけで、外の merge を記録しない(ADR 0079 決定2/3)", async () => {
+// 盤面の配線: 外の merge の走査の間隔が `external` の PR の conflict の読み(ADR 0482 決定9)に届く。読みの振る舞いは landing-conflicting-pr.test.ts が持つ
+it("external の PR は open な merge question を残さず、外の merge の走査がその PR の状態を読む", async () => {
   const { workspace: ws } = await makeLandingWorkspace("sandbox");
   t = await bootTidepool({
     workspace: ws,
@@ -561,13 +561,9 @@ it("external の PR は open な merge question を残さず、走査は conflic
   await completeIntegrationReviews(t, task.id);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.pr_number).toBe(1);
 
-  // PR は盤面の外で merge される — 観測しないことが宣言どおりの姿である
-  t.github.scriptMergedOutside(1);
   await t.clock.advance(SCAN);
 
   expect(t.github.stateChecks.map(({ number }) => number)).toEqual([1]);
-  const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
-  expect(events.filter((e: any) => e.kind === "pr_merge_observed")).toEqual([]);
 });
 
 it("a low-risk task under auto_if_ci_green queues for auto-merge instead of asking, then merges once the poll sees CI green", async () => {

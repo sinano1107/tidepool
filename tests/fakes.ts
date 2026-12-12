@@ -784,7 +784,8 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   /** GitHub's `mergeable` on one PR from here on (ADR 0482 決定9) —— default MERGEABLE, so tests unrelated to conflicts never script it.
-   *  The fake does not compute it from git: a test that scripts CONFLICTING also builds the conflict it means. */
+   *  The fake does not compute it from git: the git state is the test's to build, and a test may script CONFLICTING over a clean merge to
+   *  reach the board's clean catch-up. */
   scriptMergeable(number: number, mergeable: PrMergeable): void {
     this.scripted(number).mergeable = mergeable;
   }

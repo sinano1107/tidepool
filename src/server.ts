@@ -765,8 +765,11 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
   // freshness a human's pending judgement needs is human-scale, and folding
   // this into the 60s poll above would widen that poll's firing condition
   // from "the auto-merge queue is non-empty" to "a merge question is open".
-  // The scan buys comfort only (correctness is the answer-time backstop's
-  // job), so the 10 minutes is not a thing to "fix" down to 60 seconds.
+  // For settling, the scan buys comfort only (correctness is the answer-time
+  // backstop's job). It is also the only reader that finds a conflict with the
+  // protected branch on an escalate or external PR (ADR 0482 決定9); 10 minutes
+  // suits that too, since the PR waits on a human answer or on GitHub's own
+  // merge either way. So the 10 minutes is not a thing to "fix" down to 60 seconds.
   const stopOutsideMergeScan =
     landingPollingEnabled
       ? options.clock.setInterval(() => {

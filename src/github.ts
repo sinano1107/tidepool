@@ -214,6 +214,9 @@ type GhPrState = {
   mergeable?: PrMergeable;
 };
 
+/** The `gh pr view --json` fields `prStateRead` parses. */
+const PR_STATE_FIELDS = "state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable";
+
 function prStateRead(parsed: GhPrState): PrStateRead {
   const { state, mergedBy, headRefOid, headRefName, headRepository, baseRefName, baseRefOid, mergeable } = parsed;
   return {
@@ -713,7 +716,7 @@ export class GhCliClient implements GitHubClient {
     let parsed: GhPrState & { statusCheckRollup?: RollupEntry[] };
     try {
       parsed = JSON.parse(
-        await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", "state,statusCheckRollup,headRefOid,mergedBy,baseRefName,baseRefOid,headRefName,headRepository,mergeable"]),
+        await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", `${PR_STATE_FIELDS},statusCheckRollup`]),
       );
     } catch (err) {
       // ADR 0402 決定3: 版の門の拒否は読めなかったのではなく止まった —— 呼び手が待つか拒むかを決める
@@ -737,7 +740,7 @@ export class GhCliClient implements GitHubClient {
   }
 
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
-    const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", "state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable"]);
+    const output = await this.gh(ref.workspace, ["pr", "view", String(ref.number), "--json", PR_STATE_FIELDS]);
     return prStateRead(JSON.parse(output) as GhPrState);
   }
 

@@ -18,7 +18,7 @@ import {
   registerThroughHumanDoor,
   submitAnswer,
 } from "../src/human-verbs.js";
-import { createLanding, type LandingDeps, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding } from "../src/landing.js";
+import { conflictedPrRoute, createLanding, type LandingDeps, registerPrPromotionFailureQuestion, taskIdsAwaitingLanding } from "../src/landing.js";
 import { quarantineAgent } from "../src/quarantine.js";
 import {
   approvalAnnotation,
@@ -1543,10 +1543,8 @@ it("merge 回答の merge が失敗したら印は放され、次の merge 回�
     };
   };
 
-  // spec #3273 text A6
-  await expect(answer()).rejects.toThrow(
-    "merging PR #42 failed: Pull request is not mergeable: merge conflict. If PR #42 conflicts with main and its head is the one the board last pushed, the board resolves that: it merges main into the head and pushes the result when that merge is clean; otherwise it raises a conflict resolver to resolve the merge, or opens a workbench and asks you in a question when a resolver cannot take it. Answer again once the board has pushed the new head and its CI has reported. To resolve it yourself instead, merge main into the PR's head in your own clone and push it — do not rebase or force-push; the board treats such a head as rewritten outside — then answer `merge`: the board refuses it once, listing the commits you pushed, and closes this question — answer `merge` on the new question it names to merge. A conflict resolver is an agent task the board raises, without asking a human, to resolve one merge conflict into a task branch; while it is unsettled, that branch's content does not land, and cancelling it hands the conflict to a human in a workbench.",
-  );
+  // spec #3273 text A6: 失敗の文の後ろに conflict の道を足す —— 道の全文は landing-2.test.ts が持つ
+  await expect(answer()).rejects.toThrow(`merging PR #42 failed: Pull request is not mergeable: merge conflict.${conflictedPrRoute(42, PRODUCT, undefined)}`);
   await expect(answer()).resolves.toMatchObject({ status: "done" });
   expect(github.merged).toEqual([{ path: PRODUCT.path, number: 42 }]);
   expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }]);

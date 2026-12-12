@@ -4864,8 +4864,14 @@ export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workb
   // ADR 0459 決定5: 写せない担い手は人間に問う —— 人間が実装した根の担い手は agent でないので、その conflict は人間の道(作業台)が受ける
   const carrier = lineageCarrier(db, getTask(db, rootId)!);
   if (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) return "workbench";
+  const raised = resolversInPeriod(db, rootId);
+  return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
+}
+
+/** ADR 0482 決定5: 根の今の区切り(最後の push の後)に立った解き手の状態、登録順 —— 盤面の名義でない cancel は `fell`。 */
+function resolversInPeriod(db: Db, rootId: string): string[] {
   const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
-  const raised = db
+  return db
     .prepare(
       `SELECT CASE WHEN t.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = t.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}')
                    THEN 'fell' ELSE t.status END
@@ -4874,8 +4880,10 @@ export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workb
     )
     .pluck()
     .all(rootId, pushed) as string[];
-  return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
 }
+
+/** ADR 0482 決定5: 根の今の区切りに解き手が立ったか —— 立っていれば、区切りを閉じる push の前に追いつきを撃つ(conflict し直せば同じ区切りに数える)。 */
+export const resolverRaisedInPeriod = (db: Db, rootId: string): boolean => resolversInPeriod(db, rootId).length > 0;
 
 /** ADR 0482 決定4・6: 盤面が解き手を盤面の名義で cancel する —— pickup の時点の merge が clean だった(`merged` は書く先を進めた merge)。 */
 export function cancelResolverByBoard(db: Db, resolverId: string, merged: string, now: Date): void {

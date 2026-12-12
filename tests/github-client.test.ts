@@ -406,7 +406,7 @@ it("readPullRequest reads CI, state, merge author, head, base and mergeable in o
 
   expect(pr).toEqual({ ci: "success", state: "MERGED", head: "abc123", mergedBy: "app/tidepool-board", mergeable: "UNKNOWN", base: { branch: "main", sha: "abc456" } });
   expect((await readFile(logPath, "utf8")).trim().split("\n")).toEqual([
-    "pr view 7 --json state,statusCheckRollup,headRefOid,mergedBy,baseRefName,baseRefOid,headRefName,headRepository,mergeable -R acme/widget",
+    "pr view 7 --json state,mergedBy,headRefOid,baseRefName,baseRefOid,headRefName,headRepository,mergeable,statusCheckRollup -R acme/widget",
   ]);
 });
 
