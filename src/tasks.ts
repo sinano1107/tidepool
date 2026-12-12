@@ -1159,6 +1159,15 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
 }
 
+/** ADR 0482 決定5: 根 `rootId` の開いている作業台の question —— 開いている昇格の失敗の question のうち、食い違いの question(ADR 0399 決定5)でないもの。
+ *  「解けなかった」の印、追いつきの作業台の受け手、外の観測が閉じる question がこれを読む。 */
+export function openWorkbenchQuestionIds(db: Db, rootId: string): string[] {
+  return db
+    .prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo' AND question_pr_promotion_repo_mismatch IS NOT 1 ORDER BY rowid")
+    .pluck()
+    .all(rootId) as string[];
+}
+
 /** 根 `taskId` の開いている local 着地の question を登録順に。 */
 export function openLocalMergeQuestionIds(db: Db, taskId: string): string[] {
   return db
@@ -4893,7 +4902,7 @@ export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string
   const carrier = lineageCarrier(db, getTask(db, rootId)!);
   if (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) return "workbench";
   // 印: 作業台へ倒れた後、着地の question(昇格の失敗か local 着地)が開いている間
-  if (fellToWorkbench(db, rootId, protectedRef) && openPrPromotionQuestionIds(db, rootId).length + openLocalMergeQuestionIds(db, rootId).length > 0) return "workbench";
+  if (fellToWorkbench(db, rootId, protectedRef) && openWorkbenchQuestionIds(db, rootId).length + openLocalMergeQuestionIds(db, rootId).length > 0) return "workbench";
   const raised = resolversInPeriod(db, rootId, protectedRef);
   return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
 }
@@ -4909,7 +4918,7 @@ function countStart(db: Db, rootId: string, protectedRef: string): number {
            OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
                AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'))
            OR (kind = 'conflict_settled_outside_observed'
-               AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root AND question_pr_promotion_repo_mismatch IS NOT 1))`,
+               AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root))`,
     )
     .pluck()
     .get({ root: rootId, protectedRef }) as number;
@@ -4922,7 +4931,7 @@ const fellToWorkbench = (db: Db, rootId: string, protectedRef: string): boolean 
 /** ADR 0482 決定5 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id —— 追いつきの conflict が作業台へ倒れた後で、
  *  昇格の失敗の question が開いている(その間に取り込みが無い)。ディスクの作業台は数えない。 */
 export function liveCatchUpWorkbench(db: Db, rootId: string, protectedRef: string): string | undefined {
-  return fellToWorkbench(db, rootId, protectedRef) ? openPrPromotionQuestionIds(db, rootId)[0] : undefined;
+  return fellToWorkbench(db, rootId, protectedRef) ? openWorkbenchQuestionIds(db, rootId)[0] : undefined;
 }
 
 /** ADR 0482 決定4: 解き手 `taskId` が、持ち主(根)の書く先 `task/<root>` に保護ブランチ `protectedRef` を merge する解き手か —— 外の変化の観測と、
@@ -4966,12 +4975,6 @@ export function cancelResolverByBoard(
   approvedStopTaskId?: string,
 ): void {
   cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ...reason }, "board", approvedStopTaskId);
-}
-
-/** ADR 0482 決定4・5: 盤面が外の変化を観測して cancel した解き手か —— その解放はブランチ外の作業を取り置くが、人間に question を立てない。 */
-export function cancelledOnOutsideChange(db: Db, taskId: string): boolean {
-  const payload = latestEventOfTask(db, taskId, "task_cancelled")?.payload;
-  return payload !== undefined && "resolver_observed" in payload;
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */

@@ -7,7 +7,7 @@ import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import type { ConflictedPath } from "../src/git.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
+import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, liveCatchUpWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
 import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
 import {
   addSubmodule,
@@ -284,8 +284,9 @@ it("完了せずに終わった解き手の解放は、進行中の merge をブ
   expect(kept?.purpose).toContain("a `git merge` is in progress");
 });
 
-// ADR 0482 決定4・5: 盤面の cancel は人間に問わない —— 外の観測で止めた解き手の解放は、checkout の進行中の merge を取り置くが question を立てない
-it("外の変化の観測で盤面が cancel した解き手の解放は、進行中の merge をブランチ外の作業として取り置き、question を立てない", async () => {
+// ADR 0481 決定5: 取り置きの question は経路を問わず立つ —— 外の変化の観測で盤面が cancel した解き手の解放も同じ(今の挙動の釘。ADR 0482 決定4・5 は
+// 取り置きについて言わない)
+it("外の変化の観測で盤面が cancel した解き手の解放も、進行中の merge をブランチ外の作業として取り置き、取り置きの question を立てる", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-release-observed-cancel");
   const { resolver, place } = await pickedResolver(db, ws, root);
   const before = git(ws.path, "rev-parse", `task/${resolver.id}`);
@@ -295,8 +296,10 @@ it("外の変化の観測で盤面が cancel した解き手の解放は、進�
   releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);
 
   expect(git(ws.path, "rev-parse", `task/${resolver.id}`)).toBe(before);
-  expect(latestEventOfTask(db, resolver.id, "task_checkout_beyond_branch_kept")?.payload.items).toEqual([expect.objectContaining({ operation: "merge" })]);
-  expect(listChildren(db, resolver.id).filter(({ type }) => type === "question")).toEqual([]);
+  const kept = latestEventOfTask(db, resolver.id, "task_checkout_beyond_branch_kept")?.payload;
+  expect(kept?.items).toEqual([expect.objectContaining({ operation: "merge" })]);
+  expect(kept?.refs.length).toBeGreaterThan(0);
+  expect(listChildren(db, resolver.id).filter(({ type }) => type === "question").map(({ title }) => title)).toEqual([`work kept beyond the task branch of task ${resolver.id}`]);
 });
 
 it("人間が実装した根の追いつきの conflict は、解き手でなく作業台が受ける", async () => {
@@ -434,20 +437,23 @@ it("倒れた解き手で作業台を開いた根は、作業台の question が
   expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
 });
 
-it("食い違いの question(作業台の question でない)が外の観測の印で閉じても、根の解き手を数え直さない", () => {
+// ADR 0482 決定5: 印と追いつきの作業台の受け手が読むのは作業台の question だけ —— 食い違いの question(ADR 0399 決定5)は数えない
+it("作業台の question が閉じた後に食い違いの question だけが開いている根は、印が無く、次の受け手は解き手で、追いつきの作業台の受け手も無い", () => {
   const db = openDb(":memory:");
   onTestFinished(() => {
     db.close();
   });
   const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   completeTask(db, root, WORK_COMPLETION, EXECUTOR, NOW, "worker");
-  cancelTaskDirectly(db, registerResolver(db, getTask(db, root.id)!, { mark: ROOT_MARK(root), conflicted: ["conflict.txt"], prNumber: 1 }, NOW)!, null, NOW, {}, "webui");
+  appendEvent(db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: NOW });
+  registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "main does not merge cleanly", NOW);
+  const [workbench] = openPrPromotionQuestionIds(db, root.id);
+  settleQuestionAsObserved(db, workbench!, { kind: "pr_promotion_observed" }, NOW);
+
   registerPrPromotionFailureQuestion(db, getTask(db, root.id)!, "the recorded repo differs", NOW, undefined, null, true);
-  const [mismatch] = openPrPromotionQuestionIds(db, root.id);
 
-  settleQuestionAsObserved(db, mismatch!, { kind: "conflict_settled_outside_observed", observed: "pr_merge_observed" }, NOW);
-
-  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
+  expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
 });
 
 it("人間が cancel した解き手は区切りの最後なら作業台へ倒す(盤面の cancel との違い)", async () => {

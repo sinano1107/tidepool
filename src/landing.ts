@@ -60,6 +60,7 @@ import {
   namedMergeReferenceDigest,
   nextCatchUpReceiver,
   openPrPromotionQuestionIds,
+  openWorkbenchQuestionIds,
   PR_PROMOTION_FAILURE_OPTIONS,
   prTitleOf,
   QuestionClosedError,
@@ -1926,46 +1927,49 @@ export function createLanding(deps: LandingDeps): Landing {
     if (read.state === "MERGED") return prOutcomeKind(read.state, read.mergedBy) === "pr_merged" ? undefined : "pr_merge_observed";
     return read.head === lastPushedHead(deps.db, root) ? undefined : "pr_head_moved";
   };
-  /** ADR 0482 決定4: 外の変化を観測した解き手を盤面の名義で cancel し、cancel したかを返す。走っている解き手は watchdog がその session を止める手の中で
-   *  cancel する —— 止められなければ(止める口が無い・走っていない・終わりかけ)cancel せず、次の観測が読み直す。 */
-  const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): boolean => {
+  /** ADR 0482 決定4: 外の変化を観測した解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
+   *  止められなければ(止める口が無い・走っていない・終わりかけ)cancel せず、次の観測が読み直す。 */
+  const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): void => {
     const reason = { resolver_observed: observed };
-    if (getTask(deps.db, resolverId)?.status !== "in_progress") {
-      cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
-      return true;
-    }
-    if (!deps.stopSession) return false;
-    const refusal = deps.stopSession(resolverId, () =>
+    if (getTask(deps.db, resolverId)?.status !== "in_progress") return cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
+    deps.stopSession?.(resolverId, () =>
       deps.db.transaction(() => {
         cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId);
         markTeardown(deps.db, resolverId, deps.clock.now());
       })(),
     );
-    return refusal === undefined;
   };
   /** ADR 0482 決定4・5: 根の PR の読みが外の変化なら、根の解き手を盤面の名義で cancel し、「解けなかった」の印を外す —— 印は外の merge・close か、
    *  head が外で動いて conflict が無くなった(MERGEABLE)ときだけ外れ、開いている作業台の question は観測で閉じる。着地の記録には何も書かない
-   *  (決定9: `external` の決着は記録しない)。解き手を cancel したら true。 */
-  const settleOnOutsideChange = (root: string, protectedRef: string, read: PrStateRead, pushedBefore: string | undefined): boolean => {
+   *  (決定9: `external` の決着は記録しない)。 */
+  const settleOnOutsideChange = (root: string, protectedRef: string, read: PrStateRead, pushedBefore: string | undefined): void => {
     const observed = outsideChangeOf(root, read, pushedBefore);
-    if (observed === undefined) return false;
+    if (observed === undefined) return;
     if (liveCatchUpWorkbench(deps.db, root, protectedRef) !== undefined && (observed !== "pr_head_moved" || read.mergeable === "MERGEABLE")) {
       // 食い違いの question(ADR 0399 決定5)は作業台の question でなく、外の観測では解けない —— 閉じない
-      for (const id of openPrPromotionQuestionIds(deps.db, root)) {
-        if (getTask(deps.db, id)?.question_pr_promotion_repo_mismatch !== 1) {
-          settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
-        }
-      }
+      for (const id of openWorkbenchQuestionIds(deps.db, root)) settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
     }
     const resolver = liveRootResolver(deps.db, root, protectedRef);
-    return resolver !== undefined && cancelObservedResolver(resolver, observed);
+    if (resolver !== undefined) cancelObservedResolver(resolver, observed);
   };
   /** ADR 0387 決定4 と Status 追記(2): 読みの前に最後に push した値を読み、PR を読んで、await の後の同期区間で外の変化を判じる(`settleOnOutsideChange`)。
-   *  読みの失敗は投げる。 */
-  const observeOutsideChange = async (github: GitHubClient, workspace: WorkspaceConfig, root: string, prNumber: number, protectedRef: string) => {
+   *  読みの失敗は `readFailed` が受け(投げれば呼び手へ届く)、判じない。判じた後の失敗は投げる。 */
+  const observeOutsideChange = async (
+    github: GitHubClient,
+    workspace: WorkspaceConfig,
+    root: string,
+    prNumber: number,
+    protectedRef: string,
+    readFailed: (error: unknown) => void,
+  ): Promise<void> => {
     const pushedBefore = lastPushedHead(deps.db, root);
-    const read = await readPrState(github, checkedRoot(workspace, root), prNumber);
-    return settleOnOutsideChange(root, protectedRef, read, pushedBefore);
+    let read: PrStateRead;
+    try {
+      read = await readPrState(github, checkedRoot(workspace, root), prNumber);
+    } catch (error) {
+      return readFailed(error);
+    }
+    settleOnOutsideChange(root, protectedRef, read, pushedBefore);
   };
   /** ADR 0482 決定4・5: 保護ブランチとの conflict の解き手か「解けなかった」の印を持つ PR の根の PR を読み、外の変化を観測する。読めない PR は
    *  次の tick が読み直す。 */
@@ -1976,8 +1980,8 @@ export function createLanding(deps: LandingDeps): Landing {
         if (!workspace) continue;
         const protectedRef = exactProtectedBranchRef(workspace);
         if (liveRootResolver(deps.db, id, protectedRef) === undefined && liveCatchUpWorkbench(deps.db, id, protectedRef) === undefined) continue;
-        // 状態が読めない(網・認証)回は黙って次の tick へ回す
-        await observeOutsideChange(github, workspace, id, pr_number, protectedRef).catch((error) => {
+        // 状態が読めない(網・認証)回は黙って次の tick へ回す —— 食い違いは下で根を止め、判じた後の失敗はログへ
+        await observeOutsideChange(github, workspace, id, pr_number, protectedRef, (error) => {
           if (error instanceof DeclaredRepoMismatchError) throw error;
         });
       } catch (error) {
@@ -2803,12 +2807,18 @@ export function createLanding(deps: LandingDeps): Landing {
         const workspace = resolve(root.workspace);
         const protectedRef = exactProtectedBranchRef(workspace);
         if (!isRootResolver(deps.db, head.id, protectedRef)) return false;
-        await observeOutsideChange(deps.github, workspace, root.id, root.pr_number, protectedRef);
+        await observeOutsideChange(deps.github, workspace, root.id, root.pr_number, protectedRef, (error) => {
+          throw error;
+        });
         // 盤面が cancel しなかった解き手だけが拾われる
         return getTask(deps.db, head.id)?.status !== "todo";
       } catch (error) {
         // 確かめられなければ拾わない —— 解き手は todo のまま次の pickup か tick を待つ。食い違いは tick と同じく根を止める
-        if (error instanceof DeclaredRepoMismatchError && !isMarked(root.id)) stopForRepoMismatch(root.id, error, deps.clock.now());
+        if (error instanceof DeclaredRepoMismatchError) {
+          if (!isMarked(root.id)) stopForRepoMismatch(root.id, error, deps.clock.now());
+        } else {
+          console.error(`[landing] the pickup re-read of PR #${root.pr_number} (task ${root.id}) failed; resolver ${head.id} waits for a later pickup:`, error);
+        }
         return true;
       }
     },
