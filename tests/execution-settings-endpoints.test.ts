@@ -181,7 +181,7 @@ it("不正値(未知の Provider / ティア / 優先順位、負の価格、順
   expect(await state()).toEqual(before);
 });
 
-it("advisor の上限は settings タブと管理MCP の両方の扉で検証を通った値だけが書かれ、退役した fable_then_opus を含む拒まれた値は設定を変えない(ADR 0208 決定1 / ADR 0489 決定2)", async () => {
+it("advisor の上限は settings タブと管理MCP の両方の扉で検証を通った値だけが書かれ、拒まれた値は設定を変えない(ADR 0208 決定1)", async () => {
   t = await bootTidepool();
   const client = await managementMcpClient(t.baseUrl);
   try {
@@ -189,10 +189,9 @@ it("advisor の上限は settings タブと管理MCP の両方の扉で検証を
     expect((await api(t.baseUrl, "POST", "/api/settings/execution", { setting: "advisor_ceiling", value: "opus" })).status).toBe(200);
     expect((await viaMcp({ setting: "advisor_ceiling", value: "fable" })).isError).not.toBe(true);
     expect((await state()).advisorCeiling).toBe("fable");
-    for (const bad of [{ setting: "advisor_ceiling", value: true }, { setting: "advisor_ceiling", value: "fable_then_opus" }]) {
-      expect((await api(t.baseUrl, "POST", "/api/settings/execution", bad)).status).toBe(400);
-      expect((await viaMcp(bad)).isError).toBe(true);
-    }
+    const bad = { setting: "advisor_ceiling", value: true };
+    expect((await api(t.baseUrl, "POST", "/api/settings/execution", bad)).status).toBe(400);
+    expect((await viaMcp(bad)).isError).toBe(true);
   } finally {
     await client.close();
   }

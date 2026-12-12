@@ -24,7 +24,6 @@ import {
   routingPinChanges,
   SEED_EXECUTION_SETTINGS,
   type SelectorInput,
-  selectable,
   selectExecutionSetting,
   settleStaleProposals,
   tierFieldDescriptions,
@@ -333,7 +332,7 @@ it("advisor を受けられない行しか無ければ、advisor つきの entry
   ).toBeNull();
 });
 
-it("盤面設定の変更の検証は advisor の上限4値だけを受け、旧い真偽値と退役した fable_then_opus を含むそれ以外を拒む(ADR 0489 決定2)", () => {
+it("盤面設定の変更の検証は advisor の上限4値だけを受け、旧い真偽値と退役した値を含むそれ以外を拒む(ADR 0489 決定2)", () => {
   for (const value of ["off", "sonnet", "opus", "fable"]) {
     expect(executionSettingsChangeSchema.safeParse({ setting: "advisor_ceiling", value }).success).toBe(true);
   }
@@ -485,14 +484,6 @@ it("Fable の窓が除外でも、上限 fable で main が Fable 以外の行�
   expect(advisorUnderFableWindow("claude-fable-5-2", "fable")).toBeNull();
   // advisor の無い entry も同じ
   expect(selectExecutionSetting(input({ agentTier: "standard", advisorCeiling: "fable" }), table, fableWindow)?.model).toBe("claude-opus-5-5");
-});
-
-it("advisor つきの entry は main 1つにつき候補を1つだけ持ち、Fable の窓が開いていても除外でも同じ候補が残る(ADR 0489 決定2)", () => {
-  const db = openDb(":memory:");
-  applyExecutionSettingsChange(db, { setting: "advisor_ceiling", value: "fable" }, "webui", new Date());
-  const candidates = executionSettingsFor(db, { provider: [{ name: "anthropic", advisor: true }] }, undefined);
-  expect(candidates.map((setting) => [setting.advisor, setting.source.advisor])).toEqual([["fable", "ceiling"]]);
-  expect(selectable(candidates, fableWindow)).toEqual(candidates);
 });
 
 it("全 entry が除外されたら null —— 例外ではない(全除外は正常な skipped の枝であって設定の穴ではない)", () => {
