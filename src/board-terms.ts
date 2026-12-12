@@ -61,7 +61,7 @@ export const BOARD_TERMS = {
   },
   riskFlag: {
     glossary: "Risk flag",
-    definition: "The risk flag declares that a task has external effects that cannot be undone; flagging a child whose parent is not flagged needs a human's approval",
+    definition: "The risk flag declares that a task has external effects that cannot be undone",
   },
   reviewFlag: {
     glossary: "Review flag",
