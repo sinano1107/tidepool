@@ -259,7 +259,18 @@ export async function completeResolver(db: Db, clock: FakeClock, workspace: Work
  *  次の conflict は解き手でなく作業台と question が受ける(ADR 0482 決定5)。 */
 export async function catchUpConflictRoot(
   name: string,
-  { openFailure = false, fallen = false, assigneeDeps }: { openFailure?: boolean; fallen?: boolean; assigneeDeps?: AssigneeDeps } = {},
+  {
+    openFailure = false,
+    fallen = false,
+    assigneeDeps,
+    conflict = (repo, side) => commitWork(repo, "repair.txt", `${side} version\n`),
+  }: {
+    openFailure?: boolean;
+    fallen?: boolean;
+    assigneeDeps?: AssigneeDeps;
+    /** 保護ブランチ側(publisher の clone)と根の側(名前の場所の `task/<root>`)がそれぞれ commit する、conflict する変更。 */
+    conflict?: (repo: string, side: "protected" | "task") => void;
+  } = {},
 ) {
   const { workspace } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
@@ -281,10 +292,10 @@ export async function catchUpConflictRoot(
   await squashTaskIntoOrigin(workspace, parent.id);
   const publisher = await tempDir("tidepool-protected-change-");
   git(publisher, "clone", workspace.repo!, ".");
-  commitWork(publisher, "repair.txt", "protected version\n");
+  conflict(publisher, "protected");
   git(publisher, "push", "origin", "main");
   git(workspace.path, "fetch", "origin", "main");
-  commitWork(workspace.path, "repair.txt", "task version\n");
+  conflict(workspace.path, "task");
   git(workspace.path, "checkout", "main");
   finish(db, clock, repair);
   if (fallen) {
@@ -300,9 +311,9 @@ export async function catchUpConflictRoot(
     expect(text).toEqual(expect.stringMatching(/^main does not merge cleanly into /));
     for (const element of [`the workbench at ${workbench()}`, "`git merge board/origin/main`", "Then answer `retry`."]) expect(text).toContain(element);
   };
-  /** origin の保護ブランチを外で1つ進め、盤面の fetch で名前の場所の写しへ引く(手の fetch は着地の比較が帯域外と読む、ADR 0370 決定1)。 */
-  const advanceOrigin = async () => {
-    commitWork(publisher, "later.txt", "after the human's merge\n");
+  /** origin の保護ブランチを外で1つ進め(既定は conflict しない file)、盤面の fetch で名前の場所の写しへ引く(手の fetch は着地の比較が帯域外と読む、ADR 0370 決定1)。 */
+  const advanceOrigin = async (file = "later.txt", body = "after the human's merge\n") => {
+    commitWork(publisher, file, body);
     git(publisher, "push", "origin", "main");
     await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
   };

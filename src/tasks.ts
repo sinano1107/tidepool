@@ -192,6 +192,9 @@ export interface Task {
   /** ADR 0456 決定3: 1 when the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5), else null —
    *  never 0, because questionKindOf derives the question kind from which columns are non-null. */
   question_pr_promotion_repo_mismatch: 1 | null;
+  /** ADR 0482 決定5 / ADR 0492 決定6: 1 when the PR promotion failure question was raised by a catch-up conflict that opened the
+   *  (`task/<root>`, protected branch) workbench, else null (never 0, as above). */
+  question_pr_promotion_catch_up_workbench: 1 | null;
   question_landing_tip: string | null;
   question_pr_merge_outside_sha: string | null;
   question_pr_merge_outside_kind: NonNullable<PrMergeQuestionContent["outside"]>["kind"] | null;
@@ -1698,13 +1701,13 @@ export function registerTask(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
          risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
-         question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_quarantine_kind,
+         question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_pr_promotion_catch_up_workbench, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
          question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
-         @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_quarantine_kind,
+         @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_pr_promotion_catch_up_workbench, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
          @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @question_merge_back_target, @question_merge_back_carried, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
@@ -4875,20 +4878,47 @@ export function registerResolver(
 }
 
 /** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く(人間が実装した根は ADR 0459 決定5 で作業台)。区切り(conflict を見つけてから conflict の無い head を push する
- *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)の後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
- *  された(failure question の abandon か人間の cancel)なら作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える
+ *  まで)は根の最後の push(`pr_opened`・`pr_branch_pushed`)か着地の作業台の取り込みの後で、そこに解き手は2本まで。3本目が要るか、区切りの最後の解き手が cancel
+ *  された(failure question の abandon か人間の cancel)か、追いつきの作業台が生きている受け手なら作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える
  *  (決定5 の上限は区切りに立てる解き手の数)。 */
 export function nextCatchUpReceiver(db: Db, rootId: string): "resolver" | "workbench" {
   // ADR 0459 決定5: 写せない担い手は人間に問う —— 人間が実装した根の担い手は agent でないので、その conflict は人間の道(作業台)が受ける
   const carrier = lineageCarrier(db, getTask(db, rootId)!);
   if (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) return "workbench";
+  if (liveCatchUpWorkbench(db, rootId) !== undefined) return "workbench";
   const raised = resolversInPeriod(db, rootId);
   return raised.length >= 2 || raised.at(-1) === "fell" ? "workbench" : "resolver";
 }
 
-/** ADR 0482 決定5: 根の今の区切り(最後の push の後)に立った解き手の状態、登録順 —— 盤面の名義でない cancel は `fell`。 */
+/** ADR 0482 決定5: 根の今の区切りの始まりの event id —— 最後の push か、`task/<root>` への着地の作業台の取り込み(人間が conflict を解いた —— 印が外れ、
+ *  push の無い purely-local の根も区切りを始め直す)。子の merge back の作業台の取り込みは保護ブランチとの conflict を解かないので数えない。 */
+function periodStart(db: Db, rootId: string): number {
+  return db
+    .prepare(
+      `SELECT COALESCE(MAX(id), 0) FROM events
+        WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed'))
+           OR (kind = 'workbench_taken_in' AND json_extract(payload, '$.entry') IN ('promotion_retry', 'landing_merge')
+               AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root)`,
+    )
+    .pluck()
+    .get({ root: rootId }) as number;
+}
+
+/** ADR 0482 決定5 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id —— 追いつきの conflict が開いた作業台の
+ *  question が開いていて、区切りの中に立った(その後に取り込みが無い)。ディスクの作業台は数えない。 */
+export function liveCatchUpWorkbench(db: Db, rootId: string): string | undefined {
+  return db
+    .prepare(
+      `SELECT q.id FROM tasks q JOIN events reg ON reg.task_id = q.id AND reg.kind = 'task_registered'
+        WHERE q.status = 'todo' AND q.question_pending_pr_promotion_task_id = ? AND q.question_pr_promotion_catch_up_workbench = 1 AND reg.id > ? LIMIT 1`,
+    )
+    .pluck()
+    .get(rootId, periodStart(db, rootId)) as string | undefined;
+}
+
+/** ADR 0482 決定5: 根の今の区切りに立った解き手の状態、登録順 —— 盤面の名義でない cancel は `fell`。 */
 function resolversInPeriod(db: Db, rootId: string): string[] {
-  const pushed = db.prepare("SELECT COALESCE(MAX(id), 0) FROM events WHERE task_id = ? AND kind IN ('pr_opened', 'pr_branch_pushed')").pluck().get(rootId) as number;
+  const pushed = periodStart(db, rootId);
   return db
     .prepare(
       `SELECT CASE WHEN t.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = t.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}')

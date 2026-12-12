@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
-import { listEvents } from "../src/events.js";
+import { listEvents, listEventsOfKinds } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, completeTask, getTask, listChildren, registerFailureQuestion, resolverMarkOf, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
-import { GIT_FIXTURE_TEST_TIMEOUT, git, WORK_COMPLETION } from "./harness.js";
+import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, WORK_COMPLETION } from "./harness.js";
 import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, promotionFailures, resolversOf } from "./landing-fixture.js";
 
 // ADR 0482 決定2・5 / ADR 0492 決定3: 昇格の追いつきの conflict は、作業台の代わりに盤面が立てる解き手が受ける
@@ -131,4 +131,57 @@ it("根の担い手が assignee の門を通らなければ、解き手を立て
 
   expect(resolvers(c)).toEqual([]);
   c.expectA2(promotionFailures(c.db, c.repair.id)[0]!.purpose);
+});
+
+// ADR 0482 決定5 / ADR 0492 決定7: 人間しか書けない path・gitlink に当たる conflict には解き手を立てず、初めから作業台が受ける
+const UNRESOLVABLE: Record<string, (repo: string, side: "protected" | "task") => void> = {
+  "人間しか書けない path": (repo, side) => commitWork(repo, ".mcp.json", `{"side": "${side}"}\n`),
+  gitlink: (repo, side) => {
+    git(repo, "update-index", "--add", "--cacheinfo", `160000,${(side === "task" ? "1" : "2").repeat(40)},mod`);
+    git(repo, "commit", "--quiet", "-m", `point mod at the ${side} commit`);
+  },
+};
+
+it.each(Object.keys(UNRESOLVABLE))("追いつきの conflict が%sに当たれば、解き手を立てず作業台を開いて昇格の失敗の question を立てる", async (on) => {
+  const c = await catchUpConflictRoot(`resolver-unresolvable-${Object.keys(UNRESOLVABLE).indexOf(on)}`, { conflict: UNRESOLVABLE[on] });
+
+  expect(await convergeOn(c.landing, c.repair.id)).toMatchObject({ kind: "failed", reason: "promotion_failed" });
+
+  expect(resolvers(c)).toEqual([]);
+  c.expectA2(promotionFailures(c.db, c.repair.id)[0]!.purpose);
+});
+
+// ADR 0482 決定5 / ADR 0492 決定6: 作業台を開いた根には、その question が開いている間(取り込みまで)新しい解き手を立てない
+it("追いつきの作業台の question が開いている根は、取り込みの無い retry が conflict しても解き手を立てず、作業台を言って拒む", async () => {
+  let registered = false;
+  const c = await catchUpConflictRoot("resolver-held-by-workbench", { assigneeDeps: { agentRegistered: () => registered } });
+  await convergeOn(c.landing, c.repair.id);
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  registered = true;
+
+  const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+
+  expect(refusal).toBeInstanceOf(DomainError);
+  c.expectA2((refusal as Error).message);
+  expect(resolvers(c)).toEqual([]);
+});
+
+// ADR 0482 決定5: 印は作業台の取り込みで外れる —— 取り込みは区切りを始め直し、その後に起きた conflict にはまた解き手を立てる
+it("追いつきの作業台を取り込んだ retry が push の後で止まり、その後に保護ブランチが conflict する変更で進めば、次の retry は解き手を立てる", async () => {
+  const c = await catchUpConflictRoot("resolver-after-intake", { fallen: true });
+  await convergeOn(c.landing, c.repair.id);
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  expect(() => git(c.workbench(), "merge", "board/origin/main")).toThrow();
+  writeFileSync(join(c.workbench(), "repair.txt"), "resolved by the human\n");
+  git(c.workbench(), "commit", "--quiet", "--all", "--no-edit");
+  c.github.scriptFailure(new Error("GitHub is down"));
+  await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").catch(() => undefined);
+  expect(listEventsOfKinds(c.db, ["workbench_taken_in"])).toHaveLength(1);
+  c.github.scriptFailure(null);
+  await c.advanceOrigin("repair.txt", "protected again\n");
+
+  const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+
+  expect((refusal as Error).message).toContain("so the board raised a conflict resolver to resolve that merge; this answer is refused.");
+  expect(resolvers(c).filter(({ status }) => status === "todo")).toHaveLength(1);
 });

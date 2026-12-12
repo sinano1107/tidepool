@@ -531,36 +531,42 @@ it("追いつきの作業台で別の task のブランチを merge した tip �
   expect(c.github.requests).toEqual([]);
 });
 
-// ADR 0382 決定1・2(#3347): 追いつきの作業台と子の merge back の作業台は別の鍵 —— 子は盤面が運び、人間の追いつきの tip はその後の
-// 書く先を欠いて A7a で1回増える
-it("追いつきの作業台に人間の `board/origin/main` の merge があり子の merge back が根に届いていなければ、retry は子を盤面が運び、追いつきの取り込みを `board/task/<root>` を名指して拒み、それを merge した次の retry が通る", async () => {
+// ADR 0382 決定1・2(#3347): 追いつきの作業台と子の merge back の作業台は別の鍵。ADR 0492 決定5・6: question が開いている間、追いつきの作業台は
+// `task/<root>` の生きている受け手で、盤面は子を運ばない —— retry が人間の tip を先に取り込み、その後に子を運んでから追いつき、push する
+it("追いつきの作業台の question が開いている間に子の merge back が根に届いていなければ、盤面は子を運ばず、retry が作業台の tip を取り込んでから子を運び、両方を載せて PR を開く", async () => {
   const c = await catchUpConflictRoot("catch-up-with-undelivered-child", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
-  // 追いつきの作業台が開いた後に、merge back が根へ届いていない done の子(#3347 の形)—— retry の収束の書く先の pass が運ぶ
+  // 追いつきの作業台が開いた後に、merge back が根へ届いていない done の子(#3347 の形)
   await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id, "child.txt");
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.expectA2(failure!.purpose);
+  await convergeOn(c.landing, c.repair.id);
+  expect(() => git(c.workspace.path, "show", `${c.target}:child.txt`)).toThrow();
   c.resolve();
-  const before = git(c.workspace.path, "rev-parse", c.target);
+  const tip = git(c.workbench(), "rev-parse", "HEAD");
 
-  const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
-
-  expect(refusal).toBeInstanceOf(DomainError);
-  expect((refusal as Error).message).toContain(
-    `the workbench at ${c.workbench()} is not ready: ${c.target} there does not contain ${c.target} (\`board/${c.target}\`). Run \`git merge board/${c.target}\` there`,
-  );
-  expect(git(c.workspace.path, "rev-parse", `${c.target}^1`)).toBe(before);
-  expect(git(c.workspace.path, "show", `${c.target}:child.txt`)).toBe("fixed");
-  expect(listEventsOfKinds(c.db, ["workbench_taken_in"])).toEqual([]);
-  expect(getTask(c.db, failure!.id)?.status).toBe("todo");
-
-  git(c.workbench(), "merge", "--quiet", "--no-edit", `board/${c.target}`);
   await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry");
 
   expect(getTask(c.db, failure!.id)?.status).toBe("done");
-  expect(listEventsOfKinds(c.db, ["workbench_taken_in"]).map(({ payload }) => payload)).toEqual([expect.objectContaining({ target: `refs/heads/${c.target}`, entry: "promotion_retry" })]);
+  expect(listEventsOfKinds(c.db, ["workbench_taken_in"]).map(({ payload }) => payload)).toEqual([expect.objectContaining({ target: `refs/heads/${c.target}`, tip, entry: "promotion_retry" })]);
   expect(c.github.requests).toEqual([expect.objectContaining({ branch: c.target, base: "main" })]);
   expect(git(c.workspace.path, "diff", "--name-only", `refs/remotes/origin/main...${c.target}`)).toBe("child.txt\nrepair-only.txt");
+  expect(git(c.workspace.path, "ls-remote", "head-repo", `refs/heads/${c.target}`).split("\t")[0]).toBe(git(c.workspace.path, "rev-parse", c.target));
+});
+
+// ADR 0492 決定4: 取り込みの後に運ぶ子が conflict すれば、受け手が受け、その内容は積み残しに残る(ADR 0241 決定7: push はする)
+it("retry が追いつきの作業台の tip を取り込んだ後に運ぶ子が conflict すれば、書く先に受け手を立て、回答は積み残しで拒まれる", async () => {
+  const c = await catchUpConflictRoot("catch-up-intake-then-child-conflicts", { fallen: true });
+  await convergeOn(c.landing, c.repair.id);
+  const child = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id);
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  c.resolve();
+
+  const refusal = await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "retry").then(() => undefined, (err: unknown) => err);
+
+  expect((refusal as Error).message).toContain(`pushed ${c.target}, but the content of task/${child.id} has not reached it`);
+  expect(listEventsOfKinds(c.db, ["workbench_taken_in"])).toHaveLength(1);
+  expect(listBoard(c.db).filter(({ question_merge_back_target, status }) => question_merge_back_target === c.target && status === "todo")).toHaveLength(1);
 });
 
 // ADR 0376 決定1・4 / spec #3273 pin D1・D6: PR の無い出元 repo のブランチに盤面の知らない commit があれば、clean に merge できても盤面は merge も

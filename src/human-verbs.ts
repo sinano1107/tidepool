@@ -161,6 +161,7 @@ import type { SettledMark } from "./wire-contract.js";
 import type { WorkerMcpReachabilityCheck } from "./worker-mcp-reachability.js";
 import {
   buildWorkspaceResolver,
+  type ConflictedPath,
   checkAcceptanceFirstHalf,
   checkContainmentIntake,
   codexContainmentRepairRoute,
@@ -1940,7 +1941,7 @@ export async function submitAnswer(
           if (left.length > 0) throw new DomainError(leftBehindRefusal(deps.db, mergeWorkspace.name, kind.task_id, `the task branch ${branch}`));
           // ADR 0482 決定10: conflict は回答を拒んで解き手を立てる。ADR 0405 決定3(a): 解き手の登録は回答が commit されなくても真の事実で、
           // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
-          const raiseResolver = (conflicted: string[]) => {
+          const raiseResolver = (conflicted: ConflictedPath[]) => {
             if (!raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps)) return false;
             // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
             deps.pollNow();

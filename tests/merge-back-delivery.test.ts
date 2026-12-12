@@ -64,6 +64,19 @@ it("根に PR が開いていて failure question がある間も、その下の
   expect(holds({ ws: workspace }, `task/${work.id}`, repair.id)).toBe(true);
 });
 
+// ADR 0492 決定5・6: 根の追いつきの作業台は、その question が開いている間 `task/<root>` の生きている受け手 —— 盤面の配達はそこに書かない
+it("根の追いつきの作業台の question が開いている間は、その根の書く先へ配達しない", async () => {
+  const { workspace, db, clock, work, landing } = await openPushedPr("deliver-held-by-catch-up-workbench", "escalate");
+  finish(db, clock, work);
+  registerPrPromotionFailureQuestion(db, getTask(db, work.id)!, "the catch-up conflicted", clock.now(), undefined, null, { catch_up_workbench: true });
+  const repair = await settleRepairNotMergedBack(db, clock, workspace, work.id);
+  releaseWorkspace(db, taskRunPlaceForBoard(db, repair, () => workspace), getTask(db, repair.id)!, clock.now(), true, undefined, undefined, true);
+
+  await landing.converge();
+
+  expect(holds({ ws: workspace }, `task/${work.id}`, repair.id)).toBe(false);
+});
+
 it("書く先への配達は同じ収束の根の push より前に走り、push した head が子の内容を持つ", async () => {
   const { workspace, db, clock, work, landing } = await openPushedPr("deliver-before-root-push", "escalate");
   finish(db, clock, work);
