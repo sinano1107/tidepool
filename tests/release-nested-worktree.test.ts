@@ -2,10 +2,9 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { type EventPayload, listEvents } from "../src/events.js";
-import { questionKindOf } from "../src/question-kind.js";
-import { finishTask, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { commitRoomCopy, nestedWorktreeHolds, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { keptNestedWorktreeRef, latestEventOfTask, listEvents } from "../src/events.js";
+import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { commitRoomCopy, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import {
   commitWork,
   GIT_FIXTURE_TEST_TIMEOUT,
@@ -20,6 +19,7 @@ import {
   submoduleSource,
   WORK_COMPLETION,
 } from "./harness.js";
+import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0494 決定3: 門の無い解放は、記録が持てない入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置き、入れ子の worktree を
@@ -29,7 +29,6 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const NOW = new Date("2026-12-13T00:00:00.000Z");
 
-type Kept = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
 
 /** `seed` は pickup の前に名前の場所へ置く setup。 */
 async function session(seed?: (ws: WorkspaceConfig) => void) {
@@ -47,15 +46,18 @@ async function session(seed?: (ws: WorkspaceConfig) => void) {
 function observed(db: ReturnType<typeof openDb>, ws: WorkspaceConfig, task: Task, place: RunPlace) {
   const branch = `task/${task.id}`;
   const keptRefs = () => git(ws.path, "for-each-ref", "--format=%(refname) %(objectname)", `refs/board/kept/${task.id}/`).split("\n").filter(Boolean).map((line) => line.split(" ") as [string, string]);
+  const nestedRef = keptNestedWorktreeRef(task.id, latestEventOfTask(db, task.id, "task_picked_up")!.id);
+  /** 入れ子の worktree の項目の ref の値。 */
+  const nestedSha = () => keptRefs().find(([name]) => name === nestedRef)?.[1];
   return {
-    db, ws, task, place, branch, keptRefs,
+    db, ws, task, place, branch, keptRefs, nestedRef, nestedSha,
     namedTip: () => git(ws.path, "rev-parse", branch),
-    kept: () => listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_beyond_branch_kept").map(({ payload }) => payload as Kept),
-    keptQuestions: () => listChildren(db, task.id).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work"),
-    /** 入れ子の worktree の項目の ref の tree の path(checkout からの相対)。 */
+    kept: () => keptEvents(db, task.id),
+    keptQuestions: () => keptQuestions(db, task.id),
+    /** 入れ子の worktree の項目の tree の path(checkout からの相対)。 */
     nestedItem: () => {
-      const ref = keptRefs().find(([name]) => name.endsWith("/nested"));
-      return ref ? git(ws.path, "ls-tree", "-r", "--name-only", ref[1]).split("\n").filter(Boolean) : undefined;
+      const sha = nestedSha();
+      return sha ? git(ws.path, "ls-tree", "-r", "--name-only", sha).split("\n").filter(Boolean) : undefined;
     },
     release: (completed = false) => releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, completed),
   };
@@ -112,7 +114,7 @@ it("未決着の解放は入れ子の repo があれば task/<id> を動かさ�
   expect(git(s.ws.path, "rev-list", "--objects", "--no-object-names", ...shas).split("\n")).toContain(head);
   expect(shas.some((sha) => git(s.ws.path, "ls-tree", "--name-only", sha, "--", "wip.txt") === "wip.txt")).toBe(true);
   expect(s.nestedItem()).toEqual(["scaffold/a.txt", "scaffold/untracked.txt"]);
-  const nested = s.keptRefs().find(([name]) => name.endsWith("/nested"))![1];
+  const nested = s.nestedSha()!;
   expect(git(s.ws.path, "show", `${nested}:scaffold/a.txt`)).toBe("edited");
   expect(git(s.ws.path, "rev-list", "--count", nested)).toBe("1");
   expect(s.keptQuestions()).toHaveLength(1);
@@ -163,7 +165,8 @@ it("入れ子の worktree の項目は入れ子の中の入れ子も取り、親
   s.release();
 
   expectNestedKept(s, before, ["scaffold/.gitignore", "scaffold/a.txt", "scaffold/inner/a.txt", "scaffold/inner/untracked.txt", "scaffold/top.txt", "scaffold/untracked.txt"]);
-  expect(s.kept()[0]!.refs.find(({ ref }) => ref.endsWith("/nested"))!.holds).toBe(nestedWorktreeHolds(["scaffold", "scaffold/inner"]));
+  expect(s.kept()[0]!.nested_repos).toEqual(["scaffold", "scaffold/inner"]);
+  expect(s.kept()[0]!.refs.find(({ ref }) => ref === s.nestedRef)!.holds).toBe("the last state of the nested repositories scaffold, scaffold/inner, with no history");
 });
 
 it.each([
@@ -201,7 +204,7 @@ it("旧: tracked な dir を入れ子の repo にすると中の編集が WIP �
   expectNestedKept(s, before, ["mod/a.txt"]);
   const wip = s.keptRefs().map(([, sha]) => sha).find((sha) => git(s.ws.path, "ls-tree", "--name-only", sha, "--", "wip.txt") === "wip.txt")!;
   expect(git(s.ws.path, "show", `${wip}:mod/a.txt`)).toBe("v1");
-  const nested = s.keptRefs().find(([name]) => name.endsWith("/nested"))![1];
+  const nested = s.nestedSha()!;
   expect(git(s.ws.path, "show", `${nested}:mod/a.txt`)).toBe("v2");
 });
 
@@ -232,9 +235,8 @@ it("event と取り置きの question は入れ子の worktree の項目を path
   s.release();
 
   const [kept] = s.kept();
-  const holds = nestedWorktreeHolds(["scaffold"]);
-  expect(holds).toBe("the last state of the nested repository scaffold, with no history");
-  expect(kept).toEqual(expect.objectContaining({ items: [], refs: expect.arrayContaining([expect.objectContaining({ ref: expect.stringMatching(/\/nested$/), holds })]) }));
+  const holds = "the last state of the nested repository scaffold, with no history";
+  expect(kept).toEqual(expect.objectContaining({ items: [], nested_repos: ["scaffold"], refs: expect.arrayContaining([expect.objectContaining({ ref: s.nestedRef, holds })]) }));
   expect(kept!.refused).toBeUndefined();
   const [question] = s.keptQuestions();
   expect(question!.title).toBe(`work with nested repositories, kept off the task branch of task ${s.task.id}`);
@@ -274,13 +276,13 @@ it("旧: base の file の path に置いた commit のある入れ子の repo �
   expect(s.kept()[0]!.refused).toBeUndefined();
 });
 
-it("取り置きの event を書く前に落ちた解放のやり直しは、読み直さずに入れ子の worktree の項目の文を取り置きの commit から補う(ADR 0481 決定4)", async () => {
+it("取り置きの event を書く前に落ちた解放のやり直しは、読み直さずに入れ子の worktree の項目の path を取り置きの commit から補う(ADR 0481 決定4)", async () => {
   const s = await session();
   nestedRepo(join(s.place.path, "scaffold"));
   s.db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
   s.release();
   const refs = s.keptRefs();
-  expect(refs.map(([name]) => name)).toContainEqual(expect.stringMatching(/\/nested$/));
+  expect(refs.map(([name]) => name)).toContain(s.nestedRef);
   s.db.exec("DROP TRIGGER stop_release");
   // 取り置き直せば項目の文が変わる worktree —— やり直しは worktree を読まない
   nestedRepo(join(s.place.path, "another"));
@@ -288,7 +290,8 @@ it("取り置きの event を書く前に落ちた解放のやり直しは、読
   s.release();
 
   expect(s.keptRefs()).toEqual(refs);
-  expect(s.kept()[0]!.refs).toContainEqual(expect.objectContaining({ ref: expect.stringMatching(/\/nested$/), holds: nestedWorktreeHolds(["scaffold"]) }));
+  expect(s.kept()[0]).toEqual(expect.objectContaining({ nested_repos: ["scaffold"] }));
+  expect(s.kept()[0]!.refs).toContainEqual(expect.objectContaining({ ref: s.nestedRef, holds: "the last state of the nested repository scaffold, with no history" }));
   expect(s.keptQuestions()[0]!.title).toBe(`work with nested repositories, kept off the task branch of task ${s.task.id}`);
 });
 
@@ -314,4 +317,41 @@ it("pathspec の magic に読める名前(`:x`)の入れ子の repo も、名前
   s.release();
 
   expectNestedKept(s, before, [":(glob)x/a.txt", ":(glob)x/untracked.txt"]);
+});
+
+it("tracked な dir を入れ子にした repo の中に入れ子の repo があっても、どちらも1度ずつ取る", async () => {
+  const s = await session();
+  mkdirSync(join(s.place.path, "mod"));
+  commitWork(s.place.path, "mod/x.txt", "v1\n");
+  const before = s.namedTip();
+  git(join(s.place.path, "mod"), "init", "--quiet");
+  nestedRepo(join(s.place.path, "mod", "inner"));
+
+  s.release();
+
+  expectNestedKept(s, before, ["mod/inner/a.txt", "mod/inner/untracked.txt", "mod/x.txt"]);
+});
+
+it.each([
+  ["親の規則", (s: Session) => commitWork(s.place.path, ".gitignore", "*.log\n")],
+  ["入れ子自身の規則", (s: Session) => commitWork(s.place.path, "mod/.gitignore", "*.log\n")],
+])("head が追う file は、%sが当たっても入れ子の worktree の項目に入る", async (_, ignore) => {
+  const s = await session();
+  mkdirSync(join(s.place.path, "mod"));
+  ignore(s);
+  writeFileSync(join(s.place.path, "mod", "build.log"), "v1\n");
+  git(s.place.path, "add", "-f", "mod/build.log");
+  git(s.place.path, "commit", "--quiet", "-m", "track an ignored file");
+  const before = s.namedTip();
+  git(join(s.place.path, "mod"), "init", "--quiet");
+  writeFileSync(join(s.place.path, "mod", "build.log"), "v2\n");
+  writeFileSync(join(s.place.path, "mod", "fresh.log"), "untracked and ignored\n");
+
+  s.release();
+
+  expect(s.namedTip()).toBe(before);
+  expect(s.nestedItem()).toContain("mod/build.log");
+  expect(s.nestedItem()).not.toContain("mod/fresh.log");
+  const nested = s.nestedSha()!;
+  expect(git(s.ws.path, "show", `${nested}:mod/build.log`)).toBe("v2");
 });

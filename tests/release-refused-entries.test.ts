@@ -3,12 +3,12 @@ import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
-import { appendEvent, type EventPayload, listEvents } from "../src/events.js";
-import { questionKindOf } from "../src/question-kind.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import type { RefusedEntry } from "../src/refused-entries.js";
-import { finishTask, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
+import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, seedTaskBranch, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0491: 門の無い解放は、完了の門が拒む entry を持つ作業を task/<id> へ運ばず、履歴ごと取り置いて取り置きの question を立てる
@@ -16,8 +16,6 @@ import { tempDir } from "./temp-dir.js";
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
 const NOW = new Date("2026-12-12T00:00:00.000Z");
-
-type Kept = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
 
 /** `seed` は pickup の前に名前の場所へ置く setup。 */
 async function session(seed?: (ws: WorkspaceConfig) => void | Promise<void>) {
@@ -48,8 +46,8 @@ function observed(db: ReturnType<typeof openDb>, ws: WorkspaceConfig, task: Task
     db, ws, task, place, branch,
     namedTip: () => git(ws.path, "rev-parse", branch),
     head: () => git(place.path, "rev-parse", "HEAD"),
-    kept: () => listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_beyond_branch_kept").map(({ payload }) => payload as Kept),
-    keptQuestions: () => listChildren(db, task.id).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work"),
+    kept: () => keptEvents(db, task.id),
+    keptQuestions: () => keptQuestions(db, task.id),
     keptShas: () => git(ws.path, "for-each-ref", "--format=%(objectname)", `refs/board/kept/${task.id}/`).split("\n").filter(Boolean),
     release: (completed = false) => releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, completed),
   };

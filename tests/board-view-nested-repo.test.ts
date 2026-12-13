@@ -207,7 +207,9 @@ it.each([
   });
 });
 
-it("argv に収まらない数の untracked の入れ子の repo でも WIP は落ちず、どれも記録に入らない", async () => {
+// WIP の tree の層: 入れ子の repo は view が外す。解放はその中身を入れ子の worktree の項目に取り、その stage は取り置きの段の1つの上限の中
+// (ADR 0494 決定3・4 —— tests/worker-tree-git-timeout.test.ts の共有の上限のテスト)
+it("argv に収まらない数の untracked の入れ子の repo でも WIP の stage は落ちず、どれも WIP の tree に入らない", async () => {
   const { path, head } = await checkout("nested-many");
   const gitdir = `gitdir: ${join(await submoduleSource("nested-many-source"), ".git")}\n`;
   // 1つ 200 byte 超の除外 × 12,000 で argv は 2.4 MB —— macOS の ARG_MAX 1 MiB、Linux の既定 2 MiB を超える

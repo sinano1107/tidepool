@@ -518,34 +518,57 @@ function stageFailure(cwd: string, gitDir: string, cause: unknown): unknown {
 }
 
 /** ADR 0494 決定3・4: 記録が持てない入れ子の repo `paths`(checkout からの相対)の worktree を、盤面所有の1つの一時 repo で、入れ子の dir を
- *  worktree にして stage し、各自の path の下に並べた1つの tree を `use` に渡す(`staged` は取った入れ子の repo —— 中の入れ子も同じ取り方で取る)。
- *  入れ子の `.git` は開かない。ignore は入れ子自身の規則(その worktree の `.gitignore`)と、親の規則のうちその path に届くもの(checkout を
- *  worktree にした `check-ignore`)の両方。中の入れ子の repo は同じ列挙(中へ降りない dir)で見つけて外す。git は全部1つの `deadline` の中で、
- *  入れ子の数で上限は増えない。 */
-export function boardWriteNestedTrees<T>(checkout: string, paths: string[], objectsFrom: string, deadline: number, use: (tree: string, gitDir: string, staged: string[]) => T): T {
+ *  worktree にして stage し、各自の path の下に並べた1つの tree を `use` に渡す(`repos` は取った入れ子の repo —— 中の入れ子も同じ取り方で取り、
+ *  どれも1度だけ)。入れ子の `.git` は開かない。ignore は入れ子自身の規則(その worktree の `.gitignore`)と、親の規則のうちその path に届くもの
+ *  (checkout を worktree にした `check-ignore`)の両方 —— ただし `head` が追う file には git と同じく効かせない。中の入れ子の repo は同じ列挙
+ *  (中へ降りない dir)で見つけて外す。git は全部1つの `deadline` の中で、入れ子の数で上限は増えない。 */
+export function boardWriteNestedTrees<T>(
+  checkout: string,
+  head: string | undefined,
+  paths: string[],
+  objectsFrom: string,
+  deadline: number,
+  use: (tree: string, gitDir: string, repos: string[]) => T,
+): T {
   const bounded: Runner = (cwd, args, env, input) => runOnWorkerTree(cwd, args, env, input, deadline);
   return viewWith(bounded, checkout, (view, gitDir) => {
-    const staged: string[] = [];
     let tree: string;
+    // 親の path が先に来るよう並べる —— 中の入れ子の prefix は親の tree を読んだ後にしか足せない
+    const queue = [...new Set(paths)].sort();
+    const queued = new Set(queue);
     try {
-      const queue = [...paths];
+      const tracked = head === undefined ? [] : view(["ls-tree", "-r", "-z", head]).split("\0").filter((line) => line.split(" ")[1] === "blob").map(entryPath);
       for (let n = 0; n < queue.length; n++) {
-        const path = queue[n]!;
-        const index = { GIT_WORK_TREE: join(resolve(checkout), path), GIT_INDEX_FILE: join(gitDir, `nested-${n}`) };
-        const listed = view(["ls-files", "--others", "--exclude-standard", "-z"], index).split("\0").filter(Boolean);
-        const ignored = parentIgnored(view, listed.map((entry) => `${path}/${entry}`));
-        const kept = listed.filter((entry) => !ignored.has(`${path}/${entry}`));
-        queue.push(...kept.filter((entry) => entry.endsWith("/")).map((entry) => `${path}/${entry.slice(0, -1)}`));
-        view(["update-index", "--add", "-z", "--stdin"], index, kept.filter((entry) => !entry.endsWith("/")).map((entry) => `${entry}\0`).join(""));
-        const nested = view(["write-tree"], index).trim();
-        view(["read-tree", `--prefix=${path}/`, nested]);
-        staged.push(path);
+        const repo = queue[n]!;
+        const dir = join(resolve(checkout), repo);
+        const repoEnv = { GIT_WORK_TREE: dir, GIT_INDEX_FILE: join(gitDir, `nested-${n}`) };
+        const listed = view(["ls-files", "--others", "--exclude-standard", "-z"], repoEnv).split("\0").filter(Boolean);
+        const ignored = parentIgnored(view, listed.map((entry) => `${repo}/${entry}`));
+        const unignored = listed.filter((entry) => !ignored.has(`${repo}/${entry}`));
+        const inner = unignored.filter((entry) => entry.endsWith("/"));
+        for (const path of inner.map((entry) => `${repo}/${entry.slice(0, -1)}`).filter((path) => !queued.has(path))) {
+          queued.add(path);
+          queue.push(path);
+        }
+        const files = new Set(unignored.filter((entry) => !entry.endsWith("/")));
+        // head が追う file は ignore の規則に掛けない —— 中の入れ子の repo の下と、regular file でも symlink でもなくなったものは除く
+        for (const path of tracked) {
+          if (!path.startsWith(`${repo}/`)) continue;
+          const rel = path.slice(repo.length + 1);
+          const parent = rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+          if (inner.some((entry) => rel.startsWith(entry)) || (parent !== "" && !isDirectoryBeneath(dir, parent))) continue;
+          const stat = lstatSync(join(dir, rel), { throwIfNoEntry: false });
+          if (stat?.isFile() || stat?.isSymbolicLink()) files.add(rel);
+        }
+        view(["update-index", "--add", "-z", "--stdin"], repoEnv, [...files].map((entry) => `${entry}\0`).join(""));
+        const subtree = view(["write-tree"], repoEnv).trim();
+        view(["read-tree", `--prefix=${repo}/`, subtree]);
       }
       tree = view(["write-tree"]).trim();
     } catch (cause) {
       throw stageFailure(checkout, gitDir, cause);
     }
-    return use(tree, gitDir, staged);
+    return use(tree, gitDir, queue);
   }, objectsFrom, "stage");
 }
 
