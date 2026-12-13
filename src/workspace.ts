@@ -222,6 +222,7 @@ import {
   landedForLineage,
   liveCatchUpWorkbench,
   liveResolverOn,
+  mergeBackQuestionsOn,
   mergeBackWorkbenchSql,
   type NoReturnAncestor,
   nearestFilledAncestor,
@@ -5198,7 +5199,8 @@ export function restoreBaseline(
       for (const id of lostTasks) retireLandingDecisions(db, id, now, { stamp: { kind: "task_branch_lost_observed" } });
       // 透明か死んだかは同じ回答の兄弟の event も読むので、倒すのは全部を刻んだ後(ADR 0375 決定4・9)
       fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now);
-      // ADR 0492 決定6: 書く先か運ばれる側のブランチが失われた merge back の作業台の question は閉じる —— 付帯子の倒しはブランチに依存する行だけを倒す
+      // ADR 0492 決定6・9: 書く先か運ばれる側のブランチが失われた merge back の作業台の question と配達を止めた question は閉じる —— 付帯子の倒しは
+      // ブランチに依存する行だけを倒す
       for (const id of mergeBackQuestionsOn(db, lostTasks.map(taskBranch))) settleQuestionAsObserved(db, id, { kind: "task_branch_lost_observed" }, now);
     })();
   }
@@ -6132,7 +6134,8 @@ function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskI
   advanceBranch(db, workspace, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
 }
 
-/** ADR 0359 決定2: 盤面が比べた `ref` の値 —— 比べた後に動いていれば、`refused`(盤面がしなかったこと)を言って動いた ref として投げる。 */
+/** ADR 0359 決定2 / ADR 0370 決定1: 盤面が比べた `ref` の値 —— 比べた後に動いていれば、`refused`(盤面がしなかったこと)を言って動いた ref として
+ *  投げる。merge back の運ばれる側と、`discardMergeBack` が書く前の書く先と運ばれる側を守る。 */
 function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused: string): string {
   const verified = recordedRef(db, workspace.name, ref);
   const live = git(workspace.path, "rev-parse", ref);
@@ -6159,17 +6162,6 @@ export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carri
   const tree = git(named.path, "rev-parse", `${oldTip}^{tree}`);
   const sha = writeBoardMerge(db, named, tree, oldTip, carriedTip, `Merge ${carried} into ${target}, discarding its work`);
   advanceBranch(db, named, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
-}
-
-/** 書く先か運ばれる側が `branches` のどれかである、開いている merge back の作業台の question の id。 */
-function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
-  return db
-    .prepare(
-      `SELECT id FROM tasks q WHERE ${mergeBackWorkbenchSql("q")}
-         AND (q.question_merge_back_target IN (SELECT value FROM json_each(@branches)) OR q.question_merge_back_carried IN (SELECT value FROM json_each(@branches)))`,
-    )
-    .pluck()
-    .all({ branches: JSON.stringify(branches) }) as string[];
 }
 
 /** merge back の作業台の question の選択肢 —— 取り込みの道(ADR 0371 決定2)の1つの入口。 */
@@ -6404,11 +6396,12 @@ const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: s
   );
 
 /** ADR 0433 決定3〜5 / ADR 0492 決定1: 型で名指された資源の故障(名前の場所・git の道具・host・基準から動いた ref・registry に無い名前)——
- *  workspace の Quarantine に行く。残りは盤面のバグ(決定9)。worktree の巻き戻しまで落ちた書き込み(AggregateError)は、どちらの失敗も資源の故障なら資源の故障。
+ *  workspace の Quarantine に行く。残りは盤面のバグ(決定9)。worktree の巻き戻しまで落ちた書き込み(AggregateError)は、どれか1つが資源の故障なら資源の故障 —— 巻き戻せなかった
+ *  worktree は壊れている(fail-closed)。
  *  shortcut: 共有の分け方がまだ無いので書く先の pass に置く —— #3944〜#3946 が族の分け方を入れたらそれに替える。 */
 const resourceFailure = (err: unknown): boolean =>
   err instanceof AggregateError
-    ? err.errors.every(resourceFailure)
+    ? err.errors.some(resourceFailure)
     : err instanceof GitToolError || err instanceof NamedPlaceSideError || err instanceof CheckoutHostError || err instanceof RefsMovedError || err instanceof UnknownWorkspaceError;
 
 /** 盤面のバグが止めた配達の question の選択肢。 */
@@ -6468,14 +6461,20 @@ function carryMergeBacks(
     if (!checked && !beforeFirstWrite()) return;
     checked = true;
     const { taskId, target } = pending[0]!;
+    // conflict の受け手を立てる段の失敗も、書く先が分かっているので同じ分け方を通す
     try {
-      mergeBackInto(db, workspace, target, taskId, now());
+      try {
+        mergeBackInto(db, workspace, target, taskId, now());
+        continue;
+      } catch (err) {
+        if (!(err instanceof MergeBackConflictError)) throw err;
+        onConflict(err);
+      }
     } catch (err) {
-      if (err instanceof MergeBackConflictError) onConflict(err);
-      else if (onBoardBug && !resourceFailure(err)) onBoardBug({ taskId, target, error: err });
-      else throw err;
-      stopped.add(target);
+      if (!onBoardBug || resourceFailure(err)) throw err;
+      onBoardBug({ taskId, target, error: err });
     }
+    stopped.add(target);
   }
 }
 

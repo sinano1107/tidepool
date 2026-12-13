@@ -49,6 +49,8 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
 } satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
+/** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。塞ぐ根の種類の表に鍵を持たないので並べて置く。 */
+const DELIVERY_STOP_DETAIL_COPY = (question: React.ReactNode) => <>Waits for work the board stopped delivering to this branch. Answer {question} to retry or discard that work.</>;
 /** assignee 名 → アイコン(GET /api/registry/candidates、issue #52)。 */
 type AppIcons = Record<string, string | undefined>;
 /** サーバ応答の形の正本(ADR 0138)。`api()` がこの表のキーで引く。 */
@@ -731,7 +733,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       )}
       {deliveryStop && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="delivery-stop">
-          waits for work the board stopped delivering to this branch · answer <IdChip id={deliveryStop} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />
+          {DELIVERY_STOP_DETAIL_COPY(<IdChip id={deliveryStop} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
         </p>
       )}
       {workbench && <>

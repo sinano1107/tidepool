@@ -2263,7 +2263,10 @@ function cancelUnsettledSubtree(
 ): void {
   const scope = unsettledCancelScope(db, rootTaskIds);
   assertCancelStopApproval(db, scope, approvedStopTaskId);
-  for (const id of scope) {
+  // ADR 0492 決定6・9: 持ち主の cancel はその書く先の merge back の question も閉じる —— 作業台の question は子として範囲に入り、配達を止めた question
+  // (親を持たない根)はここで足す
+  const closing = mergeBackQuestionsOn(db, scope.map((id) => `task/${id}`)).filter((id) => !scope.includes(id));
+  for (const id of [...scope, ...closing]) {
     // a cancelled declarer holds nothing — the cancel is the record that ends its breach
     db.prepare("UPDATE tasks SET status = 'cancelled', premise_breach_decision = NULL WHERE id = ?").run(id);
     appendEvent(db, { taskId: id, actorId, origin, payload, at: now });
@@ -2948,6 +2951,9 @@ export function answerQuestion(
         // ADR 0333: 答えはキューの位置を動かさない —— 塞ぎが外れるだけで、先頭へは戻さない
         break;
       }
+      // ADR 0492 決定9: 親を持たない根 —— 先頭へ戻す親が無い(効果は回答の側と、回答の後の収束が持つ)
+      case "merge_back_failure":
+        break;
       case "escalation":
       case "pr_merge":
       case "local_merge":
@@ -2957,7 +2963,6 @@ export function answerQuestion(
       case "intake":
       case "cli_auth_expiry_warning":
       case "merge_back_workbench":
-    case "merge_back_failure":
         unblockTarget = blockedParent();
         break;
       default:
@@ -4846,6 +4851,21 @@ function resolverSql(rowRef: string): string {
 /** ADR 0492 決定6: question が開いている merge back の作業台か —— 書く先の生きている受け手の1つ(ディスクの在不在では数えない)。 */
 export function mergeBackWorkbenchSql(rowRef: string): string {
   return `(${rowRef}.type = 'question' AND ${rowRef}.status = 'todo' AND ${rowRef}.question_merge_back_target IS NOT NULL)`;
+}
+
+/** ADR 0492 決定6・9: 書く先か運ばれる側が `branches`(`task/<id>`)のどれかである、開いている merge back の作業台の question と、配達を止めた
+ *  question の id —— ブランチの喪失と持ち主の cancel が閉じる。 */
+export function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
+  return db
+    .prepare(
+      `SELECT id FROM tasks q WHERE q.type = 'question' AND q.status = 'todo' AND (
+         (${mergeBackWorkbenchSql("q")}
+           AND (q.question_merge_back_target IN (SELECT value FROM json_each(@branches)) OR q.question_merge_back_carried IN (SELECT value FROM json_each(@branches))))
+         OR q.question_merge_back_failure_target IN (SELECT value FROM json_each(@branches))
+         OR q.question_merge_back_failure_carried IN (SELECT value FROM json_each(@branches)))`,
+    )
+    .pluck()
+    .all({ branches: JSON.stringify(branches) }) as string[];
 }
 
 /** ADR 0492 決定9: 盤面のバグが書く先 `target`(`task/<id>`)への配達を止めた、開いている question の id。生きている受け手ではない。無ければ undefined。 */

@@ -518,3 +518,28 @@ it("書く先の持ち主の後始末の途中の `abandon` は拒まれ、書�
   expect(git(b.ws.path, "rev-parse", target)).toBe(tip);
   expect(getTask(b.db, question.id)!.status).toBe("todo");
 });
+
+// ADR 0492 決定9: conflict の受け手を立てる段の盤面のバグも、書く先が分かっているのでその書く先への配達だけを止める
+it("conflict の受け手を立てる段の盤面のバグは、workspace を止めずにその書く先への配達を止める question を1回立てる", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  b.db.exec("CREATE TRIGGER fail_receiver BEFORE INSERT ON tasks WHEN NEW.question_merge_back_target IS NOT NULL BEGIN SELECT RAISE(ABORT, 'receiver write failed'); END");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await receivingLanding(b).converge();
+  await receivingLanding(b).converge();
+
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  expect(deliveryStops(b.db)).toEqual([
+    expect.objectContaining({ question_merge_back_failure_target: `task/${b.parent.id}`, question_merge_back_failure_carried: `task/${child.id}` }),
+  ]);
+});
+
+// ADR 0492 決定6・9: 持ち主の cancel は、作業台の question と同じく、その書く先への配達を止めた question も閉じる(親を持たない根なので倒しの外)
+it("書く先の持ち主を cancel すると、その書く先への配達を止めた question も閉じる", async () => {
+  const { b, question } = await deliveryStopped();
+
+  cancelTaskDirectly(b.db, getTask(b.db, b.parent.id)!, null, b.clock.now(), {}, "webui");
+
+  expect(getTask(b.db, question.id)!.status).toBe("cancelled");
+});
