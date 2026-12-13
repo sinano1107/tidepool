@@ -1,5 +1,5 @@
-import { realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
@@ -145,6 +145,47 @@ it("conflict すれば Quarantine を立てず、書く先の持ち主に作業�
       `To discard ${source}'s work instead, record that with \`git merge -s ours board/${source}\`. Then answer \`take in\`.`,
   );
   expect(holds(b, target, child.id)).toBe(false);
+});
+
+// ADR 0492 決定6: 作業台が受け手なのは question が開いている間だけ —— question の無いディスクの作業台は書く先を塞がない(ADR 0382 決定1・6: 鍵の違う
+// 作業台も、自分の鍵の作りかけも、clean な配達を止めない)
+it.each<[string, (b: Board, carried: string) => string]>([
+  [
+    "別の子 X の作業台に書く先の祖先の古い tip がある",
+    (b) => {
+      const other = registerTask(b.db, { type: "work", title: "x", purpose: "why", completion_criteria: "done", parent_id: b.parent.id }, b.clock.now(), ...HUMAN_WEBUI);
+      const leftover = workbenchPath(b.base, { task: b.parent.id }, `task/${other.id}`);
+      mkdirSync(dirname(leftover), { recursive: true });
+      git(b.ws.path, "clone", "--quiet", "--branch", `task/${b.parent.id}`, b.ws.path, leftover);
+      git(leftover, "reset", "--quiet", "--hard", "HEAD~1");
+      return leftover;
+    },
+  ],
+  [
+    "子 Y 自身の鍵に書く先の branch の無い作りかけがある",
+    (b, carried) => {
+      const leftover = workbenchPath(b.base, { task: b.parent.id }, carried);
+      mkdirSync(dirname(leftover), { recursive: true });
+      git(b.base, "init", "--quiet", "--initial-branch=main", leftover);
+      return leftover;
+    },
+  ],
+])("question の無い作業台が残っていても(%s)、収束の書く先の pass は clean な子 Y を運び、受け手を立てず、作業台に触れない", async (_case, leave) => {
+  const b = await boardWithParent();
+  let leftover = "";
+  const y = await completedChild(b, {
+    file: "y.txt",
+    work: (_checkout, task) => {
+      leftover = leave(b, `task/${task.id}`);
+    },
+    release: tornDown(b),
+  });
+
+  await receivingLanding(b).converge();
+
+  expect(holds(b, `task/${b.parent.id}`, y.id)).toBe(true);
+  expect(openReceivers(b.db)).toEqual([]);
+  expect(existsSync(leftover)).toBe(true);
 });
 
 it("受け手が生きている書く先には、別の子の clean な内容も運ばない", async () => {
