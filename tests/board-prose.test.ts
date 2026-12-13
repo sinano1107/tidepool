@@ -1239,6 +1239,25 @@ it("spawn は checkout に運んだ取り置きの ref と項目を注入し、�
   db.close();
 });
 
+it("spawn は worktree だけの取り置きを、履歴の無い最後の状態で除いた path が入っていないと注入する(ADR 0485 決定1)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-14T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const ref = `refs/board/kept/${work.id}/5/worktree`;
+  const holds = "the last state of the task checkout's worktree, regular files only, with no history";
+  const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
+    appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
+  append({ kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5, items: [], excluded: ["link", "vendor/lib"], refs: [{ ref, sha: "a".repeat(40), holds }], outside_worktrees: [] });
+  append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref, value: "a".repeat(40) }] });
+
+  const text = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at))).find(({ part }) => part === "kept_work")!.text;
+
+  expect(text).toContain(`${ref} at ${"a".repeat(40)}: ${holds}`);
+  expect(text).toContain("- not in the worktree's last state (a directory holding a .git of its own, or not a regular file): link\n");
+  expect(text).toContain("- not in the worktree's last state (a directory holding a .git of its own, or not a regular file): vendor/lib");
+  db.close();
+});
+
 it("spawn は門が拒む entry で取り置いた作業の path と軸を、完了の門の拒否と同じ事実の文で注入する(ADR 0491 決定5)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-12T00:00:00.000Z");

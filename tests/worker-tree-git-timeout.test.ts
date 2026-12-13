@@ -36,6 +36,7 @@ import {
   WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
+import { heldEvents } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0357: 盤面が worker の tree に撃つ git は有界で、上限で止まった手は観測の失敗と型で分ける。
@@ -561,7 +562,7 @@ exec "${realGit}" "$@"
 it.each([
   { type: "work", completed: false },
   { type: "interview", completed: true },
-] as const)("運んだ後の確かめが上限を越えた $type の解放では、完了状態に応じ task の失敗か「読めない」観測を残す(ADR 0423 決定5)", async ({ type, completed }) => {
+] as const)("運んだ後の確かめが上限を越えた $type の解放では、worktree の取り置きの確かめも上限を越えて盤面が checkout を持つ —— 門の無い完了も「読めない」観測にしない(ADR 0423 決定5 / ADR 0485 決定1・2)", async ({ type, completed }) => {
   const { db, named, task, place } = completed ? await completedRoot("worker-tree-carried-release") : await pickedUp("worker-tree-carried-release", type);
   commitWork(place.path, "work.txt", "work\n");
   await stallCarriedVerification();
@@ -570,18 +571,13 @@ it.each([
   } finally {
     vi.unstubAllEnvs();
   }
-  const reason = expect.stringContaining("`git pack-objects` on the worker's tree did not finish within 1 s");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  expect(existsSync(place.path)).toBe(!completed);
-  if (completed) {
-    expect(writeObservations(db, task.id)).toEqual([
-      { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason },
-    ]);
-    expect(questionsOf(db, task.id)).toEqual([]);
-  } else {
-    expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({ path: place.path, reason });
-    expect(questionsOf(db, task.id)).toMatchObject([{ type: "question", question_cancel_option: "abandon" }]);
-  }
+  expect(existsSync(place.path)).toBe(true);
+  expect(writeObservations(db, task.id)).toEqual([]);
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
+  const failure = questionsOf(db, task.id).find((question) => question.question_cancel_option === "abandon");
+  if (completed) expect(failure).toBeUndefined();
+  else expect(failure!.purpose).toContain("`git pack-objects` on the worker's tree did not finish within 1 s");
 });
 
 it("特別でない tracked な path の FIFO では git は即座に落ち、worker の repo の故障を投げる(ADR 0357 決定3 / ADR 0367 決定1)", async () => {

@@ -14,6 +14,7 @@ import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "../s
 import { commitRoomCopy, quarantineWorkspace, recordTaskCheckoutTip, releaseWorkspace, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeHead, unusedLanding } from "./fakes.js";
 import { commitOnRefByHand, commitWork, completeAtGate, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedTaskBranch, sessionId, WORKER_SPAWNED } from "./harness.js";
+import { worktreeSetAsides } from "./kept-work-fixture.js";
 
 // ADR 0369 決定1〜3・6: 名前の場所の事情で済まなかった解放は、その workspace の Quarantine の受理の検査がやり直す。
 
@@ -181,7 +182,7 @@ it("やり直しがまだ名前の場所の事情で落ちれば、回答は理�
   expect(released(s.db, s.task.id)).toEqual([]);
 });
 
-it("やり直しが worker の repo の故障で落ちれば、task の失敗にして回答は通る(ADR 0369 決定3 / ADR 0356 決定2)", async () => {
+it("やり直しが worker の repo の故障で落ちれば、task の失敗にして worktree を取り置き、回答は通る(ADR 0369 決定3 / ADR 0356 決定2 / ADR 0485 決定1)", async () => {
   const s = await sessionWithWork("owed-worker-broken");
   escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
   const repair = breakNamedPlace(s, "drift");
@@ -192,11 +193,9 @@ it("やり直しが worker の repo の故障で落ちれば、task の失敗に
   await answerQuarantine(s);
 
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
-  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_release_failed", path: s.checkout, reason: expect.stringContaining("has no git repository") },
-  ]);
-  expect(listBoard(s.db).filter((q) => q.parent_id === s.task.id && q.title.startsWith("task checkout could not be released"))).toHaveLength(1);
-  expect(existsSync(s.checkout)).toBe(true);
+  expect(worktreeSetAsides(s.db, s.task.id)).toHaveLength(1);
+  expect(listBoard(s.db).filter((q) => q.parent_id === s.task.id && q.title.startsWith("the git repository of the task checkout could not be read"))).toHaveLength(1);
+  expect(existsSync(s.checkout)).toBe(false);
 });
 
 /** 完了の門が worker の tip を名前の場所のタスクブランチへ引いて記録し、task を done にした(ADR 0359)。門の記録した tip を返す。 */

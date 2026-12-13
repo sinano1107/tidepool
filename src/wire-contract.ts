@@ -84,6 +84,9 @@ export type SettledByObservation =
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
 /** 回答の応答と question の行が運ぶ印。 */
+/** 盤面が持つ checkout の数と合計の大きさ(ADR 0485 決定3)。 */
+export type HeldCheckoutTotals = { count: number; bytes: number; at_least: boolean };
+
 export interface SettledMark {
   settled_by_observation: SettledByObservation | null;
 }
@@ -277,6 +280,8 @@ export interface WireContract {
       /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 選択肢 → 答えると何が起き、次に誰が動くか。 */
       option_descriptions?: Record<string, string>;
       recipient?: RecipientAnnotation | null;
+      /** 取り置きの question だけ: 盤面が持つ checkout の数と合計の大きさ(ADR 0485 決定3)。at_least なら下限。 */
+      held_checkouts?: HeldCheckoutTotals | null;
       /** 親が受験者の question: 答えとコメントはこの対象にだけ届く(ADR 0456 決定2)。 */
       only_this_target?: boolean;
       /** 親が受験者で cancel option を持つ question: 他の対象が残らなければ Interview も終わる(ADR 0456 決定2)。 */
@@ -307,6 +312,7 @@ export interface WireContract {
     room_rca_choice?: RoomRcaChoice | null;
     option_descriptions?: Record<string, string>;
     recipient?: RecipientAnnotation | null;
+    held_checkouts?: HeldCheckoutTotals | null;
     only_this_target?: boolean;
     cancel_may_end_interview?: boolean;
     /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が必須の記録と
@@ -429,6 +435,10 @@ export interface WireContract {
   };
   /** 欄名の正本は src/completion-records.ts の TREE_CONTEXT_FIELDS。`missing` は完了が拒む欠けた名前。 */
   "POST /api/tasks/:id/complete/draft": CompletionInput & { missing: string[] };
+  /** ADR 0485 決定3: 盤面が持つ checkout の file の一覧(lstat、`.git` の下は出さない)—— 上限で止まれば complete が偽。 */
+  "GET /api/tasks/:id/held-checkout": { entries: Array<{ path: string; size: number; kind: "file" | "symlink" | "other" }>; complete: boolean };
+  /** ADR 0485 決定3: 一覧が出した regular file の中身 —— binary は大きさだけ、上限を超えれば先頭だけ(truncated)。 */
+  "GET /api/tasks/:id/held-checkout/file": { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
   "GET /api/push/vapid-public-key": { publicKey: string | null };
   "GET /api/settings/timezone": { tz: string };
   "GET /api/settings/display-language": { language: string; options: readonly string[] };

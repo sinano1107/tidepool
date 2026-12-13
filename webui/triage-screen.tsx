@@ -82,6 +82,10 @@ interface TpQuestion {
   freeText: boolean;
   /** 行の Quarantine の question(ADR 0184 決定6)—— settings タブを開くボタンを持つ。 */
   opensSettings?: boolean;
+  /** 取り置きの question(ADR 0485 決定3): 盤面が持つ checkout の数と合計の大きさ。 */
+  heldCheckouts?: { count: number; bytes: number; at_least: boolean };
+  /** 盤面がこの question の checkout を持つ間 —— 盤面が読んだ一覧と中身を出す。 */
+  holdsCheckout?: boolean;
 }
 /** approve に添える修正値。空欄は送らない(memory の宛先の null = 全員は送る)。 */
 type TpAmendment = {
@@ -479,6 +483,52 @@ function TpMemoryAmendment({ candidateId, onTranslate, onChange, onDeadAddressee
   );
 }
 
+/** byte 数を読む単位で(1024 刻み)。 */
+const tpBytes = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`);
+
+// ADR 0485 決定3: 盤面が持つ checkout を、盤面が lstat で読んだ file の一覧と中身として読む —— 中身は文字列のまま出し、HTML として解釈させない
+function TpHeldCheckout({ questionId }: { questionId: string }) {
+  const [listing, setListing] = React.useState<WireContract['GET /api/tasks/:id/held-checkout'] | null>(null);
+  const [file, setFile] = React.useState<WireContract['GET /api/tasks/:id/held-checkout/file'] | null>(null);
+  const [error, setError] = React.useState<string | null>(null);
+  const failed = (err: unknown) => setError(String((err as Error).message || err));
+  React.useEffect(() => {
+    api('GET /api/tasks/:id/held-checkout', { params: { id: questionId } }).then(setListing).catch(failed);
+  }, [questionId]);
+  const open = (path: string) => {
+    setError(null);
+    api('GET /api/tasks/:id/held-checkout/file', { params: { id: questionId }, query: { path } }).then(setFile).catch(failed);
+  };
+  const muted = { fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)' } as const;
+  return (
+    <div data-testid="held-checkout" style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', marginBottom: 6 }}>Files in the task checkout the board holds</div>
+      {listing && (
+        <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'flex', flexDirection: 'column', gap: 2 }}>
+          {listing.entries.map((entry) => (
+            <li key={entry.path} style={{ display: 'flex', gap: 8, alignItems: 'baseline' }}>
+              {entry.kind === 'file'
+                ? <button type="button" onClick={() => open(entry.path)} style={{ ...muted, color: 'var(--tide-5)', background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left' }}>{entry.path}</button>
+                : <span style={muted}>{entry.path}</span>}
+              <span style={muted}>{tpBytes(entry.size)}{entry.kind === 'file' ? '' : ` · ${entry.kind}`}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {listing && !listing.complete && <div style={{ ...muted, marginTop: 4 }}>The list stops at {listing.entries.length} entries; the rest are not shown.</div>}
+      {file && (
+        <div style={{ marginTop: 8 }}>
+          <div style={muted}>{file.path} · {tpBytes(file.size)}{file.truncated ? ' · only the beginning is shown' : ''}</div>
+          {file.binary
+            ? <div style={muted}>A binary file: the board shows only its size.</div>
+            : <pre data-testid="held-checkout-file" style={{ margin: 0, padding: 8, maxHeight: 320, overflow: 'auto', background: 'var(--surface-recessed)', borderRadius: 'var(--radius-md)', fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', lineHeight: 1.6, color: 'var(--text-body)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{file.content}</pre>}
+        </div>
+      )}
+      {error && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--coral-4)', marginTop: 4 }}>{error}</div>}
+    </div>
+  );
+}
+
 // 拒まれた回答・完了の送信の拒否文。次の送信まで残す(#3204)。ADR 0371 決定11: 拒否文は作業台の path と打つ `git merge <ref>` を運ぶので、長い path やコマンドも枠の中で折り返して読ませる
 function TpRefusal({ text }: { text: string }) {
   return (
@@ -580,6 +630,12 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
           ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)', marginBottom: q.note ? 6 : 14, whiteSpace: 'pre-wrap' }}>{translation.purpose}</div>
           : <div style={{ marginBottom: q.note ? 6 : 14 }}><TpTranslationNote result={translation} /></div>
       )}
+      {q.heldCheckouts && (
+        <div data-testid="held-checkouts" style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', marginBottom: 14 }}>
+          task checkouts the board holds: {q.heldCheckouts.count} · {q.heldCheckouts.at_least ? 'at least ' : ''}{tpBytes(q.heldCheckouts.bytes)}
+        </div>
+      )}
+      {q.holdsCheckout && !locked && <TpHeldCheckout questionId={q.id} />}
       {q.interviewNotice.map((line) => <div key={line} data-testid="interview-notice" style={{ fontSize: 'var(--text-sm)', color: 'var(--text-secondary)', marginBottom: 14 }}>{line}</div>)}
       {q.note && <div style={{ fontSize: 'var(--text-xs)', color: 'var(--sun-4)', marginBottom: 14 }}>⚠ {q.note}</div>}
       {q.opensSettings && onOpenSettings && !locked && (

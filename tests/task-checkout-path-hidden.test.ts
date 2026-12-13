@@ -86,6 +86,14 @@ const SURFACES: Record<string, (board: Tidepool, scene: Scene) => Promise<unknow
   "GET /api/tasks/:id": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}`)).json)),
   "GET /api/tasks/:id/events": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/events`)).json)),
   "GET /api/log": async (board) => (await api(board.baseUrl, "GET", "/api/log")).json,
+  // ADR 0485 決定3: 盤面が持つ checkout の一覧と中身(一覧の file 全部と、一覧に無い path の拒否)
+  "GET /api/tasks/:id/held-checkout": async (board, scene) => Promise.all(scene.tasks.map(async (id) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/held-checkout`)).json)),
+  "GET /api/tasks/:id/held-checkout/file": async (board, scene) =>
+    Promise.all(scene.tasks.map(async (id) => {
+      const listed = (await api(board.baseUrl, "GET", `/api/tasks/${id}/held-checkout`)).json.entries ?? [];
+      const paths = [...listed.map(({ path }: { path: string }) => path), "../outside", "missing"];
+      return Promise.all(paths.map(async (path: string) => (await api(board.baseUrl, "GET", `/api/tasks/${id}/held-checkout/file?path=${encodeURIComponent(path)}`)).json));
+    })),
   // question の行か event を返す管理 MCP の読み口
   "admin MCP": async (board, scene) =>
     readThroughAdminMcp(board, [
@@ -145,15 +153,30 @@ const workspaceQuarantine = async (board: Tidepool, ws: WorkspaceConfig) =>
   (await questions(board)).find((q) => q.question_quarantine_kind === "workspace" && q.question_quarantine_value === ws.name && q.status === "todo");
 
 const SCENES: Record<string, () => Promise<Scene>> = {
-  // ADR 0356 決定2: 解放が worker の repo を読めず checkout を残し、failure question が立つ
+  // ADR 0356 決定2 / ADR 0485 決定1: 解放が worker の repo を読めず worktree を取り置き、failure question と取り置きの question が立つ
   "the worker removed its .git and the session ended": async () => {
     const { board, task, checkout } = await running("hidden-unreadable");
     rmSync(join(checkout, ".git"), { recursive: true });
     await callAsTask(board, task.id, "escalate", ESCALATION);
     board.worker.exit(task.id);
     await settle(board);
-    expect(await kindsOf(board, task.id)).toContain("task_checkout_release_failed");
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_beyond_branch_kept");
     return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said: [] };
+  },
+  // ADR 0485 決定2: worktree も取り置けず盤面が checkout を持ち、取り置きをやり直す答えも落ちる —— 本文の書き直しと一覧・中身の API
+  "the board holds a task checkout and a redo of its set-aside fails again": async () => {
+    const { board, task, checkout } = await running("hidden-held");
+    writeFileSync(join(checkout, "wip.txt"), "in progress\n");
+    rmSync(join(checkout, ".git"), { recursive: true });
+    mkdirSync(join(checkout, "git~1"));
+    writeFileSync(join(checkout, "git~1", "x"), "x\n");
+    await callAsTask(board, task.id, "escalate", ESCALATION);
+    board.worker.exit(task.id);
+    await settle(board);
+    expect(await kindsOf(board, task.id)).toContain("task_checkout_held");
+    const kept = listChildren(board.db, task.id).find((child) => child.question_kept_pickup !== null)!;
+    const said = [await answer(board, kept.id, "redo_set_aside"), await answer(board, kept.id, "continue")];
+    return { tasks: [task.id, ...listChildren(board.db, task.id).map(({ id }) => id)], said };
   },
   // ADR 0481 決定4・5: checkout の外の linked worktree は読まず、取り置きの question が名指す —— 指し先も checkout の在り処
   "the worker left a linked worktree outside the task checkout": async () => {

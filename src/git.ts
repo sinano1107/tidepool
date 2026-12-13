@@ -572,6 +572,51 @@ export function boardWriteNestedTrees<T>(
   }, objectsFrom, "stage");
 }
 
+/** ADR 0485 決定1: worktree の取り置きが tree にできない path(git が index に入れずに黙って飛ばしたもの)。 */
+export class UntreeableWorktreeError extends CheckoutUnreadableError {}
+
+/** ADR 0485 決定1 の2段目: `checkout` の worktree の regular file だけを、空の index から盤面所有の一時 repo で1つの tree にして `use` に渡す ——
+ *  worker の `.git` は開かない。ignore は worktree の `.gitignore` の規則だけ(盤面の GIT_DIR なので worker の `info/exclude` は読まない)。
+ *  入れ子の `.git` を持つ dir(git が repo と読まない `.git` も)と regular file でないものは除き、その path を `excluded` に渡す。git は全部
+ *  1つの `deadline` の中(ADR 0357 決定1)。 */
+export function boardWriteWorktree<T>(checkout: string, objectsFrom: string, deadline: number, use: (tree: string, gitDir: string, excluded: string[]) => T): T {
+  const bounded: Runner = (cwd, args, env, input) => runOnWorkerTree(cwd, args, env, input, deadline);
+  return viewWith(bounded, checkout, (view, gitDir) => {
+    let tree: string;
+    let excluded: string[];
+    try {
+      const listed = view(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter(Boolean);
+      // git が repo と読む入れ子は `dir/` で来る。読まない `.git`(壊れた gitfile など)は git が名前だけ飛ばして残りを読むので、祖先の dir を lstat で見る
+      const nested = new Set(listed.filter((entry) => entry.endsWith("/")).map((entry) => entry.slice(0, -1)));
+      const holdsGit = new Map<string, boolean>();
+      for (const entry of listed) {
+        for (let at = entry.indexOf("/"); at > 0 && at < entry.length - 1; at = entry.indexOf("/", at + 1)) {
+          const dir = entry.slice(0, at);
+          if (!holdsGit.has(dir)) holdsGit.set(dir, lstatSync(join(checkout, dir, ".git"), { throwIfNoEntry: false }) !== undefined);
+          if (holdsGit.get(dir)) nested.add(dir);
+        }
+      }
+      const outer = [...nested].filter((dir) => ![...nested].some((other) => dir.startsWith(`${other}/`)));
+      const files: string[] = [];
+      const others: string[] = [];
+      for (const entry of listed) {
+        if (entry.endsWith("/") || outer.some((dir) => entry.startsWith(`${dir}/`))) continue;
+        (lstatSync(join(checkout, entry)).isFile() ? files : others).push(entry);
+      }
+      excluded = [...outer, ...others].sort();
+      view(["update-index", "--add", "-z", "--stdin"], undefined, files.map((file) => `${file}\0`).join(""));
+      // update-index は git が持てない path(`git~1` など)を言うだけで飛ばす —— 黙って欠けた tree にしない
+      const staged = new Set(view(["ls-files", "-z"]).split("\0"));
+      const dropped = files.filter((file) => !staged.has(file));
+      if (dropped.length > 0) throw new UntreeableWorktreeError(`git cannot hold ${dropped.map(displayWorktreePath).join(", ")} in a tree`);
+      tree = view(["write-tree"]).trim();
+    } catch (cause) {
+      throw stageFailure(checkout, gitDir, cause);
+    }
+    return use(tree, gitDir, excluded);
+  }, objectsFrom, "stage");
+}
+
 /** `entries`(checkout からの相対)のうち、checkout の ignore の規則が当たるもの。git は index を読まず、入れ子の repo の境を越えて規則を読む。 */
 function parentIgnored(view: View, entries: string[]): Set<string> {
   if (entries.length === 0) return new Set();

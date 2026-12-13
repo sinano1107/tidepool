@@ -47,6 +47,7 @@ import {
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
+import { worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 削除の失敗は手の差し替え(`failRemovalOf`)で起こす
@@ -387,25 +388,23 @@ it("無関係の repo を指す gitfile を持つ untracked の dir を、完了
 // (ADR 0365 決定3)は解放を落とさず記録にも入れず、WIP だけを task/<id> へ運んだ —— ADR 0494 決定3 の取り置きは tests/release-nested-worktree.test.ts
 
 // 旧: unborn nested repo(tracked な file の path に置いた commit の無い入れ子の repo)も解放の失敗だった —— ADR 0494 決定3 で入れ子の worktree の項目になる
-it.each(NON_NESTED_STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として checkout を残す(ADR 0367 決定1・2)", async (failure) => {
+it.each(NON_NESTED_STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として worktree を取り置き、symlink の path を記録して checkout を消す(ADR 0367 決定1・2 / ADR 0485 決定1)", async (failure) => {
   const { db, task, ws, place } = await pickedUpSession();
   try {
     breakCheckoutStaging(place.path, failure);
 
     releaseWorkspace(db, place, task, NOW);
 
-    expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
-      { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringContaining(failure.reason) },
-    ]);
-    expect(listChildren(db, task.id)).toHaveLength(1);
+    expect(worktreeSetAsides(db, task.id)).toEqual([expect.objectContaining({ excluded: [".claude"] })]);
+    expect(listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon")!.purpose).toContain(failure.reason);
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(existsSync(place.path)).toBe(true);
+    expect(existsSync(place.path)).toBe(false);
   } finally {
     db.close();
   }
 });
 
-it.each(NON_NESTED_STAGING_FAILURES)("完了した Interview root の解放で $shape があれば unreadable を1度観測して checkout を消す(ADR 0367 決定3)", async (failure) => {
+it.each(NON_NESTED_STAGING_FAILURES)("完了した Interview root の解放で $shape があれば、観測でなく worktree を取り置いて checkout を消す(ADR 0485 決定1 —— ADR 0367 決定3 から変わる)", async (failure) => {
   const db = openDb(":memory:");
   try {
     const { root, room, place } = await pickedInterviewRoot(db, "release-staging-failure", NOW);
@@ -414,9 +413,8 @@ it.each(NON_NESTED_STAGING_FAILURES)("完了した Interview root の解放で $
 
     releaseAfterCompletion(db, place, completed);
 
-    expect(writeObservations(db, root)).toEqual([
-      { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining(failure.reason) },
-    ]);
+    expect(writeObservations(db, root)).toEqual([]);
+    expect(worktreeSetAsides(db, root.id)).toEqual([expect.objectContaining({ excluded: [".claude"] })]);
     expect(workspaceNeedsHuman(db, room.name)).toBe(false);
     expect(existsSync(place.path)).toBe(false);
   } finally {
@@ -894,7 +892,7 @@ it("work の commit が名前の場所で欠けた blob を直に指し worker �
   }
 });
 
-it("完了済み Interview root の pack に入る blob の名前に worker が別の object の中身を置けば、--strict の文が名前の場所の欠けと同じでも worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
+it("完了済み Interview root の pack に入る blob の名前に worker が別の object の中身を置けば、--strict の文が名前の場所の欠けと同じでも worker の repo の故障で worktree を取り置き、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0485 決定1)", async () => {
   const { db, task, ws, place } = await completedCarryingSession("release-renamed-blob");
   try {
     commitWork(place.path, "only.txt", "only worker copy\n");
@@ -906,9 +904,8 @@ it("完了済み Interview root の pack に入る blob の名前に worker が�
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(writeObservations(db, task)).toEqual([
-      { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining(`did not receive expected object ${blob}`) },
-    ]);
+    expect(writeObservations(db, task)).toEqual([]);
+    expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
   } finally {
     db.close();
   }
@@ -936,7 +933,7 @@ function commitLiteralRoot(checkout: string, entries: Buffer[]): void {
   git(checkout, "update-ref", "HEAD", git(checkout, "commit-tree", root, "-p", "HEAD", "-m", "literal root"));
 }
 
-it("完了済み Interview root の新しい tree が blob の mode で worker の tree を指せば、名前の場所は全部読めるので worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
+it("完了済み Interview root の新しい tree が blob の mode で worker の tree を指せば、名前の場所は全部読めるので worker の repo の故障で worktree を取り置き、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0485 決定1)", async () => {
   const { db, task, ws, place } = await completedCarryingSession("release-blob-mode-tree");
   try {
     const inner = execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: place.path, input: "inner\n" }).toString().trim();
@@ -946,15 +943,14 @@ it("完了済み Interview root の新しい tree が blob の mode で worker �
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(writeObservations(db, task)).toEqual([
-      { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.stringContaining(tree) },
-    ]);
+    expect(writeObservations(db, task)).toEqual([]);
+    expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
   } finally {
     db.close();
   }
 });
 
-it("完了済み Interview root の worker が作った tree の mode を 0 で詰めていれば、新しい tree が名前の場所で欠けた blob も指していても worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0367 決定3)", async () => {
+it("完了済み Interview root の worker が作った tree の mode を 0 で詰めていれば、新しい tree が名前の場所で欠けた blob も指していても worker の repo の故障で worktree を取り置き、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0485 決定1)", async () => {
   const { db, task, ws, place } = await completedCarryingSession("release-zero-padded-mode");
   try {
     const { blob } = newTreePointsAtDamagedNamedBlob(ws.path, place.path);
@@ -963,9 +959,8 @@ it("完了済み Interview root の worker が作った tree の mode を 0 で�
     releaseAfterCompletion(db, place, getTask(db, task.id)!);
 
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(writeObservations(db, task)).toEqual([
-      { kind: "task_checkout_written_after_completion", path: place.path, observation: "unreadable", reason: expect.any(String) },
-    ]);
+    expect(writeObservations(db, task)).toEqual([]);
+    expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
   } finally {
     db.close();
   }
@@ -1002,14 +997,15 @@ it("worker が名前の場所の tree の id に偽の loose を書き新しい 
   }
 });
 
-it("同じ #3588 の形で、未決着の解放は task の失敗にし、名前の場所の Quarantine を立てない(ADR 0411 決定1・3)", async () => {
+it("同じ #3588 の形で、未決着の解放は task の失敗にして worktree を取り置き、名前の場所の Quarantine を立てない(ADR 0411 決定1・3 / ADR 0485 決定1)", async () => {
   const { db, task, ws, place } = await pickedUpSession("work", withLooseSub);
   try {
     forgedLooseAtNamedTree(ws, place.path);
 
     releaseWorkspace(db, place, task, NOW);
 
-    expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({ path: place.path, reason: expect.stringContaining("cannot be read") });
+    expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
+    expect(listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon")!.purpose).toContain("cannot be read");
     expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   } finally {
     db.close();

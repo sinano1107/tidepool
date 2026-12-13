@@ -2,7 +2,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDb } from "../src/db.js";
-import { listEvents } from "../src/events.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks } from "../src/human-verbs.js";
 import { gonePlaceReason, namePickupPredicates, taskRoomPickupPredicates } from "../src/pickup-predicates.js";
@@ -402,6 +402,8 @@ describe("workspace の Quarantine の本文が予告する受理の検査", () 
     const root = interviewRoot(db);
     openTestInterviewRoom(db, root);
     const [examinee] = poseAccepted(db, root, { title: "probe", probe: "solve it", completion_criteria: "solved", rubric: "correct" }, "auditor", NOW, "worker", git(interviewRoomPath(db, root.id)!, "rev-parse", "HEAD"));
+    // 盤面の pickup は checkout を開く前に刻む —— 受理がやり直す解放の取り置きの鍵(ADR 0481 決定4)
+    appendEvent(db, { taskId: examinee!.id, actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at: NOW });
     const checkout = openTestInterviewCheckout(db, examinee!);
     writeFileSync(join(checkout, "wip.txt"), "uncommitted answer\n");
 

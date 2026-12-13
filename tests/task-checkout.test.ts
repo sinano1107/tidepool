@@ -33,6 +33,7 @@ import {
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
+import { heldEvents, keptQuestions, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -424,7 +425,7 @@ it("解放の後、task の checkout は無く、名前の場所のタスクブ�
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
-it("worker がタスクブランチを消した checkout の解放は task の失敗で、checkout を残し名前の場所を quarantine しない(ADR 0356 決定2)", async () => {
+it("worker がタスクブランチを消した checkout の解放は task の失敗で worktree を取り置いて checkout を消し、名前の場所を quarantine しない(ADR 0356 決定2 / ADR 0485 決定1)", async () => {
   const { named, task, place, branch } = await pickedUp("task-checkout-branch-gone");
   const before = git(named.path, "rev-parse", branch);
   git(place.path, "checkout", "--quiet", "-b", "elsewhere");
@@ -432,21 +433,16 @@ it("worker がタスクブランチを消した checkout の解放は task の�
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(existsSync(place.path)).toBe(false);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(git(named.path, "rev-parse", branch)).toBe(before);
-  const failed = listEvents(db, task.id).find((e) => e.kind === "task_checkout_release_failed");
-  expect(failed?.payload).toMatchObject({ path: place.path, reason: expect.stringContaining(`has no branch ${branch}`) });
-  const [question] = listChildren(db, task.id);
-  expect(question).toMatchObject({ type: "question", question_cancel_option: "abandon" });
+  expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
+  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  expect(failure!.purpose).toContain(`has no branch ${branch}`);
   expect(getTask(db, task.id)?.status).toBe("todo");
-
-  // 倒された session(failure question が既に開いている)には足さない
-  releaseWorkspace(db, place, task, NOW);
-  expect(listChildren(db, task.id)).toHaveLength(1);
 });
 
-it("worker が自分の .git を消した checkout の解放は task の失敗で、残りを消さず名前の場所を quarantine しない(ADR 0356 決定2)", async () => {
+it("worker が自分の .git を消した checkout の解放は task の失敗で、残りを worktree の取り置きに入れて名前の場所を quarantine しない(ADR 0356 決定2 / ADR 0485 決定1)", async () => {
   const { named, task, place, branch } = await pickedUp("task-checkout-git-gone");
   const before = git(named.path, "rev-parse", branch);
   writeFileSync(join(place.path, "unfinished.txt"), "work the board can no longer read\n");
@@ -454,14 +450,14 @@ it("worker が自分の .git を消した checkout の解放は task の失敗�
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(readFileSync(join(place.path, "unfinished.txt"), "utf8")).toBe("work the board can no longer read\n");
+  const [kept] = worktreeSetAsides(db, task.id);
+  expect(git(named.path, "show", `${kept!.refs[0]!.ref}:unfinished.txt`)).toBe("work the board can no longer read");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(git(named.path, "rev-parse", branch)).toBe(before);
-  expect(listEvents(db, task.id).find((e) => e.kind === "task_checkout_release_failed")?.payload).toMatchObject({ path: place.path });
-  expect(listChildren(db, task.id)).toEqual([expect.objectContaining({ type: "question", question_cancel_option: "abandon" })]);
+  expect(listChildren(db, task.id).map(({ question_cancel_option }) => question_cancel_option).sort()).toEqual(["abandon", null]);
 });
 
-it("worker のタスクブランチが blob を指す checkout は読めないとして解放を失敗にする(ADR 0481 決定9)", async () => {
+it("worker のタスクブランチが blob を指す checkout は読めないとして worktree を取り置く(ADR 0481 決定9 / ADR 0485 決定1)", async () => {
   const { named, task, place, branch } = await pickedUp("task-checkout-invalid-ref");
   const before = git(named.path, "rev-parse", branch);
   git(place.path, "switch", "--detach");
@@ -472,40 +468,23 @@ it("worker のタスクブランチが blob を指す checkout は読めない�
   releaseWorkspace(db, place, task, NOW);
 
   expect(git(named.path, "rev-parse", branch)).toBe(before);
-  expect(existsSync(place.path)).toBe(true);
-  expect(releaseEvents(task.id)).toEqual([expect.objectContaining({ kind: "task_checkout_release_failed", path: place.path, reason: expect.stringContaining(`refs/heads/${branch} does not point to a commit`) })]);
+  expect(existsSync(place.path)).toBe(false);
+  expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
+  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  expect(failure!.purpose).toContain(`refs/heads/${branch} does not point to a commit`);
 });
 
-it("cancelled の解放で読めない checkout は、唯一の写しを残して question を立てない(ADR 0359 派生)", async () => {
-  const { named, task, place } = await pickedUp("task-checkout-cancelled");
-  const survivingFile = join(place.path, "unfinished.txt");
-  writeFileSync(survivingFile, "only surviving copy\n");
-  rmSync(join(place.path, ".git"), { recursive: true });
-  cancelTaskDirectly(db, task, null, NOW, {}, "webui");
-
-  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
-
-  expect(getTask(db, task.id)?.status).toBe("cancelled");
-  expect(readFileSync(survivingFile, "utf8")).toBe("only surviving copy\n");
-  expect(listEvents(db, task.id).filter(({ kind }) => kind.startsWith("task_checkout_")).map(({ kind }) => kind)).toEqual([
-    "task_checkout_opened",
-    "task_checkout_release_failed",
-  ]);
-  expect(listChildren(db, task.id)).toEqual([]);
-  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-});
-
-// ADR 0485 決定3: 在り処を自分の文に持つ失敗は、記録(worker に届く文と同じ)には在り処を持ち、人間に届く failure question は持たない
-it("worker の repo を読めない解放の failure question は在り処を言わずに読めないことを言い、記録の理由は在り処を持つ", async () => {
+// ADR 0485 決定3: 在り処を自分の文に持つ失敗は、人間に届く failure question と取り置きの question に在り処を持たない
+it("worker の repo を読めない解放の failure question は在り処を言わずに読めないことを言い、取り置きの question を指す", async () => {
   const { task, place } = await pickedUp("task-checkout-unreadable-human-text");
   rmSync(join(place.path, ".git"), { recursive: true });
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload).toMatchObject({ reason: `the task checkout at ${place.path} has no git repository` });
-  const [question] = listChildren(db, task.id);
-  expect(question!.purpose).toContain("the task checkout has no git repository\n\nThe board kept the task checkout: ");
-  expect(question!.purpose).not.toContain(place.path);
+  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  expect(failure!.purpose).toContain("the task checkout has no git repository\n\nThe board kept the last state of the worktree; the kept-work question on this task says what it holds.");
+  expect(failure!.purpose).not.toContain(place.path);
+  expect(keptQuestions(db, task.id)[0]!.purpose).not.toContain(place.path);
 });
 
 /** 別の根の `task/<other>` を pickup の前に名前の場所へ置き、worker が盤面の外の道(#3824 —— ここでは名前の場所から直に fetch)で
@@ -683,16 +662,19 @@ it("session の間に名前の場所の HEAD を人間が動かせば、解放�
   expect(git(named.path, "symbolic-ref", "HEAD")).toBe("refs/heads/human-branch");
 });
 
-it("再開は残した checkout を再利用せず、新しい番地に作り直す(ADR 0356 決定2)", async () => {
+it("再開は盤面が持つ checkout を再利用せず、新しい番地に作り直す(ADR 0356 決定2 / ADR 0485 決定2)", async () => {
   const { named, task, place } = await pickedUp("task-checkout-resume");
-  git(place.path, "checkout", "--quiet", "-b", "elsewhere");
-  git(place.path, "branch", "-D", `task/${task.id}`);
+  rmSync(join(place.path, ".git"), { recursive: true });
+  // git が tree に持てない名前 —— worktree も取り置けず、盤面が持つ
+  mkdirSync(join(place.path, "git~1"));
+  writeFileSync(join(place.path, "git~1", "x"), "x\n");
   releaseWorkspace(db, place, task, NOW);
+  expect(heldEvents(db, task.id)).toHaveLength(1);
 
   const resumed = await prepareAtPickup(db, named, getTask(db, task.id)!);
 
   expect(resumed.path).not.toBe(place.path);
-  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(existsSync(join(place.path, "git~1", "x"))).toBe(true);
   expect(git(resumed.path, "symbolic-ref", "HEAD")).toBe(`refs/heads/task/${task.id}`);
 });
 

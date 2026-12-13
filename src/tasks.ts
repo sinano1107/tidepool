@@ -10,7 +10,7 @@ import type { Db } from "./db.js";
 import { DEFAULT_AUDITOR_NAME, DEFAULT_INTERVIEWER_NAME } from "./defaults.js";
 import { DomainError } from "./domain-error.js";
 import { whyInvalidEffort } from "./effort.js";
-import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, type PrOutsideChange, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
+import { type AuditVerdict, appendEvent, type DecisionLogEntry, type EventKind, type EventOrigin, type EventPayload, getEvent, hideTaskCheckoutLocations, type InterviewProbe, type InterviewVerdict, isDecisionLogEntry, type LineageCopy, latestEventOfTask, listEvents, listEventsOfKinds, type PrOutsideChange, RESOLVER_COUNTERPART_REF, type ReadCheckout, type ResolvedFromDefault, type ResolverMark, stopJudgments, type TaskScopedPayload, taskDecisionLog } from "./events.js";
 import type { AddTierAmendment, ExecutionSettingRow, InterviewAmendment, RoutingRowChange } from "./execution-setting.js";
 import { shortRef } from "./git.js";
 import { type Issue, type IssueReadRef, IssueRepoMismatchError, issueRepoRefusal } from "./github.js";
@@ -675,6 +675,40 @@ export function taskCheckoutPath(db: Db, taskId: string): string | undefined {
 /** ADR 0369 決定7: `task_checkout_released` がこの checkout を名指す —— 成果がタスクブランチに着いた。 */
 export function taskCheckoutWasReleased(db: Db, taskId: string, checkout: string): boolean {
   return latestEventOfTask(db, taskId, "task_checkout_released")?.payload.path === checkout;
+}
+
+/** ADR 0485 決定2: 盤面が持っている checkout の pickup と、持った時点の記録(最新の `task_checkout_held`)—— 後に同じ pickup の
+ *  `task_checkout_unheld` があれば持っていない。`taskId` が null なら盤面のどの task のものも(数と大きさの集計)。 */
+export function heldCheckouts(db: Db, taskId: string | null): Map<string, Extract<EventPayload, { kind: "task_checkout_held" }> & { task_id: string }> {
+  const held = new Map<string, Extract<EventPayload, { kind: "task_checkout_held" }> & { task_id: string }>();
+  const rows = taskId === null ? listEventsOfKinds(db, ["task_checkout_held", "task_checkout_unheld"]) : listEvents(db, taskId);
+  for (const { task_id, payload } of rows) {
+    if (payload.kind !== "task_checkout_held" && payload.kind !== "task_checkout_unheld") continue;
+    const key = `${task_id} ${payload.pickup}`;
+    if (payload.kind === "task_checkout_held") held.set(key, { ...payload, task_id: task_id! });
+    else held.delete(key);
+  }
+  return held;
+}
+
+/** ADR 0485 決定2・3: 盤面が持つ checkout の数と合計の大きさ —— 持った時点の記録(`task_checkout_held`)を集計する。どれかの数えが上限で止まれば下限。 */
+export function heldCheckoutTotals(db: Db): { count: number; bytes: number; at_least: boolean } {
+  const held = [...heldCheckouts(db, null).values()];
+  return { count: held.length, bytes: held.reduce((sum, { bytes }) => sum + bytes, 0), at_least: held.some(({ at_least }) => at_least) };
+}
+
+/** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
+export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldCheckouts(db, taskId).has(`${taskId} ${pickup}`);
+
+/** ADR 0485 決定2: pickup `pickup` が開いた task の checkout の在り処 —— 最新の pickup の在り処ではなく、その pickup の開いた event から引く。
+ *  開いていなければ undefined。 */
+export function pickupCheckoutPath(db: Db, taskId: string, pickup: number): string | undefined {
+  for (const { id, payload } of listEvents(db, taskId)) {
+    if (id <= pickup) continue;
+    if (payload.kind === "task_picked_up") return undefined;
+    if (payload.kind === "task_checkout_opened") return payload.path;
+  }
+  return undefined;
 }
 
 /** ADR 0393 決定1: 最後の session の checkout を開いた後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。 */
@@ -2150,25 +2184,38 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
   if (raised) onRaised?.();
 }
 
-/** ADR 0481 決定5: the one answer a kept-work question takes, derived from its parent's status whenever it is read or answered (never stored
- *  in the item) —— an unsettled task (`in_progress` included) takes `continue`, a settled one only `acknowledge`. */
-function keptWorkAnswer(db: Db, question: Pick<Task, "parent_id">): { owner: Task; takes: string } {
+/** ADR 0485 決定2: the answers a kept-work question takes while the board holds its pickup's task checkout —— neither closes it. */
+export const HELD_CHECKOUT_ANSWERS = ["discard", "redo_set_aside"] as const;
+
+/** ADR 0481 決定5: the answers a kept-work question takes, derived whenever it is read or answered (never stored in the item) —— while the
+ *  board holds the pickup's checkout only `HELD_CHECKOUT_ANSWERS` (ADR 0485 決定2); otherwise from its parent's status, an unsettled task
+ *  (`in_progress` included) takes `continue`, a settled one only `acknowledge`. */
+export function keptWorkAnswers(db: Db, question: Pick<Task, "parent_id" | "question_kept_pickup">): { owner: Task; held: boolean; takes: readonly string[] } {
   const owner = getTask(db, question.parent_id!)!;
-  return { owner, takes: isSettled(owner.status) ? "acknowledge" : "continue" };
+  if (holdsCheckout(db, owner.id, question.question_kept_pickup!)) return { owner, held: true, takes: HELD_CHECKOUT_ANSWERS };
+  return { owner, held: false, takes: [isSettled(owner.status) ? "acknowledge" : "continue"] };
 }
+
+/** 取り置きの question の本文 —— 盤面の文 `context` に、開いている間の塞ぎと答えを足す。 */
+const keptWorkContext = (context: string) =>
+  `${context}\n\nWhile this question is open, the task and the tasks it delegated do not resume. "continue" lets an unsettled task resume ` +
+  `where it stands in the queue; a settled task takes only "acknowledge".`;
 
 /** ADR 0481 決定5: a gateless release kept `task`'s work beyond its task branch —— one question in the board's name as `task`'s child,
  *  whatever the release's path. The derived held blocks `task` and the children it delegated; `task`'s status stays as it is (a settled
  *  task takes it too, like a settled task's issue version question). `title` and `context` say what was kept and why (ADR 0491 決定5 —— work
- *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswer`). */
+ *  the completion gate refuses is kept too); the item carries no options —— the answer is derived (`keptWorkAnswers`). */
 export function raiseKeptWorkQuestion(db: Db, task: Task, pickup: number, title: string, context: string, now: Date): void {
   registerQuestionChild(db, task, {
-    context:
-      `${context}\n\nWhile this question is open, the task and the tasks it delegated do not resume. "continue" lets an unsettled task resume ` +
-      `where it stands in the queue; a settled task takes only "acknowledge".`,
+    context: keptWorkContext(context),
     questions: [{ title, options: [] }],
     question_kind: { kind: "kept_work", pickup },
   }, BOARD_ACTOR_ID, now, "board");
+}
+
+/** ADR 0485 決定2: 取り置きをやり直す答えが、結果を同じ question の題と本文に書き直す。 */
+export function rewriteKeptWorkQuestion(db: Db, questionId: string, title: string, context: string): void {
+  db.prepare("UPDATE tasks SET title = ?, purpose = ?, question_items = ? WHERE id = ?").run(title, keptWorkContext(context), JSON.stringify([{ title, options: [] }]), questionId);
 }
 
 /** Whether `taskId` has an open issue version approval question. */
@@ -2500,10 +2547,10 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
          SELECT c.id, w.id FROM tasks c LEFT JOIN interview_targets it ON it.id = c.interview_target_id
            JOIN walk w ON w.id = ${throughExaminees ? "COALESCE(c.parent_id, it.task_id)" : "c.parent_id"})
        SELECT t.id, w.up, t.type, t.status, ${survivesParentCancelSql("t")} AS survives, ${rcaSql("t")} AS rca, ${isAuditSql("t.id")} AS audit,
-         ${pendingWorkChildSql("t")} AS pending_work
+         ${pendingWorkChildSql("t")} AS pending_work, t.question_kept_pickup IS NOT NULL AS kept
        FROM walk w JOIN tasks t ON t.id = w.id`,
     )
-    .all({ roots: JSON.stringify(rootIds) }) as Array<{ id: string; up: string | null; type: Task["type"]; status: TaskStatus; survives: number; rca: number; audit: number; pending_work: number }>;
+    .all({ roots: JSON.stringify(rootIds) }) as Array<{ id: string; up: string | null; type: Task["type"]; status: TaskStatus; survives: number; rca: number; audit: number; pending_work: number; kept: number }>;
   const below = new Map<string | null, typeof rows>();
   for (const row of rows) below.set(row.up, [...(below.get(row.up) ?? []), row]);
   const felled: Felled[] = [];
@@ -2513,7 +2560,8 @@ function cancelScope(db: Db, rootIds: string[], { throughExaminees }: { throughE
     const workGone = workGoneAbove || (row.type === "work" && (cancelled || (falls && !isSettled(row.status))));
     for (const child of below.get(row.id) ?? []) {
       const branch = { type: child.type, rca: child.rca === 1, audit: child.audit === 1, pendingWork: child.pending_work === 1 };
-      const childFalls = falls ? child.survives === 0 : (noReturnAbove || cancelled || workGone) && dependsOnBranch(branch);
+      // ADR 0481 決定5: 取り置きの question は親を塞ぐ子のうち唯一、親の cancel を生き延びる(acknowledge だけになって残る)
+      const childFalls = child.kept === 0 && (falls ? child.survives === 0 : (noReturnAbove || cancelled || workGone) && dependsOnBranch(branch));
       walk(child, childFalls, noReturnAbove, workGone, underCancelled || cancelled);
     }
   };
@@ -2936,9 +2984,11 @@ export function answerQuestion(
         break;
       }
       case "kept_work": {
-        // ADR 0481 決定5: 選べる答えは答える時の親の status から導く —— 後から親が倒れても追随する
-        const { owner, takes } = keptWorkAnswer(db, question);
-        if (answer !== takes) throw new DomainError(`task ${owner.id} is ${owner.status}, so this question takes only "${takes}"`);
+        // ADR 0481 決定5: 選べる答えは答える時の親の status から導く —— 後から親が倒れても追随する。ADR 0485 決定2: 盤面が checkout を
+        // 持つ間の答え(捨てる・やり直す)は question を閉じない —— 人間の扉が閉じずに受ける。ここへ来れば閉じさせない
+        const { owner, held, takes } = keptWorkAnswers(db, question);
+        if (held) throw new DomainError(`the board holds the task checkout of task ${owner.id}, so this question takes only "discard" or "redo_set_aside", and neither closes it`);
+        if (answer !== takes[0]) throw new DomainError(`task ${owner.id} is ${owner.status}, so this question takes only "${takes[0]}"`);
         // ADR 0333: 答えはキューの位置を動かさない —— 塞ぎが外れるだけで、先頭へは戻さない
         break;
       }
@@ -5525,10 +5575,17 @@ export function recipientAnnotation(task: QuestionColumns<TierRef> & Pick<Task, 
   return { candidates: recipientCandidates(task, kind.pending_child, registry), description: "Registers it with the assignee you choose." };
 }
 
-/** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」だけ(他の
+/** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 答えると何が起き、次に誰が動くか。埋めるのは宛先の question の「登録しない」と、盤面が checkout を持つ取り置きの question の2つの答え(他の
  *  question は #4291)。 */
 export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick<Task, "parent_id">): Record<string, string> {
   const kind = questionKindOf(task);
+  // ADR 0485 決定2: 盤面が checkout を持つ間の2つの答え —— どちらも question を閉じない
+  if (kind.kind === "kept_work" && holdsCheckout(db, task.parent_id!, kind.pickup)) {
+    return {
+      discard: "Removes the task checkout the board holds; the question stays open for continue or acknowledge.",
+      redo_set_aside: "Tries again to keep the checkout's worktree within the same time limit; the question stays open and says how it went.",
+    };
+  }
   if (kind.kind !== "recipient") return {};
   const { option, description } = recipientDecline(db, getTask(db, task.parent_id!)!, kind.pending_child);
   return { [option]: description };
@@ -5694,7 +5751,7 @@ function toBoardTask(db: Db, {
     accepted: row.accepted === 1,
     review_by: parseJson<string[]>(row.review_by),
     // ADR 0481 決定5: 取り置きの question は今の親の status が許す答えだけを見せる
-    question_items: row.question_kept_pickup === null ? items : items!.map((item) => ({ ...item, options: [keptWorkAnswer(db, row).takes] })),
+    question_items: row.question_kept_pickup === null ? items : items!.map((item) => ({ ...item, options: [...keptWorkAnswers(db, row).takes] })),
     question_answer: parseJson<string[]>(row.question_answer),
     question_pending_child: parseJson<PendingChildSpec>(row.question_pending_child),
     question_recipient_reason: parseJson<RecipientReason>(row.question_recipient_reason),

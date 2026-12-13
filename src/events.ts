@@ -272,7 +272,13 @@ export type EventPayload =
   // ADR 0481 決定4・5: 門の無い解放が path の checkout のブランチ外の作業を名前の場所に取り置いた —— pickup は鍵の pickup の event id、
   // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の中に無くて読まなかった linked worktree。
   // 取り置き済みかはこれで判じる。ADR 0491 決定5: refused はブランチの上の作業を完了の門が拒むので取り置いたときの判定(items とは別の項目)
-  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
+  // ADR 0485 決定1: excluded は worktree だけの取り置き(`keptWorktreeRef`)が除いた path —— 入れ子の `.git` を持つ dir と regular file でないもの
+  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; excluded?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
+  // ADR 0485 決定2: 取り置きの2段がどちらも名前の場所の側以外の原因で落ち、盤面が pickup の checkout を消さずに持つ —— 在り処は持たない。
+  // stage は試した段、files と bytes は持った時点の regular file の数と合計(at_least なら walk の上限で止まった下限)
+  | { kind: "task_checkout_held"; pickup: number; exit: HeldExit; stage: "worktree"; cause: HeldCause; files: number; bytes: number; at_least: boolean }
+  // ADR 0485 決定2: 盤面が pickup の checkout を持たなくなった —— 書いた後に checkout を消す(消し損ねは question を閉じる出口と後始末が消し直す)
+  | { kind: "task_checkout_unheld"; pickup: number; reason: "discarded" | "set_aside" | "room_rebuilt" }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
   | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
@@ -984,6 +990,15 @@ export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/
 
 /** ADR 0494 決定3: pickup の取り置きのうち、入れ子の worktree の項目の ref —— 起点と WIP の番号の名前と被らない。 */
 export const keptNestedWorktreeRef = (taskId: string, pickup: number) => `${keptWorkRefPrefix(taskId)}${pickup}/nested`;
+
+/** ADR 0485 決定1: pickup の worktree だけの取り置きの ref —— 起点・WIP の番号と入れ子の worktree の名前と被らない。 */
+export const keptWorktreeRef = (taskId: string, pickup: number) => `${keptWorkRefPrefix(taskId)}${pickup}/worktree`;
+
+/** 盤面が checkout を持つことになった出口(ADR 0485 決定1)—— 今は読めない `.git`(時間上限を含む)だけ。 */
+export type HeldExit = "unreadable";
+
+/** worktree だけの取り置きが落ちた原因(ADR 0485 決定2)。 */
+export type HeldCause = "time_limit" | "untreeable" | "strict_check" | "host";
 
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };
