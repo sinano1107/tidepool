@@ -1165,7 +1165,7 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
   return db.prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo'").pluck().all(taskId) as string[];
 }
 
-/** ADR 0482 決定5: 根 `rootId` の開いている作業台の question —— 開いている昇格の失敗の question のうち、食い違いの question(ADR 0399 決定5)でないもの。
+/** ADR 0482 決定5・11: 根 `rootId` の開いている作業台の question —— 託した question か、食い違い(ADR 0399 決定5)以外の昇格の失敗。
  *  「解けなかった」の印、追いつきの作業台の受け手、外の観測が閉じる question がこれを読む。 */
 export function openWorkbenchQuestionIds(db: Db, rootId: string): string[] {
   return db
@@ -3190,7 +3190,7 @@ export function declarePremiseBreach(
   now: Date,
   origin: EventOrigin,
 ): Task | undefined {
-  assertNotResolverExit(db, task);
+  if (origin === "worker") assertNotResolverExit(db, task);
   if (task.type !== "work" || task.based_on_decision === null) {
     throw new DomainError(
       "only a child of a decomposition decision can declare a premise breach — " +
@@ -3256,7 +3256,7 @@ export function continueDecomposition(
   now: Date,
   origin: EventOrigin,
 ): void {
-  assertNotResolverExit(db, parent);
+  if (origin === "worker") assertNotResolverExit(db, parent);
   assertNotInspecting(db, parent, "continue_decomposition");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   db.transaction(() => {
@@ -3278,7 +3278,7 @@ export function redecompose(
   origin: EventOrigin,
   assigneeDeps: AssigneeDeps,
 ): Task[] {
-  assertNotResolverExit(db, parent);
+  if (origin === "worker") assertNotResolverExit(db, parent);
   // ADR 0245 決定3: Interview の root は作り直さない。破綻した probe は root が報告する(ADR 0251 決定5 / ADR 0267 決定4)
   if (interviewTargets(db, parent.id) !== null) {
     throw new DomainError(`an Interview is not redecomposed: ${POSED_INTERVIEW_EXITS}`);
@@ -4278,6 +4278,7 @@ export function decomposeTask(
   /** The registry the copied lineage assignee is gated against (ADR 0459 決定5). */
   assigneeDeps: AssigneeDeps,
 ): Task[] {
+  if (origin === "worker") assertNotResolverExit(db, parent);
   assertDecomposable(db, parent);
   // ADR 0468 決定6: 段階の床は agent の verb にだけ掛ける —— 人間の扉(humanDecomposeTask)は今の門のまま
   if (actorId !== HUMAN_ACTOR_ID) {
@@ -4380,7 +4381,6 @@ export function decomposeTask(
 
 /** 分解の判断を書ける task か —— agent・人間の分解と人間の「別の workspace に置く」が共有する(ADR 0384 決定3)。 */
 function assertDecomposable(db: Db, parent: Task): void {
-  assertNotResolverExit(db, parent);
   // ADR 0245 決定1: 受験者は分けない(人間の扉も redecompose もここを通る)
   if (parent.interview_target_id !== null) {
     throw new DomainError("this task is not split: complete it as one task and state in its completion report what remains");
@@ -4868,13 +4868,14 @@ export function resolverMarkOf(db: Db, taskId: string): ResolverMark | undefined
   return latestEventOfTask(db, taskId, "task_registered")?.payload.resolver;
 }
 
+/** ADR 0482 決定11: the resolver's worker exits are completion and handoff. */
 function assertNotResolverExit(db: Db, task: Task): void {
   if (resolverMarkOf(db, task.id)) throw new DomainError("a conflict resolver finishes with complete_task or hand_conflict_to_human");
 }
 
 /** ADR 0482 決定2・3 / ADR 0492 決定3: 盤面が人間の回答なしに、書く先の持ち主 `owner` へ解き手を登録する。名義は盤面(解き手を立てると決めたのは
  *  盤面の規則)。assignee は持ち主の担い手(ADR 0459 決定1)—— 担い手がいなければ既定。解き手に届く文は英語で、根と PR・conflict した path・
- *  進行中の merge を解いて commit することだけを言う。 */
+ *  進行中の merge の完了と人間への託し方を言う(ADR 0482 決定11)。 */
 export function registerResolver(
   db: Db,
   owner: Task,
@@ -4914,7 +4915,7 @@ export function registerResolver(
 
 /** ADR 0482 決定5: 根の追いつきの conflict を次に受けるもの —— 記録から導く(人間が実装した根は ADR 0459 決定5 で作業台)。区切り(conflict を見つけてから conflict の無い head を push する
  *  まで)に解き手は2本まで。3本目が要るか、最後の解き手が cancel された(failure question の abandon か人間の cancel)か、作業台を開いた根の印が残って
- *  いれば作業台。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える(決定5 の上限は区切りに立てる解き手の数)。数えるのは
+ *  いれば作業台(決定11 で託した場合も含む)。盤面の名義の cancel(決定4)は作業台を開かないが、立った1本には数える。数えるのは
  *  `countStart` から。`protectedRef` は運ばれる側の保護ブランチの ref。 */
 export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string): "resolver" | "workbench" {
   // ADR 0459 決定5: 写せない担い手は人間に問う —— 人間が実装した根の担い手は agent でないので、その conflict は人間の道(作業台)が受ける
@@ -4928,20 +4929,23 @@ export function nextCatchUpReceiver(db: Db, rootId: string, protectedRef: string
 
 /** 根の解き手と印を数え始める event id —— 区切りを閉じる push(`pr_opened`・`pr_branch_pushed`)か、根の着地が `task/<root>` へ取り込んだ作業台
  *  (保護ブランチを運ぶ追いつきの作業台か、`merge` 回答の取り込み)か、根の作業台の question を外の観測で閉じたこと(`conflict_settled_outside_observed`)。
- *  ADR 0482 決定5: 取り込みも外の観測も印を外し、その後に起きる conflict にはまた解き手を立てるので、数えるのもそこから始め直す。`retry` の中の子の merge back や外の head の作業台の取り込みは数えない。 */
+ *  ADR 0482 決定5・11: 託した question の `take in` も区切りを閉じる。ADR 0401: ref が進んで取り込みの event が無いときも、答え直しが question を閉じる。 */
 function countStart(db: Db, rootId: string, protectedRef: string): number {
   return db
     .prepare(
-      `SELECT COALESCE(MAX(id), 0) FROM events
+      `WITH handoff_questions AS (
+         SELECT json_extract(payload, '$.question_id') AS id FROM events
+          WHERE task_id = @root AND kind = 'conflict_fell_to_workbench' AND json_type(payload, '$.question_id') = 'text'
+       )
+       SELECT COALESCE(MAX(id), 0) FROM events
         WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed'))
            OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
                AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'
                  OR json_extract(payload, '$.carried') IN (
-                   SELECT 'refs/heads/' || q.question_merge_back_carried FROM tasks q JOIN events fell ON q.id = json_extract(fell.payload, '$.question_id')
-                    WHERE fell.task_id = @root AND fell.kind = 'conflict_fell_to_workbench')))
-           OR (kind = 'conflict_settled_outside_observed'
-               AND (task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root)
-                 OR task_id IN (SELECT json_extract(payload, '$.question_id') FROM events WHERE task_id = @root AND kind = 'conflict_fell_to_workbench')))`,
+                   SELECT 'refs/heads/' || question_merge_back_carried FROM tasks WHERE id IN (SELECT id FROM handoff_questions))))
+           OR (kind = 'conflict_settled_outside_observed' AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root))
+           OR (task_id IN (SELECT id FROM handoff_questions) AND (kind = 'conflict_settled_outside_observed'
+                OR (kind = 'question_answered' AND json_extract(payload, '$.answers[0].answer') = 'take in')))`,
     )
     .pluck()
     .get({ root: rootId, protectedRef }) as number;
@@ -4951,8 +4955,8 @@ function countStart(db: Db, rootId: string, protectedRef: string): number {
 const fellToWorkbench = (db: Db, rootId: string, protectedRef: string): boolean =>
   db.prepare("SELECT 1 FROM events WHERE task_id = ? AND kind = 'conflict_fell_to_workbench' AND id > ?").get(rootId, countStart(db, rootId, protectedRef)) !== undefined;
 
-/** ADR 0482 決定5 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id —— 追いつきの conflict が作業台へ倒れた後で、
- *  昇格の失敗の question が開いている(その間に取り込みが無い)。ディスクの作業台は数えない。 */
+/** ADR 0482 決定5・11 / ADR 0492 決定5・6: 根の追いつきの作業台が `task/<root>` の生きている受け手なら、その question の id。
+ *  昇格の失敗か託した question が開いている間だけ、取り込みまで数える。 */
 export function liveCatchUpWorkbench(db: Db, rootId: string, protectedRef: string): string | undefined {
   return fellToWorkbench(db, rootId, protectedRef) ? openWorkbenchQuestionIds(db, rootId)[0] : undefined;
 }
@@ -6074,7 +6078,7 @@ function cancelOrigin(
     const { reason } = latestEventOfTask(db, taskId, "task_cancelled_directly")!.payload;
     return { origin_direct_cancel: { reason } };
   }
-  // ADR 0482 決定4・6: 盤面が clean な merge で書く先を進めた、または外の変化を観測して倒した解き手 —— 人間の判断の一跳びは無い
+  // ADR 0482 決定4・6・11: 盤面の観測で倒れた解き手と、人間の回答をまだ受けていない託しには人間の判断の一跳びが無い。
   if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_handoff" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;

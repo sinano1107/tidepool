@@ -152,11 +152,20 @@ it("Codex receives the resolver handoff in its user turn and enabled verbs", asy
   completeOnTaskBranch(t.db, root, "codex-agent", now);
   settleReviews(t.db, now);
   const resolver = registerResolver(t.db, getTask(t.db, root.id)!, { mark: { target, counterpart: "refs/heads/main" }, conflicted: ["conflict.txt"], prNumber: null }, now)!;
+  appendEvent(t.db, { taskId: resolver.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now, payload: {
+    kind: "instruction_rework_requested",
+    question_id: "rework-question",
+    text: 'A human answered "rework". The board restored these paths:\n- "AGENTS.md"\n\n' +
+      "These are instruction files: agents read them as instructions, and only an instruction maintainer may change them. Reach the task's goal " +
+      "without changing, moving or deleting these paths; if changing one is truly needed, escalate.\n\nHuman steering.",
+  } });
   await runNow(t, resolver.id);
   await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
 
   const prompt = proc.processes[0]!.stdin.read()?.toString();
   expect(prompt).toContain("call `hand_conflict_to_human`");
+  expect(prompt).toContain("if changing one is necessary to resolve the conflict, use `hand_conflict_to_human`");
+  expect(prompt).toContain("Human steering.");
   expect(prompt).not.toMatch(/\bescalat\w*|\b(?:re)?decompose\b|continue_decomposition|premise breach/i);
   const client = await mcpClient(t.mcpBaseUrl, resolver.id);
   try {

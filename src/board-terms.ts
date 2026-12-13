@@ -1,3 +1,5 @@
+export const authorityScope = "A worker's authority is what it may decide and do on its own";
+
 /** 盤面の語の出所(ADR 0438 決定3): 語ごとに1か所、読み手へ運ぶ英語の定義の文と、それが当たる GLOSSARY.md の語。
  *  語を使う文はここから定義を挿す。GLOSSARY.md とは機械的に結ばない —— `glossary` は照合の宛先で、定義の写しではない。
  *  定義の文は句点を持たず、挿す側が文の形に合わせる。ここに載るのは、読み手の行為の選択に意味が要る語だけ(ADR 0438 決定2)。 */
@@ -40,7 +42,7 @@ export const BOARD_TERMS = {
     definition: "A memory entry was seen when it reached the worker only as a pointer (an index line, or an id a list or search returned), and read when the worker read its text",
   },
   /** ADR 0324 決定3 の authority の文(`agent_definition.authority` の欄の record がここから挿す)。 */
-  authority: { glossary: "Authority", definition: "A worker's authority is what it may decide and do on its own; a decision outside it is escalated instead" },
+  authority: { glossary: "Authority", definition: `${authorityScope}; a decision outside it is escalated instead` },
   /** ADR 0324 決定3 の roster の文(`agent_definition.roster` の欄の record がここから挿す)。 */
   roster: { glossary: "Roster", definition: "The Roster is the workers an agent could delegate to, one line each — a name and when that worker suits as a delegate" },
   toolchain: {

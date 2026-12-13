@@ -2,10 +2,11 @@
  *  その Harness に実在する機構の名前だけである。 */
 
 import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
-import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
+import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { refusedWorkFacts } from "./refused-entries.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
@@ -42,7 +43,7 @@ larger than one session can finish, finish what you can and state in the
 completion report what remains.`;
 
 const authorityDefinition = (verbs: TaskVerbSwap) => verbs.withheld.includes("escalate")
-  ? "A worker's authority is what it may decide and do on its own"
+  ? authorityScope
   : BOARD_TERMS.authority.definition;
 
 const POSE_PROBE = `This task is not split by you: pose its probe with the tidepool
@@ -558,7 +559,7 @@ export function boardProse(input: {
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
-    ["instruction_rework", instructionReworkSection(undelivered)],
+    ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],
     ["declined_children", declinedChildrenSection(db, undelivered)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" && authority !== "" ? authority : undefined)],
@@ -642,8 +643,8 @@ function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEven
 }
 
 /** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は history から引かせず、答えが重なれば古い順に注入する。 */
-function instructionReworkSection(events: readonly EventRow[]): string {
-  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
+function instructionReworkSection(events: readonly EventRow[], resolver: boolean): string {
+  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${resolver ? resolverInstructionReworkText(e.payload.text) : e.payload.text}`] : [])).join("");
 }
 
 /** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後に最初に走る spawn に伝える。異議の修理なら材料も渡す。 */

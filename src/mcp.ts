@@ -692,7 +692,7 @@ function runningProcesses(deps: McpDeps, task: Task, verb: string, sessionId: nu
 
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
- *  数えられなかった台帳は、待っても開かないので escalate を名指す。 */
+ *  数えられなかった台帳は、待っても開かないので使える場合は escalate を名指す。 */
 function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
   let counted: SubagentCount;
@@ -710,7 +710,7 @@ function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: nu
   return counted.running > 0 ? [`Subagents still running in this session: ${counted.running}. Wait for them to finish or interrupt them.`] : [];
 }
 
-/** ADR 0452 決定2・4: 走っている作業の拒否。直し方と出口の escalate を先に言い、盤面が見たものを後に名指す。新しい event にはしない(決定6)。 */
+/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。 */
 const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) =>
   new DomainError(
     "work is still running in this session, so the board does not record it as finished. " +

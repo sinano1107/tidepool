@@ -195,7 +195,7 @@ import {
 } from "./registry.js";
 import { removeTree } from "./remove-tree.js";
 import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access.js";
-import { pathsNeedingReview } from "./resolution-review.js";
+import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError } from "./skill-injection.js";
@@ -1616,7 +1616,7 @@ type WorkerTipOtherTasks = { range: TaskRange; refuse: (branches: string[], tip:
 
 /** worker の tip を受ける唯一の口: 検証済みの tip を ref を書かずに名前の場所の objects へ引き、他の task のブランチの commit を持てば
  *  `otherTasks.refuse` で投げる。ADR 0417 決定2: 数えないのは `current`
- *  (`task/<id>` の今の値)と、保護ブランチ・帰り先の今の値にある commit。数える場所は運び終えた名前の場所 —— 検証済みの写しに名前の場所の
+ *  (`task/<id>` の今の値)と、保護ブランチ・帰り先の今の値・解き手の記録された merge の入力にある commit。数える場所は運び終えた名前の場所 —— 検証済みの写しに名前の場所の
  *  objects を借りさせない(ADR 0412 決定2)。数える手の失敗は、上限超過を除いて名前の場所の側。 */
 function receiveWorkerTip(db: Db, place: TaskCheckoutPlace, task: Task, current: string, otherTasks: WorkerTipOtherTasks, { tip, verified, tipRef, own }: VerifiedTip): void {
   const checkout = untrustedTaskCheckout(place);
@@ -1634,7 +1634,9 @@ function receiveWorkerTip(db: Db, place: TaskCheckoutPlace, task: Task, current:
   };
   let branches: string[];
   try {
-    const excluded = [current, ...taskWriteExcluded(namedPlace, returnValue)].filter(Boolean);
+    // ADR 0482 決定6 / ADR 0492 決定2: the verified recorded parents are merge inputs, even when the counterpart is another task.
+    const values = resolverValuesOf(db, task.id);
+    const excluded = [current, ...taskWriteExcluded(namedPlace, returnValue), ...(values ? [values.target, values.counterpart] : [])].filter(Boolean);
     branches = otherTaskBranches(db, namedPlace, namedPlace.path, tip, excluded, otherTasks.range);
   } catch (cause) {
     // ADR 0357 決定2: worker の tip を辿る有界の rev-list の上限超過は worker の repo の故障
@@ -1975,7 +1977,7 @@ function commitStagedTree(repo: string, tree: string, parent: string | undefined
 
 /** ADR 0359 決定1: worker の tip が名前の場所のタスクブランチになるまで完了の門を通さない。ADR 0412 決定4: 門の `check` は記録した tip と、
  *  同じ写しで worktree を読む view(`changedPaths`)を受ける —— 検証は1回で、view が比べる相手は記録した tip。
- *  ADR 0462 決定3: commit message は `checkBeforeRecord` で ref を進める前に調べ、worker が書き直せるようにする。 */
+ *  ADR 0462 決定3: commit message の `checkBeforeRecord` は ref を進める前。ADR 0482 決定11: 託した tip では checkout の検査も進める前に掛ける。 */
 export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
 export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>, checkBeforeRecord?: (tip: string, recorded: string) => void, reason?: "conflict_handoff"): T;
 export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>, checkBeforeRecord?: (tip: string, recorded: string) => void, reason: "completion_gate" | "conflict_handoff" = "completion_gate"): unknown {
@@ -2050,20 +2052,31 @@ function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: Ve
  *  を、ほかの失敗(上限超過を含む)は消さずにそのまま投げる。task の checkout と同じ作り手で作るので hook は無く、`updateInstead` だけを足して人間の clone からの push を受ける。
  *  人間の branch は書く先と同じ名前で checkout され、全部を展開する(sparse にしない)。開くたびに `board/*` を引き直す。`carried` が無いのは
  *  人間自身の内容の作業台。返すのは実体の綴りの在り処と、使い続ける作業台の持ち主の判定。 */
-function openWorkbench(named: WorkspaceConfig, base: string, target: string, carried?: Carried, seed?: CopySource): { path: string; owner: WorkbenchOwner } {
+function openWorkbench(named: WorkspaceConfig, base: string, target: string, carried?: Carried, seed?: string): { path: string; owner: WorkbenchOwner } {
   const at = workbenchAt(named, base, target, carried);
   // 開くのは盤面の手 —— 作りかけは作り直す(ADR 0382 決定5・6)
-  const owner: WorkbenchOwner = workbenchHasRepository(at) ? judgeOnDisk(named, at, target, carried) : { kind: "nothing" };
+  const owner: WorkbenchOwner = workbenchHasRepository(at) ? judgeOnDisk(named, at, target, carried, true, seed) : { kind: "nothing" };
   if (owner.kind === "nothing") removeTree(at, { maxRetries: 3 });
   const made = !existsSync(at);
-  const path = made ? makeWorkbench(named, at, target, seed) : realpathSync(at);
+  const path = made ? makeWorkbench(named, at, target, undefined, seed) : realpathSync(at);
   repointOpened(named, path, made, carried);
   return { path, owner };
 }
 
 /** disk にある作業台を盤面の手のある入口として判定する(帰責は `readingWorkbench`)。 */
-function judgeOnDisk(named: WorkspaceConfig, at: string, target: string, carried?: Carried, inKey = true): WorkbenchOwner {
-  return readingWorkbench(at, () => judgeWorkbench(named, workbenchPlace(named, realpathSync(at)), target, { carried, boardMove: true, inKey }, (judged) => judged));
+const HANDOFF_SEED_REF = "refs/board/handoff-seed";
+
+function judgeOnDisk(named: WorkspaceConfig, at: string, target: string, carried?: Carried, inKey = true, seed?: string): WorkbenchOwner {
+  const place = workbenchPlace(named, realpathSync(at));
+  return readingWorkbench(at, () => judgeWorkbench(named, place, target, { carried, boardMove: true, inKey }, (owner, _read, judged) => {
+    // ADR 0401: a retry can find a seed from an attempt with no question. Replace only a checkout still at that board seed without human work.
+    if (seed && judged?.tip && judged.tip !== seed && judged.tip === workbenchAnswer(at, "rev-parse", "--verify", "--quiet", HANDOFF_SEED_REF) && humanWorkLeft(judged).length === 0) {
+      const origins = readCheckoutOrigins(untrustedRead(place));
+      const boardOnly = [...origins.refs.keys()].every((ref) => ref === HANDOFF_SEED_REF || ref === `refs/heads/${target}` || ref.startsWith(`refs/heads/${BOARD_BRANCHES}/`));
+      if (boardOnly && origins.worktrees.length === 0 && origins.operations.length === 0) return { kind: "nothing" };
+    }
+    return owner;
+  }));
 }
 
 /** 盤面の手のある入口が disk の作業台を読む手の帰責 —— 作業台そのものの読みの失敗だけを `WorkbenchUnreadableError` にする。上限超過・
@@ -2132,7 +2145,7 @@ function judgeWorkbench<T>(
 
 /** ADR 0411 決定2・5: 作業台は書く先の閉包を全部持つ複製 —— 閉包を受け取れない名前の場所(shallow を含む)からは作らず、名前の場所の側として
  *  拒む。番地を作れない・受け取った後に tree を展開できないのは、host と作業台の側の失敗のまま。 */
-function makeWorkbench(named: WorkspaceConfig, at: string, target: string, { source, branch }: CopySource = { source: `refs/heads/${target}`, branch: target }): string {
+function makeWorkbench(named: WorkspaceConfig, at: string, target: string, { source, branch }: CopySource = { source: `refs/heads/${target}`, branch: target }, seed?: string): string {
   const unreadable = (cause: unknown) => namedClosureUnreadable(named, branch, "the workbench", cause);
   try {
     // shallow な名前の場所からの fetch は境界の ref を黙って拒み(git 2.47 の実測)、作りかけが別の git の失敗で落ちる —— 先に名指す
@@ -2142,7 +2155,8 @@ function makeWorkbench(named: WorkspaceConfig, at: string, target: string, { sou
       throw unreadable(cause);
     }
     const config = { "receive.denyCurrentBranch": "updateInstead" };
-    return makeCheckout({ at, named, source, branch: target, description: `the workbench for ${target}`, config, fetchFailure: unreadable });
+    const refspecs = seed ? [`${seed}:${HANDOFF_SEED_REF}`] : [];
+    return makeCheckout({ at, named, source: seed ?? source, branch: target, refspecs, description: `the workbench for ${target}`, config, fetchFailure: unreadable });
   } catch (err) {
     // ADR 0382 決定5: 作りかけを残さない —— 書く先の branch まで着いた作りかけは作業ツリーが tip と違い、人間の作業と見分けられずに残り続ける
     removeTree(at, { maxRetries: 3 });
@@ -2362,7 +2376,7 @@ function inspectWorkbenchTip<T>(
   place: UntrustedCheckout,
   target: string,
   carried: Carried | undefined,
-  { approved, otherTasks, humanContent = false, admit, checkedTip, inKey, humanWork, returnValue, beforeWrite }: EntryChecks,
+  { approved, otherTasks, humanContent = false, admit, checkedTip, inKey, humanWork, humanInstructionChanges = false, returnValue, beforeWrite }: EntryChecks,
   use: (read: VerifiedTip, old: string, humanInstructions: readonly InstructionWrite[]) => T,
 ): T | undefined {
   const old = approved ?? git(named.path, "rev-parse", "--verify", `refs/heads/${target}`);
@@ -2418,7 +2432,7 @@ function inspectWorkbenchTip<T>(
       // ADR 0448 決定8: 面接室の木には指示の file の門を掛けない。
       // ADR 0382 決定3: 運ばれる側を鍵に持たない子の merge back も、人間担当の work 自身の作業台で受ける。
       const instructions = isRemoteBacked(named) || isInterviewRoomName(db, named.name) ? undefined
-        : withNamed(() => judgeIntakeInstructions(db, named, verified, tip, inputTips, differing, humanContent || humanWork !== undefined || inKey === false));
+        : withNamed(() => judgeIntakeInstructions(db, named, verified, tip, inputTips, differing, humanInstructionChanges || humanContent || humanWork !== undefined || inKey === false));
       if (instructions) refuse(instructions.untrusted, "is an untrusted instruction change");
       beforeWrite?.(read);
       return use(read, old, instructions?.human ?? []);
@@ -2451,7 +2465,7 @@ function takeInWorkbench(
   checks: EntryChecks,
 ): { tip: string; commit: string } | undefined {
   const ref = `refs/heads/${target}`;
-  return inspectWorkbenchTip(db, named, place, target, carried, checks, ({ tip, verified, tipRef, own }, old, humanInstructions) => {
+  return inspectWorkbenchTip(db, named, place, target, carried, { ...checks, humanInstructionChanges: humanInstructionSource !== undefined }, ({ tip, verified, tipRef, own }, old, humanInstructions) => {
     carryIntoNamed(named, subjectOf(place), { source: verified, ref: tipRef, own, tip, description: "the workbench tip" });
     const commit = writeBoardMerge(db, named, `${tip}^{tree}`, old, tip, `Take in ${target} from the workbench`);
     // ADR 0401 決定1: Git の書き込みが済んでから記録する。間で落ちても、信頼できると誤記しない。
@@ -2592,6 +2606,8 @@ type EntryChecks = {
   /** 省略できない(ADR 0382 追記、#3769)—— 入口を足せば範囲を書かなければ型で落ちる。`alsoExcluded` は入力の tip のほかに数えない値で、tip を数えるときだけ読む。 */
   otherTasks: { range: TaskRange; refusalFor: (branches: string[], at: string) => string; alsoExcluded?: () => string[] };
   humanContent?: boolean;
+  /** This entrance can attest a new instruction version written by the human in the workbench. */
+  humanInstructionChanges?: boolean;
   admit?: () => void;
   checkedTip?: string;
   /** 鍵に運ばれる側が入っているか(ADR 0382 決定3: 人間担当の work 自身の作業台は子の入口を鍵に持たない)。既定は入っている。 */
@@ -6177,7 +6193,7 @@ function mergeBackWorkbenchText(db: Db, workspace: WorkspaceConfig, base: string
 const ANSWER_TAKE_IN = `Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
 
 function handoffWorkbenchText(named: WorkspaceConfig, base: string, target: string, carried: string, tip: string): string {
-  const { path } = openWorkbench(named, base, target, `refs/heads/${carried}`, { source: tip, branch: target });
+  const { path } = openWorkbench(named, base, target, `refs/heads/${carried}`, tip);
   return `The conflict resolver handed off its partial merge (${tip}) at ${path}. ` +
     `Finish resolving the conflict and commit on ${target}, keeping ${tip} in its history. ${ANSWER_TAKE_IN}`;
 }
@@ -6231,7 +6247,7 @@ export function prepareConflictHandoff(db: Db, resolver: Task, place: RunPlace, 
   })();
 }
 
-/** ADR 0492 決定6 / ADR 0371 決定2: merge back の作業台の question への `take in` —— 作業台の tip を書く先へ取り込み、作業台を残した(か消せなかった)
+/** ADR 0492 決定6 / ADR 0371 決定2 / ADR 0482 決定11: merge back または託した作業台への `take in` —— 作業台の tip を書く先へ取り込み、作業台を残した(か消せなかった)
  *  文を返す。運ばれる側の内容がもう書く先に届いている(人間が `take_in_work` で取り込んだ)か運ばれる側のブランチが無ければ、取り込まずに閉じる ——
  *  拒めば持ち主に出口が無い。取り込むものが無ければ作業台を開き直し、その在り処を言って拒む。人間が作業台で直せる拒否は回答の拒否にする。 */
 export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, intake: IntakeContext): string | undefined {
@@ -6244,10 +6260,21 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
     const ref = `refs/heads/${carried}`;
     if (taskRefAsRecorded(db, named, ref, "before workbench intake") !== tip) throw new DomainError(`The handoff no longer has its recorded tip ${tip} on ${carried}.`);
     const otherTasks = taskWriteOtherTasks(db, named, { target, carried, again: "answer again" });
+    const beforeWrite = (read: VerifiedTip) => {
+      if (read.tip === tip) throw new IntakeRefusedError(`Finish resolving the conflict and commit on ${target} before answering \`take in\`.`);
+      const values = resolverValuesOf(db, taskId);
+      if (values === undefined) throw new Error(`Missing recorded merge inputs for handoff from ${carried}.`);
+      const literalGit = (repo: string, ...args: string[]) => workerRepoGit(repo, "--literal-pathspecs", ...args);
+      const unresolved = conflictedPaths(named, values.target, values.counterpart).filter(({ path }) => {
+        const entry = entryAt(read.verified, read.tip, path, literalGit);
+        return entry !== undefined && ["100644", "100755"].includes(entry.mode) && hasResolverConflictMarkers(workerRepoGit(read.verified, "cat-file", "blob", entry.sha));
+      });
+      if (unresolved.length > 0) {
+        throw new IntakeRefusedError(`Resolve the remaining conflict markers and commit on ${target} before answering \`take in\`.\n${unresolved.map(({ path }) => `- ${displayWorktreePath(path)}`).join("\n")}`);
+      }
+    };
     try {
-      const taken = takeInExistingWorkbench(db, named, target, ref, taskId, intake, { checks: { otherTasks, beforeWrite: (read) => {
-        if (read.tip === tip) throw new IntakeRefusedError(`Finish resolving the conflict and commit on ${target} before answering \`take in\`.`);
-      } } });
+      const taken = takeInExistingWorkbench(db, named, target, ref, taskId, { ...intake, humanInstructionSource: taskIdOfBranch(target) }, { checks: { otherTasks, beforeWrite } });
       if (taken) return taken.kept;
       throw new DomainError(handoffWorkbenchText(named, intake.workbenchBase, target, carried, tip));
     } catch (err) {

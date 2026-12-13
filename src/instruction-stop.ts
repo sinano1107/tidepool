@@ -513,11 +513,15 @@ function reworkText(stop: InstructionStop, lead: string, tail: string, comment: 
 }
 
 /** 「rework」で次の session に注入する盤面の文(①②)。 */
+const REWORK_ESCALATE = "if changing one is truly needed, escalate.";
+const REWORK_REASSIGN = "if changing one is truly needed, assign that work to an instruction maintainer, or escalate.";
+const REWORK_HANDOFF = "if changing one is necessary to resolve the conflict, use `hand_conflict_to_human` with your analysis.";
+
 export function instructionReworkText(stop: InstructionStop, comment: string | undefined): string {
   return reworkText(
     stop,
     'A human answered "rework" to the board\'s question about instruction files on your task branch. The board committed the last trusted versions of these paths back onto your task branch',
-    "if changing one is truly needed, escalate.",
+    REWORK_ESCALATE,
     comment,
   );
 }
@@ -528,9 +532,17 @@ export function instructionReassignText(stop: InstructionStop, stopped: Pick<Tas
     stop,
     `A human answered "rework" to the board's question about instruction files that your child task ${stopped.id} "${stopped.title}" would have read. ` +
       "They were changed on an ancestor's branch and no trusted writer wrote them, so the board abandoned that decomposition decision and returned you to planning",
-    `if changing one is truly needed, assign that work to an instruction maintainer, or escalate.\n${maintainers}`,
+    `${REWORK_REASSIGN}\n${maintainers}`,
     comment,
   );
+}
+
+/** ADR 0482 決定11: older rework records still name the ordinary exit. Rewrite the board paragraph and preserve the human's comment. */
+export function resolverInstructionReworkText(text: string): string {
+  const paragraphs = text.split("\n\n");
+  if (!paragraphs[1]?.startsWith("These are instruction files:")) return text;
+  paragraphs[1] = paragraphs[1].replace(REWORK_ESCALATE, REWORK_HANDOFF).replace(REWORK_REASSIGN, REWORK_HANDOFF);
+  return paragraphs.join("\n\n");
 }
 
 /** ADR 0454 決定3: 同じ版を運ぶ stop は、その entry がすべて信頼され、後始末が済んでから通せる。 */

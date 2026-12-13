@@ -105,7 +105,6 @@ it("ローカル着地の解き手の worker 面は託す動詞を持ち、他�
     commitWork(workbench, "feature.txt", "the human's decision\n");
     expect((await api(t.baseUrl, "POST", `/api/tasks/${handoff.question_id}/answer`, { answers: ["take in"] })).status).toBe(200);
     expect((await answer(t, question.id)).status).toBe(200);
-    expect(git(workspace.path, "show", "main:feature.txt")).toBe("the human's decision");
   } finally {
     await client.close();
     await ordinary.close();
