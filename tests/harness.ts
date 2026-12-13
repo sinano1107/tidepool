@@ -981,6 +981,9 @@ export const STAGING_FAILURES = [
   { shape: "symlink loop", reason: "ELOOP", symlink: ".claude" },
 ] as const;
 
+/** ADR 0494 決定1: 入れ子の repo でない stage の失敗 —— 入れ子の repo は門と出題の写しが拒み、門の無い解放は取り置く。 */
+export const NON_NESTED_STAGING_FAILURES = STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo");
+
 export const gitObjectFileCount = (repo: string) =>
   readdirSync(join(repo, ".git", "objects"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length;
 

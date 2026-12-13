@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import type { Operation } from "../src/beyond-branch.js";
 import { type Db, openDb } from "../src/db.js";
-import { appendEvent, type EventPayload, latestEventOfTask, listEvents } from "../src/events.js";
+import { appendEvent, keptNestedWorktreeRef, latestEventOfTask, listEvents } from "../src/events.js";
 import { gitWithInput } from "../src/git.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding } from "../src/landing.js";
@@ -50,6 +50,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
+import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, landingWork, openBoard } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -123,8 +124,8 @@ function around(db: Db, clock: FakeClock, ws: WorkspaceConfig, task: Task, place
     },
     /** 取り置きの ref のどれかから辿れる object か。 */
     reachedFromKept: (sha: string) => git(ws.path, "rev-list", "--objects", "--no-object-names", ...keptShas()).split("\n").includes(sha),
-    keptEvents: () => listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_beyond_branch_kept").map(({ payload }) => payload),
-    keptQuestions: () => listChildren(db, task.id).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work"),
+    keptEvents: () => keptEvents(db, task.id),
+    keptQuestions: () => keptQuestions(db, task.id),
   };
 }
 
@@ -575,13 +576,16 @@ it("実体が checkout の外にある linked worktree は読まず、存在と�
 
   await s.teardown();
 
-  const [event] = s.keptEvents() as Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>[];
+  const [event] = s.keptEvents();
   expect(event!.outside_worktrees).toEqual([{ name: "wt", gitdir: expect.stringMatching(/\/wt\/\.git$/) }]);
   for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain("secret.txt");
   expect(s.keptQuestions()).toHaveLength(1);
   expect(existsSync(s.place.path)).toBe(false);
 });
 
+// ADR 0494 決定1・3: 指し先の読めない linked worktree の dir は checkout 自身の linked worktree と確かめられないので、記録が持てない入れ子の
+// repo に数える —— linked worktree としては読まず(HEAD も WIP も取らない)、中の file は入れ子の worktree の項目にだけ入り、question は
+// 読まなかったとは言わない
 it("空の gitdir の linked worktree は読まずに、指し先の無いものとして記録する", async () => {
   const s = await runningSession();
   git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
@@ -592,8 +596,12 @@ it("空の gitdir の linked worktree は読まずに、指し先の無いもの
   await s.teardown();
 
   expect(s.keptEvents()).toEqual([expect.objectContaining({ outside_worktrees: [{ name: "wt", gitdir: null }] })]);
-  for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain("linked.txt");
-  expect(s.keptQuestions()).toHaveLength(1);
+  for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha).split("\n")).not.toContain("linked.txt");
+  const nestedRef = keptNestedWorktreeRef(s.task.id, s.pickup);
+  expect(git(s.ws.path, "ls-tree", "-r", "--name-only", nestedRef).split("\n")).toContain("wt/linked.txt");
+  expect(s.keptEvents()).toEqual([expect.objectContaining({ nested_repos: ["wt"] })]);
+  const [question] = s.keptQuestions();
+  expect(question!.purpose).not.toContain("The board did not read these linked worktrees");
 });
 
 it.each(["a directory", "a symlink"])("gitdir が %s の linked worktree は読めない checkout として取り置かず、task の失敗にして checkout を残す(ADR 0481 決定9)", async (form) => {
