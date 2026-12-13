@@ -27,6 +27,9 @@ const examples: { [K in QuestionKind["kind"]]: Extract<QuestionKind, { kind: K }
     // 食い違いの記録は tick(tip なし)と収束(tip あり)の両方が書く(ADR 0456 決定3)
     { kind: "pr_promotion_retry", task_id: "t-2", tip: null, repo_mismatch: true },
     { kind: "pr_promotion_retry", task_id: "t-2", tip: "c".repeat(40), repo_mismatch: true },
+    // 積み残しの question は tip を読めなくても立つ(ADR 0403 決定1)
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: null, left_behind: true },
+    { kind: "pr_promotion_retry", task_id: "t-2", tip: "c".repeat(40), left_behind: true },
   ],
   proposal: [{ kind: "proposal", proposal: { kind: "memory", op: "approve", candidate_id: 1, replaces: [] } }],
   quarantine: [

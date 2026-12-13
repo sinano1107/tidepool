@@ -192,6 +192,9 @@ export interface Task {
   /** ADR 0456 決定3: 1 when the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5), else null —
    *  never 0, because questionKindOf derives the question kind from which columns are non-null. */
   question_pr_promotion_repo_mismatch: 1 | null;
+  /** ADR 0492 決定4: 1 when the PR promotion failure question says content was left behind (ADR 0241 決定7), else null —
+   *  its `retry` is accepted while a live receiver holds that content. */
+  question_pr_promotion_left_behind: 1 | null;
   question_landing_tip: string | null;
   question_pr_merge_outside_sha: string | null;
   question_pr_merge_outside_kind: NonNullable<PrMergeQuestionContent["outside"]>["kind"] | null;
@@ -1707,13 +1710,13 @@ export function registerTask(
       `INSERT INTO tasks (id, type, status, assignee, workspace, title, purpose, completion_criteria,
          risk_flag, review_flag, review_by, review_tier_id, tier_id, priority, parent_id, based_on_decision, origin_task_id, origin_decision, sort_key, pr_number,
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
-         question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_quarantine_kind,
+         question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_pr_promotion_left_behind, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
          question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
-         @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_quarantine_kind,
+         @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_pr_promotion_left_behind, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
          @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @question_merge_back_target, @question_merge_back_carried, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({

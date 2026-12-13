@@ -328,9 +328,8 @@ it("受け手が持つ内容しか届いていないとき、merge back の撃�
   pickupTask(b.db, running, "deckhand", b.clock.now());
   fillEmptyWorkspace(b.db, running.id, b.ws.name);
   const auth = { ensureToken: async () => { throw new Error("the board fetched"); }, env: () => process.env } as unknown as GitHubAuth;
-  const intake = { workbenchBase: b.base, entry: "workspace_quarantine" as const, answerer: { actorId: HUMAN_ACTOR_ID, origin: "webui" as const }, now: () => b.clock.now() };
 
-  await expect(redoMergeBacks(b.db, b.ws, b.ws.name, auth, intake)).resolves.toEqual([]);
+  await expect(redoMergeBacks(b.db, b.ws, b.ws.name, auth, () => b.clock.now())).resolves.toBeUndefined();
 });
 
 // ADR 0492 決定5: 書く先の受け手は1つ —— 根の解き手(ADR 0482)が生きている間は、同じ `task/<root>` への merge back も待つ

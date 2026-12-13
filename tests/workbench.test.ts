@@ -8,15 +8,15 @@ import { DomainError } from "../src/domain-error.js";
 import { latestEventId, listEventsOfKinds } from "../src/events.js";
 import { whyInvalidRegistryName } from "../src/registry-name.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
-import { getTask, registerTask, type Task } from "../src/tasks.js";
+import { getTask, registerTask, } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { refValues, releaseWorkspace, runPlaceReadPaths, type WorkspaceConfig, withProtectedTipCheckout } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, prepareAtPickup, quarantineQuestion } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
-import { answer, type Board, boardWithParent, type Conflicted, childOf, completedChild, conflicted, openReceiver, resolveInWorkbench } from "./workbench-fixture.js";
+import { answer, type Board, boardWithParent, type Conflicted, completedChild, conflicted, openReceiver, receivingLanding, resolveInWorkbench } from "./workbench-fixture.js";
 
 // 作業台と取り込み(ADR 0371、spec #3273 group A): merge back の conflict は作業台を開き、人間がそこで merge を commit して答えると
-// 盤面がその tip を取り込む。入口は workspace の Quarantine の回答(受理の 11)。
+// 盤面がその tip を取り込む。入口は収束が立てる作業台の question への `take in`(ADR 0492 決定4・6)。
 
 // 取り込みが event を書く瞬間に人間の手を差し込む口 —— 既定は素通し
 const eventHook = vi.hoisted(() => ({ onTakenIn: undefined as (() => void) | undefined }));
@@ -218,29 +218,23 @@ it("収束が立てた作業台の question の本文は作業台を名指し、
   expect(existsSync(workbench)).toBe(false);
 });
 
-it("別の理由で先に開いていた Quarantine では、最初の回答が merge back の conflict に当たって作業台を開いて拒まれ、merge を commit した2回目の回答が受理される(pin A8)", async () => {
+// ADR 0492 決定4: 受理は conflict した書く先を飛ばす —— 作業台は受理の後の収束が立てる受け手が開く(旧: 最初の回答が作業台を開いて拒まれた)
+it("別の理由で先に開いていた Quarantine の回答は merge back の conflict で拒まれず作業台も開かず、その後の収束が作業台の question を立てる(pin A8)", async () => {
   const b = await boardWithParent();
   // 解放は token の失敗で merge back の前に止まり、Quarantine はその理由で立つ
   const child = await completedChild(b, {
     release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, new Error("GitHub token acquisition failed"), true),
   });
-  const target = `task/${b.parent.id}`;
   const source = `task/${child.id}`;
+  const workbench = workbenchPath(b.base, { task: b.parent.id }, source);
   expect(quarantineQuestion(b.db, "workspace", b.ws.name)!.purpose).not.toContain("the workbench at");
-
-  const first = await answer(b).catch((err: unknown) => err);
-
-  const workbench = realpathSync(workbenchPath(b.base, { task: b.parent.id }, source));
-  expect(first).toBeInstanceOf(DomainError);
-  expect((first as Error).message).toContain(`The board opened the workbench at ${workbench} for it.`);
-  expect((first as Error).message).toContain(`record that with \`git merge -s ours board/${source}\`. Then answer again.`);
-  resolveInWorkbench(workbench, source);
 
   await answer(b);
 
   expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
-  expect(git(b.ws.path, "show", `${target}:work.txt`)).toBe("from the parent\nfrom the child");
-  expect(takenIn(b.db)).toHaveLength(1);
+  expect(existsSync(workbench)).toBe(false);
+  await receivingLanding(b).converge();
+  expect(openReceiver(b.db, { carried: source })!.purpose).toContain(`The board opened the workbench at ${realpathSync(workbench)} for it.`);
 });
 
 it("片側の tree を捨てた `-s ours` の merge も取り込まれる(pin A6)", async () => {
@@ -480,72 +474,4 @@ it("作業ツリーが tip と同じ途中の merge(`-s ours --no-commit`)が残
   expect(refsOf(c.ws)).toBe(refs);
   expect(latestEventId(c.db)).toBe(events);
   expect(git(workbench, "rev-parse", "MERGE_HEAD")).toBe(mergeHead);
-});
-
-/** merge back を後始末で撃たずに Quarantine を立てる解放(token の失敗)—— 子の merge back は受理がやり直す。 */
-const deferMergeBack = (b: Board) => (place: Parameters<typeof releaseWorkspace>[1], task: Parameters<typeof releaseWorkspace>[2]) =>
-  releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, new Error("GitHub token acquisition failed"), true);
-
-// ADR 0382 決定1・6: 入口は自分の鍵の作業台しか読まない。別の子の作業台の古い tip も、自分の鍵の作りかけも、clean な merge back を止めない
-it.each<[string, (b: Board, clean: string) => string]>([
-  [
-    "別の子 X の作業台に書く先の祖先の古い tip がある",
-    (b) => {
-      const other = registerTask(b.db, { type: "work", title: "x", purpose: "why", completion_criteria: "done", parent_id: b.parent.id }, b.clock.now(), ...HUMAN_WEBUI);
-      const leftover = workbenchPath(b.base, { task: b.parent.id }, `task/${other.id}`);
-      mkdirSync(dirname(leftover), { recursive: true });
-      git(b.ws.path, "clone", "--quiet", "--branch", `task/${b.parent.id}`, b.ws.path, leftover);
-      git(leftover, "reset", "--quiet", "--hard", "HEAD~1");
-      return leftover;
-    },
-  ],
-  [
-    "子 Y 自身の鍵に書く先の branch の無い作りかけがある",
-    (b, clean) => {
-      const leftover = workbenchPath(b.base, { task: b.parent.id }, clean);
-      mkdirSync(dirname(leftover), { recursive: true });
-      git(b.base, "init", "--quiet", "--initial-branch=main", leftover);
-      return leftover;
-    },
-  ],
-])("%sとき、受理の回答は clean な子 Y を盤面が運んで受理される", async (_case, leave) => {
-  const b = await boardWithParent();
-  let leftover = "";
-  const y = await completedChild(b, {
-    file: "y.txt",
-    work: (_checkout, task) => {
-      leftover = leave(b, `task/${task.id}`);
-    },
-    release: deferMergeBack(b),
-  });
-
-  await answer(b);
-
-  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
-  expect(git(b.ws.path, "merge-base", "--is-ancestor", `task/${y.id}`, `task/${b.parent.id}`)).toBe("");
-  expect(takenIn(b.db)).toEqual([]);
-  expect(existsSync(leftover)).toBe(true);
-});
-
-// ADR 0382 決定1・2: 人間の tip を持つ作業台の取り込みは、盤面の手の merge より先に —— 運ぶ順(新しい子から)に依らず1回で受理される
-it.each([
-  ["X の登録が先", true],
-  ["Y の登録が先", false],
-])("受け手のいない conflict の子 X の作業台で人間が X を merge し、子 Y が clean なら、受理の回答は X を取り込み Y を盤面が運んで受理される —— %s", async (_case, xFirst) => {
-  const b = await boardWithParent();
-  // 登録の新しいほうから運ぶ —— X が古ければ盤面は Y を先に運ぼうとする
-  const [x, y] = xFirst ? [childOf(b), childOf(b)] : [childOf(b), childOf(b)].reverse() as [Task, Task];
-  await completedChild(b, { child: x, release: deferMergeBack(b) });
-  await completedChild(b, { child: y, file: "y.txt", release: deferMergeBack(b) });
-  const target = `task/${b.parent.id}`;
-  // 最初の受理は X の conflict で作業台を開いて拒まれる(受け手のいない conflict の拒否は #4586 まで)
-  await expect(answer(b)).rejects.toThrow(DomainError);
-  resolveInWorkbench(realpathSync(workbenchPath(b.base, { task: b.parent.id }, `task/${x.id}`)), `task/${x.id}`);
-
-  await answer(b);
-
-  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
-  expect(git(b.ws.path, "show", `${target}:work.txt`)).toBe("from the parent\nfrom the child");
-  expect(git(b.ws.path, "ls-tree", "--name-only", target)).toBe("README.md\nwork.txt\ny.txt");
-  expect(takenIn(b.db)).toHaveLength(1);
 });
