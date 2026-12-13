@@ -415,6 +415,19 @@ it("複数の pickup の取り置きは fetch の広告で隠れていても同�
   expect(git(third.place.path, "tag", "--list")).toBe("");
 });
 
+it("取り置きの question は親を塞ぐ子のうち唯一、親の abandon を生き延び、acknowledge だけを受けて残る(ADR 0481 決定5)", async () => {
+  const s = await routed("watchdog");
+  await s.teardown();
+  const failure = listChildren(s.db, s.task.id).find((child) => child.question_cancel_option === "abandon")!;
+
+  answerQuestionViaWebui(s.db, failure, ["abandon"], s.clock.now());
+
+  expect(current(s).status).toBe("cancelled");
+  const [question] = s.keptQuestions();
+  expect(question!.status).toBe("todo");
+  expect(presentTask(s.db, question!).question_items).toEqual([expect.objectContaining({ options: ["acknowledge"] })]);
+});
+
 it("面接室を作り直すと、古い取り置きの event が残っても新しい pickup は通る(ADR 0481 決定6)", async () => {
   const s = await interviewSession(false);
   record(s);

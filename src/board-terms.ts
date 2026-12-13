@@ -10,6 +10,11 @@ export const BOARD_TERMS = {
   },
   settled: { glossary: "Settled", definition: "A task has settled once it is done or cancelled; until then it is unsettled" },
   keptWork: { glossary: "Kept work", definition: "Kept work is work from an earlier checkout that the board preserved outside the task branch" },
+  heldCheckout: {
+    glossary: "Held checkout",
+    definition:
+      "A held checkout is a task checkout the board keeps on disk instead of removing it, because it could not record the work there; only a human's answer removes it",
+  },
   objection: {
     glossary: "Objection",
     definition: "An objection is a human's challenge to one row of a worker's decision log, with a steering comment saying which way it should have gone",

@@ -576,6 +576,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
   const { Button, Card } = window.TidepoolDesignSystem_8a0ead;
   const [q, setQ] = React.useState<TpQuestion | null | undefined>(undefined); // undefined = loading, null = gone
   const [rawTask, setRawTask] = React.useState<WireContract['GET /api/tasks/:id'] | null>(null);
+  const [icons, setIcons] = React.useState<AppIcons>({});
   const [err, setErr] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -587,6 +588,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
       ]);
       if (cancelled) return;
       setRawTask(task);
+      setIcons(candidates.icons);
       if (!task || task.type !== 'question' || task.status !== 'todo') return setQ(null);
       setQ(toQuestionCardShape(task, candidates.icons));
     })().catch(() => { if (!cancelled) setQ(null); });
@@ -602,6 +604,13 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
       if (answered.settled_by_observation) {
         setRawTask((task) => task && { ...task, settled_by_observation: answered.settled_by_observation });
         setQ(null);
+        return;
+      }
+      // ADR 0485 決定2: 閉じない答え —— 開いたままの question を読み直して描き直す
+      if (answered.status === 'todo') {
+        const fresh = await api('GET /api/tasks/:id', { params: { id: questionId } });
+        setRawTask(fresh);
+        setQ(toQuestionCardShape(fresh, icons));
         return;
       }
       onDone(rawTask);
@@ -1278,6 +1287,12 @@ function App() {
     const answered = await api('POST /api/tasks/:id/answer', { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment } });
     // 回答の直前に盤面が観測で閉じた —— 回答は記録されていないことを札の文言で言う(ADR 0265 決定7)
     if (answered.settled_by_observation) say('warn', 'settled by the board, not by your answer', SETTLED_BY_OBSERVATION_COPY[answered.settled_by_observation]);
+    // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 開いたままのカードを読み直して返す
+    if (answered.status === 'todo') {
+      const fresh = await api('GET /api/tasks/:id', { params: { id: q.id } });
+      return { ...toQuestionCardShape(fresh, {}), agentIcon: q.agentIcon, landing: null };
+    }
+    return undefined;
   };
 
   // S2 — the objection annotation lands on the log entry the moment it is raised

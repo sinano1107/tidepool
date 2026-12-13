@@ -952,14 +952,18 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const answerQ = async (q, a, amendment, comment) => {
     if (!a || answers[q.id]) return;
     setRefusals(({ [q.id]: _, ...rest }) => rest);
+    let reopened2;
     try {
-      await onAnswer(q, a, amendment, comment);
+      reopened2 = await onAnswer(q, a, amendment, comment);
     } catch (err) {
       setRefusals((prev) => ({ ...prev, [q.id]: String(err.message || err) }));
       return;
     }
-    setAnswers((prev) => ({ ...prev, [q.id]: a }));
+    if (reopened2) setReopened((prev) => ({ ...prev, [q.id]: { card: reopened2, n: (prev[q.id]?.n ?? 0) + 1 } }));
+    else setAnswers((prev) => ({ ...prev, [q.id]: a }));
   };
+  const [reopened, setReopened] = React.useState({});
+  const shown = (q) => reopened[q.id]?.card ?? q;
   const addScratch = async (text) => {
     let entry;
     try {
@@ -988,16 +992,16 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
     if (section !== S_LOG || !logListRef.current) return;
     const byId = new Map(data.log.filter((l) => l.unread).map((l) => [String(l.id), l]));
     const io = new IntersectionObserver((observed) => {
-      const shown = [];
+      const shown2 = [];
       for (const o of observed) {
         if (!o.isIntersecting) continue;
         const id = o.target.dataset.entryId;
         if (byId.has(id) && !displayedSeen.current.has(id)) {
           displayedSeen.current.add(id);
-          shown.push(byId.get(id));
+          shown2.push(byId.get(id));
         }
       }
-      if (shown.length) onDisplayed(shown);
+      if (shown2.length) onDisplayed(shown2);
     }, { threshold: 0.5 });
     logListRef.current.querySelectorAll("[data-entry-id]").forEach((el) => io.observe(el));
     return () => io.disconnect();
@@ -1128,7 +1132,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
     ...scratch.map((s) => ({ id: s.id, text: s.text, kind: scratchKinds[s.id] || "task" })),
     ...dropped.map((s) => ({ id: s.id, text: s.text, kind: "discard" }))
   ];
-  return /* @__PURE__ */ React.createElement("div", { key: section, style: { padding: "20px 16px 28px" } }, /* @__PURE__ */ React.createElement("div", { className: "tp-rise", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--tide-4)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 } }, cur.step), /* @__PURE__ */ React.createElement("h1", { className: "tp-rise", style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: "var(--text-2xl)", fontWeight: 400, color: "var(--tide-5)", margin: "0 0 4px", lineHeight: 1.15, animationDelay: "60ms" } }, cur.title), /* @__PURE__ */ React.createElement("p", { className: "tp-rise", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 20px", animationDelay: "120ms" } }, cur.sub), section === S_QUESTIONS ? /* @__PURE__ */ React.createElement(TpSegmentGauge, { total: nQuestions, filled: answered }) : /* @__PURE__ */ React.createElement(TpWaterline, { progress }), /* @__PURE__ */ React.createElement("div", { style: { height: 20 } }), section === S_QUESTIONS && /* @__PURE__ */ React.createElement("div", null, generalQuestions.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { q, answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate, onOpenSettings })))), section === S_LOG && (() => {
+  return /* @__PURE__ */ React.createElement("div", { key: section, style: { padding: "20px 16px 28px" } }, /* @__PURE__ */ React.createElement("div", { className: "tp-rise", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--tide-4)", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 8 } }, cur.step), /* @__PURE__ */ React.createElement("h1", { className: "tp-rise", style: { fontFamily: "var(--font-display)", fontStyle: "italic", fontSize: "var(--text-2xl)", fontWeight: 400, color: "var(--tide-5)", margin: "0 0 4px", lineHeight: 1.15, animationDelay: "60ms" } }, cur.title), /* @__PURE__ */ React.createElement("p", { className: "tp-rise", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", margin: "0 0 20px", animationDelay: "120ms" } }, cur.sub), section === S_QUESTIONS ? /* @__PURE__ */ React.createElement(TpSegmentGauge, { total: nQuestions, filled: answered }) : /* @__PURE__ */ React.createElement(TpWaterline, { progress }), /* @__PURE__ */ React.createElement("div", { style: { height: 20 } }), section === S_QUESTIONS && /* @__PURE__ */ React.createElement("div", null, generalQuestions.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate, onOpenSettings })))), section === S_LOG && (() => {
     const renderLogRow = (l) => {
       const k = l.id;
       const hasTreeContext = l.kind === "completion" && l.treeContextPresent;
@@ -1184,7 +1188,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         " \u2014 show"
       ), visibleReadEntries.map(renderLogRow), unreadEntries.map(renderLogRow));
     })));
-  })(), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { q, answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate }))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
+  })(), section === S_MERGE && /* @__PURE__ */ React.createElement("div", null, landingReady.map((q, i) => /* @__PURE__ */ React.createElement("div", { key: q.id, className: "tp-rise", style: { animationDelay: `${180 + i * 90}ms` } }, /* @__PURE__ */ React.createElement(TpQuestionCard, { key: `${q.id}-${reopened[q.id]?.n ?? 0}`, q: shown(q), answer: answers[q.id], onAnswer: (a, amendment, comment) => answerQ(q, a, amendment, comment), locked: !!answers[q.id], refusal: refusals[q.id], onTranslate }))), Object.keys(TP_LANDING_BLOCKED).map((kind) => {
     const blocked = landingBlocked.filter((q) => landingBlockOf(q) === kind);
     if (blocked.length === 0) return null;
     return /* @__PURE__ */ React.createElement(React.Fragment, { key: kind }, /* @__PURE__ */ React.createElement("p", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", margin: "0 0 8px" } }, blocked.length, " landing question", blocked.length > 1 ? "s" : "", " not yet answerable \u2014 ", TP_LANDING_BLOCKED[kind]), blocked.filter((q) => refusals[q.id]).map((q) => /* @__PURE__ */ React.createElement("div", { key: q.id, "data-testid": `landing-refusal-${q.id}` }, /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 4, overflowWrap: "anywhere" } }, q.id), /* @__PURE__ */ React.createElement(TpRefusal, { text: refusals[q.id] }))));
@@ -4711,6 +4715,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
   const { Button, Card } = window.TidepoolDesignSystem_8a0ead;
   const [q, setQ] = React.useState(void 0);
   const [rawTask, setRawTask] = React.useState(null);
+  const [icons, setIcons] = React.useState({});
   const [err, setErr] = React.useState(null);
   React.useEffect(() => {
     let cancelled = false;
@@ -4721,6 +4726,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
       ]);
       if (cancelled) return;
       setRawTask(task);
+      setIcons(candidates.icons);
       if (!task || task.type !== "question" || task.status !== "todo") return setQ(null);
       setQ(toQuestionCardShape(task, candidates.icons));
     })().catch(() => {
@@ -4737,6 +4743,12 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
       if (answered.settled_by_observation) {
         setRawTask((task) => task && { ...task, settled_by_observation: answered.settled_by_observation });
         setQ(null);
+        return;
+      }
+      if (answered.status === "todo") {
+        const fresh = await api("GET /api/tasks/:id", { params: { id: questionId } });
+        setRawTask(fresh);
+        setQ(toQuestionCardShape(fresh, icons));
         return;
       }
       onDone(rawTask);
@@ -5147,6 +5159,11 @@ function App() {
   const answerNow = async (q, a, amendment, comment) => {
     const answered = await api("POST /api/tasks/:id/answer", { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment } });
     if (answered.settled_by_observation) say("warn", "settled by the board, not by your answer", SETTLED_BY_OBSERVATION_COPY[answered.settled_by_observation]);
+    if (answered.status === "todo") {
+      const fresh = await api("GET /api/tasks/:id", { params: { id: q.id } });
+      return { ...toQuestionCardShape(fresh, {}), agentIcon: q.agentIcon, landing: null };
+    }
+    return void 0;
   };
   const objectNow = async (entry, direction) => {
     try {

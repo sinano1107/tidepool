@@ -410,7 +410,8 @@ export interface WireContract {
   /** 人間の「別の workspace に置く」が登録した分解元つきの根(ADR 0384 決定3)。 */
   "POST /api/tasks/:id/place": BoardTask;
   /** 観測決着も 200 で、印が回答は記録されていないことを言う(ADR 0265 決定7)。 */
-  "POST /api/tasks/:id/answer": SettledMark;
+  /** status は答えた後の question —— 盤面が checkout を持つ間の答えは question を閉じず `todo` のまま(ADR 0485 決定2)。 */
+  "POST /api/tasks/:id/answer": SettledMark & Pick<BoardTask, "status">;
   /** 人間担当の task の完了。作業台を残した完了は text C7 を `notice` に添える(spec #3273)。 */
   "POST /api/tasks/:id/complete": BoardTask & { notice?: string };
   /** ADR 0374 決定2: 書き始めた作業台の在り処。 */

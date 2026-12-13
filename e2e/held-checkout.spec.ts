@@ -9,7 +9,7 @@ import { expect, test } from "./fixtures.js";
 
 const PAGE = "<script>document.title = 'ran'</script>\n";
 
-test("取り置きの question の欄は、盤面が持つ checkout の file の中身を文字列として出し、持つ checkout の数と大きさを出す", async ({ boot, workspace, page }) => {
+test("取り置きの question の欄は、盤面が持つ checkout の file の中身を文字列として出し、持つ checkout の数と大きさを出し、捨てる答えの後も開いたまま continue を受ける", async ({ boot, workspace, page }) => {
   const t = await boot({ workspace: await workspace("held-checkout") });
   const task = await registerWork(t, "a task");
   await t.clock.advance(HOUR);
@@ -33,4 +33,13 @@ test("取り置きの question の欄は、盤面が持つ checkout の file の
   await expect(card.getByTestId("held-checkout-file")).toHaveText(PAGE.trimEnd());
   await expect(card.locator("script")).toHaveCount(0);
   expect(await page.title()).not.toBe("ran");
+
+  // ADR 0485 決定2: 捨てる答えは question を閉じない —— カードは開いたまま、continue を選べるようになる
+  await card.getByRole("button", { name: /^discard/ }).click();
+  await card.getByRole("button", { name: "Submit" }).click();
+  await expect(card.getByRole("button", { name: /^continue/ })).toBeVisible();
+  await expect(card.getByTestId("held-checkout")).toHaveCount(0);
+  await card.getByRole("button", { name: /^continue/ }).click();
+  await card.getByRole("button", { name: "Submit" }).click();
+  await expect(card.getByRole("button", { name: "Submit" })).toHaveCount(0);
 });

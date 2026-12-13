@@ -873,7 +873,8 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
     scratch: { id: number; text: string; kind: string }[],
   ) => void;
   loadTreeContext: (entry: TpLogEntry) => Promise<string>;
-  onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string) => Promise<void>;
+  /** 閉じない答え(ADR 0485 決定2)には、開いたまま読み直したカードを返す。 */
+  onAnswer: (q: TpTriageQuestion, answers: string[], amendment?: TpAmendment, comment?: string) => Promise<TpTriageQuestion | undefined>;
   onObject: (entry: TpLogEntry, comment: string) => Promise<void>;
   onScratchAdd: (text: string) => Promise<TpScratchLine>;
   onDisplayed: (entries: TpLogEntry[]) => void;
@@ -910,12 +911,17 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const answerQ = async (q: TpTriageQuestion, a: string[] | null, amendment?: TpAmendment, comment?: string) => {
     if (!a || answers[q.id]) return;
     setRefusals(({ [q.id]: _, ...rest }) => rest);
-    try { await onAnswer(q, a, amendment, comment); } catch (err) {
+    let reopened: TpTriageQuestion | undefined;
+    try { reopened = await onAnswer(q, a, amendment, comment); } catch (err) {
       setRefusals((prev) => ({ ...prev, [q.id]: String((err as Error).message || err) }));
       return;
     }
-    setAnswers((prev) => ({ ...prev, [q.id]: a }));
+    // ADR 0485 決定2: 閉じない答え —— 回答済みにせず、読み直したカードを新しい下書きで描き直す
+    if (reopened) setReopened((prev) => ({ ...prev, [q.id]: { card: reopened, n: (prev[q.id]?.n ?? 0) + 1 } }));
+    else setAnswers((prev) => ({ ...prev, [q.id]: a }));
   };
+  const [reopened, setReopened] = React.useState<Record<string, { card: TpTriageQuestion; n: number }>>({});
+  const shown = (q: TpTriageQuestion) => reopened[q.id]?.card ?? q;
 
   const addScratch = async (text: string) => {
     let entry: TpScratchLine;
@@ -1162,7 +1168,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         <div>
           {generalQuestions.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
-              <TpQuestionCard q={q} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenSettings={onOpenSettings} />
+              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} onOpenSettings={onOpenSettings} />
             </div>
           ))}
         </div>
@@ -1293,7 +1299,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
         <div>
           {landingReady.map((q, i) => (
             <div key={q.id} className="tp-rise" style={{ animationDelay: `${180 + i * 90}ms` }}>
-              <TpQuestionCard q={q} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} />
+              <TpQuestionCard key={`${q.id}-${reopened[q.id]?.n ?? 0}`} q={shown(q)} answer={answers[q.id]} onAnswer={(a, amendment, comment) => answerQ(q, a, amendment, comment)} locked={!!answers[q.id]} refusal={refusals[q.id]} onTranslate={onTranslate} />
             </div>
           ))}
           {/* 回答不能な着地 question は件数と理由の1行だけ — 押せば必ず 409 になる
