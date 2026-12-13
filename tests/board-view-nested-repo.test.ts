@@ -130,20 +130,6 @@ it("submodule の dir を repo への symlink に置き換えれば、WIP は sy
   expect(boardViewStatus(path, head, path, ["aside"])).toEqual([{ path: "mod", status: " T" }]);
 });
 
-it("head で regular file を持つ dir を入れ子の repo に変えても、worker の編集は普通の blob で入り gitlink は入らない", async () => {
-  const { path } = await checkout("nested-over-tracked");
-  mkdirSync(join(path, "mod"));
-  commitWork(path, "mod/a.txt", "v1\n");
-  const head = git(path, "rev-parse", "HEAD");
-  git(join(path, "mod"), "init", "--quiet");
-  writeFileSync(join(path, "mod", "a.txt"), "v2\n");
-
-  boardWriteTree(path, head, path, (tree, staged) => {
-    expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["100644 mod/a.txt"]);
-    expect(git(staged, "cat-file", "-p", `${tree}:mod/a.txt`)).toBe("v2");
-  });
-});
-
 it("ignore された dir の中の git init だけの repo では WIP が通り、記録に無い", async () => {
   const { path } = await checkout("nested-ignored");
   commitWork(path, ".gitignore", "ign/\n");

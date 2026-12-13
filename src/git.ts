@@ -503,13 +503,62 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       // ADR 0491 決定4: 列挙が外さなかった入れ子の repo が足した・進めた gitlink は tree に残す —— 判じるのは `use`(解放は完了の門と同じ判定、出題の写しは面接室の head と比べる)
       tree = view(["write-tree"]).trim();
     } catch (cause) {
-      if (cause instanceof GitOutOfSpaceError) throw stagingHostError(cause);
-      if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError || cause instanceof CheckoutHostError) throw cause;
-      if (outOfSpace(gitDir, cause)) throw stagingHostError(cause);
-      throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+      throw stageFailure(cwd, gitDir, cause);
     }
     return use(tree, gitDir);
   }, objectsFrom, "stage");
+}
+
+/** stage の失敗の型: 上限超過と型の付いた失敗はそのまま、容量切れは host の失敗、それ以外は checkout が読めない(worker が直せる)。 */
+function stageFailure(cwd: string, gitDir: string, cause: unknown): unknown {
+  if (cause instanceof GitOutOfSpaceError) return stagingHostError(cause);
+  if (cause instanceof WorkerTreeGitTimeoutError || cause instanceof CheckoutUnreadableError || cause instanceof CheckoutHostError) return cause;
+  if (outOfSpace(gitDir, cause)) return stagingHostError(cause);
+  return new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+}
+
+/** ADR 0494 決定3・4: 記録が持てない入れ子の repo `paths`(checkout からの相対)の worktree を、盤面所有の1つの一時 repo で、入れ子の dir を
+ *  worktree にして stage し、各自の path の下に並べた1つの tree を `use` に渡す(`staged` は取った入れ子の repo —— 中の入れ子も同じ取り方で取る)。
+ *  入れ子の `.git` は開かない。ignore は入れ子自身の規則(その worktree の `.gitignore`)と、親の規則のうちその path に届くもの(checkout を
+ *  worktree にした `check-ignore`)の両方。中の入れ子の repo は同じ列挙(中へ降りない dir)で見つけて外す。git は全部1つの `deadline` の中で、
+ *  入れ子の数で上限は増えない。 */
+export function boardWriteNestedTrees<T>(checkout: string, paths: string[], objectsFrom: string, deadline: number, use: (tree: string, gitDir: string, staged: string[]) => T): T {
+  const bounded: Runner = (cwd, args, env, input) => runOnWorkerTree(cwd, args, env, input, deadline);
+  return viewWith(bounded, checkout, (view, gitDir) => {
+    const staged: string[] = [];
+    let tree: string;
+    try {
+      const queue = [...paths];
+      for (let n = 0; n < queue.length; n++) {
+        const path = queue[n]!;
+        const index = { GIT_WORK_TREE: join(resolve(checkout), path), GIT_INDEX_FILE: join(gitDir, `nested-${n}`) };
+        const listed = view(["ls-files", "--others", "--exclude-standard", "-z"], index).split("\0").filter(Boolean);
+        const ignored = parentIgnored(view, listed.map((entry) => `${path}/${entry}`));
+        const kept = listed.filter((entry) => !ignored.has(`${path}/${entry}`));
+        queue.push(...kept.filter((entry) => entry.endsWith("/")).map((entry) => `${path}/${entry.slice(0, -1)}`));
+        view(["update-index", "--add", "-z", "--stdin"], index, kept.filter((entry) => !entry.endsWith("/")).map((entry) => `${entry}\0`).join(""));
+        const nested = view(["write-tree"], index).trim();
+        view(["read-tree", `--prefix=${path}/`, nested]);
+        staged.push(path);
+      }
+      tree = view(["write-tree"]).trim();
+    } catch (cause) {
+      throw stageFailure(checkout, gitDir, cause);
+    }
+    return use(tree, gitDir, staged);
+  }, objectsFrom, "stage");
+}
+
+/** `entries`(checkout からの相対)のうち、checkout の ignore の規則が当たるもの。git は index を読まず、入れ子の repo の境を越えて規則を読む。 */
+function parentIgnored(view: View, entries: string[]): Set<string> {
+  if (entries.length === 0) return new Set();
+  try {
+    return new Set(view(["check-ignore", "--stdin", "-z", "--no-index"], undefined, entries.map((entry) => `${entry}\0`).join("")).split("\0").filter(Boolean));
+  } catch (cause) {
+    // 終了 1 は「どれも ignore されない」
+    if ((cause as { status?: number }).status === 1) return new Set();
+    throw cause;
+  }
 }
 
 /** `repo` に空の tree を書いてその id を返す —— object format を問わない。 */

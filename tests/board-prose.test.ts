@@ -30,6 +30,7 @@ import {
   whyNoReturnDestination,
 } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
+import { nestedWorktreeHolds } from "../src/workspace.js";
 import { definitionPart, recordPrompt } from "./fakes.js";
 import { abandonRepair, auditorRcaOn, decomposeTaskViaWorker, endLandingByWorkspaceDeletion, fileRepair, HUMAN_WEBUI, poseAccepted, QUIET_EXIT, skillCall, skillsInit, toolCall, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { makeRegistry } from "./registry-fixture.js";
@@ -1262,6 +1263,26 @@ it("spawn は門が拒む entry で取り置いた作業の path と軸を、完
     `- the task branch tip adds or advances a submodule (gitlink) from ${start}, where the task's changes start; the record carries only this repository and cannot hold a submodule's commits: mod`,
   );
   expect(text).not.toContain("complete_task");
+  db.close();
+});
+
+it("spawn は取り置いた入れ子の worktree の項目を、path と履歴の無い最後の状態で名指して注入する(ADR 0494 決定3)", async () => {
+  const db = openDb(":memory:");
+  const at = new Date("2026-12-13T00:00:00.000Z");
+  const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, at, ...HUMAN_WEBUI);
+  const ref = `refs/board/kept/${work.id}/5/nested`;
+  const append = (payload: Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" | "task_checkout_opened" }>) =>
+    appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload });
+  append({
+    kind: "task_checkout_beyond_branch_kept", path: "/checkouts/first", pickup: 5, items: [],
+    refs: [{ ref, sha: "a".repeat(40), holds: nestedWorktreeHolds(["scaffold", "scaffold/inner"]) }], outside_worktrees: [],
+  });
+  append({ kind: "task_checkout_opened", path: "/checkouts/second", board_refs: [{ ref, value: "a".repeat(40) }] });
+
+  const text = boardProse(reviewInput(db, await boardDirs(), work, spawn(db, work, at))).find(({ part }) => part === "kept_work")!.text;
+
+  expect(text).toContain(`- ${ref} at ${"a".repeat(40)}: the last state of the nested repositories scaffold, scaffold/inner, with no history`);
+  expect(text).not.toContain("/checkouts/");
   db.close();
 });
 

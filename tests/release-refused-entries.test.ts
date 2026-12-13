@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
@@ -122,14 +122,8 @@ const UNCOMMITTED: Record<string, { arrange: (s: Session) => Promise<void> | voi
     },
     entry: { axis: "gitlink", path: "mod" },
   },
-  "a gitlink of a nested repo with commits at a base file's path": {
-    arrange: async (s) => {
-      commitWork(s.place.path, "mod", "a file\n");
-      rmSync(join(s.place.path, "mod"));
-      git(s.place.path, "clone", "--quiet", await submoduleSource("refused-over-file-source"), "mod");
-    },
-    entry: { axis: "gitlink", path: "mod" },
-  },
+  // 旧: base の file の path に置いた commit のある入れ子の repo も gitlink としてここで取り置いた —— ADR 0494 決定3 で入れ子の worktree の項目
+  // (tests/release-nested-worktree.test.ts)
   "a human-only path": { arrange: (s) => writeFileSync(join(s.place.path, ".mcp.json"), "{}\n"), entry: { axis: "human_only", path: ".mcp.json" } },
   "an unhideable .claude": { arrange: (s) => claudeSymlink(s.place.path), entry: { axis: "unhideable_claude", path: ".claude", type: "symlink" } },
 };

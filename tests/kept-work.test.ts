@@ -582,6 +582,8 @@ it("実体が checkout の外にある linked worktree は読まず、存在と�
   expect(existsSync(s.place.path)).toBe(false);
 });
 
+// ADR 0494 決定1: 指し先の読めない linked worktree の dir は checkout 自身の linked worktree と確かめられないので、記録が持てない入れ子の repo に
+// 数える —— linked worktree としては読まず(HEAD も WIP も取らない)、中の file は入れ子の worktree の項目にだけ入る
 it("空の gitdir の linked worktree は読まずに、指し先の無いものとして記録する", async () => {
   const s = await runningSession();
   git(s.place.path, "worktree", "add", "-b", "inside", join(s.place.path, "wt"));
@@ -592,7 +594,10 @@ it("空の gitdir の linked worktree は読まずに、指し先の無いもの
   await s.teardown();
 
   expect(s.keptEvents()).toEqual([expect.objectContaining({ outside_worktrees: [{ name: "wt", gitdir: null }] })]);
-  for (const sha of s.kept().map((line) => line.split(" ")[1]!)) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha)).not.toContain("linked.txt");
+  for (const [ref, sha] of s.kept().map((line) => line.split(" "))) {
+    expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha!).split("\n").includes("linked.txt")).toBe(false);
+    if (ref!.endsWith("/nested")) expect(git(s.ws.path, "ls-tree", "-r", "--name-only", sha!).split("\n")).toContain("wt/linked.txt");
+  }
   expect(s.keptQuestions()).toHaveLength(1);
 });
 
