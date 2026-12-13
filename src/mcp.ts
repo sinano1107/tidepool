@@ -6,7 +6,7 @@ import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { type BeyondBranchItem, describeBeyondBranch } from "./beyond-branch.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
-import { withDefinitions } from "./board-terms.js";
+import { authorityScope, BOARD_TERMS, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
@@ -1131,9 +1131,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   server.registerTool(
     "log_decision",
     {
-      description: withDefinitions("Record an in-authority decision as one log line and keep working. " +
+      description: "Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
-        BOARD_WRITE_LANGUAGE_RULE, ...(withheld.includes("escalate") ? [] : (["authority"] as const))),
+        `${BOARD_WRITE_LANGUAGE_RULE} ${withheld.includes("escalate") ? authorityScope : BOARD_TERMS.authority.definition}.`,
       inputSchema: { line: requiredTextSchema },
     },
     async ({ line }) =>
