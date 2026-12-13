@@ -179,7 +179,6 @@ import {
   firePickupPredicates,
   type HumanWorkPreparation,
   INTAKE_OPTIONS,
-  type IntakeContext,
   isLocalRepair,
   KEPT_TASK_CHECKOUT,
   keptValueNotice,
@@ -977,19 +976,12 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0373 決定7: 2回目の比較は merge back のやり直しの直前 —— どの選択肢も、後半の await の間に動いた ref を運ばない。やり直しが
     // fetch を待つなら、その await の後にもう一度比べてから `task/<id>` を読む(ADR 0370 決定1)
     await refuseNamingKept(compare);
-    // ADR 0373 決定9 / spec #3273 の受理の 11: conflict は作業台を開いて拒み、作業台が取り込める tip を持てば先に取り込む
-    const intake: IntakeContext = {
-      workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
-      entry: "workspace_quarantine",
-      answerer: { actorId: HUMAN_ACTOR_ID, origin },
-      now: () => clock.now(),
-    };
-    // spec #3273 text C6: 作業台を残した(か消せなかった)取り込みごとに1行
-    const keptWorkbenches = placeHasRepository(target.path) ? await refuseNamingKept(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, intake, undefined, compare)) : [];
+    // ADR 0492 決定4: 資源の故障で届かなかった merge back を撃ち直す —— conflict した書く先は飛ばして収束に残し、回答を拒まない
+    if (placeHasRepository(target.path)) await refuseNamingKept(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, () => clock.now(), compare));
     // ADR 0369 決定7: checkout の削除は merge back の後 —— 消せずに拒んでも、次の回答が消し直す
     await refuseNamingKept(noteKept(() => removeReleasedTaskCheckoutsOn(deps.db, value, deps.workspace?.name, clock.now())));
     // spec #3273 text B11: 外した値ごとに1行
-    const notices = [...kept.map(keptValueNotice), ...keptWorkbenches, ...keptCheckouts];
+    const notices = [...kept.map(keptValueNotice), ...keptCheckouts];
     const notice = notices.length > 0 ? notices.join("\n") : undefined;
     if (!unopened && !cancelRcas) return notice === undefined ? undefined : { notice };
     return {
@@ -1444,11 +1436,14 @@ function liveReceiversWait(db: Db, rootId: string, count: number): string {
   return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
 }
 
-/** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。spec #3273 text C6: 作業台を残した(か消せなかった)取り込みは、回答が
- *  後で拒まれても書いた後なので、拒否にも添える。 */
-async function answerThroughConvergence(db: Db, landing: Landing, question: string, origin: EventOrigin, taskId: string): Promise<RootVerdict | undefined> {
+/** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。`leftBehind`(積み残しの question への retry)なら、`deferred` で
+ *  `live_receivers` の verdict を受理にする —— 届いていない内容を持つ生きている受け手が運び、着地はその後の収束が撃つので、人間に答え直させる
+ *  ものが無い(ADR 0492 決定4)。spec #3273 text C6: 追いつきの作業台を残した(か消せなかった)取り込みは、回答が後で拒まれても書いた後なので、
+ *  拒否にも添える。 */
+async function answerThroughConvergence(db: Db, landing: Landing, question: string, origin: EventOrigin, taskId: string, leftBehind?: true): Promise<RootVerdict | undefined> {
   const verdicts = await landing.converge({ answering: { question, answerer: { actorId: HUMAN_ACTOR_ID, origin } } });
   const root = verdicts.find((verdict) => verdict.taskId === taskId);
+  if (leftBehind && root?.verdict?.kind === "deferred" && root.verdict.reason === "live_receivers") return root;
   const error = convergenceRefusal(db, taskId, root?.verdict);
   if (error) throw new (root?.reraised ? ReraisedRefusal : DomainError)(withNotice(error, root?.notice));
   return root;
@@ -1911,7 +1906,7 @@ export async function submitAnswer(
       case "pr_promotion_retry":
         if (answers[0] === PR_PROMOTION_FAILURE_OPTIONS[0]) {
           // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
-          const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id).catch((err: unknown) => {
+          const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id, kind.left_behind).catch((err: unknown) => {
             deps.pollNow();
             throw err;
           });

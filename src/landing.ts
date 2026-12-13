@@ -20,7 +20,7 @@ import { GITHUB_APP_SLUG } from "./github-login.js";
 import { attribution, type VerbAuthor } from "./github-verbs.js";
 import { type HumanMergePathReview, humanMergePathChanges } from "./human-merge-paths.js";
 import { changedInstructionFiles, judgedTip } from "./instruction-stop.js";
-import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked, namePickupPredicates } from "./pickup-predicates.js";
+import { declaredProtectedBranchRef, exactProtectedBranchRef, isRemoteBacked } from "./pickup-predicates.js";
 import { openQuarantineQuestion, parseWorkspaceContainmentValue, type QuarantineKind, quarantineAgent } from "./quarantine.js";
 import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, type QuestionKind, questionKindOf } from "./question-kind.js";
 import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
@@ -91,7 +91,6 @@ import {
   CatchUpConflictStop,
   catchUpTaskBranch,
   catchUpWorkbenchExists,
-  checkAcceptanceFirstHalf,
   clearRefusedOnce,
   compareRefsBeforeLanding,
   DeclaredRepoMismatchError,
@@ -114,7 +113,6 @@ import {
   readTaskBranchHead,
   recordHeadRepo,
   recordPublishedDeclaredRepo,
-  redoMergeBacks,
   refreshProtectedBranch,
   refusedOnceHead,
   resolveOrQuarantine,
@@ -965,7 +963,7 @@ export interface LandingDeps {
   githubAuth?: GitHubAuth;
   /** 作業台を開く基点(`resolveWorkspacesBaseDir` に渡す値、ADR 0371 決定7)—— 追いつきの conflict と、retry の取り込み。 */
   workspacesDir?: string;
-  /** 盤面の状態の在り処 —— 積み残しの retry が受理と同じ前半の項に渡し(ADR 0371 決定10)、基準の行が無い名前の最初の撮りが開く前の
+  /** 盤面の状態の在り処 —— 基準の行が無い名前の最初の撮りが開く前の
    *  項で交差を拒み、名前の場所の git を読む前に所属の印を照らす(ADR 0399 決定7 / ADR 0436 決定3)。Absent → 着地は固定点も印も見ない。 */
   boardState?: BoardState;
   /** 走っている pickup の poll が終わると解ける。収束の回はこれを待ってから始まる —— 同じ checkout で pickup の
@@ -1090,7 +1088,7 @@ export function registerPrPromotionFailureQuestion(
   tip: string | null = null,
   repoMismatch = false,
 ): void {
-  registerPrPromotionQuestion(db, task, `PR promotion failed: ${task.title}`, purpose, now, tip, repoMismatch);
+  registerPrPromotionQuestion(db, task, `PR promotion failed: ${task.title}`, purpose, now, tip, repoMismatch ? "repo_mismatch" : undefined);
 }
 
 function registerPrPromotionQuestion(
@@ -1100,7 +1098,8 @@ function registerPrPromotionQuestion(
   purpose: string,
   now: Date,
   tip: string | null,
-  repoMismatch = false,
+  /** 立った理由の印: repo の食い違い(ADR 0456 決定3)か積み残し(ADR 0492 決定4)。 */
+  mark?: "repo_mismatch" | "left_behind",
 ): void {
   // ADR 0399 決定5: PR を記録した根にだけ着地を終える出口を足す(行は読み直す —— 同じ回に PR を記録した根もある)。記録と宣言の食い違いで
   // 止まった PR の根には断念を出さない —— 断念はキューの行と merge question を残し、次の tick が同じ食い違いを問い直す。他の止まりは
@@ -1108,7 +1107,7 @@ function registerPrPromotionQuestion(
   const options: string[] =
     getTask(db, task.id)?.pr_number == null
       ? [...PR_PROMOTION_FAILURE_OPTIONS]
-      : repoMismatch
+      : mark === "repo_mismatch"
         ? [PR_PROMOTION_FAILURE_OPTIONS[0], END_LANDING_OPTION]
         : [...PR_PROMOTION_FAILURE_OPTIONS, END_LANDING_OPTION];
   registerTask(
@@ -1125,7 +1124,7 @@ function registerPrPromotionQuestion(
           recommendation: "retry",
         },
       ],
-      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(repoMismatch && { repo_mismatch: true as const }) },
+      question_kind: { kind: "pr_promotion_retry", task_id: task.id, tip, ...(mark === "repo_mismatch" && { repo_mismatch: true as const }), ...(mark === "left_behind" && { left_behind: true as const }) },
       workspace: task.workspace ?? undefined,
     },
     now,
@@ -2131,10 +2130,11 @@ export function createLanding(deps: LandingDeps): Landing {
             task,
             `PR promotion left content behind: ${task.title}`,
             `Pushing ${root} for completed task "${task.title}" left content behind: the content of ${branches} ` +
-              `has not reached ${root}. Answer \`retry\` and the board re-fires those merge backs. If one conflicts, the answer is ` +
-              "refused and the refusal says where to resolve it.",
+              `has not reached ${root}. Answer \`retry\` and the board runs those merge backs again; a merge back that conflicts is ` +
+              "resolved separately and does not refuse this answer.",
             deps.clock.now(),
             questionTip(task.id, () => workspace),
+            "left_behind",
           ),
         ) ?? { kind: "failed", reason: "content_left_behind", error: `pushed ${root}, but the content of ${branches} has not reached it` };
       };
@@ -2154,20 +2154,9 @@ export function createLanding(deps: LandingDeps): Landing {
         }
       };
       // ADR 0492 決定4: push の前に、この根の分解ツリーの書く先の pass をもう一度 —— 回の初めの pass の後(前の根の push を待つ間)に後始末を
-      // 終えた子の内容を、根の push が追い越さない
+      // 終えた子の内容を、根の push が追い越さない。積み残しの retry もこの pass を突くだけで、自分では merge back しない
       const undelivered = deliverTree();
       if (undelivered) return undelivered;
-      // ADR 0371 決定10: retry は根の分解ツリーの届いていない merge back を受理と同じ条件(前半の項と clean を含む)で撃ち直してから収束する
-      // (積み残しの question、text A5)。
-      // conflict は作業台を開いて回答を拒む(text A1)
-      if (ctx.intake?.entry === "promotion_retry" && !quarantinedRoot(workspace.name)) {
-        const predicates = namePickupPredicates(deps.db, workspace.name, workspace, workbenchBase, deps.boardState);
-        const firstHalf = () => checkAcceptanceFirstHalf(deps.db, workspace, predicates, true);
-        ctx.outcome.kept.push(
-          ...(await redoMergeBacks(deps.db, workspace, deps.workspace?.name, deps.githubAuth, ctx.intake, { root: task.id, firstHalf }, () => stopRootIfRefsMoved(workspace))),
-        );
-        stopRootIfRefsMoved(workspace);
-      }
       const outcome = rootPrOutcome(deps.db, task.id);
       const mergedPr = outcome?.state === "MERGED" ? outcome.prNumber : undefined;
       // merge 済みの根は、保護ブランチの写しを読み直してから比べる —— merge の直後の写しは merge された内容をまだ持たない

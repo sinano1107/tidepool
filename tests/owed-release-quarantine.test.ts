@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
@@ -10,10 +10,9 @@ import { Slot } from "../src/slot.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, returnToQueue } from "../src/tasks.js";
 import { registerRcaReview } from "../src/triage.js";
 import { workbenchPath } from "../src/workbench.js";
-import { NamedPlaceSideError, recordTaskCheckoutTip, redoMergeBacks, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
+import { recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
-import { HUMAN_ANSWERER } from "./landing-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -187,30 +186,15 @@ it("回答は親の解放を子の merge back より先にやり直し、親子�
   expect(git(b.ws.path, "show", `${b.target}:child.txt`)).toBe("child");
 });
 
-it("親子の成果が競合した merge back の拒否は、名前の場所の側の失敗である(ADR 0433 決定4)", async () => {
+// ADR 0492 決定4: 受理は conflict した書く先を飛ばして収束に残す(旧: 作業台を開き、名前の場所の側の失敗として拒んだ —— ADR 0433 決定4)
+it("親子の成果が競合しても、回答は親の解放をやり直して受理され、作業台を開かず、子の成果は子の枝に残る", async () => {
   const b = await completedChildOfOwedParent("parent.txt");
-  // 回答と同じ順: 親の解放をやり直してから merge back をやり直す(人間の扉は拒否文に包むので、型はその下で見る)
-  redoOwedReleases(b.db, b.ws, b.ws.name, b.now, () => false);
 
-  const redone = redoMergeBacks(b.db, b.ws, b.ws.name, undefined, { workbenchBase: b.workspacesDir, entry: "workspace_quarantine", answerer: HUMAN_ANSWERER, now: () => b.now });
+  await b.answer();
 
-  await expect(redone).rejects.toBeInstanceOf(NamedPlaceSideError);
-  await expect(redone).rejects.toThrow(`${b.source} does not merge cleanly into '${b.target}'`);
+  expect(b.question()).toBeUndefined();
+  expect(existsSync(workbenchPath(b.workspacesDir, { task: b.parent.id }, b.source))).toBe(false);
   expect(git(b.ws.path, "show", `${b.target}:parent.txt`)).toBe("parent");
-});
-
-it("親子の成果が競合すれば、回答は作業台を開いて拒まれ、Quarantine と子の枝の成果が残る", async () => {
-  const b = await completedChildOfOwedParent("parent.txt");
-  const question = b.question()!;
-  const workbench = workbenchPath(b.workspacesDir, { task: b.parent.id }, b.source);
-
-  const answer = b.answer();
-  await expect(answer).rejects.toThrow(`${b.source} does not merge cleanly into '${b.target}'`);
-  await expect(answer).rejects.toThrow(`opened the workbench at ${realpathSync(workbench)}`);
-
-  expect(b.question()?.id).toBe(question.id);
-  expect(git(workbench, "branch", "--show-current")).toBe(b.target);
-  expect(git(workbench, "show", "HEAD:parent.txt")).toBe("parent");
   expect(git(b.ws.path, "show", `${b.source}:parent.txt`)).toBe("child");
 });
 

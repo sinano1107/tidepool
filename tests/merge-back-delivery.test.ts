@@ -1,4 +1,5 @@
-import { realpathSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
@@ -144,6 +145,47 @@ it("conflict すれば Quarantine を立てず、書く先の持ち主に作業�
       `To discard ${source}'s work instead, record that with \`git merge -s ours board/${source}\`. Then answer \`take in\`.`,
   );
   expect(holds(b, target, child.id)).toBe(false);
+});
+
+// ADR 0492 決定6: 作業台が受け手なのは question が開いている間だけ —— question の無いディスクの作業台は書く先を塞がない(ADR 0382 決定1・6: 鍵の違う
+// 作業台も、自分の鍵の作りかけも、clean な配達を止めない)
+it.each<[string, (b: Board, carried: string) => string]>([
+  [
+    "別の子 X の作業台に書く先の祖先の古い tip がある",
+    (b) => {
+      const other = registerTask(b.db, { type: "work", title: "x", purpose: "why", completion_criteria: "done", parent_id: b.parent.id }, b.clock.now(), ...HUMAN_WEBUI);
+      const leftover = workbenchPath(b.base, { task: b.parent.id }, `task/${other.id}`);
+      mkdirSync(dirname(leftover), { recursive: true });
+      git(b.ws.path, "clone", "--quiet", "--branch", `task/${b.parent.id}`, b.ws.path, leftover);
+      git(leftover, "reset", "--quiet", "--hard", "HEAD~1");
+      return leftover;
+    },
+  ],
+  [
+    "子 Y 自身の鍵に書く先の branch の無い作りかけがある",
+    (b, carried) => {
+      const leftover = workbenchPath(b.base, { task: b.parent.id }, carried);
+      mkdirSync(dirname(leftover), { recursive: true });
+      git(b.base, "init", "--quiet", "--initial-branch=main", leftover);
+      return leftover;
+    },
+  ],
+])("question の無い作業台が残っていても(%s)、収束の書く先の pass は clean な子 Y を運び、受け手を立てず、作業台に触れない", async (_case, leave) => {
+  const b = await boardWithParent();
+  let leftover = "";
+  const y = await completedChild(b, {
+    file: "y.txt",
+    work: (_checkout, task) => {
+      leftover = leave(b, `task/${task.id}`);
+    },
+    release: tornDown(b),
+  });
+
+  await receivingLanding(b).converge();
+
+  expect(holds(b, `task/${b.parent.id}`, y.id)).toBe(true);
+  expect(openReceivers(b.db)).toEqual([]);
+  expect(existsSync(leftover)).toBe(true);
 });
 
 it("受け手が生きている書く先には、別の子の clean な内容も運ばない", async () => {
@@ -319,6 +361,41 @@ it("名前の場所の Quarantine が開いている workspace には、収束�
   expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(false);
 });
 
+/** 2つの書く先に届いていない内容: `task/<親>` と conflict する子 X と、別の子 Y(未決着)の下の clean な孫 G。X は G より新しい行なので、
+ *  撃ち直しは X の conflict を先に試す。 */
+async function conflictBesideAnotherTarget() {
+  const b = await boardWithParent();
+  const register = (title: string, parent_id: string) => registerTask(b.db, { type: "work", title, purpose: "why", completion_criteria: "done", parent_id }, b.clock.now(), ...HUMAN_WEBUI);
+  const y = register("y", b.parent.id);
+  const g = register("g", y.id);
+  git(b.ws.path, "branch", `task/${y.id}`, "main");
+  git(b.ws.path, "branch", `task/${g.id}`, "main");
+  // 子のブランチはどれも最初の pickup の前に切る(後から切ると休止の間に ref が動いたと読まれる)
+  const x = childOf(b);
+  await completedChild(b, { release: tornDown(b), child: g, file: "g.txt" });
+  await completedChild(b, { release: tornDown(b), child: x });
+  return { b, x, y, g, redo: () => redoMergeBacks(b.db, b.ws, b.ws.name, undefined, () => b.clock.now()) };
+}
+
+// ADR 0492 決定4: 受理の撃ち直しは conflict した書く先だけを飛ばし、ほかの書く先は運ぶ
+it("撃ち直しは conflict した書く先を飛ばして、別の書く先の clean な内容を運ぶ", async () => {
+  const { b, x, y, g, redo } = await conflictBesideAnotherTarget();
+
+  await redo();
+
+  expect(holds(b, `task/${y.id}`, g.id)).toBe(true);
+  expect(holds(b, `task/${b.parent.id}`, x.id)).toBe(false);
+});
+
+// ADR 0492 決定4: conflict は後の書く先の資源の故障を隠さない —— 隠せば受理が通り、収束が同じ原因の Quarantine を立て直す
+it("撃ち直しで conflict した書く先の後に別の書く先の ref の書き込みが落ちれば、撃ち直しは投げる", async () => {
+  const { b, y, g, redo } = await conflictBesideAnotherTarget();
+  writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${y.id}.lock`), "");
+
+  await expect(redo()).rejects.toThrow(`cannot lock ref 'refs/heads/task/${y.id}'`);
+  expect(holds(b, `task/${y.id}`, g.id)).toBe(false);
+});
+
 // ADR 0492 決定5: 受け手が持つ内容だけなら、撃ち直しは fetch にも走っている session の拒否にも進まない
 it("受け手が持つ内容しか届いていないとき、merge back の撃ち直しは fetch せず、走っている session があっても拒まない", async () => {
   const b = await boardWithParent();
@@ -328,9 +405,8 @@ it("受け手が持つ内容しか届いていないとき、merge back の撃�
   pickupTask(b.db, running, "deckhand", b.clock.now());
   fillEmptyWorkspace(b.db, running.id, b.ws.name);
   const auth = { ensureToken: async () => { throw new Error("the board fetched"); }, env: () => process.env } as unknown as GitHubAuth;
-  const intake = { workbenchBase: b.base, entry: "workspace_quarantine" as const, answerer: { actorId: HUMAN_ACTOR_ID, origin: "webui" as const }, now: () => b.clock.now() };
 
-  await expect(redoMergeBacks(b.db, b.ws, b.ws.name, auth, intake)).resolves.toEqual([]);
+  await expect(redoMergeBacks(b.db, b.ws, b.ws.name, auth, () => b.clock.now())).resolves.toBeUndefined();
 });
 
 // ADR 0492 決定5: 書く先の受け手は1つ —— 根の解き手(ADR 0482)が生きている間は、同じ `task/<root>` への merge back も待つ
