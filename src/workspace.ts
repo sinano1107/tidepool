@@ -5708,8 +5708,8 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       items = items.filter((item) => !otherOrigin(item) || !reached(item.sha));
     }
     if (items.length > 0) return keep();
-    // ADR 0494 決定1: 記録が持てない入れ子の repo —— WIP から外し、下で作業を丸ごと取り置く
-    const nested = uncarryable("the board could not read the nested repositories in the task checkout", () => unrecordableNestedRepos(place, read));
+    // ADR 0494 決定1: 記録が持てない入れ子の repo —— WIP から外し、下で作業を丸ごと取り置く。読めない・上限超過は WIP の stage と同じ型のまま
+    const nested = unrecordableNestedRepos(place, read);
     if (canAdvance) {
       // ADR 0417 決定4: 運ぶ HEAD の閉包に他の task の commit があれば `task/<id>` を書かない。
       const refuse = (branches: string[]): never => {

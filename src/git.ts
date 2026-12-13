@@ -553,7 +553,9 @@ export function boardWriteNestedTrees<T>(checkout: string, paths: string[], obje
 function parentIgnored(view: View, entries: string[]): Set<string> {
   if (entries.length === 0) return new Set();
   try {
-    return new Set(view(["check-ignore", "--stdin", "-z", "--no-index"], undefined, entries.map((entry) => `${entry}\0`).join("")).split("\0").filter(Boolean));
+    // stdin の path は pathspec として読まれ、check-ignore は magic を拒む —— `./` を前に付けて worker が付けた名前(`:(glob)x`)を path のまま渡す
+    const listed = view(["check-ignore", "--stdin", "-z", "--no-index"], undefined, entries.map((entry) => `./${entry}\0`).join(""));
+    return new Set(listed.split("\0").filter(Boolean).map((entry) => entry.slice("./".length)));
   } catch (cause) {
     // 終了 1 は「どれも ignore されない」
     if ((cause as { status?: number }).status === 1) return new Set();

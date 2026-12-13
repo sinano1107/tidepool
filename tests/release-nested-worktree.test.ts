@@ -291,3 +291,27 @@ it("取り置きの event を書く前に落ちた解放のやり直しは、読
   expect(s.kept()[0]!.refs).toContainEqual(expect.objectContaining({ ref: expect.stringMatching(/\/nested$/), holds: nestedWorktreeHolds(["scaffold"]) }));
   expect(s.keptQuestions()[0]!.title).toBe(`work with nested repositories, kept off the task branch of task ${s.task.id}`);
 });
+
+it("旧: tracked な file の path に置いた commit の無い入れ子の repo は add -A が落ちて解放の失敗だった —— 入れ子の worktree の項目になる", async () => {
+  const s = await session();
+  commitWork(s.place.path, "mod", "a file\n");
+  const before = s.namedTip();
+  rmSync(join(s.place.path, "mod"));
+  mkdirSync(join(s.place.path, "mod"));
+  git(join(s.place.path, "mod"), "init", "--quiet");
+  writeFileSync(join(s.place.path, "mod", "inside.txt"), "unborn\n");
+
+  s.release();
+
+  expectNestedKept(s, before, ["mod/inside.txt"]);
+});
+
+it("pathspec の magic に読める名前(`:x`)の入れ子の repo も、名前どおりに取る", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  nestedRepo(join(s.place.path, ":(glob)x"));
+
+  s.release();
+
+  expectNestedKept(s, before, [":(glob)x/a.txt", ":(glob)x/untracked.txt"]);
+});

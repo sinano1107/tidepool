@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -170,20 +170,22 @@ it("入れ子の repo の stage は取り置きの段の1つの上限を分け�
     git(dir, "init", "--quiet");
     writeFileSync(join(dir, "file.txt"), "inside\n");
   }
-  // 入れ子1つの stage は上限(1 s)に収まり、20個を上限ごとに数えれば 8 s かかる
+  // 入れ子1つの stage は上限(1 s)に収まり、20個は収まらない
   const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
   const bin = await tempDir("tidepool-git-slow-");
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" check-ignore "*) sleep 0.4;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  const calls = join(bin, "check-ignore.log");
+  writeFileSync(calls, "");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" check-ignore "*) echo >> '${calls}'; sleep 0.4;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
   const original = process.env.PATH;
   process.env.PATH = `${bin}:${original}`;
-  const started = Date.now();
   try {
     releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
   } finally {
     process.env.PATH = original;
   }
 
-  expect(Date.now() - started).toBeLessThan(5000);
+  // 1 s の中で撃てた入れ子の stage だけ —— 上限を入れ子ごとに数えれば 20 回撃つ
+  expect(readFileSync(calls, "utf8").length).toBeLessThan(5);
   expect(existsSync(join(place.path, ".git"))).toBe(true);
   expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
   expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
