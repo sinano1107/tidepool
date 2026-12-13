@@ -207,6 +207,7 @@ import {
   cancelResolverByBoard,
   carriesReadOnly,
   countedAncestors,
+  deliveryStopOn,
   derivedWorkspace,
   derivedWorkspaceSql,
   fellLostBranchAttachments,
@@ -223,6 +224,7 @@ import {
   landedForLineage,
   liveCatchUpWorkbench,
   liveResolverOn,
+  mergeBackQuestionsOn,
   mergeBackWorkbenchSql,
   type NoReturnAncestor,
   nearestFilledAncestor,
@@ -3028,7 +3030,11 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   const undelivered = undeliveredInto(db, named, named.name, task.id, () => now);
   if (undelivered) {
     const { title } = getTask(db, undelivered.taskId)!;
-    throw new DomainError(`the work of task ${undelivered.taskId} "${title}" under this task has not reached ${taskBranch(task.id)} yet — complete again in a moment.`);
+    const lead = `the work of task ${undelivered.taskId} "${title}" under this task has not reached ${target}`;
+    // ADR 0492 決定9: 配達を止めた question は持ち主を塞がない —— 床で待つ理由としてその question を名指す
+    const stop = deliveryStopOn(db, target);
+    if (stop) throw new DomainError(`${lead}: the board stopped delivering to ${target} on a failure of its own — answer question ${stop} (\`retry\` or \`abandon\`), then complete again.`);
+    throw new DomainError(`${lead} yet — complete again in a moment.`);
   }
   const place = workbenchOnDisk(named, at);
   if (!place && hasStartedWork(db, task.id)) throw new DomainError(workbenchGone(at, target, "complete"));
@@ -5207,7 +5213,8 @@ export function restoreBaseline(
       for (const id of lostTasks) retireLandingDecisions(db, id, now, { stamp: { kind: "task_branch_lost_observed" } });
       // 透明か死んだかは同じ回答の兄弟の event も読むので、倒すのは全部を刻んだ後(ADR 0375 決定4・9)
       fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now);
-      // ADR 0492 決定6: 書く先か運ばれる側のブランチが失われた merge back の作業台の question は閉じる —— 付帯子の倒しはブランチに依存する行だけを倒す
+      // ADR 0492 決定6・9: 書く先か運ばれる側のブランチが失われた merge back の作業台の question と配達を止めた question は閉じる —— 付帯子の倒しは
+      // ブランチに依存する行だけを倒す
       for (const id of mergeBackQuestionsOn(db, lostTasks.map(taskBranch))) settleQuestionAsObserved(db, id, { kind: "task_branch_lost_observed" }, now);
     })();
   }
@@ -6197,27 +6204,41 @@ function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskI
   const carried = taskBranch(taskId);
   const ref = `refs/heads/${target}`;
   const oldTip = git(workspace.path, "rev-parse", ref);
-  const carriedRef = `refs/heads/${carried}`;
-  const verified = recordedRef(db, workspace.name, carriedRef);
-  const live = git(workspace.path, "rev-parse", carriedRef);
-  if (verified !== live) {
-    throw new RefsMovedError(`workspace ${workspace.name}: ${carriedRef} is ${live}, not ${verified ?? "a value"} the board compared, so the board did not carry it into ${target}.`);
-  }
+  const verified = comparedValue(db, workspace, `refs/heads/${carried}`, `carry it into ${target}`);
   if (isAncestor(workspace, verified, oldTip)) return;
   const sha = isAncestor(workspace, oldTip, verified) ? verified : mergeCommit(db, workspace, oldTip, verified, `Merge ${carried} into ${target}`);
   if (sha === undefined) throw new MergeBackConflictError(carried, target);
   advanceBranch(db, workspace, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
 }
 
-/** 書く先か運ばれる側が `branches` のどれかである、開いている merge back の作業台の question の id。 */
-function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
-  return db
-    .prepare(
-      `SELECT id FROM tasks q WHERE ${mergeBackWorkbenchSql("q")}
-         AND (q.question_merge_back_target IN (SELECT value FROM json_each(@branches)) OR q.question_merge_back_carried IN (SELECT value FROM json_each(@branches)))`,
-    )
-    .pluck()
-    .all({ branches: JSON.stringify(branches) }) as string[];
+/** ADR 0359 決定2 / ADR 0370 決定1: 盤面が比べた `ref` の値 —— 比べた後に動いていれば、`refused`(盤面がしなかったこと)を言って動いた ref として
+ *  投げる。merge back の運ばれる側と、`discardMergeBack` が書く前の書く先と運ばれる側を守る。 */
+function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused: string): string {
+  const verified = recordedRef(db, workspace.name, ref);
+  const live = git(workspace.path, "rev-parse", ref);
+  if (verified !== live) throw new RefsMovedError(`workspace ${workspace.name}: ${ref} is ${live}, not ${verified ?? "a value"} the board compared, so the board did not ${refused}.`);
+  return verified;
+}
+
+/** ADR 0492 決定9: 配達を止めた question への `abandon` —— 運ばれる側の内容を捨て、書く先に `git merge -s ours` と同じ記録(書く先の tree、親は書く先と
+ *  運ばれる側の値)を盤面の書き込みの口で書く。運ばれる側の内容がもう届いている・運ばれる側のブランチが無い・持ち主が cancel 済みなら書かずに閉じる
+ *  —— 拒めば出口が無く、書いた後に回答が落ちても答え直しで閉じる。ほかの手が書く先を専有している間は拒む(決定5)。 */
+export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, now: Date): void {
+  const taskId = taskIdOfBranch(carried);
+  if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return;
+  if (!branchMergeEffect(named, target, carried).changesCandidate) return;
+  if (heldByAnotherHand(db, named, { taskId, target })) {
+    throw new DomainError(
+      `${target} is held by another hand (its owner's session or teardown, ${carried}'s teardown, or a conflict receiver on it), so the board did not discard ${carried}'s work; ` +
+        "answer `abandon` again once it has finished.",
+    );
+  }
+  const ref = `refs/heads/${target}`;
+  const oldTip = comparedValue(db, named, ref, `discard ${carried}'s work there`);
+  const carriedTip = comparedValue(db, named, `refs/heads/${carried}`, `discard its work in ${target}`);
+  const tree = git(named.path, "rev-parse", `${oldTip}^{tree}`);
+  const sha = writeBoardMerge(db, named, tree, oldTip, carriedTip, `Merge ${carried} into ${target}, discarding its work`);
+  advanceBranch(db, named, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
 }
 
 /** merge back の作業台の question の選択肢 —— 取り込みの道(ADR 0371 決定2)の1つの入口。 */
@@ -6445,12 +6466,53 @@ const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target 
   liveMergeBackReceiver(db, workspace, target) !== undefined ||
   db.prepare("SELECT 1 FROM tasks WHERE id IN (?, ?) AND (status = 'in_progress' OR teardown_started_at IS NOT NULL)").get(taskIdOfBranch(target), taskId) !== undefined;
 
-/** 今運べる届いていない内容 —— ほかの手が専有する書く先を除く(ADR 0492 決定5)。 */
+/** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)と、盤面のバグが配達を止めた書く先(決定9)を除く。 */
 const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date) =>
-  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, workspace, candidate));
+  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter(
+    (candidate) => !heldByAnotherHand(db, workspace, candidate) && deliveryStopOn(db, candidate.target) === undefined,
+  );
+
+/** ADR 0433 決定3〜5 / ADR 0492 決定1: 型で名指された資源の故障(名前の場所・git の道具・host・基準から動いた ref・registry に無い名前)——
+ *  workspace の Quarantine に行く。残りは盤面のバグ(決定9)。worktree の巻き戻しまで落ちた書き込み(AggregateError)は、どれか1つが資源の故障なら資源の故障 —— 巻き戻せなかった
+ *  worktree は壊れている(fail-closed)。
+ *  shortcut: 共有の分け方がまだ無いので書く先の pass に置く —— #3944〜#3946 が族の分け方を入れたらそれに替える。 */
+const resourceFailure = (err: unknown): boolean =>
+  err instanceof AggregateError
+    ? err.errors.some(resourceFailure)
+    : err instanceof GitToolError || err instanceof NamedPlaceSideError || err instanceof CheckoutHostError || err instanceof RefsMovedError || err instanceof UnknownWorkspaceError;
+
+/** 盤面のバグが止めた配達の question の選択肢。 */
+export const MERGE_BACK_FAILURE_OPTIONS = ["retry", "abandon"] as const;
+
+/** ADR 0492 決定9: 書く先の pass の盤面のバグ —— その書く先への配達だけを止める question を立てる。親を持たない根なので持ち主を塞がない
+ *  (書く先の持ち主は done の祖先や人間担当の task でもありうる)。開いている間は `deliverable` がその書く先を飛ばすので、立て直さない。 */
+function stopDeliveryOnBoardBug(db: Db, { taskId, target, error }: { taskId: string; target: string; error: unknown }, now: Date): void {
+  const carried = taskBranch(taskId);
+  console.error(`[workspace] the board failed to merge ${carried} into ${target}; delivery to ${target} stops until its question is answered:`, error);
+  const title = `the board failed to merge ${carried} into ${target}`;
+  registerTask(
+    db,
+    {
+      type: "question",
+      title,
+      purpose:
+        `The board failed to merge ${carried} into ${target}: ${error instanceof Error ? error.message : String(error)}. This is a failure of the board itself, ` +
+        `not of the workspace, so the board stopped delivering to ${target} only; other branches keep receiving work. Answer \`retry\` and the board ` +
+        `runs this merge back again, or \`abandon\` to discard ${carried}'s work: the board records \`git merge -s ours ${carried}\` on ${target}, which keeps ` +
+        `${target}'s content and lets the rest of the work reach it.`,
+      completion_criteria: `a human answers whether the board merges ${carried} into ${target} again or discards ${carried}'s work there`,
+      question: [{ title, options: [...MERGE_BACK_FAILURE_OPTIONS], recommendation: MERGE_BACK_FAILURE_OPTIONS[0] }],
+      question_kind: { kind: "merge_back_failure", target, carried },
+    },
+    now,
+    BOARD_ACTOR_ID,
+    "board",
+  );
+}
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
- *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に渡してこの回はもう書かない。 */
+ *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に、盤面のバグで落ちた書く先は `onBoardBug` に渡して
+ *  この回はもう書かない(`onBoardBug` が無ければ投げる)。資源の故障は投げる。 */
 function carryMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6459,35 +6521,44 @@ function carryMergeBacks(
   now: () => Date,
   {
     onConflict,
+    onBoardBug,
     beforeFirstWrite = () => true,
   }: {
     onConflict: (conflict: MergeBackConflictError) => void;
+    onBoardBug?: (failure: { taskId: string; target: string; error: unknown }) => void;
     /** 運ぶものがあるときだけ、最初の書き込みの前に1回掛ける検査。偽ならこの回は何も書かない。 */
     beforeFirstWrite?: () => boolean;
   },
 ): void {
-  const conflicted = new Set<string>();
+  const stopped = new Set<string>();
   let checked = false;
   for (;;) {
-    const pending = deliverable(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !conflicted.has(candidate.target));
+    const pending = deliverable(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !stopped.has(candidate.target));
     if (pending.length === 0) return;
     if (!checked && !beforeFirstWrite()) return;
     checked = true;
     const { taskId, target } = pending[0]!;
+    // conflict の受け手を立てる段の失敗も、書く先が分かっているので同じ分け方を通す
     try {
-      mergeBackInto(db, workspace, target, taskId, now());
+      try {
+        mergeBackInto(db, workspace, target, taskId, now());
+        continue;
+      } catch (err) {
+        if (!(err instanceof MergeBackConflictError)) throw err;
+        onConflict(err);
+      }
     } catch (err) {
-      if (!(err instanceof MergeBackConflictError)) throw err;
-      onConflict(err);
-      conflicted.add(target);
+      if (!onBoardBug || resourceFailure(err)) throw err;
+      onBoardBug({ taskId, target, error: err });
     }
+    stopped.add(target);
   }
 }
 
 /** ADR 0492 決定4: 収束の書く先の pass —— その workspace(`root` があればその分解ツリー)の届いていない内容を記録と内容から導き、clean なら
  *  運び、conflict すれば受け手を立てる(ほかの手が専有する書く先には書かない —— 決定5)。根の止め(開いている PR、failure question、後始末中の
- *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。内容を比べられないことも、conflict でない失敗も投げる
- *  (呼び手が workspace の Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
+ *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。書く先への merge back の盤面のバグはその書く先への配達だけを
+ *  止める question にする(決定9)。内容を比べられないことと資源の故障は投げる(呼び手が workspace の Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
 export function deliverMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6505,6 +6576,7 @@ export function deliverMergeBacks(
   try {
     carryMergeBacks(db, workspace, defaultWorkspaceName, root, now, {
       onConflict: (conflict) => raiseMergeBackReceiver(db, workspace, workbenchBase, conflict, now()),
+      onBoardBug: (failure) => stopDeliveryOnBoardBug(db, failure, now()),
       beforeFirstWrite: compareOnce,
     });
   } catch (err) {

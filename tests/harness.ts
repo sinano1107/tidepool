@@ -819,6 +819,15 @@ export function failQuarantineQuestion(db: Db): () => void {
   return () => db.exec("DROP TRIGGER fail_quarantine_question");
 }
 
+/** 盤面が `ref` を書く前の基準の予告(`<old>|<new> <ref>` の行)を落とす —— ref を書く前の型の付かない失敗(盤面のバグ)の代わり。外すには返る関数を呼ぶ。 */
+export function failRefWrite(db: Db, ref: string): () => void {
+  db.exec(
+    `CREATE TRIGGER fail_ref_write BEFORE UPDATE OF ref_snapshot ON workspace_state WHEN NEW.ref_snapshot LIKE '%|${"_".repeat(40)} ${ref}%' ` +
+      "BEGIN SELECT RAISE(ABORT, 'board ref write failed'); END",
+  );
+  return () => db.exec("DROP TRIGGER fail_ref_write");
+}
+
 /** ADR 0358 決定5: host の env に置く囮 —— 秘密の形の名前、旧除去一覧の名前、盤面自身の秘密。どれも列挙に無い。 */
 export const HOST_ENV_DECOYS = {
   TIDEPOOL_VAPID_PRIVATE_KEY: "decoy-vapid-private-key",

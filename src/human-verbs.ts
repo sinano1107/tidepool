@@ -62,7 +62,7 @@ import {
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
-import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
+import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
@@ -175,6 +175,7 @@ import {
   containmentRepairRoute,
   containmentWorkbenchNotTakenIn,
   DeclaredRepoMismatchError,
+  discardMergeBack,
   fetchLostTargets,
   firePickupPredicates,
   type HumanWorkPreparation,
@@ -184,6 +185,7 @@ import {
   keptValueNotice,
   localLandingCommit,
   lostBranchRefusal,
+  MERGE_BACK_FAILURE_OPTIONS,
   mergeTaskToProtected,
   NO_WORKBENCH,
   notTakenInWarning,
@@ -2280,6 +2282,24 @@ export async function submitAnswer(
       case "issue_version_approval":
       case "kept_work":
         break;
+      case "merge_back_failure": {
+        // ADR 0492 決定9: `retry` は question を閉じるだけ —— 回答の後の poll が突く収束が撃ち直す。`abandon` は運ばれる側の内容を捨てる記録を書く
+        if (answers[0] !== MERGE_BACK_FAILURE_OPTIONS[1]) break;
+        const named = resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(kind.target))!), "cannot discard the work");
+        // 名前の場所の ref を書く回答なので、取り込みの回答と同じく Quarantine の間は拒む
+        refuseWhileHeld(deps.db, named.name, "discard the work");
+        await withWorkspaceInFlightKey(deps.db, named.name, () => {
+          try {
+            discardMergeBack(deps.db, named, kind, now());
+          } catch (err) {
+            if (err instanceof DomainError) throw err;
+            // ADR 0370 決定1: 盤面が比べた値から動いた ref は workspace の Quarantine。どの失敗も人間の扉では拒否文で返す(ADR 0433 決定1)
+            if (err instanceof RefsMovedError) quarantineWorkspace(deps.db, named.name, err, now());
+            throw new DomainError(err instanceof Error ? err.message : String(err));
+          }
+        });
+        break;
+      }
       case "merge_back_workbench": {
         // ADR 0492 決定6: 取り込みの回答が受け手を閉じる —— 持ち主の塞ぎが解け、回答が突く収束が残りを運ぶ
         const named = resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, getTask(deps.db, task.parent_id!)!), "cannot take in");
