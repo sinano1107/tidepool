@@ -679,7 +679,7 @@ export function taskCheckoutWasReleased(db: Db, taskId: string, checkout: string
 
 /** ADR 0485 決定2: 盤面が持っている checkout の pickup と、持った時点の記録(最新の `task_checkout_held`)—— 後に同じ pickup の
  *  `task_checkout_unheld` があれば持っていない。`taskId` が null なら盤面のどの task のものも(数と大きさの集計)。 */
-export function heldCheckouts(db: Db, taskId: string | null): Map<string, Extract<EventPayload, { kind: "task_checkout_held" }> & { task_id: string }> {
+function heldCheckouts(db: Db, taskId: string | null): Map<string, Extract<EventPayload, { kind: "task_checkout_held" }> & { task_id: string }> {
   const held = new Map<string, Extract<EventPayload, { kind: "task_checkout_held" }> & { task_id: string }>();
   const rows = taskId === null ? listEventsOfKinds(db, ["task_checkout_held", "task_checkout_unheld"]) : listEvents(db, taskId);
   for (const { task_id, payload } of rows) {
@@ -699,17 +699,6 @@ export function heldCheckoutTotals(db: Db): { count: number; bytes: number; at_l
 
 /** ADR 0485 決定2: 盤面が task の pickup `pickup` の checkout を持っている。 */
 export const holdsCheckout = (db: Db, taskId: string, pickup: number): boolean => heldCheckouts(db, taskId).has(`${taskId} ${pickup}`);
-
-/** ADR 0485 決定2: pickup `pickup` が開いた task の checkout の在り処 —— 最新の pickup の在り処ではなく、その pickup の開いた event から引く。
- *  開いていなければ undefined。 */
-export function pickupCheckoutPath(db: Db, taskId: string, pickup: number): string | undefined {
-  for (const { id, payload } of listEvents(db, taskId)) {
-    if (id <= pickup) continue;
-    if (payload.kind === "task_picked_up") return undefined;
-    if (payload.kind === "task_checkout_opened") return payload.path;
-  }
-  return undefined;
-}
 
 /** ADR 0393 決定1: 最後の session の checkout を開いた後に失われた event が刻まれた —— 作り直されて効かなくなっても読む。 */
 export function taskBranchLostAfterCheckoutOpened(db: Db, taskId: string): boolean {
@@ -2186,6 +2175,7 @@ export function raiseIssueVersionQuestion(db: Db, task: Task, issue: Issue, expa
 
 /** ADR 0485 決定2: the answers a kept-work question takes while the board holds its pickup's task checkout —— neither closes it. */
 export const HELD_CHECKOUT_ANSWERS = ["discard", "redo_set_aside"] as const;
+const [DISCARD, REDO_SET_ASIDE] = HELD_CHECKOUT_ANSWERS;
 
 /** ADR 0481 決定5: the answers a kept-work question takes, derived whenever it is read or answered (never stored in the item) —— while the
  *  board holds the pickup's checkout only `HELD_CHECKOUT_ANSWERS` (ADR 0485 決定2); otherwise from its parent's status, an unsettled task
@@ -2987,7 +2977,7 @@ export function answerQuestion(
         // ADR 0481 決定5: 選べる答えは答える時の親の status から導く —— 後から親が倒れても追随する。ADR 0485 決定2: 盤面が checkout を
         // 持つ間の答え(捨てる・やり直す)は question を閉じない —— 人間の扉が閉じずに受ける。ここへ来れば閉じさせない
         const { owner, held, takes } = keptWorkAnswers(db, question);
-        if (held) throw new DomainError(`the board holds the task checkout of task ${owner.id}, so this question takes only "discard" or "redo_set_aside", and neither closes it`);
+        if (held) throw new DomainError(`the board holds the task checkout of task ${owner.id}, so this question takes only "${DISCARD}" or "${REDO_SET_ASIDE}", and neither closes it`);
         if (answer !== takes[0]) throw new DomainError(`task ${owner.id} is ${owner.status}, so this question takes only "${takes[0]}"`);
         // ADR 0333: 答えはキューの位置を動かさない —— 塞ぎが外れるだけで、先頭へは戻さない
         break;
@@ -5582,8 +5572,8 @@ export function optionDescriptions(db: Db, task: QuestionColumns<TierRef> & Pick
   // ADR 0485 決定2: 盤面が checkout を持つ間の2つの答え —— どちらも question を閉じない
   if (kind.kind === "kept_work" && holdsCheckout(db, task.parent_id!, kind.pickup)) {
     return {
-      discard: "Removes the task checkout the board holds; the question stays open for continue or acknowledge.",
-      redo_set_aside: "Tries again to keep the checkout's worktree within the same time limit; the question stays open and says how it went.",
+      [DISCARD]: "Removes the task checkout the board holds; the question stays open for continue or acknowledge.",
+      [REDO_SET_ASIDE]: "Tries again to keep the checkout's worktree within the same time limit; the question stays open and says how it went.",
     };
   }
   if (kind.kind !== "recipient") return {};

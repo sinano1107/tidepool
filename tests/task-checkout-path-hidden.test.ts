@@ -33,6 +33,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
+import { leaveUntreeablePath } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0485 決定3: 人間に届く面に、その場面の task の checkout の在り処が一度も出ない —— 今ある出口の場面を横断する1つの検査
@@ -168,8 +169,7 @@ const SCENES: Record<string, () => Promise<Scene>> = {
     const { board, task, checkout } = await running("hidden-held");
     writeFileSync(join(checkout, "wip.txt"), "in progress\n");
     rmSync(join(checkout, ".git"), { recursive: true });
-    mkdirSync(join(checkout, "git~1"));
-    writeFileSync(join(checkout, "git~1", "x"), "x\n");
+    leaveUntreeablePath(checkout);
     await callAsTask(board, task.id, "escalate", ESCALATION);
     board.worker.exit(task.id);
     await settle(board);

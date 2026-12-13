@@ -36,7 +36,7 @@ import {
   WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
-import { heldEvents } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0357: 盤面が worker の tree に撃つ git は有界で、上限で止まった手は観測の失敗と型で分ける。
@@ -575,7 +575,7 @@ it.each([
   expect(existsSync(place.path)).toBe(true);
   expect(writeObservations(db, task.id)).toEqual([]);
   expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "time_limit" })]);
-  const failure = questionsOf(db, task.id).find((question) => question.question_cancel_option === "abandon");
+  const failure = failureQuestionOf(db, task.id);
   if (completed) expect(failure).toBeUndefined();
   else expect(failure!.purpose).toContain("`git pack-objects` on the worker's tree did not finish within 1 s");
 });

@@ -1,3 +1,5 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Db } from "../src/db.js";
 import { type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
 import { questionKindOf } from "../src/question-kind.js";
@@ -19,3 +21,12 @@ export const worktreeSetAsides = (db: Db, taskId: string): KeptEvent[] =>
 /** ADR 0485 決定2: 盤面が checkout を持った event の payload。 */
 export const heldEvents = (db: Db, taskId: string) =>
   listEvents(db, taskId).flatMap(({ payload }) => (payload.kind === "task_checkout_held" ? [payload] : []));
+
+/** worktree に git が tree に持てない名前(`git~1/x`)を置く —— worktree だけの取り置きが落ち、盤面が checkout を持つ(ADR 0485 決定2 の `untreeable`)。 */
+export function leaveUntreeablePath(checkout: string): void {
+  mkdirSync(join(checkout, "git~1"));
+  writeFileSync(join(checkout, "git~1", "x"), "x\n");
+}
+
+/** task の子の failure question(cancel option が abandon)。 */
+export const failureQuestionOf = (db: Db, taskId: string) => listChildren(db, taskId).find((child) => child.question_cancel_option === "abandon");

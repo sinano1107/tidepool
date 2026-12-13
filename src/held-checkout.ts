@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { DomainError } from "./domain-error.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
@@ -6,12 +6,12 @@ import { WORKER_TREE_GIT_TIMEOUT_MS } from "./worker-tree-git-timeout.js";
 // ADR 0485 決定3: 盤面が持つ checkout は、盤面が lstat で読んだ file の一覧と中身として人間に見せる —— git は使わない。
 
 /** 一覧の件数の上限の初期値。 */
-export const HELD_LIST_LIMIT = 5_000;
+const HELD_LIST_LIMIT = 5_000;
 /** 1 file の中身の上限の初期値 —— 超えれば先頭だけ。 */
-export const HELD_CONTENT_LIMIT = 256 * 1024;
+const HELD_CONTENT_LIMIT = 256 * 1024;
 
 /** 一覧の1行: checkout からの相対の path、lstat の大きさ、種類。 */
-export type HeldEntry = { path: string; size: number; kind: "file" | "symlink" | "other" };
+type HeldEntry = { path: string; size: number; kind: "file" | "symlink" | "other" };
 
 /** 盤面が持つ checkout を lstat で歩いた一覧 —— symlink は辿らず、`.git` という名前の entry(本体と入れ子)の下は出さず、ignore の規則は見ない。
  *  件数か時間(ADR 0357 と同じ上限)で止まったか、読めない dir があれば `complete` が偽。 */
@@ -33,7 +33,14 @@ export function listHeldCheckout(checkout: string): { entries: HeldEntry[]; comp
       if (name === ".git") continue;
       if (entries.length >= HELD_LIST_LIMIT || Date.now() > deadline) return { entries, complete: false };
       const path = dir === "" ? name : `${dir}/${name}`;
-      const stat = lstatSync(join(checkout, path), { throwIfNoEntry: false });
+      let stat: Stats | undefined;
+      try {
+        stat = lstatSync(join(checkout, path), { throwIfNoEntry: false });
+      } catch {
+        // x の無い dir の下(EACCES)—— 読めない dir と同じく数えず、一覧を下限にする
+        complete = false;
+        continue;
+      }
       if (stat === undefined) continue;
       if (stat.isDirectory()) pending.push(path);
       else entries.push({ path, size: stat.size, kind: stat.isFile() ? "file" : stat.isSymbolicLink() ? "symlink" : "other" });
@@ -50,7 +57,7 @@ export function countHeldCheckout(checkout: string): { files: number; bytes: num
 }
 
 /** 1 file の中身: binary(先頭に NUL を持つ)なら大きさだけ、ほかは UTF-8 として読み、UTF-8 でない byte は置き換え文字にする。 */
-export type HeldFile = { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
+type HeldFile = { path: string; size: number; binary: boolean; truncated: boolean; content?: string };
 
 /** `path` の中身を読む —— 一覧が出した regular file の path だけを受ける(worker が作った symlink を経由して checkout の外を読ませない)。
  *  途中の dir も lstat で dir と確かめ、file は `O_NOFOLLOW` で開いて開いた実体が regular file であることを確かめる。 */

@@ -50,7 +50,7 @@ import {
   WORK_COMPLETION,
   WORKER_SPAWNED,
 } from "./harness.js";
-import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
+import { failureQuestionOf, keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, landingWork, openBoard } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -418,7 +418,7 @@ it("複数の pickup の取り置きは fetch の広告で隠れていても同�
 it("取り置きの question は親を塞ぐ子のうち唯一、親の abandon を生き延び、acknowledge だけを受けて残る(ADR 0481 決定5)", async () => {
   const s = await routed("watchdog");
   await s.teardown();
-  const failure = listChildren(s.db, s.task.id).find((child) => child.question_cancel_option === "abandon")!;
+  const failure = failureQuestionOf(s.db, s.task.id)!;
 
   answerQuestionViaWebui(s.db, failure, ["abandon"], s.clock.now());
 

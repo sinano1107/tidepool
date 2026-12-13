@@ -572,10 +572,7 @@ export function boardWriteNestedTrees<T>(
   }, objectsFrom, "stage");
 }
 
-/** ADR 0485 決定1: worktree の取り置きが tree にできない path(git が index に入れずに黙って飛ばしたもの)。 */
-export class UntreeableWorktreeError extends CheckoutUnreadableError {}
-
-/** ADR 0485 決定1 の2段目: `checkout` の worktree の regular file だけを、空の index から盤面所有の一時 repo で1つの tree にして `use` に渡す ——
+/** ADR 0485 決定1 の2段目(ADR 0494 決定3・4 が入れ子の dir を除かず取る形に変える —— #4644): `checkout` の worktree の regular file だけを、空の index から盤面所有の一時 repo で1つの tree にして `use` に渡す ——
  *  worker の `.git` は開かない。ignore は worktree の `.gitignore` の規則だけ(盤面の GIT_DIR なので worker の `info/exclude` は読まない)。
  *  入れ子の `.git` を持つ dir(git が repo と読まない `.git` も)と regular file でないものは除き、その path を `excluded` に渡す。git は全部
  *  1つの `deadline` の中(ADR 0357 決定1)。 */
@@ -608,7 +605,7 @@ export function boardWriteWorktree<T>(checkout: string, objectsFrom: string, dea
       // update-index は git が持てない path(`git~1` など)を言うだけで飛ばす —— 黙って欠けた tree にしない
       const staged = new Set(view(["ls-files", "-z"]).split("\0"));
       const dropped = files.filter((file) => !staged.has(file));
-      if (dropped.length > 0) throw new UntreeableWorktreeError(`git cannot hold ${dropped.map(displayWorktreePath).join(", ")} in a tree`);
+      if (dropped.length > 0) throw new CheckoutUnreadableError(`git cannot hold ${dropped.map(displayWorktreePath).join(", ")} in a tree`);
       tree = view(["write-tree"]).trim();
     } catch (cause) {
       throw stageFailure(checkout, gitDir, cause);

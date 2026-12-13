@@ -43,7 +43,7 @@ import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
 import { type Packed, packItems, readPosition } from "./response-budget.js";
 import { type RegistryAgent, routingMaterial } from "./routing-review.js";
-import { ancestorsSql, approvalAnnotation, type BoardTask, derivedWorkspace, getTask, heldCheckoutTotals, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, optionDescriptions, type QuestionProposal, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
+import { ancestorsSql, approvalAnnotation, type BoardTask, derivedWorkspace, getTask, heldCheckoutTotals, holdsCheckout, humanStopReason, INTERVIEW_TREE_SQL, interviewTargets, isFixedChoiceQuestion, lineageSubjectOf, listChildren, type MemoryProposal, metaReviewSubjectOf, needsComment, optionDescriptions, type QuestionProposal, questionBlocking, questionCancelDiscards, type RecipientRegistry, recipientAnnotation, registerTask, settleQuestionAsObserved, subtreeSql, type Task, type TierRef } from "./tasks.js";
 import { entryObjections, logRow, objectionsById } from "./triage.js";
 import { copiedOriginalLanguage } from "./webui-rules.js";
 import { buildWorkspaceResolver, resolveExecutionWorkspace, resolveUnlessDrifted, type WorkspaceConfig, type WorkspaceResolver } from "./workspace.js";
@@ -1682,7 +1682,7 @@ export function questionAnnotations(
     option_descriptions: optionDescriptions(db, task),
     recipient: recipientAnnotation(task, registry),
     // ADR 0485 決定3: 取り置きの question の欄が、盤面が持つ checkout の数と大きさを出す
-    held_checkouts: task.question_kept_pickup !== null ? heldCheckoutTotals(db) : null,
+    held_checkout: task.question_kept_pickup !== null ? { held: holdsCheckout(db, task.parent_id!, task.question_kept_pickup), board: heldCheckoutTotals(db) } : null,
   };
 }
 

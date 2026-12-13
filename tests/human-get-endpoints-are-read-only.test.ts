@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
@@ -15,7 +15,6 @@ import {
   registerWork,
   type Tidepool,
 } from "./harness.js";
-import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -75,10 +74,12 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   const decision = logDecision(t.db, getTask(t.db, task.id)!, "a decision to preview", "deckhand", t.clock.now(), "worker");
 
   // ADR 0485 決定3: 盤面が持つ checkout の読み口は、取り置きの question が名指す持たれた checkout を読む
-  const held = await tempDir("tidepool-held-checkout-");
-  writeFileSync(join(held, "a.txt"), "held\n");
   const at = t.clock.now();
   const pickup = appendEvent(t.db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at });
+  // 規約の番地(基点 / task id / pickup の event id)
+  const held = join(t.dir, "workspaces", task.id, String(pickup));
+  mkdirSync(held, { recursive: true });
+  writeFileSync(join(held, "a.txt"), "held\n");
   appendEvent(t.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: held }, at });
   appendEvent(t.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_held", pickup, exit: "unreadable", stage: "worktree", cause: "untreeable", files: 1, bytes: 5, at_least: false }, at });
   raiseKeptWorkQuestion(t.db, getTask(t.db, task.id)!, pickup, "held", "the board holds it", at);

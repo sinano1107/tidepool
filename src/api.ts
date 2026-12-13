@@ -149,7 +149,6 @@ import {
   moveTask,
   nextSlotTask,
   passedCompletionId,
-  pickupCheckoutPath,
   placedRoots,
   presentTask,
   type RecipientRegistry,
@@ -190,6 +189,7 @@ import type { PendingReclaim, StopSession } from "./watchdog.js";
 import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
+  heldCheckoutPath,
   humanWorkbenchDisplay,
   resolveWorkspacesBaseDir,
   UnknownWorkspaceError,
@@ -2371,7 +2371,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     const pickup = question.question_kept_pickup;
     if (owner === null || pickup === null || !holdsCheckout(db, owner, pickup)) return void sendJson(res.status(409), { error: "the board holds no task checkout for this question" });
     try {
-      return read(pickupCheckoutPath(db, owner, pickup)!);
+      return read(heldCheckoutPath(db, owner, pickup, resolveWorkspacesBaseDir(workspacesDir)));
     } catch (err) {
       sendJson(res.status(409), { error: hideTaskCheckoutLocations(db, owner, err instanceof Error ? err.message : String(err)) });
     }

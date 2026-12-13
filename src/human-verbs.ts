@@ -218,6 +218,7 @@ import {
   taskBranchTip,
   taskNamedPlace,
   UnknownWorkspaceError,
+  unholdCheckout,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
   withDeclaredRepoCheck,
@@ -993,18 +994,17 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0485 決定2: 面接室の作り直しは root の取り置きの ref も消す(ADR 0481 決定4)—— root の取り置きの question を status の許す答えで
     // 閉じ、持っている checkout を手放す(回答と同じ transaction)。消すのは commit の後 —— 消し損ねは後始末の解放済みの掃除が消し直す
     const rootKeptWork = emptyRoom ? listChildren(deps.db, value).filter((child) => child.status === "todo" && child.question_kept_pickup !== null) : [];
+    const removals: Array<() => void> = [];
     const closeRootKeptWork = () => {
       for (const question of rootKeptWork) {
-        if (keptWorkAnswers(deps.db, question).held) {
-          appendEvent(deps.db, { taskId: value, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "task_checkout_unheld", pickup: question.question_kept_pickup!, reason: "room_rebuilt" }, at: clock.now() });
-        }
+        if (keptWorkAnswers(deps.db, question).held) removals.push(unholdCheckout(deps.db, question, "room_rebuilt", origin, clock.now(), resolveWorkspacesBaseDir(deps.workspacesDir)));
         answerQuestion(deps.db, getTask(deps.db, question.id)!, [keptWorkAnswers(deps.db, question).takes[0]!], clock.now(), undefined, undefined, undefined, origin);
       }
     };
     const removeRootCheckouts = () => {
-      for (const question of rootKeptWork) {
+      for (const remove of removals) {
         try {
-          removeUnheldCheckout(deps.db, question);
+          remove();
         } catch {
           // 解放済みの掃除(`removeReleasedTaskCheckout`)が、持たなくなった checkout を消し直す
         }
@@ -1830,28 +1830,29 @@ function presentAnswered(deps: SubmitAnswerDeps, task: Task): AnsweredTask {
 
 /** ADR 0485 決定2: 取り置きの question への、盤面が checkout を持つ間の答え —— どちらも question を閉じない。「捨てる」は持たなくなったことを
  *  書いてから消す。「取り置きをやり直す」は名前の場所が要る —— Quarantine の間と workspace を外した後は拒む(どちらも名前の場所の側の持ち主が
- *  直す)。名前の場所の側で落ちれば拒み、持ったまま。 */
+ *  直す)。名前の場所の側で落ちれば拒み、持ったまま。持たなくなった後に消し損ねれば、閉じる答えが消し直すと言って拒む。 */
 async function answerHeldCheckout(deps: SubmitAnswerDeps, question: Task, answer: string, now: () => Date, origin: EventOrigin): Promise<AnsweredTask> {
   const { owner, held, takes } = keptWorkAnswers(deps.db, question);
   if (!held) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}, so this question takes only "${takes[0]}"`);
-  const hidden = (err: unknown) => new DomainError(hideTaskCheckoutLocations(deps.db, owner.id, err instanceof Error ? err.message : String(err)));
-  if (answer === "discard") {
-    try {
-      discardHeldCheckout(deps.db, question, now(), origin);
-    } catch (err) {
-      if (err instanceof DomainError) throw err;
-      throw new DomainError(`the board no longer holds the task checkout but could not remove it (${hidden(err).message}); answering "${isSettled(owner.status) ? "acknowledge" : "continue"}" removes it again`);
-    }
-  } else {
+  const hidden = (err: unknown) => hideTaskCheckoutLocations(deps.db, owner.id, err instanceof Error ? err.message : String(err));
+  const base = resolveWorkspacesBaseDir(deps.workspacesDir);
+  let remove: (() => void) | undefined;
+  if (answer === HELD_CHECKOUT_ANSWERS[0]) remove = discardHeldCheckout(deps.db, question, now(), origin, base);
+  else {
     const named = taskNamedPlace(deps.db, owner, resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, owner), "cannot redo the set-aside without the workspace it keeps into"));
     refuseWhileHeld(deps.db, named.name, "redo the set-aside");
-    await withWorkspaceInFlightKey(deps.db, named.name, () => {
+    remove = await withWorkspaceInFlightKey(deps.db, named.name, () => {
       try {
-        redoSetAside(deps.db, named, question, now(), origin);
+        return redoSetAside(deps.db, named, question, now(), origin, base);
       } catch (err) {
-        throw err instanceof DomainError ? err : hidden(err);
+        throw err instanceof DomainError ? err : new DomainError(hidden(err));
       }
     });
+  }
+  try {
+    remove?.();
+  } catch (err) {
+    throw new DomainError(`the board no longer holds the task checkout but could not remove it (${hidden(err)}); answering "${keptWorkAnswers(deps.db, question).takes[0]}" removes it again`);
   }
   return presentAnswered(deps, getTask(deps.db, question.id)!);
 }
@@ -1926,12 +1927,15 @@ export async function submitAnswer(
   // 提案は段を id で持つ。修正値・書き込みは名前で喋るので、いまの名前に引いた形で読む(issue #1436)
   const kind = questionKindOf(task);
   if (kind.kind === "kept_work") {
-    // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない
-    if ((HELD_CHECKOUT_ANSWERS as readonly string[]).includes(answers[0]!)) return answerHeldCheckout(deps, task, answers[0]!, now, origin);
+    // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 理由の comment も修正値も受けない(黙って捨てない)
+    if ((HELD_CHECKOUT_ANSWERS as readonly string[]).includes(answers[0]!)) {
+      if (comment !== undefined || amendment !== undefined) throw new DomainError(`"${answers[0]}" takes no comment and no amendment`);
+      return answerHeldCheckout(deps, task, answers[0]!, now, origin);
+    }
     // 閉じる前に、持たなくなって残っている checkout を消し直す —— 消せなければ閉じない
     if (!keptWorkAnswers(deps.db, task).held) {
       try {
-        removeUnheldCheckout(deps.db, task);
+        removeUnheldCheckout(deps.db, task, resolveWorkspacesBaseDir(deps.workspacesDir));
       } catch (err) {
         throw new DomainError(`the board could not remove the task checkout it no longer holds: ${hideTaskCheckoutLocations(deps.db, task.parent_id, err instanceof Error ? err.message : String(err))}`);
       }

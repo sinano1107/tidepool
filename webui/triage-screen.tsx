@@ -82,8 +82,8 @@ interface TpQuestion {
   freeText: boolean;
   /** 行の Quarantine の question(ADR 0184 決定6)—— settings タブを開くボタンを持つ。 */
   opensSettings?: boolean;
-  /** 取り置きの question(ADR 0485 決定3): 盤面が持つ checkout の数と合計の大きさ。 */
-  heldCheckouts?: { count: number; bytes: number; at_least: boolean };
+  /** 取り置きの question(ADR 0485 決定3): 盤面が持つ checkout 全部の数と合計の大きさ。 */
+  boardHeldTotals?: { count: number; bytes: number; at_least: boolean };
   /** 盤面がこの question の checkout を持つ間 —— 盤面が読んだ一覧と中身を出す。 */
   holdsCheckout?: boolean;
 }
@@ -630,9 +630,9 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
           ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)', marginBottom: q.note ? 6 : 14, whiteSpace: 'pre-wrap' }}>{translation.purpose}</div>
           : <div style={{ marginBottom: q.note ? 6 : 14 }}><TpTranslationNote result={translation} /></div>
       )}
-      {q.heldCheckouts && (
+      {q.boardHeldTotals && (
         <div data-testid="held-checkouts" style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', marginBottom: 14 }}>
-          task checkouts the board holds: {q.heldCheckouts.count} · {q.heldCheckouts.at_least ? 'at least ' : ''}{tpBytes(q.heldCheckouts.bytes)}
+          task checkouts the board holds: {q.boardHeldTotals.count} · {q.boardHeldTotals.at_least ? 'at least ' : ''}{tpBytes(q.boardHeldTotals.bytes)}
         </div>
       )}
       {q.holdsCheckout && !locked && <TpHeldCheckout questionId={q.id} />}
@@ -911,13 +911,13 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const answerQ = async (q: TpTriageQuestion, a: string[] | null, amendment?: TpAmendment, comment?: string) => {
     if (!a || answers[q.id]) return;
     setRefusals(({ [q.id]: _, ...rest }) => rest);
-    let reopened: TpTriageQuestion | undefined;
-    try { reopened = await onAnswer(q, a, amendment, comment); } catch (err) {
+    let stillOpen: TpTriageQuestion | undefined;
+    try { stillOpen = await onAnswer(q, a, amendment, comment); } catch (err) {
       setRefusals((prev) => ({ ...prev, [q.id]: String((err as Error).message || err) }));
       return;
     }
     // ADR 0485 決定2: 閉じない答え —— 回答済みにせず、読み直したカードを新しい下書きで描き直す
-    if (reopened) setReopened((prev) => ({ ...prev, [q.id]: { card: reopened, n: (prev[q.id]?.n ?? 0) + 1 } }));
+    if (stillOpen) setReopened((prev) => ({ ...prev, [q.id]: { card: stillOpen, n: (prev[q.id]?.n ?? 0) + 1 } }));
     else setAnswers((prev) => ({ ...prev, [q.id]: a }));
   };
   const [reopened, setReopened] = React.useState<Record<string, { card: TpTriageQuestion; n: number }>>({});

@@ -9,7 +9,7 @@ import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, ty
 import { quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
 import { commitWork, completedInterviewRoot, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, quarantineQuestion } from "./harness.js";
-import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
+import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath } from "./kept-work-fixture.js";
 
 // ADR 0485 決定1・2: worker の `.git` が読めない解放は、worktree の regular file を盤面所有の repo で取り置き、取り置けなければ checkout を持つ。
 
@@ -63,7 +63,7 @@ it("読めない .git の解放は worktree の regular file をタスクブラ�
   expect(question!.purpose).toContain("- link\n- vendor/lib");
   expect(question!.purpose).not.toContain(place.path);
   // 未決着の task には worker の repo の故障の failure question も立ち、retry は取り置きの question に答えるまで再開しないと言う
-  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  const failure = failureQuestionOf(db, task.id);
   expect(failure!.purpose).toContain("does not resume until the kept-work question is answered");
   expect(failure!.purpose).not.toContain(place.path);
 });
@@ -74,10 +74,7 @@ const NOT_KEPT: Record<"time_limit" | "untreeable" | "strict_check" | "host", { 
   // git が `.gitignore` を開いて止まる
   time_limit: { says: "did not finish within 3 s", counted: { files: 2, bytes: 22 }, arrange: (place) => execFileSync("mkfifo", [join(place.path, ".gitignore")]) },
   // update-index が黙って飛ばす名前
-  untreeable: { says: "git cannot make a tree of it", counted: { files: 3, bytes: 24 }, arrange: (place) => {
-    mkdirSync(join(place.path, "git~1"));
-    writeFileSync(join(place.path, "git~1", "x"), "x\n");
-  } },
+  untreeable: { says: "git cannot make a tree of it", counted: { files: 3, bytes: 24 }, arrange: (place) => leaveUntreeablePath(place.path) },
   strict_check: { says: "failed the strict check", counted: { files: 3, bytes: 83 }, arrange: (place) => writeFileSync(join(place.path, ".gitmodules"), '[submodule "../../x"]\n\tpath = x\n\turl = https://example.com/x\n') },
   // 盤面の一時 repo を作る dir が無い
   host: { says: "the board's host failed", counted: { files: 2, bytes: 22 }, arrange: (_place, named) => vi.stubEnv("TMPDIR", join(named.path, "missing-temp-directory")) },
@@ -240,9 +237,24 @@ it("タスクブランチが失われていれば、worktree の取り置きは 
   rmSync(join(place.path, "git~1"), { recursive: true });
   git(named.path, "update-ref", "-d", `refs/heads/${branch}`);
 
-  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui");
+  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui", dirname(dirname(place.path)))?.();
 
   const ref = keptWorktreeRef(task.id, pickup);
   expect(git(named.path, "rev-parse", `${ref}^`)).toBe(git(named.path, "rev-parse", "main"));
   expect(git(named.path, "show", `${ref}:work.txt`)).toBe("committed");
+});
+
+it("x の無い dir を持つ checkout も、盤面が持って取り置きの question が原因を言い、Quarantine にしない —— 数えは下限", async () => {
+  const { named, task, place } = await pickedUp("set-aside-unsearchable-dir");
+  mkdirSync(join(place.path, "notes"));
+  writeFileSync(join(place.path, "notes", "a.txt"), "a\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+  execFileSync("chmod", ["644", join(place.path, "notes")]);
+  onTestFinished(() => { execFileSync("chmod", ["755", join(place.path, "notes")]); });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")!.payload).toMatchObject({ cause: "untreeable", at_least: true });
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("git cannot make a tree of it");
 });

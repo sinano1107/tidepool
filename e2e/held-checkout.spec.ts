@@ -1,7 +1,8 @@
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { listChildren } from "../src/tasks.js";
 import { api, callAsTask, checkoutOf, HOUR, registerWork } from "../tests/harness.js";
+import { leaveUntreeablePath } from "../tests/kept-work-fixture.js";
 import { expect, test } from "./fixtures.js";
 
 // ADR 0485 決定3: 盤面が持つ checkout は、取り置きの question の欄で盤面が読んだ一覧と中身として読む —— 中身は文字列で、HTML として解釈させない。
@@ -17,8 +18,7 @@ test("取り置きの question の欄は、盤面が持つ checkout の file の
   writeFileSync(join(checkout, "page.html"), PAGE);
   // worker の repo が読めず、worktree も git が tree に持てない名前を持つ —— 盤面が checkout を持つ
   rmSync(join(checkout, ".git"), { recursive: true });
-  mkdirSync(join(checkout, "git~1"));
-  writeFileSync(join(checkout, "git~1", "x"), "x\n");
+  leaveUntreeablePath(checkout);
   await callAsTask(t, task.id, "escalate", { context: "need a decision", questions: [{ title: "which?", options: ["a", "b"], recommendation: "a" }] });
   t.worker.exit(task.id);
   await expect.poll(async () => (await api(t.baseUrl, "GET", "/api/queue")).json.teardown).toBeUndefined();

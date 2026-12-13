@@ -38,7 +38,7 @@ import {
   WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
-import { heldEvents, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0364: 盤面は worker の `.git` をリポジトリとして開かず、regular file だけを盤面所有の repo に写して tip を検証してから引く。
@@ -126,8 +126,6 @@ const inNamed = (named: WorkspaceConfig, sha: string) => {
 };
 
 const releaseFailure = (db: Db, task: Task) => listEvents(db, task.id).find(({ kind }) => kind === "task_checkout_release_failed")?.payload;
-/** 読めない worker の repo の解放が立てる failure question(ADR 0356 決定2)—— 取り置きの question と並ぶ(ADR 0485 決定1)。 */
-const failureQuestion = (db: Db, task: Task) => listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
 
 it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の tip は完了の門で worker の repo の故障として拒まれ、外部の object は名前の場所に入らない(ADR 0364 決定1・2)", async (form) => {
   const { db, named, task, place } = await pickedUp();
@@ -145,7 +143,7 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
   releaseWorkspace(db, place, task, NOW);
 
   expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
-  expect(failureQuestion(db, task)).toBeDefined();
+  expect(failureQuestionOf(db, task.id)).toBeDefined();
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(inNamed(named, blob)).toBe(false);
 });
@@ -224,7 +222,7 @@ it.each(
   // ADR 0485 決定1: 門の無い完了の WIP も作業 —— 「読めない」観測でなく worktree を取り置く
   expect(writeObservations(db, task.id)).toEqual([]);
   expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
-  if (type === "work") expect(failureQuestion(db, task)!.purpose).toContain("cannot be read");
+  if (type === "work") expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot be read");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(inNamed(named, tip)).toBe(false);
 });
@@ -295,7 +293,7 @@ it("Interview の受験者が面接室にだけある兄弟の commit を親に�
   releaseWorkspace(db, examineePlace, getTask(db, examinee!.id)!, NOW);
 
   expect(worktreeSetAsides(db, examinee!.id)).toHaveLength(1);
-  expect(failureQuestion(db, examinee!)!.purpose).toContain("cannot be read");
+  expect(failureQuestionOf(db, examinee!.id)!.purpose).toContain("cannot be read");
   expect(git(room.path, "rev-parse", `task/${examinee!.id}`)).toBe(before);
   expect(quarantineQuestion(db, "workspace", root.id)).toBeUndefined();
 });
@@ -338,7 +336,7 @@ it("写しの tmp が作れない未決着の解放は task の失敗で、workt
   releaseWorkspace(db, place, task, NOW);
   vi.unstubAllEnvs();
 
-  expect(failureQuestion(db, task)!.purpose).toContain("cannot make its copy of the task checkout's git files");
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot make its copy of the task checkout's git files");
   expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(readFileSync(join(place.path, "unfinished.txt"), "utf8")).toBe("work in flight\n");
@@ -354,7 +352,7 @@ it("checkout の root を読めなくした未決着の解放は worker の repo
   }
 
   expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "untreeable" })]);
-  expect(failureQuestion(db, task)!.purpose).toContain("cannot be read");
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot be read");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
@@ -384,7 +382,7 @@ it("写しの検証の git が disk の満杯で落ちれば、写しの host �
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(failureQuestion(db, task)!.purpose).toContain("the board cannot make its copy of the task checkout's git files: the host is out of space: ");
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("the board cannot make its copy of the task checkout's git files: the host is out of space: ");
   expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
@@ -501,7 +499,7 @@ it("WIP の退避が名前の場所への fetch で disk の満杯に落ちれ�
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(failureQuestion(db, task)!.purpose).toContain("No space left on device");
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("No space left on device");
   expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(readFileSync(join(place.path, "wip.txt"), "utf8")).toBe("only in the working tree\n");

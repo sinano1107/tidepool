@@ -83,10 +83,11 @@ export type SettledByObservation =
 /** done の work の行の着地の状態(ADR 0265 決定7、src/landing.ts の landingState)。WebUI の札の文言表がこれで欠けを落とす。 */
 export type LandingState = "auto_merge_queue" | "merge_question" | "merged" | "merge_observed" | "close_observed" | "withdrawn" | "landed" | "branch_lost" | "workspace_deleted" | "pr_left";
 
-/** 回答の応答と question の行が運ぶ印。 */
-/** 盤面が持つ checkout の数と合計の大きさ(ADR 0485 決定3)。 */
-export type HeldCheckoutTotals = { count: number; bytes: number; at_least: boolean };
+/** 取り置きの question の注釈(ADR 0485 決定3): この question の checkout を盤面が持つか(`held`)と、盤面が持つ checkout 全部の数と合計の
+ *  大きさ(`board`、at_least なら下限)。 */
+export type HeldCheckoutAnnotation = { held: boolean; board: { count: number; bytes: number; at_least: boolean } };
 
+/** 回答の応答と question の行が運ぶ印。 */
 export interface SettledMark {
   settled_by_observation: SettledByObservation | null;
 }
@@ -280,8 +281,8 @@ export interface WireContract {
       /** 盤面が固定する選択肢ごとの1行(ADR 0459 決定8): 選択肢 → 答えると何が起き、次に誰が動くか。 */
       option_descriptions?: Record<string, string>;
       recipient?: RecipientAnnotation | null;
-      /** 取り置きの question だけ: 盤面が持つ checkout の数と合計の大きさ(ADR 0485 決定3)。at_least なら下限。 */
-      held_checkouts?: HeldCheckoutTotals | null;
+      /** 取り置きの question だけ(ADR 0485 決定3)。 */
+      held_checkout?: HeldCheckoutAnnotation | null;
       /** 親が受験者の question: 答えとコメントはこの対象にだけ届く(ADR 0456 決定2)。 */
       only_this_target?: boolean;
       /** 親が受験者で cancel option を持つ question: 他の対象が残らなければ Interview も終わる(ADR 0456 決定2)。 */
@@ -312,7 +313,7 @@ export interface WireContract {
     room_rca_choice?: RoomRcaChoice | null;
     option_descriptions?: Record<string, string>;
     recipient?: RecipientAnnotation | null;
-    held_checkouts?: HeldCheckoutTotals | null;
+    held_checkout?: HeldCheckoutAnnotation | null;
     only_this_target?: boolean;
     cancel_may_end_interview?: boolean;
     /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が必須の記録と
@@ -409,8 +410,8 @@ export interface WireContract {
   "POST /api/tasks": Pick<BoardTask, "id" | "type"> & { warning?: string; notice?: string };
   /** 人間の「別の workspace に置く」が登録した分解元つきの根(ADR 0384 決定3)。 */
   "POST /api/tasks/:id/place": BoardTask;
-  /** 観測決着も 200 で、印が回答は記録されていないことを言う(ADR 0265 決定7)。 */
-  /** status は答えた後の question —— 盤面が checkout を持つ間の答えは question を閉じず `todo` のまま(ADR 0485 決定2)。 */
+  /** 観測決着も 200 で、印が回答は記録されていないことを言う(ADR 0265 決定7)。status は答えた後の question —— 盤面が checkout を持つ間の答えは
+   *  question を閉じず `todo` のまま(ADR 0485 決定2)。 */
   "POST /api/tasks/:id/answer": SettledMark & Pick<BoardTask, "status">;
   /** 人間担当の task の完了。作業台を残した完了は text C7 を `notice` に添える(spec #3273)。 */
   "POST /api/tasks/:id/complete": BoardTask & { notice?: string };

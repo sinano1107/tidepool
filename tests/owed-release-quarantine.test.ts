@@ -13,7 +13,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
-import { keptQuestions } from "./kept-work-fixture.js";
+import { failureQuestionOf, keptQuestions } from "./kept-work-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -145,7 +145,7 @@ it("worker の repo の解放が失敗した後の retry は、取り置きの q
   const b = await boardWithOwedRelease();
   rmSync(join(b.checkout.path, ".git"), { recursive: true });
   releaseWorkspace(b.db, b.checkout, b.parent, b.now);
-  const failure = listChildren(b.db, b.parent.id).find((child) => child.question_cancel_option === "abandon")!;
+  const failure = failureQuestionOf(b.db, b.parent.id)!;
   answerQuestionViaWebui(b.db, failure, ["retry"], b.now);
   const scheduler = b.start();
 

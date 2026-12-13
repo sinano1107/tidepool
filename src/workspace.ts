@@ -217,10 +217,10 @@ import {
   fellLostBranchAttachments,
   fillEmptyWorkspace,
   getTask,
+  HELD_CHECKOUT_ANSWERS,
   hasStartedWork,
   hasTaskBranch,
   hasTaskBranchInForce,
-  heldCheckouts,
   holdsCheckout,
   holdsFirstCaptures,
   interviewRole,
@@ -236,7 +236,6 @@ import {
   noReturnAncestors,
   noReturnCause,
   openLocalMergeQuestionIds,
-  pickupCheckoutPath,
   raiseKeptWorkQuestion,
   readableInterviewRooms,
   registerFailureQuestion,
@@ -799,7 +798,7 @@ function openTaskCheckout(
   const pickup = latestEventOfTask(db, task.id, "task_picked_up");
   if (!pickup) throw new Error(`task ${task.id} has no pickup to key its task checkout`);
   const role = interviewRole(db, task);
-  const at = CHECKOUT_LAYOUT.task.at(workspacesBaseDir, role === "root" ? `${task.id}.checkout` : task.id, pickup.id);
+  const at = CHECKOUT_LAYOUT.task.at(workspacesBaseDir, taskCheckoutKey(db, task), pickup.id);
   const branch = taskBranch(task.id);
   const description = `the task checkout of ${task.id}`;
   // 面接室が提供するものの閉包は pickup の門の (task, 面接室) の項が先に確かめている。門の後に面接室から fetch する・tree を展開するのに
@@ -5627,7 +5626,8 @@ export function removeReleasedTaskCheckout(db: Db, taskId: string, now: Date): v
     return;
   }
   // ADR 0485 決定2: 盤面が持つ checkout は消さない —— 消すのは人間の答えと面接室の作り直し
-  if (heldCheckouts(db, taskId).has(`${taskId} ${releasePickup(db, taskId)}`)) return;
+  const pickup = releasePickup(db, taskId);
+  if (pickup !== undefined && holdsCheckout(db, taskId, pickup)) return;
   removeBoardCheckout(checkout, CHECKOUT_LAYOUT.task.parents);
 }
 
@@ -5918,8 +5918,8 @@ const WORKTREE_HOLDS = "the last state of the task checkout's worktree, regular 
 /** worktree だけの取り置きが厳しい検査に落ちた(ADR 0485 決定2 の `strict_check`)。 */
 class WorktreeStrictCheckError extends CheckoutUnreadableError {}
 
-/** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。 */
-const releasePickup = (db: Db, taskId: string): number => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)!.id;
+/** 取り置きの鍵の pickup(ADR 0481 決定4): 最後の checkout を開いた session の pickup の event id。pickup を通らずに開いた checkout には無い。 */
+const releasePickup = (db: Db, taskId: string): number | undefined => latestEventOfTask(db, taskId, "task_picked_up", latestEventOfTask(db, taskId, "task_checkout_opened")?.id)?.id;
 
 /** ADR 0485 決定1・2: 読めない worker の repo の解放 —— 記録に無い作業を worktree の regular file だけで取り置き、名前の場所の側以外の原因で
  *  落ちれば checkout を持つ。どちらも取り置きの question を立て、未決着なら worker の repo の故障の failure question も立てる(今どおり ——
@@ -5927,14 +5927,13 @@ const releasePickup = (db: Db, taskId: string): number => latestEventOfTask(db, 
  *  持つ event のある pickup は何もしない、ref があって event が無ければ event と question だけを足す。名前の場所の側の失敗は投げる(解放を負う)。 */
 function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, failure: Error, now: Date): void {
   const pickup = releasePickup(db, task.id);
-  if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup || heldCheckouts(db, task.id).has(`${task.id} ${pickup}`)) return;
-  const kept = keepWorktree(db, place, task, pickup, namedTip, now);
+  // 取り置きの ref と question の鍵は pickup —— 盤面の pickup は checkout を開く前に必ず刻む(`openTaskCheckout`)
+  if (pickup === undefined) throw new Error(`task ${task.id} opened its task checkout without a pickup to key the set-aside`);
+  if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup || holdsCheckout(db, task.id, pickup)) return;
+  const outcome = keepOrCountWorktree(db, place, task, pickup, namedTip, now);
   const reason = `The board could not read the git repository of the task checkout of task ${task.id}: ${hideTaskCheckoutLocations(db, task.id, failure.message)}`;
-  // 数える walk は transaction の外で(上限まで fs を読む)
-  const counted = "cause" in kept ? countHeldCheckout(place.path) : undefined;
   db.transaction(() => {
-    if ("cause" in kept) holdCheckout(db, task, pickup, kept, counted!, heldContext(task, place.namedPlace, reason, kept), now);
-    else recordKeptWorktree(db, place, task, pickup, kept, reason, now);
+    recordWorktreeOutcome(db, place, task, pickup, outcome, reason, now, (title, context) => raiseKeptWorkQuestion(db, getTask(db, task.id)!, pickup, title, context, now));
     // ADR 0356 決定2 の failure question は今どおり —— 在り処でなく取り置きの question を指す
     const current = getTask(db, task.id)!;
     if (current.status === "done" || current.status === "cancelled" || hasOpenFailureQuestion(db, task.id)) return;
@@ -5942,7 +5941,7 @@ function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip
       db,
       current,
       `the git repository of the task checkout could not be read: ${current.title}`,
-      `${failure.message}\n\n${"cause" in kept ? "The board holds the task checkout" : "The board kept the last state of the worktree"}; the kept-work question on this task says what it holds.`,
+      `${failure.message}\n\n${"kept" in outcome ? "The board kept the last state of the worktree" : "The board holds the task checkout"}; the kept-work question on this task says what it holds.`,
       now,
       `"retry" picks this task up again at the queue head in a new task checkout, but it does not resume until the kept-work question is answered. `,
     );
@@ -5953,6 +5952,36 @@ function setAsideWorktree(db: Db, place: TaskCheckoutPlace, task: Task, namedTip
 type KeptWorktree = { ref: string; sha: string; excluded: string[] };
 /** worktree だけの取り置きが落ちた原因と、その文。 */
 type WorktreeNotKept = { cause: HeldCause; detail: string };
+type HeldCount = ReturnType<typeof countHeldCheckout>;
+/** worktree だけの取り置きの結果 —— 取り置けたか、落ちて持つ checkout を数えたか。 */
+type WorktreeOutcome = { kept: KeptWorktree } | { notKept: WorktreeNotKept; counted: HeldCount };
+
+/** 取り置きを撃ち、落ちれば持つ checkout を数える —— 数える walk は上限まで fs を読むので、呼び手の transaction の外で。 */
+function keepOrCountWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: number, parent: string, now: Date): WorktreeOutcome {
+  const result = keepWorktree(db, place, task, pickup, parent, now);
+  return "cause" in result ? { notKept: result, counted: countHeldCheckout(place.path) } : { kept: result };
+}
+
+/** 取り置きの結果を記録し(取り置きの event か `task_checkout_held`)、question の題と本文を `write` に渡す —— 立てるか書き直すかは呼び手。 */
+function recordWorktreeOutcome(
+  db: Db,
+  place: TaskCheckoutPlace,
+  task: Task,
+  pickup: number,
+  outcome: WorktreeOutcome,
+  reason: string,
+  now: Date,
+  write: (title: string, context: string) => void,
+): void {
+  if ("kept" in outcome) {
+    const { ref, sha, excluded } = outcome.kept;
+    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: place.path, pickup, items: [], excluded, refs: [{ ref, sha, holds: WORKTREE_HOLDS }], outside_worktrees: [] }, at: now });
+    write(`the last state of the worktree of task ${task.id}, kept off its task branch`, keptWorktreeContext(task, place.namedPlace, reason, outcome.kept));
+    return;
+  }
+  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_held", pickup, exit: "unreadable", stage: "worktree", cause: outcome.notKept.cause, ...outcome.counted }, at: now });
+  write(`the task checkout of task ${task.id}, held by the board`, heldContext(task, place.namedPlace, reason, outcome.notKept));
+}
 
 /** ADR 0485 決定1: worktree の regular file を、名前の場所の `task/<id>` の tip(`parent`、無ければ fork 元)を親にした履歴の無い1つの commit に
  *  して `keptWorktreeRef` に取り置く —— worker の `.git` は使わない。項目を全部確かめてから ref を書く。名前の場所の側以外の原因で落ちれば原因を返し、
@@ -5962,9 +5991,9 @@ function keepWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: numb
   const ref = keptWorktreeRef(task.id, pickup);
   const existing = readRefSnapshotValue(namedPlace, ref);
   if (existing) return { ref, sha: existing, excluded: JSON.parse(gitWithoutHistoryOverrides(namedPlace.path, "show", "-s", "--format=%b", existing)) as string[] };
-  let kept: { sha: string; excluded: string[] };
+  let staged: { sha: string; excluded: string[] };
   try {
-    kept = stageWorktree(place, task, parent || taskForkSource(db, namedPlace, task, () => now));
+    staged = stageWorktree(place, task, parent || taskForkSource(db, namedPlace, task, () => now));
   } catch (err) {
     const cause: HeldCause | undefined = err instanceof WorkerTreeGitTimeoutError ? "time_limit"
       : err instanceof CheckoutHostError ? "host"
@@ -5975,8 +6004,8 @@ function keepWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: numb
     return { cause, detail: hideTaskCheckoutLocations(db, task.id, (err as Error).message) };
   }
   // ADR 0351 / ADR 0373: 盤面の ref の書き込みとして基準に載せる
-  writeBoardRefs(db, namedPlace, [[ref, kept.sha]], () => gitWithInput(`create ${ref} ${kept.sha}\n`, namedPlace.path, "update-ref", "--stdin"), { reason: "release", taskId: task.id, at: now });
-  return { ref, ...kept };
+  writeBoardRefs(db, namedPlace, [[ref, staged.sha]], () => gitWithInput(`create ${ref} ${staged.sha}\n`, namedPlace.path, "update-ref", "--stdin"), { reason: "release", taskId: task.id, at: now });
+  return { ref, ...staged };
 }
 
 /** 盤面所有の空の repo の上で worktree を stage し(`boardWriteWorktree`)、stage の後で名前の場所の objects を借りて `parent` を親に commit を書き、
@@ -6025,91 +6054,73 @@ const notKeptSentence = ({ cause, detail }: WorktreeNotKept): string => {
   }
 };
 
-/** ADR 0485 決定1: worktree だけの取り置きを記録し、取り置きの question を立てる —— 本文は履歴の無い最後の状態で、除いた path は入っていないと言う。 */
-function recordKeptWorktree(db: Db, place: TaskCheckoutPlace, task: Task, pickup: number, kept: KeptWorktree, reason: string, now: Date): void {
-  appendKeptWorktree(db, place, task, pickup, kept, now);
-  raiseKeptWorkQuestion(db, getTask(db, task.id)!, pickup, keptWorktreeTitle(task), keptWorktreeContext(task, place.namedPlace, reason, kept), now);
-}
-
-const appendKeptWorktree = (db: Db, place: TaskCheckoutPlace, task: Task, pickup: number, { ref, sha, excluded }: KeptWorktree, now: Date) =>
-  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: place.path, pickup, items: [], excluded, refs: [{ ref, sha, holds: WORKTREE_HOLDS }], outside_worktrees: [] }, at: now });
-
-const keptWorktreeTitle = (task: Task) => `the last state of the worktree of task ${task.id}, kept off its task branch`;
-
+/** ADR 0485 決定1: worktree だけの取り置きの question の本文 —— 履歴の無い最後の状態で、除いた path は入っていないと言う。 */
 const keptWorktreeContext = (task: Task, named: WorkspaceConfig, reason: string, { ref, sha, excluded }: KeptWorktree) =>
   `${reason}\n\nSo the board kept the regular files of its worktree instead, without carrying them onto its task branch ${taskBranch(task.id)}: ` +
   `the last state of the worktree, with no history. The board kept it in workspace ${named.name}, never pushed and never deleted:\n- ${ref} at ${sha}: ${WORKTREE_HOLDS}` +
   (excluded.length === 0 ? "" : `\n\nThese paths are not in it (a directory holding a .git of its own, or not a regular file):\n${excluded.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
 
-/** ADR 0485 決定2: worktree も取り置けなかった checkout を盤面が持つ —— `task_checkout_held`(file の数と大きさは一覧と同じ上限の walk)と、
- *  原因を言う取り置きの question。 */
-function holdCheckout(db: Db, task: Task, pickup: number, notKept: WorktreeNotKept, counted: HeldCount, context: string, now: Date): void {
-  appendHeld(db, task, pickup, notKept, counted, now);
-  raiseKeptWorkQuestion(db, getTask(db, task.id)!, pickup, heldTitle(task), context, now);
-}
-
-type HeldCount = ReturnType<typeof countHeldCheckout>;
-
-const appendHeld = (db: Db, task: Task, pickup: number, { cause }: WorktreeNotKept, counted: HeldCount, now: Date) =>
-  appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_held", pickup, exit: "unreadable", stage: "worktree", cause, ...counted }, at: now });
-
-const heldTitle = (task: Task) => `the task checkout of task ${task.id}, held by the board`;
-
-/** ADR 0485 決定2: 盤面が持つ checkout を、取り置きの question の pickup から引く —— 最新の pickup の在り処でなく、その pickup が開いた在り処。 */
-function heldPlace(db: Db, question: Task, named: WorkspaceConfig): { owner: Task; pickup: number; place: TaskCheckoutPlace } {
-  const owner = getTask(db, question.parent_id!)!;
-  const pickup = question.question_kept_pickup!;
-  if (!holdsCheckout(db, owner.id, pickup)) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}`);
-  return { owner, pickup, place: { ...named, path: pickupCheckoutPath(db, owner.id, pickup)!, reads: [], namedPlace: named } };
-}
-
-/** ADR 0485 決定2: 取り置きの question への「捨てる」—— `task_checkout_unheld` を書いてから、その pickup の checkout を消す。question は閉じず、
- *  塞ぎも外さない(外すのは `continue`)。親が cancel 済みでも受ける。消し損ねは、question を閉じる出口と後始末の掃除が消し直す。 */
-export function discardHeldCheckout(db: Db, question: Task, now: Date, origin: EventOrigin): void {
-  const owner = question.parent_id!;
-  const pickup = question.question_kept_pickup!;
-  if (!holdsCheckout(db, owner, pickup)) throw new DomainError(`the board no longer holds the task checkout of task ${owner}`);
-  appendEvent(db, { taskId: owner, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "task_checkout_unheld", pickup, reason: "discarded" }, at: now });
-  removeUnheldCheckout(db, question);
-}
-
-/** ADR 0485 決定2: 取り置きの question への「取り置きをやり直す」—— 同じ上限で worktree だけの取り置きを撃ち直し、結果を同じ question の題と
- *  本文に書き直す。取り置ければ持たなくなって checkout を消し、落ちれば持ったまま原因を言い直す。名前の場所の側の失敗は投げる(答えの拒否、
- *  持ったまま)。親が決着していても撃てる。 */
-export function redoSetAside(db: Db, named: WorkspaceConfig, question: Task, now: Date, origin: EventOrigin): void {
-  const { owner, pickup, place } = heldPlace(db, question, named);
-  const kept = keepWorktree(db, place, owner, pickup, readRefSnapshotValue(named, `refs/heads/${taskBranch(owner.id)}`), now);
-  const reason = `The board could not read the git repository of the task checkout of task ${owner.id}, and a human asked the board to keep its worktree again.`;
-  const counted = "cause" in kept ? countHeldCheckout(place.path) : undefined;
-  db.transaction(() => {
-    if ("cause" in kept) {
-      appendHeld(db, owner, pickup, kept, counted!, now);
-      rewriteKeptWorkQuestion(db, question.id, heldTitle(owner), heldContext(owner, named, reason, kept));
-      return;
-    }
-    appendKeptWorktree(db, place, owner, pickup, kept, now);
-    appendEvent(db, { taskId: owner.id, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "task_checkout_unheld", pickup, reason: "set_aside" }, at: now });
-    rewriteKeptWorkQuestion(db, question.id, keptWorktreeTitle(owner), keptWorktreeContext(owner, named, reason, kept));
-  })();
-  if (!("cause" in kept)) removeUnheldCheckout(db, question);
-}
-
-/** ADR 0485 決定2: 持たなくなった(`task_checkout_unheld`)のに disk に残る、取り置きの question の pickup の checkout を消し直す —— question を
- *  閉じるどの出口も閉じる前に撃つ。盤面が一度も持たなかった pickup には触らない(その checkout は解放の掃除が持ち主)。 */
-export function removeUnheldCheckout(db: Db, question: Task): void {
-  const owner = question.parent_id!;
-  const pickup = question.question_kept_pickup!;
-  const everHeld = listEvents(db, owner).some(({ payload }) => payload.kind === "task_checkout_held" && payload.pickup === pickup);
-  if (!everHeld || holdsCheckout(db, owner, pickup)) return;
-  const path = pickupCheckoutPath(db, owner, pickup);
-  if (path !== undefined && existsSync(path)) removeBoardCheckout(path, CHECKOUT_LAYOUT.task.parents);
-}
+const [DISCARD, REDO_SET_ASIDE] = HELD_CHECKOUT_ANSWERS;
 
 /** 盤面が持つ checkout の取り置きの question の本文 —— 取り置きをやり直す答えが落ちても同じ形で書き直す。 */
 const heldContext = (task: Task, named: WorkspaceConfig, reason: string, notKept: WorktreeNotKept): string =>
   `${reason}\n\nThe board could not keep the regular files of its worktree either: ${notKeptSentence(notKept)}. So the board holds the task checkout ` +
-  `instead of removing it: none of its work is on ${taskBranch(task.id)} or kept in workspace ${named.name}. Read its files, then answer "discard" to remove it, ` +
-  `or "redo_set_aside" to try keeping its worktree again within the same time limit. While the board holds it, this question takes no other answer.`;
+  `instead of removing it: none of its work is on ${taskBranch(task.id)} or kept in workspace ${named.name}. Read its files, then answer "${DISCARD}" to remove it, ` +
+  `or "${REDO_SET_ASIDE}" to try keeping its worktree again within the same time limit. While the board holds it, this question takes no other answer.`;
+
+/** task の checkout の番地の鍵(ADR 0356 決定2): task id、Interview の root は `<id>.checkout`。 */
+const taskCheckoutKey = (db: Db, task: Task): string => (interviewRole(db, task) === "root" ? `${task.id}.checkout` : task.id);
+
+/** ADR 0485 決定2: 盤面が持つ checkout の在り処 —— question の pickup の event id から規約の番地で引く(最新の pickup の在り処を引く手は使わない)。 */
+export const heldCheckoutPath = (db: Db, taskId: string, pickup: number, workspacesBaseDir: string): string =>
+  CHECKOUT_LAYOUT.task.at(workspacesBaseDir, taskCheckoutKey(db, getTask(db, taskId)!), pickup);
+
+/** 取り置きの question が名指す、盤面がまだ持つ checkout —— 持っていなければ拒む。 */
+function heldBy(db: Db, question: Task): { owner: Task; pickup: number } {
+  const owner = getTask(db, question.parent_id!)!;
+  const pickup = question.question_kept_pickup!;
+  if (!holdsCheckout(db, owner.id, pickup)) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}`);
+  return { owner, pickup };
+}
+
+/** ADR 0485 決定2: 盤面が持たなくなったことを書く(`task_checkout_unheld`)—— 返すのは checkout を消す手で、呼び手が書いた後(transaction の外)に撃つ。
+ *  消し損ねは、question を閉じる出口と後始末の解放済みの掃除が消し直す。 */
+export function unholdCheckout(db: Db, question: Task, reason: "discarded" | "set_aside" | "room_rebuilt", origin: EventOrigin, now: Date, workspacesBaseDir: string): () => void {
+  appendEvent(db, { taskId: question.parent_id!, actorId: HUMAN_ACTOR_ID, origin, payload: { kind: "task_checkout_unheld", pickup: question.question_kept_pickup!, reason }, at: now });
+  return () => removeUnheldCheckout(db, question, workspacesBaseDir);
+}
+
+/** ADR 0485 決定2: 取り置きの question への「捨てる」—— 持たなくなったことを書き、checkout を消す手を返す。question は閉じず、塞ぎも外さない
+ *  (外すのは `continue`)。親が cancel 済みでも受ける。 */
+export function discardHeldCheckout(db: Db, question: Task, now: Date, origin: EventOrigin, workspacesBaseDir: string): () => void {
+  heldBy(db, question);
+  return unholdCheckout(db, question, "discarded", origin, now, workspacesBaseDir);
+}
+
+/** ADR 0485 決定2: 取り置きの question への「取り置きをやり直す」—— 同じ上限で worktree だけの取り置きを撃ち直し、結果を同じ question の題と
+ *  本文に書き直す。取り置ければ持たなくなったことを書いて checkout を消す手を返し、落ちれば持ったまま原因を言い直して undefined。名前の場所の
+ *  側の失敗は投げる(答えの拒否、持ったまま)。親が決着していても撃てる。 */
+export function redoSetAside(db: Db, named: WorkspaceConfig, question: Task, now: Date, origin: EventOrigin, workspacesBaseDir: string): (() => void) | undefined {
+  const { owner, pickup } = heldBy(db, question);
+  const place: TaskCheckoutPlace = { ...named, path: heldCheckoutPath(db, owner.id, pickup, workspacesBaseDir), reads: [], namedPlace: named };
+  const outcome = keepOrCountWorktree(db, place, owner, pickup, readRefSnapshotValue(named, `refs/heads/${taskBranch(owner.id)}`), now);
+  const reason = `The board could not read the git repository of the task checkout of task ${owner.id}, and a human asked the board to keep its worktree again.`;
+  return db.transaction(() => {
+    recordWorktreeOutcome(db, place, owner, pickup, outcome, reason, now, (title, context) => rewriteKeptWorkQuestion(db, question.id, title, context));
+    return "kept" in outcome ? unholdCheckout(db, question, "set_aside", origin, now, workspacesBaseDir) : undefined;
+  })();
+}
+
+/** ADR 0485 決定2: 持たなくなった(`task_checkout_unheld`)のに disk に残る、取り置きの question の pickup の checkout を消し直す —— question を
+ *  閉じるどの出口も閉じる前に撃つ。盤面が一度も持たなかった pickup には触らない(その checkout は解放の掃除が持ち主)。 */
+export function removeUnheldCheckout(db: Db, question: Task, workspacesBaseDir: string): void {
+  const owner = question.parent_id!;
+  const pickup = question.question_kept_pickup!;
+  const everHeld = listEvents(db, owner).some(({ payload }) => payload.kind === "task_checkout_held" && payload.pickup === pickup);
+  if (!everHeld || holdsCheckout(db, owner, pickup)) return;
+  const path = heldCheckoutPath(db, owner, pickup, workspacesBaseDir);
+  if (existsSync(path)) removeBoardCheckout(path, CHECKOUT_LAYOUT.task.parents);
+}
 
 /** 取り置く起点と WIP の値を検証済みの写し `verified` に入れ、`prefix` の番号の ref にして返す(名前の場所にはまだ書かない)。名前の場所へ入れる前の
  *  検査(ADR 0481 決定4): 起点と WIP の親の閉包、WIP の新しい object を、checkout を作る fetch と同じ厳しさの `index-pack --strict` に掛ける。 */

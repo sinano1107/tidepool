@@ -30,7 +30,7 @@ vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 let t: Tidepool;
 afterEach(() => t?.stop());
 
-const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text", "only_this_target", "cancel_may_end_interview", "option_descriptions", "recipient", "held_checkouts"] as const;
+const ANNOTATIONS = ["landing", "approval", "moved", "blocking", "needs_comment", "free_text", "only_this_target", "cancel_may_end_interview", "option_descriptions", "recipient", "held_checkout"] as const;
 
 /** 同じ task を HTTP の一覧・単体ビューと管理MCP の list_board・get_task から読む。
  *  MCP の読取は DB を変えない — 共有 connection を read-only にしてから読む。 */

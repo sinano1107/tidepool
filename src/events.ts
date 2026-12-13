@@ -273,6 +273,7 @@ export type EventPayload =
   // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の中に無くて読まなかった linked worktree。
   // 取り置き済みかはこれで判じる。ADR 0491 決定5: refused はブランチの上の作業を完了の門が拒むので取り置いたときの判定(items とは別の項目)
   // ADR 0485 決定1: excluded は worktree だけの取り置き(`keptWorktreeRef`)が除いた path —— 入れ子の `.git` を持つ dir と regular file でないもの
+  // (入れ子の dir を除く形は ADR 0494 決定3・4 が変える —— #4644)
   | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; excluded?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
   // ADR 0485 決定2: 取り置きの2段がどちらも名前の場所の側以外の原因で落ち、盤面が pickup の checkout を消さずに持つ —— 在り処は持たない。
   // stage は試した段、files と bytes は持った時点の regular file の数と合計(at_least なら walk の上限で止まった下限)

@@ -47,7 +47,7 @@ import {
   withHistoryOnlyBlob,
   withLooseSub,
 } from "./harness.js";
-import { worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0486 決定2: 削除の手は木の中の mode では止まらない —— 削除の失敗は手の差し替え(`failRemovalOf`)で起こす
@@ -396,7 +396,7 @@ it.each(NON_NESTED_STAGING_FAILURES)("未決着の解放で $shape があれば 
     releaseWorkspace(db, place, task, NOW);
 
     expect(worktreeSetAsides(db, task.id)).toEqual([expect.objectContaining({ excluded: [".claude"] })]);
-    expect(listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon")!.purpose).toContain(failure.reason);
+    expect(failureQuestionOf(db, task.id)!.purpose).toContain(failure.reason);
     expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
     expect(existsSync(place.path)).toBe(false);
   } finally {
@@ -1005,7 +1005,7 @@ it("同じ #3588 の形で、未決着の解放は task の失敗にして workt
     releaseWorkspace(db, place, task, NOW);
 
     expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
-    expect(listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon")!.purpose).toContain("cannot be read");
+    expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot be read");
     expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
   } finally {
     db.close();

@@ -33,7 +33,7 @@ import {
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { abandonRepair, checkoutTaskBranch, commitWork, completeAtGate, completionTreePaths, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, pickUpInterviewRoot, prepareAtPickup, quarantineQuestion, REPORT_ONLY_COMPLETION, readOnlyResidues, seedOtherTaskBranch, seedTaskBranch, seedZeroPaddedTree, sessionId, shimGit, squashTaskIntoOrigin, WORK_COMPLETION, withHistoryOnlyBlob } from "./harness.js";
-import { heldEvents, keptQuestions, worktreeSetAsides } from "./kept-work-fixture.js";
+import { failureQuestionOf, heldEvents, keptQuestions, leaveUntreeablePath, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // task の checkout(ADR 0356): work / review の worker は名前の場所でなく、pickup ごとに作って解放で消す自分の repo で走る。
@@ -437,24 +437,9 @@ it("worker がタスクブランチを消した checkout の解放は task の�
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(git(named.path, "rev-parse", branch)).toBe(before);
   expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
-  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  const failure = failureQuestionOf(db, task.id);
   expect(failure!.purpose).toContain(`has no branch ${branch}`);
   expect(getTask(db, task.id)?.status).toBe("todo");
-});
-
-it("worker が自分の .git を消した checkout の解放は task の失敗で、残りを worktree の取り置きに入れて名前の場所を quarantine しない(ADR 0356 決定2 / ADR 0485 決定1)", async () => {
-  const { named, task, place, branch } = await pickedUp("task-checkout-git-gone");
-  const before = git(named.path, "rev-parse", branch);
-  writeFileSync(join(place.path, "unfinished.txt"), "work the board can no longer read\n");
-  rmSync(join(place.path, ".git"), { recursive: true });
-
-  releaseWorkspace(db, place, task, NOW);
-
-  const [kept] = worktreeSetAsides(db, task.id);
-  expect(git(named.path, "show", `${kept!.refs[0]!.ref}:unfinished.txt`)).toBe("work the board can no longer read");
-  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
-  expect(git(named.path, "rev-parse", branch)).toBe(before);
-  expect(listChildren(db, task.id).map(({ question_cancel_option }) => question_cancel_option).sort()).toEqual(["abandon", null]);
 });
 
 it("worker のタスクブランチが blob を指す checkout は読めないとして worktree を取り置く(ADR 0481 決定9 / ADR 0485 決定1)", async () => {
@@ -470,7 +455,7 @@ it("worker のタスクブランチが blob を指す checkout は読めない�
   expect(git(named.path, "rev-parse", branch)).toBe(before);
   expect(existsSync(place.path)).toBe(false);
   expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
-  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  const failure = failureQuestionOf(db, task.id);
   expect(failure!.purpose).toContain(`refs/heads/${branch} does not point to a commit`);
 });
 
@@ -481,7 +466,7 @@ it("worker の repo を読めない解放の failure question は在り処を言
 
   releaseWorkspace(db, place, task, NOW);
 
-  const failure = listChildren(db, task.id).find((child) => child.question_cancel_option === "abandon");
+  const failure = failureQuestionOf(db, task.id);
   expect(failure!.purpose).toContain("the task checkout has no git repository\n\nThe board kept the last state of the worktree; the kept-work question on this task says what it holds.");
   expect(failure!.purpose).not.toContain(place.path);
   expect(keptQuestions(db, task.id)[0]!.purpose).not.toContain(place.path);
@@ -665,9 +650,7 @@ it("session の間に名前の場所の HEAD を人間が動かせば、解放�
 it("再開は盤面が持つ checkout を再利用せず、新しい番地に作り直す(ADR 0356 決定2 / ADR 0485 決定2)", async () => {
   const { named, task, place } = await pickedUp("task-checkout-resume");
   rmSync(join(place.path, ".git"), { recursive: true });
-  // git が tree に持てない名前 —— worktree も取り置けず、盤面が持つ
-  mkdirSync(join(place.path, "git~1"));
-  writeFileSync(join(place.path, "git~1", "x"), "x\n");
+  leaveUntreeablePath(place.path);
   releaseWorkspace(db, place, task, NOW);
   expect(heldEvents(db, task.id)).toHaveLength(1);
 

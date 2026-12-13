@@ -763,7 +763,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
   const translatedItems = translation && translation.status === "translated" ? translation.items : null;
   return (
     // DS の Card は data-* を渡さないので、e2e が1枚を引く口は外側に持つ
-    /* @__PURE__ */ React.createElement("div", { "data-testid": `question-card-${q.id}` }, /* @__PURE__ */ React.createElement(Card, { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, q.id), /* @__PURE__ */ React.createElement(AgentChip, { name: q.agent, icon: q.agentIcon, board: q.board, size: "sm" }), /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-secondary)" } }, q.agent), q.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginLeft: "auto" } }, "blocks ", q.blocking)), q.kind === "approval" && /* @__PURE__ */ React.createElement("span", { style: { display: "inline-block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)", background: "var(--sun-1)", borderRadius: "var(--radius-full)", padding: "2px 10px", marginBottom: 6 } }, "out-of-authority \u2192 approval"), onTranslate && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 6 } }, /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: translateOn, onChange: setTranslateOn })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, q.context), translateOn && translation && (translation.status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, translation.purpose) : /* @__PURE__ */ React.createElement("div", { style: { marginBottom: q.note ? 6 : 14 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: translation }))), q.heldCheckouts && /* @__PURE__ */ React.createElement("div", { "data-testid": "held-checkouts", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 14 } }, "task checkouts the board holds: ", q.heldCheckouts.count, " \xB7 ", q.heldCheckouts.at_least ? "at least " : "", tpBytes(q.heldCheckouts.bytes)), q.holdsCheckout && !locked && /* @__PURE__ */ React.createElement(TpHeldCheckout, { questionId: q.id }), q.interviewNotice.map((line) => /* @__PURE__ */ React.createElement("div", { key: line, "data-testid": "interview-notice", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: 14 } }, line)), q.note && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--sun-4)", marginBottom: 14 } }, "\u26A0 ", q.note), q.opensSettings && onOpenSettings && !locked && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: onOpenSettings }, "Open settings")), q.amendable === "agent_tier" && !locked && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
+    /* @__PURE__ */ React.createElement("div", { "data-testid": `question-card-${q.id}` }, /* @__PURE__ */ React.createElement(Card, { style: { marginBottom: 12 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)" } }, q.id), /* @__PURE__ */ React.createElement(AgentChip, { name: q.agent, icon: q.agentIcon, board: q.board, size: "sm" }), /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-secondary)" } }, q.agent), q.blocking && /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginLeft: "auto" } }, "blocks ", q.blocking)), q.kind === "approval" && /* @__PURE__ */ React.createElement("span", { style: { display: "inline-block", fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--sun-4)", background: "var(--sun-1)", borderRadius: "var(--radius-full)", padding: "2px 10px", marginBottom: 6 } }, "out-of-authority \u2192 approval"), onTranslate && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", justifyContent: "flex-end", marginBottom: 6 } }, /* @__PURE__ */ React.createElement(Switch, { label: "\u8A33\u3092\u6DFB\u3048\u308B", checked: translateOn, onChange: setTranslateOn })), /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, q.context), translateOn && translation && (translation.status === "translated" ? /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-sm)", color: "var(--tide-5)", marginBottom: q.note ? 6 : 14, whiteSpace: "pre-wrap" } }, translation.purpose) : /* @__PURE__ */ React.createElement("div", { style: { marginBottom: q.note ? 6 : 14 } }, /* @__PURE__ */ React.createElement(TpTranslationNote, { result: translation }))), q.boardHeldTotals && /* @__PURE__ */ React.createElement("div", { "data-testid": "held-checkouts", style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)", color: "var(--text-muted)", marginBottom: 14 } }, "task checkouts the board holds: ", q.boardHeldTotals.count, " \xB7 ", q.boardHeldTotals.at_least ? "at least " : "", tpBytes(q.boardHeldTotals.bytes)), q.holdsCheckout && !locked && /* @__PURE__ */ React.createElement(TpHeldCheckout, { questionId: q.id }), q.interviewNotice.map((line) => /* @__PURE__ */ React.createElement("div", { key: line, "data-testid": "interview-notice", style: { fontSize: "var(--text-sm)", color: "var(--text-secondary)", marginBottom: 14 } }, line)), q.note && /* @__PURE__ */ React.createElement("div", { style: { fontSize: "var(--text-xs)", color: "var(--sun-4)", marginBottom: 14 } }, "\u26A0 ", q.note), q.opensSettings && onOpenSettings && !locked && /* @__PURE__ */ React.createElement("div", { style: { marginBottom: 14 } }, /* @__PURE__ */ React.createElement(Button, { variant: "secondary", size: "sm", onClick: onOpenSettings }, "Open settings")), q.amendable === "agent_tier" && !locked && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 14 } }, /* @__PURE__ */ React.createElement(
       TpTierAmendment,
       {
         label: "Amend target tier (optional)",
@@ -952,14 +952,14 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
   const answerQ = async (q, a, amendment, comment) => {
     if (!a || answers[q.id]) return;
     setRefusals(({ [q.id]: _, ...rest }) => rest);
-    let reopened2;
+    let stillOpen;
     try {
-      reopened2 = await onAnswer(q, a, amendment, comment);
+      stillOpen = await onAnswer(q, a, amendment, comment);
     } catch (err) {
       setRefusals((prev) => ({ ...prev, [q.id]: String(err.message || err) }));
       return;
     }
-    if (reopened2) setReopened((prev) => ({ ...prev, [q.id]: { card: reopened2, n: (prev[q.id]?.n ?? 0) + 1 } }));
+    if (stillOpen) setReopened((prev) => ({ ...prev, [q.id]: { card: stillOpen, n: (prev[q.id]?.n ?? 0) + 1 } }));
     else setAnswers((prev) => ({ ...prev, [q.id]: a }));
   };
   const [reopened, setReopened] = React.useState({});
@@ -4430,6 +4430,9 @@ function liveTitle(t) {
   if (t.issue_live_state === "unreadable") return `${t.issue_reference ?? t.title} (not read)`;
   return t.title;
 }
+async function stillOpenQuestion(answered, id) {
+  return answered.status === "todo" ? api("GET /api/tasks/:id", { params: { id } }) : void 0;
+}
 function toQuestionCardShape(q, icons) {
   const registrant = q.registrant;
   const isBoard = registrant === "tidepool";
@@ -4488,8 +4491,8 @@ ${q.room_rca_choice.description}` : q.purpose,
     needsComment: q.needs_comment ?? [],
     // 自由記述を受けるかも盤面の `free_text` 注釈が答える(issue #1309)
     freeText: q.free_text ?? true,
-    // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout の数と大きさを、持つ間はその一覧と中身を出す —— 持つかは盤面が許す答えが言う
-    ...q.held_checkouts && { heldCheckouts: q.held_checkouts, holdsCheckout: q.question_items?.[0]?.options.includes("discard") },
+    // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout 全部の数と大きさを、この question の checkout を持つ間はその一覧と中身を出す
+    ...q.held_checkout && { boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held },
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
     ...(q.question_quarantine_kind === "tableRow" || q.question_quarantine_kind === "tableRowEffort") && { opensSettings: true },
     // 宛先の question は承認を畳む(ADR 0459 決定5)—— 承認の印は付けず、名前での登録が親の risk を上げることだけを注記する
@@ -4716,6 +4719,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
   const [q, setQ] = React.useState(void 0);
   const [rawTask, setRawTask] = React.useState(null);
   const [icons, setIcons] = React.useState({});
+  const [reloads, setReloads] = React.useState(0);
   const [err, setErr] = React.useState(null);
   React.useEffect(() => {
     let cancelled = false;
@@ -4745,10 +4749,11 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
         setQ(null);
         return;
       }
-      if (answered.status === "todo") {
-        const fresh = await api("GET /api/tasks/:id", { params: { id: questionId } });
-        setRawTask(fresh);
-        setQ(toQuestionCardShape(fresh, icons));
+      const open = await stillOpenQuestion(answered, questionId);
+      if (open) {
+        setRawTask(open);
+        setQ(toQuestionCardShape(open, icons));
+        setReloads((n) => n + 1);
         return;
       }
       onDone(rawTask);
@@ -4766,7 +4771,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
     // TpSingleQuestion is `position: absolute; inset: 0` (same as the design
     // kit's own shell) — needs this positioned, width-capped ancestor so it
     // covers the 440px column instead of the full viewport.
-    /* @__PURE__ */ React.createElement("div", { style: { height: "100vh", position: "relative", overflow: "hidden", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement(TpSingleQuestion, { q, onAnswer: answer, refusal: err, onClose: () => onDone(null), onTranslate, onOpenSettings }))
+    /* @__PURE__ */ React.createElement("div", { style: { height: "100vh", position: "relative", overflow: "hidden", background: "var(--surface-page)" } }, /* @__PURE__ */ React.createElement(TpSingleQuestion, { key: reloads, q, onAnswer: answer, refusal: err, onClose: () => onDone(null), onTranslate, onOpenSettings }))
   );
 }
 function completionReviewLine(task) {
@@ -5159,11 +5164,8 @@ function App() {
   const answerNow = async (q, a, amendment, comment) => {
     const answered = await api("POST /api/tasks/:id/answer", { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment } });
     if (answered.settled_by_observation) say("warn", "settled by the board, not by your answer", SETTLED_BY_OBSERVATION_COPY[answered.settled_by_observation]);
-    if (answered.status === "todo") {
-      const fresh = await api("GET /api/tasks/:id", { params: { id: q.id } });
-      return { ...toQuestionCardShape(fresh, {}), agentIcon: q.agentIcon, landing: null };
-    }
-    return void 0;
+    const open = await stillOpenQuestion(answered, q.id);
+    return open && { ...toQuestionCardShape(open, {}), agentIcon: q.agentIcon, landing: null };
   };
   const objectNow = async (entry, direction) => {
     try {
