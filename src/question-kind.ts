@@ -31,8 +31,8 @@ export type QuestionKind<T extends TierRef = TierId> =
   | ({ kind: "pr_merge"; task_id: string } & PrMergeQuestionContent)
   /** landing.ts(ADR 0053): task_id はローカルだけのブランチが merge / hold を待つ完了済みの task。 */
   | { kind: "local_merge"; task_id: string; tip: string | null }
-  /** landing.ts(issue #66): task_id は PR 昇格に失敗した完了済みの task。repo_mismatch は repo の食い違いで立ったこと(ADR 0456 決定3)。 */
-  | { kind: "pr_promotion_retry"; task_id: string; tip: string | null; repo_mismatch?: true }
+  /** landing.ts(issue #66): task_id は PR 昇格に失敗した完了済みの task。repo_mismatch は repo の食い違いで立ったこと(ADR 0456 決定3)、left_behind は積み残しで立ったこと(ADR 0492 決定4)。 */
+  | { kind: "pr_promotion_retry"; task_id: string; tip: string | null; repo_mismatch?: true; left_behind?: true }
   /** memory.ts・routing-review.ts の提案 question(ADR 0120 決定4)。副種別は proposal の kind / op に残す。 */
   | { kind: "proposal"; proposal: QuestionProposal<T> }
   /** quarantine.ts の Confirmation question(ADR 0137 決定2)。quarantine の語彙は quarantine.ts にあり、この向きには依存しないので開いた文字列。 */
@@ -51,7 +51,10 @@ export type QuestionKind<T extends TierRef = TierId> =
   | { kind: "kept_work"; pickup: number }
   /** ADR 0492 決定6 / ADR 0382 決定1: merge back の conflict を受ける作業台の question —— 書く先と運ばれる側(どちらも `task/<id>`)が作業台の鍵で、
    *  開いている間その作業台は書く先の生きている受け手。`take in` が作業台の取り込みの道(ADR 0371)で答える。 */
-  | { kind: "merge_back_workbench"; target: string; carried: string };
+  | { kind: "merge_back_workbench"; target: string; carried: string }
+  /** ADR 0492 決定9: 書く先の pass の盤面のバグ(型の付かない失敗)がその書く先への配達だけを止めた failure question —— 開いている間、盤面はその
+   *  書く先に運ばない。親を持たない根で、持ち主を塞がない。`retry` は収束が撃ち直し、`abandon` は運ばれる側の内容を捨てる。 */
+  | { kind: "merge_back_failure"; target: string; carried: string };
 
 const COLUMNS = [
   "question_stop_reason_task_id",
@@ -66,6 +69,7 @@ const COLUMNS = [
   "question_pending_local_merge_task_id",
   "question_pending_pr_promotion_task_id",
   "question_pr_promotion_repo_mismatch",
+  "question_pr_promotion_left_behind",
   "question_landing_tip",
   "question_pr_merge_outside_sha",
   "question_pr_merge_outside_kind",
@@ -80,6 +84,8 @@ const COLUMNS = [
   "question_kept_pickup",
   "question_merge_back_target",
   "question_merge_back_carried",
+  "question_merge_back_failure_target",
+  "question_merge_back_failure_carried",
 ] as const;
 
 export type QuestionColumns<T extends TierRef = TierId> = Pick<Task, Exclude<(typeof COLUMNS)[number], "question_proposal">> & {
@@ -118,7 +124,7 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
     case "local_merge":
       return { ...none, question_pending_local_merge_task_id: kind.task_id, question_landing_tip: kind.tip };
     case "pr_promotion_retry":
-      return { ...none, question_pending_pr_promotion_task_id: kind.task_id, question_pr_promotion_repo_mismatch: kind.repo_mismatch ? 1 : null, question_landing_tip: kind.tip };
+      return { ...none, question_pending_pr_promotion_task_id: kind.task_id, question_pr_promotion_repo_mismatch: kind.repo_mismatch ? 1 : null, question_pr_promotion_left_behind: kind.left_behind ? 1 : null, question_landing_tip: kind.tip };
     case "proposal":
       return { ...none, question_proposal: kind.proposal };
     case "quarantine":
@@ -136,6 +142,8 @@ export function questionColumns<T extends TierRef>(kind: QuestionKind<T>): Quest
       return { ...none, question_kept_pickup: kind.pickup };
     case "merge_back_workbench":
       return { ...none, question_merge_back_target: kind.target, question_merge_back_carried: kind.carried };
+    case "merge_back_failure":
+      return { ...none, question_merge_back_failure_target: kind.target, question_merge_back_failure_carried: kind.carried };
   }
 }
 
@@ -189,6 +197,9 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
     case "question_pending_pr_promotion_task_id + question_pr_promotion_repo_mismatch":
     case "question_pending_pr_promotion_task_id + question_pr_promotion_repo_mismatch + question_landing_tip":
       return { kind: "pr_promotion_retry", task_id: q.question_pending_pr_promotion_task_id!, tip: q.question_landing_tip, repo_mismatch: true };
+    case "question_pending_pr_promotion_task_id + question_pr_promotion_left_behind":
+    case "question_pending_pr_promotion_task_id + question_pr_promotion_left_behind + question_landing_tip":
+      return { kind: "pr_promotion_retry", task_id: q.question_pending_pr_promotion_task_id!, tip: q.question_landing_tip, left_behind: true };
     case "question_quarantine_kind":
     case "question_quarantine_kind + question_quarantine_value":
       return { kind: "quarantine", quarantine: q.question_quarantine_kind!, value: q.question_quarantine_value };
@@ -207,6 +218,8 @@ export function questionKindOf<T extends TierRef>(q: QuestionColumns<T>): Questi
       return { kind: "kept_work", pickup: q.question_kept_pickup! };
     case "question_merge_back_target + question_merge_back_carried":
       return { kind: "merge_back_workbench", target: q.question_merge_back_target!, carried: q.question_merge_back_carried! };
+    case "question_merge_back_failure_target + question_merge_back_failure_carried":
+      return { kind: "merge_back_failure", target: q.question_merge_back_failure_target!, carried: q.question_merge_back_failure_carried! };
   }
   throw new Error(`question columns fit no question kind: ${filled}`);
 }

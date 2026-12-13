@@ -255,6 +255,8 @@ function initializeDb(db: Db): void {
       -- ADR 0456 決定3: the PR promotion failure question was raised by a repo mismatch (ADR 0399 決定5); 1 or NULL.
       -- 1-or-NULL, not NOT NULL DEFAULT 0: questionKindOf derives the question kind from which columns are non-null.
       question_pr_promotion_repo_mismatch INTEGER CHECK (question_pr_promotion_repo_mismatch = 1),
+      -- ADR 0492 決定4: the PR promotion failure question says content was left behind (ADR 0241 決定7); 1 or NULL, like the column above.
+      question_pr_promotion_left_behind INTEGER CHECK (question_pr_promotion_left_behind = 1),
       -- ADR 0394 決定1: 着地の question を立てた時点に問うた内容。
       question_landing_tip TEXT,
       question_pr_merge_outside_sha TEXT,
@@ -295,6 +297,10 @@ function initializeDb(db: Db): void {
       -- merge-back workbench question —— the workbench is a live receiver for that write target while this question is open.
       question_merge_back_target TEXT,
       question_merge_back_carried TEXT,
+      -- system-internal only (ADR 0492 決定9): the write target and the carried side (both \`task/<id>\`) of a question that stopped the board's
+      -- delivery to that write target on an untyped failure —— never a live receiver, so the owner is not blocked.
+      question_merge_back_failure_target TEXT,
+      question_merge_back_failure_carried TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number

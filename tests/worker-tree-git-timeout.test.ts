@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
@@ -160,6 +160,52 @@ it.each(["undecided work", "completed Interview root"] as const)("%s の取り�
   expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toBe(false);
 });
 
+
+it("入れ子の repo の stage は取り置きの段の1つの上限を分け合い、入れ子の数で上限は増えない —— 超えれば task の失敗として checkout を残す(ADR 0494 決定4)", async () => {
+  const { db, named, task, place } = await pickedUp("worker-tree-nested-shared-limit");
+  const before = git(named.path, "rev-parse", `task/${task.id}`);
+  for (let i = 0; i < 20; i++) {
+    const dir = join(place.path, `nested-${i}`);
+    mkdirSync(dir);
+    git(dir, "init", "--quiet");
+    writeFileSync(join(dir, "file.txt"), "inside\n");
+  }
+  // 入れ子1つの stage は上限(1 s)に収まり、20個は収まらない
+  const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  const bin = await tempDir("tidepool-git-slow-");
+  const calls = join(bin, "check-ignore.log");
+  writeFileSync(calls, "");
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" check-ignore "*) echo >> '${calls}'; sleep 0.4;; esac\nexec '${real}' "$@"\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  try {
+    releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+
+  // 1 s の中で撃てた入れ子の stage だけ —— 上限を入れ子ごとに数えれば 20 回撃つ
+  expect(readFileSync(calls, "utf8").length).toBeLessThan(5);
+  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(git(named.path, "rev-parse", `task/${task.id}`)).toBe(before);
+  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringMatching(/could not keep the work beyond[\s\S]*did not finish within 1 s/) },
+  ]);
+  expect(listEvents(db, task.id).some(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toBe(false);
+});
+
+it("完了した Interview root の解放で入れ子の repo の読みが上限を超えれば、「読めない」観測にせず task の失敗として checkout を残す(ADR 0494 決定4 / ADR 0481 決定4 の Status 追記)", async () => {
+  const { db, named, task, place } = await completedRoot("worker-tree-nested-detect-limit");
+  mkfifo(join(place.path, ".gitignore"));
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, true);
+
+  expect(existsSync(join(place.path, ".git"))).toBe(true);
+  expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
+  expect(writeObservations(db, task.id)).toEqual([]);
+  expect(listEvents(db, task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    { kind: "task_checkout_release_failed", path: place.path, reason: expect.stringContaining("`git ls-files` on the worker's tree did not finish within 1 s") },
+  ]);
+});
 
 /** worker の入力の読みを止める FIFO: `.git/packed-refs` は旧い ls-remote の upload-pack を、worker の commit が足した blob の
  *  loose object は旧い fetch の object の転送だけを(ref の広告は commit までしか読まない)、`.gitignore` は view を止める。 */

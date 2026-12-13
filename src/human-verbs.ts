@@ -63,7 +63,7 @@ import {
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
 import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
-import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf } from "./pickup-predicates.js";
+import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import {
@@ -176,16 +176,17 @@ import {
   containmentRepairRoute,
   containmentWorkbenchNotTakenIn,
   DeclaredRepoMismatchError,
+  discardMergeBack,
   fetchLostTargets,
   firePickupPredicates,
   type HumanWorkPreparation,
   INTAKE_OPTIONS,
-  type IntakeContext,
   isLocalRepair,
   KEPT_TASK_CHECKOUT,
   keptValueNotice,
   localLandingCommit,
   lostBranchRefusal,
+  MERGE_BACK_FAILURE_OPTIONS,
   mergeTaskToProtected,
   NO_WORKBENCH,
   notTakenInWarning,
@@ -978,19 +979,12 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // ADR 0373 決定7: 2回目の比較は merge back のやり直しの直前 —— どの選択肢も、後半の await の間に動いた ref を運ばない。やり直しが
     // fetch を待つなら、その await の後にもう一度比べてから `task/<id>` を読む(ADR 0370 決定1)
     await refuseNamingKept(compare);
-    // ADR 0373 決定9 / spec #3273 の受理の 11: conflict は作業台を開いて拒み、作業台が取り込める tip を持てば先に取り込む
-    const intake: IntakeContext = {
-      workbenchBase: resolveWorkspacesBaseDir(deps.workspacesDir),
-      entry: "workspace_quarantine",
-      answerer: { actorId: HUMAN_ACTOR_ID, origin },
-      now: () => clock.now(),
-    };
-    // spec #3273 text C6: 作業台を残した(か消せなかった)取り込みごとに1行
-    const keptWorkbenches = placeHasRepository(target.path) ? await refuseNamingKept(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, intake, undefined, compare)) : [];
+    // ADR 0492 決定4: 資源の故障で届かなかった merge back を撃ち直す —— conflict した書く先は飛ばして収束に残し、回答を拒まない
+    if (placeHasRepository(target.path)) await refuseNamingKept(() => redoMergeBacks(deps.db, target, deps.workspace?.name, deps.githubAuth, () => clock.now(), compare));
     // ADR 0369 決定7: checkout の削除は merge back の後 —— 消せずに拒んでも、次の回答が消し直す
     await refuseNamingKept(noteKept(() => removeReleasedTaskCheckoutsOn(deps.db, value, deps.workspace?.name, clock.now())));
     // spec #3273 text B11: 外した値ごとに1行
-    const notices = [...kept.map(keptValueNotice), ...keptWorkbenches, ...keptCheckouts];
+    const notices = [...kept.map(keptValueNotice), ...keptCheckouts];
     const notice = notices.length > 0 ? notices.join("\n") : undefined;
     if (!unopened && !cancelRcas) return notice === undefined ? undefined : { notice };
     return {
@@ -1445,11 +1439,14 @@ function liveReceiversWait(db: Db, rootId: string, count: number): string {
   return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
 }
 
-/** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。spec #3273 text C6: 作業台を残した(か消せなかった)取り込みは、回答が
- *  後で拒まれても書いた後なので、拒否にも添える。 */
-async function answerThroughConvergence(db: Db, landing: Landing, question: string, origin: EventOrigin, taskId: string): Promise<RootVerdict | undefined> {
+/** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。`leftBehind`(積み残しの question への retry)なら、`deferred` で
+ *  `live_receivers` の verdict を受理にする —— 届いていない内容を持つ生きている受け手が運び、着地はその後の収束が撃つので、人間に答え直させる
+ *  ものが無い(ADR 0492 決定4)。spec #3273 text C6: 追いつきの作業台を残した(か消せなかった)取り込みは、回答が後で拒まれても書いた後なので、
+ *  拒否にも添える。 */
+async function answerThroughConvergence(db: Db, landing: Landing, question: string, origin: EventOrigin, taskId: string, leftBehind?: true): Promise<RootVerdict | undefined> {
   const verdicts = await landing.converge({ answering: { question, answerer: { actorId: HUMAN_ACTOR_ID, origin } } });
   const root = verdicts.find((verdict) => verdict.taskId === taskId);
+  if (leftBehind && root?.verdict?.kind === "deferred" && root.verdict.reason === "live_receivers") return root;
   const error = convergenceRefusal(db, taskId, root?.verdict);
   if (error) throw new (root?.reraised ? ReraisedRefusal : DomainError)(withNotice(error, root?.notice));
   return root;
@@ -1912,7 +1909,7 @@ export async function submitAnswer(
       case "pr_promotion_retry":
         if (answers[0] === PR_PROMOTION_FAILURE_OPTIONS[0]) {
           // ADR 0119 決定2: 拒まれた retry も poll を撃つ —— 収束が回答の中で立てた解き手(ADR 0482 決定10)の登録は pickup の契機
-          const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id).catch((err: unknown) => {
+          const verdict = await answerThroughConvergence(deps.db, deps.landing, task.id, origin, kind.task_id, kind.left_behind).catch((err: unknown) => {
             deps.pollNow();
             throw err;
           });
@@ -2288,6 +2285,24 @@ export async function submitAnswer(
       case "issue_version_approval":
       case "kept_work":
         break;
+      case "merge_back_failure": {
+        // ADR 0492 決定9: `retry` は question を閉じるだけ —— 回答の後の poll が突く収束が撃ち直す。`abandon` は運ばれる側の内容を捨てる記録を書く
+        if (answers[0] !== MERGE_BACK_FAILURE_OPTIONS[1]) break;
+        const named = resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, getTask(deps.db, taskIdOfBranch(kind.target))!), "cannot discard the work");
+        // 名前の場所の ref を書く回答なので、取り込みの回答と同じく Quarantine の間は拒む
+        refuseWhileHeld(deps.db, named.name, "discard the work");
+        await withWorkspaceInFlightKey(deps.db, named.name, () => {
+          try {
+            discardMergeBack(deps.db, named, kind, now());
+          } catch (err) {
+            if (err instanceof DomainError) throw err;
+            // ADR 0370 決定1: 盤面が比べた値から動いた ref は workspace の Quarantine。どの失敗も人間の扉では拒否文で返す(ADR 0433 決定1)
+            if (err instanceof RefsMovedError) quarantineWorkspace(deps.db, named.name, err, now());
+            throw new DomainError(err instanceof Error ? err.message : String(err));
+          }
+        });
+        break;
+      }
       case "merge_back_workbench": {
         // ADR 0492 決定6: 取り込みの回答が受け手を閉じる —— 持ち主の塞ぎが解け、回答が突く収束が残りを運ぶ
         const named = resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, getTask(deps.db, task.parent_id!)!), "cannot take in");

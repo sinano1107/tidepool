@@ -53,6 +53,7 @@ import {
   type IntakeEntry,
   type KeptRef,
   type KeptValue,
+  keptNestedWorktreeRef,
   keptWorkRefPrefix,
   latestEventOfTask,
   latestPickupBoardRefs,
@@ -74,6 +75,7 @@ import {
   boardReadTree,
   boardViewNestedRepos,
   boardViewStatus,
+  boardWriteNestedTrees,
   boardWriteTree,
   CheckoutHostError,
   CheckoutUnreadableError,
@@ -206,6 +208,7 @@ import {
   cancelResolverByBoard,
   carriesReadOnly,
   countedAncestors,
+  deliveryStopOn,
   derivedWorkspace,
   derivedWorkspaceSql,
   fellLostBranchAttachments,
@@ -222,6 +225,7 @@ import {
   landedForLineage,
   liveCatchUpWorkbench,
   liveResolverOn,
+  mergeBackQuestionsOn,
   mergeBackWorkbenchSql,
   type NoReturnAncestor,
   nearestFilledAncestor,
@@ -482,7 +486,7 @@ export async function pickupGate(db: Db, workspace: WorkspaceConfig, task: Task,
 }
 
 /** spec #3273 の受理の順の前半(ADR 0329 決定14): 名前に掛かる前半の項 → 名前の場所の clean(`clean` のとき)。workspace の Quarantine の
- *  受理と、同じ条件で merge back を撃ち直す積み残しの retry(ADR 0371 決定10)が掛ける。 */
+ *  受理が掛ける。 */
 export async function checkAcceptanceFirstHalf(db: Db, place: WorkspaceConfig, predicates: PickupPredicate[], clean: boolean): Promise<void> {
   fireBeforeOpenPredicates(place, predicates);
   if (clean) verifyWorkspaceClean(db, place);
@@ -1029,7 +1033,8 @@ type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal:
  *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
  *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
  *  差分は読まない。fork 元を解けなければ(帰り先の無い系譜)解く手の失敗をそのまま投げる。ADR 0494 決定1: 4つ目の軸の入れ子の repo は
- *  worktree の読み `unrecordableNested` が答え、記録の軸が当たらなかったときだけ読む —— 門の無い解放はまだ渡さない(#4646)。 */
+ *  worktree の読み `unrecordableNested` が答え、記録の軸が当たらなかったときだけ読む —— 門の無い解放は渡さない(入れ子の worktree は門が拒む entry
+ *  でなく取り置きの別の項目で、解放はどの枝でも同じ読みで取り置く —— ADR 0494 決定3)。 */
 export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: () => Date, tip: string, unrecordableNested?: () => string[]): EntryJudgement {
   const shapes = unhideableEntries(named, tip);
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
@@ -1963,14 +1968,15 @@ function assertRecordedParentCommit(named: WorkspaceConfig, parent: string): voi
 
 /** ADR 0423 決定3: 親は呼び手が名前の場所で確かめた値。commit-tree -p は親を開くので、staging repo では親を開かず commit を書く。
  *  ADR 0481 決定9: 親の無い(orphan の HEAD の)WIP は親の行を持たない。 */
-function commitStagedTree(repo: string, tree: string, parent: string | undefined, subject: string): string {
+/** `deadline` は段の1つの上限(ADR 0364 決定3)—— 渡さなければこの commit だけの上限。 */
+function commitStagedTree(repo: string, tree: string, parent: string | undefined, subject: string, deadline = Date.now() + WORKER_TREE_GIT_TIMEOUT_MS): string {
   return stagingHostStep(() => {
     // ADR 0071: 盤面の author と committer は localGitEnv が同じ名義にする。
     const ident = git(repo, "var", "GIT_AUTHOR_IDENT");
     const message = subject.endsWith("\n") ? subject : `${subject}\n`;
     const content = `tree ${tree}\n${parent === undefined ? "" : `parent ${parent}\n`}author ${ident}\ncommitter ${ident}\n\n${message}`;
-    const commit = workerRepoGitUntil(Date.now() + WORKER_TREE_GIT_TIMEOUT_MS, repo, ["hash-object", "-t", "commit", "-w", "--stdin"], content);
-    workerRepoGit(repo, "update-ref", "--no-deref", "HEAD", commit);
+    const commit = workerRepoGitUntil(deadline, repo, ["hash-object", "-t", "commit", "-w", "--stdin"], content);
+    workerRepoGitUntil(deadline, repo, ["update-ref", "--no-deref", "HEAD", commit]);
     return commit;
   });
 }
@@ -2027,24 +2033,34 @@ function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: Ve
   const candidates = boardViewNestedRepos(place.path, tip, verified);
   if (candidates.length === 0) return [];
   const read = untrustedRead(untrustedTaskCheckout(place));
-  const real = (path: string) => {
-    try {
-      return realpathSync(path);
-    } catch {
-      return path;
-    }
-  };
   try {
-    const gitDirs = new Map(linkedWorktrees(place, readCheckoutOrigins(read)).inside.map(({ name, dir }) => [real(dir), real(join(place.path, ".git", "worktrees", name))]));
+    const gitDirs = new Map(linkedWorktrees(place, readCheckoutOrigins(read)).inside.map(({ name, dir }) => [realOrSelf(dir), linkedWorktreeGitDir(place, name)]));
     return candidates.filter((path) => {
-      const gitDir = gitDirs.get(real(join(place.path, path)));
-      if (gitDir === undefined || !lstatSync(join(place.path, path, ".git"), { throwIfNoEntry: false })?.isFile()) return true;
-      const line = findUntrustedLine(read, `${path}/.git`, (line) => line);
-      return !(line?.startsWith("gitdir: ") && real(resolve(place.path, path, utf8(line.slice("gitdir: ".length)))) === gitDir);
+      const gitDir = gitDirs.get(realOrSelf(join(place.path, path)));
+      return gitDir === undefined || gitfileTarget(place, read, path) !== gitDir;
     });
   } catch (cause) {
     throw asUntrustedFailure(read, cause);
   }
+}
+
+/** path の実体 —— 読めなければ綴りのまま。 */
+function realOrSelf(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+}
+
+/** checkout 自身の repo の linked worktree `name` の git dir の実体。 */
+const linkedWorktreeGitDir = (place: TaskCheckoutPlace, name: string) => realOrSelf(join(place.path, ".git", "worktrees", name));
+
+/** checkout の中の dir `path` の `.git` が gitfile なら、その指し先の実体 —— 盤面の git は使わず有界に読む。 */
+function gitfileTarget(place: TaskCheckoutPlace, read: UntrustedRead, path: string): string | undefined {
+  if (!lstatSync(join(place.path, path, ".git"), { throwIfNoEntry: false })?.isFile()) return undefined;
+  const line = findUntrustedLine(read, `${path}/.git`, (line) => line);
+  return line?.startsWith("gitdir: ") ? realOrSelf(resolve(place.path, path, utf8(line.slice("gitdir: ".length)))) : undefined;
 }
 
 /** 作業台を開く(ADR 0371 決定7・9 / ADR 0382 決定5): 鍵の作業台に人間の作業が残っていなければ(作りかけを含む)消して
@@ -2554,11 +2570,11 @@ function otherTaskClause(db: Db, branch: string): string {
   return `${branch}, ${cancelled ? "which was cancelled, so the board does not carry its work." : "and the board carries a task's work itself — a child's by its merge back, a root's by its landing."}`;
 }
 
-/** spec #3273 の受理の 11: merge back の前に、その子を運ぶ鍵の作業台が取り込める tip を持てば先に取り込む(ADR 0382 決定1)。 */
+/** ADR 0492 決定6: merge back の作業台の question の `take in` —— その子を運ぶ鍵の作業台が取り込める tip を持てば取り込む(ADR 0382 決定1)。 */
 function takeInMergeBack(db: Db, named: WorkspaceConfig, { taskId, target }: { taskId: string; target: string }, intake: IntakeContext) {
   const humanWork = humanWorkReceives(db, target);
   // ADR 0382 追記(#3769): 人間担当の work 自身の作業台の tip は書きかけも運び、そこには帰り先の merge がありうる。帰り先が読めなければ(帰り先なし、
-  // ref が無い)足さない —— 数える側に倒れて取り込みの拒否になり、merge back の受理を git の失敗で落とさない
+  // ref が無い)足さない —— 数える側に倒れて取り込みの拒否になり、取り込みの回答を git の失敗で落とさない
   const returnValue = () => {
     try {
       return returnBranchOf(db, named, getTask(db, taskIdOfBranch(target))!, "complete", intake.now()).sha;
@@ -3037,7 +3053,11 @@ export function completeHumanWork(db: Db, named: WorkspaceConfig, task: Task, ba
   const undelivered = undeliveredInto(db, named, named.name, task.id, () => now);
   if (undelivered) {
     const { title } = getTask(db, undelivered.taskId)!;
-    throw new DomainError(`the work of task ${undelivered.taskId} "${title}" under this task has not reached ${taskBranch(task.id)} yet — complete again in a moment.`);
+    const lead = `the work of task ${undelivered.taskId} "${title}" under this task has not reached ${target}`;
+    // ADR 0492 決定9: 配達を止めた question は持ち主を塞がない —— 床で待つ理由としてその question を名指す
+    const stop = deliveryStopOn(db, target);
+    if (stop) throw new DomainError(`${lead}: the board stopped delivering to ${target} on a failure of its own — answer question ${stop} (\`retry\` or \`abandon\`), then complete again.`);
+    throw new DomainError(`${lead} yet — complete again in a moment.`);
   }
   const place = workbenchOnDisk(named, at);
   if (!place && hasStartedWork(db, task.id)) throw new DomainError(workbenchGone(at, target, "complete"));
@@ -5216,7 +5236,8 @@ export function restoreBaseline(
       for (const id of lostTasks) retireLandingDecisions(db, id, now, { stamp: { kind: "task_branch_lost_observed" } });
       // 透明か死んだかは同じ回答の兄弟の event も読むので、倒すのは全部を刻んだ後(ADR 0375 決定4・9)
       fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now);
-      // ADR 0492 決定6: 書く先か運ばれる側のブランチが失われた merge back の作業台の question は閉じる —— 付帯子の倒しはブランチに依存する行だけを倒す
+      // ADR 0492 決定6・9: 書く先か運ばれる側のブランチが失われた merge back の作業台の question と配達を止めた question は閉じる —— 付帯子の倒しは
+      // ブランチに依存する行だけを倒す
       for (const id of mergeBackQuestionsOn(db, lostTasks.map(taskBranch))) settleQuestionAsObserved(db, id, { kind: "task_branch_lost_observed" }, now);
     })();
   }
@@ -5714,7 +5735,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     let namedObjects: Set<string> | undefined;
     const reached = (sha: string) =>
       sha === namedTip || (namedObjects ??= new Set(namedTip ? gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n") : [])).has(sha);
-    const keep = (refused?: RefusedWork) => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now, refused);
+    const keep = (because?: KeepCause) => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now, because);
     // ADR 0482 決定11: the human's workbench takes in the handed-off tip, so later worker writes stay off that branch.
     if (handoff || read.origins!.head.sha === undefined) return keep();
     const { tip: head, verified } = read;
@@ -5730,6 +5751,9 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       items = items.filter((item) => !otherOrigin(item) || !reached(item.sha));
     }
     if (items.length > 0) return keep();
+    // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— WIP から外し、下で作業を丸ごと取り置く。読めない・上限超過は運べない作業(ADR 0481
+    // 決定4 の Status 追記: 門の無い完了でも「読めない」観測にせず checkout を残す)
+    const nested = uncarryable("the board could not read the nested repositories in the task checkout", () => unrecordableNestedRepos(place, read));
     if (canAdvance) {
       // ADR 0417 決定4: 運ぶ HEAD の閉包に他の task の commit があれば `task/<id>` を書かない。
       const refuse = (branches: string[]): never => {
@@ -5786,8 +5810,11 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       // ADR 0388 決定1 / ADR 0367 Status 追記: staging repo の自前の store で確かめの対象を数える。
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return unlessRefused(wip);
-    }, exclude);
-    return carried ?? keep(refused);
+    }, [...exclude, ...nested]);
+    // ADR 0494 決定3: 入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置く —— view は入れ子を外すので、tree が HEAD と同じに見える
+    // 枝でも中身は checkout にしか無い。書く値が判じられていれば(書けた・門が拒んだ)作業はブランチの上にある
+    if (nested.length > 0) return keep({ onBranch: carried !== undefined || refused !== undefined, refused, nested });
+    return carried ?? keep(refused && { onBranch: true, refused });
   }, boardRefs);
 }
 
@@ -5806,27 +5833,36 @@ function keepBeyondBranch(
   reached: (sha: string) => boolean,
   boardRefs: readonly BoardRef[],
   now: Date,
-  /** ADR 0491 決定2・5: ブランチの上の作業を完了の門が拒むので取り置く判定 —— ブランチ外の項目は数えない(判じたときに無かった)。 */
-  refused?: RefusedWork,
+  because?: KeepCause,
 ): string {
   const { namedPlace, path: checkout } = place;
   const origins = read.origins!;
   const pickup = latestEventOfTask(db, task.id, "task_picked_up", latestEventOfTask(db, task.id, "task_checkout_opened")?.id)!.id;
   if (latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload.pickup === pickup) return namedTip;
   const prefix = `${keptWorkRefPrefix(task.id)}${pickup}/`;
+  const nestedRef = keptNestedWorktreeRef(task.id, pickup);
   const branch = taskBranch(task.id);
-  const items = refused ? [] : beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
+  const refused = because?.refused;
+  const items = because?.onBranch ? [] : beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
   const roots = unreachedOrigins(origins, reached, boardRefs);
   const keptFailurePrefix = `the board could not keep the work beyond ${branch}`;
   const { inside, outside } = uncarryable(keptFailurePrefix, () => linkedWorktrees(place, origins));
   const existing = listKeptRefs(namedPlace, prefix);
   let refs: KeptRef[];
+  let nestedRepos: string[] = [];
   if (existing.length > 0) {
-    // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP
-    refs = existing.map(({ ref, value }) => ({ ref, sha: value, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" }));
+    // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP。入れ子の worktree の項目の
+    // path は盤面が書いた commit の本文
+    refs = existing.map(({ ref, value }) => {
+      if (ref !== nestedRef) return { ref, sha: value, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" };
+      nestedRepos = JSON.parse(gitWithoutHistoryOverrides(namedPlace.path, "show", "-s", "--format=%b", value)) as string[];
+      return { ref, sha: value, holds: nestedWorktreeHolds(nestedRepos) };
+    });
   } else {
     refs = uncarryable(keptFailurePrefix, () => {
-      const staged = stageKept(db, place, task, read, origins, roots, inside, prefix);
+      // ADR 0494 決定3: ほかの理由の取り置きにも入れ子の worktree を足す
+      const { refs: staged, nestedRepos: repos } = stageKept(db, place, task, read, origins, roots, inside, prefix, { paths: because?.nested ?? unrecordableNestedRepos(place, read), ref: nestedRef });
+      nestedRepos = repos;
       // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
       for (const { ref, sha, holds } of staged) {
         carryIntoNamed(namedPlace, subjectOf(untrustedTaskCheckout(place)), { source: read.verified, ref, own: read.verified, tip: sha, description: `the kept ${holds}`, anyObjectType: true });
@@ -5840,22 +5876,45 @@ function keepBeyondBranch(
     }
   }
   if (refs.length === 0 && outside.length === 0) return namedTip;
+  // ADR 0494 決定1・3: 指し先の読めない linked worktree の dir の中身は、入れ子の worktree の項目が持つ —— 読まなかったとは言わない
+  const held = outside.length === 0 || nestedRepos.length === 0
+    ? new Set<string>()
+    : uncarryable(keptFailurePrefix, () => {
+      const read = untrustedRead(untrustedTaskCheckout(place));
+      try {
+        return new Set(nestedRepos.map((path) => gitfileTarget(place, read, path)));
+      } catch (cause) {
+        throw asUntrustedFailure(read, cause);
+      }
+    });
+  const unread = outside.filter(({ name }) => !held.has(linkedWorktreeGitDir(place, name)));
+  const said = `The board released the task checkout of task ${task.id}`;
+  // ADR 0491 決定5: 門が拒む作業はブランチ外の作業ではない。ADR 0494 決定3: 入れ子の repo だけが理由なら、どちらとも別の言い方
+  const [title, reason] = refused
+    ? [`work the completion gate refuses, kept off the task branch of task ${task.id}`,
+      `${said} without carrying its work onto its task branch ${branch}, because the completion gate refuses it:\n${refusedWorkFacts(refused).map((fact) => `- ${fact}`).join("\n")}`]
+    : items.length === 0 && nestedRepos.length > 0
+    ? [`work with nested repositories, kept off the task branch of task ${task.id}`, `${said} without carrying its work onto its task branch ${branch}, because ${NESTED_REPOSITORIES_FACT}.`]
+    : [`work kept beyond the task branch of task ${task.id}`, `${said} with work beyond its task branch ${branch}:\n${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}`];
+  const nestedAlso = nestedRepos.length > 0 && (refused || items.length > 0) ? `\n\nAlso, ${NESTED_REPOSITORIES_FACT}.` : "";
   db.transaction(() => {
-    appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, ...(refused && { refused }), refs, outside_worktrees: outside }, at: now });
+    appendEvent(db, {
+      taskId: task.id,
+      actorId: BOARD_ACTOR_ID,
+      origin: "board",
+      payload: { kind: "task_checkout_beyond_branch_kept", path: checkout, pickup, items, ...(refused && { refused }), ...(nestedRepos.length > 0 && { nested_repos: nestedRepos }), refs, outside_worktrees: outside },
+      at: now,
+    });
     raiseKeptWorkQuestion(
       db,
       getTask(db, task.id)!,
       pickup,
-      // ADR 0491 決定5: 門が拒む作業はブランチ外の作業ではない
-      refused ? `work the completion gate refuses, kept off the task branch of task ${task.id}` : `work kept beyond the task branch of task ${task.id}`,
-      (refused
-        ? `The board released the task checkout of task ${task.id} without carrying its work onto its task branch ${branch}, because the completion gate refuses it:\n` +
-          refusedWorkFacts(refused).map((fact) => `- ${fact}`).join("\n")
-        : `The board released the task checkout of task ${task.id} with work beyond its task branch ${branch}:\n` +
-          `${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}`) +
+      title,
+      reason +
+        nestedAlso +
         (refs.length === 0 ? "" : `\n\nThat work is not on ${branch}: the board kept it in workspace ${namedPlace.name}, never pushed and never deleted:\n${refs.map(({ ref, sha, holds }) => `- ${ref} at ${sha}: ${holds}`).join("\n")}`) +
         // ADR 0485 決定3: 指し先は checkout の在り処 —— 名前だけを言う
-        (outside.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${outside.map(({ name }) => `- ${name}`).join("\n")}`),
+        (unread.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${unread.map(({ name }) => `- ${name}`).join("\n")}`),
       now,
     );
   })();
@@ -5884,7 +5943,9 @@ function stageKept(
   roots: { sha: string; holds: string }[],
   inside: LinkedWorktree[],
   prefix: string,
-): KeptRef[] {
+  /** ADR 0494 決定1・3: 記録が持てない入れ子の repo —— 本体の WIP から外し、別の項目(`ref`)に取る。 */
+  nested: { paths: string[]; ref: string },
+): { refs: KeptRef[]; nestedRepos: string[] } {
   const read = untrustedRead(untrustedTaskCheckout(place));
   const heads = [origins.head.sha, ...origins.worktrees.map(({ head }) => head.sha)].filter((sha) => sha !== undefined);
   const wanted = [...new Set([...roots.map(({ sha }) => sha), ...heads])];
@@ -5892,21 +5953,44 @@ function stageKept(
   // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
   const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified);
   const wips: { sha: string; holds: string }[] = [];
-  const stage = (cwd: string, head: string | undefined, holds: string) => {
+  const stage = (cwd: string, head: string | undefined, holds: string, excluded = exclude) => {
     const wip = boardWriteTree(cwd, head, verified, (tree, repo) => {
       if (tree === (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`))) return undefined;
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
       indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
       return commit;
-    }, exclude);
+    }, excluded);
     if (wip !== undefined) wips.push({ sha: wip, holds });
   };
-  stage(place.path, origins.head.sha, "the worktree's uncommitted changes");
+  // ADR 0494 決定3: tracked な path を入れ子にした形も、中を blob で読み通さず入れ子の worktree の項目に取る
+  stage(place.path, origins.head.sha, "the worktree's uncommitted changes", [...exclude, ...nested.paths]);
   for (const { name, dir, head } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`);
   const refs = [...roots, ...wips].map((kept, n) => ({ ...kept, ref: `${prefix}${n}` }));
+  let nestedRepos: string[] = [];
+  if (nested.paths.length > 0) {
+    // ADR 0494 決定3・4: 入れ子の worktree は履歴の無い1つの commit —— stage も commit も取り置きの段の1つの上限の中。本文は取った path(やり直しが読む)
+    refs.push(boardWriteNestedTrees(place.path, origins.head.sha, nested.paths, verified, read.deadline, (tree, repo, repos) => {
+      nestedRepos = repos;
+      const holds = nestedWorktreeHolds(repos);
+      const commit = commitStagedTree(repo, tree, undefined, `${holds}\n\n${JSON.stringify(repos)}`, read.deadline);
+      indexStrictly(read, repo, verified, [commit], []);
+      return { sha: commit, holds, ref: nested.ref };
+    }));
+  }
   for (const { ref, sha } of refs) workerRepoGit(verified, "update-ref", ref, sha);
-  return refs;
+  return { refs, nestedRepos };
 }
+
+/** 取り置く理由(`keepBeyondBranch`): `onBranch` は作業がブランチの上にあること(ブランチ外の項目は数えない —— 判じたときに無かった)。
+ *  完了の門が拒む作業(`refused`、ADR 0491 決定2・5)、記録が持てない入れ子の repo(`nested` は判じた読み、ADR 0494 決定3)。 */
+type KeepCause = { onBranch: boolean; refused?: RefusedWork; nested?: string[] };
+
+// ADR 0494 決定3: 取り置きの question が言う、入れ子の repo の事実 —— 人間宛て(拒否の文の worker 宛ての事実とは別)
+const NESTED_REPOSITORIES_FACT = "the task checkout holds git repositories of its own, whose history the record cannot hold";
+
+/** ADR 0494 決定3: 入れ子の worktree の項目の文 —— checkout からの相対の path と、履歴の無い最後の状態であること。 */
+const nestedWorktreeHolds = (paths: string[]): string =>
+  `the last state of the nested ${paths.length === 1 ? "repository" : "repositories"} ${paths.map(displayWorktreePath).join(", ")}, with no history`;
 
 /** checkout の中にあって取り置きが読む linked worktree: 名前、実体の dir、その HEAD。 */
 type LinkedWorktree = { name: string; dir: string; head: string | undefined };
@@ -6147,27 +6231,41 @@ function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskI
   const carried = taskBranch(taskId);
   const ref = `refs/heads/${target}`;
   const oldTip = git(workspace.path, "rev-parse", ref);
-  const carriedRef = `refs/heads/${carried}`;
-  const verified = recordedRef(db, workspace.name, carriedRef);
-  const live = git(workspace.path, "rev-parse", carriedRef);
-  if (verified !== live) {
-    throw new RefsMovedError(`workspace ${workspace.name}: ${carriedRef} is ${live}, not ${verified ?? "a value"} the board compared, so the board did not carry it into ${target}.`);
-  }
+  const verified = comparedValue(db, workspace, `refs/heads/${carried}`, `carry it into ${target}`);
   if (isAncestor(workspace, verified, oldTip)) return;
   const sha = isAncestor(workspace, oldTip, verified) ? verified : mergeCommit(db, workspace, oldTip, verified, `Merge ${carried} into ${target}`);
   if (sha === undefined) throw new MergeBackConflictError(carried, target);
   advanceBranch(db, workspace, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
 }
 
-/** 書く先か運ばれる側が `branches` のどれかである、開いている merge back の作業台の question の id。 */
-function mergeBackQuestionsOn(db: Db, branches: string[]): string[] {
-  return db
-    .prepare(
-      `SELECT id FROM tasks q WHERE ${mergeBackWorkbenchSql("q")}
-         AND (q.question_merge_back_target IN (SELECT value FROM json_each(@branches)) OR q.question_merge_back_carried IN (SELECT value FROM json_each(@branches)))`,
-    )
-    .pluck()
-    .all({ branches: JSON.stringify(branches) }) as string[];
+/** ADR 0359 決定2 / ADR 0370 決定1: 盤面が比べた `ref` の値 —— 比べた後に動いていれば、`refused`(盤面がしなかったこと)を言って動いた ref として
+ *  投げる。merge back の運ばれる側と、`discardMergeBack` が書く前の書く先と運ばれる側を守る。 */
+function comparedValue(db: Db, workspace: WorkspaceConfig, ref: string, refused: string): string {
+  const verified = recordedRef(db, workspace.name, ref);
+  const live = git(workspace.path, "rev-parse", ref);
+  if (verified !== live) throw new RefsMovedError(`workspace ${workspace.name}: ${ref} is ${live}, not ${verified ?? "a value"} the board compared, so the board did not ${refused}.`);
+  return verified;
+}
+
+/** ADR 0492 決定9: 配達を止めた question への `abandon` —— 運ばれる側の内容を捨て、書く先に `git merge -s ours` と同じ記録(書く先の tree、親は書く先と
+ *  運ばれる側の値)を盤面の書き込みの口で書く。運ばれる側の内容がもう届いている・運ばれる側のブランチが無い・持ち主が cancel 済みなら書かずに閉じる
+ *  —— 拒めば出口が無く、書いた後に回答が落ちても答え直しで閉じる。ほかの手が書く先を専有している間は拒む(決定5)。 */
+export function discardMergeBack(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, now: Date): void {
+  const taskId = taskIdOfBranch(carried);
+  if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return;
+  if (!branchMergeEffect(named, target, carried).changesCandidate) return;
+  if (heldByAnotherHand(db, named, { taskId, target })) {
+    throw new DomainError(
+      `${target} is held by another hand (its owner's session or teardown, ${carried}'s teardown, or a conflict receiver on it), so the board did not discard ${carried}'s work; ` +
+        "answer `abandon` again once it has finished.",
+    );
+  }
+  const ref = `refs/heads/${target}`;
+  const oldTip = comparedValue(db, named, ref, `discard ${carried}'s work there`);
+  const carriedTip = comparedValue(db, named, `refs/heads/${carried}`, `discard its work in ${target}`);
+  const tree = git(named.path, "rev-parse", `${oldTip}^{tree}`);
+  const sha = writeBoardMerge(db, named, tree, oldTip, carriedTip, `Merge ${carried} into ${target}, discarding its work`);
+  advanceBranch(db, named, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
 }
 
 /** merge back の作業台の question の選択肢 —— 取り込みの道(ADR 0371 決定2)の1つの入口。 */
@@ -6182,20 +6280,17 @@ function liveMergeBackReceiver(db: Db, workspace: WorkspaceConfig, target: strin
   return question ?? liveCatchUpWorkbench(db, taskIdOfBranch(target), exactProtectedBranchRef(workspace)) ?? liveResolverOn(db, target);
 }
 
-/** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `answer`(答える手の文)で終える文(spec #3273
- *  text A1 —— 作業台の question の本文と、受理のやり直しの拒否文)。作業台を開けなければその理由を言い、答え直しが開き直す(text A7d)。 */
-function mergeBackWorkbenchText(db: Db, workspace: WorkspaceConfig, base: string, { carried, target }: MergeBackConflictError, answer: string): string {
-  const exit = (merge: string) => `To discard ${carried}'s work instead, record that with \`git merge -s ours ${merge}\`. ${answer}`;
+/** merge back の conflict の作業台を開き、その在り処・そこで打つ merge・tip の条件・捨て方を言って `take in` の回答で終える文(spec #3273
+ *  text A1 —— 作業台の question の本文と、取り込むものの無い `take in` の拒否文)。作業台を開けなければその理由を言い、答え直しが開き直す(text A7d)。 */
+function mergeBackWorkbenchText(db: Db, workspace: WorkspaceConfig, base: string, { carried, target }: MergeBackConflictError): string {
+  const exit = (merge: string) => `To discard ${carried}'s work instead, record that with \`git merge -s ours ${merge}\`. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
   return workbenchConflict(workspace, base, { subject: carried, carried: `refs/heads/${carried}`, target, exit, humanWork: humanWorkReceives(db, target) }, ".");
 }
-
-/** 作業台の question を答える手の文。 */
-const ANSWER_TAKE_IN = `Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
 
 function handoffWorkbenchText(named: WorkspaceConfig, base: string, target: string, carried: string, tip: string): string {
   const { path } = openWorkbench(named, base, target, `refs/heads/${carried}`, tip);
   return `The conflict resolver handed off its partial merge (${tip}) at ${path}. ` +
-    `Finish resolving the conflict and commit on ${target}, keeping ${tip} in its history. ${ANSWER_TAKE_IN}`;
+    `Finish resolving the conflict and commit on ${target}, keeping ${tip} in its history. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
 }
 
 /** ADR 0482 決定11: open at the resolver's tip before recording the handoff and cancellation together. */
@@ -6288,7 +6383,7 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
   } catch (err) {
     throwHumanWorkRefusal(err);
   }
-  if (taken === undefined) throw new DomainError(mergeBackWorkbenchText(db, named, intake.workbenchBase, new MergeBackConflictError(carried, target), ANSWER_TAKE_IN));
+  if (taken === undefined) throw new DomainError(mergeBackWorkbenchText(db, named, intake.workbenchBase, new MergeBackConflictError(carried, target)));
   return taken.kept;
 }
 
@@ -6303,7 +6398,7 @@ function raiseMergeBackReceiver(db: Db, workspace: WorkspaceConfig, base: string
     {
       type: "question",
       title,
-      purpose: mergeBackWorkbenchText(db, workspace, base, conflict, ANSWER_TAKE_IN),
+      purpose: mergeBackWorkbenchText(db, workspace, base, conflict),
       completion_criteria: `a human takes in a workbench tip that merges ${carried} into ${target}`,
       question: [{ title, options: [...MERGE_BACK_WORKBENCH_OPTIONS], recommendation: MERGE_BACK_WORKBENCH_OPTIONS[0] }],
       question_kind: { kind: "merge_back_workbench", target, carried },
@@ -6444,7 +6539,7 @@ export function rewindStop(workspace: WorkspaceConfig, taskId: string, head: str
 }
 
 /** ADR 0240 決定4: 内容が帰り先(lineage が指す祖先のタスクブランチ)に届いていない done の work と、その帰り先。`root` があれば
- *  その分解ツリーの中だけ(ADR 0371 決定10)。新しい行から並べる —— 子孫の内容を先に子へ運んでから、子を親へ運ぶ。読めなければ投げる(fail-closed)。
+ *  その分解ツリーの中だけ(着地の根ごとの書く先の pass、ADR 0492 決定4)。新しい行から並べる —— 子孫の内容を先に子へ運んでから、子を親へ運ぶ。読めなければ投げる(fail-closed)。
  *  shortcut: その workspace の done の子をすべて git で読む —— 収束の書く先の pass は突きのたびに読む。収束が遅くなれば着地の終わった木を SQL で外す。 */
 function undeliveredMergeBacks(
   db: Db,
@@ -6482,14 +6577,53 @@ const heldByAnotherHand = (db: Db, workspace: WorkspaceConfig, { taskId, target 
   liveMergeBackReceiver(db, workspace, target) !== undefined ||
   db.prepare("SELECT 1 FROM tasks WHERE id IN (?, ?) AND (status = 'in_progress' OR teardown_started_at IS NOT NULL)").get(taskIdOfBranch(target), taskId) !== undefined;
 
-/** 今運べる届いていない内容 —— ほかの手が専有する書く先を除く(ADR 0492 決定5)。 */
+/** 今運べる届いていない内容 —— ほかの手が専有する書く先(ADR 0492 決定5)と、盤面のバグが配達を止めた書く先(決定9)を除く。 */
 const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: string | undefined, root: string | undefined, now: () => Date) =>
-  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, workspace, candidate));
+  undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter(
+    (candidate) => !heldByAnotherHand(db, workspace, candidate) && deliveryStopOn(db, candidate.target) === undefined,
+  );
+
+/** ADR 0433 決定3〜5 / ADR 0492 決定1: 型で名指された資源の故障(名前の場所・git の道具・host・基準から動いた ref・registry に無い名前)——
+ *  workspace の Quarantine に行く。残りは盤面のバグ(決定9)。worktree の巻き戻しまで落ちた書き込み(AggregateError)は、どれか1つが資源の故障なら資源の故障 —— 巻き戻せなかった
+ *  worktree は壊れている(fail-closed)。
+ *  shortcut: 共有の分け方がまだ無いので書く先の pass に置く —— #3944〜#3946 が族の分け方を入れたらそれに替える。 */
+const resourceFailure = (err: unknown): boolean =>
+  err instanceof AggregateError
+    ? err.errors.some(resourceFailure)
+    : err instanceof GitToolError || err instanceof NamedPlaceSideError || err instanceof CheckoutHostError || err instanceof RefsMovedError || err instanceof UnknownWorkspaceError;
+
+/** 盤面のバグが止めた配達の question の選択肢。 */
+export const MERGE_BACK_FAILURE_OPTIONS = ["retry", "abandon"] as const;
+
+/** ADR 0492 決定9: 書く先の pass の盤面のバグ —— その書く先への配達だけを止める question を立てる。親を持たない根なので持ち主を塞がない
+ *  (書く先の持ち主は done の祖先や人間担当の task でもありうる)。開いている間は `deliverable` がその書く先を飛ばすので、立て直さない。 */
+function stopDeliveryOnBoardBug(db: Db, { taskId, target, error }: { taskId: string; target: string; error: unknown }, now: Date): void {
+  const carried = taskBranch(taskId);
+  console.error(`[workspace] the board failed to merge ${carried} into ${target}; delivery to ${target} stops until its question is answered:`, error);
+  const title = `the board failed to merge ${carried} into ${target}`;
+  registerTask(
+    db,
+    {
+      type: "question",
+      title,
+      purpose:
+        `The board failed to merge ${carried} into ${target}: ${error instanceof Error ? error.message : String(error)}. This is a failure of the board itself, ` +
+        `not of the workspace, so the board stopped delivering to ${target} only; other branches keep receiving work. Answer \`retry\` and the board ` +
+        `runs this merge back again, or \`abandon\` to discard ${carried}'s work: the board records \`git merge -s ours ${carried}\` on ${target}, which keeps ` +
+        `${target}'s content and lets the rest of the work reach it.`,
+      completion_criteria: `a human answers whether the board merges ${carried} into ${target} again or discards ${carried}'s work there`,
+      question: [{ title, options: [...MERGE_BACK_FAILURE_OPTIONS], recommendation: MERGE_BACK_FAILURE_OPTIONS[0] }],
+      question_kind: { kind: "merge_back_failure", target, carried },
+    },
+    now,
+    BOARD_ACTOR_ID,
+    "board",
+  );
+}
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
- *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に渡してこの回はもう書かない。`takeIn` があれば
- *  盤面の手の merge より先に、人間の tip を持つ作業台を取り込む(ADR 0382 決定2 —— 盤面が先に書く先を進めると、その tip は書く先の今の値を
- *  欠いて拒まれる)。取り込みが作業台を残した(か消せなかった)文を返す。 */
+ *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に、盤面のバグで落ちた書く先は `onBoardBug` に渡して
+ *  この回はもう書かない(`onBoardBug` が無ければ投げる)。資源の故障は投げる。 */
 function carryMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6497,45 +6631,45 @@ function carryMergeBacks(
   root: string | undefined,
   now: () => Date,
   {
-    takeIn,
     onConflict,
+    onBoardBug,
     beforeFirstWrite = () => true,
   }: {
-    takeIn?: (candidate: { taskId: string; target: string }) => { kept: string | undefined } | undefined;
     onConflict: (conflict: MergeBackConflictError) => void;
+    onBoardBug?: (failure: { taskId: string; target: string; error: unknown }) => void;
     /** 運ぶものがあるときだけ、最初の書き込みの前に1回掛ける検査。偽ならこの回は何も書かない。 */
     beforeFirstWrite?: () => boolean;
   },
-): string[] {
-  const kept: string[] = [];
-  const conflicted = new Set<string>();
+): void {
+  const stopped = new Set<string>();
   let checked = false;
-  next: for (;;) {
-    const pending = deliverable(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !conflicted.has(candidate.target));
-    if (pending.length === 0) return kept;
-    if (!checked && !beforeFirstWrite()) return kept;
+  for (;;) {
+    const pending = deliverable(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !stopped.has(candidate.target));
+    if (pending.length === 0) return;
+    if (!checked && !beforeFirstWrite()) return;
     checked = true;
-    for (const candidate of takeIn ? pending : []) {
-      const taken = takeIn!(candidate);
-      if (taken === undefined) continue;
-      if (taken.kept !== undefined) kept.push(taken.kept);
-      continue next;
-    }
     const { taskId, target } = pending[0]!;
+    // conflict の受け手を立てる段の失敗も、書く先が分かっているので同じ分け方を通す
     try {
-      mergeBackInto(db, workspace, target, taskId, now());
+      try {
+        mergeBackInto(db, workspace, target, taskId, now());
+        continue;
+      } catch (err) {
+        if (!(err instanceof MergeBackConflictError)) throw err;
+        onConflict(err);
+      }
     } catch (err) {
-      if (!(err instanceof MergeBackConflictError)) throw err;
-      onConflict(err);
-      conflicted.add(target);
+      if (!onBoardBug || resourceFailure(err)) throw err;
+      onBoardBug({ taskId, target, error: err });
     }
+    stopped.add(target);
   }
 }
 
 /** ADR 0492 決定4: 収束の書く先の pass —— その workspace(`root` があればその分解ツリー)の届いていない内容を記録と内容から導き、clean なら
  *  運び、conflict すれば受け手を立てる(ほかの手が専有する書く先には書かない —— 決定5)。根の止め(開いている PR、failure question、後始末中の
- *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。内容を比べられないことも、conflict でない失敗も投げる
- *  (呼び手が workspace の Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
+ *  根、registry)は当てない。名前の場所の故障が人間に出ている workspace には書かない。書く先への merge back の盤面のバグはその書く先への配達だけを
+ *  止める question にする(決定9)。内容を比べられないことと資源の故障は投げる(呼び手が workspace の Quarantine にする、決定1)。merge back は名前の場所の HEAD を動かさないので休止位置へ戻す手は要らない。 */
 export function deliverMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6553,6 +6687,7 @@ export function deliverMergeBacks(
   try {
     carryMergeBacks(db, workspace, defaultWorkspaceName, root, now, {
       onConflict: (conflict) => raiseMergeBackReceiver(db, workspace, workbenchBase, conflict, now()),
+      onBoardBug: (failure) => stopDeliveryOnBoardBug(db, failure, now()),
       beforeFirstWrite: compareOnce,
     });
   } catch (err) {
@@ -6571,28 +6706,23 @@ export function mergeBackWorkspaceNames(db: Db, defaultWorkspaceName: string | u
     .filter((name): name is string => typeof name === "string");
 }
 
-/** ADR 0240 決定4: workspace の quarantine の受理の検査がやり直す merge back(積み残しの retry は `root` の分解ツリーの分だけ、
- *  ADR 0371 決定10)。届いていない done の work が無ければ何もしない
+/** ADR 0240 決定4: workspace の quarantine の受理の検査がやり直す merge back。届いていない done の work が無ければ何もしない
  *  (ネットワークにも出ない)。あれば、走っている session(後始末が未了のものを含む)が無いことを読んでから(ADR 0064)、
  *  保護ブランチの fetch(`refreshProtectedBranch`)→ 帰り先へ merge back → 休止位置へ
  *  戻す、を踏む。どの書き込みも口を通り、基準の行は書いた値に
- *  畳まれる(ADR 0243 決定4)。conflict は中断状態を残さないので、休止位置へ戻して出口の文のまま投げる。 */
+ *  畳まれる(ADR 0243 決定4)。ADR 0492 決定4: conflict した書く先は飛ばして収束に残す(収束が受け手を立てる)—— conflict でない失敗だけを投げる。
+ *  作業台は取り込まない —— conflict の作業台を取り込むのはその question への回答(ADR 0374 決定8 の上書き)。 */
 export async function redoMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
   defaultWorkspaceName: string | undefined,
   auth: GitHubAuth | undefined,
-  /** 作業台の基点(ADR 0373 決定9)と、取り込みの event に残す回答者と時刻(spec #3273 の識別子の表 / pin A5)。 */
-  intake: IntakeContext,
-  /** 積み残しの retry(ADR 0371 決定10): 撃ち直す根の分解ツリーと、撃ち直す前に掛ける受理の前半(受理は自分の順で先に掛け済み)。 */
-  retry?: { root: string; firstHalf: () => Promise<void> },
+  now: () => Date,
   /** fetch の await の後、ref を読む前の比較(ADR 0370 決定1 / ADR 0373 決定7)。 */
   compareRefs?: () => void,
-): Promise<string[]> {
-  const root = retry?.root;
+): Promise<void> {
   // ADR 0492 決定5: 受け手が持つ内容(と、ほかの手が専有する書く先)は撃ち直さない —— それだけなら fetch にも走っている session の拒否にも進まない
-  if (deliverable(db, workspace, defaultWorkspaceName, root, intake.now).length === 0) return [];
-  await retry?.firstHalf();
+  if (deliverable(db, workspace, defaultWorkspaceName, undefined, now).length === 0) return;
   const running = db
     .prepare(
       `SELECT 1 FROM tasks WHERE COALESCE(${derivedWorkspaceSql("tasks")}, ?) = ? AND (status = 'in_progress' OR teardown_started_at IS NOT NULL)`,
@@ -6601,30 +6731,22 @@ export async function redoMergeBacks(
   if (running) {
     throw new Error(`a session or its teardown is still running in workspace ${workspace.name} — answer again once it has finished`);
   }
-  await refreshProtectedBranch(db, workspace, auth, intake.now, null);
+  await refreshProtectedBranch(db, workspace, auth, now, null);
   compareRefs?.();
-  // どの拒否でも休止位置へ戻す。先に落ちた理由(出口の文か git の理由)を休止の失敗より優先し、休止の失敗は運び終えたときだけ投げる
+  // どの拒否でも休止位置へ戻す。先に落ちた理由(git の理由)を休止の失敗より優先し、休止の失敗は運び終えたときだけ投げる
   let failure: { error: unknown } | undefined;
-  // 作業台を残した取り込みの text C6 と、作業台を消せなかった取り込みの文
-  let kept: string[] = [];
   try {
-    kept = carryMergeBacks(db, workspace, defaultWorkspaceName, root, intake.now, {
-      takeIn: (candidate) => takeInMergeBack(db, workspace, candidate, intake),
-      onConflict: (conflict) => {
-        // ADR 0371 決定7・11 / ADR 0373 決定9: 受理のやり直しの conflict は作業台を開き、答え直しを言って拒む(受け手のいない conflict、#4586 まで)
-        throw new NamedPlaceSideError(mergeBackWorkbenchText(db, workspace, intake.workbenchBase, conflict, "Then answer again."));
-      },
-    });
+    // ADR 0492 決定4: conflict した書く先は飛ばすだけ —— 受け手は受理の後の収束が立てる
+    carryMergeBacks(db, workspace, defaultWorkspaceName, undefined, now, { onConflict: () => {} });
   } catch (error) {
     failure = { error };
   }
   try {
-    parkOnProtectedBranch(db, workspace, { taskId: null, at: intake.now() });
+    parkOnProtectedBranch(db, workspace, { taskId: null, at: now() });
   } catch (parkError) {
     if (!failure) throw parkError;
   }
   if (failure) throw failure.error;
-  return kept;
 }
 
 /** ADR 0103 決定1: 着地の時点で保護ブランチが**盤面自身の記録から外れて**動いていた

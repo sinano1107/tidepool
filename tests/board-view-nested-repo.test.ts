@@ -130,20 +130,6 @@ it("submodule の dir を repo への symlink に置き換えれば、WIP は sy
   expect(boardViewStatus(path, head, path, ["aside"])).toEqual([{ path: "mod", status: " T" }]);
 });
 
-it("head で regular file を持つ dir を入れ子の repo に変えても、worker の編集は普通の blob で入り gitlink は入らない", async () => {
-  const { path } = await checkout("nested-over-tracked");
-  mkdirSync(join(path, "mod"));
-  commitWork(path, "mod/a.txt", "v1\n");
-  const head = git(path, "rev-parse", "HEAD");
-  git(join(path, "mod"), "init", "--quiet");
-  writeFileSync(join(path, "mod", "a.txt"), "v2\n");
-
-  boardWriteTree(path, head, path, (tree, staged) => {
-    expect(entries(staged, tree).filter((entry) => entry.includes(" mod"))).toEqual(["100644 mod/a.txt"]);
-    expect(git(staged, "cat-file", "-p", `${tree}:mod/a.txt`)).toBe("v2");
-  });
-});
-
 it("ignore された dir の中の git init だけの repo では WIP が通り、記録に無い", async () => {
   const { path } = await checkout("nested-ignored");
   commitWork(path, ".gitignore", "ign/\n");
@@ -221,7 +207,9 @@ it.each([
   });
 });
 
-it("argv に収まらない数の untracked の入れ子の repo でも WIP は落ちず、どれも記録に入らない", async () => {
+// WIP の tree の層: 入れ子の repo は view が外す。解放はその中身を入れ子の worktree の項目に取り、その stage は取り置きの段の1つの上限の中
+// (ADR 0494 決定3・4 —— tests/worker-tree-git-timeout.test.ts の共有の上限のテスト)
+it("argv に収まらない数の untracked の入れ子の repo でも WIP の stage は落ちず、どれも WIP の tree に入らない", async () => {
   const { path, head } = await checkout("nested-many");
   const gitdir = `gitdir: ${join(await submoduleSource("nested-many-source"), ".git")}\n`;
   // 1つ 200 byte 超の除外 × 12,000 で argv は 2.4 MB —— macOS の ARG_MAX 1 MiB、Linux の既定 2 MiB を超える

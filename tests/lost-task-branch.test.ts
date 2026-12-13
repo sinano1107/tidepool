@@ -10,15 +10,15 @@ import { blockingRootOf, contentLeftBehindLocally, createLanding, type Landing, 
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, type RegisterTaskInput, recordPrOpened, registerTask, settleQuestionAsObserved, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
+import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, presentTask, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
+import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
 import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
-import { openReceiver, openReceivers, receivingLanding } from "./workbench-fixture.js";
+import { openReceiver, receivingLanding } from "./workbench-fixture.js";
 
 // 失われたタスクブランチを系譜が記録で読む(ADR 0375 決定1・2、ADR 0380 決定1・3、spec #3273 group H、#3297)。domain 層の釘(ADR 0107)。
 
@@ -816,22 +816,22 @@ it.each(PARENT_INCIDENT)("親のブランチが残り子のブランチだけが
   expect((await landingFor(b).converge()).find(({ taskId }) => taskId === parent.id)?.verdict).toEqual({ kind: "landed", form: "local_merge_question" });
 });
 
-it("event・倒したもの・閉じた question は書き戻しと一緒に書かれ、後の段(merge back のやり直しの conflict)で回答が拒まれても残る(ADR 0375 決定9、ADR 0407 決定2、pin H6)", async () => {
+it("event・倒したもの・閉じた question は書き戻しと一緒に書かれ、後の段(merge back のやり直しの資源の故障)で回答が拒まれても残る(ADR 0375 決定9、ADR 0407 決定2、pin H6)", async () => {
   const b = await board("lost-records-survive-refusal");
-  // 届いていない子の merge back が親と conflict する —— 受け手のいない conflict は spec #3273 受理の 11 が拒む(収束が受け手を立てる前)
   const parent = work(b, "parent");
-  await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "same.txt");
   const place = await pickUp(b, parent);
-  commitWork(place.path, "same.txt", "the parent's\n");
+  commitWork(place.path, "parent.txt", "the parent's\n");
   releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
   const dead = await completeThrough(b, work(b, "dead"), "dead.txt");
   await receivingLanding(b).converge();
   const open = openLandingQuestions(b, dead);
+  // 届いていない子の merge back が書く先の ref の lock で落ちる —— 受理のやり直しを拒む資源の故障(conflict は拒まない、ADR 0492 決定4)
+  await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "child.txt");
   const review = humanTask(b, { type: "review", title: "human review", parent_id: dead.id });
-  // 受け手の question が閉じた(受け手のいない)conflict にする —— 受け手のいる書く先は受理が飛ばす
-  for (const question of openReceivers(b.db)) settleQuestionAsObserved(b.db, question.id, null, b.clock.now());
+  // lock は gc の後に置く(gc の pack-refs が lock に当たらないように)
+  const lock = () => writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${parent.id}.lock`), "");
 
-  await expect(giveUp(b, dead.id)).rejects.toThrow(/does not merge cleanly/);
+  await expect(giveUpAfter(b, lock, dead.id)).rejects.toThrow(`cannot lock ref 'refs/heads/task/${parent.id}'`);
 
   expect(accepted(b)).toBe(false);
   expect(lostEvents(b.db).map(({ task_id }) => task_id)).toEqual([dead.id]);
@@ -873,6 +873,25 @@ it("運ばれる側のブランチを諦めると、その merge back の作業�
 
   expect(accepted(b)).toBe(true);
   expect(getTask(b.db, receiver!.id)!.status).toBe("done");
+});
+
+// ADR 0492 決定9: 運ばれる側のブランチの喪失で、その書く先への配達を止めた question も閉じる —— 開いたままだと兄弟の配達と持ち主の pickup(内容の床)を
+// 人間が答えるまで止め続ける
+it("運ばれる側のブランチを諦めると、その書く先への配達を止めた question が閉じる", async () => {
+  const b = await board("lost-carried-closes-delivery-stop");
+  const parent = work(b, "parent");
+  const child = await completeUndelivered(b, work(b, "child", { parent_id: parent.id }), "child.txt");
+  const restore = failRefWrite(b.db, `refs/heads/task/${parent.id}`);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await receivingLanding(b).converge();
+  restore();
+  const stop = presentTask(b.db, parent).delivery_stopped_by;
+  expect(stop).not.toBeNull();
+
+  await giveUp(b, child.id);
+
+  expect(accepted(b)).toBe(true);
+  expect(getTask(b.db, stop!)!.status).toBe("done");
 });
 
 /** PR の無い死んだ根に `openLanding` で着地の question を開かせ(既定は収束が立てる local 着地の question)、その `task/<id>` を失わせ、

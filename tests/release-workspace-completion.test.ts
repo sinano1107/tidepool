@@ -33,6 +33,7 @@ import {
   git,
   HUMAN_WEBUI,
   makeWorkspace,
+  NON_NESTED_STAGING_FAILURES,
   newTreePointsAtDamagedNamedBlob,
   pickedInterviewRoot,
   prepareAtPickup,
@@ -40,7 +41,6 @@ import {
   REPORT_ONLY_COMPLETION,
   readOnlyResidues,
   SETUP_REF_WRITE,
-  STAGING_FAILURES,
   seedTaskBranch,
   shimGit,
   WORK_COMPLETION,
@@ -383,26 +383,11 @@ it("無関係の repo を指す gitfile を持つ untracked の dir を、完了
   }
 });
 
-// 旧: commit の無い入れ子の repo では退避の add -A が落ち、未決着なら task の失敗、完了済み review なら名前の場所の quarantine だった
-it.each(["undecided", "completed Interview root"] as const)("commit の無い入れ子の repo は %s の解放を落とさず、記録にも入らない(ADR 0365 決定3)", async (form) => {
-  const { db, task, ws, place } = form === "undecided" ? await pickedUpSession() : await completedCarryingSession("release-nested-empty");
-  try {
-    mkdirSync(join(place.path, "mod"));
-    git(join(place.path, "mod"), "init", "--quiet");
-    writeFileSync(join(place.path, "work.txt"), "work in progress\n");
+// 旧: commit の無い入れ子の repo では退避の add -A が落ち、未決着なら task の失敗、完了済み review なら名前の場所の quarantine だった。その後
+// (ADR 0365 決定3)は解放を落とさず記録にも入れず、WIP だけを task/<id> へ運んだ —— ADR 0494 決定3 の取り置きは tests/release-nested-worktree.test.ts
 
-    releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, form !== "undecided");
-
-    expect(workspaceNeedsHuman(db, ws.name)).toBe(false);
-    expect(listChildren(db, task.id)).toEqual([]);
-    expect(git(ws.path, "show", `task/${task.id}:work.txt`)).toBe("work in progress");
-    expect(git(ws.path, "ls-tree", `task/${task.id}`, "--", "mod")).toBe("");
-  } finally {
-    db.close();
-  }
-});
-
-it.each(STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として checkout を残す(ADR 0367 決定1・2)", async (failure) => {
+// 旧: unborn nested repo(tracked な file の path に置いた commit の無い入れ子の repo)も解放の失敗だった —— ADR 0494 決定3 で入れ子の worktree の項目になる
+it.each(NON_NESTED_STAGING_FAILURES)("未決着の解放で $shape があれば task の失敗として checkout を残す(ADR 0367 決定1・2)", async (failure) => {
   const { db, task, ws, place } = await pickedUpSession();
   try {
     breakCheckoutStaging(place.path, failure);
@@ -420,7 +405,7 @@ it.each(STAGING_FAILURES)("未決着の解放で $shape があれば task の失
   }
 });
 
-it.each(STAGING_FAILURES)("完了した Interview root の解放で $shape があれば unreadable を1度観測して checkout を消す(ADR 0367 決定3)", async (failure) => {
+it.each(NON_NESTED_STAGING_FAILURES)("完了した Interview root の解放で $shape があれば unreadable を1度観測して checkout を消す(ADR 0367 決定3)", async (failure) => {
   const db = openDb(":memory:");
   try {
     const { root, room, place } = await pickedInterviewRoot(db, "release-staging-failure", NOW);

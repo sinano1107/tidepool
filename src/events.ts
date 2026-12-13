@@ -272,7 +272,7 @@ export type EventPayload =
   // ADR 0481 決定4・5: 門の無い解放が path の checkout のブランチ外の作業を名前の場所に取り置いた —— pickup は鍵の pickup の event id、
   // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の中に無くて読まなかった linked worktree。
   // 取り置き済みかはこれで判じる。ADR 0491 決定5: refused はブランチの上の作業を完了の門が拒むので取り置いたときの判定(items とは別の項目)
-  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
+  | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
   // ADR 0393 決定3: 失われた event を刻んだ task の checkout を、盤面が path に残した(disk に在るものだけ)—— 盤面はもう触らない
   | { kind: "task_checkout_kept"; path: string }
   // ADR 0478 決定2〜4: 盤面がこの task のために名前の場所の ref を書いて値が変わった(畳みと同じ transaction、基準の行の無い名前では書いた後)
@@ -976,12 +976,15 @@ export interface AuditVerdict {
 }
 
 /** 取り込みの入口(ADR 0371 決定2 / spec #3273 の識別子)。入口ごとに自分の値を書く。 */
-export type IntakeEntry = "workspace_quarantine" | "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
+export type IntakeEntry = "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
 export type KeptRef = { ref: string; sha: string; holds: string };
 
 export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/`;
+
+/** ADR 0494 決定3: pickup の取り置きのうち、入れ子の worktree の項目の ref —— 起点と WIP の番号の名前と被らない。 */
+export const keptNestedWorktreeRef = (taskId: string, pickup: number) => `${keptWorkRefPrefix(taskId)}${pickup}/nested`;
 
 /** 取り置きが読まなかった linked worktree(ADR 0481 決定4): 名前と、`.git/worktrees/<name>/gitdir` を解いた指し先(読めない・空なら null)。 */
 export type UnreadWorktree = { name: string; gitdir: string | null };
