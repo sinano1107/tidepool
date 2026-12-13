@@ -221,6 +221,9 @@ export interface Task {
   /** System-internal only (ADR 0492 決定6): the write target and the carried side of a merge-back workbench question. */
   question_merge_back_target: string | null;
   question_merge_back_carried: string | null;
+  /** System-internal only (ADR 0492 決定9): 書く先の pass の盤面のバグが配達を止めた書く先と運ばれる側(どちらも `task/<id>`)。 */
+  question_merge_back_failure_target: string | null;
+  question_merge_back_failure_carried: string | null;
   /** Issue-backed task reference (issue #49, ADR 0016): the GitHub issue
    *  number this task is a live reference to, or null for an ordinary task.
    *  `workspace` doubles as the repo half of the reference for such a task. */
@@ -1712,13 +1715,13 @@ export function registerTask(
          question_items, question_answer, question_answer_comment, question_cancel_option, question_breached_decision, question_broken_probe_reason,
          question_pending_child, question_recipient_reason, question_proposal, question_pending_merge_pr, question_pending_merge_task_id, question_pending_local_merge_task_id, question_pending_pr_promotion_task_id, question_pr_promotion_repo_mismatch, question_pr_promotion_left_behind, question_quarantine_kind,
          question_landing_tip, question_pr_merge_outside_sha, question_pr_merge_outside_kind, question_pr_merge_missing_branches, question_pr_merge_reason,
-         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
+         question_quarantine_value, question_intake_workspace, question_cli_auth_expiry, question_stop_reason_task_id, question_instruction_stop, question_issue_version, question_kept_pickup, question_merge_back_target, question_merge_back_carried, question_merge_back_failure_target, question_merge_back_failure_carried, github_issue_number, meta_review_subject, interview_target_id, created_at)
        VALUES (@id, @type, @status, @assignee, @workspace, @title, @purpose, @completion_criteria,
          @risk_flag, @review_flag, @review_by, ${liveTierId("@review_tier")}, ${liveTierId("@tier")}, @priority, @parent_id, @based_on_decision, @origin_task_id, @origin_decision, @sort_key, @pr_number,
          @question_items, @question_answer, @question_answer_comment, @question_cancel_option, @question_breached_decision, @question_broken_probe_reason,
          @question_pending_child, @question_recipient_reason, @question_proposal, @question_pending_merge_pr, @question_pending_merge_task_id, @question_pending_local_merge_task_id, @question_pending_pr_promotion_task_id, @question_pr_promotion_repo_mismatch, @question_pr_promotion_left_behind, @question_quarantine_kind,
          @question_landing_tip, @question_pr_merge_outside_sha, @question_pr_merge_outside_kind, @question_pr_merge_missing_branches, @question_pr_merge_reason,
-         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @question_merge_back_target, @question_merge_back_carried, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
+         @question_quarantine_value, @question_intake_workspace, @question_cli_auth_expiry, @question_stop_reason_task_id, @question_instruction_stop, @question_issue_version, @question_kept_pickup, @question_merge_back_target, @question_merge_back_carried, @question_merge_back_failure_target, @question_merge_back_failure_carried, @github_issue_number, @meta_review_subject, @interview_target_id, @created_at)`,
     ).run({
       ...task,
       review_by: task.review_by && JSON.stringify(task.review_by),
@@ -2658,6 +2661,7 @@ export function isLandingQuestion(task: QuestionColumns<TierRef>): boolean {
     case "issue_version_approval":
     case "kept_work":
     case "merge_back_workbench":
+    case "merge_back_failure":
       return false;
   }
 }
@@ -2689,6 +2693,7 @@ export function isFixedChoiceQuestion(question: QuestionColumns<TierRef>): boole
     case "issue_version_approval":
     case "kept_work":
     case "merge_back_workbench":
+    case "merge_back_failure":
       return true;
     case "quarantine":
       return kind.quarantine === "skillInjection";
@@ -2723,6 +2728,7 @@ export function needsComment(question: QuestionColumns<TierRef>): string[] {
     case "issue_version_approval":
     case "kept_work":
     case "merge_back_workbench":
+    case "merge_back_failure":
       return [];
   }
 }
@@ -2951,6 +2957,7 @@ export function answerQuestion(
       case "intake":
       case "cli_auth_expiry_warning":
       case "merge_back_workbench":
+    case "merge_back_failure":
         unblockTarget = blockedParent();
         break;
       default:
@@ -4841,6 +4848,14 @@ export function mergeBackWorkbenchSql(rowRef: string): string {
   return `(${rowRef}.type = 'question' AND ${rowRef}.status = 'todo' AND ${rowRef}.question_merge_back_target IS NOT NULL)`;
 }
 
+/** ADR 0492 決定9: 盤面のバグが書く先 `target`(`task/<id>`)への配達を止めた、開いている question の id。生きている受け手ではない。無ければ undefined。 */
+export function deliveryStopOn(db: Db, target: string): string | undefined {
+  return db
+    .prepare("SELECT id FROM tasks WHERE type = 'question' AND status = 'todo' AND question_merge_back_failure_target = ? ORDER BY rowid LIMIT 1")
+    .pluck()
+    .get(target) as string | undefined;
+}
+
 /** ADR 0492 決定5: 書く先 `target`(`task/<id>`)を受けている未決着の解き手 —— 書く先の生きている受け手の1つ。無ければ undefined。 */
 export function liveResolverOn(db: Db, target: string): string | undefined {
   return db
@@ -5496,6 +5511,7 @@ export function approvalAnnotation(
     case "issue_version_approval":
     case "kept_work":
     case "merge_back_workbench":
+    case "merge_back_failure":
       return null;
   }
 }
@@ -5569,6 +5585,8 @@ export function presentTask(
     pr_body: row!.pr_body,
     has_task_branch: hasTaskBranch(db, task.id),
     started: hasStartedWork(db, task.id),
+    // ADR 0492 決定9: 配達を止めた question は持ち主を blocked にしない —— 内容の床で待つ理由として名指す
+    delivery_stopped_by: deliveryStopOn(db, `task/${task.id}`) ?? null,
   };
 }
 

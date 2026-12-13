@@ -8,12 +8,12 @@ import type { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, logDecision, nextSlotTask, pickupTask, presentTask, registerResolver, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, logDecision, nextSlotTask, pickupTask, presentTask, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, completeAtGate, failQuarantineQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
+import { checkoutTaskBranch, commitWork, completeAtGate, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
 import { afterEachPush, attachUnsettledChild, convergeOn, finish, landingWork, openBoard, openPushedPr, promotionFailures, settleRepairNotMergedBack } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { type Board, boardWithParent, childOf, completedChild, openReceivers, receivingLanding, resolveInWorkbench, takeInReceiver } from "./workbench-fixture.js";
@@ -363,7 +363,7 @@ it("名前の場所の Quarantine が開いている workspace には、収束�
 
 /** 2つの書く先に届いていない内容: `task/<親>` と conflict する子 X と、別の子 Y(未決着)の下の clean な孫 G。X は G より新しい行なので、
  *  撃ち直しは X の conflict を先に試す。 */
-async function conflictBesideAnotherTarget() {
+async function conflictBesideAnotherTarget(xFile = "work.txt") {
   const b = await boardWithParent();
   const register = (title: string, parent_id: string) => registerTask(b.db, { type: "work", title, purpose: "why", completion_criteria: "done", parent_id }, b.clock.now(), ...HUMAN_WEBUI);
   const y = register("y", b.parent.id);
@@ -373,7 +373,7 @@ async function conflictBesideAnotherTarget() {
   // 子のブランチはどれも最初の pickup の前に切る(後から切ると休止の間に ref が動いたと読まれる)
   const x = childOf(b);
   await completedChild(b, { release: tornDown(b), child: g, file: "g.txt" });
-  await completedChild(b, { release: tornDown(b), child: x });
+  await completedChild(b, { release: tornDown(b), child: x, file: xFile });
   return { b, x, y, g, redo: () => redoMergeBacks(b.db, b.ws, b.ws.name, undefined, () => b.clock.now()) };
 }
 
@@ -429,4 +429,92 @@ it("解き手が生きている書く先には兄弟の子の clean な内容も
   await receivingLanding(b).converge();
 
   expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(true);
+});
+
+/** 書く先の pass の盤面のバグが配達を止めた、開いている question。 */
+const deliveryStops = (db: Board["db"]) => listBoard(db).filter((task) => task.status === "todo" && task.question_merge_back_failure_target !== null);
+
+// ADR 0492 決定9: 書く先の pass の型の付かない失敗は、その書く先への配達だけを止める question を1回立てる —— workspace は止めない。
+it("書く先の pass の盤面のバグは、その書く先への配達だけを止める question を1回立て、workspace を止めず別の書く先へは運び、突き直しても立て直さない", async () => {
+  const { b, x, y, g } = await conflictBesideAnotherTarget("x.txt");
+  failRefWrite(b.db, `refs/heads/task/${b.parent.id}`);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+
+  await receivingLanding(b).converge();
+  await receivingLanding(b).converge();
+
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  expect(holds(b, `task/${y.id}`, g.id)).toBe(true);
+  expect(holds(b, `task/${b.parent.id}`, x.id)).toBe(false);
+  expect(deliveryStops(b.db)).toEqual([
+    expect.objectContaining({ parent_id: null, question_merge_back_failure_target: `task/${b.parent.id}`, question_merge_back_failure_carried: `task/${x.id}` }),
+  ]);
+});
+
+/** 親の子の merge back が盤面のバグで落ち、配達を止める question が開いた盤面。その後に完了した
+ *  兄弟 `waiting` の内容は、同じ書く先への配達を待つ。 */
+async function deliveryStopped() {
+  const b = await boardWithParent();
+  const waiting = childOf(b);
+  const child = await completedChild(b, { release: tornDown(b), file: "child.txt" });
+  const restore = failRefWrite(b.db, `refs/heads/task/${b.parent.id}`);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await receivingLanding(b).converge();
+  restore();
+  await completedChild(b, { release: tornDown(b), child: waiting, file: "waiting.txt" });
+  const [question] = deliveryStops(b.db);
+  return { b, child, waiting, question: question!, target: `task/${b.parent.id}` };
+}
+
+// ADR 0492 決定9: 配達を止める question は生きている受け手ではない —— 持ち主は blocked にならず、待っている理由としてその question を名指す
+it("配達が止まった書く先の持ち主は blocked と表示されず、task の表示がその question を名指す", async () => {
+  const { b, question } = await deliveryStopped();
+
+  expect(presentTask(b.db, b.parent)).toMatchObject({ status: "todo", delivery_stopped_by: question.id });
+});
+
+/** 配達を止めた question に人間が答える(回答の経路)。 */
+const answerStop = ({ db, clock, ws, base }: Board, questionId: string, answer: "retry" | "abandon") =>
+  submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, workspace: ws, workspacesDir: base }, getTask(db, questionId)!, [answer], undefined, () => clock.now(), "webui");
+
+it("配達を止めた question に `retry` と答えると、次の収束がその merge back を撃ち直して運ぶ", async () => {
+  const { b, child, question, target } = await deliveryStopped();
+
+  expect((await answerStop(b, question.id, "retry")).status).toBe("done");
+  await receivingLanding(b).converge();
+
+  expect(holds(b, target, child.id)).toBe(true);
+  expect(deliveryStops(b.db)).toEqual([]);
+});
+
+// ADR 0492 決定9: `abandon` は運ばれる側の内容を捨てる —— `git merge -s ours` の記録と同じ効果で、書く先は先へ進む
+it("配達を止めた question に `abandon` と答えると、書く先は内容を変えずに運ばれる側の tip を持ち、待っていた内容が運ばれる", async () => {
+  const { b, child, waiting, question, target } = await deliveryStopped();
+  const tree = git(b.ws.path, "rev-parse", `${target}^{tree}`);
+  const tip = git(b.ws.path, "rev-parse", target);
+  await receivingLanding(b).converge();
+  expect(holds(b, target, waiting.id)).toBe(false);
+
+  expect((await answerStop(b, question.id, "abandon")).status).toBe("done");
+
+  expect(git(b.ws.path, "rev-parse", `${target}^{tree}`, `${target}^1`, `${target}^2`)).toBe([tree, tip, git(b.ws.path, "rev-parse", `task/${child.id}`)].join("\n"));
+  await receivingLanding(b).converge();
+  expect(holds(b, target, waiting.id)).toBe(true);
+  expect(() => git(b.ws.path, "show", `${target}:child.txt`)).toThrow();
+  expect(deliveryStops(b.db)).toEqual([]);
+});
+
+// ADR 0492 決定5: 人間の扉も一度に1つの手 —— 持ち主の後始末が書く先を専有している間の `abandon` は拒まれ、何も書かない
+it("書く先の持ち主の後始末の途中の `abandon` は拒まれ、書く先は動かず question は開いたまま", async () => {
+  const { b, child, question, target } = await deliveryStopped();
+  const tip = git(b.ws.path, "rev-parse", target);
+  markTeardown(b.db, b.parent.id, b.clock.now());
+
+  await expect(answerStop(b, question.id, "abandon")).rejects.toThrow(
+    `${target} is held by another hand (its owner's session or teardown, task/${child.id}'s teardown, or a conflict receiver on it), so the board did not discard ` +
+      `task/${child.id}'s work; answer \`abandon\` again once it has finished.`,
+  );
+
+  expect(git(b.ws.path, "rev-parse", target)).toBe(tip);
+  expect(getTask(b.db, question.id)!.status).toBe("todo");
 });

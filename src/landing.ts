@@ -653,6 +653,7 @@ export function landingAnnotation(
     case "issue_version_approval":
     case "kept_work":
     case "merge_back_workbench":
+    case "merge_back_failure":
       return null;
   }
   return { blocked_by: landingBlock(db, landingTaskId)?.kind ?? null };
@@ -2143,7 +2144,7 @@ export function createLanding(deps: LandingDeps): Landing {
         return rootStop(workspace.name, { record: true, quarantine: true }) ?? failed(task, "promotion_failed", lineageError, ctx);
       }
       stopRootIfRefsMoved(workspace);
-      /** この根の分解ツリーの書く先の pass(比較は呼び手が済ませた)。運べなければ(内容を比べられない、conflict でない失敗)workspace の Quarantine の verdict。 */
+      /** この根の分解ツリーの書く先の pass(比較は呼び手が済ませた)。運べなければ(内容を比べられない、資源の故障)workspace の Quarantine の verdict。 */
       const deliverTree = (): LandingVerdict | undefined => {
         try {
           deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
@@ -2585,8 +2586,8 @@ export function createLanding(deps: LandingDeps): Landing {
     }
   };
   /** ADR 0492 決定4: 書く先の pass —— 根の pass より前に、根の止め(開いている PR、failure question、後始末中の根、registry)を当てずに走る。
-   *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、conflict でない
-   *  運びの失敗も workspace の Quarantine(決定1)。 */
+   *  名前の場所の故障が人間に出ている workspace には書かない。ref が基準から動いていれば比較がその workspace を Quarantine に落とし、資源の故障で
+   *  運べなければ workspace の Quarantine(決定1)。盤面のバグはその書く先への配達だけを止める question になり、ここへは来ない(決定9)。 */
   const deliverToWriteTargets = () => {
     const resolve = buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace);
     if (!resolve) return;

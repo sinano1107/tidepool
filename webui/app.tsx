@@ -677,6 +677,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [workbench, setWorkbench] = React.useState<{ path: string; commands: string[] } | null>(null);
   // ADR 0413 決定3: この task を走らせない根 —— 詳細だけが運ぶ
   const [blockingRoot, setBlockingRoot] = React.useState<WireContract['GET /api/tasks/:id']['blocking_root'] | null>(null);
+  // ADR 0492 決定9: この task のブランチへの配達を止めた question —— 詳細だけが運ぶ
+  const [deliveryStop, setDeliveryStop] = React.useState<string | null>(null);
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
   const [origin, setOrigin] = React.useState<string | null>(null);
   const [placedRoots, setPlacedRoots] = React.useState<WireContract['GET /api/tasks/:id']['placed_roots']>([]);
@@ -687,6 +689,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setHumanStops([]);
     setWorkbench(null);
     setBlockingRoot(null);
+    setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
     setIssueTexts([]);
@@ -697,6 +700,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
         setBlockingRoot(full.blocking_root ?? null);
+        setDeliveryStop(full.delivery_stopped_by);
         if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
         if (task.type === 'interview') setInterview({ room: full.interview_room ?? 'not opened yet', head: full.posed_head ?? 'not posed yet' });
       })
@@ -723,6 +727,11 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       {blockingRoot && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="blocking-root">
           {BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, <IdChip id={blockingRoot.task_id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
+        </p>
+      )}
+      {deliveryStop && (
+        <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="delivery-stop">
+          waits for work the board stopped delivering to this branch · answer <IdChip id={deliveryStop} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />
         </p>
       )}
       {workbench && <>
