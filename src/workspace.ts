@@ -6373,7 +6373,7 @@ const deliverable = (db: Db, workspace: WorkspaceConfig, defaultWorkspaceName: s
   undeliveredMergeBacks(db, workspace, defaultWorkspaceName, root, now).filter((candidate) => !heldByAnotherHand(db, workspace, candidate));
 
 /** 届いていない merge back を1つずつ運ぶ(1つ運ぶたびに読み直す —— 子孫を運んだ子は、親へ運ぶ内容を新しく持つ)。新しい行から運ぶので、深い
- *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は(`onConflict` があれば渡して)この回はもう書かない。 */
+ *  書く先が先に届く。ほかの手が専有する書く先は飛ばし、conflict した書く先は `onConflict` に渡してこの回はもう書かない。 */
 function carryMergeBacks(
   db: Db,
   workspace: WorkspaceConfig,
@@ -6384,7 +6384,7 @@ function carryMergeBacks(
     onConflict,
     beforeFirstWrite = () => true,
   }: {
-    onConflict?: (conflict: MergeBackConflictError) => void;
+    onConflict: (conflict: MergeBackConflictError) => void;
     /** 運ぶものがあるときだけ、最初の書き込みの前に1回掛ける検査。偽ならこの回は何も書かない。 */
     beforeFirstWrite?: () => boolean;
   },
@@ -6401,7 +6401,7 @@ function carryMergeBacks(
       mergeBackInto(db, workspace, target, taskId, now());
     } catch (err) {
       if (!(err instanceof MergeBackConflictError)) throw err;
-      onConflict?.(err);
+      onConflict(err);
       conflicted.add(target);
     }
   }
@@ -6476,7 +6476,8 @@ export async function redoMergeBacks(
   // どの拒否でも休止位置へ戻す。先に落ちた理由(git の理由)を休止の失敗より優先し、休止の失敗は運び終えたときだけ投げる
   let failure: { error: unknown } | undefined;
   try {
-    carryMergeBacks(db, workspace, defaultWorkspaceName, undefined, now, {});
+    // ADR 0492 決定4: conflict した書く先は飛ばすだけ —— 受け手は受理の後の収束が立てる
+    carryMergeBacks(db, workspace, defaultWorkspaceName, undefined, now, { onConflict: () => {} });
   } catch (error) {
     failure = { error };
   }

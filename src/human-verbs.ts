@@ -1436,12 +1436,13 @@ function liveReceiversWait(db: Db, rootId: string, count: number): string {
   return withDefinitions(`${questions}, and ${resolvers}; answer those questions first, then answer again once the resolvers have finished.`, "conflictResolver");
 }
 
-/** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。spec #3273 text C6: 作業台を残した(か消せなかった)取り込みは、回答が
- *  後で拒まれても書いた後なので、拒否にも添える。 */
+/** 回答を収束に通し、その根の verdict を返す —— 拒否なら投げる。`leftBehind`(積み残しの question への retry)なら、`deferred` で
+ *  `live_receivers` の verdict を受理にする —— 届いていない内容を持つ生きている受け手が運び、着地はその後の収束が撃つので、人間に答え直させる
+ *  ものが無い(ADR 0492 決定4)。spec #3273 text C6: 追いつきの作業台を残した(か消せなかった)取り込みは、回答が後で拒まれても書いた後なので、
+ *  拒否にも添える。 */
 async function answerThroughConvergence(db: Db, landing: Landing, question: string, origin: EventOrigin, taskId: string, leftBehind?: true): Promise<RootVerdict | undefined> {
   const verdicts = await landing.converge({ answering: { question, answerer: { actorId: HUMAN_ACTOR_ID, origin } } });
   const root = verdicts.find((verdict) => verdict.taskId === taskId);
-  // ADR 0492 決定4: 積み残しの retry は収束を突くだけ —— 着地を待たせるのが内容を持つ生きている受け手だけなら、受け手が運ぶので拒まない
   if (leftBehind && root?.verdict?.kind === "deferred" && root.verdict.reason === "live_receivers") return root;
   const error = convergenceRefusal(db, taskId, root?.verdict);
   if (error) throw new (root?.reraised ? ReraisedRefusal : DomainError)(withNotice(error, root?.notice));

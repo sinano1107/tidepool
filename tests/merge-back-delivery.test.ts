@@ -1,4 +1,5 @@
-import { realpathSync } from "node:fs";
+import { realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
@@ -317,6 +318,41 @@ it("名前の場所の Quarantine が開いている workspace には、収束�
   await receivingLanding(b).converge();
 
   expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(false);
+});
+
+/** 2つの書く先に届いていない内容: `task/<親>` と conflict する子 X と、別の子 Y(未決着)の下の clean な孫 G。X は G より新しい行なので、
+ *  撃ち直しは X の conflict を先に試す。 */
+async function conflictBesideAnotherTarget() {
+  const b = await boardWithParent();
+  const register = (title: string, parent_id: string) => registerTask(b.db, { type: "work", title, purpose: "why", completion_criteria: "done", parent_id }, b.clock.now(), ...HUMAN_WEBUI);
+  const y = register("y", b.parent.id);
+  const g = register("g", y.id);
+  git(b.ws.path, "branch", `task/${y.id}`, "main");
+  git(b.ws.path, "branch", `task/${g.id}`, "main");
+  // 子のブランチはどれも最初の pickup の前に切る(後から切ると休止の間に ref が動いたと読まれる)
+  const x = childOf(b);
+  await completedChild(b, { release: tornDown(b), child: g, file: "g.txt" });
+  await completedChild(b, { release: tornDown(b), child: x });
+  return { b, x, y, g, redo: () => redoMergeBacks(b.db, b.ws, b.ws.name, undefined, () => b.clock.now()) };
+}
+
+// ADR 0492 決定4: 受理の撃ち直しは conflict した書く先だけを飛ばし、ほかの書く先は運ぶ
+it("撃ち直しは conflict した書く先を飛ばして、別の書く先の clean な内容を運ぶ", async () => {
+  const { b, x, y, g, redo } = await conflictBesideAnotherTarget();
+
+  await redo();
+
+  expect(holds(b, `task/${y.id}`, g.id)).toBe(true);
+  expect(holds(b, `task/${b.parent.id}`, x.id)).toBe(false);
+});
+
+// ADR 0492 決定4: conflict は後の書く先の資源の故障を隠さない —— 隠せば受理が通り、収束が同じ原因の Quarantine を立て直す
+it("撃ち直しで conflict した書く先の後に別の書く先の ref の書き込みが落ちれば、撃ち直しは投げる", async () => {
+  const { b, y, g, redo } = await conflictBesideAnotherTarget();
+  writeFileSync(join(b.ws.path, ".git", "refs", "heads", "task", `${y.id}.lock`), "");
+
+  await expect(redo()).rejects.toThrow(`cannot lock ref 'refs/heads/task/${y.id}'`);
+  expect(holds(b, `task/${y.id}`, g.id)).toBe(false);
 });
 
 // ADR 0492 決定5: 受け手が持つ内容だけなら、撃ち直しは fetch にも走っている session の拒否にも進まない

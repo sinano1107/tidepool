@@ -8,7 +8,7 @@ import { DomainError } from "../src/domain-error.js";
 import { latestEventId, listEventsOfKinds } from "../src/events.js";
 import { whyInvalidRegistryName } from "../src/registry-name.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
-import { getTask, registerTask, } from "../src/tasks.js";
+import { getTask, registerTask } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { refValues, releaseWorkspace, runPlaceReadPaths, type WorkspaceConfig, withProtectedTipCheckout } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, prepareAtPickup, quarantineQuestion } from "./harness.js";
