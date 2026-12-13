@@ -33,7 +33,7 @@ import {
   type WorkspaceConfig,
 } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
-import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
+import { CLEAN_LANDING_INTAKE, commitWork, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, failEventInsert, failRefWrite, failRemovalOf, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeRemoteBackedWorkspace, makeShallowWorkspace, makeWorkspace, newTreePointsAtDamagedNamedBlob, notRemoved, prepareAtPickup, quarantineQuestion, SETUP_REF_WRITE, seedZeroPaddedTree, sessionId, WORK_COMPLETION, WORKER_SPAWNED, withHistoryOnlyBlob, withPushDuringWrap } from "./harness.js";
 import { openLocalMergeQuestions, resolversOf } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { answer, openReceiver, openReceivers, receivingLanding, takeInReceiver } from "./workbench-fixture.js";
@@ -1883,4 +1883,26 @@ it("下の done の子の内容が task/<H> に届く前の完了は拒まれ何
   expect((await complete(b, h)).ok).toBe(false);
   git(path, "merge", "--no-edit", `board/task/${h.id}`);
   expect((await complete(b, h)).ok).toBe(true);
+});
+
+// ADR 0492 決定9: 内容の床は残り、配達を止めた question が開いている間の拒否は、待っている理由としてその question を名指す
+it("配達を止めた question が開いている間の完了は、その question を名指して拒まれる", async () => {
+  const b = await board("complete-under-delivery-stop");
+  const h = work(b, "write it myself", { assignee: HUMAN_ACTOR_ID });
+  await startedWithCommit(b, h);
+  const { task, place } = await pickedAgentChild(b, h);
+  commitWork(place.path, "child.txt", "child\n");
+  completeAtGate(b.db, task, recordTaskCheckoutTip(b.db, place, task.id, b.clock.now()), b.clock.now());
+  releaseWorkspace(b.db, place, getTask(b.db, task.id)!, b.clock.now(), true, undefined, undefined, true);
+  failRefWrite(b.db, `refs/heads/task/${h.id}`);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  deliverMergeBacksNow(b.db, b.ws, b.clock.now(), b.base);
+  const question = presentTask(b.db, h).delivery_stopped_by;
+
+  expect(await completeThroughHumanDoor(deps(b), h.id, WORK_COMPLETION, () => b.clock.now(), "webui")).toEqual(
+    refused(
+      `the work of task ${task.id} "child" under this task has not reached task/${h.id}: the board stopped delivering to task/${h.id} on a failure of its own — ` +
+        `answer question ${question} (\`retry\` or \`abandon\`), then complete again.`,
+    ),
+  );
 });

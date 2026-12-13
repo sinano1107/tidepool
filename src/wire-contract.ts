@@ -320,6 +320,8 @@ export interface WireContract {
      *  text C4 をタスクブランチを持つ人間担当の work にだけ出す。 */
     has_task_branch: boolean;
     started: boolean;
+    /** ADR 0492 決定9: 盤面のバグがこの task のブランチへの配達を止めた、開いている question(無ければ null)—— 下の task の内容が届くまで pickup されない理由。 */
+    delivery_stopped_by: string | null;
     /** タスクブランチを持つ task だけ: 人間担当の work 自身の作業台の在り処(disk に無ければ null)。 */
     workbench?: string | null;
     /** 作業台が disk にある間だけ: そこへ移るコマンドと clone の remote に足すコマンド(ADR 0374 決定2)。 */

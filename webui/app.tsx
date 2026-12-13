@@ -49,6 +49,8 @@ const BLOCKING_ROOT_DETAIL_COPY = {
   pr_closed: (pr: number, root: React.ReactNode) => <>Will not run: PR #{pr} of {root} was closed outside the board. Reopen the PR on GitHub and merge it — once its content reaches the protected branch, this task runs and lands as a root of its own. Or cancel this task.</>,
   landing_ended: (pr: number, root: React.ReactNode) => <>Will not run: landing of {root} was ended with PR #{pr} left as it was. Cancel this task; register the work again if it is still wanted.</>,
 } satisfies Record<NonNullable<import('../src/wire-contract').QueueTask['blocking_root']>['kind'], (pr: number, root: React.ReactNode) => React.ReactNode>;
+/** 盤面のバグが配達を止めた書く先の持ち主の詳細の文(ADR 0492 決定9)。`question` は question の id のチップ。塞ぐ根の種類の表に鍵を持たないので並べて置く。 */
+const DELIVERY_STOP_DETAIL_COPY = (question: React.ReactNode) => <>Waits for work the board stopped delivering to this branch. Answer {question} to retry or discard that work.</>;
 /** assignee 名 → アイコン(GET /api/registry/candidates、issue #52)。 */
 type AppIcons = Record<string, string | undefined>;
 /** サーバ応答の形の正本(ADR 0138)。`api()` がこの表のキーで引く。 */
@@ -696,6 +698,8 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
   const [workbench, setWorkbench] = React.useState<{ path: string; commands: string[] } | null>(null);
   // ADR 0413 決定3: この task を走らせない根 —— 詳細だけが運ぶ
   const [blockingRoot, setBlockingRoot] = React.useState<WireContract['GET /api/tasks/:id']['blocking_root'] | null>(null);
+  // ADR 0492 決定9: この task のブランチへの配達を止めた question —— 詳細だけが運ぶ
+  const [deliveryStop, setDeliveryStop] = React.useState<string | null>(null);
   // ADR 0384 決定3: 分解元つきの根なら分解元、分解元ならそこから置いた根 —— 詳細だけが運ぶ
   const [origin, setOrigin] = React.useState<string | null>(null);
   const [placedRoots, setPlacedRoots] = React.useState<WireContract['GET /api/tasks/:id']['placed_roots']>([]);
@@ -706,6 +710,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
     setHumanStops([]);
     setWorkbench(null);
     setBlockingRoot(null);
+    setDeliveryStop(null);
     setOrigin(null);
     setPlacedRoots([]);
     setIssueTexts([]);
@@ -716,6 +721,7 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
         setOrigin(full.origin_task_id);
         setPlacedRoots(full.placed_roots);
         setBlockingRoot(full.blocking_root ?? null);
+        setDeliveryStop(full.delivery_stopped_by);
         if (full.workbench) setWorkbench({ path: full.workbench, commands: full.workbench_commands ?? [] });
         if (task.type === 'interview') setInterview({ room: full.interview_room ?? 'not opened yet', head: full.posed_head ?? 'not posed yet' });
       })
@@ -742,6 +748,11 @@ function TaskActionsDialog({ task, onAddChild, onPlace, onEdit, onCancel, onStop
       {blockingRoot && (
         <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="blocking-root">
           {BLOCKING_ROOT_DETAIL_COPY[blockingRoot.kind](blockingRoot.pr_number, <IdChip id={blockingRoot.task_id} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
+        </p>
+      )}
+      {deliveryStop && (
+        <p style={{ ...meta, color: 'var(--text-secondary)' }} data-testid="delivery-stop">
+          {DELIVERY_STOP_DETAIL_COPY(<IdChip id={deliveryStop} style={{ display: 'inline-block', verticalAlign: 'bottom' }} />)}
         </p>
       )}
       {workbench && <>

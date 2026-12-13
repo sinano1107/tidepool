@@ -297,6 +297,10 @@ function initializeDb(db: Db): void {
       -- merge-back workbench question —— the workbench is a live receiver for that write target while this question is open.
       question_merge_back_target TEXT,
       question_merge_back_carried TEXT,
+      -- system-internal only (ADR 0492 決定9): the write target and the carried side (both \`task/<id>\`) of a question that stopped the board's
+      -- delivery to that write target on an untyped failure —— never a live receiver, so the owner is not blocked.
+      question_merge_back_failure_target TEXT,
+      question_merge_back_failure_carried TEXT,
       -- issue-backed task reference (issue #49, ADR 0016): the GitHub issue
       -- number of the live reference, or null for an ordinary task. Its workspace
       -- is derived from the fixed tree for a child (ADR 0384 決定2). The number

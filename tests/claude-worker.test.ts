@@ -139,6 +139,8 @@ function makeTask(
     question_kept_pickup: null,
     question_merge_back_target: null,
     question_merge_back_carried: null,
+    question_merge_back_failure_target: null,
+    question_merge_back_failure_carried: null,
     question_stop_reason_task_id: null,
     github_issue_number: null,
     meta_review_subject: null,
