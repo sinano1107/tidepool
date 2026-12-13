@@ -41,6 +41,10 @@ const NOT_SPLIT = `This task is not split: complete it in this session. If it is
 larger than one session can finish, finish what you can and state in the
 completion report what remains.`;
 
+const authorityDefinition = (verbs: TaskVerbSwap) => verbs.withheld.includes("escalate")
+  ? "A worker's authority is what it may decide and do on its own"
+  : BOARD_TERMS.authority.definition;
+
 const POSE_PROBE = `This task is not split by you: pose its probe with the tidepool
 MCP's pose_probe instead, and once its audit accepts the probe the board
 registers one child per target.`;
@@ -77,9 +81,9 @@ export function boardDoctrine({ delegate, workflow }: DoctrineVocabulary, verbs:
 Work that needs independent completion criteria, separate authority, its own
 risk, or survival across sessions must not be routed to ${delegate} —
 that is delegation smuggled past the board. ${split ? `Register that split with the
-tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : NOT_SPLIT}
+tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : verbs.added.includes("hand_conflict_to_human") ? "Handle this merge as one task." : NOT_SPLIT}
 
-${BOARD_TERMS.authority.definition}.
+${authorityDefinition(verbs)}.
 
 ${delegateAtSentenceStart} may only be used for labor-splitting that does not divide
 accountability (exploration, parallel research, mechanical edits): you carry
@@ -159,7 +163,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -167,9 +171,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
-is outside your authority or you hit a dead end, escalate rather than guess.
-${BOARD_TERMS.authority.definition}.
+${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
@@ -204,11 +206,15 @@ function workerProtocol(
   findingsHandling: string,
   earlierSession: string,
 ): string {
+  const exit = verbs.added.includes("hand_conflict_to_human")
+    ? "When a conflict needs human judgment, commit the partial merge on your task branch and call `hand_conflict_to_human` with the hunk, your reasoning, the options, and your recommendation."
+    : "Escalating is never wrong; guessing outside your authority is. When a decision\nis outside your authority or you hit a dead end, escalate rather than guess.";
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
+    `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
   );

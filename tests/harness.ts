@@ -612,6 +612,7 @@ const RELEASING_VERBS = new Set([
   "complete_task",
   "decompose",
   "escalate",
+  "hand_conflict_to_human",
   "declare_premise_breach",
   "continue_decomposition",
   "redecompose",

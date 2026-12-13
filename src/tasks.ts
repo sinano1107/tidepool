@@ -783,6 +783,7 @@ export interface TaskVerbSwap {
   withheld: readonly (
     | "decompose"
     | "redecompose"
+    | "escalate"
     | "complete_task"
     | "record_knowledge"
     | "define_memory_branch"
@@ -803,6 +804,7 @@ export interface TaskVerbSwap {
     | "pose_probe"
     | "complete_interview"
     | "report_broken_probe"
+    | "hand_conflict_to_human"
     | "list_routing_shadow"
     | "list_allocations"
     | "list_precedents"
@@ -835,6 +837,10 @@ export function taskVerbSwap(db: Db, taskId: string): TaskVerbSwap {
 
 function verbSwapOf(db: Db, taskId: string): TaskVerbSwap {
   const task = getTask(db, taskId);
+  // ADR 0482 決定11: a resolver completes the merge or hands it off for human judgment.
+  if (resolverMarkOf(db, taskId)) {
+    return { withheld: ["escalate", "declare_premise_breach", "decompose", "redecompose", "continue_decomposition"], added: ["hand_conflict_to_human"] };
+  }
   if (task?.type === "memory_repair") {
     // 行の主題を持つ修理子は親の主題の読み手で、worker の pull verb も持たない(ADR 0283 決定3)
     const pulls = lineageSubjectOf(db, taskId) === null ? [] : WORKER_PULL_VERBS;
@@ -1163,9 +1169,12 @@ export function openPrPromotionQuestionIds(db: Db, taskId: string): string[] {
  *  「解けなかった」の印、追いつきの作業台の受け手、外の観測が閉じる question がこれを読む。 */
 export function openWorkbenchQuestionIds(db: Db, rootId: string): string[] {
   return db
-    .prepare("SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = ? AND status = 'todo' AND question_pr_promotion_repo_mismatch IS NOT 1 ORDER BY rowid")
+    .prepare(`SELECT q.id FROM tasks q WHERE q.status = 'todo' AND (
+        (q.question_pending_pr_promotion_task_id = @root AND q.question_pr_promotion_repo_mismatch IS NOT 1)
+        OR q.id IN (SELECT json_extract(payload, '$.question_id') FROM events WHERE task_id = @root AND kind = 'conflict_fell_to_workbench'))
+      ORDER BY q.rowid`)
     .pluck()
-    .all(rootId) as string[];
+    .all({ root: rootId }) as string[];
 }
 
 /** 根 `taskId` の開いている local 着地の question を登録順に。 */
@@ -2071,6 +2080,7 @@ export function escalateTask(
   now: Date,
   origin: EventOrigin,
 ): Task {
+  if (origin === "worker") assertNotResolverExit(db, parent);
   let question: Task;
   db.transaction(() => {
     question = registerQuestionChild(db, parent, input, actorId, now, origin);
@@ -3180,6 +3190,7 @@ export function declarePremiseBreach(
   now: Date,
   origin: EventOrigin,
 ): Task | undefined {
+  assertNotResolverExit(db, task);
   if (task.type !== "work" || task.based_on_decision === null) {
     throw new DomainError(
       "only a child of a decomposition decision can declare a premise breach — " +
@@ -3245,6 +3256,7 @@ export function continueDecomposition(
   now: Date,
   origin: EventOrigin,
 ): void {
+  assertNotResolverExit(db, parent);
   assertNotInspecting(db, parent, "continue_decomposition");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   db.transaction(() => {
@@ -3266,6 +3278,7 @@ export function redecompose(
   origin: EventOrigin,
   assigneeDeps: AssigneeDeps,
 ): Task[] {
+  assertNotResolverExit(db, parent);
   // ADR 0245 決定3: Interview の root は作り直さない。破綻した probe は root が報告する(ADR 0251 決定5 / ADR 0267 決定4)
   if (interviewTargets(db, parent.id) !== null) {
     throw new DomainError(`an Interview is not redecomposed: ${POSED_INTERVIEW_EXITS}`);
@@ -4367,6 +4380,7 @@ export function decomposeTask(
 
 /** 分解の判断を書ける task か —— agent・人間の分解と人間の「別の workspace に置く」が共有する(ADR 0384 決定3)。 */
 function assertDecomposable(db: Db, parent: Task): void {
+  assertNotResolverExit(db, parent);
   // ADR 0245 決定1: 受験者は分けない(人間の扉も redecompose もここを通る)
   if (parent.interview_target_id !== null) {
     throw new DomainError("this task is not split: complete it as one task and state in its completion report what remains");
@@ -4854,6 +4868,10 @@ export function resolverMarkOf(db: Db, taskId: string): ResolverMark | undefined
   return latestEventOfTask(db, taskId, "task_registered")?.payload.resolver;
 }
 
+function assertNotResolverExit(db: Db, task: Task): void {
+  if (resolverMarkOf(db, task.id)) throw new DomainError("a conflict resolver finishes with complete_task or hand_conflict_to_human");
+}
+
 /** ADR 0482 決定2・3 / ADR 0492 決定3: 盤面が人間の回答なしに、書く先の持ち主 `owner` へ解き手を登録する。名義は盤面(解き手を立てると決めたのは
  *  盤面の規則)。assignee は持ち主の担い手(ADR 0459 決定1)—— 担い手がいなければ既定。解き手に届く文は英語で、根と PR・conflict した path・
  *  進行中の merge を解いて commit することだけを言う。 */
@@ -4880,7 +4898,8 @@ export function registerResolver(
         `${counterpart} does not merge cleanly into ${mark.target}, the branch of task "${owner.title}"${pr}. ` +
         `When your checkout opens, the board has started merging ${counterpart} — its value as recorded, at ${RESOLVER_COUNTERPART_REF} in your checkout — into your task branch, ` +
         "unless the branch already contains it; " +
-        `these paths conflicted, with zdiff3 conflict markers: ${conflicted.join(", ")}. Resolve the in-progress merge and commit it.`,
+        `these paths conflicted, with zdiff3 conflict markers: ${conflicted.join(", ")}. Resolve the in-progress merge and commit it. ` +
+        "If a hunk needs human judgment, close the partial merge as a merge commit, even with conflict markers, then use hand_conflict_to_human with your analysis.",
       completion_criteria:
         `The merge is committed on your task branch: its tip contains both ${mark.target} and ${counterpart} as the board recorded them when your checkout opened, ` +
         "and no conflict markers remain.",
@@ -4916,9 +4935,13 @@ function countStart(db: Db, rootId: string, protectedRef: string): number {
       `SELECT COALESCE(MAX(id), 0) FROM events
         WHERE (task_id = @root AND kind IN ('pr_opened', 'pr_branch_pushed'))
            OR (task_id IS NULL AND kind = 'workbench_taken_in' AND json_extract(payload, '$.target') = 'refs/heads/task/' || @root
-               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'))
+               AND (json_extract(payload, '$.carried') = @protectedRef OR json_extract(payload, '$.entry') = 'landing_merge'
+                 OR json_extract(payload, '$.carried') IN (
+                   SELECT 'refs/heads/' || q.question_merge_back_carried FROM tasks q JOIN events fell ON q.id = json_extract(fell.payload, '$.question_id')
+                    WHERE fell.task_id = @root AND fell.kind = 'conflict_fell_to_workbench')))
            OR (kind = 'conflict_settled_outside_observed'
-               AND task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root))`,
+               AND (task_id IN (SELECT id FROM tasks WHERE question_pending_pr_promotion_task_id = @root)
+                 OR task_id IN (SELECT json_extract(payload, '$.question_id') FROM events WHERE task_id = @root AND kind = 'conflict_fell_to_workbench')))`,
     )
     .pluck()
     .get({ root: rootId, protectedRef }) as number;
@@ -4975,6 +4998,11 @@ export function cancelResolverByBoard(
   approvedStopTaskId?: string,
 ): void {
   cancelUnsettledSubtree(db, [resolverId], BOARD_ACTOR_ID, now, { kind: "task_cancelled", ...reason }, "board", approvedStopTaskId);
+}
+
+/** ADR 0482 決定11: the resolver ends its own session and names the question that receives its work. */
+export function recordResolverHandoff(db: Db, resolverId: string, questionId: string, tip: string, actorId: string, now: Date): void {
+  cancelUnsettledSubtree(db, [resolverId], actorId, now, { kind: "task_cancelled", resolver_handoff: { question_id: questionId, tip } }, "worker", resolverId);
 }
 
 /** RCA か(ADR 0278 決定1): 親の cancel を生き延びる付帯子の判定(`survivesParentCancelSql`)と同じ印を読む。 */
@@ -6047,7 +6075,7 @@ function cancelOrigin(
     return { origin_direct_cancel: { reason } };
   }
   // ADR 0482 決定4・6: 盤面が clean な merge で書く先を進めた、または外の変化を観測して倒した解き手 —— 人間の判断の一跳びは無い
-  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload) return {};
+  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_handoff" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

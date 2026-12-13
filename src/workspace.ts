@@ -33,6 +33,7 @@ import {
   beyondBranch,
   beyondBranchWording,
   type CheckoutOrigins,
+  describeBeyondBranch,
   type GitDirOrigins,
   type HeadOrigin,
   type Operation,
@@ -229,6 +230,7 @@ import {
   openLocalMergeQuestionIds,
   raiseKeptWorkQuestion,
   readableInterviewRooms,
+  recordResolverHandoff,
   registerFailureQuestion,
   registerTask,
   releaseOwedBy,
@@ -1975,8 +1977,8 @@ function commitStagedTree(repo: string, tree: string, parent: string | undefined
  *  同じ写しで worktree を読む view(`changedPaths`)を受ける —— 検証は1回で、view が比べる相手は記録した tip。
  *  ADR 0462 決定3: commit message は `checkBeforeRecord` で ref を進める前に調べ、worker が書き直せるようにする。 */
 export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date): string;
-export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>, checkBeforeRecord?: (tip: string, recorded: string) => void): T;
-export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>, checkBeforeRecord?: (tip: string, recorded: string) => void): unknown {
+export function recordTaskCheckoutTip<T>(db: Db, place: RunPlace, taskId: string, now: Date, check: TipCheck<T>, checkBeforeRecord?: (tip: string, recorded: string) => void, reason?: "conflict_handoff"): T;
+export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, now: Date, check?: TipCheck<unknown>, checkBeforeRecord?: (tip: string, recorded: string) => void, reason: "completion_gate" | "conflict_handoff" = "completion_gate"): unknown {
   assertTaskCheckout(place, taskId);
   const { namedPlace } = place;
   const branch = taskBranch(taskId);
@@ -1987,23 +1989,28 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
   // `task/<id>` が進んでいれば、今の値は worker の checkout に無い)
   const refuse = (branches: string[], tip: string): never => {
     const base = git(namedPlace.path, "merge-base", old, tip);
+    const resolver = resolverMarkOf(db, taskId);
+    const verb = reason === "conflict_handoff" ? "hand_conflict_to_human" : "complete_task";
     throw new DomainError(
       branches.map((other) => `the task branch tip contains commits of ${otherTaskClause(db, other)}`).join(" ") +
-        ` Rebuild the task branch with only your own commits — note their shas, \`git reset --hard ${base}\`, then \`git cherry-pick\` each of them — and call complete_task again. If your work needs that task's changes, escalate instead of copying them.`,
+        (resolver
+          ? ` Rebuild the merge with its recorded parents and only your own resolution commits, then call ${verb} again.`
+          : ` Rebuild the task branch with only your own commits — note their shas, \`git reset --hard ${base}\`, then \`git cherry-pick\` each of them — and call complete_task again. If your work needs that task's changes, escalate instead of copying them.`),
     );
   };
   // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
   return withVerifiedUntrustedTip(untrustedTaskCheckout(place), branch, (read) => {
     receiveWorkerTip(db, place, getTask(db, taskId)!, old, { range: "every task", refuse }, read);
     const { tip } = read;
+    // ADR 0482 決定11: a handoff refuses unfinished checkout state before it pins the resolver tip.
+    const checked = () => check?.(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!, () => unrecordableNestedRepos(place, read));
+    const handoff = reason === "conflict_handoff" ? checked() : undefined;
     if (old !== tip) {
       checkBeforeRecord?.(tip, old);
-      boardRefWriter(db, namedPlace, { reason: "completion_gate", taskId, at: now })(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
+      boardRefWriter(db, namedPlace, { reason, taskId, at: now })(ref, tip, () => git(namedPlace.path, "update-ref", "--no-deref", ref, tip, old));
     }
     // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
-    return check
-      ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!, () => unrecordableNestedRepos(place, read))
-      : tip;
+    return reason === "conflict_handoff" ? handoff : check ? checked() : tip;
   }, check && latestPickupBoardRefs(db, taskId));
 }
 
@@ -2043,13 +2050,13 @@ function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: Ve
  *  を、ほかの失敗(上限超過を含む)は消さずにそのまま投げる。task の checkout と同じ作り手で作るので hook は無く、`updateInstead` だけを足して人間の clone からの push を受ける。
  *  人間の branch は書く先と同じ名前で checkout され、全部を展開する(sparse にしない)。開くたびに `board/*` を引き直す。`carried` が無いのは
  *  人間自身の内容の作業台。返すのは実体の綴りの在り処と、使い続ける作業台の持ち主の判定。 */
-function openWorkbench(named: WorkspaceConfig, base: string, target: string, carried?: Carried): { path: string; owner: WorkbenchOwner } {
+function openWorkbench(named: WorkspaceConfig, base: string, target: string, carried?: Carried, seed?: CopySource): { path: string; owner: WorkbenchOwner } {
   const at = workbenchAt(named, base, target, carried);
   // 開くのは盤面の手 —— 作りかけは作り直す(ADR 0382 決定5・6)
   const owner: WorkbenchOwner = workbenchHasRepository(at) ? judgeOnDisk(named, at, target, carried) : { kind: "nothing" };
   if (owner.kind === "nothing") removeTree(at, { maxRetries: 3 });
   const made = !existsSync(at);
-  const path = made ? makeWorkbench(named, at, target) : realpathSync(at);
+  const path = made ? makeWorkbench(named, at, target, seed) : realpathSync(at);
   repointOpened(named, path, made, carried);
   return { path, owner };
 }
@@ -5680,7 +5687,7 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
  *  取り置き(`keepBeyondBranch`)、`task/<id>` は名前の場所の値のまま返す。ADR 0491 決定1〜4: `task/<id>` を進める枝は、書く値(HEAD か WIP)を
  *  名前の場所に入れた後、書く前に1回だけ完了の門と同じ判定に掛け、当たれば同じく取り置く。 */
-function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date): string {
+function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, handoff: boolean): string {
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
   const { namedPlace } = place;
@@ -5692,7 +5699,8 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     const reached = (sha: string) =>
       sha === namedTip || (namedObjects ??= new Set(namedTip ? gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--objects", "--no-object-names", namedTip).split("\n") : [])).has(sha);
     const keep = (refused?: RefusedWork) => keepBeyondBranch(db, place, task, namedTip, read, reached, boardRefs, now, refused);
-    if (read.origins!.head.sha === undefined) return keep();
+    // ADR 0482 決定11: the human's workbench takes in the handed-off tip, so later worker writes stay off that branch.
+    if (handoff || read.origins!.head.sha === undefined) return keep();
     const { tip: head, verified } = read;
     let items = read.beyondBranch!;
     const canAdvance = !namedTip || namedTip === head || missingIn(verified, [namedTip]).size === 0;
@@ -5964,7 +5972,10 @@ function bringTaskCheckout(
       // ADR 0373 決定12: 書く前に基準の行と突き合わせる(門と同じ手)
       namedTip = taskRefAsRecorded(db, namedPlace, taskRef, when);
       // 比べてから worker の repo を読む —— 動いた ref を worker の repo の故障の陰に隠さない
-      nextTip = releaseTip(db, place, task, namedTip, now);
+      const cancelled = latestEventOfTask(db, task.id, "task_cancelled")?.payload;
+      const handoff = cancelled && "resolver_handoff" in cancelled ? cancelled.resolver_handoff.tip : undefined;
+      if (handoff !== undefined && namedTip !== handoff) throw taskRefMoved(namedPlace, taskRef, when, handoff, namedTip);
+      nextTip = releaseTip(db, place, task, namedTip, now, handoff !== undefined);
     }
   } catch (err) {
     // ADR 0417 決定4 / ADR 0481 決定4: 他の task の commit を持つ HEAD と取り置けなかった作業は、決着済みでも唯一の写しを消さない ——
@@ -6165,12 +6176,85 @@ function mergeBackWorkbenchText(db: Db, workspace: WorkspaceConfig, base: string
 /** 作業台の question を答える手の文。 */
 const ANSWER_TAKE_IN = `Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
 
+function handoffWorkbenchText(named: WorkspaceConfig, base: string, target: string, carried: string, tip: string): string {
+  const { path } = openWorkbench(named, base, target, `refs/heads/${carried}`, { source: tip, branch: target });
+  return `The conflict resolver handed off its partial merge (${tip}) at ${path}. ` +
+    `Finish resolving the conflict and commit on ${target}, keeping ${tip} in its history. ${ANSWER_TAKE_IN}`;
+}
+
+/** ADR 0482 決定11: open at the resolver's tip before recording the handoff and cancellation together. */
+export function prepareConflictHandoff(db: Db, resolver: Task, place: RunPlace, base: string, analysis: string, at: Date): (actorId: string, now: Date) => Task {
+  const mark = resolverMarkOf(db, resolver.id);
+  if (!mark) throw new DomainError("only a conflict resolver can hand a conflict to a human");
+  if (getTask(db, resolver.id)?.status !== "in_progress") throw new DomainError("only a running conflict resolver can hand off its work");
+  assertTaskCheckout(place, resolver.id);
+  const named = place.namedPlace;
+  const carried = taskBranch(resolver.id);
+  const tip = recordTaskCheckoutTip(db, place, resolver.id, at, (tip, changedPaths, beyond, nested) => {
+    if (beyond.length > 0) {
+      throw new DomainError(`Put all work on ${carried} and close the merge before calling hand_conflict_to_human again.\n${beyond.map((item) => `- ${describeBeyondBranch(item, carried)}`).join("\n")}`);
+    }
+    const lacking = resolverTipRefusal(db, named, resolver.id, tip);
+    if (lacking) throw new DomainError(describeRefusal(lacking, "hand_conflict_to_human"));
+    const entries = refusedEntries(db, named, resolver, () => at, tip, nested);
+    if (entries.refusal) throw new DomainError(describeRefusal(entries.refusal, "hand_conflict_to_human"));
+    const { base, delta } = entries.judged;
+    const { untrusted } = judgeIntakeInstructions(db, named, named.path, tip, [base], delta, false);
+    if (untrusted.length > 0) {
+      throw new DomainError(`Revert untrusted instruction changes before calling hand_conflict_to_human again: ${untrusted.map(displayWorktreePath).join(", ")}.`);
+    }
+    const changes = changedPaths();
+    if (changes.length > 0) {
+      throw new DomainError(`The task checkout has uncommitted changes. Commit them on ${carried}, even if some conflict markers remain, then call hand_conflict_to_human again.\n${changes.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}`);
+    }
+    return tip;
+  }, undefined, "conflict_handoff");
+  const { target } = mark;
+  const instructions = handoffWorkbenchText(named, base, target, carried, tip);
+  const title = `Resolve the conflict handed off to ${target}`;
+  const ownerId = taskIdOfBranch(target);
+  return (actorId, now) => db.transaction(() => {
+    const question = registerTask(db, {
+      type: "question",
+      title,
+      purpose: `${instructions}\n\nResolver analysis\n\n${analysis}`,
+      completion_criteria: `a human finishes and takes in the conflict resolution on ${target}`,
+      question: [{ title, options: [...MERGE_BACK_WORKBENCH_OPTIONS], recommendation: MERGE_BACK_WORKBENCH_OPTIONS[0] }],
+      question_kind: { kind: "merge_back_workbench", target, carried },
+      parent_id: ownerId,
+    }, now, BOARD_ACTOR_ID, "board");
+    recordResolverHandoff(db, resolver.id, question.id, tip, actorId, now);
+    if (mark.counterpart === exactProtectedBranchRef(named)) {
+      appendEvent(db, { taskId: ownerId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench", question_id: question.id }, at: now });
+    }
+    return question;
+  })();
+}
+
 /** ADR 0492 決定6 / ADR 0371 決定2: merge back の作業台の question への `take in` —— 作業台の tip を書く先へ取り込み、作業台を残した(か消せなかった)
  *  文を返す。運ばれる側の内容がもう書く先に届いている(人間が `take_in_work` で取り込んだ)か運ばれる側のブランチが無ければ、取り込まずに閉じる ——
  *  拒めば持ち主に出口が無い。取り込むものが無ければ作業台を開き直し、その在り処を言って拒む。人間が作業台で直せる拒否は回答の拒否にする。 */
 export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { target, carried }: { target: string; carried: string }, intake: IntakeContext): string | undefined {
   const taskId = taskIdOfBranch(carried);
-  if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId) || !branchMergeEffect(named, target, carried).changesCandidate) return undefined;
+  if (taskBranchLostInForce(db, taskId) || !taskBranchExists(named, taskId)) return undefined;
+  const cancelled = latestEventOfTask(db, taskId, "task_cancelled")?.payload;
+  if (cancelled && "resolver_handoff" in cancelled) {
+    const { tip } = cancelled.resolver_handoff;
+    if (isAncestor(named, tip, `refs/heads/${target}`)) return undefined;
+    const ref = `refs/heads/${carried}`;
+    if (taskRefAsRecorded(db, named, ref, "before workbench intake") !== tip) throw new DomainError(`The handoff no longer has its recorded tip ${tip} on ${carried}.`);
+    const otherTasks = taskWriteOtherTasks(db, named, { target, carried, again: "answer again" });
+    try {
+      const taken = takeInExistingWorkbench(db, named, target, ref, taskId, intake, { checks: { otherTasks, beforeWrite: (read) => {
+        if (read.tip === tip) throw new IntakeRefusedError(`Finish resolving the conflict and commit on ${target} before answering \`take in\`.`);
+      } } });
+      if (taken) return taken.kept;
+      throw new DomainError(handoffWorkbenchText(named, intake.workbenchBase, target, carried, tip));
+    } catch (err) {
+      throwHumanWorkRefusal(err);
+    }
+  }
+  if (!branchMergeEffect(named, target, carried).changesCandidate) return undefined;
   let taken: { kept: string | undefined } | undefined;
   try {
     taken = takeInMergeBack(db, named, { taskId, target }, { ...intake, entry: "merge_back_workbench" });

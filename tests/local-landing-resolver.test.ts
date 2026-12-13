@@ -1,4 +1,6 @@
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, type WorkspaceConfig } from "../src/workspace.js";
 import {
   api,
@@ -11,6 +13,7 @@ import {
   git,
   HOUR,
   makeWorkspace,
+  mcpClient,
   questions,
   registerWork,
   SETUP_REF_WRITE,
@@ -62,6 +65,52 @@ async function resolversOf(board: Tidepool, rootId: string): Promise<Array<{ id:
 }
 
 const statusOf = async (board: Tidepool, taskId: string) => (await api(board.baseUrl, "GET", `/api/tasks/${taskId}`)).json.status;
+
+it("ローカル着地の解き手の worker 面は託す動詞を持ち、他の出口を拒む", async () => {
+  const workspace = await makeWorkspace("local-landing-resolver-handoff");
+  t = await bootTidepool({ workspace });
+  const { second, question } = await conflictingSecondLanding(t);
+  expect((await answer(t, question.id)).status).toBe(409);
+  const [resolver] = await resolversOf(t, second.id);
+  const id = resolver!.id;
+  await vi.waitFor(async () => expect(await statusOf(t, id)).toBe("in_progress"));
+  const client = await mcpClient(t.mcpBaseUrl, id);
+  const ordinary = await mcpClient(t.mcpBaseUrl, second.id);
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.find(({ name }) => name === "hand_conflict_to_human")?.description).toMatch(/which hunk.*options.*recommendation/);
+    const hidden = ["escalate", "declare_premise_breach", "decompose", "redecompose", "continue_decomposition"];
+    for (const name of hidden) {
+      expect(tools.map((tool) => tool.name)).not.toContain(name);
+      expect((await client.callTool({ name, arguments: {} })).isError).toBe(true);
+    }
+    expect((await ordinary.listTools()).tools.map(({ name }) => name)).not.toContain("hand_conflict_to_human");
+    expect((await ordinary.callTool({ name: "hand_conflict_to_human", arguments: { analysis: "A decision." } })).isError).toBe(true);
+    const current = await client.callTool({ name: "get_current_task", arguments: {} });
+    expect(current.isError).not.toBe(true);
+    expect(JSON.stringify(current)).toContain("hand_conflict_to_human");
+    const checkout = checkoutOf(t.db, id);
+    git(checkout, "add", "feature.txt");
+    git(checkout, "commit", "--quiet", "--no-edit");
+
+    const handed = await client.callTool({ name: "hand_conflict_to_human", arguments: { analysis: "Choose the default value for feature.txt." } });
+
+    expect(handed.isError, JSON.stringify(handed)).not.toBe(true);
+    const [result] = handed.content as [{ text: string }];
+    const handoff = JSON.parse(result.text);
+    expect(handoff).toMatchObject({ id, status: "cancelled", question_id: expect.any(String), session_over: expect.any(String) });
+    expect((await answer(t, question.id)).status).toBe(409);
+
+    const workbench = workbenchPath(join(t.dir, "workspaces"), { task: second.id }, `task/${id}`);
+    commitWork(workbench, "feature.txt", "the human's decision\n");
+    expect((await api(t.baseUrl, "POST", `/api/tasks/${handoff.question_id}/answer`, { answers: ["take in"] })).status).toBe(200);
+    expect((await answer(t, question.id)).status).toBe(200);
+    expect(git(workspace.path, "show", "main:feature.txt")).toBe("the human's decision");
+  } finally {
+    await client.close();
+    await ordinary.close();
+  }
+});
 
 it("拒まれた merge が立てた解き手はすぐ拾われ、MCP で解いて完了すると解決が task/<root> に帰り、盤面は自分で着地せず、答え直しの merge が着地する", async () => {
   const workspace = await makeWorkspace("local-landing-resolver-resolves");

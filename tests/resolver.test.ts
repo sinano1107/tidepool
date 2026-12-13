@@ -6,9 +6,12 @@ import { openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, listEvents, TASK_DIFF_START_REF } from "../src/events.js";
 import type { ConflictedPath } from "../src/git.js";
+import { submitAnswer } from "../src/human-verbs.js";
 import { landingBlock, raiseRootResolver, registerLocalMergeQuestion, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { cancelResolverByBoard, cancelTaskDirectly, completeTask, declarePremiseBreach, getTask, hasUnfinishedChildren, listChildren, liveCatchUpWorkbench, nextCatchUpReceiver, nextSlotTask, openPrPromotionQuestionIds, pickupTask, questionBlocking, registerResolver, registerTask, resolverMarkOf, settleQuestionAsObserved, type Task, taskHistoryRows } from "../src/tasks.js";
-import { boardRefWriter, catchUpTaskBranch, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { workbenchPath } from "../src/workbench.js";
+import { boardRefWriter, catchUpTaskBranch, prepareConflictHandoff, type RunPlace, recordTaskCheckoutTip, refusedEntries, releaseWorkspace, resolutionNeedsReview, resolverTipRefusal, settleCleanResolverAtPickup, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { unusedLanding } from "./fakes.js";
 import {
   addSubmodule,
   boardAdvancesTaskBranch,
@@ -136,6 +139,92 @@ function resolveAndCommit(place: RunPlace) {
   git(place.path, "commit", "--quiet", "--no-edit");
 }
 
+it("託した解き手は cancelled になり、分析つきの question が途中の merge commit から開いた作業台を指す", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const base = await tempDir("tidepool-workbenches-");
+  const target = `task/${root.id}`;
+  const original = git(ws.path, "rev-parse", target);
+  const analysis = "conflict.txt changes the default. Both defaults are valid. Keep the protected branch default for compatibility.";
+  git(place.path, "add", "conflict.txt");
+  git(place.path, "commit", "--quiet", "--no-edit");
+  const partial = git(place.path, "rev-parse", "HEAD");
+
+  const question = prepareConflictHandoff(db, resolver, place, base, analysis, NOW)(EXECUTOR, NOW);
+
+  expect(getTask(db, resolver.id)?.status).toBe("cancelled");
+  expect(latestEventOfTask(db, resolver.id, "task_cancelled")).toMatchObject({ actor_id: EXECUTOR, payload: { resolver_handoff: { question_id: question.id, tip: partial } } });
+  expect(question).toMatchObject({ parent_id: root.id, status: "todo" });
+  expect(question.purpose).toContain(analysis);
+  expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBe(question.id);
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("workbench");
+  const workbench = workbenchPath(base, { task: root.id }, `task/${resolver.id}`);
+  expect(question.purpose).toContain(workbench);
+  expect(git(workbench, "rev-parse", target)).toBe(partial);
+  expect(git(workbench, "show", "HEAD:conflict.txt")).toContain("<<<<<<<");
+  expect(git(ws.path, "rev-parse", target)).toBe(original);
+});
+
+it("解き手は merge の途中も、merge commit の後に残った未 commit の作業も託せない", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff-refuses-uncommitted");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const base = await tempDir("tidepool-workbenches-");
+  const prepare = () => prepareConflictHandoff(db, resolver, place, base, "A human chooses the default.", NOW);
+  const branch = `task/${resolver.id}`;
+  const original = git(ws.path, "rev-parse", branch);
+
+  expect(prepare).toThrow(/`git merge` is in progress/);
+  resolveAndCommit(place);
+  writeFileSync(join(place.path, "conflict.txt"), "an uncommitted edit\n");
+  expect(prepare).toThrow(/uncommitted changes/);
+
+  expect(getTask(db, resolver.id)?.status).toBe("in_progress");
+  expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
+  expect(git(ws.path, "rev-parse", branch)).toBe(original);
+});
+
+it("人間の回答は途中の merge だけでは拒まれ、解決を commit するとその祖先ごと取り込んで印が外れる", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff-intake");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const base = await tempDir("tidepool-workbenches-");
+  git(place.path, "add", "conflict.txt");
+  git(place.path, "commit", "--quiet", "--no-edit");
+  const partial = git(place.path, "rev-parse", "HEAD");
+  const question = prepareConflictHandoff(db, resolver, place, base, "A human chooses the default.", NOW)(EXECUTOR, NOW);
+  releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);
+  const answer = () => submitAnswer({ db, landing: unusedLanding, workspace: ws, workspacesDir: base, pollNow: () => {} }, question, ["take in"], undefined, () => NOW, "webui");
+
+  await expect(answer()).rejects.toThrow(/finish resolving the conflict and commit/i);
+  const target = `task/${root.id}`;
+  const workbench = workbenchPath(base, { task: root.id }, `task/${resolver.id}`);
+  commitWork(workbench, "conflict.txt", "the human's decision\n");
+  const human = git(workbench, "rev-parse", "HEAD");
+  await answer();
+
+  expect(getTask(db, question.id)?.status).toBe("done");
+  expect(git(ws.path, "rev-parse", `${target}^2`)).toBe(human);
+  expect(git(ws.path, "merge-base", "--is-ancestor", partial, target)).toBe("");
+  expect(git(ws.path, "show", `${target}:conflict.txt`)).toBe("the human's decision");
+  expect(liveCatchUpWorkbench(db, root.id, COUNTERPART)).toBeUndefined();
+  expect(nextCatchUpReceiver(db, root.id, COUNTERPART)).toBe("resolver");
+});
+
+it("託した後の書き込みは解放で取り置かれ、作業台に託した tip は進まない", async () => {
+  const { db, ws, root } = await conflictedRoot("resolver-handoff-after-write");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  const base = await tempDir("tidepool-workbenches-");
+  resolveAndCommit(place);
+  const handed = git(place.path, "rev-parse", "HEAD");
+  prepareConflictHandoff(db, resolver, place, base, "The default needs a decision.", NOW)(EXECUTOR, NOW);
+  commitWork(place.path, "late.txt", "unexpected additional work\n");
+  const late = git(place.path, "rev-parse", "HEAD");
+
+  releaseWorkspace(db, place, getTask(db, resolver.id)!, NOW);
+
+  expect(git(ws.path, "rev-parse", `task/${resolver.id}`)).toBe(handed);
+  expect(latestEventOfTask(db, resolver.id, "task_checkout_beyond_branch_kept")?.payload.items).toContainEqual(expect.objectContaining({ sha: late }));
+});
+
 it("盤面が人間の回答なしに根へ解き手を登録する —— 名義は盤面、印は書く先と相手側、assignee は根の担い手、question は立てない", async () => {
   const { db, root } = await conflictedRoot("resolver-registration");
 
@@ -149,7 +238,7 @@ it("盤面が人間の回答なしに根へ解き手を登録する —— 名�
   for (const element of [`task/${root.id}`, '"root"', "PR #7", "conflict.txt, lib/b.ts", "origin/main", "zdiff3", "Resolve the in-progress merge and commit it."]) {
     expect(text).toContain(element);
   }
-  expect(text).not.toMatch(/hand|escalate|human/i);
+  expect(text).toContain("use hand_conflict_to_human with your analysis");
 });
 
 it("解き手の pickup は書く先と相手側の値を記録し、checkout に相手側の閉包と conflict の印(zdiff3)つきの進行中の merge を置く", async () => {
