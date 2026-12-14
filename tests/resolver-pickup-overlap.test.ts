@@ -33,8 +33,8 @@ async function overlapBoard(name: string, assigneeDeps?: AssigneeDeps) {
     recordPrOpened(db, getTask(db, r.id)!, prNumber, pushed, clock.now(), { merge }, undefined);
   };
   /** 根の追いつきの解き手(保護ブランチとの conflict)。 */
-  const resolverOf = (r: Task): Task =>
-    registerResolver(db, getTask(db, r.id)!, { mark: { target: `task/${r.id}`, counterpart: "refs/remotes/origin/main" }, conflicted: ["shared.txt"], prNumber: null }, clock.now())!;
+  const resolverOf = (r: Task, counterpart = "refs/remotes/origin/main"): Task =>
+    registerResolver(db, getTask(db, r.id)!, { mark: { target: `task/${r.id}`, counterpart }, conflicted: ["shared.txt"], prNumber: null }, clock.now())!;
   const awaits = (resolver: Task) => resolverPickupAwaits(db, workspace, getTask(db, resolver.id)!);
   return { db, clock, github, publish, landing, root, openPr, resolverOf, awaits };
 }
@@ -103,4 +103,15 @@ it("path が重なる先の解き手を待ち、走っている解き手は pick
 
   pickupTask(b.db, getTask(b.db, second.id)!, "tako", b.clock.now());
   expect(b.awaits(first)).toBe(second.id);
+});
+
+it("根の解き手は先の merge back の解き手を待たず、merge back の解き手は重なるキューの根も先の根の解き手も待たない", async () => {
+  const b = await overlapBoard("resolver-overlap-merge-back");
+  b.resolverOf(b.root("shared.txt"), "refs/heads/task/carried");
+  const rootResolver = b.resolverOf(b.root("shared.txt"));
+  expect(b.awaits(rootResolver)).toBeUndefined();
+
+  b.openPr(b.root("shared.txt"), 2, "auto_if_ci_green");
+  const mergeBack = b.resolverOf(b.root("shared.txt"), "refs/heads/task/carried");
+  expect(b.awaits(mergeBack)).toBeUndefined();
 });

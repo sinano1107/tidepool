@@ -765,9 +765,9 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
 }
 
 /** ADR 0482 決定7 / ADR 0492 決定2: 根の解き手 `resolver` の pickup が待つ相手の id —— path が重なり、人間を待たずに着地へ進む根(無人 merge の
- *  キューにいて conflict していない —— 生きている解き手も作業台も無い)か、path が重なる先の根の解き手(`resolversAhead`)。重なりは各根の
- *  `task/<root>` が保護ブランチに対して変える path で読む(PR の無い根も同じ)。`named` は解き手の名前の場所で、`task/<root>` がそこに無い根は
- *  別の workspace の根なので比べない。merge back の解き手と、待つ相手が無ければ undefined。 */
+ *  キューにいて CI と merge だけを待つ —— 着地の門が開いていて(生きている受け手も、付いた子も、異議も無い)、追いつきの作業台も無い)か、
+ *  path が重なる先の根の解き手(`resolversAhead`)。重なりは各根の `task/<root>` が保護ブランチに対して変える path で読む(PR の無い根も同じ)。
+ *  `named` は解き手の名前の場所で、`task/<root>` がそこに無い根は別の workspace の根なので比べない。merge back の解き手と、待つ相手が無ければ undefined。 */
 export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: Task): string | undefined {
   const protectedRef = exactProtectedBranchRef(named);
   if (!isRootResolver(db, resolver.id, protectedRef)) return undefined;
@@ -777,8 +777,7 @@ export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: T
   const overlaps = (rootId: string) => changedPaths(rootId).some((path) => own.some((ownPath) => worktreePathsOverlap(path, ownPath)));
   const landingRoot = listPendingAutoMerges(db).find(
     ({ task_id }) =>
-      task_id !== resolver.parent_id &&
-      liveRootResolver(db, task_id, protectedRef) === undefined &&
+      landingBlock(db, task_id) === null &&
       liveCatchUpWorkbench(db, task_id, protectedRef) === undefined &&
       overlaps(task_id),
   );
