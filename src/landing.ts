@@ -12,7 +12,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, type PrOutsideChange, parseEventRow, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { type ConflictedPath, git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { type ConflictedPath, diffTreeEntries, git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides, worktreePathsOverlap } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
@@ -71,6 +71,7 @@ import {
   registerTask,
   resolverMarkOf,
   resolverRaisedInPeriod,
+  resolversAhead,
   settleQuestionAsObserved,
   subtreeSql,
   type Task,
@@ -761,6 +762,28 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
       return endedBlock ?? null;
     }
   };
+}
+
+/** ADR 0482 決定7 / ADR 0492 決定2: 根の解き手 `resolver` の pickup が待つ相手の id —— path が重なり、人間を待たずに着地へ進む根(無人 merge の
+ *  キューにいて conflict していない —— 生きている解き手も作業台も無い)か、path が重なる先の根の解き手(`resolversAhead`)。重なりは各根の
+ *  `task/<root>` が保護ブランチに対して変える path で読む(PR の無い根も同じ)。`named` は解き手の名前の場所で、`task/<root>` がそこに無い根は
+ *  別の workspace の根なので比べない。merge back の解き手と、待つ相手が無ければ undefined。 */
+export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: Task): string | undefined {
+  const protectedRef = exactProtectedBranchRef(named);
+  if (!isRootResolver(db, resolver.id, protectedRef)) return undefined;
+  const changedPaths = (rootId: string) =>
+    taskBranchExists(named, rootId) ? diffTreeEntries(named.path, protectedRef, `refs/heads/${taskBranch(rootId)}`, { mergeBase: true }).map(({ path }) => path) : [];
+  const own = changedPaths(resolver.parent_id!);
+  const overlaps = (rootId: string) => changedPaths(rootId).some((path) => own.some((ownPath) => worktreePathsOverlap(path, ownPath)));
+  const landingRoot = listPendingAutoMerges(db).find(
+    ({ task_id }) =>
+      task_id !== resolver.parent_id &&
+      liveRootResolver(db, task_id, protectedRef) === undefined &&
+      liveCatchUpWorkbench(db, task_id, protectedRef) === undefined &&
+      overlaps(task_id),
+  );
+  if (landingRoot) return landingRoot.task_id;
+  return resolversAhead(db, resolver).find((id) => isRootResolver(db, id, protectedRef) && overlaps(getTask(db, id)!.parent_id!));
 }
 
 /** question 自身の記録に残る観測(ADR 0265 決定1)。根から導く種類を除いた印の全部 —— 種類を足してここを足さないと typecheck が落ちる。 */

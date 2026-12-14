@@ -30,7 +30,7 @@ import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
 import type { IssueExpansion } from "./issue-trust.js";
-import { blockingRootOf } from "./landing.js";
+import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
 import { registerDueMetaReviews } from "./meta-review.js";
@@ -941,6 +941,11 @@ export function startScheduler(deps: {
     }
   }
 
+  /** ADR 0482 決定7: 根の解き手は、path が重なり人間を待たずに着地へ進む根か、path が重なる先の解き手がある間は外す —— 待つ間は相手側を引き直さず、
+   *  merge も試さない。 */
+  const resolverAwaitsOverlap = (head: Task, entered: EnteredPlace | undefined) =>
+    resolverMarkOf(db, head.id) !== undefined && skipsAtPickupPlace(head, entered, (named) => resolverPickupAwaits(db, named, head) !== undefined);
+
   /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
    *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
   const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
@@ -961,7 +966,7 @@ export function startScheduler(deps: {
       const entered = entrance.pass;
       // ADR 0482 決定4: 解き手の pickup の直前に根の PR を読み直し、外の push・merge・close なら盤面が cancel して拾わない
       if (await cancelResolverOnOutsideChange?.(head)) return { skip: "head" };
-      if ((await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
+      if ((await resolverAwaitsOverlap(head, entered)) || (await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);

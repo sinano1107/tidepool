@@ -4,7 +4,7 @@ import { openDb } from "../src/db.js";
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { getTask, registerResolver, registerTask } from "../src/tasks.js";
+import { getTask, recordPrOpened, registerResolver, registerTask } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
@@ -127,4 +127,60 @@ it("pickup の直前の読み直しで外の変化を読んだ解き手は拾わ
   // 読み直しは入口の clean な merge より先 —— 外で決着した PR の根の task/<root> を盤面が進めない
   expect(git(ws.path, "rev-parse", `task/${root.id}`)).toBe(tip);
   expect(getTask(db, resolver.id)?.status).toBe("todo");
+});
+
+// ADR 0482 決定7: path が重なり無人 merge のキューにいる根がある間、根の解き手は拾われず、次の task が拾われる —— 待つ相手の読みは
+// `resolverPickupAwaits` のテストにある
+it("path が重なる根が無人 merge のキューにいる間、解き手は拾われず、次の task が拾われる", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const { workspace: ws, publish } = await makeRemoteBackedWorkspace("resolver-entrance-overlap");
+  await leaveBaseline(db, ws);
+  const doneRoot = async (title: string) => {
+    const root = registerTask(db, { type: "work", title, purpose: "p", completion_criteria: "c", workspace: ws.name }, NOW, ...HUMAN_WEBUI);
+    const place = await prepareAtPickup(db, ws, root);
+    commitWork(place.path, "shared.txt", `${title}\n`);
+    completeAtGate(db, root, recordTaskCheckoutTip(db, place, root.id, NOW), NOW);
+    releaseWorkspace(db, place, getTask(db, root.id)!, NOW, false, undefined, undefined, true);
+    settleReviews(db, NOW);
+    return getTask(db, root.id)!;
+  };
+  const root = await doneRoot("root");
+  const landing = await doneRoot("landing");
+  recordPrOpened(db, landing, 2, git(ws.path, "rev-parse", `task/${landing.id}`), NOW, { merge: "auto_if_ci_green" }, undefined);
+  // 保護ブランチは同じ file で進み、解き手の merge は conflict する —— 待たなければ拾われる
+  publish("shared.txt", "protected\n", "advance origin's main");
+  const resolver = registerResolver(db, root, { mark: { target: `task/${root.id}`, counterpart: "refs/remotes/origin/main" }, conflicted: ["shared.txt"], prNumber: null }, NOW)!;
+  const next = registerTask(db, { type: "work", title: "next", purpose: "p", completion_criteria: "c", workspace: ws.name }, NOW, ...HUMAN_WEBUI);
+  const clock = new FakeClock();
+  const worker = new ScriptedWorker(clock);
+  const slot = new Slot();
+  const containers = fakeContainers();
+  const resolve = () => ws;
+  const scheduler = startScheduler({
+    retrospectiveCalls: noRetrospectiveCalls,
+    converge: async () => [],
+    db,
+    clock,
+    slot,
+    worker,
+    containers,
+    onSpawnFailed: spawnFailureHandler({ db, clock, slot, resolve, pollNow: () => scheduler.pollNow() }, containers),
+    onRecordContainerFailed: () => {},
+    onPickupStopped: queueReturnHandler({ db, clock, slot, resolve, pollNow: () => scheduler.pollNow() }, containers, { defaultWorkspaceName: ws.name }),
+    onInstructionStop: () => {},
+    taskExecutionCandidates: implicitTaskExecutionCandidates(db),
+    workspace: ws,
+    resolveWorkspace: resolve,
+    workspacesDir: await tempDir("resolver-entrance-rooms-"),
+  });
+  onTestFinished(() => scheduler.stop());
+
+  await clock.advance(HOURLY);
+
+  await vi.waitFor(() => expect(worker.started.map((s) => s.id)).toEqual([next.id]));
+  expect(getTask(db, resolver.id)?.status).toBe("todo");
+  expect(quarantineQuestion(db, "workspace", ws.name)).toBeUndefined();
 });
