@@ -16,7 +16,9 @@ model の一覧から消え、写しは残る(model は呼ばず、一覧の段�
    command(checkout の skill・command、同梱の skill)。その名前には、どの理由でも `Skill(<名前>)` の deny を置かない —— 許可リストの差分でも、集合の外の鍵の withheld
    (ADR 0472 決定2)でも。ADR 0497 決定5・7 の「閉じる」は中身を変えず、Claude での手段だけを替える。解錠の列の名前は、元が model から
    呼べるかに依らず、すべて写しとして届ける(ADR 0497 決定1 のまま)。
-2. **上書きが効いていることを、spawn のたびに worker の init 行で確かめる。** 閉じた名前が init の `skills` にも `slash_commands` にも無いこと。
+2. **上書きが効いていることを、spawn のたびに worker の init 行で確かめる。** 閉じた名前が init の `skills` にも `slash_commands` にも無いこと。ただし CLI 組み込みの
+   command(`skills` に載らず、model が Skill で呼ぶ相手でない)が同じ名前で `slash_commands` に残るのは、ずれに数えない —— `off` が
+   消せる組み込みは決まった集合だけで、消せない1つの名前で Claude 全体を止めることになる。
    道具の面を報告する init 行でこの2つの欄が読めなければ、成り立っていないと数える。崩れていれば session を回収し、Claude の Harness の
    封じ込めだけを Quarantine にする(Codex は流れ続ける —— 床が崩れたのは Claude の設定の鍵である)。deny の flag と違い、設定の鍵は CLI が
    落とせば黙って開くからである。question に答えたときの検査し直しも、`off` を載せて撃ち、効いていることを確かめる。Codex は、spawn の前に閉じた設定で skill を
