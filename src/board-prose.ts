@@ -192,17 +192,27 @@ function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instru
   return `An earlier session of this task has already run${instructed ? " at this stage" : ""}: ${whereToLook} before starting work.`;
 }
 
-// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは
-// read-only を運ぶ型では review_allowed_commands 次第(決定7)
+// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは read-only を運ぶ型では
+// 許されたコマンド次第(ADR 0460 決定7)。ADR 0490 決定7: 許可は在庫でなく、Claude の review はその前置を上の行で受け取る
 const TOOLCHAIN_RULE =
   "The toolchain (language runtimes and package managers) is fixed by the host. " +
   "Do not try to install language runtimes, version managers, or system packages. " +
-  "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+  "Installing the workspace's dependencies is fine if the commands this session may run allow it. " +
   `If a tool or version you need is missing, stop and report it instead of working around it. ${definitionsOf("toolchain")}`;
+
+/** ADR 0490 決定7: Review command allowlist の前置を、通信先の許可リストの行と同じ形で伝える。床の無い session(undefined)には何も言わない。 */
+function commandAllowlistLine(reviewAllowedCommands: readonly string[] | undefined): string {
+  if (reviewAllowedCommands === undefined) return "";
+  const rule = "Commands that are not read-only are deny-by-default.";
+  return reviewAllowedCommands.length > 0
+    ? `\n\n${rule} Besides read-only commands, this session may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. Do not retry a refused command; use one of these forms.`
+    : `\n\n${rule} This session cannot run any command that is not read-only. Do not retry a refused command.`;
+}
 
 function workerProtocol(
   task: Task,
   allowedDomains: string[] | undefined,
+  reviewAllowedCommands: readonly string[] | undefined,
   verbs: TaskVerbSwap,
   githubVerbs: readonly GitHubVerb[],
   findingsHandling: string,
@@ -225,7 +235,7 @@ function workerProtocol(
     : "Network egress is deny-by-default. This session cannot fetch from any external domain. Do not retry external downloads.";
   // ADR 0455 決定7。worker に gh の資格情報を渡す案は ADR 0450 で却下 —— 事実を言い、面に出ない tool は指さない
   const gh = `The \`gh\` CLI has no GitHub authentication in this environment.${githubVerbs.length > 0 ? " Reach GitHub through the `gh_*` tools." : ""}`;
-  return `${protocol}\n\n${network}\n\n${TOOLCHAIN_RULE}\n\n${gh}`;
+  return `${protocol}\n\n${network}${commandAllowlistLine(reviewAllowedCommands)}\n\n${TOOLCHAIN_RULE}\n\n${gh}`;
 }
 
 /** One roster line's text (issue #43 / ADR 0014): "name — description",
@@ -531,6 +541,8 @@ export function boardProse(input: {
   profile: AuthorityProfile;
   doctrine: string;
   allowedDomains: string[] | undefined;
+  /** この session が走る Review command allowlist の前置(ADR 0490 決定7)—— その床を持たない session(Codex、review 以外の type)は undefined。 */
+  reviewAllowedCommands?: readonly string[];
   /** task ごとの verb の差し替え(adapter が doctrine を組んだのと同じ値)。 */
   verbs: TaskVerbSwap;
   /** この spawn の `githubVerbSurface` が面に出す GitHub の verb(伏せたときは空)。 */
@@ -557,7 +569,7 @@ export function boardProse(input: {
     ["roster", rosterSection(roster)],
     ["doctrine", `\n\n${input.doctrine}${stage ? `\n\n${stageInstruction(stage, input.verbs)}` : ""}`],
     ["interview_discipline", task.type === "interview" ? `\n\n${INTERVIEW_DISCIPLINE}` : ""],
-    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
+    ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.reviewAllowedCommands, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
     ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],

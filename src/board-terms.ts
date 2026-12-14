@@ -112,6 +112,13 @@ export const BOARD_TERMS = {
     definition:
       "A recipient question asks a human who takes a pending child when its assignee cannot take it, or when an objection repair’s carrier has yet to execute its task. Choosing a current candidate registers the child with that assignee. Declining skips the registration",
   },
+  /** ADR 0490 決定5: 管理MCP の question の `allowlist_refusals` 注釈を読む人間の代理(#4565)。 */
+  allowlistRefusal: {
+    glossary: "Allowlist refusal",
+    definition:
+      "An allowlist refusal is a worker's operation the board observed being refused because a value the human writes did not allow it: a shell command outside the review command allowlist, " +
+      "or a network destination outside the domain allowlist. Refusals no value could open, such as an explicit deny or a board hook, are not counted",
+  },
 } as const satisfies Record<string, { glossary: string; definition: string }>;
 
 export type BoardTerm = keyof typeof BOARD_TERMS;

@@ -1122,7 +1122,7 @@ it("組み込みの agent の定義の部分は builtin 旗を持ち、記憶の
 });
 
 // ADR 0460 決定4: 道具立ての規則は網の段落と同じく型を問わず protocol に載る。依存を入れられるとは断言しない —— 許されたコマンド
-// 次第である(Claude の read-only を運ぶ型では review_allowed_commands が決める、決定7)
+// 次第である(ADR 0490 決定7: Claude の review はその前置を同じ protocol の行で受け取る)
 it("protocol の文は work でも review でも道具立ての規則を伝え、依存を入れることは許されたコマンド次第と言う(ADR 0460 決定4)", async () => {
   const db = openDb(":memory:");
   const at = new Date("2026-12-05T00:00:00.000Z");
@@ -1135,7 +1135,7 @@ it("protocol の文は work でも review でも道具立ての規則を伝え�
     expect(protocol).toContain(
       "The toolchain (language runtimes and package managers) is fixed by the host. " +
         "Do not try to install language runtimes, version managers, or system packages. " +
-        "Installing the workspace's dependencies is fine if the commands you are permitted to run allow it. " +
+        "Installing the workspace's dependencies is fine if the commands this session may run allow it. " +
         "If a tool or version you need is missing, stop and report it instead of working around it.",
     );
   }

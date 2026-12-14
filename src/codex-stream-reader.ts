@@ -166,5 +166,7 @@ export function codexExitFields(observed: CodexStreamObservation): WorkerStreamE
     reported_error: observed.reportedError,
     last_message: observed.lastMessage,
     turn_ran: observed.turnRan,
+    // ADR 0490 決定4: Codex にはコマンドの層が無く(ADR 0460 決定7)、通信先の拒否の構造化された証拠も読まない
+    allowlist_refusals: { domain: null },
   };
 }

@@ -286,6 +286,7 @@ it("Claude の読み手は行の列から usage 一式・CLI の報告した失�
     reported_error: "API error status 500: Overloaded",
     last_message: "parser done",
     turn_ran: true,
+    allowlist_refusals: { domain: null },
   });
 });
 
@@ -312,11 +313,12 @@ it("Codex の読み手は行の列から正規化した usage・`turn.failed` �
     reported_error: "stream disconnected",
     last_message: "parsed",
     turn_ran: true,
+    allowlist_refusals: { domain: null },
   });
 });
 
 it("Codex の読み手は消費の報告が無くても空の stream 観測を常に返す", () => {
-  expect(liveCodex([])).toEqual({ usage: null, model_swaps: [], refusals: [], advisor: null, reported_error: null, last_message: null, turn_ran: false });
+  expect(liveCodex([])).toEqual({ usage: null, model_swaps: [], refusals: [], advisor: null, reported_error: null, last_message: null, turn_ran: false, allowlist_refusals: { domain: null } });
 });
 
 it.each([
@@ -343,6 +345,26 @@ it.each([
     ...live(lines),
     turn_ran: turnRan,
   });
+});
+
+const DENIED = JSON.stringify({ type: "result", is_error: false, permission_denials: [{ tool_name: "Bash", tool_use_id: "b1", tool_input: { command: "npx vitest run" } }] });
+
+it.each([
+  ["Claude の review", "review", "claude-code", [DENIED], { command: [{ subject: "npx vitest run" }], domain: null }],
+  ["Claude の review の結果の行が無い session", "review", "claude-code", [], { command: null, domain: null }],
+  ["Claude の work", "work", "claude-code", [DENIED], { domain: null }],
+  ["修理子の type", "memory_repair", "claude-code", [DENIED], { domain: null }],
+  ["Codex の review", "review", "codex", CODEX_STREAM, { domain: null }],
+] as const)("%s の復旧は許可リストの拒否を床ごとに 配列 / null / 鍵なし で記録する(ADR 0490 決定3・4)", async (_, type, harness, lines, expected) => {
+  const b = await board(0);
+  const task = registerTask(b.db, { type, title: type, purpose: "p", completion_criteria: "c", parent_id: b.task.id }, at, ...HUMAN_WEBUI);
+  const spawned = appendEvent(b.db, { taskId: task.id, actorId: "deckhand", origin: "board", at, payload: { ...WORKER_SPAWNED, harness } });
+  writeFileSync(join(b.logDir, `${task.id}.${spawned}.stream.jsonl`), lines.join("\n"));
+
+  b.close();
+
+  const exited = listEvents(b.db, task.id).find((e) => e.kind === "worker_exited")?.payload;
+  expect(exited?.kind === "worker_exited" && exited.allowlist_refusals).toEqual(expected);
 });
 
 it("result 行の無い transcript では usage は欠測、最後の発話は埋まる", async () => {

@@ -238,7 +238,7 @@ async function stillOpenQuestion(answered: WireContract['POST /api/tasks/:id/ans
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
-  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout'>>,
+  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout' | 'allowlist_refusals'>>,
   icons: AppIcons,
 ): TpQuestion {
   // who issued the question — the board itself (issue #261) or an agent
@@ -297,6 +297,8 @@ function toQuestionCardShape(
     freeText: q.free_text ?? true,
     // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout 全部の数と大きさを、この question の checkout を持つ間はその一覧と中身を出す
     ...(q.held_checkout && { boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held }),
+    // ADR 0490 決定5: 結ばれた task の許可リストの拒否は盤面の `allowlist_refusals` 注釈が答える
+    allowlistRefusals: q.allowlist_refusals,
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
     ...((q.question_quarantine_kind === 'tableRow' || q.question_quarantine_kind === 'tableRowEffort') && { opensSettings: true }),
     // 宛先の question は承認を畳む(ADR 0459 決定5)—— 承認の印は付けず、名前での登録が親の risk を上げることだけを注記する

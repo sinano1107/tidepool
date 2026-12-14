@@ -229,7 +229,7 @@ it("the log is a filtered view of the event stream, not a copy in its own table"
     ["decision_logged", "completion_reported"].includes(e.kind),
   );
   const log = (await api(t.baseUrl, "GET", "/api/log")).json;
-  expect(log.entries.map(({ workspace, unread, objections, cause, wrong_memory_entries, evidence, worker_spawned_event_id, interview, no_work_repair, passed_completion, ...rest }: any) => rest)).toEqual(
+  expect(log.entries.map(({ workspace, unread, objections, cause, wrong_memory_entries, evidence, worker_spawned_event_id, interview, no_work_repair, passed_completion, allowlist_refusals, ...rest }: any) => rest)).toEqual(
     humanFacing,
   );
   expect(humanFacing.length).toBeGreaterThan(0);
