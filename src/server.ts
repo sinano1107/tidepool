@@ -876,6 +876,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       ...workerMcpScope,
       slot,
       clock: options.clock,
+      workspacesDir: options.workspacesDir,
       // ADR 0109 決定1: 最終 verb の後の解放は、この supervisor の回収済み観測の
       // 後ろでしか走らない
       containers,

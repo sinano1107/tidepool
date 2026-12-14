@@ -335,7 +335,7 @@ export type EventPayload =
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content" }
   // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
   // 開いている着地の question から導く
-  | { kind: "conflict_fell_to_workbench" }
+  | { kind: "conflict_fell_to_workbench"; question_id?: string }
   // ADR 0092 / ADR 0106 / ADR 0492 決定3: 着地を1つの門(付帯子 / 書く先の生きている受け手 / 未束ねの異議)で見送った事実。
   | {
       kind: "landing_deferred";
@@ -429,6 +429,7 @@ export type EventPayload =
   // ADR 0482 決定4: 解き手の立った conflict を人間が外で扱ったと盤面が観測した —— PR の head が盤面の最後に push した値から外で動いた・PR が外で
   // merge か close された。盤面の名義で cancel し、作業台を開かない
   | { kind: "task_cancelled"; resolver_observed: PrOutsideChange }
+  | { kind: "task_cancelled"; resolver_handoff: { question_id: string; tip: string } }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free
   // text (null when they gave none). Shared by every task the cascade touches
@@ -1014,6 +1015,7 @@ export type RefWriteReason =
   | "protected_branch_follow"
   | "resting_position"
   | "completion_gate"
+  | "conflict_handoff"
   | "release"
   | "merge_back"
   | "catch_up"

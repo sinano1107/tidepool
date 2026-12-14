@@ -2,11 +2,12 @@
  *  その Harness に実在する機構の名前だけである。 */
 
 import { type BoardRef, beyondBranchWording } from "./beyond-branch.js";
-import { BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
+import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./board-terms.js";
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
 import { displayWorktreePath } from "./git.js";
+import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { refusedWorkFacts } from "./refused-entries.js";
 import { type AgentDefinition, type AuthorityProfile, type GitHubVerb, ownEntry, REVIEWER_AUTHORITY_PROFILE, REVIEWER_ROSTER_LINE, type Registry, type RosterAgent } from "./registry.js";
@@ -41,6 +42,10 @@ interface DoctrineVocabulary {
 const NOT_SPLIT = `This task is not split: complete it in this session. If it is
 larger than one session can finish, finish what you can and state in the
 completion report what remains.`;
+
+const authorityDefinition = (verbs: TaskVerbSwap) => verbs.withheld.includes("escalate")
+  ? authorityScope
+  : BOARD_TERMS.authority.definition;
 
 const POSE_PROBE = `This task is not split by you: pose its probe with the tidepool
 MCP's pose_probe instead, and once its audit accepts the probe the board
@@ -78,9 +83,9 @@ export function boardDoctrine({ delegate, workflow }: DoctrineVocabulary, verbs:
 Work that needs independent completion criteria, separate authority, its own
 risk, or survival across sessions must not be routed to ${delegate} —
 that is delegation smuggled past the board. ${split ? `Register that split with the
-tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : NOT_SPLIT}
+tidepool MCP's decompose instead.` : verbs.added.includes("pose_probe") && !verbs.probeAccepted ? POSE_PROBE : verbs.added.includes("hand_conflict_to_human") ? "Handle this merge as one task." : NOT_SPLIT}
 
-${BOARD_TERMS.authority.definition}.
+${authorityDefinition(verbs)}.
 
 ${delegateAtSentenceStart} may only be used for labor-splitting that does not divide
 accountability (exploration, parallel research, mechanical edits): you carry
@@ -160,7 +165,7 @@ const COMMIT_BEFORE_COMPLETING =
 // canonical default agent is therefore an empty-body definition (tako) — it
 // carries no specialty prose, and this section supplies the protocol every
 // worker shares.
-const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, findingsHandling: string, earlierSession: string) => `## Rules of the road
+const workerProtocolText = (premiseBreach: boolean, commitBeforeCompleting: boolean, holdsDecompose: boolean, authorityRules: string, findingsHandling: string, earlierSession: string) => `## Rules of the road
 
 Do the work in the current working directory. It is the task's workspace.
 
@@ -168,9 +173,7 @@ The tidepool MCP verbs are your only channel back to the board. Invent no side
 channels: no direct edits to the board, no unrecorded decisions. If it is not
 in an MCP verb, it did not happen.
 
-${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}Escalating is never wrong; guessing outside your authority is. When a decision
-is outside your authority or you hit a dead end, escalate rather than guess.
-${BOARD_TERMS.authority.definition}.
+${commitBeforeCompleting ? `${COMMIT_BEFORE_COMPLETING}\n\n` : ""}${authorityRules}
 
 ${premiseBreach ? PREMISE_BREACH_SENTENCE : ""}${findingsHandling}${outsideScopeSentence(holdsDecompose)}${earlierSession && `\n\n${earlierSession}`}`;
 
@@ -205,11 +208,15 @@ function workerProtocol(
   findingsHandling: string,
   earlierSession: string,
 ): string {
+  const exit = verbs.added.includes("hand_conflict_to_human")
+    ? "When a conflict needs human judgment, commit the partial merge on your task branch and call `hand_conflict_to_human` with the hunk, your reasoning, the options, and your recommendation."
+    : "Escalating is never wrong; guessing outside your authority is. When a decision\nis outside your authority or you hit a dead end, escalate rather than guess.";
   // ADR 0438 決定1: complete_task が見え、作業ツリーの門が掛かる読み手にだけ言う(#1941)
   const protocol = workerProtocolText(
     !verbs.withheld.includes("declare_premise_breach"),
     !verbs.withheld.includes("complete_task") && completionTreeGateApplies(task),
     !verbs.withheld.includes("decompose"),
+    `${exit}\n${authorityDefinition(verbs)}.`,
     findingsHandling,
     earlierSession,
   );
@@ -553,7 +560,7 @@ export function boardProse(input: {
     ["protocol", `\n\n${workerProtocol(task, input.allowedDomains, input.verbs, input.githubVerbs, findingsHandlingLine(db, task, source), earlierSessionSentence(task, instructed, pastEvents, turnsBySpawn))}`],
     ["task_diff", opened?.task_diff ? `\n\n${taskDiffSentence(opened.task_diff, task.id)}` : ""],
     ["kept_work", keptWorkSection(task.id, opened?.board_refs ?? [], pastEvents)],
-    ["instruction_rework", instructionReworkSection(undelivered)],
+    ["instruction_rework", instructionReworkSection(undelivered, input.verbs.added.includes("hand_conflict_to_human"))],
     ["declined_children", declinedChildrenSection(db, undelivered)],
     ["review_instruction_replacement", task.type === "review" ? reviewInstructionReplacementSection(db, task.id, input.spawnedEventId) : ""],
     ["historical_definition", historicalDefinitionSection(db, input.recordDir, task, source === "reviewer" && authority !== "" ? authority : undefined)],
@@ -639,8 +646,8 @@ function reviewInstructionReplacementSection(db: Db, taskId: string, spawnedEven
 }
 
 /** ADR 0448 決定4 / ADR 0180: 「rework」の答えが組んだ文は history から引かせず、答えが重なれば古い順に注入する。 */
-function instructionReworkSection(events: readonly EventRow[]): string {
-  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${e.payload.text}`] : [])).join("");
+function instructionReworkSection(events: readonly EventRow[], resolver: boolean): string {
+  return events.flatMap((e) => (e.payload.kind === "instruction_rework_requested" ? [`\n\n${resolver ? resolverInstructionReworkText(e.payload.text) : e.payload.text}`] : [])).join("");
 }
 
 /** ADR 0459 決定6: 宛先の question への「登録しない」は、答えの後に最初に走る spawn に伝える。異議の修理なら材料も渡す。 */
