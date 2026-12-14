@@ -1000,7 +1000,7 @@ export interface LandingDeps {
   /** 走っている pickup の poll が終わると解ける。収束の回はこれを待ってから始まる —— 同じ checkout で pickup の
    *  fetch・checkout と着地の push が重ならない(GLOSSARY.md「収束」)。Absent → pickup を持たない盤面。 */
   pickupIdle?: () => Promise<void>;
-  /** pickup の poll を今すぐ走らせる口 —— 無人 merge の tick で行がキューを外れたら突く(ADR 0482 決定7: その根を待つ解き手を次の契機まで待たせない)。
+  /** pickup の poll を今すぐ走らせる口 —— 無人 merge の tick で行が merge されてキューを外れたら突く(ADR 0482 決定7: その根を待つ解き手を次の契機まで待たせない)。
    *  Absent → pickup を持たない盤面。 */
   pollNow?: () => void;
   /** 走っている session を止める watchdog の口 —— 外の変化を観測した走っている解き手を止めて cancel する(ADR 0482 決定4)。Absent → 走っている
@@ -3125,8 +3125,8 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回
       await catchUps.run();
-      // ADR 0482 決定7: キューを外れた根(merge・決着・question)を待っていた解き手を、次の契機まで待たせない
-      if (queued.some(({ task_id }) => !isQueuedForAutoMerge(deps.db, task_id))) deps.pollNow?.();
+      // ADR 0482 決定7: merge されてキューを外れた根(着地)を待っていた解き手を、次の契機まで待たせない。question になった行では突かない
+      if (queued.some(({ task_id }) => !isQueuedForAutoMerge(deps.db, task_id) && rootPrOutcome(deps.db, task_id)?.state === "MERGED")) deps.pollNow?.();
     },
     isMarked,
     takeInFlightMark,
