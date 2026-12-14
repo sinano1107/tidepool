@@ -176,7 +176,6 @@ import {
   taskBranchExists,
   taskIdOfBranch,
   taskRoomPickupPredicates,
-  withheldSectionsRepair,
 } from "./pickup-predicates.js";
 import {
   endSentence,
@@ -278,7 +277,7 @@ import {
   tasksReleasedOn,
   teardownUnfinishedUnder,
 } from "./tasks.js";
-import { WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
+import { SpawnWithheldSectionsMismatchError, WithheldSectionsMismatchError, withheldSectionsPlan } from "./withheld-sections.js";
 import { BOARD_BRANCHES, foreignTaskBranches, humanWorkLeft, WorkbenchGitError, type WorkbenchOwner, type WorkbenchRead, workbenchAnswer, workbenchCommands, workbenchOwner, workbenchPath } from "./workbench.js";
 import { WORKER_TREE_GIT_TIMEOUT_MS, WorkerGitCopyTimeoutError, WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 
@@ -4162,10 +4161,13 @@ export function prepareWithheldSections(
 ): void {
   const prior = withheldRecord(db, task.id, checkout);
   const previous = prior?.written ?? [];
-  const repair = task.interview_target_id === null
-    ? withheldSectionsRepair(named, taskBranch(task.id))
-    : "Cancel this Interview and start a new one with a corrected probe.";
-  const plan = source === undefined ? undefined : withheldSectionsPlan(named, source, repair);
+  let plan: ReturnType<typeof withheldSectionsPlan>;
+  try {
+    plan = source === undefined ? undefined : withheldSectionsPlan(named, source);
+  } catch (err) {
+    // ADR 0498 決定4: ここで初めて見える不一致は書き手に返せない —— workspace を止めず task の失敗
+    throw err instanceof WithheldSectionsMismatchError ? new SpawnWithheldSectionsMismatchError(err.message, { cause: err }) : err;
+  }
   const files = plan?.files ?? [];
   if (files.length === 0 && previous.length === 0) {
     if (prior?.reapplied) setWithheldExcludes(checkout, []);

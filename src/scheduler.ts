@@ -104,7 +104,7 @@ import type { TranslationClient } from "./translate.js";
 import { translateSource } from "./translation.js";
 import { claudeUsageObservation, parseUsage, type UsageSnapshot } from "./usage.js";
 import type { IssueExpansionFailure, PollFailure } from "./wire-contract.js";
-import { WithheldSectionsMismatchError } from "./withheld-sections.js";
+import { SpawnWithheldSectionsMismatchError } from "./withheld-sections.js";
 import type { SpawnFailure, WorkerAdapter } from "./worker.js";
 import {
   buildWorkspaceResolver,
@@ -343,6 +343,8 @@ const TASK_FAILURES = [
   [UnhideableTaskSettingsError, "unhideable-task-settings"],
   // ADR 0421 決定3: 帰り先の無い系譜の task の fork 元
   [NoReturnLineageError, "no-return-lineage"],
+  // ADR 0498 決定4: spawn の時点で worker の版を作る tree の、worker に届けない節の宣言が合わない
+  [SpawnWithheldSectionsMismatchError, "withheld-sections-mismatch"],
 ] as const;
 
 const taskFailureKind = (err: unknown): SpawnFailure["kind"] => TASK_FAILURES.find(([type]) => err instanceof type)?.[1];
@@ -776,14 +778,10 @@ export function startScheduler(deps: {
         } else {
           instructionTree = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
         }
-        // ADR 0493 決定3〜5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
+        // ADR 0493 決定4・5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
+        // ADR 0498 決定4: ここで宣言が合わなければ task の失敗(`TASK_FAILURES`)で、workspace は止めない
         const source = maintainers.has(agent) ? undefined : picked.interview_target_id === null ? instructionTree : roomForkSource(db, place, picked);
-        try {
-          prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source, checkoutTree: instructionTree }, clock.now());
-        } catch (err) {
-          if (!(err instanceof WithheldSectionsMismatchError)) throw err;
-          return stopped(quarantineWorkspace(db, place.name, err, clock.now()));
-        }
+        prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source, checkoutTree: instructionTree }, clock.now());
       }
       const query = await injectionQuery(started);
       if (!live()) return;
