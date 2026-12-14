@@ -6,8 +6,9 @@
 照合と実測)。worker は写しを呼んでも拒否され、system prompt で写しを指しても変わらない。試した `Skill(x:*)` も `repo:x` に当たり、元だけを
 選ぶ deny の書き方は見つからなかった。集合の外の鍵を持つ元を閉じる deny(ADR 0472 決定2)も、同じ照合で今の解錠の写しを塞いでいる見込みが
 高い(binary の読みからで、今の frontmatter の無い写しでは測っていない)。一方、設定の `skillOverrides` の `off`(inline の `--settings` で実測)は、
-checkout の skill・command と同梱の skill を一覧から消し、写しには届いた。名指しの呼び出しを実行前に拒むことは checkout の skill と command で、
-checkout の設定の `on` で覆らないことは checkout の skill で確かめた(haiku で各1回)。CLI 組み込みの command に `off` が効くのは決まった名前の
+checkout の skill・command と同梱の skill を一覧から消し、写しには届いた。worker と同じ起動の形で per-task の設定 file に入れても、
+同梱の20件すべてを閉じても `Skill` は道具の面に残り、名指しの呼び出しは checkout の skill・command(`grp:inner` の形を含む)・同梱の skill の
+どれでも、subagent と fork の経路でも実行前に拒まれた。設定元の値は名前ごとに flag の file が勝つ(haiku で各1回)。CLI 組み込みの command に `off` が効くのは決まった名前の
 集合だけである(binary の読み)。Codex では、path 指定の `enabled=false` で元だけが model の一覧から消え、写しは残る(model は呼ばず、一覧の
 段階まで)。表は #4597 のコメントに置く。
 
@@ -18,14 +19,16 @@ checkout の設定の `on` で覆らないことは checkout の skill で確か
    写しを届けた名前の同じ名前の元と同梱の skill(ADR 0497 決定5・7)。`skills: []` の全部を閉じる flag はそのまま。解錠の列の名前は、元が
    model から呼べるかに依らず、すべて写しとして届ける(ADR 0497 決定1)。閉じる手段を1つにするので、写しの名前だけを deny から外す継ぎ目は
    作らない。Codex は今のまま、閉じた設定(path 指定の `enabled=false`)で起動する。
-2. **skill の面は、init 行の面の検査(道具の面・MCP・auto-memory と同じ問い)で確かめる。** init の `skills` が、その spawn で許可した集合
-   (写しの呼び名を含む)と過不足なく一致し、閉じた command が `slash_commands` に無いこと。CLI 組み込みの command(`skills` に載らず、
-   model が Skill で呼ぶ相手でない)は数えない —— `off` が消せない組み込みの1つの名前で止まらないためである。欄が読めなければ成り立って
+2. **skill の面は、init 行の面の検査(道具の面・MCP・auto-memory と同じ問い)で、過剰の側だけを確かめる。** init の `skills` に、その spawn で
+   許可した集合(写しの呼び名を含む)の外の名前が無く、閉じた command が `slash_commands` に無いこと。不足の側(許可したのに載らない)は
+   封じ込めの崩れではなく届け損ねなので、この検査では止めない(MCP の軸と同じ線引き、ADR 0108)。CLI 組み込みの command(同梱の集合を取る
+   中立の cwd の ping の `slash_commands` から、その `skills` を引いたもの)は数えない —— `off` が消せない組み込みの1つの名前で止まらないため
+   である。欄が読めなければ成り立って
    いないと数える。崩れたときの止め方は面の検査と同じで、question に答えたときの検査し直しも `off` を載せて撃つ。deny の flag と違い、設定の
    鍵は CLI が落とせば黙って開くので、観測を床にする。Codex は、spawn の前に閉じた設定で列挙し直し、許可の外が開いていれば拒む検査を
    既に持つ —— 写しを届けた名前の許可を写しの path だけにすれば、元が開いたままならこの検査が拒む。
-3. **spawn の記録の `permitted` は、init の一覧に載る許可した集合になる**(写しの呼び名を含む)。`host`(ADR 0335 決定3)は、閉じた同梱の
-   skill を含まない。`withheld` は、元の鍵の違反の記録として残す。
+3. **spawn の記録は、閉じたものを許可の側に数えない。** `permitted` = 列挙のうち許可したもの − 閉じたもの + 写しの呼び名。`host`(ADR 0335
+   決定3)= 実効の `@host` の集合のうち閉じていないもの。`workspace` は checkout が運ぶ集合のまま。`withheld` は、元の鍵の違反の記録として残す。
 
 ## 採らなかった案
 

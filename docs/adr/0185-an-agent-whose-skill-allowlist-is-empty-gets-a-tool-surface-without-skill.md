@@ -1,5 +1,7 @@
 # skill 許可リストが空の agent のツール面には Skill を載せない
 
+**Status 追記: skill の閉じ方は `Skill(名前)` の deny でなく `skillOverrides` の `off` になった。空リストの形(`--disable-slash-commands` と `Skill` を外すこと)は変えない。同梱の skill をすべて `off` で閉じても `Skill` は面に残る(2.1.337 の実測)** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
+
 2026-10-01 の triage(issue #1268)で決定。`skills: []` の agent は `--disable-slash-commands` で全禁止される(ADR 0025 点5)。
 このフラグは CLI が session の面から `Skill` ツールそのものを外す。一方、盤面は `--tools` に `Skill` を常に載せ、session
 の init 行を同じ期待集合で照合する(ADR 0039 決定3)。そのため盤面が自分で書いた食い違いが「観測 ⊂ 期待」の

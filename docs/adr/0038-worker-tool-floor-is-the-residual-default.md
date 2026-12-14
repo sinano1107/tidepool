@@ -1,5 +1,7 @@
 # worker のツール層の床は permission モードが持つ: `auto` は permission に背いていない — 残余の既定が「はい」だっただけ
 
+**Status 追記: 「許可リストは入口の開閉であって、載る一覧を変えない」は deny で閉じていたときの事実である。Claude は許可リストが閉じるものを `skillOverrides` の `off` で閉じるようになり、閉じたものは一覧からも消える** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
+
 **Status 追記: 「失うもの」で絞った `@host` = CLI 同梱 は ADR 0335 で実装も正の集合になり、決定4「`src/sandbox.ts` は無変更」は反転** —— `skillReadPaths` は消える(user / plugin の名前は許可に入らず、workspace の entry は workspace の下で既に読める)。`名前:*` / `plugin:skill` の2形が本 ADR 以降 inert のままだった件は派生 issue で扱う(issue #2779)。
 
 **Status 追記: 「`autoAllowBashIfSandboxed` は既定 `true`」は claude 2.1.335 から成り立たない(2026-12-09、issue #4036)。** 未設定の key は server の flag に従い、この盤面のアカウントでは false だった —— work の profile の下で `bash p.sh`・`node p.js`・`npm test`・`make` が「This command requires approval」で拒まれた(2.1.286 では走った)。盤面は work と interview の profile に `autoAllowBashIfSandboxed: true` を明示して書く。Bash を OS だけが縛るという本文の前提はそのまま。

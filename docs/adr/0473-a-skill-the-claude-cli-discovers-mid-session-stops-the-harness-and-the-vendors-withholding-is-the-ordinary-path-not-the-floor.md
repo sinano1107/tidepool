@@ -1,5 +1,7 @@
 # Claude の worker の session の途中で skill が増えたら、盤面がその session を回収し Claude の封じ込め能力を止める —— vendor の入れ子の探索の抑止は普段の経路であって床ではない
 
+**Status 追記: 補集合の閉じ方は deny でなく `skillOverrides` の `off` になった。途中で見つかる入れ子の skill は init の一覧にも列挙にも載らないので、この ADR の途中の検査が引き続き受け持つ** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
+
 2026-12-09 の grilling(issue #4432、#4434 を畳む)で決定。決定1 は同日 #4439 の実測で改めた。Claude CLI は、読んだ file の祖先にある入れ子の `.claude/skills` を session の途中で読み込む。その skill は spawn 前の列挙に無いので、skill allowlist の補集合 deny(ADR 0025)にも鍵の検査(ADR 0472)にも掛からない。session の中で展開した archive から生えた skill は、信頼できる書き手の線(ADR 0448)の tree の差分にも現れない。固定版 2.1.337 は、Bash の sandbox が有効なとき(盤面の worker は常にそう)この探索を抑止する。ただしその抑止は vendor の server 側の feature gate に掛かっており、版を上げなくても外れうる。実測は #4432 のコメントが持つ。
 
 ## 決定
