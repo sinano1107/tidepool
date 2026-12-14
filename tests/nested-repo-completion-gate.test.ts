@@ -22,7 +22,7 @@ async function session(seed?: (ws: WorkspaceConfig) => void | Promise<void>) {
   await seed?.(ws);
   const task = pickupTask(db, registerTask(db, { type: "work", title: "w", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI), "deckhand", NOW)!;
   const place = await prepareAtPickup(db, ws, task);
-  /** 完了の門の判定(mcp の `recordedTipCheck` と同じく、記録した tip と同じ写しの worktree の読みを渡す)の最初の当たり。 */
+  /** 完了の門と同じく受け取った tip とその写しから worktree を読み、最初の当たりを返す。 */
   const judge = () =>
     recordTaskCheckoutTip(db, place, task.id, NOW, (tip, _changed, _beyond, nestedRepos) => refusedEntries(db, ws, getTask(db, task.id)!, () => NOW, tip, nestedRepos).refusal);
   /** 同じ写しで数えた入れ子の repo と、同じ読みで判じたブランチ外の作業。 */

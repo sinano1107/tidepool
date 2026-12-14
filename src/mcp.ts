@@ -453,7 +453,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
     const { namedPlace } = workspace;
-    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, deps.clock.now(), recordedTipCheck(deps, task, workspace), (tip, recorded) => {
+    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, deps.clock.now(), incomingTipCheck(deps, task, workspace), (tip, recorded) => {
       // ADR 0471 決定2: 盤面の退避コミットは記録済みで worker が書き直せないので、ここは agent の身元だけを数える
       const commits = commitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)], ["agent"]);
       if (commits.length > 0) {
@@ -507,7 +507,7 @@ interface GatedCompletion {
 }
 
 /** 受け取った tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
+const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
   // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す。linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
   const beyond = beyondBranch.filter((item) => item.kind !== "linked_worktree");
   if (beyond.length > 0) {

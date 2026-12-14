@@ -135,7 +135,7 @@ it("記録の上で task の checkout が開いていなければ、complete_tas
   await expectCompletionReclaimed(board, task.id, session, res, `the task checkout of ${task.id} is not open`, ws.name);
 });
 
-it("完了の門が tip を記録した後の検査で task の checkout の既知の残骸を読めなければ、complete_task は総称の文でなく直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
+it("完了の門が task の checkout の既知の残骸を読めなければ、complete_task は直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
   const { ws, board, task, checkout } = await committedWork("complete-check-unreadable-entry");
   // 既知の残骸の path(`.claude/agents` ほか)の祖先を辿れない checkout —— lstat が EACCES で落ちる
   const claude = join(checkout, ".claude");

@@ -1,12 +1,13 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { listEvents } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
 import { createLanding } from "../src/landing.js";
+import { removeTree } from "../src/remove-tree.js";
 import { completeTask, finishTask, getTask, listChildren, pickupTask, registerTask, type Task, type TaskType } from "../src/tasks.js";
 import {
   boardRefWriter,
@@ -615,6 +616,29 @@ it("門の view は tip の写しを読み、受け取った後に壊れた名�
   } finally {
     db.close();
   }
+});
+
+it("未決着の解放は tip の写しを片付けられなければ task/<id> を書かない", async () => {
+  const { db, task, ws, place } = await pickedUpSession();
+  onTestFinished(() => { db.close(); });
+  const ref = `refs/heads/task/${task.id}`;
+  const before = git(ws.path, "rev-parse", ref);
+  const writes = listEvents(db, task.id).filter(({ kind }) => kind === "ref_written");
+  commitWork(place.path, "work.txt", "work\n");
+  const removal = vi.mocked(removeTree);
+  const original = removal.getMockImplementation()!;
+  removal.mockImplementation((path, options) => {
+    original(path, options);
+    if (basename(path).startsWith("tidepool-untrusted-tip-")) throw new Error("could not remove the verified tip copy");
+  });
+  onTestFinished(() => { removal.mockImplementation(original); });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(quarantineQuestion(db, "workspace", ws.name)?.purpose).toContain("could not remove the verified tip copy");
+  expect(git(ws.path, "rev-parse", ref)).toBe(before);
+  expect(listEvents(db, task.id).filter(({ kind }) => kind === "ref_written")).toEqual(writes);
+  expect(existsSync(place.path)).toBe(true);
 });
 
 it("完了以外の解放では、着地後の書き込みが従来どおり WIP としてタスクブランチに退避され、再開の checkout はその WIP に立つ(ADR 0356 決定2)", async () => {

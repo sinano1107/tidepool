@@ -1037,6 +1037,9 @@ function resolverMergeTree(repo: string, { target, counterpart }: ResolverValues
  *  門の①が読む差分 `judged` を持つ。 */
 type EntryJudgement = { forkSource: string; refused: RefusedWork } & ({ refusal: Refusal; judged?: undefined } | { refusal?: undefined; judged: JudgedTip });
 
+const noSharedHistoryWork = (forkSource: string, entries: UnhideableEntry[]) =>
+  ({ kind: "no_shared_history" as const, fork_source: forkSource, entries });
+
 /** ADR 0491 決定3: 完了の門が拒む entry の判定 —— 完了の門と門の無い解放が呼ぶ1つ。名前の場所に着いた `tip` を盤面の git で記録だけ読む
  *  (ADR 0357 決定1 / ADR 0360 決定1)。`.claude` の形は tip の tree だけを読み(ADR 0360 決定4 —— 受け継いだ形でも当たる、#4576)、
  *  人間しか書けない path と gitlink は task の差分の始点からの差分で判じる(ADR 0362 決定2 / ADR 0365 決定2 / ADR 0479 決定4)。始点が取れなければ
@@ -1048,7 +1051,7 @@ export function refusedEntries(db: Db, named: WorkspaceConfig, task: Task, now: 
   const { forkSource, start } = taskDiff(db, named, task, now, tip);
   const values = resolverValuesOf(db, task.id);
   if (start === undefined) {
-    const refused = { kind: "no_shared_history" as const, fork_source: forkSource, entries: shapes };
+    const refused = noSharedHistoryWork(forkSource, shapes);
     return { forkSource, refused, refusal: refusals(refused)[0] };
   }
   // ADR 0482 決定6: 解き手の始点は tip の祖先でない —— merge-base を取らずに始点から tip までを読む
@@ -2019,22 +2022,24 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
     receiveWorkerTip(db, place, getTask(db, taskId)!, old, { range: "every task", refuse }, read);
     const { tip } = read;
     if (old !== tip) checkBeforeRecord?.(tip, old);
-    return judgeAndWriteWorkerTip(db, namedPlace, ref, old, tip, { reason, taskId, at: now }, "during the session", () => ({
+    return judgeAndWriteWorkerTip(db, namedPlace, ref, old, { reason, taskId, at: now }, "during the session", () => ({
+      tip,
       // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
       result: check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!, () => unrecordableNestedRepos(place, read)) : tip,
-    }));
+    })).result;
   }, check && latestPickupBoardRefs(db, taskId));
 }
 
-/** ADR 0491 決定3 の Status 追記: worker の内容を書く口。門は拒否を投げ、解放は取り置くために判定結果を空にする。 */
-function judgeAndWriteWorkerTip<T>(db: Db, named: WorkspaceConfig, ref: string, old: string, tip: string, cause: RefWriteCause, when: string, judge: () => { result: T } | undefined): T | undefined {
+/** ADR 0491 決定3 の Status 追記: worker の内容を書く口。門は拒否を投げ、解放は取り置いて旧値を返す。 */
+function judgeAndWriteWorkerTip<T extends { tip: string }>(db: Db, named: WorkspaceConfig, ref: string, old: string, cause: RefWriteCause, when: string, judge: () => T): T {
   const accepted = judge();
-  if (accepted && old !== tip) {
+  const { tip } = accepted;
+  if (old !== tip) {
     const current = readRefSnapshotValue(named, ref);
     if (current !== old) throw taskRefMoved(named, ref, when, old, current);
     boardRefWriter(db, named, cause)(ref, tip, () => git(named.path, "update-ref", "--no-deref", ref, tip, old));
   }
-  return accepted?.result;
+  return accepted;
 }
 
 /** 完了の門の検査: 受け取った tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの view で
@@ -5742,7 +5747,7 @@ export function removeReleasedTaskCheckoutsOn(db: Db, name: string, defaultWorks
 /** ADR 0481 決定4: 名前の場所が先なら HEAD の上の変更を書かず、HEAD まで進めればすべての起点を表せるときだけ運ぶ。運べない作業は
  *  取り置き(`keepBeyondBranch`)、`task/<id>` は名前の場所の値のまま返す。ADR 0491 決定1〜4: `task/<id>` を進める枝は、書く値(HEAD か WIP)を
  *  名前の場所に入れた後、書く前に1回だけ完了の門と同じ判定に掛け、当たれば同じく取り置く。 */
-function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, handoff: boolean, when: string): string {
+function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: string, now: Date, handoff: boolean): string {
   const checkout = untrustedTaskCheckout(place);
   const subject = subjectOf(checkout);
   const { namedPlace } = place;
@@ -5766,7 +5771,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       // HEAD が名前の場所に無いときも、記録の祖先の破損とは区別する。
       if (knownHead === undefined) gitWithoutHistoryOverrides(namedPlace.path, "rev-list", "--quiet", namedTip);
       if (knownHead !== head || !isAncestor(namedPlace, head, namedTip, gitWithoutHistoryOverrides)) {
-        const onTaskBranch = read.origins!.refs.get(ref) === head && items.length === 0;
+        const onTaskBranch = read.origins!.refs.get(ref) === head && items.every(({ kind }) => kind === "linked_worktree");
         return keep(onTaskBranch ? { onBranch: false, checkHistory: true } : undefined);
       }
       const otherOrigin = (item: BeyondBranchItem) => item.kind === "ref" || item.kind === "stash";
@@ -5819,16 +5824,12 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       carryIntoNamed(namedPlace, subject, { source: repo, ref: "HEAD", own: repo, tip: wip, staged: true, description: "the WIP commit" });
       return wip;
     }, [...exclude, ...nested]);
-    let refused: RefusedWork | undefined;
-    const carried = candidate === undefined || candidate === namedTip ? candidate :
-      judgeAndWriteWorkerTip(db, namedPlace, ref, namedTip, candidate, { reason: "release", taskId: task.id, at: now }, when, () => {
-        refused = releaseRefusedWork(db, namedPlace, task, now, candidate);
-        return refused || nested.length > 0 ? undefined : { result: candidate };
-      });
+    const refused = candidate === undefined || candidate === namedTip ? undefined : releaseRefusedWork(db, namedPlace, task, now, candidate);
     // ADR 0494 決定3: 入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置く —— view は入れ子を外すので、tree が HEAD と同じに見える
     // 枝でも中身は checkout にしか無い。書く候補があれば作業はブランチの上にある
     if (nested.length > 0) return keep({ onBranch: candidate !== undefined, refused, nested });
-    return carried ?? keep(refused && { onBranch: true, refused });
+    if (candidate !== undefined && !refused) return candidate;
+    return keep(refused && { onBranch: true, refused });
   }, boardRefs);
 }
 
@@ -5840,6 +5841,17 @@ function releaseRefusedWork(db: Db, named: WorkspaceConfig, task: Task, now: Dat
     // ADR 0491 決定2: 解けない fork 元は取れない始点として取り置く(fail-closed)—— 名前の場所を止めず、tree で当たる形も名指す
     if (!(err instanceof NoReturnLineageError)) throw err;
     return { kind: "unresolved_start", reason: err.message, entries: unhideableEntries(named, tip) };
+  }
+}
+
+/** ADR 0491 決定3: 取り置きが決まった tip は差分を判じ直さず、始点の無い履歴だけを名指す。 */
+function orphanedTaskBranch(db: Db, named: WorkspaceConfig, task: Task, now: Date, tip: string): RefusedWork | undefined {
+  if (resolverValuesOf(db, task.id)) return;
+  try {
+    const { forkSource, start } = taskDiff(db, named, task, () => now, tip);
+    if (start === undefined) return noSharedHistoryWork(forkSource, unhideableEntries(named, tip));
+  } catch (err) {
+    if (!(err instanceof NoReturnLineageError)) throw err;
   }
 }
 
@@ -5895,10 +5907,10 @@ function keepBeyondBranch(
   }
   if (refs.length === 0 && outside.length === 0) return namedTip;
   // ADR 0491 決定3 の Status 追記: 記録と繋がらない task branch は、取り置くために objects を引いてから始点を判じる。
-  const history = because?.checkHistory ? releaseRefusedWork(db, namedPlace, task, now, read.tip) : undefined;
-  const orphan = history?.kind === "no_shared_history" ? history : undefined;
+  const orphan = because?.checkHistory ? orphanedTaskBranch(db, namedPlace, task, now, read.tip) : undefined;
   const refused = because?.refused ?? orphan;
-  const items = because?.onBranch || orphan ? [] : beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip });
+  const items = because?.onBranch ? [] : beyondBranch(origins, reached, { boardRefs, headOn: (head) => head.sha === namedTip })
+    .filter((item) => !orphan || (item.kind !== "head" && !(item.kind === "ref" && item.ref === `refs/heads/${branch}`)));
   // ADR 0351 / ADR 0373: 盤面の ref の書き込みとして基準に載せる —— 1つの transaction で書く
   if (existing.length === 0 && refs.length > 0) {
     const writes = refs.map(({ ref, sha }) => [ref, sha] as const);
@@ -5917,13 +5929,15 @@ function keepBeyondBranch(
     });
   const unread = outside.filter(({ name }) => !held.has(linkedWorktreeGitDir(place, name)));
   const said = `The board released the task checkout of task ${task.id}`;
+  const beyondFacts = items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n");
+  const beyondAlso = refused && beyondFacts ? `\n\nThe checkout also had work beyond ${branch}:\n${beyondFacts}` : "";
   // ADR 0491 決定5: 門が拒む作業はブランチ外の作業ではない。ADR 0494 決定3: 入れ子の repo だけが理由なら、どちらとも別の言い方
   const [title, reason] = refused
     ? [`work the completion gate refuses, kept off the task branch of task ${task.id}`,
       `${said} without carrying its work onto its task branch ${branch}, because the completion gate refuses it:\n${refusedWorkFacts(refused).map((fact) => `- ${fact}`).join("\n")}`]
     : items.length === 0 && nestedRepos.length > 0
     ? [`work with nested repositories, kept off the task branch of task ${task.id}`, `${said} without carrying its work onto its task branch ${branch}, because ${NESTED_REPOSITORIES_FACT}.`]
-    : [`work kept beyond the task branch of task ${task.id}`, `${said} with work beyond its task branch ${branch}:\n${items.map((item) => `- ${beyondBranchWording(item, branch).fact}`).join("\n")}`];
+    : [`work kept beyond the task branch of task ${task.id}`, `${said} with work beyond its task branch ${branch}:\n${beyondFacts}`];
   const nestedAlso = nestedRepos.length > 0 && (refused || items.length > 0) ? `\n\nAlso, ${NESTED_REPOSITORIES_FACT}.` : "";
   db.transaction(() => {
     appendEvent(db, {
@@ -5938,8 +5952,7 @@ function keepBeyondBranch(
       getTask(db, task.id)!,
       pickup,
       title,
-      reason +
-        nestedAlso +
+      reason + beyondAlso + nestedAlso +
         (refs.length === 0 ? "" : `\n\nThat work is not on ${branch}: the board kept it in workspace ${namedPlace.name}, never pushed and never deleted:\n${refs.map(({ ref, sha, holds }) => `- ${ref} at ${sha}: ${holds}`).join("\n")}`) +
         // ADR 0485 決定3: 指し先は checkout の在り処 —— 名前だけを言う
         (unread.length === 0 ? "" : `\n\nThe board did not read these linked worktrees (missing, or outside the task checkout):\n${unread.map(({ name }) => `- ${name}`).join("\n")}`),
@@ -6314,7 +6327,9 @@ function bringTaskCheckout(
       const cancelled = latestEventOfTask(db, task.id, "task_cancelled")?.payload;
       const handoff = cancelled && "resolver_handoff" in cancelled ? cancelled.resolver_handoff.tip : undefined;
       if (handoff !== undefined && namedTip !== handoff) throw taskRefMoved(namedPlace, taskRef, when, handoff, namedTip);
-      nextTip = releaseTip(db, place, task, namedTip, now, handoff !== undefined, when);
+      nextTip = judgeAndWriteWorkerTip(db, namedPlace, taskRef, namedTip, { reason: "release", taskId: task.id, at: now }, when, () => ({
+        tip: releaseTip(db, place, task, namedTip, now, handoff !== undefined),
+      })).tip;
     }
   } catch (err) {
     // ADR 0417 決定4 / ADR 0481 決定4: 他の task の commit を持つ HEAD と取り置けなかった作業は、決着済みでも唯一の写しを消さない ——

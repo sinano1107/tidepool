@@ -694,9 +694,9 @@ it("orphan の tip を complete_task が拒んだ後、作業を取り置き、q
   t.worker.exitWith(task.id, QUIET_EXIT);
   const blocking = () => questions(t).then((all) => all.filter((q) => q.parent_id === task.id && q.status === "todo"));
   await vi.waitFor(async () => expect(await blocking()).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
-  const [failure, kept] = await blocking();
-  expect(failure.title).toContain("worker exited without reporting");
-  expect(kept.title).toContain("work the completion gate refuses");
+  const pending = await blocking();
+  const failure = pending.find((question) => question.question_items[0].options.includes("retry"));
+  const kept = pending.find((question) => question.question_items[0].options.includes("continue"));
   expect((await api(t.baseUrl, "POST", `/api/tasks/${failure.id}/answer`, { answers: ["retry"] })).status).toBe(200);
   expect((await api(t.baseUrl, "POST", `/api/tasks/${kept.id}/answer`, { answers: ["continue"] })).status).toBe(200);
   await t.clock.advance(HOUR);
