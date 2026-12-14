@@ -600,9 +600,8 @@ it("汚れが shadow 残骸の3条件だけを満たすなら、task の checkou
   expect(existsSync(place.path)).toBe(false);
 });
 
-// 旧: 門の view は名前の場所の記録の tree を種にし、壊れた tree で落ちた(`completionTreePaths` が投げた)。ADR 0412 決定1・4 の後、view は tip を
-// 記録した写しを読む。実際の門はこの状態に届かない —— 門の前の損傷は記録の手の入れ直し(ADR 0411 決定4)が直すので、記録と view の間に壊して測る
-it("門の view は tip を記録した写しを読み、記録の後に壊れた名前の場所の記録の tree を読まない(ADR 0412 決定1・4)", async () => {
+// 受け取りより前の損傷は記録の手の入れ直し(ADR 0411 決定4)が直すので、tip の受け取りと view の読みの間に壊して測る
+it("門の view は tip の写しを読み、受け取った後に壊れた名前の場所の tree を読まない(ADR 0412 決定1・4)", async () => {
   const { db, task, ws, place } = await pickedUpSession();
   try {
     mkdirSync(join(place.path, "nested"));

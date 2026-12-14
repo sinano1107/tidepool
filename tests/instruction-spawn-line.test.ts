@@ -694,8 +694,10 @@ it("RCA は置き換えた指示の file の1文を受け取り、削除済み�
   writeFileSync(join(checkout, "CLAUDE.md"), "Use longer examples.\n");
   git(checkout, "add", "--sparse", "--", "CLAUDE.md");
   git(checkout, "commit", "-m", "use longer examples");
-  // ADR 0491 決定1: escalate の解放は人間しか書けない path の変更を運ばない —— 記録の tip は門が拒む前に書く
-  expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
+  const ref = `refs/heads/task/${parent.id}`;
+  git(ws.path, "fetch", "--quiet", checkout, ref);
+  const recorded = git(ws.path, "rev-parse", "FETCH_HEAD");
+  boardRefWriter(t.db, ws, SETUP_REF_WRITE)(ref, recorded, () => git(ws.path, "update-ref", ref, recorded));
   await api(t.baseUrl, "POST", "/api/pause", { paused: true });
   expect((await callAsTask(t, parent.id, "escalate", { context: "choose a guide", questions: [{ title: "which guide?", options: ["short", "long"], recommendation: "short" }] })).isError).toBeFalsy();
   booted.proc.emitExit(0, null);

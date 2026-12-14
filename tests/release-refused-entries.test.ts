@@ -6,7 +6,7 @@ import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import type { RefusedEntry } from "../src/refused-entries.js";
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
 import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, seedTaskBranch, submoduleSource, WORK_COMPLETION } from "./harness.js";
 import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
@@ -173,16 +173,16 @@ it("履歴を作り直した(orphan)tip の解放は task/<id> を動かさず�
   commitWork(s.place.path, "orphan.txt", "orphan\n");
   git(s.place.path, "switch", "--quiet", "-C", s.branch);
   git(s.place.path, "branch", "-D", "fresh");
-  // 完了の門の記録の手が orphan の tip を task/<id> にした後で、worker がその上に積む
-  recordTaskCheckoutTip(s.db, s.place, s.task.id, NOW);
   const before = s.namedTip();
   commitWork(s.place.path, "more.txt", "more\n");
+  const orphanTip = s.head();
   const forkSource = git(s.ws.path, "rev-parse", "main");
 
   s.release();
 
   expect(s.namedTip()).toBe(before);
   expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { kind: "no_shared_history", fork_source: forkSource, entries: [] } })]);
+  expect(s.keptShas()).toContain(orphanTip);
   expect(s.keptQuestions()).toHaveLength(1);
   expect(s.keptQuestions()[0]!.purpose).toContain("- the task branch tip shares no history with its fork source\n");
 });
