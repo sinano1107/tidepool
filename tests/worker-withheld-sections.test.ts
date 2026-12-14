@@ -26,7 +26,8 @@ import {
 import { tempDir } from "./temp-dir.js";
 
 // worker に届けない節(ADR 0493 決定1〜4・7・8): workspace が `.tidepool/worker-instructions.yaml` で宣言した節を、盤面が work の spawn の前に
-// task の checkout の file から落とす。git の変更に見せず、運ばず、数えず、宣言が合わなければ workspace の Quarantine にする。
+// task の checkout の file から落とす。git の変更に見せず、運ばず、数えない。保護ブランチの宣言が合わなければ workspace の Quarantine、
+// spawn の時点で初めて合わなければその task の失敗にする(ADR 0498 決定4)。
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -277,7 +278,8 @@ it("Claude の受験者の checkout は出題の head の指示から宣言し�
   expect(readFileSync(join(resumed.cwd, "CLAUDE.md"), "utf8")).toBe(WITHHELD);
 });
 
-it("task のブランチの宣言が合わなければ、spawn の線を通った後でも spawn せずに workspace の Quarantine になる", async () => {
+// ADR 0498 決定4: spawn の時点で初めて見える不一致は書き手に返せない —— workspace を止めず、その task の失敗(出口は abandon だけ)
+it("task のブランチの宣言が合わなければ、spawn の線を通った後でも spawn せずに task の失敗になり、workspace は止まらない", async () => {
   const { ws, task, checkout } = await runningWork("withheld-own-branch");
   commitWork(checkout, ".tidepool/worker-instructions.yaml", 'AGENTS.md: ["## Agent skills > ### Release"]\n');
   expect((await escalate(task.id)).isError ?? false).toBe(false);
@@ -288,7 +290,18 @@ it("task のブランチの宣言が合わなければ、spawn の線を通っ�
   expect((await api(t.baseUrl, "POST", `/api/tasks/${(await stopOf()).id}/answer`, { answers: ["approve"] })).status).toBe(200);
   await t.clock.advance(HOUR);
 
-  expect((await openWorkspaceQuarantine(ws.name))?.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
+  const failure = await stopOf();
+  expect(failure.title).toBe("worker never started for task: tidy the docs");
+  expect(failure.question_items[0].options).toEqual(["abandon"]);
+  expect(failure.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
+  expect(failure.purpose).not.toContain(`task/${task.id}`);
+  expect(failure.purpose).not.toContain("repaired");
+  expect(failure.purpose).not.toContain("Cancel this Interview");
   expect(t.worker.started.filter(({ id }) => id === task.id)).toHaveLength(1);
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("todo");
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("blocked");
+  expect(await openWorkspaceQuarantine(ws.name)).toBeUndefined();
+
+  const next = await registerWork(t, "write the notes");
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.some(({ id }) => id === next.id)).toBe(true);
 });

@@ -2,8 +2,11 @@ import { parse as parseYaml } from "yaml";
 import { boardGit, entryAt, gitTextWithoutHistoryOverrides, type InstructionPlace, instructionTreeAt } from "./git.js";
 import { instructionFilePathTest, WORKER_INSTRUCTIONS_PATH, withholdSections } from "./instruction-files.js";
 
-/** ADR 0493 決定3: 宣言が合わない —— workspace の Quarantine にする。 */
+/** ADR 0493 決定3: 保護ブランチの宣言が合わない —— pickup の門の項で workspace の Quarantine にする。 */
 export class WithheldSectionsMismatchError extends Error {}
+/** ADR 0498 決定4: spawn の時点で worker の版を作る tree の宣言が合わない —— 書き手に返せない、その task の失敗。
+ *  門の経路の型と分けるのは、投げた場所で分類し保護ブランチの Quarantine を取り違えないため。 */
+export class SpawnWithheldSectionsMismatchError extends Error {}
 
 /** 節を落とした1つの file: tree の mode、落とした後の本文、落とした見出しの名指し。 */
 type WithheldFile = { path: string; mode: string; body: string; headings: string[] };
@@ -26,11 +29,11 @@ function regularFileAt(repo: string, commit: string, path: string, fail: (reason
 
 /** ADR 0493 決定2・3: `commit` の tree の宣言から、節を落とした file の列を作る。宣言が無ければ undefined(今と同じ)、中身が空(null)なら落とす節は無い。
  *  宣言が読めない、指示の file の集合の外や md 以外を名指す、名指した file や見出しが無い・曖昧、名指した path かその途中が symlink —— のどれでも
- *  投げる。`repair` は読んだ branch を名指す直し方の文。 */
-export function withheldSectionsPlan(place: InstructionPlace, commit: string, repair: string): { declaration: string; files: WithheldFile[] } | undefined {
+ *  投げる。`repair` は直し方の文 —— spawn の時点の task の失敗には人間が直す文が無い(ADR 0498 決定4)。 */
+export function withheldSectionsPlan(place: InstructionPlace, commit: string, repair?: string): { declaration: string; files: WithheldFile[] } | undefined {
   const fail = (reason: string): never => {
     throw new WithheldSectionsMismatchError(
-      `workspace ${place.name}: the worker-withheld sections declared in ${WORKER_INSTRUCTIONS_PATH} at ${commit} cannot be applied: ${reason}. ${repair}`,
+      `workspace ${place.name}: the worker-withheld sections declared in ${WORKER_INSTRUCTIONS_PATH} at ${commit} cannot be applied: ${reason}.${repair === undefined ? "" : ` ${repair}`}`,
     );
   };
   const declaration = regularFileAt(place.path, commit, WORKER_INSTRUCTIONS_PATH, fail);

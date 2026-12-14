@@ -12,7 +12,7 @@ export type SpawnFailure = Pick<Extract<EventPayload, { kind: "spawn_failed" }>,
    *  `repo-disagreement` は spawn の失敗でなく、入口の後の登録し直しで止まった pickup(ADR 0419 決定1・2)—— question は入口のもの。
    *  この経路に乗せるのは、scheduler の持つ worker の無い pickup の一撃のうち failure question を書いて `todo` へ戻すのがこれだけだから
    *  で、別の deps を足すと scheduler を組むすべての盤面と test に写しが要る(#3922)。 */
-  kind?: "unhideable-task-settings" | "unhideable-task-skills" | "no-return-lineage" | "repo-disagreement";
+  kind?: "unhideable-task-settings" | "unhideable-task-skills" | "no-return-lineage" | "withheld-sections-mismatch" | "repo-disagreement";
 };
 
 /** 盤面の env から名指しで写す(ADR 0358 決定2)—— 盤面に無い名前は鍵ごと載せない。 */
