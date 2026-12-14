@@ -1,5 +1,7 @@
 # skill の許可は正に知った集合(checkout が運ぶ・ハーネス同梱)への解決で、どちらにも無い名前はどの entry 形でも閉じる
 
+**Status 追記: 解錠の列の集合は、その spawn で model が元を自分で呼べない名前の写しに限る —— 呼べる元は写しを作らず、`skills` の許可のまま開く。列の名前が `skills` で許されているかは pickup でスコープ語を解決して判定し、許されていなければ組を止める** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-a-copy-is-made-only-when-the-harness-cannot-call-the-original.md)、2026-12-15、issue #4597)。
+
 **Status 追記: `.tidepool/skills/` の skill は解錠の列で名指し、解錠の列の集合に入る(下の ADR 0493 の追記の「定義の `skills` が名前で名指したときだけ開く」を改める)。Claude の写しの呼び名は `repo:<名前>`** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
 
 **Status 追記: 解錠の列の集合と同じ届け方で、workspace の `.tidepool/skills/` の skill が並ぶ —— 盤面の置き場から届く写しで、どのスコープ語にも「*」にも入らず、定義の `skills` が名前で名指したときだけ開く。名指した skill が無ければ (agent, workspace) の組を止める([ADR 0493](0493-the-board-gives-a-worker-the-instruction-files-with-the-sections-the-workspace-withholds-removed-and-worker-only-skills-live-in-tidepool-skills.md) 決定6、2026-12-12、issue #4526)。**
