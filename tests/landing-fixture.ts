@@ -643,11 +643,21 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
 }
 
 /** 帰り先 `parent` と conflict する done の修理(`repair.txt`)—— 修理が分かれた後に `parent` のブランチが盤面の経路で同じ file を変える。
- *  収束の書く先の pass は運べず、受け手(作業台と question)を立て、根の着地はその受け手を待つ(ADR 0492 決定3・4)。 */
+ *  この conflict に立った解き手を人間が cancel した後なので、収束の書く先の pass は運べず、受け手として作業台と question を立て、根の着地はその受け手を
+ *  待つ(ADR 0492 決定3・4・8)。 */
 export async function settleConflictingRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parent: Task) {
   const repair = await settleRepairNotMergedBack(db, clock, workspace, parent.id);
   await commitThroughTaskCheckout(db, clock, workspace, parent, "repair.txt", "from the root\n");
+  fellMergeBackResolver(db, clock, parent.id, repair.id);
   return repair;
+}
+
+/** (書く先 `task/<parentId>`, 運ばれる側 `task/<carriedId>`) の conflict に立った解き手を人間が cancel した記録 —— 次の収束はその conflict に解き手を立て直さず、
+ *  作業台と question を受け手に立てる(ADR 0492 決定8)。作業台の場面を述べるテストの前提。 */
+export function fellMergeBackResolver(db: Db, clock: FakeClock, parentId: string, carriedId: string): void {
+  const mark = { target: `task/${parentId}`, counterpart: `refs/heads/task/${carriedId}` };
+  const resolver = registerResolver(db, getTask(db, parentId)!, { mark, conflicted: ["repair.txt"], prNumber: null }, clock.now());
+  cancelTaskDirectly(db, resolver!, null, clock.now(), {}, "webui");
 }
 
 /** 書く先 `target` の受け手の作業台で人間が修理 `repair` を merge して解き、question に `take in` と答える(取り込みの回答、ADR 0492 決定6)。 */

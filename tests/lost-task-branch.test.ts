@@ -16,7 +16,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
-import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
+import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { openReceiver, receivingLanding } from "./workbench-fixture.js";
 
@@ -848,6 +848,7 @@ it("書く先のブランチを諦めると、その merge back の作業台の 
   const place = await pickUp(b, parent);
   commitWork(place.path, "same.txt", "the parent's\n");
   releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
+  fellMergeBackResolver(b.db, b.clock, parent.id, child.id);
   await receivingLanding(b).converge();
   const receiver = openReceiver(b.db);
   expect(receiver?.question_merge_back_carried).toBe(`task/${child.id}`);
@@ -865,6 +866,7 @@ it("運ばれる側のブランチを諦めると、その merge back の作業�
   const place = await pickUp(b, parent);
   commitWork(place.path, "same.txt", "the parent's\n");
   releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
+  fellMergeBackResolver(b.db, b.clock, parent.id, child.id);
   await receivingLanding(b).converge();
   const receiver = openReceiver(b.db, { carried: `task/${child.id}` });
   expect(receiver?.status).toBe("todo");

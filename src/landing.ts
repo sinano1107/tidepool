@@ -41,6 +41,7 @@ import {
   END_LANDING_OPTION,
   executionEvent,
   getTask,
+  heldByMergeBackReceiver,
   integrationReviewSql,
   isHumanAssigned,
   isRootResolver,
@@ -110,6 +111,7 @@ import {
   protectedBranchRef,
   quarantineWorkspace,
   RefsMovedError,
+  type RootConflictOutcome,
   readTaskBranchHead,
   recordHeadRepo,
   recordPublishedDeclaredRepo,
@@ -1595,14 +1597,16 @@ function recordLandingDeferred(
   });
 }
 
-/** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡し、立てたかを返す。
+/** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡す —— 立てたら `raised`。
  *  人間担当の根、人間しか書けない path か gitlink に当たる conflict、次の受け手が作業台の根(区切りの上限・倒れた解き手・作業台を開いた根の印)、
- *  担い手を写せない根(ADR 0459 決定5)には立てない —— 呼び手は今の作業台へ倒す。記録は conflict したときだけ読む。 */
-export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: ConflictedPath[], now: Date, assigneeDeps?: AssigneeDeps): boolean {
-  if (isHumanAssigned(root) || conflicted.some(({ path, gitlink }) => gitlink || isHumanOnlyPath(path))) return false;
+ *  担い手を写せない根(ADR 0459 決定5)には立てない(`workbench` —— 呼び手は今の作業台へ倒す)。ADR 0492 決定5: 同じ `task/<root>` への merge back の
+ *  受け手が生きている間は、立ても倒れもせずに待つ(`wait` —— 呼び手は書かない)。記録は conflict したときだけ読む。 */
+export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: ConflictedPath[], now: Date, assigneeDeps?: AssigneeDeps): RootConflictOutcome {
   const mark = { target: taskBranch(root.id), counterpart: exactProtectedBranchRef(workspace) };
-  if (nextCatchUpReceiver(db, root.id, mark.counterpart) === "workbench") return false;
-  return registerResolver(db, root, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: root.pr_number }, now, assigneeDeps) !== undefined;
+  if (heldByMergeBackReceiver(db, root.id, mark.counterpart)) return "wait";
+  if (isHumanAssigned(root) || conflicted.some(({ path, gitlink }) => gitlink || isHumanOnlyPath(path))) return "workbench";
+  if (nextCatchUpReceiver(db, root.id, mark.counterpart) === "workbench") return "workbench";
+  return registerResolver(db, root, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: root.pr_number }, now, assigneeDeps) !== undefined ? "raised" : "workbench";
 }
 
 export function createLanding(deps: LandingDeps): Landing {
@@ -2147,7 +2151,7 @@ export function createLanding(deps: LandingDeps): Landing {
       /** この根の分解ツリーの書く先の pass(比較は呼び手が済ませた)。運べなければ(内容を比べられない、資源の故障)workspace の Quarantine の verdict。 */
       const deliverTree = (): LandingVerdict | undefined => {
         try {
-          deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
+          deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id, deps.assigneeDeps);
           return undefined;
         } catch (error) {
           quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
@@ -2241,7 +2245,15 @@ export function createLanding(deps: LandingDeps): Landing {
         // 解き手の後、担い手を写せないとき(ADR 0459 決定5)、外の head への `merge` 回答(ADR 0482 決定4: 外の head の PR には解き手を立てない)
         const raiseResolver =
           answer === "retry" ? (conflicted: ConflictedPath[]) => raiseRootResolver(deps.db, task, workspace, conflicted, deps.clock.now(), deps.assigneeDeps) : undefined;
-        if (catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver) === "caught up") return undefined;
+        const caught = catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver);
+        if (caught === "caught up") return undefined;
+        // ADR 0492 決定5: merge back の受け手が task/<root> を専有している —— 盤面は書かず、回答はその決着の後に答え直させる
+        if (caught === "held" && ctx.intake) {
+          return failedAnswer(
+            `${taskBranch(task.id)} is held by the conflict receiver of a merge back into it, so the board did not merge ${protectedBranch(workspace)} into it; ` +
+              "this answer is refused. Answer `retry` again once that receiver has finished.",
+          );
+        }
         // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
         // 立てない —— 根の着地は書く先の生きている受け手を待つ
         if (ctx.intake) {
@@ -2609,7 +2621,7 @@ export function createLanding(deps: LandingDeps): Landing {
         }
       };
       try {
-        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared);
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared, undefined, deps.assigneeDeps);
       } catch (error) {
         quarantineWorkspace(deps.db, workspace.name, error, now());
       }

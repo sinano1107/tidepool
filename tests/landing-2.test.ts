@@ -62,6 +62,7 @@ import {
   commitThroughTaskCheckout,
   convergeOn,
   droppedRepair,
+  fellMergeBackResolver,
   finish,
   forkHead,
   landingWork,
@@ -559,6 +560,8 @@ it("retry が追いつきの作業台の tip を取り込んだ後に運ぶ子�
   const c = await catchUpConflictRoot("catch-up-intake-then-child-conflicts", { fallen: true });
   await convergeOn(c.landing, c.repair.id);
   const child = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.repair.id);
+  // 子の conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(c.db, c.clock, c.repair.id, child.id);
   const [failure] = promotionFailures(c.db, c.repair.id);
   c.resolve();
 

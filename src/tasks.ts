@@ -5055,7 +5055,36 @@ export function liveRootResolver(db: Db, rootId: string, protectedRef: string): 
   return resolver !== undefined && isRootResolver(db, resolver, protectedRef) ? resolver : undefined;
 }
 
-/** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。 */
+/** ADR 0492 決定2: 書く先 `target`(`task/<id>`)の merge back の解き手(相手側がタスクブランチ —— 根の解き手の相手側は保護ブランチ)の id、登録順。 */
+export function mergeBackResolversOn(db: Db, target: string): string[] {
+  return db
+    .prepare(
+      `SELECT task_id FROM events WHERE kind = 'task_registered' AND json_extract(payload, '$.resolver.target') = ?
+          AND json_extract(payload, '$.resolver.counterpart') LIKE 'refs/heads/task/%' ORDER BY id`,
+    )
+    .pluck()
+    .all(target) as string[];
+}
+
+/** ADR 0492 決定5: 根の書く先 `task/<root>` を同じ書く先への merge back の受け手 —— 未決着の merge back の解き手か、question が開いている merge back の
+ *  作業台(根の解き手が託したものを除く —— それは根の追いつきの作業台)—— が専有している。根の解き手の側はその決着を待つ。 */
+export function heldByMergeBackReceiver(db: Db, rootId: string, protectedRef: string): boolean {
+  const target = `task/${rootId}`;
+  if (mergeBackResolversOn(db, target).some((id) => !isSettled(getTask(db, id)!.status))) return true;
+  const carried = db.prepare(`SELECT q.question_merge_back_carried FROM tasks q WHERE ${mergeBackWorkbenchSql("q")} AND q.question_merge_back_target = ?`).pluck().all(target) as string[];
+  return carried.some((branch) => !isRootResolver(db, branch.replace(/^task\//, ""), protectedRef));
+}
+
+/** ADR 0492 決定8: 書く先 `target` の最後の merge back の解き手が倒れ(盤面の名義でない cancel —— 託した・abandon された・人間が cancel した)、その後に
+ *  `target` の作業台の question がまだ立っていない —— 次の受け手は作業台。託したときは託す行為が question を立てている。 */
+export function mergeBackResolverFell(db: Db, target: string): boolean {
+  const last = mergeBackResolversOn(db, target).at(-1);
+  if (last === undefined || getTask(db, last)?.status !== "cancelled" || latestEventOfTask(db, last, "task_cancelled")?.actor_id === BOARD_ACTOR_ID) return false;
+  return db.prepare("SELECT 1 FROM tasks WHERE question_merge_back_target = ? AND rowid > (SELECT rowid FROM tasks WHERE id = ?)").get(target, last) === undefined;
+}
+
+/** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。ADR 0492 決定2: 相手側が保護ブランチの
+ *  解き手だけを数える —— 同じ `task/<root>` への merge back の解き手は根の上限を食わない。 */
 function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string[] {
   const start = countStart(db, rootId, protectedRef);
   return db
@@ -5063,10 +5092,10 @@ function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string
       `SELECT CASE WHEN t.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = t.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}')
                    THEN 'fell' ELSE t.status END
          FROM tasks t JOIN events reg ON reg.task_id = t.id AND reg.kind = 'task_registered'
-        WHERE t.parent_id = ? AND ${resolverSql("t")} AND reg.id > ? ORDER BY reg.id`,
+        WHERE t.parent_id = ? AND json_extract(reg.payload, '$.resolver.counterpart') = ? AND reg.id > ? ORDER BY reg.id`,
     )
     .pluck()
-    .all(rootId, start) as string[];
+    .all(rootId, protectedRef, start) as string[];
 }
 
 /** ADR 0482 決定5: 根の今の区切りに解き手が立ったか —— 立っていれば、区切りを閉じる push の前に追いつきを撃つ(conflict し直せば同じ区切りに数える)。 */

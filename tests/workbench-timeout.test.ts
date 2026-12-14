@@ -58,7 +58,7 @@ it("運んだ後の確かめが上限を越えた取り込みは、作業台を�
 
 // 開く手が既にある作業台を読む git の上限超過は「読めない作業台」ではない —— 消さず、答え直しが開き直す文(text A7d)のまま
 it("開く手が既にある作業台を読む git が上限で止まれば、作業台を消さず、人間に消させずに答え直しを言う", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const target = `task/${b.parent.id}`;
   let fifo = "";
   try {
