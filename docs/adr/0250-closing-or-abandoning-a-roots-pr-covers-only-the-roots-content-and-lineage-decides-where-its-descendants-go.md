@@ -1,5 +1,7 @@
 # PR を閉じる判断と断念は根の内容だけを覆い、子孫の帰り先は lineage が決める
 
+**Status 追記: 決定1 の「根の内容がすでに保護ブランチにあれば子孫は自分で根になる」は、着地を終えた記録を持つ根では内容でなく記録の着地した tip で読む。閉じた根と断念した根は今のまま([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定2・7、2026-12-14、issue #4748)。**
+
 **Status: 決定3 の「PR が開いている根の子孫も lineage に任せる」は ADR 0265 帰結(spec #1839 の「開いた PR の根の子孫は候補にしない」を決定3 で入れる)で置き換えた — PR が開いている根の子孫は、その根が内容で終わるまで記録で候補から外す。根が未回答の失敗 question で止まっている間は外さない。閉じた根と断念した根の子孫(決定1・2)は今どおり lineage に任せる**
 
 2026-10-14 の triage / grilling(issue #1850)で決定。収束は、盤面の外で閉じた PR の根と断念した根(ADR 0225)の子孫を、

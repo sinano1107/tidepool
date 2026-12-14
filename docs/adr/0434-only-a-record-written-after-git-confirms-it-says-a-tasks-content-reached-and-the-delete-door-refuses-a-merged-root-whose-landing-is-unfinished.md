@@ -1,5 +1,7 @@
 # 内容の到達を言うのは着地が終わったことを確かめた記録だけ —— PR の merge の記録は数えず、削除の扉は merge 済みで着地の終わっていない根を拒む
 
+**Status 追記: 退けた形の「merge の記録に届いた head を持たせ、git で比べる」は、着地を終えた記録の側で採る —— 着地を終えた記録は着地した tip を持ち、それに含まれない子孫は自分で根になって運ぶ。決定1(PR の merge の記録は到達の記録に数えない)は残す。決定2・3 は spec で読み直す([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md)、2026-12-14、issue #4748)。**
+
 2026-11-27 の triage → grilling(issue #3921、扉の側は #3949)で決定。ADR 0421 の Status 追記と ADR 0380 決定1 は、PR の merge の記録
 (`pr_merged` / `pr_merge_observed`)を、根のブランチの内容が保護ブランチに届いた記録(到達の記録)として種類だけで数えていた。だが
 merge で届くのはその時点の PR の head までで、収束が push する前に根へ merge back した修理の内容は届いていない(ADR 0241 決定1 の

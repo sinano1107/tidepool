@@ -1,5 +1,7 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
+**Status 追記: 決定4 の「外の merge の後、最後に push した head の後の解き手の解決は運ばない」は、merge 済みの根は merge を記録した時点で着地を終えるという一般則に含まれる([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定4、2026-12-14、issue #4748)。**
+
 **Status 追記: 決定2 の「解き手は根に付く work の付帯子」「着地は付帯子として解き手を待つ」は、解き手を付帯子でない独自の種類の子とする形に置き換わる —— 受ける書く先の持ち主が未決着ならその pickup と完了を塞ぎ、決着済みならその着地を待たせる。決定7 の重なりの待ちは根の解き手にだけ当たる。「merge back の conflict は #4509 で決める」と決定5 の「`task/<root>` が進んで conflict した場合」は決まった —— merge back の conflict も収束が立てる解き手が受け、受け手は書く先ごとに1つ、上限は運ぶ内容ごとに2本である([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定2・3・4・5、2026-12-11、issue #4509)。**
 
 2026-12-10 の triage と grilling(issue #3189、#3478 を含む)で決定。盤面は、保護ブランチとの conflict —— 昇格の追いつき・ローカル着地・
