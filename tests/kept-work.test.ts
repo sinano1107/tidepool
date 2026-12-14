@@ -638,16 +638,68 @@ it.each(["a directory", "a symlink"])("gitdir が %s の linked worktree は読�
   ]);
 });
 
-it("blob を指す ref は在ることだけで取り置かれる", async () => {
+it.each([
+  ["on the first release", undefined],
+  ["when retrying after recording the kept work", "task_checkout_released"],
+  ["when retrying after writing only kept refs", "task_checkout_beyond_branch_kept"],
+])("reports the linked worktree ignore scope %s", async (_route, stoppedAt) => {
   const s = await runningSession();
+  const linked = join(s.place.path, "wt");
+  git(s.place.path, "worktree", "add", "-b", "inside", linked);
+  mkdirSync(join(linked, ".venv"));
+  writeFileSync(join(linked, ".venv", ".gitignore"), "*\n");
+  git(linked, "add", "-f", ".venv/.gitignore");
+  git(linked, "commit", "-qm", "commit a declaration in the linked checkout");
+  mkdirSync(join(linked, "cache"));
+  writeFileSync(join(linked, "cache", ".gitignore"), "notes.txt\n");
+  for (const dir of [".venv", "cache"]) {
+    mkdirSync(join(s.place.path, dir));
+    writeFileSync(join(s.place.path, dir, ".gitignore"), "*\n");
+  }
+  escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
+
+  if (stoppedAt) {
+    s.db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${stoppedAt}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
+    releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+    const refs = s.kept();
+    expect(refs).not.toEqual([]);
+    s.db.exec("DROP TRIGGER stop_release");
+    releaseWorkspace(s.db, s.place, current(s), s.clock.now());
+    expect(s.kept()).toEqual(refs);
+  } else {
+    await s.teardown();
+  }
+
+  const diagnostic = latestEventOfTask(s.db, s.task.id, "task_checkout_released")?.payload.hidden_gitignores;
+  if (stoppedAt === "task_checkout_beyond_branch_kept") {
+    expect(diagnostic).toEqual({ reason: "the release record does not identify the checkout paths of all kept linked worktrees" });
+  } else {
+    expect(diagnostic).toEqual({ paths: [".venv/.gitignore", "cache/.gitignore"] });
+  }
+});
+
+it("blob を指す ref は在ることだけで取り置かれる", async () => {
+  const workspace = await makeWorkspace("kept-blob-with-recorded-ignore");
+  mkdirSync(join(workspace.path, ".venv"));
+  writeFileSync(join(workspace.path, ".venv", ".gitignore"), "*\n");
+  git(workspace.path, "add", "-f", ".venv/.gitignore");
+  git(workspace.path, "commit", "-qm", "record the venv declaration");
+  const s = await runningSession("root", workspace);
+  record(s);
   const blob = gitWithInput("only a blob\n", s.place.path, "hash-object", "-w", "--stdin");
   git(s.place.path, "update-ref", "refs/blobby", blob);
+  git(s.place.path, "tag", "-a", "blob-tag", blob, "-m", "annotated blob");
+  const tag = git(s.place.path, "rev-parse", "blob-tag");
+  mkdirSync(join(s.place.path, "hidden"));
+  writeFileSync(join(s.place.path, "hidden", ".gitignore"), "*\n");
   escalateTask(s.db, s.task, ESCALATION, "deckhand", s.clock.now(), "worker");
 
   await s.teardown();
 
   expect(s.kept().map((line) => line.split(" ")[1])).toContain(blob);
   expect(git(s.ws.path, "cat-file", "-t", blob)).toBe("blob");
+  expect(s.kept().map((line) => line.split(" ")[1])).toContain(tag);
+  expect(latestEventOfTask(s.db, s.task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: ["hidden/.gitignore"] });
   expect(existsSync(s.place.path)).toBe(false);
 });
 

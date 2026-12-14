@@ -172,7 +172,7 @@ it("別の ref が動いても、作業がタスクブランチに着いた解�
   expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("wip");
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)?.purpose).toContain("refs/heads/moved-by-hand");
   expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_released").map(({ payload }) => payload)).toEqual([
-    { kind: "task_checkout_released", path: s.place.path },
+    expect.objectContaining({ kind: "task_checkout_released", path: s.place.path }),
   ]);
   expect(existsSync(s.place.path)).toBe(false);
 });

@@ -53,19 +53,19 @@ function originRefs({ refs }: GitDirOrigins, stash: readonly string[], boardRefs
 
 /** ADR 0481 決定4: tip から辿れない起点の値(sha ごとに1度、最初に名指した起点の名前つき)—— 取り置きが ref を書くもの。判定(`beyondBranch`)と
  *  同じ起点と同じ外し方で数える: HEAD・ref・進行中の操作の印、stash の entry、linked worktree の HEAD・ref・印。 */
-export function unreachedOrigins(origins: CheckoutOrigins, reached: (sha: string) => boolean, boardRefs: readonly BoardRef[]): { sha: string; holds: string }[] {
-  const kept: { sha: string; holds: string }[] = [];
-  const keep = (sha: string | undefined, holds: string) => {
-    if (sha !== undefined && !reached(sha) && !kept.some((origin) => origin.sha === sha)) kept.push({ sha, holds });
+export function unreachedOrigins(origins: CheckoutOrigins, reached: (sha: string) => boolean, boardRefs: readonly BoardRef[]): { sha: string; holds: string; worktree?: string }[] {
+  const kept: { sha: string; holds: string; worktree?: string }[] = [];
+  const keep = (sha: string | undefined, holds: string, worktree?: string) => {
+    if (sha !== undefined && !reached(sha) && !kept.some((origin) => origin.sha === sha)) kept.push({ sha, holds, ...(worktree !== undefined && { worktree }) });
   };
-  const walk = (dir: GitDirOrigins, where: string) => {
-    keep(dir.head.sha, `${where}HEAD`);
-    for (const [ref, sha] of originRefs(dir, origins.stash, boardRefs)) keep(sha, `${where}${ref}`);
-    for (const { operation, shas } of dir.operations) for (const sha of shas) keep(sha, `${where}the ${operation} in progress`);
+  const walk = (dir: GitDirOrigins, where: string, worktree?: string) => {
+    keep(dir.head.sha, `${where}HEAD`, worktree);
+    for (const [ref, sha] of originRefs(dir, origins.stash, boardRefs)) keep(sha, `${where}${ref}`, worktree);
+    for (const { operation, shas } of dir.operations) for (const sha of shas) keep(sha, `${where}the ${operation} in progress`, worktree);
   };
   walk(origins, "");
   origins.stash.forEach((sha, entry) => keep(sha, `stash@{${entry}}`));
-  for (const worktree of origins.worktrees) walk(worktree, `the linked worktree ${worktree.name}: `);
+  for (const worktree of origins.worktrees) walk(worktree, `the linked worktree ${worktree.name}: `, worktree.name);
   return kept;
 }
 

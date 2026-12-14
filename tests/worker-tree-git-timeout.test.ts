@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { listEvents } from "../src/events.js";
+import { latestEventOfTask, listEvents } from "../src/events.js";
 import { boardViewStatus, boardWriteTree, CheckoutUnreadableError } from "../src/git.js";
 import { completeTask, getTask, listChildren, pickupTask, registerFailureQuestion, registerTask, type TaskType } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
@@ -103,6 +103,24 @@ function thrown(run: () => unknown): unknown {
   }
   throw new Error("expected a throw");
 }
+
+it("a timeout reading hidden declarations still releases the checkout and carries its WIP", async () => {
+  const { db, task, named, place } = await pickedUp("hidden-gitignore-release-timeout");
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  const bin = await tempDir("tidepool-slow-hidden-gitignore-");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase " $* " in *" --ignored "*) exec sleep 30;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  onTestFinished(() => { process.env.PATH = path; });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "show", `task/${task.id}:wip.txt`)).toBe("in progress");
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores)
+    .toEqual({ reason: expect.stringContaining("did not finish within 1 s") });
+  expect(existsSync(place.path)).toBe(false);
+});
 
 it("root の .gitignore が FIFO なら view の status と退避の add -A は上限超過の型で投げ、git を残さない(ADR 0357 決定1・3)", async () => {
   const ws = await makeWorkspace("worker-tree-fifo-gitignore");

@@ -24,7 +24,7 @@ import {
   writeSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "./actor-id.js";
 import type { AssigneeDeps } from "./assignee.js";
 import { BelongingMarkMismatchError, claimBelongingMark } from "./belonging-mark.js";
@@ -51,6 +51,7 @@ import {
   appendEvent,
   type EventOrigin,
   type HeldCause,
+  type HiddenGitignoreObservation,
   hideTaskCheckoutLocations,
   type IntakeEntry,
   type KeptRef,
@@ -77,6 +78,7 @@ import {
 import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
   applyInstructionReplacement,
+  boardHiddenGitignores,
   boardReadTree,
   boardViewNestedRepos,
   boardViewStatus,
@@ -101,6 +103,7 @@ import {
   gitTextWithoutHistoryOverrides,
   gitWithInput,
   gitWithoutHistoryOverrides,
+  type HiddenGitignoreRecord,
   isAncestor,
   keepAroundRef,
   ListingUnreadableError,
@@ -5914,6 +5917,16 @@ function keepBeyondBranch(
   const roots = unreachedOrigins(origins, reached, boardRefs);
   const keptFailurePrefix = `the board could not keep the work beyond ${branch}`;
   const { inside, outside } = uncarryable(keptFailurePrefix, () => linkedWorktrees(place, origins));
+  const checkoutRoot = inside.length > 0 ? realOrSelf(checkout) : checkout;
+  const worktrees = inside.map((worktree) => ({ ...worktree, path: relative(checkoutRoot, realOrSelf(worktree.dir)) }));
+  const linkedHeads = new Set(origins.worktrees.map(({ head }) => head.sha));
+  const scopedRoots: Omit<KeptRef, "ref">[] = roots.map(({ sha, holds, worktree }) => {
+    if (origins.worktrees.length === 0) return { sha, holds };
+    // Shared refs are listed by the main repo too. Scope a checked-out tip to each worktree that actually uses it.
+    const linked = worktrees.filter(({ name, head }) => name === worktree || head === sha).map(({ path }) => path);
+    const main = sha === origins.head.sha || (worktree === undefined && !linkedHeads.has(sha));
+    return { sha, holds, worktree_paths: main ? ["", ...linked] : linked };
+  });
   const existing = listKeptRefs(namedPlace, prefix);
   let refs: KeptRef[];
   let nestedRepos: string[] = [];
@@ -5921,14 +5934,19 @@ function keepBeyondBranch(
     // ADR 0481 決定4: ref を書いた後に止まった解放 —— 名前の場所の ref から補う。番号は起点の順、その後ろは WIP。入れ子の worktree の項目の
     // path は盤面が書いた commit の本文
     refs = existing.map(({ ref, value }) => {
-      if (ref !== nestedRef) return { ref, sha: value, holds: roots[Number(ref.slice(prefix.length))]?.holds ?? "uncommitted changes" };
-      nestedRepos = keptCommitBody(namedPlace, value);
-      return { ref, sha: value, holds: nestedWorktreeHolds(nestedRepos) };
+      if (ref === nestedRef) {
+        nestedRepos = keptCommitBody(namedPlace, value);
+        return { ref, sha: value, holds: nestedWorktreeHolds(nestedRepos), ...(origins.worktrees.length > 0 && { worktree_paths: [""] }) };
+      }
+      const root = scopedRoots[Number(ref.slice(prefix.length))];
+      if (root?.sha === value) return { ref, ...root };
+      // ADR 0499 決定5: interrupted WIP recording may have lost its scope. Leave the kept refs as they are.
+      return { ref, sha: value, holds: root?.holds ?? "uncommitted changes", ...(origins.worktrees.length > 0 && { worktree_paths: inside.length === 0 ? [""] : null }) };
     });
   } else {
     refs = uncarryable(keptFailurePrefix, () => {
       // ADR 0494 決定3: ほかの理由の取り置きにも入れ子の worktree を足す
-      const { refs: staged, nestedRepos: repos } = stageKept(db, place, task, read, origins, roots, inside, prefix, { paths: because?.nested ?? unrecordableNestedRepos(place, read), ref: nestedRef });
+      const { refs: staged, nestedRepos: repos } = stageKept(db, place, task, read, origins, scopedRoots, worktrees, prefix, { paths: because?.nested ?? unrecordableNestedRepos(place, read), ref: nestedRef });
       nestedRepos = repos;
       // shortcut: 取り置きの ref ごとに閉包の全部を名前の場所で確かめる —— ref が多く履歴が長い checkout が出れば1回に束ねる
       for (const { ref, sha, holds } of staged) {
@@ -6242,8 +6260,8 @@ function stageKept(
   task: Task,
   { tip, verified, own }: VerifiedTip,
   origins: CheckoutOrigins,
-  roots: { sha: string; holds: string }[],
-  inside: LinkedWorktree[],
+  roots: Omit<KeptRef, "ref">[],
+  inside: (LinkedWorktree & { path: string })[],
   prefix: string,
   /** ADR 0494 決定1・3: 記録が持てない入れ子の repo —— 本体の WIP から外し、別の項目(`ref`)に取る。 */
   nested: { paths: string[]; ref: string },
@@ -6254,19 +6272,19 @@ function stageKept(
   if (wanted.length > 0) indexStrictly(read, own, verified, wanted, [tip]);
   // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
   const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified);
-  const wips: { sha: string; holds: string }[] = [];
-  const stage = (cwd: string, head: string | undefined, holds: string, excluded = exclude) => {
+  const wips: Omit<KeptRef, "ref">[] = [];
+  const stage = (cwd: string, head: string | undefined, holds: string, path: string, excluded = exclude) => {
     const wip = boardWriteTree(cwd, head, verified, (tree, repo) => {
       if (tree === (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`))) return undefined;
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
       indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
       return commit;
     }, excluded);
-    if (wip !== undefined) wips.push({ sha: wip, holds });
+    if (wip !== undefined) wips.push({ sha: wip, holds, ...(origins.worktrees.length > 0 && { worktree_paths: [path] }) });
   };
   // ADR 0494 決定3: tracked な path を入れ子にした形も、中を blob で読み通さず入れ子の worktree の項目に取る
-  stage(place.path, origins.head.sha, "the worktree's uncommitted changes", [...exclude, ...nested.paths]);
-  for (const { name, dir, head } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`);
+  stage(place.path, origins.head.sha, "the worktree's uncommitted changes", "", [...exclude, ...nested.paths]);
+  for (const { name, dir, head, path } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`, path);
   const refs = [...roots, ...wips].map((kept, n) => ({ ...kept, ref: `${prefix}${n}` }));
   let nestedRepos: string[] = [];
   if (nested.paths.length > 0) {
@@ -6276,7 +6294,7 @@ function stageKept(
       const holds = nestedWorktreeHolds(repos);
       const commit = commitStagedTree(repo, tree, undefined, nestedWorktreeMessage(repos), read.deadline);
       indexStrictly(read, repo, verified, [commit], []);
-      return { sha: commit, holds, ref: nested.ref };
+      return { sha: commit, holds, ref: nested.ref, ...(origins.worktrees.length > 0 && { worktree_paths: [""] }) };
     }));
   }
   for (const { ref, sha } of refs) workerRepoGit(verified, "update-ref", ref, sha);
@@ -6409,6 +6427,21 @@ function bringTaskCheckout(
     else setAsideWorktree(db, place, task, namedTip, err, now);
   }
   if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
+  const hidden = observeHiddenGitignores(db, place, task.id, () => {
+    if (recorded) return { trees: [{ sha: recorded }] };
+    const kept = latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload;
+    const tip = nextTip ?? namedTip;
+    if (kept?.path !== checkout || kept.refs.length === 0) return { trees: tip ? [{ sha: tip }] : [] };
+    if (kept.refs.some(({ worktree_paths }) => worktree_paths === null)
+        || (kept.items.some(({ kind }) => kind === "linked_worktree") && kept.refs.every(({ worktree_paths }) => worktree_paths === undefined))) {
+      throw new Error("the release record does not identify the checkout paths of all kept linked worktrees");
+    }
+    const trees = kept.refs.flatMap(({ ref, sha, worktree_paths }) => {
+      const flattened = ref === keptNestedWorktreeRef(task.id, kept.pickup) || ref === keptWorktreeNestedRef(task.id, kept.pickup);
+      return (worktree_paths ?? [""]).map((path) => ({ sha, path, flattened }));
+    });
+    return { trees, gitlinkTree: tip };
+  });
   if (nextTip) {
     const current = readRefSnapshotValue(namedPlace, taskRef);
     if (current !== nextTip) throw taskRefMoved(namedPlace, taskRef, when, nextTip, current);
@@ -6424,7 +6457,7 @@ function bringTaskCheckout(
       if (latest !== current) throw taskRefMoved(namedPlace, taskRef, when, recorded, latest);
     }
   }
-  recordTaskCheckoutReleased(db, task.id, checkout, now);
+  recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
   return true;
 }
 
@@ -6440,17 +6473,24 @@ function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, n
   const repairTip = opened?.path === checkout ? opened.task_diff?.repair_tip : undefined;
   const row = recordedRef(db, namedPlace.name, taskRef);
   const given = repairTip ? [repairTip] : baselineValues(row ?? readRefSnapshotValue(namedPlace, taskRef)).filter(isSha);
+  const missingBaseline = `the board has no recorded value of ${taskRef} to compare the task checkout with`;
   let residue: TaskCheckoutWriteObservation | undefined;
   try {
     residue = given.length > 0
       ? observeTaskCheckout(db, place, task.id, given)
-      : { observation: "unreadable", reason: `the board has no recorded value of ${taskRef} to compare the task checkout with` };
+      : { observation: "unreadable", reason: missingBaseline };
   } catch (err) {
     if (!(err instanceof CheckoutHostError)) throw err;
     residue = { observation: "unreadable", reason: err.message };
   }
   if (residue) recordCheckoutObservation(db, task.id, checkout, "task_checkout_read_only_residue", residue, now);
-  recordTaskCheckoutReleased(db, task.id, checkout, now);
+  const hidden = observeHiddenGitignores(db, place, task.id, () => {
+    const recordedResidue = latestEventOfTask(db, task.id, "task_checkout_read_only_residue")?.payload;
+    const paths = recordedResidue?.path === checkout && recordedResidue.observation === "uncommitted" ? recordedResidue.paths : [];
+    if (given.length === 0) throw new Error(missingBaseline);
+    return { trees: given.map((sha) => ({ sha })), paths };
+  });
+  recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
   return true;
 }
 
@@ -6467,10 +6507,25 @@ function recordCheckoutObservation(
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
 }
 
-/** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 消さず、解放済みとも刻まない。 */
-function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, at: Date): void {
-  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return;
-  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path }, at });
+/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release.
+ *  ADR 0276 決定4: a settled examinee's checkout has no release event. */
+function observeHiddenGitignores(
+  db: Db,
+  place: TaskCheckoutPlace,
+  taskId: string,
+  readReleaseRecord: () => HiddenGitignoreRecord,
+): HiddenGitignoreObservation | undefined {
+  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return undefined;
+  try {
+    return { paths: boardHiddenGitignores(place.path, place.namedPlace.path, readReleaseRecord()) };
+  } catch (err) {
+    return { reason: hideTaskCheckoutLocations(db, taskId, err instanceof Error ? err.message : String(err)) };
+  }
+}
+
+function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hiddenGitignores: HiddenGitignoreObservation | undefined, at: Date): void {
+  if (!hiddenGitignores) return;
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path, hidden_gitignores: hiddenGitignores }, at });
 }
 
 /** 読めた作業を名前の場所へ入れられないので checkout を残す —— 他の task の commit を持つ HEAD(ADR 0417 決定4)か、取り置けない作業・運ぶ枝の

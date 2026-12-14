@@ -565,7 +565,7 @@ it("他の task のブランチの commit を持つ tip の完了した review �
   expect(git(named.path, "rev-parse", branch)).toBe(fork);
   expect(releaseEvents(task.id)).toEqual([
     { kind: "task_checkout_read_only_residue", path: place.path, observation: "committed", worker_tip: merged },
-    { kind: "task_checkout_released", path: place.path },
+    expect.objectContaining({ kind: "task_checkout_released", path: place.path }),
   ]);
   expect(listChildren(db, task.id)).toEqual([]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();

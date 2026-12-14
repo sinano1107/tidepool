@@ -76,6 +76,34 @@ async function committedWork(name: string) {
   return { ws, board, task, checkout };
 }
 
+it("complete_task maps a partially hidden declaration to the human release event", async () => {
+  const { board, task, checkout } = await committedWork("complete-hidden-gitignore");
+  const selfHidden = join(checkout, "foo");
+  mkdirSync(selfHidden);
+  writeFileSync(join(selfHidden, ".gitignore"), "*\n");
+  writeFileSync(join(selfHidden, "notes.txt"), "ignored work\n");
+  const dir = join(checkout, "bar");
+  mkdirSync(dir);
+  writeFileSync(join(dir, ".gitignore"), ".gitignore\nsecret.txt\n");
+  writeFileSync(join(dir, "secret.txt"), "ignored work\n");
+  const visible = join(dir, "vis.txt");
+  writeFileSync(visible, "visible work\n");
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("bar/vis.txt");
+  rmSync(visible);
+
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(completed.isError).not.toBe(true);
+  expect(completed.content[0].text).not.toContain("bar/.gitignore");
+  expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+  const { json } = await api(board.baseUrl, "GET", `/api/tasks/${task.id}/events`);
+  expect(json).toContainEqual(expect.objectContaining({
+    payload: { kind: "task_checkout_released", path: "<task checkout>", hidden_gitignores: { paths: ["bar/.gitignore", "foo/.gitignore"] } },
+  }));
+});
+
 it("worker が自分の .git を消した complete_task は、読めない理由と直し方を名指して拒み、session は続き、done にも資源の停止にもならない(ADR 0424 決定1)", async () => {
   const { ws, board, task, checkout } = await committedWork("complete-unreadable-checkout");
   rmSync(join(checkout, ".git"), { recursive: true });

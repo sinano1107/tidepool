@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { listEvents } from "../src/events.js";
+import { latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
 import { git as boardGit, CheckoutUnreadableError } from "../src/git.js";
 import { createLanding } from "../src/landing.js";
 import { removeTree } from "../src/remove-tree.js";
@@ -120,6 +120,57 @@ async function completedChild(earlierVersion = false) {
 
 const writeObservations = (db: Db, task: Task) =>
   listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion");
+
+it("records an empty diagnostic when release finds no hidden declarations", async () => {
+  const { db, task, place } = await pickedUpSession();
+  try {
+    releaseWorkspace(db, place, task, NOW);
+
+    expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: [] });
+  } finally {
+    db.close();
+  }
+});
+
+it("names a hidden declaration on an ungated release that records visible declarations in WIP", async () => {
+  const { db, task, ws, place } = await pickedUpSession();
+  try {
+    for (const [dir, rule] of [["visible", "notes.txt\n"], ["hidden", "*\n"]] as const) {
+      mkdirSync(join(place.path, dir));
+      writeFileSync(join(place.path, dir, ".gitignore"), rule);
+      writeFileSync(join(place.path, dir, "notes.txt"), "ignored work\n");
+    }
+
+    releaseWorkspace(db, place, task, NOW);
+
+    expect(git(ws.path, "ls-tree", "-r", "--name-only", `task/${task.id}`)).toBe("README.md\nvisible/.gitignore");
+    expect(listEventsForHumans(db, task.id).map(({ payload }) => payload).find(({ kind }) => kind === "task_checkout_released"))
+      .toEqual({ kind: "task_checkout_released", path: "<task checkout>", hidden_gitignores: { paths: ["hidden/.gitignore"] } });
+    expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
+it("names a hidden declaration when a read-only release records visible residue", async () => {
+  const { db, task, ws, place } = await pickedUpSession("review");
+  try {
+    const branch = `task/${task.id}`;
+    const tip = git(ws.path, "rev-parse", branch);
+    mkdirSync(join(place.path, "hidden"));
+    writeFileSync(join(place.path, "hidden", ".gitignore"), "*\n");
+    writeFileSync(join(place.path, ".gitignore"), "visible/notes.txt\n");
+
+    releaseWorkspace(db, place, task, NOW);
+
+    expect(latestEventOfTask(db, task.id, "task_checkout_read_only_residue")?.payload).toMatchObject({ observation: "uncommitted", paths: [".gitignore"] });
+    expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: ["hidden/.gitignore"] });
+    expect(git(ws.path, "rev-parse", branch)).toBe(tip);
+    expect(existsSync(place.path)).toBe(false);
+  } finally {
+    db.close();
+  }
+});
 
 it("完了報告後の commit は観測し、merge back は完了の門が記録した tip を運ぶ(ADR 0359 決定2・3)", async () => {
   const { db, task, ws, place, tip, parentBranch } = await completedChild();

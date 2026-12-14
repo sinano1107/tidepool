@@ -191,6 +191,8 @@ export type TaskCheckoutWriteObservation =
   | { observation: "beyond_branch"; items: BeyondBranchItem[] }
   | { observation: "unreadable"; reason: string };
 
+export type HiddenGitignoreObservation = { paths: string[] } | { reason: string };
+
 /** Payloads are typed per-kind; adding a kind forces the writer through this
  *  union, which is what kills the "wrote to log but forgot stats" bug class. */
 /** 担当を省いた書き込む子に写した担い手の名前と、その祖先(ADR 0459 決定1)。登録の event と承認待ちの子が運ぶ。 */
@@ -264,7 +266,8 @@ export type EventPayload =
   | { kind: "task_checkout_opened"; path: string; reads?: ReadCheckout[]; real_environment?: ReadCheckout; task_diff?: TaskDiffRecord; board_refs?: BoardRef[]; resolver_values?: ResolverValues }
   // ADR 0369 決定7: 成果が名前の場所の task/<id> に着いた(read-only 保証を運ぶ type は残り物を記録した、ADR 0463 決定2)—— path の checkout は消してよい。
   // 再実行では運ぶ段を飛ばし、名前の場所の後半を走らせてから消す。
-  | { kind: "task_checkout_released"; path: string }
+  // ADR 0499 決定4・5: hidden_gitignores は解放時の観測。旧い記録には欄が無い。
+  | { kind: "task_checkout_released"; path: string; hidden_gitignores?: HiddenGitignoreObservation }
   | ({ kind: "task_checkout_written_after_completion"; path: string } & TaskCheckoutWriteObservation)
   // ADR 0463 決定2: read-only 保証を運ぶ type の解放で path の checkout に残っていた read-only の残り物 —— task/<id> には運ばず、checkout は消す
   | ({ kind: "task_checkout_read_only_residue"; path: string } & TaskCheckoutWriteObservation)
@@ -999,7 +1002,8 @@ export interface AuditVerdict {
 export type IntakeEntry = "containment_quarantine" | "promotion_retry" | "landing_merge" | "intake_question" | "take_in_work" | "complete_task" | "merge_back_workbench";
 
 /** 取り置きの ref 1つ(ADR 0481 決定4): 名前、値、何を取り置いたか(起点の名前か WIP)。 */
-export type KeptRef = { ref: string; sha: string; holds: string };
+/** ADR 0499 決定2: 取り置きの tree の checkout 内の位置。無い欄は通常の本体か旧い記録、null は再実行で位置が確かめられなかったもの。 */
+export type KeptRef = { ref: string; sha: string; holds: string; worktree_paths?: string[] | null };
 
 export const keptWorkRefPrefix = (taskId: string) => `refs/board/kept/${taskId}/`;
 
