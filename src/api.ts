@@ -1782,10 +1782,10 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
       return passedIds.get(taskId);
     };
-    const refusals = new Map<string, AllowlistRefusalSummary | null>();
-    const refusalsOf = (taskId: string) => {
-      if (!refusals.has(taskId)) refusals.set(taskId, allowlistRefusalSummary(db, taskId));
-      return refusals.get(taskId)!;
+    const allowlistRefusals = new Map<string, AllowlistRefusalSummary | null>();
+    const allowlistRefusalsOf = (taskId: string) => {
+      if (!allowlistRefusals.has(taskId)) allowlistRefusals.set(taskId, allowlistRefusalSummary(db, taskId));
+      return allowlistRefusals.get(taskId)!;
     };
     // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
     const entries = withCheckoutLocationsHidden(db, listLog(db, workspace?.name)).map((entry) => ({
@@ -1796,7 +1796,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
       passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
       // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
-      allowlist_refusals: entry.payload.kind === "completion_reported" ? refusalsOf(entry.task_id) : null,
+      allowlist_refusals: entry.payload.kind === "completion_reported" ? allowlistRefusalsOf(entry.task_id) : null,
     }));
     sendJson(res, { entries, cursor } satisfies WireContract["GET /api/log"]);
   });

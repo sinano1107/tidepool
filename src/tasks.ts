@@ -81,7 +81,7 @@ const REPAIR_TYPES_SQL = REPAIR_TYPES.map((type) => `'${type}'`).join(", ");
 /** read-only 保証を運ぶ type(GLOSSARY.md の type): review と修理子の type(ADR 0272 決定3 / ADR 0279 決定4)。repo への書き込みの床
  *  (harness deny・spawn の面・sandbox・permission mode・Codex の profile)と lineage の透明さが同じここを引く。 */
 export const carriesReadOnly = (type: TaskType): boolean => type === "review" || isRepairType(type);
-/** ADR 0035 決定2: Review command allowlist を開くのは review だけ —— 修理子の type も read-only を運ぶが repo のコマンドを要らない。
+/** ADR 0035「明示 allow の2本」の2本目: Review command allowlist を開くのは review だけ —— 修理子の type も read-only を運ぶが repo のコマンドを要らない。
  *  Claude の spawn の `--allowedTools`・prompt の前置の行・許可リストの拒否のコマンドの床(ADR 0490 決定3・7)が同じこれを読む。 */
 export const opensReviewCommandAllowlist = (type: TaskType): boolean => type === "review";
 

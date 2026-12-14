@@ -192,8 +192,8 @@ function earlierSessionSentence(task: Task, instructed: ReturnType<typeof instru
   return `An earlier session of this task has already run${instructed ? " at this stage" : ""}: ${whereToLook} before starting work.`;
 }
 
-// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— ADR 0490 決定7: 許されたコマンドは
-// 在庫でなく許可で、Claude の review はその前置を上の行で受け取る
+// ADR 0460 決定4: 規則だけを伝え、何が入っているかの一覧は載せない。依存を入れられるとは断言しない —— 許されるかは read-only を運ぶ型では
+// 許されたコマンド次第(ADR 0460 決定7)。ADR 0490 決定7: 許可は在庫でなく、Claude の review はその前置を上の行で受け取る
 const TOOLCHAIN_RULE =
   "The toolchain (language runtimes and package managers) is fixed by the host. " +
   "Do not try to install language runtimes, version managers, or system packages. " +

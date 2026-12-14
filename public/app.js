@@ -480,8 +480,8 @@ function TpAllowlistRefusals({ summary }) {
   if (!summary) return null;
   return /* @__PURE__ */ React.createElement("div", { "data-testid": "allowlist-refusals", style: { fontSize: "var(--text-xs)", color: "var(--text-secondary)", lineHeight: 1.6 } }, /* @__PURE__ */ React.createElement("div", { style: { fontWeight: 600 } }, "\u8A31\u53EF\u30EA\u30B9\u30C8\u3067\u62D2\u307E\u308C\u305F\u64CD\u4F5C"), ["command", "domain"].map((floor) => {
     const shown = summary[floor];
-    if (!shown || shown.refusals.length === 0 && !shown.unobserved) return null;
-    return /* @__PURE__ */ React.createElement("div", { key: floor }, ALLOWLIST_FLOOR_LABELS[floor], "\uFF1A", shown.refusals.length === 0 ? "\u89B3\u6E2C\u3057\u3066\u3044\u307E\u305B\u3093" : /* @__PURE__ */ React.createElement(React.Fragment, null, shown.refusals.map((r, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: r.subject }, i > 0 && "\u3001", /* @__PURE__ */ React.createElement("code", { title: r.subject, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)" } }, tpRefusedSubject(r.subject)), " \xD7", r.count)), shown.unobserved && "\uFF08\u62D2\u5426\u3092\u89B3\u6E2C\u3067\u304D\u306A\u304B\u3063\u305F session \u3082\u3042\u308A\u307E\u3059\uFF09"));
+    if (!shown || shown.refused.length === 0 && !shown.unobserved) return null;
+    return /* @__PURE__ */ React.createElement("div", { key: floor }, ALLOWLIST_FLOOR_LABELS[floor], "\uFF1A", shown.refused.length === 0 ? "\u89B3\u6E2C\u3057\u3066\u3044\u307E\u305B\u3093" : /* @__PURE__ */ React.createElement(React.Fragment, null, shown.refused.map((r, i) => /* @__PURE__ */ React.createElement(React.Fragment, { key: r.subject }, i > 0 && "\u3001", /* @__PURE__ */ React.createElement("code", { title: r.subject, style: { fontFamily: "var(--font-mono)", fontSize: "var(--text-2xs)" } }, tpRefusedSubject(r.subject)), " \xD7", r.count)), shown.unobserved && "\uFF08\u62D2\u5426\u3092\u89B3\u6E2C\u3067\u304D\u306A\u304B\u3063\u305F session \u3082\u3042\u308A\u307E\u3059\uFF09"));
   }));
 }
 const TRANSLATION_FRAGMENTS_PER_CALL = 20;

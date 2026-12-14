@@ -21,10 +21,11 @@ export type LiveCheckoutSignal =
   | "claude_settings_unhideable"
   | "claude_subagents";
 
-/** ADR 0490 決定5: task の全 session の許可リストの拒否を床ごとにまとめた表示の値(src/allowlist-refusals.ts が組む)。床の鍵はどれかの session に
- *  その床があったときだけで、`refusals` は同じ文を回数でまとめた出た順、`unobserved` はその床を観測していない session があったか。 */
+/** ADR 0490 決定5: task の全 session の許可リストの拒否を床ごとにまとめた表示の値(src/allowlist-refusals.ts が組む)。床は `command` が
+ *  Review command allowlist、`domain` が Domain allowlist。鍵はどれかの session にその床があったときだけで、`refused` は拒まれた文を回数で
+ *  まとめた出た順、`unobserved` はその床を観測していない session があったか。 */
 export type AllowlistRefusalSummary = {
-  [floor in "command" | "domain"]?: { refusals: { subject: string; count: number }[]; unobserved: boolean };
+  [floor in "command" | "domain"]?: { refused: { subject: string; count: number }[]; unobserved: boolean };
 };
 
 /** 盤面全体の停止の entry。 */

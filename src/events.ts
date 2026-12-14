@@ -16,6 +16,7 @@ import type { WithheldSkill } from "./skill-frontmatter.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { TierId } from "./tier.js";
+import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
 /** 行の拒否の証拠の種類: Provider が id を 404 で断った(ADR 0184 決定3)/ CLI の版が model の最低版に
  *  届かない(result 行の `api_error_code: claude_code_version_too_old`、ADR 0187 決定1)。 */
@@ -918,14 +919,10 @@ export type EventPayload =
 
 export type EventKind = EventPayload["kind"];
 
-/** ADR 0490 決定3: 床ごとの許可リストの拒否 —— 配列は観測した(空なら拒否は無かった)、null はこの session では観測していない
- *  (提供元に証拠が無いか、結果の行が無い)、鍵が無いのはその session にその床が無い。subject は拒まれた操作の文で、切り詰めない。 */
-export type AllowlistRefusals = {
-  /** Review command allowlist */
-  command?: { subject: string }[] | null;
-  /** Domain allowlist */
-  domain?: { subject: string }[] | null;
-};
+/** 床(`command` = Review command allowlist、`domain` = Domain allowlist)ごとの許可リストの拒否。ADR 0490 決定3: 配列は観測した(空なら
+ *  拒否は無かった)、null はこの session では観測していない(提供元に証拠が無いか、結果の行が無い)、鍵が無いのはその session にその床が無い。
+ *  subject は拒まれた操作の文で、記録では切り詰めない —— 縮めるのは表示だけ。 */
+export type AllowlistRefusals = { [floor in keyof AllowlistRefusalSummary]?: { subject: string }[] | null };
 
 /** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
 export type WorkerStreamExitFields = Required<Pick<

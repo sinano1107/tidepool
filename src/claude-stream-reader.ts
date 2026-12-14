@@ -5,6 +5,7 @@
 import { isCapInterruptionEnvelope, isCliAuthFailureEnvelope, rowRefusalCause } from "./cli-auth.js";
 import { type AdvisorRecord, type AllowlistRefusals, type ModelSwap, type RowRefusalCause, swapsMain, type WorkerStreamExitFields } from "./events.js";
 import { ownEntry } from "./registry.js";
+import { REVIEW_BASH_WRITE_DENIALS } from "./review-bash-denials.js";
 import {
   collectRefusal,
   isInitLine,
@@ -299,8 +300,8 @@ interface StreamObservation {
   commandFloor: boolean;
   /** ADR 0490 決定2: 結果の行の `permission_denials` を `tool_use_id` ごとに —— 結果の行を1つも見なければ null。 */
   permissionDenials: Map<unknown, { tool_name?: unknown; tool_input?: { command?: unknown } }> | null;
-  /** 拒まれた呼び出しのうち、CLI が `tool_result_meta` で規則(明示の deny)か hook が断ったと言う `tool_use_id`。 */
-  refusedByRuleOrHook: Set<unknown>;
+  /** `tool_result_meta` を見た呼び出しの `tool_use_id` → CLI が規則(明示の deny)か hook で断ったと言うか。 */
+  refusedByRuleOrHook: Map<unknown, boolean>;
 }
 
 /** The advisor record of worker_exited (issue #33 判断6). Non-null only
@@ -426,7 +427,7 @@ export const claudeStreamObservation = ({ commandFloor = false }: { commandFloor
   subagents: new Map(),
   commandFloor,
   permissionDenials: null,
-  refusedByRuleOrHook: new Set(),
+  refusedByRuleOrHook: new Map(),
 });
 
 /** ADR 0490 決定2: 結果の行ごとに `permission_denials` を足す —— 背景の subagent の拒否は前の結果の行にだけ載り(#4565 の実測1)、
@@ -439,21 +440,28 @@ function collectPermissionDenials(observed: StreamObservation, parsed: Record<st
   }
 }
 
-/** `tool_result_meta[].refused_by`(`rule` = 明示の deny、`hook` = PreToolUse hook)を持つ呼び出し —— 承認待ちの拒否は持たない(#4565 の実測2)。 */
+/** `tool_result_meta[].refused_by`(`rule` = 明示の deny、`hook` = PreToolUse hook)の有無 —— 承認待ちの拒否は持たない(#4565 の実測2)。 */
 function collectRefusedByRuleOrHook(observed: StreamObservation, parsed: Record<string, unknown> | null): void {
   if (parsed?.type !== "user" || !Array.isArray(parsed.tool_result_meta)) return;
   for (const meta of parsed.tool_result_meta as Record<string, unknown>[]) {
-    if (typeof meta?.refused_by === "string") observed.refusedByRuleOrHook.add(meta.id);
+    if (meta?.id !== undefined) observed.refusedByRuleOrHook.set(meta.id, typeof meta.refused_by === "string");
   }
 }
 
+const WRITE_DENIAL_PREFIXES = REVIEW_BASH_WRITE_DENIALS.map((pattern) => pattern.slice("Bash(".length, -"*)".length));
+/** 区切り(`;` `&&` `||` `|` 改行)で分けた部分のどれかが review の deny の前置で始まるか —— 文の途中の `rm`(`format` など)は当たらない。 */
+const hitsWriteDenial = (command: string) =>
+  command.split(/[;&|\n]+/).some((part) => WRITE_DENIAL_PREFIXES.some((prefix) => part.trim().startsWith(prefix)));
+
 /** ADR 0490 決定3: 値を足せば開く拒否だけ —— Bash の拒否から、規則か hook が断ったものを除く。Bash 以外(Edit・盤面の verb)は値では開かない。
- *  分類の無い拒否は数える: CLI が `tool_result_meta` を落としても、拒否は黙って消えない。 */
+ *  分類(`tool_result_meta`)の無い拒否は、review の deny の前置を持つものだけを除く(#4565 の spec の既定)。 */
 function allowlistRefusals(observed: StreamObservation): AllowlistRefusals {
   const command = observed.permissionDenials &&
     [...observed.permissionDenials].flatMap(([id, { tool_name, tool_input }]) =>
-      tool_name === "Bash" && typeof tool_input?.command === "string" && !observed.refusedByRuleOrHook.has(id) ? [{ subject: tool_input.command }] : []);
-  // #4565 の実測3: sandbox が拒んだ通信先は tool の結果の文にしか出ない(構造化された欄は `remedy.kind: "sandbox_violation"` だけ)
+      tool_name === "Bash" && typeof tool_input?.command === "string" && !(observed.refusedByRuleOrHook.get(id) ?? hitsWriteDenial(tool_input.command))
+        ? [{ subject: tool_input.command }]
+        : []);
+  // #4565 の実測3: sandbox が拒んだ通信先は tool の結果の文にしか出ず、構造化された欄はどの host かを言わないので、通信先の床は null のまま
   return { ...(observed.commandFloor && { command }), domain: null };
 }
 

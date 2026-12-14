@@ -55,7 +55,7 @@ function TpDiscards({ discards }: { discards: TpDiscard[] }) {
 }
 type TpAllowlistRefusalSummary = WireContract['GET /api/log']['entries'][number]['allowlist_refusals'];
 const ALLOWLIST_FLOOR_LABELS = { command: 'コマンド', domain: '通信先' } as const;
-/** 表示だけ1行の120字に縮める —— 記録と title は切り詰めない(ADR 0490 決定5)。 */
+/** 表示だけ1行の120字に縮める —— 記録と title は切り詰めない。 */
 const tpRefusedSubject = (subject: string) => {
   const line = subject.split('\n')[0]!.slice(0, 120);
   return line === subject ? line : `${line}…`;
@@ -69,13 +69,13 @@ function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary 
       <div style={{ fontWeight: 600 }}>許可リストで拒まれた操作</div>
       {(['command', 'domain'] as const).map((floor) => {
         const shown = summary[floor];
-        if (!shown || (shown.refusals.length === 0 && !shown.unobserved)) return null;
+        if (!shown || (shown.refused.length === 0 && !shown.unobserved)) return null;
         return (
           <div key={floor}>
             {ALLOWLIST_FLOOR_LABELS[floor]}：
-            {shown.refusals.length === 0 ? '観測していません' : (
+            {shown.refused.length === 0 ? '観測していません' : (
               <>
-                {shown.refusals.map((r, i) => (
+                {shown.refused.map((r, i) => (
                   <React.Fragment key={r.subject}>
                     {i > 0 && '、'}<code title={r.subject} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)' }}>{tpRefusedSubject(r.subject)}</code> ×{r.count}
                   </React.Fragment>

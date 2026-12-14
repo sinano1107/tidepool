@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, it } from "vitest";
 import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "../src/claude-stream-reader.js";
+import { parseStreamLine } from "../src/stream-json.js";
 
 const INITIALIZATION_FAILURE = "Sandbox is required but failed to initialize: Failed to create bridge sockets after 5 attempts. Restart to retry.";
 const toolUse = (name: string, id = "bash-1", parent: string | null = null) => ({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input: {} }] } });
@@ -186,8 +189,26 @@ it.each([
   expect(commandRefusals([...lines])).toEqual([]);
 });
 
-it("Claude の読み手は拒否の分類の無い Bash の拒否を数える —— CLI が分類を落としても拒否は黙って消えない", () => {
-  expect(commandRefusals([result([denial("b1", "npm test")])])).toEqual([{ subject: "npm test" }]);
+it.each([
+  ["npm test", true],
+  ["npx vitest run tests/permission.test.ts", true],
+  ["git commit -m x", false],
+  ["uname -r; git commit --allow-empty -m y", false],
+  ["npm test 2>&1 | tee out.log", false],
+] as const)("Claude の読み手は分類(tool_result_meta)の無い Bash の拒否 `%s` を、review の deny の前置を持たないときだけ数える(#4565 の spec の既定)", (command, counted) => {
+  expect(commandRefusals([result([denial("b1", command)])])).toEqual(counted ? [{ subject: command }] : []);
+  expect(commandRefusals([result([{ tool_name: "Bash", tool_input: { command } }])])).toEqual(counted ? [{ subject: command }] : []);
+});
+
+const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", name), "utf8").split("\n").map(parseStreamLine);
+
+it("Claude の読み手は実 CLI の記録で、承認待ちの拒否だけを数え、明示の deny・hook・deny に当たった部分を持つ複合コマンドを数えない", () => {
+  // 実 CLI 2.1.337 の記録(Lima VM、haiku、manual、2026-12-14、#4565 の実測2)を tool_use・tool_result・結果の行に削った。
+  // 承認待ちの回と、`--disallowedTools 'Bash(git commit*)'` と Bash の PreToolUse hook の下の回は別の run なので、2つの記録を順に食わせる
+  expect(commandRefusals([
+    ...fixture("allowlist-refusals-approval-2.1.337.stream.jsonl"),
+    ...fixture("allowlist-refusals-deny-hook-2.1.337.stream.jsonl"),
+  ])).toEqual([{ subject: "node -e 'console.log(41+1)'" }]);
 });
 
 it("Claude の読み手は全ての結果の行の拒否を、同じ呼び出しを1度だけ数える —— 背景の subagent の拒否は前の結果の行にだけ載る(#4565 の実測1)", () => {
