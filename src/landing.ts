@@ -12,7 +12,7 @@ import type { Db } from "./db.js";
 import { DomainError } from "./domain-error.js";
 import { appendEvent, type EventRowOf, latestEventOfTask, type PrOutsideChange, parseEventRow, type TaskScopedPayload } from "./events.js";
 import { GhVersionError } from "./gh-cli-version.js";
-import { type ConflictedPath, git, isAncestor, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
+import { type ConflictedPath, diffTreeEntries, git, isAncestor, overlapsAnyOf, resolvedCommit, workerRepoGitWithoutHistoryOverrides } from "./git.js";
 import { forkPrCredentialRefusal, type GitHubClient, type PrHeadRef, type PrStateRead, UnreadCommentIdError } from "./github.js";
 import { type GitHubAuth, headRepoId, headRepoRecordRef, landingHeadRepo, workspaceNetworkDestination } from "./github-auth.js";
 import { composeGitHubBody, GITHUB_BODY_MAX, GITHUB_PR_TITLE_MAX, wrapReferencesInBackticks } from "./github-body.js";
@@ -26,7 +26,6 @@ import { type PrMergeQuestionContent, type PrMergeReason, type QuestionColumns, 
 import { type AuthorityProfile, isUnresolvableAgentError, type MergeDial, type RegistryCandidates } from "./registry.js";
 import { registryUnreadableOpen } from "./registry-unreadable.js";
 import { repositoryLabel } from "./repo-access.js";
-import { isHumanOnlyPath } from "./sandbox.js";
 import { unsettledSql } from "./task-status.js";
 import {
   ancestorsSql,
@@ -51,6 +50,7 @@ import {
   landingUnendedSql,
   listChildren,
   liveCatchUpWorkbench,
+  liveMergeBackReceiverOn,
   liveRootResolver,
   localLandingOpenOrExecutedSql,
   logDecision,
@@ -71,6 +71,7 @@ import {
   registerTask,
   resolverMarkOf,
   resolverRaisedInPeriod,
+  rootResolversAhead,
   settleQuestionAsObserved,
   subtreeSql,
   type Task,
@@ -97,6 +98,8 @@ import {
   deliverMergeBacks,
   FirstCaptureRefusedError,
   FirstCaptureRegistryReadError,
+  heldByMergeBackRefusal,
+  humanReceivesConflict,
   type IntakeContext,
   lineageTaskBranch,
   mergeBackWorkspaceNames,
@@ -110,6 +113,7 @@ import {
   protectedBranchRef,
   quarantineWorkspace,
   RefsMovedError,
+  type RootConflictOutcome,
   readTaskBranchHead,
   recordHeadRepo,
   recordPublishedDeclaredRepo,
@@ -763,6 +767,35 @@ export function blockingRootOf(db: Db, resolve: WorkspaceResolver | undefined): 
   };
 }
 
+/** ADR 0482 決定7 / ADR 0492 決定2: 根の解き手 `resolver` の pickup が待つ相手の id —— path が重なり、人間を待たずに着地へ進む根(無人 merge の
+ *  キューにいて CI と merge だけを待つ —— 着地の門が開いていて(生きている受け手も、付いた子も、異議も無い)、追いつきの作業台も昇格の question も
+ *  無い)か、path が重なる先の根の解き手(`rootResolversAhead`)。重なりは各根の `task/<root>` が保護ブランチに対して変える path で読む(PR の無い根も
+ *  同じ)。`named` は解き手の名前の場所で、`task/<root>` がそこに無い根は別の workspace の根なので比べない。merge back の解き手と、待つ相手が無ければ undefined。 */
+export function resolverPickupAwaits(db: Db, named: WorkspaceConfig, resolver: Task): string | undefined {
+  const protectedRef = exactProtectedBranchRef(named);
+  if (!isRootResolver(db, resolver.id, protectedRef)) return undefined;
+  const rootPaths = new Map<string, string[]>();
+  const pathsOfRoot = (rootId: string) => {
+    let paths = rootPaths.get(rootId);
+    if (paths === undefined) {
+      paths = taskBranchExists(named, rootId) ? diffTreeEntries(named.path, protectedRef, `refs/heads/${taskBranch(rootId)}`, { mergeBase: true }).map(({ path }) => path) : [];
+      rootPaths.set(rootId, paths);
+    }
+    return paths;
+  };
+  const overlapsOwnRoot = overlapsAnyOf(pathsOfRoot(resolver.parent_id!));
+  const rootOverlaps = (rootId: string) => pathsOfRoot(rootId).some(overlapsOwnRoot);
+  const landingRoot = listPendingAutoMerges(db).find(
+    ({ task_id }) =>
+      landingBlock(db, task_id) === null &&
+      liveCatchUpWorkbench(db, task_id, protectedRef) === undefined &&
+      openPrPromotionQuestionIds(db, task_id).length === 0 &&
+      rootOverlaps(task_id),
+  );
+  if (landingRoot) return landingRoot.task_id;
+  return rootResolversAhead(db, resolver, protectedRef).find((id) => rootOverlaps(getTask(db, id)!.parent_id!));
+}
+
 /** question 自身の記録に残る観測(ADR 0265 決定1)。根から導く種類を除いた印の全部 —— 種類を足してここを足さないと typecheck が落ちる。 */
 const QUESTION_RECORDED_SQL = Object.keys({
   pr_promotion_observed: true,
@@ -970,6 +1003,9 @@ export interface LandingDeps {
   /** 走っている pickup の poll が終わると解ける。収束の回はこれを待ってから始まる —— 同じ checkout で pickup の
    *  fetch・checkout と着地の push が重ならない(GLOSSARY.md「収束」)。Absent → pickup を持たない盤面。 */
   pickupIdle?: () => Promise<void>;
+  /** pickup の poll を今すぐ走らせる口 —— 無人 merge の tick で行が merge されてキューを外れたら突く(ADR 0482 決定7: その根を待つ解き手を次の契機まで待たせない)。
+   *  Absent → pickup を持たない盤面。 */
+  pollNow?: () => void;
   /** 走っている session を止める watchdog の口 —— 外の変化を観測した走っている解き手を止めて cancel する(ADR 0482 決定4)。Absent → 走っている
    *  解き手は止めず、観測は次の tick が読み直す。 */
   stopSession?: StopSession;
@@ -1595,14 +1631,15 @@ function recordLandingDeferred(
   });
 }
 
-/** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡し、立てたかを返す。
+/** ADR 0482 決定2・5・10: 根の `task/<root>` と保護ブランチの conflict(`conflicted` は conflict した path)を解き手に渡す —— 立てたら `resolver raised`。
  *  人間担当の根、人間しか書けない path か gitlink に当たる conflict、次の受け手が作業台の根(区切りの上限・倒れた解き手・作業台を開いた根の印)、
- *  担い手を写せない根(ADR 0459 決定5)には立てない —— 呼び手は今の作業台へ倒す。記録は conflict したときだけ読む。 */
-export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: ConflictedPath[], now: Date, assigneeDeps?: AssigneeDeps): boolean {
-  if (isHumanAssigned(root) || conflicted.some(({ path, gitlink }) => gitlink || isHumanOnlyPath(path))) return false;
+ *  担い手を写せない根(ADR 0459 決定5)には立てない(`workbench` —— 呼び手は今の作業台へ倒す)。ADR 0492 決定5: 同じ `task/<root>` への merge back の
+ *  受け手が生きている間は、立ても倒れもせずに待つ(`held` —— 呼び手は書かない)。記録は conflict したときだけ読む。 */
+export function raiseRootResolver(db: Db, root: Task, workspace: WorkspaceConfig, conflicted: ConflictedPath[], now: Date, assigneeDeps?: AssigneeDeps): RootConflictOutcome {
   const mark = { target: taskBranch(root.id), counterpart: exactProtectedBranchRef(workspace) };
-  if (nextCatchUpReceiver(db, root.id, mark.counterpart) === "workbench") return false;
-  return registerResolver(db, root, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: root.pr_number }, now, assigneeDeps) !== undefined;
+  if (liveMergeBackReceiverOn(db, mark.target, mark.counterpart) !== undefined) return "held";
+  if (humanReceivesConflict(db, root, conflicted) || nextCatchUpReceiver(db, root.id, mark.counterpart) === "workbench") return "workbench";
+  return registerResolver(db, root, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: root.pr_number }, now, assigneeDeps) !== undefined ? "resolver raised" : "workbench";
 }
 
 export function createLanding(deps: LandingDeps): Landing {
@@ -2147,7 +2184,7 @@ export function createLanding(deps: LandingDeps): Landing {
       /** この根の分解ツリーの書く先の pass(比較は呼び手が済ませた)。運べなければ(内容を比べられない、資源の故障)workspace の Quarantine の verdict。 */
       const deliverTree = (): LandingVerdict | undefined => {
         try {
-          deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, task.id);
+          deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, () => true, { root: task.id, assigneeDeps: deps.assigneeDeps });
           return undefined;
         } catch (error) {
           quarantineWorkspace(deps.db, workspace.name, error, deps.clock.now());
@@ -2241,7 +2278,10 @@ export function createLanding(deps: LandingDeps): Landing {
         // 解き手の後、担い手を写せないとき(ADR 0459 決定5)、外の head への `merge` 回答(ADR 0482 決定4: 外の head の PR には解き手を立てない)
         const raiseResolver =
           answer === "retry" ? (conflicted: ConflictedPath[]) => raiseRootResolver(deps.db, task, workspace, conflicted, deps.clock.now(), deps.assigneeDeps) : undefined;
-        if (catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver) === "caught up") return undefined;
+        const caught = catchUpTaskBranch(deps.db, workspace, task.id, workbenchBase, deps.clock.now(), answer, raiseResolver);
+        if (caught === "caught up") return undefined;
+        // ADR 0492 決定5: merge back の受け手が task/<root> を専有している —— 盤面は書かず、回答はその決着の後に答え直させる
+        if (caught === "held" && ctx.intake) return failedAnswer(heldByMergeBackRefusal(taskBranch(task.id), `merge ${protectedBranch(workspace)} into it`, answer));
         // ADR 0482 決定10: 回答の中の conflict は回答を拒んで解き手を立て、拒否文がそれと答え直しを言う。ADR 0492 決定3: 昇格の失敗の question は
         // 立てない —— 根の着地は書く先の生きている受け手を待つ
         if (ctx.intake) {
@@ -2609,7 +2649,7 @@ export function createLanding(deps: LandingDeps): Landing {
         }
       };
       try {
-        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared);
+        deliverMergeBacks(deps.db, workspace, deps.workspace?.name, workbenchBase, now, compared, { assigneeDeps: deps.assigneeDeps });
       } catch (error) {
         quarantineWorkspace(deps.db, workspace.name, error, now());
       }
@@ -2882,7 +2922,8 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // ADR 0229 決定1: 失敗は PR ごとに閉じ込める —— 分類できない失敗はログに出し、その行はキューに残る
       const catchUps = conflictCatchUps();
-      for (const { task_id, pr_number } of listPendingAutoMerges(deps.db)) {
+      const queued = listPendingAutoMerges(deps.db);
+      for (const { task_id, pr_number } of queued) {
         let release: (() => void) | null = null;
         try {
           const task = getTask(deps.db, task_id);
@@ -3091,6 +3132,8 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       // conflict した PR は他の PR の merge を待たせない —— 収束はすべての PR の後に1回
       await catchUps.run();
+      // ADR 0482 決定7: merge されてキューを外れた根(着地)を待っていた解き手を、次の契機まで待たせない。question になった行では突かない
+      if (queued.some(({ task_id }) => !isQueuedForAutoMerge(deps.db, task_id) && rootPrOutcome(deps.db, task_id)?.state === "MERGED")) deps.pollNow?.();
     },
     isMarked,
     takeInFlightMark,

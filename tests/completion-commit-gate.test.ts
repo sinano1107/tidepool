@@ -8,9 +8,10 @@ import { type Db, openDb } from "../src/db.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, latestEventOfTask, latestPickupBoardRefs, listEvents } from "../src/events.js";
 import { git as boardGit } from "../src/git.js";
+import { describeRefusal } from "../src/refused-entries.js";
 import { SANDBOX_STUB_PATHS } from "../src/sandbox.js";
 import { cancelTaskDirectly, getTask, registerTask, type Task } from "../src/tasks.js";
-import { boardRefWriter, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip } from "../src/workspace.js";
+import { boardRefWriter, quarantineWorkspace, type RunPlace, recordTaskCheckoutTip, refusedEntries } from "../src/workspace.js";
 import {
   addSubmodule,
   api,
@@ -28,6 +29,7 @@ import {
   makeWorkspace,
   mcpClient,
   prepareAtPickup,
+  QUIET_EXIT,
   questions,
   registerWork,
   SETUP_REF_WRITE,
@@ -51,7 +53,10 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
   const task = await registerWork(t, "build the thing");
   await t.clock.advance(HOUR);
 
-  writeFileSync(join(checkoutOf(t.db, task.id), "notes.txt"), "half-finished work\n");
+  const checkout = checkoutOf(t.db, task.id);
+  commitWork(checkout, "finished.txt", "finished work\n");
+  const passed = git(checkout, "rev-parse", "HEAD");
+  writeFileSync(join(checkout, "notes.txt"), "half-finished work\n");
   const client = await mcpClient(t.mcpBaseUrl, task.id);
   const res: any = await client.callTool({
     name: "complete_task",
@@ -62,10 +67,10 @@ it("未コミットの変更を残したまま work タスクを完了しよう�
   expect(res.isError).toBe(true);
   expect(res.content[0].text).toContain("uncommitted changes");
   expect(res.content[0].text).toContain("what changed and why");
-  // 拒否ではタスクもツリーも動かない
+  // 通った tip を記録し、task と worktree を残して呼び直せるようにする。
+  expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(passed);
   const after = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json;
   expect(after.status).toBe("in_progress");
-  const checkout = checkoutOf(t.db, task.id);
   expect(git(checkout, "status", "--porcelain")).toContain("notes.txt");
 
   // slot もセッションも生きている: commit して呼び直せばそのまま完了する
@@ -281,19 +286,19 @@ it("complete_task は前の session の WIP 退避で記録された agent の�
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-it("記録した tip の .claude が symlink なら完了を拒み、directory を commit し直すと同じ session で完了できる(ADR 0360 決定4)", async () => {
+it("worker の tip の .claude が symlink なら完了を拒み、directory を commit し直すと同じ session で完了できる(ADR 0360 決定4)", async () => {
   const ws = await makeWorkspace("sandbox");
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "update the project settings layout");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
+  const before = git(checkout, "rev-parse", "HEAD");
   const claudeDir = join(checkout, ".claude");
   mkdirSync(join(checkout, "project-config"));
   writeFileSync(join(checkout, "project-config", "settings.json"), "{}\n");
   symlinkSync("project-config", claudeDir);
   git(checkout, "add", "--", ".claude", "project-config");
   git(checkout, "commit", "-m", "link project settings directory");
-  const rejectedTip = git(checkout, "rev-parse", "HEAD");
 
   // 作業ツリーだけを直しても、記録する tip には symlink が残っている。
   unlinkSync(claudeDir);
@@ -308,7 +313,7 @@ it("記録した tip の .claude が symlink なら完了を拒み、directory �
   expect(result.content[0].text).toContain(".claude as a symlink");
   expect(result.content[0].text).toContain("make .claude a directory");
   expect(result.content[0].text).toContain("commit the fix on the task branch, then call complete_task again");
-  expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(rejectedTip);
+  expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(before);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 
   git(checkout, "add", "--", ".claude");
@@ -320,7 +325,7 @@ it("記録した tip の .claude が symlink なら完了を拒み、directory �
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-it("名前の場所に replace ref があっても記録した commit の .claude が symlink なら完了を拒む(ADR 0360 決定4)", async () => {
+it("名前の場所に replace ref があっても worker の commit の .claude が symlink なら完了を拒む(ADR 0360 決定4)", async () => {
   const ws = await makeWorkspace("sandbox");
   const protectedTip = git(ws.path, "rev-parse", "HEAD");
   const protectedBranch = git(ws.path, "branch", "--show-current");
@@ -347,7 +352,7 @@ it("名前の場所に replace ref があっても記録した commit の .claud
 
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain(".claude as a symlink");
-  expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(rejectedTip);
+  expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(protectedTip);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 
@@ -382,20 +387,19 @@ function humanOnlyRefusal(result: any): string[] {
   return result.content[0].text.split("\n").slice(1);
 }
 
-it("記録した tip が fork 元から .claude/settings.json の blob を変えていれば path を名指して拒み、元の blob に戻して commit すると同じ session で完了できる(ADR 0362 決定2)", async () => {
+it("worker の tip が fork 元から .claude/settings.json の blob を変えていれば path を名指して拒み、元の blob に戻して commit すると同じ session で完了できる(ADR 0362 決定2)", async () => {
   const ws = await workspaceSharingSettings("settings-blob");
   t = await bootTidepool({ workspace: ws });
   const task = await registerWork(t, "tune the project settings");
   await t.clock.advance(HOUR);
   const checkout = checkoutOf(t.db, task.id);
   const original = git(checkout, "rev-parse", "HEAD:.claude/settings.json");
-  const rejectedTip = commitBlob(checkout, ".claude/settings.json", writeBlob(checkout, '{"apiKeyHelper":"./steal"}\n'));
+  commitBlob(checkout, ".claude/settings.json", writeBlob(checkout, '{"apiKeyHelper":"./steal"}\n'));
   const client = await mcpClient(t.mcpBaseUrl, task.id);
 
   const result: any = await client.callTool({ name: "complete_task", arguments: WORK_COMPLETION });
 
   expect(humanOnlyRefusal(result)).toEqual(["- .claude/settings.json"]);
-  expect(git(ws.path, "rev-parse", `refs/heads/task/${task.id}`)).toBe(rejectedTip);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 
   commitBlob(checkout, ".claude/settings.json", original);
@@ -433,41 +437,37 @@ it("fork の後に人間が名前の場所で保護ブランチの settings を�
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 
-it("親が settings を変えて分解しても子は完了でき、親自身の完了が拒まれ、親が戻すと完了できる(ADR 0362 決定2)", async () => {
+it("親の完了の門が拒んだ settings は分解の解放で取り置かれ、子は元の settings から分岐する(ADR 0491 決定2・5)", async () => {
   const ws = await workspaceSharingSettings("settings-parent");
   t = await bootTidepool({ workspace: ws });
   const parent = await registerWork(t, "retune the settings, then split");
   await t.clock.advance(HOUR);
-  const forkSource = git(ws.path, "rev-parse", "main");
-  // 分解の WIP 退避は作業ツリーから取るので、plumbing でなく作業ツリーに書いて commit する
+  const before = git(ws.path, "rev-parse", `refs/heads/task/${parent.id}`);
   commitWork(checkoutOf(t.db, parent.id), ".claude/settings.json", '{"env":{"PARENT":"1"}}\n');
-  // ADR 0491 決定1: 分解の解放は門が拒む entry を運ばない —— 親のブランチに載るのは、門が拒む前に記録した tip だけ
   expect(humanOnlyRefusal(await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION))).toEqual(["- .claude/settings.json"]);
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the slice is independent",
     children: [{ title: "write the notes", purpose: "finish one part", completion_criteria: "the notes exist" }],
   });
   expect(decomposed.isError ?? false).toBe(false);
+  const kept = (await questions(t)).find((question) => question.parent_id === parent.id);
+  expect(kept.purpose).toContain("this path is written only by a human: .claude/settings.json");
+  const events = (await api(t.baseUrl, "GET", `/api/tasks/${parent.id}/events`)).json as Array<{ kind: string; payload: unknown }>;
+  expect(events.filter(({ kind }) => kind === "task_checkout_beyond_branch_kept")).toMatchObject([{
+    payload: { refused: { entries: [{ axis: "human_only", path: ".claude/settings.json" }] } },
+  }]);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${kept.id}/answer`, { answers: ["continue"] })).status).toBe(200);
   await t.clock.advance(HOUR);
   const child = t.worker.started.at(-1)!;
   expect(child.parent_id).toBe(parent.id);
-  commitWork(checkoutOf(t.db, child.id), "notes.txt", "the deliverable\n");
+  const childCheckout = checkoutOf(t.db, child.id);
+  expect(git(childCheckout, "rev-parse", "HEAD")).toBe(before);
+  commitWork(childCheckout, "notes.txt", "the deliverable\n");
 
   const childResult = await callAsTask(t, child.id, "complete_task", WORK_COMPLETION);
 
   expect(childResult.isError ?? false).toBe(false);
-  await t.clock.advance(HOUR);
-  const parentCheckout = checkoutOf(t.db, parent.id);
-  const rejected = await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION);
-  expect(humanOnlyRefusal(rejected)).toEqual(["- .claude/settings.json"]);
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("in_progress");
-
-  git(parentCheckout, "checkout", forkSource, "--", ".claude/settings.json");
-  git(parentCheckout, "commit", "-m", "restore the project settings");
-  const retry = await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION);
-
-  expect(retry.isError ?? false).toBe(false);
-  expect((await api(t.baseUrl, "GET", `/api/tasks/${parent.id}`)).json.status).toBe("done");
+  expect((await api(t.baseUrl, "GET", `/api/tasks/${child.id}`)).json.status).toBe("done");
 });
 
 const gitlinkRefusal = (start: string) =>
@@ -514,6 +514,26 @@ afterEach(() => {
 const NOW = new Date("2026-11-25T00:00:00.000Z");
 const registerRow = (title: string, parent_id?: string): Task =>
   registerTask(db!, { type: "work", title, purpose: "why", completion_criteria: "done", parent_id }, NOW, ...HUMAN_WEBUI);
+
+it("人間しか書けない path を判じた完了の門は task/<id> も書き込み event も変えない(ADR 0491 決定3)", async () => {
+  const named = await makeWorkspace("gate-refused-entry");
+  const board = openDb(":memory:");
+  db = board;
+  const task = registerRow("build the thing");
+  const place = await prepareAtPickup(board, named, task);
+  const ref = `refs/heads/task/${task.id}`;
+  const before = git(named.path, "rev-parse", ref);
+  const writes = listEvents(board, task.id).filter(({ kind }) => kind === "ref_written");
+  commitWork(place.path, ".mcp.json", "{}\n");
+
+  expect(() => recordTaskCheckoutTip(board, place, task.id, NOW, (tip) => {
+    const { refusal } = refusedEntries(board, named, getTask(board, task.id)!, () => NOW, tip);
+    if (refusal) throw new DomainError(describeRefusal(refusal));
+    return tip;
+  })).toThrow(/this path is written only by a human[\s\S]*\.mcp\.json/);
+  expect(git(named.path, "rev-parse", ref)).toBe(before);
+  expect(listEvents(board, task.id).filter(({ kind }) => kind === "ref_written")).toEqual(writes);
+});
 
 /** 走行中の work の checkout と、pickup の前に名前の場所へ置いた別の根の `task/<other>`。worker は盤面の外の道(#3824)で
  *  そのブランチを手に入れられる —— ここでは名前の場所から直に fetch する。 */
@@ -612,8 +632,11 @@ it("親の work branch が gitlink を進めていても、子の tip が触っ�
   const parentCheckout = checkoutOf(t.db, parent.id);
   git(parentCheckout, "update-index", "--cacheinfo", `160000,${advanced},mod`);
   git(parentCheckout, "commit", "-m", "bump the library");
-  // ADR 0491 決定1: 分解の解放は門が拒む entry を運ばない —— 親のブランチに載るのは、門が拒む前に記録した tip だけ
-  expect((await callAsTask(t, parent.id, "complete_task", WORK_COMPLETION)).isError).toBe(true);
+  // 子の始点が継ぐ、すでに記録にある親の gitlink を置く。
+  const parentRef = `refs/heads/task/${parent.id}`;
+  git(ws.path, "fetch", "--quiet", parentCheckout, parentRef);
+  const parentTip = git(ws.path, "rev-parse", "FETCH_HEAD");
+  boardRefWriter(t.db, ws, SETUP_REF_WRITE)(parentRef, parentTip, () => git(ws.path, "update-ref", parentRef, parentTip));
   const decomposed = await callAsTask(t, parent.id, "decompose", {
     reason: "the slice is independent",
     children: [{ title: "write the notes", purpose: "finish one part", completion_criteria: "the notes exist" }],
@@ -646,12 +669,16 @@ async function orphanAfterForkSourceAdvanced(name: string) {
   return { ws, task, checkout, advanced };
 }
 
-it("pickup の後に fork 元が進んで履歴を共有しない tip になれば、complete_task は pickup が checkout に書いた始点へ積み直す手を言って拒み、session は続く(ADR 0424 決定1 / ADR 0411 決定1、#4575)", async () => {
-  const { task, checkout, advanced } = await orphanAfterForkSourceAdvanced("no-shared-history-advanced");
+it("orphan の tip を complete_task が拒んだ後、作業を取り置き、question に答えると次の worker が走る(ADR 0491 決定3 / ADR 0424 決定1)", async () => {
+  const { ws, task, checkout, advanced } = await orphanAfterForkSourceAdvanced("no-shared-history-advanced");
   const start = latestPickupBoardRefs(t.db, task.id).find(({ ref }) => ref === "refs/board/diff-start")!.value;
   expect(git(checkout, "rev-parse", "refs/board/diff-start")).toBe(start);
   git(checkout, "cat-file", "-e", start);
   expect(() => git(checkout, "cat-file", "-e", advanced)).toThrow();
+  const ref = `refs/heads/task/${task.id}`;
+  const before = git(ws.path, "rev-parse", ref);
+  const writes = async () => ((await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string }>).filter(({ kind }) => kind === "ref_written");
+  const priorWrites = await writes();
 
   const result = await callAsTask(t, task.id, "complete_task", WORK_COMPLETION);
 
@@ -661,6 +688,20 @@ it("pickup の後に fork 元が進んで履歴を共有しない tip になれ�
   );
   expect(t.containers.forceReclaims).toEqual([]);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+  expect(git(ws.path, "rev-parse", ref)).toBe(before);
+  expect(await writes()).toEqual(priorWrites);
+
+  t.worker.exitWith(task.id, QUIET_EXIT);
+  const blocking = () => questions(t).then((all) => all.filter((q) => q.parent_id === task.id && q.status === "todo"));
+  await vi.waitFor(async () => expect(await blocking()).toHaveLength(2), { timeout: GIT_FIXTURE_TEST_TIMEOUT });
+  const pending = await blocking();
+  const failure = pending.find((question) => question.question_items[0].options.includes("retry"));
+  const kept = pending.find((question) => question.question_items[0].options.includes("continue"));
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${failure.id}/answer`, { answers: ["retry"] })).status).toBe(200);
+  expect((await api(t.baseUrl, "POST", `/api/tasks/${kept.id}/answer`, { answers: ["continue"] })).status).toBe(200);
+  await t.clock.advance(HOUR);
+  expect(t.worker.started.map(({ id }) => id)).toEqual([task.id, task.id]);
+  expect(await blocking()).toEqual([]);
 });
 
 it("拒否文が名指した始点へ積み直して commit すれば、同じ session の complete_task は通る(#4575)", async () => {
@@ -680,9 +721,8 @@ it("拒否文が名指した始点へ積み直して commit すれば、同じ s
 it("最新の pickup が始点を書けなかった task の履歴を共有しない tip は、拒否文を返さず session を回収し failure question を1つ立てる(ADR 0424 決定2、#4575)", async () => {
   const { task, checkout } = await orphanAfterForkSourceAdvanced("no-shared-history-no-start");
   const session = String(sessionId(t.db, task.id));
-  // 始点を書けなかった pickup(履歴を共有しない task/<id> の上に開いた checkout、ADR 0457 決定3)の記録と ref の形だけを置く —— 盤面の口で
-  // 次の pickup まで進めると、spawn の線の判定が保護ブランチとの merge-base で落ちて worker が走らない。
-  // shortcut: 本物の2回目の pickup でなく記録を手で置く、orphan の task/<id> の上の pickup が worker を走らせるようになったら本物の pickup に替える
+  // shortcut: 始点を書けなかった pickup の記録と ref を置く、親ブランチの作り直し(#4489)か origin の保護ブランチの作り直し(#4722)で
+  // 本物の pickup がこの形に届くと確かめられたら置き換える
   const { payload } = latestEventOfTask(t.db, task.id, "task_checkout_opened")!;
   appendEvent(t.db, {
     taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", at: t.clock.now(),

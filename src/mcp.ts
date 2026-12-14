@@ -438,7 +438,8 @@ export async function runVerb<R>(
 
 /** 完了の門(ADR 0084 決定1・2 / ADR 0350 決定1 / issue #240)。ここに立つのは完了の処理 `finishTask` を人間経路
  *  (/api・管理MCP)と共有しているからで、拒否は 完了記録の拒否と同じ domain error
- *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。設定と dirty の検査は tip を記録してから行う。
+ *  —— 拒否ではセッション・slot・タスクツリーは動かず、worker は直して呼び直せる。
+ *  ADR 0491 決定3 の Status 追記: entry とブランチ外の作業は tip を記録する前に判じ、未 commit の変更による拒否は通った tip を記録した後に行う。
  *  ADR 0462 決定3: commit message の検査はタスクブランチを進める前に行う。worker に直せない失敗は session を回収する(ADR 0424 決定2)。
  *  返すのは門が検査した走る場所(後始末が解放する)。 */
 function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | undefined {
@@ -452,7 +453,7 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     workspace = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
     if (!workspace) return undefined;
     const { namedPlace } = workspace;
-    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, deps.clock.now(), recordedTipCheck(deps, task, workspace), (tip, recorded) => {
+    const { changed, judged, forkSource } = recordTaskCheckoutTip(deps.db, workspace, task.id, deps.clock.now(), incomingTipCheck(deps, task, workspace), (tip, recorded) => {
       // ADR 0471 決定2: 盤面の退避コミットは記録済みで worker が書き直せないので、ここは agent の身元だけを数える
       const commits = commitsWithUnwrappedReferences(namedPlace.path, tip, [recorded, exactProtectedBranchRef(namedPlace)], ["agent"]);
       if (commits.length > 0) {
@@ -505,8 +506,8 @@ interface GatedCompletion {
   instructions?: ReturnType<typeof judgeOwnInstructionChanges>;
 }
 
-/** 記録した tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const recordedTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
+/** 受け取った tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
+const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
   // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す。linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
   const beyond = beyondBranch.filter((item) => item.kind !== "linked_worktree");
   if (beyond.length > 0) {

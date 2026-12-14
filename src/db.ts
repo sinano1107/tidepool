@@ -639,9 +639,12 @@ function initializeDb(db: Db): void {
 
     -- the merge dial's auto_if_ci_green queue (issue #11): a completed
     -- low-risk task's just-opened PR, awaiting the CI poll to merge it
-    -- unattended. Removed once resolved (merged, or converted to an
-    -- escalation question on CI failure) — a risky task never lands here at
-    -- all (it asks immediately instead, same as the escalate dial).
+    -- unattended. Removed once resolved (merged or closed, the landing
+    -- surface changed, or converted to a merge question such as on CI
+    -- failure). A row stays while the landing gate is closed, while a
+    -- catch-up with the protected branch is pending (ADR 0482), and while a
+    -- PR-promotion question is open on the root — a risky task never lands
+    -- here at all (it asks immediately instead, same as the escalate dial).
     CREATE TABLE IF NOT EXISTS pending_auto_merges (
       task_id   TEXT PRIMARY KEY REFERENCES tasks(id),
       pr_number INTEGER NOT NULL

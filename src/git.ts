@@ -280,10 +280,19 @@ export function writeTreeWithInstructionVersions(view: View, tip: string, versio
 }
 
 /** One worktree path can physically cover another, including on a case-insensitive volume. */
-export function worktreePathsOverlap(left: string, right: string): boolean {
-  const a = left.normalize().toLowerCase();
-  const b = right.normalize().toLowerCase();
-  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+export const worktreePathsOverlap = (left: string, right: string): boolean => overlapsAnyOf([right])(left);
+
+/** `worktreePathsOverlap` against every path in `paths`, which are normalized once: a path overlaps when it, or one of its directories, is one of
+ *  `paths`, or it is a directory of one of them. */
+export function overlapsAnyOf(paths: readonly string[]): (path: string) => boolean {
+  const normalize = (path: string) => path.normalize().toLowerCase();
+  const directoriesOf = (path: string) => path.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"));
+  const exact = new Set(paths.map(normalize));
+  const directories = new Set([...exact].flatMap(directoriesOf));
+  return (path) => {
+    const normalized = normalize(path);
+    return exact.has(normalized) || directories.has(normalized) || directoriesOf(normalized).some((directory) => exact.has(directory));
+  };
 }
 
 /** ADR 0448 決定5: swap worktree entries to the replacement using a board-owned index. Release compares review checkouts with the

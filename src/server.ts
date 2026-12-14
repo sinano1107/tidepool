@@ -564,6 +564,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
     boardState: placeBoardState,
     // scheduler は後で組まれ、起動完了で解決される(pollNow と同じ遅延束縛)
     pickupIdle: () => startedScheduler?.idle() ?? Promise.resolve(),
+    pollNow,
     // ADR 0482 決定4: 外の変化を観測した走っている解き手を止める —— watchdog は後で組まれる(人間の停止と同じ口、梯子を持つ盤面だけ)
     stopSession: (taskId, recordStop) => (options.watchdog && watchdog ? watchdog.stopSession(taskId, recordStop) : "nothing running"),
   });

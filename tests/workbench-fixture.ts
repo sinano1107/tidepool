@@ -1,6 +1,7 @@
 import { realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect } from "vitest";
+import { HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { type Db, openDb } from "../src/db.js";
 import { appendEvent } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
@@ -19,13 +20,14 @@ import { tempDir } from "./temp-dir.js";
 export type Board = { db: Db; clock: FakeClock; ws: WorkspaceConfig; base: string; parent: Task };
 
 /** 未決着の親の work と、その `task/<親>` に `work.txt` の内容を持つ purely-local の workspace。task の checkout の基点 `base` は
- *  解放と受理が同じものを読む —— 作業台はその下に開く。 */
-export async function boardWithParent(): Promise<Board> {
+ *  解放と受理が同じものを読む —— 作業台はその下に開く。`assignee` は親の担当 —— 人間担当の親の書く先の conflict は作業台と question が受け、
+ *  agent の親(既定)の書く先の conflict は解き手が受ける(ADR 0492 決定2・7)。 */
+export async function boardWithParent({ assignee }: { assignee?: string } = {}): Promise<Board> {
   const db = openDb(":memory:");
   const clock = new FakeClock();
   const ws = await makeWorkspace("workbench");
   const base = await tempDir("tidepool-task-checkouts-");
-  const registered = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, clock.now(), ...HUMAN_WEBUI);
+  const registered = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done", ...(assignee && { assignee }) }, clock.now(), ...HUMAN_WEBUI);
   checkoutTaskBranch(db, ws, registered.id);
   commitWork(ws.path, "work.txt", "from the parent\n");
   git(ws.path, "checkout", "main");
@@ -41,7 +43,7 @@ export function childOf({ db, clock, ws, parent }: Board): Task {
 }
 
 /** 親の子(`child`、既定は新しく `childOf`)を main から切り(親の `work.txt` を持たない)、task の checkout で `file`(既定は `work.txt`)を書いて完了させる。`release` が後始末を撃つ ——
- *  既定は完了の後始末の runner と、それが突く収束の書く先の pass で、merge back が conflict すれば作業台と question が受け手になる(ADR 0492 決定4)。 */
+ *  既定は完了の後始末の runner と、それが突く収束の書く先の pass で、merge back が conflict すれば受け手を立てる(人間担当の親なら作業台と question、agent の親なら解き手 —— ADR 0492 決定2・4・7)。 */
 export async function completedChild(b: Board, { child, file = "work.txt", body = "from the child\n", work, release }: { child?: Task; file?: string; body?: string; work?: (checkout: string, task: Task) => void; release?: (place: Awaited<ReturnType<typeof prepareAtPickup>>, task: Task) => void } = {}) {
   const { db, clock, ws, base } = b;
   const registered = child ?? childOf(b);
@@ -64,9 +66,9 @@ export async function completedChild(b: Board, { child, file = "work.txt", body 
   return getTask(db, task.id)!;
 }
 
-/** 子の merge back を収束が conflict させ、作業台と question を受け手に立てた盤面。 */
+/** 子の merge back を収束が conflict させ、作業台と question を受け手に立てた盤面 —— 書く先の持ち主は人間担当(書き始める前)なので解き手は立たない(ADR 0492 決定7)。 */
 export async function conflicted(options?: Parameters<typeof completedChild>[1]) {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const child = await completedChild(b, options);
   const target = `task/${b.parent.id}`;
   const source = `task/${child.id}`;

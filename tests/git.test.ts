@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { CheckoutHostError, GitToolError, git, gitReporting, isAncestor, ListingUnreadableError, stashEntries, withBoardGit, workerRepoGit } from "../src/git.js";
+import { CheckoutHostError, GitToolError, git, gitReporting, isAncestor, ListingUnreadableError, overlapsAnyOf, stashEntries, withBoardGit, workerRepoGit } from "../src/git.js";
 import { authedFetch, GIT_NETWORK_TIMEOUT_MS } from "../src/github-auth.js";
 import { loadRegistry } from "../src/registry.js";
 import { recordedSettingsDisposition } from "../src/sandbox.js";
@@ -383,4 +383,10 @@ it("`stashEntries` は件数を越えた以外の reflog の読みの失敗を�
   fixtureGit(ws.path, "reflog", "expire", "--expire=now", "--all");
 
   expect(() => stashEntries(ws.path)).toThrow("log for refs/stash is empty");
+});
+
+it("worktree の path は、同じ path(大文字小文字を問わない)か、どちらかがもう片方のディレクトリのときだけ重なる", () => {
+  const overlaps = overlapsAnyOf(["src/Main.ts", "docs/adr"]);
+  expect(["src/main.ts", "src", "docs/adr/0482.md", "docs"].filter(overlaps)).toEqual(["src/main.ts", "src", "docs/adr/0482.md", "docs"]);
+  expect(["src/main", "src/main.ts.bak", "doc", "docs/adr-index.md", "other.txt"].filter(overlaps)).toEqual([]);
 });

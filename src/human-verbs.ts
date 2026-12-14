@@ -2026,14 +2026,12 @@ export async function submitAnswer(
           // ADR 0482 決定10: conflict は回答を拒んで解き手を立てる。ADR 0405 決定3(a): 解き手の登録は回答が commit されなくても真の事実で、
           // 回答の transaction の外に置く —— 拒まれた回答の後も生きている受け手
           const raiseResolver = (conflicted: ConflictedPath[]) => {
-            if (!raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps)) {
-              // ADR 0482 決定5: 作業台へ倒れる —— 印はこの事実と開いている local 着地の question から導く(拒まれる回答の後も真)
-              appendEvent(deps.db, { taskId: kind.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: now() });
-              return false;
-            }
+            const outcome = raiseRootResolver(deps.db, getTask(deps.db, kind.task_id)!, mergeWorkspace, conflicted, now(), deps);
+            // ADR 0482 決定5: 作業台へ倒れる —— 印はこの事実と開いている local 着地の question から導く(拒まれる回答の後も真)
+            if (outcome === "workbench") appendEvent(deps.db, { taskId: kind.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: now() });
             // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
-            deps.pollNow();
-            return true;
+            if (outcome === "resolver raised") deps.pollNow();
+            return outcome;
           };
           try {
             // ADR 0371 決定4 / ADR 0373 決定8: 同時の回答は旧値の CAS で守る —— `merge` は in-flight の守りの対象ではない
