@@ -1,6 +1,6 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
-**Status 追記: 決定7 の解錠の列は、その Harness で model が元を自分で呼べない skill を、呼べる写しとして届ける列に狭まる —— 呼べる元は名指しても写しを作らずそのまま開く。Claude で写しを届けた名前の元と同梱の skill は `skillOverrides` の `off` で閉じる。「どちらの名前も `skills` に入っていなければならない」は、スコープ語を pickup で解決して判定し、許されていなければ組を止める** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-a-copy-is-made-only-when-the-harness-cannot-call-the-original.md)、2026-12-15、issue #4597)。
+**Status 追記: 決定7 の写しを届けた名前の元と同梱の skill は、Claude では `skillOverrides` の `off` で閉じる(`Skill(名前)` の deny は写しも塞ぐ)** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-checks-on-every-spawn-that-the-override-holds.md)、2026-12-15、issue #4597)。
 
 **Status 追記: 決定7 の解錠の列は、盤面が写しとして届ける skill をすべて名指す列になる(`.tidepool/skills/` の skill を含む)。写しは許す鍵から `disable-model-invocation` を外した frontmatter を持ち、元はその Harness が読む置き場と `.tidepool/skills/` に限る。「名前が checkout に無ければ記録する」は、どの置き場にも無ければ組を止め、ある Harness の置き場に無いだけなら記録する形に改める。Codex にも写しを届ける** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
 

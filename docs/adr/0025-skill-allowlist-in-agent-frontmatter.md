@@ -1,6 +1,6 @@
 # skill アクセスは agent frontmatter の許可リスト — 強制は spawn 前列挙の補集合 deny
 
-**Status 追記: 決定3 の per-skill deny は、解錠の写しを届けた名前には置かず、`skillOverrides` の `off` で閉じる —— `Skill(名前)` の deny は修飾を外した名前でも照合し、同じ名前の `<plugin>:名前` も塞ぐ(2.1.337 の実測)** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-a-copy-is-made-only-when-the-harness-cannot-call-the-original.md)、2026-12-15、issue #4597)。
+**Status 追記: 決定3 の per-skill deny は、解錠の写しを届けた名前には置かず、`skillOverrides` の `off` で閉じる —— `Skill(名前)` の deny は修飾を外した名前でも照合し、同じ名前の `<plugin>:名前` も塞ぐ(2.1.337 の実測)** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-checks-on-every-spawn-that-the-override-holds.md)、2026-12-15、issue #4597)。
 
 **Status 追記: 決定4 のガードレールのうち `--max-budget-usd 0.01` は [ADR 0475](0475-a-one-turn-probe-carries-no-budget-cap.md) 決定1 で外れた** —— 1ターンの呼び出しを予算上限は切れないので、ping の支出は `--max-turns 1` と呼び出しの時間上限で抑える(2026-12-09、issue #838)。
 
