@@ -92,7 +92,7 @@ it.each(["drift", "broken"] as const)("名前の場所の事情(%s)で済まな�
   await answerQuarantine(s);
 
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(existsSync(s.checkout)).toBe(false);
   expect(git(s.ws.path, "show", `${s.branch}:work.txt`)).toBe("work");
   expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("wip");
@@ -115,7 +115,7 @@ it.each(["auto_merge", "outside_merge"] as const)("%s の poll が先に drift �
 
   await answerQuarantine(s);
 
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(existsSync(s.checkout)).toBe(false);
   expect(git(s.ws.path, "show", `${s.branch}:work.txt`)).toBe("work");
   expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("wip");
@@ -139,7 +139,7 @@ it("門の掛からない解放は、人間が session 中に動かした task/<
   await answerQuarantine(s, s.ws.name, "restore the baseline");
 
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(git(s.ws.path, "show", `${s.branch}:work.txt`)).toBe("work");
   expect(git(s.ws.path, "show", `${s.branch}:wip.txt`)).toBe("wip");
 });
@@ -228,7 +228,7 @@ it.each(["unmoved", "on top"] as const)("門を通った完了の後始末が dr
   await answerQuarantine(s, s.ws.name, moved === "on top" ? "restore the baseline" : "repaired by hand");
 
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(existsSync(s.checkout)).toBe(false);
   expect(git(s.ws.path, "show", `${s.parentBranch}:work.txt`)).toBe("work");
 });
@@ -281,7 +281,7 @@ it("session の間にタスクブランチが門の tip を含まない所へ動
   await answerQuarantine(s);
 
   expect(quarantineQuestion(s.db, "workspace", s.ws.name)).toBeUndefined();
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(existsSync(s.checkout)).toBe(false);
 });
 
@@ -296,7 +296,7 @@ it("運んだ checkout を消せなくても回答の merge back はやり直さ
   try {
     await expect(answerQuarantine(s)).rejects.toThrow(DomainError);
     expect(git(s.ws.path, "show", `${s.parentBranch}:work.txt`)).toBe("work");
-    expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+    expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
     expect(existsSync(s.checkout)).toBe(true);
   } finally {
     chmodSync(parent, 0o755);
@@ -344,7 +344,7 @@ it("drift で済まなかった完了済み review の解放は、回答のや�
   expect(readOnlyResidues(s.db, s.task.id)).toEqual([
     { kind: "task_checkout_read_only_residue", path: s.checkout, observation: "committed", worker_tip: workerTip },
   ]);
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(existsSync(s.checkout)).toBe(false);
 });
 
@@ -385,7 +385,7 @@ it("前の session が残した checkout には回答が触れず、最後の se
   expect(git(s.ws.path, "show", `${s.branch}:later.txt`)).toBe("later");
   expect(existsSync(last.path)).toBe(false);
   expect(readFileSync(join(s.checkout, "wip.txt"), "utf8")).toBe("wip\n");
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: last.path }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: last.path, hidden_gitignores: { paths: [] } }]);
 });
 
 /** 面接室で出題された受験者が task の checkout で `answer.txt` を commit した session。root は出題の後に解放済み。 */
@@ -421,7 +421,7 @@ it("未決着の受験者の済まなかった解放は、面接室の Quarantin
 
   expect(quarantineQuestion(s.db, "workspace", s.root.id)).toBeUndefined();
   expect(git(s.room.path, "show", `${s.branch}:answer.txt`)).toBe("answer");
-  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout }]);
+  expect(released(s.db, s.task.id)).toEqual([{ kind: "task_checkout_released", path: s.checkout, hidden_gitignores: { paths: [] } }]);
   expect(existsSync(s.checkout)).toBe(false);
 });
 

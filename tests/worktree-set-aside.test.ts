@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents } from "../src/events.js";
+import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
@@ -19,6 +19,7 @@ import {
   pickedInterviewRoot,
   prepareAtPickup,
   quarantineQuestion,
+  shimGit,
   submoduleSource,
 } from "./harness.js";
 import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
@@ -49,6 +50,40 @@ async function pickedUp(name: string, { running = true, seed }: { running?: bool
 /** 名前の場所の `ref` の tree の path。 */
 const treePaths = (named: WorkspaceConfig, ref: string) => git(named.path, "ls-tree", "-r", "--name-only", ref).split("\n").filter(Boolean);
 
+it("uses the trees kept by an ungated release, including the nested worktree, to name hidden declarations", async () => {
+  const { named, task, place, pickup, branch } = await pickedUp("kept-hidden-gitignore");
+  const tip = git(named.path, "rev-parse", branch);
+  mkdirSync(join(place.path, "recorded"));
+  writeFileSync(join(place.path, "recorded", ".gitignore"), "*\n");
+  git(place.path, "add", "-f", "recorded/.gitignore");
+  git(place.path, "commit", "-qm", "retain the recorded declaration with the kept work");
+  nestedRepo(join(place.path, "nested"));
+  writeFileSync(join(place.path, "nested", ".gitignore"), "notes.txt\n");
+  mkdirSync(join(place.path, "nested", "hidden"));
+  writeFileSync(join(place.path, "nested", "hidden", ".gitignore"), "*\n");
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "rev-parse", branch)).toBe(tip);
+  expect(treePaths(named, keptNestedWorktreeRef(task.id, pickup))).toContain("nested/.gitignore");
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: ["nested/hidden/.gitignore"] });
+  expect(existsSync(place.path)).toBe(false);
+});
+
+it("a failed diagnostic still releases the checkout and preserves work kept after an unreadable .git", async () => {
+  const { named, task, place, pickup } = await pickedUp("unreadable-checkout-diagnostic");
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+  await shimGit({ fails: ["--ignored", `cannot read ${place.path}/example/.gitignore`] });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(treePaths(named, keptWorktreeRef(task.id, pickup))).toContain("wip.txt");
+  const released = listEventsForHumans(db, task.id).map(({ payload }) => payload).find((payload) => payload.kind === "task_checkout_released");
+  expect(released?.hidden_gitignores).toEqual({ reason: expect.stringContaining("cannot read <task checkout>/example/.gitignore") });
+  expect(JSON.stringify(released)).not.toContain(place.path);
+  expect(existsSync(place.path)).toBe(false);
+});
 
 it("読めない .git の解放は worktree の regular file をタスクブランチの tip を親にして取り置き、checkout を消して取り置きの question を立てる —— ignore は入らず、symlink は path を記録し、入れ子の .git を持つ dir は入れ子の worktree の項目に取る(ADR 0494 決定3)", async () => {
   const { named, task, place, pickup, branch } = await pickedUp("set-aside-unreadable");

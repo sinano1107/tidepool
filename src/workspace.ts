@@ -51,6 +51,7 @@ import {
   appendEvent,
   type EventOrigin,
   type HeldCause,
+  type HiddenGitignoreObservation,
   hideTaskCheckoutLocations,
   type IntakeEntry,
   type KeptRef,
@@ -77,6 +78,7 @@ import {
 import { sessionHaltQuestion } from "./failed-teardown.js";
 import {
   applyInstructionReplacement,
+  boardHiddenGitignores,
   boardReadTree,
   boardViewNestedRepos,
   boardViewStatus,
@@ -6409,6 +6411,13 @@ function bringTaskCheckout(
     else setAsideWorktree(db, place, task, namedTip, err, now);
   }
   if (observation) recordCheckoutObservation(db, task.id, checkout, "task_checkout_written_after_completion", observation, now);
+  const hidden = observeHiddenGitignores(db, place, task.id, () => {
+    if (recorded) return { trees: [recorded] };
+    const kept = latestEventOfTask(db, task.id, "task_checkout_beyond_branch_kept")?.payload;
+    const tip = nextTip ?? namedTip;
+    const trees = kept?.path === checkout && kept.refs.length > 0 ? kept.refs.map(({ sha }) => sha) : tip ? [tip] : [];
+    return { trees, gitlinkTree: tip };
+  });
   if (nextTip) {
     const current = readRefSnapshotValue(namedPlace, taskRef);
     if (current !== nextTip) throw taskRefMoved(namedPlace, taskRef, when, nextTip, current);
@@ -6424,7 +6433,7 @@ function bringTaskCheckout(
       if (latest !== current) throw taskRefMoved(namedPlace, taskRef, when, recorded, latest);
     }
   }
-  recordTaskCheckoutReleased(db, task.id, checkout, now);
+  recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
   return true;
 }
 
@@ -6450,7 +6459,13 @@ function releaseReadOnlyCheckout(db: Db, place: TaskCheckoutPlace, task: Task, n
     residue = { observation: "unreadable", reason: err.message };
   }
   if (residue) recordCheckoutObservation(db, task.id, checkout, "task_checkout_read_only_residue", residue, now);
-  recordTaskCheckoutReleased(db, task.id, checkout, now);
+  const hidden = observeHiddenGitignores(db, place, task.id, () => {
+    const recordedResidue = latestEventOfTask(db, task.id, "task_checkout_read_only_residue")?.payload;
+    const paths = recordedResidue?.path === checkout && recordedResidue.observation === "uncommitted" ? recordedResidue.paths : [];
+    if (given.length === 0) throw new Error(`the board has no recorded value of ${taskRef} to compare the task checkout with`);
+    return { trees: given, paths };
+  });
+  recordTaskCheckoutReleased(db, task.id, checkout, hidden, now);
   return true;
 }
 
@@ -6467,10 +6482,26 @@ function recordCheckoutObservation(
   appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind, path, ...observation }, at });
 }
 
-/** ADR 0276 決定4: 決着した受験者の最後の checkout は記録として残る —— 消さず、解放済みとも刻まない。 */
-function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, at: Date): void {
-  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return;
-  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path }, at });
+/** ADR 0499 決定5: work is already recorded or held, so a diagnostic failure cannot change its release.
+ *  ADR 0276 決定4: a settled examinee's checkout has no release event. */
+function observeHiddenGitignores(
+  db: Db,
+  place: TaskCheckoutPlace,
+  taskId: string,
+  record: () => { trees: string[]; gitlinkTree?: string; paths?: string[] },
+): HiddenGitignoreObservation | undefined {
+  if (keepsCheckoutAsRecord(db, getTask(db, taskId)!)) return undefined;
+  try {
+    const { trees, ...options } = record();
+    return { paths: boardHiddenGitignores(place.path, place.namedPlace.path, trees, options) };
+  } catch (err) {
+    return { reason: hideTaskCheckoutLocations(db, taskId, err instanceof Error ? err.message : String(err)) };
+  }
+}
+
+function recordTaskCheckoutReleased(db: Db, taskId: string, path: string, hiddenGitignores: HiddenGitignoreObservation | undefined, at: Date): void {
+  if (!hiddenGitignores) return;
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_released", path, hidden_gitignores: hiddenGitignores }, at });
 }
 
 /** 読めた作業を名前の場所へ入れられないので checkout を残す —— 他の task の commit を持つ HEAD(ADR 0417 決定4)か、取り置けない作業・運ぶ枝の
