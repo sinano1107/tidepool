@@ -162,7 +162,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, stopResolverByBoard, teardownStep, type UnclosedSessionCheck } from "./teardown.js";
+import { type FailedTeardownCheck, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -2428,8 +2428,7 @@ export async function submitAnswer(
     // export(pin 不一致の DomainError は回答ごと巻き戻す)、reject は reject の export、defer は何もしない(ADR 0165)。routing の approve は表の書き口で
     // 行を書く —— 回答が先に question を done にするので、書き口の陳腐化の hook はこの question 自身を決着させない
     // ADR 0492 決定8: 回答の cancel と一緒に倒れる走っている解き手は、盤面がその session を止める手の中で回答ごと書く
-    const falling = runningResolverFallingWith(deps.db, answerCancelRoots(deps.db, task, answers[0]!));
-    const write = deps.db.transaction(() => {
+    const write = (falling?: string) => deps.db.transaction(() => {
       withAnswer?.(task.id);
       const answered = answerQuestion(
         deps.db,
@@ -2494,9 +2493,8 @@ export async function submitAnswer(
           origin,
         );
       }
-    });
-    if (falling === undefined) write();
-    else stopResolverOrRefuse(deps, falling, now(), () => write());
+    })();
+    writeStoppingFallingResolver(deps.db, deps.stopSession, answerCancelRoots(deps.db, task, answers[0]!), now(), write);
     // 受理された確認回答が slot を解放する唯一の門(ADR 0099 決定3)。空の再観測は
     // 上の検証節で済んでいる — ここは効果の側で、slot-release tree rule はこの
     // 解放と対で走る。再起動を越えて後始末の印だけが残っていれば、その後始末を走らせる

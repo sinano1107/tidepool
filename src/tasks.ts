@@ -3357,6 +3357,9 @@ export function continueDecomposition(
   })();
 }
 
+/** 再分解(ADR 0121)が cancel する根 —— 破綻を宣言した子の abandon の範囲(破綻した判断の子)。 */
+export const redecomposeCancelRoots = (db: Db, parent: Task): string[] => abandonScopeIds(db, requireOpenPremiseBreachChildId(db, parent.id));
+
 /** 再分解(ADR 0121): 破綻した判断の未決着の子を cancel し、新しい decompose を1 transaction で行う。 */
 export function redecompose(
   db: Db,
@@ -3368,6 +3371,8 @@ export function redecompose(
   isProtectedWorkspace: ((name: string) => boolean) | undefined,
   origin: EventOrigin,
   assigneeDeps: AssigneeDeps,
+  /** 範囲と一緒に倒れる走っている解き手 —— 盤面がその session を止める手の中で呼ぶ(`redecomposeStoppingResolver`、ADR 0492 決定8)。 */
+  stoppedResolver?: string,
 ): Task[] {
   if (origin === "worker") assertNotResolverExit(db, parent);
   // ADR 0245 決定3: Interview の root は作り直さない。破綻した probe は root が報告する(ADR 0251 決定5 / ADR 0267 決定4)
@@ -3377,7 +3382,7 @@ export function redecompose(
   assertNotInspecting(db, parent, "redecompose");
   const declarerId = requireOpenPremiseBreachChildId(db, parent.id);
   return withTargetQuestionSweep(db, now, () => {
-    cancelUnsettledSubtree(db, abandonScopeIds(db, declarerId), actorId, now, { kind: "task_cancelled", origin_breach_task_id: declarerId }, origin);
+    cancelUnsettledSubtree(db, redecomposeCancelRoots(db, parent), actorId, now, { kind: "task_cancelled", origin_breach_task_id: declarerId }, origin, stoppedResolver);
     resolvePremiseBreach(db, declarerId, "redecompose", actorId, now, origin);
     return decomposeTask(db, parent, input, actorId, now, authority, isProtectedWorkspace, origin, assigneeDeps);
   });

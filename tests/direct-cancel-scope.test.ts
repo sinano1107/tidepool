@@ -22,13 +22,16 @@ import {
   pickupTask,
   questionCancelDiscards,
   redecompose,
+  registerResolver,
   registerTask,
   type Task,
   taskHistoryRows,
   taskVerbSwap,
   whyNoReturnDestination,
 } from "../src/tasks.js";
+import { redecomposeStoppingResolver, sessionInTeardown } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import type { StopSession } from "../src/watchdog.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import {
   answerQuestionViaWebui,
@@ -100,6 +103,31 @@ it("redecompose の範囲に走行中の兄弟があれば、cancel と分解の
   expect(() => redecompose(db, getTask(db, root.id)!, { reason: "replace", children: [{ title: "new child", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW, undefined, undefined, "worker", {})).toThrow(`"running sibling" (${sibling!.id}) is running`);
   expect(listBoard(db)).toEqual(before);
   expect(before.map((task) => listEvents(db, task.id))).toEqual(events);
+});
+
+// ADR 0492 決定8 / ADR 0304 決定1: 解き手は書く先の持ち主と一緒に倒れ、走っていれば盤面が同じ行為でその session を終わらせる —— 実行枠が複数なら、
+// 再分解する親の session と、破綻した判断の範囲に入る持ち主の解き手は同時に走りうる
+it("redecompose の範囲の持ち主に走っている解き手がいれば、盤面が承認なしにその session を止め、同じ行為で解き手を盤面の名義で倒して再分解する", () => {
+  db = openDb(":memory:");
+  const root = registerTask(db, { type: "work", title: "plan", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const [breached, owner] = decomposeTaskViaWorker(db, root, { reason: "split", children: [
+    { title: "breached", purpose: "p", completion_criteria: "c" },
+    { title: "owner", purpose: "p", completion_criteria: "c" },
+  ] }, "deckhand", NOW);
+  const mark = { target: `task/${owner!.id}`, counterpart: `refs/heads/task/${owner!.id}-carried` };
+  const resolver = pickupTask(db, registerResolver(db, owner!, { mark, conflicted: ["a.txt"], prNumber: null }, NOW)!, "deckhand", NOW)!;
+  declarePremiseBreach(db, breached!, "the premise is false", "deckhand", NOW, "worker");
+  const parent = pickupTask(db, getTask(db, root.id)!, "deckhand", NOW)!;
+  const stopped: string[] = [];
+  const stopSession: StopSession = (taskId, recordStop) => (stopped.push(taskId), recordStop(), undefined);
+
+  const children = redecomposeStoppingResolver(db, stopSession, parent, { reason: "replace", children: [{ title: "new child", purpose: "p", completion_criteria: "c" }] }, "deckhand", NOW, undefined, undefined, "worker", {});
+
+  expect(stopped).toEqual([resolver.id]);
+  expect(children.map(({ title }) => title)).toEqual(["new child"]);
+  expect([breached!, owner!, resolver].map(({ id }) => getTask(db, id)!.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
+  expect(listEvents(db, resolver.id).filter(({ kind }) => kind === "task_cancelled").map(({ actor_id }) => actor_id)).toEqual([BOARD_ACTOR_ID]);
+  expect(sessionInTeardown(db)?.taskId).toBe(resolver.id);
 });
 
 it.each(["redecompose", "abandon"] as const)("%s は兄弟の根をまたぐ範囲全体で、盤面順の最初の走行中の子孫を名指す(ADR 0304 決定1)", (path) => {
