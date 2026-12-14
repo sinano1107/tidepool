@@ -205,7 +205,7 @@ function commandAllowlistLine(reviewAllowedCommands: readonly string[] | undefin
   if (reviewAllowedCommands === undefined) return "";
   const rule = "Commands that are not read-only are deny-by-default.";
   return reviewAllowedCommands.length > 0
-    ? `\n\n${rule} This session may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. Do not retry a refused command; use one of these forms.`
+    ? `\n\n${rule} Besides read-only commands, this session may run only commands starting with: ${reviewAllowedCommands.map((prefix) => `\`${prefix}\``).join(", ")}. Do not retry a refused command; use one of these forms.`
     : `\n\n${rule} This session cannot run any command that is not read-only. Do not retry a refused command.`;
 }
 

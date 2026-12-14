@@ -107,6 +107,13 @@ export const BOARD_TERMS = {
       "A conflict resolver is an agent task the board raises, without asking a human, to resolve one merge conflict into a task branch; while it is unsettled, that branch's content does not land, and cancelling it hands the conflict to a human in a workbench",
   },
   /** 管理MCP の question の注釈が名指す(ADR 0459 決定5、#4300)。 */
+  /** ADR 0490 決定5: 管理MCP の question の `allowlist_refusals` 注釈を読む人間の代理(#4565)。 */
+  allowlistRefusal: {
+    glossary: "Allowlist refusal",
+    definition:
+      "An allowlist refusal is a worker's operation the board observed being refused because a value the human writes did not allow it: a shell command outside the review command allowlist, " +
+      "or a network destination outside the domain allowlist. Refusals no value could open, such as an explicit deny or a board hook, are not counted",
+  },
   recipientQuestion: {
     glossary: "recipient question",
     definition:
