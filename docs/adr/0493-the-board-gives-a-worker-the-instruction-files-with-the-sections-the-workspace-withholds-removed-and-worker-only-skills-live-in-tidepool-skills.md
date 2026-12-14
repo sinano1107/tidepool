@@ -1,5 +1,7 @@
 # 盤面は workspace が宣言した節を落とした指示の file を worker に渡し、worker だけが要る skill は `.tidepool/skills/` から届ける
 
+**Status 追記: 決定3 の Quarantine は保護ブランチの宣言の壊れ(pickup の門の項)に限る。task 自身の commit が壊した宣言は完了の門が拒み、出題の head の宣言は出題の時点で拒み、spawn の時点で初めて合わないものは task の失敗にする([ADR 0498](0498-a-stop-raised-by-checking-a-tree-belongs-to-where-a-fix-makes-the-check-pass-the-named-place-the-writer-or-the-task.md)、2026-12-14、issue #4622)。**
+
 **Status 追記: 決定6 の名指しは定義の `skills` ではなく解錠の列で行う(`skills` にも名前を入れる)。写しは許す鍵から `disable-model-invocation` を外した frontmatter を持つ。名指した skill が写しの元になるどの置き場にも無ければ組を止め、ある Harness の置き場に無いだけなら記録する。重なりの Quarantine は checkout の skill との重なりに限る** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
 
 2026-12-12 の triage と grilling(issue #4526、#4284 の派生)で決定。repo の `CLAUDE.md` / `AGENTS.md` には、人間が手元で動かす agent の

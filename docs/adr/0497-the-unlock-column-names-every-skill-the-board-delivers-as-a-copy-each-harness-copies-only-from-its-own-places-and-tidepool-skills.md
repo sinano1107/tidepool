@@ -1,5 +1,7 @@
 # 解錠の列は盤面が写しとして届ける skill をすべて名指し、写しの元はその Harness が読む置き場と `.tidepool/skills/` に限る
 
+**Status 追記: 決定5 の重なりの Quarantine は保護ブランチの tree にある重なりに限り、pickup の門で検査して回答で撃ち直す。task の tree にだけある重なりは task の失敗にする([ADR 0498](0498-a-stop-raised-by-checking-a-tree-belongs-to-where-a-fix-makes-the-check-pass-the-named-place-the-writer-or-the-task.md) 決定6、2026-12-14、issue #4622)。**
+
 2026-12-14 の triage と grilling(issue #4597、#4592 の ticket)で決定。ADR 0493 決定6 は、worker だけが要る `.tidepool/skills/` の skill を
 「定義の `skills` が名前で名指したときだけ開き、無ければ (agent, workspace) の組を止める」とした。しかし `skills` は列挙を絞る欄で、
 どこにも解けない名前は黙って閉じる(ADR 0025 決定2・ADR 0335)。そのため「workspace に無い」と typo を見分けられず、止める根拠が作れない。
