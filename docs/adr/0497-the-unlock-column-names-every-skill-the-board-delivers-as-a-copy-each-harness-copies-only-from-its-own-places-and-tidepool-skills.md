@@ -1,6 +1,6 @@
 # 解錠の列は盤面が写しとして届ける skill をすべて名指し、写しの元はその Harness が読む置き場と `.tidepool/skills/` に限る
 
-**Status 追記: 決定5・7 の「閉じる」は、Claude では `Skill(<名前>)` の deny でなく `skillOverrides` の `off` で行う(deny は写し `repo:<名前>` も塞ぐ)。許可リストが閉じるものもすべて `off` で閉じ、init 行の面の検査が一覧と許可の一致を確かめる** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
+**Status 追記: 決定5・7 の「閉じる」は、Claude では `Skill(<名前>)` の deny でなく `skillOverrides` の `off` で行う(deny は写し `repo:<名前>` も塞ぐ)。許可リストが閉じるものもすべて `off` で閉じ、init 行の面の検査が一覧に許可の外の名前が無いことを確かめる** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
 
 **Status 追記: 決定5 の重なりの Quarantine は保護ブランチの tree にある重なりに限り、pickup の門で検査して回答で撃ち直す。その task 自身の commit が作った重なりは完了の門が拒み、残りは task の失敗にする([ADR 0498](0498-a-stop-raised-by-checking-a-tree-belongs-to-where-a-fix-makes-the-check-pass-the-named-place-the-writer-or-the-task.md) 決定6、2026-12-14、issue #4622)。**
 
