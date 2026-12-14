@@ -5,10 +5,10 @@ import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import type { GitHubAuth } from "../src/github-auth.js";
-import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
-import { createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
+import { editThroughHumanDoor, quarantineChecks, submitAnswer } from "../src/human-verbs.js";
+import { contentLeftBehindLocally, createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { GIVE_UP_THE_LOST_REFS, registerQuarantine } from "../src/quarantine.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
@@ -818,6 +818,8 @@ it("解き手の merge back の conflict に立った解き手は、元の運ば
   expect(resolversOf(b.db, b.parent.id)).toHaveLength(2);
   expect(openReceivers(b.db)).toEqual([]);
   expect(holds(b, `task/${b.parent.id}`, first!.id)).toBe(false);
+  // 着地の積み残しの読みも同じ —— 失われた内容を運んでいない根を止めない
+  expect(contentLeftBehindLocally(b.db, b.ws, b.parent.id, git(b.ws.path, "rev-parse", `task/${b.parent.id}`))).toEqual([]);
 });
 
 // ADR 0492 決定6・8: 解き手のブランチを運ぶ作業台の question も、その解き手が運ぶ元の C のブランチの喪失で閉じる
@@ -864,11 +866,11 @@ it("解き手が pickup で記録した値の conflict が人間しか書けな�
   expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
   expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
 
-  // 何も取り込まない `take in` は同じ文で作業台の在り処を言って拒まれ、人間はそこで解き手のブランチを merge し、人間しか書けない path を直して取り込む
+  // 何も取り込まない `take in` は同じ文で作業台の在り処を言って拒まれ、人間はそこで解き手のブランチを merge して取り込む
   await expect(takeInReceiver(b, question!.id)).rejects.toThrow(`The conflict resolver's merge in task/${resolver!.id} is for a human to write into '${target}'`);
   const workbench = realpathSync(workbenchPath(b.base, { task: b.parent.id }, `task/${resolver!.id}`));
   git(workbench, "merge", "--no-edit", `board/task/${resolver!.id}`);
-  // 取り込みは人間しか書けない path の変更を運ばない(その変更は `open_workbench` の道)—— 書く先の側の値に戻して取り込む
+  // ADR 0371 決定5: 取り込みは人間しか書けない path の変更を運ばない(その変更は `open_workbench` の道)—— 書く先の側の値に戻して取り込む
   writeFileSync(join(workbench, ".mcp.json"), "{\"from\": \"the parent\"}\n");
   git(workbench, "commit", "--quiet", "--all", "-m", "keep the parent's human-only path");
   await takeInReceiver(b, question!.id);
@@ -886,7 +888,7 @@ it("解き手が生きている間に書く先の持ち主を人間担当へ付�
   await receivingLanding(b).converge();
   const [resolver] = resolversOf(b.db, b.parent.id);
 
-  editTask(b.db, getTask(b.db, b.parent.id)!, { assignee: HUMAN_ACTOR_ID }, b.clock.now(), "webui");
+  editThroughHumanDoor({ db: b.db, pollNow: () => {} }, b.parent.id, { assignee: HUMAN_ACTOR_ID }, () => b.clock.now(), "webui");
   await receivingLanding(b).converge();
 
   expect(getTask(b.db, resolver!.id)!.status).toBe("cancelled");

@@ -213,8 +213,8 @@ import {
   ancestorsSql,
   cancelResolverByBoard,
   carriedChain,
-  carriedContentLost,
   carriesReadOnly,
+  contentGivenUp,
   countedAncestors,
   deliveryStopOn,
   derivedWorkspace,
@@ -1212,7 +1212,12 @@ class MergeBackConflictError extends Error {
 }
 
 /** ADR 0492 決定7: 解き手 `carried` の解決が人間しか書けないものに当たり、盤面が merge back しなかった —— 受け手は作業台と question。 */
-class ResolutionForHumanError extends MergeBackConflictError {}
+class ResolutionForHumanError extends MergeBackConflictError {
+  constructor(carried: string, target: string) {
+    super(carried, target);
+    this.message = `${carried} holds a conflict resolver's merge that only a human writes into '${target}'.`;
+  }
+}
 
 /** ADR 0478 決定6: 完了の記録が記録の tip を持たない旧版の完了 —— 運ぶ tip を記録が名指せないので、解放は checkout を残す。後始末は
  *  Quarantine にし、受理のやり直しは解放の失敗にして回答を通す(ADR 0480 決定3)。文は事実だけを言う(ADR 0480 決定5)。 */
@@ -5264,11 +5269,11 @@ export function restoreBaseline(
       // ADR 0407 決定2: ブランチの無い task の着地の question には答えようが無い —— 根かどうかによらず閉じ、閉じた理由を question 自身に刻む
       for (const id of lostTasks) retireLandingDecisions(db, id, now, { stamp: { kind: "task_branch_lost_observed" } });
       // 透明か死んだかは同じ回答の兄弟の event も読むので、倒すのは全部を刻んだ後(ADR 0375 決定4・9)
-      const protectedRef = exactProtectedBranchRef(workspace);
-      fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now, protectedRef);
+      const lostResolvers = resolversOnLostBranches(db, exactProtectedBranchRef(workspace));
+      fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now, lostResolvers);
       // ADR 0492 決定6・9: 書く先か運ばれる側のブランチが失われた merge back の作業台の question と配達を止めた question は閉じる —— 付帯子の倒しは
       // ブランチに依存する行だけを倒す。運ばれる側が解き手なら、その運ぶ内容(`carriedChain`)の喪失でも閉じる
-      const lostBranches = [...lostTasks, ...resolversOnLostBranches(db, protectedRef)].map(taskBranch);
+      const lostBranches = [...lostTasks, ...lostResolvers].map(taskBranch);
       for (const id of mergeBackQuestionsOn(db, lostBranches)) settleQuestionAsObserved(db, id, { kind: "task_branch_lost_observed" }, now);
     })();
   }
@@ -6887,13 +6892,12 @@ function undeliveredMergeBacks(
     )
     .all(root ?? null, defaultWorkspaceName ?? null, workspace.name, root ?? null) as Array<{ id: string }>;
   return rows.flatMap(({ id }) => {
-    // ADR 0380 決定3: 失われた ref は git で読まない —— give-up が消す(ADR 0392 決定1)ので、在っても task の成果ではない
-    if (taskBranchLostInForce(db, id) || !taskBranchExists(workspace, id)) return [];
+    // ADR 0380 決定3: 失われた ref は git で読まない —— give-up が消す(ADR 0392 決定1)ので、在っても task の成果ではない。ADR 0492 決定8: 解き手が運ぶ
+    // 元の内容のブランチが失われていれば、その内容も諦められた内容で運ばない
+    if (contentGivenUp(db, id, exactProtectedBranchRef(workspace)) || !taskBranchExists(workspace, id)) return [];
     const target = lineageTaskBranch(db, workspace, getTask(db, id)!, now);
     // ADR 0492 決定6: cancel 済みの持ち主の書く先には受け手も配達も無い —— 持ち主の cancel は受け手を閉じる
     if (!target || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return [];
-    // ADR 0492 決定8: 解き手が運ぶ元の内容のブランチが失われていれば、その内容は失われた内容で運ばない
-    if (carriedContentLost(db, target, taskBranch(id), exactProtectedBranchRef(workspace))) return [];
     return branchMergeEffect(workspace, target, taskBranch(id)).changesCandidate ? [{ taskId: id, target }] : [];
   });
 }

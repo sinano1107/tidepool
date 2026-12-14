@@ -1609,6 +1609,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         {
           db,
           pollNow,
+          stopSession: deps.stopSession,
           workspace,
           resolveWorkspace,
           github,

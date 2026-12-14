@@ -433,6 +433,8 @@ export type EventPayload =
   // ADR 0492 決定7: 解き手が生きている間に書く先の持ち主(`resolver_owner_reassigned` はその id)が人間担当に付け替えられた —— 盤面の名義で cancel し、
   // 次の収束が作業台と question を立てる
   | { kind: "task_cancelled"; resolver_owner_reassigned: string }
+  // ADR 0492 決定8: 書く先の持ち主(`resolver_owner_fell` はその id)が cancel の範囲に入り、解き手が一緒に倒れた —— 盤面の名義で、作業台を開かない
+  | { kind: "task_cancelled"; resolver_owner_fell: string }
   | { kind: "task_cancelled"; resolver_handoff: { question_id: string; tip: string } }
   // issue #130: a human's direct cancel — the second cancel path (GLOSSARY.md's
   // Cancel), no failure question above it, so reason is the human's own free
