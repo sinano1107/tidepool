@@ -1687,8 +1687,11 @@ export async function completedInterviewRoot(db: Db, name: string, at: Date) {
 /** setup のみ: Interview の root・受験者の pickup が面接室から開く task の checkout の代わりに、空コミットだけの repo を在り処として
  *  残す(ADR 0356 決定1・2)—— 盤面の pickup を通らずに root や受験者を adapter で走らせるテストが置く。面接室は先に開いておく。 */
 export function openTestInterviewCheckout(db: Db, task: Task, defaultWorkspace?: string): string {
-  const path = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-interview-checkout-")));
-  onTestFinished(() => rm(path, { recursive: true, force: true }));
+  // 盤面の番地と同じく自分の親の下に置く —— 解放が消すときに空になった親を消す(`removeBoardCheckout`)。tmpdir 直下だと親は tmpdir になり、Linux の /tmp は rmdir が EACCES で落ちる
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "tidepool-interview-checkout-")));
+  onTestFinished(() => rm(parent, { recursive: true, force: true }));
+  const path = join(parent, "checkout");
+  mkdirSync(path);
   git(path, "init", "--quiet", "--initial-branch=main");
   git(path, "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
   // Interview の名前の場所は面接室 —— 記録の task branch もそこに置く(ADR 0360 決定1)

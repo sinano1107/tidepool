@@ -24,11 +24,12 @@ import {
 } from "./display-language.js";
 import { DomainError } from "./domain-error.js";
 import { type ChildDraftContext, type DraftClient, draftCompletion, draftTask } from "./draft.js";
-import { advanceLogCursor, getLogCursor, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
+import { advanceLogCursor, getLogCursor, hideTaskCheckoutLocations, listEventsForHumans, withCheckoutLocationsHidden } from "./events.js";
 import { applyExecutionSettingsChange, executionSettingsChangeSchema, interviewTargetSchema, readExecutionSettingsWithQuarantine, withAgentTiers } from "./execution-setting.js";
 import { ghRefusalText } from "./gh-cli-version.js";
 import { type GitHubClient, OPEN_ISSUES_LIMIT } from "./github.js";
 import { type GitHubAuth, githubLoggedIn } from "./github-auth.js";
+import { listHeldCheckout, readHeldFile } from "./held-checkout.js";
 import {
   addIssueCommentThroughHumanDoor,
   answerInputSchema,
@@ -138,6 +139,7 @@ import {
   countUnsettledWorkAssignedTo,
   directCancelDiscards,
   getTask,
+  holdsCheckout,
   interviewRoomPath,
   latestPosedProbe,
   listBoard,
@@ -187,6 +189,7 @@ import type { PendingReclaim, StopSession } from "./watchdog.js";
 import type { WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
+  heldCheckoutPath,
   humanWorkbenchDisplay,
   resolveWorkspacesBaseDir,
   UnknownWorkspaceError,
@@ -2358,6 +2361,29 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
 
   router.get("/tasks/:id/events", (req, res) => {
     sendJson(res, listEventsForHumans(db, req.params.id));
+  });
+
+  // ADR 0485 決定3: 盤面が持つ checkout を、取り置きの question から盤面が lstat で読んだ一覧と中身として読む —— 在り処は返さず、失敗の文からも伏せる
+  const readHeldCheckout = <T>(questionId: string, res: Response, read: (checkout: string) => T) => {
+    const question = getTask(db, questionId);
+    if (!question) return void sendJson(res.status(404), { error: "task not found" });
+    const owner = question.parent_id;
+    const pickup = question.question_kept_pickup;
+    if (owner === null || pickup === null || !holdsCheckout(db, owner, pickup)) return void sendJson(res.status(409), { error: "the board holds no task checkout for this question" });
+    try {
+      return read(heldCheckoutPath(db, owner, pickup, resolveWorkspacesBaseDir(workspacesDir)));
+    } catch (err) {
+      sendJson(res.status(409), { error: hideTaskCheckoutLocations(db, owner, err instanceof Error ? err.message : String(err)) });
+    }
+  };
+  router.get("/tasks/:id/held-checkout", (req, res) => {
+    const listed = readHeldCheckout(req.params.id, res, listHeldCheckout);
+    if (listed) sendJson(res, listed satisfies WireContract["GET /api/tasks/:id/held-checkout"]);
+  });
+  router.get("/tasks/:id/held-checkout/file", (req, res) => {
+    const path = typeof req.query.path === "string" ? req.query.path : "";
+    const file = readHeldCheckout(req.params.id, res, (checkout) => readHeldFile(checkout, path));
+    if (file) sendJson(res, file satisfies WireContract["GET /api/tasks/:id/held-checkout/file"]);
   });
 
   router.get("/tasks/:id", async (req, res) => {

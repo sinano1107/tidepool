@@ -37,6 +37,7 @@ import {
 import { FakeAttributionClient, FakeClock, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import { humanAskpass, startDenyingHttpRemote } from "./git-http-remote.js";
 import { commitWork, completeAtGate, failEventInsert, failGitCommits, failureQuestion, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, interviewExaminee, makeWorkspace, openTestInterviewRoom, pickedInterviewRoot, pickUpInterviewRoot, poseAccepted, prepareAtPickup, readOnlyResidues, restedInterviewRoom, seedZeroPaddedTree, sessionId, WORK_COMPLETION } from "./harness.js";
+import { worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // 出題の写しと面接室の開き方(ADR 0273 決定1・3)、root と受験者の task の checkout(ADR 0356 決定1・2 / ADR 0276)。
@@ -505,7 +506,7 @@ it("受験者の報告後の書き込みは答案に入らず観測として記�
   db.close();
 });
 
-it("未決着の受験者の解放で checkout の repo が読めなければ、task の失敗として checkout を残し、面接室は止めない(ADR 0356 決定2)", async () => {
+it("未決着の受験者の解放で checkout の repo が読めなければ、task の失敗として worktree を面接室に取り置いて checkout を消し、面接室は止めない(ADR 0356 決定2 / ADR 0485 決定1)", async () => {
   const db = openDb(":memory:");
   const { root, room, examinees, base } = await posedInRoom(db);
   const examinee = examinees[0]!;
@@ -516,8 +517,9 @@ it("未決着の受験者の解放で checkout の repo が読めなければ、
   releaseWorkspace(db, place, examinee, NOW);
 
   expect(workspaceNeedsHuman(db, root.id)).toBe(false);
-  expect(readFileSync(join(place.path, "wip.txt"), "utf8")).toBe("half an answer\n");
-  expect(listEvents(db, examinee.id).map((e) => e.kind)).toContain("task_checkout_release_failed");
+  const [kept] = worktreeSetAsides(db, examinee.id);
+  expect(git(room.path, "show", `${kept!.refs[0]!.ref}:wip.txt`)).toBe("half an answer");
+  expect(existsSync(place.path)).toBe(false);
   db.close();
 });
 

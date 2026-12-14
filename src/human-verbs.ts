@@ -120,14 +120,17 @@ import {
   expandIssue,
   finishTask,
   getTask,
+  HELD_CHECKOUT_ANSWERS,
   hasTaskBranch,
   humanDecomposeTask,
   type InterviewProposal,
   interviewRoomPath,
   isRca,
   issueRepoOf,
+  keptWorkAnswers,
   latestChild,
   latestPosedProbe,
+  listChildren,
   logDecision,
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
@@ -176,6 +179,7 @@ import {
   containmentRepairRoute,
   containmentWorkbenchNotTakenIn,
   DeclaredRepoMismatchError,
+  discardHeldCheckout,
   discardMergeBack,
   fetchLostTargets,
   firePickupPredicates,
@@ -199,9 +203,11 @@ import {
   recreateEmptyRoom,
   redoMergeBacks,
   redoOwedReleases,
+  redoSetAside,
   refreshProtectedBranch,
   refuseWhileHeld,
   removeReleasedTaskCheckoutsOn,
+  removeUnheldCheckout,
   resolveOrQuarantine,
   resolveWorkspacesBaseDir,
   restoreBaseline,
@@ -213,7 +219,9 @@ import {
   takeWorkspaceInFlightKey,
   taskBranch,
   taskBranchTip,
+  taskNamedPlace,
   UnknownWorkspaceError,
+  unholdCheckout,
   type WorkspaceConfig,
   WorkspaceRepoMismatchError,
   withDeclaredRepoCheck,
@@ -831,7 +839,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
   };
   // verify both the named place's Git tree and its separation from the board's own state.
   // ADR 0373 決定2: 回答の文が選択肢を選ぶ —— 完全一致だけで、ほかの文(面接室でない名前への `run with an empty room` も)は `repaired by hand`
-  const acceptWorkspaceRepair = async (value: string, answer: string | undefined, target: WorkspaceConfig, origin: EventOrigin): Promise<{ notice?: string; withAnswer?: (questionId: string) => void } | undefined> => {
+  const acceptWorkspaceRepair = async (value: string, answer: string | undefined, target: WorkspaceConfig, origin: EventOrigin): Promise<{ notice?: string; withAnswer?: (questionId: string) => void; afterCommit?: () => void } | undefined> => {
     const room = getTask(deps.db, value)?.type === "interview";
     const giveUp = answer === GIVE_UP_THE_LOST_REFS;
     const restore = answer === RESTORE_THE_BASELINE || giveUp;
@@ -986,11 +994,33 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
     // spec #3273 text B11: 外した値ごとに1行
     const notices = [...kept.map(keptValueNotice), ...keptCheckouts];
     const notice = notices.length > 0 ? notices.join("\n") : undefined;
-    if (!unopened && !cancelRcas) return notice === undefined ? undefined : { notice };
+    // ADR 0485 決定2: 面接室の作り直しは root の取り置きの ref も消す(ADR 0481 決定4)—— root の取り置きの question を status の許す答えで
+    // 閉じ、持っている checkout を手放す(回答と同じ transaction)。消すのは commit の後 —— 消し損ねは後始末の解放済みの掃除が消し直す
+    const rootKeptWork = emptyRoom ? listChildren(deps.db, value).filter((child) => child.status === "todo" && child.question_kept_pickup !== null) : [];
+    const removals: Array<() => void> = [];
+    const closeRootKeptWork = () => {
+      for (const question of rootKeptWork) {
+        if (keptWorkAnswers(deps.db, question).held) removals.push(unholdCheckout(deps.db, question, "room_rebuilt", origin, clock.now(), resolveWorkspacesBaseDir(deps.workspacesDir)));
+        answerQuestion(deps.db, getTask(deps.db, question.id)!, [keptWorkAnswers(deps.db, question).takes[0]!], clock.now(), undefined, undefined, undefined, origin);
+      }
+    };
+    const removeRootCheckouts = () => {
+      for (const remove of removals) {
+        try {
+          remove();
+        } catch {
+          // 解放済みの掃除(`removeReleasedTaskCheckout`)が、持たなくなった checkout を消し直す
+        }
+      }
+    };
+    const afterCommit = rootKeptWork.length === 0 ? {} : { afterCommit: removeRootCheckouts };
+    if (!unopened && !cancelRcas && rootKeptWork.length === 0) return notice === undefined ? undefined : { notice };
     return {
       ...(notice !== undefined && { notice }),
+      ...afterCommit,
       // ADR 0385 決定3・6: RCA の cancel と解除は回答と同じ transaction —— 門と開く task をそこで読み直し、当たれば回答ごと巻き戻る
       withAnswer: (questionId) => {
+        closeRootKeptWork();
         if (cancelRcas) {
           assertRcasUngated();
           cancelRcasByAnswer(deps.db, rcasToCancel, questionId, clock.now(), origin);
@@ -1801,6 +1831,35 @@ function presentAnswered(deps: SubmitAnswerDeps, task: Task): AnsweredTask {
   return { ...presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName), settled_by_observation: settledByObservation(deps.db, task) };
 }
 
+/** ADR 0485 決定2: 取り置きの question への、盤面が checkout を持つ間の答え —— どちらも question を閉じない。「捨てる」は持たなくなったことを
+ *  書いてから消す。「取り置きをやり直す」は名前の場所が要る —— Quarantine の間と workspace を外した後は拒む(どちらも名前の場所の側の持ち主が
+ *  直す)。名前の場所の側で落ちれば拒み、持ったまま。持たなくなった後に消し損ねれば、閉じる答えが消し直すと言って拒む。 */
+async function answerHeldCheckout(deps: SubmitAnswerDeps, question: Task, answer: string, now: () => Date, origin: EventOrigin): Promise<AnsweredTask> {
+  const { owner, held, takes } = keptWorkAnswers(deps.db, question);
+  if (!held) throw new DomainError(`the board no longer holds the task checkout of task ${owner.id}, so this question takes only "${takes[0]}"`);
+  const hidden = (err: unknown) => hideTaskCheckoutLocations(deps.db, owner.id, err instanceof Error ? err.message : String(err));
+  const base = resolveWorkspacesBaseDir(deps.workspacesDir);
+  let remove: (() => void) | undefined;
+  if (answer === HELD_CHECKOUT_ANSWERS[0]) remove = discardHeldCheckout(deps.db, question, now(), origin, base);
+  else {
+    const named = taskNamedPlace(deps.db, owner, resolveWorkspaceForAnswer(deps, derivedWorkspace(deps.db, owner), "cannot redo the set-aside without the workspace it keeps into"));
+    refuseWhileHeld(deps.db, named.name, "redo the set-aside");
+    remove = await withWorkspaceInFlightKey(deps.db, named.name, () => {
+      try {
+        return redoSetAside(deps.db, named, question, now(), origin, base);
+      } catch (err) {
+        throw err instanceof DomainError ? err : new DomainError(hidden(err));
+      }
+    });
+  }
+  try {
+    remove?.();
+  } catch (err) {
+    throw new DomainError(`the board no longer holds the task checkout but could not remove it (${hidden(err)}); answering "${keptWorkAnswers(deps.db, question).takes[0]}" removes it again`);
+  }
+  return presentAnswered(deps, getTask(deps.db, question.id)!);
+}
+
 /** ADR 0394 決定2: 立て直しで閉じた question には答えられない。 */
 /** ADR 0394 決定3: 回答自身が question を立て直して返す拒否 —— 下の catch が立て直しで閉じた question への「question closed」に読み替えない。 */
 class ReraisedRefusal extends DomainError {}
@@ -1870,6 +1929,21 @@ export async function submitAnswer(
   answers = assertAnswerable(task, answers, comment);
   // 提案は段を id で持つ。修正値・書き込みは名前で喋るので、いまの名前に引いた形で読む(issue #1436)
   const kind = questionKindOf(task);
+  if (kind.kind === "kept_work") {
+    // ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 理由の comment も修正値も受けない(黙って捨てない)
+    if ((HELD_CHECKOUT_ANSWERS as readonly string[]).includes(answers[0]!)) {
+      if (comment !== undefined || amendment !== undefined) throw new DomainError(`"${answers[0]}" takes no comment and no amendment`);
+      return answerHeldCheckout(deps, task, answers[0]!, now, origin);
+    }
+    // 閉じる前に、持たなくなって残っている checkout を消し直す —— 消せなければ閉じない
+    if (!keptWorkAnswers(deps.db, task).held) {
+      try {
+        removeUnheldCheckout(deps.db, task, resolveWorkspacesBaseDir(deps.workspacesDir));
+      } catch (err) {
+        throw new DomainError(`the board could not remove the task checkout it no longer holds: ${hideTaskCheckoutLocations(deps.db, task.parent_id, err instanceof Error ? err.message : String(err))}`);
+      }
+    }
+  }
   const proposal = kind.kind === "proposal" ? proposalTierNames(deps.db, kind.proposal) : null;
   // 修正値は approve だけが種別ごとの schema で受ける(ADR 0150 決定2・ADR 0152 決定2)。昇格 / 降格・candidate を持たない memory の提案(invalidate・既存の後継の consolidate)・reject の修正値も黙って捨てず断る
   let amended: ProposalAmendment | undefined;
@@ -2184,7 +2258,7 @@ export async function submitAnswer(
         const confirm = await check(kind.value, answers[0], origin, task.id);
         // ADR 0343 決定1: 確認から回答の transaction まで await が無いので、検査の再開までに立った条件を見落とさない
         if (typeof confirm === "function") confirm();
-        else if (confirm) ({ notice, withAnswer } = confirm);
+        else if (confirm) ({ notice, withAnswer, afterCommit } = confirm);
         break;
       }
       case "proposal":

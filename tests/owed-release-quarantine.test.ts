@@ -13,6 +13,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { recordTaskCheckoutTip, redoOwedReleases, releaseWorkspace, type WorkspaceConfig, type WorkspaceResolver } from "../src/workspace.js";
 import { FakeClock, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { answerQuestionViaWebui, checkoutOf, commitWork, completeAtGate, decomposeTaskViaWorker, deliverMergeBacksNow, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, leaveBaseline, makeWorkspace, prepareAtPickup, quarantineQuestion, tempDirSync } from "./harness.js";
+import { failureQuestionOf, keptQuestions } from "./kept-work-fixture.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 
@@ -140,14 +141,18 @@ it("registry の無い再起動でも記録された名前の Quarantine は pic
   expect(b.worker.started.map((task) => task.id)).toEqual([unnamed.id]);
 });
 
-it("worker の repo の解放が失敗した後の retry は、新しい checkout を開く", async () => {
+it("worker の repo の解放が失敗した後の retry は、取り置きの question に答えるまで再開せず、答えた後に新しい checkout を開く(ADR 0485 決定1)", async () => {
   const b = await boardWithOwedRelease();
   rmSync(join(b.checkout.path, ".git"), { recursive: true });
   releaseWorkspace(b.db, b.checkout, b.parent, b.now);
-  const failure = listChildren(b.db, b.parent.id).find((child) => child.type === "question")!;
+  const failure = failureQuestionOf(b.db, b.parent.id)!;
   answerQuestionViaWebui(b.db, failure, ["retry"], b.now);
+  const scheduler = b.start();
 
-  await b.start().rerunPoll();
+  await scheduler.rerunPoll();
+  expect(b.worker.started).toEqual([]);
+  answerQuestionViaWebui(b.db, keptQuestions(b.db, b.parent.id)[0]!, ["continue"], b.now);
+  await scheduler.rerunPoll();
 
   expect(b.question()).toBeUndefined();
   expect(b.worker.started.map((task) => task.id)).toEqual([b.parent.id]);

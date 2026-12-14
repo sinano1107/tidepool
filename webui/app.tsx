@@ -230,10 +230,15 @@ function liveTitle(t: Pick<import('../src/wire-contract').QueueTask, 'title' | '
   return t.title;
 }
 
+/** ADR 0485 決定2: 盤面が checkout を持つ間の答えは question を閉じない —— 閉じていなければ開いたままの question を読み直して返す。 */
+async function stillOpenQuestion(answered: WireContract['POST /api/tasks/:id/answer'], id: string) {
+  return answered.status === 'todo' ? api('GET /api/tasks/:id', { params: { id } }) : undefined;
+}
+
 // Maps one raw question task into TpQuestionCard's shape — shared by the board's
 // question list (mapData) and the push deep-link's single-question view.
 function toQuestionCardShape(
-  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient'>>,
+  q: Pick<WireContract['GET /api/tasks/:id'], 'id' | 'parent_id' | 'blocking' | 'registrant' | 'purpose' | 'question_items' | 'approval' | 'moved' | 'needs_comment' | 'free_text' | 'question_proposal' | 'question_quarantine_kind' | 'question_cancel_option'> & Partial<Pick<WireContract['GET /api/tasks/:id'], 'discards' | 'room_rca_choice' | 'only_this_target' | 'cancel_may_end_interview' | 'option_descriptions' | 'recipient' | 'held_checkout'>>,
   icons: AppIcons,
 ): TpQuestion {
   // who issued the question — the board itself (issue #261) or an agent
@@ -290,6 +295,8 @@ function toQuestionCardShape(
     needsComment: q.needs_comment ?? [],
     // 自由記述を受けるかも盤面の `free_text` 注釈が答える(issue #1309)
     freeText: q.free_text ?? true,
+    // ADR 0485 決定3: 取り置きの question は盤面が持つ checkout 全部の数と大きさを、この question の checkout を持つ間はその一覧と中身を出す
+    ...(q.held_checkout && { boardHeldTotals: q.held_checkout.board, holdsCheckout: q.held_checkout.held }),
     // 行の Quarantine の修復は表の修正が先頭(ADR 0184 決定6)
     ...((q.question_quarantine_kind === 'tableRow' || q.question_quarantine_kind === 'tableRowEffort') && { opensSettings: true }),
     // 宛先の question は承認を畳む(ADR 0459 決定5)—— 承認の印は付けず、名前での登録が親の risk を上げることだけを注記する
@@ -576,6 +583,9 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
   const { Button, Card } = window.TidepoolDesignSystem_8a0ead;
   const [q, setQ] = React.useState<TpQuestion | null | undefined>(undefined); // undefined = loading, null = gone
   const [rawTask, setRawTask] = React.useState<WireContract['GET /api/tasks/:id'] | null>(null);
+  const [icons, setIcons] = React.useState<AppIcons>({});
+  // 閉じない答えの後に増える —— カードを作り直して下書きを捨てる
+  const [reloads, setReloads] = React.useState(0);
   const [err, setErr] = React.useState<string | null>(null);
 
   React.useEffect(() => {
@@ -587,6 +597,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
       ]);
       if (cancelled) return;
       setRawTask(task);
+      setIcons(candidates.icons);
       if (!task || task.type !== 'question' || task.status !== 'todo') return setQ(null);
       setQ(toQuestionCardShape(task, candidates.icons));
     })().catch(() => { if (!cancelled) setQ(null); });
@@ -602,6 +613,14 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
       if (answered.settled_by_observation) {
         setRawTask((task) => task && { ...task, settled_by_observation: answered.settled_by_observation });
         setQ(null);
+        return;
+      }
+      // 閉じない答え —— 描き直し、カードの下書きも作り直す
+      const open = await stillOpenQuestion(answered, questionId);
+      if (open) {
+        setRawTask(open);
+        setQ(toQuestionCardShape(open, icons));
+        setReloads((n) => n + 1);
         return;
       }
       onDone(rawTask);
@@ -641,7 +660,7 @@ function QuestionDeepLinkView({ questionId, onDone, onTranslate, onOpenSettings 
     // kit's own shell) — needs this positioned, width-capped ancestor so it
     // covers the 440px column instead of the full viewport.
     <div style={{ height: '100vh', position: 'relative', overflow: 'hidden', background: 'var(--surface-page)' }}>
-      <TpSingleQuestion q={q} onAnswer={answer} refusal={err} onClose={() => onDone(null)} onTranslate={onTranslate} onOpenSettings={onOpenSettings} />
+      <TpSingleQuestion key={reloads} q={q} onAnswer={answer} refusal={err} onClose={() => onDone(null)} onTranslate={onTranslate} onOpenSettings={onOpenSettings} />
     </div>
   );
 }
@@ -1287,6 +1306,8 @@ function App() {
     const answered = await api('POST /api/tasks/:id/answer', { params: { id: q.id }, body: { answers: a, triage: true, amendment, comment } });
     // 回答の直前に盤面が観測で閉じた —— 回答は記録されていないことを札の文言で言う(ADR 0265 決定7)
     if (answered.settled_by_observation) say('warn', 'settled by the board, not by your answer', SETTLED_BY_OBSERVATION_COPY[answered.settled_by_observation]);
+    const open = await stillOpenQuestion(answered, q.id);
+    return open && { ...toQuestionCardShape(open, {}), agentIcon: q.agentIcon, landing: null };
   };
 
   // S2 — the objection annotation lands on the log entry the moment it is raised

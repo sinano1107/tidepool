@@ -47,7 +47,7 @@ it("/api の全ルートは credential なしでは 401(issue #153 / ADR 0036)",
   expect(routes).toContainEqual({ method: "GET", path: "/tasks/:id" });
   // 人間の「別の workspace に置く」(ADR 0384 決定3)も、下のループで 401 を確かめる
   expect(routes).toContainEqual({ method: "POST", path: "/tasks/:id/place" });
-  expect(routes.length).toBe(86);
+  expect(routes.length).toBe(88);
 
   for (const { method, path } of routes) {
     // パラメータは何でもよい: credential 検査はハンドラより手前で落ちる

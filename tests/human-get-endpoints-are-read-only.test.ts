@@ -1,7 +1,11 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { createApiRouter } from "../src/api.js";
 import type { Db } from "../src/db.js";
-import { getTask, logDecision } from "../src/tasks.js";
+import { appendEvent } from "../src/events.js";
+import { getTask, listChildren, logDecision, raiseKeptWorkQuestion } from "../src/tasks.js";
 import { FakeClock, FakeTranslationClient, noRetrospectiveCalls, unusedLanding } from "./fakes.js";
 import {
   AUTH_HEADERS,
@@ -69,6 +73,18 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // case preview(ADR 0153)は decision entry の event id を引く
   const decision = logDecision(t.db, getTask(t.db, task.id)!, "a decision to preview", "deckhand", t.clock.now(), "worker");
 
+  // ADR 0485 決定3: 盤面が持つ checkout の読み口は、取り置きの question が名指す持たれた checkout を読む
+  const at = t.clock.now();
+  const pickup = appendEvent(t.db, { taskId: task.id, actorId: "deckhand", origin: "board", payload: { kind: "task_picked_up" }, at });
+  // 規約の番地(基点 / task id / pickup の event id)
+  const held = join(t.dir, "workspaces", task.id, String(pickup));
+  mkdirSync(held, { recursive: true });
+  writeFileSync(join(held, "a.txt"), "held\n");
+  appendEvent(t.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: held }, at });
+  appendEvent(t.db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_held", pickup, exit: "unreadable", stage: "worktree", cause: "untreeable", files: 1, bytes: 5, at_least: false }, at });
+  raiseKeptWorkQuestion(t.db, getTask(t.db, task.id)!, pickup, "held", "the board holds it", at);
+  const keptQuestion = listChildren(t.db, task.id).find((child) => child.question_kept_pickup === pickup)!.id;
+
   // harness の db は setup 専用。fixture を置いた後に共有 connection 自体を
   // read-only にし、どの GET からでも書き込みを試みれば 200 でなくす。
   t.db.pragma("query_only = ON");
@@ -78,7 +94,7 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
   // 弾く番犬。総数は下限ではなく実数で固定する — 下限だと1本消えても気づけず、
   // ルートが増減したときに人間がこの数字を意図して更新することに意味がある
   expect(routes).toContain("/tasks/:id");
-  expect(routes.length).toBe(30);
+  expect(routes.length).toBe(32);
 
   const paths = [
     ...STATIC_GET_PATHS,
@@ -90,7 +106,11 @@ it("人間面の全 GET エンドポイントは盤面 DB を1行も変異させ
         ? "/api/github-issues?workspace=board-ws"
         : route === "/settings/memory/cases/:event_id"
           ? `/api/settings/memory/cases/${decision}`
-          : `/api${route.replace(/:[^/]+/g, task.id)}`,
+          : route === "/tasks/:id/held-checkout"
+            ? `/api/tasks/${keptQuestion}/held-checkout`
+            : route === "/tasks/:id/held-checkout/file"
+              ? `/api/tasks/${keptQuestion}/held-checkout/file?path=a.txt`
+              : `/api${route.replace(/:[^/]+/g, task.id)}`,
     ),
   ];
 

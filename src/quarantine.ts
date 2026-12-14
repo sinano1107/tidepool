@@ -577,7 +577,7 @@ export type QuarantineKind = (typeof QUARANTINES)[number]["kind"];
  *  `withAnswer` は回答の書き込みと同じ transaction の中で、答えた question の id を受けて撃つ段 —— 投げれば回答ごと巻き戻る(面接室の Quarantine の受理、ADR 0385 決定3・6)。 */
 export type QuarantineChecks = Partial<Record<QuarantineKind, (
   value: string | null, answer: string | undefined, origin: EventOrigin, questionId?: string,
-) => Promise<void | (() => void) | { notice?: string; withAnswer?: (questionId: string) => void }>>>;
+) => Promise<void | (() => void) | { notice?: string; withAnswer?: (questionId: string) => void; afterCommit?: () => void }>>>;
 
 /** kind → 値の集合を agent 名の集合へ写す resolver。合成 root が registry から組む。
  *  無い kind の値は誰も止めない。 */

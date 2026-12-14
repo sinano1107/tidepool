@@ -38,6 +38,7 @@ import {
   WORK_COMPLETION,
   writeObservations,
 } from "./harness.js";
+import { failureQuestionOf, heldEvents, worktreeSetAsides } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0364: 盤面は worker の `.git` をリポジトリとして開かず、regular file だけを盤面所有の repo に写して tip を検証してから引く。
@@ -135,14 +136,14 @@ it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の
   expect(inNamed(named, blob)).toBe(false);
 });
 
-it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の未決着の解放は task の失敗で、名前の場所を quarantine せず外部の object も入れない(ADR 0364 決定2)", async (form) => {
+it.each(Object.keys(pointers) as (keyof typeof pointers)[])("%s の checkout の未決着の解放は task の失敗で worktree を取り置き、名前の場所を quarantine せず外部の object も入れない(ADR 0364 決定2 / ADR 0485 決定1)", async (form) => {
   const { db, named, task, place } = await pickedUp();
   const blob = await pointers[form](place.path, `task/${task.id}`);
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(releaseFailure(db, task)).toMatchObject({ path: place.path });
-  expect(listChildren(db, task.id)).toMatchObject([{ type: "question", question_cancel_option: "abandon" }]);
+  expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
+  expect(failureQuestionOf(db, task.id)).toBeDefined();
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(inNamed(named, blob)).toBe(false);
 });
@@ -218,11 +219,10 @@ it.each(
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW, false, undefined, undefined, type !== "work");
 
-  if (type === "work") {
-    expect(releaseFailure(db, task)).toMatchObject({ path: place.path, reason: expect.stringContaining("cannot be read") });
-  } else {
-    expect(writeObservations(db, task.id)).toMatchObject([{ observation: "unreadable", reason: expect.stringContaining("cannot be read") }]);
-  }
+  // ADR 0485 決定1: 門の無い完了の WIP も作業 —— 「読めない」観測でなく worktree を取り置く
+  expect(writeObservations(db, task.id)).toEqual([]);
+  expect(worktreeSetAsides(db, task.id)).toHaveLength(1);
+  if (type === "work") expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot be read");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(inNamed(named, tip)).toBe(false);
 });
@@ -287,10 +287,13 @@ it("Interview の受験者が面接室にだけある兄弟の commit を親に�
   git(room.path, "update-ref", "refs/heads/task/sibling", sibling);
   const before = git(room.path, "rev-parse", `task/${examinee!.id}`);
   git(checkout, "update-ref", `refs/heads/task/${examinee!.id}`, forgedCommit(checkout, sibling));
+  // 兄弟の commit は面接室の objects にだけ残る —— ref を戻して、解放の後の基準の比較に手書きの ref を名指させない(解放は済むので比較まで進む)
+  git(room.path, "update-ref", "-d", "refs/heads/task/sibling");
 
   releaseWorkspace(db, examineePlace, getTask(db, examinee!.id)!, NOW);
 
-  expect(releaseFailure(db, examinee!)).toMatchObject({ path: checkout, reason: expect.stringContaining("cannot be read") });
+  expect(worktreeSetAsides(db, examinee!.id)).toHaveLength(1);
+  expect(failureQuestionOf(db, examinee!.id)!.purpose).toContain("cannot be read");
   expect(git(room.path, "rev-parse", `task/${examinee!.id}`)).toBe(before);
   expect(quarantineQuestion(db, "workspace", root.id)).toBeUndefined();
 });
@@ -325,7 +328,7 @@ it("出題の写しが面接室に欠けた blob を root の tip に持てば�
   expect(git(room.path, "cat-file", "-p", blob)).toBe("the probe's environment");
 });
 
-it("写しの tmp が作れない未決着の解放は task の失敗で checkout を残し、名前の場所を quarantine しない(ADR 0364 決定2)", async () => {
+it("写しの tmp が作れない未決着の解放は task の失敗で、worktree の取り置きも tmp を作れず盤面が checkout を持ち、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0485 決定2)", async () => {
   const { db, named, task, place } = await pickedUp();
   writeFileSync(join(place.path, "unfinished.txt"), "work in flight\n");
   vi.stubEnv("TMPDIR", join(named.path, "missing-temp-directory"));
@@ -333,13 +336,13 @@ it("写しの tmp が作れない未決着の解放は task の失敗で checkou
   releaseWorkspace(db, place, task, NOW);
   vi.unstubAllEnvs();
 
-  expect(releaseFailure(db, task)).toMatchObject({ path: place.path, reason: expect.stringContaining("cannot make its copy of the task checkout's git files") });
-  expect(listChildren(db, task.id)).toMatchObject([{ type: "question", question_cancel_option: "abandon" }]);
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot make its copy of the task checkout's git files");
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(readFileSync(join(place.path, "unfinished.txt"), "utf8")).toBe("work in flight\n");
 });
 
-it("checkout の root を読めなくした未決着の解放は worker の repo の故障で、名前の場所を quarantine しない(ADR 0364 決定2)", async () => {
+it("checkout の root を読めなくした未決着の解放は worker の repo の故障で、worktree も読めないので盤面が持ち、名前の場所を quarantine しない(ADR 0364 決定2 / ADR 0485 決定2)", async () => {
   const { db, named, task, place } = await pickedUp();
   chmodSync(place.path, 0o000);
   try {
@@ -348,8 +351,8 @@ it("checkout の root を読めなくした未決着の解放は worker の repo
     chmodSync(place.path, 0o755);
   }
 
-  expect(releaseFailure(db, task)).toMatchObject({ path: place.path, reason: expect.stringContaining("cannot be read") });
-  expect(listChildren(db, task.id)).toMatchObject([{ type: "question", question_cancel_option: "abandon" }]);
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "untreeable" })]);
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("cannot be read");
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
@@ -372,14 +375,15 @@ it("写しの中の git が tmp の容量切れで落ちれば host の失敗で
   expect(existsSync(join(place.path, ".git"))).toBe(true);
 });
 
-it("写しの検証の git が disk の満杯で落ちれば、写しの host の失敗の文で task の失敗になる(ADR 0433 決定5 / ADR 0364 決定2)", async () => {
+it("写しの検証の git が disk の満杯で落ちれば、写しの host の失敗の文で task の失敗になり、worktree の取り置きの検査も同じく落ちて盤面が持つ(ADR 0433 決定5 / ADR 0364 決定2 / ADR 0485 決定2)", async () => {
   const { db, named, task, place } = await pickedUp();
   commitWork(place.path, "work.txt", "work\n");
   await shimGit({ fails: ["--strict", "fatal: unable to write file: No space left on device"] });
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(releaseFailure(db, task)).toMatchObject({ reason: expect.stringContaining("the board cannot make its copy of the task checkout's git files: the host is out of space: ") });
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("the board cannot make its copy of the task checkout's git files: the host is out of space: ");
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
 });
 
@@ -487,7 +491,7 @@ it("WIP の objects を名前の場所に書けなければ quarantine し、tas
   expect(existsSync(place.path)).toBe(true);
 });
 
-it("WIP の退避が名前の場所への fetch で disk の満杯に落ちれば、決着していない task の失敗で checkout を残し、名前の場所を quarantine しない(ADR 0433 決定5 / ADR 0364 決定2)", async () => {
+it("WIP の退避が名前の場所への fetch で disk の満杯に落ちれば、決着していない task の失敗で、worktree の取り置きの fetch も落ちて盤面が checkout を持ち、名前の場所を quarantine しない(ADR 0433 決定5 / ADR 0364 決定2 / ADR 0485 決定2)", async () => {
   const { db, named, task, place } = await pickedUp();
   writeFileSync(join(place.path, "wip.txt"), "only in the working tree\n");
   // 解放の中の fetch は盤面所有の写しから名前の場所へ運ぶものだけ
@@ -495,8 +499,8 @@ it("WIP の退避が名前の場所への fetch で disk の満杯に落ちれ�
 
   releaseWorkspace(db, place, task, NOW);
 
-  expect(releaseFailure(db, task)).toMatchObject({ path: place.path, reason: expect.stringContaining("No space left on device") });
-  expect(listChildren(db, task.id)).toMatchObject([{ type: "question", question_cancel_option: "abandon" }]);
+  expect(failureQuestionOf(db, task.id)!.purpose).toContain("No space left on device");
+  expect(heldEvents(db, task.id)).toEqual([expect.objectContaining({ cause: "host" })]);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(readFileSync(join(place.path, "wip.txt"), "utf8")).toBe("only in the working tree\n");
 });

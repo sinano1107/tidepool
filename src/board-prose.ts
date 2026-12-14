@@ -6,6 +6,7 @@ import { authorityScope, BOARD_TERMS, definitionsOf, withDefinitions } from "./b
 import { NO_REFERENCES_IN_COMMIT_MESSAGES } from "./commit-references.js";
 import type { Db } from "./db.js";
 import { type EventRow, keptWorkRefPrefix, latestEventOfTask, listEvents, rcaMaterialAnchors, sessionTurnObservationsBySpawn, sessionWindow, TASK_DIFF_START_REF, type TaskDiffRecord } from "./events.js";
+import { displayWorktreePath } from "./git.js";
 import { resolverInstructionReworkText } from "./instruction-stop.js";
 import { projectSession, skillsFollowed } from "./precedent.js";
 import { refusedWorkFacts } from "./refused-entries.js";
@@ -605,6 +606,8 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
     // ADR 0491 決定5: 門が拒む entry は完了の門と同じ事実の文で
     for (const fact of payload.refused ? refusedWorkFacts(payload.refused) : []) reasons.push(`- ${fact}`);
+    // ADR 0485 決定1: worktree だけの取り置きは履歴の無い最後の状態(項目の文)で、除いた path は入っていない(入れ子の dir を除く形は ADR 0494 が変える —— #4644)
+    for (const path of payload.excluded ?? []) reasons.push(`- not in the worktree's last state (a directory holding a .git of its own, or not a regular file): ${displayWorktreePath(path)}`);
   }
   const lines = Array.from(refs, ([ref, value]) => {
     const holds = contents.get(ref);
