@@ -91,7 +91,7 @@ it.each([
   arrange(checkout);
 
   expect(checkoutSkillInjection(checkout, harness, { unlockSkills: ["guide"], systemPrompt: "" }, () => "/never")).toMatchObject({ missing: { inject: [], unlock: ["guide"] }, pluginDir: undefined });
-  expect(() => assertCheckoutInjectionSkills(checkout, harness, { unlockSkills: ["guide"] })).toThrow('Skills on the agent\'s unlock list are in no skill place of the checkout: "guide".');
+  expect(() => assertCheckoutInjectionSkills(checkout, harness, { unlockSkills: ["guide"] })).toThrow('Skills on the agent\'s unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "guide".');
 });
 
 it.each<[string, (checkout: string) => void, string[]]>([

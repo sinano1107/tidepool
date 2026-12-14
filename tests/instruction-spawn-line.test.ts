@@ -155,7 +155,7 @@ it("holds the pair on an unlock name in no skill place, and runs with it recorde
   const task = await registerWork(t, "needs an unlocked harbor guide");
   await vi.waitFor(async () => expect(await injectionQuestions()).toHaveLength(1));
   const [hold] = await injectionQuestions();
-  const unlockSentence = `Skills on the agent's unlock list are in no skill place of the checkout: "harbor-guide".`;
+  const unlockSentence = `Skills on the agent's unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "harbor-guide".`;
   expect(hold.purpose).toContain(unlockSentence);
   expect(hold.purpose).toContain("edit the agent's unlock list in the registry");
   expect(hold.purpose).not.toContain("Required checkout skills");
@@ -259,7 +259,7 @@ it("names a held task's pinned branch when a repair on protected main cannot rea
   publish(".claude/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the chart.\n", "add the skill to main");
   const refused = await answer(hold.id, ["recheck"]);
   expect(refused.status).toBe(409);
-  expect(refused.json.error).toContain(`The next pickup needs the skill in ${JSON.stringify(branch)}.`);
+  expect(refused.json.error).toContain(`The next pickup needs the missing skills in ${JSON.stringify(branch)}.`);
   expect(refused.json.error).toContain("edit the agent's injection list in the registry");
   expect(git(ws.path, "rev-parse", `refs/heads/${branch}`)).toBe(tip);
 });

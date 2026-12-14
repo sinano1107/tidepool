@@ -213,7 +213,7 @@ it("records an unlocked skill Codex cannot call on worker_spawned and passes no 
 
 it.each([
   ["inject_skills", 'Required checkout skills are missing: "harbor-guide"'],
-  ["unlock_skills", `Skills on the agent's unlock list are in no skill place of the checkout: "harbor-guide"`],
+  ["unlock_skills", `Skills on the agent's unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "harbor-guide"`],
 ])("routes a %s name missing on the posed head to the examinee's failure question (ADR 0448 decision 8 / ADR 0497 decision 4)", async (column, message) => {
   const workspace = await makeWorkspace("work");
   await mkdir(join(workspace.path, ".agents/skills/harbor-guide"), { recursive: true });

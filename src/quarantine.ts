@@ -93,10 +93,10 @@ export function parseSkillInjectionPairValue(value: string): { agent: string; wo
 export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string, missing: MissingSkills): string {
   const protectedName = protectedBranch(workspace);
   const repair = branch !== protectedName
-    ? `The next pickup needs the skill in ${JSON.stringify(branch)}. Changes to ${JSON.stringify(protectedName)} alone do not change that checkout.`
+    ? `The next pickup needs the missing skills in ${JSON.stringify(branch)}. Changes to ${JSON.stringify(protectedName)} alone do not change that checkout.`
     : isRemoteBacked(workspace)
-      ? `Merge the missing skill into the repository's ${JSON.stringify(protectedName)} branch.`
-      : `Use \`open_workbench\` for ${workspace.name}, commit the missing skill there, and answer \`take in\` on the workbench question.`;
+      ? `Merge the missing skills into the repository's ${JSON.stringify(protectedName)} branch.`
+      : `Use \`open_workbench\` for ${workspace.name}, commit the missing skills there, and answer \`take in\` on the workbench question.`;
   const lists = [missing.inject.length > 0 && "injection list", missing.unlock.length > 0 && "unlock list"].filter(Boolean).join(" and ");
   return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
 }
