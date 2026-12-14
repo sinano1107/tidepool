@@ -2083,6 +2083,13 @@ describe("CodexWorker (ADR 0098)", () => {
     expect(boardText(f.process.calls[0]!.args)).toContain(boardDoctrine({ delegate: "a subagent", workflow: false }, { withheld: ["decompose", "redecompose", "complete_task"], added: ["complete_interview", "report_broken_probe"] }));
   });
 
+  it("Codex の review には、workspace に前置があってもコマンドの許可リストを並べない —— Codex にはコマンドの層が無い(ADR 0490 決定7)", async () => {
+    const f = await fixture(undefined, "\n  review_allowed_commands:\n    - npm test");
+    await f.start(reviewTask(f.db));
+
+    expect(boardText(f.process.calls[0]!.args)).not.toContain("Commands that are not read-only are deny-by-default.");
+  });
+
   it("Rules of the road と network egress の行が届き、行は workspace の allowed_domains に従う(ADR 0157 決定1 / ADR 0072 決定4)", async () => {
     const open = await fixture();
     await open.start(task(open.db, "codex-network-open"));

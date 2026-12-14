@@ -16,6 +16,7 @@ import type { WithheldSkill } from "./skill-frontmatter.js";
 import type { TaskStatus } from "./task-status.js";
 import type { MemoryProposal, ProposalAmendment, TaskType } from "./tasks.js";
 import type { TierId } from "./tier.js";
+import type { AllowlistRefusalSummary } from "./wire-contract.js";
 
 /** 行の拒否の証拠の種類: Provider が id を 404 で断った(ADR 0184 決定3)/ CLI の版が model の最低版に
  *  届かない(result 行の `api_error_code: claude_code_version_too_old`、ADR 0187 決定1)。 */
@@ -672,6 +673,8 @@ export type EventPayload =
        *  `stop_details.category`(無ければ null)で、`message.id` ごとに1つ —— この行は固定版 binary の読みで未観測(#1614)。
        *  subagent の拒否は数えない。常に置き、無ければ `[]`。 */
       refusals: (string | null)[];
+      /** ADR 0490 決定3: 許可リストの拒否(model 自身の断り `refusals` とは別)。stream の読み手が出し、欄の無い古い行は床が無いと読む。 */
+      allowlist_refusals?: AllowlistRefusals;
       usage: TokenUsage & {
         /** ADR 0094 決定2: the CLI result line's per-model `modelUsage` carried
          *  as observed, keyed by the model id the CLI reports for that entry.
@@ -916,10 +919,15 @@ export type EventPayload =
 
 export type EventKind = EventPayload["kind"];
 
+/** 床(`command` = Review command allowlist、`domain` = Domain allowlist)ごとの許可リストの拒否。ADR 0490 決定3: 配列は観測した(空なら
+ *  拒否は無かった)、null はこの session では観測していない(提供元に証拠が無いか、結果の行が無い)、鍵が無いのはその session にその床が無い。
+ *  subject は拒まれた操作の文で、記録では切り詰めない —— 縮めるのは表示だけ。 */
+export type AllowlistRefusals = { [floor in keyof AllowlistRefusalSummary]?: { subject: string }[] | null };
+
 /** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
 export type WorkerStreamExitFields = Required<Pick<
   Extract<EventPayload, { kind: "worker_exited" }>,
-  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"
+  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran" | "allowlist_refusals"
 >>;
 
 /** Interview の採点の値(ADR 0181 決定4)。採点の verb の schema と学習器が同じこの1本を読む。 */

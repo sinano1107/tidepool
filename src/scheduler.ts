@@ -30,7 +30,7 @@ import { type GitHubAuth, workspaceNetworkDestination } from "./github-auth.js";
 import { type HarnessContainmentCheck, harnessContainmentPickupBlocked, UnhideableTaskSettingsError } from "./harness-containment.js";
 import { judgeSpawnLine, maintainerNames, raiseInstructionStop } from "./instruction-stop.js";
 import type { IssueExpansion } from "./issue-trust.js";
-import { blockingRootOf } from "./landing.js";
+import { blockingRootOf, resolverPickupAwaits } from "./landing.js";
 import { loadEpisodes, loadSeeds, observedInTier, type RoutingEpisode, recordShadow, type Seed, selectorBranch } from "./learner.js";
 import { currentDeclarations, type InjectionQuery, injectionQueryText } from "./memory.js";
 import { registerDueMetaReviews } from "./meta-review.js";
@@ -941,10 +941,19 @@ export function startScheduler(deps: {
     }
   }
 
+  /** 解き手の head だけを、入口を通った名前の場所で `read` に読ませる(`skipsAtPickupPlace`)。解き手でなければ外さない。 */
+  const resolverSkipsAtPickupPlace = (head: Task, entered: EnteredPlace | undefined, read: (named: WorkspaceConfig) => boolean | Promise<boolean>) =>
+    resolverMarkOf(db, head.id) !== undefined && skipsAtPickupPlace(head, entered, read);
+
+  /** ADR 0482 決定7: 根の解き手は、path が重なり人間を待たずに着地へ進む根か、path が重なる先の解き手がある間は外す —— 待つ間は相手側を引き直さず、
+   *  merge も試さない。 */
+  const resolverAwaitsOverlap = (head: Task, entered: EnteredPlace | undefined) =>
+    resolverSkipsAtPickupPlace(head, entered, (named) => resolverPickupAwaits(db, named, head) !== undefined);
+
   /** ADR 0482 決定6: 入口を通った解き手の merge が clean なら、盤面が書く先を進めて解き手を盤面の名義で cancel する —— session を始めない。
    *  true は head を外す(settle したか、名前の場所を Quarantine にした)。 */
   const resolverSettledCleanly = (head: Task, entered: EnteredPlace | undefined) =>
-    resolverMarkOf(db, head.id) !== undefined && skipsAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
+    resolverSkipsAtPickupPlace(head, entered, (named) => settleCleanResolverAtPickup(db, named, head, githubAuth, () => clock.now()));
 
   /** ADR 0492 決定6: 内容の床 —— 帰り先が head である子孫の done の work の内容が `task/<head>` に届くまで head を外す。収束の pass の間に走る
    *  pickup でも、受け手が立つ前の head を拾わない。入口が比べた場所でだけ読む(ADR 0419 決定3: 比較を持つ場所は門の戻り値としてだけ得られる)——
@@ -961,7 +970,7 @@ export function startScheduler(deps: {
       const entered = entrance.pass;
       // ADR 0482 決定4: 解き手の pickup の直前に根の PR を読み直し、外の push・merge・close なら盤面が cancel して拾わない
       if (await cancelResolverOnOutsideChange?.(head)) return { skip: "head" };
-      if ((await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
+      if ((await resolverAwaitsOverlap(head, entered)) || (await resolverSettledCleanly(head, entered)) || (await belowContentFloor(head, entered))) return { skip: "head" };
       const content = await issuePickupGate(head, entered);
       if (!("pass" in content)) return content;
       const parentBriefing = await parentBriefingAtPickup(head, entered);

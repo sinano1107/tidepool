@@ -81,6 +81,9 @@ const REPAIR_TYPES_SQL = REPAIR_TYPES.map((type) => `'${type}'`).join(", ");
 /** read-only 保証を運ぶ type(GLOSSARY.md の type): review と修理子の type(ADR 0272 決定3 / ADR 0279 決定4)。repo への書き込みの床
  *  (harness deny・spawn の面・sandbox・permission mode・Codex の profile)と lineage の透明さが同じここを引く。 */
 export const carriesReadOnly = (type: TaskType): boolean => type === "review" || isRepairType(type);
+/** ADR 0035「明示 allow の2本」の2本目: Review command allowlist を開くのは review だけ —— 修理子の type も read-only を運ぶが repo のコマンドを要らない。
+ *  Claude の spawn の `--allowedTools`・prompt の前置の行・許可リストの拒否のコマンドの床(ADR 0490 決定3・7)が同じこれを読む。 */
+export const opensReviewCommandAllowlist = (type: TaskType): boolean => type === "review";
 
 /** 盤面の解決(`presentTask` / `boardRows`)を通っていない値の、型だけの目印(ADR 0220)。実行時には存在しない。
  *  `Task` と `TaskRow` が持ち、解決の出力(`BoardRow` / `BoardTask`)だけが `Omit` で外す。 */
@@ -5116,6 +5119,16 @@ export function mergeBackResolverFell(db: Db, target: string, carried: string, p
       .prepare("SELECT 1 FROM tasks WHERE question_merge_back_target = ? AND question_merge_back_carried IN (?, ?) AND rowid > (SELECT rowid FROM tasks WHERE id = ?)")
       .get(target, carried, `task/${last}`, last) === undefined
   );
+}
+
+/** ADR 0482 決定7 / ADR 0492 決定2: 解き手 `resolver` より先にいる、保護ブランチ `protectedRef` との未決着の根の解き手(`isRootResolver`)の id ——
+ *  走っているか、盤面の pickup 順(sort_key)で前にいる。merge back の解き手は数えない。 */
+export function rootResolversAhead(db: Db, resolver: Pick<Task, "id" | "sort_key">, protectedRef: string): string[] {
+  const ahead = db
+    .prepare(`SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND ${resolverSql("t")} AND t.id <> ? AND (t.status = 'in_progress' OR t.sort_key < ?) ORDER BY t.sort_key`)
+    .pluck()
+    .all(resolver.id, resolver.sort_key) as string[];
+  return ahead.filter((id) => isRootResolver(db, id, protectedRef));
 }
 
 /** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。ADR 0492 決定2: 相手側が保護ブランチの

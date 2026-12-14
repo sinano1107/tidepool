@@ -1,0 +1,3 @@
+{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_013SiEHQJmqCaGFSk3K4DRx9","name":"Bash","input":{"command":"node -e 'console.log(41+1)'"}}]}}
+{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"toolu_013SiEHQJmqCaGFSk3K4DRx9","is_error":true,"content":"This command requires approval"}]},"tool_result_meta":[{"id":"toolu_013SiEHQJmqCaGFSk3K4DRx9","non_execution_kind":"user-rejected","permission_decision":{"decision":"reject","source":"config"}}]}
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"permission_denials":[{"tool_name":"Bash","tool_use_id":"toolu_013SiEHQJmqCaGFSk3K4DRx9","tool_input":{"command":"node -e 'console.log(41+1)'"}}]}

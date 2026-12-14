@@ -21,6 +21,13 @@ export type LiveCheckoutSignal =
   | "claude_settings_unhideable"
   | "claude_subagents";
 
+/** ADR 0490 決定5: task の全 session の許可リストの拒否を床ごとにまとめた表示の値(src/allowlist-refusals.ts が組む)。床は `command` が
+ *  Review command allowlist、`domain` が Domain allowlist。鍵はどれかの session にその床があったときだけで、`refused` は拒まれた文を回数で
+ *  まとめた出た順、`unobserved` はその床を観測していない session があったか。 */
+export type AllowlistRefusalSummary = {
+  [floor in "command" | "domain"]?: { refused: { subject: string; count: number }[]; unobserved: boolean };
+};
+
 /** 盤面全体の停止の entry。 */
 export interface BoardHalt {
   kind: HaltKind;
@@ -283,6 +290,8 @@ export interface WireContract {
       recipient?: RecipientAnnotation | null;
       /** 取り置きの question だけ(ADR 0485 決定3)。 */
       held_checkout?: HeldCheckoutAnnotation | null;
+      /** escalation・failure・premise_breach・stop_reason の question だけ: 結ばれた task の許可リストの拒否のまとめ(ADR 0490 決定5)。無ければ null。 */
+      allowlist_refusals?: AllowlistRefusalSummary | null;
       /** 親が受験者の question: 答えとコメントはこの対象にだけ届く(ADR 0456 決定2)。 */
       only_this_target?: boolean;
       /** 親が受験者で cancel option を持つ question: 他の対象が残らなければ Interview も終わる(ADR 0456 決定2)。 */
@@ -314,6 +323,7 @@ export interface WireContract {
     option_descriptions?: Record<string, string>;
     recipient?: RecipientAnnotation | null;
     held_checkout?: HeldCheckoutAnnotation | null;
+    allowlist_refusals?: AllowlistRefusalSummary | null;
     only_this_target?: boolean;
     cancel_may_end_interview?: boolean;
     /** ADR 0374 決定1・2: タスクブランチを持つか(`task_branch_created`)と、書き始めたか(`task_work_started`)—— 完了の dialog が必須の記録と
@@ -379,6 +389,8 @@ export interface WireContract {
       no_work_repair: boolean;
       /** task の行が持つ報告の完了の行か(src/tasks.ts の passedCompletionId、ADR 0466 決定6)—— 完了の行の展開と木の文脈の訳はこの行にだけ出す。 */
       passed_completion: boolean;
+      /** 完了報告の行だけ: その task の全 session の許可リストの拒否のまとめ(src/allowlist-refusals.ts、ADR 0490 決定5)。拒否が無ければ・他の行は null。 */
+      allowlist_refusals: AllowlistRefusalSummary | null;
     }>;
     cursor: number;
   };

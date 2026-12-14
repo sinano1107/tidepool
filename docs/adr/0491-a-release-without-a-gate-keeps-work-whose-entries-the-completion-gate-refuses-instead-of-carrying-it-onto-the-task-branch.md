@@ -1,5 +1,7 @@
 # 門の無い解放は、完了の門が拒む entry を持つ作業をタスクブランチへ運ばず取り置く —— 判定は完了の門と同じ1つ
 
+**Status 追記: 決定3 の「書き込みの直前に1回判じる」は完了の門にも掛かる —— worker の内容が `task/<id>` に入る口は、同じ判定を経てから書く1つだけで、門は判定に当たった tip を `task/<id>` に書かずに拒む(conflict の引き渡しの門と同じ順)。`task/<id>` の値は、判定を通った worker の値か、取り込みの検査を通った人間の値で、解放は既に `task/<id>` にある値を判じ直さない(2026-12-14、issue #4613)。**
+
 **Status 追記: 決定1 の拒む entry に、記録が持てない入れ子の repo(ignore されず base の gitlink にも当たらないもの)を4つ目の軸として加える。門の無い解放は、その入れ子の worktree を取り置きに別の項目として入れて名指す。帰結の「入れ子の repo の中身は、この ADR の後も運ばれない」は改まる([ADR 0494](0494-a-nested-repo-the-record-cannot-hold-is-an-entry-the-completion-gate-refuses-and-a-release-without-a-gate-keeps-its-worktree.md) 決定1〜3、2026-12-12、issue #4574)。**
 
 2026-12-11 の triage と grilling(issue #4567。#4495・#4531 の観測を畳んだ根)で決めた。
