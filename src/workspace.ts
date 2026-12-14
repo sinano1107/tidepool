@@ -212,6 +212,8 @@ import {
   ancestorsFromTop,
   ancestorsSql,
   cancelResolverByBoard,
+  carriedChain,
+  carriedContentLost,
   carriesReadOnly,
   countedAncestors,
   deliveryStopOn,
@@ -231,7 +233,6 @@ import {
   interviewRootIdOf,
   isHumanAssigned,
   isRootResolver,
-  isRootResolverMark,
   keepsCheckoutAsRecord,
   landedForLineage,
   lineageCarrier,
@@ -256,6 +257,7 @@ import {
   releaseOwedBy,
   resolverInTeardownOn,
   resolverMarkOf,
+  resolversOnLostBranches,
   retireLandingDecisions,
   reviewOtherThanRcaOrProbeAudit,
   reviewRepairHistory,
@@ -1208,6 +1210,9 @@ class MergeBackConflictError extends Error {
     super(`${carried} does not merge cleanly into '${target}'.`);
   }
 }
+
+/** ADR 0492 決定7: 解き手 `carried` の解決が人間しか書けないものに当たり、盤面が merge back しなかった —— 受け手は作業台と question。 */
+class ResolutionForHumanError extends MergeBackConflictError {}
 
 /** ADR 0478 決定6: 完了の記録が記録の tip を持たない旧版の完了 —— 運ぶ tip を記録が名指せないので、解放は checkout を残す。後始末は
  *  Quarantine にし、受理のやり直しは解放の失敗にして回答を通す(ADR 0480 決定3)。文は事実だけを言う(ADR 0480 決定5)。 */
@@ -5259,10 +5264,12 @@ export function restoreBaseline(
       // ADR 0407 決定2: ブランチの無い task の着地の question には答えようが無い —— 根かどうかによらず閉じ、閉じた理由を question 自身に刻む
       for (const id of lostTasks) retireLandingDecisions(db, id, now, { stamp: { kind: "task_branch_lost_observed" } });
       // 透明か死んだかは同じ回答の兄弟の event も読むので、倒すのは全部を刻んだ後(ADR 0375 決定4・9)
-      fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now);
+      const protectedRef = exactProtectedBranchRef(workspace);
+      fellLostBranchAttachments(db, lostTasks, giveUpAnswer.question, now, protectedRef);
       // ADR 0492 決定6・9: 書く先か運ばれる側のブランチが失われた merge back の作業台の question と配達を止めた question は閉じる —— 付帯子の倒しは
-      // ブランチに依存する行だけを倒す
-      for (const id of mergeBackQuestionsOn(db, lostTasks.map(taskBranch))) settleQuestionAsObserved(db, id, { kind: "task_branch_lost_observed" }, now);
+      // ブランチに依存する行だけを倒す。運ばれる側が解き手なら、その運ぶ内容(`carriedChain`)の喪失でも閉じる
+      const lostBranches = [...lostTasks, ...resolversOnLostBranches(db, protectedRef)].map(taskBranch);
+      for (const id of mergeBackQuestionsOn(db, lostBranches)) settleQuestionAsObserved(db, id, { kind: "task_branch_lost_observed" }, now);
     })();
   }
   if (targets.size === 0) return [];
@@ -6468,9 +6475,17 @@ function mergeBackInto(db: Db, workspace: WorkspaceConfig, target: string, taskI
   const oldTip = git(workspace.path, "rev-parse", ref);
   const verified = comparedValue(db, workspace, `refs/heads/${carried}`, `carry it into ${target}`);
   if (isAncestor(workspace, verified, oldTip)) return;
+  if (resolutionForHuman(db, workspace, target, taskId)) throw new ResolutionForHumanError(carried, target);
   const sha = isAncestor(workspace, oldTip, verified) ? verified : mergeCommit(db, workspace, oldTip, verified, `Merge ${carried} into ${target}`);
   if (sha === undefined) throw new MergeBackConflictError(carried, target);
   advanceBranch(db, workspace, ref, oldTip, sha, { reason: "merge_back", taskId, at: now });
+}
+
+/** ADR 0492 決定7: 解き手 `taskId` の解決を書く先 `target` へ運ぶのは人間 —— 解き手を立てるときの判定(`humanReceivesConflict`)を、解き手が解いた conflict
+ *  (pickup で記録した2つの値の conflict)に当てる。解き手でなければ false。 */
+function resolutionForHuman(db: Db, workspace: WorkspaceConfig, target: string, taskId: string): boolean {
+  const values = resolverValuesOf(db, taskId);
+  return values !== undefined && humanReceivesConflict(db, getTask(db, taskIdOfBranch(target))!, conflictedPaths(workspace, values.target, values.counterpart));
 }
 
 /** ADR 0359 決定2 / ADR 0370 決定1: 盤面が比べた `ref` の値 —— 比べた後に動いていれば、`refused`(盤面がしなかったこと)を言って動いた ref として
@@ -6525,6 +6540,22 @@ export const heldByMergeBackRefusal = (branch: string, did: string, answer: stri
 function mergeBackWorkbenchText(db: Db, workspace: WorkspaceConfig, base: string, { carried, target }: MergeBackConflictError): string {
   const exit = (merge: string) => `To discard ${carried}'s work instead, record that with \`git merge -s ours ${merge}\`. Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`;
   return workbenchConflict(workspace, base, { subject: carried, carried: `refs/heads/${carried}`, target, exit, humanWork: humanWorkReceives(db, target) }, ".");
+}
+
+/** ADR 0492 決定7: 解き手の解決が人間しか書けないものに当たった(`humanReceivesConflict`)—— 解き手のブランチ `carried` を運ぶ作業台を開き、そこで merge して
+ *  確かめる手と `take in` の回答で終える文。merge は clean でありうるので、conflict とは言わない。開けなければその理由を言い、答え直しが開き直す。 */
+function resolutionForHumanText(db: Db, workspace: WorkspaceConfig, base: string, { carried, target }: MergeBackConflictError): string {
+  const lead =
+    `The conflict resolver's merge in ${carried} is for a human to write into '${target}' — ${target} belongs to a human's task, ` +
+    "or the merge touches a path only a human writes or a gitlink — so the board did not merge it back.";
+  const opened = openWorkbenchOrSayWhy(workspace, base, target, `refs/heads/${carried}`, lead, ".", humanWorkReceives(db, target));
+  if (typeof opened === "string") return opened;
+  const merge = boardBranch(carried);
+  return (
+    `${lead} The board opened the workbench at ${opened.path} for it. There, on ${target}, run \`git merge ${merge}\` ${fromOwnClone(target, merge)}, ` +
+    `then check the result and commit. ${tipCondition(target, carried)} To discard ${carried}'s work instead, record that with \`git merge -s ours ${merge}\`. ` +
+    `Then answer \`${MERGE_BACK_WORKBENCH_OPTIONS[0]}\`.`
+  );
 }
 
 function handoffWorkbenchText(named: WorkspaceConfig, base: string, target: string, carried: string, tip: string): string {
@@ -6623,7 +6654,12 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
   } catch (err) {
     throwHumanWorkRefusal(err);
   }
-  if (taken === undefined) throw new DomainError(mergeBackWorkbenchText(db, named, intake.workbenchBase, new MergeBackConflictError(carried, target)));
+  if (taken === undefined) {
+    const conflict = new MergeBackConflictError(carried, target);
+    throw new DomainError(
+      resolutionForHuman(db, named, target, taskId) ? resolutionForHumanText(db, named, intake.workbenchBase, conflict) : mergeBackWorkbenchText(db, named, intake.workbenchBase, conflict),
+    );
+  }
   return taken.kept;
 }
 
@@ -6633,6 +6669,10 @@ export function takeInMergeBackWorkbench(db: Db, named: WorkspaceConfig, { targe
  *  conflict(運ばれる側が解き手)も同じ道を通る。 */
 function receiveMergeBackConflict(db: Db, workspace: WorkspaceConfig, base: string, conflict: MergeBackConflictError, now: Date, assigneeDeps?: AssigneeDeps): void {
   const { carried, target } = conflict;
+  if (conflict instanceof ResolutionForHumanError) {
+    raiseMergeBackWorkbench(db, workspace, base, conflict, now, resolutionForHumanText(db, workspace, base, conflict));
+    return;
+  }
   const owner = getTask(db, taskIdOfBranch(target))!;
   const protectedRef = exactProtectedBranchRef(workspace);
   const conflicted = conflictedPaths(workspace, `refs/heads/${target}`, `refs/heads/${carried}`);
@@ -6662,10 +6702,7 @@ export function humanReceivesConflict(db: Db, owner: Task, conflicted: Conflicte
  *  C 自身が運べば、新しい tip はどの記録にも含まれず別の内容として数え直す。 */
 function attemptsAtCarriedContent(db: Db, workspace: WorkspaceConfig, target: string, carried: string): number {
   const protectedRef = exactProtectedBranchRef(workspace);
-  let origin = carried;
-  for (let mark = resolverMarkOf(db, taskIdOfBranch(origin)); mark?.target === target && !isRootResolverMark(mark, protectedRef); mark = resolverMarkOf(db, taskIdOfBranch(origin))) {
-    origin = shortRef(mark.counterpart);
-  }
+  const origin = carriedChain(db, target, carried, protectedRef).at(-1)!;
   const content = git(workspace.path, "merge-base", `refs/heads/${origin}`, `refs/heads/${carried}`);
   return mergeBackResolversOn(db, target, protectedRef).filter((id) => {
     const value = resolverValuesOf(db, id)?.counterpart;
@@ -6676,7 +6713,14 @@ function attemptsAtCarriedContent(db: Db, workspace: WorkspaceConfig, target: st
 /** ADR 0492 決定4・6・7: conflict した書く先に作業台を受け手として立てる —— 作業台を開き(書き始めた人間担当の work ならその作業台、ADR 0382 決定3)、書く先の
  *  持ち主の子として question を立てる。持ち主が待つ子なので、開いている間は表示・pickup・完了の門・早期統合のどれでも持ち主は blocked。作業台を
  *  開けなくても question は立てる —— question が受け手で、答え直しが作業台を開き直す。 */
-function raiseMergeBackWorkbench(db: Db, workspace: WorkspaceConfig, base: string, conflict: MergeBackConflictError, now: Date): void {
+function raiseMergeBackWorkbench(
+  db: Db,
+  workspace: WorkspaceConfig,
+  base: string,
+  conflict: MergeBackConflictError,
+  now: Date,
+  purpose = mergeBackWorkbenchText(db, workspace, base, conflict),
+): void {
   const { carried, target } = conflict;
   const title = `take in the merge of ${carried} into ${target}`;
   registerTask(
@@ -6684,7 +6728,7 @@ function raiseMergeBackWorkbench(db: Db, workspace: WorkspaceConfig, base: strin
     {
       type: "question",
       title,
-      purpose: mergeBackWorkbenchText(db, workspace, base, conflict),
+      purpose,
       completion_criteria: `a human takes in a workbench tip that merges ${carried} into ${target}`,
       question: [{ title, options: [...MERGE_BACK_WORKBENCH_OPTIONS], recommendation: MERGE_BACK_WORKBENCH_OPTIONS[0] }],
       question_kind: { kind: "merge_back_workbench", target, carried },
@@ -6848,6 +6892,8 @@ function undeliveredMergeBacks(
     const target = lineageTaskBranch(db, workspace, getTask(db, id)!, now);
     // ADR 0492 決定6: cancel 済みの持ち主の書く先には受け手も配達も無い —— 持ち主の cancel は受け手を閉じる
     if (!target || getTask(db, taskIdOfBranch(target))?.status === "cancelled") return [];
+    // ADR 0492 決定8: 解き手が運ぶ元の内容のブランチが失われていれば、その内容は失われた内容で運ばない
+    if (carriedContentLost(db, target, taskBranch(id), exactProtectedBranchRef(workspace))) return [];
     return branchMergeEffect(workspace, target, taskBranch(id)).changesCandidate ? [{ taskId: id, target }] : [];
   });
 }

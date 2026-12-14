@@ -125,12 +125,14 @@ import {
   humanDecomposeTask,
   type InterviewProposal,
   interviewRoomPath,
+  isHumanAssigned,
   isRca,
   issueRepoOf,
   keptWorkAnswers,
   latestChild,
   latestPosedProbe,
   listChildren,
+  liveResolverOn,
   logDecision,
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
@@ -149,6 +151,7 @@ import {
   resolveTaskAgent,
   retireLandingDecisions,
   retryInterviewRoot,
+  runningResolverFallingWith,
   settleQuestionAsObserved,
   type Task,
   type TaskType,
@@ -158,7 +161,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, teardownStep, type UnclosedSessionCheck } from "./teardown.js";
+import { type FailedTeardownCheck, markTeardown, teardownStep, type UnclosedSessionCheck } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -1498,6 +1501,9 @@ export interface CancelThroughHumanDoorDeps {
 
 export interface EditThroughHumanDoorDeps {
   db: Db;
+  /** 人間担当への付け替えが倒した解き手の後の作業台を、収束が立てる(ADR 0492 決定7)。 */
+  pollNow: () => void;
+  stopSession?: StopSession;
   agentRegistered?: (name: string) => boolean;
   resolvesToBuiltIn?: (name: string) => boolean;
   workspace?: WorkspaceConfig;
@@ -1729,7 +1735,15 @@ export function editThroughHumanDoor(
     if (input.workspace && hasWorkspaceField(task) && task.github_issue_number === null) {
       assertWorkspaceKnown(input.workspace, deps.resolveWorkspace, deps.workspace);
     }
-    editTask(deps.db, task, input, now(), origin);
+    const at = now();
+    // ADR 0492 決定7: 人間担当への付け替えは生きている解き手を倒す —— 走っていれば盤面が同じ行為でその session を終わらせる(ADR 0304 決定1)
+    const resolver = input.assignee === HUMAN_ACTOR_ID && !isHumanAssigned(task) ? liveResolverOn(deps.db, `task/${task.id}`) : undefined;
+    if (resolver !== undefined && getTask(deps.db, resolver)!.status === "in_progress") {
+      stopResolverByBoard(deps, resolver, at, () => editTask(deps.db, task, input, at, origin, resolver));
+    } else {
+      editTask(deps.db, task, input, at, origin);
+    }
+    if (resolver !== undefined) deps.pollNow();
     return { ok: true, value: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };
   } catch (err) {
     if (err instanceof DomainError) {
@@ -1737,6 +1751,19 @@ export function editThroughHumanDoor(
     }
     throw err;
   }
+}
+
+/** ADR 0492 決定7・8 / ADR 0304 決定1: 盤面が走っている解き手を倒す —— その session を止める手の中で、解き手の cancel を含む `act` と後始末の印を1つの
+ *  transaction で書く。止められなければ何も書かずに拒む。 */
+function stopResolverByBoard(deps: { db: Db; stopSession?: StopSession }, resolverId: string, at: Date, act: () => void): void {
+  if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
+  const refusal = deps.stopSession(resolverId, () =>
+    deps.db.transaction(() => {
+      act();
+      markTeardown(deps.db, resolverId, at);
+    })(),
+  );
+  if (refusal) throw new DomainError(`cannot stop task ${resolverId}: ${refusal}`);
 }
 
 /** One human stop door: the handle checks the slot before the domain transaction writes. */
@@ -1772,6 +1799,8 @@ export async function cancelThroughHumanDoor(
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
     const at = now();
+    // ADR 0492 決定8: 持ち主と一緒に倒れる走っている解き手は、人間の承認なしに盤面が止める
+    const falling = stopApproval === undefined ? runningResolverFallingWith(deps.db, task.id) : undefined;
     cancelTaskDirectly(
       deps.db,
       task,
@@ -1780,14 +1809,18 @@ export async function cancelThroughHumanDoor(
       humanCancelDefaults(deps),
       origin,
       undefined,
-      stopApproval === undefined ? undefined : {
-        taskId: stopApproval,
-        stop: (cancel) => {
-          if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
-          const refusal = deps.stopSession(stopApproval, () => recordHumanStop(deps.db, stopApproval, reason, at, origin, cancel));
-          if (refusal) throw new DomainError(`cannot stop task ${stopApproval}: ${refusal}`);
-        },
-      },
+      stopApproval !== undefined
+        ? {
+            taskId: stopApproval,
+            stop: (cancel) => {
+              if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
+              const refusal = deps.stopSession(stopApproval, () => recordHumanStop(deps.db, stopApproval, reason, at, origin, cancel));
+              if (refusal) throw new DomainError(`cannot stop task ${stopApproval}: ${refusal}`);
+            },
+          }
+        : falling !== undefined
+          ? { taskId: falling, stop: (cancel) => stopResolverByBoard(deps, falling, at, cancel) }
+          : undefined,
     );
     deps.pollNow();
     return { ok: true, value: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };

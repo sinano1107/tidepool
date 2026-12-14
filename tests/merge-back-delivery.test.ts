@@ -7,14 +7,14 @@ import { appendEvent, listEvents } from "../src/events.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
-import { registerQuarantine } from "../src/quarantine.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
+import { GIVE_UP_THE_LOST_REFS, registerQuarantine } from "../src/quarantine.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
-import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
+import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack, tearDownRepair } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { type Board, boardWithParent, childOf, completedChild, openReceivers, receivingLanding, resolveInWorkbench, takeInReceiver } from "./workbench-fixture.js";
 
@@ -761,4 +761,136 @@ it("書く先の持ち主を cancel すると、その書く先への配達を�
   cancelTaskDirectly(b.db, getTask(b.db, b.parent.id)!, null, b.clock.now(), {}, "webui");
 
   expect(getTask(b.db, question.id)!.status).toBe("cancelled");
+});
+
+/** 人間が `task/<id>` を消して gc で失わせ、workspace の Quarantine に give-up で答える。 */
+async function giveUp(b: Board, ...taskIds: string[]) {
+  for (const id of taskIds) git(b.ws.path, "update-ref", "-d", `refs/heads/task/${id}`);
+  git(b.ws.path, "reflog", "expire", "--expire=now", "--all");
+  git(b.ws.path, "gc", "--quiet", "--prune=now");
+  quarantineWorkspace(b.db, b.ws.name, new Error("a human deleted task branches"), b.clock.now());
+  await submitAnswer(
+    { db: b.db, pollNow: () => {}, landing: unusedLanding, quarantineChecks: quarantineChecks({ quarantineResolvers: {}, db: b.db, workspace: b.ws, workspacesDir: b.base }) },
+    quarantineQuestion(b.db, "workspace", b.ws.name)!, [GIVE_UP_THE_LOST_REFS], undefined, () => b.clock.now(), "webui",
+  );
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+}
+
+// ADR 0492 決定8: 書く先か運ぶ側のブランチの喪失で盤面が解き手を cancel し、作業台は開かない
+it.each([
+  ["運ばれる側", (_: Board, child: Task) => child.id],
+  ["書く先", (b: Board) => b.parent.id],
+])("%sのブランチを諦めると、生きている解き手は盤面の名義で cancel され、次の収束は作業台も解き手も立てない", async (_, lost) => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+
+  await giveUp(b, lost(b, child));
+  await receivingLanding(b).converge();
+
+  expect(getTask(b.db, resolver!.id)!.status).toBe("cancelled");
+  expect(listEvents(b.db, resolver!.id).find(({ kind }) => kind === "task_cancelled")?.actor_id).toBe(BOARD_ACTOR_ID);
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+  expect(openReceivers(b.db)).toEqual([]);
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+});
+
+// ADR 0492 決定2・8: R1 の merge back が conflict して立つ R2 が運ぶのは元の C の内容 —— C のブランチの喪失は解き手の印を辿って読み、R2 を倒し、
+// R1 の内容も失われた内容として運ばない(運ぶ内容ごとの数えが失われた C を git で読んで workspace の Quarantine に落ちない)
+it("解き手の merge back の conflict に立った解き手は、元の運ばれる側のブランチを諦めると盤面の名義で cancel され、次の収束は失われた内容を運ばず Quarantine も受け手も立てない", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [first] = resolversOf(b.db, b.parent.id);
+  await resolverOutrun(b, first!, "sibling one");
+  const second = resolversOf(b.db, b.parent.id)[1]!;
+  // 修理が R1 の記録の後に C を進める —— 新しい tip は C と修理のブランチだけが持ち、両方を諦めると失われる
+  const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
+  tearDownRepair(b.db, b.clock, b.ws, repair);
+
+  await giveUp(b, child.id, repair.id);
+  await receivingLanding(b).converge();
+
+  expect(getTask(b.db, second.id)!.status).toBe("cancelled");
+  expect(listEvents(b.db, second.id).find(({ kind }) => kind === "task_cancelled")?.actor_id).toBe(BOARD_ACTOR_ID);
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(2);
+  expect(openReceivers(b.db)).toEqual([]);
+  expect(holds(b, `task/${b.parent.id}`, first!.id)).toBe(false);
+});
+
+// ADR 0492 決定6・8: 解き手のブランチを運ぶ作業台の question も、その解き手が運ぶ元の C のブランチの喪失で閉じる
+it("2本の解き手で届かず解き手のブランチを運ぶ作業台の question は、元の運ばれる側のブランチを諦めると閉じる", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  const target = `task/${b.parent.id}`;
+  await receivingLanding(b).converge();
+  await resolverOutrun(b, resolversOf(b.db, b.parent.id)[0]!, "sibling one");
+  const second = resolversOf(b.db, b.parent.id)[1]!;
+  await resolverOutrun(b, second, "sibling two");
+  const [question] = openReceivers(b.db, { target, carried: `task/${second.id}` });
+  // 修理が解き手たちの記録の後に C を進める —— 新しい tip は C と修理のブランチだけが持ち、両方を諦めると失われる
+  const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
+  tearDownRepair(b.db, b.clock, b.ws, repair);
+
+  await giveUp(b, child.id, repair.id);
+
+  expect(getTask(b.db, question!.id)!.status).toBe("done");
+});
+
+// ADR 0492 決定7: 人間しか書けないものに当たるかは、解き手を立てるときと、解き手が merge back するときの両方で照らす —— 立てた後に運ばれる側が
+// 人間しか書けない path を持ち、解き手が pickup で記録した2つの値がそこでも conflict すれば、解き手の解決は書く先へ帰らず作業台と question が受ける
+it("解き手が pickup で記録した値の conflict が人間しか書けない path に当たれば、解き手の完了の後も merge back せず、解き手のブランチを運ぶ作業台と question が受ける", async () => {
+  const b = await boardWithParent();
+  git(b.ws.path, "checkout", "--quiet", `task/${b.parent.id}`);
+  commitWork(b.ws.path, ".mcp.json", "{\"from\": \"the parent\"}\n");
+  git(b.ws.path, "checkout", "--quiet", "main");
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+  expect(resolver!.purpose).toContain("these paths conflicted, with zdiff3 conflict markers: work.txt.");
+  // 解き手が立った後に、運ばれる側が同じ人間しか書けない path を変える
+  tearDownRepair(b.db, b.clock, b.ws, await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id, ".mcp.json"));
+
+  await completeResolver(b.db, b.clock, b.ws, resolver!, (checkout) => writeFileSync(join(checkout, "work.txt"), "from the parent\nfrom the child\n"));
+
+  const target = `task/${b.parent.id}`;
+  expect(holds(b, target, resolver!.id)).toBe(false);
+  const [question, ...more] = openReceivers(b.db, { target, carried: `task/${resolver!.id}` });
+  expect(more).toEqual([]);
+  expect(question!.purpose).toContain(`The conflict resolver's merge in task/${resolver!.id} is for a human to write into '${target}'`);
+  expect(question!.purpose).toContain("so the board did not merge it back. The board opened the workbench at");
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+
+  // 何も取り込まない `take in` は同じ文で作業台の在り処を言って拒まれ、人間はそこで解き手のブランチを merge し、人間しか書けない path を直して取り込む
+  await expect(takeInReceiver(b, question!.id)).rejects.toThrow(`The conflict resolver's merge in task/${resolver!.id} is for a human to write into '${target}'`);
+  const workbench = realpathSync(workbenchPath(b.base, { task: b.parent.id }, `task/${resolver!.id}`));
+  git(workbench, "merge", "--no-edit", `board/task/${resolver!.id}`);
+  // 取り込みは人間しか書けない path の変更を運ばない(その変更は `open_workbench` の道)—— 書く先の側の値に戻して取り込む
+  writeFileSync(join(workbench, ".mcp.json"), "{\"from\": \"the parent\"}\n");
+  git(workbench, "commit", "--quiet", "--all", "-m", "keep the parent's human-only path");
+  await takeInReceiver(b, question!.id);
+
+  expect(getTask(b.db, question!.id)!.status).toBe("done");
+  expect(holds(b, target, resolver!.id)).toBe(true);
+  expect(git(b.ws.path, "show", `${target}:work.txt`)).toBe("from the parent\nfrom the child");
+  expect(git(b.ws.path, "show", `${target}:.mcp.json`)).toBe("{\"from\": \"the parent\"}");
+});
+
+// ADR 0492 決定7: 解き手が生きている間に書く先の持ち主が人間担当に変われば、盤面が解き手を cancel し、次の収束が作業台と question を立てる
+it("解き手が生きている間に書く先の持ち主を人間担当へ付け替えると、盤面の名義で解き手が cancel され、次の収束が作業台と question を受け手に立てる", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+
+  editTask(b.db, getTask(b.db, b.parent.id)!, { assignee: HUMAN_ACTOR_ID }, b.clock.now(), "webui");
+  await receivingLanding(b).converge();
+
+  expect(getTask(b.db, resolver!.id)!.status).toBe("cancelled");
+  expect(listEvents(b.db, resolver!.id).find(({ kind }) => kind === "task_cancelled")?.actor_id).toBe(BOARD_ACTOR_ID);
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+  expect(openReceivers(b.db, { target: `task/${b.parent.id}`, carried: `task/${child.id}` })).toHaveLength(1);
 });

@@ -2499,6 +2499,12 @@ export function cancelTaskDirectly(
   else cancel();
 }
 
+/** ADR 0492 決定8 / ADR 0304 決定1: `taskId` の cancel の範囲で走っている、cancel の対象でない解き手 —— 書く先の持ち主と一緒に倒れるので、人間の停止の
+ *  承認なしに盤面が同じ行為でその session を終わらせる。無ければ undefined。 */
+export function runningResolverFallingWith(db: Db, taskId: string): string | undefined {
+  return unsettledCancelScope(db, [taskId]).find((id) => id !== taskId && getTask(db, id)!.status === "in_progress" && resolverMarkOf(db, id) !== undefined);
+}
+
 /** 面接室の Quarantine への回答が、読む head の欠けた RCA を配下の未決着ごと倒す(ADR 0385 決定2・3)。直接 cancel の範囲(ADR 0198)は
  *  広げない —— 呼び手が直接 cancel と同じ門(`assertNoGatingQuestion`)を当ててから、回答と同じ transaction で呼ぶ。event は欠けた head と
  *  答えた question を名指す。`withTargetQuestionSweep` を通さない: 断られた対象の question の鍵を運ぶのは Interview の root と受験者だけで、
@@ -2511,8 +2517,10 @@ export function cancelRcasByAnswer(db: Db, rcas: Array<{ id: string; head: strin
 
 /** ADR 0375 決定4 / ADR 0380 決定2: 失われたブランチの倒す走査 —— cancel の cascade と別に、ブランチを失った `lostIds` の木の下で、宛先が
  *  ブランチに依存し(ADR 0301 決定2 の表 —— RCA と記憶・routing の修理子は残り、その下も歩く)、自分の系譜が死んだ task を数える未決着の
- *  task を倒す。倒した task の配下は cascade と同じ範囲で倒れる。event は give-up に答えた workspace の Quarantine を名指す。 */
-export function fellLostBranchAttachments(db: Db, lostIds: string[], questionId: string, now: Date): void {
+ *  task を倒す。倒した task の配下は cascade と同じ範囲で倒れる。event は give-up に答えた workspace の Quarantine を名指す。
+ *  ADR 0492 決定8: 書く先か運ぶ内容のブランチが失われた未決着の解き手も盤面の名義で倒す —— 解き手は書く先の持ち主の子で、運ぶ内容 C の木の下に居ない。
+ *  走っている解き手はここに届かない: give-up は workspace で session が走っている間は拒まれる。 */
+export function fellLostBranchAttachments(db: Db, lostIds: string[], questionId: string, now: Date, protectedRef: string): void {
   const rows = db
     .prepare(
       `${subtreeSql("value FROM json_each(@roots)")}
@@ -2525,7 +2533,8 @@ export function fellLostBranchAttachments(db: Db, lostIds: string[], questionId:
       dependsOnBranch({ type: row.type, rca: row.rca === 1, audit: row.audit === 1, pendingWork: row.pending_work === 1 }) &&
       settledNoReturnAncestorCountedBy(db, row, { lostOnly: true }) !== undefined,
   );
-  cancelUnsettledSubtree(db, felled.map(({ id }) => id), BOARD_ACTOR_ID, now, { kind: "task_cancelled", origin_question_id: questionId }, "board");
+  const resolvers = resolversOnLostBranches(db, protectedRef).filter((id) => !isSettled(getTask(db, id)!.status));
+  cancelUnsettledSubtree(db, [...felled.map(({ id }) => id), ...resolvers], BOARD_ACTOR_ID, now, { kind: "task_cancelled", origin_question_id: questionId }, "board");
 }
 
 /** cancel が根たちから倒す未決着の task の id —— cascade(`cancelUnsettledSubtree`)が書く範囲そのもの。Interview の root の下は対象を
@@ -4706,6 +4715,8 @@ export function editTask(
   input: EditTaskInput,
   now: Date,
   origin: EventOrigin,
+  /** 走っている解き手を倒す付け替えで、その session を止める手(ADR 0304 決定1)。 */
+  approvedStopTaskId?: string,
 ): Task {
   assertHumanEditableScope(db, task);
   input = { ...input };
@@ -4820,6 +4831,9 @@ export function editTask(
         at: now,
       });
     }
+    // ADR 0492 決定7: 書く先の持ち主が人間担当に変われば、盤面が生きている解き手を倒す —— 作業台と question は次の収束が立てる
+    const resolver = changes.some(({ field, to }) => field === "assignee" && to === HUMAN_ACTOR_ID) ? liveResolverOn(db, `task/${task.id}`) : undefined;
+    if (resolver) cancelResolverByBoard(db, resolver, { resolver_owner_reassigned: task.id }, now, approvedStopTaskId);
   })();
   return getTask(db, task.id)!;
 }
@@ -5086,6 +5100,28 @@ export function openMergeBackWorkbenchesOn(db: Db, target: string, protectedRef?
     .all({ target, protectedRef: protectedRef ?? null }) as string[];
 }
 
+/** ADR 0492 決定2: 書く先 `target` へ運ばれる側 `carried`(`task/<id>`)が運ぶ内容のブランチの列 —— 運ばれる側が同じ書く先の merge back の解き手なら、その
+ *  相手側を元の内容 C まで辿る(R1 の merge back が conflict して立つ R2 は C を運ぶ)。先頭は `carried`、最後は C。解き手の印の連鎖を辿るのはこの1本。 */
+export function carriedChain(db: Db, target: string, carried: string, protectedRef: string): string[] {
+  const chain = [carried];
+  for (let mark = resolverMarkOf(db, carried.slice("task/".length)); mark?.target === target && !isRootResolverMark(mark, protectedRef); mark = resolverMarkOf(db, chain.at(-1)!.slice("task/".length))) {
+    chain.push(shortRef(mark.counterpart));
+  }
+  return chain;
+}
+
+/** ADR 0492 決定8: `carriedChain` のどれかのブランチが失われた —— 運ぶ内容は失われた内容で、運ばない。 */
+export const carriedContentLost = (db: Db, target: string, carried: string, protectedRef: string): boolean =>
+  carriedChain(db, target, carried, protectedRef).some((branch) => taskBranchLostInForce(db, branch.slice("task/".length)));
+
+/** ADR 0492 決定8: 書く先か運ぶ内容(`carriedContentLost`)のブランチが失われた解き手の id —— 決着を問わない。 */
+export function resolversOnLostBranches(db: Db, protectedRef: string): string[] {
+  return (db.prepare(`SELECT t.id FROM tasks t WHERE ${resolverSql("t")}`).pluck().all() as string[]).filter((id) => {
+    const mark = resolverMarkOf(db, id)!;
+    return taskBranchLostInForce(db, mark.target.slice("task/".length)) || (!isRootResolverMark(mark, protectedRef) && carriedContentLost(db, mark.target, shortRef(mark.counterpart), protectedRef));
+  });
+}
+
 /** ADR 0492 決定5: 書く先 `target` の merge back の生きている受け手 —— question が開いている merge back の作業台(根の解き手が託したものを除く)か、未決着の
  *  merge back の解き手。その id。根の解き手の側は、これがある間 `task/<root>` に書かずに待つ。 */
 export function liveMergeBackReceiverOn(db: Db, target: string, protectedRef: string): string | undefined {
@@ -5104,7 +5140,8 @@ export function resolverInTeardownOn(db: Db, target: string): string | undefined
 }
 
 /** ADR 0482 決定5 / ADR 0492 決定8: 解き手が倒れた —— 盤面の名義でない cancel(託した・failure question で abandon された・人間が cancel した)。盤面の cancel
- *  (pickup の clean な merge、外の変化の観測、持ち主の cancel)は倒れでない。根の区切りと merge back の内容ごとの倒れが同じこれを読む。 */
+ *  (pickup の clean な merge、外の変化の観測、ブランチの喪失、持ち主の人間担当への付け替え)は倒れでない。持ち主か祖先の cancel の cascade は人間の名義
+ *  でも読まれない —— その書く先には配達も受け手も無い(`undeliveredMergeBacks`: cancel 済みの持ち主か、帰り先の無い系譜)。根の区切りと merge back の内容ごとの倒れが同じこれを読む。 */
 function resolverFellSql(rowRef: string): string {
   return `(${rowRef}.status = 'cancelled' AND NOT EXISTS (SELECT 1 FROM events c WHERE c.task_id = ${rowRef}.id AND c.kind = 'task_cancelled' AND c.actor_id = '${BOARD_ACTOR_ID}'))`;
 }
@@ -5153,7 +5190,7 @@ export const resolverRaisedInPeriod = (db: Db, rootId: string, protectedRef: str
 export function cancelResolverByBoard(
   db: Db,
   resolverId: string,
-  reason: { resolver_merged_cleanly: string } | { resolver_observed: PrOutsideChange },
+  reason: { resolver_merged_cleanly: string } | { resolver_observed: PrOutsideChange } | { resolver_owner_reassigned: string },
   now: Date,
   approvedStopTaskId?: string,
 ): void {
@@ -6245,7 +6282,7 @@ function cancelOrigin(
     return { origin_direct_cancel: { reason } };
   }
   // ADR 0482 決定4・6・11: 盤面の観測で倒れた解き手と、人間の回答をまだ受けていない託しには人間の判断の一跳びが無い。
-  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_handoff" in payload) return {};
+  if ("resolver_merged_cleanly" in payload || "resolver_observed" in payload || "resolver_owner_reassigned" in payload || "resolver_handoff" in payload) return {};
   if ("origin_breach_task_id" in payload) {
     const declarer = getTask(db, payload.origin_breach_task_id)!;
     return { origin_breach: { title: declarer.title, reason: premiseBreachReason(db, declarer.id) } };

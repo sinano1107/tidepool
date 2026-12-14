@@ -177,7 +177,7 @@ it("人間の Edit は work の assignee を組み込みに解決される名前
   db = openDb(":memory:");
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  const edit = (task: Task) => editThroughHumanDoor({ db, ...BUILT_IN_FUGU }, task.id, { assignee: "fugu" }, () => NOW, "webui");
+  const edit = (task: Task) => editThroughHumanDoor({ db, pollNow: () => {}, ...BUILT_IN_FUGU }, task.id, { assignee: "fugu" }, () => NOW, "webui");
 
   expect(edit(work)).toEqual({ ok: false, failure: { kind: "domain_error", error: BUILT_IN_REFUSAL } });
   expect(edit(review)).toMatchObject({ ok: true, value: { assignee: "fugu" } });
@@ -190,7 +190,7 @@ it("shadow している間は、その名前の work の登録・子の登録・
   expect(await registerFor(SHADOWED_FUGU, "work")).toMatchObject({ ok: true, task: { assignee: "fugu" } });
   expect(await registerFor(SHADOWED_FUGU, "work", parent.id)).toMatchObject({ ok: true, task: { assignee: "fugu" } });
   expect(
-    editThroughHumanDoor({ db, ...SHADOWED_FUGU }, parent.id, { assignee: "fugu" }, () => NOW, "webui"),
+    editThroughHumanDoor({ db, pollNow: () => {}, ...SHADOWED_FUGU }, parent.id, { assignee: "fugu" }, () => NOW, "webui"),
   ).toMatchObject({ ok: true, value: { assignee: "fugu" } });
 });
 
@@ -703,7 +703,7 @@ it("人間の Edit door は、子の workspace を registry に無い名前へ�
   const child = registerTask(db, { type: "work", title: "child", purpose: "p", completion_criteria: "c", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
 
   const result = editThroughHumanDoor(
-    { db, resolveWorkspace: defaultingTo({ name: "reef", path: "/workspaces/reef" }) },
+    { db, pollNow: () => {}, resolveWorkspace: defaultingTo({ name: "reef", path: "/workspaces/reef" }) },
     child.id,
     { workspace: "not-a-real-workspace" },
     () => NOW,
@@ -1189,7 +1189,7 @@ it("エントリはあるが定義が成立しない名前の agent quarantine �
     new DomainError(`agent specialist's definition still does not hold (unknown tier "x") and still has unsettled tasks assigned`),
   );
   expect(onlyQuestion(db).status).toBe("todo");
-  editThroughHumanDoor({ db }, work.id, { assignee: "tako" }, () => NOW, "webui");
+  editThroughHumanDoor({ db, pollNow: () => {} }, work.id, { assignee: "tako" }, () => NOW, "webui");
   await expect(answer()).resolves.toMatchObject({ status: "done" });
 });
 

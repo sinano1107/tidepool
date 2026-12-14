@@ -1489,7 +1489,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       return;
     }
     const result = editThroughHumanDoor(
-      { ...memoryRefDeps, resolvesToBuiltIn, defaultAgentName, auditorName, interviewerName },
+      { ...memoryRefDeps, pollNow, stopSession: deps.stopSession, resolvesToBuiltIn, defaultAgentName, auditorName, interviewerName },
       req.params.id,
       parsed.data,
       () => clock.now(),
