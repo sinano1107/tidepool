@@ -6,8 +6,8 @@ import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import type { RefusedEntry } from "../src/refused-entries.js";
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { type RunPlace, recordTaskCheckoutTip, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
-import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, seedTaskBranch, submoduleSource, WORK_COMPLETION } from "./harness.js";
+import { boardRefWriter, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
+import { addSubmodule, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, SETUP_REF_WRITE, seedTaskBranch, shimGit, submoduleSource, WORK_COMPLETION } from "./harness.js";
 import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -167,24 +167,51 @@ it("門の無い type の完了(Interview の root)の解放も、commit した�
   expectKeptFor(s, before, [{ axis: "human_only", path: ".mcp.json" }]);
 });
 
-it("履歴を作り直した(orphan)tip の解放は task/<id> を動かさず、始点が取れないことを名指して取り置く(ADR 0491 決定3、#4567 の spec 追記2)", async () => {
+it.each([false, true])("orphan tip の解放は task/<id> を動かさず、始点が取れないことを名指して取り置く(linked worktree=%s、ADR 0491 決定3)", async (linked) => {
   const s = await session();
   git(s.place.path, "switch", "--quiet", "--orphan", "fresh");
   commitWork(s.place.path, "orphan.txt", "orphan\n");
   git(s.place.path, "switch", "--quiet", "-C", s.branch);
   git(s.place.path, "branch", "-D", "fresh");
-  // 完了の門の記録の手が orphan の tip を task/<id> にした後で、worker がその上に積む
-  recordTaskCheckoutTip(s.db, s.place, s.task.id, NOW);
   const before = s.namedTip();
   commitWork(s.place.path, "more.txt", "more\n");
+  const orphanTip = s.head();
   const forkSource = git(s.ws.path, "rev-parse", "main");
+  if (linked) {
+    const linkedPath = join(s.place.path, "linked");
+    git(s.place.path, "worktree", "add", "--quiet", "--detach", linkedPath);
+    writeFileSync(join(linkedPath, "linked.txt"), "work in the linked checkout\n");
+  }
 
   s.release();
 
   expect(s.namedTip()).toBe(before);
-  expect(s.kept()).toEqual([expect.objectContaining({ items: [], refused: { kind: "no_shared_history", fork_source: forkSource, entries: [] } })]);
+  expect(s.kept()).toEqual([expect.objectContaining({
+    items: linked ? [{ kind: "linked_worktree", name: "linked" }] : [],
+    refused: { kind: "no_shared_history", fork_source: forkSource, entries: [] },
+  })]);
+  expect(s.keptShas()).toContain(orphanTip);
   expect(s.keptQuestions()).toHaveLength(1);
   expect(s.keptQuestions()[0]!.purpose).toContain("- the task branch tip shares no history with its fork source\n");
+  if (linked) expect(s.keptQuestions()[0]!.purpose).toContain("- the linked worktree linked is open\n");
+});
+
+it("履歴を共有する分岐は entry の差分が読めなくても、ブランチ外の作業として取り置く(ADR 0491 決定3)", async () => {
+  const s = await session();
+  const base = s.namedTip();
+  const ref = `refs/heads/${s.branch}`;
+  const advanced = git(s.ws.path, "commit-tree", `${base}^{tree}`, "-p", base, "-m", "advance the recorded branch");
+  boardRefWriter(s.db, s.ws, SETUP_REF_WRITE)(ref, advanced, () => git(s.ws.path, "update-ref", ref, advanced, base));
+  commitWork(s.place.path, ".mcp.json", "{}\n");
+  const divergent = s.head();
+  await shimGit({ fails: ["diff-tree", "cannot read the entry diff"] });
+
+  s.release();
+
+  expect(s.namedTip()).toBe(advanced);
+  expect(s.keptShas()).toContain(divergent);
+  expect(s.kept()[0]).toMatchObject({ items: [{ kind: "head", sha: divergent }, { kind: "ref", ref, sha: divergent }] });
+  expect(s.kept()[0]!.refused).toBeUndefined();
 });
 
 /** 親のタスクブランチが失われ、帰り先の無い系譜で拾った子(ADR 0380 決定3)—— 解放は子の fork 元を解けない。`arrange` は親を失う前の子の作業。 */

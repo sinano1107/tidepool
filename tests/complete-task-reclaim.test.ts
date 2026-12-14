@@ -135,7 +135,7 @@ it("記録の上で task の checkout が開いていなければ、complete_tas
   await expectCompletionReclaimed(board, task.id, session, res, `the task checkout of ${task.id} is not open`, ws.name);
 });
 
-it("完了の門が tip を記録した後の検査で task の checkout の既知の残骸を読めなければ、complete_task は総称の文でなく直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
+it("完了の門が task の checkout の既知の残骸を読めなければ、complete_task は直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
   const { ws, board, task, checkout } = await committedWork("complete-check-unreadable-entry");
   // 既知の残骸の path(`.claude/agents` ほか)の祖先を辿れない checkout —— lstat が EACCES で落ちる
   const claude = join(checkout, ".claude");
@@ -152,7 +152,7 @@ it("完了の門が tip を記録した後の検査で task の checkout の既�
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();
 });
 
-it("完了の門が tip を記録した後の検査で worktree の status を読めなければ、complete_task は総称の文でなく直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
+it("完了の門が worktree の status を読めなければ、complete_task は総称の文でなく直し方を言って拒み、session は続く(ADR 0424 決定1)", async () => {
   const { ws, board, task } = await committedWork("complete-check-worktree-status");
   hook.view = new WorktreeStatusError("fatal: the worktree cannot be listed");
 
@@ -166,7 +166,7 @@ it("完了の門が tip を記録した後の検査で worktree の status を�
   expect(await servedQuarantineQuestion(board, "workspace", ws.name)).toBeUndefined();
 });
 
-it("完了の門が tip を記録した後の検査で名前の場所の側が落ちれば、complete_task は拒まず、失敗の文を載せた failure question を登録して回収する(ADR 0424 決定2・3)", async () => {
+it("完了の門の判定で名前の場所の側が落ちれば、complete_task は失敗の文を載せた failure question を登録して回収する(ADR 0424 決定2・3)", async () => {
   const { ws, board, task } = await committedWork("complete-check-named-place");
   const session = String(sessionId(board.db, task.id));
   board.containers.hold(task.id);
