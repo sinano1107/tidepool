@@ -90,9 +90,9 @@ const injectionQuestions = async () => (await questions(t)).filter((q: any) => q
 it("holds one agent/workspace pair and clears it after rechecking the refreshed workspace checkout", async () => {
   const { workspace: ws, publish } = await makeRemoteBackedWorkspace("missing-skill");
   const other = await makeWorkspace("has-skill");
-  const skillPath = ".agents/skills/harbor-guide/SKILL.md";
+  const skillPath = ".claude/skills/harbor-guide/SKILL.md";
   const skillBody = "---\nname: harbor-guide\n---\nFollow the harbor chart.\n";
-  mkdirSync(join(other.path, ".agents/skills/harbor-guide"), { recursive: true });
+  mkdirSync(join(other.path, ".claude/skills/harbor-guide"), { recursive: true });
   commitWork(other.path, skillPath, skillBody);
   const heldAgent = deckhandWithInjection("inject_skills: [harbor-guide]\n");
   const current = new Map([[ws.name, ws], [other.name, other]]);
@@ -142,6 +142,39 @@ it("holds one agent/workspace pair and clears it after rechecking the refreshed 
   expect(await injectionQuestions()).toHaveLength(0);
 });
 
+it("holds the pair on an unlock name in no skill place, and runs with it recorded once it is in the other harness's place (ADR 0497 decision 4)", async () => {
+  const { workspace: ws, publish } = await makeRemoteBackedWorkspace("missing-unlock");
+  const board = await bootClaudeOn(ws, {
+    registryFiles: {
+      "agents/deckhand.md": deckhandWithInjection("unlock_skills: [harbor-guide]\n"),
+      "workspaces.yaml": `${ws.name}:\n  path: ${JSON.stringify(ws.path)}\n  repo: ${JSON.stringify(ws.repo)}\n`,
+    },
+    agentAdmin: { list: () => listAgentViews({ db: t.db, registry: { dir: board.registryDir, mode: "purely-local", homeId: TEST_BOARD_HOME } }) },
+  });
+  t = board.t;
+  const task = await registerWork(t, "needs an unlocked harbor guide");
+  await vi.waitFor(async () => expect(await injectionQuestions()).toHaveLength(1));
+  const [hold] = await injectionQuestions();
+  const unlockSentence = `Skills on the agent's unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "harbor-guide".`;
+  expect(hold.purpose).toContain(unlockSentence);
+  expect(hold.purpose).toContain("edit the agent's unlock list in the registry");
+  expect(hold.purpose).not.toContain("Required checkout skills");
+  expect(claudeSpawnOf(board.proc, task.id)).toBeUndefined();
+
+  const refused = await answer(hold.id, ["recheck"]);
+  expect(refused.status).toBe(409);
+  expect(refused.json.error).toContain(unlockSentence);
+  expect((await injectionQuestions()).map((question: any) => question.id)).toEqual([hold.id]);
+
+  // Codex の置き場にだけ置く —— Claude には届かないが、どの置き場にも無いわけではない
+  publish(".agents/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the chart.\n", "publish the guide for Codex only");
+  expect((await answer(hold.id, ["recheck"])).status).toBe(200);
+  await runNow(t, task.id);
+  await vi.waitFor(() => expect(claudeSpawnOf(board.proc, task.id)).toBeDefined());
+  expect((await eventsOf(task.id)).find(({ kind }) => kind === "worker_spawned")!.payload).toMatchObject({ unlock_missing: ["harbor-guide"] });
+  expect(await injectionQuestions()).toHaveLength(0);
+});
+
 it("reads the registry again after the fetch when rechecking a pair", async () => {
   const ws = await makeWorkspace("repair-skill-list");
   let editOnFetch = false;
@@ -184,8 +217,11 @@ it("repairs a purely-local skill through a workbench while the pair is held", as
   const opened = await api(t.baseUrl, "POST", `/api/workspaces/${ws.name}/workbench`, {});
   expect(opened.status, JSON.stringify(opened.json)).toBe(200);
   const workbench = workbenchPath(deps().workspacesBaseDir, { workspace: ws.name });
-  mkdirSync(join(workbench, ".claude/skills/harbor-guide"), { recursive: true });
-  commitWork(workbench, ".claude/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the harbor chart.\n");
+  // provider を書かない agent は両方の Harness で走り、注入の列はそれぞれの置き場に要る(ADR 0497 決定3)
+  for (const dir of [".claude/skills/harbor-guide", ".agents/skills/harbor-guide"]) {
+    mkdirSync(join(workbench, dir), { recursive: true });
+    commitWork(workbench, `${dir}/SKILL.md`, "---\nname: harbor-guide\n---\nUse the harbor chart.\n");
+  }
   const intake = (await questions(t)).find((q) => q.question_intake_workspace === ws.name);
   expect((await answer(intake.id, ["take in"])).status).toBe(200);
   expect((await injectionQuestions()).map((question) => question.id)).toEqual([hold.id]);
@@ -220,10 +256,10 @@ it("names a held task's pinned branch when a repair on protected main cannot rea
   expect(hold.purpose).toContain(JSON.stringify(branch));
   const tip = git(ws.path, "rev-parse", `refs/heads/${branch}`);
 
-  publish(".agents/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the chart.\n", "add the skill to main");
+  publish(".claude/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nUse the chart.\n", "add the skill to main");
   const refused = await answer(hold.id, ["recheck"]);
   expect(refused.status).toBe(409);
-  expect(refused.json.error).toContain(`The next pickup needs the skill in ${JSON.stringify(branch)}.`);
+  expect(refused.json.error).toContain(`The next pickup needs the missing skills in ${JSON.stringify(branch)}.`);
   expect(refused.json.error).toContain("edit the agent's injection list in the registry");
   expect(git(ws.path, "rev-parse", `refs/heads/${branch}`)).toBe(tip);
 });

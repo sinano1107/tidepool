@@ -11,6 +11,7 @@ import { openQuarantineQuestions, registerQuarantine, tableRowEffortTrigger, tab
 import type { AgentDefinition } from "./registry.js";
 import { normalizeText, whyBlank } from "./required-text.js";
 import { requiredTextSchema } from "./required-text-schema.js";
+import type { SkillColumns } from "./skill-injection.js";
 import { unsettledSql } from "./task-status.js";
 import {
   type AgentTierProposal,
@@ -952,7 +953,7 @@ export function quarantineRowsOffClaudeEffortRules(db: Db, now: Date): void {
 
 /** registry の agent 一覧を読む口(registry の無い盤面では無い)。既定ティアの設定と、段を下げる提案の承認・周期の照合が agent の存在を、
  *  spawn の線が指示の保守役の宣言(ADR 0448 決定3)を読む。 */
-export type ListAgents = () => readonly { name: string; builtin?: boolean; instructionMaintainer?: true; injectSkills?: readonly string[] }[];
+export type ListAgents = () => readonly ({ name: string; builtin?: boolean; instructionMaintainer?: true } & SkillColumns)[];
 
 /** 陳腐化の決着(ADR 0150 決定1): open な routing の提案の pin を表・フラグ・段・agent の既定ティアの現在値と照合し、崩れた question を
  *  observed で決着させる。表の書き口は書いた event を `observedEventId` に渡す。`listAgents`(registry の agent 一覧)を渡せば、agent が

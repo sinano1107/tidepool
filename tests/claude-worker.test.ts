@@ -6045,6 +6045,9 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "skills", "guide"), { recursive: true });
     await writeFile(join(wsDir, ".claude", "skills", "guide", "SKILL.md"), "---\nname: guide\ndisable-model-invocation: true\n---\nFollow the chart.\n");
+    // Codex の置き場にだけある skill —— Claude には届けない(ADR 0497 決定3)
+    await mkdir(join(wsDir, ".agents", "skills", "codex-only"), { recursive: true });
+    await writeFile(join(wsDir, ".agents", "skills", "codex-only", "SKILL.md"), "---\nname: codex-only\n---\nCodex chart.\n");
     const pings: Array<string | undefined> = [];
     const worker = await makeWorker(
       { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": unlockingMd(unlock) },
@@ -6089,25 +6092,25 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     expect(pluginDirArg()).toBeUndefined();
   });
 
-  it("checkout に無い名前は何も届けず spawn の記録に残し、組は止めずに残りの写しで spawn する", async () => {
-    const { start, calls, db, stops } = await unlockWorker("guide, absent");
+  it("Claude の置き場に無く Codex の置き場にある名前は何も届けず spawn の記録に残し、組は止めずに残りの写しで spawn する(ADR 0497 決定4)", async () => {
+    const { start, calls, db, stops } = await unlockWorker("guide, codex-only");
     start("task-unlock-missing");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
     expect(pluginDirOf(calls[0]!.args)).toBeDefined();
     const spawned = listEvents(db, "task-unlock-missing").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ unlock_missing: ["absent"] });
+    expect(spawned.payload).toMatchObject({ unlock_missing: ["codex-only"] });
     expect(stops).toEqual([]);
   });
 
   it("届ける写しが1つも無ければ worker にも列挙の ping にも --plugin-dir を渡さない", async () => {
-    const { start, calls, db, pings } = await unlockWorker("absent");
+    const { start, calls, db, pings } = await unlockWorker("codex-only");
     start("task-unlock-none");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
 
     expect(pluginDirOf(calls[0]!.args)).toBeUndefined();
     expect(pings).toEqual([undefined]);
-    expect(listEvents(db, "task-unlock-none").find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({ unlock_missing: ["absent"] });
+    expect(listEvents(db, "task-unlock-none").find((e) => e.kind === "worker_spawned")!.payload).toMatchObject({ unlock_missing: ["codex-only"] });
   });
 
   it("列挙の ping が失敗して spawn しないときも置き場を消す", async () => {

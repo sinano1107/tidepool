@@ -15,7 +15,7 @@ import { CANCEL_THE_RCAS, discardUncommitted, IF_REPOSITORY_PRESENT, isRemoteBac
 import { PROVIDER_VALUES, type Provider } from "./provider.js";
 import { recordedPlace } from "./recorded-place.js";
 import { canonicalHarness, type Harness } from "./registry.js";
-import { MissingInjectionSkillsError } from "./skill-injection.js";
+import { MissingInjectionSkillsError, type MissingSkills } from "./skill-injection.js";
 import { cancelDiscards, DROP_TARGET_OPTION, getTask, holdsFirstCaptures, inInterviewRoomTree, interviewRootIdOf, isRca, type QuestionItem, type ResourceStops, registerTask, type TargetKey, type Task, unsettledOpenersOf } from "./tasks.js";
 import type { RoomRcaChoice } from "./wire-contract.js";
 import type { WorkspaceConfig } from "./workspace.js";
@@ -90,14 +90,15 @@ export function parseSkillInjectionPairValue(value: string): { agent: string; wo
 }
 
 /** ADR 0372 / ADR 0414 決定2: 保護ブランチの修理は、既に切った task branch を動かさない。 */
-export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string): string {
+export function skillInjectionRepair(workspace: WorkspaceConfig, branch: string, missing: MissingSkills): string {
   const protectedName = protectedBranch(workspace);
   const repair = branch !== protectedName
-    ? `The next pickup needs the skill in ${JSON.stringify(branch)}. Changes to ${JSON.stringify(protectedName)} alone do not change that checkout.`
+    ? `The next pickup needs the missing skills in ${JSON.stringify(branch)}. Changes to ${JSON.stringify(protectedName)} alone do not change that checkout.`
     : isRemoteBacked(workspace)
-      ? `Merge the missing skill into the repository's ${JSON.stringify(protectedName)} branch.`
-      : `Use \`open_workbench\` for ${workspace.name}, commit the missing skill there, and answer \`take in\` on the workbench question.`;
-  return `${repair} You can also edit the agent's injection list in the registry. Then choose \`recheck\`.`;
+      ? `Merge the missing skills into the repository's ${JSON.stringify(protectedName)} branch.`
+      : `Use \`open_workbench\` for ${workspace.name}, commit the missing skills there, and answer \`take in\` on the workbench question.`;
+  const lists = [missing.inject.length > 0 && "injection list", missing.unlock.length > 0 && "unlock list"].filter(Boolean).join(" and ");
+  return `${repair} You can also edit the agent's ${lists} in the registry. Then choose \`recheck\`.`;
 }
 
 /** 行の effort の Quarantine の値(ADR 0218 決定2): `provider/model/effort`。Provider と effort(閉じた5値、ADR 0216)は
@@ -703,13 +704,13 @@ export function registerResourceStop(
 
 export function holdSkillInjection(db: Db, agent: string, workspace: WorkspaceConfig, error: MissingInjectionSkillsError, pickupEventId: number, now: Date, branch = protectedBranch(workspace)): ResourceStop {
   const value = skillInjectionPairValue(agent, workspace.name);
-  const reason = `${error.message} ${skillInjectionRepair(workspace, branch)}`;
+  const reason = `${error.message} ${skillInjectionRepair(workspace, branch, error.missing)}`;
   registerQuarantine(db, "skillInjection", value, reason, now, undefined, pickupEventId);
   return { quarantine: "skillInjection", value, reason };
 }
 
 /** ADR 0448 決定7・8: 面接室の欠落は通常の spawn failure、ほかは agent/workspace の組の止まり。 */
-export function stopMissingSkillPickup(db: Db, task: Task, agent: string, workspace: WorkspaceConfig, missing: readonly string[], pickupEventId: number, now: Date): ResourceStop {
+export function stopMissingSkillPickup(db: Db, task: Task, agent: string, workspace: WorkspaceConfig, missing: MissingSkills, pickupEventId: number, now: Date): ResourceStop {
   const error = new MissingInjectionSkillsError(missing);
   if (inInterviewRoomTree(db, task)) throw error;
   return holdSkillInjection(db, agent, workspace, error, pickupEventId, now, taskBranch(task.id));

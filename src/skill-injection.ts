@@ -2,15 +2,26 @@ import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
-import { type AgentDefinition, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
+import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
 
 type SkillFile = { path: string; source: string };
 type SkillBody = { name: string; path: string; body: string };
 
+/** ADR 0497 決定4: 組を止める名前を列ごとに持つ —— 注入の列はその Harness の置き場に無い名前、解錠の列はどの置き場にも無い名前。 */
+export type MissingSkills = { inject: readonly string[]; unlock: readonly string[] };
+
+/** agent 定義の2つの列(ADR 0448 決定7)。 */
+export type SkillColumns = Pick<AgentDefinitionCheck, "injectSkills" | "unlockSkills">;
+
 export class MissingInjectionSkillsError extends Error {
-  constructor(names: readonly string[]) {
-    super(`Required checkout skills are missing: ${names.map((name) => JSON.stringify(name)).join(", ")}.`);
+  constructor(readonly missing: MissingSkills) {
+    const quoted = (names: readonly string[]) => names.map((name) => JSON.stringify(name)).join(", ");
+    super([
+      ...(missing.inject.length > 0 ? [`Required checkout skills are missing: ${quoted(missing.inject)}.`] : []),
+      // codexSkillFiles が落とす曖昧な名前(同じ name の別の file)も止める側に数える(fail-closed)
+      ...(missing.unlock.length > 0 ? [`Skills on the agent's unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): ${quoted(missing.unlock)}.`] : []),
+    ].join(" "));
   }
 }
 
@@ -112,23 +123,31 @@ function codexSkillFiles(checkout: string, names: ReadonlySet<string>): Map<stri
   return files;
 }
 
-/** ADR 0448 決定7: 盤面の注入は Harness が直接呼べる skill と違い、線が数える checkout root が在庫。
- *  自身の root の名を先に探し、無ければ相手側も探す。Codex の root は YAML name（無ければ dir 名）を使う。
+/** ADR 0448 決定7: 盤面の注入は Harness が直接呼べる skill と違い、線が数える checkout root が在庫。Codex の root は YAML name
+ *  (無ければ dir 名)を使う。ADR 0497 決定3: その Harness が自分で読む置き場だけを探し、もう一方の Harness の置き場へは行かない。
  *  実際の Codex の呼び出し許可は CLI が列挙する(ADR 0337 決定2)。 */
 function resolveSkillFiles(checkout: string, harness: Harness, names: ReadonlySet<string>): Map<string, SkillFile> {
   if (names.size === 0) return new Map();
   const root = realpathSync(checkout);
-  const [native, fallback] = harness === "claude-code" ? [claudeSkillFiles, codexSkillFiles] : [codexSkillFiles, claudeSkillFiles];
-  const files = native(root, names);
-  const remaining = new Set([...names].filter((name) => !files.has(name)));
-  for (const [name, file] of fallback(root, remaining)) files.set(name, file);
-  return files;
+  return harness === "claude-code" ? claudeSkillFiles(root, names) : codexSkillFiles(root, names);
 }
 
-export function assertCheckoutInjectionSkills(checkout: string, harness: Harness, names: readonly string[]): void {
-  const files = resolveSkillFiles(checkout, harness, new Set(names));
-  const missing = names.filter((name) => !files.has(name));
-  if (missing.length > 0) throw new MissingInjectionSkillsError(missing);
+/** pickup の検査・spawn・回答時の再検査が共有する在庫の判定。本文は読まない。注入の列はその Harness の置き場に無ければ止める。
+ *  ADR 0497 決定4: 解錠の列の名前は、もう一方の Harness の置き場にあれば workspace の分け方として走らせ(呼び手が記録する)、
+ *  どの置き場にも無ければ組を止める側に数える。 */
+function skillStock(checkout: string, harness: Harness, definition: SkillColumns, references: readonly string[] = []) {
+  const unlock = definition.unlockSkills ?? [];
+  const files = resolveSkillFiles(checkout, harness, new Set([...(definition.injectSkills ?? []), ...unlock, ...references]));
+  const elsewhere = resolveSkillFiles(checkout, harness === "claude-code" ? "codex" : "claude-code", new Set(unlock.filter((name) => !files.has(name))));
+  const inject = [...new Set(definition.injectSkills)].filter((name) => !files.has(name));
+  const unlockNowhere = unlock.filter((name) => !files.has(name) && !elsewhere.has(name));
+  const missing: MissingSkills | undefined = inject.length > 0 || unlockNowhere.length > 0 ? { inject, unlock: unlockNowhere } : undefined;
+  return { files, missing };
+}
+
+export function assertCheckoutInjectionSkills(checkout: string, harness: Harness, definition: SkillColumns): void {
+  const { missing } = skillStock(checkout, harness, definition);
+  if (missing) throw new MissingInjectionSkillsError(missing);
 }
 
 /** ADR 0448 決定7: 解錠の列の写しを置く plugin の名前。呼び名は `<plugin>:<skill>`(固定版 2.1.337 の init 行と Skill の呼び出しで実測)。 */
@@ -167,33 +186,29 @@ function codexImplicitInvocationClosed(file: SkillFile): boolean {
 export function checkoutSkillInjection(
   checkout: string,
   harness: Harness,
-  definition: Pick<AgentDefinition, "injectSkills" | "unlockSkills" | "systemPrompt">,
+  definition: SkillColumns & Pick<AgentDefinition, "systemPrompt">,
   /** Claude の解錠の列の写しを置く盤面所有の dir を作って返す(最初の写しを置くときに呼ぶ)。 */
   makePluginDir?: () => string,
 ) {
-  const required = new Set(definition.injectSkills);
-  const files = resolveSkillFiles(checkout, harness, new Set([...required, ...(definition.unlockSkills ?? []), ...skillReferenceNames(definition.systemPrompt)]));
+  const { files, missing } = skillStock(checkout, harness, definition, skillReferenceNames(definition.systemPrompt));
   const injected: SkillBody[] = [];
-  const missing: string[] = [];
-  for (const name of required) {
-    const file = files.get(name);
-    const text = file && readRegularSkill(file, (fd) => normalizeCheckoutFrontmatter(readFileSync(fd, "utf8")));
-    if (file && text !== undefined) {
-      injected.push({ name, path: file.path, body: splitFrontmatter(text)?.body ?? text });
-    } else {
-      missing.push(name);
-    }
+  for (const name of missing ? [] : new Set(definition.injectSkills)) {
+    const file = files.get(name)!;
+    const text = readRegularSkill(file, (fd) => normalizeCheckoutFrontmatter(readFileSync(fd, "utf8")));
+    // locateSkillFile が regular file だと確かめた後に差し替わったときだけ —— 本文の無い注入で走らせない
+    if (text === undefined) throw new Error(`checkout skill ${file.path} is no longer a regular file`);
+    injected.push({ name, path: file.path, body: splitFrontmatter(text)?.body ?? text });
   }
-  // ADR 0448 決定7: 解錠の列で届かない名前は組を止めず、spawn の記録に残すだけ
   const skillCallNames = new Map<string, string>();
   const unlockMissing: string[] = [];
   let pluginDir: string | undefined;
   const pluginDirOf = () => (pluginDir ??= makePluginDir!());
-  for (const name of definition.unlockSkills ?? []) {
+  // 止まる spawn には写しを置かない
+  for (const name of missing ? [] : (definition.unlockSkills ?? [])) {
     const file = files.get(name);
     if (harness === "codex") {
-      // issue #4060: Codex には何も置かない —— 呼べない名前(Codex が読まない `.claude/` にしか無い・暗黙の呼び出しを閉じた)だけを記録する
-      if (!file || file.path.startsWith(".claude/") || codexImplicitInvocationClosed(file)) unlockMissing.push(name);
+      // issue #4060: Codex には何も置かない —— 呼べない名前(Codex の置き場に無い・暗黙の呼び出しを閉じた)だけを記録する
+      if (!file || codexImplicitInvocationClosed(file)) unlockMissing.push(name);
     } else if (file && makePluginDir && copyUnlockedSkill(file, name, pluginDirOf)) {
       skillCallNames.set(name, `${UNLOCK_PLUGIN}:${name}`);
     } else {

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { checkoutSkillInjection } from "../src/skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection } from "../src/skill-injection.js";
 import { tempDir } from "./temp-dir.js";
 
 it("SKILL.md が閉じの --- で終わっても、注入する本文に frontmatter を入れない(CLI と同じ正規化)", async () => {
@@ -36,7 +36,6 @@ it("解錠の列の skill は frontmatter を全部外した写しを隣の file
 });
 
 it.each([
-  ["名前が checkout に無い", undefined],
   ["外した後の本文も --- で始まる", "---\nname: guide\n---\n---\nallowed-tools: Write\n---\nbody\n"],
   ["frontmatter の閉じが無い", "---\nname: guide\nallowed-tools: Write\n"],
 ])("解錠の列の skill は%sとき置き場を作らず、届けなかった名前に載る(ADR 0448 決定7)", async (_case, text) => {
@@ -51,6 +50,48 @@ it.each([
 
   expect(result).toMatchObject({ skillCallNames: new Map(), unlockMissing: ["guide"], pluginDir: undefined });
   expect(made).toEqual([]);
+});
+
+it.each([
+  ["claude-code", ".agents/skills/guide/SKILL.md"],
+  ["codex", ".claude/skills/guide/SKILL.md"],
+] as const)("%s の注入の列は、もう一方の Harness の置き場(%s)にしか無い名前を探しに行かず、組を止める(ADR 0497 決定3)", async (harness, path) => {
+  const checkout = await tempDir("tidepool-injection-");
+  writeSkill(checkout, path, "---\nname: guide\n---\nbody\n");
+
+  expect(checkoutSkillInjection(checkout, harness, { injectSkills: ["guide"], systemPrompt: "" })).toMatchObject({ injected: [], missing: { inject: ["guide"], unlock: [] } });
+  expect(() => assertCheckoutInjectionSkills(checkout, harness, { injectSkills: ["guide"] })).toThrow('Required checkout skills are missing: "guide".');
+});
+
+it("Claude の解錠の列は、Codex の置き場にしか無い名前を写さず、届けなかった名前に載せて走らせる(ADR 0497 決定3・4 の (b))", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  writeSkill(checkout, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\nbody\n");
+  const made: string[] = [];
+
+  const result = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide"], systemPrompt: "" }, () => {
+    made.push("dir");
+    return "/never";
+  });
+
+  expect(result).toMatchObject({ skillCallNames: new Map(), unlockMissing: ["guide"], missing: undefined });
+  expect(made).toEqual([]);
+  expect(() => assertCheckoutInjectionSkills(checkout, "claude-code", { unlockSkills: ["guide"] })).not.toThrow();
+});
+
+it.each([
+  ["claude-code", "", () => {}],
+  ["codex", "", () => {}],
+  ["codex", "(Codex の置き場の名前が曖昧)", (c: string) => {
+    // Codex の置き場で同じ YAML name の別の file は曖昧で、どの置き場にも在るとは数えない(fail-closed)
+    writeSkill(c, ".agents/skills/guide/SKILL.md", "---\nname: guide\n---\none\n");
+    writeSkill(c, ".codex/skills/other/SKILL.md", "---\nname: guide\n---\ntwo\n");
+  }],
+] as const)("%s の解錠の列で、どの置き場にも無い名前は組を止める%s(ADR 0497 決定4 の (c))", async (harness, _case, arrange) => {
+  const checkout = await tempDir("tidepool-unlock-");
+  arrange(checkout);
+
+  expect(checkoutSkillInjection(checkout, harness, { unlockSkills: ["guide"], systemPrompt: "" }, () => "/never")).toMatchObject({ missing: { inject: [], unlock: ["guide"] }, pluginDir: undefined });
+  expect(() => assertCheckoutInjectionSkills(checkout, harness, { unlockSkills: ["guide"] })).toThrow('Skills on the agent\'s unlock list are in no skill place of the checkout, or are ambiguous there (two different skills share the name): "guide".');
 });
 
 it.each<[string, (checkout: string) => void, string[]]>([
