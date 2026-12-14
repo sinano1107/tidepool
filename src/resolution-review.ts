@@ -77,6 +77,14 @@ const OPEN = `<<<<<<< ${RESOLVER_OURS_LABEL}`;
 const CLOSE = `>>>>>>> ${RESOLVER_COUNTERPART_REF}`;
 const isBase = (marker: string) => marker === "|||||||" || marker.startsWith("||||||| ");
 
+/** Match the board's labels even when conflict-marker-size varies by path. */
+export function hasResolverConflictMarkers(text: string): boolean {
+  return text.split(/\r?\n/).some((line) => {
+    const marker = /^(<+|>+) (.*)$/.exec(line);
+    return marker !== null && (marker[1]![0] === "<" ? marker[2] === RESOLVER_OURS_LABEL : marker[2] === RESOLVER_COUNTERPART_REF);
+  });
+}
+
 /** 内容を、conflict していない行と hunk の並びに読む。印のラベルは盤面が打つ merge のもの。CRLF の file の印は行末に `\r` を持つので、印の照合だけ
  *  1つ外す(内容の行はそのまま)。hunk の中の印に似た行・入れ子・閉じていない印は読めない(undefined)。 */
 function parseConflicts(text: string): Segment[] | undefined {

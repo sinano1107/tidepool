@@ -6,7 +6,7 @@ import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { type BeyondBranchItem, describeBeyondBranch } from "./beyond-branch.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
-import { withDefinitions } from "./board-terms.js";
+import { authorityScope, BOARD_TERMS, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
@@ -118,6 +118,7 @@ import {
   redecompose,
   reportBrokenProbe,
   reportCompletion,
+  resolverMarkOf,
   resolveTaskAgent,
   sessionReadCheckoutOf,
   sessionRealEnvironmentCheckout,
@@ -138,6 +139,7 @@ import {
   commitRoomCopy,
   completionTreeGateApplies,
   KEPT_TASK_CHECKOUT,
+  prepareConflictHandoff,
   RoomCopyGitlinkError,
   RoomCopyStrictError,
   type RunPlace,
@@ -146,6 +148,7 @@ import {
   resolutionNeedsReview,
   resolverTipRefusal,
   resolveUnlessDrifted,
+  resolveWorkspacesBaseDir,
   type TaskCheckoutPlace,
   taskBranch,
   taskCheckoutCommit,
@@ -197,6 +200,7 @@ export interface McpDeps {
   subagentLedgers?: Partial<Record<Harness, (taskId: string, sessionId: number) => SubagentCount>>;
   pollNow: () => void;
   workspace?: WorkspaceConfig;
+  workspacesDir?: string;
   /** Resolves a task's execution workspace against the registry (issue #26 /
    *  ADR 0009), read fresh every call. Absent → every task releases against
    *  the board's single fixed `workspace` (pre-#26 behavior). */
@@ -313,8 +317,8 @@ function attributedProfileOrQuarantine(deps: McpDeps, task: Task): AuthorityProf
     quarantineAgent(deps.db, err.agentName, err, deps.clock.now());
     throw new DomainError(
       `the registry cannot resolve agent ${err.agentName}'s definition; ` +
-        "the board has asked a human to repair the registry, and this call was not applied. " +
-        "You do not need to escalate about this.",
+        "the board has asked a human to repair the registry, and this call was not applied." +
+        (resolverMarkOf(deps.db, task.id) ? "" : " You do not need to escalate about this."),
     );
   }
 }
@@ -480,7 +484,8 @@ function completionGatedPlace(deps: McpDeps, task: Task): GatedCompletion | unde
     // status の失敗も worker の worktree の故障として同じに拒む(門だけが worktree の status を読む)
     if (err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError) {
       const why = err instanceof WorktreeStatusError ? `the board cannot read the worktree of your task checkout: ${err.message}` : err.message;
-      throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. Restore your task branch and call complete_task again, or escalate.`);
+      const exit = resolverMarkOf(deps.db, task.id) ? "." : ", or escalate.";
+      throw new DomainError(`${why} — the board cannot check your task checkout, so the task is not completed. Restore your task branch and call complete_task again${exit}`);
     }
     // ADR 0424 決定2: 名前の場所の側・写しの host・動いた task/<id>・registry から消えた workspace・開いていない走る場所は worker に直せない。
     // 走る場所を解けなければ workspace は無く、解放する場所は後始末が自分で解く(drift の観測者、ADR 0363 決定2)
@@ -687,7 +692,7 @@ function runningProcesses(deps: McpDeps, task: Task, verb: string, sessionId: nu
 
 /** 走っている subagent の節(ADR 0452 決定3)。台帳はどの Harness の session も持つ。`worker_spawned` の
  *  記録の無い session は worker を起こしていないので数えない。台帳の読み口の無い盤面は数えられないので回収する(容器の無い盤面と同じ)。
- *  数えられなかった台帳は、待っても開かないので escalate を名指す。 */
+ *  数えられなかった台帳は、待っても開かないので使える場合は escalate を名指す。 */
 function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: number, harness: Harness | undefined): string[] {
   if (!harness) return [];
   let counted: SubagentCount;
@@ -699,16 +704,17 @@ function runningSubagents(deps: McpDeps, task: Task, verb: string, sessionId: nu
     reclaimUnfixable(deps, task, verb, err);
   }
   if ("closed" in counted) {
-    return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session. Call escalate.`];
+    const exit = resolverMarkOf(deps.db, task.id) ? "" : " Call escalate.";
+    return [`The board cannot count this session's subagents: it saw ${counted.closed}, so this check stays closed for the rest of the session.${exit}`];
   }
   return counted.running > 0 ? [`Subagents still running in this session: ${counted.running}. Wait for them to finish or interrupt them.`] : [];
 }
 
-/** ADR 0452 決定2・4: 走っている作業の拒否。直し方と出口の escalate を先に言い、盤面が見たものを後に名指す。新しい event にはしない(決定6)。 */
-const stillRunningRefusal = (verb: string, running: string[]) =>
+/** ADR 0452 決定2・4: 走っている作業の拒否。直し方を先に言い、盤面が見たものを後に名指す。解き手には escalate が無い(ADR 0482 決定11)。 */
+const stillRunningRefusal = (verb: string, running: string[], resolver: boolean) =>
   new DomainError(
     "work is still running in this session, so the board does not record it as finished. " +
-      `Wait for it to finish or stop it, then call ${verb} again. If you cannot, call escalate.\n${running.join("\n")}`,
+      `Wait for it to finish or stop it, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
   );
 
 /** Verbs that end the slot session (complete, decompose, escalate, and the other
@@ -753,7 +759,7 @@ function runReleasingVerb(
       if ("error" in again) throw new DomainError(again.error);
       task = again.task;
       const still = runningWork(deps, task, deliverableVerb);
-      if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still);
+      if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still, resolverMarkOf(deps.db, task.id) !== undefined);
     }
     // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
     const workspace = gate?.(task);
@@ -986,7 +992,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       description: withDefinitions("Fetch the context of the task occupying the slot, reading history from top to bottom " +
         "in chronological order. A decision's children are the tasks registered based on that " +
         "decision. A child_outside_the_decomposition is based on no decomposition decision, " +
-        "such as a repair task from a human objection, this task's own escalation, or a " +
+        `such as a repair task from a human objection, ${withheld.includes("escalate") ? "or a " : "this task's own escalation, or a "}` +
         "failure question the board raised when a session failed. " +
         "A history is read in rows: each child of a decision is one row (a decision without children is one row), and every other entry is " +
         "one row; the parent's rows come first, then this task's. A decision whose children continue into the next response repeats its " +
@@ -1125,9 +1131,9 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   server.registerTool(
     "log_decision",
     {
-      description: withDefinitions("Record an in-authority decision as one log line and keep working. " +
+      description: "Record an in-authority decision as one log line and keep working. " +
         "The line lands in the human-skimmed decision log. " +
-        BOARD_WRITE_LANGUAGE_RULE, "authority"),
+        `${BOARD_WRITE_LANGUAGE_RULE} ${withheld.includes("escalate") ? authorityScope : BOARD_TERMS.authority.definition}.`,
       inputSchema: { line: requiredTextSchema },
     },
     async ({ line }) =>
@@ -1444,7 +1450,41 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
     );
   }
 
-  server.registerTool(
+  if (added.includes("hand_conflict_to_human")) {
+    server.registerTool(
+      "hand_conflict_to_human",
+      {
+        description: "Hand this conflict to a human. State which hunk needs human judgment and why, the options, and your recommendation in analysis. " +
+          `Close the partial merge as a merge commit ${ON_TASK_BRANCH}, even if conflict markers remain. ` +
+          "The board opens a workbench at your commit, asks the human to finish the merge, and ends this session. " + BOARD_WRITE_LANGUAGE_RULE,
+        inputSchema: { analysis: requiredTextSchema },
+      },
+      async ({ analysis }) => {
+        let record: ReturnType<typeof prepareConflictHandoff>;
+        return runReleasingVerb(deps, attributedTaskId, "hand_conflict_to_human", (task) => (actorId, now) => {
+          const question = record(actorId, now);
+          return { id: task.id, status: "cancelled", question_id: question.id };
+        }, (task) => {
+          let place: TaskCheckoutPlace | undefined;
+          try {
+            place = taskRunPlaceForBoard(deps.db, task, buildWorkspaceResolver(deps.resolveWorkspace, deps.workspace));
+            if (!place) throw new Error("the task checkout is not open");
+            record = prepareConflictHandoff(deps.db, task, place, resolveWorkspacesBaseDir(deps.workspacesDir), analysis, deps.clock.now());
+            return place;
+          } catch (err) {
+            if (err instanceof DomainError) throw err;
+            if (place && err instanceof WorkerTreeGitTimeoutError) forceReclaimOnWorkerTreeTimeout(deps, task, place, err, "while preparing the conflict handoff");
+            if (err instanceof CheckoutUnreadableError || err instanceof WorktreeStatusError) {
+              throw new DomainError(`The board cannot check your task checkout (${err.message}). Restore your task branch and call hand_conflict_to_human again.`);
+            }
+            reclaimUnfixable(deps, task, "hand_conflict_to_human", err, place);
+          }
+        }, "hand_conflict_to_human");
+      },
+    );
+  }
+
+  if (!withheld.includes("escalate")) server.registerTool(
     "escalate",
     {
       description: withDefinitions("Escalate a decision outside your authority (or an execution dead end): " +

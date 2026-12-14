@@ -1,12 +1,12 @@
 /** 盤面の語の守り(ADR 0438 決定6)の照合と描画の部品。production に呼び手が無いのでテスト側に置く(ADR 0107 決定5)。 */
 import { readFileSync } from "node:fs";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
-import { BOARD_TERMS } from "../src/board-terms.js";
+import { authorityScope, BOARD_TERMS } from "../src/board-terms.js";
 import type { Db } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
 import { humanEntryInput, recordBehavior, recordKnowledge } from "../src/memory.js";
 import { registerMetaReview } from "../src/meta-review.js";
-import { completeTask, getTask, listBoard, listChildren, pickupTask, poseProbe, registerTask, type Task } from "../src/tasks.js";
+import { completeTask, getTask, listBoard, listChildren, pickupTask, poseProbe, registerResolver, registerTask, type Task } from "../src/tasks.js";
 import { recordHumanStop } from "../src/watchdog.js";
 import { declared, fixtureMemoryWrites } from "./declared.js";
 import { auditorRcaOn, HUMAN_WEBUI, interviewExaminee, judgmentRepairTask, POSED_HEAD, poseAccepted, routingJudgmentRepairTask, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
@@ -45,7 +45,10 @@ export function termPattern(term: string): RegExp {
 
 const normalize = (text: string) => text.replace(/\s+/g, " ");
 const PATTERNS = new Map([...GLOSSARY_TERMS].map((term) => [term, termPattern(term)]));
-const DEFINITIONS = new Map<string, string>(Object.values(BOARD_TERMS).map(({ glossary, definition }) => [glossary, normalize(definition)]));
+const DEFINITIONS: ReadonlyArray<readonly [string, string]> = [
+  ...Object.values(BOARD_TERMS).map(({ glossary, definition }) => [glossary, normalize(definition)] as const),
+  [BOARD_TERMS.authority.glossary, normalize(authorityScope)],
+];
 
 /** 文の変種1つに出た照合語のうち、出所の定義を運ばず例外にも無いもの(テスト2)。語は運んだ定義の文の外で数える —— 定義の文の中の語は
  *  出所が持ち、review が見る(ADR 0438 決定6: 内容の食い違いは review)。 */
@@ -99,6 +102,9 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
   appendEvent(db, { taskId: ship.id, actorId: BOARD_ACTOR_ID, origin: "board", at, payload: { kind: "task_checkout_opened", path: "/checkout", board_refs: [{ ref, value: sha }] } });
   const shipped = work("shipped");
   completeTask(db, shipped, WORK_COMPLETION, "reef-crab", at, "worker");
+  const resolver = registerResolver(db, getTask(db, shipped.id)!, {
+    mark: { target: `task/${shipped.id}`, counterpart: "refs/heads/main" }, conflicted: ["feature.txt"], prNumber: null,
+  }, at)!;
   const integration = listChildren(db, shipped.id).find((child) => child.type === "review")!;
   // 置き換えた指示の file を読む review(ADR 0448 決定5): この session の checkout に置き換えの記録がある
   for (const payload of [
@@ -130,6 +136,7 @@ export function boardReaders(db: Db, at: Date): Array<[string, Task]> {
   const metaReview = (subject: string) => getTask(db, listBoard(db).find((task) => task.meta_review_subject === subject && task.status === "todo")!.id)!;
   return [
     ["work", ship],
+    ["conflict resolver", resolver],
     ["integration review", integration],
     ["interview root", interview({ evidence_task_ids: [ship.id] })],
     ["posed interview root", posedRoot],

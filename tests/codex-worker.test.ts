@@ -22,7 +22,7 @@ import { FAILED_TEARDOWN_QUESTION_TITLE, openQuarantineValues, UNCLOSED_SESSION_
 import { loadRegistry } from "../src/registry.js";
 import { RegistryUnreadableError } from "../src/registry-unreadable.js";
 import { Slot } from "../src/slot.js";
-import { cancelTaskDirectly, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { cancelTaskDirectly, getTask, interviewRoomPath, listBoard, listChildren, logDecision, pickupTask, poseProbe, registerResolver, registerTask, retryInterviewRoot, sessionReadCheckoutOf, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
 import { acceptTeardownQuarantine, acceptUnclosedSession } from "../src/teardown.js";
 import { getProviderUsage } from "../src/throttle.js";
 import { TranscriptStore } from "../src/transcript-store.js";
@@ -57,6 +57,7 @@ import {
   bootTidepool,
   callAsTask,
   checkoutOf,
+  checkoutTaskBranch,
   commitWork,
   completeOnTaskBranch,
   decomposeTaskViaWorker,
@@ -89,6 +90,7 @@ import {
   runNow,
   seedZeroPaddedTree,
   sessionId,
+  settleReviews,
   shimGit,
   stubHostEnvDecoys,
   type Tidepool,
@@ -134,6 +136,46 @@ async function bootCodexOn(workspace: WorkspaceConfig, instructionMaintainer = f
   });
   return proc;
 }
+
+it("Codex receives the resolver handoff in its user turn and enabled verbs", async () => {
+  const workspace = await makeWorkspace("resolver-codex-prompt");
+  commitWork(workspace.path, "conflict.txt", "original\n");
+  const start = git(workspace.path, "rev-parse", "HEAD");
+  commitWork(workspace.path, "conflict.txt", "protected side\n");
+  const proc = await bootCodexOn(workspace);
+  const now = t.clock.now();
+  const root = registerTask(t.db, { type: "work", title: "root", purpose: "change the default", completion_criteria: "documented", workspace: workspace.name }, now, ...HUMAN_WEBUI);
+  const target = `task/${root.id}`;
+  checkoutTaskBranch(t.db, workspace, root.id, start);
+  commitWork(workspace.path, "conflict.txt", "task side\n");
+  git(workspace.path, "switch", "main");
+  completeOnTaskBranch(t.db, root, "codex-agent", now);
+  settleReviews(t.db, now);
+  const resolver = registerResolver(t.db, getTask(t.db, root.id)!, { mark: { target, counterpart: "refs/heads/main" }, conflicted: ["conflict.txt"], prNumber: null }, now)!;
+  appendEvent(t.db, { taskId: resolver.id, actorId: BOARD_ACTOR_ID, origin: "board", at: now, payload: {
+    kind: "instruction_rework_requested",
+    question_id: "rework-question",
+    text: 'A human answered "rework". The board restored these paths:\n- "AGENTS.md"\n\n' +
+      "These are instruction files: agents read them as instructions, and only an instruction maintainer may change them. Reach the task's goal " +
+      "without changing, moving or deleting these paths; if changing one is truly needed, escalate.\n\nHuman steering.",
+  } });
+  await runNow(t, resolver.id);
+  await vi.waitFor(() => expect(proc.calls).toHaveLength(1));
+
+  const prompt = proc.processes[0]!.stdin.read()?.toString();
+  expect(prompt).toContain("call `hand_conflict_to_human`");
+  expect(prompt).toContain("if changing one is necessary to resolve the conflict, use `hand_conflict_to_human`");
+  expect(prompt).toContain("Human steering.");
+  expect(prompt).not.toMatch(/\bescalat\w*|\b(?:re)?decompose\b|continue_decomposition|premise breach/i);
+  const client = await mcpClient(t.mcpBaseUrl, resolver.id);
+  try {
+    const tools = (await client.listTools()).tools;
+    expect(enabledTools(proc.calls[0]!.args).sort()).toEqual(tools.map(({ name }) => name).sort());
+    expect(tools.map(({ description }) => description).join("\n")).not.toMatch(/\bescalat\w*|\b(?:re)?decompose\b|continue_decomposition|premise breach/i);
+  } finally {
+    await client.close();
+  }
+}, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("delivers the Codex skill by its declared name in the user turn and records its owner", async () => {
   const workspace = await makeWorkspace("work");

@@ -56,6 +56,7 @@ import {
   maintainerNames,
   recordHumanTaskInstructions,
   recordInstructionTrust,
+  resolverInstructionReworkText,
   settledInstructionStops,
   stoppedSessionEnded,
 } from "./instruction-stop.js";
@@ -2254,11 +2255,13 @@ export async function submitAnswer(
           if (answers[0] === "approve") recordInstructionTrust(deps.db, named.name, stop.entries, "approved", questionId, now());
           if (answers[0] !== "rework") return;
           const reassign = parent && reassignableMaintainersText([...maintainers], (name) => assigneeNeedsApproval(deps.db, parent, name, parentAuthority));
+          const recipient = parent?.id ?? stop.task_id;
+          const text = reassign ? instructionReassignText(stop, stopped, reassign, comment) : instructionReworkText(stop, comment);
           appendEvent(deps.db, {
-            taskId: parent?.id ?? stop.task_id,
+            taskId: recipient,
             actorId: BOARD_ACTOR_ID,
             origin: "board",
-            payload: { kind: "instruction_rework_requested", text: reassign ? instructionReassignText(stop, stopped, reassign, comment) : instructionReworkText(stop, comment), question_id: questionId },
+            payload: { kind: "instruction_rework_requested", text: resolverMarkOf(deps.db, recipient) ? resolverInstructionReworkText(text) : text, question_id: questionId },
             at: now(),
           });
         };
