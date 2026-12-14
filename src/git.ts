@@ -652,12 +652,17 @@ function parentIgnored(view: View, entries: string[]): Set<string> {
   }
 }
 
+export type HiddenGitignoreRecord = {
+  trees: readonly { sha: string; path?: string; flattened?: boolean }[];
+  paths?: readonly string[];
+  gitlinkTree?: string;
+};
+
 /** ADR 0499 決定2・3・5・6: only name hidden declarations absent from the release record, within a deadline of their own. */
 export function boardHiddenGitignores(
   cwd: string,
   objectsFrom: string,
-  trees: readonly string[],
-  { paths = [], gitlinkTree = trees[0] }: { paths?: readonly string[]; gitlinkTree?: string } = {},
+  { trees, paths = [], gitlinkTree = trees.find(({ path }) => !path)?.sha }: HiddenGitignoreRecord,
 ): string[] {
   const deadline = Date.now() + WORKER_TREE_GIT_TIMEOUT_MS;
   const bounded: Runner = (at, args, env, input) => {
@@ -674,10 +679,20 @@ export function boardHiddenGitignores(
   try {
     if (!lstatSync(cwd).isDirectory()) throw new Error("the checkout is no longer a directory");
     return viewWith(bounded, cwd, (view) => {
-      const treeEntries = (tree: string) => view(["--no-replace-objects", "ls-tree", "-r", "-z", tree]).split("\0").filter(Boolean);
-      const base = gitlinkTree ? treeEntries(gitlinkTree) : [];
-      const entries = [...new Set(trees)].flatMap((tree) => tree === gitlinkTree ? base : treeEntries(tree));
-      const recorded = new Set([...paths, ...entries.map(entryPath)]);
+      const refs = [...new Set([...(gitlinkTree ? [gitlinkTree] : []), ...trees.map(({ sha }) => sha)])];
+      const types = refs.length === 0 ? [] : view(["--no-replace-objects", "cat-file", "--batch-check=%(objecttype)"], undefined, refs.map((sha) => `${sha}^{}\n`).join("")).split("\n");
+      // ADR 0481 決定4: 取り置きの起点には blob もある。読めない object は ls-tree の失敗として伝える。
+      const treeRefs = new Set(refs.filter((_, i) => types[i] !== "blob"));
+      const entriesByRef = new Map([...treeRefs].map((sha) => [sha, view(["--no-replace-objects", "ls-tree", "-r", "-z", sha]).split("\0").filter(Boolean)]));
+      const base = entriesByRef.get(gitlinkTree ?? "") ?? [];
+      const recordedTrees = trees.filter(({ sha }) => treeRefs.has(sha));
+      if (gitlinkTree && treeRefs.has(gitlinkTree) && !recordedTrees.some(({ path, flattened }) => !path && !flattened)) recordedTrees.push({ sha: gitlinkTree });
+      const entries = recordedTrees.flatMap(({ sha, path }) => path ? [] : entriesByRef.get(sha)!);
+      const recorded = new Set(paths);
+      for (const { sha, path } of recordedTrees) {
+        const prefix = path ? `${path}/` : "";
+        for (const entry of entriesByRef.get(sha)!) recorded.add(prefix + entryPath(entry));
+      }
       // ADR 0494 の射程の境界: base の gitlink は populated な submodule として入れ子の repo の項目に取らない。
       const gitlinks = new Set(gitlinkPaths(base));
       const tracked = trackedNestedRepos(cwd, entries);
@@ -687,8 +702,12 @@ export function boardHiddenGitignores(
         const prefix = repo ? `${repo}/` : "";
         const nestedEnv = repo ? { GIT_WORK_TREE: join(resolve(cwd), repo) } : undefined;
         const scoped: View = (args, _, input) => view(args, nestedEnv, input);
-        for (const path of hiddenIgnoreDeclarations(scoped, (path) => recorded.has(prefix + path))) {
-          if (!hasAncestorAmong(prefix + path, gitlinks)) hidden.add(prefix + path);
+        const declarations = hiddenIgnoreDeclarations(scoped, (path) => recorded.has(prefix + path));
+        // ADR 0499 決定2・6: 入れ子の view で見つけた規則も、親の規則が届く checkout 全体の view で確かめる。
+        const inherited = repo ? ignoreSources(view, [...declarations.keys()].map((path) => prefix + path)) : undefined;
+        for (const [path, source] of declarations) {
+          const fullPath = prefix + path;
+          if ((!inherited || inherited.get(fullPath) === prefix + source) && !hasAncestorAmong(fullPath, gitlinks)) hidden.add(fullPath);
         }
         const repos = untrackedNestedRepos(scoped).map((path) => prefix + path);
         if (!repo) repos.push(...tracked);
@@ -715,20 +734,24 @@ function hasAncestorAmong(path: string, directories: ReadonlySet<string>): boole
   return false;
 }
 
-function hiddenIgnoreDeclarations(view: View, recorded: (path: string) => boolean): string[] {
+function hiddenIgnoreDeclarations(view: View, recorded: (path: string) => boolean): Map<string, string> {
   const candidates = new Set(view(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
     .split("\0").filter((path) => path === ".gitignore" || path.endsWith("/.gitignore")));
-  if (candidates.size === 0) return [];
+  const sources = ignoreSources(view, [...candidates]);
+  return new Map([...sources].filter(([path, source]) => candidates.has(source) && !recorded(source) && !recorded(path)));
+}
+
+/** ADR 0499 決定2: Git reports the winning rule for each path. */
+function ignoreSources(view: View, paths: string[]): Map<string, string> {
+  const sources = new Map<string, string>();
+  if (paths.length === 0) return sources;
   let listed = "";
-  gitAnswers(() => (listed = view(["check-ignore", "-v", "--stdin", "-z", "--no-index"], undefined, [...candidates].map((path) => `./${path}\0`).join(""))));
+  gitAnswers(() => (listed = view(["check-ignore", "-v", "--stdin", "-z", "--no-index"], undefined, paths.map((path) => `./${path}\0`).join(""))));
   const fields = listed.split("\0");
-  const hidden: string[] = [];
   for (let i = 0; i + 3 < fields.length; i += 4) {
-    const source = fields[i]!;
-    const path = fields[i + 3]!.slice("./".length);
-    if (!fields[i + 2]!.startsWith("!") && candidates.has(source) && !recorded(source) && !recorded(path)) hidden.push(path);
+    if (!fields[i + 2]!.startsWith("!")) sources.set(fields[i + 3]!.slice("./".length), fields[i]!);
   }
-  return hidden;
+  return sources;
 }
 
 /** `repo` に空の tree を書いてその id を返す —— object format を問わない。 */

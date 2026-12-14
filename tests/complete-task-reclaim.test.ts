@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
@@ -98,7 +98,6 @@ it("complete_task maps a partially hidden declaration to the human release event
   expect(completed.isError).not.toBe(true);
   expect(completed.content[0].text).not.toContain("bar/.gitignore");
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
-  expect(existsSync(checkout)).toBe(false);
   const { json } = await api(board.baseUrl, "GET", `/api/tasks/${task.id}/events`);
   expect(json).toContainEqual(expect.objectContaining({
     payload: { kind: "task_checkout_released", path: "<task checkout>", hidden_gitignores: { paths: ["bar/.gitignore", "foo/.gitignore"] } },

@@ -121,6 +121,17 @@ async function completedChild(earlierVersion = false) {
 const writeObservations = (db: Db, task: Task) =>
   listEvents(db, task.id).map(({ payload }) => payload).filter(({ kind }) => kind === "task_checkout_written_after_completion");
 
+it("records an empty diagnostic when release finds no hidden declarations", async () => {
+  const { db, task, place } = await pickedUpSession();
+  try {
+    releaseWorkspace(db, place, task, NOW);
+
+    expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: [] });
+  } finally {
+    db.close();
+  }
+});
+
 it("names a hidden declaration on an ungated release that records visible declarations in WIP", async () => {
   const { db, task, ws, place } = await pickedUpSession();
   try {
