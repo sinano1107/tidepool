@@ -14,7 +14,7 @@ import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
-import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
+import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { type Board, boardWithParent, childOf, completedChild, openReceivers, receivingLanding, resolveInWorkbench, takeInReceiver } from "./workbench-fixture.js";
 
@@ -401,6 +401,19 @@ it.each([
 
   expect(resolversOf(b.db, b.parent.id).map(({ status }) => status)).toEqual(["cancelled"]);
   expect(openReceivers(b.db, { target: `task/${b.parent.id}`, carried: `task/${child.id}` })).toHaveLength(1);
+});
+
+// ADR 0492 決定8: 倒れた解き手が作業台へ倒すのは、その解き手が運んだ内容の conflict だけ —— 同じ書く先の別の内容の conflict には解き手が立つ
+it("別の子の内容に立った解き手が倒れたままでも、書く先の新しい conflict には解き手が立つ", async () => {
+  const b = await boardWithParent();
+  const other = childOf(b);
+  fellMergeBackResolver(b.db, b.clock, b.parent.id, other.id);
+  await completedChild(b, { release: tornDown(b) });
+
+  await receivingLanding(b).converge();
+
+  expect(resolversOf(b.db, b.parent.id).filter(({ status }) => status === "todo")).toHaveLength(1);
+  expect(openReceivers(b.db)).toEqual([]);
 });
 
 // pickup と blocked の継ぎ目: 受け手(ここでは解き手)は書く先の持ち主が待つ子なので、共有の blocked 述語が表示・pickup・完了の門・早期統合のどれでも塞ぐ

@@ -300,6 +300,36 @@ it("task/<root> への merge back の解き手が生きている間、追いつ�
   expect(git(ws.path, "rev-parse", target)).toBe(before);
 });
 
+// ADR 0492 決定5・6: question が開いている merge back の作業台も task/<root> の受け手 —— 根の解き手が託した作業台は根の追いつきの作業台で、待たずに作業台へ倒す
+it.each<[string, (c: Awaited<ReturnType<typeof mergeBackResolver>>) => Promise<unknown>, string]>([
+  [
+    "merge back の解き手が託した作業台の question があれば、待つ",
+    async ({ db, ws, resolver }) => {
+      const picked = pickupTask(db, resolver, "deckhand", NOW)!;
+      const place = await prepareAtPickup(db, ws, picked);
+      git(place.path, "commit", "--quiet", "--all", "--no-edit");
+      prepareConflictHandoff(db, picked, place, await tempDir("tidepool-workbenches-"), "A human chooses.", NOW)(EXECUTOR, NOW);
+    },
+    "wait",
+  ],
+  [
+    "根の解き手が託した作業台の question だけなら、待たずに作業台へ倒す",
+    async ({ db, ws, root, resolver }) => {
+      completeTask(db, resolver, WORK_COMPLETION, EXECUTOR, NOW, "worker");
+      const { resolver: rootResolver, place } = await pickedResolver(db, ws, root);
+      resolveAndCommit(place);
+      prepareConflictHandoff(db, rootResolver, place, await tempDir("tidepool-workbenches-"), "A human chooses.", NOW)(EXECUTOR, NOW);
+    },
+    "workbench",
+  ],
+])("追いつきの conflict の受け手: %s", async (_, receiver, expected) => {
+  const c = await mergeBackResolver(`root-resolver-held-by-question-${expected}`);
+  await receiver(c);
+  expect(listChildren(c.db, c.root.id).filter((task) => task.type === "question" && task.status === "todo")).toHaveLength(1);
+
+  expect(raiseRootResolver(c.db, getTask(c.db, c.root.id)!, c.ws, [{ path: "conflict.txt", gitlink: false }], NOW)).toBe(expected);
+});
+
 it("人間の回答は途中の merge だけでは拒まれ、解決を commit するとその祖先ごと取り込んで印が外れる", async () => {
   const { db, ws, root } = await conflictedRoot("resolver-handoff-intake");
   const { resolver, place } = await pickedResolver(db, ws, root);

@@ -5075,12 +5075,17 @@ export function heldByMergeBackReceiver(db: Db, rootId: string, protectedRef: st
   return carried.some((branch) => !isRootResolver(db, branch.replace(/^task\//, ""), protectedRef));
 }
 
-/** ADR 0492 決定8: 書く先 `target` の最後の merge back の解き手が倒れ(盤面の名義でない cancel —— 託した・abandon された・人間が cancel した)、その後に
- *  `target` の作業台の question がまだ立っていない —— 次の受け手は作業台。託したときは託す行為が question を立てている。 */
-export function mergeBackResolverFell(db: Db, target: string): boolean {
-  const last = mergeBackResolversOn(db, target).at(-1);
+/** ADR 0492 決定8: 書く先 `target` へ `carried`(`task/<id>`)を運ぶ最後の merge back の解き手が倒れ(盤面の名義でない cancel —— 託した・abandon された・
+ *  人間が cancel した)、その後にその内容の作業台の question(託したときは託す行為が立てた、解き手のブランチを運ぶ question)がまだ立っていない ——
+ *  次の受け手は作業台。別の内容の conflict は倒さない。 */
+export function mergeBackResolverFell(db: Db, target: string, carried: string): boolean {
+  const last = mergeBackResolversOn(db, target).filter((id) => resolverMarkOf(db, id)?.counterpart === `refs/heads/${carried}`).at(-1);
   if (last === undefined || getTask(db, last)?.status !== "cancelled" || latestEventOfTask(db, last, "task_cancelled")?.actor_id === BOARD_ACTOR_ID) return false;
-  return db.prepare("SELECT 1 FROM tasks WHERE question_merge_back_target = ? AND rowid > (SELECT rowid FROM tasks WHERE id = ?)").get(target, last) === undefined;
+  return (
+    db
+      .prepare("SELECT 1 FROM tasks WHERE question_merge_back_target = ? AND question_merge_back_carried IN (?, ?) AND rowid > (SELECT rowid FROM tasks WHERE id = ?)")
+      .get(target, carried, `task/${last}`, last) === undefined
+  );
 }
 
 /** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。ADR 0492 決定2: 相手側が保護ブランチの

@@ -6629,7 +6629,7 @@ function receiveMergeBackConflict(db: Db, workspace: WorkspaceConfig, base: stri
     isHumanAssigned(owner) ||
     (carrier.kind === "executor" && carrier.name === HUMAN_ACTOR_ID) ||
     conflicted.some(({ path, gitlink }) => gitlink || isHumanOnlyPath(path)) ||
-    mergeBackResolverFell(db, target) ||
+    mergeBackResolverFell(db, target, carried) ||
     attemptsAtCarriedContent(db, workspace, target, carried) >= 2;
   const mark = { target, counterpart: `refs/heads/${carried}` };
   if (toWorkbench || !registerResolver(db, owner, { mark, conflicted: conflicted.map(({ path }) => path), prNumber: null }, now, assigneeDeps)) {
