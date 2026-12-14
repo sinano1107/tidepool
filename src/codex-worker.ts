@@ -1796,7 +1796,7 @@ export class CodexWorker implements WorkerAdapter {
     );
     if (!agent) return;
     const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "codex", agent.definition);
-    if (injection.missing.length) {
+    if (injection.missing) {
       stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
       return;
     }

@@ -1149,7 +1149,6 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
               throw new Error(`workspace ${workspace} changed during the recheck. Retry with the current entry.`);
             }
             const definition = deps.listAgents!().find(({ name }) => name === agent);
-            const names = definition?.injectSkills ?? [];
             const providers = definition ? agentViewProviders(definition) : [];
             const harnesses = [...new Set(PROVIDER_VALUES.filter((provider) => providers.includes(provider)).map(canonicalHarness))];
             const anchor = questionId && latestEventOfTask(deps.db, questionId, "task_registered")?.payload.opened_on_event_ids?.[0];
@@ -1158,7 +1157,7 @@ export function quarantineChecks(deps: QuarantineCheckDeps): QuarantineChecks {
             const stopped = task && !isSettled(task.status) &&
               resolveTaskAgent(task, deps.defaultAgentName ?? "", deps.auditorName ?? DEFAULT_AUDITOR_NAME, deps.interviewerName ?? DEFAULT_INTERVIEWER_NAME) === agent &&
               (derivedWorkspace(deps.db, task) ?? deps.workspace?.name) === workspace ? task : undefined;
-            recheckSkillInjection(deps.db, current, resolveWorkspacesBaseDir(deps.workspacesDir), { names, harnesses }, stopped, () => clock.now());
+            recheckSkillInjection(deps.db, current, resolveWorkspacesBaseDir(deps.workspacesDir), { definition: definition ?? {}, harnesses }, stopped, () => clock.now());
           } catch (error) {
             throw new DomainError(error instanceof Error ? error.message : String(error));
           }

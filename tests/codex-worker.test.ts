@@ -211,11 +211,14 @@ it("records an unlocked skill Codex cannot call on worker_spawned and passes no 
   expect(new TranscriptStore(t.dir).readPrompt(work.id, spawned.id)!.board[0]).toMatchObject({ text: "Use guide." });
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
-it("routes a missing injection skill on the posed head to the examinee's failure question", async () => {
+it.each([
+  ["inject_skills", 'Required checkout skills are missing: "harbor-guide"'],
+  ["unlock_skills", `Skills on the agent's unlock list are in no skill place of the checkout: "harbor-guide"`],
+])("routes a %s name missing on the posed head to the examinee's failure question (ADR 0448 decision 8 / ADR 0497 decision 4)", async (column, message) => {
   const workspace = await makeWorkspace("work");
   await mkdir(join(workspace.path, ".agents/skills/harbor-guide"), { recursive: true });
   commitWork(workspace.path, ".agents/skills/harbor-guide/SKILL.md", "---\nname: harbor-guide\n---\nPresent only in the real workspace.\n");
-  const proc = await bootCodexOn(workspace, false, "skills: ['@workspace']\ninject_skills: [harbor-guide]\n---\nCodex worker.");
+  const proc = await bootCodexOn(workspace, false, `skills: ['@workspace']\n${column}: [harbor-guide]\n---\nCodex worker.`);
   const registered = await api(t.baseUrl, "POST", "/api/tasks", {
     type: "interview", title: "interview", hypothesis: "the target writes a parser", tier: "standard", interview_targets: [SOL],
   });
@@ -233,7 +236,7 @@ it("routes a missing injection skill on the posed head to the examinee's failure
   await runNow(t, examinee!);
   const getFailure = async () => (await questions(t)).find((q) => q.parent_id === examinee);
   await vi.waitFor(async () => expect(await getFailure()).toBeDefined());
-  expect(await getFailure()).toMatchObject({ question_cancel_option: "abandon", purpose: expect.stringContaining('Required checkout skills are missing: "harbor-guide"') });
+  expect(await getFailure()).toMatchObject({ question_cancel_option: "abandon", purpose: expect.stringContaining(message) });
   expect((await questions(t)).some((q) => q.question_quarantine_kind === "skillInjection")).toBe(false);
   expect(proc.calls).toHaveLength(2);
 }, GIT_FIXTURE_TEST_TIMEOUT);

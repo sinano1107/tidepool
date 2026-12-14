@@ -1760,7 +1760,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const injection = spawnSkillInjection(this.options.db, place, task, this.workspacesDir, "claude-code", agent.definition, () =>
         (pluginDir ??= mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}plugin-`))),
       );
-      if (injection.missing.length) {
+      if (injection.missing) {
         stopped(stopMissingSkillPickup(this.options.db, task, agent.name, workspace, injection.missing, sessionId, this.options.clock.now()));
         return;
       }

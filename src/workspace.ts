@@ -210,7 +210,7 @@ import { repairRepoAccess, repositoryLabel, sameRepository } from "./repo-access
 import { hasResolverConflictMarkers, pathsNeedingReview } from "./resolution-review.js";
 import { humanOnlyPathChanges, isHumanOnlyPath, PROJECT_SETTINGS_PATHS, recordedSettingsDisposition, SANDBOX_STUB_PATHS } from "./sandbox.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError } from "./skill-injection.js";
+import { assertCheckoutInjectionSkills, checkoutSkillInjection, MissingInjectionSkillsError, type SkillColumns } from "./skill-injection.js";
 import { isSettled } from "./task-status.js";
 import {
   ancestorsFromTop,
@@ -782,8 +782,16 @@ function inspectSkillCheckout<T>(workspace: WorkspaceConfig, base: string, sourc
 }
 
 /** ADR 0448 決定7: 再検査は次の pickup が読む版に当てる。既存のタスクブランチと fork 元は動かさない。 */
-export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: string, { names, harnesses }: { names: readonly string[]; harnesses: readonly Harness[] }, stopped: Task | undefined, now: () => Date): void {
-  if (names.length === 0) return;
+export function recheckSkillInjection(
+  db: Db,
+  workspace: WorkspaceConfig,
+  base: string,
+  { definition, harnesses }: { definition: SkillColumns; harnesses: readonly Harness[] },
+  stopped: Task | undefined,
+  now: () => Date,
+): void {
+  // ADR 0497 決定4: 修理後の検査は解錠の列の名前も読む
+  if (!definition.injectSkills?.length && !definition.unlockSkills?.length) return;
   const source = stopped && copySourceBeforeFixing(db, workspace, stopped, now, workspace.name);
   for (const harness of harnesses) {
     try {
@@ -792,11 +800,11 @@ export function recheckSkillInjection(db: Db, workspace: WorkspaceConfig, base: 
           const plan = reviewInstructionPlan(db, workspace, stopped, checkout, harness);
           if (plan.versions.length > 0) applyInstructionReplacement(checkout, workspace.path, plan);
         }
-        assertCheckoutInjectionSkills(checkout, harness, names);
+        assertCheckoutInjectionSkills(checkout, harness, definition);
       });
     } catch (error) {
       if (!(error instanceof MissingInjectionSkillsError)) throw error;
-      throw new DomainError(`${error.message} ${skillInjectionRepair(workspace, source?.branch ?? protectedBranch(workspace))}`);
+      throw new DomainError(`${error.message} ${skillInjectionRepair(workspace, source?.branch ?? protectedBranch(workspace), error.missing)}`);
     }
   }
 }
