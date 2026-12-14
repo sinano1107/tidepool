@@ -557,7 +557,7 @@ pickup を盤面ごと止める状態の総称(2026-08-09 の grilling、issue #
 
 資源の停止の観測点は pickup の gate に限らない —— gate は資源を代理の述語で見るので、gate を抜けて spawn や走行で観測した**資源の故障**も、観測点によらず資源に帰属し、資源の停止(Quarantine か不在の除外)を先に登録する(2026-10-30 の grilling、issue #2700 / ADR 0331。ADR 0274 が spawn の前に引いた線の延長)。task 側は「ターンが走ったか」で分かれる: root がモデルの応答を1つも出さずに終わった session(Worker session 参照)は failure question を立てず位置を変えずに todo へ戻り(キュー順 参照、ADR 0333)、ターンが走った session は failure question と資源の question の2枚(ADR 0145)。資源へ返す鍵は記録から読める資源の署名(401・404・init 行の MCP の status・起動時 exit。Codex の 401 は exit 時の probe の観測)で、署名の無い0ターンの exit は資源を名指せないので failure question のまま。spawn の前に実使用の読みが手元にある資源は、gate がその読みをそのまま使う —— 代理の述語を別に書かない。 読みの結果から資源の停止を導く持ち主も観測点に依らず1つで、openai の probe の `unauthorized` は pickup の gate でも解除の受理でも exit の読み直しでも同じ Provider 認証の停止になる(2026-11-02 の grilling、issue #2792 / ADR 0348)。
 
-盤面が tree を検査して立てる止まりは、**そこを直せば検査が通る所**が持つ。名前の場所(保護ブランチの tree)を直せば通るなら名前の場所の Quarantine で、回答はその検査を撃ち直す。その tree の書き手(task の worker・出題する Interview の root)が直せば通るなら、書いた時点の門が書き手に拒否で返す。どの書き手に返しても直らない壊れ(受け継いだ・組み合わさった tree、人間の手の commit)は task の失敗で、資源を止めない(2026-12-14 の triage、issue #4622 / ADR 0498。ADR 0433 の「名前の場所を直せば通るものだけが名前の場所を止める」と ADR 0360 の書き手の軸を1つにした則)。
+盤面が tree を検査して立てる止まりは、**そこを直せば検査が通る所**が持つ。名前の場所(保護ブランチの tree)を直せば通るなら名前の場所の Quarantine で、回答はその検査を撃ち直す。その tree の書き手(task の worker・出題する Interview の root)が直せば通るなら、書いた時点の門が書き手に拒否で返す。書き手に返せない壊れ —— 書き手が居ない(受け継いだ・組み合わさった tree)か、壊れが見える時点で書き手に返す門が無い(人間が承認した task 自身の変更、人間の手の commit)—— は task の失敗で、資源を止めない(2026-12-14 の triage、issue #4622 / ADR 0498。ADR 0433 の「名前の場所を直せば通るものだけが名前の場所を止める」と ADR 0360 の書き手の軸を1つにした則)。
 
 ## 落ちた後の最低線(Post-crash minimum)
 
