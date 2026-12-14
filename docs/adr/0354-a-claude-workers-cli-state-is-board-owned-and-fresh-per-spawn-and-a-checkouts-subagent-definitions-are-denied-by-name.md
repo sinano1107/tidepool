@@ -1,5 +1,7 @@
 # Claude worker の CLI 状態は盤面所有で spawn ごとに新規、checkout の subagent 定義は名前で閉じる —— 口は settings.json だけではなかった
 
+**Status 追記: skill の閉じ方は `Skill(名前)` の deny でなく `skillOverrides` の `off` になった。下の「`[]` は ping 不要」は skill の閉じ方についての文として読む(`--disable-slash-commands` はそのまま)** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
+
 **Status 追記: 決定2 の `Agent(<名前>)` の deny は、skill の `context: fork` + `agent:` を通る経路には効かなかった(2.1.337 の実測)** —— その経路は、skill の frontmatter を許す鍵で検査し、`context` / `agent` を持つ skill を閉じることで塞ぐ([ADR 0472](0472-a-checkout-skill-reaches-the-worker-only-when-its-frontmatter-carries-keys-the-board-allows.md)、2026-12-09、issue #4339)。
 
 **Status 追記: 決定2 の「checkout の subagent 定義は worker に届けない」は agent が名指した定義を除き、決定3 の信号は文言だけ変わる** —— 名指した定義は保護ブランチから読み、盤面が許す鍵だけで組み直して届ける([ADR 0446](0446-a-subagent-definition-the-agent-names-reaches-the-worker-rebuilt-from-the-keys-the-board-allows.md)、2026-11-28、issue #4038)。閉じた理由(定義が床の軸に触る)はそのまま残る。

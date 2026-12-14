@@ -6,7 +6,8 @@
 照合と実測)。worker は写しを呼んでも拒否され、system prompt で写しを指しても変わらない。試した `Skill(x:*)` も `repo:x` に当たり、元だけを
 選ぶ deny の書き方は見つからなかった。集合の外の鍵を持つ元を閉じる deny(ADR 0472 決定2)も、同じ照合で今の解錠の写しを塞いでいる見込みが
 高い(binary の読みからで、今の frontmatter の無い写しでは測っていない)。一方、設定の `skillOverrides` の `off`(inline の `--settings` で実測)は、
-checkout の skill・command と同梱の skill を一覧から消し、写しには届いた。worker と同じ起動の形で per-task の設定 file に入れても、
+checkout の skill・command と同梱の skill を一覧から消し、写しには届いた。skill-floor canary の spawn の組み立て(`skillFloorSpawn`、盤面の system prompt と MCP の設定は無い)で per-task の設定 file に
+入れても、
 同梱の20件すべてを閉じても `Skill` は道具の面に残り、名指しの呼び出しは main の経路で checkout の skill・command(`grp:inner` の形を
 含む)・同梱の skill のどれでも、subagent と fork の経路で checkout の skill が、実行前に拒まれた。設定元の値は名前ごとに flag の file が勝つ(haiku で各1回)。CLI 組み込みの command に `off` が効くのは決まった名前の
 集合だけである(binary の読み)。Codex では、path 指定の `enabled=false` で元だけが model の一覧から消え、写しは残る(model は呼ばず、一覧の
@@ -20,7 +21,7 @@ checkout の skill・command と同梱の skill を一覧から消し、写し�
    model から呼べるかに依らず、すべて写しとして届ける(ADR 0497 決定1)。閉じる手段を1つにするので、写しの名前だけを deny から外す継ぎ目は
    作らない。Codex は今のまま、閉じた設定(path 指定の `enabled=false`)で起動する。
 2. **skill の面は、init 行の面の検査(道具の面・MCP・auto-memory と同じ問い)で、過剰の側だけを確かめる。** init の `skills` に、その spawn で
-   許可した集合(写しの呼び名を含む)の外の名前が無く、閉じた command が `slash_commands` に無いこと。不足の側(許可したのに載らない)は
+   許可した集合(写しの呼び名を含む)の外の名前が無く、`off` を当てた名前が `slash_commands` に無いこと(組み込みは除く)。不足の側(許可したのに載らない)は
    封じ込めの崩れではなく届け損ねなので、この検査では止めない(MCP の軸と同じ線引き、ADR 0108)。CLI 組み込みの command(同梱の集合を取る
    中立の cwd の ping の `slash_commands` から、その `skills` を引いたもの)は数えない —— `off` が消せない組み込みの1つの名前で止まらないため
    である。欄が読めなければ成り立って
