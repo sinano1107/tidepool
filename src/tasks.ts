@@ -5058,6 +5058,16 @@ export function liveRootResolver(db: Db, rootId: string, protectedRef: string): 
   return resolver !== undefined && isRootResolver(db, resolver, protectedRef) ? resolver : undefined;
 }
 
+/** ADR 0482 決定7 / ADR 0492 決定2: 解き手 `resolver` より先にいる、保護ブランチ `protectedRef` との未決着の根の解き手(`isRootResolver`)の id ——
+ *  走っているか、盤面の pickup 順(sort_key)で前にいる。merge back の解き手は数えない。 */
+export function rootResolversAhead(db: Db, resolver: Pick<Task, "id" | "sort_key">, protectedRef: string): string[] {
+  const ahead = db
+    .prepare(`SELECT t.id FROM tasks t WHERE ${unsettledSql("t.status")} AND ${resolverSql("t")} AND t.id <> ? AND (t.status = 'in_progress' OR t.sort_key < ?) ORDER BY t.sort_key`)
+    .pluck()
+    .all(resolver.id, resolver.sort_key) as string[];
+  return ahead.filter((id) => isRootResolver(db, id, protectedRef));
+}
+
 /** ADR 0482 決定5: 根の解き手の状態(`countStart` の後に立ったもの)、登録順 —— 盤面の名義でない cancel は `fell`。 */
 function resolversInPeriod(db: Db, rootId: string, protectedRef: string): string[] {
   const start = countStart(db, rootId, protectedRef);
