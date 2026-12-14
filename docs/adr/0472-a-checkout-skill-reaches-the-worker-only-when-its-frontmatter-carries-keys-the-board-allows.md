@@ -1,6 +1,6 @@
 # checkout の skill と command は、frontmatter が盤面の許す鍵だけのときに限り worker に届く —— 許した skill の違反は (Harness, workspace) の組を止める
 
-**Status 追記: 決定2 の閉じ方は、解錠の列が写しを届ける名前については、Claude では `Skill(<名前>)` の deny でなく `skillOverrides` の `off` にする —— deny は同じ名前の写しも塞ぐ** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-checks-on-every-spawn-that-the-override-holds.md)、2026-12-15、issue #4597)。
+**Status 追記: 決定2 の閉じ方は、Claude では `Skill(<名前>)` の deny でなく `skillOverrides` の `off` にする。閉じた skill は一覧から消えるので、決定3 の「deny しても一覧からは消えないので、worker は呼んで拒否される」は理由から落ちる(「`skills` に載せた人間の期待が黙って外れる」は残る)** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
 
 **Status 追記: 決定2 の「許す鍵で組み直した写しは作らない」は解錠の列の写しには掛けない —— 写しは許す鍵から `disable-model-invocation` を外した frontmatter を持つ(決定3 の停止の条件から外す扱いはそのまま)。決定5 の完了の門は `.tidepool/skills/**` にも掛ける** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
 

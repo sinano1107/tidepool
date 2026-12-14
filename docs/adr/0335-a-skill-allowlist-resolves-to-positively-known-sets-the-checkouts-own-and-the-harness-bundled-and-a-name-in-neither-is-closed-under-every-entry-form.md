@@ -1,6 +1,6 @@
 # skill の許可は正に知った集合(checkout が運ぶ・ハーネス同梱)への解決で、どちらにも無い名前はどの entry 形でも閉じる
 
-**Status 追記: Claude で解錠の写しを届けた名前の元と同梱の skill は `skillOverrides` の `off` で閉じ、決定3 の記録では `permitted` と `host` から外して、写しの呼び名を `permitted` に載せる** ([ADR 0501](0501-claude-closes-a-name-it-delivers-as-a-copy-with-a-skill-override-not-a-deny-and-checks-on-every-spawn-that-the-override-holds.md)、2026-12-15、issue #4597)。
+**Status 追記: Claude では、許可の外の skill を `skillOverrides` の `off` で閉じるので一覧からも消える。決定3 の記録の `permitted` は一覧に載る許可した集合(解錠の写しの呼び名を含む)になり、`host` は閉じた同梱の skill を含まない** ([ADR 0501](0501-claude-closes-the-skills-its-allowlist-closes-with-a-skill-override-not-a-deny-and-the-init-surface-check-observes-the-skill-surface.md)、2026-12-15、issue #4597)。
 
 **Status 追記: `.tidepool/skills/` の skill は解錠の列で名指し、解錠の列の集合に入る(下の ADR 0493 の追記の「定義の `skills` が名前で名指したときだけ開く」を改める)。Claude の写しの呼び名は `repo:<名前>`** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
 
