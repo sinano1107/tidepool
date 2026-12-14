@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import type { AssigneeDeps } from "../src/assignee.js";
-import { createLanding, resolverPickupAwaits } from "../src/landing.js";
+import { createLanding, registerPrPromotionFailureQuestion, resolverPickupAwaits } from "../src/landing.js";
 import type { MergeDial } from "../src/registry.js";
 import { getTask, pickupTask, recordPrOpened, registerResolver, type Task } from "../src/tasks.js";
 import { FakeGitHubClient } from "./fakes.js";
@@ -16,7 +16,10 @@ async function overlapBoard(name: string, assigneeDeps?: AssigneeDeps) {
   const { workspace, publish } = await makeLandingWorkspace(name);
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
-  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, assigneeDeps, resolveAuthority: () => profile("auto_if_ci_green") });
+  let wakes = 0;
+  const landing = createLanding({
+    defaultAgentName: "tako", db, clock, workspace, github, assigneeDeps, resolveAuthority: () => profile("auto_if_ci_green"), pollNow: () => void wakes++,
+  });
   /** `file` を変えた `task/<root>` を持つ done の根。 */
   const root = (file: string): Task => {
     const work = landingWork(db, clock);
@@ -36,7 +39,7 @@ async function overlapBoard(name: string, assigneeDeps?: AssigneeDeps) {
   const resolverOf = (r: Task, counterpart = "refs/remotes/origin/main"): Task =>
     registerResolver(db, getTask(db, r.id)!, { mark: { target: `task/${r.id}`, counterpart }, conflicted: ["shared.txt"], prNumber: null }, clock.now())!;
   const awaits = (resolver: Task) => resolverPickupAwaits(db, workspace, getTask(db, resolver.id)!);
-  return { db, clock, github, publish, landing, root, openPr, resolverOf, awaits };
+  return { db, clock, github, publish, landing, root, openPr, resolverOf, awaits, wakes: () => wakes };
 }
 
 it("path が重なり無人 merge のキューにいる根を解き手は待ち、その根が merge された後は待たない", async () => {
@@ -52,6 +55,21 @@ it("path が重なり無人 merge のキューにいる根を解き手は待ち�
   expect(b.awaits(resolver)).toBeUndefined();
 });
 
+// 待つ解き手が次の契機まで待たされないように、tick は行がキューを外れたときだけ pickup の poll を突く
+it("無人 merge の tick は、行がキューに残る回は pickup の poll を突かず、merge で行が外れた回に突く", async () => {
+  const b = await overlapBoard("resolver-overlap-wake");
+  b.openPr(b.root("shared.txt"), 2, "auto_if_ci_green");
+  b.github.scriptCiStatus("pending");
+
+  await b.landing.tick("auto_merge");
+  expect(b.wakes()).toBe(0);
+
+  b.github.scriptCiStatus("success");
+  await b.landing.tick("auto_merge");
+  expect(b.github.merged).toHaveLength(1);
+  expect(b.wakes()).toBe(1);
+});
+
 it("path が重ならないキューの根は待たない", async () => {
   const b = await overlapBoard("resolver-overlap-queue-apart");
   const resolver = b.resolverOf(b.root("shared.txt"));
@@ -64,6 +82,16 @@ it("path が重なっても merge question で人間を待つ根は待たない"
   const b = await overlapBoard("resolver-overlap-human");
   const resolver = b.resolverOf(b.root("shared.txt"));
   b.openPr(b.root("shared.txt"), 2, "escalate");
+
+  expect(b.awaits(resolver)).toBeUndefined();
+});
+
+it("path が重なっても、昇格の question が開いているキューの根は待たない", async () => {
+  const b = await overlapBoard("resolver-overlap-promotion-question");
+  const resolver = b.resolverOf(b.root("shared.txt"));
+  const stopped = b.root("shared.txt");
+  b.openPr(stopped, 2, "auto_if_ci_green");
+  registerPrPromotionFailureQuestion(b.db, getTask(b.db, stopped.id)!, "the declared repo does not match", b.clock.now(), undefined, null, true);
 
   expect(b.awaits(resolver)).toBeUndefined();
 });
