@@ -12,6 +12,7 @@ import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
 import { assertCompletable, cancelTaskDirectly, completeTask, fillEmptyWorkspace, finishTask, getTask, listChildren, logDecision, pickupTask, registerTask, sessionRealEnvironmentCheckout, type Task, taskCheckoutPath } from "../src/tasks.js";
+import { SpawnWithheldSectionsMismatchError } from "../src/withheld-sections.js";
 import {
   CheckoutHostError,
   holdsBaseline,
@@ -99,6 +100,26 @@ it.each(["empty", "removed", "maintainer"] as const)("同じ checkout は再適�
   expect(readFileSync(join(checkout, REPLAY_GUIDE_PATH), "utf8")).toBe(REPLAY_GUIDE);
   expect(git(checkout, "ls-files", "-v", "--", REPLAY_GUIDE_PATH)).toBe(`H ${REPLAY_GUIDE_PATH}`);
   expect(git(checkout, "status", "--porcelain")).toBe("");
+});
+
+// ADR 0498 決定4: spawn の時点の不一致は task の失敗 —— 本文は file と見出しを名指し、人間に task のブランチを直させる文を持たない
+it("spawn の時点で宣言が合わなければ task の失敗の型で投げ、本文は file と見出しを名指し、直し方の文を持たない", async () => {
+  const { named, task, prepare } = await prepareReplay("withheld-spawn-mismatch");
+  declareWithheld(named, REPLAY_GUIDE_PATH, "## Release");
+
+  const thrown = (() => {
+    try {
+      prepare(git(named.path, "rev-parse", "HEAD"));
+    } catch (err) {
+      return err;
+    }
+  })();
+
+  expect(thrown).toBeInstanceOf(SpawnWithheldSectionsMismatchError);
+  const { message } = thrown as Error;
+  expect(message).toContain(`${REPLAY_GUIDE_PATH} has no heading "## Release"`);
+  expect(message).not.toContain(`task/${task.id}`);
+  expect(message).not.toContain("repaired");
 });
 
 it.each([REPLAY_GUIDE_PATH, "CLAUDE.md"])("再適用で worker が編集した指示を上書きしない (%s)", async (path) => {

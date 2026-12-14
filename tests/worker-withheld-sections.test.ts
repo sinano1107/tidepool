@@ -293,10 +293,6 @@ it("task のブランチの宣言が合わなければ、spawn の線を通っ�
   const failure = await stopOf();
   expect(failure.title).toBe("worker never started for task: tidy the docs");
   expect(failure.question_items[0].options).toEqual(["abandon"]);
-  expect(failure.purpose).toContain('AGENTS.md has no heading "## Agent skills > ### Release"');
-  expect(failure.purpose).not.toContain(`task/${task.id}`);
-  expect(failure.purpose).not.toContain("repaired");
-  expect(failure.purpose).not.toContain("Cancel this Interview");
   expect(t.worker.started.filter(({ id }) => id === task.id)).toHaveLength(1);
   expect((await api(t.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("blocked");
   expect(await openWorkspaceQuarantine(ws.name)).toBeUndefined();

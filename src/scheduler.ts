@@ -778,7 +778,8 @@ export function startScheduler(deps: {
         } else {
           instructionTree = gitWithoutHistoryOverrides(checkout, "rev-parse", "--verify", "HEAD^{commit}");
         }
-        // ADR 0493 決定3〜5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
+        // ADR 0493 決定4・5: 置き換え後の版から節を落とす。受験者は自分の branch が進んでも出題の head を元にする。
+        // ADR 0498 決定4: ここで宣言が合わなければ task の失敗(`TASK_FAILURES`)で、workspace は止めない
         const source = maintainers.has(agent) ? undefined : picked.interview_target_id === null ? instructionTree : roomForkSource(db, place, picked);
         prepareWithheldSections(db, { ...place, instruction_paths: resolved.instruction_paths }, picked, { checkout, source, checkoutTree: instructionTree }, clock.now());
       }

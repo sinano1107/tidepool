@@ -387,8 +387,8 @@ function recordedRoomPredicates(
   ];
 }
 
-/** ADR 0378 決定6〜8: an edited declaration cannot silently switch between local and remote. */
-/** ADR 0493 決定3: 保護ブランチの宣言の直し方 —— skill の注入の止まり(`skillInjectionRepair`)と同じ道。 */
+/** ADR 0493 決定3 / ADR 0498 決定1・4: 保護ブランチの宣言の直し方 —— skill の注入の止まり(`skillInjectionRepair`)と同じ道。
+ *  直し方の文を持つのは門の項だけで、spawn の時点の不一致は task の失敗になり人間に直させない。 */
 function withheldSectionsRepair(workspace: WorkspaceConfig): string {
   const protectedName = protectedBranch(workspace);
   const repair = isRemoteBacked(workspace)
@@ -397,6 +397,7 @@ function withheldSectionsRepair(workspace: WorkspaceConfig): string {
   return `${repair} Then answer \`repaired\`.`;
 }
 
+/** ADR 0378 決定6〜8: an edited declaration cannot silently switch between local and remote. */
 export function isRemoteBacked(workspace: WorkspaceConfig): boolean {
   return workspaceNetworkDestination(workspace) !== undefined;
 }

@@ -4164,7 +4164,7 @@ export function prepareWithheldSections(
     plan = source === undefined ? undefined : withheldSectionsPlan(named, source);
   } catch (err) {
     // ADR 0498 決定4: ここで初めて見える不一致は書き手に返せない —— workspace を止めず task の失敗
-    throw err instanceof WithheldSectionsMismatchError ? new SpawnWithheldSectionsMismatchError(err.message) : err;
+    throw err instanceof WithheldSectionsMismatchError ? new SpawnWithheldSectionsMismatchError(err.message, { cause: err }) : err;
   }
   const files = plan?.files ?? [];
   if (files.length === 0 && previous.length === 0) {
