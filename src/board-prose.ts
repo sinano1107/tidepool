@@ -30,7 +30,7 @@ import {
   whyNoReturnDestination,
 } from "./tasks.js";
 import { type PromptRecord, TranscriptStore } from "./transcript-store.js";
-import { completionTreeGateApplies, taskBranch } from "./workspace.js";
+import { completionTreeGateApplies, EXCLUDED_FROM_WORKTREE, taskBranch } from "./workspace.js";
 
 /** doctrine の Harness の語のスロット(ADR 0157 決定3)。「委譲先の語」と「Workflow 段落の有無」の2つだけ。
  *  task ごとに変わるのは別の引数 `verbs`(task ごとの verb の差し替え —— ADR 0245 決定2 / ADR 0253 決定5)で、Harness の語ではない。 */
@@ -618,8 +618,8 @@ function keptWorkSection(taskId: string, boardRefs: readonly BoardRef[], events:
     for (const item of payload.items) reasons.push(`- ${beyondBranchWording(item, taskBranch(taskId)).fact}`);
     // ADR 0491 決定5: 門が拒む entry は完了の門と同じ事実の文で
     for (const fact of payload.refused ? refusedWorkFacts(payload.refused) : []) reasons.push(`- ${fact}`);
-    // ADR 0485 決定1: worktree だけの取り置きは履歴の無い最後の状態(項目の文)で、除いた path は入っていない(入れ子の dir を除く形は ADR 0494 が変える —— #4644)
-    for (const path of payload.excluded ?? []) reasons.push(`- not in the worktree's last state (a directory holding a .git of its own, or not a regular file): ${displayWorktreePath(path)}`);
+    // ADR 0485 決定1: worktree だけの取り置きは履歴の無い最後の状態(項目の文)で、除いた path は入っていない。入れ子の repo は除かず項目の文が名指す(ADR 0494 決定3)
+    for (const path of payload.excluded ?? []) reasons.push(`- not in the worktree's last state (${EXCLUDED_FROM_WORKTREE}): ${displayWorktreePath(path)}`);
   }
   const lines = Array.from(refs, ([ref, value]) => {
     const holds = contents.get(ref);

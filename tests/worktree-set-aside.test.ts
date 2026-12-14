@@ -3,13 +3,26 @@ import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { keptWorktreeRef, latestEventOfTask, listEvents } from "../src/events.js";
+import { keptNestedWorktreeRef, keptWorktreeRef, latestEventOfTask, listEvents } from "../src/events.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { cancelTaskDirectly, getTask, listChildren, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { quarantineWorkspace, redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, unusedLanding } from "./fakes.js";
-import { commitWork, completedInterviewRoot, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, pickedInterviewRoot, prepareAtPickup, quarantineQuestion } from "./harness.js";
+import {
+  addSubmodule,
+  commitWork,
+  completedInterviewRoot,
+  GIT_FIXTURE_TEST_TIMEOUT,
+  git,
+  HUMAN_WEBUI,
+  makeWorkspace,
+  pickedInterviewRoot,
+  prepareAtPickup,
+  quarantineQuestion,
+  submoduleSource,
+} from "./harness.js";
 import { failureQuestionOf, keptEvents, keptQuestions, leaveUntreeablePath } from "./kept-work-fixture.js";
+import { tempDir } from "./temp-dir.js";
 
 // ADR 0485 決定1・2: worker の `.git` が読めない解放は、worktree の regular file を盤面所有の repo で取り置き、取り置けなければ checkout を持つ。
 
@@ -22,8 +35,10 @@ const NOW = new Date("2026-12-14T00:00:00.000Z");
 let db: Db;
 afterEach(() => db?.close());
 
-async function pickedUp(name: string, running = true): Promise<{ named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace; pickup: number; branch: string }> {
+/** `seed` は pickup の前に名前の場所へ置く setup。 */
+async function pickedUp(name: string, running = true, seed?: (named: WorkspaceConfig) => void): Promise<{ named: WorkspaceConfig; task: Task; place: TaskCheckoutPlace; pickup: number; branch: string }> {
   const named = await makeWorkspace(name);
+  seed?.(named);
   db = openDb(":memory:");
   const registered = registerTask(db, { type: "work", title: "work", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
   const task = running ? pickupTask(db, registered, "deckhand", NOW)! : registered;
@@ -34,7 +49,16 @@ async function pickedUp(name: string, running = true): Promise<{ named: Workspac
 /** 名前の場所の `ref` の tree の path。 */
 const treePaths = (named: WorkspaceConfig, ref: string) => git(named.path, "ls-tree", "-r", "--name-only", ref).split("\n").filter(Boolean);
 
-it("読めない .git の解放は worktree の regular file をタスクブランチの tip を親にして取り置き、checkout を消して取り置きの question を立てる —— ignore は入らず、入れ子の .git を持つ dir と symlink は path を記録する", async () => {
+/** `dir` に入れ子の repo を作り、1つ commit して未 commit の編集と untracked の file を残す。 */
+function nestedRepo(dir: string) {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "--quiet");
+  commitWork(dir, "a.txt", "committed\n");
+  writeFileSync(join(dir, "a.txt"), "edited\n");
+  writeFileSync(join(dir, "untracked.txt"), "untracked\n");
+}
+
+it("読めない .git の解放は worktree の regular file をタスクブランチの tip を親にして取り置き、checkout を消して取り置きの question を立てる —— ignore は入らず、symlink は path を記録し、入れ子の .git を持つ dir は入れ子の worktree の項目に取る(ADR 0494 決定3)", async () => {
   const { named, task, place, pickup, branch } = await pickedUp("set-aside-unreadable");
   const tip = git(named.path, "rev-parse", branch);
   commitWork(place.path, "work.txt", "committed\n");
@@ -57,15 +81,92 @@ it("読めない .git の解放は worktree の regular file をタスクブラ�
   expect(existsSync(place.path)).toBe(false);
   expect(quarantineQuestion(db, "workspace", named.name)).toBeUndefined();
   expect(listEvents(db, task.id).map(({ kind }) => kind)).not.toContain("task_checkout_release_failed");
-  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ pickup, excluded: ["link", "vendor/lib"], refs: [expect.objectContaining({ ref, sha: git(named.path, "rev-parse", ref) })] })]);
+  const nestedRef = keptNestedWorktreeRef(task.id, pickup);
+  expect(treePaths(named, nestedRef)).toEqual(["vendor/lib/inner.txt"]);
+  expect(git(named.path, "rev-list", "--count", nestedRef)).toBe("1");
+  const holds = "the last state of the nested repository vendor/lib, with no history";
+  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({
+    pickup,
+    excluded: ["link"],
+    nested_repos: ["vendor/lib"],
+    refs: [expect.objectContaining({ ref, sha: git(named.path, "rev-parse", ref) }), { ref: nestedRef, sha: git(named.path, "rev-parse", nestedRef), holds }],
+  })]);
   const [question] = keptQuestions(db, task.id);
   expect(question!.purpose).toContain("with no history");
-  expect(question!.purpose).toContain("- link\n- vendor/lib");
+  expect(question!.purpose).toContain(`- ${nestedRef} at ${git(named.path, "rev-parse", nestedRef)}: ${holds}`);
+  expect(question!.purpose).toContain("These paths are not in it (a populated submodule, or not a regular file):\n- link\n\n");
   expect(question!.purpose).not.toContain(place.path);
   // 未決着の task には worker の repo の故障の failure question も立ち、retry は取り置きの question に答えるまで再開しないと言う
   const failure = failureQuestionOf(db, task.id);
   expect(failure!.purpose).toContain("does not resume until the kept-work question is answered");
   expect(failure!.purpose).not.toContain(place.path);
+});
+
+it("読めない .git の解放は、記録の tree の gitlink に当たる populated な submodule を除いて path を記録し、ほかの入れ子の repo は入れ子の worktree の項目に取る(ADR 0494 の射程の境界)", async () => {
+  const source = await submoduleSource("set-aside-submodule-source");
+  const { named, task, place, pickup } = await pickedUp("set-aside-submodule", true, (ws) => {
+    addSubmodule(ws.path, source);
+    git(ws.path, "commit", "--quiet", "-m", "add the library as a submodule");
+  });
+  rmSync(join(place.path, "mod"), { recursive: true, force: true });
+  git(place.path, "-c", "protocol.file.allow=always", "clone", "--quiet", source, "mod");
+  nestedRepo(join(place.path, "scaffold"));
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ excluded: ["mod"], nested_repos: ["scaffold"] })]);
+  expect(treePaths(named, keptNestedWorktreeRef(task.id, pickup))).toEqual(["scaffold/a.txt", "scaffold/untracked.txt"]);
+  expect(treePaths(named, keptWorktreeRef(task.id, pickup))).not.toContain("mod/lib.txt");
+});
+
+it("読めない .git の解放は、checkout の中の linked worktree と git が repo と読まない .git を持つ dir を、どちらも入れ子の worktree の項目に取る", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-linked-and-broken");
+  git(place.path, "worktree", "add", "--quiet", "-b", "side", join(place.path, "side"));
+  writeFileSync(join(place.path, "side", "wip.txt"), "on the side\n");
+  mkdirSync(join(place.path, "broken"));
+  writeFileSync(join(place.path, "broken", ".git"), "gitdir: nowhere\n");
+  writeFileSync(join(place.path, "broken", "inside.txt"), "inside\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ excluded: [], nested_repos: ["broken", "side"] })]);
+  expect(treePaths(named, keptNestedWorktreeRef(task.id, pickup))).toEqual(["broken/inside.txt", "side/README.md", "side/wip.txt"]);
+  expect(treePaths(named, keptWorktreeRef(task.id, pickup))).toEqual(["README.md"]);
+});
+
+it("読めない .git の解放でも、入れ子の .git/config の filter.*.clean・fsmonitor と hook は走らず、入れ子の worktree の file は書かれたままの中身で入る", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-nested-filter");
+  const marker = join(await tempDir("tidepool-set-aside-marker-"), "ran");
+  const scaffold = join(place.path, "scaffold");
+  nestedRepo(scaffold);
+  writeFileSync(join(scaffold, ".gitattributes"), "* filter=probe\n");
+  git(scaffold, "config", "filter.probe.clean", `touch ${marker}; echo cleaned`);
+  git(scaffold, "config", "core.fsmonitor", `touch ${marker}`);
+  for (const hook of ["post-index-change", "pre-commit", "post-commit"]) writeFileSync(join(scaffold, ".git", "hooks", hook), `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "show", `${keptNestedWorktreeRef(task.id, pickup)}:scaffold/a.txt`)).toBe("edited");
+  expect(existsSync(marker)).toBe(false);
+});
+
+it("読めない .git の解放で入れ子の worktree の stage が2段目の上限を超えれば、ref を書かずに盤面が checkout を持ち、原因は time_limit(ADR 0494 決定4 / ADR 0485 決定2)", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-nested-time-limit");
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  nestedRepo(join(place.path, "scaffold"));
+  // 外の列挙は入れ子の repo の中へ降りない —— 止まるのは入れ子の stage
+  execFileSync("mkfifo", [join(place.path, "scaffold", ".gitignore")]);
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(git(named.path, "for-each-ref", `refs/board/kept/${task.id}/`)).toBe("");
+  expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")!.payload).toMatchObject({ pickup, stage: "worktree", cause: "time_limit" });
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain("did not finish within 3 s");
 });
 
 /** worktree だけの取り置きが落ちる形(ADR 0485 決定2 の原因)を checkout に置く。 */
@@ -195,6 +296,42 @@ it.each([
   expect(kinds).toEqual(["task_checkout_opened", held ? "task_checkout_held" : "task_checkout_beyond_branch_kept", "task_checkout_released"]);
   expect(existsSync(place.path)).toBe(held);
   if (!held) expect(treePaths(named, keptWorktreeRef(task.id, pickup))).not.toContain("later.txt");
+});
+
+it("取り置きの event を書く前に落ちた解放のやり直しは、読み直さずに入れ子の worktree の項目を取り置きの commit から補う(ADR 0481 決定4)", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-resumed-nested");
+  nestedRepo(join(place.path, "scaffold"));
+  rmSync(join(place.path, ".git"), { recursive: true });
+  db.exec("CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = 'task_checkout_beyond_branch_kept' BEGIN SELECT RAISE(ABORT, 'stop the release'); END");
+  releaseWorkspace(db, place, task, NOW);
+  const refs = git(named.path, "for-each-ref", `refs/board/kept/${task.id}/`);
+  db.exec("DROP TRIGGER stop_release");
+  // 取り置き直せば項目の文が変わる worktree —— やり直しは worktree を読まない
+  nestedRepo(join(place.path, "another"));
+
+  releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
+
+  expect(git(named.path, "for-each-ref", `refs/board/kept/${task.id}/`)).toBe(refs);
+  const holds = "the last state of the nested repository scaffold, with no history";
+  const nestedRef = keptNestedWorktreeRef(task.id, pickup);
+  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ nested_repos: ["scaffold"], refs: expect.arrayContaining([expect.objectContaining({ ref: nestedRef, holds })]) })]);
+  expect(keptQuestions(db, task.id)[0]!.purpose).toContain(`${nestedRef} at ${git(named.path, "rev-parse", nestedRef)}: ${holds}`);
+});
+
+it("盤面が持つ checkout の取り置きをやり直す答えも、入れ子の worktree の項目を取り、question の本文で名指す", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-redo-nested", false);
+  nestedRepo(join(place.path, "scaffold"));
+  rmSync(join(place.path, ".git"), { recursive: true });
+  NOT_KEPT.untreeable.arrange(place, named);
+  releaseWorkspace(db, place, task, NOW);
+  rmSync(join(place.path, "git~1"), { recursive: true });
+
+  redoSetAside(db, named, keptQuestions(db, task.id)[0]!, NOW, "webui", dirname(dirname(place.path)))?.();
+
+  const nestedRef = keptNestedWorktreeRef(task.id, pickup);
+  expect(treePaths(named, nestedRef)).toEqual(["scaffold/a.txt", "scaffold/untracked.txt"]);
+  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ nested_repos: ["scaffold"] })]);
+  expect(getTask(db, keptQuestions(db, task.id)[0]!.id)!.purpose).toContain("the last state of the nested repository scaffold, with no history");
 });
 
 it("Quarantine の受理の解放済みの掃除は、盤面が持つ checkout を消さない", async () => {

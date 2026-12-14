@@ -14,9 +14,9 @@ export const keptEvents = (db: Db, taskId: string): KeptEvent[] =>
 /** task の子の取り置きの question(ADR 0481 決定5)。 */
 export const keptQuestions = (db: Db, taskId: string) => listChildren(db, taskId).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work");
 
-/** ADR 0485 決定1: 解放が worktree だけを取り置いた event(項目が `keptWorktreeRef` の1つ)。 */
+/** ADR 0485 決定1: 解放が worktree だけを取り置いた event(最初の項目が `keptWorktreeRef` —— 後ろに入れ子の worktree の項目が続きうる、ADR 0494 決定3)。 */
 export const worktreeSetAsides = (db: Db, taskId: string): KeptEvent[] =>
-  keptEvents(db, taskId).filter(({ pickup, refs }) => refs.length === 1 && refs[0]!.ref === keptWorktreeRef(taskId, pickup));
+  keptEvents(db, taskId).filter(({ pickup, refs }) => refs[0]?.ref === keptWorktreeRef(taskId, pickup));
 
 /** ADR 0485 決定2: 盤面が checkout を持った event の payload。 */
 export const heldEvents = (db: Db, taskId: string) =>
