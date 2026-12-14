@@ -1,5 +1,7 @@
 # checkout の skill と command は、frontmatter が盤面の許す鍵だけのときに限り worker に届く —— 許した skill の違反は (Harness, workspace) の組を止める
 
+**Status 追記: 決定2 の「許す鍵で組み直した写しは作らない」は解錠の列の写しには掛けない —— 写しは許す鍵から `disable-model-invocation` を外した frontmatter を持つ(決定3 の停止の条件から外す扱いはそのまま)。決定5 の完了の門は `.tidepool/skills/**` にも掛ける** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
+
 **Status 追記: 決定1 の置き場は root の4つのまま** —— 入れ子の `.claude/skills` は、vendor の抑止が効けば読み込まれず、外れれば呼ばれる前に session が回収されるので、鍵は効かない([ADR 0473](0473-a-skill-the-claude-cli-discovers-mid-session-stops-the-harness-and-the-vendors-withholding-is-the-ordinary-path-not-the-floor.md)、2026-12-09、issue #4432)。
 
 2026-12-09 の grilling(issue #4339、#4285 の副産物)で決定。worker の CLI は、checkout の `.claude/skills/**` と `.claude/commands/**` をそのまま読む。中身を書いたのが信頼できる書き手かどうかは、ADR 0448 の spawn の線が確かめる。しかし、frontmatter のどの鍵を効かせるかは vendor が決めていた。

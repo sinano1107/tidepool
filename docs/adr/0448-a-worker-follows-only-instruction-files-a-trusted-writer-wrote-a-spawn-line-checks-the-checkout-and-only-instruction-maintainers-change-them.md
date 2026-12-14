@@ -1,5 +1,7 @@
 # worker が従う指示の file は、信頼できる書き手が書いた版だけである —— spawn の線が checkout の中身を確かめ、指示の file を変えてよいのは指示の保守役だけ
 
+**Status 追記: 決定7 の解錠の列は、盤面が写しとして届ける skill をすべて名指す列になる(`.tidepool/skills/` の skill を含む)。写しは許す鍵から `disable-model-invocation` を外した frontmatter を持ち、元はその Harness が読む置き場と `.tidepool/skills/` に限る。「名前が checkout に無ければ記録する」は、どの置き場にも無ければ組を止め、ある Harness の置き場に無いだけなら記録する形に改める。Codex にも写しを届ける** ([ADR 0497](0497-the-unlock-column-names-every-skill-the-board-delivers-as-a-copy-each-harness-copies-only-from-its-own-places-and-tidepool-skills.md)、2026-12-14、issue #4597)。
+
 **Status 追記: 指示の file の集合(決定2)に `.tidepool/worker-instructions.yaml` と `.tidepool/skills/**` が入る。指示の保守役でない worker には、workspace が宣言した節を落とした版を checkout の file そのものとして渡し、決定6 の Codex への注入もその版を読む。決定8 は改める —— 出題の head から読む受験者の指示の file にも同じ除去を掛ける([ADR 0493](0493-the-board-gives-a-worker-the-instruction-files-with-the-sections-the-workspace-withholds-removed-and-worker-only-skills-live-in-tidepool-skills.md) 決定2・4・5・7、2026-12-12、issue #4526)。**
 
 **Status 追記: 決定4 の rework の文は、ターンが走った spawn に渡ったときだけ渡ったとみなし、それまでは次の spawn へ持ち越す([ADR 0487](0487-a-zero-turn-session-did-not-run-for-the-sessions-after-it-the-exit-records-whether-a-turn-ran-and-unknown-leans-toward-telling-the-worker.md) 決定3、2026-12-10、issue #4406)。**
