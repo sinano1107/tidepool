@@ -220,7 +220,7 @@ it("収束が立てた作業台の question の本文は作業台を名指し、
 
 // ADR 0492 決定4: 受理は conflict した書く先を飛ばす —— 作業台は受理の後の収束が立てる受け手が開く(旧: 最初の回答が作業台を開いて拒まれた)
 it("別の理由で先に開いていた Quarantine の回答は merge back の conflict で拒まれず作業台も開かず、その後の収束が作業台の question を立てる(pin A8)", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   // 解放は token の失敗で merge back の前に止まり、Quarantine はその理由で立つ
   const child = await completedChild(b, {
     release: (place, task) => releaseWorkspace(b.db, place, task, b.clock.now(), true, undefined, new Error("GitHub token acquisition failed"), true),
@@ -263,7 +263,7 @@ it("内容の検査は入力の tip のどれとも違う entry にだけ当た�
 /** 兄弟の task/<S>(保護ブランチから切り、sibling.txt と picked.txt の2つの commit を持つ —— 帰り先に届いていない)と、子の merge back の
  *  conflict を作業台で解いた盤面。 */
 async function resolvedBesideSibling() {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const sibling = `task/${registerTask(b.db, { type: "work", title: "sibling", purpose: "why", completion_criteria: "done", parent_id: b.parent.id }, b.clock.now(), ...HUMAN_WEBUI).id}`;
   git(b.ws.path, "branch", sibling, "main");
   git(b.ws.path, "checkout", sibling);
@@ -335,7 +335,7 @@ it("自前の clone から force push して書く先の今の値を失った ti
 });
 
 it("作業台を開けなくても conflict の拒否は立ち、その理由を言い、答え直しが作業台を開く(pin A17)", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   // 段の場所にファイルがあって作業台の dir を作れない
   const segment = dirname(workbenchPath(b.base, { task: b.parent.id }, "any"));
   writeFileSync(segment, "in the way\n");
@@ -384,7 +384,7 @@ it.each<[string, (leftover: string, b: Board) => void, "remade" | "kept" | "unre
     "unreadable",
   ],
 ])("同じ鍵の作業台が既にあるとき、開く手は中身で決める —— %s", async (_case, leave, outcome) => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const target = `task/${b.parent.id}`;
   let leftover = "";
   let source = "";

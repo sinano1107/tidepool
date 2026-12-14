@@ -1,20 +1,20 @@
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID, HUMAN_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
-import { appendEvent } from "../src/events.js";
+import { appendEvent, listEvents } from "../src/events.js";
 import type { GitHubAuth } from "../src/github-auth.js";
 import { quarantineChecks, submitAnswer } from "../src/human-verbs.js";
 import { createLanding, registerPrPromotionFailureQuestion } from "../src/landing.js";
 import { registerQuarantine } from "../src/quarantine.js";
-import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, logDecision, nextSlotTask, pickupTask, presentTask, registerResolver, registerTask, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, declarePremiseBreach, fillEmptyWorkspace, getTask, listBoard, listChildren, logDecision, nextSlotTask, pickupTask, presentTask, registerFailureQuestion, registerResolver, registerTask, resolverMarkOf, type Task } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
 import { workbenchPath } from "../src/workbench.js";
 import { quarantineWorkspace, recordTaskCheckoutTip, redoMergeBacks, releaseWorkspace, taskRunPlaceForBoard, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeGitHubClient, unusedLanding } from "./fakes.js";
-import { checkoutTaskBranch, commitWork, completeAtGate, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
-import { afterEachPush, attachUnsettledChild, convergeOn, finish, landingWork, openBoard, openPushedPr, promotionFailures, settleRepairNotMergedBack } from "./landing-fixture.js";
+import { checkoutTaskBranch, commitWork, completeAtGate, completeOnTaskBranch, failQuarantineQuestion, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeLandingWorkspace, prepareAtPickup, quarantineQuestion, WORK_COMPLETION } from "./harness.js";
+import { afterEachPush, attachUnsettledChild, completeResolver, convergeOn, fellMergeBackResolver, finish, landingWork, openBoard, openPushedPr, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { type Board, boardWithParent, childOf, completedChild, openReceivers, receivingLanding, resolveInWorkbench, takeInReceiver } from "./workbench-fixture.js";
 
@@ -124,8 +124,42 @@ it.each([
   expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(false);
 });
 
-it("conflict すれば Quarantine を立てず、書く先の持ち主に作業台と question を受け手として立て、次の収束は受け手を重ねない", async () => {
+// ADR 0492 決定2・3: agent の書く先の conflict は、盤面が書く先の持ち主の子に立てる解き手が受ける
+it("agent の書く先で conflict すれば Quarantine も作業台も立てず、盤面が書く先の持ち主の子に解き手を立て、次の収束は受け手を重ねない", async () => {
   const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  const target = `task/${b.parent.id}`;
+
+  await receivingLanding(b).converge();
+  await receivingLanding(b).converge();
+
+  expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
+  expect(openReceivers(b.db)).toEqual([]);
+  const [resolver, ...more] = resolversOf(b.db, b.parent.id);
+  expect(more).toEqual([]);
+  expect(resolverMarkOf(b.db, resolver!.id)).toEqual({ target, counterpart: `refs/heads/task/${child.id}` });
+  expect(listEvents(b.db, resolver!.id).find(({ kind }) => kind === "task_registered")?.actor_id).toBe(BOARD_ACTOR_ID);
+  expect(resolver!.purpose).toContain("these paths conflicted, with zdiff3 conflict markers: work.txt.");
+  expect(holds(b, target, child.id)).toBe(false);
+});
+
+// ADR 0492 決定2・3: 解き手が進行中の merge を解いて完了すると、その merge back が運ばれる側の内容ごと書く先へ帰り、持ち主の block が外れる
+it("解き手が merge を解いて完了すると、運ばれる側の内容が書く先に届き、持ち主は pickup される", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+
+  await completeResolver(b.db, b.clock, b.ws, resolver!, (checkout) => writeFileSync(join(checkout, "work.txt"), "from the parent\nfrom the child\n"));
+
+  expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(true);
+  expect(git(b.ws.path, "show", `task/${b.parent.id}:work.txt`)).toBe("from the parent\nfrom the child");
+  expect(nextSlotTask(b.db)?.id).toBe(b.parent.id);
+});
+
+// ADR 0492 決定7: 人間担当の書く先(書き始めたかに依らない)には解き手を立てず、作業台と question が受ける
+it("人間担当の書く先で conflict すれば Quarantine を立てず、書く先の持ち主に作業台と question を受け手として立て、次の収束は受け手を重ねない", async () => {
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const child = await completedChild(b, { release: tornDown(b) });
   const target = `task/${b.parent.id}`;
   const source = `task/${child.id}`;
@@ -136,6 +170,7 @@ it("conflict すれば Quarantine を立てず、書く先の持ち主に作業�
   expect(quarantineQuestion(b.db, "workspace", b.ws.name)).toBeUndefined();
   const [question, ...more] = openReceivers(b.db, { target });
   expect(more).toEqual([]);
+  expect(resolversOf(b.db, b.parent.id)).toEqual([]);
   expect(question).toMatchObject({ parent_id: b.parent.id, question_merge_back_carried: source });
   const workbench = realpathSync(workbenchPath(b.base, { task: b.parent.id }, source));
   expect(question!.purpose).toBe(
@@ -202,7 +237,189 @@ it("受け手が生きている書く先には、別の子の clean な内容も
   expect(holds(b, `task/${b.parent.id}`, clean.id)).toBe(false);
 });
 
-// pickup と blocked の継ぎ目: 受け手は書く先の持ち主が待つ子なので、共有の blocked 述語が表示・pickup・完了の門・早期統合のどれでも塞ぐ
+// ADR 0492 決定7 / ADR 0459 決定5: 人間が実装した持ち主の書く先と、人間しか書けない path・gitlink に当たる conflict は、解き手を立てず初めから作業台が受ける
+it.each<[string, (b: Board) => Promise<unknown>]>([
+  [
+    "書く先の持ち主を人間が実装した",
+    async (b) => {
+      completeOnTaskBranch(b.db, b.parent, HUMAN_WEBUI[0], b.clock.now(), WORK_COMPLETION, "webui");
+      await completedChild(b, { release: tornDown(b) });
+    },
+  ],
+  [
+    "conflict が人間しか書けない path に当たる",
+    async (b) => {
+      commitOnParent(b, (repo) => commitWork(repo, ".mcp.json", '{"side": "parent"}\n'));
+      await completedChild(b, { release: tornDown(b), file: ".mcp.json", body: '{"side": "child"}\n' });
+    },
+  ],
+  [
+    "conflict が gitlink に当たる",
+    async (b) => {
+      commitOnParent(b, (repo) => pointGitlink(repo, "1"));
+      await completedChild(b, { release: tornDown(b), file: "other.txt", work: (checkout) => pointGitlink(checkout, "2") });
+    },
+  ],
+])("%sなら、解き手を立てず作業台と question が受ける", async (_, conflict) => {
+  const b = await boardWithParent();
+  await conflict(b);
+
+  await receivingLanding(b).converge();
+
+  expect(resolversOf(b.db, b.parent.id)).toEqual([]);
+  expect(openReceivers(b.db, { target: `task/${b.parent.id}` })).toHaveLength(1);
+});
+
+// ADR 0492 決定7: 運ばれる側が人間担当の work でも、書く先が agent のブランチなら解き手が受ける
+it("人間担当の子の内容を agent の書く先へ運ぶ conflict は、解き手が受ける", async () => {
+  const b = await boardWithParent();
+  const human = registerTask(b.db, { type: "work", title: "human child", purpose: "why", completion_criteria: "done", parent_id: b.parent.id, assignee: HUMAN_ACTOR_ID }, b.clock.now(), ...HUMAN_WEBUI);
+  checkoutTaskBranch(b.db, b.ws, human.id, "main");
+  commitWork(b.ws.path, "work.txt", "from the human child\n");
+  git(b.ws.path, "checkout", "--quiet", "main");
+  completeOnTaskBranch(b.db, human, HUMAN_WEBUI[0], b.clock.now(), WORK_COMPLETION, "webui");
+
+  await receivingLanding(b).converge();
+
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+  expect(openReceivers(b.db)).toEqual([]);
+});
+
+// ADR 0492 決定2: 上限は運ぶ内容ごとに2本 —— 記録した相手側の値が C の今の tip を含む解き手を数え、修理で進んだ C の新しい内容は別に数える
+it.each([
+  ["C が前の2本のときのままなら、作業台と question が受ける", false, { resolvers: 2, receivers: 1 }],
+  ["修理の子で C が進んだ後は、新しい内容として解き手が受ける", true, { resolvers: 3, receivers: 0 }],
+])("C の内容を運んだと記録した解き手が2本ある書く先の conflict は、%s", async (_, repaired, expected) => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  const target = `task/${b.parent.id}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const resolver = registerResolver(b.db, b.parent, { mark: { target, counterpart: `refs/heads/task/${child.id}` }, conflicted: ["work.txt"], prNumber: null }, b.clock.now())!;
+    const values = { target: git(b.ws.path, "rev-parse", target), counterpart: git(b.ws.path, "rev-parse", `task/${child.id}`) };
+    appendEvent(b.db, { taskId: resolver.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "task_checkout_opened", path: "/gone", resolver_values: values }, at: b.clock.now() });
+    completeTask(b.db, resolver, WORK_COMPLETION, "worker", b.clock.now(), "worker");
+  }
+  if (repaired) {
+    const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
+    releaseWorkspace(b.db, taskRunPlaceForBoard(b.db, repair, () => b.ws), repair, b.clock.now(), true, undefined, undefined, true);
+  }
+
+  await receivingLanding(b).converge();
+
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(expected.resolvers);
+  expect(openReceivers(b.db, { target })).toHaveLength(expected.receivers);
+});
+
+/** 書く先の持ち主の子を、子のブランチを盤面が切る形(最初の pickup が書く先から fork する)で登録する —— 基準を撮った後に登録する子。 */
+const laterChild = ({ db, clock, parent }: Board) =>
+  registerTask(db, { type: "work", title: "later child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, clock.now(), ...HUMAN_WEBUI);
+
+/** 未決着の解き手 `resolver` の作業中に、その後に登録した兄弟が書く先の `work.txt` を変えて完了する(書く先は解き手が専有しているので待つ)。
+ *  その後に解き手が両側を並べて解いて完了し、後始末が突く書く先の pass は新しい兄弟を先に運ぶ —— 解き手自身の merge back が conflict する。 */
+async function resolverOutrun(b: Board, resolver: Task, sibling: string) {
+  await completedChild(b, { release: tornDown(b), child: laterChild(b), body: `from ${sibling}\n` });
+  await completeResolver(b.db, b.clock, b.ws, resolver, (checkout) => writeFileSync(join(checkout, "work.txt"), `${readFileSync(join(checkout, "work.txt"), "utf8").split("\n").filter((line) => !/^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/.test(line)).join("\n")}\n`));
+}
+
+// ADR 0492 決定2: 解き手自身の merge back の conflict も同じ道で受け、それは同じ内容の次の1本に数える —— R1 の merge back が conflict して立つ R2 は
+// C の2本目、R2 の merge back も届かなければ作業台と question
+it("解き手自身の merge back が conflict すれば同じ内容の2本目の解き手が立ち、その merge back も conflict すれば作業台と question が受ける —— 間に修理が C を進めても数えは続く", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  const target = `task/${b.parent.id}`;
+  await receivingLanding(b).converge();
+  const [first] = resolversOf(b.db, b.parent.id);
+  // 修理の子が task/<C> を進める —— R1 が pickup で記録し運ぶのは古い C で、R1 の merge back の前に C は新しい tip へ動く
+  const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
+  releaseWorkspace(b.db, taskRunPlaceForBoard(b.db, repair, () => b.ws), repair, b.clock.now(), true, undefined, undefined, true);
+
+  await resolverOutrun(b, first!, "sibling one");
+  expect(holds(b, `task/${child.id}`, repair.id)).toBe(true);
+
+  const second = resolversOf(b.db, b.parent.id)[1]!;
+  expect(resolverMarkOf(b.db, second.id)).toEqual({ target, counterpart: `refs/heads/task/${first!.id}` });
+  expect(openReceivers(b.db)).toEqual([]);
+
+  await resolverOutrun(b, second, "sibling two");
+
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(2);
+  expect(openReceivers(b.db, { target, carried: `task/${second.id}` })).toHaveLength(1);
+});
+
+// ADR 0492 決定5: 完了した解き手の後始末が終わるまで、書く先はその解き手の手にある —— その間に運ばれる側を直接試して2本目の解き手を立てない
+it("完了した解き手の後始末の途中は、その書く先へ運ばれる側を試さず、解き手を重ねない", async () => {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  const [resolver] = resolversOf(b.db, b.parent.id);
+  const place = await prepareAtPickup(b.db, b.ws, resolver!);
+  writeFileSync(join(place.path, "work.txt"), "from the parent\nfrom the child\n");
+  git(place.path, "commit", "--quiet", "--all", "--no-edit");
+  completeAtGate(b.db, resolver!, recordTaskCheckoutTip(b.db, place, resolver!.id, b.clock.now()), b.clock.now());
+  markTeardown(b.db, resolver!.id, b.clock.now());
+
+  await receivingLanding(b).converge();
+
+  expect(resolversOf(b.db, b.parent.id)).toHaveLength(1);
+  expect(openReceivers(b.db)).toEqual([]);
+  expect(holds(b, `task/${b.parent.id}`, child.id)).toBe(false);
+});
+
+/** 書く先 `task/<親>` に `change` で commit を1つ足す(子の最初の pickup の前 —— 基準を撮る前に名前の場所へ書く)。 */
+function commitOnParent(b: Board, change: (repo: string) => void): void {
+  git(b.ws.path, "checkout", "--quiet", `task/${b.parent.id}`);
+  change(b.ws.path);
+  git(b.ws.path, "checkout", "--quiet", "main");
+}
+
+/** `mod` を gitlink にして `digit` を並べた commit を指させ、commit する。 */
+function pointGitlink(repo: string, digit: string): void {
+  git(repo, "update-index", "--add", "--cacheinfo", `160000,${digit.repeat(40)},mod`);
+  git(repo, "commit", "--quiet", "-m", `point mod at ${digit}`);
+}
+
+/** 解き手が倒れる手(ADR 0492 決定8)のうち、failure question で abandon される。 */
+const abandonResolver = async (b: Board, resolver: Task) => {
+  registerFailureQuestion(b.db, resolver, "the resolver failed", "the session ended", b.clock.now());
+  const question = listChildren(b.db, resolver.id).find(({ type }) => type === "question")!;
+  await submitAnswer({ db: b.db, pollNow: () => {}, landing: unusedLanding, workspace: b.ws, workspacesDir: b.base }, question, [question.question_cancel_option!], undefined, () => b.clock.now(), "webui");
+};
+
+/** agent の書く先の conflict に立った解き手が `fall` で倒れ、次の収束が受け手を立てた盤面。 */
+async function fallenToWorkbench(fall: (b: Board, resolver: Task) => unknown) {
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  await receivingLanding(b).converge();
+  await fall(b, resolversOf(b.db, b.parent.id)[0]!);
+  await receivingLanding(b).converge();
+  return { b, child };
+}
+
+// ADR 0492 決定8: 作業台を開くのは解き手が託した・abandon された・人間が解き手を cancel した・2本で届かなかったとき(託すと託す行為が question を立てる)
+it.each([
+  ["人間が cancel した", (b: Board, resolver: Task) => void cancelTaskDirectly(b.db, resolver, null, b.clock.now(), {}, "webui")],
+  ["failure question で abandon された", abandonResolver],
+])("解き手が%sら、次の収束は解き手を立て直さず、作業台と question を受け手に立てる", async (_, fall) => {
+  const { b, child } = await fallenToWorkbench(fall);
+
+  expect(resolversOf(b.db, b.parent.id).map(({ status }) => status)).toEqual(["cancelled"]);
+  expect(openReceivers(b.db, { target: `task/${b.parent.id}`, carried: `task/${child.id}` })).toHaveLength(1);
+});
+
+// ADR 0492 決定8: 倒れた解き手が作業台へ倒すのは、その解き手が運んだ内容の conflict だけ —— 同じ書く先の別の内容の conflict には解き手が立つ
+it("別の子の内容に立った解き手が倒れたままでも、書く先の新しい conflict には解き手が立つ", async () => {
+  const b = await boardWithParent();
+  const other = childOf(b);
+  fellMergeBackResolver(b.db, b.clock, b.parent.id, other.id, ["work.txt"]);
+  await completedChild(b, { release: tornDown(b) });
+
+  await receivingLanding(b).converge();
+
+  expect(resolversOf(b.db, b.parent.id).filter(({ status }) => status === "todo")).toHaveLength(1);
+  expect(openReceivers(b.db)).toEqual([]);
+});
+
+// pickup と blocked の継ぎ目: 受け手(ここでは解き手)は書く先の持ち主が待つ子なので、共有の blocked 述語が表示・pickup・完了の門・早期統合のどれでも塞ぐ
 it("受け手が生きている間、書く先の持ち主は表示・pickup・完了の門・早期統合のどれでも blocked", async () => {
   const b = await boardWithParent();
   const decision = logDecision(b.db, b.parent, "split the parent", HUMAN_ACTOR_ID, b.clock.now(), "worker");
@@ -214,17 +431,19 @@ it("受け手が生きている間、書く先の持ち主は表示・pickup・�
   );
   await completedChild(b, { release: tornDown(b) });
   await receivingLanding(b).converge();
-  // 早期統合: 待っている子のうち破綻の範囲の外に残るのは受け手の question だけ
+  // 早期統合: 待っている子のうち破綻の範囲の外に残るのは解き手だけ
   declarePremiseBreach(b.db, getTask(b.db, breached.id)!, "the premise is broken", "tako", b.clock.now(), "worker");
 
   expect(presentTask(b.db, getTask(b.db, b.parent.id)!).status).toBe("blocked");
-  expect(nextSlotTask(b.db)).toBeUndefined();
+  // 拾われるのは持ち主でなく解き手
+  expect(nextSlotTask(b.db)?.id).toBe(resolversOf(b.db, b.parent.id)[0]!.id);
   expect(() => completeTask(b.db, getTask(b.db, b.parent.id)!, WORK_COMPLETION, "tako", b.clock.now(), "worker")).toThrow(DomainError);
 });
 
 it("question に答えて作業台の tip を取り込むと受け手が閉じ、持ち主は pickup される", async () => {
   const b = await boardWithParent();
   const child = await completedChild(b, { release: tornDown(b) });
+  fellMergeBackResolver(b.db, b.clock, b.parent.id, child.id, ["work.txt"]);
   await receivingLanding(b).converge();
   const target = `task/${b.parent.id}`;
   const [question] = openReceivers(b.db, { target });
@@ -238,7 +457,7 @@ it("question に答えて作業台の tip を取り込むと受け手が閉じ�
 });
 
 it("作業台の tip が運ばれる側を含まない `take in` は作業台の在り処を言って拒まれ、受け手は開いたまま", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const child = await completedChild(b, { release: tornDown(b) });
   await receivingLanding(b).converge();
   const [question] = openReceivers(b.db, { target: `task/${b.parent.id}` });
@@ -249,7 +468,7 @@ it("作業台の tip が運ばれる側を含まない `take in` は作業台の
 });
 
 it("書く先の持ち主を cancel すると、その merge back の作業台の question も閉じる", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   await completedChild(b, { release: tornDown(b) });
   await receivingLanding(b).converge();
   const [question] = openReceivers(b.db, { target: `task/${b.parent.id}` });
@@ -261,7 +480,7 @@ it("書く先の持ち主を cancel すると、その merge back の作業台�
 
 // ADR 0492 決定4: 受け手は conflict に当たった事象でなく記録と内容から導く —— 立てる前に盤面が落ちても、起動の収束が立てる
 it("conflict を見つけてから受け手を立てる前に盤面が落ちても、次の(起動の)収束が受け手を立てる", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   await completedChild(b, { release: tornDown(b) });
   const restore = failQuarantineQuestion(b.db);
   await receivingLanding(b).converge();
@@ -276,7 +495,7 @@ it("conflict を見つけてから受け手を立てる前に盤面が落ちて�
 
 // ADR 0492 決定5: 受け手を2つにしない —— 受理のやり直しは生きている受け手のいる書く先を飛ばし、conflict で拒まない
 it("別の理由の Quarantine の受理は、生きている受け手のいる書く先を撃ち直さずに受理され、受け手は開いたまま", async () => {
-  const b = await boardWithParent();
+  const b = await boardWithParent({ assignee: HUMAN_ACTOR_ID });
   const child = await completedChild(b, { release: tornDown(b) });
   await receivingLanding(b).converge();
   const [question] = openReceivers(b.db, { target: `task/${b.parent.id}` });
@@ -523,7 +742,7 @@ it("書く先の持ち主の後始末の途中の `abandon` は拒まれ、書�
 it("conflict の受け手を立てる段の盤面のバグは、workspace を止めずにその書く先への配達を止める question を1回立てる", async () => {
   const b = await boardWithParent();
   const child = await completedChild(b, { release: tornDown(b) });
-  b.db.exec("CREATE TRIGGER fail_receiver BEFORE INSERT ON tasks WHEN NEW.question_merge_back_target IS NOT NULL BEGIN SELECT RAISE(ABORT, 'receiver write failed'); END");
+  b.db.exec(`CREATE TRIGGER fail_receiver BEFORE INSERT ON tasks WHEN NEW.parent_id = '${b.parent.id}' BEGIN SELECT RAISE(ABORT, 'receiver write failed'); END`);
   vi.spyOn(console, "error").mockImplementation(() => {});
 
   await receivingLanding(b).converge();

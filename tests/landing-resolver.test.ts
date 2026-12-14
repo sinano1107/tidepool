@@ -5,7 +5,7 @@ import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import { DomainError } from "../src/domain-error.js";
 import { listEvents, listEventsOfKinds } from "../src/events.js";
 import { submitAnswer } from "../src/human-verbs.js";
-import { cancelTaskDirectly, completeTask, getTask, listChildren, registerFailureQuestion, resolverMarkOf, type Task } from "../src/tasks.js";
+import { cancelTaskDirectly, completeTask, getTask, listChildren, registerFailureQuestion, registerResolver, resolverMarkOf, type Task } from "../src/tasks.js";
 import { workbenchPath } from "../src/workbench.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, settleReviews, WORK_COMPLETION } from "./harness.js";
 import { answerPromotion, catchUpConflictRoot, completeResolver, convergeOn, promotionFailures, resolversOf, settleRepairNotMergedBack } from "./landing-fixture.js";
@@ -225,4 +225,17 @@ it("追いつきの作業台を取り込んだ retry が push の後で止まり
 
   expect((refusal as Error).message).toContain("so the board raised a conflict resolver to resolve that merge; this answer is refused.");
   expect(resolvers(c).filter(({ status }) => status === "todo")).toHaveLength(1);
+});
+
+// ADR 0492 決定2: 根の解き手の上限は変えない —— 同じ task/<root> を書く先とする merge back の解き手は、保護ブランチとの区切りの数に入らない
+it("task/<root> への merge back の解き手が2本決着した後でも、追いつきの conflict には根の解き手が立つ", async () => {
+  const c = await catchUpConflictRoot("resolver-cap-ignores-merge-back");
+  for (const carried of ["a", "b"]) {
+    const mergeBack = registerResolver(c.db, getTask(c.db, c.repair.id)!, { mark: { target: c.target, counterpart: `refs/heads/task/${carried}` }, conflicted: ["x.txt"], prNumber: null }, c.clock.now())!;
+    completeTask(c.db, mergeBack, WORK_COMPLETION, "worker", c.clock.now(), "worker");
+  }
+
+  expect(await convergeOn(c.landing, c.repair.id)).toEqual({ kind: "deferred", reason: "live_receivers", count: 1 });
+
+  expect(resolvers(c).filter(({ id }) => resolverMarkOf(c.db, id)?.counterpart === "refs/remotes/origin/main")).toHaveLength(1);
 });

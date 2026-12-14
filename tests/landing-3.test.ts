@@ -28,6 +28,7 @@ import {
   pickupTask,
   registerResolver,
   registerTask,
+  resolverMarkOf,
   type Task,
 } from "../src/tasks.js";
 import { markTeardown } from "../src/teardown.js";
@@ -86,6 +87,7 @@ import {
   convergeOn,
   droppedRepair,
   failPrepareOnce,
+  fellMergeBackResolver,
   fetchHeldAtToken,
   finish,
   forkHead,
@@ -106,6 +108,7 @@ import {
   queueAutoMerge,
   readOnNextTick,
   recordPrOpenedOutsideConvergence,
+  resolversOf,
   settleConflictingRepair,
   settleRepairNotMergedBack,
   takeInConflictingRepair,
@@ -816,6 +819,8 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
   completeOnTaskBranch(db, repair, "worker", clock.now());
   releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
+  // ADR 0492 決定8: この conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   return { ...pr, repair: getTask(db, repair.id)!, question, workbenchBase };
 }
@@ -831,8 +836,8 @@ it("merge back が conflict して後始末が閉じても、修理の内容が 
   expect(github.merged).toEqual([]);
 });
 
-// ADR 0492 決定1・3: 帰り先が決着済みの根でも、conflict は Quarantine にせず根の子として受け手を立てる
-it("帰り先が決着済みの根の修理の merge back が conflict しても、収束は MERGE_HEAD を残さず Quarantine を立てず、根に作業台の question を立てる(ADR 0356 決定5)", async () => {
+// ADR 0492 決定1・2・3: 帰り先が決着済みの根でも、conflict は Quarantine にせず根の子として受け手(agent の根なら解き手)を立てる
+it("帰り先が決着済みの根の修理の merge back が conflict しても、収束は MERGE_HEAD を残さず Quarantine を立てず、根に解き手を立てる(ADR 0356 決定5)", async () => {
   const pr = await openPushedPr("merge-back-conflict-leaves-nothing", "escalate");
   const { workspace, db, clock, work } = pr;
   finish(db, clock, work);
@@ -848,10 +853,7 @@ it("帰り先が決着済みの根の修理の merge back が conflict しても
   await createLanding({ defaultAgentName: "tako", db, clock, workspace, github: pr.github, resolveAuthority: () => profile("escalate"), workspacesDir: workbenchBase }).converge();
 
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
-  const [question] = openReceivers(db, { target: `task/${work.id}` });
-  expect(question).toMatchObject({ parent_id: work.id, question_merge_back_carried: `task/${repair.id}` });
-  // まだ答えていない question なので、出口の文は `take in` を言う
-  expect(question!.purpose).toContain(`record that with \`git merge -s ours board/task/${repair.id}\`. Then answer \`take in\`.`);
+  expect(resolversOf(db, work.id).map(({ id }) => resolverMarkOf(db, id))).toEqual([{ target: `task/${work.id}`, counterpart: `refs/heads/task/${repair.id}` }]);
   expect(() => git(workspace.path, "rev-parse", "--verify", "--quiet", "MERGE_HEAD")).toThrow();
   expect(git(workspace.path, "status", "--porcelain")).toBe("");
 });
@@ -1666,6 +1668,8 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
   };
   const takeIn = (source: string) => takeInReceiver({ db, clock, ws: workspace, base: workbenchBase }, openReceiver(db, { carried: source })!.id);
 
+  // ADR 0492 決定8: どちらの conflict も、立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(db, clock, work.id, children[1]!.id, ["repair.txt"]);
   // 新しい子から運ぶ(子孫を先に運ぶ順)—— 受け手は2つ目の子の1つだけで、根の着地はそれを待つ
   await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "deferred", reason: "live_receivers", count: 1 });
   expect(receivers()).toEqual([second]);
@@ -1680,6 +1684,7 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
 
   resolve(second);
   await takeIn(second);
+  fellMergeBackResolver(db, clock, work.id, children[0]!.id, ["repair.txt"]);
   await landing.converge();
   expect(receivers()).toEqual([first]);
   expect(github.pushes).toEqual([]);
@@ -1753,7 +1758,7 @@ it("積み残しの question への retry は、届いていない内容が conf
   await answerPromotion(db, clock, landing, workspace, failure!, "retry");
 
   expect(getTask(db, failure!.id)?.status).toBe("done");
-  expect(openReceivers(db, { target: `task/${work.id}` }).map((q) => q.question_merge_back_carried)).toEqual([`task/${repair!.id}`]);
+  expect(resolversOf(db, work.id).map(({ id }) => resolverMarkOf(db, id)?.counterpart)).toEqual([`refs/heads/task/${repair!.id}`]);
   expect(github.pushes).toHaveLength(1);
 });
 
@@ -2142,8 +2147,9 @@ it("帰り先と conflict する修理の後始末が別の理由で quarantine 
   deliverMergeBacksNow(db, workspace, clock.now(), base);
   const resumed = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: base });
   finish(db, clock, repair);
-  // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)
+  // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)—— 立った解き手を人間が cancel した後で、受け手は作業台(ADR 0492 決定8)
   releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
+  fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const quarantine = quarantineQuestion(db, "workspace", workspace.name)!;
   const workbench = () => realpathSync(workbenchPath(base, { task: work.id }, `task/${repair.id}`));
   const protectedHead = git(workspace.path, "rev-parse", "main");
