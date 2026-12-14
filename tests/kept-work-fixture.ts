@@ -4,6 +4,7 @@ import type { Db } from "../src/db.js";
 import { type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { listChildren } from "../src/tasks.js";
+import { commitWork, git } from "./harness.js";
 
 export type KeptEvent = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
 
@@ -30,3 +31,12 @@ export function leaveUntreeablePath(checkout: string): void {
 
 /** task の子の failure question(cancel option が abandon)。 */
 export const failureQuestionOf = (db: Db, taskId: string) => listChildren(db, taskId).find((child) => child.question_cancel_option === "abandon");
+
+/** `dir` に入れ子の repo を作り、1つ commit して未 commit の編集と untracked の file を残す。 */
+export function nestedRepo(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "--quiet");
+  commitWork(dir, "a.txt", "committed\n");
+  writeFileSync(join(dir, "a.txt"), "edited\n");
+  writeFileSync(join(dir, "untracked.txt"), "untracked\n");
+}
