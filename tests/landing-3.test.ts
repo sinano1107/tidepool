@@ -819,7 +819,8 @@ async function quarantinedByMergeBackConflict(name: string, merge: MergeDial) {
   const place = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: workbenchBase });
   completeOnTaskBranch(db, repair, "worker", clock.now());
   releaseWorkspace(db, place, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
-  fellMergeBackResolver(db, clock, work.id, repair.id);
+  // ADR 0492 決定8: この conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const question = quarantineQuestion(db, "workspace", workspace.name)!;
   return { ...pr, repair: getTask(db, repair.id)!, question, workbenchBase };
 }
@@ -1667,8 +1668,8 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
   };
   const takeIn = (source: string) => takeInReceiver({ db, clock, ws: workspace, base: workbenchBase }, openReceiver(db, { carried: source })!.id);
 
-  // どちらの conflict も、立った解き手を人間が cancel した後 —— 受け手は作業台と question
-  fellMergeBackResolver(db, clock, work.id, children[1]!.id);
+  // ADR 0492 決定8: どちらの conflict も、立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(db, clock, work.id, children[1]!.id, ["repair.txt"]);
   // 新しい子から運ぶ(子孫を先に運ぶ順)—— 受け手は2つ目の子の1つだけで、根の着地はそれを待つ
   await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "deferred", reason: "live_receivers", count: 1 });
   expect(receivers()).toEqual([second]);
@@ -1683,7 +1684,7 @@ it("同じ帰り先へ conflict する子が2つなら、収束は受け手を1�
 
   resolve(second);
   await takeIn(second);
-  fellMergeBackResolver(db, clock, work.id, children[0]!.id);
+  fellMergeBackResolver(db, clock, work.id, children[0]!.id, ["repair.txt"]);
   await landing.converge();
   expect(receivers()).toEqual([first]);
   expect(github.pushes).toEqual([]);
@@ -2146,9 +2147,9 @@ it("帰り先と conflict する修理の後始末が別の理由で quarantine 
   deliverMergeBacksNow(db, workspace, clock.now(), base);
   const resumed = await prepareAtPickup(db, workspace, repair, { workspacesBaseDir: base });
   finish(db, clock, repair);
-  // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)—— 立った解き手を人間が cancel した後で、受け手は作業台
+  // 受け手のいない conflict(ADR 0492 決定1 の後、conflict そのものは Quarantine にしない)—— 立った解き手を人間が cancel した後で、受け手は作業台(ADR 0492 決定8)
   releaseWorkspace(db, resumed, getTask(db, repair.id)!, clock.now(), true, undefined, new Error("GitHub token acquisition failed"));
-  fellMergeBackResolver(db, clock, work.id, repair.id);
+  fellMergeBackResolver(db, clock, work.id, repair.id, ["repair.txt"]);
   const quarantine = quarantineQuestion(db, "workspace", workspace.name)!;
   const workbench = () => realpathSync(workbenchPath(base, { task: work.id }, `task/${repair.id}`));
   const protectedHead = git(workspace.path, "rev-parse", "main");

@@ -648,15 +648,15 @@ export async function settleRepairNotMergedBack(db: Db, clock: FakeClock, worksp
 export async function settleConflictingRepair(db: Db, clock: FakeClock, workspace: WorkspaceConfig, parent: Task) {
   const repair = await settleRepairNotMergedBack(db, clock, workspace, parent.id);
   await commitThroughTaskCheckout(db, clock, workspace, parent, "repair.txt", "from the root\n");
-  fellMergeBackResolver(db, clock, parent.id, repair.id);
+  fellMergeBackResolver(db, clock, parent.id, repair.id, ["repair.txt"]);
   return repair;
 }
 
 /** (書く先 `task/<parentId>`, 運ばれる側 `task/<carriedId>`) の conflict に立った解き手を人間が cancel した記録 —— 次の収束はその conflict に解き手を立て直さず、
  *  作業台と question を受け手に立てる(ADR 0492 決定8)。作業台の場面を述べるテストの前提。 */
-export function fellMergeBackResolver(db: Db, clock: FakeClock, parentId: string, carriedId: string): void {
+export function fellMergeBackResolver(db: Db, clock: FakeClock, parentId: string, carriedId: string, conflicted: string[]): void {
   const mark = { target: `task/${parentId}`, counterpart: `refs/heads/task/${carriedId}` };
-  const resolver = registerResolver(db, getTask(db, parentId)!, { mark, conflicted: ["repair.txt"], prNumber: null }, clock.now());
+  const resolver = registerResolver(db, getTask(db, parentId)!, { mark, conflicted, prNumber: null }, clock.now());
   cancelTaskDirectly(db, resolver!, null, clock.now(), {}, "webui");
 }
 

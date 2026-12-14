@@ -848,7 +848,8 @@ it("書く先のブランチを諦めると、その merge back の作業台の 
   const place = await pickUp(b, parent);
   commitWork(place.path, "same.txt", "the parent's\n");
   releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
-  fellMergeBackResolver(b.db, b.clock, parent.id, child.id);
+  // ADR 0492 決定8: この conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(b.db, b.clock, parent.id, child.id, ["same.txt"]);
   await receivingLanding(b).converge();
   const receiver = openReceiver(b.db);
   expect(receiver?.question_merge_back_carried).toBe(`task/${child.id}`);
@@ -866,7 +867,8 @@ it("運ばれる側のブランチを諦めると、その merge back の作業�
   const place = await pickUp(b, parent);
   commitWork(place.path, "same.txt", "the parent's\n");
   releaseWorkspace(b.db, place, getTask(b.db, parent.id)!, b.clock.now());
-  fellMergeBackResolver(b.db, b.clock, parent.id, child.id);
+  // ADR 0492 決定8: この conflict に立った解き手を人間が cancel した後 —— 受け手は作業台と question
+  fellMergeBackResolver(b.db, b.clock, parent.id, child.id, ["same.txt"]);
   await receivingLanding(b).converge();
   const receiver = openReceiver(b.db, { carried: `task/${child.id}` });
   expect(receiver?.status).toBe("todo");

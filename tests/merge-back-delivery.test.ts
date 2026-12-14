@@ -323,14 +323,18 @@ async function resolverOutrun(b: Board, resolver: Task, sibling: string) {
 
 // ADR 0492 決定2: 解き手自身の merge back の conflict も同じ道で受け、それは同じ内容の次の1本に数える —— R1 の merge back が conflict して立つ R2 は
 // C の2本目、R2 の merge back も届かなければ作業台と question
-it("解き手自身の merge back が conflict すれば同じ内容の2本目の解き手が立ち、その merge back も conflict すれば作業台と question が受ける", async () => {
+it("解き手自身の merge back が conflict すれば同じ内容の2本目の解き手が立ち、その merge back も conflict すれば作業台と question が受ける —— 間に修理が C を進めても数えは続く", async () => {
   const b = await boardWithParent();
-  await completedChild(b, { release: tornDown(b) });
+  const child = await completedChild(b, { release: tornDown(b) });
   const target = `task/${b.parent.id}`;
   await receivingLanding(b).converge();
   const [first] = resolversOf(b.db, b.parent.id);
+  // 修理の子が task/<C> を進める —— R1 が pickup で記録し運ぶのは古い C で、R1 の merge back の前に C は新しい tip へ動く
+  const repair = await settleRepairNotMergedBack(b.db, b.clock, b.ws, child.id);
+  releaseWorkspace(b.db, taskRunPlaceForBoard(b.db, repair, () => b.ws), repair, b.clock.now(), true, undefined, undefined, true);
 
   await resolverOutrun(b, first!, "sibling one");
+  expect(holds(b, `task/${child.id}`, repair.id)).toBe(true);
 
   const second = resolversOf(b.db, b.parent.id)[1]!;
   expect(resolverMarkOf(b.db, second.id)).toEqual({ target, counterpart: `refs/heads/task/${first!.id}` });
@@ -374,8 +378,7 @@ function pointGitlink(repo: string, digit: string): void {
   git(repo, "commit", "--quiet", "-m", `point mod at ${digit}`);
 }
 
-/** 解き手が倒れる手(ADR 0492 決定8): 人間が直接 cancel するか、failure question で abandon される。 */
-const cancelResolver = (b: Board, resolver: Task) => void cancelTaskDirectly(b.db, resolver, null, b.clock.now(), {}, "webui");
+/** 解き手が倒れる手(ADR 0492 決定8)のうち、failure question で abandon される。 */
 const abandonResolver = async (b: Board, resolver: Task) => {
   registerFailureQuestion(b.db, resolver, "the resolver failed", "the session ended", b.clock.now());
   const question = listChildren(b.db, resolver.id).find(({ type }) => type === "question")!;
@@ -394,7 +397,7 @@ async function fallenToWorkbench(fall: (b: Board, resolver: Task) => unknown) {
 
 // ADR 0492 決定8: 作業台を開くのは解き手が託した・abandon された・人間が解き手を cancel した・2本で届かなかったとき(託すと託す行為が question を立てる)
 it.each([
-  ["人間が cancel した", cancelResolver],
+  ["人間が cancel した", (b: Board, resolver: Task) => void cancelTaskDirectly(b.db, resolver, null, b.clock.now(), {}, "webui")],
   ["failure question で abandon された", abandonResolver],
 ])("解き手が%sら、次の収束は解き手を立て直さず、作業台と question を受け手に立てる", async (_, fall) => {
   const { b, child } = await fallenToWorkbench(fall);
@@ -407,7 +410,7 @@ it.each([
 it("別の子の内容に立った解き手が倒れたままでも、書く先の新しい conflict には解き手が立つ", async () => {
   const b = await boardWithParent();
   const other = childOf(b);
-  fellMergeBackResolver(b.db, b.clock, b.parent.id, other.id);
+  fellMergeBackResolver(b.db, b.clock, b.parent.id, other.id, ["work.txt"]);
   await completedChild(b, { release: tornDown(b) });
 
   await receivingLanding(b).converge();
@@ -438,7 +441,10 @@ it("受け手が生きている間、書く先の持ち主は表示・pickup・�
 });
 
 it("question に答えて作業台の tip を取り込むと受け手が閉じ、持ち主は pickup される", async () => {
-  const { b, child } = await fallenToWorkbench(cancelResolver);
+  const b = await boardWithParent();
+  const child = await completedChild(b, { release: tornDown(b) });
+  fellMergeBackResolver(b.db, b.clock, b.parent.id, child.id, ["work.txt"]);
+  await receivingLanding(b).converge();
   const target = `task/${b.parent.id}`;
   const [question] = openReceivers(b.db, { target });
   resolveInWorkbench(realpathSync(workbenchPath(b.base, { task: b.parent.id }, `task/${child.id}`)), `task/${child.id}`);

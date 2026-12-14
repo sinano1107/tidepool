@@ -2030,7 +2030,7 @@ export async function submitAnswer(
             // ADR 0482 決定5: 作業台へ倒れる —— 印はこの事実と開いている local 着地の question から導く(拒まれる回答の後も真)
             if (outcome === "workbench") appendEvent(deps.db, { taskId: kind.task_id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "conflict_fell_to_workbench" }, at: now() });
             // ADR 0119 決定2: 解き手の登録は pickup の契機 —— 拒む回答も poll を撃つ
-            if (outcome === "raised") deps.pollNow();
+            if (outcome === "resolver raised") deps.pollNow();
             return outcome;
           };
           try {
