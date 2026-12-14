@@ -32,11 +32,15 @@ import {
   presentTask,
   QuestionClosedError,
   recordPrOpened,
+  registerFailureQuestion,
+  registerResolver,
   registerTask,
   settleQuestionAsObserved,
   type Task,
 } from "../src/tasks.js";
+import { sessionInTeardown } from "../src/teardown.js";
 import { commitTriage, raiseObjection, startTriage } from "../src/triage.js";
+import type { StopSession } from "../src/watchdog.js";
 import { quarantineWorkspace, stampTaskRecord, UnknownWorkspaceError, type WorkspaceConfig } from "../src/workspace.js";
 import { afterCiRead, awaitWindow, BOARD_CALL_USAGE, boardCallStream, FakeClock, FakeDraftClient, FakeGitHubClient, fakeHead, heldInPrepareMerge, holdAfterMerge, unusedLanding } from "./fakes.js";
 import {
@@ -177,7 +181,7 @@ it("人間の Edit は work の assignee を組み込みに解決される名前
   db = openDb(":memory:");
   const work = registerTask(db, { type: "work", title: "w", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
   const review = registerTask(db, { type: "review", title: "r", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
-  const edit = (task: Task) => editThroughHumanDoor({ db, ...BUILT_IN_FUGU }, task.id, { assignee: "fugu" }, () => NOW, "webui");
+  const edit = (task: Task) => editThroughHumanDoor({ db, pollNow: () => {}, ...BUILT_IN_FUGU }, task.id, { assignee: "fugu" }, () => NOW, "webui");
 
   expect(edit(work)).toEqual({ ok: false, failure: { kind: "domain_error", error: BUILT_IN_REFUSAL } });
   expect(edit(review)).toMatchObject({ ok: true, value: { assignee: "fugu" } });
@@ -190,7 +194,7 @@ it("shadow している間は、その名前の work の登録・子の登録・
   expect(await registerFor(SHADOWED_FUGU, "work")).toMatchObject({ ok: true, task: { assignee: "fugu" } });
   expect(await registerFor(SHADOWED_FUGU, "work", parent.id)).toMatchObject({ ok: true, task: { assignee: "fugu" } });
   expect(
-    editThroughHumanDoor({ db, ...SHADOWED_FUGU }, parent.id, { assignee: "fugu" }, () => NOW, "webui"),
+    editThroughHumanDoor({ db, pollNow: () => {}, ...SHADOWED_FUGU }, parent.id, { assignee: "fugu" }, () => NOW, "webui"),
   ).toMatchObject({ ok: true, value: { assignee: "fugu" } });
 });
 
@@ -703,7 +707,7 @@ it("人間の Edit door は、子の workspace を registry に無い名前へ�
   const child = registerTask(db, { type: "work", title: "child", purpose: "p", completion_criteria: "c", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
 
   const result = editThroughHumanDoor(
-    { db, resolveWorkspace: defaultingTo({ name: "reef", path: "/workspaces/reef" }) },
+    { db, pollNow: () => {}, resolveWorkspace: defaultingTo({ name: "reef", path: "/workspaces/reef" }) },
     child.id,
     { workspace: "not-a-real-workspace" },
     () => NOW,
@@ -1189,7 +1193,7 @@ it("エントリはあるが定義が成立しない名前の agent quarantine �
     new DomainError(`agent specialist's definition still does not hold (unknown tier "x") and still has unsettled tasks assigned`),
   );
   expect(onlyQuestion(db).status).toBe("todo");
-  editThroughHumanDoor({ db }, work.id, { assignee: "tako" }, () => NOW, "webui");
+  editThroughHumanDoor({ db, pollNow: () => {} }, work.id, { assignee: "tako" }, () => NOW, "webui");
   await expect(answer()).resolves.toMatchObject({ status: "done" });
 });
 
@@ -1875,3 +1879,69 @@ it("人間の完了の扉と cancel の扉は拒否された呼び出しで poll
   expect({ ok: results.map((r) => r.ok), polls }).toEqual({ ok: [false, false, false], polls: 0 });
 });
 
+
+/** 書く先の持ち主 `owner` の merge back の解き手を登録して拾う(走っている解き手)。 */
+function runningResolverUnder(owner: Task): Task {
+  const mark = { target: `task/${owner.id}`, counterpart: `refs/heads/task/${owner.id}-carried` };
+  return pickupTask(db, registerResolver(db, owner, { mark, conflicted: ["a.txt"], prNumber: null }, NOW)!, "deckhand", NOW)!;
+}
+
+/** 止める口の偽物: 止めた task を記録し、記録の手を撃つ。 */
+function recordingStop(): { stopped: string[]; stopSession: StopSession } {
+  const stopped: string[] = [];
+  return { stopped, stopSession: (taskId, recordStop) => (stopped.push(taskId), recordStop(), undefined) };
+}
+
+const boardCancel = (taskId: string) => listEvents(db, taskId).filter(({ kind }) => kind === "task_cancelled").map(({ actor_id }) => actor_id);
+
+// ADR 0492 決定8 / ADR 0304 決定1: 書く先の持ち主の cancel で解き手は一緒に倒れる —— 走っていれば盤面が承認なしに同じ行為で session を終わらせ、
+// cancel は盤面の名義
+it("書く先の持ち主の直接 cancel は、走っている解き手の session を承認なしに止めて盤面の名義で cancel し、後始末に入れる", async () => {
+  db = openDb(":memory:");
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const resolver = runningResolverUnder(owner);
+  const { stopped, stopSession } = recordingStop();
+
+  const result = await cancelThroughHumanDoor({ db, pollNow: () => {}, stopSession }, owner.id, undefined, () => NOW, "webui");
+
+  expect(result.ok).toBe(true);
+  expect(stopped).toEqual([resolver.id]);
+  expect(getTask(db, resolver.id)!.status).toBe("cancelled");
+  expect(sessionInTeardown(db)?.taskId).toBe(resolver.id);
+  expect(boardCancel(resolver.id)).toEqual([BOARD_ACTOR_ID]);
+});
+
+// ADR 0492 決定8: 持ち主を倒すのが回答でも同じ —— 同じ判断の兄弟の failure question の abandon が持ち主を範囲に入れる
+it("同じ判断の兄弟の failure question への abandon は、範囲に入った持ち主の走っている解き手の session を止めて盤面の名義で cancel する", async () => {
+  db = openDb(":memory:");
+  const root = registerTask(db, { type: "work", title: "root", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const [owner, sibling] = humanDecomposeTaskViaWebui(db, root, { reason: "split", children: [{ title: "owner", purpose: "p", completion_criteria: "c" }, { title: "sibling", purpose: "p", completion_criteria: "c" }] }, NOW);
+  const resolver = runningResolverUnder(owner!);
+  registerFailureQuestion(db, getTask(db, sibling!.id)!, "failed", "the sibling failed", NOW);
+  const { stopped, stopSession } = recordingStop();
+
+  await submitAnswer({ db, pollNow: () => {}, landing: unusedLanding, stopSession }, onlyQuestion(db), ["abandon"], undefined, () => NOW, "webui");
+
+  expect(stopped).toEqual([resolver.id]);
+  expect([owner!, sibling!, resolver].map(({ id }) => getTask(db, id)!.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
+  expect(boardCancel(resolver.id)).toEqual([BOARD_ACTOR_ID]);
+  expect(sessionInTeardown(db)?.taskId).toBe(resolver.id);
+});
+
+// ADR 0492 決定7 / ADR 0304 決定1: 人間担当への付け替えは走っている解き手の session を止めて盤面の名義で cancel し、収束を突く
+it("書く先の持ち主の人間担当への付け替えは、走っている解き手の session を止めて盤面の名義で cancel し、収束を突く", () => {
+  db = openDb(":memory:");
+  const owner = registerTask(db, { type: "work", title: "owner", purpose: "p", completion_criteria: "c" }, NOW, ...HUMAN_WEBUI);
+  const resolver = runningResolverUnder(owner);
+  const { stopped, stopSession } = recordingStop();
+  const polls: string[] = [];
+
+  const result = editThroughHumanDoor({ db, pollNow: () => polls.push("poll"), stopSession }, owner.id, { assignee: HUMAN_ACTOR_ID }, () => NOW, "webui");
+
+  expect(result.ok).toBe(true);
+  expect(stopped).toEqual([resolver.id]);
+  expect(getTask(db, owner.id)!.assignee).toBe(HUMAN_ACTOR_ID);
+  expect(sessionInTeardown(db)?.taskId).toBe(resolver.id);
+  expect(listEvents(db, resolver.id).find(({ kind }) => kind === "task_cancelled")).toMatchObject({ actor_id: BOARD_ACTOR_ID, payload: { resolver_owner_reassigned: owner.id } });
+  expect(polls).toEqual(["poll"]);
+});

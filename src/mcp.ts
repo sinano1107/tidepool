@@ -115,7 +115,6 @@ import {
   posedProbe,
   poseProbe,
   REPAIR_NOTICES,
-  redecompose,
   reportBrokenProbe,
   reportCompletion,
   resolverMarkOf,
@@ -129,9 +128,9 @@ import {
   taskVerbSwap,
   type Unstored,
 } from "./tasks.js";
-import { markTeardown, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
+import { markTeardown, redecomposeStoppingResolver, runTeardown, type TeardownDeps, teardownStep } from "./teardown.js";
 import { readTiers } from "./tier.js";
-import { reclaimIntoTeardown, registerFailureAndMarkTeardown } from "./watchdog.js";
+import { reclaimIntoTeardown, registerFailureAndMarkTeardown, type StopSession } from "./watchdog.js";
 import { type WorkProcess, workProcesses } from "./work-processes.js";
 import { WorkerTreeGitTimeoutError } from "./worker-tree-git-timeout.js";
 import {
@@ -191,6 +190,8 @@ export interface McpDeps {
   db: Db;
   slot: Slot;
   clock: Clock;
+  /** 再分解の範囲と一緒に倒れる走っている解き手の session を盤面が止める口(ADR 0492 決定8)。Absent → 止められず、その再分解は拒まれる。 */
+  stopSession?: StopSession;
   /** 盤面側 supervisor(ADR 0099 決定2)。最終 verb の着地後、後始末はこの
    *  **回収済み観測**の後ろでしか走らない(ADR 0109 決定1)。Absent → 容器を
    *  持たない盤面なので、観測は即座に解決したものとして扱う。 */
@@ -1654,7 +1655,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
-            const children = redecompose(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
+            const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
         }),

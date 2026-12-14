@@ -94,6 +94,7 @@ import { interviewTitle } from "./routing-review.js";
 import type { PollOutcome, TaskExecutionCandidates } from "./scheduler.js";
 import { isSettled } from "./task-status.js";
 import {
+  answerCancelRoots,
   answerQuestion,
   assertAnswerable,
   assertCompletable,
@@ -125,12 +126,14 @@ import {
   humanDecomposeTask,
   type InterviewProposal,
   interviewRoomPath,
+  isHumanAssigned,
   isRca,
   issueRepoOf,
   keptWorkAnswers,
   latestChild,
   latestPosedProbe,
   listChildren,
+  liveResolverOn,
   logDecision,
   MERGE_QUESTION_OPTIONS,
   mergeQuestionWasReplaced,
@@ -149,6 +152,7 @@ import {
   resolveTaskAgent,
   retireLandingDecisions,
   retryInterviewRoot,
+  runningResolverFallingWith,
   settleQuestionAsObserved,
   type Task,
   type TaskType,
@@ -158,7 +162,7 @@ import {
   unsettledOpenersOf,
   whyNoReturnDestination,
 } from "./tasks.js";
-import { type FailedTeardownCheck, teardownStep, type UnclosedSessionCheck } from "./teardown.js";
+import { type FailedTeardownCheck, stopResolverByBoard, teardownStep, type UnclosedSessionCheck, writeStoppingFallingResolver } from "./teardown.js";
 import { proposalTierNames, type Tier, tierNames } from "./tier.js";
 import { probeRecordContainer } from "./transcript-store.js";
 import { stageFrontInsert, triageActivity } from "./triage.js";
@@ -706,6 +710,8 @@ export interface SubmitAnswerDeps extends AssigneeDeps, RecipientRegistry {
   /** merge 回答が手元に無い PR の head を取る fetch の、盤面の GitHub 身元(ADR 0093 / ADR 0242 決定1)。 */
   githubAuth?: GitHubAuth;
   landing: Landing;
+  /** 回答の cancel と一緒に倒れる走っている解き手の session を盤面が止める口(ADR 0492 決定8)。Absent → 止められず、その回答は拒まれる。 */
+  stopSession?: StopSession;
   /** 作業台の基点: local 着地の `merge` が conflict でその task の作業台をここに開き(ADR 0371 決定7 / ADR 0382 決定1)、次の `merge` が
    *  取り込む。Absent → `resolveWorkspacesBaseDir` 自身の既定。 */
   workspacesDir?: string;
@@ -1498,6 +1504,9 @@ export interface CancelThroughHumanDoorDeps {
 
 export interface EditThroughHumanDoorDeps {
   db: Db;
+  /** 人間担当への付け替えが倒した解き手の後の作業台を、収束が立てる(ADR 0492 決定7)。 */
+  pollNow: () => void;
+  stopSession?: StopSession;
   agentRegistered?: (name: string) => boolean;
   resolvesToBuiltIn?: (name: string) => boolean;
   workspace?: WorkspaceConfig;
@@ -1729,7 +1738,13 @@ export function editThroughHumanDoor(
     if (input.workspace && hasWorkspaceField(task) && task.github_issue_number === null) {
       assertWorkspaceKnown(input.workspace, deps.resolveWorkspace, deps.workspace);
     }
-    editTask(deps.db, task, input, now(), origin);
+    const at = now();
+    // ADR 0492 決定7: 人間担当への付け替えは生きている解き手を倒す —— 走っていれば盤面が同じ行為でその session を終わらせる(ADR 0304 決定1)
+    const resolver = input.assignee === HUMAN_ACTOR_ID && !isHumanAssigned(task) ? liveResolverOn(deps.db, `task/${task.id}`) : undefined;
+    const edit = () => editTask(deps.db, task, input, at, origin, resolver);
+    if (resolver !== undefined && getTask(deps.db, resolver)!.status === "in_progress") stopResolverOrRefuse(deps, resolver, at, edit);
+    else edit();
+    if (resolver !== undefined) deps.pollNow();
     return { ok: true, value: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };
   } catch (err) {
     if (err instanceof DomainError) {
@@ -1737,6 +1752,12 @@ export function editThroughHumanDoor(
     }
     throw err;
   }
+}
+
+/** 人間の扉が倒す走っている解き手(`stopResolverByBoard`)—— 止められなければ何も書かずに拒む。 */
+function stopResolverOrRefuse(deps: { db: Db; stopSession?: StopSession }, resolverId: string, at: Date, act: () => void): void {
+  const refusal = stopResolverByBoard(deps.db, deps.stopSession, resolverId, at, act);
+  if (refusal) throw new DomainError(`cannot stop task ${resolverId}: ${refusal}`);
 }
 
 /** One human stop door: the handle checks the slot before the domain transaction writes. */
@@ -1772,6 +1793,8 @@ export async function cancelThroughHumanDoor(
   if (!task) return { ok: false, failure: { kind: "not_found", error: "task not found" } };
   try {
     const at = now();
+    // ADR 0492 決定8: 持ち主と一緒に倒れる走っている解き手は、人間の承認なしに盤面が止める
+    const falling = stopApproval === undefined ? runningResolverFallingWith(deps.db, [task.id]) : undefined;
     cancelTaskDirectly(
       deps.db,
       task,
@@ -1780,14 +1803,18 @@ export async function cancelThroughHumanDoor(
       humanCancelDefaults(deps),
       origin,
       undefined,
-      stopApproval === undefined ? undefined : {
-        taskId: stopApproval,
-        stop: (cancel) => {
-          if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
-          const refusal = deps.stopSession(stopApproval, () => recordHumanStop(deps.db, stopApproval, reason, at, origin, cancel));
-          if (refusal) throw new DomainError(`cannot stop task ${stopApproval}: ${refusal}`);
-        },
-      },
+      stopApproval !== undefined
+        ? {
+            taskId: stopApproval,
+            stop: (cancel) => {
+              if (!deps.stopSession) throw new DomainError("session stopping is unavailable");
+              const refusal = deps.stopSession(stopApproval, () => recordHumanStop(deps.db, stopApproval, reason, at, origin, cancel));
+              if (refusal) throw new DomainError(`cannot stop task ${stopApproval}: ${refusal}`);
+            },
+          }
+        : falling !== undefined
+          ? { taskId: falling, stop: (cancel) => stopResolverOrRefuse(deps, falling, at, cancel) }
+          : undefined,
     );
     deps.pollNow();
     return { ok: true, value: presentTask(deps.db, task, deps.defaultAgentName, deps.auditorName, deps.interviewerName) };
@@ -2400,7 +2427,8 @@ export async function submitAnswer(
     // 提案 question(ADR 0120 決定3・spec #615 F / ADR 0150)は回答と適用を1 transaction にする。memory の approve は承認の
     // export(pin 不一致の DomainError は回答ごと巻き戻す)、reject は reject の export、defer は何もしない(ADR 0165)。routing の approve は表の書き口で
     // 行を書く —— 回答が先に question を done にするので、書き口の陳腐化の hook はこの question 自身を決着させない
-    deps.db.transaction(() => {
+    // ADR 0492 決定8: 回答の cancel と一緒に倒れる走っている解き手は、盤面がその session を止める手の中で回答ごと書く
+    const write = (falling?: string) => deps.db.transaction(() => {
       withAnswer?.(task.id);
       const answered = answerQuestion(
         deps.db,
@@ -2413,6 +2441,7 @@ export async function submitAnswer(
         origin,
         deps.taskExecutionCandidates && { candidates: deps.taskExecutionCandidates, agentName: deps.defaultAgentName },
         deps,
+        falling,
       );
       afterAnswer?.();
       if (rootRecord) {
@@ -2465,6 +2494,7 @@ export async function submitAnswer(
         );
       }
     })();
+    writeStoppingFallingResolver(deps.db, deps.stopSession, answerCancelRoots(deps.db, task, answers[0]!), now(), write);
     // 受理された確認回答が slot を解放する唯一の門(ADR 0099 決定3)。空の再観測は
     // 上の検証節で済んでいる — ここは効果の側で、slot-release tree rule はこの
     // 解放と対で走る。再起動を越えて後始末の印だけが残っていれば、その後始末を走らせる

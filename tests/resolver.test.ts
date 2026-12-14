@@ -22,6 +22,7 @@ import {
   completeAtGate,
   completeOnTaskBranch,
   decomposeTaskViaWorker,
+  deliverMergeBacksNow,
   failEventInsert,
   GIT_FIXTURE_TEST_TIMEOUT,
   git,
@@ -932,4 +933,25 @@ it("待っている子がすべて破綻した判断の範囲に入っても、�
 
   // 解き手そのものは候補から外し、持ち主が拾われるかだけを見る
   expect(nextSlotTask(db, undefined, undefined, undefined, undefined, [resolver.id])).toBeUndefined();
+});
+
+// ADR 0492 決定3・7: 根の解き手にも同じ規則 —— 解き手が pickup で記録した値の conflict が人間しか書けない path に当たれば、その merge back は
+// `task/<root>` へ帰らず、解き手のブランチを運ぶ作業台と question が受ける
+it("根の解き手が記録した値の conflict が人間しか書けない path に当たれば、完了の後も task/<root> へ merge back せず、作業台と question が受ける", async () => {
+  const { db, ws, root } = await conflictedRoot("root-resolver-human-only", undefined, ".mcp.json");
+  const { resolver, place } = await pickedResolver(db, ws, root);
+  // 印を残したまま merge を閉じる —— 解き手の差分は始点(印つきの機械的な merge)から変わらないので門は拒まない
+  git(place.path, "add", "-A");
+  git(place.path, "commit", "--quiet", "--no-edit");
+  const judged = gate(db, ws, resolver, place);
+  expect(judged.refusal).toBeUndefined();
+  releaseWorkspace(db, place, completeAtGate(db, resolver, judged.judged!.tip, NOW), NOW, true, undefined, undefined, true);
+  const target = `task/${root.id}`;
+  const before = git(ws.path, "rev-parse", target);
+
+  deliverMergeBacksNow(db, ws, NOW);
+
+  expect(git(ws.path, "rev-parse", target)).toBe(before);
+  const questions = listChildren(db, root.id).filter(({ type, status }) => type === "question" && status === "todo");
+  expect(questions.map(({ question_merge_back_target, question_merge_back_carried }) => [question_merge_back_target, question_merge_back_carried])).toEqual([[target, `task/${resolver.id}`]]);
 });

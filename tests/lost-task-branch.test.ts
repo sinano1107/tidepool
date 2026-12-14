@@ -10,13 +10,13 @@ import { blockingRootOf, contentLeftBehindLocally, createLanding, type Landing, 
 import { HOURLY, startScheduler } from "../src/scheduler.js";
 import { implicitTaskExecutionCandidates } from "../src/server-options.js";
 import { Slot } from "../src/slot.js";
-import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, placeInAnotherWorkspace, presentTask, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
+import { countUnsettledTasksReferencing, editTask, fillEmptyWorkspace, getTask, listBoard, listChildren, liveCatchUpWorkbench, placeInAnotherWorkspace, presentTask, type RegisterTaskInput, recordPrOpened, registerTask, type Task, taskBranchLostInForce, whyNoReturnDestination } from "../src/tasks.js";
 import { queueReturnHandler, spawnFailureHandler } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { boardRefWriter, dropWorkspaceState, quarantineWorkspace, RefsMovedError, recordTaskCheckoutTip, releaseWorkspace, removeReleasedTaskCheckoutsOn, resolveTaskBranchLineage, stampTaskRecord, type WorkspaceConfig } from "../src/workspace.js";
 import { FakeClock, FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker, unusedLanding } from "./fakes.js";
 import { commitWork, completeAsEarlierVersion, completeAtGate, completeOnTaskBranch, decomposeTaskViaWorker, deliverMergeBacksNow, dropBoardBeforeFold, failEventInsert, failRefWrite, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, headRepoRecord, leaveBaseline, makeLandingWorkspace, makeWorkspace, prepareAtPickup, quarantineQuestion, recordTaskBranchCreated, SETUP_REF_WRITE, settleReviews, WORK_COMPLETION, WORKER_SPAWNED } from "./harness.js";
-import { attachUnsettledChild, commitThroughTaskCheckout, completeThroughTaskCheckout, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
+import { attachUnsettledChild, catchUpConflictRoot, commitThroughTaskCheckout, completeThroughTaskCheckout, convergeOn, failPrepareOnce, fellMergeBackResolver, finish, landingWork, openBoard, promotionFailures } from "./landing-fixture.js";
 import { tempDir } from "./temp-dir.js";
 import { openReceiver, receivingLanding } from "./workbench-fixture.js";
 
@@ -2031,4 +2031,21 @@ it("別の workspace の根を着地させている間の give-up は通る(ADR 
   expect(outcome()).toBeUndefined();
   expect(quarantineQuestion(c.db, "workspace", other.name)).toBeUndefined();
   expect(taskBranchLostInForce(c.db, unfinished.id)).toBeDefined();
+});
+
+// ADR 0492 決定6(#4669): 根の追いつきの作業台は question が開いている間だけ `task/<root>` の生きている受け手で、その question は書く先のブランチの
+// 喪失で閉じる —— give-up の後は受け手として数えない
+it("追いつきの作業台の question が開いた根の `task/<root>` を諦めると、その question は閉じ、`task/<root>` の生きている受け手に数えない", async () => {
+  const c = await catchUpConflictRoot("lost-root-closes-catch-up-workbench", { fallen: true });
+  await convergeOn(c.landing, c.repair.id);
+  const [failure] = promotionFailures(c.db, c.repair.id);
+  const protectedRef = "refs/remotes/origin/main";
+  expect(liveCatchUpWorkbench(c.db, c.repair.id, protectedRef)).toBe(failure!.id);
+
+  loseByHand(c, c.repair);
+  await giveUpOnRemote(c);
+
+  expect(quarantineQuestion(c.db, "workspace", c.workspace.name)).toBeUndefined();
+  expect(getTask(c.db, failure!.id)!.status).toBe("done");
+  expect(liveCatchUpWorkbench(c.db, c.repair.id, protectedRef)).toBeUndefined();
 });

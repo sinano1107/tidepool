@@ -33,6 +33,7 @@ import {
   type BlockingRootOf,
   cancelResolverByBoard,
   clearPendingAutoMerge,
+  contentGivenUp,
   countLiveReceivers,
   countUnsettledAttachedChildren,
   derivedWorkspace,
@@ -77,10 +78,9 @@ import {
   type Task,
   type TaskType,
   type TierRef,
-  taskBranchLostInForce,
   teardownUnfinishedUnder,
 } from "./tasks.js";
-import { markTeardown } from "./teardown.js";
+import { stopResolverByBoard } from "./teardown.js";
 import { activeTriageSession } from "./triage.js";
 import type { StopSession } from "./watchdog.js";
 import type { LandingState, RootSettledByObservation, SettledByObservation } from "./wire-contract.js";
@@ -449,8 +449,9 @@ function leftBehindTargets(db: Db, workspace: WorkspaceConfig, taskId: string): 
       .pluck()
       .all({ root: taskId }) as string[]
   ).filter(
-    // ADR 0375 決定6 / ADR 0380 決定3: 生きている根の積み残しに、死んだ task も帰り先なしの task も数えない —— 失われた ref は git で読まない
-    (id) => !taskBranchLostInForce(db, id) && !noReturnAncestor(db, workspace, getTask(db, id)!) && taskBranchExists(workspace, id),
+    // ADR 0375 決定6 / ADR 0380 決定3: 生きている根の積み残しに、死んだ task も帰り先なしの task も数えない —— 失われた ref は git で読まない。
+    // ADR 0492 決定8: 運ぶ内容が諦められた解き手も数えない(配達と同じ述語)
+    (id) => !contentGivenUp(db, id, exactProtectedBranchRef(workspace)) && !noReturnAncestor(db, workspace, getTask(db, id)!) && taskBranchExists(workspace, id),
   );
 }
 
@@ -1972,12 +1973,7 @@ export function createLanding(deps: LandingDeps): Landing {
       cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now());
       return;
     }
-    deps.stopSession?.(resolverId, () =>
-      deps.db.transaction(() => {
-        cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId);
-        markTeardown(deps.db, resolverId, deps.clock.now());
-      })(),
-    );
+    stopResolverByBoard(deps.db, deps.stopSession, resolverId, deps.clock.now(), () => cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId));
   };
   /** ADR 0482 決定4・5: 根の PR の読みが外の変化なら、根の解き手を盤面の名義で cancel し、「解けなかった」の印を外す —— 印は外の merge・close か、
    *  head が外で動いて conflict が無くなった(MERGEABLE)ときだけ外れ、開いている作業台の question は観測で閉じる。着地の記録には何も書かない

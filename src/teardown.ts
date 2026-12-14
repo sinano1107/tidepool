@@ -8,7 +8,8 @@ import type { GitHubAuth } from "./github-auth.js";
 import { requeueApprovedInstructionStops, sessionCompletionStopTip } from "./instruction-stop.js";
 
 import type { Slot } from "./slot.js";
-import { getTask, returnToQueue, type Task } from "./tasks.js";
+import { getTask, redecompose, redecomposeCancelRoots, returnToQueue, runningResolverFallingWith, type Task } from "./tasks.js";
+import type { StopSession } from "./watchdog.js";
 import {
   ensureWorkspaceToken,
   PlaceNotOpenError,
@@ -443,6 +444,49 @@ function runPlaceToRelease({ db, clock, resolve }: TeardownDeps, task: Task): Wo
     if (err instanceof PlaceNotOpenError) return undefined;
     throw err;
   }
+}
+
+/** ADR 0304 決定1 / ADR 0482 決定4 / ADR 0492 決定7・8: 盤面が走っている解き手を倒す —— その session を止める手の中で、解き手の cancel を含む `act` と後始末の
+ *  印を1つの transaction で書く。止められなければ何も書かず、止められない理由を返す(観測は読み直しに任せて捨て、人間の扉は拒否にする)。 */
+export function stopResolverByBoard(db: Db, stopSession: StopSession | undefined, resolverId: string, now: Date, act: () => void): string | undefined {
+  if (!stopSession) return "session stopping is unavailable";
+  return stopSession(resolverId, () =>
+    db.transaction(() => {
+      act();
+      markTeardown(db, resolverId, now);
+    })(),
+  );
+}
+
+/** ADR 0492 決定8 / ADR 0304 決定1: 根たち `rootIds` を倒す書き込み `write` —— 範囲に走っている解き手が入れば(`runningResolverFallingWith`)、盤面がその
+ *  session を止める手の中で書き、その解き手の id を `write` に渡す(cascade の止める承認)。止められなければ何も書かずに拒む。実行枠の数に依らない。 */
+export function writeStoppingFallingResolver<T>(db: Db, stopSession: StopSession | undefined, rootIds: string[], now: Date, write: (stoppedResolver?: string) => T): T {
+  const falling = runningResolverFallingWith(db, rootIds);
+  if (falling === undefined) return write();
+  let written: { value: T } | undefined;
+  const refusal = stopResolverByBoard(db, stopSession, falling, now, () => {
+    written = { value: write(falling) };
+  });
+  if (refusal) throw new DomainError(`cannot stop task ${falling}: ${refusal}`);
+  return written!.value;
+}
+
+/** 再分解(ADR 0121)の盤面の口 —— 破綻した判断の範囲の持ち主と一緒に倒れる走っている解き手は、盤面が同じ行為でその session を止める(ADR 0492 決定8)。 */
+export function redecomposeStoppingResolver(
+  db: Db,
+  stopSession: StopSession | undefined,
+  parent: Task,
+  input: Parameters<typeof redecompose>[2],
+  actorId: string,
+  now: Date,
+  authority: Parameters<typeof redecompose>[5],
+  isProtectedWorkspace: ((name: string) => boolean) | undefined,
+  origin: Parameters<typeof redecompose>[7],
+  assigneeDeps: Parameters<typeof redecompose>[8],
+): Task[] {
+  return writeStoppingFallingResolver(db, stopSession, redecomposeCancelRoots(db, parent), now, (stopped) =>
+    redecompose(db, parent, input, actorId, now, authority, isProtectedWorkspace, origin, assigneeDeps, stopped),
+  );
 }
 
 /** session が決着した = 後始末に入った(ADR 0113)。in-memory の callback は

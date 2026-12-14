@@ -894,6 +894,7 @@ export async function startServer(given: ServerOptions): Promise<TidepoolServer>
       taskExecutionCandidates: options.taskExecutionCandidates,
       probeIds,
       pollNow,
+      stopSession,
     }),
   );
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
