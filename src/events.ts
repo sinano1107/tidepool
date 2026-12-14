@@ -672,6 +672,8 @@ export type EventPayload =
        *  `stop_details.category`(無ければ null)で、`message.id` ごとに1つ —— この行は固定版 binary の読みで未観測(#1614)。
        *  subagent の拒否は数えない。常に置き、無ければ `[]`。 */
       refusals: (string | null)[];
+      /** ADR 0490 決定3: 許可リストの拒否(model 自身の断り `refusals` とは別)。stream の読み手が出し、欄の無い古い行は床が無いと読む。 */
+      allowlist_refusals?: AllowlistRefusals;
       usage: TokenUsage & {
         /** ADR 0094 決定2: the CLI result line's per-model `modelUsage` carried
          *  as observed, keyed by the model id the CLI reports for that entry.
@@ -916,10 +918,19 @@ export type EventPayload =
 
 export type EventKind = EventPayload["kind"];
 
+/** ADR 0490 決定3: 床ごとの許可リストの拒否 —— 配列は観測した(空なら拒否は無かった)、null はこの session では観測していない
+ *  (提供元に証拠が無いか、結果の行が無い)、鍵が無いのはその session にその床が無い。subject は拒まれた操作の文で、切り詰めない。 */
+export type AllowlistRefusals = {
+  /** Review command allowlist */
+  command?: { subject: string }[] | null;
+  /** Domain allowlist */
+  domain?: { subject: string }[] | null;
+};
+
 /** ADR 0316 決定1: live と復旧で共有する stream の観測器が作る欄。 */
 export type WorkerStreamExitFields = Required<Pick<
   Extract<EventPayload, { kind: "worker_exited" }>,
-  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran"
+  "usage" | "reported_error" | "last_message" | "model_swaps" | "refusals" | "advisor" | "turn_ran" | "allowlist_refusals"
 >>;
 
 /** Interview の採点の値(ADR 0181 決定4)。採点の verb の schema と学習器が同じこの1本を読む。 */

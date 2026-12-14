@@ -48,6 +48,7 @@ import { claudeLedgerPath } from "./subagent-ledger.js";
 import {
   carriesReadOnly,
   inInterviewRoomTree,
+  opensReviewCommandAllowlist,
   type PickupStopped,
   resolveTaskAgent,
   type Task,
@@ -371,7 +372,7 @@ export function spawnAllowedTools(
   // 1つ目は task type に依らない — 綴られるのは一度だけで、それが「MCP は両
   // プロファイルに乗る」という決定そのものである。
   const allowed = [`mcp__${MCP_SERVER_NAME}`];
-  if (taskType !== "review") return allowed;
+  if (!opensReviewCommandAllowlist(taskType)) return allowed;
   return [...allowed, ...reviewAllowedCommands.map((prefix) => `Bash(${prefix}*)`)];
 }
 
@@ -2068,6 +2069,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         verbs,
         githubVerbs: github.verbs,
         allowedDomains: workspace.allowed_domains,
+        reviewAllowedCommands: opensReviewCommandAllowlist(task.type) ? (workspace.review_allowed_commands ?? []) : undefined,
         memory,
         material,
       });
@@ -2251,7 +2253,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const finishStderrTail = readStderrTail(child.stderr);
     // teed alongside the file write (issue #32): the one reader (ADR 0316 決定1) collects what
     // worker_exited needs at exit without re-reading the file back off disk
-    const streamObserved = claudeStreamObservation();
+    const streamObserved = claudeStreamObservation({ commandFloor: opensReviewCommandAllowlist(task.type) });
     // init 行の照合(封じ込めと Worker MCP 到達性)は init 行1本で答えが出る(それ以降の行を JSON.parse し直す理由がない)。undefined は init 行をまだ見ていない
     let initStop: ResourceStop | null | undefined;
     // 走った後の Harness の停止は1 session に1回(登録も強制回収も)

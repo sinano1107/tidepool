@@ -3,7 +3,7 @@
  *  純粋: DB もファイルも触らず、帰結(quarantine・cap・行の拒否)は live の呼び手だけが撃つ(決定3)。 */
 
 import { isCapInterruptionEnvelope, isCliAuthFailureEnvelope, rowRefusalCause } from "./cli-auth.js";
-import { type AdvisorRecord, type ModelSwap, type RowRefusalCause, swapsMain, type WorkerStreamExitFields } from "./events.js";
+import { type AdvisorRecord, type AllowlistRefusals, type ModelSwap, type RowRefusalCause, swapsMain, type WorkerStreamExitFields } from "./events.js";
 import { ownEntry } from "./registry.js";
 import {
   collectRefusal,
@@ -295,6 +295,12 @@ interface StreamObservation {
   /** issue #2432: the subagents seen on the stream, keyed by `tool_use_id`, with the resolved
    *  model observed for each — null while none has been. An unpairable id gets a key of its own. */
   subagents: Map<unknown, string | null>;
+  /** ADR 0490 決定3: この session に Review command allowlist があるか —— spawn の時点の床で、観測の入力。 */
+  commandFloor: boolean;
+  /** ADR 0490 決定2: 結果の行の `permission_denials` を `tool_use_id` ごとに —— 結果の行を1つも見なければ null。 */
+  permissionDenials: Map<unknown, { tool_name?: unknown; tool_input?: { command?: unknown } }> | null;
+  /** 拒まれた呼び出しのうち、CLI が `tool_result_meta` で規則(明示の deny)か hook が断ったと言う `tool_use_id`。 */
+  refusedByRuleOrHook: Set<unknown>;
 }
 
 /** The advisor record of worker_exited (issue #33 判断6). Non-null only
@@ -400,7 +406,7 @@ function toUsage(result: StreamResultEvent): WorkerExitedUsage {
   };
 }
 
-export const claudeStreamObservation = (): StreamObservation => ({
+export const claudeStreamObservation = ({ commandFloor = false }: { commandFloor?: boolean } = {}): StreamObservation => ({
   lastResult: null,
   cliAuthFailed: false,
   capInterrupted: false,
@@ -418,7 +424,38 @@ export const claudeStreamObservation = (): StreamObservation => ({
   modelSwaps: [],
   refusals: new Map(),
   subagents: new Map(),
+  commandFloor,
+  permissionDenials: null,
+  refusedByRuleOrHook: new Set(),
 });
+
+/** ADR 0490 決定2: 結果の行ごとに `permission_denials` を足す —— 背景の subagent の拒否は前の結果の行にだけ載り(#4565 の実測1)、
+ *  `is_error` の結果の行も配列を持つ。同じ呼び出しは1度だけ。 */
+function collectPermissionDenials(observed: StreamObservation, parsed: Record<string, unknown> | null): void {
+  if (parsed?.type !== "result" || !Array.isArray(parsed.permission_denials)) return;
+  observed.permissionDenials ??= new Map();
+  for (const denial of parsed.permission_denials as Record<string, unknown>[]) {
+    if (!observed.permissionDenials.has(denial?.tool_use_id ?? {})) observed.permissionDenials.set(denial?.tool_use_id ?? {}, denial ?? {});
+  }
+}
+
+/** `tool_result_meta[].refused_by`(`rule` = 明示の deny、`hook` = PreToolUse hook)を持つ呼び出し —— 承認待ちの拒否は持たない(#4565 の実測2)。 */
+function collectRefusedByRuleOrHook(observed: StreamObservation, parsed: Record<string, unknown> | null): void {
+  if (parsed?.type !== "user" || !Array.isArray(parsed.tool_result_meta)) return;
+  for (const meta of parsed.tool_result_meta as Record<string, unknown>[]) {
+    if (typeof meta?.refused_by === "string") observed.refusedByRuleOrHook.add(meta.id);
+  }
+}
+
+/** ADR 0490 決定3: 値を足せば開く拒否だけ —— Bash の拒否から、規則か hook が断ったものを除く。Bash 以外(Edit・盤面の verb)は値では開かない。
+ *  分類の無い拒否は数える: CLI が `tool_result_meta` を落としても、拒否は黙って消えない。 */
+function allowlistRefusals(observed: StreamObservation): AllowlistRefusals {
+  const command = observed.permissionDenials &&
+    [...observed.permissionDenials].flatMap(([id, { tool_name, tool_input }]) =>
+      tool_name === "Bash" && typeof tool_input?.command === "string" && !observed.refusedByRuleOrHook.has(id) ? [{ subject: tool_input.command }] : []);
+  // #4565 の実測3: sandbox が拒んだ通信先は tool の結果の文にしか出ない(構造化された欄は `remedy.kind: "sandbox_violation"` だけ)
+  return { ...(observed.commandFloor && { command }), domain: null };
+}
 
 /** 1行の観測はここ1か所(issue #1301)。行は呼び手が1度だけ decode して渡す(see parseStreamLine)。 */
 export function observeClaudeLine(observed: StreamObservation, parsed: Record<string, unknown> | null): void {
@@ -443,6 +480,8 @@ export function observeClaudeLine(observed: StreamObservation, parsed: Record<st
   const resolved = readSubagentModel(parsed);
   if (resolved) observed.subagents.set(resolved.id ?? {}, resolved.model);
   collectRefusal(observed.refusals, parsed);
+  collectPermissionDenials(observed, parsed);
+  collectRefusedByRuleOrHook(observed, parsed);
 }
 
 /** 観測 → `worker_exited` の stream 由来の欄。live の settle と起動時の復旧が同じこれを呼ぶ(ADR 0316 決定1)。 */
@@ -455,5 +494,6 @@ export function claudeExitFields(observed: StreamObservation): WorkerStreamExitF
     reported_error: reportedError(observed.lastErrorResult),
     last_message: observed.lastMessage,
     turn_ran: observed.turnRan,
+    allowlist_refusals: allowlistRefusals(observed),
   };
 }

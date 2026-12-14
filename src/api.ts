@@ -7,6 +7,7 @@ import {
   BuiltInAgentNotEditableError,
   InvalidAgentIconError,
 } from "./agent-create.js";
+import { allowlistRefusalSummary } from "./allowlist-refusals.js";
 import { BelongingMarkMismatchError } from "./belonging-mark.js";
 import { listTranslationUsage } from "./board-call-usage.js";
 import { boardHalts } from "./board-halt.js";
@@ -186,7 +187,7 @@ import {
   triagePreview,
 } from "./triage.js";
 import type { PendingReclaim, StopSession } from "./watchdog.js";
-import type { WireContract } from "./wire-contract.js";
+import type { AllowlistRefusalSummary, WireContract } from "./wire-contract.js";
 import {
   buildWorkspaceResolver,
   heldCheckoutPath,
@@ -1781,6 +1782,11 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       if (!passedIds.has(taskId)) passedIds.set(taskId, passedCompletionId(db, getTask(db, taskId)!));
       return passedIds.get(taskId);
     };
+    const refusals = new Map<string, AllowlistRefusalSummary | null>();
+    const refusalsOf = (taskId: string) => {
+      if (!refusals.has(taskId)) refusals.set(taskId, allowlistRefusalSummary(db, taskId));
+      return refusals.get(taskId)!;
+    };
     // ADR 0485 決定3: 判断ログは event を人間に出す面 —— task の checkout の在り処を伏せる
     const entries = withCheckoutLocationsHidden(db, listLog(db, workspace?.name)).map((entry) => ({
       ...entry,
@@ -1789,6 +1795,8 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
       unread: entry.actor_id !== HUMAN_ACTOR_ID && entry.id > cursor,
       // ADR 0466 決定6・9: WebUI の完了の行の展開は task の行の通した完了を描くので、task の行が持つ報告の行にだけ出す
       passed_completion: entry.payload.kind === "completion_reported" && passedId(entry.task_id) === entry.id,
+      // ADR 0490 決定5: 完了報告の行は、その task の全 session の許可リストの拒否を載せる
+      allowlist_refusals: entry.payload.kind === "completion_reported" ? refusalsOf(entry.task_id) : null,
     }));
     sendJson(res, { entries, cursor } satisfies WireContract["GET /api/log"]);
   });

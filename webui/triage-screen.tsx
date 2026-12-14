@@ -53,6 +53,42 @@ function TpDiscards({ discards }: { discards: TpDiscard[] }) {
     </div>
   );
 }
+type TpAllowlistRefusalSummary = WireContract['GET /api/log']['entries'][number]['allowlist_refusals'];
+const ALLOWLIST_FLOOR_LABELS = { command: 'コマンド', domain: '通信先' } as const;
+/** 表示だけ1行の120字に縮める —— 記録と title は切り詰めない(ADR 0490 決定5)。 */
+const tpRefusedSubject = (subject: string) => {
+  const line = subject.split('\n')[0]!.slice(0, 120);
+  return line === subject ? line : `${line}…`;
+};
+
+// ADR 0490 決定5: 許可リストの拒否は完了報告の本文と question の本文の下に、この1つの部品で描く。観測していない床の一文は、拒否の欄を出すときだけ添える。
+function TpAllowlistRefusals({ summary }: { summary?: TpAllowlistRefusalSummary }) {
+  if (!summary) return null;
+  return (
+    <div data-testid="allowlist-refusals" style={{ fontSize: 'var(--text-xs)', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+      <div style={{ fontWeight: 600 }}>許可リストで拒まれた操作</div>
+      {(['command', 'domain'] as const).map((floor) => {
+        const shown = summary[floor];
+        if (!shown || (shown.refusals.length === 0 && !shown.unobserved)) return null;
+        return (
+          <div key={floor}>
+            {ALLOWLIST_FLOOR_LABELS[floor]}：
+            {shown.refusals.length === 0 ? '観測していません' : (
+              <>
+                {shown.refusals.map((r, i) => (
+                  <React.Fragment key={r.subject}>
+                    {i > 0 && '、'}<code title={r.subject} style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)' }}>{tpRefusedSubject(r.subject)}</code> ×{r.count}
+                  </React.Fragment>
+                ))}
+                {shown.unobserved && '（拒否を観測できなかった session もあります）'}
+              </>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 interface TpQuestion {
   id: string;
   blocking?: string | null;
@@ -86,6 +122,8 @@ interface TpQuestion {
   boardHeldTotals?: { count: number; bytes: number; at_least: boolean };
   /** 盤面がこの question の checkout を持つ間 —— 盤面が読んだ一覧と中身を出す。 */
   holdsCheckout?: boolean;
+  /** 結ばれた task の許可リストの拒否(ADR 0490 決定5)—— 盤面の `allowlist_refusals` 注釈。 */
+  allowlistRefusals?: TpAllowlistRefusalSummary;
 }
 /** approve に添える修正値。空欄は送らない(memory の宛先の null = 全員は送る)。 */
 type TpAmendment = {
@@ -131,6 +169,7 @@ type TpLogEntry = NonNullable<import('../design-system/components/board/LogEntry
   bundledObjections?: string[];
   interview?: WireContract['GET /api/log']['entries'][number]['interview'];
   noWorkRepair?: boolean;
+  allowlistRefusals?: TpAllowlistRefusalSummary;
 };
 /** scratchpad の1行(サーバが id を振る)。 */
 interface TpScratchLine {
@@ -630,6 +669,7 @@ function TpQuestionCard({ q, answer, onAnswer, locked = false, refusal, onTransl
           ? <div style={{ fontSize: 'var(--text-sm)', color: 'var(--tide-5)', marginBottom: q.note ? 6 : 14, whiteSpace: 'pre-wrap' }}>{translation.purpose}</div>
           : <div style={{ marginBottom: q.note ? 6 : 14 }}><TpTranslationNote result={translation} /></div>
       )}
+      {q.allowlistRefusals && <div style={{ marginBottom: 14 }}><TpAllowlistRefusals summary={q.allowlistRefusals} /></div>}
       {q.boardHeldTotals && (
         <div data-testid="held-checkouts" style={{ fontFamily: 'var(--font-mono)', fontSize: 'var(--text-2xs)', color: 'var(--text-muted)', marginBottom: 14 }}>
           task checkouts the board holds: {q.boardHeldTotals.count} · {q.boardHeldTotals.at_least ? 'at least ' : ''}{tpBytes(q.boardHeldTotals.bytes)}
@@ -846,6 +886,7 @@ const toLogEntryShape = (e: WireContract['GET /api/log']['entries'][number], ope
   interview: e.interview,
   // 異議しても work の修理子が立たない判断の行(ADR 0301 決定6)
   noWorkRepair: e.no_work_repair,
+  allowlistRefusals: e.allowlist_refusals,
 });
 
 // The entry keys with a commit-pending objection (ADR 0085): the union of
@@ -1198,6 +1239,7 @@ function TriageScreen({ data, onCommit, loadTreeContext, onAnswer, onObject, onS
                 onExpand={hasTreeContext ? () => toggleTreeContext(k, l) : undefined}
                 onOpenMemoryEntry={onOpenMemoryEntry}
               />
+              {l.allowlistRefusals && <div style={{ padding: '2px 14px 10px' }}><TpAllowlistRefusals summary={l.allowlistRefusals} /></div>}
               {logTranslateOn && logTranslations[k] && logTranslations[k].status !== 'throttled' && (
                 <div style={{ padding: '2px 14px 10px', background: 'var(--surface-recessed)' }}>
                   {logTranslations[k].status === 'translated'

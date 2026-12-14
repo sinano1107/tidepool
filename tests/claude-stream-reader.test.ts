@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { claudeStreamObservation, observeClaudeLine } from "../src/claude-stream-reader.js";
+import { claudeExitFields, claudeStreamObservation, observeClaudeLine } from "../src/claude-stream-reader.js";
 
 const INITIALIZATION_FAILURE = "Sandbox is required but failed to initialize: Failed to create bridge sockets after 5 attempts. Restart to retry.";
 const toolUse = (name: string, id = "bash-1", parent: string | null = null) => ({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", id, name, input: {} }] } });
@@ -146,4 +146,54 @@ it("Claude の読み手は同じ session の2度目の発見で最初の発見�
   observeClaudeLine(observed, commandsChanged([command("simplify", "s"), command("first", "1"), command("second", "2")]));
 
   expect(observed.skillDiscovery).toBe("first: 1");
+});
+
+/** CLI 2.1.337 の実測(#4565)の形: 結果の行の `permission_denials` の1件と、拒まれた呼び出しの tool_result の行の `tool_result_meta`。 */
+const denial = (id: string, command: string, tool = "Bash") => ({ tool_name: tool, tool_use_id: id, tool_input: tool === "Bash" ? { command, description: "d" } : { number: 4438 } });
+const result = (denials: unknown[], extra: Record<string, unknown> = {}) => ({ type: "result", is_error: false, permission_denials: denials, ...extra });
+const refusedMeta = (id: string, meta: Record<string, unknown>, parent: string | null = null) => ({
+  type: "user",
+  parent_tool_use_id: parent,
+  message: { content: [{ type: "tool_result", tool_use_id: id, is_error: true, content: "refused" }] },
+  tool_result_meta: [{ id, ...meta }],
+});
+const APPROVAL_WAIT = { non_execution_kind: "user-rejected", permission_decision: { decision: "reject", source: "config" } };
+const EXPLICIT_DENY = { non_execution_kind: "permission-rule", refused_by: "rule", permission_decision: { decision: "reject", source: "config", reason_type: "subcommandResults" } };
+const HOOK = { non_execution_kind: "permission-rule", refused_by: "hook", permission_decision: { decision: "reject", source: "hook", reason_type: "hook" } };
+const ASYNC_SUBAGENT = { non_execution_kind: "permission-rule", permission_decision: { decision: "reject", source: "config", reason_type: "asyncAgent" } };
+const commandRefusals = (lines: unknown[]) => {
+  const observed = claudeStreamObservation({ commandFloor: true });
+  for (const line of lines) observeClaudeLine(observed, line as Record<string, unknown>);
+  return claudeExitFields(observed).allowlist_refusals.command;
+};
+
+it("Claude の読み手は承認待ちで拒まれた Bash を、subagent の分も含めて許可リストの拒否として数える(#4565 の実測1・2)", () => {
+  expect(commandRefusals([
+    refusedMeta("b1", APPROVAL_WAIT),
+    refusedMeta("b2", APPROVAL_WAIT, "agent-1"),
+    refusedMeta("b3", ASYNC_SUBAGENT, "agent-1"),
+    result([denial("b1", "npx vitest run tests/permission.test.ts"), denial("b2", "gh issue view 4438 --comments"), denial("b3", "node -e 1")]),
+  ])).toEqual([{ subject: "npx vitest run tests/permission.test.ts" }, { subject: "gh issue view 4438 --comments" }, { subject: "node -e 1" }]);
+});
+
+it.each([
+  ["明示の deny", [refusedMeta("b1", EXPLICIT_DENY), result([denial("b1", "git commit --allow-empty -m x")])]],
+  ["deny に当たった部分を持つ複合コマンド", [refusedMeta("b1", EXPLICIT_DENY), result([denial("b1", "uname -r; git commit --allow-empty -m y")])]],
+  ["hook の拒否", [refusedMeta("b1", HOOK), result([denial("b1", "echo hookme")])]],
+  ["subagent から盤面の verb を止めた hook", [refusedMeta("m1", HOOK, "agent-1"), result([denial("m1", "", "mcp__tidepool__gh_issue_view")])]],
+  ["Edit の拒否", [result([{ tool_name: "Edit", tool_use_id: "e1", tool_input: { file_path: "a.ts" } }])]],
+] as const)("Claude の読み手は %s を許可リストの拒否に数えない —— 値を足しても開かない(#4565 の実測2)", (_, lines) => {
+  expect(commandRefusals([...lines])).toEqual([]);
+});
+
+it("Claude の読み手は拒否の分類の無い Bash の拒否を数える —— CLI が分類を落としても拒否は黙って消えない", () => {
+  expect(commandRefusals([result([denial("b1", "npm test")])])).toEqual([{ subject: "npm test" }]);
+});
+
+it("Claude の読み手は全ての結果の行の拒否を、同じ呼び出しを1度だけ数える —— 背景の subagent の拒否は前の結果の行にだけ載る(#4565 の実測1)", () => {
+  expect(commandRefusals([
+    result([denial("b1", "node -e 1")]),
+    result([denial("b2", "npm test"), denial("b1", "node -e 1")], { is_error: true, api_error_status: 500 }),
+    result([]),
+  ])).toEqual([{ subject: "node -e 1" }, { subject: "npm test" }]);
 });

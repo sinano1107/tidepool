@@ -1125,6 +1125,32 @@ describe("ClaudeCodeWorker", () => {
     );
   });
 
+  const REVIEW_COMMANDS = "Commands that are not read-only are deny-by-default. ";
+  const withReviewCommands = (commands: string) => ({ "workspaces.yaml": `tidepool:\n  path: ${FIXTURE_WORKSPACE}${commands}\n` });
+
+  it.each([
+    ["前置がある review", "review", "\n  review_allowed_commands:\n    - npm test\n    - npx vitest run",
+      `${REVIEW_COMMANDS}This session may run only commands starting with: \`npm test\`, \`npx vitest run\`. Do not retry a refused command; use one of these forms.`],
+    ["値が空の review", "review", "",
+      `${REVIEW_COMMANDS}This session cannot run any command that is not read-only. Do not retry a refused command.`],
+  ] as const)("%s の session は許されたコマンドの前置を、通信先の許可リストと同じ形の英語で伝える(ADR 0490 決定7)", async (_, type, commands, line) => {
+    const { start, calls } = await makeWorker(withReviewCommands(commands));
+
+    start(`task-review-commands-${commands.length}`, null, "deckhand", type);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(systemText(calls[0]!.args)).toContain(line);
+  });
+
+  it("review 以外の type の session には、workspace に前置があってもコマンドの許可リストを並べない(ADR 0490 決定7)", async () => {
+    const { start, calls } = await makeWorker(withReviewCommands("\n  review_allowed_commands:\n    - npm test"));
+
+    start("task-work-commands");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+
+    expect(systemText(calls[0]!.args)).not.toContain(REVIEW_COMMANDS);
+  });
+
   it("Workflow ツールを spawn 時に無効化する(オーケストレーションは worker にカテゴリ禁止・ADR 0010 追補 / issue #31)", async () => {
     const { start, calls } = await makeWorker();
     start();
@@ -5778,6 +5804,20 @@ describe("root の出力の読み切り(issue #1336 / ADR 0201)", () => {
       output_closed: true,
       turn_ran: false,
     });
+  });
+
+  it.each([
+    ["review", { command: [{ subject: "npx vitest run" }], domain: null }],
+    ["work", { domain: null }],
+  ] as const)("live の %s は spawn の時点の床で許可リストの拒否を記録する —— 復旧と同じ読み手(ADR 0490 決定3 / ADR 0316 決定1)", async (type, expected) => {
+    const f = await makeWorker();
+    f.start(`task-allowlist-${type}`, undefined, undefined, type);
+    await vi.waitFor(() => expect(f.calls).toHaveLength(1));
+
+    await lateOutput(f, { stdout: resultLine({ permission_denials: [{ tool_name: "Bash", tool_use_id: "b1", tool_input: { command: "npx vitest run" } }] }) });
+
+    const exited = exitedOf(f.db, `task-allowlist-${type}`);
+    expect(exited?.kind === "worker_exited" && exited.allowlist_refusals).toEqual(expected);
   });
 
   it("exit のあと読み切りの前に届いた stderr の末尾が stderr_tail に載る", async () => {
