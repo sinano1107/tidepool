@@ -19,7 +19,7 @@ import {
   submoduleSource,
   WORK_COMPLETION,
 } from "./harness.js";
-import { keptEvents, keptQuestions } from "./kept-work-fixture.js";
+import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo } from "./kept-work-fixture.js";
 import { tempDir } from "./temp-dir.js";
 
 // ADR 0494 決定3: 門の無い解放は、記録が持てない入れ子の repo があれば task/<id> を動かさず作業を丸ごと取り置き、入れ子の worktree を
@@ -90,14 +90,6 @@ async function examineeSession() {
   return observed(db, room, task, place);
 }
 
-/** `dir` に入れ子の repo を作り、1つ commit して未 commit の編集と untracked の file を残す。 */
-function nestedRepo(dir: string) {
-  mkdirSync(dir, { recursive: true });
-  git(dir, "init", "--quiet");
-  commitWork(dir, "a.txt", "committed\n");
-  writeFileSync(join(dir, "a.txt"), "edited\n");
-  writeFileSync(join(dir, "untracked.txt"), "untracked\n");
-}
 
 it("未決着の解放は入れ子の repo があれば task/<id> を動かさず、commit・WIP・入れ子の worktree を同じ取り置きに入れる", async () => {
   const s = await session();
@@ -354,4 +346,20 @@ it.each([
   expect(s.nestedItem()).not.toContain("mod/fresh.log");
   const nested = s.nestedSha()!;
   expect(git(s.ws.path, "show", `${nested}:mod/build.log`)).toBe("v2");
+});
+
+it("入れ子の repo の中に git が tree に持てない path があれば、黙って欠いた項目にせず、今の取り置けない作業の経路(task の失敗として checkout を残す)に入る", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  nestedRepo(join(s.place.path, "scaffold"));
+  leaveUntreeablePath(join(s.place.path, "scaffold"));
+
+  s.release();
+
+  expect(s.namedTip()).toBe(before);
+  expect(s.keptRefs()).toEqual([]);
+  expect(existsSync(join(s.place.path, "scaffold", "git~1", "x"))).toBe(true);
+  expect(listEvents(s.db, s.task.id).filter(({ kind }) => kind === "task_checkout_release_failed").map(({ payload }) => payload)).toEqual([
+    expect.objectContaining({ reason: expect.stringContaining("git cannot hold scaffold/git~1/x in a tree") }),
+  ]);
 });

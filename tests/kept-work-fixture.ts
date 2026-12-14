@@ -4,6 +4,7 @@ import type { Db } from "../src/db.js";
 import { type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { listChildren } from "../src/tasks.js";
+import { commitWork, git } from "./harness.js";
 
 export type KeptEvent = Extract<EventPayload, { kind: "task_checkout_beyond_branch_kept" }>;
 
@@ -14,9 +15,9 @@ export const keptEvents = (db: Db, taskId: string): KeptEvent[] =>
 /** task の子の取り置きの question(ADR 0481 決定5)。 */
 export const keptQuestions = (db: Db, taskId: string) => listChildren(db, taskId).filter((child) => child.type === "question" && questionKindOf(child).kind === "kept_work");
 
-/** ADR 0485 決定1: 解放が worktree だけを取り置いた event(項目が `keptWorktreeRef` の1つ)。 */
+/** ADR 0485 決定1: 解放が worktree だけを取り置いた event(最初の項目が `keptWorktreeRef` —— 後ろに入れ子の worktree の項目が続きうる、ADR 0494 決定3)。 */
 export const worktreeSetAsides = (db: Db, taskId: string): KeptEvent[] =>
-  keptEvents(db, taskId).filter(({ pickup, refs }) => refs.length === 1 && refs[0]!.ref === keptWorktreeRef(taskId, pickup));
+  keptEvents(db, taskId).filter(({ pickup, refs }) => refs[0]?.ref === keptWorktreeRef(taskId, pickup));
 
 /** ADR 0485 決定2: 盤面が checkout を持った event の payload。 */
 export const heldEvents = (db: Db, taskId: string) =>
@@ -30,3 +31,12 @@ export function leaveUntreeablePath(checkout: string): void {
 
 /** task の子の failure question(cancel option が abandon)。 */
 export const failureQuestionOf = (db: Db, taskId: string) => listChildren(db, taskId).find((child) => child.question_cancel_option === "abandon");
+
+/** `dir` に入れ子の repo を作り、1つ commit して未 commit の編集と untracked の file を残す。 */
+export function nestedRepo(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  git(dir, "init", "--quiet");
+  commitWork(dir, "a.txt", "committed\n");
+  writeFileSync(join(dir, "a.txt"), "edited\n");
+  writeFileSync(join(dir, "untracked.txt"), "untracked\n");
+}

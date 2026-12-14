@@ -273,8 +273,8 @@ export type EventPayload =
   // ADR 0481 決定4・5: 門の無い解放が path の checkout のブランチ外の作業を名前の場所に取り置いた —— pickup は鍵の pickup の event id、
   // items は当たった項目、refs は書いた取り置きの ref と値と中身、outside_worktrees は実体が checkout の中に無くて読まなかった linked worktree。
   // 取り置き済みかはこれで判じる。ADR 0491 決定5: refused はブランチの上の作業を完了の門が拒むので取り置いたときの判定(items とは別の項目)
-  // ADR 0485 決定1: excluded は worktree だけの取り置き(`keptWorktreeRef`)が除いた path —— 入れ子の `.git` を持つ dir と regular file でないもの
-  // (入れ子の dir を除く形は ADR 0494 決定3・4 が変える —— #4644)
+  // ADR 0485 決定1: excluded は worktree だけの取り置き(`keptWorktreeRef`)が除いた path —— populated な submodule と regular file でないもの。
+  // ADR 0494 決定3: nested_repos は入れ子の worktree の項目(1段目は `keptNestedWorktreeRef`、2段目は `keptWorktreeNestedRef`)に取った入れ子の repo
   | { kind: "task_checkout_beyond_branch_kept"; path: string; pickup: number; items: BeyondBranchItem[]; refused?: RefusedWork; nested_repos?: string[]; excluded?: string[]; refs: KeptRef[]; outside_worktrees: UnreadWorktree[] }
   // ADR 0485 決定2: 取り置きの2段がどちらも名前の場所の側以外の原因で落ち、盤面が pickup の checkout を消さずに持つ —— 在り処は持たない。
   // stage は試した段、files と bytes は持った時点の regular file の数と合計(at_least なら walk の上限で止まった下限)
@@ -1003,6 +1003,9 @@ export const keptNestedWorktreeRef = (taskId: string, pickup: number) => `${kept
 
 /** ADR 0485 決定1: pickup の worktree だけの取り置きの ref —— 起点・WIP の番号と入れ子の worktree の名前と被らない。 */
 export const keptWorktreeRef = (taskId: string, pickup: number) => `${keptWorkRefPrefix(taskId)}${pickup}/worktree`;
+
+/** ADR 0494 決定3: pickup の worktree だけの取り置きのうち、入れ子の worktree の項目の ref —— 1段目が止まった後に書いても1段目のどの名前とも被らない。 */
+export const keptWorktreeNestedRef = (taskId: string, pickup: number) => `${keptWorkRefPrefix(taskId)}${pickup}/worktree-nested`;
 
 /** 盤面が checkout を持つことになった出口(ADR 0485 決定1)—— 今は読めない `.git`(時間上限を含む)だけ。 */
 export type HeldExit = "unreadable";
