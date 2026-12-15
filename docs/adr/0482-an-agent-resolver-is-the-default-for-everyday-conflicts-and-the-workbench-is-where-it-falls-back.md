@@ -1,5 +1,7 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
+**Status 追記: 決定9 の「外の merge・close は決定4・5 にだけ使い、着地の記録には書かない」は上書きされた —— `external` の PR の merge・close も、その読みで観測として記録する。決定4・5 に使うことは変わらない([ADR 0502](0502-an-external-prs-merge-and-close-are-recorded-as-observations-and-only-the-merge-judgment-lives-on-github.md) 決定2、2026-12-15、issue #4681)。**
+
 **Status 追記: 決定4 の「外の merge の後、最後に push した head の後の解き手の解決は運ばない」は、merge 済みの根は merge を記録した時点で着地を終えるという一般則に含まれる([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定4、2026-12-14、issue #4748)。**
 
 **Status 追記: 決定2 の「解き手は根に付く work の付帯子」「着地は付帯子として解き手を待つ」は、解き手を付帯子でない独自の種類の子とする形に置き換わる —— 受ける書く先の持ち主が未決着ならその pickup と完了を塞ぎ、決着済みならその着地を待たせる。決定7 の重なりの待ちは根の解き手にだけ当たる。「merge back の conflict は #4509 で決める」と決定5 の「`task/<root>` が進んで conflict した場合」は決まった —— merge back の conflict も収束が立てる解き手が受け、受け手は書く先ごとに1つ、上限は運ぶ内容ごとに2本である([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定2・3・4・5、2026-12-11、issue #4509)。**

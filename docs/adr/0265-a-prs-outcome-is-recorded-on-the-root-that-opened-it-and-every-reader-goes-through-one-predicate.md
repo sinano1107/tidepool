@@ -1,5 +1,7 @@
 # PR の決着は PR を開いた根に刻み、読み手は1本の述語を通る —— `external` の根は内容で終わり、読めなければ止まる
 
+**Status 追記: 決定3 の「`external` の根は内容で終わる」は、観測より先に内容を確かめた場合の道になった —— `external` の PR の merge・close も観測として記録され、記録した根はほかのダイヤルと同じ規則で終わる([ADR 0502](0502-an-external-prs-merge-and-close-are-recorded-as-observations-and-only-the-merge-judgment-lives-on-github.md) 決定3、2026-12-15、issue #4681)。**
+
 **Status 追記: 決定3 の「内容で終わる」は、merge を記録した根には当たらない —— その根は内容を確かめずに記録の時点で終わる。内容で終えた `landing_finished` も、そのときの根の tip を着地した tip として持つ([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定1・4、2026-12-14、issue #4748)。**
 
 **Status 追記: 「退けた形」の「`external` の PR も GitHub で観測する」は、conflict を解くための読み(`mergeable` と PR の状態)についてだけ [ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定9 が採った。PR の結果を根に記録する読み手には入れない —— `external` の merge・close は解き手の cancel にだけ使う(2026-12-10、issue #3189)。**

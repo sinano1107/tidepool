@@ -1,5 +1,7 @@
 # merge ダイヤルは3値必須 — `external` が盤面の外の merge を宣言し、正典の主張は盤面決裁の merge に狭まる
 
+**Status 追記: 決定2 の「`external` の PR では判断も記録も GitHub の面に住む」の「記録」は merge の判断の記録(盤面の執行・人間の回答)に狭まった —— 盤面がすでに PR を読む契機で見た `external` の PR の merge・close は、観測として記録する。merge を撃たず question を立てないことは変わらない([ADR 0502](0502-an-external-prs-merge-and-close-are-recorded-as-observations-and-only-the-merge-judgment-lives-on-github.md) 決定1・2、2026-12-15、issue #4681)。**
+
 **Status 追記: 決定2 の「`external` の PR は観測もしない」は、保護ブランチとの conflict を解くための `mergeable` と PR の状態の読みについてだけ上書きされた —— 盤面は `external` の PR の conflict も解き手で解いて push し、外の merge・close は解き手の cancel にだけ使う。merge を着地の記録には書かず、merge の判断は今どおり GitHub に委ねる([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定9、2026-12-10、issue #3189)。**
 
 **Status 追記: `auto_if_ci_green` の無人 merge に床が1つ足される —— PR の差分が workspace の宣言する人間が merge する path(外せない既定は `.github/workflows/**` と CODEOWNERS)に当たれば、CI が緑でも merge question に倒れる。判定は無人 merge が固定する head の差分で行う。`external` には掛けない —— 盤面が question を立てない宣言を破らない([ADR 0395](0395-worker-content-reaches-github-only-through-a-fork-and-a-pr-touching-human-merge-paths-never-lands-unattended.md) 決定4、2026-11-21、issue #3482)。**
