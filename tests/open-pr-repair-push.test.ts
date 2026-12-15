@@ -422,31 +422,6 @@ it("追いつきの git 道具が壊れた失敗を conflict と偽らず PR 昇
   expect(await servedQuarantineQuestion(t, "workspace", "squash-catch-up-tool-error")).toBeUndefined();
 });
 
-it("squash merge 後に同じ行が進んだ祖先へ修理が戻っても、merge 済み PR の根に失敗 question を立てず、修理は自分で根になって追いつきの conflict を解き手に渡す", async () => {
-  const { workspace } = await makeLandingWorkspace("merged-pr-with-repair");
-  const work = await landedWork(workspace);
-  const repair = attachChild(t, work.id, "repair a line changed after squash");
-  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/move`, { after: null });
-  await t.clock.advance(HOUR);
-
-  await squashTaskIntoOrigin(workspace, work.id);
-  await changeProtectedFile(workspace, "feature.txt", "protected follow-up\n");
-  t.github.scriptMergedOutside(work.pr_number);
-  commitWork(checkoutOf(t.db, repair.id), "feature.txt", "repair result\n");
-  const completed: any = await completeViaMcp(t, repair.id);
-  expect(completed.isError ?? false).toBe(false);
-
-  // ADR 0500 決定3・4: merge 済みの根は失敗 question を立てずに着地を終え、修理は自分で根になる —— 保護ブランチへの追いつきの conflict は解き手が受ける
-  // (場面の詳細は tests/landing-landed-tip.test.ts が domain layer で述べる)
-  await vi.waitFor(async () => {
-    const tasks = (await api(t.baseUrl, "GET", "/api/tasks")).json;
-    expect(tasks.filter((task: any) => task.parent_id === repair.id && task.type === "work")).toHaveLength(1);
-  });
-  expect((await questions(t)).filter((q: any) => q.status === "todo" && q.question_pending_pr_promotion_task_id === work.id)).toEqual([]);
-  expect(t.github.pushes).toEqual([]);
-  expect(await servedQuarantineQuestion(t, "workspace", "merged-pr-with-repair")).toBeUndefined();
-});
-
 it("push の失敗は PR 昇格失敗 question として人間に見える", async () => {
   const { workspace } = await makeLandingWorkspace("push-failure");
   const work = await landedWork(workspace);

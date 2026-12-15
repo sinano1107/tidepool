@@ -271,7 +271,7 @@ it.each(["outside_merge", "observe"] as const)("%s は旧い repo への merge �
   await merging;
 
   expect(github.merged).toEqual([{ path: old.path, number: 1 }]);
-  expect(rootPrOutcome(db, root.id)).toEqual({ state: "MERGED", observed: false, prNumber: 1 });
+  expect(rootPrOutcome(db, root.id)).toEqual({ state: "MERGED", observed: false, prNumber: 1, head: expect.any(String) });
   expect(promotionFailures(db, root.id)).toEqual([]);
 });
 

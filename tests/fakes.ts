@@ -602,7 +602,6 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   private field<K extends keyof FakePr>(workspace: WorkspaceConfig, number: number, key: K): FakePr[K] | undefined {
-    this.lastWorkspace = workspace;
     return this.entriesOf(workspace, number).map((pr) => pr[key]).find((value) => value !== undefined);
   }
 
@@ -610,17 +609,15 @@ export class FakeGitHubClient implements GitHubClient {
    *  for merge commits and squashes in #4748 (rebase merges were not measured). The fake freezes it at the merge, outside and board merges alike.
    *  shortcut: a merge scripted before the fake saw any workspace freezes on the first read instead, which a push in between would move; script
    *  the merge after the PR was read or opened. */
-  private freezeMergedHead(pr: FakePr, head?: string): void {
-    if (pr.mergedHead !== undefined) return;
-    if (head !== undefined || this.lastWorkspace === undefined) {
-      pr.mergedHead = head;
-      return;
+  private freezeMergedHead(pr: FakePr, workspace = this.lastWorkspace, head?: string): string | undefined {
+    if (pr.mergedHead === undefined) {
+      try {
+        pr.mergedHead = head ?? (workspace && this.liveHead(workspace, pr.number));
+      } catch {
+        // the workspace last seen cannot read this PR's head —— freeze on the first read
+      }
     }
-    try {
-      pr.mergedHead = this.liveHead(this.lastWorkspace, pr.number);
-    } catch {
-      // the workspace last seen cannot read this PR's head —— freeze on the first read
-    }
+    return pr.mergedHead;
   }
 
   /** 本物と同じく push はしない —— 呼び手が先に `preparePush` で押したブランチに PR を開く。PR の head は出元 repo の
@@ -680,12 +677,8 @@ export class FakeGitHubClient implements GitHubClient {
   /** PR の head は出元 repo のそのブランチの先端 —— 盤面の push も、別の clone からの push も映る(ADR 0242)。
    *  scriptHead で置いた head が先に立つ。ブランチを知らない PR は fakeHead。 */
   private headOf(workspace: WorkspaceConfig, number: number): string {
-    if (this.field(workspace, number, "merger") !== undefined) {
-      const merged = this.entriesOf(workspace, number).find((pr) => pr.merger !== undefined)!;
-      if (merged.mergedHead === undefined) merged.mergedHead = this.liveHead(workspace, number);
-      return merged.mergedHead;
-    }
-    return this.liveHead(workspace, number);
+    const merged = this.entriesOf(workspace, number).find((pr) => pr.merger !== undefined);
+    return (merged && this.freezeMergedHead(merged, workspace)) ?? this.liveHead(workspace, number);
   }
 
   private liveHead(workspace: WorkspaceConfig, number: number): string {
@@ -699,6 +692,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async readPullRequest(ref: PrRef): Promise<PrStatus> {
+    this.lastWorkspace = ref.workspace;
     // the real client reads every failure, the declaration's included, as unreadable —— and spawns no `gh` for it
     let unreadable: true | undefined;
     try {
@@ -713,6 +707,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async prepareMerge(ref: PrRef): Promise<(head: string) => Promise<void>> {
+    this.lastWorkspace = ref.workspace;
     await this.ghGate();
     return async (head) => {
       // GitHub refuses a merge on an already-merged or closed PR; the fake must
@@ -732,7 +727,7 @@ export class FakeGitHubClient implements GitHubClient {
       // the PR is merged from here on, under the board's name, with its head kept at the head merged
       const pr = this.entriesOf(ref.workspace, ref.number)[0] ?? this.scripted(ref.number);
       pr.merger = "app/tidepool-board";
-      this.freezeMergedHead(pr, head);
+      this.freezeMergedHead(pr, ref.workspace, head);
     };
   }
 
@@ -745,6 +740,7 @@ export class FakeGitHubClient implements GitHubClient {
   /** head で探す読み(ADR 0241 決定4)。盤面が開いた PR も、scriptPullRequestOnBranch で置いた PR も見つかる。 */
   async findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null> {
     const { workspace, branch, number } = input;
+    this.lastWorkspace = workspace;
     workspaceNetworkDestination(workspace);
     await this.ghGate();
     if (this.findFailure) throw this.findFailure;
@@ -788,6 +784,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
+    this.lastWorkspace = ref.workspace;
     workspaceNetworkDestination(ref.workspace);
     await this.ghGate();
     this.stateChecks.push({ path: ref.workspace.path, number: ref.number });

@@ -322,7 +322,7 @@ it.each([
   expect(resolveTaskBranchLineage(c.db, fresh, added, "refs/remotes/origin/main").branch).toBeUndefined();
 });
 
-it("着地済みの祖先のブランチが名前の場所に在るかを読む前に、系譜の読みは基準と比べる(ADR 0370 決定1)", async () => {
+it("着地済みの祖先の着地した tip を名前の場所で読む前に、系譜の読みは基準と比べる(ADR 0370 決定1)", async () => {
   const c = await mergedRootAndChild("landed");
   const fresh = await reRegisterOnFreshClone(c);
   const added = workChild(c.db, c.clock, c.root.id);
@@ -330,10 +330,10 @@ it("着地済みの祖先のブランチが名前の場所に在るかを読む�
   expect(() =>
     resolveTaskBranchLineage(c.db, fresh, added, "refs/remotes/origin/main", {
       beforeRefRead: () => {
-        throw new Error("compared before reading the ancestor's branch");
+        throw new Error("compared before reading the ancestor's landed tip");
       },
     }),
-  ).toThrow("compared before reading the ancestor's branch");
+  ).toThrow("compared before reading the ancestor's landed tip");
 });
 
 it("purely-local の名前で local 着地を執行した根の下に、根のブランチが無い checkout で登録し直した後に足した子は、拾われて保護ブランチから分かれる", async () => {

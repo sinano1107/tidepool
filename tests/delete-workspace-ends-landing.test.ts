@@ -165,7 +165,7 @@ it("盤面の外の merge を観測して収束がまだ着地を終えていな
     name: "DeletionBlockedError",
     message:
       `workspace "reef" cannot be deleted: the PRs of root task(s) ${c.root.id} were merged, but the board has not yet refreshed its copy of the protected branch ` +
-      "and fetched the merged head — wait for its next landing round, or answer the workspace's Quarantine",
+      "and fetched the merged head — wait for its next landing round, answer the workspace's Quarantine, or answer `end landing` on the root's PR promotion question",
     reasons: [{ code: "merged_pr_landing_unfinished", task_ids: [c.root.id] }],
   });
   expect([c.root, c.child].map((task) => landingState(c.db, getTask(c.db, task.id)!))).not.toContain("workspace_deleted");

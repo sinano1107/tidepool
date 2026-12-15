@@ -337,8 +337,8 @@ export type EventPayload =
   // 事実で、以後この根は収束の候補に入らない。`basis` は根拠: merge を記録した根は `merge`、記録の無い根(`external` の
   // ダイヤルは盤面の外の merge を観測しない)は `content`。内容で終わっても決裁(キューの行・merge question)は引退しない。
   // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない。
-  // ADR 0500 決定1・4: `landed_tip` は着地した tip —— merge なら GitHub がその PR で merge した head、内容で終えた根ならそのときの根の tip。
-  // merge を記録した根は、そのとき内容を比べずに終える
+  // ADR 0500 決定1・4: `landed_tip` は着地した tip —— merge された PR を読んだ根なら GitHub がその PR で merge した head(merge を記録しない
+  // `external` の根は根拠 `content` で、読んだ merge の head を持つ)、内容で終えた根ならそのときの根の tip。merge された根は内容を比べずに終える
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content"; landed_tip: string }
   // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
   // 開いている着地の question から導く

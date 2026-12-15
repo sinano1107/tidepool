@@ -1346,12 +1346,13 @@ export function landingEndedByDeletionUnreached(db: Db, taskId: string, asOf?: n
 export function landedTipForLineage(db: Db, taskId: string): string | undefined {
   const unended = db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingUnendedSql("t")}`).get(taskId) !== undefined;
   if (unended) return undefined;
+  const kinds = [...REACHED_PROTECTED_BRANCH_KINDS, "nothing_to_land"];
   const row = db
     .prepare(
       `SELECT COALESCE(json_extract(payload, '$.landed_tip'), json_extract(payload, '$.sha')) AS tip FROM events
-        WHERE task_id = ? AND kind IN ('local_merge_executed', 'landing_finished', 'nothing_to_land') ORDER BY id DESC LIMIT 1`,
+        WHERE task_id = ? AND kind IN (${kinds.map(() => "?").join(", ")}) ORDER BY id DESC LIMIT 1`,
     )
-    .get(taskId) as { tip: string } | undefined;
+    .get(taskId, ...kinds) as { tip: string } | undefined;
   return row?.tip;
 }
 
@@ -1426,11 +1427,13 @@ export function doneTaskIdsInWorkspace(db: Db, name: string, { teardownUnfinishe
 
 /** 着地がまだ終わっていない完了 task の唯一の SQL 述語 —— 収束の候補(`landingCandidateIds`)と削除の扉が終える集合が共有する。done の work の
  *  うち、盤面のタスクブランチを持たない人間担当の work(人間の完了は祖先の着地の契機、ADR 0374 決定12)と Interview の受験者(着地しない、
- *  ADR 0199)を除き、着地が終わった task(`landingEndedSql`)と local 着地を執行した根(ADR 0289 決定1)を除く。`rowRef` は tasks の行の別名。 */
+ *  ADR 0199)を除き、着地が終わった task(`landingEndedSql`)と local 着地を執行した根(ADR 0289 決定1)を除く。解き手も除く —— 自分で根にならず
+ *  (ADR 0500 決定8)、解決は書く先への配達(`undeliveredMergeBacks`)が運ぶ。`rowRef` は tasks の行の別名。 */
 export function landingUnendedSql(rowRef: string): string {
   return `(${rowRef}.type = 'work' AND ${rowRef}.status = 'done'
           AND (${rowRef}.assignee IS NOT '${HUMAN_ACTOR_ID}' OR ${hasTaskBranchSql(`${rowRef}.id`)})
           AND ${rowRef}.interview_target_id IS NULL
+          AND NOT ${resolverSql(rowRef)}
           AND NOT ${landingEndedSql(`${rowRef}.id`)}
           AND NOT EXISTS (SELECT 1 FROM events e WHERE e.task_id = ${rowRef}.id AND e.kind = 'local_merge_executed'))`;
 }

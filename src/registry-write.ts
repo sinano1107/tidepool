@@ -102,11 +102,12 @@ function describeReason(reason: DeletionBlockedReason, resourceName: string): st
   }
   if (reason.code === "landing_in_progress") return `the board is landing task(s) ${reason.task_ids.join(", ")} right now — try again in a moment`;
   // ADR 0434 決定2: merge を記録した根は、写しの読み直しと merge された head の取り込みが落ちた間だけ着地が終わっていない —— 収束の次の回が書き直す
-  // (ADR 0500 決定5)。workspace の Quarantine があれば収束はその根を飛ばすので、待つだけでは通らない側も言う
+  // (ADR 0500 決定5)。workspace の Quarantine があれば収束はその根を飛ばすので、待つだけでは通らない側も言う —— 落ちた読みが続くなら、根の昇格の
+  // question の `end landing` が着地を終える(ADR 0500 決定9: 断念は出さない)
   if (reason.code === "merged_pr_landing_unfinished") {
     return (
       `the PRs of root task(s) ${reason.task_ids.join(", ")} were merged, but the board has not yet refreshed its copy of the protected branch and fetched the merged head — ` +
-      "wait for its next landing round, or answer the workspace's Quarantine"
+      "wait for its next landing round, answer the workspace's Quarantine, or answer `end landing` on the root's PR promotion question"
     );
   }
   if (reason.code === "board_default") return "it is the board's default";

@@ -61,7 +61,7 @@ import {
   stoppedSessionEnded,
 } from "./instruction-stop.js";
 import { deliveredIssue, type IssueExpansion, type IssueVersion, issueVersionOf, recordDoorComment } from "./issue-trust.js";
-import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed } from "./landing.js";
+import { actIfGateOpen, announceBlockingRoot, assertLandingRefs, blockingRootOf, checkMergeReferenceApproval, checkPrMergeContent, conflictedPrRoute, contentLeftBehindLocally, inFlightRefusalOf, type Landing, LandingRefCheckError, type LandingVerdict, landingBlock, landingDeclined, landingInWorkspaceRefusal, lastPushedHead, type MergeReferenceCheck, observePrHead, type PrHeadOrigin, prInFlightRefusal, type RootVerdict, raiseRootResolver, refuseUnaskedHead, settledByObservation, UNREPORTED_CI_GRACE_ORIGIN_TEXT, UNREPORTED_CI_GRACE_TEXT, unreportedCiGraceElapsed, writePrOutcome } from "./landing.js";
 import { approveMemoryProposal, currentDeclarations, humanEntryInput, listMemoryEntries, type MemoryAmendment, movedTail, parseMemoryAmendment, rejectMemoryProposal } from "./memory.js";
 import { CANCEL_THE_RCAS, conventionCheckoutPath, interviewOwnerOf, isRemoteBacked, namePickupPredicates, type PickupPredicate, protectedBranch, readHeadOf, taskIdOfBranch } from "./pickup-predicates.js";
 import { whyNotPositiveInteger } from "./positive-integer.js";
@@ -2264,8 +2264,8 @@ export async function submitAnswer(
             assertReferencesShown(inspected);
             return null;
           }, () => merge(pr.head).catch(mergeFailed));
-          // ADR 0500 決定5: 決着は回答と同じ transaction で人間の名義のまま刻み、merge した head を持たせる。着地を終える記録は、回答の後に突く収束が
-          // 写しを読み直して書く —— 印を持つ間に await は無い
+          // ADR 0500 決定5: 決着は merge した head を持ち、回答と同じ transaction で刻む(下の `writePrOutcome`)。着地を終える記録は、回答の後に突く
+          // 収束が写しを読み直して書く —— 印を持つ間に await は無い
           rootRecord = { root: kind.task_id, payload: { kind: "pr_merged", pr_number: mergePr, head: pr.head } };
         } else {
           // ADR 0394 決定5: 外の部分が今と違っても拒まない —— 断るのは人間が見た question の内容
@@ -2445,7 +2445,10 @@ export async function submitAnswer(
         falling,
       );
       afterAnswer?.();
-      if (rootRecord) {
+      if (rootRecord?.payload.kind === "pr_merged") {
+        // ADR 0500 決定5: 根の決着は決着の口と同じ書き手で、人間の名義のまま回答と同じ transaction に(ADR 0405)
+        writePrOutcome(deps.db, rootRecord.root, rootRecord.payload, now(), { actorId: HUMAN_ACTOR_ID, origin });
+      } else if (rootRecord) {
         appendEvent(deps.db, {
           taskId: rootRecord.root,
           actorId: HUMAN_ACTOR_ID,
