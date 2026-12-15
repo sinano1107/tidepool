@@ -707,7 +707,7 @@ _Avoid_: 解消 task、conflict の修理(修理子・修理は異議と review 
 
 ## 「解けなかった」の印(Unresolved mark)
 
-conflict が作業台へ倒れた根の、倒れたときの question —— 新しく立てた昇格の失敗の question か、倒れた回答が答えていた question —— が開いている状態。印がある間、その根の conflict は新しい解き手でなく作業台が受け、作業台を取り込めるのはその question への回答だけである。question がどの道で閉じても印は外れ、解き手の区切りもそこで閉じる(2026-12-15 の grilling、issue #4687)。merge back の書く先で作業台が生きている受け手である間(ADR 0492 決定6)と同じ形。
+conflict が作業台へ倒れた根の、倒れたときの question —— 新しく立てた昇格の失敗の question、解き手が託したときに立つ question、倒れた回答が答えていた question のいずれか —— が1つでも開いている状態。印がある間、その根の conflict は新しい解き手でなく作業台が受け、作業台を取り込めるのはその question への回答だけである。印の question がどの道で閉じても、すべて閉じれば印は外れ、解き手の区切りもそこで閉じる(2026-12-15 の grilling、issue #4687)。merge back の書く先で作業台が生きている受け手である間(ADR 0492 決定6)と同じ形。
 _Avoid_: 作業台の印(作業台はディスクに残っても印ではない)、倒れの印、根の印(着地中の印・refused-once の印と紛れる)
 
 ## 取り込み(Intake)
