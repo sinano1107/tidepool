@@ -1,5 +1,7 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
+**Status 追記: 決定5 の「解けなかった」の印は、倒れたときの question が開いている状態として定め直された —— どの道で閉じても外れ、解き手の区切りもそこで閉じ、根の作業台を取り込めるのは印の question への回答だけである([ADR 0503](0503-the-unresolved-mark-is-the-fall-question-being-open-any-close-lifts-it-and-closes-the-resolver-period.md)、2026-12-15、issue #4687)。**
+
 **Status 追記: 決定9 の「外の merge・close は決定4・5 にだけ使い、着地の記録には書かない」は上書きされた —— `external` の PR の merge・close も、その読みで観測として記録する。決定4・5 に使うことは変わらない([ADR 0502](0502-an-external-prs-merge-and-close-are-recorded-as-observations-and-only-the-merge-judgment-lives-on-github.md) 決定2、2026-12-15、issue #4681)。**
 
 **Status 追記: 決定4 の「外の merge の後、最後に push した head の後の解き手の解決は運ばない」は、merge 済みの根は merge を記録した時点で着地を終えるという一般則に含まれる([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定4、2026-12-14、issue #4748)。**
