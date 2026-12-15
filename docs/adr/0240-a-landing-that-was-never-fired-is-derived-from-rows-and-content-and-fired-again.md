@@ -1,5 +1,7 @@
 # 撃たれなかった着地は、印ではなく行の状態と内容から導いて撃ち直す
 
+**Status 追記: 決定2 の「答えた断念の選択を、盤面が先回りして潰さない」は、merge を記録した根には当たらない —— その根の着地の終わりは内容を運ばず、断念の向かう相手が無い。その根の失敗 question は断念を選択肢に持たない([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定9、2026-12-15、issue #4752)。**
+
 **Status 追記: 決定5 の拒否文が運ぶ面として名指すのは、merge back の conflict については workspace の quarantine でなく、その内容を持つ解き手か作業台の question になる。決定4 の「merge back は workspace の quarantine の受理の検査の中でやり直す」は、conflict については外れる —— merge back の conflict は workspace の Quarantine にならず、書く先だけを止め、収束が立てる解き手が受ける。受理は資源の故障で届かなかった merge back を今どおり自分の検査として撃ち直し、conflict した書く先だけを飛ばして収束に残し、conflict で回答を拒まない([ADR 0492](0492-a-merge-back-conflict-stops-only-its-write-target-and-a-resolver-raised-by-convergence-receives-it-a-write-target-is-held-by-one-hand-at-a-time.md) 決定1・4、2026-12-11、issue #4509)。**
 
 **Status 追記: 決定5 の名指しに逆向きが足される —— 開いている PR の head が外から書き換え・巻き戻しされた場面では、収束が推奨 hold の merge question を立て、昇格失敗 question への `retry` がその merge question を id で名指して拒む。積み残しで merge 回答を拒む文が外の push の事実を言う場面は、未 push の修理が重なった場合にも及ぶ([ADR 0376](0376-convergence-reads-the-github-head-before-it-pushes-the-board-never-merges-outside-commits-itself-and-on-a-remote-backed-workspace-human-only-paths-enter-through-origin.md) 決定7、2026-11-15、issue #3178)。**
