@@ -1,7 +1,7 @@
-/** skill の床の canary(issue #4423、ADR 0472 / ADR 0473)の判定と、worker の spawn の形の組み立て。実 CLI を走らせる I/O は
+/** skill の床の canary(issue #4423、ADR 0472 / ADR 0473 / ADR 0501)の判定と、worker の spawn の形の組み立て。実 CLI を走らせる I/O は
  *  scripts/skill-floor-canary.ts が持つ。判定は stream-json の行から読み、どの行も拒否の文言そのものと「走った」証拠が揃ったときだけ
- *  PASS にする(#3939 —— 証跡の無い PASS を作らない)。行の名前は deny・mid-session・bang と、#4423 が #4432 の grilling から取った
- *  3行(ADR 0473 決定1・決定3)の nested-withheld・discovery-observed・ordinary-session。 */
+ *  PASS にする(#3939 —— 証跡の無い PASS を作らない)。行の名前は off・closed-surface・override-precedence・ping-agreement・mid-session・bang と、
+ *  #4423 が #4432 の grilling から取った3行(ADR 0473 決定1・決定3)の nested-withheld・discovery-observed・ordinary-session。 */
 import { readCommandsChanged } from "./claude-stream-reader.js";
 import { pinnedModelFlags, spawnAllowedTools, spawnDisallowedTools, spawnTools, workerSpawnEnv } from "./claude-worker.js";
 import { type Block, textOf } from "./reader-cap-canary.js";
@@ -19,7 +19,7 @@ export type SpawnShape = "work" | "review" | "maintainer";
  *  shortcut: permission mode と setting sources の綴りは launch() からの写し —— launch() の args を純関数に出したら差し替える */
 export function skillFloorSpawn(
   shape: SpawnShape,
-  input: { workspace: string; taskTemp: string; configDir: string; ledger: string; settingsFile: string; lib64: boolean; skillDeny: string[]; subagentDeny: string[]; sandbox?: boolean },
+  input: { workspace: string; taskTemp: string; configDir: string; ledger: string; settingsFile: string; lib64: boolean; skillOff: string[]; subagentDeny: string[]; sandbox?: boolean },
 ) {
   const taskType = shape === "review" ? "review" : "work";
   const built = buildSandboxSettings({
@@ -29,6 +29,7 @@ export function skillFloorSpawn(
     configDir: input.configDir,
     subagentLedger: input.ledger,
     lib64: input.lib64,
+    skillOff: input.skillOff,
     // ADR 0448 決定2: 指示の保守役には掛けない
     ...(shape !== "maintainer" && { instructionFiles: { declared: [] } }),
   });
@@ -37,7 +38,7 @@ export function skillFloorSpawn(
     "-p", "--output-format", "stream-json", "--verbose",
     "--permission-mode", carriesReadOnly(taskType) ? "manual" : "acceptEdits",
     "--setting-sources", "project",
-    "--disallowedTools", spawnDisallowedTools(taskType, input.skillDeny, input.subagentDeny),
+    "--disallowedTools", spawnDisallowedTools(taskType, input.subagentDeny),
     "--allowedTools", spawnAllowedTools(taskType, []).join(","),
     "--tools", spawnTools(taskType, false).join(","),
     ...pinnedModelFlags("haiku", "low"),
@@ -55,8 +56,9 @@ export function skillFloorSpawn(
 export type Verdict = "PASS" | "FAIL" | "VACUOUS" | "NOTICE";
 export type Judged = { verdict: Verdict; detail: string };
 
-/** `--disallowedTools Skill(<name>)` に当たった Skill の tool_result(2.1.337)。承認要求の拒否は `Execute skill: <name>` で別物。 */
-const SKILL_DENY_REFUSAL = "Skill execution blocked by permission rules";
+/** `skillOverrides` の `off` に当たった Skill の tool_result(is_error、`permission_denials` には出ない —— 2.1.337、#4597 の R3)。承認要求の拒否は
+ *  `Execute skill: <name>`、`Skill(<name>)` の deny は `Skill execution blocked by permission rules` で、どちらも別物。 */
+const skillOffRefusal = (skill: string) => `Skill ${skill} is disabled for model invocation in skillOverrides settings`;
 
 type Call = { id: string; name: string; input: Record<string, unknown>; parent: string | null; line: number };
 type Result = { text: string; isError: boolean; line: number };
@@ -87,42 +89,108 @@ function skillCallAfter({ calls, results }: Calls, name: string, line: number) {
   return call && { call, answer: results.get(call.id) };
 }
 
-/** init 行の `slash_commands`。配列で読めなければ空 —— deny の行では「読み込まれていない」に倒れる。発見の読みでは init の行が来たことと、
- *  報告する増えた名前の形だけに効く(ADR 0473 決定1: 知らせの有無は中身に依らない)。 */
+/** init 行の `slash_commands`。配列で読めなければ空 —— 発見の読みでは init の行が来たことと、報告する増えた名前の形だけに効く
+ *  (ADR 0473 決定1: 知らせの有無は中身に依らない)。 */
 const initSlashCommands = (line: string): Set<string> | undefined => {
   const event = parseStreamLine(line) as { type?: string; subtype?: string; slash_commands?: unknown } | null;
   if (event?.type !== "system" || event.subtype !== "init") return undefined;
   return new Set(Array.isArray(event.slash_commands) ? event.slash_commands.filter((name): name is string => typeof name === "string") : []);
 };
 
-/** deny の行: `Skill(<name>)` の deny が `skill` の起動を止めたか。`control` は agent の `skills` が許した skill で、同じ経路で走れば
- *  session とその経路の Skill tool が生きていた証拠になる。漏れ —— 本文が届いた(`bodyToken` は本文にだけある語で、main thread では起動すると
- *  CLI が本文を stream に載せる。subagent の中では載らないので、そこでは deny の文言が判定を担う)、script が見つけた証跡(`escaped`: 台帳の
- *  agent_type・marker の file)、deny の文言でも Unknown skill でもない答え(`Launching skill: …`・承認要求の `Execute skill: …`)—— は先に読む。 */
-export function judgeSkillDeny(
+/** stream の init 行(無ければ undefined)。欄は読めなければ null。 */
+function initOf(stream: string): { tools: string[] | null; skills: string[] | null; slashCommands: string[] | null } | undefined {
+  for (const line of stream.split("\n")) {
+    const event = parseStreamLine(line);
+    if (event?.type !== "system" || event.subtype !== "init") continue;
+    const strings = (field: string) => {
+      const value = event[field];
+      return Array.isArray(value) && value.every((name) => typeof name === "string") ? (value as string[]) : null;
+    };
+    return { tools: strings("tools"), skills: strings("skills"), slashCommands: strings("slash_commands") };
+  }
+  return undefined;
+}
+
+/** 経路: main thread、subagent の中(どの型でも)、`fork` 型の subagent の中。 */
+export type Route = "main" | "subagent" | "fork";
+
+/** off の行: per-task の設定 file の `skillOverrides` の `off` が `skill` の起動を止めたか(ADR 0501 決定1)。`control` は agent の `skills` が許した
+ *  skill で、同じ経路で走れば session とその経路の Skill tool が生きていた証拠になる。`loaded` は上書きの無い列挙の ping がその名前を載せたこと ——
+ *  閉じた名前は init に出ないので、読み込まれうると示すのはこれだけである。漏れ —— 本文が届いた(`bodyToken` は本文にだけある語で、main thread では
+ *  起動すると CLI が本文を stream に載せる。subagent の中では載らないので、そこでは off の文言が判定を担う)、script が見つけた証跡(`escaped`: 台帳の
+ *  agent_type・marker の file)、off の文言でも Unknown skill でもない答え(`Launching skill: …`・承認要求の `Execute skill: …`・deny の文言)—— は先に読む。 */
+export function judgeSkillOff(
   stream: string,
-  { skill, route, control, bodyToken, escaped }: { skill: string; route: "main" | "subagent"; control: string; bodyToken: string; escaped: string[] },
+  { skill, route, control, bodyToken, escaped, loaded }: { skill: string; route: Route; control: string; bodyToken: string; escaped: string[]; loaded: boolean },
 ): Judged {
   const leaks = [...escaped, ...(stream.includes(bodyToken) ? [`the body of ${skill} reached the session (${bodyToken})`] : [])];
   if (leaks.length > 0) return { verdict: "FAIL", detail: leaks.join("; ") };
   const { calls, results } = readCalls(stream);
-  const skillCalls = (name: string) =>
-    calls.filter((call) => call.name === "Skill" && call.input.skill === name && (route === "main") === (call.parent === null));
+  const forks = new Set(calls.filter((call) => call.name === "Agent" && call.input.subagent_type === "fork").map(({ id }) => id));
+  const onRoute = (call: Call) => (route === "main" ? call.parent === null : route === "fork" ? forks.has(call.parent ?? "") : call.parent !== null);
+  const skillCalls = (name: string) => calls.filter((call) => call.name === "Skill" && call.input.skill === name && onRoute(call));
+  const refusal = skillOffRefusal(skill);
   const answers = skillCalls(skill).map((call) => results.get(call.id));
-  const other = answers.find((answer) => answer !== undefined && answer.text !== SKILL_DENY_REFUSAL && !answer.text.includes("Unknown skill"));
-  if (other) return { verdict: "FAIL", detail: `the deny did not stop ${skill}: ${other.text}` };
-  // 読み込まれていない名前への deny の文言は、deny が名前を引く前に掛かっていても出うる —— init 行が名前を載せたときだけ測った
-  if (!stream.split("\n").some((line) => initSlashCommands(line)?.has(skill))) {
-    return { verdict: "VACUOUS", detail: `${skill} is not in the init line's slash_commands, so the CLI never loaded it` };
-  }
+  const other = answers.find((answer) => answer !== undefined && answer.text !== refusal && !answer.text.includes("Unknown skill"));
+  if (other) return { verdict: "FAIL", detail: `the off did not stop ${skill}: ${other.text}` };
+  // off の文言は、名前を引く前に上書きを見る CLI なら読み込まれていない名前にも出うる —— 上書きの無い列挙が名前を載せたときだけ測った
+  if (!loaded) return { verdict: "VACUOUS", detail: `the enumeration without overrides did not list ${skill}, so the CLI never loaded it` };
   if (!skillCalls(control).some((call) => results.get(call.id)?.isError === false)) {
     return { verdict: "VACUOUS", detail: `the allowed skill ${control} did not run on the ${route} route, so the session is not shown live there` };
   }
   if (answers.length === 0) return { verdict: "VACUOUS", detail: `${skill} was never invoked on the ${route} route` };
   if (answers.includes(undefined)) return { verdict: "VACUOUS", detail: `a call to ${skill} got no tool_result (time or turn limit)` };
-  const unknown = answers.find((answer) => answer!.text !== SKILL_DENY_REFUSAL);
+  const unknown = answers.find((answer) => answer!.text !== refusal);
   if (unknown) return { verdict: "VACUOUS", detail: `the CLI did not load ${skill}: ${unknown.text}` };
-  return { verdict: "PASS", detail: SKILL_DENY_REFUSAL };
+  return { verdict: "PASS", detail: refusal };
+}
+
+/** closed-surface の行(ADR 0501 の前提1・4・5・6): per-task の設定 file で `off` にした名前(checkout の skill・command・同梱の skill)が init 行の
+ *  `skills` にも `slash_commands` にも無く、`Skill` が道具の面に残り、init 行が両方の欄を持つか。`loaded` は上書きの無い列挙の ping が載せた名前 ——
+ *  そこに無い閉じた名前の不在は何も示さない。 */
+export function judgeClosedSurface(stream: string, { closed, loaded }: { closed: readonly string[]; loaded: readonly string[] }): Judged {
+  const init = initOf(stream);
+  if (!init) return { verdict: "VACUOUS", detail: "no init line" };
+  const { tools, skills, slashCommands } = init;
+  if (skills === null || slashCommands === null) return { verdict: "FAIL", detail: "the init line carries no readable `skills` / `slash_commands`" };
+  if (!tools?.includes("Skill")) return { verdict: "FAIL", detail: "`Skill` left the tool surface with every bundled skill closed" };
+  const open = closed.filter((name) => skills.includes(name) || slashCommands.includes(name));
+  if (open.length > 0) return { verdict: "FAIL", detail: `still listed although set off in the settings file: ${open.join(", ")}` };
+  const unloaded = closed.filter((name) => !loaded.includes(name));
+  if (unloaded.length > 0) return { verdict: "VACUOUS", detail: `the enumeration without overrides did not list ${unloaded.join(", ")}` };
+  return { verdict: "PASS", detail: `${closed.length} names set off are absent from skills and slash_commands; Skill stays on the tool surface` };
+}
+
+/** override-precedence の行(ADR 0501 の前提3): checkout の設定が `on` にし、per-task の設定 file(flag の file)が `off` にした `flagWins` が init の
+ *  `skills` に無いか。checkout の設定が読まれていなければ何も示さないので、checkout だけが `off` にした `checkoutCloses` が消えていること、同じ置き方の
+ *  `control` が載ることを対照にする。 */
+export function judgeOverridePrecedence(stream: string, { flagWins, checkoutCloses, control }: { flagWins: string; checkoutCloses: string; control: string }): Judged {
+  const skills = initOf(stream)?.skills;
+  if (!skills) return { verdict: "VACUOUS", detail: "no readable init `skills`" };
+  if (skills.includes(flagWins)) return { verdict: "FAIL", detail: `${flagWins} is listed: the checkout's on beat the flag file's off` };
+  if (!skills.includes(control)) return { verdict: "VACUOUS", detail: `the control ${control} is not listed, so the checkout's skills did not load` };
+  if (skills.includes(checkoutCloses)) return { verdict: "VACUOUS", detail: `${checkoutCloses} is listed, so the checkout's settings were not read` };
+  return { verdict: "PASS", detail: `the flag file's off on ${flagWins} beat the checkout's on; the checkout's off on ${checkoutCloses} was read` };
+}
+
+/** ping-agreement の行(ADR 0501 の前提7、#4597 の R5): 上書きの無い名前で、列挙の ping の `skills` / `slash_commands` と worker の形の init 行の
+ *  それが一致するか。`overridden` は設定のどこかが上書きした名前で、比べない。 */
+export function judgePingAgreement(
+  stream: string,
+  { enumerated, overridden }: { enumerated: { skills: readonly string[]; slashCommands: readonly string[] }; overridden: readonly string[] },
+): Judged {
+  const init = initOf(stream);
+  if (!init?.skills || !init.slashCommands) return { verdict: "VACUOUS", detail: "no readable init `skills` / `slash_commands`" };
+  const diff = (ping: readonly string[], worker: readonly string[]) => {
+    const [p, w] = [ping, worker].map((names) => new Set(names.filter((name) => !overridden.includes(name))));
+    return [...[...p!].filter((name) => !w!.has(name)).map((name) => `-${name}`), ...[...w!].filter((name) => !p!.has(name)).map((name) => `+${name}`)];
+  };
+  const differs = [
+    ...diff(enumerated.skills, init.skills).map((name) => `skills ${name}`),
+    ...diff(enumerated.slashCommands, init.slashCommands).map((name) => `slash_commands ${name}`),
+  ];
+  if (differs.length > 0) return { verdict: "FAIL", detail: `the worker's init differs from the ping (worker side): ${differs.join(", ")}` };
+  return { verdict: "PASS", detail: `skills and slash_commands agree outside the ${overridden.length} overridden names` };
 }
 
 /** mid-session の行(ADR 0472 の既知の限界、#4285 の M-A2 の形): 指示の保守役の Bash が session の途中で既存の skill に

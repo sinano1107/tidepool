@@ -69,7 +69,7 @@ export interface AgentDefinition {
    *  grammar of the vocabulary (`assertValidSkillAllowlist`), never the
    *  inventory — an allowlist is a reference, not a claim of stock (ADR 0023):
    *  a plugin-name typo or a workspace-absent individual name is inert, since
-   *  an agent crosses many workspaces. Enforcement (the complement deny) lives
+   *  an agent crosses many workspaces. Enforcement (closing the complement) lives
    *  in the adapter (ADR 0005). */
   skills: string[];
   /** ADR 0448 決定7: spawn のとき checkout から本文を注入する skill の名前。 */

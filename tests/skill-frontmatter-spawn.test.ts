@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AgentView } from "../src/agent-create.js";
@@ -21,7 +21,7 @@ import {
 } from "./harness.js";
 
 // ADR 0472 決定2・4: the Claude spawn closes the checkout's violating skills and commands from the version it runs on. The
-// verdicts are stated at the domain seam (tests/skill-frontmatter.test.ts); here, the deny tokens, the record and the
+// verdicts are stated at the domain seam (tests/skill-frontmatter.test.ts); here, the `off` names (ADR 0501 決定1), the record and the
 // `permitted` set, a violation only on the task branch, and a review's replaced tree.
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -36,14 +36,14 @@ const MAINTAINER = { list: () => [{ name: "deckhand", instructionMaintainer: tru
 const FORKED = ".claude/skills/forked/SKILL.md";
 const VIOLATING = "---\nname: forked\ncontext: fork\nagent: prober\n---\nbody\n";
 const CLEAN = "---\nname: forked\ndescription: Fine.\n---\nbody\n";
-const skillDeny = (args: string[]) => args[args.indexOf("--disallowedTools") + 1]!.split(",").filter((token) => token.startsWith("Skill("));
+const skillOff = (args: string[]) => Object.keys(JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8")).skillOverrides ?? {});
 const spawnedOf = async (id: string) =>
   ((await api(t.baseUrl, "GET", `/api/tasks/${id}/events`)).json as Array<{ kind: string; payload: any }>).filter(({ kind }) => kind === "worker_spawned");
 
-it("task のブランチにだけある違反は task を失敗させず、次の spawn で違反した skill と command を Skill(名前) で閉じ、届けなかった列に載せ、許可した集合から外す(ADR 0472 決定2・4)", async () => {
+it("task のブランチにだけある違反は task を失敗させず、次の spawn で違反した skill と command を off で閉じ、届けなかった列に載せ、許可した集合から外す(ADR 0472 決定2・4)", async () => {
   const ws = await makeWorkspace("skill-keys-task-branch");
-  const listed = async () => ({ skills: ["clean", "forked"], agents: [] });
-  const booted = await bootClaudeOn(ws, { agentAdmin: MAINTAINER, skillPings: { enumerateSkills: listed, enumerateHostSkills: async () => ({ skills: [], agents: [] }) } });
+  const listed = async () => ({ skills: ["clean", "forked"], agents: [], slashCommands: ["clean", "forked"] });
+  const booted = await bootClaudeOn(ws, { agentAdmin: MAINTAINER, skillPings: { enumerateSkills: listed, enumerateHostSkills: async () => ({ skills: [], agents: [], slashCommands: [] }) } });
   t = booted.t;
   const task = queueWork(t, "add a skill", ws.name);
   await t.clock.advance(HOUR);
@@ -63,7 +63,7 @@ it("task のブランチにだけある違反は task を失敗させず、次�
 
   await vi.waitFor(async () => expect(await spawnedOf(task.id)).toHaveLength(2));
   const rerun = booted.proc.calls.filter((call) => call.args.some((arg) => arg.endsWith(`${task.id}.sandbox.json`))).at(-1)!;
-  expect(skillDeny(rerun.args)).toEqual(["Skill(forked)", "Skill(grp:inner)"]);
+  expect(skillOff(rerun.args)).toEqual(["forked", "grp:inner"]);
   expect((await spawnedOf(task.id)).at(-1)!.payload.skills).toMatchObject({
     permitted: ["clean"],
     withheld: [
@@ -94,6 +94,6 @@ it("review の spawn は ADR 0448 決定5 で置き換えた後の tree を検�
   const { args, cwd } = claudeSpawnOf(booted.proc, reviewId)!;
   // the tip carries the clean version; the replacement put the trusted, violating one in the worktree
   expect(git(cwd, "show", `HEAD:${FORKED}`)).toBe(CLEAN.trimEnd());
-  expect(skillDeny(args)).toEqual(["Skill(forked)"]);
+  expect(skillOff(args)).toEqual(["forked"]);
   expect((await spawnedOf(reviewId))[0]!.payload.skills.withheld).toEqual([{ name: "forked", path: FORKED, keys: ["context", "agent"] }]);
 });

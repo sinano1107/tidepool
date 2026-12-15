@@ -74,7 +74,8 @@ export type CheckoutSkills = { carried: string[]; entries: string[] };
  *  here, so over-subtracting is the fail-closed side), `*` → both, a name or `名前:*` → its match in the
  *  enumeration. Permitted = the union ∩ (carried ∪ host), so a name in neither set — a link pointing outside the
  *  checkout, a user-tier or plugin name, an unknown source — stays closed under every entry form; deny =
- *  enumerated − permitted, the only enforcement primitive being per-skill deny. Entries are already
+ *  enumerated − permitted, which each Harness closes its own way (Claude: `skillOverrides` `off`, ADR 0501 決定1; Codex: a
+ *  path-scoped `enabled=false`). Entries are already
  *  grammar-validated (registry.ts). Both lists follow the enumeration order; `host` is the effective `@host` set
  *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set (ADR 0448 決定7): the call names of
  *  the copies this spawn delivers for the agent's unlock column. They open on their own, after the enumerated ones — the

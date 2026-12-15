@@ -539,9 +539,10 @@ export type EventPayload =
        *  effective harness-bundled set (`@host`: the bundled set minus every checkout entry name) and the names the board permitted —— the
        *  judge splits what the worker saw into workspace / host by the first two. ADR 0337 決定2: Codex fills the same three from its own
        *  `skills/list` scopes and adds `paths` (permitted name → SKILL.md path as Codex listed it) for the Episode projection; Claude records and Codex records
-       *  written before it have no `paths`, read as empty. ADR 0472 決定4: `withheld` is what Claude's spawn closed because its
-       *  frontmatter carries keys the board does not allow (name, path and the keys or why it was unreadable) —— on every Claude
-       *  spawn, `[]` included; such a name is not in `permitted`. Codex records and Claude records before it have none. */
+       *  written before it have no `paths`, read as empty. ADR 0472 決定4: `withheld` records the checkout skills and commands whose
+       *  frontmatter carries keys the board does not allow (name, path and the keys or why it was unreadable) —— the violation, kept
+       *  whatever closed the name (ADR 0501 決定3: `skillOverrides` `off`, or the `[]` flag); on every Claude spawn, `[]` included; such a
+       *  name is not in `permitted`. ADR 0501 決定3: on Claude, `permitted` and `host` leave out every name the spawn closed. Codex records and Claude records before it have none. */
       skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string>; withheld?: WithheldSkill[] };
       /** ADR 0448 決定7: the agent's unlock column names this spawn delivered no copy for —— only in the other harness's skill places
        *  (ADR 0497 決定4; a name in no place stops the pair instead), a source whose copy could not be made, or (Codex) a skill whose

@@ -149,8 +149,8 @@ const SKILLLESS_DECKHAND = {
 };
 const bootClaudeAfterSkillEnumeration = () =>
   bootClaude(SKILLED_DECKHAND, {
-    enumerateSkills: async () => ({ skills: ["code-review"], agents: [] }),
-    enumerateHostSkills: async () => ({ skills: ["code-review"], agents: [] }),
+    enumerateSkills: async () => ({ skills: ["code-review"], agents: [], slashCommands: ["code-review"] }),
+    enumerateHostSkills: async () => ({ skills: ["code-review"], agents: [], slashCommands: ["code-review"] }),
   });
 
 const HARNESSES = [
@@ -219,8 +219,8 @@ const NON_OPEN_FAILURES = [
     "Claude(spawn の入力の dir が無い)",
     async () =>
       bootClaude(SKILLED_DECKHAND, {
-        enumerateSkills: async () => ({ skills: ["code-review"], agents: [] }),
-        enumerateHostSkills: async () => ({ skills: ["code-review"], agents: [] }),
+        enumerateSkills: async () => ({ skills: ["code-review"], agents: [], slashCommands: ["code-review"] }),
+        enumerateHostSkills: async () => ({ skills: ["code-review"], agents: [], slashCommands: ["code-review"] }),
         logDir: join(await tempDir("transcript-failure-logs-"), "gone"),
       }),
   ],

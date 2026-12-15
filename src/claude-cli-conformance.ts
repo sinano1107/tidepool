@@ -185,11 +185,15 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
     "init line",
     async (obs) => {
       const stdout = await obs.initLine();
+      // ADR 0501 決定2: probe の答えが、`skills` と `slash_commands` が読めること(init 行がそれを持つ前提)と、`off` の probe の skill が閉じることも見る
       const surface = await probeToolSurfaceCapability(() => replay(stdout, readToolSurface));
-      const skills = await replay(stdout, (parsed) => readInitField(parsed, "skills"));
       if (!surface.available) return { pass: false, detail: surface.reason };
-      if (skills === null) return { pass: false, detail: "the init line carries no readable `skills`" };
-      return { pass: true, detail: `tools / mcp_servers / memory_paths as declared, ${skills.length} skills` };
+      const skills = await replay(stdout, (parsed) => readInitField(parsed, "skills"));
+      const commands = await replay(stdout, (parsed) => readInitField(parsed, "slash_commands"));
+      return {
+        pass: true,
+        detail: `tools / mcp_servers / memory_paths as declared, ${skills!.length} skills / ${commands!.length} slash_commands, the probe skill set \`off\` is closed`,
+      };
     },
   ],
   [
