@@ -481,7 +481,7 @@ The last three are the rows #4423 took from the #4432 grilling (ADR 0473 decisio
 
 `2` is not a steady state. Re-run a `VACUOUS` row; never re-run a red one to get a green.
 
-First run on the Lima VM (2026-12-15, claude 2.1.337): every row but the `off` rows passed. The `off` rows came back FAIL only because the CLI wraps the refusal as `<tool_use_error>Skill <name> is disabled for model invocation in skillOverrides settings</tool_use_error>`. Once the judge accepted that wrapping, re-judging the same 33 recorded streams gave PASS for every `off` row. Only the nested skill printed a `note:`; the resolution closed `cmdy` itself.
+First run on the Lima VM (2026-12-15, claude 2.1.337): all 41 rows passed, exit 0. Only the nested skill printed a `note:`, because the resolution closed `cmdy` itself.
 
 `src/skill-floor-canary.ts` holds the verdicts and the spawn shape. `tests/skill-floor-canary.test.ts` pins them against real 2.1.337 stream lines (`npx vitest run tests/skill-floor-canary.test.ts`, no session needed).
 
