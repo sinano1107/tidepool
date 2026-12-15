@@ -374,8 +374,8 @@ it("運ぶ内容が無かった根の下で、根の tip に含まれた修理�
   expect(ownDiff(workspace, after.id)).toEqual(["after.txt"]);
 });
 
-// ADR 0500 決定3 / ADR 0482 決定9(story 28): `external` の根の外の merge は記録しないが、収束が読んだ head で着地を終え、根へ帰った子孫は自分で根になる
-it("external の根の PR が外で merge された後、収束が根を読むまでに根へ帰った修理は、収束の回に自分の PR を開き、根は決着を記録せず読んだ head で着地を終える", async () => {
+// ADR 0500 決定3 / ADR 0502 決定3: `external` の根も、外で merge された head で着地を終え、head の外の子孫は自分で根になる
+it("external の根が外で merge された head で着地を終えたら、その head の外で根へ帰った修理は自分の PR を開く", async () => {
   const { workspace } = await makeLandingWorkspace("landed-tip-external");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -397,9 +397,9 @@ it("external の根の PR が外で merge された後、収束が根を読む�
     { taskId: root.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
     { taskId: repair.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } },
   ]);
-  expect(boardEvents(db, root.id, "pr_merge_observed")).toEqual([]);
+  expect(boardEvents(db, root.id, "pr_merge_observed").map(({ payload }) => payload)).toEqual([{ kind: "pr_merge_observed", pr_number: 1, head: merged }]);
   expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
-    { kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: merged },
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: merged },
   ]);
   expect(ownDiff(workspace, repair.id)).toEqual(["repair.txt"]);
 });

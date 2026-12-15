@@ -333,12 +333,9 @@ export type EventPayload =
   // ADR 0421 決定1・2: 削除の扉が通るとき、その名前の着地が終わっていない完了 task —— PR の有無も根かどうかも問わない —— に1つずつ書く。
   // 以後この task は収束の候補に入らない。PR は GitHub に残り、盤面は merge も close も刻まない
   | { kind: "landing_ended_workspace_deleted"; workspace: string }
-  // ADR 0241 決定1 / ADR 0265 決定3: PR の根に、保護ブランチへ運ぶ内容がもう無いと収束が確かめた —— 着地が終わった
-  // 事実で、以後この根は収束の候補に入らない。`basis` は根拠: merge を記録した根は `merge`、記録の無い根(`external` の
-  // ダイヤルは盤面の外の merge を観測しない)は `content`。内容で終わっても決裁(キューの行・merge question)は引退しない。
-  // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない。
-  // ADR 0500 決定1・4: `landed_tip` は着地した tip —— merge された PR を読んだ根なら GitHub がその PR で merge した head(merge を記録しない
-  // `external` の根は根拠 `content` で、読んだ merge の head を持つ)、内容で終えた根ならそのときの根の tip。merge された根は内容を比べずに終える
+  // ADR 0265 決定3 / ADR 0500 決定1・4: 着地を終えた PR の根は収束の候補から外れる。`basis` が `merge` なら `landed_tip` は
+  // GitHub が merge した head(ADR 0502 決定3: `external` も同じ)、`content` なら内容が届いたと収束が確かめたときの根の tip。
+  // 内容で終わっても決裁(キューの行・merge question)は引退しない。
   | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content"; landed_tip: string }
   // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
   // 開いている着地の question から導く
@@ -376,16 +373,10 @@ export type EventPayload =
   // auto_if_ci_green (ADR 0196). ADR 0500 決定5: `head` is the head GitHub merged —— the landed tip the
   // finished-landing record carries once the protected copy is refreshed
   | { kind: "pr_merged"; pr_number: number; head: string }
-  // ADR 0079 決定4: the board did NOT merge this PR — it found the PR already
-  // merged on a surface it holds a decision on (an open merge question, the
-  // auto-merge queue) and retired that decision. Spelled apart from pr_merged
-  // on purpose: "the board merged it" and "the board observed it merged" are
-  // different facts, and the narrowed canon claim (judgement is the board's
-  // record only for merges the board decides) is unverifiable without the
-  // distinction. `head` as on pr_merged —— the PR's head when it was read MERGED (ADR 0500 決定5)
+  // ADR 0079 決定4 / ADR 0502 決定2: the board observed a merge outside the board, including on the `external` surface.
+  // `head` is the head GitHub merged (ADR 0500 決定5).
   | { kind: "pr_merge_observed"; pr_number: number; head: string }
-  // ADR 0229 決定3・4: 同じ面で、PR が merge されずに閉じられていたのを盤面が観測し決裁を
-  // 引退させた。merge の観測とも執行とも別の事実なので別に綴る(ADR 0079 決定4)
+  // ADR 0229 決定3・4 / ADR 0502 決定2: PR が merge されずに閉じられたことを盤面が観測した。
   | { kind: "pr_close_observed"; pr_number: number }
   // ADR 0217 決定2: 無人 merge の瞬間に読み直した着地の面が question を立てない面
   // (`external`・ダイヤル無し)に変わっていたので、盤面が PR をキューから外した事実。

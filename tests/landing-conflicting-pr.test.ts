@@ -1,21 +1,26 @@
-import { realpathSync, writeFileSync } from "node:fs";
+import { realpathSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
 import type { AssigneeDeps } from "../src/assignee.js";
 import { appendEvent, listEvents } from "../src/events.js";
-import { createLanding, lastPushedHead, registerPrPromotionFailureQuestion, settledByObservation } from "../src/landing.js";
+import { blockingRootOf, createLanding, lastPushedHead, registerPrPromotionFailureQuestion, rootPrOutcome, settledByObservation } from "../src/landing.js";
+import { mergedPr } from "../src/precedent.js";
+import { openQuarantineQuestions } from "../src/quarantine.js";
 import type { AuthorityProfile, MergeDial } from "../src/registry.js";
-import { completeTask, getTask, nextCatchUpReceiver, pickupTask, recordPrOpened, resolverMarkOf } from "../src/tasks.js";
+import { completeTask, getTask, listQueue, nextCatchUpReceiver, nextSlotTask, pickupTask, recordPrOpened, resolverMarkOf } from "../src/tasks.js";
 import type { StopSession } from "../src/watchdog.js";
 import { workbenchPath } from "../src/workbench.js";
 import { DeclaredRepoMismatchError } from "../src/workspace.js";
-import { FakeGitHubClient } from "./fakes.js";
+import { awaitWindow, FakeGitHubClient } from "./fakes.js";
 import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, headRepoRecord, makeLandingWorkspace, WORK_COMPLETION } from "./harness.js";
 import {
   answerMergeQuestion,
   answerPromotion,
+  attachUnsettledChild,
+  boardEvents,
   CONFLICT,
+  commitThroughTaskCheckout,
   completeResolver,
   convergeOn,
   finish,
@@ -143,7 +148,7 @@ it("merge question の開いている escalate の PR は、UNKNOWN の回は何
   expect(c.github.merged).toEqual([]);
 });
 
-// ADR 0482 決定9: `external` の PR の head に何を載せるかは盤面の仕事 —— conflict を解いて push するが、決着は記録しない
+// ADR 0482 決定9: `external` の PR の head に何を載せるかは盤面の仕事
 it("external の PR を CONFLICTING と読めば、追いつきが clean なら盤面がその PR の head へ push する", async () => {
   const c = await prOnMovedProtected("conflicting-external-clean", "external", { conflict: false });
   c.github.scriptMergeable(1, "CONFLICTING");
@@ -168,30 +173,24 @@ it("external の PR を CONFLICTING と読み、追いつきが conflict すれ�
 
 const OUTCOMES = ["pr_merged", "pr_merge_observed", "pr_close_observed"];
 
-it("external の PR が外で merge・close されても、conflict の読みは着地の記録に何も書かない", async () => {
-  const c = await prOnMovedProtected("conflicting-external-merged", "external");
-  c.github.scriptMergeable(1, "CONFLICTING");
-  c.github.scriptMergedOutside(1);
-
-  await c.landing.tick("outside_merge");
-
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
-  expect(c.resolvers()).toEqual([]);
-});
-
-it("conflict と読んだ external の PR が収束の読みまでに外で merge されても、収束は決着を記録せず push もしない", async () => {
+it("conflict と読んだ external の PR が収束の読みまでに外で merge されたら、収束は決着を記録して着地を終える", async () => {
   const c = await prOnMovedProtected("conflicting-external-merged-between", "external", { conflict: false });
   c.github.scriptMergeable(1, "CONFLICTING");
   const read = c.github.getPullRequestState.bind(c.github);
   vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
     const state = await read(ref);
+    await mergeOnGitHub(c.workspace, c.work.id);
     c.github.scriptMergedOutside(1);
     return state;
   });
 
   await c.landing.tick("outside_merge");
 
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
+  expect(rootPrOutcome(c.db, c.work.id)).toEqual({ state: "MERGED", observed: true, prNumber: 1, head: c.pushed });
+  expect(boardEvents(c.db, c.work.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: c.pushed },
+  ]);
+  expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1, 1]);
   expect(forkHead(c.workspace, c.work.id)).toBe(c.pushed);
 });
 
@@ -406,14 +405,59 @@ it("base が保護ブランチでない PR は、CONFLICTING と読んでも走�
   expect(c.converged()).toBe(0);
 });
 
-it("外で merge された external の PR は、次の走査から読まない", async () => {
-  const c = await prOnMovedProtected("external-settled-not-reread", "external");
-  c.github.scriptMergedOutside(1);
+// ADR 0502 決定2・3: 遅い走査は決着を根へ刻み、次に走査を作り直してもその PR を読み直さない
+it.each(["MERGED", "CLOSED"] as const)("遅い走査が %s と読んだ external の PR は、着地を作り直した後も読み直さない", async (state) => {
+  const c = await prOnMovedProtected(`external-settled-not-reread-${state}`, "external");
+  const child = state === "CLOSED" ? attachUnsettledChild(c.db, c.clock, c.work.id) : undefined;
+  if (state === "MERGED") c.github.scriptMergedOutside(1);
+  else c.github.scriptClosedOutside(1);
 
   await c.landing.tick("outside_merge");
   await c.landing.tick("outside_merge");
+  const restarted = createLanding({ defaultAgentName: "tako", db: c.db, clock: c.clock, workspace: c.workspace, github: c.github, resolveAuthority: () => profile("external") });
+  await restarted.tick("outside_merge");
 
   expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1]);
+  expect(rootPrOutcome(c.db, c.work.id)).toMatchObject({ state, observed: true, prNumber: 1 });
+  const kind = state === "MERGED" ? "pr_merge_observed" : "pr_close_observed";
+  expect(listEvents(c.db, c.work.id).filter((event) => OUTCOMES.includes(event.kind))).toMatchObject([
+    { kind, actor_id: BOARD_ACTOR_ID, origin: "board", payload: { pr_number: 1 } },
+  ]);
+  expect(c.github.merged).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
+  if (child) {
+    const blockingRoot = blockingRootOf(c.db, () => c.workspace);
+    const rows = listQueue(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot);
+    expect(rows.find(({ id }) => id === child.id)).toMatchObject({ status: "skipped", blocking_root: { task_id: c.work.id, pr_number: 1, kind: "pr_closed" } });
+    expect(nextSlotTask(c.db, undefined, undefined, undefined, undefined, undefined, blockingRoot)).toBeUndefined();
+    expect(boardEvents(c.db, c.work.id, "decision_logged")).toMatchObject([
+      { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { line: expect.stringContaining("PR #1 was closed outside the board") } },
+    ]);
+  }
+});
+
+it("external の PR を遅い走査が読む間に収束が閉じた観測を刻めば、遅い走査は記録を重ねない", async () => {
+  const c = await prOnMovedProtected("external-close-overlapping-convergence", "external", { moved: false });
+  await commitThroughTaskCheckout(c.db, c.clock, c.workspace, c.work, "after-push.txt", "unpublished\n");
+  c.github.scriptClosedOutside(1);
+  const window = awaitWindow();
+  const read = c.github.getPullRequestState.bind(c.github);
+  vi.spyOn(c.github, "getPullRequestState").mockImplementationOnce(async (ref) => {
+    const result = await read(ref);
+    await window.hold();
+    return result;
+  });
+
+  const scan = c.landing.tick("outside_merge");
+  await window.entered;
+  try {
+    await expect(convergeOn(c.landing, c.work.id)).resolves.toMatchObject({ kind: "failed", reason: "pull_request_closed" });
+  } finally {
+    window.open();
+    await scan;
+  }
+
+  expect(boardEvents(c.db, c.work.id, "pr_close_observed")).toHaveLength(1);
 });
 
 // ADR 0482 決定4: 解き手は自分が立った conflict が残る間だけ生きる —— 外の push・merge・close を tick が観測すれば盤面の名義で cancel し、観測の種類を記録する
@@ -525,22 +569,7 @@ it.each([
   expect(open).toHaveLength(expected === "open" ? 1 : 0);
   expect(settledByObservation(c.db, getTask(c.db, question!.id)!)).toBe(expected === "open" ? null : "conflict_settled_outside_observed");
   expect(nextCatchUpReceiver(c.db, c.work.id, "refs/remotes/origin/main")).toBe(expected === "open" ? "workbench" : "resolver");
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
-});
-
-// ADR 0482 決定9: `external` の merge・close は着地の記録に書かない —— 積み残しを運ぶ前の収束の PR の読みも同じ
-it.each([
-  ["merge", (c: Conflicting) => c.github.scriptMergedOutside(1)],
-  ["close", (c: Conflicting) => c.github.scriptClosedOutside(1)],
-] as const)("積み残しのある external の PR が外で %s されても、収束の PR の読みは決着を着地の記録に書かず push もしない", async (outcome, change) => {
-  const c = await prOnMovedProtected(`external-left-behind-${outcome}`, "external", { moved: false });
-  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
-  change(c);
-
-  await convergeOn(c.landing, c.work.id);
-
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
-  expect(c.github.pushes).toEqual([]);
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind)).map(({ kind }) => kind)).toEqual(slug === "merged" ? ["pr_merge_observed"] : []);
 });
 
 /** 人間が外で解く: PR の head に GitHub の保護ブランチを merge して自分の解決で push し(外の push)、GitHub で merge する。 */
@@ -575,9 +604,8 @@ it.each([
 
   expect(promotionFailures(c.db, c.work.id)).toEqual([]);
   expect(c.github.pushes).toHaveLength(0);
-  // ADR 0265 決定3 / ADR 0482 決定9: `external` は外の決着を記録せず内容で終わる
-  expect(listEvents(c.db, c.work.id).find(({ kind }) => kind === "landing_finished")?.payload).toMatchObject({ basis: dial === "external" ? "content" : "merge" });
-  expect(listEvents(c.db, c.work.id).some(({ kind }) => OUTCOMES.includes(kind))).toBe(dial !== "external");
+  expect(listEvents(c.db, c.work.id).find(({ kind }) => kind === "landing_finished")?.payload).toMatchObject({ basis: "merge" });
+  expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toHaveLength(1);
 });
 
 // ADR 0482 決定4: 外の head の PR には解き手を立てない —— 区切りに立った解き手が追いつきを撃たせる回も、外の head の PR では退く
@@ -624,15 +652,38 @@ it("pickup の直前の読み直しが根の記録と宣言の食い違いに当
   expect(promotionFailures(c.db, c.work.id).map(({ question_pr_promotion_repo_mismatch }) => question_pr_promotion_repo_mismatch)).toEqual([1]);
 });
 
-// ADR 0482 決定9 / ADR 0217 決定3: dial は決着を記録するかを決めるときだけ読み、読めなければ記録しない(fail-closed)
-it("外で merge された PR の収束が根の dial を読めなければ、決着を着地の記録に書かず agent の Quarantine で止まる", async () => {
-  const c = await prOnMovedProtected("merged-dial-unreadable", "external", { moved: false, authority: unresolvable });
-  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
-  c.github.scriptMergedOutside(1);
+// ADR 0502 決定2・3: 収束で読んだ決着は、dial に依らず根に刻み、次の回は記録で読む
+it.each(["MERGED", "CLOSED"] as const)("external の PR を収束が %s と読んだら、authority profile を読まずに決着を記録する", async (state) => {
+  const authority = vi.fn(unresolvable);
+  const c = await prOnMovedProtected(`external-unreadable-${state}`, "external", { moved: false, authority });
+  await commitThroughTaskCheckout(c.db, c.clock, c.workspace, c.work, "after-push.txt", "unpublished\n");
+  if (state === "MERGED") {
+    await mergeOnGitHub(c.workspace, c.work.id);
+    c.github.scriptMergedOutside(1);
+  } else c.github.scriptClosedOutside(1);
 
-  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "quarantined" });
+  await convergeOn(c.landing, c.work.id);
 
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
+  const closed = { kind: "pr_close_observed", pr_number: 1 };
+  const merged = { kind: "pr_merge_observed", pr_number: 1, head: c.pushed };
+  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toMatchObject([
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: state === "MERGED" ? merged : closed },
+  ]);
+  expect(rootPrOutcome(c.db, c.work.id)).toMatchObject({ state, observed: true, prNumber: 1 });
+  expect(authority).not.toHaveBeenCalled();
+  expect(openQuarantineQuestions(c.db, "agent").size).toBe(0);
+  expect(mergedPr(c.db, c.work.id)).toBe(state === "MERGED" ? 1 : null);
+  if (state === "MERGED") {
+    expect(listEvents(c.db, c.work.id).find(({ kind }) => kind === "landing_finished")?.payload).toEqual({
+      kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: c.pushed,
+    });
+  }
+
+  expect(await convergeOn(c.landing, c.work.id)).toBeUndefined();
+  expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1]);
+  expect(c.github.pushes).toEqual([]);
+  expect(c.github.merged).toEqual([]);
+  expect(mergeQuestions(c.db)).toEqual([]);
 });
 
 // ADR 0500 決定3・4・8: 最後に push した head の後に根へ帰った修理は自分で根になって運び、根の解き手は根にならず、その解決は運ばない
@@ -674,16 +725,27 @@ it("作業台へ倒れた根に食い違いの question も開いていれば、
   expect(settledByObservation(c.db, getTask(c.db, workbench!.id)!)).toBe("conflict_settled_outside_observed");
 });
 
-it("dial が読めずに決着を書かなかった merge 済みの根は、profile が読めるようになった次の収束で決着を記録する", async () => {
-  let readable = false;
-  const c = await prOnMovedProtected("merged-dial-recovers", "escalate", { moved: false, authority: () => (readable ? profile("escalate") : unresolvable()) });
-  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
+it("external の merge を観測した根は、保護ブランチの写しを読めるようになった次の収束で着地を終える", async () => {
+  const c = await prOnMovedProtected("external-merged-recovers", "external", { moved: false });
+  await mergeOnGitHub(c.workspace, c.work.id);
   c.github.scriptMergedOutside(1);
-  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "quarantined" });
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
-  readable = true;
+  await c.landing.tick("outside_merge");
+  const repo = c.workspace.repo!;
+  renameSync(repo, `${repo}.away`);
+  try {
+    expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed" });
+    expect(boardEvents(c.db, c.work.id, "landing_finished")).toEqual([]);
+    expect(promotionFailures(c.db, c.work.id).map(({ status }) => status)).toEqual(["todo"]);
+  } finally {
+    renameSync(`${repo}.away`, repo);
+  }
 
-  await convergeOn(c.landing, c.work.id);
+  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "nothing_to_land" });
 
-  expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind)).map(({ kind }) => kind)).toEqual(["pr_merge_observed"]);
+  expect(boardEvents(c.db, c.work.id, "pr_merge_observed")).toHaveLength(1);
+  expect(boardEvents(c.db, c.work.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: c.pushed },
+  ]);
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(c.github.stateChecks.map(({ number }) => number)).toEqual([1]);
 });
