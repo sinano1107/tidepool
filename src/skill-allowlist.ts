@@ -1,5 +1,6 @@
 /** The skill allowlist's unrestricted spelling (issue #56 / ADR 0025): the
- *  sole `["*"]` means every resolved skill is allowed (no deny, no ping).
+ *  sole `["*"]` allows every skill in the two positively known sets (ADR 0335 決定1); a name in neither is still
+ *  closed (Claude: `skillOverrides` `off`, ADR 0501 決定1).
  *  A domain sibling of `AUTHORITY_WILDCARD` (tasks.ts) — the same glyph, a
  *  different axis (専門性 vs 権限), kept apart so the skill grammar owns its
  *  own vocabulary. */
