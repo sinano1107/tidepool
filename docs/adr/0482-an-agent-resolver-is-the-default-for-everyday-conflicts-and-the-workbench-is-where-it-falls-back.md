@@ -1,6 +1,6 @@
 # 日常の conflict は盤面が立てる agent の解き手が解き、作業台はその戻り先になる
 
-**Status 追記: 決定5 の「解けなかった」の印は、(書く先, 運ばれる側) を名指す作業台の question が開いている間の書く先の専有(ADR 0492 決定5・6)として読み直された —— 根の追いつきの作業台は昇格の失敗の question の下位の種類として `task/<root>` と保護ブランチを名指し、決定11 で託した question も `task/<root>` の受け手に数える。区切りは (書く先, 運ばれる側) ごとで、盤面自身の merge が clean になるか作業台の question が立つまで —— push で閉じるのではない。作業台の question は事象の時点でなく収束が記録から立てる([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
+**Status 追記: 決定5 の「解けなかった」の印は、(書く先, 運ばれる側) を名指す作業台の question が開いている間の書く先の専有(ADR 0492 決定5・6)として読み直された —— 根の追いつきの作業台は昇格の失敗の question の下位の種類として `task/<root>` と保護ブランチを名指し、決定11 で託した question も `task/<root>` の受け手に数える。区切りは (書く先, 運ばれる側) ごとで、盤面が書く先は運ばれる側を含むと確かめるか作業台の question が立つまで —— push で閉じるのではない。local 着地は印を持たず、区切りは local 着地の question 1つの間。作業台の question は事象の時点でなく収束が記録から立てる([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
 
 **Status 追記: 決定9 の「外の merge・close は決定4・5 にだけ使い、着地の記録には書かない」は上書きされた —— `external` の PR の merge・close も、その読みで観測として記録する。決定4・5 に使うことは変わらない([ADR 0502](0502-an-external-prs-merge-and-close-are-recorded-as-observations-and-only-the-merge-judgment-lives-on-github.md) 決定2、2026-12-15、issue #4681)。**
 

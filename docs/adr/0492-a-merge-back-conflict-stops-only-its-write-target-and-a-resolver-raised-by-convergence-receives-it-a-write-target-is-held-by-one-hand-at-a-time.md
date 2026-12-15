@@ -1,6 +1,6 @@
 # merge back の conflict は書く先だけを止め、収束が立てる解き手が受ける —— 書く先は一度に1つの手が専有する
 
-**Status 追記: 決定2 の「上限は運ぶ内容ごとに2本」は、(書く先, 運ばれる側) ごとの区切りで2本に置き換わる(修理が運ばれる側を進めても同じ区切り)。決定5・6 の専有は器を問わず、書く先と運ばれる側を名指す作業台の question が開いている間に当たる —— 根の追いつきの作業台(昇格の失敗の question の下位の種類)と、ADR 0482 決定11 で託した question も `task/<root>` の受け手であり、ADR 0482 決定5 の「解けなかった」の印はこの専有である([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
+**Status 追記: 決定2・8 の「運ぶ内容ごとに2本」は、(書く先, 運ばれる側) ごとの区切りで2本に置き換わる(修理が運ばれる側を進めても、含まなければ同じ区切り)。決定5・6 の専有は器を問わず、書く先と運ばれる側を名指す作業台の question が開いている間に当たる —— 根の追いつきの作業台(昇格の失敗の question の下位の種類)と、ADR 0482 決定11 で託した question も `task/<root>` の受け手であり、ADR 0482 決定5 の「解けなかった」の印はこの専有である([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
 
 2026-12-11 の triage と grilling(issue #4509、#3189 の Q26 / ADR 0482 から渡された問い)で決定。子の `task/<C>` を帰り先の `task/<D>` へ
 merge back して conflict すると、盤面は workspace ごと Quarantine に落としていた。壊れているのは (D, C) の組1つなのに、同じ workspace の

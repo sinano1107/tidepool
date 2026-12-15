@@ -1,6 +1,6 @@
 # 収束は push の前に GitHub の head を読み、外の commit を盤面は自分では merge しない —— remote-backed の人間しか書けない path は origin 経由のまま
 
-**Status 追記: 決定8 の追いつきの作業台は、昇格の失敗の question の下位の種類「追いつきの作業台」に乗り、`retry` でそれを取り込めるのはその question への回答だけになった —— 別の昇格の失敗の question への `retry` は追いつきの作業台を取り込まない([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
+**Status 追記: 決定8 の追いつきの作業台は、昇格の失敗の question の下位の種類「追いつきの作業台」に乗り、それを取り込めるのはその question への回答だけになった —— 別の昇格の失敗の question への `retry` も、外の push が落とした内容の merge question への `merge` も追いつきの作業台を取り込まない([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
 
 **Status 追記: 決定9 の「GitHub 上で conflict した PR は人間が PR の head へ外から push して解く」を上書きする —— 盤面が追いつきを撃ち、conflict すれば解き手が解く。人間が外から push する道は外の push として残り、そのとき解き手は盤面が cancel する([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定2・4、2026-12-10、issue #3189 / #3478)。**
 
