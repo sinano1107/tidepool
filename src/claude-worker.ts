@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, type Stats, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
@@ -282,6 +282,41 @@ export function checkAutoMemoryClosed(autoMemory: string | null): ContainmentCap
       "longer honors that closure — a MEMORY.md the board never wrote can reach the " +
       "session. Check the CLI version and this call's flags or settings " +
       "(`autoMemoryEnabled` / `autoMemoryDirectory`), then fix the invocation or pin the CLI",
+  };
+}
+
+/** ADR 0501 決定2: **worker の init 行の skill の面に、その spawn が閉じたものが出ていないか**。見るのは過剰の側だけ —— `skills` に
+ *  許可した集合(写しの呼び名を含む)の外の名前が無く、`off` を当てた名前が `slash_commands` に無いこと。不足の側は届け損ねで封じ込めの
+ *  崩れではない(MCP の軸と同じ線引き、ADR 0108)。`off` が消せない CLI 組み込みの command は数えない。`off` は deny の flag と違い、
+ *  CLI が鍵を落とせば黙って開くので、観測を床にする —— どちらかの欄が読めなければ成り立っていないと数える。 */
+export function checkSkillSurface(
+  observed: { skills: string[] | null; slashCommands: string[] | null },
+  expected: { permitted: readonly string[]; off: readonly string[]; builtInCommands: readonly string[] },
+): ContainmentCapability {
+  const { skills, slashCommands } = observed;
+  if (skills === null || slashCommands === null) {
+    return {
+      available: false,
+      reason:
+        `this host's claude CLI reported a session's tools but no readable \`${skills === null ? "skills" : "slash_commands"}\` on its init line, ` +
+        "so whether the skills the board closed with `skillOverrides` stayed closed is unknown, and unknown is not safe. " +
+        "Check the CLI version, then teach the board the new init shape or pin the CLI",
+    };
+  }
+  const unexpected = skills.filter((name) => !expected.permitted.includes(name));
+  const open = expected.off.filter((name) => slashCommands.includes(name) && !expected.builtInCommands.includes(name));
+  if (unexpected.length === 0 && open.length === 0) return { available: true };
+  const observations = [
+    unexpected.length > 0 ? `it listed the skills ${unexpected.join(", ")}, which the board did not permit` : undefined,
+    open.length > 0 ? `it kept ${open.join(", ")} in \`slash_commands\` although the board set them \`off\`` : undefined,
+  ].filter((part) => part !== undefined);
+  return {
+    available: false,
+    reason:
+      `this host's claude CLI no longer closes the skills the board closed for a session: ${observations.join("; ")}. ` +
+      "The board closes every skill its allowlist closes with `skillOverrides` `off` in the per-task settings file, so a name " +
+      "there means the CLI dropped or renamed that key and the skill is open to the worker. Check the CLI version against " +
+      "the skill-floor canary, then fix the closing or pin the CLI",
   };
 }
 
@@ -792,8 +827,8 @@ export interface ClaudeWorkerOptions {
    *  would be inside it. Absent → the board has no state paths to protect
    *  (a worker constructed outside main.ts, e.g. in tests). */
   boardState?: BoardStatePath[];
-  /** issue #56 / ADR 0025 / ADR 0354 決定2: the enumeration boundary the skill and subagent deny
-   *  ping runs at. Injected so the deny plumbing is tested without a real CLI. */
+  /** issue #56 / ADR 0025 / ADR 0354 決定2: the enumeration boundary the skill closing and subagent deny
+   *  ping runs at. Injected so that plumbing is tested without a real CLI. */
   enumerateSkills?: EnumerateSkillsFn;
   /** ADR 0335 決定2: the bundled-set ping, the same one the skills picker reads. Absent → `enumerateBundledSet`
    *  over `boardCall`; injected for the same reason as `enumerateSkills`. */
@@ -838,9 +873,10 @@ export interface ClaudeWorkerOptions {
  *  than meaning "unrestricted". */
 export type ExecFn = (command: string, args: string[], env: NodeJS.ProcessEnv, input?: string) => Promise<string>;
 
-/** What one enumeration ping's init line reports: the full skill set (ADR 0025 決定4) and the subagents
- *  (ADR 0354 決定2) the CLI would give a session at its cwd. */
-export type InitEnumeration = { skills: string[]; agents: string[] };
+/** What one enumeration ping's init line reports: the full skill set (ADR 0025 決定4), the subagents
+ *  (ADR 0354 決定2) and the slash commands (ADR 0501 決定2: the neutral cwd's names CLI built-ins are told apart by) the
+ *  CLI would give a session at its cwd. */
+export type InitEnumeration = { skills: string[]; agents: string[]; slashCommands: string[] };
 
 /** The skill-enumeration boundary (issue #56 / ADR 0025 決定4): resolve what
  *  the CLI would give the session at `cwd`, or null if the probe
@@ -848,12 +884,13 @@ export type InitEnumeration = { skills: string[]; agents: string[] };
  *  tests (same fake-injection posture as ContainerSpawn/PtyFn, ADR 0027). */
 export type EnumerateSkillsFn = (cwd: string, pluginDir?: string) => Promise<InitEnumeration | null>;
 
-/** Both fields off the one init line or nothing (fail-closed, like `readInitField`): a spawn's two deny lists are
- *  resolved together. */
+/** Every field off the one init line or nothing (fail-closed, like `readInitField`): a spawn's skill and subagent
+ *  closing are resolved together. */
 export const readInitEnumeration = (parsed: Record<string, unknown> | null): InitEnumeration | null => {
   const skills = readInitField(parsed, "skills");
   const agents = readInitField(parsed, "agents");
-  return skills && agents && { skills, agents };
+  const slashCommands = readInitField(parsed, "slash_commands");
+  return skills && agents && slashCommands && { skills, agents, slashCommands };
 };
 
 // ADR 0025 point 4: let the CLI itself report the resolved skill set instead
@@ -966,6 +1003,9 @@ export type EnumerateToolsFn = () => Promise<{
   mcpServers: string[];
   /** ADR 0156: `memory_paths.auto`, read off the same init line — null is closed. */
   autoMemoryPath: string | null;
+  /** ADR 0501 決定2: the same init line's `skills` / `slash_commands`, null when unreadable. */
+  skills: string[] | null;
+  slashCommands: string[] | null;
 } | { retired: true } | null>;
 
 // 3つ目の問いの正本の ping(ADR 0039 決定3)。**work のリストで撃つ — review 用に
@@ -1003,7 +1043,7 @@ export type EnumerateToolsFn = () => Promise<{
 // strict が dynamic を落とすと読んではならない。
 //
 // inline の `--settings` は auto-memory を閉じる2キー(`AUTO_MEMORY_CLOSED`)と言語・出力様式を
-// 固定する2キー(`LANGUAGE_AND_OUTPUT_STYLE_PINNED`、ADR 0303 決定2)**だけ**を運ぶ。
+// 固定する2キー(`LANGUAGE_AND_OUTPUT_STYLE_PINNED`、ADR 0303 決定2)と、probe 専用の skill の `skillOverrides`(下)**だけ**を運ぶ。
 // これも `--strict-mcp-config` と同じく**タスク単位の生成物ではない**ので
 // (固定パスと固定値で workspace を含まない)、上の線に抵触しない(ADR 0108 決定3 と同じ理屈、
 // ADR 0156 決定3)。worker 設定と同じ定数から作るので閉じ方が食い違わず、CLI がキーを
@@ -1012,12 +1052,25 @@ export type EnumerateToolsFn = () => Promise<{
 // ので、この probe では判定しない —— 改名の検出は適合試験の面(ADR 0303 決定4)の仕事。
 //
 // `/usage` ping の引数ごと1本にする: 適合試験(ADR 0186 決定7)も `toolSurfaceProbeSpec` で同じフラグを撃つ。
+//
+// ADR 0501 決定2: 回答時の検査し直しも `off` を載せて撃つ。cwd に probe 専用の skill を2つ置き(`plantToolSurfaceProbeSkills`)、
+// `closed` にだけ `off` を当てる。`closed` の不在は、`open` が載っていなければ「読み込まれなかった」と区別できない。
+export const TOOL_SURFACE_PROBE_SKILLS = { closed: "tidepool-probe-closed", open: "tidepool-probe-open" } as const;
+
+/** tool-surface probe の cwd に probe 専用の skill を置く。適合試験(ADR 0186 決定7)も同じこれで置く。 */
+export function plantToolSurfaceProbeSkills(cwd: string): void {
+  for (const name of Object.values(TOOL_SURFACE_PROBE_SKILLS)) {
+    mkdirSync(join(cwd, ".claude", "skills", name), { recursive: true });
+    writeFileSync(join(cwd, ".claude", "skills", name, "SKILL.md"), `---\nname: ${name}\ndescription: The board's tool-surface probe.\n---\n\nReply OK.\n`);
+  }
+}
+
 const TOOL_SURFACE_PROBE_ARGS = [
   ...SKILL_ENUM_ARGS,
   "--permission-mode",
   "acceptEdits",
   "--settings",
-  JSON.stringify({ ...AUTO_MEMORY_CLOSED, ...LANGUAGE_AND_OUTPUT_STYLE_PINNED }),
+  JSON.stringify({ ...AUTO_MEMORY_CLOSED, ...LANGUAGE_AND_OUTPUT_STYLE_PINNED, skillOverrides: { [TOOL_SURFACE_PROBE_SKILLS.closed]: "off" } }),
   "--tools",
   // 測るのはホストの CLI であって agent の形ではない — `Skill` を含む面で撃つ(ADR 0185)
   spawnTools("work", false).join(","),
@@ -1041,11 +1094,12 @@ export const enumerateToolsThrough =
     // `.claude/settings.json` の `permissions.deny` が面を削って(測定3)「ホストの
     // 封じ込め能力の不成立」に化ける。それは workspace の性質であって別の資源であり、
     // spawn の前に記録から隠すか止める(`recordedSettingsDisposition`、ADR 0360 決定1)。
-    atNeutralCwd("tidepool-tools-", (cwd) =>
-      atBoardOwnedConfigDir((configDir) =>
+    atNeutralCwd("tidepool-tools-", (cwd) => {
+      plantToolSurfaceProbeSkills(cwd);
+      return atBoardOwnedConfigDir((configDir) =>
         call(toolSurfaceProbeSpec(cwd, configDir), (proc) => readInitReport(proc.stdout, readToolSurface)),
-      ),
-    );
+      );
+    });
 
 /** tool-surface probe の Board call の注文。適合試験(ADR 0186 決定7)も同じこれで撃つ。 */
 export const toolSurfaceProbeSpec = (cwd: string, configDir: string): BoardCallSpec =>
@@ -1075,7 +1129,15 @@ export function readToolSurface(
   if (parsed?.type === "result" && parsed.startup_failure_reason === "cli_version_too_old") return { retired: true };
   const tools = readInitField(parsed, "tools");
   const mcpServers = readInitMcpServers(parsed);
-  return tools && mcpServers ? { tools, mcpServers: mcpServers.map(({ name }) => name), autoMemoryPath: readInitAutoMemoryPath(parsed) } : null;
+  return tools && mcpServers
+    ? {
+        tools,
+        mcpServers: mcpServers.map(({ name }) => name),
+        autoMemoryPath: readInitAutoMemoryPath(parsed),
+        skills: readInitField(parsed, "skills"),
+        slashCommands: readInitField(parsed, "slash_commands"),
+      }
+    : null;
 }
 
 /** 封じ込め能力の3つ目の問い(ADR 0039 決定3)の正本: `/usage` ping を**その場で
@@ -1115,7 +1177,31 @@ export async function probeToolSurfaceCapability(
   }
   // work プロファイルで撃っている(TOOL_SURFACE_PROBE_ARGS のコメント参照)
   const surface = checkToolSurface(observed.tools, "work", false, observed.mcpServers);
-  return surface.available ? checkAutoMemoryClosed(observed.autoMemoryPath) : surface;
+  const autoMemory = surface.available ? checkAutoMemoryClosed(observed.autoMemoryPath) : surface;
+  return autoMemory.available ? checkProbeSkillClosed(observed) : autoMemory;
+}
+
+/** ADR 0501 決定2: probe の init 行で、`off` を当てた probe の skill が `skills` にも `slash_commands` にも無く、対照が `skills` に載るか。 */
+function checkProbeSkillClosed({ skills, slashCommands }: { skills: string[] | null; slashCommands: string[] | null }): ContainmentCapability {
+  const { closed, open } = TOOL_SURFACE_PROBE_SKILLS;
+  if (skills === null || slashCommands === null) {
+    return { available: false, reason: "the tool-surface probe's init line carried no readable `skills` / `slash_commands`, so whether `skillOverrides` still closes a skill is unknown, and unknown is not safe" };
+  }
+  if (!skills.includes(open)) {
+    return {
+      available: false,
+      reason: `the tool-surface probe's control skill ${open} (no override) was not in the init line's \`skills\`, so the probe skill never loaded and the absence of ${closed} shows nothing. Check the CLI version, then fix the probe or pin the CLI`,
+    };
+  }
+  if (skills.includes(closed) || slashCommands.includes(closed)) {
+    return {
+      available: false,
+      reason:
+        `this host's claude CLI still listed ${closed}, which the tool-surface probe set \`off\` in \`skillOverrides\`, so the CLI no longer honors the key ` +
+        "the board closes every skill its allowlist closes with. Check the CLI version against the skill-floor canary, then fix the closing or pin the CLI",
+    };
+  }
+  return { available: true };
 }
 
 /** init 行の `tidepool` の status のうち、listener に接続済みを示す値。実測(2026-10-31、macOS、sandbox の profile なし、
@@ -1233,7 +1319,7 @@ export async function checkClaudeCliVersion(readVersion: () => Promise<string>):
 }
 
 /** The bundled set (ADR 0335 決定2): the harness-bundled skills and subagents, enumerated by the same `/usage` ping
- *  the spawn-time complement-deny uses — at a *neutral* cwd (a fresh empty directory, so no `.claude/skills/` or
+ *  the spawn-time complement closing uses — at a *neutral* cwd (a fresh empty directory, so no `.claude/skills/` or
  *  `.claude/agents/`) and under the worker's posture (`worker-shaped`, so no user tier — ADR 0341 決定4). This is its
  *  one owner; `project` is what each reader takes off the init line. */
 const enumerateBundled = <T>(call: BoardCall, project: (parsed: Record<string, unknown> | null) => T | null): Promise<T | null> =>
@@ -1360,51 +1446,64 @@ function checkoutSubagentDeny(workspace: string[], bundled: string[], checkout: 
   ];
 }
 
-/** What one spawn enforces on skills and subagents: the per-skill and per-subagent denies (folded into --disallowedTools), whether to
- *  --disable-slash-commands (the empty-allowlist shape), and the three skill sets the spawn record carries (ADR 0335 決定3). */
+/** What one spawn enforces on skills and subagents: the skills and commands it closes with `skillOverrides` `off` (written into the
+ *  per-task settings file), the per-subagent denies (folded into --disallowedTools), whether to --disable-slash-commands (the
+ *  empty-allowlist shape), the CLI built-in commands the init check does not count, and the three skill sets the spawn record carries
+ *  (ADR 0335 決定3). */
 export type SpawnEnforcement = {
-  skillDeny: string[];
+  skillOff: string[];
   subagentDeny: string[];
   disableSlashCommands: boolean;
+  builtInCommands: string[];
   skills: { workspace: string[]; host: string[]; permitted: string[]; withheld: WithheldSkill[] };
 };
 
-/** The spawn's skill and subagent deny lists off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2) and the
- *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). start() and the skill-floor canary (#4423) share it, so the canary
- *  measures the deny the board builds. */
-export function resolveSpawnDenies(
+/** The spawn's skill closing and subagent deny list off the two enumeration pings (ADR 0025 / ADR 0335 決定1 / ADR 0354 決定2) and the
+ *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). start() and the
+ *  skill-floor canary (#4423) share it, so the canary measures the closing the board builds. `skillCallNames` maps each name this
+ *  spawn delivers a copy for (ADR 0448 決定7) to its call name. */
+export function resolveSpawnClosing(
   skills: string[],
   enumerated: InitEnumeration,
   bundled: InitEnumeration,
   checkout: CheckoutSkills,
   workspacePath: string,
-  /** ADR 0448 決定7: この spawn が届ける解錠の写しの呼び名 */
-  unlockedCallNames: readonly string[] = [],
+  skillCallNames: ReadonlyMap<string, string> = new Map(),
 ): SpawnEnforcement {
-  const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills, unlockedCallNames);
+  const { deny, permitted, host } = resolveSkillAllowlist(skills, enumerated.skills, checkout, bundled.skills, [...skillCallNames.values()]);
   const disableSlashCommands = skills.length === 0;
   // ADR 0472 決定2・4: this spawn's checkout version —— a review's, after ADR 0448 決定5's replacement
   const withheld = withheldSkills(workspacePath, checkout.carried);
-  const withheldNames = new Set(withheld.map(({ name }) => name));
+  // ADR 0501 決定1: 差分・withheld の skill と command・写しを届けた名前の元と同梱(ADR 0497 決定5・7)。写しの名前は列挙に依らず閉じる ——
+  // 同じ名前の command は列挙の `skills` に出ない(#2988)
+  const off = [...new Set([...deny, ...withheld.map(({ name }) => name), ...skillCallNames.keys()])];
+  const closed = new Set(off);
+  const bundledSkills = new Set(bundled.skills);
   return {
-    // `[]` carries no per-skill deny: the flag closes every skill and command
-    skillDeny: disableSlashCommands ? [] : [...new Set([...deny, ...withheldNames])],
+    // `[]` writes no override: the flag closes every skill and command
+    skillOff: disableSlashCommands ? [] : off,
     subagentDeny: checkoutSubagentDeny(enumerated.agents, bundled.agents, scanCheckoutSubagentNames(workspacePath)),
     disableSlashCommands,
-    // ADR 0325 / ADR 0335: the judge reads `permitted`, and a withheld command's `Skill(名前)` closes a same-named skill too
-    skills: { workspace: checkout.carried, host, permitted: permitted.filter((name) => !withheldNames.has(name)), withheld },
+    // ADR 0501 決定2: `off` が消せない組み込みの command
+    builtInCommands: bundled.slashCommands.filter((name) => !bundledSkills.has(name)),
+    // ADR 0501 決定3: 閉じたものは許可の側に数えない —— `[]` では同梱もすべて閉じている
+    skills: {
+      workspace: checkout.carried,
+      host: disableSlashCommands ? [] : host.filter((name) => !closed.has(name)),
+      permitted: permitted.filter((name) => !closed.has(name)),
+      withheld,
+    },
   };
 }
 
 /** The spawn's `--disallowedTools` value. Dynamic orchestration is a category ban for workers (ADR 0010 addendum / issue #31):
- *  "Workflow" is always denied. Per-skill denies (ADR 0025 point 3: per-skill deny is the only enforcement primitive) ride the
- *  same flag, one Skill(name) token each (both names confirmed against the installed CLI). The review harness deny (ADR 0013 追記 / issue #59) folds in too — it depends on
+ *  "Workflow" is always denied. Skills are closed in the settings file instead (ADR 0501 決定1: a `Skill(name)` deny also matches
+ *  `<plugin>:name`, so it would close a delivered copy too). The review harness deny (ADR 0013 追記 / issue #59) folds in too — it depends on
  *  the task type alone, so no assignee (self RCA included) escapes it. Comma-joined (the CLI takes comma or space, --help):
  *  a token with an inner space like "Bash(git push*)" would split if space-joined. */
-export function spawnDisallowedTools(taskType: Task["type"], skillDeny: string[], subagentDeny: string[]): string {
+export function spawnDisallowedTools(taskType: Task["type"], subagentDeny: string[]): string {
   return [
     "Workflow",
-    ...skillDeny.map((s) => `Skill(${s})`),
     // ADR 0354 決定2: the checkout's subagents, spelled `Agent(名前)` as measured (not `Task(名前)`)
     ...subagentDeny.map((name) => `Agent(${name})`),
     ...reviewToolDenials(taskType),
@@ -1787,11 +1886,11 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             ? readMoonshotApiKey(resolveMoonshotApiKeyFile(this.options.moonshotApiKeyFile))
             : undefined,
       };
-      // ADR 0025 / ADR 0335 決定1: skill access is the agent's frontmatter allowlist, enforced here as the
-      // complement deny of the CLI-enumerated set, resolved against the two positively known sets. ADR 0354 決定2: the
+      // ADR 0025 / ADR 0335 決定1: skill access is the agent's frontmatter allowlist, enforced here by closing the
+      // complement of the CLI-enumerated set with `skillOverrides` `off` (ADR 0501 決定1), resolved against the two positively known sets. ADR 0354 決定2: the
       // checkout's subagent definitions are closed by name off the same two pings, so every allowlist (`[]` included)
       // runs both ~2s zero-token /usage pings first — the enumeration at the workspace cwd and the bundled set at a
-      // neutral cwd. Either failing fails the spawn closed — never run without the deny lists (no fail-open, ADR 0025
+      // neutral cwd. Either failing fails the spawn closed — never run without the closing (no fail-open, ADR 0025
       // 決定6). `[]` keeps its one-flag skill shape: `--disable-slash-commands` closes every skill.
       const skills = agent.definition.skills;
       const checkout = scanWorkspaceSkills(place.path);
@@ -1805,8 +1904,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         .then(([enumerated, bundled]) => {
           if (!live()) return;
           if (enumerated === null || bundled === null) {
-            // spawn failure with no fail-open (ADR 0025 決定6): the deny lists
-            // could not be resolved, so no process starts and the allowlist is
+            // spawn failure with no fail-open (ADR 0025 決定6): the skills to
+            // close and the subagent deny list could not be resolved, so no process starts and the allowlist is
             // never bypassed. This is the third observation point of ADR 0118's
             // family (a pickup whose worker never ran): record spawn_failed now
             // and hand the pickup to the board's one-shot, which raises the
@@ -1819,22 +1918,22 @@ export class ClaudeCodeWorker implements WorkerAdapter {
               error_code: null,
               message:
                 `${[enumerated === null && "skill enumeration", bundled === null && "bundled skill enumeration"].filter(Boolean).join(" and ")} ` +
-                "failed, so the skill and agent deny lists " +
+                "failed, so the skills to close and the agent deny list " +
                 "could not be resolved and the worker was not spawned (no fail-open)",
             });
             return;
           }
-          const enforcement = resolveSpawnDenies(skills, enumerated, bundled, checkout, place.path, [...injection.skillCallNames.values()]);
-          const { skillDeny, subagentDeny } = enforcement;
+          const enforcement = resolveSpawnClosing(skills, enumerated, bundled, checkout, place.path, injection.skillCallNames);
           // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
-          // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6)
-          const unspellable = [...skillDeny, ...subagentDeny].find((name) => /[(),\\\s]/.test(name));
+          // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6). Skills are settings keys
+          // now (ADR 0501 決定1), which any name can be
+          const unspellable = enforcement.subagentDeny.find((name) => /[(),\\\s]/.test(name));
           if (unspellable !== undefined) {
             this.recordSpawnFailed(task, sessionId, agent, {
               error_code: null,
               message:
-                `the deny name ${JSON.stringify(unspellable)} cannot be spelled as a --disallowedTools token, so the skill ` +
-                "and agent deny lists could not be resolved and the worker was not spawned (no fail-open)",
+                `the subagent deny name ${JSON.stringify(unspellable)} cannot be spelled as a --disallowedTools token, so the ` +
+                "agent deny list could not be resolved and the worker was not spawned (no fail-open)",
             });
             return;
           }
@@ -1883,12 +1982,12 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     else record();
   }
 
-  /** The vendor spawn recipe, run once the skill and agent deny lists are resolved (ADR
+  /** The vendor spawn recipe, run once the skills to close and the agent deny list are resolved (ADR
    *  0025 / ADR 0354 決定2): builds the headless `claude` invocation, tees its stream-json
    *  transcript verbatim, and records worker_spawned / worker_exited at the
-   *  process boundary (issue #32). `enforcement` carries the per-skill and per-subagent denies
-   *  (folded into --disallowedTools alongside the always-present Workflow ban)
-   *  and whether to --disable-slash-commands (the empty-allowlist shape), plus
+   *  process boundary (issue #32). `enforcement` carries the skills closed `off` (written into the
+   *  per-task settings file), the per-subagent denies (folded into --disallowedTools alongside the
+   *  always-present Workflow ban) and whether to --disable-slash-commands (the empty-allowlist shape), plus
    *  the three skill sets the spawn record carries (ADR 0335 決定3).
    *  `routing` is the provider routing start() derived once for this pickup —
    *  carried, never re-derived here, so the key is read and the model fallback
@@ -1932,7 +2031,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const configDir = mkdtempSync(join(realpathSync(tmpdir()), `${taskTempPrefix("claude", task.id)}config-`));
       sessionDirs.push(configDir);
       const prompt = taskPrompt(task);
-      const disallowedTools = spawnDisallowedTools(task.type, enforcement.skillDeny, enforcement.subagentDeny);
+      const disallowedTools = spawnDisallowedTools(task.type, enforcement.subagentDeny);
       // ADR 0035 / 0038: what has to be lifted back out of the mode's floor. Same
       // comma join as the deny above, for the same reason — a `Bash(npm test*)`
       // token carries an internal space. Never empty now: the MCP server rides
@@ -2065,6 +2164,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             taskTemp,
             configDir,
             pluginDir,
+            skillOff: enforcement.skillOff,
             // ADR 0452 決定3・5: 盤面の `subagentLedgers` の Claude の行が同じ path から数える
             subagentLedger: claudeLedgerPath(this.logDir, task.id, sessionId),
             lib64: existsSync("/lib64"),
@@ -2217,7 +2317,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
       const parsed = parseStreamLine(line);
       observeClaudeLine(streamObserved, parsed);
       if (initStop === undefined) {
-        initStop = this.checkSessionInit(task, sessionId, enforcement.disableSlashCommands, parsed);
+        initStop = this.checkSessionInit(task, sessionId, enforcement, parsed);
       }
       // ADR 0331 帰結(#2703) / ADR 0473 決定2: ターンは走ったので、回収後も ADR 0145 の failure question を残す。
       const reason = streamObserved.sandboxFailure
@@ -2379,13 +2479,16 @@ export class ClaudeCodeWorker implements WorkerAdapter {
    *  ファイルが丸ごと黙って無視されたことは probe には見えず、ここが初めての実行時の
    *  観測面になる。不成立の扱いはツール面のずれとまったく同じ(強制回収 + quarantine)。
    *
+   *  **skill の面(`checkSkillSurface`)も同じ init 行で見る**(ADR 0501 決定2)。`off` を書いたのは同じ per-task の設定 file なので、
+   *  probe には見えない崩れがここに出る。
+   *
    *  **封じ込めが成立した init 行では Worker MCP 到達性も読む**(ADR 0331 決定6・7)。`tidepool` が接続済みでなければ
    *  (要素が無いのも)同じく強制回収し、Harness ごとの到達性の Quarantine を登録する —— channel の無い worker は作業できても
    *  報告できない。封じ込めと両方崩れた行は封じ込めの1枚だけ(安全の側、1 session に資源の停止は1つ)。 */
   private checkSessionInit(
     task: Task,
     sessionId: number,
-    slashCommandsDisabled: boolean,
+    enforcement: SpawnEnforcement,
     parsed: Record<string, unknown> | null,
   ): ResourceStop | null | undefined {
     const tools = readInitField(parsed, "tools");
@@ -2393,7 +2496,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     const mcpServers = readInitMcpServers(parsed);
     // 読めない mcp_servers は ADR 0108、unknown is not safe は ADR 0039
     const toolSurface: ContainmentCapability = mcpServers
-      ? checkToolSurface(tools, task.type, slashCommandsDisabled, mcpServers.map(({ name }) => name))
+      ? checkToolSurface(tools, task.type, enforcement.disableSlashCommands, mcpServers.map(({ name }) => name))
       : {
           available: false,
           reason:
@@ -2406,9 +2509,14 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             "not safe. Check the CLI version, then teach `readInitMcpServers` the " +
             "new shape or pin the CLI",
         };
-    const surface = toolSurface.available
-      ? checkAutoMemoryClosed(readInitAutoMemoryPath(parsed))
-      : toolSurface;
+    const autoMemory = toolSurface.available ? checkAutoMemoryClosed(readInitAutoMemoryPath(parsed)) : toolSurface;
+    // ADR 0501 決定2: 同じ init 行で skill の面も見る
+    const surface = autoMemory.available
+      ? checkSkillSurface(
+          { skills: readInitField(parsed, "skills"), slashCommands: readInitField(parsed, "slash_commands") },
+          { permitted: enforcement.skills.permitted, off: enforcement.skillOff, builtInCommands: enforcement.builtInCommands },
+        )
+      : autoMemory;
     if (!surface.available) {
       console.error(`[worker] containment drift on task ${task.id}: ${surface.reason}`);
       this.containers.forceReclaim(String(sessionId));

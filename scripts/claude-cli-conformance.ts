@@ -36,6 +36,7 @@ import {
   checkUsageThrough,
   execThrough,
   pinnedModelFlags,
+  plantToolSurfaceProbeSkills,
   skillEnumerationSpec,
   spawnTools,
   toolSurfaceProbeSpec,
@@ -102,6 +103,9 @@ const shotStdout = (spec: BoardCallSpec) =>
 // init 行は封じ込めの probe と同じ注文で撃つ(neutral cwd で撃つのも同じ)
 // worker の形の注文は、どれも呼び出しごとの盤面所有の config dir で撃つ(ADR 0354 決定1)
 const probeStdout = (cwd: string) => atBoardOwnedConfigDir((configDir) => stdoutOf(toolSurfaceProbeSpec(cwd, configDir)));
+// ADR 0501 決定2: init 行は盤面の probe と同じ probe 専用の skill を置いた cwd で撃つ
+const initLineCwd = mkdtempSync(join(scratch, "init-line-"));
+plantToolSurfaceProbeSkills(initLineCwd);
 
 // result 行は、モデルの1ターンを実際に走らせた stream-json から読む —— `/usage` ping は
 // ターンを起こさない(cost 0)ので、worker が読む usage の形を試せない
@@ -233,7 +237,7 @@ const shared = () => (sharedTurn ??= observeSharedTurn());
 
 const { rows } = await judgeConformance(
   {
-    initLine: () => probeStdout(scratch),
+    initLine: () => probeStdout(initLineCwd),
     // worker の形を先に撃ち、対照が server を起動する前に marker を読む
     mcpJson: async () => {
       const workerShaped = await atBoardOwnedConfigDir((configDir) =>

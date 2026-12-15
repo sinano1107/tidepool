@@ -68,7 +68,9 @@ limactl shell tidepool -- bash -lc 'cd ~/tidepool && export PATH="$HOME/.local/b
 The containment canary needs the board from step 3. The deploy-pi skill explains how to read each
 canary's verdict: [containment](../.agents/skills/deploy-pi/SKILL.md#containment-canary-network-layer),
 settings-floor, tool-floor, read-floor, interview-room and
-[skill-floor](../.agents/skills/deploy-pi/SKILL.md#skill-floor-canary-adr-0472--adr-0473--re-run-after-every-claude-cli-update).
+[skill-floor](../.agents/skills/deploy-pi/SKILL.md#skill-floor-canary-adr-0472--adr-0473--adr-0501--re-run-after-every-claude-cli-update).
+The skill-floor canary's `off`, `closed-surface`, `override-precedence` and `ping-agreement` rows, with the
+conformance test's `init line` row (step 5), check the CLI behaviour ADR 0501's skill closing and init check rely on.
 
 ## 5. Run the conformance test
 

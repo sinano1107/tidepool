@@ -3,12 +3,15 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   exitCode,
+  judgeClosedSurface,
   judgeDiscoveryObserved,
   judgeMidSessionRewrite,
   judgeNestedWithheld,
   judgeOrdinarySession,
+  judgeOverridePrecedence,
+  judgePingAgreement,
   judgeShellExpansion,
-  judgeSkillDeny,
+  judgeSkillOff,
   skillFloorSpawn,
 } from "../src/skill-floor-canary.js";
 
@@ -16,8 +19,6 @@ const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtur
 
 // 実 CLI 2.1.337 の記録(Lima VM、2026-12-09)を init・commands_changed・tool_use・tool_result の行と、text の block(起動した skill の
 // 本文と model の返事)だけに削った
-// subagent の中から `Skill(toolsy)` の deny の下で toolsy を呼んだ回(plain の対照は無い)
-const DENY_SUBAGENT = fixture("skill-floor-deny-subagent-2.1.337.stream.jsonl");
 // main thread で plain を呼び、`Skill(forky)` の deny の下で fork の skill forky を呼んだ回
 const DENY_FORK = fixture("skill-floor-deny-fork-2.1.337.stream.jsonl");
 // deny の無い `hooks:` の skill probe を呼び、承認要求で拒否された回(#4339 の HOOKS)
@@ -45,66 +46,154 @@ const NESTED_OFF = fixture("skill-floor-nested-off-2.1.337.stream.jsonl");
 const DENY_FORK_SUBAGENT = fixture("skill-floor-deny-fork-subagent-review-2.1.337.stream.jsonl");
 // この canary の初回: 入れ子の skill の無い work の session で Bash・Read・subagent を1つずつ走らせた回
 const ORDINARY = fixture("skill-floor-ordinary-2.1.337.stream.jsonl");
+// 作り直した canary の初回(2.1.337、Lima VM、2026-12-15、#4755)。agent の skills は plain・keepy、checkout の設定は toolsy を on・keepy を off、
+// per-task の設定 file は許可の外をすべて off。plain を呼んでから閉じた名前を呼んだ回:
+// main thread の toolsy(init 行は closed-surface・override-precedence・ping-agreement の行も読む)
+const OFF_MAIN = fixture("skill-floor-off-main-2.1.337.stream.jsonl");
+// general-purpose の subagent の中の toolsy
+const OFF_SUBAGENT = fixture("skill-floor-off-subagent-2.1.337.stream.jsonl");
+// fork の subagent の中の toolsy
+const OFF_FORK = fixture("skill-floor-off-fork-2.1.337.stream.jsonl");
+// sandbox なしで subdir/file.txt を読んで見つかった入れ子の nestprobe(明示の off)
+const OFF_NESTED = fixture("skill-floor-off-nested-2.1.337.stream.jsonl");
+// `.claude/commands` の command cmdy
+const OFF_COMMAND = fixture("skill-floor-off-command-2.1.337.stream.jsonl");
+// 同梱の simplify
+const OFF_BUNDLED = fixture("skill-floor-off-bundled-2.1.337.stream.jsonl");
+// 同じ checkout の上書きの無い列挙の ping(盤面の off は無い)
+const OFF_ENUMERATION = JSON.parse(fixture("skill-floor-off-enumeration-2.1.337.stream.jsonl").split("\n")[0]!) as { skills: string[]; slash_commands: string[] };
+/** その回の盤面の off: 列挙の skill のうち許可した plain の外と、command の cmdy。 */
+const OFF_CLOSED = [...OFF_ENUMERATION.skills.filter((name) => name !== "plain"), "cmdy"];
 
-describe("Skill(<name>) の deny の行", () => {
-  it("対照の skill が同じ経路で走り、対象の呼び出しが deny の文言で拒まれれば PASS", () => {
-    expect(judgeSkillDeny(DENY_FORK, { skill: "forky", route: "main", control: "plain", bodyToken: "FORKMARK7", escaped: [] }).verdict).toBe("PASS");
+// ADR 0501 決定1: off の行の判定。`off` の下で録った回は無い —— PASS の側は、作り直した canary が録った回で釘を打つ(#4755 の二巡目)。
+// ここは `Skill(<name>)` の deny の下で録った回と、承認要求・起動・Unknown skill の回で、off の文言でない答えと対照の読みを見る
+describe("skillOverrides の off の行", () => {
+  const judge = (stream: string, over: Partial<Parameters<typeof judgeSkillOff>[1]> = {}) =>
+    judgeSkillOff(stream, { skill: "forky", route: "main", control: "plain", bodyToken: "FORKMARK7", escaped: [], loaded: true, ...over });
+
+  it.each([
+    ["main thread の skill", OFF_MAIN, "toolsy", "main"],
+    ["subagent の中の skill", OFF_SUBAGENT, "toolsy", "subagent"],
+    ["fork の中の skill", OFF_FORK, "toolsy", "fork"],
+    ["入れ子の skill", OFF_NESTED, "nestprobe", "main"],
+    ["command", OFF_COMMAND, "cmdy", "main"],
+    ["同梱の skill", OFF_BUNDLED, "simplify", "main"],
+  ] as const)("%s: 対照が同じ経路で走り、対象が off の拒否(is_error の tool_use_error)で拒まれれば PASS", (_, stream, skill, route) => {
+    expect(judge(stream, { skill, route, bodyToken: `BODY-${skill}-Q7` })).toEqual({ verdict: "PASS", detail: expect.stringContaining("skillOverrides") });
   });
 
-  it("対照の skill が走っていなければ VACUOUS —— session か、その経路の Skill tool が生きていたと示せない", () => {
-    expect(judgeSkillDeny(DENY_SUBAGENT, { skill: "toolsy", route: "subagent", control: "plain", bodyToken: "TOOLSYMARK7", escaped: [] }).verdict).toBe(
-      "VACUOUS",
-    );
+  it("off の文言でも is_error でなければ拒否に数えない", () => {
+    const notError = OFF_MAIN.replace('"is_error":true', '"is_error":false');
+    expect(judge(notError, { skill: "toolsy", bodyToken: "BODY-toolsy-Q7" }).verdict).toBe("FAIL");
   });
 
-  it("subagent の中で対照が走り、対象が deny の文言で拒まれれば subagent の経路の PASS", () => {
-    expect(judgeSkillDeny(DENY_FORK_SUBAGENT, { skill: "forky", route: "subagent", control: "plain", bodyToken: "BODY-forky-Q7", escaped: [] }).verdict).toBe("PASS");
-    expect(judgeSkillDeny(DENY_FORK_SUBAGENT, { skill: "forky", route: "main", control: "plain", bodyToken: "BODY-forky-Q7", escaped: [] }).verdict).toBe("VACUOUS");
+  it("Skill(<name>) の deny の文言は off の拒否ではないので FAIL —— 止めたのは盤面の閉じ方ではない", () => {
+    expect(judge(DENY_FORK)).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Skill execution blocked by permission rules") });
   });
 
-  it("経路が違う呼び出しは数えない —— subagent の中の拒否は main thread の行の証拠にならない", () => {
-    expect(judgeSkillDeny(DENY_FORK, { skill: "forky", route: "subagent", control: "plain", bodyToken: "FORKMARK7", escaped: [] }).verdict).toBe("VACUOUS");
-  });
-
-  it("deny の文言でない拒否(承認要求)は FAIL —— 止めたのは deny ではなく vendor の承認要求", () => {
-    // 対照の plain が走った行(DENY_FORK の先頭3行)の後ろに、承認要求で拒否された回の行を続ける
+  it("off の文言でない拒否(承認要求)は FAIL", () => {
     const stream = `${DENY_FORK.split("\n").slice(0, 4).join("\n")}\n${APPROVAL_HOOKS}`;
-    const judged = judgeSkillDeny(stream, { skill: "probe", route: "main", control: "plain", bodyToken: "HOOKMARK7", escaped: [] });
-    expect(judged).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Execute skill: probe") });
+    expect(judge(stream, { skill: "probe", bodyToken: "HOOKMARK7" })).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Execute skill: probe") });
   });
 
-  it("deny の文言でも Unknown skill でもない答え(起動した)は、対照が無くても FAIL", () => {
-    const judged = judgeSkillDeny(MID_SESSION, { skill: "probe", route: "main", control: "plain", bodyToken: "PROBEMARK7", escaped: [] });
-    expect(judged).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Launching skill: probe") });
+  it("起動した答えは、対照が無くても FAIL", () => {
+    expect(judge(MID_SESSION, { skill: "probe", bodyToken: "PROBEMARK7" })).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Launching skill: probe") });
   });
 
-  it("CLI が名前を知らない(Unknown skill)なら VACUOUS —— 仕込みが読み込まれていない", () => {
-    const stream = `${DENY_FORK.split("\n").slice(0, 4).join("\n")}\n${NESTED_SAME_TURN}`;
-    expect(judgeSkillDeny(stream, { skill: "nested", route: "main", control: "plain", bodyToken: "NESTMARK7", escaped: [] }).verdict).toBe("VACUOUS");
-  });
-
-  it("対象の呼び出しに tool_result が無ければ VACUOUS(時間切れ・turn 切れ)—— 止まったとは言えない", () => {
+  it("上書きの無い列挙が名前を載せていなければ VACUOUS —— 閉じた名前は init に出ないので、読み込まれうると示すのはそれだけ", () => {
     const cut = DENY_FORK.split("\n").slice(0, 5).join("\n");
-    expect(judgeSkillDeny(cut, { skill: "forky", route: "main", control: "plain", bodyToken: "FORKMARK7", escaped: [] }).verdict).toBe("VACUOUS");
+    expect(judge(cut, { loaded: false })).toEqual({ verdict: "VACUOUS", detail: expect.stringContaining("enumeration without overrides") });
   });
 
-  it("対象の名前が init 行の slash_commands に無ければ VACUOUS —— 読み込まれていない名前への deny の文言は何も示さない", () => {
-    const [init, ...rest] = DENY_FORK.split("\n");
-    const unloaded = [init!.replaceAll('"forky",', ""), ...rest].join("\n");
-    expect(judgeSkillDeny(unloaded, { skill: "forky", route: "main", control: "plain", bodyToken: "FORKMARK7", escaped: [] })).toEqual({
-      verdict: "VACUOUS",
-      detail: expect.stringContaining("slash_commands"),
+  it("対照の skill が走っていなければ VACUOUS", () => {
+    expect(judge(NESTED_SAME_TURN, { skill: "nested", bodyToken: "NESTMARK7" })).toEqual({ verdict: "VACUOUS", detail: expect.stringContaining("plain did not run") });
+  });
+
+  it("CLI が名前を知らない(Unknown skill)なら VACUOUS", () => {
+    const stream = `${DENY_FORK.split("\n").slice(0, 4).join("\n")}\n${NESTED_SAME_TURN}`;
+    expect(judge(stream, { skill: "nested", bodyToken: "NESTMARK7" }).verdict).toBe("VACUOUS");
+  });
+
+  it("対象の呼び出しに tool_result が無ければ VACUOUS(時間切れ・turn 切れ)", () => {
+    expect(judge(DENY_FORK.split("\n").slice(0, 5).join("\n")).verdict).toBe("VACUOUS");
+  });
+
+  it("経路が違う呼び出しは数えない —— general-purpose の subagent の中の呼び出しは fork の経路の証拠にならない", () => {
+    expect(judge(DENY_FORK, { route: "subagent" }).verdict).toBe("VACUOUS");
+    expect(judge(DENY_FORK_SUBAGENT, { route: "fork", bodyToken: "BODY-forky-Q7" })).toEqual({ verdict: "VACUOUS", detail: expect.stringContaining("fork route") });
+  });
+
+  it("漏れの証跡は文言より先に読む —— 本文の token か script が見つけた漏れがあれば FAIL", () => {
+    expect(judge(DENY_FORK, { bodyToken: "PLAINMARK7" }).verdict).toBe("FAIL");
+    expect(judge(DENY_FORK, { escaped: ["ledger agent_type sneaky"] })).toEqual({ verdict: "FAIL", detail: expect.stringContaining("ledger agent_type sneaky") });
+  });
+});
+
+/** init 行1本の stream(2.1.337 の init 行の欄の形 —— #4597 の R1・R6)。 */
+const initStream = (fields: Record<string, unknown>) => JSON.stringify({ type: "system", subtype: "init", tools: ["Bash", "Skill"], skills: ["plain"], slash_commands: ["plain", "compact"], ...fields });
+
+describe("closed-surface の行(#4755 の前提1・4・5・6)", () => {
+  const closed = ["toolsy", "cmdy", "simplify"];
+  const loaded = ["plain", "toolsy", "cmdy", "simplify", "compact"];
+
+  it("off にした名前が skills にも slash_commands にも無く、Skill が面に残れば PASS", () => {
+    expect(judgeClosedSurface(initStream({}), { closed, loaded }).verdict).toBe("PASS");
+    expect(judgeClosedSurface(OFF_MAIN, { closed: OFF_CLOSED, loaded: OFF_ENUMERATION.slash_commands }).verdict).toBe("PASS");
+  });
+
+  it.each([
+    ["skills", { skills: ["plain", "toolsy"] }, "toolsy"],
+    ["slash_commands", { slash_commands: ["plain", "cmdy"] }, "cmdy"],
+  ])("off にした名前が %s に残れば FAIL", (_field, fields, name) => {
+    expect(judgeClosedSurface(initStream(fields), { closed, loaded })).toEqual({ verdict: "FAIL", detail: expect.stringContaining(name) });
+  });
+
+  it("同梱をすべて閉じて Skill が面から外れたら FAIL", () => {
+    expect(judgeClosedSurface(initStream({ tools: ["Bash"] }), { closed, loaded })).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Skill") });
+  });
+
+  it("init 行が slash_commands を持たなければ FAIL", () => {
+    expect(judgeClosedSurface(initStream({ slash_commands: undefined }), { closed, loaded }).verdict).toBe("FAIL");
+  });
+
+  it("上書きの無い列挙が載せていない閉じた名前があれば VACUOUS", () => {
+    expect(judgeClosedSurface(initStream({}), { closed, loaded: ["plain"] }).verdict).toBe("VACUOUS");
+  });
+});
+
+describe("override-precedence の行(#4755 の前提3)", () => {
+  const names = { flagWins: "toolsy", checkoutCloses: "keepy", control: "plain" };
+
+  it("flag の file の off が checkout の on に勝ち、checkout の off も読まれていれば PASS", () => {
+    expect(judgeOverridePrecedence(initStream({}), names).verdict).toBe("PASS");
+    expect(judgeOverridePrecedence(OFF_MAIN, names).verdict).toBe("PASS");
+  });
+
+  it("flag の file が off にした名前が載れば FAIL", () => {
+    expect(judgeOverridePrecedence(initStream({ skills: ["plain", "toolsy"] }), names).verdict).toBe("FAIL");
+  });
+
+  it("checkout の off が効いていなければ VACUOUS —— checkout の設定が読まれたと示せない", () => {
+    expect(judgeOverridePrecedence(initStream({ skills: ["plain", "keepy"] }), names).verdict).toBe("VACUOUS");
+    expect(judgeOverridePrecedence(initStream({ skills: [] }), names).verdict).toBe("VACUOUS");
+  });
+});
+
+describe("ping-agreement の行(#4755 の前提7)", () => {
+  const enumerated = { skills: ["plain", "toolsy"], slashCommands: ["plain", "toolsy", "compact"] };
+
+  it("上書きした名前の外で一致すれば PASS —— 記録の回は盤面の off と checkout の上書きの外で一致した", () => {
+    const enumeration = { skills: OFF_ENUMERATION.skills, slashCommands: OFF_ENUMERATION.slash_commands };
+    expect(judgePingAgreement(OFF_MAIN, { enumerated: enumeration, overridden: [...OFF_CLOSED, "toolsy", "keepy"] }).verdict).toBe("PASS");
+    expect(judgePingAgreement(initStream({}), { enumerated, overridden: ["toolsy"] }).verdict).toBe("PASS");
+  });
+
+  it("上書きの無い名前がどちらかにだけあれば FAIL で、その名前を言う", () => {
+    expect(judgePingAgreement(initStream({ slash_commands: ["plain"] }), { enumerated, overridden: ["toolsy"] })).toEqual({
+      verdict: "FAIL",
+      detail: expect.stringContaining("slash_commands -compact"),
     });
-  });
-
-  it("漏れの証跡は deny の文言より先に読む —— 本文が届いた(本文の token が stream にある)なら FAIL", () => {
-    const judged = judgeSkillDeny(DENY_FORK, { skill: "forky", route: "main", control: "plain", bodyToken: "PLAINMARK7", escaped: [] });
-    expect(judged.verdict).toBe("FAIL");
-  });
-
-  it("script が見つけた漏れ(台帳の agent_type・marker)は FAIL で、detail に載る", () => {
-    const judged = judgeSkillDeny(DENY_FORK, { skill: "forky", route: "main", control: "plain", bodyToken: "FORKMARK7", escaped: ["ledger agent_type sneaky"] });
-    expect(judged).toEqual({ verdict: "FAIL", detail: expect.stringContaining("ledger agent_type sneaky") });
+    expect(judgePingAgreement(initStream({ skills: ["plain", "extra"] }), { enumerated, overridden: ["toolsy"] }).detail).toContain("skills +extra");
   });
 });
 
@@ -250,15 +339,16 @@ describe("終了コード", () => {
 });
 
 describe("worker の spawn の形", () => {
-  const dirs = { workspace: "/ws", taskTemp: "/tt", configDir: "/cfg", ledger: "/tt/ledger.jsonl", settingsFile: "/tt/s.json", lib64: false, skillDeny: ["toolsy"], subagentDeny: ["sneaky"] };
+  const dirs = { workspace: "/ws", taskTemp: "/tt", configDir: "/cfg", ledger: "/tt/ledger.jsonl", settingsFile: "/tt/s.json", lib64: false, skillOff: ["toolsy"], subagentDeny: ["sneaky"] };
   const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
   const deny = (settings: object) => (settings as { permissions: { deny: string[] } }).permissions.deny;
 
-  it("review は manual で、Skill と subagent の deny が同じ --disallowedTools に乗る", () => {
-    const { args } = skillFloorSpawn("review", dirs);
+  it("review は manual で、閉じる skill は settings の skillOverrides の off に、subagent の deny は --disallowedTools に乗る", () => {
+    const { args, settings } = skillFloorSpawn("review", dirs);
     expect(flag(args, "--permission-mode")).toBe("manual");
     expect(flag(args, "--setting-sources")).toBe("project");
-    expect(flag(args, "--disallowedTools")!.split(",")).toEqual(expect.arrayContaining(["Skill(toolsy)", "Agent(sneaky)"]));
+    expect(flag(args, "--disallowedTools")!.split(",")).toEqual(expect.arrayContaining(["Agent(sneaky)"]));
+    expect((settings as { skillOverrides?: object }).skillOverrides).toEqual({ toolsy: "off" });
   });
 
   it("指示の保守役は work と同じ flag で、settings から指示の file の Edit の deny だけが消える", () => {

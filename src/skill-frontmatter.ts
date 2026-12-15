@@ -176,7 +176,8 @@ const claudeLoads = ({ place, name }: CheckedFrontmatter) => place === COMMAND_P
 /** ADR 0472 決定2・4: what Claude's spawn must not let the worker reach from the checkout files at `root` (a realpath), by the
  *  name the CLI's Skill tool takes. Besides the violating entries, the closed side takes every name this check did not judge
  *  as passing: a `carried` entry (the spawn's realpath scan) it did not reach, and a command the CLI loads through a link the
- *  lexical check does not follow — commands have no complement deny behind them, since the ping does not list them (#2988). */
+ *  lexical check does not follow — the allowlist's complement never closes a command, since the ping's `skills` does not list
+ *  commands (#2988), so only this check closes one (with `skillOverrides` `off`, ADR 0501 決定1). */
 export function claudeWithheldSkills(root: string, carried: readonly string[]): WithheldSkill[] {
   const checked = checkSkillFrontmatter(checkoutFileReader(root), root).filter(claudeLoads);
   const withheld: WithheldSkill[] = checked.filter(({ verdict }) => !passes(verdict)).map(({ name, path, verdict }) => ({ name, path, ...verdict }));

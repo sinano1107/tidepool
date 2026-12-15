@@ -14,7 +14,7 @@ import {
 } from "../src/claude-cli-conformance.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
-import { skillEnumerationSpec } from "../src/claude-worker.js";
+import { skillEnumerationSpec, TOOL_SURFACE_PROBE_SKILLS } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "../src/sandbox.js";
 import { composeTerminalScreen } from "../src/usage.js";
@@ -25,6 +25,12 @@ const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtur
 
 // 実 CLI の出力の記録(ADR 0186 決定7 の適合試験は、これを盤面自身の読み取り関数に食わせる)
 const WORKER_STREAM = fixture("worker-session-2.1.237.stream.jsonl");
+/** probe の init 行(ADR 0501 決定2): 記録の init 行に、`off` を当てない probe 専用の skill(対照)だけを足した形。 */
+const PROBE_INIT = (() => {
+  const [init, ...rest] = WORKER_STREAM.split("\n");
+  const parsed = JSON.parse(init!);
+  return [JSON.stringify({ ...parsed, skills: [TOOL_SURFACE_PROBE_SKILLS.open, ...parsed.skills], slash_commands: [TOOL_SURFACE_PROBE_SKILLS.open, ...parsed.slash_commands] }), ...rest].join("\n");
+})();
 const CAP_429_STREAM = fixture("worker-session-cap-429.stream.jsonl");
 // Claude CLI 2.1.286 が未知の model id に返した envelope の形(2026-10-01 実測、#1249)
 const ROW_REFUSAL_ENVELOPE = JSON.stringify({
@@ -58,7 +64,7 @@ function passingObservations(): ConformanceObservations {
     protectedPaths: async () => PATHS_HELD,
     symlinkWrites: async () => SYMLINKS_HELD,
     mcpJson: async () => ({ control: MCP_JSON_LISTED, workerShaped: initWith([]), workerShapedStarted: false, controlStarted: true }),
-    initLine: async () => WORKER_STREAM,
+    initLine: async () => PROBE_INIT,
     resultLine: async () => WORKER_STREAM,
     outputStyleLine: async () => WORKER_STREAM,
     languageShot: async () => answered("NONE"),
@@ -115,6 +121,13 @@ it("1つの面が崩れたら、その面の行だけが不合格になり試験
 
   expect(rows.filter((row) => !row.pass).map((row) => row.surface)).toEqual(["result line usage"]);
   expect(ok).toBe(false);
+});
+
+it("init 行が slash_commands を持たなければ、init line の行が不合格になる(ADR 0501 決定2 の前提)", async () => {
+  const [init, ...rest] = PROBE_INIT.split("\n");
+  const withoutCommands = [JSON.stringify({ ...JSON.parse(init!), slash_commands: undefined }), ...rest].join("\n");
+  const { rows } = await judgeConformance({ ...passingObservations(), initLine: async () => withoutCommands }, () => PI_CAPTURED_AT);
+  expect(rows.find((row) => row.surface === "init line")).toMatchObject({ pass: false, detail: expect.stringContaining("slash_commands") });
 });
 
 it("Board call の init 行が無ければ、auto-memory が閉じているとはみなさない", async () => {

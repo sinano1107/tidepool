@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { resolveSkillAllowlist } from "../src/skill-allowlist.js";
 
-/** ADR 0025 point 3 / ADR 0335 決定1: the only enforcement primitive is per-skill deny, so the adapter denies
- *  the CLI-enumerated set minus what the allowlist permits. Each entry resolves to one of two positively known
+/** ADR 0025 point 3 / ADR 0335 決定1: each Harness closes the CLI-enumerated set minus what the allowlist permits
+ *  (`deny`; Claude closes it with `skillOverrides` `off` —— ADR 0501 決定1, tests/skill-overrides.test.ts). Each entry resolves to one of two positively known
  *  sets — what the checkout carries (the scan) and what the harness bundles (the neutral-cwd ping minus every
- *  `.claude/skills` entry name) — and a name in neither stays closed under every entry form. Pure set algebra;
- *  the pings and the flag plumbing are tested at the spawn adapter. */
+ *  `.claude/skills` entry name) — and a name in neither stays closed under every entry form. Pure set algebra shared
+ *  with Codex; the pings and the closing are tested at the spawn adapters. */
 describe("resolveSkillAllowlist", () => {
   const checkout = (carried: string[], entries: string[] = carried) => ({ carried, entries });
 

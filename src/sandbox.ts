@@ -62,6 +62,9 @@ export interface WorkerSessionSettings {
   /** ADR 0303 決定2: see `LANGUAGE_AND_OUTPUT_STYLE_PINNED`. */
   language: "english";
   outputStyle: "default";
+  /** ADR 0501 決定1: the skills this spawn closes. Per name, this flag-tier file wins over the checkout's settings (2.1.337, #4597 R8, the
+   *  measurement ADR 0501 rests on; the skill-floor canary's override-precedence row re-checks it). */
+  skillOverrides?: Record<string, "off">;
   sandbox: {
     enabled: true;
     /** ADR 0033: the vendor's fail-open hatch — a command that fails inside the
@@ -367,6 +370,8 @@ export interface WorkerSessionSettingsInput {
   /** ADR 0448 決定2: 指示の file の集合への Edit の deny と、その workspace の `instruction_paths`。Absent → 掛けない(指示の保守役と、
    *  面接室の木 —— ADR 0448 決定8)。 */
   instructionFiles?: { declared: readonly string[] };
+  /** ADR 0501 決定1: the skills and commands this spawn closes, spelled as the enumeration lists them (`grp:inner` included). */
+  skillOff?: readonly string[];
 }
 
 /** ADR 0033's two profiles as one code constant (ADR 0013: the floor lives in
@@ -430,7 +435,7 @@ export interface WorkerSessionSettingsInput {
  *  The CLI's own default project protections still refuse `.git/config`,
  *  `.git/hooks` and friends underneath all of it. */
 export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerSessionSettings {
-  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, pluginDir, subagentLedger, lib64, readPaths = [], instructionFiles } = input;
+  const { taskType, workspacePath, allowedDomains, taskTemp, configDir, pluginDir, subagentLedger, lib64, readPaths = [], instructionFiles, skillOff = [] } = input;
   const readOnly = carriesReadOnly(taskType);
   return {
     // issue #378: not keyed on the profile — a subagent can smuggle a board
@@ -461,6 +466,7 @@ export function buildSandboxSettings(input: WorkerSessionSettingsInput): WorkerS
     },
     ...AUTO_MEMORY_CLOSED,
     ...LANGUAGE_AND_OUTPUT_STYLE_PINNED,
+    ...(skillOff.length > 0 && { skillOverrides: Object.fromEntries(skillOff.map((name) => [name, "off" as const])) }),
     sandbox: {
       enabled: true,
       allowUnsandboxedCommands: false,

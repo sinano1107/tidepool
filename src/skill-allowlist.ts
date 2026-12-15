@@ -1,5 +1,6 @@
 /** The skill allowlist's unrestricted spelling (issue #56 / ADR 0025): the
- *  sole `["*"]` means every resolved skill is allowed (no deny, no ping).
+ *  sole `["*"]` allows every skill in the two positively known sets (ADR 0335 決定1); a name in neither is still
+ *  closed (Claude: `skillOverrides` `off`, ADR 0501 決定1).
  *  A domain sibling of `AUTHORITY_WILDCARD` (tasks.ts) — the same glyph, a
  *  different axis (専門性 vs 権限), kept apart so the skill grammar owns its
  *  own vocabulary. */
@@ -74,7 +75,8 @@ export type CheckoutSkills = { carried: string[]; entries: string[] };
  *  here, so over-subtracting is the fail-closed side), `*` → both, a name or `名前:*` → its match in the
  *  enumeration. Permitted = the union ∩ (carried ∪ host), so a name in neither set — a link pointing outside the
  *  checkout, a user-tier or plugin name, an unknown source — stays closed under every entry form; deny =
- *  enumerated − permitted, the only enforcement primitive being per-skill deny. Entries are already
+ *  enumerated − permitted, which each Harness closes its own way (Claude: `skillOverrides` `off`, ADR 0501 決定1; Codex: a
+ *  path-scoped `enabled=false`). Entries are already
  *  grammar-validated (registry.ts). Both lists follow the enumeration order; `host` is the effective `@host` set
  *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set (ADR 0448 決定7): the call names of
  *  the copies this spawn delivers for the agent's unlock column. They open on their own, after the enumerated ones — the

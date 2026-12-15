@@ -214,9 +214,9 @@ async function bootClaudeHeldInEnumeration(workspace?: WorkspaceConfig) {
           logDir: deps.transcripts.dir,
           enumerateSkills: async () => {
             await hold.wait();
-            return { skills: ["code-review"], agents: [] };
+            return { skills: ["code-review"], agents: [], slashCommands: ["code-review"] };
           },
-          enumerateHostSkills: async () => ({ skills: ["code-review"], agents: [] }),
+          enumerateHostSkills: async () => ({ skills: ["code-review"], agents: [], slashCommands: ["code-review"] }),
         }),
       "anthropic",
       { dir: registryDir, workspace: "tidepool" },

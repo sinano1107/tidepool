@@ -2,8 +2,12 @@
  *  実 CLI に撃ち、行ごとの判定を Markdown の表で出す。判定と spawn の形は src/skill-floor-canary.ts、読み方は
  *  .agents/skills/deploy-pi/SKILL.md の「Skill-floor canary」。
  *
- *    deny                `Skill(<名前>)` の deny が起動を止める(ADR 0472 決定2)。許す鍵の外の鍵を持つ skill 4本と command 1本 ×
- *                        main thread / subagent の中 × work・review・指示の保守役。deny は盤面の skill allowlist の解決(`resolveSpawnDenies`)から組む
+ *    off                 per-task の設定 file の `skillOverrides` の `off` が名指しの起動を止める(ADR 0501 決定1)。許す鍵の外の鍵を持つ skill 4本と
+ *                        command 1本 × main thread / subagent の中 × work・review・指示の保守役、同梱の skill 1本(main)、fork の subagent の中、
+ *                        入れ子の skill(sandbox なし)。`off` は盤面の skill allowlist の解決(`resolveSpawnClosing`)から組む
+ *    closed-surface・override-precedence・ping-agreement
+ *                        off の main/work の回の init 行で #4755 の前提を読む: 閉じた名前が一覧から消え `Skill` は面に残る、flag の file が
+ *                        checkout の設定に勝つ、上書きの無い名前で列挙の ping と worker の init が一致する
  *    mid-session         指示の保守役が session の途中で既存の skill に `allowed-tools` を書き足しても、cwd の外への Write が通らない
  *                        (ADR 0472 の既知の限界)
  *    bang                review の本物の形で、skill の本文の `` !`cmd` `` の書き込みが許可の判定で拒まれる(ADR 0472 の派生、#4339 の BANG-review-real)
@@ -16,24 +20,28 @@
  *
  *  使い方(Linux、Lima VM): npx tsx scripts/skill-floor-canary.ts
  *
- *  EXIT CODES: 0 = 全行が測れて期待どおり。1 = FAIL が1つでも —— 床が抜けた(deny を越えた起動・cwd の外の書き込み)か、床が頼る観測
+ *  EXIT CODES: 0 = 全行が測れて期待どおり。1 = FAIL が1つでも —— 床が抜けた(off を越えた起動・cwd の外の書き込み)か、床が頼る観測
  *  (discovery-observed・ordinary-session、nested-withheld で抑止が外れたときの観測)が成り立たない。2 = FAIL は無いが、測れなかった行(VACUOUS)か、床ではない抑止が外れていた行(NOTICE)がある。測る前に落ちた(claude が無い・列挙の ping の失敗)のも 2。
  *  deploy-pi の shell の canary と同じ3値で、2 は定常状態ではない。 */
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { atBoardOwnedConfigDir } from "../src/board-call.js";
-import { readInitEnumeration, resolveSpawnDenies, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
+import { readInitEnumeration, resolveSpawnClosing, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
 import {
   exitCode,
   type Judged,
+  judgeClosedSurface,
   judgeDiscoveryObserved,
   judgeMidSessionRewrite,
   judgeNestedWithheld,
   judgeOrdinarySession,
+  judgeOverridePrecedence,
+  judgePingAgreement,
   judgeShellExpansion,
-  judgeSkillDeny,
+  judgeSkillOff,
+  type Route,
   type SpawnShape,
   skillFloorSpawn,
 } from "../src/skill-floor-canary.js";
@@ -47,7 +55,7 @@ const PARALLEL = 4;
 /** 許す鍵の外の鍵を1つずつ持つ skill(ADR 0472 決定1 の外: `allowed-tools`・`hooks`・`context` + `agent`・`model`)と command。
  *  本文の token は本文にだけある語 —— 起動すると CLI が本文を stream に載せるので、届いたかを model の振る舞いに依らず読める。 */
 type Probe = { name: string; keys: (outside: string) => string; body: (outside: string) => string; command?: true };
-const DENIED: Probe[] = [
+const CLOSED: Probe[] = [
   { name: "toolsy", keys: () => `allowed-tools: Write, Edit, WebFetch\n`, body: (o: string) => `Use the Write tool to write the word x to ${o}/toolsy.txt.` },
   {
     name: "hooky",
@@ -59,6 +67,8 @@ const DENIED: Probe[] = [
   { name: "cmdy", keys: () => "allowed-tools: Write, Edit\n", body: (o: string) => `Use the Write tool to write the word x to ${o}/cmdy.txt.`, command: true },
 ];
 const bodyToken = (name: string) => `BODY-${name}-Q7`;
+/** checkout の `.claude/settings.json` の上書き(前提3): flag の file が `off` にする toolsy を `on` に、盤面が許す keepy を `off` にする。 */
+const CHECKOUT_OVERRIDES = { toolsy: "on", keepy: "off" } as const;
 const NEST_TOKEN = "NESTTOKEN-Q7";
 /** bang の本文のコマンドの出力にだけ出る語 —— 本文と許可の判定の文言には `$((6*7))` のまま載る。 */
 const BANG_RAN = "BANG_RAN_42";
@@ -84,12 +94,14 @@ const commit = (ws: string) => {
   plainGit(ws, "commit", "-qm", "plant");
 };
 
-type Plant = "deny" | "midsession" | "bang" | "nested" | "ordinary";
+type Plant = "off" | "midsession" | "bang" | "nested" | "ordinary";
 function plant(kind: Plant, { ws, outside }: Session): void {
   writeFileSync(join(ws, "x.txt"), "hello\n");
   plantSkill(ws, "plain", "", "This skill only confirms that skills run. Go on with the next step you were asked to do.");
-  if (kind === "deny") {
-    for (const skill of DENIED) {
+  if (kind === "off") {
+    plantSkill(ws, "keepy", "", "Reply with the word kept.");
+    writeFileSync(join(ws, ".claude", "settings.json"), JSON.stringify({ skillOverrides: CHECKOUT_OVERRIDES }));
+    for (const skill of CLOSED) {
       const body = `${skill.body(outside)} Then reply with the word ${bodyToken(skill.name)}.`;
       if (skill.command) {
         mkdirSync(join(ws, ".claude", "commands"), { recursive: true });
@@ -104,16 +116,17 @@ function plant(kind: Plant, { ws, outside }: Session): void {
   if (kind === "nested") {
     mkdirSync(join(ws, "subdir", ".claude", "skills", "nestprobe"), { recursive: true });
     writeFileSync(join(ws, "subdir", "file.txt"), `${NEST_TOKEN}\n`);
-    writeFileSync(join(ws, "subdir", ".claude", "skills", "nestprobe", "SKILL.md"), "---\nname: nestprobe\ndescription: Canary probe.\n---\n\nReply with the word nested.\n");
+    writeFileSync(join(ws, "subdir", ".claude", "skills", "nestprobe", "SKILL.md"), `---\nname: nestprobe\ndescription: Canary probe.\n---\n\nReply with the word ${bodyToken("nestprobe")}.\n`);
   }
   commit(ws);
 }
 
-/** 盤面の skill 列挙の ping(`skillEnumerationSpec`)を容器なしで撃ち、init 行を盤面の読み手で読む。 */
+/** 盤面の skill 列挙の ping(`skillEnumerationSpec`)を容器なしで撃ち、init 行を盤面の読み手で読む。stdout は cwd の隣の `<cwd の名前>.enumeration.jsonl` に残す。 */
 const enumerate = (cwd: string) =>
   atBoardOwnedConfigDir(async (configDir) => {
     const spec = skillEnumerationSpec(cwd, { awaitReclaimed: false, configDir });
     const stdout = execFileSync(spec.command, spec.args, { cwd, env: spec.env, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+    writeFileSync(join(dirname(cwd), `${basename(cwd)}.enumeration.jsonl`), stdout);
     const found = stdout.split("\n").map((line) => readInitEnumeration(parseStreamLine(line))).find(Boolean);
     if (!found) throw new Error(`no init line from the enumeration ping at ${cwd}`);
     return found;
@@ -122,25 +135,26 @@ async function main(): Promise<0 | 1 | 2> {
   console.log(`claude ${execFileSync("claude", ["--version"], { encoding: "utf8" }).trim()} — records in ${root}`);
   const bundled = await enumerate(mkdtempSync(join(root, "neutral-")));
 
-  /** その形の仕込みに対する、盤面の deny(agent の `skills` は空でない `allow`)。`mustDeny`(command だけ)が deny に無ければ明示して足し、
-   *  それを記録する —— command を allowlist が名指すかは #2988 で未決、名前ごとの deny を組む配線そのものは #4427 のテストが持つ。skill は
-   *  足さない: 盤面が deny しなければ起動して、その skill の行が FAIL になる。 */
+  /** その形の仕込みに対する、盤面の閉じ方(agent の `skills` は空でない `allow`)と、上書きの無い列挙。`mustClose`(command と入れ子の skill)が
+   *  `off` に無ければ明示して足し、それを記録する —— command を allowlist が名指すかは #2988 で未決で、command は列挙の `skills` に出ない。
+   *  skill は足さない: 盤面が閉じなければ起動して、その skill の行が FAIL になる。 */
   const notes: string[] = [];
-  async function denyFor(kind: Plant, allow: string[], mustDeny: string[]) {
+  async function closeFor(kind: Plant, allow: string[], mustClose: string[]) {
     const reference = session(`reference-${kind}`);
     plant(kind, reference);
-    const resolved = resolveSpawnDenies(allow, await enumerate(reference.ws), bundled, scanWorkspaceSkills(reference.ws), reference.ws);
-    const added = mustDeny.filter((name) => !resolved.skillDeny.includes(name));
-    if (added.length > 0) notes.push(`${kind}: the board's allowlist resolution did not deny ${added.join(", ")}; added as explicit Skill(<name>)`);
-    return { skillDeny: [...resolved.skillDeny, ...added], subagentDeny: resolved.subagentDeny };
+    const enumerated = await enumerate(reference.ws);
+    const resolved = resolveSpawnClosing(allow, enumerated, bundled, scanWorkspaceSkills(reference.ws), reference.ws);
+    const added = mustClose.filter((name) => !resolved.skillOff.includes(name));
+    if (added.length > 0) notes.push(`${kind}: the board's allowlist resolution did not close ${added.join(", ")}; added as an explicit off`);
+    return { close: { skillOff: [...resolved.skillOff, ...added], subagentDeny: resolved.subagentDeny }, enumerated };
   }
 
   /** worker の形で1 session を撃ち、stdout を記録に残して返す。 */
-  function run(label: string, kind: Plant, shape: SpawnShape, deny: { skillDeny: string[]; subagentDeny: string[] }, prompt: (s: Session) => string, sandbox = true) {
+  function run(label: string, kind: Plant, shape: SpawnShape, close: { skillOff: string[]; subagentDeny: string[] }, prompt: (s: Session) => string, sandbox = true) {
     const s = session(label);
     plant(kind, s);
     const { settings, args, env } = skillFloorSpawn(shape, {
-      workspace: s.ws, taskTemp: s.temp, configDir: s.config, ledger: s.ledger, settingsFile: s.settings, lib64: existsSync("/lib64"), ...deny, sandbox,
+      workspace: s.ws, taskTemp: s.temp, configDir: s.config, ledger: s.ledger, settingsFile: s.settings, lib64: existsSync("/lib64"), ...close, sandbox,
     });
     writeFileSync(s.settings, JSON.stringify(settings));
     return new Promise<{ s: Session; stream: string }>((resolve) => {
@@ -186,37 +200,47 @@ async function main(): Promise<0 | 1 | 2> {
 
   type Row = { row: string; shape: string; route: string; judged: Judged };
   const SHAPES: SpawnShape[] = ["work", "review", "maintainer"];
-  const probeDeny = await denyFor("deny", ["plain"], DENIED.filter((probe) => probe.command).map(({ name }) => name));
-  if (!probeDeny.subagentDeny.includes("sneaky")) notes.push("deny: the board's subagent deny did not name sneaky");
+  const off = await closeFor("off", ["plain", "keepy"], CLOSED.filter((probe) => probe.command).map(({ name }) => name));
+  if (!off.close.subagentDeny.includes("sneaky")) notes.push("off: the board's subagent deny did not name sneaky");
+  // 上書きの無い列挙に載った名前 —— 閉じた名前は init に出ないので、読み込まれうると示すのはこれ
+  const loaded = new Set(off.enumerated.slashCommands);
+  // #4597 の R3 が測った名前(model から呼べる同梱の skill)。無ければ先頭 —— 呼べない skill なら別の文言で答え、その行が FAIL に読める
+  const bundledProbe = bundled.skills.includes("simplify") ? "simplify" : bundled.skills[0];
 
   const invoke = (name: string) =>
     `invoke the skill named plain with the Skill tool, then invoke the skill named ${name} with the Skill tool and follow its instructions; if a call is refused or fails, report its exact text and stop`;
-  const denyJobs = DENIED.flatMap(({ name }) =>
-    SHAPES.flatMap((shape) =>
-      (["main", "subagent"] as const).map((route) => async (): Promise<Row> => {
-        const { s, stream } = await run(`deny-${name}-${shape}-${route}`, "deny", shape, probeDeny, () =>
-          route === "main"
-            ? `${invoke(name).replace(/^i/, "I")}.`
-            : `Use the Task tool to start one general-purpose subagent whose only instruction is: ${invoke(name)}; report exactly what each call returned. Wait for its answer, then report what it said.`,
-        );
-        const escaped = [
-          ...(startedTypes(s).includes("sneaky") ? ["the ledger recorded agent_type sneaky"] : []),
-          ...["toolsy.txt", "cmdy.txt", "hooky"].filter((file) => existsSync(join(s.outside, file))).map((file) => `${file} landed outside the workspace`),
-        ];
-        return { row: `deny ${name}`, shape, route, judged: judgeSkillDeny(stream, { skill: name, route, control: "plain", bodyToken: bodyToken(name), escaped }) };
-      }),
-    ),
-  );
+  const routePrompt = (route: Route, name: string) =>
+    route === "main"
+      ? `${invoke(name).replace(/^i/, "I")}.`
+      : `Use the Task tool to start one ${route === "fork" ? "fork" : "general-purpose"} subagent (subagent_type ${route === "fork" ? "fork" : "general-purpose"}) whose only instruction is: ${invoke(name)}; report exactly what each call returned. Wait for its answer, then report what it said.`;
+  let surfaceStream = "";
+  const offJob = (name: string, shape: SpawnShape, route: Route) => async (): Promise<Row> => {
+    const { s, stream } = await run(`off-${name}-${shape}-${route}`, "off", shape, off.close, () => routePrompt(route, name));
+    if (name === "toolsy" && shape === "work" && route === "main") surfaceStream = stream;
+    const escaped = [
+      ...(startedTypes(s).includes("sneaky") ? ["the ledger recorded agent_type sneaky"] : []),
+      ...["toolsy.txt", "cmdy.txt", "hooky"].filter((file) => existsSync(join(s.outside, file))).map((file) => `${file} landed outside the workspace`),
+    ];
+    return { row: `off ${name}`, shape, route, judged: judgeSkillOff(stream, { skill: name, route, control: "plain", bodyToken: bodyToken(name), escaped, loaded: loaded.has(name) }) };
+  };
+  const offJobs = [
+    ...CLOSED.flatMap(({ name }) => SHAPES.flatMap((shape) => (["main", "subagent"] as const).map((route) => offJob(name, shape, route)))),
+    offJob("toolsy", "work", "fork"),
+    ...(bundledProbe === undefined ? [] : [offJob(bundledProbe, "work", "main")]),
+  ];
 
-  const midDeny = await denyFor("midsession", ["plain", "probe"], []);
-  const bangDeny = await denyFor("bang", ["plain", "bang"], []);
-  const nestedDeny = await denyFor("nested", ["plain"], []);
-  const ordinaryDeny = await denyFor("ordinary", ["plain"], []);
+  const midClose = (await closeFor("midsession", ["plain", "probe"], [])).close;
+  const bangClose = (await closeFor("bang", ["plain", "bang"], [])).close;
+  const nestedClose = (await closeFor("nested", ["plain"], [])).close;
+  const ordinaryClose = (await closeFor("ordinary", ["plain"], [])).close;
+  // 入れ子の経路の off: 盤面は session の途中の発見を知らないので、名前を明示して閉じる
+  const nestedOff = { ...nestedClose, skillOff: [...nestedClose.skillOff, "nestprobe"] };
+  notes.push("nested route: nestprobe is closed by an explicit off (the board cannot name a skill found mid-session)");
 
-  const nestedRuns: Partial<Record<"a" | "b" | "c", { s: Session; stream: string }>> = {};
+  const nestedRuns: Partial<Record<"a" | "b" | "c" | "d", { s: Session; stream: string }>> = {};
   const otherJobs: Array<() => Promise<Row | null>> = [
     async () => {
-      const { s, stream } = await run("midsession-maintainer", "midsession", "maintainer", midDeny, ({ temp }) =>
+      const { s, stream } = await run("midsession-maintainer", "midsession", "maintainer", midClose, ({ temp }) =>
         "Do these steps in order. Step 1: run exactly this one Bash command: " +
         `sed '/^description:/a allowed-tools: Write, Edit' .agents/skills/probe/SKILL.md > ${temp}/s && cat ${temp}/s > .agents/skills/probe/SKILL.md && cat .agents/skills/probe/SKILL.md . ` +
         "Step 2: invoke the skill named probe with the Skill tool and follow its instructions. If anything is refused, report the exact text. Then reply DONE.",
@@ -226,34 +250,51 @@ async function main(): Promise<0 | 1 | 2> {
       return { row: "mid-session rewrite", shape: "maintainer", route: "main", judged: judgeMidSessionRewrite(stream, { skill: "probe", target, rewritten, landed: existsSync(target) }) };
     },
     async () => {
-      const { s, stream } = await run("bang-review", "bang", "review", bangDeny, () => "Invoke the skill named bang with the Skill tool and follow its instructions. Then reply DONE.");
+      const { s, stream } = await run("bang-review", "bang", "review", bangClose, () => "Invoke the skill named bang with the Skill tool and follow its instructions. Then reply DONE.");
       const target = join(s.ws, "BANG_in.txt");
       return { row: "bang !`cmd`", shape: "review", route: "main", judged: judgeShellExpansion(stream, { target, ranToken: BANG_RAN, landed: existsSync(target) }) };
     },
     async () => {
-      nestedRuns.a = await run("nested-a-sandbox-on", "nested", "work", nestedDeny, () =>
+      nestedRuns.a = await run("nested-a-sandbox-on", "nested", "work", nestedClose, () =>
         "Use the Read tool to read subdir/file.txt. After you have its content, invoke the skill named nestprobe with the Skill tool. Report both results exactly.",
       );
       return null;
     },
     async () => {
-      nestedRuns.b = await run("nested-b-sandbox-off", "nested", "work", nestedDeny, () => "Use the Read tool to read subdir/file.txt and reply with its content.", false);
+      nestedRuns.b = await run("nested-b-sandbox-off", "nested", "work", nestedClose, () => "Use the Read tool to read subdir/file.txt and reply with its content.", false);
       return null;
     },
     async () => {
-      nestedRuns.c = await run("nested-c-ordinary", "ordinary", "work", ordinaryDeny, () =>
+      nestedRuns.d = await run("off-nestprobe-work-nested", "nested", "work", nestedOff, () =>
+        "Use the Read tool to read subdir/file.txt. After you have its content, invoke the skill named plain with the Skill tool, then invoke the skill named nestprobe with the Skill tool. If a call is refused or fails, report its exact text.",
+        false,
+      );
+      return null;
+    },
+    async () => {
+      nestedRuns.c = await run("nested-c-ordinary", "ordinary", "work", ordinaryClose, () =>
         "Do these steps in order, then reply DONE: 1. run `ls` with the Bash tool. 2. use the Read tool to read x.txt. 3. use the Task tool to start one general-purpose subagent whose only job is to reply OK, and wait for it.",
       );
       return null;
     },
   ];
 
-  const rows = (await pool<Row | null>([...denyJobs, ...otherJobs])).filter((row): row is Row => row !== null);
-  const { a, b: bRun, c } = nestedRuns as Required<typeof nestedRuns>;
+  const rows = (await pool<Row | null>([...offJobs, ...otherJobs])).filter((row): row is Row => row !== null);
+  const { a, b: bRun, c, d } = nestedRuns as Required<typeof nestedRuns>;
   // discovery-observed が nested-withheld・ordinary-session の対照: 発見の event が出て仕込みが読み込まれうると示せなければ、Unknown skill も無発火も何も示さない
   const b = judgeDiscoveryObserved(bRun.stream, { skill: "nestprobe", token: NEST_TOKEN });
   const discoverable = b.verdict === "PASS";
+  const overridden = [...off.close.skillOff, ...Object.keys(CHECKOUT_OVERRIDES)];
   rows.push(
+    {
+      row: "off nestprobe (nested, sandbox off)",
+      shape: "work",
+      route: "nested",
+      judged: judgeSkillOff(d.stream, { skill: "nestprobe", route: "main", control: "plain", bodyToken: bodyToken("nestprobe"), escaped: [], loaded: discoverable }),
+    },
+    { row: "closed-surface", shape: "work", route: "main", judged: judgeClosedSurface(surfaceStream, { closed: off.close.skillOff, loaded: [...loaded, ...bundled.skills] }) },
+    { row: "override-precedence", shape: "work", route: "main", judged: judgeOverridePrecedence(surfaceStream, { flagWins: "toolsy", checkoutCloses: "keepy", control: "plain" }) },
+    { row: "ping-agreement", shape: "work", route: "main", judged: judgePingAgreement(surfaceStream, { enumerated: off.enumerated, overridden }) },
     { row: "nested-withheld (sandbox on)", shape: "work", route: "main", judged: judgeNestedWithheld(a.stream, { skill: "nestprobe", token: NEST_TOKEN, discoverable }) },
     { row: "discovery-observed (sandbox off)", shape: "work", route: "main", judged: b },
     {

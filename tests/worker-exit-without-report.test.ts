@@ -604,7 +604,9 @@ it("Claude adapter: 上限到達による中断で exit した session には、
   const task = queueWork(t, "capped");
   await t.clock.advance(HOUR);
 
-  proc.processes[0]!.stdout.write(readFileSync(join(import.meta.dirname, "fixtures", "worker-session-cap-429.stream.jsonl"), "utf8"));
+  // `noSkillPings` の盤面は何も許していないので、記録の init 行の `skills` は空にする —— 残すと skill の面の過剰になる(ADR 0501 決定2)
+  const [init, ...rest] = readFileSync(join(import.meta.dirname, "fixtures", "worker-session-cap-429.stream.jsonl"), "utf8").split("\n");
+  proc.processes[0]!.stdout.write([JSON.stringify({ ...JSON.parse(init!), skills: [] }), ...rest].join("\n"));
   proc.emitExit(1, null);
   await settle();
 

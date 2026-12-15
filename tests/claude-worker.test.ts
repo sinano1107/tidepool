@@ -373,7 +373,7 @@ function recordingEnumerator(result: string[] | null, agents: string[] = []) {
   const calls: string[] = [];
   const enumerateSkills: EnumerateSkillsFn = async (cwd) => {
     calls.push(cwd);
-    return result && { skills: result, agents };
+    return result && { skills: result, agents, slashCommands: result };
   };
   return { calls, enumerateSkills };
 }
@@ -385,14 +385,14 @@ function recordingBundledSet(result: string[] | null, agents: string[] = []) {
     pings: 0,
     enumerateHostSkills: async () => {
       rec.pings += 1;
-      return result && { skills: result, agents };
+      return result && { skills: result, agents, slashCommands: result };
     },
   };
   return rec;
 }
 
 /** The `--disallowedTools` value a spawn used, split into its comma-separated
- *  tokens (Workflow + any Skill(...) denies + any review Bash(...) denies).
+ *  tokens (Workflow + any Agent(...) denies + any review Bash(...) denies).
  *  Comma, not space, is the separator the production code joins with (issue
  *  #59): a `Bash(git push*)` token carries an internal space, so a
  *  space-separated join would misdivide that one entry into two. */
@@ -402,6 +402,13 @@ function systemText(args: string[]): string {
 
 function disallowedTools(args: string[]): string[] {
   return args[args.indexOf("--disallowedTools") + 1]!.split(",");
+}
+
+/** The names a spawn closed with `skillOverrides` `off` in its per-task settings file (ADR 0501 決定1), in the order written. */
+function skillOff(args: string[]): string[] {
+  const overrides: Record<string, string> = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1]!, "utf8")).skillOverrides ?? {};
+  expect(Object.values(overrides).every((value) => value === "off")).toBe(true);
+  return Object.keys(overrides);
 }
 
 /** The `--allowedTools` value a spawn used, split the same way (ADR 0035).
@@ -1373,10 +1380,10 @@ describe("ClaudeCodeWorker", () => {
     expect(calls[0]!.args).not.toContain("--disable-slash-commands");
   });
 
-  it("skills が空リストの agent も subagent を閉じるために両方の ping を撃ち、skill は --disable-slash-commands 一発で全禁止し、--tools に Skill を載せず、worker_spawned には同梱の集合を記録する(ADR 0354 決定2 / ADR 0025 決定5 / ADR 0185 / ADR 0335 決定3)", async () => {
+  it("skills が空リストの agent も subagent を閉じるために両方の ping を撃ち、skill は --disable-slash-commands 一発で全禁止し、--tools に Skill を載せない(ADR 0354 決定2 / ADR 0025 決定5 / ADR 0185)", async () => {
     const enumeration = recordingEnumerator(["dataviz", "debug"]);
     const bundled = recordingBundledSet(["dataviz", "debug"]);
-    const { start, calls, db } = await makeWorker(
+    const { start, calls } = await makeWorker(
       { "agents/deckhand.md": skilledMd("  []\n") },
       { enumerateSkills: enumeration.enumerateSkills, enumerateHostSkills: bundled.enumerateHostSkills },
     );
@@ -1385,15 +1392,11 @@ describe("ClaudeCodeWorker", () => {
     expect(enumeration.calls).toEqual([FIXTURE_WORKSPACE]);
     expect(bundled.pings).toBe(1);
     expect(calls[0]!.args).toContain("--disable-slash-commands");
-    // 全禁止はフラグが持つので、Skill(名前) の deny は載らない
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow"]);
     // disable フラグが CLI の面から外す `Skill` を、宣言からも外す
     expect(spawnedTools(calls[0]!.args)).not.toContain("Skill");
-    const spawned = listEvents(db, "task-empty-allowlist").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { workspace: [], host: ["dataviz", "debug"], permitted: [] } });
   });
 
-  it("有限の許可リストは列挙 ping の全集合から許可の補集合を Skill(名前) で deny する(ADR 0025 point 3)", async () => {
+  it("有限の許可リストは列挙 ping の全集合から許可の補集合を per-task の設定 file の skillOverrides の off で閉じる(ADR 0501 決定1)", async () => {
     const rec = recordingEnumerator(["code-review", "tdd", "grilling"]);
     const { start, calls } = await makeWorker(
       { "agents/deckhand.md": skilledMd("  - code-review\n") },
@@ -1403,12 +1406,7 @@ describe("ClaudeCodeWorker", () => {
     await vi.waitFor(() => expect(calls).toHaveLength(1));
     // ping はタスクの workspace cwd で走る
     expect(rec.calls).toEqual([FIXTURE_WORKSPACE]);
-    const deny = disallowedTools(calls[0]!.args);
-    expect(deny).toContain("Workflow");
-    expect(deny).toContain("Skill(tdd)");
-    expect(deny).toContain("Skill(grilling)");
-    // 許可した skill は deny されない
-    expect(deny).not.toContain("Skill(code-review)");
+    expect(skillOff(calls[0]!.args)).toEqual(["tdd", "grilling"]);
     // 全件 deny されても面に残る(#1268 の実測)ので、`Skill` が外れるのは空リストだけ(ADR 0185)
     expect(spawnedTools(calls[0]!.args)).toContain("Skill");
   });
@@ -1493,7 +1491,7 @@ describe("ClaudeCodeWorker", () => {
     expect(deny).toEqual(["Workflow", "Agent(claude)", "Agent(Explore)", "Agent(Plan)"]);
   });
 
-  it("deny の名前が --disallowedTools の区切り(括弧・バックスラッシュ・comma・空白)を含めば spawn_failed で、worker を起こさない(ADR 0354 決定2 / ADR 0025 決定6)", async () => {
+  it("subagent の deny の名前が --disallowedTools の区切り(括弧・バックスラッシュ・comma・空白)を含めば spawn_failed で、worker を起こさない(ADR 0354 決定2 / ADR 0025 決定6)", async () => {
     const spawnFailures: Array<{ error_code: string | null; message: string }> = [];
     const { start, calls } = await makeWorker({}, {
       enumerateSkills: recordingEnumerator([], ["claude", "evil),Bash(x"]).enumerateSkills,
@@ -1505,57 +1503,13 @@ describe("ClaudeCodeWorker", () => {
     });
     start("task-unspellable-deny");
     await vi.waitFor(() =>
-      expect(spawnFailures).toEqual([{ error_code: null, message: expect.stringContaining('the deny name "evil),Bash(x" cannot be spelled') }]),
+      expect(spawnFailures).toEqual([{ error_code: null, message: expect.stringContaining('the subagent deny name "evil),Bash(x" cannot be spelled') }]),
     );
     expect(calls).toEqual([]);
   });
 
-  // ADR 0472 決定2・4: frontmatter の鍵が許す集合の外の skill と command は、許可リストに依らず届けない
-  const violatingSkillWorkspace = async () => {
-    const wsDir = await tempDir("tidepool-ws-");
-    await mkdir(join(wsDir, ".claude", "skills", "clean"), { recursive: true });
-    await mkdir(join(wsDir, ".claude", "skills", "forked"), { recursive: true });
-    await mkdir(join(wsDir, ".claude", "commands", "grp"), { recursive: true });
-    await writeFile(join(wsDir, ".claude", "skills", "clean", "SKILL.md"), "---\nname: clean\ndescription: Fine.\n---\nbody\n");
-    await writeFile(join(wsDir, ".claude", "skills", "forked", "SKILL.md"), "---\nname: forked\ncontext: fork\nagent: prober\n---\nbody\n");
-    await writeFile(join(wsDir, ".claude", "commands", "grp", "inner.md"), "---\nallowed-tools: Bash\n---\nbody\n");
-    return wsDir;
-  };
-  const WITHHELD = [
-    { name: "forked", path: ".claude/skills/forked/SKILL.md", keys: ["context", "agent"] },
-    { name: "grp:inner", path: ".claude/commands/grp/inner.md", keys: ["allowed-tools"] },
-  ];
-
-  it("補集合が既に閉じている違反した skill は deny に2度載せず、届けなかった列には残す(ADR 0472 決定4)", async () => {
-    const wsDir = await violatingSkillWorkspace();
-    const { start, calls, db } = await makeWorker(
-      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd('  - "@host"\n') },
-      {
-        enumerateSkills: recordingEnumerator(["clean", "forked", "debug"]).enumerateSkills,
-        enumerateHostSkills: recordingBundledSet(["debug"]).enumerateHostSkills,
-      },
-    );
-    start("task-skill-key-violation");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", "Skill(clean)", "Skill(forked)", "Skill(grp:inner)"]);
-    const spawned = listEvents(db, "task-skill-key-violation").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { workspace: ["clean", "forked"], host: ["debug"], permitted: ["debug"], withheld: WITHHELD } });
-  });
-
-  it("空の許可リストは --disable-slash-commands が全部を閉じるので Skill(名前) を足さず、違反は記録する(ADR 0472 決定4)", async () => {
-    const wsDir = await violatingSkillWorkspace();
-    const { start, calls, db } = await makeWorker(
-      { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd("  []\n") },
-      { enumerateSkills: recordingEnumerator(["clean", "forked"]).enumerateSkills },
-    );
-    start("task-skill-key-violation-empty");
-    await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(calls[0]!.args).toContain("--disable-slash-commands");
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow"]);
-    const spawned = listEvents(db, "task-skill-key-violation-empty").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { permitted: [], withheld: WITHHELD } });
-  });
-
+  // ADR 0472 決定2・4: frontmatter の鍵が許す集合の外の skill と command は、許可リストに依らず届けない。閉じる集合と記録は
+  // tests/skill-overrides.test.ts(domain)、ここは spawn の配線
   it("realpath では checkout の中だが鍵の検査が辿れない entry(別名の path を通る絶対 link)は、閉じる側で届けない(ADR 0472 決定2)", async () => {
     const wsDir = await tempDir("tidepool-ws-");
     const alias = join(await tempDir("tidepool-alias-"), "ws");
@@ -1570,28 +1524,21 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-skill-key-unreached");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", "Skill(inner)"]);
     const spawned = listEvents(db, "task-skill-key-unreached").find((e) => e.kind === "worker_spawned")!;
     expect(spawned.payload).toMatchObject({ skills: { workspace: ["inner"], permitted: [], withheld: [{ name: "inner", unparseable: expect.any(String) }] } });
   });
 
-  it("違反した command の名前が --disallowedTools の token として綴れなければ spawn_failed で、worker を起こさない(ADR 0472 決定2 / ADR 0025 決定6)", async () => {
+  it("違反した command の名前は --disallowedTools の token に綴れない形でも、設定の鍵としてそのまま off で閉じて spawn する(ADR 0472 決定2 / ADR 0501 決定1)", async () => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "commands"), { recursive: true });
     await writeFile(join(wsDir, ".claude", "commands", "my cmd.md"), "---\nhooks: {}\n---\nbody\n");
-    const spawnFailures: Array<{ error_code: string | null; message: string }> = [];
-    const { start, calls } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n` }, {
-      onSpawnFailed: (_taskId, _sessionId, failure, record) => {
-        record();
-        spawnFailures.push(failure);
-      },
-    });
+    const { start, calls } = await makeWorker({ "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n` });
     start("task-skill-key-unspellable");
-    await vi.waitFor(() => expect(spawnFailures).toEqual([{ error_code: null, message: expect.stringContaining('the deny name "my cmd" cannot be spelled') }]));
-    expect(calls).toEqual([]);
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    expect(skillOff(calls[0]!.args)).toEqual(["my cmd"]);
   });
 
-  it("@workspace は checkout が運ぶ skill だけを許可し、列挙に載った user 層・plugin の名前を deny する(ADR 0025 / ADR 0335 決定1)", async () => {
+  it("@workspace は checkout が運ぶ skill だけを許可し、列挙に載った user 層・plugin の名前を off で閉じる(ADR 0025 / ADR 0335 決定1)", async () => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "skills", "tdd"), { recursive: true });
     await mkdir(join(wsDir, ".claude", "skills", "code-review"), { recursive: true });
@@ -1605,20 +1552,16 @@ describe("ClaudeCodeWorker", () => {
     );
     start();
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const deny = disallowedTools(calls[0]!.args);
-    // checkout が運ぶ skill は許可、ホスト由来は deny
-    expect(deny).toContain("Skill(plug:deploy)");
-    expect(deny).toContain("Skill(user-skill)");
-    expect(deny).not.toContain("Skill(tdd)");
-    expect(deny).not.toContain("Skill(code-review)");
+    // checkout が運ぶ skill は許可、ホスト由来は閉じる
+    expect(skillOff(calls[0]!.args)).toEqual(["plug:deploy", "user-skill"]);
   });
 
   describe.each([".claude/skills", ".claude"] as const)("外を指す %s の親 symlink(issue #2784)", (parent) => {
     it.each([
-      ["@workspace", [], ["Workflow", "Skill(shared)", "Skill(debug)"]],
-      ["@host", ["debug"], ["Workflow", "Skill(shared)"]],
-      ["*", ["debug"], ["Workflow", "Skill(shared)"]],
-    ] as const)("%s は外の実 dir を deny し、workspace・host・permitted に数えない", async (scope, permitted, deny) => {
+      ["@workspace", [], ["shared", "debug"], []],
+      ["@host", ["debug"], ["shared"], ["debug"]],
+      ["*", ["debug"], ["shared"], ["debug"]],
+    ] as const)("%s は外の実 dir を閉じ、workspace・host・permitted に数えない", async (scope, permitted, off, host) => {
       const wsDir = await tempDir("tidepool-ws-");
       const outside = await tempDir("tidepool-outside-");
       if (parent === ".claude/skills") {
@@ -1638,9 +1581,9 @@ describe("ClaudeCodeWorker", () => {
       );
       start("task-skill-parent-symlink");
       await vi.waitFor(() => expect(calls).toHaveLength(1));
-      expect(disallowedTools(calls[0]!.args)).toEqual(deny);
+      expect(skillOff(calls[0]!.args)).toEqual(off);
       const spawned = listEvents(db, "task-skill-parent-symlink").find((e) => e.kind === "worker_spawned")!;
-      expect(spawned.payload).toMatchObject({ skills: { workspace: [], host: ["debug"], permitted } });
+      expect(spawned.payload).toMatchObject({ skills: { workspace: [], host, permitted } });
     });
   });
 
@@ -1655,7 +1598,7 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-skill-internal-parent-symlink");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", "Skill(debug)"]);
+    expect(skillOff(calls[0]!.args)).toEqual(["debug"]);
     const spawned = listEvents(db, "task-skill-internal-parent-symlink").find((e) => e.kind === "worker_spawned")!;
     expect(spawned.payload).toMatchObject({ skills: { workspace: ["inner"], host: [], permitted: ["inner"] } });
   });
@@ -1669,7 +1612,7 @@ describe("ClaudeCodeWorker", () => {
     return wsDir;
   };
 
-  it("checkout の内側の dir を指す symlink の skill は @workspace で deny されず、worker_spawned の workspace と permitted に入る(issue #2774)", async () => {
+  it("checkout の内側の dir を指す symlink の skill は @workspace で閉じられず、worker_spawned の workspace と permitted に入る(issue #2774)", async () => {
     const wsDir = await symlinkedSkillWorkspace();
     const rec = recordingEnumerator(["inner", "tdd", "plug:deploy"]);
     const { start, calls, db } = await makeWorker(
@@ -1678,14 +1621,12 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-skill-symlink");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const deny = disallowedTools(calls[0]!.args);
-    expect(deny).toContain("Skill(plug:deploy)");
-    expect(deny).not.toContain("Skill(inner)");
+    expect(skillOff(calls[0]!.args)).toEqual(["plug:deploy"]);
     const spawned = listEvents(db, "task-skill-symlink").find((e) => e.kind === "worker_spawned")!;
     expect(spawned.payload).toMatchObject({ skills: { workspace: ["inner", "tdd"], permitted: ["inner", "tdd"] } });
   });
 
-  it("名前の違う symlink(alias -> tdd)の skill は entry 名で workspace に数え、@workspace で deny しない(issue #2785 —— 固定版 CLI は entry 名で名乗る)", async () => {
+  it("名前の違う symlink(alias -> tdd)の skill は entry 名で workspace に数え、@workspace で閉じない(issue #2785 —— 固定版 CLI は entry 名で名乗る)", async () => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".agents", "skills", "tdd"), { recursive: true });
     await mkdir(join(wsDir, ".claude", "skills"), { recursive: true });
@@ -1697,9 +1638,7 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-skill-symlink-alias");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    const deny = disallowedTools(calls[0]!.args);
-    expect(deny).toContain("Skill(plug:deploy)");
-    expect(deny).not.toContain("Skill(alias)");
+    expect(skillOff(calls[0]!.args)).toEqual(["plug:deploy"]);
     const spawned = listEvents(db, "task-skill-symlink-alias").find((e) => e.kind === "worker_spawned")!;
     expect(spawned.payload).toMatchObject({ skills: { workspace: ["alias"], permitted: ["alias"] } });
   });
@@ -1729,7 +1668,7 @@ describe("ClaudeCodeWorker", () => {
   });
 
   // ADR 0335 決定1・3: 実 dir・内側を指す link・外を指す link・壊れた link・同梱と同名の dir を置いた checkout で、entry の形ごとの
-  // deny と記録の3列。列挙は workspace cwd の ping(user 層の名前も載る)、同梱は neutral cwd の ping の生の結果
+  // off と記録の3列。列挙は workspace cwd の ping(user 層の名前も載る)、同梱は neutral cwd の ping の生の結果
   const mixedSkillWorkspace = async () => {
     const wsDir = await symlinkedSkillWorkspace(); // tdd(実 dir)と inner(内側を指す link)
     const outside = await tempDir("tidepool-outside-");
@@ -1741,11 +1680,11 @@ describe("ClaudeCodeWorker", () => {
     return wsDir;
   };
   it.each([
-    ["@workspace", '  - "@workspace"\n', ["tdd", "inner", "dataviz"], ["ext", "debug", "user-skill"]],
-    ["@host", '  - "@host"\n', ["debug"], ["tdd", "inner", "ext", "dataviz", "user-skill"]],
-    ["*", '  - "*"\n', ["tdd", "inner", "dataviz", "debug"], ["ext", "user-skill"]],
-    ["名前指定", "  - ext\n  - debug\n", ["debug"], ["tdd", "inner", "ext", "dataviz", "user-skill"]],
-  ] as const)("%s の agent は運ぶ・同梱のどちらにも無い名前を開かず、deny と worker_spawned の3列が checkout の置き方どおりになる(ADR 0335 決定1・3)", async (_entry, skillsYaml, permitted, deny) => {
+    ["@workspace", '  - "@workspace"\n', ["tdd", "inner", "dataviz"], ["ext", "debug", "user-skill"], []],
+    ["@host", '  - "@host"\n', ["debug"], ["tdd", "inner", "ext", "dataviz", "user-skill"], ["debug"]],
+    ["*", '  - "*"\n', ["tdd", "inner", "dataviz", "debug"], ["ext", "user-skill"], ["debug"]],
+    ["名前指定", "  - ext\n  - debug\n", ["debug"], ["tdd", "inner", "ext", "dataviz", "user-skill"], ["debug"]],
+  ] as const)("%s の agent は運ぶ・同梱のどちらにも無い名前を開かず、off と worker_spawned の3列が checkout の置き方どおりになる(ADR 0335 決定1・3 / ADR 0501 決定3)", async (_entry, skillsYaml, permitted, off, host) => {
     const wsDir = await mixedSkillWorkspace();
     const { start, calls, db } = await makeWorker(
       { "workspaces.yaml": `tidepool:\n  path: ${wsDir}\n`, "agents/deckhand.md": skilledMd(skillsYaml) },
@@ -1756,9 +1695,9 @@ describe("ClaudeCodeWorker", () => {
     );
     start("task-skill-matrix");
     await vi.waitFor(() => expect(calls).toHaveLength(1));
-    expect(disallowedTools(calls[0]!.args)).toEqual(["Workflow", ...deny.map((name) => `Skill(${name})`)]);
+    expect(skillOff(calls[0]!.args)).toEqual(off);
     const spawned = listEvents(db, "task-skill-matrix").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { workspace: ["dataviz", "inner", "tdd"], host: ["debug"], permitted } });
+    expect(spawned.payload).toMatchObject({ skills: { workspace: ["dataviz", "inner", "tdd"], host, permitted } });
   });
 
   // `[]` の agent も両方の ping を撃つ(ADR 0354 決定2)ので、同じ失敗の形になる
@@ -1771,8 +1710,8 @@ describe("ClaudeCodeWorker", () => {
       },
     }, /^bundled skill enumeration failed, so /, {}],
     ["両方の ping の null", { enumerateSkills: async () => null, enumerateHostSkills: async () => null }, /^skill enumeration and bundled skill enumeration failed, so /, {}],
-    ["skills が空リストの agent の workspace cwd の ping の null", { enumerateSkills: async () => null }, /^skill enumeration failed, so the skill and agent deny lists /, emptyAllowlist],
-    ["skills が空リストの agent の同梱 ping の null", { enumerateHostSkills: async () => null }, /^bundled skill enumeration failed, so the skill and agent deny lists /, emptyAllowlist],
+    ["skills が空リストの agent の workspace cwd の ping の null", { enumerateSkills: async () => null }, /^skill enumeration failed, so the skills to close and the agent deny list /, emptyAllowlist],
+    ["skills が空リストの agent の同梱 ping の null", { enumerateHostSkills: async () => null }, /^bundled skill enumeration failed, so the skills to close and the agent deny list /, emptyAllowlist],
   ])("%s は spawn_failed を書いて onSpawnFailed を呼び、どの ping が落ちたかを名指し、worker を起こさない(ADR 0335 決定2 / ADR 0354 決定2)", async (_shape, pings, message, files) => {
     const spawnFailures: Array<[string, { error_code: string | null; message: string }]> = [];
     const { start, calls, db } = await makeWorker(files, {
@@ -1828,9 +1767,9 @@ describe("ClaudeCodeWorker", () => {
     onTestFinished(() => recorder.emitExit(0, null)); // task temp の後始末(ADR 0257)
     return { ...worker, recorder, runtime };
   };
-  // 実物の init 行は `agents` も持つ(ADR 0354 決定2 の列挙が読む)
+  // 実物の init 行は `agents` と `slash_commands` も持つ(ADR 0354 決定2 / ADR 0501 決定2 の列挙が読む)
   const skillsInit = (skills: string[], agents: string[] | null = ["claude", "Explore"]) =>
-    `${JSON.stringify({ type: "system", subtype: "init", skills, ...(agents && { agents }) })}\n`;
+    `${JSON.stringify({ type: "system", subtype: "init", skills, slash_commands: skills, ...(agents && { agents }) })}\n`;
   const settle = () => new Promise((resolve) => setImmediate(resolve));
 
   it("skill 列挙の容器が空になるまで worker は launch されない(ADR 0136 決定5)", async () => {
@@ -1869,8 +1808,8 @@ describe("ClaudeCodeWorker", () => {
     runtime.fireEmpty(probeContainer);
 
     await vi.waitFor(() => expect(recorder.calls).toHaveLength(2));
-    // 列挙の答えはそのまま deny になる(口を通しても probe の意味は変わらない)
-    expect(disallowedTools(recorder.calls[1]!.args)).toContain("Skill(tdd)");
+    // 列挙の答えはそのまま閉じる集合になる(口を通しても probe の意味は変わらない)—— 同梱 ping は空なので code-review も運ぶ・同梱のどちらにも無い
+    expect(skillOff(recorder.calls[1]!.args)).toEqual(["code-review", "tdd"]);
     // init 行の `agents` のうち同梱 ping に無い名前も(ADR 0354 決定2)
     expect(disallowedTools(recorder.calls[1]!.args)).toEqual(expect.arrayContaining(["Agent(claude)", "Agent(Explore)"]));
   });
@@ -2369,7 +2308,7 @@ describe("ClaudeCodeWorker", () => {
       {
         enumerateSkills: async (cwd) => {
           seenAtPing.push(existsSync(join(cwd, ".claude", "settings.json")));
-          return { skills: [], agents: [] };
+          return { skills: [], agents: [], slashCommands: [] };
         },
       },
     );
@@ -2422,8 +2361,9 @@ describe("ClaudeCodeWorker", () => {
   // pickup 停止 + Tidepool 名義の確認 question)。
   // `mcp_servers` は 2.1.267 の init 行に必ず出る(実測)。実セッションでは盤面が
   // 書いた `tidepool` が接続済みで1つ載る —— 既定はその形(Worker MCP 到達性が止めない、ADR 0331 決定6)。
-  const initLine = (tools: string[], mcpServers: unknown[] = [{ name: "tidepool", status: "connected" }], memoryPaths?: Record<string, string>) =>
-    `${JSON.stringify({ type: "system", subtype: "init", tools, mcp_servers: mcpServers, memory_paths: memoryPaths })}\n`;
+  // `skills` と `slash_commands` も 2.1.337 の init 行に必ず出る(#4597 の R6)—— 既定は列挙が何も載せない盤面の形(ADR 0501 決定2 が止めない)
+  const initLine = (tools: string[], mcpServers: unknown[] = [{ name: "tidepool", status: "connected" }], memoryPaths?: Record<string, string>, skills: string[] = []) =>
+    `${JSON.stringify({ type: "system", subtype: "init", tools, mcp_servers: mcpServers, memory_paths: memoryPaths, skills, slash_commands: skills })}\n`;
   const containmentQuestion = (db: ReturnType<typeof openDb>) =>
     quarantineQuestion(db, "containment", null);
 
@@ -5505,12 +5445,20 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
     join(import.meta.dirname, "fixtures", "worker-session-cap-429.stream.jsonl"),
     "utf8",
   );
+  /** 記録の init 行と同じ集合を答える2本の ping —— 盤面の列挙が worker の init に一致する形(#4597 の R5)。既定の空の ping のままだと、
+   *  記録の `skills` が skill の面の過剰になる(ADR 0501 決定2) */
+  const pingsMatching = (stream: string) => {
+    const init = JSON.parse(stream.split("\n")[0]!);
+    const listed = async () => ({ skills: init.skills, agents: [], slashCommands: init.slash_commands });
+    return { enumerateSkills: listed, enumerateHostSkills: listed };
+  };
+  const CAP_PINGS = pingsMatching(CAP_STREAM);
 
   const kinds = (db: ReturnType<typeof openDb>, taskId: string) =>
     listEvents(db, taskId).map((e) => e.kind);
 
   it("429 で exit した session の task は todo へ戻り slot が解放される — failure question は立たない", async () => {
-    const { start, processes, emitExit, db, slot } = await makeWorker();
+    const { start, processes, emitExit, db, slot } = await makeWorker({}, CAP_PINGS);
     const task = start("task-capped");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
     processes[0]!.stdout.write(CAP_STREAM);
@@ -5528,6 +5476,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   it("429 の exit 通知は解決済みの中断分類を運ぶ(ADR 0309)", async () => {
     const order: unknown[] = [];
     const { start, processes, emitExit } = await makeWorker({}, {
+      ...CAP_PINGS,
       onWorkerExited: (_taskId, _exit, facts) => { order.push((facts.classification as { capInterrupted: boolean }).capInterrupted); fireWrites(facts); },
     });
     start("task-capped-order");
@@ -5542,6 +5491,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   it("行の拒否(result 行の 404)は exit の束に、spawn 時の provider / model と worker_spawned の id を運んで乗る(ADR 0184 決定4 / ADR 0338 決定1)", async () => {
     const order: unknown[] = [];
     const { start, processes, emitExit, db } = await makeWorker({}, {
+      ...CAP_PINGS,
       onWorkerExited: (_taskId, _exit, facts) => { order.push(facts.stop); fireWrites(facts); },
     });
     const task = start("task-row-refused-order");
@@ -5560,7 +5510,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   });
 
   it("中断の事実を盤面名義の event として worker_exited と並べて刻む(ADR 0104 決定4)", async () => {
-    const { start, processes, emitExit, db, slot } = await makeWorker();
+    const { start, processes, emitExit, db, slot } = await makeWorker({}, CAP_PINGS);
     const task = start("task-capped-event");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
     processes[0]!.stdout.write(CAP_STREAM);
@@ -5580,7 +5530,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   });
 
   it("Provider 使用量の観測には書かない — 再開の門は次の pickup の使用量観測である(ADR 0104 決定3)", async () => {
-    const { start, processes, emitExit, db, slot } = await makeWorker();
+    const { start, processes, emitExit, db, slot } = await makeWorker({}, CAP_PINGS);
     start("task-capped-throttle");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
     // 空の表と比べても「書かなかった」は測れない。直前の pickup が残した観測を
@@ -5615,7 +5565,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   });
 
   it("401 の envelope は従来どおり認証 quarantine に落ち、上限到達とは混ざらない", async () => {
-    const { start, processes, emitExit, db, slot } = await makeWorker();
+    const { start, processes, emitExit, db, slot } = await makeWorker({}, CAP_PINGS);
     const task = start("task-capped-401");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
     processes[0]!.stdout.write(`${JSON.stringify({ type: "result", subtype: "error", api_error_status: 401 })}\n`);
@@ -5635,15 +5585,11 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
   });
 
   it("rate_limit_event を含むだけの正常な session では何も起きない(既存 fixture の回帰)", async () => {
-    const { start, processes, emitExit, db, slot } = await makeWorker();
+    const stream = readFileSync(join(import.meta.dirname, "fixtures", "worker-session-2.1.237.stream.jsonl"), "utf8");
+    const { start, processes, emitExit, db, slot } = await makeWorker({}, pingsMatching(stream));
     const task = start("task-not-capped");
     await vi.waitFor(() => expect(processes).toHaveLength(1));
-    processes[0]!.stdout.write(
-      readFileSync(
-        join(import.meta.dirname, "fixtures", "worker-session-2.1.237.stream.jsonl"),
-        "utf8",
-      ),
-    );
+    processes[0]!.stdout.write(stream);
 
     emitExit(0, null);
 
@@ -5664,7 +5610,7 @@ describe("上限到達による中断(issue #467 / ADR 0104)", () => {
     const named = { name: "tidepool", path: ws.path };
     const { startInCheckout, db, slot } = await makeWorker(
       { "workspaces.yaml": `tidepool:\n  path: ${ws.path}\n` },
-      { containers: new ProcessContainers(runtime) },
+      { containers: new ProcessContainers(runtime), ...CAP_PINGS },
       () => named,
     );
     // pickup が checkout に対してすること(ブランチ規律 + ref のスナップショット + task の checkout)を
@@ -5919,14 +5865,18 @@ describe("Claude 側の probe は中立の cwd で走る(skill 列挙: issue #10
     ["tool-surface probe", (call: BoardCall) => enumerateToolsThrough(call)()],
   ] as const;
 
-  it.each(probes)("%s の Board call は盤面の cwd ではなく、呼び出しの最中だけ存在する空のディレクトリで走る", async (_, probe) => {
+  it.each([
+    [...probes[0], []],
+    // ADR 0501 決定2: tool-surface probe の cwd には probe 専用の skill だけが在る
+    [...probes[1], [".claude"]],
+  ] as const)("%s の Board call は盤面の cwd ではなく、呼び出しの最中だけ存在する、盤面が置いたもののほかは空のディレクトリで走る", async (_, probe, entries) => {
     const { call, seen } = cwdRecordingCall();
 
     await probe(call);
 
     expect(seen.calls).toBe(1);
     expect(seen.cwd).not.toBe(process.cwd());
-    expect(seen.entries).toEqual([]);
+    expect(seen.entries).toEqual(entries);
     expect(existsSync(seen.cwd)).toBe(false);
   });
 
@@ -6054,7 +6004,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
       {
         enumerateSkills: async (_cwd, pluginDir) => {
           pings.push(pluginDir);
-          return { skills: ["guide"], agents: [] };
+          return { skills: ["guide"], agents: [], slashCommands: ["guide"] };
         },
         ...extra,
       },
@@ -6084,6 +6034,16 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
 
     emitExit(0, null);
     await vi.waitFor(() => expect(existsSync(dir)).toBe(false));
+  });
+
+  it("写しを届けた名前の素の名前を per-task の設定 file の off に入れ、元と同じ名前の同梱を閉じる —— 許可の記録には呼び名だけが残る(ADR 0497 決定5・7 / ADR 0501 決定1・3)", async () => {
+    const { start, calls, db } = await unlockWorker("guide");
+    start("task-unlock-closes-source");
+    await vi.waitFor(() => expect(calls).toHaveLength(1));
+    // `@workspace` は元の guide を許すが、写しを届けたのでその spawn では閉じる
+    expect(skillOff(calls[0]!.args)).toEqual(["guide"]);
+    const spawned = listEvents(db, "task-unlock-closes-source").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).toMatchObject({ skills: { permitted: ["tidepool-unlocked:guide"] } });
   });
 
   it("列挙の ping の注文は置き場を --plugin-dir で運び、置き場が無ければ運ばない", () => {

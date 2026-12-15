@@ -1,5 +1,6 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { BoardCall } from "../src/board-call.js";
 import { CLAUDE_CLI_VERSION } from "../src/claude-cli-version.js";
@@ -10,11 +11,12 @@ import {
   enumerateWorkspaceSkills,
   probeClaudeHarnessCapability,
   probeToolSurfaceCapability,
+  TOOL_SURFACE_PROBE_SKILLS,
 } from "../src/claude-worker.js";
 import type { ContainmentCapability } from "../src/containment.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { containerHarness, FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
-import { api, bootTidepool, HOUR, registerWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
+import { api, bootClaudeOn, bootTidepool, claudeSpawnOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, queueWork, registerWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -39,6 +41,10 @@ const WORK_SURFACE = [
   "TaskUpdate",
   "TaskStop",
 ];
+
+/** probe の init 行の skill の欄(ADR 0501 決定2 の回答時の検査し直し): `off` を当てない対照の skill だけが載る形。 */
+const { open: OPEN, closed: CLOSED } = TOOL_SURFACE_PROBE_SKILLS;
+const PROBE_SKILLS = { skills: [OPEN, "simplify"], slashCommands: [OPEN, "simplify", "compact"] };
 
 const questions = async (t: Tidepool) =>
   ((await api(t.baseUrl, "GET", "/api/tasks")).json as any[]).filter((x) => x.type === "question");
@@ -83,7 +89,7 @@ it("ping が観測した面が宣言どおりなら成立する", async () => {
     await probeToolSurfaceCapability(async () => ({
       tools: WORK_SURFACE,
       mcpServers: [],
-      autoMemoryPath: null,
+      autoMemoryPath: null, ...PROBE_SKILLS,
     })),
   ).toEqual({ available: true });
   // init の `tools` 配列の順序は CLI の内部順であって盤面の綴り順ではない(集合の一致)
@@ -91,7 +97,7 @@ it("ping が観測した面が宣言どおりなら成立する", async () => {
     await probeToolSurfaceCapability(async () => ({
       tools: [...WORK_SURFACE].reverse(),
       mcpServers: [],
-      autoMemoryPath: null,
+      autoMemoryPath: null, ...PROBE_SKILLS,
     })),
   ).toEqual({ available: true });
 });
@@ -103,7 +109,7 @@ it("`mcp__` で始まるエントリは比較対象から外す — MCP の落�
   const result = await probeToolSurfaceCapability(async () => ({
     tools: [...WORK_SURFACE, "mcp__tidepool__get_current_task"],
     mcpServers: [],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result).toEqual({ available: true });
 });
@@ -157,7 +163,7 @@ it("ping が allowlist 外のツールを観測したら不成立 — 具体名�
   const result = await probeToolSurfaceCapability(async () => ({
     tools: [...WORK_SURFACE, "CronCreate", "TaskOutput"],
     mcpServers: [],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result.available === false && result.reason).toContain("CronCreate");
   expect(result.available === false && result.reason).toContain("TaskOutput");
@@ -167,7 +173,7 @@ it("観測 ⊂ 期待も不成立 — 黙って不活性化した名前を挙げ
   const result = await probeToolSurfaceCapability(async () => ({
     tools: WORK_SURFACE.filter((tool) => tool !== "Glob" && tool !== "TaskStop"),
     mcpServers: [],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result.available === false && result.reason).toContain("Glob");
   expect(result.available === false && result.reason).toContain("TaskStop");
@@ -179,7 +185,7 @@ it("過不足が同時に起きたら両方を挙げる(綴りの取り違えの
   const result = await probeToolSurfaceCapability(async () => ({
     tools: [...WORK_SURFACE.filter((tool) => tool !== "Grep"), "Bogus"],
     mcpServers: [],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result.available === false && result.reason).toContain("offered Bogus on top of the allowlist");
   expect(result.available === false && result.reason).toContain("named Grep but the session never got them");
@@ -189,7 +195,7 @@ it("空の観測は不成立 — 「測れなかった」を「無事」と読�
   const result = await probeToolSurfaceCapability(async () => ({
     tools: [],
     mcpServers: [],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result.available).toBe(false);
 });
@@ -201,7 +207,7 @@ it("宣言していない MCP サーバが面にあれば不成立 — そのサ
   const result = await probeToolSurfaceCapability(async () => ({
     tools: WORK_SURFACE,
     mcpServers: ["tidepool", "computer-use"],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result.available === false && result.reason).toContain("computer-use");
 });
@@ -210,7 +216,7 @@ it("盤面が宣言した `tidepool` だけなら成立 — 実セッション�
   const result = await probeToolSurfaceCapability(async () => ({
     tools: WORK_SURFACE,
     mcpServers: ["tidepool"],
-    autoMemoryPath: null,
+    autoMemoryPath: null, ...PROBE_SKILLS,
   }));
   expect(result).toEqual({ available: true });
 });
@@ -219,7 +225,7 @@ it("検査は毎回 ping を撃ち直す(memoize しない)— 解除の検証�
   let calls = 0;
   const enumerate = async () => {
     calls += 1;
-    return { tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null };
+    return { tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS };
   };
   await probeToolSurfaceCapability(enumerate);
   await probeToolSurfaceCapability(enumerate);
@@ -238,10 +244,12 @@ async function probeWithInit(init: Record<string, unknown>) {
   const result = probeToolSurfaceCapability(enumerateToolsThrough(boardCall));
   await vi.waitFor(() => expect(spawn.calls).toHaveLength(1));
   spawn.processes[0]!.stdout.write(
-    `${JSON.stringify({ type: "system", subtype: "init", tools: WORK_SURFACE, mcp_servers: [], ...init })}\n`,
+    `${JSON.stringify({ type: "system", subtype: "init", tools: WORK_SURFACE, mcp_servers: [], skills: PROBE_SKILLS.skills, slash_commands: PROBE_SKILLS.slashCommands, ...init })}\n`,
   );
+  const { args, cwd } = spawn.calls[0]!;
+  const planted = [OPEN, CLOSED].filter((name) => existsSync(join(cwd, ".claude", "skills", name, "SKILL.md")));
   spawn.emitExit(0, null);
-  return { result: await result, args: spawn.calls[0]!.args };
+  return { result: await result, args, planted };
 }
 
 it("ping は auto-memory を閉じる設定と言語・出力様式の固定だけを inline の --settings で運ぶ", async () => {
@@ -254,7 +262,35 @@ it("ping は auto-memory を閉じる設定と言語・出力様式の固定だ�
     autoMemoryDirectory: `${homedir()}/.tidepool/claude-auto-memory`,
     language: "english",
     outputStyle: "default",
+    skillOverrides: { [CLOSED]: "off" },
   });
+});
+
+// ADR 0501 決定2: 回答時の検査し直しも `off` を載せて撃つ。probe の cwd に probe 専用の skill を2つ置き、片方にだけ `off` を当てる —— 閉じた側が
+// init に無いことは、対照が載っていなければ「読み込まれなかった」と区別できない
+it("ping は neutral cwd に probe 専用の skill を2つ置き、off を当てた名前が init に無く対照が載れば成立", async () => {
+  const { result, planted } = await probeWithInit({});
+  expect(planted).toEqual([OPEN, CLOSED]);
+  expect(result).toEqual({ available: true });
+});
+
+it.each([
+  ["skills", { skills: [OPEN, CLOSED] }],
+  ["slash_commands", { slash_commands: [OPEN, CLOSED] }],
+])("off を当てた probe の skill が init の %s に残れば不成立 —— CLI が skillOverrides を落とした", async (_field, init) => {
+  const { result } = await probeWithInit(init);
+  expect(result.available === false && result.reason).toContain(CLOSED);
+  expect(result.available === false && result.reason).toContain("skillOverrides");
+});
+
+it("対照の probe の skill が init に無ければ、閉じた側の不在は何も示さないので不成立", async () => {
+  const { result } = await probeWithInit({ skills: ["simplify"], slash_commands: ["simplify"] });
+  expect(result.available === false && result.reason).toContain(OPEN);
+});
+
+it("init 行の skills か slash_commands が読めなければ不成立", async () => {
+  expect((await probeWithInit({ skills: undefined })).result.available).toBe(false);
+  expect((await probeWithInit({ slash_commands: "x" })).result.available).toBe(false);
 });
 
 it("init 報告に memory_paths.auto が有れば不成立 — 観測した値と確かめる設定キーを言う", async () => {
@@ -355,6 +391,68 @@ it("面を直せば回答が受理され、pickup が再開する(回答時に�
   await vi.waitFor(() => expect(t.worker.started.map((x) => x.id)).toEqual([task.id]));
 });
 
+// ADR 0501 決定2: skill の面の崩れは、ツール面の崩れと同じ止め方(強制回収 + 封じ込めの Quarantine)。崩れの形は domain の検査
+// (tests/skill-overrides.test.ts)が持ち、ここは止め方だけを言う
+it("worker の init 行が閉じた skill を載せていれば、その session は回収され、資源の停止で戻り、封じ込めの question が立つ", async () => {
+  const ws = await makeWorkspace("skill-surface-drift");
+  const booted = await bootClaudeOn(ws, {
+    skillPings: {
+      enumerateSkills: async () => ({ skills: ["user-skill"], agents: [], slashCommands: ["user-skill"] }),
+      enumerateHostSkills: async () => ({ skills: [], agents: [], slashCommands: [] }),
+    },
+  });
+  t = booted.t;
+  const task = queueWork(t, "work whose session lists a skill the board closed", ws.name);
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, task.id)).toBeDefined());
+  const index = booted.proc.processes.length - 1;
+  booted.proc.processes[index]!.stdout.write(
+    `${JSON.stringify({ type: "system", subtype: "init", tools: WORK_SURFACE, mcp_servers: [{ name: "tidepool", status: "connected" }], skills: ["user-skill"], slash_commands: ["user-skill"] })}\n`,
+  );
+  const question = await openQuestion(t);
+  expect(question.question_quarantine_kind).toBe("containment");
+  expect(question.purpose).toContain("user-skill");
+  booted.proc.emitExitAt(index, null, "SIGKILL");
+  await vi.waitFor(async () =>
+    expect(((await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string }>).map((e) => e.kind)).toContain("session_stopped_by_resource"),
+    { timeout: GIT_FIXTURE_TEST_TIMEOUT },
+  );
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+// ADR 0472 決定2 / ADR 0501 決定1・2: withheld の command は off で閉じ、init の `slash_commands` に残れば止める。同梱の ping の `slash_commands` に
+// だけ在る組み込みの command は、off を当てても消えないので数えない —— 盤面が spawn の列挙から組み込みを引いて検査に渡しているかをここで言う
+it.each([
+  ["withheld の command が slash_commands に残れば、封じ込めの question が立つ", ["compact", "grp:inner"], true],
+  ["off に入った組み込みの command が残っても止めない", ["compact"], false],
+] as const)("%s", async (_, slashCommands, stops) => {
+  const ws = await makeWorkspace("skill-surface-commands");
+  mkdirSync(join(ws.path, ".claude", "commands", "grp"), { recursive: true });
+  // 鍵の外の `allowed-tools` を持つ command 2本 —— 1本は組み込みと同じ名前
+  commitWork(ws.path, ".claude/commands/grp/inner.md", "---\nallowed-tools: Bash\n---\nbody\n");
+  commitWork(ws.path, ".claude/commands/compact.md", "---\nallowed-tools: Bash\n---\nbody\n");
+  const booted = await bootClaudeOn(ws, {
+    skillPings: {
+      enumerateSkills: async () => ({ skills: [], agents: [], slashCommands: ["grp:inner", "compact"] }),
+      enumerateHostSkills: async () => ({ skills: [], agents: [], slashCommands: ["compact"] }),
+    },
+  });
+  t = booted.t;
+  const task = queueWork(t, "work whose session keeps a command the board closed", ws.name);
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, task.id)).toBeDefined());
+  booted.proc.processes.at(-1)!.stdout.write(
+    `${JSON.stringify({ type: "system", subtype: "init", tools: WORK_SURFACE, mcp_servers: [{ name: "tidepool", status: "connected" }], skills: [], slash_commands: slashCommands })}\n`,
+  );
+  if (stops) {
+    const question = await openQuestion(t);
+    expect(question.question_quarantine_kind).toBe("containment");
+    expect(question.purpose).toContain("grp:inner");
+  } else {
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await questions(t)).toEqual([]);
+  }
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
 it("fs 半分が不成立ならツール面の ping は撃たない — 安い順に引く", async () => {
   // 実 CLI を1本起こす検査なので、手前の半分で答えが出ているなら撃たない。
   const ok = scriptedProbe({ available: true });
@@ -378,14 +476,14 @@ it("fs 半分が不成立ならツール面の ping は撃たない — 安い�
 const PINNED = CLAUDE_CLI_VERSION;
 
 it("版が固定の版と違えば、ツール面の probe を撃たずに不成立", async () => {
-  const enumerate = vi.fn(async () => ({ tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null }));
+  const enumerate = vi.fn(async () => ({ tools: WORK_SURFACE, mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }));
   const result = await probeClaudeHarnessCapability(async () => "2.1.290 (Claude Code)", enumerate);
   expect(enumerate).not.toHaveBeenCalled();
   expect(result.available).toBe(false);
 });
 
 it("版が固定の版と一致すれば、ツール面の probe を撃ち、その答えがそのまま返る", async () => {
-  const enumerate = vi.fn(async () => ({ tools: [...WORK_SURFACE, "CronCreate"], mcpServers: [], autoMemoryPath: null }));
+  const enumerate = vi.fn(async () => ({ tools: [...WORK_SURFACE, "CronCreate"], mcpServers: [], autoMemoryPath: null, ...PROBE_SKILLS }));
   const result = await probeClaudeHarnessCapability(async () => `${PINNED} (Claude Code)`, enumerate);
   expect(enumerate).toHaveBeenCalledTimes(1);
   expect(result.available === false && result.reason).toContain("CronCreate");
