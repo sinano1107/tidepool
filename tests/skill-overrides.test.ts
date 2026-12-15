@@ -1,16 +1,16 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkSkillSurface, readInitEnumeration, resolveSpawnDenies, spawnDisallowedTools } from "../src/claude-worker.js";
+import { checkSkillSurface, readInitEnumeration, resolveSpawnClosing, spawnDisallowedTools } from "../src/claude-worker.js";
 import { buildSandboxSettings } from "../src/sandbox.js";
+import { tempDirSync } from "./harness.js";
 
 // ADR 0501 決定1・3: Claude の spawn は許可リストが閉じるものをすべて `skillOverrides` の `off` で閉じ、記録は閉じたものを許可の側に
 // 数えない。決定2: init 行の skill の面は過剰の側だけを見る。
 
 /** clean(鍵が許す集合の中)・forked(`context` + `agent`)の skill と、違反した command `grp:inner` を運ぶ checkout。 */
 function violatingCheckout(): string {
-  const ws = mkdtempSync(join(tmpdir(), "tidepool-skill-off-"));
+  const ws = tempDirSync("tidepool-skill-off-");
   const put = (path: string, text: string) => {
     mkdirSync(join(ws, path, ".."), { recursive: true });
     writeFileSync(join(ws, path), text);
@@ -26,10 +26,10 @@ const BUNDLED = { skills: ["debug", "guide"], agents: [], slashCommands: ["debug
 const CHECKOUT = { carried: ["clean", "forked"], entries: ["clean", "forked"] };
 const COPIES = new Map([["guide", "tidepool-unlocked:guide"]]);
 
-describe("resolveSpawnDenies の閉じる集合(ADR 0501 決定1・3)", () => {
+describe("resolveSpawnClosing の閉じる集合(ADR 0501 決定1・3)", () => {
   it("差分・withheld の skill と command・写しを届けた名前(元と同梱)をすべて off に入れ、記録の permitted と host から外す", () => {
     const ws = violatingCheckout();
-    const enforcement = resolveSpawnDenies(["@host", "clean"], ENUMERATED, BUNDLED, CHECKOUT, ws, COPIES);
+    const enforcement = resolveSpawnClosing(["@host", "clean"], ENUMERATED, BUNDLED, CHECKOUT, ws, COPIES);
     expect(enforcement.skillOff).toEqual(["forked", "grp:inner", "guide"]);
     expect(enforcement.skills).toMatchObject({
       workspace: ["clean", "forked"],
@@ -42,16 +42,16 @@ describe("resolveSpawnDenies の閉じる集合(ADR 0501 決定1・3)", () => {
 
   it("写しを届けた名前は列挙に無くても off に入る —— 同じ名前の command は列挙の skills に出ない(#2988)", () => {
     const ws = violatingCheckout();
-    const enforcement = resolveSpawnDenies(["*"], { ...ENUMERATED, skills: ["clean"] }, { ...BUNDLED, skills: [] }, CHECKOUT, ws, new Map([["deploy", "tidepool-unlocked:deploy"]]));
+    const enforcement = resolveSpawnClosing(["*"], { ...ENUMERATED, skills: ["clean"] }, { ...BUNDLED, skills: [] }, CHECKOUT, ws, new Map([["deploy", "tidepool-unlocked:deploy"]]));
     expect(enforcement.skillOff).toEqual(["forked", "grp:inner", "deploy"]);
   });
 
   it("組み込みの command は中立の cwd の ping の slash_commands からその skills を引いたもの", () => {
-    expect(resolveSpawnDenies(["*"], ENUMERATED, BUNDLED, CHECKOUT, violatingCheckout()).builtInCommands).toEqual(["compact", "usage"]);
+    expect(resolveSpawnClosing(["*"], ENUMERATED, BUNDLED, CHECKOUT, violatingCheckout()).builtInCommands).toEqual(["compact", "usage"]);
   });
 
   it("空の許可リストはフラグが全部を閉じるので off を書かず、閉じていない同梱の skill も無い", () => {
-    const enforcement = resolveSpawnDenies([], ENUMERATED, BUNDLED, CHECKOUT, violatingCheckout(), COPIES);
+    const enforcement = resolveSpawnClosing([], ENUMERATED, BUNDLED, CHECKOUT, violatingCheckout(), COPIES);
     expect(enforcement.skillOff).toEqual([]);
     expect(enforcement.disableSlashCommands).toBe(true);
     expect(enforcement.skills).toMatchObject({ host: [], withheld: [{ name: "forked" }, { name: "grp:inner" }] });

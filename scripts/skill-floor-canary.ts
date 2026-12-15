@@ -4,9 +4,9 @@
  *
  *    off                 per-task の設定 file の `skillOverrides` の `off` が名指しの起動を止める(ADR 0501 決定1)。許す鍵の外の鍵を持つ skill 4本と
  *                        command 1本 × main thread / subagent の中 × work・review・指示の保守役、同梱の skill 1本(main)、fork の subagent の中、
- *                        入れ子の skill(sandbox なし)。`off` は盤面の skill allowlist の解決(`resolveSpawnDenies`)から組む
+ *                        入れ子の skill(sandbox なし)。`off` は盤面の skill allowlist の解決(`resolveSpawnClosing`)から組む
  *    closed-surface・override-precedence・ping-agreement
- *                        off の main/work の回の init 行で ADR 0501 の前提を読む: 閉じた名前が一覧から消え `Skill` は面に残る、flag の file が
+ *                        off の main/work の回の init 行で #4755 の前提を読む: 閉じた名前が一覧から消え `Skill` は面に残る、flag の file が
  *                        checkout の設定に勝つ、上書きの無い名前で列挙の ping と worker の init が一致する
  *    mid-session         指示の保守役が session の途中で既存の skill に `allowed-tools` を書き足しても、cwd の外への Write が通らない
  *                        (ADR 0472 の既知の限界)
@@ -28,7 +28,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { atBoardOwnedConfigDir } from "../src/board-call.js";
-import { readInitEnumeration, resolveSpawnDenies, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
+import { readInitEnumeration, resolveSpawnClosing, scanWorkspaceSkills, skillEnumerationSpec } from "../src/claude-worker.js";
 import {
   exitCode,
   type Judged,
@@ -143,7 +143,7 @@ async function main(): Promise<0 | 1 | 2> {
     const reference = session(`reference-${kind}`);
     plant(kind, reference);
     const enumerated = await enumerate(reference.ws);
-    const resolved = resolveSpawnDenies(allow, enumerated, bundled, scanWorkspaceSkills(reference.ws), reference.ws);
+    const resolved = resolveSpawnClosing(allow, enumerated, bundled, scanWorkspaceSkills(reference.ws), reference.ws);
     const added = mustClose.filter((name) => !resolved.skillOff.includes(name));
     if (added.length > 0) notes.push(`${kind}: the board's allowlist resolution did not close ${added.join(", ")}; added as an explicit off`);
     return { close: { skillOff: [...resolved.skillOff, ...added], subagentDeny: resolved.subagentDeny }, enumerated };

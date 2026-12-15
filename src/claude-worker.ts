@@ -1319,7 +1319,7 @@ export async function checkClaudeCliVersion(readVersion: () => Promise<string>):
 }
 
 /** The bundled set (ADR 0335 決定2): the harness-bundled skills and subagents, enumerated by the same `/usage` ping
- *  the spawn-time complement-deny uses — at a *neutral* cwd (a fresh empty directory, so no `.claude/skills/` or
+ *  the spawn-time complement closing uses — at a *neutral* cwd (a fresh empty directory, so no `.claude/skills/` or
  *  `.claude/agents/`) and under the worker's posture (`worker-shaped`, so no user tier — ADR 0341 決定4). This is its
  *  one owner; `project` is what each reader takes off the init line. */
 const enumerateBundled = <T>(call: BoardCall, project: (parsed: Record<string, unknown> | null) => T | null): Promise<T | null> =>
@@ -1462,7 +1462,7 @@ export type SpawnEnforcement = {
  *  checkout's frontmatter key check (ADR 0472 決定2・4), plus the skill sets the spawn record carries (ADR 0335 決定3). start() and the
  *  skill-floor canary (#4423) share it, so the canary measures the closing the board builds. `skillCallNames` maps each name this
  *  spawn delivers a copy for (ADR 0448 決定7) to its call name. */
-export function resolveSpawnDenies(
+export function resolveSpawnClosing(
   skills: string[],
   enumerated: InitEnumeration,
   bundled: InitEnumeration,
@@ -1904,8 +1904,8 @@ export class ClaudeCodeWorker implements WorkerAdapter {
         .then(([enumerated, bundled]) => {
           if (!live()) return;
           if (enumerated === null || bundled === null) {
-            // spawn failure with no fail-open (ADR 0025 決定6): the deny lists
-            // could not be resolved, so no process starts and the allowlist is
+            // spawn failure with no fail-open (ADR 0025 決定6): the skills to
+            // close and the subagent deny list could not be resolved, so no process starts and the allowlist is
             // never bypassed. This is the third observation point of ADR 0118's
             // family (a pickup whose worker never ran): record spawn_failed now
             // and hand the pickup to the board's one-shot, which raises the
@@ -1918,12 +1918,12 @@ export class ClaudeCodeWorker implements WorkerAdapter {
               error_code: null,
               message:
                 `${[enumerated === null && "skill enumeration", bundled === null && "bundled skill enumeration"].filter(Boolean).join(" and ")} ` +
-                "failed, so the skill and agent deny lists " +
+                "failed, so the skills to close and the agent deny list " +
                 "could not be resolved and the worker was not spawned (no fail-open)",
             });
             return;
           }
-          const enforcement = resolveSpawnDenies(skills, enumerated, bundled, checkout, place.path, injection.skillCallNames);
+          const enforcement = resolveSpawnClosing(skills, enumerated, bundled, checkout, place.path, injection.skillCallNames);
           // the CLI splits `--disallowedTools` on commas and whitespace outside parens and a `)` ends the paren, so such a
           // name would deny something else and leave itself open — fail closed instead (ADR 0025 決定6). Skills are settings keys
           // now (ADR 0501 決定1), which any name can be
@@ -1982,7 +1982,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
     else record();
   }
 
-  /** The vendor spawn recipe, run once the skill and agent deny lists are resolved (ADR
+  /** The vendor spawn recipe, run once the skills to close and the agent deny list are resolved (ADR
    *  0025 / ADR 0354 決定2): builds the headless `claude` invocation, tees its stream-json
    *  transcript verbatim, and records worker_spawned / worker_exited at the
    *  process boundary (issue #32). `enforcement` carries the skills closed `off` (written into the

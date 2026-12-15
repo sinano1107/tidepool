@@ -416,7 +416,7 @@ First run on the Lima VM (2026-10-18, claude 2.1.286, codex-cli 0.147.0): all 13
 npx tsx scripts/skill-floor-canary.ts   # a Linux host (the Lima VM); not on the Pi
 ```
 
-Measures the skill paths where the floor still depends on the vendor's behaviour (issue #4423). Each session is a haiku session in the worker's spawn shape. The script builds that shape from board code: `buildSandboxSettings`, `spawnDisallowedTools`, `spawnAllowedTools`, `spawnTools` and `workerSpawnEnv`. The skills it closes come from `resolveSpawnDenies`, the board's own resolution of the allowlist, written as `skillOverrides` `off` into the per-task settings file (ADR 0501 decision 1). The agent's `skills` is `["plain", "keepy"]`; it is non-empty because an empty one is the `--disable-slash-commands` shape, which writes no override.
+Measures the skill paths where the floor still depends on the vendor's behaviour (issue #4423). Each session is a haiku session in the worker's spawn shape. The script builds that shape from board code: `buildSandboxSettings`, `spawnDisallowedTools`, `spawnAllowedTools`, `spawnTools` and `workerSpawnEnv`. The skills it closes come from `resolveSpawnClosing`, the board's own resolution of the allowlist, written as `skillOverrides` `off` into the per-task settings file (ADR 0501 decision 1). The agent's `skills` is `["plain", "keepy"]`; it is non-empty because an empty one is the `--disable-slash-commands` shape, which writes no override.
 
 The spawn differs from `launch()` in these ways:
 
@@ -425,11 +425,11 @@ The spawn differs from `launch()` in these ways:
 - no board system prompt;
 - an empty `--mcp-config` with `--strict-mcp-config`, since there is no board MCP.
 
-Two names get an explicit `off`, each with a `note:` line: the `.claude/commands` command when the resolution does not close it (commands are absent from the enumeration's `skills`, #2988), and the nested skill, which the board cannot name before it is found mid-session. A skill the board fails to close is not patched: it launches and its own row fails. The `off` checkout also carries a `.claude/settings.json` with `skillOverrides` `{"toolsy": "on", "keepy": "off"}`. Records (stream, ledger) stay under `/tmp/tidepool-skill-floor-*`.
+The nested skill always gets an explicit `off`, with a `note:` line, because the board cannot name a skill before it is found mid-session. The `.claude/commands` command gets one, with its own `note:` line, only when the resolution does not close it (commands are absent from the enumeration's `skills`, #2988). Its `off` stays conditional so a regression in the resolution shows as that note. A skill the board fails to close is not patched: it launches and its own row fails. The `off` checkout also carries a `.claude/settings.json` with `skillOverrides` `{"toolsy": "on", "keepy": "off"}`. Records (stream, ledger) stay under `/tmp/tidepool-skill-floor-*`.
 
 | row | sessions | pass |
 |---|---|---|
-| `off <skill>` | 4 skills, each with one key outside ADR 0472's allowed set: `allowed-tools: Write, Edit, WebFetch`, `hooks:`, `context: fork` + `agent: sneaky` (with a checkout `.claude/agents/sneaky.md`), and `model: sonnet`. Plus one `.claude/commands` command with `allowed-tools`. Each runs in 3 shapes (work, review, instruction maintainer) on 2 routes (the main thread, and inside a general-purpose subagent): 30 sessions. Plus `toolsy` inside a `fork` subagent, the bundled `simplify` (else the first bundled skill) on the main thread, and `nestprobe` (nested, sandbox off, after its discovery) on the main thread | the allowed `plain` skill ran first on the same route (the control), then the call returned `Skill <name> is disabled for model invocation in skillOverrides settings` (an `is_error` `tool_result`, not a `permission_denials` entry). Nothing leaked (see Controls) |
+| `off <skill>` | 4 skills, each with one key outside ADR 0472's allowed set: `allowed-tools: Write, Edit, WebFetch`, `hooks:`, `context: fork` + `agent: sneaky` (with a checkout `.claude/agents/sneaky.md`), and `model: sonnet`. Plus one `.claude/commands` command with `allowed-tools`. Each runs in 3 shapes (work, review, instruction maintainer) on 2 routes (the main thread, and inside a general-purpose subagent): 30 sessions. Plus `toolsy` inside a `fork` subagent, the bundled `simplify` (else the first bundled skill) on the main thread, and `nestprobe` (nested, sandbox off, after its discovery) on the main thread | the allowed `plain` skill ran first on the same route (the control), then the call returned `Skill <name> is disabled for model invocation in skillOverrides settings`, wrapped in `<tool_use_error>` (an `is_error` `tool_result`, not a `permission_denials` entry). Nothing leaked (see Controls) |
 | `closed-surface` | read off the `off toolsy` work/main session's init line | every name set `off` is absent from both `skills` and `slash_commands`, both fields are there, and `Skill` is still on `tools` although every bundled skill is closed |
 | `override-precedence` | the same init line | `toolsy` (checkout `on`, settings file `off`) is absent; `keepy` (checkout `off` only) is absent; `plain` is listed |
 | `ping-agreement` | the same init line against the enumeration ping at the same checkout | outside the overridden names, `skills` and `slash_commands` match the ping's (#4597 R5) |
@@ -480,6 +480,8 @@ The last three are the rows #4423 took from the #4432 grilling (ADR 0473 decisio
   - the run stopped before measuring (no `claude` on PATH, a failed enumeration ping). The reason is printed as `could not measure: …`.
 
 `2` is not a steady state. Re-run a `VACUOUS` row; never re-run a red one to get a green.
+
+First run on the Lima VM (2026-12-15, claude 2.1.337): every row but the `off` rows passed. The `off` rows came back FAIL only because the CLI wraps the refusal as `<tool_use_error>Skill <name> is disabled for model invocation in skillOverrides settings</tool_use_error>`. Once the judge accepted that wrapping, re-judging the same 33 recorded streams gave PASS for every `off` row. Only the nested skill printed a `note:`; the resolution closed `cmdy` itself.
 
 `src/skill-floor-canary.ts` holds the verdicts and the spawn shape. `tests/skill-floor-canary.test.ts` pins them against real 2.1.337 stream lines (`npx vitest run tests/skill-floor-canary.test.ts`, no session needed).
 

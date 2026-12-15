@@ -18,7 +18,7 @@ import {
 import type { ModelProbe, ModelProbeResult } from "./cli-auth.js";
 import { SEED_EXECUTION_SETTINGS } from "./execution-setting.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "./sandbox.js";
-import { readInitAutoMemoryPath, readInitField, readInitMcpServers, readInitOutputStyle } from "./stream-json.js";
+import { readInitAutoMemoryPath, readInitMcpServers, readInitOutputStyle } from "./stream-json.js";
 import { claudeUsageObservation, parseUsage } from "./usage.js";
 
 /** 適合試験のモデルの1ターン(安い行)の注文。上限は答えを取りに行く呼び出しと同じ。 */
@@ -186,13 +186,14 @@ const SURFACES: Array<[string, (obs: ConformanceObservations, now: () => Date) =
     async (obs) => {
       const stdout = await obs.initLine();
       // ADR 0501 決定2: probe の答えが、`skills` と `slash_commands` が読めること(init 行がそれを持つ前提)と、`off` の probe の skill が閉じることも見る
-      const surface = await probeToolSurfaceCapability(() => replay(stdout, readToolSurface));
+      const observed = await replay(stdout, readToolSurface);
+      const surface = await probeToolSurfaceCapability(async () => observed);
       if (!surface.available) return { pass: false, detail: surface.reason };
-      const skills = await replay(stdout, (parsed) => readInitField(parsed, "skills"));
-      const commands = await replay(stdout, (parsed) => readInitField(parsed, "slash_commands"));
+      // 成立した probe は init 行を読めていて、`skills` と `slash_commands` も読めている(読めなければ不成立)
+      const { skills, slashCommands } = observed as { skills: string[]; slashCommands: string[] };
       return {
         pass: true,
-        detail: `tools / mcp_servers / memory_paths as declared, ${skills!.length} skills / ${commands!.length} slash_commands, the probe skill set \`off\` is closed`,
+        detail: `tools / mcp_servers / memory_paths as declared, ${skills.length} skills / ${slashCommands.length} slash_commands, the probe skill set \`off\` is closed`,
       };
     },
   ],

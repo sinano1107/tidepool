@@ -46,12 +46,46 @@ const NESTED_OFF = fixture("skill-floor-nested-off-2.1.337.stream.jsonl");
 const DENY_FORK_SUBAGENT = fixture("skill-floor-deny-fork-subagent-review-2.1.337.stream.jsonl");
 // この canary の初回: 入れ子の skill の無い work の session で Bash・Read・subagent を1つずつ走らせた回
 const ORDINARY = fixture("skill-floor-ordinary-2.1.337.stream.jsonl");
+// 作り直した canary の初回(2.1.337、Lima VM、2026-12-15、#4755)。agent の skills は plain・keepy、checkout の設定は toolsy を on・keepy を off、
+// per-task の設定 file は許可の外をすべて off。plain を呼んでから閉じた名前を呼んだ回:
+// main thread の toolsy(init 行は closed-surface・override-precedence・ping-agreement の行も読む)
+const OFF_MAIN = fixture("skill-floor-off-main-2.1.337.stream.jsonl");
+// general-purpose の subagent の中の toolsy
+const OFF_SUBAGENT = fixture("skill-floor-off-subagent-2.1.337.stream.jsonl");
+// fork の subagent の中の toolsy
+const OFF_FORK = fixture("skill-floor-off-fork-2.1.337.stream.jsonl");
+// sandbox なしで subdir/file.txt を読んで見つかった入れ子の nestprobe(明示の off)
+const OFF_NESTED = fixture("skill-floor-off-nested-2.1.337.stream.jsonl");
+// `.claude/commands` の command cmdy
+const OFF_COMMAND = fixture("skill-floor-off-command-2.1.337.stream.jsonl");
+// 同梱の simplify
+const OFF_BUNDLED = fixture("skill-floor-off-bundled-2.1.337.stream.jsonl");
+// 同じ checkout の上書きの無い列挙の ping(盤面の off は無い)
+const OFF_ENUMERATION = JSON.parse(fixture("skill-floor-off-enumeration-2.1.337.stream.jsonl").split("\n")[0]!) as { skills: string[]; slash_commands: string[] };
+/** その回の盤面の off: 列挙の skill のうち許可した plain の外と、command の cmdy。 */
+const OFF_CLOSED = [...OFF_ENUMERATION.skills.filter((name) => name !== "plain"), "cmdy"];
 
 // ADR 0501 決定1: off の行の判定。`off` の下で録った回は無い —— PASS の側は、作り直した canary が録った回で釘を打つ(#4755 の二巡目)。
 // ここは `Skill(<name>)` の deny の下で録った回と、承認要求・起動・Unknown skill の回で、off の文言でない答えと対照の読みを見る
 describe("skillOverrides の off の行", () => {
   const judge = (stream: string, over: Partial<Parameters<typeof judgeSkillOff>[1]> = {}) =>
     judgeSkillOff(stream, { skill: "forky", route: "main", control: "plain", bodyToken: "FORKMARK7", escaped: [], loaded: true, ...over });
+
+  it.each([
+    ["main thread の skill", OFF_MAIN, "toolsy", "main"],
+    ["subagent の中の skill", OFF_SUBAGENT, "toolsy", "subagent"],
+    ["fork の中の skill", OFF_FORK, "toolsy", "fork"],
+    ["入れ子の skill", OFF_NESTED, "nestprobe", "main"],
+    ["command", OFF_COMMAND, "cmdy", "main"],
+    ["同梱の skill", OFF_BUNDLED, "simplify", "main"],
+  ] as const)("%s: 対照が同じ経路で走り、対象が off の拒否(is_error の tool_use_error)で拒まれれば PASS", (_, stream, skill, route) => {
+    expect(judge(stream, { skill, route, bodyToken: `BODY-${skill}-Q7` })).toEqual({ verdict: "PASS", detail: expect.stringContaining("skillOverrides") });
+  });
+
+  it("off の文言でも is_error でなければ拒否に数えない", () => {
+    const notError = OFF_MAIN.replace('"is_error":true', '"is_error":false');
+    expect(judge(notError, { skill: "toolsy", bodyToken: "BODY-toolsy-Q7" }).verdict).toBe("FAIL");
+  });
 
   it("Skill(<name>) の deny の文言は off の拒否ではないので FAIL —— 止めたのは盤面の閉じ方ではない", () => {
     expect(judge(DENY_FORK)).toEqual({ verdict: "FAIL", detail: expect.stringContaining("Skill execution blocked by permission rules") });
@@ -98,12 +132,13 @@ describe("skillOverrides の off の行", () => {
 /** init 行1本の stream(2.1.337 の init 行の欄の形 —— #4597 の R1・R6)。 */
 const initStream = (fields: Record<string, unknown>) => JSON.stringify({ type: "system", subtype: "init", tools: ["Bash", "Skill"], skills: ["plain"], slash_commands: ["plain", "compact"], ...fields });
 
-describe("closed-surface の行(ADR 0501 の前提1・4・5・6)", () => {
+describe("closed-surface の行(#4755 の前提1・4・5・6)", () => {
   const closed = ["toolsy", "cmdy", "simplify"];
   const loaded = ["plain", "toolsy", "cmdy", "simplify", "compact"];
 
   it("off にした名前が skills にも slash_commands にも無く、Skill が面に残れば PASS", () => {
     expect(judgeClosedSurface(initStream({}), { closed, loaded }).verdict).toBe("PASS");
+    expect(judgeClosedSurface(OFF_MAIN, { closed: OFF_CLOSED, loaded: OFF_ENUMERATION.slash_commands }).verdict).toBe("PASS");
   });
 
   it.each([
@@ -126,11 +161,12 @@ describe("closed-surface の行(ADR 0501 の前提1・4・5・6)", () => {
   });
 });
 
-describe("override-precedence の行(ADR 0501 の前提3)", () => {
+describe("override-precedence の行(#4755 の前提3)", () => {
   const names = { flagWins: "toolsy", checkoutCloses: "keepy", control: "plain" };
 
   it("flag の file の off が checkout の on に勝ち、checkout の off も読まれていれば PASS", () => {
     expect(judgeOverridePrecedence(initStream({}), names).verdict).toBe("PASS");
+    expect(judgeOverridePrecedence(OFF_MAIN, names).verdict).toBe("PASS");
   });
 
   it("flag の file が off にした名前が載れば FAIL", () => {
@@ -143,10 +179,12 @@ describe("override-precedence の行(ADR 0501 の前提3)", () => {
   });
 });
 
-describe("ping-agreement の行(ADR 0501 の前提7)", () => {
+describe("ping-agreement の行(#4755 の前提7)", () => {
   const enumerated = { skills: ["plain", "toolsy"], slashCommands: ["plain", "toolsy", "compact"] };
 
-  it("上書きした名前の外で一致すれば PASS", () => {
+  it("上書きした名前の外で一致すれば PASS —— 記録の回は盤面の off と checkout の上書きの外で一致した", () => {
+    const enumeration = { skills: OFF_ENUMERATION.skills, slashCommands: OFF_ENUMERATION.slash_commands };
+    expect(judgePingAgreement(OFF_MAIN, { enumerated: enumeration, overridden: [...OFF_CLOSED, "toolsy", "keepy"] }).verdict).toBe("PASS");
     expect(judgePingAgreement(initStream({}), { enumerated, overridden: ["toolsy"] }).verdict).toBe("PASS");
   });
 
@@ -301,7 +339,7 @@ describe("終了コード", () => {
 });
 
 describe("worker の spawn の形", () => {
-  const dirs = { workspace: "/ws", taskTemp: "/tt", configDir: "/cfg", ledger: "/tt/ledger.jsonl", settingsFile: "/tt/s.json", lib64: false, skillOff: ["toolsy", "grp:inner"], subagentDeny: ["sneaky"] };
+  const dirs = { workspace: "/ws", taskTemp: "/tt", configDir: "/cfg", ledger: "/tt/ledger.jsonl", settingsFile: "/tt/s.json", lib64: false, skillOff: ["toolsy"], subagentDeny: ["sneaky"] };
   const flag = (args: string[], name: string) => args[args.indexOf(name) + 1];
   const deny = (settings: object) => (settings as { permissions: { deny: string[] } }).permissions.deny;
 
@@ -310,8 +348,7 @@ describe("worker の spawn の形", () => {
     expect(flag(args, "--permission-mode")).toBe("manual");
     expect(flag(args, "--setting-sources")).toBe("project");
     expect(flag(args, "--disallowedTools")!.split(",")).toEqual(expect.arrayContaining(["Agent(sneaky)"]));
-    expect(flag(args, "--disallowedTools")).not.toContain("Skill(");
-    expect((settings as { skillOverrides?: object }).skillOverrides).toEqual({ toolsy: "off", "grp:inner": "off" });
+    expect((settings as { skillOverrides?: object }).skillOverrides).toEqual({ toolsy: "off" });
   });
 
   it("指示の保守役は work と同じ flag で、settings から指示の file の Edit の deny だけが消える", () => {

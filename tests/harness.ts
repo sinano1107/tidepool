@@ -1035,8 +1035,8 @@ export const FIXTURE_SPAWNED_EVENT_ID = 5;
 const sessionFixture = (name: string) =>
   readFileSync(join(import.meta.dirname, "fixtures", `worker-session-2.1.237.${name}`), "utf8");
 
-/** 2.1.237 の実セッションの init 行の `mcp_servers` を差し替える —— 封じ込めの照合は通る面(Worker MCP 到達性、ADR 0331 決定6)。
- *  `skills` は空にする: `noSkillPings` の盤面は何も許していないので、記録の16件は skill の面の過剰になる(ADR 0501 決定2)。 */
+/** 2.1.237 の実セッションの init 行の `mcp_servers` を差し替え、`skills` を空にする —— 封じ込めの照合は通る面(Worker MCP 到達性、
+ *  ADR 0331 決定6)。`noSkillPings` の盤面は何も許していないので、記録の16件のままでは skill の面の過剰になる(ADR 0501 決定2)。 */
 export const initWithMcpServers = (mcpServers: unknown[]) => {
   const [init] = sessionFixture("stream.jsonl").split("\n");
   return `${JSON.stringify({ ...JSON.parse(init!), mcp_servers: mcpServers, skills: [] })}\n`;

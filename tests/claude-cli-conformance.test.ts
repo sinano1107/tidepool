@@ -14,7 +14,7 @@ import {
 } from "../src/claude-cli-conformance.js";
 import { ClaudeDraftClient } from "../src/claude-draft-client.js";
 import { ClaudeTranslationClient } from "../src/claude-translation-client.js";
-import { skillEnumerationSpec } from "../src/claude-worker.js";
+import { skillEnumerationSpec, TOOL_SURFACE_PROBE_SKILLS } from "../src/claude-worker.js";
 import { openDb } from "../src/db.js";
 import { LANGUAGE_AND_OUTPUT_STYLE_PINNED } from "../src/sandbox.js";
 import { composeTerminalScreen } from "../src/usage.js";
@@ -29,7 +29,7 @@ const WORKER_STREAM = fixture("worker-session-2.1.237.stream.jsonl");
 const PROBE_INIT = (() => {
   const [init, ...rest] = WORKER_STREAM.split("\n");
   const parsed = JSON.parse(init!);
-  return [JSON.stringify({ ...parsed, skills: ["tidepool-probe-open", ...parsed.skills], slash_commands: ["tidepool-probe-open", ...parsed.slash_commands] }), ...rest].join("\n");
+  return [JSON.stringify({ ...parsed, skills: [TOOL_SURFACE_PROBE_SKILLS.open, ...parsed.skills], slash_commands: [TOOL_SURFACE_PROBE_SKILLS.open, ...parsed.slash_commands] }), ...rest].join("\n");
 })();
 const CAP_429_STREAM = fixture("worker-session-cap-429.stream.jsonl");
 // Claude CLI 2.1.286 が未知の model id に返した envelope の形(2026-10-01 実測、#1249)

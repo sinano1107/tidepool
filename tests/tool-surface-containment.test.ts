@@ -1,4 +1,4 @@
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,11 +11,12 @@ import {
   enumerateWorkspaceSkills,
   probeClaudeHarnessCapability,
   probeToolSurfaceCapability,
+  TOOL_SURFACE_PROBE_SKILLS,
 } from "../src/claude-worker.js";
 import type { ContainmentCapability } from "../src/containment.js";
 import { ProcessContainers } from "../src/process-container.js";
 import { containerHarness, FakeClock, FakeContainerRuntime, recordingSpawn } from "./fakes.js";
-import { api, bootClaudeOn, bootTidepool, claudeSpawnOf, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, queueWork, registerWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
+import { api, bootClaudeOn, bootTidepool, claudeSpawnOf, commitWork, GIT_FIXTURE_TEST_TIMEOUT, HOUR, makeWorkspace, queueWork, registerWork, servedQuarantineQuestion, type Tidepool } from "./harness.js";
 
 let t: Tidepool;
 afterEach(() => t?.stop());
@@ -42,8 +43,7 @@ const WORK_SURFACE = [
 ];
 
 /** probe の init 行の skill の欄(ADR 0501 決定2 の回答時の検査し直し): `off` を当てない対照の skill だけが載る形。 */
-const OPEN = "tidepool-probe-open";
-const CLOSED = "tidepool-probe-closed";
+const { open: OPEN, closed: CLOSED } = TOOL_SURFACE_PROBE_SKILLS;
 const PROBE_SKILLS = { skills: [OPEN, "simplify"], slashCommands: [OPEN, "simplify", "compact"] };
 
 const questions = async (t: Tidepool) =>
@@ -417,6 +417,40 @@ it("worker の init 行が閉じた skill を載せていれば、その session
     expect(((await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json as Array<{ kind: string }>).map((e) => e.kind)).toContain("session_stopped_by_resource"),
     { timeout: GIT_FIXTURE_TEST_TIMEOUT },
   );
+}, GIT_FIXTURE_TEST_TIMEOUT);
+
+// ADR 0472 決定2 / ADR 0501 決定1・2: withheld の command は off で閉じ、init の `slash_commands` に残れば止める。同梱の ping の `slash_commands` に
+// だけ在る組み込みの command は、off を当てても消えないので数えない —— 盤面が spawn の列挙から組み込みを引いて検査に渡しているかをここで言う
+it.each([
+  ["withheld の command が slash_commands に残れば、封じ込めの question が立つ", ["compact", "grp:inner"], true],
+  ["off に入った組み込みの command が残っても止めない", ["compact"], false],
+] as const)("%s", async (_, slashCommands, stops) => {
+  const ws = await makeWorkspace("skill-surface-commands");
+  mkdirSync(join(ws.path, ".claude", "commands", "grp"), { recursive: true });
+  // 鍵の外の `allowed-tools` を持つ command 2本 —— 1本は組み込みと同じ名前
+  commitWork(ws.path, ".claude/commands/grp/inner.md", "---\nallowed-tools: Bash\n---\nbody\n");
+  commitWork(ws.path, ".claude/commands/compact.md", "---\nallowed-tools: Bash\n---\nbody\n");
+  const booted = await bootClaudeOn(ws, {
+    skillPings: {
+      enumerateSkills: async () => ({ skills: [], agents: [], slashCommands: ["grp:inner", "compact"] }),
+      enumerateHostSkills: async () => ({ skills: [], agents: [], slashCommands: ["compact"] }),
+    },
+  });
+  t = booted.t;
+  const task = queueWork(t, "work whose session keeps a command the board closed", ws.name);
+  await t.clock.advance(HOUR);
+  await vi.waitFor(() => expect(claudeSpawnOf(booted.proc, task.id)).toBeDefined());
+  booted.proc.processes.at(-1)!.stdout.write(
+    `${JSON.stringify({ type: "system", subtype: "init", tools: WORK_SURFACE, mcp_servers: [{ name: "tidepool", status: "connected" }], skills: [], slash_commands: slashCommands })}\n`,
+  );
+  if (stops) {
+    const question = await openQuestion(t);
+    expect(question.question_quarantine_kind).toBe("containment");
+    expect(question.purpose).toContain("grp:inner");
+  } else {
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(await questions(t)).toEqual([]);
+  }
 }, GIT_FIXTURE_TEST_TIMEOUT);
 
 it("fs 半分が不成立ならツール面の ping は撃たない — 安い順に引く", async () => {

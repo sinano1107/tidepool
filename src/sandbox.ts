@@ -62,7 +62,8 @@ export interface WorkerSessionSettings {
   /** ADR 0303 決定2: see `LANGUAGE_AND_OUTPUT_STYLE_PINNED`. */
   language: "english";
   outputStyle: "default";
-  /** ADR 0501 決定1: per name, this flag-tier file wins over the checkout's settings. */
+  /** ADR 0501 決定1: the skills this spawn closes. Per name, this flag-tier file wins over the checkout's settings (2.1.337, #4597 R8, the
+   *  measurement ADR 0501 rests on; the skill-floor canary's override-precedence row re-checks it). */
   skillOverrides?: Record<string, "off">;
   sandbox: {
     enabled: true;

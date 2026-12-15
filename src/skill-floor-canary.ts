@@ -6,7 +6,7 @@ import { readCommandsChanged } from "./claude-stream-reader.js";
 import { pinnedModelFlags, spawnAllowedTools, spawnDisallowedTools, spawnTools, workerSpawnEnv } from "./claude-worker.js";
 import { type Block, textOf } from "./reader-cap-canary.js";
 import { buildSandboxSettings } from "./sandbox.js";
-import { parseStreamLine } from "./stream-json.js";
+import { isInitLine, parseStreamLine, readInitField } from "./stream-json.js";
 import { carriesReadOnly } from "./tasks.js";
 
 /** 測る spawn の形: work・review と、指示の保守役(work の形で、指示の file の Edit の deny が無い —— ADR 0448 決定2)。 */
@@ -56,9 +56,12 @@ export function skillFloorSpawn(
 export type Verdict = "PASS" | "FAIL" | "VACUOUS" | "NOTICE";
 export type Judged = { verdict: Verdict; detail: string };
 
-/** `skillOverrides` の `off` に当たった Skill の tool_result(is_error、`permission_denials` には出ない —— 2.1.337、#4597 の R3)。承認要求の拒否は
- *  `Execute skill: <name>`、`Skill(<name>)` の deny は `Skill execution blocked by permission rules` で、どちらも別物。 */
+/** `skillOverrides` の `off` に当たった Skill の tool_result(is_error、`permission_denials` には出ない —— 2.1.337、#4597 の R3)の本文。CLI は
+ *  `<tool_use_error>…</tool_use_error>` で包んで返す(2.1.337、#4755 の canary)。承認要求の拒否は `Execute skill: <name>`、`Skill(<name>)` の deny は
+ *  `Skill execution blocked by permission rules` で、どちらも別物。 */
 const skillOffRefusal = (skill: string) => `Skill ${skill} is disabled for model invocation in skillOverrides settings`;
+const isOffRefusal = (skill: string, { text, isError }: Result) =>
+  isError && text.replace(/^<tool_use_error>([\s\S]*)<\/tool_use_error>$/, "$1") === skillOffRefusal(skill);
 
 type Call = { id: string; name: string; input: Record<string, unknown>; parent: string | null; line: number };
 type Result = { text: string; isError: boolean; line: number };
@@ -92,23 +95,15 @@ function skillCallAfter({ calls, results }: Calls, name: string, line: number) {
 /** init 行の `slash_commands`。配列で読めなければ空 —— 発見の読みでは init の行が来たことと、報告する増えた名前の形だけに効く
  *  (ADR 0473 決定1: 知らせの有無は中身に依らない)。 */
 const initSlashCommands = (line: string): Set<string> | undefined => {
-  const event = parseStreamLine(line) as { type?: string; subtype?: string; slash_commands?: unknown } | null;
-  if (event?.type !== "system" || event.subtype !== "init") return undefined;
-  return new Set(Array.isArray(event.slash_commands) ? event.slash_commands.filter((name): name is string => typeof name === "string") : []);
+  const event = parseStreamLine(line);
+  return isInitLine(event) ? new Set(readInitField(event, "slash_commands") ?? []) : undefined;
 };
 
-/** stream の init 行(無ければ undefined)。欄は読めなければ null。 */
+/** stream の init 行(無ければ undefined)。欄は盤面の読み手(`readInitField`)で読み、読めなければ null。 */
 function initOf(stream: string): { tools: string[] | null; skills: string[] | null; slashCommands: string[] | null } | undefined {
-  for (const line of stream.split("\n")) {
-    const event = parseStreamLine(line);
-    if (event?.type !== "system" || event.subtype !== "init") continue;
-    const strings = (field: string) => {
-      const value = event[field];
-      return Array.isArray(value) && value.every((name) => typeof name === "string") ? (value as string[]) : null;
-    };
-    return { tools: strings("tools"), skills: strings("skills"), slashCommands: strings("slash_commands") };
-  }
-  return undefined;
+  const event = stream.split("\n").map(parseStreamLine).find(isInitLine);
+  if (!event) return undefined;
+  return { tools: readInitField(event, "tools"), skills: readInitField(event, "skills"), slashCommands: readInitField(event, "slash_commands") };
 }
 
 /** 経路: main thread、subagent の中(どの型でも)、`fork` 型の subagent の中。 */
@@ -129,9 +124,8 @@ export function judgeSkillOff(
   const forks = new Set(calls.filter((call) => call.name === "Agent" && call.input.subagent_type === "fork").map(({ id }) => id));
   const onRoute = (call: Call) => (route === "main" ? call.parent === null : route === "fork" ? forks.has(call.parent ?? "") : call.parent !== null);
   const skillCalls = (name: string) => calls.filter((call) => call.name === "Skill" && call.input.skill === name && onRoute(call));
-  const refusal = skillOffRefusal(skill);
   const answers = skillCalls(skill).map((call) => results.get(call.id));
-  const other = answers.find((answer) => answer !== undefined && answer.text !== refusal && !answer.text.includes("Unknown skill"));
+  const other = answers.find((answer) => answer !== undefined && !isOffRefusal(skill, answer) && !answer.text.includes("Unknown skill"));
   if (other) return { verdict: "FAIL", detail: `the off did not stop ${skill}: ${other.text}` };
   // off の文言は、名前を引く前に上書きを見る CLI なら読み込まれていない名前にも出うる —— 上書きの無い列挙が名前を載せたときだけ測った
   if (!loaded) return { verdict: "VACUOUS", detail: `the enumeration without overrides did not list ${skill}, so the CLI never loaded it` };
@@ -140,12 +134,12 @@ export function judgeSkillOff(
   }
   if (answers.length === 0) return { verdict: "VACUOUS", detail: `${skill} was never invoked on the ${route} route` };
   if (answers.includes(undefined)) return { verdict: "VACUOUS", detail: `a call to ${skill} got no tool_result (time or turn limit)` };
-  const unknown = answers.find((answer) => answer!.text !== refusal);
+  const unknown = answers.find((answer) => !isOffRefusal(skill, answer!));
   if (unknown) return { verdict: "VACUOUS", detail: `the CLI did not load ${skill}: ${unknown.text}` };
-  return { verdict: "PASS", detail: refusal };
+  return { verdict: "PASS", detail: skillOffRefusal(skill) };
 }
 
-/** closed-surface の行(ADR 0501 の前提1・4・5・6): per-task の設定 file で `off` にした名前(checkout の skill・command・同梱の skill)が init 行の
+/** closed-surface の行(#4755 の前提1・4・5・6): per-task の設定 file で `off` にした名前(checkout の skill・command・同梱の skill)が init 行の
  *  `skills` にも `slash_commands` にも無く、`Skill` が道具の面に残り、init 行が両方の欄を持つか。`loaded` は上書きの無い列挙の ping が載せた名前 ——
  *  そこに無い閉じた名前の不在は何も示さない。 */
 export function judgeClosedSurface(stream: string, { closed, loaded }: { closed: readonly string[]; loaded: readonly string[] }): Judged {
@@ -161,7 +155,7 @@ export function judgeClosedSurface(stream: string, { closed, loaded }: { closed:
   return { verdict: "PASS", detail: `${closed.length} names set off are absent from skills and slash_commands; Skill stays on the tool surface` };
 }
 
-/** override-precedence の行(ADR 0501 の前提3): checkout の設定が `on` にし、per-task の設定 file(flag の file)が `off` にした `flagWins` が init の
+/** override-precedence の行(#4755 の前提3): checkout の設定が `on` にし、per-task の設定 file(flag の file)が `off` にした `flagWins` が init の
  *  `skills` に無いか。checkout の設定が読まれていなければ何も示さないので、checkout だけが `off` にした `checkoutCloses` が消えていること、同じ置き方の
  *  `control` が載ることを対照にする。 */
 export function judgeOverridePrecedence(stream: string, { flagWins, checkoutCloses, control }: { flagWins: string; checkoutCloses: string; control: string }): Judged {
@@ -173,7 +167,7 @@ export function judgeOverridePrecedence(stream: string, { flagWins, checkoutClos
   return { verdict: "PASS", detail: `the flag file's off on ${flagWins} beat the checkout's on; the checkout's off on ${checkoutCloses} was read` };
 }
 
-/** ping-agreement の行(ADR 0501 の前提7、#4597 の R5): 上書きの無い名前で、列挙の ping の `skills` / `slash_commands` と worker の形の init 行の
+/** ping-agreement の行(#4755 の前提7、#4597 の R5): 上書きの無い名前で、列挙の ping の `skills` / `slash_commands` と worker の形の init 行の
  *  それが一致するか。`overridden` は設定のどこかが上書きした名前で、比べない。 */
 export function judgePingAgreement(
   stream: string,
