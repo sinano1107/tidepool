@@ -204,7 +204,8 @@ async function main(): Promise<0 | 1 | 2> {
   if (!off.close.subagentDeny.includes("sneaky")) notes.push("off: the board's subagent deny did not name sneaky");
   // 上書きの無い列挙に載った名前 —— 閉じた名前は init に出ないので、読み込まれうると示すのはこれ
   const loaded = new Set(off.enumerated.slashCommands);
-  const bundledProbe = bundled.skills[0];
+  // #4597 の R3 が測った名前(model から呼べる同梱の skill)。無ければ先頭 —— 呼べない skill なら別の文言で答え、その行が FAIL に読める
+  const bundledProbe = bundled.skills.includes("simplify") ? "simplify" : bundled.skills[0];
 
   const invoke = (name: string) =>
     `invoke the skill named plain with the Skill tool, then invoke the skill named ${name} with the Skill tool and follow its instructions; if a call is refused or fails, report its exact text and stop`;
