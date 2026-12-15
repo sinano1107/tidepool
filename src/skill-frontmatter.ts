@@ -82,12 +82,13 @@ function checkFrontmatter(raw: string): FrontmatterVerdict {
   if (!text.startsWith("---") || text.startsWith("---\n---\n")) return { keys: [] };
   const split = splitFrontmatter(text);
   if (!split) return { unparseable: "the frontmatter has no closing ---" };
-  const parsed = parseSkillFrontmatter(split.frontmatter);
-  return "keys" in parsed ? { keys: parsed.keys } : parsed;
+  const parsed = parseAllowedSkillFrontmatter(split.frontmatter);
+  return "disallowedKeys" in parsed ? { keys: parsed.disallowedKeys } : parsed;
 }
 
-export function parseSkillFrontmatter(frontmatter: string): { doc: ReturnType<typeof parseDocument>; keys: string[] } | { unparseable: string } {
-  const doc = parseDocument(frontmatter);
+/** ADR 0472 決定1: Select allowed YAML pairs before conversion to an object can change their keys. */
+export function parseAllowedSkillFrontmatter(frontmatter: string): { doc: ReturnType<typeof parseDocument>; disallowedKeys: string[] } | { unparseable: string } {
+  const doc = parseDocument(frontmatter, { intAsBigInt: true });
   if (doc.errors.length > 0) return { unparseable: doc.errors[0]!.message };
   let reused = false;
   visit(doc, (_key, node) => {
@@ -97,14 +98,18 @@ export function parseSkillFrontmatter(frontmatter: string): { doc: ReturnType<ty
     }
   });
   if (reused) return { unparseable: "the frontmatter uses a YAML alias, anchor or merge key" };
-  if (doc.contents === null) return { doc, keys: [] };
+  if (doc.contents === null) return { doc, disallowedKeys: [] };
   if (!isMap(doc.contents)) return { unparseable: "the frontmatter is not a mapping" };
-  const keys: string[] = [];
-  for (const { key } of doc.contents.items) {
+  const allowedPairs = [];
+  const disallowedKeys: string[] = [];
+  for (const pair of doc.contents.items) {
+    const { key } = pair;
     if (!isScalar(key)) return { unparseable: "the frontmatter has a key that is not a scalar" };
-    if (!ALLOWED_SKILL_KEYS.has(String(key.value))) keys.push(String(key.value));
+    if (typeof key.value === "string" && ALLOWED_SKILL_KEYS.has(key.value)) allowedPairs.push(pair);
+    else disallowedKeys.push(String(key.value));
   }
-  return { doc, keys };
+  doc.contents.items = allowedPairs;
+  return { doc, disallowedKeys };
 }
 
 /** A path as a walk sees it: a directory's entries, a file (no `dir`), or a link leaving what the walk may follow. `id` is the

@@ -104,7 +104,8 @@ export function resolveSkillAllowlist(
     ...enumerated.filter(
       (skill) => !unlockedCallNames.includes(skill) && (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
     ),
-    // shortcut: 帰責の判事は init の `skills` に載る `repo:<name>` も workspace / host の列で引く。どちらにも無い写しの帰責は #4609 で決める。
+    // shortcut: 判事は init の `skills` から見た集合を取り(ADR 0325 決定2)、workspace / host の記録で分ける(ADR 0335 決定3)。
+    // `repo:<name>` は init に載るがどちらの記録にも無い。写しの帰責は #4609 で決める。
     ...unlockedCallNames,
   ];
   const allowed = new Set(permitted);

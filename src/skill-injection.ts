@@ -4,7 +4,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
-import { parseSkillFrontmatter } from "./skill-frontmatter.js";
+import { parseAllowedSkillFrontmatter } from "./skill-frontmatter.js";
 
 type SkillFile = { path: string; source: string };
 type SkillBody = { name: string; path: string; body: string };
@@ -163,15 +163,14 @@ function copyUnlockedSkill(file: SkillFile, name: string, pluginDirOf: () => str
   const split = splitFrontmatter(text);
   if (!split) throw invalid("the frontmatter is missing its closing ---");
   if (/^\s*---/.test(split.body)) throw invalid("the body starts with --- after the frontmatter");
-  const parsed = parseSkillFrontmatter(split.frontmatter);
+  const parsed = parseAllowedSkillFrontmatter(split.frontmatter);
   if ("unparseable" in parsed) throw invalid(`invalid frontmatter: ${parsed.unparseable}`);
   if (parsed.doc.warnings.length > 0) throw invalid(`invalid frontmatter: ${parsed.doc.warnings[0]!.message}`);
   const description = parsed.doc.get("description");
   if (typeof description !== "string" || !description.trim()) throw invalid("the frontmatter requires a non-empty string description");
-  const frontmatter = parsed.doc.toJS() as Record<string, unknown>;
-  for (const key of parsed.keys) delete frontmatter[key];
-  delete frontmatter["disable-model-invocation"];
-  frontmatter.name = name;
+  parsed.doc.delete("disable-model-invocation");
+  parsed.doc.delete("name");
+  parsed.doc.set("name", name);
   const pluginDir = pluginDirOf();
   const target = join(pluginDir, "skills", name);
   cpSync(dirname(file.source), target, {
@@ -179,10 +178,10 @@ function copyUnlockedSkill(file: SkillFile, name: string, pluginDirOf: () => str
     // ADR 0448 決定7: link と、別の skill として読まれうる入れ子の SKILL.md は写さない。
     filter: (source) => !lstatSync(source).isSymbolicLink() && basename(source).toLowerCase() !== "skill.md",
   });
-  writeFileSync(join(target, "SKILL.md"), `---\n${stringifyYaml(frontmatter)}---\n${split.body}`);
+  writeFileSync(join(target, "SKILL.md"), `---\n${stringifyYaml(parsed.doc.contents)}---\n${split.body}`);
   mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
   writeFileSync(join(pluginDir, ".claude-plugin/plugin.json"), JSON.stringify({ name: UNLOCK_PLUGIN }));
-  return parsed.keys;
+  return parsed.disallowedKeys;
 }
 
 /** issue #4060: Codex の model がその skill を自分から呼べないのは、skill の `agents/openai.yaml` が `policy.allow_implicit_invocation: false`
@@ -228,10 +227,11 @@ export function checkoutSkillInjection(
       // issue #4060: Codex には何も置かない —— 呼べない名前(Codex の置き場に無い・暗黙の呼び出しを閉じた)だけを記録する
       if (!file || codexImplicitInvocationClosed(file)) unlockMissing.push(name);
     } else if (file) {
+      if (skillCallNames.has(name)) continue;
       // 写せない元を通常の許可で開かないよう、この spawn 自体を止める。
-      const keys = copyUnlockedSkill(file, name, pluginDirOf);
+      const disallowedKeys = copyUnlockedSkill(file, name, pluginDirOf);
       skillCallNames.set(name, `${UNLOCK_PLUGIN}:${name}`);
-      if (keys.length > 0) unlockDroppedKeys.push({ name, keys });
+      if (disallowedKeys.length > 0) unlockDroppedKeys.push({ name, keys: disallowedKeys });
     } else unlockMissing.push(name);
   }
   return { injected, missing, carried: new Set(files.keys()), skillCallNames, unlockMissing, unlockDroppedKeys, pluginDir };
