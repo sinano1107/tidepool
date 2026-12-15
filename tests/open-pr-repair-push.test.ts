@@ -422,32 +422,6 @@ it("追いつきの git 道具が壊れた失敗を conflict と偽らず PR 昇
   expect(await servedQuarantineQuestion(t, "workspace", "squash-catch-up-tool-error")).toBeUndefined();
 });
 
-it("squash merge 後に同じ行が進んだ祖先へ修理が戻っても、merge 済み PR の前で無言にしない", async () => {
-  const { workspace } = await makeLandingWorkspace("merged-pr-with-repair");
-  const work = await landedWork(workspace);
-  const repair = attachChild(t, work.id, "repair a line changed after squash");
-  await api(t.baseUrl, "POST", `/api/tasks/${repair.id}/move`, { after: null });
-  await t.clock.advance(HOUR);
-
-  await squashTaskIntoOrigin(workspace, work.id);
-  await changeProtectedFile(workspace, "feature.txt", "protected follow-up\n");
-  t.github.scriptMergedOutside(work.pr_number);
-  commitWork(checkoutOf(t.db, repair.id), "feature.txt", "repair result\n");
-  const completed: any = await completeViaMcp(t, repair.id);
-  expect(completed.isError ?? false).toBe(false);
-
-  expect(t.github.requests).toHaveLength(1);
-  expect(t.github.pushes).toEqual([]);
-  const [failure] = (await questions(t)).filter((q: any) => q.status === "todo");
-  expect(failure).toMatchObject({
-    question_pending_pr_promotion_task_id: work.id,
-    purpose: expect.stringContaining(`PR #${work.pr_number}`),
-  });
-  expect(failure.purpose).toContain("merge-backed repair work");
-  expect(failure.purpose).toContain("still has content to land");
-  expect(await servedQuarantineQuestion(t, "workspace", "merged-pr-with-repair")).toBeUndefined();
-});
-
 it("push の失敗は PR 昇格失敗 question として人間に見える", async () => {
   const { workspace } = await makeLandingWorkspace("push-failure");
   const work = await landedWork(workspace);

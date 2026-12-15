@@ -601,7 +601,7 @@ it("a low-risk task under auto_if_ci_green queues for auto-merge instead of aski
     expect.objectContaining({
       actor_id: "tidepool",
       origin: "board",
-      payload: { kind: "pr_merged", pr_number: 1 },
+      payload: { kind: "pr_merged", pr_number: 1, head: expect.any(String) },
     }),
   ]);
 });
@@ -749,7 +749,7 @@ it("CI 待ち行の PR が盤面の外で merge されていたら、次の poll
   expect(t.github.merged).toEqual([]);
   const events = (await api(t.baseUrl, "GET", `/api/tasks/${task.id}/events`)).json;
   expect(events.filter((e: any) => e.kind === "pr_merge_observed")).toEqual([
-    expect.objectContaining({ payload: { kind: "pr_merge_observed", pr_number: 1 } }),
+    expect.objectContaining({ payload: { kind: "pr_merge_observed", pr_number: 1, head: expect.any(String) } }),
   ]);
   expect(events.filter((e: any) => e.kind === "pr_merged")).toEqual([]);
 

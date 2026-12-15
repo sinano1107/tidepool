@@ -274,7 +274,8 @@ it("差分ゼロの完了は付帯子に関係なく着地対象なしを即座�
   expect(events).toContainEqual(
     expect.objectContaining({
       kind: "nothing_to_land",
-      payload: { kind: "nothing_to_land", base: "main" },
+      // ADR 0500 決定1: event の一覧にも着地した tip(そのときの根の tip)が載る
+      payload: { kind: "nothing_to_land", base: "main", landed_tip: expect.stringMatching(/^[0-9a-f]{40}$/) },
     }),
   );
   expect(events.filter((event: any) => event.kind === "landing_deferred")).toEqual([]);

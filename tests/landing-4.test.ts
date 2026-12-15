@@ -1121,7 +1121,7 @@ it("既定 agent の quarantine 回答前の観測は、assignee 未指定の wo
 
   expect(taskIdsAwaitingLanding(db, undefined, "tako", "tako")).toHaveLength(0);
   expect(listEvents(db, work.id).filter((event) => event.payload.kind === "pr_merge_observed")).toMatchObject([
-    { origin: "board", actor_id: BOARD_ACTOR_ID, payload: { kind: "pr_merge_observed", pr_number: 7 } },
+    { origin: "board", actor_id: BOARD_ACTOR_ID, payload: { kind: "pr_merge_observed", pr_number: 7, head: expect.any(String) } },
   ]);
 });
 
@@ -1146,7 +1146,7 @@ it("quarantine 回答前の観測は、盤面の名義で merge 済みのキュ�
 
   expect(taskIdsAwaitingLanding(db, undefined, "tako", "tako")).toHaveLength(0);
   expect(boardEvents(db, work.id, "pr_merged")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 7 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 7, head: expect.any(String) } },
   ]);
   expect(boardEvents(db, work.id, "pr_merge_observed")).toEqual([]);
 });
@@ -1303,7 +1303,7 @@ it("workspace 名では、abandon 済み・着地済み・別 workspace・worksp
     taskId: completedWorkIn(db, now, "reef").id,
     actorId: BOARD_ACTOR_ID,
     origin: "board",
-    payload: { kind: "nothing_to_land", base: "main" },
+    payload: { kind: "nothing_to_land", base: "main", landed_tip: "0".repeat(40) },
     at: now,
   });
   completedWorkIn(db, now, "lagoon");
@@ -1381,7 +1381,7 @@ function landWithoutPr(board: Db, now: Date, work: Task, form: "nothing_to_land"
     taskId: work.id,
     actorId: BOARD_ACTOR_ID,
     origin: "board",
-    payload: { kind: "nothing_to_land", base: "main" },
+    payload: { kind: "nothing_to_land", base: "main", landed_tip: "0".repeat(40) },
     at: now,
   });
 }
@@ -1962,7 +1962,7 @@ it.each(QUEUE_WINDOWS)("無人 merge の tick の $window に$interruptが割り
   await tick;
 
   expect(autoMergeOutcomeEvents(db, work.id)).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: outcome, pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: outcome, pr_number: 1, head: expect.any(String) } },
   ]);
   expect(github.merged).toHaveLength(merges);
 });
@@ -1984,7 +1984,7 @@ it("重なった tick が先に決着させた PR に、止まっていた tick 
   await stalled;
 
   expect(autoMergeOutcomeEvents(db, second.id)).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 2 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 2, head: expect.any(String) } },
   ]);
   expect(github.merged.filter((ref) => ref.number === 2)).toHaveLength(1);
 });
@@ -2036,7 +2036,7 @@ it.each(TICK_EXITS.flatMap(([exit, script]) => (["観測", "tick"] as const).map
       {
         actor_id: BOARD_ACTOR_ID,
         origin: "board",
-        payload: { kind: next === "観測" ? "pr_merge_observed" : "pr_merged", pr_number: 1 },
+        payload: { kind: next === "観測" ? "pr_merge_observed" : "pr_merged", pr_number: 1, head: expect.any(String) },
       },
     ]);
   },
@@ -2799,7 +2799,7 @@ it.each([
 
 it("着地の比較: merge の記録がある根は、保護ブランチの fetch を待つ間に ref が動けば landing_finished を刻まない", async () => {
   const { workspace, db, clock, github, work } = await pushedRootWithBaseline("landing-compare-merged-record");
-  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1 }, at: clock.now() });
+  appendEvent(db, { taskId: work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1, head: "0".repeat(40) }, at: clock.now() });
   const { window, githubAuth } = fetchHeldAtToken();
   const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, githubAuth });
 

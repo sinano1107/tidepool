@@ -914,7 +914,8 @@ it("merge 回答は question の workspace で live CI を確認してから実 
     status: "done",
     answerCreatedAt: afterCi.toISOString(),
     questionMerged: [],
-    mergedEvent: { kind: "pr_merged", pr_number: 42 },
+    // ADR 0500 決定5: 盤面の merge の決着は、merge した head(CI を読んだ head)を持つ
+    mergedEvent: { kind: "pr_merged", pr_number: 42, head },
     mergedBy: "human",
   });
 });
@@ -1246,7 +1247,7 @@ it.each([
     status: "done",
     merged: [],
     kinds: expect.not.arrayContaining(["question_answered"]),
-    observed: [{ task_id: work.id, payload: { kind: observedKind, pr_number: 42 } }],
+    observed: [{ task_id: work.id, payload: observedKind === "pr_close_observed" ? { kind: observedKind, pr_number: 42 } : { kind: observedKind, pr_number: 42, head: expect.any(String) } }],
   });
 });
 
@@ -1267,7 +1268,7 @@ it.each(["merge", "hold"])("盤面の名義で merge 済みの PR の merge ques
     status: "done",
     merged: [],
     kinds: expect.not.arrayContaining(["question_answered"]),
-    observed: [{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }],
+    observed: [{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42, head: expect.any(String) } }],
   });
 });
 
@@ -1396,7 +1397,7 @@ it("merge 回答の merge の await 中に遅い走査が割り込んでも、�
   open();
 
   await expect(first).resolves.toMatchObject({ status: "done" });
-  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }]);
+  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42, head: expect.any(String) } }]);
 });
 
 it("merge 回答が merge 中の PR への2つ目の merge 回答は拒まれ、question は開いたまま残り、merge は1回しか呼ばれない", async () => {
@@ -1411,7 +1412,7 @@ it("merge 回答が merge 中の PR への2つ目の merge 回答は拒まれ、
 
   await expect(first).resolves.toMatchObject({ status: "done" });
   expect(mergeCalls()).toBe(1);
-  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }]);
+  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42, head: expect.any(String) } }]);
 });
 
 // ADR 0288 決定2(印の後): 進行中の merge は止められないので、hold を受けると merge した回答が残せなくなる
@@ -1428,7 +1429,7 @@ it("merge 回答が merge 中の PR の merge question への「hold」は拒ま
   expect(listEvents(db, question.id).filter((event) => event.kind === "question_answered").map((event) => event.payload)).toEqual([
     expect.objectContaining({ answers: [expect.objectContaining({ answer: "merge" })] }),
   ]);
-  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }]);
+  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42, head: expect.any(String) } }]);
 });
 
 /** 上の question に「merge」と答え、印を取る前の PR の読み取りの応答が盤面に返る前で止める(ADR 0288 決定2 の印の前)。 */
@@ -1528,7 +1529,7 @@ it("merge 回答の PR の読み取りの await の間に「hold」が通った 
 it("merge 回答の PR の読み取りの await の間に走査が観測で閉じた merge question への merge 回答は、merge せずに観測で閉じた印を返す", async () => {
   const { work, question, github, first, open } = await mergeAnswerBeforeMark();
 
-  settleQuestionAsObserved(db, question.id, { kind: "pr_merge_observed", pr_number: 42 }, NOW, work.id);
+  settleQuestionAsObserved(db, question.id, { kind: "pr_merge_observed", pr_number: 42, head: "0".repeat(40) }, NOW, work.id);
   open();
 
   await expect(first).resolves.toMatchObject({ status: "done", settled_by_observation: "pr_merge_observed" });
@@ -1551,7 +1552,7 @@ it("merge 回答の merge が失敗したら印は放され、次の merge 回�
   await expect(answer()).rejects.toThrow(`merging PR #42 failed: Pull request is not mergeable: merge conflict.${conflictedPrRoute(42, PRODUCT, undefined)}`);
   await expect(answer()).resolves.toMatchObject({ status: "done" });
   expect(github.merged).toEqual([{ path: PRODUCT.path, number: 42 }]);
-  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42 } }]);
+  expect(prOutcomes()).toEqual([{ task_id: work.id, payload: { kind: "pr_merged", pr_number: 42, head: expect.any(String) } }]);
 });
 
 it("GitHub の無い盤面の agent quarantine の解除検査は、無人 merge キューの PR を観測せずに拒む", async () => {
@@ -1590,7 +1591,7 @@ it("agent quarantine の解除検査は、盤面の外で merge 済みのキュ�
       expect.objectContaining({
         actor_id: BOARD_ACTOR_ID,
         origin: "board",
-        payload: { kind: "pr_merge_observed", pr_number: 7 },
+        payload: { kind: "pr_merge_observed", pr_number: 7, head: expect.any(String) },
       }),
     ],
   });

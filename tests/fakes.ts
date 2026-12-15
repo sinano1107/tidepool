@@ -515,6 +515,8 @@ interface FakePr {
   head?: string;
   unreadable?: true;
   merger?: string;
+  /** The head GitHub merged —— frozen when the PR is merged (see `freezeMergedHead`). */
+  mergedHead?: string;
   closed?: true;
   mergeFailure?: Error;
   stateReadFailure?: Error;
@@ -547,6 +549,8 @@ export class FakeGitHubClient implements GitHubClient {
   readonly mergedHeads: string[] = [];
   readonly stateChecks: CheckoutObservation<PrRef>[] = [];
   private prs: FakePr[] = [];
+  /** The workspace of the latest call that named one —— a scripted merge reads the head it freezes through it. */
+  private lastWorkspace: WorkspaceConfig | undefined;
   private failure: Error | null = null;
   private findFailure: Error | null = null;
   private pushFailure: Error | null = null;
@@ -601,10 +605,26 @@ export class FakeGitHubClient implements GitHubClient {
     return this.entriesOf(workspace, number).map((pr) => pr[key]).find((value) => value !== undefined);
   }
 
+  /** GitHub keeps a merged PR's head (`headRefOid` / REST `head.sha`) at the head it merged, even when the branch is pushed to afterwards —— measured
+   *  for merge commits and squashes in #4748 (rebase merges were not measured). The fake freezes it at the merge, outside and board merges alike.
+   *  shortcut: a merge scripted before the fake saw any workspace freezes on the first read instead, which a push in between would move; script
+   *  the merge after the PR was read or opened. */
+  private freezeMergedHead(pr: FakePr, workspace = this.lastWorkspace, head?: string): string | undefined {
+    if (pr.mergedHead === undefined) {
+      try {
+        pr.mergedHead = head ?? (workspace && this.liveHead(workspace, pr.number));
+      } catch {
+        // the workspace last seen cannot read this PR's head —— freeze on the first read
+      }
+    }
+    return pr.mergedHead;
+  }
+
   /** 本物と同じく push はしない —— 呼び手が先に `preparePush` で押したブランチに PR を開く。PR の head は出元 repo の
    *  ブランチ先端から読む。 */
   async createPullRequest(input: CreatePrInput): Promise<PrResult> {
     const { workspace, ...request } = input;
+    this.lastWorkspace = workspace;
     const repo = workspaceNetworkDestination(workspace)?.source;
     this.requests.push({ ...request, path: workspace.path });
     // 作成の前段の push は開いている PR への push ではない —— そのブランチの最後の push を `pushes` から外す
@@ -618,6 +638,7 @@ export class FakeGitHubClient implements GitHubClient {
 
   /** 実際に出元 repo へ push し、本物と同じ記録(ADR 0422 決定2)を書く。盤面が書き込みを基準に畳んだかを測る(ADR 0243 / ADR 0395 決定1)。 */
   async preparePush({ workspace, branch, expected }: PreparePushInput): Promise<(sha: string) => void> {
+    this.lastWorkspace = workspace;
     return (sha) => {
       const cwd = workspace.path;
       const head = landingHeadRepo(workspace);
@@ -656,6 +677,11 @@ export class FakeGitHubClient implements GitHubClient {
   /** PR の head は出元 repo のそのブランチの先端 —— 盤面の push も、別の clone からの push も映る(ADR 0242)。
    *  scriptHead で置いた head が先に立つ。ブランチを知らない PR は fakeHead。 */
   private headOf(workspace: WorkspaceConfig, number: number): string {
+    const merged = this.entriesOf(workspace, number).find((pr) => pr.merger !== undefined);
+    return (merged && this.freezeMergedHead(merged, workspace)) ?? this.liveHead(workspace, number);
+  }
+
+  private liveHead(workspace: WorkspaceConfig, number: number): string {
     const branch = this.field(workspace, number, "branch");
     const scripted = this.field(workspace, number, "head");
     if (scripted !== undefined || branch === undefined) return scripted ?? fakeHead(number);
@@ -666,6 +692,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async readPullRequest(ref: PrRef): Promise<PrStatus> {
+    this.lastWorkspace = ref.workspace;
     // the real client reads every failure, the declaration's included, as unreadable —— and spawns no `gh` for it
     let unreadable: true | undefined;
     try {
@@ -680,6 +707,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async prepareMerge(ref: PrRef): Promise<(head: string) => Promise<void>> {
+    this.lastWorkspace = ref.workspace;
     await this.ghGate();
     return async (head) => {
       // GitHub refuses a merge on an already-merged or closed PR; the fake must
@@ -696,6 +724,10 @@ export class FakeGitHubClient implements GitHubClient {
       if (failure) throw failure;
       this.merged.push({ path: ref.workspace.path, number: ref.number });
       this.mergedHeads.push(head);
+      // the PR is merged from here on, under the board's name, with its head kept at the head merged
+      const pr = this.entriesOf(ref.workspace, ref.number)[0] ?? this.scripted(ref.number);
+      pr.merger = "app/tidepool-board";
+      this.freezeMergedHead(pr, ref.workspace, head);
     };
   }
 
@@ -708,6 +740,7 @@ export class FakeGitHubClient implements GitHubClient {
   /** head で探す読み(ADR 0241 決定4)。盤面が開いた PR も、scriptPullRequestOnBranch で置いた PR も見つかる。 */
   async findPullRequestByHead(input: PushBranchInput & { number?: number }): Promise<FoundPr | null> {
     const { workspace, branch, number } = input;
+    this.lastWorkspace = workspace;
     workspaceNetworkDestination(workspace);
     await this.ghGate();
     if (this.findFailure) throw this.findFailure;
@@ -751,6 +784,7 @@ export class FakeGitHubClient implements GitHubClient {
   }
 
   async getPullRequestState(ref: PrRef): Promise<PrStateRead> {
+    this.lastWorkspace = ref.workspace;
     workspaceNetworkDestination(ref.workspace);
     await this.ghGate();
     this.stateChecks.push({ path: ref.workspace.path, number: ref.number });
@@ -802,7 +836,9 @@ export class FakeGitHubClient implements GitHubClient {
    *  board's back (ADR 0079) — every later merge attempt on it fails. `repo` names the declared repo it is on; without it,
    *  the number is merged in every repo. */
   scriptMergedOutside(number: number, repo?: string): void {
-    this.scripted(number, repo).merger = "octocat";
+    const pr = this.scripted(number, repo);
+    pr.merger = "octocat";
+    this.freezeMergedHead(pr);
   }
 
   /** Scripts the PR as merged under the board's own name — the board merged it and fell before recording it
@@ -810,7 +846,9 @@ export class FakeGitHubClient implements GitHubClient {
    *  mergedBy` gives `{"is_bot":true,"login":"app/tidepool-board"}` (REST `merged_by.login` would be
    *  `tidepool-board[bot]`). Written out, not derived from the slug, so a drift in the board's derivation fails. */
   scriptMergedByBoard(number: number): void {
-    this.scripted(number).merger = "app/tidepool-board";
+    const pr = this.scripted(number);
+    pr.merger = "app/tidepool-board";
+    this.freezeMergedHead(pr);
   }
 
   /** Scripts the PR as closed without merging on GitHub's own surface (ADR 0229). `repo` as in `scriptMergedOutside`. */

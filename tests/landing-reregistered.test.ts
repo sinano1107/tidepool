@@ -67,7 +67,7 @@ it("旧い根が同じ番号の PR に処理中の印を持っていても、新
   release();
 
   expect(github.merged).toEqual([{ path: workspace.path, number: 1 }]);
-  expect(rootPrOutcome(db, newRoot.id)).toEqual({ state: "MERGED", observed: false, prNumber: 1 });
+  expect(rootPrOutcome(db, newRoot.id)).toEqual({ state: "MERGED", observed: false, prNumber: 1, head: expect.any(String) });
   expect(rootPrOutcome(db, oldRoot.id)).toBeNull();
 });
 

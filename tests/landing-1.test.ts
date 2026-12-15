@@ -9,6 +9,7 @@ import { GhCliClient } from "../src/github.js";
 import { GitHubAuth, headRepoRecordRef } from "../src/github-auth.js";
 import {
   createLanding,
+  lastPushedHead,
   registerLocalMergeQuestion,
   registerPrPromotionFailureQuestion,
   taskIdsAwaitingLanding,
@@ -315,7 +316,8 @@ it("保護ブランチへ運ぶ内容が無い work はその事実を返して�
     expect.objectContaining({
       actor_id: "tidepool",
       origin: "board",
-      payload: { kind: "nothing_to_land", base: "main" },
+      // ADR 0500 決定1: 運ぶ内容が無かった根の着地した tip は、そのときの根の tip
+      payload: { kind: "nothing_to_land", base: "main", landed_tip: git(workspace.path, "rev-parse", `task/${task.id}`) },
     }),
   );
   expect(getTask(db, failures[0]!.id)).toMatchObject({ status: "todo", question_answer: null });
@@ -722,7 +724,8 @@ it("open PR への push をまたぐ session は盤面の push を違反に数�
   expect(quarantine?.purpose).not.toContain("refs/tags/worker-created-tag");
 });
 
-it("merge 済み PR に残った修理は閉じた理由で失敗し failure question を立てる", async () => {
+// ADR 0500 決定4: merge 済みの根は記録した時点で着地を終える —— push の後に根のブランチへ載った内容を問う失敗 question は無い
+it("merge 済みの PR を読んだ根は、push の後に根のブランチへ載った内容があっても push せず、失敗 question を立てずに着地を終える", async () => {
   const { workspace } = await makeLandingWorkspace("landing-merged-pr");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -742,20 +745,15 @@ it("merge 済み PR に残った修理は閉じた理由で失敗し failure que
   commitWork(workspace.path, "feature.txt", "ready\n");
   finish(db, clock, task);
   await landing.converge();
+  const merged = lastPushedHead(db, task.id)!;
   await commitThroughTaskCheckout(db, clock, workspace, task, "repair.txt", "fixed\n");
   github.scriptMergedOutside(1);
 
-  await expect(convergeOn(landing, task.id)).resolves.toEqual({
-    kind: "failed",
-    reason: "pull_request_already_merged",
-    error: expect.stringContaining("PR #1 is already merged"),
-  });
-  expect(listBoard(db)).toContainEqual(
-    expect.objectContaining({
-      status: "todo",
-      question_pending_pr_promotion_task_id: task.id,
-    }),
-  );
+  await expect(convergeOn(landing, task.id)).resolves.toEqual({ kind: "nothing_to_land", base: "refs/remotes/origin/main" });
+  expect(promotionFailures(db, task.id)).toEqual([]);
+  expect(boardEvents(db, task.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: merged },
+  ]);
   expect(github.pushes).toEqual([]);
 });
 
@@ -763,14 +761,17 @@ it("merge 済み PR に残った修理は閉じた理由で失敗し failure que
 it.each([
   ["盤面の名義", "pr_merged", (github: FakeGitHubClient) => github.scriptMergedByBoard(1)],
   ["人間の名義", "pr_merge_observed", (github: FakeGitHubClient) => github.scriptMergedOutside(1)],
-] as const)("%sで merge 済みの PR を収束が読むと、根に %s を1件だけ刻む", async (_, kind, scriptMerged) => {
+] as const)("%sで merge 済みの PR を収束が読むと、根に %s を GitHub が merge した head つきで1件だけ刻む", async (_, kind, scriptMerged) => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-converge-merged-by");
-  await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "fixed\n");
+  const merged = lastPushedHead(db, root.id)!;
   scriptMerged(github);
+  // merge の後のブランチへの push は、GitHub の merge した head を動かさない(#4748 で実測)
+  await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "fixed\n");
+  git(workspace.head_repo!, "fetch", "--quiet", workspace.path, `task/${root.id}:task/${root.id}`);
 
-  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ reason: "pull_request_already_merged" });
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "nothing_to_land" });
   const merges = listEvents(db, root.id).filter((e) => e.kind === "pr_merged" || e.kind === "pr_merge_observed");
-  expect(merges.map((e) => e.payload)).toEqual([{ kind, pr_number: 1 }]);
+  expect(merges.map((e) => e.payload)).toEqual([{ kind, pr_number: 1, head: merged }]);
 });
 
 // ADR 0241 決定3: 盤面の外で閉じられた PR には push せず、閉じたことを観測として刻む(#1734)
@@ -1097,7 +1098,7 @@ it("retry rediscovers the fork PR after its creation response is lost", async ()
   expect(git(workspace.repo!, "for-each-ref", "refs/heads/task/")).toBe("");
 });
 
-it("GitHub に同じ head の merge 済み PR がある根の着地は、番号と merge の観測を刻み、失敗 question を1枚立てる", async () => {
+it("GitHub に同じ head の merge 済み PR がある根の着地は、番号と merge の観測を刻み、失敗 question を立てずにその head で着地を終える", async () => {
   const { workspace } = await makeLandingWorkspace("landing-find-merged-pr");
   const { db, clock } = await openBoard();
   const github = new FakeGitHubClient();
@@ -1105,17 +1106,23 @@ it("GitHub に同じ head の merge 済み PR がある根の着地は、番号�
   const work = landingWork(db, clock);
   checkoutTaskBranch(db, workspace, work.id);
   commitWork(workspace.path, "feature.txt", "ready\n");
+  // 盤面が push して PR を作り、番号を記録する前に落ちた後に、PR が merge された
+  git(workspace.path, "push", "head-repo", `task/${work.id}`);
+  const head = git(workspace.path, "rev-parse", `task/${work.id}`);
   const merged = github.scriptPullRequestOnBranch(`task/${work.id}`);
   github.scriptMergedOutside(merged);
   finish(db, clock, work);
 
-  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "failed", reason: "pull_request_already_merged" });
+  await expect(convergeOn(landing, work.id)).resolves.toMatchObject({ kind: "nothing_to_land" });
   expect(github.requests).toEqual([]);
   expect(getTask(db, work.id)?.pr_number).toBe(merged);
   expect(boardEvents(db, work.id, "pr_merge_observed")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: merged } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: merged, head } },
   ]);
-  expect(promotionFailures(db, work.id)).toHaveLength(1);
+  expect(boardEvents(db, work.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: merged, basis: "merge", landed_tip: head },
+  ]);
+  expect(promotionFailures(db, work.id)).toEqual([]);
 });
 
 it("GitHub に同じ head の閉じた PR がある根の着地は、番号と閉じた観測を刻み、PR を作らず失敗 question も立てない", async () => {
@@ -1656,11 +1663,12 @@ it("後始末が未了の行を木に持つ根は、収束が撃たない", asyn
   expect(github.requests).toEqual([]);
 });
 
+/** 盤面が PR を merge した記録 —— merge した head は盤面が最後に push した head。 */
 function boardMerged(db: Db, clock: FakeClock, taskId: string, prNumber: number) {
-  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: prNumber }, at: clock.now() });
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: prNumber, head: lastPushedHead(db, taskId)! }, at: clock.now() });
 }
 
-it("merge 済みの PR の根に運ぶ内容が無ければ着地が終わった事実を1回刻み、次の回からは git も読まない", async () => {
+it("merge を記録した PR の根は、merge した head を着地した tip として着地が終わった事実を1回刻み、次の回からは git も読まない", async () => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-merged-finished");
   await squashTaskIntoOrigin(workspace, root.id);
   await refreshProtectedBranch(db, workspace, undefined, () => clock.now(), null);
@@ -1668,7 +1676,7 @@ it("merge 済みの PR の根に運ぶ内容が無ければ着地が終わった
 
   await expect(convergeOn(landing, root.id)).resolves.toEqual({ kind: "nothing_to_land", base: "refs/remotes/origin/main" });
   expect(boardEvents(db, root.id, "landing_finished")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge" } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: lastPushedHead(db, root.id) } },
   ]);
 
   // 読めば壊れていると分かる checkout でも、終わった根は読まれない
@@ -1689,7 +1697,7 @@ it("external の根の PR が外で squash merge されれば、収束の1回目
 
   await expect(convergeOn(landing, work.id)).resolves.toEqual({ kind: "nothing_to_land", base: "refs/remotes/origin/main" });
   expect(boardEvents(db, work.id, "landing_finished")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "content" } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: git(workspace.path, "rev-parse", `task/${work.id}`) } },
   ]);
 
   // 読めば壊れていると分かる checkout でも、終わった根は読まれない
@@ -1735,7 +1743,7 @@ it("external の根の PR が開いている間、根のブランチへ帰る子
     { taskId: repair.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } },
   ]);
   expect(boardEvents(db, work.id, "landing_finished").map(({ payload }) => payload)).toEqual([
-    { kind: "landing_finished", pr_number: 1, basis: "content" },
+    { kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: git(workspace.path, "rev-parse", `task/${work.id}`) },
   ]);
   expect(github.requests.map(({ branch }) => branch)).toEqual([`task/${repair.id}`]);
 });
@@ -1796,7 +1804,7 @@ it.each([
   github.scriptMergedOutside(1);
   await landing.tick(tick);
   expect(autoMergeOutcomeEvents(db, work.id)).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1, head: lastPushedHead(db, work.id) } },
   ]);
   expect(openMergeQuestions()).toEqual([]);
   expect(boardEvents(db, work.id, "landing_finished")).toHaveLength(1);
@@ -1811,24 +1819,6 @@ it("盤面が merge した直後で保護ブランチの写しがまだ古くて
   expect(promotionFailures(db, root.id)).toEqual([]);
   expect(boardEvents(db, root.id, "landing_finished")).toHaveLength(1);
   expect(github.stateChecks).toEqual([]);
-});
-
-it("merge の後に根のブランチへ帰った修理は、失敗 question を1回だけ立てる", async () => {
-  const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-merged-repair");
-  await mergeOnGitHub(workspace, root.id);
-  boardMerged(db, clock, root.id, 1);
-  await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "merged back after the merge\n");
-
-  await expect(convergeOn(landing, root.id)).resolves.toEqual({
-    kind: "failed",
-    reason: "pull_request_already_merged",
-    error: expect.stringContaining("PR #1 is already merged"),
-  });
-  await landing.converge();
-
-  expect(promotionFailures(db, root.id)).toHaveLength(1);
-  expect(boardEvents(db, root.id, "landing_finished")).toEqual([]);
-  expect(github.pushes).toEqual([]);
 });
 
 it("merge の後に完了して自分で根になった子孫は自分の PR を開き、merge 済みの根には偽の失敗 question が立たない", async () => {
@@ -1847,8 +1837,10 @@ it("merge の後に完了して自分で根になった子孫は自分の PR を
   expect(github.requests.map(({ branch }) => branch)).toEqual([`task/${root.id}`, `task/${repair.id}`]);
 });
 
-it("PR の状態を読んだ後に merge され、その後に push した修理は、merge された head に無いので失敗 question を1回だけ立て、着地が終わったとは刻まない", async () => {
+// ADR 0500 決定5 / story 21: 着地した tip は GitHub が merge した head —— merge の後(盤面が知る前)の盤面の push は着地したと読まない
+it("PR の状態を読んだ後に merge され、その後に盤面が push した根は、失敗 question を立てずに、merge された head(push の前)を着地した tip として着地を終える", async () => {
   const { workspace, db, clock, github, landing, root } = await rootWithOpenedPr("landing-merged-after-read");
+  const merged = lastPushedHead(db, root.id)!;
   await commitThroughTaskCheckout(db, clock, workspace, root, "repair.txt", "pushed after the merge\n");
   const readState = github.getPullRequestState.bind(github);
   github.getPullRequestState = async (ref) => {
@@ -1861,11 +1853,15 @@ it("PR の状態を読んだ後に merge され、その後に push した修理
   await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
   github.getPullRequestState = readState;
 
-  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "failed", reason: "pull_request_already_merged" });
+  expect(lastPushedHead(db, root.id)).not.toBe(merged);
+
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "nothing_to_land" });
   await landing.converge();
 
-  expect(promotionFailures(db, root.id)).toHaveLength(1);
-  expect(boardEvents(db, root.id, "landing_finished")).toEqual([]);
+  expect(promotionFailures(db, root.id)).toEqual([]);
+  expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: merged },
+  ]);
 });
 
 // ADR 0241: 開いている PR の根は、積み残しがあるときだけ push する

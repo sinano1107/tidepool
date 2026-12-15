@@ -146,7 +146,7 @@ it("decision マーカーの outcome は読み出し時に entry_id で結ばれ
     taskId: FIXTURE_TASK,
     actorId: "tidepool",
     origin: "board",
-    payload: { kind: "pr_merged", pr_number: 42 },
+    payload: { kind: "pr_merged", pr_number: 42, head: "0".repeat(40) },
     at,
   });
 
@@ -314,7 +314,7 @@ async function seedRootWithPr() {
      VALUES ('other-root', 'work', 'done', 'other', 'ship', 'ship', 'ship', 0, 0, 2, '2026-08-20T05:50:48.374Z', 7)`,
   ).run();
   const record = (kind: "pr_merged" | "pr_merge_observed" | "pr_close_observed", taskId = FIXTURE_TASK) =>
-    appendEvent(db, { taskId, actorId: "human", origin: "webui", payload: { kind, pr_number: 7 }, at: new Date() });
+    appendEvent(db, { taskId, actorId: "human", origin: "webui", payload: kind === "pr_close_observed" ? { kind, pr_number: 7 } : { kind, pr_number: 7, head: "0".repeat(40) }, at: new Date() });
   const prMerged = () => listEpisodes(db, { workspace: "sandbox", agent: "tako" })[0]!.prMerged;
   return { db, record, prMerged };
 }
@@ -346,7 +346,7 @@ it("内容で終わった根(landing_finished の根拠が content)の prMerged 
     taskId: FIXTURE_TASK,
     actorId: BOARD_ACTOR_ID,
     origin: "board",
-    payload: { kind: "landing_finished", pr_number: 7, basis: "content" },
+    payload: { kind: "landing_finished", pr_number: 7, basis: "content", landed_tip: "0".repeat(40) },
     at: new Date(),
   });
   expect(prMerged()).toBeNull();

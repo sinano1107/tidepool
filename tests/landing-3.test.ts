@@ -13,6 +13,7 @@ import {
   contentLeftBehindLocally,
   createLanding,
   landingState,
+  lastPushedHead,
   registerLocalMergeQuestion,
   registerPrPromotionFailureQuestion,
   taskIdsAwaitingLandingInWorkspace,
@@ -176,7 +177,7 @@ it.each([
   expect(listEvents(db, question.id).map((e) => e.kind)).not.toContain("question_answered");
   expect(boardEvents(db, question.id, kind)).toEqual([]);
   expect(boardEvents(db, root.id, kind)).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind, pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: kind === "pr_close_observed" ? { kind, pr_number: 1 } : { kind, pr_number: 1, head: expect.any(String) } },
   ]);
 });
 
@@ -193,7 +194,7 @@ it("遅い走査は、盤面の名義で merge 済みの PR の open な merge q
   expect(getTask(db, question.id)).toMatchObject({ status: "done", question_answer: null });
   expect(listEvents(db, question.id).map((e) => e.kind)).not.toContain("question_answered");
   expect(boardEvents(db, root.id, "pr_merged")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1, head: expect.any(String) } },
   ]);
   expect(boardEvents(db, root.id, "pr_merge_observed")).toEqual([]);
 });
@@ -417,8 +418,9 @@ it("遅い走査が外で merge されたと観測した根は、収束が GitHu
   await expect(convergeOn(landing, root.id)).resolves.toEqual({ kind: "nothing_to_land", base: "refs/remotes/origin/main" });
   expect(github.stateChecks).toHaveLength(stateChecks);
   expect(boardEvents(db, root.id, "pr_merge_observed")).toHaveLength(1);
+  // ADR 0500 決定5: 着地した tip は走査が記録した、GitHub が merge した head
   expect(boardEvents(db, root.id, "landing_finished")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge" } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: lastPushedHead(db, root.id) } },
   ]);
 });
 
@@ -1382,7 +1384,7 @@ it.each(["pr_close_observed", "pr_merge_observed"] as const)("ref が動いて�
   await landing.tick("auto_merge");
 
   expect(boardEvents(db, work.id, kind)).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind, pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: kind === "pr_close_observed" ? { kind, pr_number: 1 } : { kind, pr_number: 1, head: expect.any(String) } },
   ]);
   expect(quarantineQuestion(db, "workspace", workspace.name)).toBeUndefined();
   expect(await readOnNextTick(landing, github)).toEqual([]);

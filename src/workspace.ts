@@ -238,7 +238,7 @@ import {
   isHumanAssigned,
   isRootResolver,
   keepsCheckoutAsRecord,
-  landedForLineage,
+  landedTipForLineage,
   lineageCarrier,
   liveCatchUpWorkbench,
   liveMergeBackReceiverOn,
@@ -3782,7 +3782,7 @@ export function resolveTaskBranchLineage(
     /** 同じ瞬間の固定がまだ書かれていない読み(ADR 0414 決定2)—— 固定の導出が最後に当てる既定。 */
     beforeFixing?: { defaultWorkspaceName: string | undefined };
   } = {},
-): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true } {
+): { branch: string | undefined; outlivedForkSource: boolean; noReturn?: true; landedTip?: string } {
   const readingRefs = () => {
     beforeRefRead?.();
     beforeRefRead = undefined;
@@ -3808,6 +3808,8 @@ export function resolveTaskBranchLineage(
   if (noReturnAncestor(db, workspace, task, { beforeFixing: beforeFixing !== undefined })) return { branch: undefined, outlivedForkSource: false, noReturn: true };
   let candidate: string | undefined;
   let outlivedForkSource = false;
+  // ADR 0500 決定2: 上の着地を終えた祖先の着地した tip —— その下の祖先と task 自身は、これに含まれれば着地済み
+  let landedTip: string | undefined;
   for (const ancestor of lineageAncestors(db, workspace, task, beforeFixing)) {
     const branch = taskBranch(ancestor.id);
     if (!isSettled(ancestor.status)) {
@@ -3816,23 +3818,25 @@ export function resolveTaskBranchLineage(
     }
     const base = candidate ?? readProtectedRef();
     readingRefs();
-    // ADR 0421 決定5: 着地が終わった着地済みの祖先のブランチが名前の場所に無ければ読まずに飛ばす —— 内容は保護ブランチに在り、失われた event も
-    // 書かない。在るかは比べた後に読み(ADR 0370 決定1)、読めない ref は「無い」と読まない(ADR 0427 決定1)
-    if (landedForLineage(db, ancestor.id) && !taskBranchPresent(workspace, ancestor.id)) continue;
+    // ADR 0500 決定2: 着地を終えた記録を持つ祖先は内容で読み直さずに飛ばし、着地した tip を覚える。ADR 0421 決定5 の、ブランチが名前の場所に無い
+    // 祖先を読まずに飛ばす形もこれに含まれる。tip の commit が名前の場所に無ければ(別の checkout で登録し直した名前)、下は今の内容比較で読む
+    const tip = landedTipForLineage(db, ancestor.id);
+    if (tip !== undefined) {
+      landedTip = resolvedCommit(workspace, tip);
+      // ADR 0500 決定3: 保護ブランチの履歴に無い着地(squash・rebase)の下で根になる子孫は、自分のブランチから保護ブランチへ追いつく
+      if (landedTip !== undefined && !isAncestor(workspace, landedTip, readProtectedRef())) outlivedForkSource = true;
+      continue;
+    }
+    if (landedTip !== undefined && candidate === undefined) {
+      // ADR 0500 決定2・3: 着地した tip に含まれない祖先は、着地の後に内容を受けた —— 帰り先になり、自分で根になって運ぶ
+      if (!isAncestor(workspace, `refs/heads/${branch}`, landedTip)) candidate = branch;
+      continue;
+    }
     const effect = branchMergeEffect(workspace, base, branch);
     if (effect.changesCandidate) candidate = branch;
     else if (!effect.historyConverged) outlivedForkSource = true;
   }
-  return { branch: candidate, outlivedForkSource };
-}
-
-/** `task/<id>` が名前の場所に在るか —— ADR 0427 決定1 の読み: 読めない ref があれば投げ、「無い」と読まない。`taskBranchExists` は
- *  `rev-parse --verify --quiet` の exit 1 を「無い」と読む旧い読みで、壊れた ref も「無い」と答える。
- *  #3826: for-each-ref は探す範囲の頭にある壊れた packed-refs の行を黙って飛ばす(2.47.0 で測った)—— show-ref はどの位置でも落ちる
- *  (`humanWorkLeft` と同じ読み)。パターンは名前の末尾で照合するので付けずに全部を並べる。 */
-function taskBranchPresent(workspace: WorkspaceConfig, taskId: string): boolean {
-  const ref = `refs/heads/${taskBranch(taskId)}`;
-  return gitListing(workspace.path, ["show-ref"]).split("\n").some((line) => line.endsWith(` ${ref}`));
+  return { branch: candidate, outlivedForkSource, ...(landedTip !== undefined && { landedTip }) };
 }
 
 /** ADR 0372 決定4 / ADR 0380 決定3: 系譜に数える祖先から、残る失われた祖先は git を当てずに外す。固定の前の読み(ADR 0414 決定2)では、
@@ -4090,7 +4094,7 @@ export async function ensureWorkspaceToken(
   await auth?.ensureToken(key, options);
 }
 
-/** ADR 0241 決定1: 収束が merge 済みの根を保護ブランチと比べる前に、保護ブランチの写しを進める —— 写しは pickup と
+/** ADR 0500 決定5: 収束が merge された根の着地を終える前に、保護ブランチの写しを進める —— 写しは pickup と
  *  後始末の fetch でしか動かず、merge の直後はまだ merge された内容を持たない。走っている session の基準の下で写しを
  *  動かすので、原本の sha を先に知ってから口を通して書く(ADR 0243 決定3)。失敗は投げる(呼び手の根の失敗になる)。 */
 export async function refreshProtectedBranch(db: Db, workspace: WorkspaceConfig, auth: GitHubAuth | undefined, now: () => Date, taskId: string | null): Promise<void> {
