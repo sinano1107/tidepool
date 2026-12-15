@@ -1,5 +1,7 @@
 # merge back の conflict は書く先だけを止め、収束が立てる解き手が受ける —— 書く先は一度に1つの手が専有する
 
+**Status 追記: 決定8 の受け手の生死(書く先の持ち主の cancel・ブランチの喪失)と決定6 の作業台の question の閉じ方は、一般則の場合になる —— (書く先, 運ばれる側) の受け手と、それを名指す question(決定9 の配達を止めた question を含む)は、収束がその組を届いていない内容として導く間だけ生き、導かれなくなれば盤面が退かせる。書く先の着地の終わりもその場合である([ADR 0504](0504-a-conflict-receiver-lives-only-while-convergence-still-derives-its-write-target-and-carried-side-as-undelivered-content.md)、2026-12-16、issue #4689)。**
+
 **Status 追記: 決定2・8 の「運ぶ内容ごとに2本」は、(書く先, 運ばれる側) ごとの区切りで2本に置き換わる(修理が運ばれる側を進めても、含まなければ同じ区切り)。決定5・6 の専有は器を問わず、書く先と運ばれる側を名指す作業台の question が開いている間に当たる —— 根の追いつきの作業台(昇格の失敗の question の下位の種類)と、ADR 0482 決定11 で託した question も `task/<root>` の受け手であり、ADR 0482 決定5 の「解けなかった」の印はこの専有である([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
 
 2026-12-11 の triage と grilling(issue #4509、#3189 の Q26 / ADR 0482 から渡された問い)で決定。子の `task/<C>` を帰り先の `task/<D>` へ
