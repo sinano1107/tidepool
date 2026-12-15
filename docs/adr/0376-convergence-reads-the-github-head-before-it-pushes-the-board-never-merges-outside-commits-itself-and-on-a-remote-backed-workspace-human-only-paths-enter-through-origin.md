@@ -1,5 +1,7 @@
 # 収束は push の前に GitHub の head を読み、外の commit を盤面は自分では merge しない —— remote-backed の人間しか書けない path は origin 経由のまま
 
+**Status 追記: 決定8 の追いつきの作業台は、昇格の失敗の question の下位の種類「追いつきの作業台」に乗り、`retry` でそれを取り込めるのはその question への回答だけになった —— 別の昇格の失敗の question への `retry` は追いつきの作業台を取り込まない([ADR 0503](0503-a-conflict-is-received-per-write-target-and-carried-side-and-a-workbench-question-naming-them-holds-the-write-target.md)、2026-12-15、issue #4687)。**
+
 **Status 追記: 決定9 の「GitHub 上で conflict した PR は人間が PR の head へ外から push して解く」を上書きする —— 盤面が追いつきを撃ち、conflict すれば解き手が解く。人間が外から push する道は外の push として残り、そのとき解き手は盤面が cancel する([ADR 0482](0482-an-agent-resolver-is-the-default-for-everyday-conflicts-and-the-workbench-is-where-it-falls-back.md) 決定2・4、2026-12-10、issue #3189 / #3478)。**
 
 **Status 追記: 決定7 の question を立てる直前の読み直し(profile → 門 → workspace の Quarantine)は、`merge` の回答の途中の立て直し(ADR 0394 決定3)にも掛かる —— 止まっていれば答えた question を取り替えず、回答はその verdict で拒まれる([ADR 0429](0429-convergence-reads-one-stop-right-before-it-writes-any-question-on-a-root-and-a-stopped-pr-creation-defers-its-record.md) 決定2、2026-11-26、issue #3879)。**
