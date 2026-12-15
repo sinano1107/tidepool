@@ -245,11 +245,10 @@ export function prRootIdsWithUnpushedContentInWorkspace(db: Db, resolve: Workspa
 }
 
 /** ADR 0434 決定2: PR の merge を記録したが着地がまだ終わっていない根 —— 保護ブランチの写しの読み直しか merge された head の取り込みが落ちた間だけ
- *  在り、収束は次の回で書き直す(ADR 0500 決定5)ので、待てば通る。記録だけで読む(ADR 0421 決定3)。断念が効いている根は数えない(ADR 0421 決定4)。 */
+ *  在り、収束は次の回で書き直す(ADR 0500 決定5)ので、待てば通る。記録だけで読む(ADR 0421 決定3)。断念が効いていても数える —— merge を記録した根の
+ *  着地は断念に依らず収束が終える(ADR 0500 決定4)ので、ADR 0421 決定4 の「待っても通らない」に当たらない。 */
 export function mergedPrRootIdsWithUnfinishedLandingInWorkspace(db: Db, workspaceName: string): string[] {
-  return doneTaskIdsInWorkspace(db, workspaceName).filter(
-    (id) => rootPrOutcome(db, id)?.state === "MERGED" && !landingEnded(db, id) && !declineInForce(db, id, "pr_promotion_retry"),
-  );
+  return doneTaskIdsInWorkspace(db, workspaceName).filter((id) => rootPrOutcome(db, id)?.state === "MERGED" && !landingEnded(db, id));
 }
 
 /** ADR 0421 決定4 追記: 着地の執行中の task —— その名前の task への処理中の印か、収束がその名前で着地させている根。「着地を終える」の回答と
