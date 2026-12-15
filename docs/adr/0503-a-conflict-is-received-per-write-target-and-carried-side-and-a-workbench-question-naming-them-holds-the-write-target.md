@@ -18,6 +18,8 @@ merge back の作業台は書く先を名指す question に乗り、ADR 0492 �
    (ADR 0482 決定11)の question も `task/<root>` の受け手として数え、merge back の受け手の判定から外す特別扱いをやめる。昇格の失敗の
    question の着地の決定(`retry` の1回の収束での push、`abandon promotion`、`end landing`、断念の記録、着地の終わりで閉じること)は
    そのまま残る。追いつきの作業台を `retry` で取り込めるのは、その question への回答だけである(ADR 0376 決定8 の作業台の部分を狭める)。
+   GitHub の head に盤面の知らない commit がある根の作業台(text D1、ADR 0376 決定4・7・8、C は GitHub の head)は今は W と C を名指して
+   いない。この規則を当てるかは #4767 で決める。
 4. **ほかの回答の中で追いつきが倒れたら、その回答を拒み、追いつきの作業台の question を新しく立てる。** 答えていた question は自分の種類の
    規則で閉じ、追いつきの作業台への `retry` が push まで進めば、昇格の失敗の question はまとめて閉じる。local 着地の `merge` の中で倒れたときは
    local 着地の question が器なので、新しい question は立てない。workspace の Quarantine か registry の止まりの間は何も記録せず、止まりが
