@@ -4019,9 +4019,8 @@ export function recordPrNumber(db: Db, taskId: string, prNumber: number): void {
  *  GitHubClient dependency). `auto_if_ci_green` asks the same way for a task
  *  that carries risk (never silently auto-merges a risky change, regardless
  *  of the dial); a low-risk task instead queues for the unattended CI poll
- *  (landing.ts). `external` leaves the merge to GitHub's own PR surface: the PR
- *  opens and the board takes no further action — a declared inertness, not a
- *  residual one, so it is spelled as its own case below (ADR 0079).
+ *  (landing.ts). `external` leaves the merge decision to GitHub's own PR surface (ADR 0079 決定2).
+ *  The board records outcomes it sees in its existing PR reads (ADR 0502 決定2).
  *  A task executing against a protected workspace
  *  (GLOSSARY.md / ADR 0013) always asks, same as `escalate`, overriding
  *  whatever dial (including none) the executing worker's profile carries —
@@ -4954,7 +4953,7 @@ function rcaSql(rowRef: string): string {
 }
 
 /** 解き手か(ADR 0492 決定3): 印は登録の event の resolver だけ —— `resolverMarkOf` の SQL 側。付帯子でも分解の子でもない独自の種類の子。 */
-function resolverSql(rowRef: string): string {
+export function resolverSql(rowRef: string): string {
   return `EXISTS (SELECT 1 FROM events mark WHERE mark.task_id = ${rowRef}.id AND mark.kind = 'task_registered' AND json_extract(mark.payload, '$.resolver') IS NOT NULL)`;
 }
 

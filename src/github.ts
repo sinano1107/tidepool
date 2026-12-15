@@ -331,13 +331,9 @@ export interface GitHubClient {
    *  nothing before spawning `gh`, so the caller's binding reads sit in the same synchronous section (ADR 0330 決定1・4,
    *  the shape of `preparePush`). */
   prepareMerge(ref: PrRef): Promise<(head: string) => Promise<void>>;
-  /** The PR's state and who merged it (ADR 0079 決定3 / ADR 0229 / ADR 0265 決定5) — the read the board needs to
-   *  tell "the merge is still mine to make" from "someone merged or closed it
-   *  outside the board". Only asked on the two surfaces the board holds a
-   *  decision on (an open merge question, the auto-merge queue), on open `external` PRs for a conflict only
-   *  (ADR 0482 決定9), and before pushing a repair onto a still-open PR (issue #400), never as a standing
-   *  watch over every open PR. The same read gives the head convergence checks before that push (ADR 0376 決定1).
-   *  Throws when it cannot be read. */
+  /** The PR's state and who merged it (ADR 0079 決定3 / ADR 0229 / ADR 0265 決定5). The board reads these for
+   *  its merge decisions, in the conflict scan (ADR 0482 決定9), and before pushing a repair (issue #400 / ADR 0376 決定1).
+   *  Those reads also provide outcome observations for `external` PRs (ADR 0502 決定2). Throws when unreadable. */
   getPullRequestState(ref: PrRef): Promise<PrStateRead>;
   /** The PR whose head is `branch` in the declared head repo, or null. Read before opening one (ADR 0241 決定4) and,
    *  with a number, before updating that PR. The author is the human who opened it (ADR 0396 帰結).
