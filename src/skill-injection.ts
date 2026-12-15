@@ -1,9 +1,10 @@
 import { closeSync, constants, cpSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { CHECKOUT_SKILL_DIRS } from "./instruction-files.js";
 import { type AgentDefinition, type AgentDefinitionCheck, type Harness, normalizeCheckoutFrontmatter, splitFrontmatter } from "./registry.js";
 import { skillReferenceNames } from "./skill-allowlist.js";
+import { parseAllowedSkillFrontmatter } from "./skill-frontmatter.js";
 
 type SkillFile = { path: string; source: string };
 type SkillBody = { name: string; path: string; body: string };
@@ -150,25 +151,37 @@ export function assertCheckoutInjectionSkills(checkout: string, harness: Harness
   if (missing) throw new MissingInjectionSkillsError(missing);
 }
 
-/** ADR 0448 決定7: 解錠の列の写しを置く plugin の名前。呼び名は `<plugin>:<skill>`(固定版 2.1.337 の init 行と Skill の呼び出しで実測)。 */
-const UNLOCK_PLUGIN = "tidepool-unlocked";
+/** ADR 0497 決定8: 解錠の列の写しの呼び名は `repo:<skill>`。 */
+const UNLOCK_PLUGIN = "repo";
 
-/** ADR 0448 決定7 / ADR 0472: frontmatter を全部外した写しを `pluginDir()` の plugin に置き、隣の file も写す。link と入れ子の SKILL.md は
- *  写さない —— 入れ子の SKILL.md は frontmatter を持ったまま別の skill になりうる。外した後も先頭が `---` なら CLI が frontmatter と読んで
- *  鍵が効くので、何も置かない。 */
-function copyUnlockedSkill(file: SkillFile, name: string, pluginDir: () => string): boolean {
+/** ADR 0497 決定2: 許す鍵で写しを組み直し、盤面が呼び名を決め、model から呼べるようにする。 */
+function copyUnlockedSkill(file: SkillFile, name: string, pluginDirOf: () => string): string[] {
+  const invalid = (reason: string) => new Error(`Cannot copy Claude skill ${JSON.stringify(name)} from ${file.path}: ${reason}.`);
   const text = readRegularSkill(file, (fd) => normalizeCheckoutFrontmatter(readFileSync(fd, "utf8")));
-  const body = text?.startsWith("---") ? splitFrontmatter(text)?.body : text;
-  if (body === undefined || /^\s*---/.test(body)) return false;
-  const target = join(pluginDir(), "skills", name);
+  if (text === undefined) throw invalid("the source is no longer a regular file");
+  if (!text.startsWith("---\n") || text.startsWith("---\n---\n")) throw invalid("the frontmatter requires a non-empty string description");
+  const split = splitFrontmatter(text);
+  if (!split) throw invalid("the frontmatter is missing its closing ---");
+  if (/^\s*---/.test(split.body)) throw invalid("the body starts with --- after the frontmatter");
+  const parsed = parseAllowedSkillFrontmatter(split.frontmatter);
+  if ("unparseable" in parsed) throw invalid(`invalid frontmatter: ${parsed.unparseable}`);
+  if (parsed.doc.warnings.length > 0) throw invalid(`invalid frontmatter: ${parsed.doc.warnings[0]!.message}`);
+  const description = parsed.doc.get("description");
+  if (typeof description !== "string" || !description.trim()) throw invalid("the frontmatter requires a non-empty string description");
+  parsed.doc.delete("disable-model-invocation");
+  parsed.doc.delete("name");
+  parsed.doc.set("name", name);
+  const pluginDir = pluginDirOf();
+  const target = join(pluginDir, "skills", name);
   cpSync(dirname(file.source), target, {
     recursive: true,
+    // ADR 0448 決定7: link と、別の skill として読まれうる入れ子の SKILL.md は写さない。
     filter: (source) => !lstatSync(source).isSymbolicLink() && basename(source).toLowerCase() !== "skill.md",
   });
-  writeFileSync(join(target, "SKILL.md"), body);
-  mkdirSync(join(pluginDir(), ".claude-plugin"), { recursive: true });
-  writeFileSync(join(pluginDir(), ".claude-plugin/plugin.json"), JSON.stringify({ name: UNLOCK_PLUGIN }));
-  return true;
+  writeFileSync(join(target, "SKILL.md"), `---\n${stringifyYaml(parsed.doc.contents)}---\n${split.body}`);
+  mkdirSync(join(pluginDir, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(pluginDir, ".claude-plugin/plugin.json"), JSON.stringify({ name: UNLOCK_PLUGIN }));
+  return parsed.disallowedKeys;
 }
 
 /** issue #4060: Codex の model がその skill を自分から呼べないのは、skill の `agents/openai.yaml` が `policy.allow_implicit_invocation: false`
@@ -201,19 +214,25 @@ export function checkoutSkillInjection(
   }
   const skillCallNames = new Map<string, string>();
   const unlockMissing: string[] = [];
+  const unlockDroppedKeys: { name: string; keys: string[] }[] = [];
   let pluginDir: string | undefined;
-  const pluginDirOf = () => (pluginDir ??= makePluginDir!());
+  const pluginDirOf = () => {
+    if (!makePluginDir) throw new Error("Claude unlock copies require a plugin directory");
+    return (pluginDir ??= makePluginDir());
+  };
   // 止まる spawn には写しを置かない
   for (const name of missing ? [] : (definition.unlockSkills ?? [])) {
     const file = files.get(name);
     if (harness === "codex") {
       // issue #4060: Codex には何も置かない —— 呼べない名前(Codex の置き場に無い・暗黙の呼び出しを閉じた)だけを記録する
       if (!file || codexImplicitInvocationClosed(file)) unlockMissing.push(name);
-    } else if (file && makePluginDir && copyUnlockedSkill(file, name, pluginDirOf)) {
+    } else if (file) {
+      if (skillCallNames.has(name)) continue;
+      // 写せない元を通常の許可で開かないよう、この spawn 自体を止める。
+      const disallowedKeys = copyUnlockedSkill(file, name, pluginDirOf);
       skillCallNames.set(name, `${UNLOCK_PLUGIN}:${name}`);
-    } else {
-      unlockMissing.push(name);
-    }
+      if (disallowedKeys.length > 0) unlockDroppedKeys.push({ name, keys: disallowedKeys });
+    } else unlockMissing.push(name);
   }
-  return { injected, missing, carried: new Set(files.keys()), skillCallNames, unlockMissing, pluginDir };
+  return { injected, missing, carried: new Set(files.keys()), skillCallNames, unlockMissing, unlockDroppedKeys, pluginDir };
 }

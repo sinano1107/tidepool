@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { parse } from "yaml";
+import { splitFrontmatter } from "../src/registry.js";
 import { assertCheckoutInjectionSkills, checkoutSkillInjection } from "../src/skill-injection.js";
 import { tempDir } from "./temp-dir.js";
 
@@ -19,36 +21,90 @@ const writeSkill = (checkout: string, path: string, text: string) => {
   writeFileSync(join(checkout, path), text);
 };
 
-it("解錠の列の skill は frontmatter を全部外した写しを隣の file ごと plugin に置き、link と入れ子の SKILL.md は写さず、plugin 名つきの呼び名を返す(ADR 0448 決定7 / ADR 0472)", async () => {
+it("解錠の列の skill は、元の呼べる・呼べないに依らず、許す frontmatter と隣の file を repo plugin に写す(ADR 0497 決定1・2・8)", async () => {
   const checkout = await tempDir("tidepool-unlock-");
   const plugin = await tempDir("tidepool-unlock-plugin-");
-  writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\nname: guide\ndisable-model-invocation: true\nallowed-tools: Write\n---\nFollow the chart in references/chart.md.\n");
+  writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\nname: !!int 17\ndescription: Follow the chart.\nargument-hint: '[port]'\narguments: [port]\nmetadata: { author: harbor }\ndisable-model-invocation: true\nallowed-tools: Write\ncontext: fork\n---\nFollow the chart in references/chart.md.\n");
+  writeSkill(checkout, ".claude/skills/chart/SKILL.md", "---\ndescription: Read the chart.\n---\nRead the chart.\n");
+  writeSkill(checkout, ".claude/skills/tide/SKILL.md", "---\ndescription: Check the tide.\nmodel: opus\n---\nCheck the tide.\n");
   writeSkill(checkout, ".claude/skills/guide/references/chart.md", "the chart\n");
   writeSkill(checkout, ".claude/skills/guide/references/deep/SKILL.md", "---\nallowed-tools: Write\n---\nnested\n");
   symlinkSync("/etc/hosts", join(checkout, ".claude/skills/guide/hosts"));
 
+  const result = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide", "chart", "tide"], systemPrompt: "" }, () => plugin);
+
+  expect(result).toMatchObject({
+    skillCallNames: new Map([["guide", "repo:guide"], ["chart", "repo:chart"], ["tide", "repo:tide"]]),
+    unlockDroppedKeys: [{ name: "guide", keys: ["allowed-tools", "context"] }, { name: "tide", keys: ["model"] }],
+    unlockMissing: [],
+    pluginDir: plugin,
+  });
+  const guide = splitFrontmatter(readFileSync(join(plugin, "skills/guide/SKILL.md"), "utf8"))!;
+  expect(parse(guide.frontmatter)).toEqual({ name: "guide", description: "Follow the chart.", "argument-hint": "[port]", arguments: ["port"], metadata: { author: "harbor" } });
+  expect(guide.body).toBe("Follow the chart in references/chart.md.\n");
+  const chart = splitFrontmatter(readFileSync(join(plugin, "skills/chart/SKILL.md"), "utf8"))!;
+  expect(parse(chart.frontmatter)).toEqual({ name: "chart", description: "Read the chart." });
+  const tide = splitFrontmatter(readFileSync(join(plugin, "skills/tide/SKILL.md"), "utf8"))!;
+  expect(parse(tide.frontmatter)).toEqual({ name: "tide", description: "Check the tide." });
+  expect(readdirSync(join(plugin, "skills/guide"), { recursive: true }).sort()).toEqual(["SKILL.md", "references", "references/chart.md", "references/deep"]);
+  expect(JSON.parse(readFileSync(join(plugin, ".claude-plugin/plugin.json"), "utf8"))).toEqual({ name: "repo" });
+});
+
+it("Claude の写しは YAML の非文字列の鍵を落とし、文字列の description を保つ(ADR 0472 決定1 / ADR 0497 決定2)", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  const plugin = await tempDir("tidepool-unlock-plugin-");
+  writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\ndescription: Guide.\nnull: outside\n!!binary ZGVzY3JpcHRpb24=: outside\n---\nRead the guide.\n");
+
   const result = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide"], systemPrompt: "" }, () => plugin);
 
-  expect(result).toMatchObject({ skillCallNames: new Map([["guide", "tidepool-unlocked:guide"]]), unlockMissing: [], pluginDir: plugin });
-  expect(readFileSync(join(plugin, "skills/guide/SKILL.md"), "utf8")).toBe("Follow the chart in references/chart.md.\n");
-  expect(readdirSync(join(plugin, "skills/guide"), { recursive: true }).sort()).toEqual(["SKILL.md", "references", "references/chart.md", "references/deep"]);
-  expect(JSON.parse(readFileSync(join(plugin, ".claude-plugin/plugin.json"), "utf8"))).toEqual({ name: "tidepool-unlocked" });
+  const copy = splitFrontmatter(readFileSync(join(plugin, "skills/guide/SKILL.md"), "utf8"))!;
+  expect(parse(copy.frontmatter)).toEqual({ name: "guide", description: "Guide." });
+  expect(result.unlockDroppedKeys).toEqual([{ name: "guide", keys: ["null", "description"] }]);
+});
+
+it("Claude の写しは許す metadata のキーの型と整数値を保つ(ADR 0497 決定2)", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  const plugin = await tempDir("tidepool-unlock-plugin-");
+  writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\ndescription: Guide.\nmetadata:\n  1: number key\n  '1': string key\n  count: 9007199254740993\n---\nRead the guide.\n");
+
+  checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide"], systemPrompt: "" }, () => plugin);
+
+  const copy = splitFrontmatter(readFileSync(join(plugin, "skills/guide/SKILL.md"), "utf8"))!;
+  expect(parse(copy.frontmatter, { mapAsMap: true, intAsBigInt: true }).get("metadata")).toEqual(new Map<unknown, unknown>([
+    [1n, "number key"], ["1", "string key"], ["count", 9007199254740993n],
+  ]));
+});
+
+it("Claude の解錠の列で同じ名前を繰り返しても、落とした鍵は名前ごとに一度だけ記録する(ADR 0497 決定2)", async () => {
+  const checkout = await tempDir("tidepool-unlock-");
+  const plugin = await tempDir("tidepool-unlock-plugin-");
+  writeSkill(checkout, ".claude/skills/guide/SKILL.md", "---\ndescription: Guide.\nmodel: opus\n---\nRead the guide.\n");
+
+  const result = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide", "guide"], systemPrompt: "" }, () => plugin);
+
+  expect(result.unlockDroppedKeys).toEqual([{ name: "guide", keys: ["model"] }]);
 });
 
 it.each([
-  ["外した後の本文も --- で始まる", "---\nname: guide\n---\n---\nallowed-tools: Write\n---\nbody\n"],
-  ["frontmatter の閉じが無い", "---\nname: guide\nallowed-tools: Write\n"],
-])("解錠の列の skill は%sとき置き場を作らず、届けなかった名前に載る(ADR 0448 決定7)", async (_case, text) => {
+  ["本文が2つ目の frontmatter で始まる", "---\ndescription: Guide.\n---\n \n---\nallowed-tools: Write\n---\nbody\n", "the body starts with ---"],
+  ["frontmatter の閉じが無い", "---\ndescription: Guide.\n", "the frontmatter is missing its closing ---"],
+  ["YAML が壊れている", "---\ndescription: [Guide.\n---\nbody\n", "invalid frontmatter"],
+  ["鍵が重複する", "---\ndescription: First.\ndescription: Second.\n---\nbody\n", "invalid frontmatter"],
+  ["別の鍵から alias を参照する", "---\nallowed-tools: &value Write\ndescription: *value\n---\nbody\n", "invalid frontmatter: the frontmatter uses a YAML alias, anchor or merge key"],
+  ["description が無い", "---\nname: guide\n---\nbody\n", "the frontmatter requires a non-empty string description"],
+  ["description が空白", "---\ndescription: ' '\n---\nbody\n", "the frontmatter requires a non-empty string description"],
+  ["description が配列", "---\ndescription: [Guide.]\n---\nbody\n", "the frontmatter requires a non-empty string description"],
+  ["frontmatter が空で本文に別の frontmatter がある", "---\n---\ndescription: Guide.\n---\nbody\n", "the frontmatter requires a non-empty string description"],
+  ["frontmatter が無い", "body\n", "the frontmatter requires a non-empty string description"],
+])("解錠の列の skill は元があるが%sとき、写しを置かず spawn を止める(ADR 0497 決定2)", async (_case, text, reason) => {
   const checkout = await tempDir("tidepool-unlock-");
-  if (text) writeSkill(checkout, ".claude/skills/guide/SKILL.md", text);
+  writeSkill(checkout, ".claude/skills/guide/SKILL.md", text);
   const made: string[] = [];
 
-  const result = checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide"], systemPrompt: "" }, () => {
+  expect(() => checkoutSkillInjection(checkout, "claude-code", { unlockSkills: ["guide"], systemPrompt: "" }, () => {
     made.push("dir");
     return "/never";
-  });
-
-  expect(result).toMatchObject({ skillCallNames: new Map(), unlockMissing: ["guide"], pluginDir: undefined });
+  })).toThrow(`Cannot copy Claude skill "guide" from .claude/skills/guide/SKILL.md: ${reason}`);
   expect(made).toEqual([]);
 });
 
