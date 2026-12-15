@@ -2264,7 +2264,9 @@ export async function submitAnswer(
             assertReferencesShown(inspected);
             return null;
           }, () => merge(pr.head).catch(mergeFailed));
-          rootRecord = { root: kind.task_id, payload: { kind: "pr_merged", pr_number: mergePr } };
+          // ADR 0500 決定5: 決着は回答と同じ transaction で人間の名義のまま刻み、merge した head を持たせる。着地を終える記録は、回答の後に突く収束が
+          // 写しを読み直して書く —— 印を持つ間に await は無い
+          rootRecord = { root: kind.task_id, payload: { kind: "pr_merged", pr_number: mergePr, head: pr.head } };
         } else {
           // ADR 0394 決定5: 外の部分が今と違っても拒まない —— 断るのは人間が見た question の内容
           rootRecord = { root: kind.task_id, payload: landingDeclined(task.id, kind) };

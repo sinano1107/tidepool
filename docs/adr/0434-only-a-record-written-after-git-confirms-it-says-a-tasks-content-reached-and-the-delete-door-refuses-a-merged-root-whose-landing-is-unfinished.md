@@ -1,5 +1,7 @@
 # 内容の到達を言うのは着地が終わったことを確かめた記録だけ —— PR の merge の記録は数えず、削除の扉は merge 済みで着地の終わっていない根を拒む
 
+**Status 追記: spec #4752 の読み直しで、決定2(削除の扉は merge を記録して着地の終わっていない根を拒む)は残す —— merge を記録した根は記録した時点で着地を終える([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md) 決定4)ので、拒むのは保護ブランチの写しの読み直しか merge された head の取り込みが落ちた間だけで、収束の次の回が書き直す(同 決定5)。決定3(確認の一覧が merge された根を「GitHub の merge が内容を欠く」と名指す)は主語を失った —— merge された根は扉を通る前に着地を終えるか、扉に拒まれる(2026-12-15、issue #4752)。**
+
 **Status 追記: 退けた形の「merge の記録に届いた head を持たせ、git で比べる」は、着地を終えた記録の側で採る —— 着地を終えた記録は着地した tip を持ち、それに含まれない子孫は自分で根になって運ぶ。決定1(PR の merge の記録は到達の記録に数えない)は残す。決定2・3 は spec で読み直す([ADR 0500](0500-a-finished-landing-records-the-tip-that-landed-and-the-board-never-rereads-it-by-content-descendants-outside-that-tip-land-as-their-own-roots.md)、2026-12-14、issue #4748)。**
 
 2026-11-27 の triage → grilling(issue #3921、扉の側は #3949)で決定。ADR 0421 の Status 追記と ADR 0380 決定1 は、PR の merge の記録

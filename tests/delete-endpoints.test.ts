@@ -192,7 +192,7 @@ it("DELETE /api/workspaces/:name は PR の merge を記録したが着地がま
   });
   const now = new Date();
   const work = completedWork(t.db, now, "tako", undefined, "lagoon");
-  appendEvent(t.db, { taskId: work.id, at: now, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 7 } });
+  appendEvent(t.db, { taskId: work.id, at: now, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 7, head: "0".repeat(40) } });
 
   await api(t.baseUrl, "DELETE", "/api/workspaces/lagoon", { confirm: true });
 
@@ -211,7 +211,7 @@ it("DELETE refuses a workspace referenced only through an unsettled task's ances
   const at = t.clock.now();
   const parent = completedWork(t.db, at, "deckhand", undefined, "tidepool");
   settleReviews(t.db, at);
-  appendEvent(t.db, { taskId: parent.id, at, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "main" } });
+  appendEvent(t.db, { taskId: parent.id, at, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "main", landed_tip: "0".repeat(40) } });
   registerTask(t.db, { type: "memory_repair", title: "repair", purpose: "p", completion_criteria: "c", parent_id: parent.id }, at, ...HUMAN_WEBUI);
 
   const res = await api(t.baseUrl, "DELETE", "/api/workspaces/tidepool", { confirm: true });

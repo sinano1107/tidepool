@@ -164,8 +164,8 @@ it("盤面の外の merge を観測して収束がまだ着地を終えていな
   await expect(c.door(false)).rejects.toMatchObject({
     name: "DeletionBlockedError",
     message:
-      `workspace "reef" cannot be deleted: the PRs of root task(s) ${c.root.id} were merged, but the board has not yet checked that their content reached ` +
-      "the protected branch — wait for its next landing round, or answer the root's open PR promotion question or the workspace's Quarantine",
+      `workspace "reef" cannot be deleted: the PRs of root task(s) ${c.root.id} were merged, but the board has not yet refreshed its copy of the protected branch ` +
+      "and fetched the merged head — wait for its next landing round, or answer the workspace's Quarantine",
     reasons: [{ code: "merged_pr_landing_unfinished", task_ids: [c.root.id] }],
   });
   expect([c.root, c.child].map((task) => landingState(c.db, getTask(c.db, task.id)!))).not.toContain("workspace_deleted");
@@ -292,7 +292,7 @@ it("registry の refresh を待つ間に盤面が PR の merge を観測すれ�
   await expect(
     c.deleteAround(() => {
       // この名前は出元 repo を持たず tick は PR を読めないので、外の merge の観測を盤面の書く形で置く
-      appendEvent(c.db, { taskId: c.root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1 }, at: c.clock.now() });
+      appendEvent(c.db, { taskId: c.root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1, head: "0".repeat(40) }, at: c.clock.now() });
     }),
   ).rejects.toMatchObject({ reasons: [{ code: "merged_pr_landing_unfinished", task_ids: [c.root.id] }] });
 

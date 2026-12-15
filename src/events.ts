@@ -324,7 +324,8 @@ export type EventPayload =
   | ({ kind: "session_stopped_by_resource"; worker_spawned_event_id: number } & ResourceStop)
   // ADR 0073: a completed root work task had no commits to carry to its
   // protected branch. This is a board-observed fact, not a human decision.
-  | { kind: "nothing_to_land"; base: string }
+  // ADR 0500 決定1: `landed_tip` は着地した tip —— そのときの根の tip(`base` は保護ブランチの ref 名で commit ではない)
+  | { kind: "nothing_to_land"; base: string; landed_tip: string }
   // ADR 0399 決定5・6: 人間が PR の根の昇格失敗の question に「end landing」と答えた —— 以後この根は収束の候補に入らず、PR は記録の repo に
   // 残る(merge も close も刻まない)。question_ids は同じ回答が PR の観測を刻まずに閉じた根の着地の question(merge・他の昇格失敗・local 着地 ——
   // 失われた ref の give-up と同じ片づけ `retireLandingDecisions` を通るので local 着地の question も閉じる)
@@ -335,8 +336,10 @@ export type EventPayload =
   // ADR 0241 決定1 / ADR 0265 決定3: PR の根に、保護ブランチへ運ぶ内容がもう無いと収束が確かめた —— 着地が終わった
   // 事実で、以後この根は収束の候補に入らない。`basis` は根拠: merge を記録した根は `merge`、記録の無い根(`external` の
   // ダイヤルは盤面の外の merge を観測しない)は `content`。内容で終わっても決裁(キューの行・merge question)は引退しない。
-  // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない
-  | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content" }
+  // 終わった根には lineage の上で内容が帰らない(子孫は自分で根になる、ADR 0250 決定1)ので古くならない。
+  // ADR 0500 決定1・4: `landed_tip` は着地した tip —— merge なら GitHub がその PR で merge した head、内容で終えた根ならそのときの根の tip。
+  // merge を記録した根は、そのとき内容を比べずに終える
+  | { kind: "landing_finished"; pr_number: number; basis: "merge" | "content"; landed_tip: string }
   // ADR 0482 決定5: 根の保護ブランチとの conflict を解き手でなく作業台が受けた(昇格の追いつきか local 着地)—— 作業台を開いた根の印は、これと
   // 開いている着地の question から導く
   | { kind: "conflict_fell_to_workbench"; question_id?: string }
@@ -370,16 +373,17 @@ export type EventPayload =
   // beforehand, or still found no check reported past ADR 0227's grace) or
   // the auto_if_ci_green poll (CI green). The actor is whose
   // judgment decided the merge: human for escalate, board for
-  // auto_if_ci_green (ADR 0196)
-  | { kind: "pr_merged"; pr_number: number }
+  // auto_if_ci_green (ADR 0196). ADR 0500 決定5: `head` is the head GitHub merged —— the landed tip the
+  // finished-landing record carries once the protected copy is refreshed
+  | { kind: "pr_merged"; pr_number: number; head: string }
   // ADR 0079 決定4: the board did NOT merge this PR — it found the PR already
   // merged on a surface it holds a decision on (an open merge question, the
   // auto-merge queue) and retired that decision. Spelled apart from pr_merged
   // on purpose: "the board merged it" and "the board observed it merged" are
   // different facts, and the narrowed canon claim (judgement is the board's
   // record only for merges the board decides) is unverifiable without the
-  // distinction
-  | { kind: "pr_merge_observed"; pr_number: number }
+  // distinction. `head` as on pr_merged —— the PR's head when it was read MERGED (ADR 0500 決定5)
+  | { kind: "pr_merge_observed"; pr_number: number; head: string }
   // ADR 0229 決定3・4: 同じ面で、PR が merge されずに閉じられていたのを盤面が観測し決裁を
   // 引退させた。merge の観測とも執行とも別の事実なので別に綴る(ADR 0079 決定4)
   | { kind: "pr_close_observed"; pr_number: number }

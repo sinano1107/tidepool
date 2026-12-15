@@ -19,7 +19,6 @@ import { createWorkspace, deleteWorkspace } from "../src/workspace-create.js";
 import { FakeGitHubClient, fakeContainers, noRetrospectiveCalls, ScriptedWorker } from "./fakes.js";
 import { completeOnTaskBranch, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace } from "./harness.js";
 import {
-  answerPromotion,
   answerWorkspaceQuarantine,
   attachUnsettledChild,
   boardEvents,
@@ -254,14 +253,14 @@ it("到達の記録を持つ根の下で、削除の扉が着地を終えた子�
     board(task.id, { kind: "task_branch_created", sha: "0".repeat(40), workspace: "reef" });
     completeOnTaskBranch(db, getTask(db, task.id)!, "worker", clock.now());
   }
-  board(root.id, { kind: "landing_finished", pr_number: 1, basis: "merge" });
+  board(root.id, { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: "0".repeat(40) });
   board(child.id, { kind: "landing_ended_workspace_deleted", workspace: "reef" });
 
   expect(() => workChild(db, clock, child.id)).toThrow(`no work task grows here: ${deletedReason(getTask(db, child.id)!)}`);
 });
 
-// ADR 0434 決定1〜3(#3921 の実測の形): 収束が push する前に修理を merge back した根の PR を GitHub が merge しても、その修理は届いていない
-it("push の前に修理を merge back した根の PR が merge されても、扉は収束が根を読み終えるまで拒み、断念と答えた後に通して確認がその根を名指し、同じ checkout で登録し直した名前で根の下の work の子は帰り先なしで拒まれる", async () => {
+// ADR 0434 決定2 / ADR 0500 決定3・4(#3921 の実測の形): 収束が push する前に修理を merge back した根の PR を GitHub が merge しても、その修理は根の PR でなく自分の PR で運ばれる
+it("push の前に修理を merge back した根の PR が merge されれば、扉は収束が根の着地を終えるまで拒み、収束の後は修理が自分の PR で運ばれ、扉の確認はその修理を名指す", async () => {
   const c = await reefWithPrRootAndChild("escalate");
   const repair2 = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.root.id, "repair2.txt");
   tearDownRepair(c.db, c.clock, c.workspace, repair2);
@@ -273,17 +272,13 @@ it("push の前に修理を merge back した根の PR が merge されても、
   await expect(c.door()).rejects.toMatchObject({ name: "DeletionBlockedError", reasons: [{ code: "merged_pr_landing_unfinished", task_ids: [c.root.id] }] });
 
   await c.landing.converge();
-  const [failure] = promotionFailures(c.db, c.root.id);
-  expect(failure!.purpose).toContain(`PR #1 is already merged, but merge-backed repair work on task/${c.root.id} still has content to land`);
-  await answerPromotion(c.db, c.clock, c.landing, c.workspace, failure!, "abandon promotion");
+  expect(promotionFailures(c.db, c.root.id)).toEqual([]);
+  expect(getTask(c.db, repair2.id)!.pr_number).toBe(2);
 
   await expect(c.door(false)).rejects.toMatchObject({
     name: "DeletionConfirmationRequiredError",
-    landingEnds: [{ id: c.root.id, pr_number: 1, pr_head_lacks_unpushed_content: true }, { id: c.child.id }, { id: repair2.id }],
+    landingEnds: [{ id: repair2.id, pr_number: 2 }],
   });
-  await reRegister(c.db, c.reef, c.workspace, () => {}, c.landing);
-
-  expect(() => workChild(c.db, c.clock, c.root.id)).toThrow(`no work task grows here: ${deletedReason(c.root)}`);
 });
 
 // ADR 0434 決定2: 扉は記録だけで読むので、名前の場所に根のブランチが無くても拒む。それでも収束は Quarantine を出し、人間の回答で抜けられる
@@ -314,7 +309,7 @@ function breakPackedRef(place: WorkspaceConfig, ref: string): void {
 it.each([
   ["壊れた loose ref", "loose"],
   ["packed-refs の壊れた行", "packed"],
-] as const)("着地済みの祖先のブランチが名前の場所で%sで読めなければ、系譜の読みは「無い」と読んで飛ばさずに投げる(ADR 0427 決定1)", async (_form, form) => {
+] as const)("着地済みの祖先のブランチが名前の場所で%sでも、系譜の読みはそのブランチを読まず、着地を終えた記録で飛ばして保護ブランチへ帰す(ADR 0500 決定2)", async (_form, form) => {
   const c = await mergedRootAndChild("landed");
   const fresh = await reRegisterOnFreshClone(c);
   const added = workChild(c.db, c.clock, c.root.id);
@@ -324,9 +319,7 @@ it.each([
     writeFileSync(join(fresh.path, ".git", ref), "not a sha\n");
   } else breakPackedRef(fresh, ref);
 
-  expect(() => resolveTaskBranchLineage(c.db, fresh, added, "refs/remotes/origin/main")).toThrow(
-    form === "loose" ? `fatal: git show-ref: bad ref ${ref}` : `fatal: unexpected line in .git/packed-refs: zzzz ${ref}`,
-  );
+  expect(resolveTaskBranchLineage(c.db, fresh, added, "refs/remotes/origin/main").branch).toBeUndefined();
 });
 
 it("着地済みの祖先のブランチが名前の場所に在るかを読む前に、系譜の読みは基準と比べる(ADR 0370 決定1)", async () => {

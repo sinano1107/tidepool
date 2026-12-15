@@ -1341,10 +1341,18 @@ export function landingEndedByDeletionUnreached(db: Db, taskId: string, asOf?: n
 
 /** ADR 0421 決定5 と Status 追記: 系譜の読みが「着地済み」と数える祖先の記録 —— 着地がまだ終わっていない完了 task(`landingUnendedSql`、
  *  収束の候補と同じ読み —— local 着地を執行した根も外れる、ADR 0289 決定1)でなく、自身が内容の保護ブランチへの到達の記録(ADR 0434 決定1)か、
- *  運ぶ内容が無かった記録(`nothing_to_land`)を持つ。行の着地の状態 `landed`(`landing_finished` だけ)より広い。 */
-export function landedForLineage(db: Db, taskId: string): boolean {
+ *  運ぶ内容が無かった記録(`nothing_to_land`)を持つ。行の着地の状態 `landed`(`landing_finished` だけ)より広い。
+ *  ADR 0500 決定1・2: 着地済みならその最新の記録が持つ着地した tip を返し(local 着地は保護ブランチに置いた commit)、そうでなければ undefined。 */
+export function landedTipForLineage(db: Db, taskId: string): string | undefined {
   const unended = db.prepare(`SELECT 1 FROM tasks t WHERE t.id = ? AND ${landingUnendedSql("t")}`).get(taskId) !== undefined;
-  return !unended && hasRecordBetween(db, [taskId], [...REACHED_PROTECTED_BRANCH_KINDS, "nothing_to_land"]);
+  if (unended) return undefined;
+  const row = db
+    .prepare(
+      `SELECT COALESCE(json_extract(payload, '$.landed_tip'), json_extract(payload, '$.sha')) AS tip FROM events
+        WHERE task_id = ? AND kind IN ('local_merge_executed', 'landing_finished', 'nothing_to_land') ORDER BY id DESC LIMIT 1`,
+    )
+    .get(taskId) as { tip: string } | undefined;
+  return row?.tip;
 }
 
 /** 帰り先を奪う祖先が成果を持たない理由 —— 種類ごとの文で、削除の扉が着地を終えた祖先に失われた ref の文を流用しない(ADR 0421 決定3)。 */

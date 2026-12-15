@@ -122,7 +122,8 @@ it("人間の根の merge question は merge の回答の時点で CI を読み�
 // ADR 0374 決定13: 人間の根は profile を引かない —— merge 済みの PR の決着を記録するかを決める dial の読み(ADR 0482 決定9)も registry に当たらない
 it("外で merge された人間の根の PR は、registry を読まずに決着を記録する", async () => {
   const resolveAuthority = vi.fn((assignee: string | null): AuthorityProfile => {
-    throw new UnknownAgentError(assignee ?? "unset");
+    if (assignee === HUMAN_ACTOR_ID) throw new UnknownAgentError(assignee);
+    return profile("escalate");
   });
   const { workspace, db, clock, github, landing, root } = await humanRoot("landing-human-root-merged-outside", { resolveAuthority });
   await convergeOn(landing, root.id);
@@ -132,6 +133,7 @@ it("外で merge された人間の根の PR は、registry を読まずに決�
   await convergeOn(landing, root.id);
 
   expect(listEventsOfKinds(db, ["pr_merge_observed"]).map(({ task_id }) => task_id)).toEqual([root.id]);
-  expect(resolveAuthority).not.toHaveBeenCalled();
+  // merge の後に根へ帰っていた修理は自分で根になり(ADR 0500 決定3)、PR を開くときに自分の profile を読む —— 人間の根の profile は読まない
+  expect(resolveAuthority.mock.calls.map(([assignee]) => assignee)).not.toContain(HUMAN_ACTOR_ID);
   expect(agentQuarantines(db)).toEqual([]);
 });

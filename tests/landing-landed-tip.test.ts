@@ -1,0 +1,320 @@
+import { renameSync } from "node:fs";
+import { expect, it, vi } from "vitest";
+import { isAncestor } from "../src/git.js";
+import { submitAnswer } from "../src/human-verbs.js";
+import { createLanding, lastPushedHead, taskIdsAwaitingLanding } from "../src/landing.js";
+import { getTask, listBoard, type Task } from "../src/tasks.js";
+import { recordTaskCheckoutTip, taskDiff, type WorkspaceConfig } from "../src/workspace.js";
+import { FakeGitHubClient } from "./fakes.js";
+import { checkoutTaskBranch, commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, makeLandingWorkspace, makeWorkspace, prepareAtPickup } from "./harness.js";
+import {
+  attachUnsettledChild,
+  boardEvents,
+  commitThroughTaskCheckout,
+  completeThroughTaskCheckout,
+  convergeOn,
+  finish,
+  landingWork,
+  mergeOnGitHub,
+  openBoard,
+  openLocalMergeQuestions,
+  profile,
+  promotionFailures,
+  pushOutsideBoard,
+  resolversOf,
+} from "./landing-fixture.js";
+import { tempDir } from "./temp-dir.js";
+
+// ADR 0500: 着地を終えた記録は着地した tip を持ち、盤面はそれを持つ根を内容で読み直さない —— その tip の外の子孫は自分で根になって運ぶ。
+// 以下がこの規則を述べる唯一の場所(ADR 0107)。#4673 / #2120 の再現(server boundary)の場面を domain layer へ移したもの。
+
+vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
+
+type MergeMethod = "merge commit" | "squash";
+
+/** 収束が PR #1 を開いた done の根。dial は `escalate` —— 外の merge は tick が merge question の観測で記録する。checkout は保護ブランチに休む。 */
+async function escalatedRoot(name: string) {
+  const { workspace } = await makeLandingWorkspace(name);
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("escalate") });
+  const root = landingWork(db, clock);
+  checkoutTaskBranch(db, workspace, root.id);
+  commitWork(workspace.path, "feature.txt", "ready\n");
+  git(workspace.path, "checkout", "main");
+  finish(db, clock, root);
+  await landing.converge();
+  return { workspace, db, clock, github, landing, root: getTask(db, root.id)! };
+}
+
+/** GitHub が PR を merge する —— `squash` は出元 repo のタスクブランチを origin の保護ブランチへ squash し、`merge commit` は merge commit を作る。
+ *  GitHub はその PR を merge 済みと答える。手元の写しは動かさない。 */
+async function mergeOutside(workspace: WorkspaceConfig, github: FakeGitHubClient, taskId: string, method: MergeMethod) {
+  if (method === "squash") await mergeOnGitHub(workspace, taskId);
+  else {
+    const merger = await tempDir("tidepool-github-merge-commit-");
+    git(merger, "clone", workspace.repo!, ".");
+    git(merger, "fetch", workspace.head_repo!, `task/${taskId}`);
+    git(merger, "merge", "--no-ff", "-m", "merge the PR on GitHub", "FETCH_HEAD");
+    git(merger, "push", "origin", "main");
+  }
+  github.scriptMergedOutside(1);
+}
+
+/** 人間が GitHub で保護ブランチの file を変える(merge の後の編集・revert)。 */
+async function changeOnGitHub(workspace: WorkspaceConfig, change: (clone: string) => void) {
+  const clone = await tempDir("tidepool-github-change-");
+  git(clone, "clone", workspace.repo!, ".");
+  change(clone);
+  git(clone, "push", "origin", "main");
+}
+
+/** `taskId` のブランチが保護ブランチの写しに足す file —— 自分の差分だけの PR が出すもの(merge-base からの差分)。 */
+const ownDiff = (workspace: WorkspaceConfig, taskId: string) =>
+  git(workspace.path, "diff", "--name-only", `refs/remotes/origin/main...refs/heads/task/${taskId}`).split("\n").filter(Boolean);
+
+const contains = (workspace: WorkspaceConfig, ancestor: string, ref: string) => isAncestor(workspace, ancestor, ref);
+
+// ADR 0500 決定3・4(#4673 run A3・A5): merge を記録する前に根へ merge back された修理は、記録の後に自分の PR を開く
+it.each(["merge commit", "squash"] as const)("盤面が push する前に根へ merge back された修理は、GitHub が %s で PR を merge した後、merge を記録する回に自分の差分だけの PR を開き、根は失敗 question を立てずに merge した head で着地を終える", async (method) => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot(`landed-tip-merged-back-${method.replace(" ", "-")}`);
+  const merged = lastPushedHead(db, root.id)!;
+  const repair = attachUnsettledChild(db, clock, root.id);
+  await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
+  // 修理は根のブランチへ帰り、盤面が push する前に GitHub が PR(修理の前の head)を merge した —— 盤面はまだ記録していない
+  expect(contains(workspace, `task/${repair.id}`, `task/${root.id}`)).toBe(true);
+  await mergeOutside(workspace, github, root.id, method);
+
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: root.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+    { taskId: repair.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } },
+  ]);
+
+  expect(promotionFailures(db, root.id)).toEqual([]);
+  // story 29: 着地を終えた記録は、着地した tip(GitHub が merge した head)を持つ
+  expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: merged },
+  ]);
+  expect(github.requests.map(({ branch }) => branch)).toEqual([`task/${root.id}`, `task/${repair.id}`]);
+  expect(ownDiff(workspace, repair.id)).toEqual(["repair.txt"]);
+});
+
+// ADR 0500 決定2・3: merge された head に含まれる子孫は、PR を開かずに着地済み —— squash の後に保護ブランチが根の file を変えても内容で読み直さない
+it("merge された head に含まれる修理は、squash の後に保護ブランチが根の file を変えても、PR を開かずに着地済みと刻まれる", async () => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-descendant-inside");
+  const repair = attachUnsettledChild(db, clock, root.id);
+  await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
+  await landing.converge();
+  const merged = lastPushedHead(db, root.id)!;
+  expect(contains(workspace, `task/${repair.id}`, merged)).toBe(true);
+  await mergeOutside(workspace, github, root.id, "squash");
+  await changeOnGitHub(workspace, (clone) => commitWork(clone, "feature.txt", "edited on main\n"));
+  await landing.tick("outside_merge");
+
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: root.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+    { taskId: repair.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+  ]);
+
+  expect(github.requests).toHaveLength(1);
+  expect(boardEvents(db, repair.id, "nothing_to_land").map(({ payload }) => payload)).toEqual([
+    { kind: "nothing_to_land", base: "refs/remotes/origin/main", landed_tip: git(workspace.path, "rev-parse", `task/${repair.id}`) },
+  ]);
+});
+
+// ADR 0500 決定3(#4673 run B / #2120 の編集の入口): squash の後に保護ブランチが根の file を変えた場面 —— 修理は根へ帰らず、追いつきの conflict は解き手が受ける
+it("squash の後に保護ブランチが根の file を変えた場面で根へ merge back された修理は、記録の後に自分で根になり、追いつきの conflict は解き手が受け、着地を待つ完了タスクに数えられる", async () => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-squash-edit");
+  const repair = attachUnsettledChild(db, clock, root.id);
+  await mergeOutside(workspace, github, root.id, "squash");
+  await changeOnGitHub(workspace, (clone) => commitWork(clone, "feature.txt", "edited on main\n"));
+  await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
+  expect(contains(workspace, `task/${repair.id}`, `task/${root.id}`)).toBe(true);
+
+  await landing.converge();
+
+  expect(promotionFailures(db, root.id)).toEqual([]);
+  expect(boardEvents(db, root.id, "landing_finished")).toHaveLength(1);
+  expect(resolversOf(db, repair.id).map(({ status }) => status)).toEqual(["todo"]);
+  expect(github.requests.map(({ branch }) => branch)).toEqual([`task/${root.id}`]);
+  // story 27: 自分で根になった子孫は、着地を待つ完了タスクに数えられる —— 削除の扉と agent の Quarantine の解除が読む
+  expect(taskIdsAwaitingLanding(db, () => workspace, "tako", "tako")).toEqual([repair.id]);
+});
+
+// ADR 0500 決定6(#2120): 保護ブランチで外された根の内容も着地したと読み、運び直さない —— 下の修理は自分の差分だけを出す
+it("着地の後に保護ブランチで revert された根の下に足した修理は、根の内容を運び直さず、自分の差分だけの PR を開く", async () => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-reverted");
+  await mergeOutside(workspace, github, root.id, "merge commit");
+  await landing.tick("outside_merge");
+  await landing.converge();
+  await changeOnGitHub(workspace, (clone) => git(clone, "revert", "--no-edit", "-m", "1", "HEAD"));
+  const repair = attachUnsettledChild(db, clock, root.id);
+  await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
+
+  await expect(landing.converge()).resolves.toEqual([{ taskId: repair.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } }]);
+
+  expect(ownDiff(workspace, repair.id)).toEqual(["repair.txt"]);
+});
+
+// ADR 0500 決定5 / story 19: 着地を終えた記録は写しを読み直した後に書かれる —— 記録の後に登録した子は、根の内容を持つ保護ブランチから切られる
+it("merge を記録して着地を終えた根の下に後から登録した子は、読み直した保護ブランチ(根の内容を含む)から切られる", async () => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-child-after");
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+  await landing.converge();
+  const child = attachUnsettledChild(db, clock, root.id);
+
+  const place = await prepareAtPickup(db, workspace, child);
+
+  expect(git(workspace.path, "rev-parse", `task/${child.id}`)).toBe(git(workspace.path, "rev-parse", "refs/remotes/origin/main"));
+  expect(git(place.path, "show", "HEAD:feature.txt")).toBe("ready");
+});
+
+// ADR 0500 決定2: 途中の祖先 —— 根の PR に載った子の下の孫は根の着地した tip で読まれ、着地の後に内容を受けた子は帰り先になり自分で根になる
+/** 子 `child` を持つ根の PR が merge commit で GitHub に merge された盤面 —— 子の内容は根の PR に載っている。盤面はまだ merge を記録していない。 */
+async function rootWithChildMergedOutside(name: string) {
+  const c = await escalatedRoot(name);
+  const child = attachUnsettledChild(c.db, c.clock, c.root.id);
+  await completeThroughTaskCheckout(c.db, c.clock, c.workspace, child, "child.txt", "child\n");
+  await c.landing.converge();
+  expect(contains(c.workspace, `task/${child.id}`, lastPushedHead(c.db, c.root.id)!)).toBe(true);
+  await mergeOutside(c.workspace, c.github, c.root.id, "merge commit");
+  return { ...c, child: getTask(c.db, child.id)! };
+}
+
+it("根の PR に載った子の下に足した孫は、根の着地した tip で読まれて子へ帰らず、自分で根になって自分の差分だけの PR を開く", async () => {
+  const { workspace, db, clock, github, landing, root, child } = await rootWithChildMergedOutside("landed-tip-grandchild");
+  await landing.tick("outside_merge");
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: root.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+    { taskId: child.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+  ]);
+  const grandchild = attachUnsettledChild(db, clock, child.id);
+  await completeThroughTaskCheckout(db, clock, workspace, grandchild, "grandchild.txt", "grandchild\n");
+
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: grandchild.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } },
+  ]);
+  expect(github.requests.map(({ branch }) => branch).slice(1)).toEqual([`task/${grandchild.id}`]);
+  expect(ownDiff(workspace, grandchild.id)).toEqual(["grandchild.txt"]);
+});
+
+it("根の PR が merge された後に新しい内容を受けた子は、記録の後も孫の帰り先で、自分で根になって両方の内容の PR を開く", async () => {
+  const { workspace, db, clock, github, landing, root, child } = await rootWithChildMergedOutside("landed-tip-intermediate");
+  await commitThroughTaskCheckout(db, clock, workspace, child, "child-more.txt", "after the merge\n");
+  const grandchild = attachUnsettledChild(db, clock, child.id);
+  await completeThroughTaskCheckout(db, clock, workspace, grandchild, "grandchild.txt", "grandchild\n");
+  expect(contains(workspace, `task/${grandchild.id}`, `task/${child.id}`)).toBe(true);
+  await landing.tick("outside_merge");
+
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: root.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+    { taskId: child.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } },
+  ]);
+  expect(github.requests.map(({ branch }) => branch).slice(1)).toEqual([`task/${child.id}`]);
+  expect(ownDiff(workspace, child.id).sort()).toEqual(["child-more.txt", "grandchild.txt"]);
+});
+
+// ADR 0500 決定1・2(story 23): ローカル着地の根の下でも同じ規則 —— 置いた commit に含まれる子孫は着地済み、含まれない子孫は自分で根になる
+it("ローカル着地した根の下で、着地に含まれた修理は着地済みと刻まれ、着地の後に足して完了した修理は自分の local merge question を立てる", async () => {
+  const workspace = await makeWorkspace("landed-tip-local");
+  const { db, clock } = await openBoard();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github: null });
+  const root = await completeThroughTaskCheckout(db, clock, workspace, landingWork(db, clock, workspace.name), "feature.txt", "ready\n");
+  const inside = attachUnsettledChild(db, clock, root.id);
+  await completeThroughTaskCheckout(db, clock, workspace, inside, "inside.txt", "inside\n");
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ form: "local_merge_question" });
+  const [question] = openLocalMergeQuestions(db, root.id);
+  const base = await tempDir("tidepool-task-checkouts-");
+  await submitAnswer({ db, pollNow: () => {}, landing, workspace, workspacesDir: base }, getTask(db, question!.id)!, ["merge"], undefined, () => clock.now(), "webui");
+  const after = attachUnsettledChild(db, clock, root.id);
+  await completeThroughTaskCheckout(db, clock, workspace, after, "after.txt", "after the landing\n");
+
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: inside.id, verdict: { kind: "nothing_to_land", base: "main" } },
+    { taskId: after.id, verdict: { kind: "landed", form: "local_merge_question" } },
+  ]);
+  expect(boardEvents(db, inside.id, "nothing_to_land").map(({ payload }) => payload)).toEqual([
+    { kind: "nothing_to_land", base: "main", landed_tip: git(workspace.path, "rev-parse", `task/${inside.id}`) },
+  ]);
+});
+
+// ADR 0500 決定5(story 16〜18): 決着の記録は必ず書き、着地を終える記録は写しを読み直し merge された head を取り込めてから書く。書けない回は書かず、次の回が書く
+it.each([
+  ["保護ブランチの写しを読み直せない", "refresh"],
+  ["merge された head の commit を取り込めない", "fetch"],
+] as const)("%s回は、決着の記録を残して着地を終える記録を書かず、次の回が書いて失敗 question を閉じる", async (_, broken) => {
+  const { workspace, db, github, landing, root } = await escalatedRoot(`landed-tip-unfinished-${broken}`);
+  // GitHub が merge した head は、出元 repo にだけある(盤面の外の push)
+  const head = await pushOutsideBoard(workspace, root.id);
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+  expect(boardEvents(db, root.id, "pr_merge_observed").map(({ payload }) => payload)).toEqual([{ kind: "pr_merge_observed", pr_number: 1, head }]);
+  const unreachable = broken === "refresh" ? workspace.repo! : workspace.head_repo!;
+  renameSync(unreachable, `${unreachable}.away`);
+
+  await expect(landing.converge()).resolves.toMatchObject([{ taskId: root.id, verdict: { kind: "failed" } }]);
+  await landing.converge();
+  expect(boardEvents(db, root.id, "landing_finished")).toEqual([]);
+  expect(promotionFailures(db, root.id).filter(({ status }) => status === "todo")).toHaveLength(1);
+
+  renameSync(`${unreachable}.away`, unreachable);
+  await landing.converge();
+
+  expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: head },
+  ]);
+  expect(listBoard(db).filter((q) => q.question_pending_pr_promotion_task_id === root.id && q.status === "todo")).toEqual([]);
+});
+
+// ADR 0500 決定3 / ADR 0482 決定9(story 28): `external` の根の外の merge は記録しないが、収束が読んだ head で着地を終え、根へ帰った子孫は自分で根になる
+it("external の根の PR が外で merge された後、収束が根を読むまでに根へ帰った修理は、収束の回に自分の PR を開き、根は決着を記録せず読んだ head で着地を終える", async () => {
+  const { workspace } = await makeLandingWorkspace("landed-tip-external");
+  const { db, clock } = await openBoard();
+  const github = new FakeGitHubClient();
+  const landing = createLanding({ defaultAgentName: "tako", db, clock, workspace, github, resolveAuthority: () => profile("external") });
+  const root = landingWork(db, clock);
+  checkoutTaskBranch(db, workspace, root.id);
+  commitWork(workspace.path, "feature.txt", "ready\n");
+  git(workspace.path, "checkout", "main");
+  finish(db, clock, root);
+  await landing.converge();
+  const merged = lastPushedHead(db, root.id)!;
+  const repair = attachUnsettledChild(db, clock, root.id);
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+  await completeThroughTaskCheckout(db, clock, workspace, repair, "repair.txt", "fixed\n");
+
+  await expect(landing.converge()).resolves.toEqual([
+    { taskId: root.id, verdict: { kind: "nothing_to_land", base: "refs/remotes/origin/main" } },
+    { taskId: repair.id, verdict: { kind: "landed", form: "pull_request_opened", prNumber: 2 } },
+  ]);
+  expect(boardEvents(db, root.id, "pr_merge_observed")).toEqual([]);
+  expect(boardEvents(db, root.id, "landing_finished").map(({ payload }) => payload)).toEqual([
+    { kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: merged },
+  ]);
+  expect(ownDiff(workspace, repair.id)).toEqual(["repair.txt"]);
+});
+
+// ADR 0479 決定2(story 20): 走っている子孫の差分の始点は、帰り先が根から保護ブランチへ変わっても、ブランチを切った commit の記録から変わらない
+it("根のブランチから切って走っている修理の差分の始点は、根の merge を記録して帰り先が保護ブランチに変わっても、切った commit のまま", async () => {
+  const { workspace, db, clock, github, landing, root } = await escalatedRoot("landed-tip-diff-start");
+  const rootTip = git(workspace.path, "rev-parse", `task/${root.id}`);
+  const repair = attachUnsettledChild(db, clock, root.id);
+  const place = await prepareAtPickup(db, workspace, repair);
+  commitWork(place.path, "repair.txt", "fixed\n");
+  // 完了の門の前半と同じく、盤面が tip を名前の場所へ引く(ADR 0356 決定3)
+  const tip = recordTaskCheckoutTip(db, place, repair.id, clock.now());
+  const running = (): Task => getTask(db, repair.id)!;
+  expect(taskDiff(db, workspace, running(), () => clock.now(), tip)).toEqual({ forkSource: rootTip, start: rootTip });
+
+  await mergeOutside(workspace, github, root.id, "squash");
+  await landing.tick("outside_merge");
+  await landing.converge();
+  expect(boardEvents(db, root.id, "landing_finished")).toHaveLength(1);
+
+  expect(taskDiff(db, workspace, running(), () => clock.now(), tip)).toEqual({
+    forkSource: git(workspace.path, "rev-parse", "refs/remotes/origin/main"),
+    start: rootTip,
+  });
+});

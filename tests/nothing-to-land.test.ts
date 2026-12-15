@@ -6,6 +6,7 @@ import {
   commitWork,
   completeIntegrationReviews,
   GIT_FIXTURE_TEST_TIMEOUT,
+  git,
   HOUR,
   makeRemoteBackedWorkspace,
   makeWorkspace,
@@ -47,7 +48,7 @@ it("purely-local の root work が差分ゼロで完了すると、merge questio
       actor_id: "tidepool",
       origin: "board",
       kind: "nothing_to_land",
-      payload: { kind: "nothing_to_land", base: "main" },
+      payload: { kind: "nothing_to_land", base: "main", landed_tip: git(workspace.path, "rev-parse", `task/${task.id}`) },
     }),
   );
 });
@@ -76,7 +77,7 @@ it("remote-backed の root work が差分ゼロで完了すると、PR を開か
       actor_id: "tidepool",
       origin: "board",
       kind: "nothing_to_land",
-      payload: { kind: "nothing_to_land", base: "refs/remotes/origin/main" },
+      payload: { kind: "nothing_to_land", base: "refs/remotes/origin/main", landed_tip: git(workspace.path, "rev-parse", `task/${task.id}`) },
     }),
   );
 });
@@ -111,6 +112,7 @@ it("同じ内容が squash で保護ブランチへ着地済みなら、履歴�
       payload: {
         kind: "nothing_to_land",
         base: "refs/remotes/origin/main",
+        landed_tip: git(workspace.path, "rev-parse", `task/${task.id}`),
       },
     }),
   );

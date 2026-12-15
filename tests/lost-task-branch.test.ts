@@ -259,7 +259,7 @@ it("死んだ祖先を数える task は、間に無事な祖先を挟んでも�
 it("透明か死んだかは失われた時点の記録で決まる —— 失われた後に生きている根が着地しても、死んだ task は死んだまま(ADR 0380 決定1 Status 追記、ADR 0375 決定6、#3297)", async () => {
   const { b, root, healthy, child } = await deadTaskUnderLivingRoot("dead-ancestor-root-lands-later");
 
-  appendEvent(b.db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge" }, at: b.clock.now() });
+  appendEvent(b.db, { taskId: root.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: "0".repeat(40) }, at: b.clock.now() });
 
   for (const task of [healthy, child]) expect(lineageOf(b, task)).toEqual(NO_RETURN);
 });
@@ -372,14 +372,14 @@ async function lostUnderRootRecord(name: string, record: TaskScopedPayload, afte
 
 const REACHED: TaskScopedPayload[] = [
   { kind: "local_merge_executed", sha: "0".repeat(40) },
-  { kind: "landing_finished", pr_number: 1, basis: "merge" },
+  { kind: "landing_finished", pr_number: 1, basis: "merge", landed_tip: "0".repeat(40) },
 ];
 // ADR 0434 決定1: PR の merge の記録は、merge の後に根へ merge back した内容が届いたことを言わない
 const NOT_REACHED: TaskScopedPayload[] = [
-  { kind: "nothing_to_land", base: "0".repeat(40) },
+  { kind: "nothing_to_land", base: "main", landed_tip: "0".repeat(40) },
   { kind: "pr_close_observed", pr_number: 1 },
-  { kind: "pr_merged", pr_number: 1 },
-  { kind: "pr_merge_observed", pr_number: 1 },
+  { kind: "pr_merged", pr_number: 1, head: "0".repeat(40) },
+  { kind: "pr_merge_observed", pr_number: 1, head: "0".repeat(40) },
 ];
 
 it.each(REACHED)("数える祖先が完了の後に `$kind` を持てば、編集のあった失われた task は透明 —— 子は保護ブランチへ帰り、レビューは残る(ADR 0380 決定1、pin H12)", async (record) => {
@@ -1740,7 +1740,7 @@ const loseTransparentByAncestor: LoseOnRemote = async (c) => {
   const child = await completeThroughTaskCheckout(c.db, c.clock, c.workspace, attachUnsettledChild(c.db, c.clock, parent.id), "child.txt", "child\n");
   await completeThroughTaskCheckout(c.db, c.clock, c.workspace, getTask(c.db, parent.id)!, "parent.txt", "parent\n");
   // fixture の dial は `external` で外の merge を観測しないので、親の内容が届いた記録は手で書く(#3582 の実測)
-  appendEvent(c.db, { taskId: parent.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "content" }, at: c.clock.now() });
+  appendEvent(c.db, { taskId: parent.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: "0".repeat(40) }, at: c.clock.now() });
   loseThroughBoard(c, child);
   loseThroughBoard(c, getTask(c.db, parent.id)!);
 };

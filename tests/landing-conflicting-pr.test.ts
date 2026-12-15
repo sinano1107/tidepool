@@ -635,19 +635,23 @@ it("外で merge された PR の収束が根の dial を読めなければ、�
   expect(listEvents(c.db, c.work.id).filter(({ kind }) => OUTCOMES.includes(kind))).toEqual([]);
 });
 
-// ADR 0482 決定4: 運ばないのは解き手の解決だけ —— 最後に push した head の後に届いた修理の内容は、外の merge の後も今どおり積み残しとして問う
-it("最後に push した head の後に修理が帰った根は、解き手の解決が上に載っていても、外の merge の後に修理の内容を積み残しとして問う", async () => {
+// ADR 0500 決定3・4・8: 最後に push した head の後に根へ帰った修理は自分で根になって運び、根の解き手は根にならず、その解決は運ばない
+it("最後に push した head の後に修理と解き手の解決が根へ帰った後に PR が外で merge されれば、根は失敗 question を立てずに着地を終え、修理は自分で根になり、解き手は根にならない", async () => {
   const c = await prOnMovedProtected("repair-and-resolution-after-outside-merge", "escalate");
-  tearDownRepair(c.db, c.clock, c.workspace, await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id));
+  const repair = await settleRepairNotMergedBack(c.db, c.clock, c.workspace, c.work.id);
+  tearDownRepair(c.db, c.clock, c.workspace, repair);
   c.github.scriptMergeable(1, "CONFLICTING");
   await c.landing.tick("outside_merge");
   const [resolver] = c.resolvers();
   await completeResolver(c.db, c.clock, c.workspace, resolver!, (checkout) => writeFileSync(join(checkout, "feature.txt"), "protected version\ntask version\n"));
   await resolveAndMergeOutside(c);
 
-  expect(await convergeOn(c.landing, c.work.id)).toMatchObject({ kind: "failed", reason: "pull_request_already_merged" });
+  const verdicts = await c.landing.converge();
 
-  expect(promotionFailures(c.db, c.work.id)).toHaveLength(1);
+  expect(verdicts.map(({ taskId }) => taskId)).toEqual([c.work.id, repair.id]);
+  expect(verdicts[0]!.verdict).toMatchObject({ kind: "nothing_to_land" });
+  expect(promotionFailures(c.db, c.work.id)).toEqual([]);
+  expect(c.github.requests.map(({ branch }) => branch)).not.toContain(`task/${resolver!.id}`);
 });
 
 // ADR 0482 決定5: 外の観測が閉じるのは作業台の question だけ —— 同じ根に開いている食い違いの question(ADR 0399 決定5)は閉じず、数え直しの起点にもしない

@@ -143,7 +143,7 @@ it("retry が答えている根を回が撃たなければ、閉じた PR・未�
   });
 
   const done = finish(db, clock, landingWork(db, clock));
-  appendEvent(db, { taskId: done.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "main" }, at: clock.now() });
+  appendEvent(db, { taskId: done.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "main", landed_tip: "0".repeat(40) }, at: clock.now() });
   registerPrPromotionFailureQuestion(db, done, "stale", clock.now());
   const [stale] = promotionFailures(db, done.id);
   await expect(convergeOn(landing, done.id, stale!.id)).resolves.toMatchObject({ kind: "excluded", reason: "not_a_root" });
@@ -162,7 +162,7 @@ const landingThatFirst = (c: Awaited<ReturnType<typeof pushedRoot>>, effect: () 
 };
 /** 根の着地を終わらせる記録 —— 根は候補から外れる。 */
 const endLanding = (c: Awaited<ReturnType<typeof pushedRoot>>) => () =>
-  appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "main" }, at: c.clock.now() });
+  appendEvent(c.db, { taskId: c.work.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "nothing_to_land", base: "main", landed_tip: "0".repeat(40) }, at: c.clock.now() });
 const refusalOf = (answer: Promise<unknown>) =>
   answer.then(
     () => undefined,
@@ -2379,7 +2379,7 @@ it.each(["failure", "pending"] as const)("盤面の外で merge 済みの PR は
   expect(await readOnNextTick(landing, github)).toEqual([]);
   expect(mergeQuestions(db)).toEqual([]);
   expect(boardEvents(db, work.id, "pr_merge_observed")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1, head: expect.any(String) } },
   ]);
 });
 
@@ -2398,7 +2398,7 @@ it("盤面の名義(app/tidepool-board)で merge 済みの PR がキューに残
   expect(await readOnNextTick(landing, github)).toEqual([]);
   expect(mergeQuestions(db)).toEqual([]);
   expect(boardEvents(db, work.id, "pr_merged")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1, head: expect.any(String) } },
   ]);
   expect(boardEvents(db, work.id, "pr_merge_observed")).toEqual([]);
 });
@@ -2434,7 +2434,7 @@ it("CI を読んだ後に盤面の外で merge されて merge が失敗した P
   expect(await readOnNextTick(landing, github)).toEqual([]);
   expect(mergeQuestions(db)).toEqual([]);
   expect(boardEvents(db, work.id, "pr_merge_observed")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merge_observed", pr_number: 1, head: expect.any(String) } },
   ]);
   expect(boardEvents(db, work.id, "pr_merged")).toEqual([]);
 });
@@ -2452,7 +2452,7 @@ it("merge が失敗した後の読み直しで盤面の名義で merge 済みと
   expect(await readOnNextTick(landing, github)).toEqual([]);
   expect(mergeQuestions(db)).toEqual([]);
   expect(boardEvents(db, work.id, "pr_merged")).toEqual([
-    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1 } },
+    { actor_id: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: 1, head: expect.any(String) } },
   ]);
   expect(boardEvents(db, work.id, "pr_merge_observed")).toEqual([]);
 });
