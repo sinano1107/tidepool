@@ -1,5 +1,7 @@
 # merge back の conflict は書く先だけを止め、収束が立てる解き手が受ける —— 書く先は一度に1つの手が専有する
 
+**Status 追記: 決定2 の「上限は運ぶ内容ごとに2本」は、(書く先, 運ばれる側) ごとの区切りで2本に置き換わる。書く先の作業台の question は、運ばれる側を ref として持ち(保護ブランチを含む)、根の追いつきの倒れ・託したとき・local 着地の倒れも受ける。決定5・6 の専有が ADR 0482 決定5 の「解けなかった」の印である([ADR 0503](0503-a-root-catch-up-conflict-is-one-case-of-the-write-target-rule-and-the-unresolved-mark-is-the-write-target-held-by-a-workbench-question.md)、2026-12-15、issue #4687)。**
+
 2026-12-11 の triage と grilling(issue #4509、#3189 の Q26 / ADR 0482 から渡された問い)で決定。子の `task/<C>` を帰り先の `task/<D>` へ
 merge back して conflict すると、盤面は workspace ごと Quarantine に落としていた。壊れているのは (D, C) の組1つなのに、同じ workspace の
 関係の無い根の pickup まで止まり、人間の受理と作業台での解決を待つ —— その人間の commit は門 #4463(ADR 0474)の数を戻す。ADR 0482 は
