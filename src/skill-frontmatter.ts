@@ -82,7 +82,12 @@ function checkFrontmatter(raw: string): FrontmatterVerdict {
   if (!text.startsWith("---") || text.startsWith("---\n---\n")) return { keys: [] };
   const split = splitFrontmatter(text);
   if (!split) return { unparseable: "the frontmatter has no closing ---" };
-  const doc = parseDocument(split.frontmatter);
+  const parsed = parseSkillFrontmatter(split.frontmatter);
+  return "keys" in parsed ? { keys: parsed.keys } : parsed;
+}
+
+export function parseSkillFrontmatter(frontmatter: string): { doc: ReturnType<typeof parseDocument>; keys: string[] } | { unparseable: string } {
+  const doc = parseDocument(frontmatter);
   if (doc.errors.length > 0) return { unparseable: doc.errors[0]!.message };
   let reused = false;
   visit(doc, (_key, node) => {
@@ -92,14 +97,14 @@ function checkFrontmatter(raw: string): FrontmatterVerdict {
     }
   });
   if (reused) return { unparseable: "the frontmatter uses a YAML alias, anchor or merge key" };
-  if (doc.contents === null) return { keys: [] };
+  if (doc.contents === null) return { doc, keys: [] };
   if (!isMap(doc.contents)) return { unparseable: "the frontmatter is not a mapping" };
   const keys: string[] = [];
   for (const { key } of doc.contents.items) {
     if (!isScalar(key)) return { unparseable: "the frontmatter has a key that is not a scalar" };
     if (!ALLOWED_SKILL_KEYS.has(String(key.value))) keys.push(String(key.value));
   }
-  return { keys };
+  return { doc, keys };
 }
 
 /** A path as a walk sees it: a directory's entries, a file (no `dir`), or a link leaving what the walk may follow. `id` is the

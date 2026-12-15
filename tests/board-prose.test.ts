@@ -261,10 +261,10 @@ it("expands skill references in the agent definition only, an unlocked one to it
     ...input,
     doctrine: reference,
     workspaceSkillNames: new Set(["ponytail", "guide"]),
-    skillCallNames: new Map([["guide", "tidepool-unlocked:guide"]]),
+    skillCallNames: new Map([["guide", "repo:guide"]]),
   });
 
-  expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and tdd and tidepool-unlocked:guide", missing_skill_references: ["tdd"] });
+  expect(parts.find(({ part }) => part === "definition")).toMatchObject({ text: "ponytail and tdd and repo:guide", missing_skill_references: ["tdd"] });
   expect(parts.find(({ part }) => part === "doctrine")?.text).toContain(reference);
 });
 

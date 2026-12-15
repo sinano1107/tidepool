@@ -5987,14 +5987,14 @@ it("Claude's stale settle retains its spawn identity and leaves graceful stop co
 });
 
 // ADR 0448 決定7: 解錠の列は checkout の skill の写しを盤面所有の plugin の dir に置き、worker と列挙の ping の両方へ `--plugin-dir` で渡す。
-// 写しの中身(frontmatter を外す・隣の file)は tests/skill-injection.test.ts、許可の解決は tests/skill-denials.test.ts が言う
+// 写しの中身は tests/skill-injection.test.ts、許可の解決は tests/skill-overrides.test.ts が言う
 describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
   const unlockingMd = (unlock: string) =>
     `---\nversion: 1\nauthority: standard\nprovider: anthropic\ndescription: d\nskills:\n  - "@workspace"\nunlock_skills: [${unlock}]\n---\nUse {{skill:guide}}.\n`;
   const unlockWorker = async (unlock: string, extra: Partial<ConstructorParameters<typeof ClaudeCodeWorker>[0]> = {}) => {
     const wsDir = await tempDir("tidepool-ws-");
     await mkdir(join(wsDir, ".claude", "skills", "guide"), { recursive: true });
-    await writeFile(join(wsDir, ".claude", "skills", "guide", "SKILL.md"), "---\nname: guide\ndisable-model-invocation: true\n---\nFollow the chart.\n");
+    await writeFile(join(wsDir, ".claude", "skills", "guide", "SKILL.md"), "---\nname: guide\ndescription: Follow the chart.\ndisable-model-invocation: true\nallowed-tools: Write\n---\nFollow the chart.\n");
     // Codex の置き場にだけある skill —— Claude には届けない(ADR 0497 決定3)
     await mkdir(join(wsDir, ".agents", "skills", "codex-only"), { recursive: true });
     await writeFile(join(wsDir, ".agents", "skills", "codex-only", "SKILL.md"), "---\nname: codex-only\n---\nCodex chart.\n");
@@ -6004,7 +6004,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
       {
         enumerateSkills: async (_cwd, pluginDir) => {
           pings.push(pluginDir);
-          return { skills: ["guide"], agents: [], slashCommands: ["guide"] };
+          return { skills: ["guide", "repo:guide"], agents: [], slashCommands: ["guide", "repo:guide"] };
         },
         ...extra,
       },
@@ -6028,8 +6028,9 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     expect(filesystem.allowRead).toContain(dir);
     expect(filesystem.allowWrite.filter((root: string) => dir === root || dir.startsWith(`${root}/`))).toEqual([]);
     expect(realpathSync(dir).startsWith(`${realpathSync(wsDir)}/`)).toBe(false);
-    expect(systemText(calls[0]!.args)).toContain("Use tidepool-unlocked:guide.");
+    expect(systemText(calls[0]!.args)).toContain("Use repo:guide.");
     const spawned = listEvents(db, "task-unlock").find((e) => e.kind === "worker_spawned")!;
+    expect(spawned.payload).toMatchObject({ unlock_dropped_keys: [{ name: "guide", keys: ["allowed-tools"] }] });
     expect(spawned.payload).not.toHaveProperty("unlock_missing");
 
     emitExit(0, null);
@@ -6043,7 +6044,7 @@ describe("解錠の列の plugin の置き場(ADR 0448 決定7)", () => {
     // `@workspace` は元の guide を許すが、写しを届けたのでその spawn では閉じる
     expect(skillOff(calls[0]!.args)).toEqual(["guide"]);
     const spawned = listEvents(db, "task-unlock-closes-source").find((e) => e.kind === "worker_spawned")!;
-    expect(spawned.payload).toMatchObject({ skills: { permitted: ["tidepool-unlocked:guide"] } });
+    expect(spawned.payload).toMatchObject({ skills: { permitted: ["repo:guide"] } });
   });
 
   it("列挙の ping の注文は置き場を --plugin-dir で運び、置き場が無ければ運ばない", () => {

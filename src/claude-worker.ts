@@ -2091,6 +2091,7 @@ export class ClaudeCodeWorker implements WorkerAdapter {
             skills: enforcement.skills,
             // ADR 0448 決定7: 解錠の列が名指したが届けなかった skill
             ...(injection.unlockMissing.length > 0 && { unlock_missing: injection.unlockMissing }),
+            ...(injection.unlockDroppedKeys.length > 0 && { unlock_dropped_keys: injection.unlockDroppedKeys }),
             ...(github.hidden && { github_verbs_hidden: github.hidden }),
           },
           at: this.options.clock.now(),

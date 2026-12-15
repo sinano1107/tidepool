@@ -171,18 +171,52 @@ limactl shell tidepool -- bash -lc 'B=~/.local/share/claude/versions/<new versio
 If either is 0, find out how the new version spells that setting, then change the env in the same PR
 as the pin.
 
-Then check that `--plugin-dir` still loads the board's copies of unlocked skills under the name the
-board writes into agent definitions (ADR 0448 決定7). The board copies such a skill with no
-frontmatter into a plugin named `tidepool-unlocked` and expands `{{skill:<name>}}` to
-`tidepool-unlocked:<name>`. The line below builds the same shape and runs the zero-token `/usage`
-ping. It must print `True True`: the plugin is loaded, and the copy is listed under that call name:
+Then check that `--plugin-dir` still loads and advertises an unlocked skill as `repo:<name>` while
+the original is off (ADR 0497 決定2・8 / ADR 0501 決定1). The copy carries the board's `name` and an
+allowed `description`. The per-task `--settings` file switches off the bare `probe` name. The
+command checks the init line and asks Haiku to call the copy and return its marker. The prompt
+supplies neither the call name nor the marker. Expect `repo:probe ran with probe off`.
 
 ```bash
-limactl shell tidepool -- bash -lc 'S=$(mktemp -d); mkdir -p $S/p/.claude-plugin $S/p/skills/probe $S/cwd; echo "{\"name\":\"tidepool-unlocked\"}" > $S/p/.claude-plugin/plugin.json; echo "Say hello." > $S/p/skills/probe/SKILL.md; cd $S/cwd && ~/.local/share/claude/versions/<new version> -p /usage --output-format stream-json --verbose --model haiku --max-turns 1 --setting-sources project --plugin-dir $S/p < /dev/null | head -1 | python3 -c "import json,sys; d=json.loads(sys.stdin.readline()); print(any(p[\"name\"] == \"tidepool-unlocked\" for p in d[\"plugins\"]), \"tidepool-unlocked:probe\" in d[\"slash_commands\"])"; rm -rf $S'
+limactl shell tidepool -- bash -s -- '<new version>' <<'BASH'
+set -eu
+cli="$HOME/.local/share/claude/versions/$1"
+probe=$(mktemp -d)
+trap 'rm -rf "$probe"' EXIT
+mkdir -p "$probe/plugin/.claude-plugin" "$probe/plugin/skills/probe" "$probe/work/.claude/skills/probe"
+printf '%s\n' '{"name":"repo"}' > "$probe/plugin/.claude-plugin/plugin.json"
+printf '%s\n' '---' 'name: probe' 'description: Supplies the unlocked-copy probe marker.' '---' \
+  'The unlocked-copy probe marker is repo-tako-7fr.' > "$probe/plugin/skills/probe/SKILL.md"
+printf '%s\n' '---' 'name: probe' 'description: Supplies the original probe marker.' '---' \
+  'The original probe marker is original-kani-3kp.' > "$probe/work/.claude/skills/probe/SKILL.md"
+printf '%s\n' '{"skillOverrides":{"probe":"off"}}' > "$probe/settings.json"
+cd "$probe/work"
+"$cli" -p 'Use the Skill tool to find the unlocked-copy probe marker. Reply with only the marker.' \
+  --model haiku --max-turns 3 --tools Skill --setting-sources project --strict-mcp-config \
+  --settings "$probe/settings.json" --plugin-dir "$probe/plugin" --output-format stream-json --verbose \
+  < /dev/null > "$probe/stream.jsonl"
+python3 - "$probe/stream.jsonl" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1]) as stream:
+    rows = [json.loads(line) for line in stream]
+init = next(row for row in rows if row.get("type") == "system" and row.get("subtype") == "init")
+assert "repo:probe" in init["skills"], init["skills"]
+assert "probe" not in init["skills"] and "probe" not in init["slash_commands"], init
+assert any(
+    block.get("type") == "tool_use" and block.get("name") == "Skill" and block["input"].get("skill") == "repo:probe"
+    for row in rows if row.get("type") == "assistant" for block in row["message"]["content"]
+), "Skill did not call repo:probe"
+result = next(row for row in rows if row.get("type") == "result")
+assert result.get("result", "").strip() == "repo-tako-7fr", result
+print("repo:probe ran with probe off")
+PYTHON
+BASH
 ```
 
-If the plugin is missing, find out how the new version takes a plugin directory. If the call name has
-another form, change the call name `src/skill-injection.ts` builds from `UNLOCK_PLUGIN` in the same PR as the pin.
+If the check fails, inspect how the new version loads the plugin, lists the copy, and applies the
+override. Resolve any change to those prerequisites in the same PR as the pin.
 
 Then check that a symlinked `CLAUDE.md` is still read under `--setting-sources project` (#4593). The
 repo's `CLAUDE.md` is a symlink to `AGENTS.md`, and the board's workers start with that flag. The line

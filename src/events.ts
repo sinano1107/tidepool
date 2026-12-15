@@ -545,10 +545,11 @@ export type EventPayload =
        *  name is not in `permitted`. ADR 0501 決定3: on Claude, `permitted` and `host` leave out every name the spawn closed. Codex records and Claude records before it have none. */
       skills: { workspace: string[]; host: string[]; permitted: string[]; paths?: Record<string, string>; withheld?: WithheldSkill[] };
       /** ADR 0448 決定7: the agent's unlock column names this spawn delivered no copy for —— only in the other harness's skill places
-       *  (ADR 0497 決定4; a name in no place stops the pair instead), a source whose copy could not be made, or (Codex) a skill whose
-       *  `agents/openai.yaml` closes implicit invocation. Claude's
-       *  delivered copies are in `skills.permitted` under their plugin call names. Absent when none was. */
+       *  (ADR 0497 決定4; a name in no place stops the pair), or (Codex) a skill whose `agents/openai.yaml` closes implicit invocation.
+       *  Claude's delivered copies are in `skills.permitted` under their plugin call names. Absent when there are no such names. */
       unlock_missing?: string[];
+      /** ADR 0497 決定2: frontmatter keys outside the allowed set dropped from delivered Claude copies, by source skill name. */
+      unlock_dropped_keys?: { name: string; keys: string[] }[];
       /** ADR 0450 決定2: the GitHub verbs request ∩ ceilings gave this session but the board hid from it, and why. Absent when none was. */
       github_verbs_hidden?: GitHubVerbsHidden;
     }

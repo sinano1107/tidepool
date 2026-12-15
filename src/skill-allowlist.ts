@@ -78,10 +78,9 @@ export type CheckoutSkills = { carried: string[]; entries: string[] };
  *  enumerated − permitted, which each Harness closes its own way (Claude: `skillOverrides` `off`, ADR 0501 決定1; Codex: a
  *  path-scoped `enabled=false`). Entries are already
  *  grammar-validated (registry.ts). Both lists follow the enumeration order; `host` is the effective `@host` set
- *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set (ADR 0448 決定7): the call names of
- *  the copies this spawn delivers for the agent's unlock column. They open on their own, after the enumerated ones — the
- *  CLI does not list a frontmatter-less copy in init `skills` (2.1.337) — and any other name under their plugin stays
- *  closed, since it is in no known set. */
+ *  the spawn records (ADR 0335 決定3). `unlockedCallNames` is the third positively known set: the `repo:<name>` calls this
+ *  spawn delivers for the unlock column (ADR 0497 決定2・8). The copies can appear in init `skills`, and their call names
+ *  are added once after the other permitted names. Other names under their plugin stay closed. */
 export function resolveSkillAllowlist(
   allowlist: string[],
   enumerated: string[],
@@ -105,8 +104,7 @@ export function resolveSkillAllowlist(
     ...enumerated.filter(
       (skill) => !unlockedCallNames.includes(skill) && (carried.has(skill) || hostSet.has(skill)) && allowlist.some((entry) => permits(entry, skill)),
     ),
-    // shortcut: 帰責の判事はこの呼び名を見ない —— ADR 0325 決定2 の見た集合は init 行で、写しは init の `skills` に載らず、workspace の
-    // 列は checkout の scan。#4609 で決める
+    // shortcut: 帰責の判事は init の `skills` に載る `repo:<name>` も workspace / host の列で引く。どちらにも無い写しの帰責は #4609 で決める。
     ...unlockedCallNames,
   ];
   const allowed = new Set(permitted);
