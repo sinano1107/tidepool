@@ -6,6 +6,8 @@
 
 **Status 追記: やり直しの鍵(#4501 の規則)の「ref があって event が無ければ event と question だけを足す」で、2段目は1段目が書いた ref も名指す —— 入れ子の worktree の項目は本文から名札を、番号付きの ref は名札を持たず名指す。盤面が持つ出口の question も pickup の下の ref を名指す([ADR 0506](0506-a-kept-work-question-names-every-ref-under-its-pickup-and-a-stopped-release-retry-says-only-what-names-and-board-written-bodies-show.md)、2026-12-16、issue #4728)。**
 
+**Status 追記: 決定1 の2段目は1段目と同じ判定を撃ち、worker の git からしか得られない材料(tracked な file、linked worktree の位置、隠した settings、stub が tracked かどうか)は記録の親で代用する —— ignore は当て続け、記録の親が追う file には効かせない。symlink も取る。盤面が持つ出口(決定2)の一覧と数は regular file のまま([ADR 0509](0509-the-second-stage-of-a-release-runs-the-first-stages-judgment-with-the-recorded-parent-standing-in-for-what-only-the-workers-git-could-tell.md)、2026-12-16、issue #4810)。**
+
 2026-12-10 の grilling(issue #4340、族は #3536・#3057・#3535)で決定した。ADR 0465 決定3 は、残った checkout を開く人間も「sandbox の外の主体」に含め、閉じ方を #4340 に預けた。
 
 背景は次のとおり。盤面は解放で成果を運べないと task の checkout を残し、その在り処(path)を failure question・回答の notice・Quarantine の理由・API で人間に告げていた。拾いたい人間はそこで素の git を撃つ。#4341 の観測8では、worktree に置いた入れ子の repo の `filter.*.clean` が、superproject の素の `git status` で走った。人間の git は harness のような `-c` も付けないので、hook と fsmonitor も加わる。

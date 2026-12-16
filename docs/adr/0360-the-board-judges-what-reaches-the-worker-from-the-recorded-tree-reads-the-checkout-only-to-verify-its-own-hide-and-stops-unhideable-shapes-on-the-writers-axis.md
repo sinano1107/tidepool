@@ -20,6 +20,8 @@
 
 **Status 追記: 派生の行(worker が settings の blob を変えた tip が landing 後に人間の CLI に届く)は [ADR 0362](0362-the-workspaces-claude-settings-are-human-only-paths-in-the-record-and-the-completion-gate-rejects-a-tip-whose-entries-differ-from-the-fork-source.md) で決着 —— 2 path は記録の中で人間しか書けず、完了の門が fork 元との merge-base と entry を比べて拒む。決定4 と同じ「直して commit し直せ」の型で、決定3 の spawn 時の停止は足さない(2026-11-09、issue #3078)。**
 
+**Status 追記: 「記録で判定する」は門の無い解放の2段目にも延びる —— worker の `.git` が読めないとき、1段目が worker の tip から得る判定の材料は記録の親で代用し、隠した entry は記録の親の entry のまま入れる([ADR 0509](0509-the-second-stage-of-a-release-runs-the-first-stages-judgment-with-the-recorded-parent-standing-in-for-what-only-the-workers-git-could-tell.md)、2026-12-16、issue #4810)。**
+
 2026-11-08 の grilling(issue #3074、#3032 のレビューの派生)で決定。盤面が「worker の CLI に settings が届くか / 自分が隠したか」を
 決める3箇所(spawn 前の組の検査、退避と完了の門の board view、組の question の回答時)が、判定の持ち主である記録(名前の場所の
 `task/<id>` の tip の tree)ではなく派生物である task の checkout の状態 —— fs の `lstat`、checkout の index(`ls-files`)、worker が書ける
