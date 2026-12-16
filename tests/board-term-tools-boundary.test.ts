@@ -29,17 +29,17 @@ function toolText(tool: Listed): string {
   return [tool.description ?? "", ...descriptions].join("\n");
 }
 
-/** source の registerTool の名前 —— 描画と独立した分母(テスト3)。名前が文字列の literal でない登録は分母から黙って落ちるので、数を合わせる。 */
-function registeredNames(file: string): string[] {
-  const source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
-  const names = [...source.matchAll(/registerTool\(\s*"([a-z_]+)"/g)].map((m) => m[1]!);
-  expect(names).toHaveLength(source.match(/registerTool\(/g)!.length);
+/** source の登録名 —— 描画と独立した分母(テスト3)。最終 verb の登録口が名前を SDK へ渡す1箇所を除き、名前は literal で書く。 */
+function registeredNames(file: string, registrar = "registerTool"): string[] {
+  let source = readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  if (file === "mcp.ts") source = source.replace(/\bregisterTool\(\s*name,/, "");
+  const names = [...source.matchAll(new RegExp(`\\b${registrar}\\(\\s*"([a-z_]+)"`, "g"))].map((m) => m[1]!);
+  expect(names).toHaveLength(source.match(new RegExp(`\\b${registrar}\\(`, "g"))?.length ?? 0);
   return names;
 }
 
 const { variants, rendered, add } = variantSet();
-/** worker の tool ごとの説明の最大の長さ(欄の説明を除く) —— Claude CLI が説明を切る上限と比べる。 */
-const descriptionLengths = new Map<string, number>();
+const workerDescriptions: { reader: string; name: string; description: string }[] = [];
 const worker = new Set<string>();
 const management = new Set<string>();
 /** ADR 0467 決定4: Claude に遅らせない印(`_meta["anthropic/alwaysLoad"]`)が面の決まりと食い違う tool —— 読み手ごと。 */
@@ -51,7 +51,7 @@ async function render(names: Set<string>, reader: string, client: Client) {
     for (const tool of (await client.listTools()).tools) {
       names.add(tool.name);
       if ((tool._meta?.["anthropic/alwaysLoad"] === true) !== (names === worker)) misMarked.push(`${reader}: ${tool.name}`);
-      if (names === worker) descriptionLengths.set(tool.name, Math.max(descriptionLengths.get(tool.name) ?? 0, tool.description?.length ?? 0));
+      if (names === worker) workerDescriptions.push({ reader, name: tool.name, description: tool.description ?? "" });
       add(tool.name, `${reader}: ${tool.name}`, toolText(tool));
     }
   } finally {
@@ -107,7 +107,7 @@ afterAll(() => t?.stop());
 
 it("テスト3: 描画した tool の和は、worker MCP と management MCP に登録されたすべての tool を含む", async () => {
   await renderAll();
-  expect(registeredNames("mcp.ts").filter((name) => !worker.has(name))).toEqual([]);
+  expect([...registeredNames("mcp.ts"), ...registeredNames("mcp.ts", "registerFinalVerb")].filter((name) => !worker.has(name))).toEqual([]);
   expect(registeredNames("management-mcp.ts").filter((name) => !management.has(name))).toEqual([]);
 });
 
@@ -124,7 +124,19 @@ it("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶ�
 it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説明の上限より短い —— 末尾の定義が切られない(#3977)", async () => {
   await renderAll();
   const cap = Number(workerSpawnEnv(undefined, { provider: "anthropic" } as Parameters<typeof workerSpawnEnv>[1], "/tmp", "/tmp").CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
-  expect([...descriptionLengths].filter(([, length]) => length >= cap)).toEqual([]);
+  expect(workerDescriptions
+    .filter(({ description }) => description.length >= cap)
+    .map(({ reader, name, description }) => ({ reader, name, length: description.length }))).toEqual([]);
+});
+
+it("worker MCP の最終 verb だけが、拒まれなければこの session が終わると説明する(ADR 0505)", async () => {
+  await renderAll();
+  const finalVerbs = new Set(registeredNames("mcp.ts", "registerFinalVerb"));
+  const sentence = "Unless the board refuses this call, it ends this session.";
+  expect(finalVerbs.size).toBeGreaterThan(0);
+  expect(workerDescriptions
+    .filter(({ name, description }) => description.includes(sentence) !== finalVerbs.has(name))
+    .map(({ reader, name }) => `${reader}: ${name}`)).toEqual([]);
 });
 
 it("worker MCP の tool はどの読み手でも anthropic/alwaysLoad: true を持ち、management MCP の tool は持たない(ADR 0467 決定2・4)", async () => {

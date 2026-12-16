@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { Router } from "express";
 import { z } from "zod";
@@ -6,7 +6,7 @@ import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
 import { type BeyondBranchItem, describeBeyondBranch } from "./beyond-branch.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
-import { authorityScope, BOARD_TERMS, withDefinitions } from "./board-terms.js";
+import { authorityScope, BOARD_TERMS, type BoardTerm, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
 import { commitsWithUnwrappedReferences } from "./commit-references.js";
 import { treeContextInputSchema } from "./completion-input-schema.js";
@@ -175,15 +175,16 @@ export const MEMORY_BRANCHES_DESCRIPTION =
 
 /** ADR 0109 決定6: 最終 verb の返り値に置く終了の指示。**送達であって保証ではない**
  *  —— 不変条件は attribution の門・完了経路の検査・強制回収が持ち、この一文が守るのは
- *  トークンだけである(締めのターンだけは機械で殺せないことが実測で確定している)。
- *  3経路で1つの定数を共有する。 */
+ *  トークンだけである(締めのターンだけは機械で殺せないことが実測で確定している)。 */
 const SESSION_OVER_NOTICE =
   "Session over. End your turn now: no further tool calls, no file edits, no closing " +
   "summary. Nothing reads anything you produce after this point, and the board is " +
   "waiting for this session's processes to exit before it releases the workspace.";
 
+const FINAL_VERB_SENTENCE = "Unless the board refuses this call, it ends this session.";
+
 /** 後始末に入った session からの以降の呼び出しに返すもの(ADR 0109 決定6)。失敗として
- *  読ませると別の手を試されるので、上の一文と同じことを言わせる。 */
+ *  読ませると別の手を試されるので、`SESSION_OVER_NOTICE` と同じことを言わせる。 */
 const SESSION_OVER_TOOL_ERROR =
   "this session is over; stop and end your turn — no further tool calls, no file edits, " +
   "no closing summary. Nothing reads anything you produce after this point.";
@@ -730,78 +731,90 @@ const stillRunningRefusal = (verb: string, running: string[], resolver: boolean)
       `Wait for it to finish or stop it, then call ${verb} again.${resolver ? "" : " If you cannot, call escalate."}\n${running.join("\n")}`,
   );
 
-/** Verbs that end the slot session (complete, decompose, escalate, and the other
- *  releasing verbs registered below): run the
- *  domain verb attributed to the slot worker, then hand the release to the
- *  session's 後始末. Work completion opts into lineage merge-back; every other
- *  release only stashes WIP (a read-only type's release only records its residue,
- *  ADR 0463 決定1・2). A refusal (a domain error the verb or its gate
- *  throws before reclaiming) keeps the slot — the session continues. With `reclaimAs`, any other throw of the record transaction
- *  (CONSTRAINT, BUSY) is a failure the agent cannot fix: once it has rolled
- *  back, the board registers a failure question naming that verb and reclaims
- *  the session (ADR 0424 決定2).
- *
- *  ADR 0109 決定1: verb は final MCP call の中で同期に着地し、response はすぐ返る ——
- *  workspace の解放と slot の解放**だけ**が回収済み観測の後ろへ移る。worker exit と
- *  回収済み観測を待つ循環待ちは作らない(待つのは `void` の先である)。
- *
- *  `gate` は verb の**前**に走る(ADR 0084 の完了の門、出題の面接室の写し —— ADR 0273 決定3)。ADR 0363 決定3: 門を持つのは
- *  記録へ書く手を持つ verb だけで、門は自分で走る場所を導き(`taskRunPlaceForBoard`)、検査した場所を返す。返した場所は後始末へ
- *  渡り、後始末は門が検査した場所を解放する。返さなければ後始末が自分で解き、drift の観測者になる(ADR 0363 決定2)。
- *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。 */
-function runReleasingVerb(
-  deps: McpDeps,
-  attributedTaskId: string | null,
+type ReleasingVerbCall = [
   /** ADR 0452 決定1: 成果を記録する verb は自分の名前を、成果を主張しない verb は null を渡す。線は性質で引くので、解放系 verb
    *  ごとに必ず選ばせる(省略できない)。名前のある verb だけが、走っている作業の門を通る。 */
   deliverableVerb: string | null,
   verb: (task: Task) => (actorId: string, now: Date) => object,
   gate?: (task: Task) => TaskCheckoutPlace | undefined,
   reclaimAs?: string,
-) {
-  return runVerb(deps, attributedTaskId, async (first) => {
-    let task = first;
-    // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
-    // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
-    // await を挟まず、今までどおり同期に着地する
-    if (deliverableVerb !== null && runningWork(deps, task, deliverableVerb).length > 0) {
-      const session = deps.slot.currentSessionId;
-      await new Promise<void>((resolve) => deps.clock.setTimeout(resolve, WORK_PROCESS_SETTLE_MS));
-      // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直してから判定する
-      const again = resolveAttributedTask(deps, attributedTaskId, session);
-      if ("error" in again) throw new DomainError(again.error);
-      task = again.task;
-      const still = runningWork(deps, task, deliverableVerb);
-      if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still, resolverMarkOf(deps.db, task.id) !== undefined);
-    }
-    // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
-    const workspace = gate?.(task);
-    // `verb(task)` は transaction の外: 拒否でも残す副作用(authority の quarantine)はここに置き、返す記録だけが中で走る
-    const record = verb(task);
-    // 後始末に入った(GLOSSARY.md「後始末」)。枠を握っているのは task ではなく
-    // session であり、この事実は再起動をまたぐので行にも持つ(ADR 0109 決定5)。
-    // 記録と印は同じ transaction(issue #2025)—— 間で落ちると印の無い決着済み session が残る。
-    let result: object;
-    try {
-      result = deps.db.transaction(() => {
-        const now = deps.clock.now();
-        const recorded = record(attributedActorId(deps, task), now);
-        // ADR 0363 決定3: 完了の門が掛かる task を門なしに `done` へ決着させた verb は、tip を記録へ置かずに完了させるので記録ごと巻き戻す
-        if (!gate && completionTreeGateApplies(task) && getTask(deps.db, task.id)?.status === "done") {
-          throw new Error(`task ${task.id}: a verb settled it done without the completion gate`);
-        }
-        markTeardown(deps.db, task.id, now);
-        return recorded;
-      })();
-    } catch (err) {
-      if (reclaimAs === undefined || err instanceof DomainError) throw err;
-      reclaimUnfixable(deps, task, reclaimAs, err, workspace);
-    }
-    deps.slot.enterTeardown();
-    const reclaimed = deps.containers?.reclaimed(String(deps.slot.currentSessionId)) ?? Promise.resolve();
-    void reclaimed.then(() => runTeardown(teardownDeps(deps), task.id, { ...teardownStep(deps.db, task.id), workspace }));
-    return { ...result, session_over: SESSION_OVER_NOTICE };
-  });
+];
+
+/** ADR 0505 決定1・2: この口だけが後始末の経路に接続し、説明の本文末尾で session が終わることを伝える。 */
+function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: string | null) {
+  /** Verbs that end the slot session (complete, decompose, escalate, and the other
+   *  releasing verbs registered below): run the
+   *  domain verb attributed to the slot worker, then hand the release to the
+   *  session's 後始末. Work completion opts into lineage merge-back; every other
+   *  release only stashes WIP (a read-only type's release only records its residue,
+   *  ADR 0463 決定1・2). A refusal (a domain error the verb or its gate
+   *  throws before reclaiming) keeps the slot — the session continues. With `reclaimAs`, any other throw of the record transaction
+   *  (CONSTRAINT, BUSY) is a failure the agent cannot fix: once it has rolled
+   *  back, the board registers a failure question naming that verb and reclaims
+   *  the session (ADR 0424 決定2).
+   *
+   *  ADR 0109 決定1: verb は final MCP call の中で同期に着地し、response はすぐ返る ——
+   *  workspace の解放と slot の解放**だけ**が回収済み観測の後ろへ移る。worker exit と
+   *  回収済み観測を待つ循環待ちは作らない(待つのは `void` の先である)。
+   *
+   *  `gate` は verb の**前**に走る(ADR 0084 の完了の門、出題の面接室の写し —— ADR 0273 決定3)。ADR 0363 決定3: 門を持つのは
+   *  記録へ書く手を持つ verb だけで、門は自分で走る場所を導き(`taskRunPlaceForBoard`)、検査した場所を返す。返した場所は後始末へ
+   *  渡り、後始末は門が検査した場所を解放する。返さなければ後始末が自分で解き、drift の観測者になる(ADR 0363 決定2)。
+   *  完了の門が掛かる task が門なしに `done` へ決着すれば記録ごと拒む —— `done` ⇔ tip が記録にある(ADR 0359 決定1)。 */
+  function runReleasingVerb(...[deliverableVerb, verb, gate, reclaimAs]: ReleasingVerbCall) {
+    return runVerb(deps, attributedTaskId, async (first) => {
+      let task = first;
+      // ADR 0452 決定2: 走っている作業が見えたら短く待って判定し直す(exit の観測が届く前の偽の拒否を避ける)。待ちは event loop を
+      // 塞がない。待ちは着地の前だけで、着地は final MCP call の中のまま worker の exit を待たない(ADR 0109 決定1)。何も見えなければ
+      // await を挟まず、今までどおり同期に着地する
+      if (deliverableVerb !== null && runningWork(deps, task, deliverableVerb).length > 0) {
+        const session = deps.slot.currentSessionId;
+        await new Promise<void>((resolve) => deps.clock.setTimeout(resolve, WORK_PROCESS_SETTLE_MS));
+        // 待ちの間に人間の停止・並行の解放系 verb の着地・枠の主の交代がありうる —— 帰属・session・task を読み直してから判定する
+        const again = resolveAttributedTask(deps, attributedTaskId, session);
+        if ("error" in again) throw new DomainError(again.error);
+        task = again.task;
+        const still = runningWork(deps, task, deliverableVerb);
+        if (still.length > 0) throw stillRunningRefusal(deliverableVerb, still, resolverMarkOf(deps.db, task.id) !== undefined);
+      }
+      // ここから記録の transaction まで await を挟まない —— 門の検査と記録の間に作業ツリーが動かない
+      const workspace = gate?.(task);
+      // `verb(task)` は transaction の外: 拒否でも残す副作用(authority の quarantine)はここに置き、返す記録だけが中で走る
+      const record = verb(task);
+      // 後始末に入った(GLOSSARY.md「後始末」)。枠を握っているのは task ではなく
+      // session であり、この事実は再起動をまたぐので行にも持つ(ADR 0109 決定5)。
+      // 記録と印は同じ transaction(issue #2025)—— 間で落ちると印の無い決着済み session が残る。
+      let result: object;
+      try {
+        result = deps.db.transaction(() => {
+          const now = deps.clock.now();
+          const recorded = record(attributedActorId(deps, task), now);
+          // ADR 0363 決定3: 完了の門が掛かる task を門なしに `done` へ決着させた verb は、tip を記録へ置かずに完了させるので記録ごと巻き戻す
+          if (!gate && completionTreeGateApplies(task) && getTask(deps.db, task.id)?.status === "done") {
+            throw new Error(`task ${task.id}: a verb settled it done without the completion gate`);
+          }
+          markTeardown(deps.db, task.id, now);
+          return recorded;
+        })();
+      } catch (err) {
+        if (reclaimAs === undefined || err instanceof DomainError) throw err;
+        reclaimUnfixable(deps, task, reclaimAs, err, workspace);
+      }
+      deps.slot.enterTeardown();
+      const reclaimed = deps.containers?.reclaimed(String(deps.slot.currentSessionId)) ?? Promise.resolve();
+      void reclaimed.then(() => runTeardown(teardownDeps(deps), task.id, { ...teardownStep(deps.db, task.id), workspace }));
+      return { ...result, session_over: SESSION_OVER_NOTICE };
+    });
+  }
+
+  return <Input extends z.ZodRawShape | z.ZodObject>(
+    name: string,
+    { description, inputSchema, terms = [] }: { description: string; inputSchema: Input; terms?: BoardTerm[] },
+    prepareRelease: (input: Parameters<ToolCallback<NoInfer<Input>>>[0]) => ReleasingVerbCall,
+  ) => {
+    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(...prepareRelease(input));
+    server.registerTool(name, { description: withDefinitions(`${description} ${FINAL_VERB_SENTENCE}`, ...terms), inputSchema }, handler as ToolCallback<Input>);
+  };
 }
 
 /** interview の envelope の構造欄(ADR 0273 決定2・9): 登録の欄、測る段の名前と説明、実環境の在り処と受験者に効く宣言。 */
@@ -973,7 +986,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   // ADR 0438 決定3: Roster の節を指す文(list_agents / decompose / redecompose)だけが Roster の定義を運ぶ
   const rosterTerm = hasRoster ? (["roster"] as const) : [];
   const hasMemory = hasMemorySection(deps, listed);
-  /** `done` へ決着させる種別ごとの完了の verb の handler(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
+  const registerFinalVerb = finalVerbRegistrar(server, deps, attributedTaskId);
+  /** `done` へ決着させる種別ごとの完了の verb(門は持たない —— ADR 0363 決定3): 完了した task の id と status を返す。
    *  `before` は記録の transaction の外で走り(回収の書き込みを巻き戻さない)、その値を `complete` が受ける。`reclaimAs` は
    *  `runReleasingVerb` のそれ(記録の transaction の型の無い throw を回収する)。どれも成果を記録する verb で、`name` が印(ADR 0452 決定1)。 */
   const completing =
@@ -983,21 +997,18 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
       before?: (task: Task) => B,
       reclaimAs?: string,
     ) =>
-    async (input: I) =>
-      runReleasingVerb(
-        deps,
-        attributedTaskId,
-        name,
-        (task) => {
-          const prepared = before?.(task) as B;
-          return (actorId, now) => {
-            const done = complete(deps.db, task, input, actorId, now, "worker", prepared);
-            return { id: done.id, status: done.status };
-          };
-        },
-        undefined,
-        reclaimAs,
-      );
+    (input: I): ReleasingVerbCall => [
+      name,
+      (task) => {
+        const prepared = before?.(task) as B;
+        return (actorId, now) => {
+          const done = complete(deps.db, task, input, actorId, now, "worker", prepared);
+          return { id: done.id, status: done.status };
+        };
+      },
+      undefined,
+      reclaimAs,
+    ];
 
   server.registerTool(
     "get_current_task",
@@ -1089,7 +1100,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
 
   if (!withheld.includes("complete_task")) {
     const work = attributedTaskId !== null && getTask(deps.db, attributedTaskId)?.type === "work";
-    server.registerTool(
+    registerFinalVerb(
       "complete_task",
       {
         description:
@@ -1106,15 +1117,13 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           ...(work && { tree_context: treeContextInputSchema }),
         },
       },
-      async (input) => {
+      (input) => {
         // 門の判定を記録へ渡す(pose_probe の head と同じ形)
         let gated: GatedCompletion | undefined;
         // 着地(PR 昇格)は後始末の中、**merge-back の後**に走る(ADR 0109 決定1):
         // 待たずに PR を開くと tree rule / merge-back より先に昇格が走り、昇格は古い
         // remote-tracking ref を読む。response はここで先に返る。
-        return runReleasingVerb(
-          deps,
-          attributedTaskId,
+        return [
           "complete_task",
           (task) => (actorId, now) => {
             const { workspace, instructions, forkSource, recordedTip, resolutionReview } = gated ?? {};
@@ -1140,7 +1149,7 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             return gated?.workspace;
           },
           "complete_task",
-        );
+        ];
       },
     );
   }
@@ -1169,48 +1178,50 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   );
 
   if (!withheld.includes("decompose")) {
-    server.registerTool(
+    registerFinalVerb(
       "decompose",
       {
-        description: withDefinitions("Split the remaining work into child tasks in one decision: records the " +
+        description: "Split the remaining work into child tasks in one decision: records the " +
           "reason in the decision log, queues the children at the tail, blocks the " +
-          "current task until they all finish, and frees the slot. Set place_in_workspace on a piece " +
+          "current task until they all finish. Set place_in_workspace on a piece " +
           "that should run as a separate root in another workspace after human approval; a review other than an RCA cannot place roots. Once every child " +
           "settles, the task becomes pickable again in normal queue order to " +
           "integrate and complete for real. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", ...rosterTerm, "slot", "reviewFlag", "riskFlag"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["tier", "settled", ...rosterTerm, "reviewFlag", "riskFlag"],
         inputSchema: z.strictObject({
           reason: requiredTextSchema,
           children: decomposeChildrenSchema(deps.db, hasRoster),
         }),
       },
-      async (input) =>
-        runReleasingVerb(deps, attributedTaskId, null, (task) => {
+      (input) =>
+        [null, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
             const children = decomposeTask(deps.db, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
-        }),
+        }],
     );
   }
 
   if (added.includes("pose_probe")) {
-    server.registerTool(
+    registerFinalVerb(
       "pose_probe",
       {
-        description: withDefinitions("Pose this Interview's probe: the title, the probe (the problem statement every target solves), the completion " +
+        description: "Pose this Interview's probe: the title, the probe (the problem statement every target solves), the completion " +
           "criteria and the rubric you will score the answers against. Before posing, compose the environment the probe needs in your " +
           "working directory, your checkout of the interview room: the board copies your working tree, as it stands, into the room " +
           "as the head every answer starts from, without touching your checkout. The board logs all four as one decision, registers a review that audits the " +
-          "probe, blocks this task and frees the slot. If the audit accepts it, the board registers one answer task per target in " +
+          "probe and blocks this task. If the audit accepts it, the board registers one answer task per target in " +
           "get_current_task's interview_targets with the same title, the probe as its purpose and the same completion criteria, and " +
           "this task stays blocked until every answer settles; once they settle you resume and finish with complete_interview. If the " +
           "audit rejects it, you resume with its findings in your history and pose again. Once answer tasks are registered the probe " +
           "is not posed again. The answer tasks never read the rubric. If a target cannot run as the default agent, the board ends this session " +
           "and asks a human. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled", "interview", "slot"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["settled", "interview"],
         inputSchema: {
           title: requiredTextSchema,
           probe: requiredTextSchema,
@@ -1218,13 +1229,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           rubric: requiredTextSchema,
         },
       },
-      async (input) => {
+      (input) => {
         // ADR 0273 決定3: 出題の head は面接室の写しの commit。拒まれる出題は写さない —— 検査を写しの前に置く。門は写すか投げるので、
         // verb が読む head は門が書いたもの
         let head: string;
-        return runReleasingVerb(
-          deps,
-          attributedTaskId,
+        return [
           "pose_probe",
           (task) => (actorId, now) => {
             const audit = poseProbe(deps.db, task, input, actorId, now, "worker", head);
@@ -1276,20 +1285,21 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             }
           },
           "pose_probe",
-        );
+        ];
       },
     );
   }
 
   if (added.includes("complete_audit")) {
-    server.registerTool(
+    registerFinalVerb(
       "complete_audit",
       {
-        description: withDefinitions("Complete this audit of an Interview's probe, in one call: verdict is accepted when the environment, the probe and the " +
+        description: "Complete this audit of an Interview's probe, in one call: verdict is accepted when the environment, the probe and the " +
           "rubric ask for the work the measured tier's description names in a way the tier below it would not satisfy, rejected " +
           "otherwise, and findings says why. On accepted the board registers one answer task per target; on rejected the " +
           "Interview's root resumes with your findings and poses again. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "interview"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["tier", "interview"],
         inputSchema: { verdict: z.enum(INTERVIEW_VERDICTS), findings: requiredTextSchema },
       },
       completing("complete_audit", completeAudit),
@@ -1297,19 +1307,17 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("complete_integration_review")) {
-    server.registerTool(
+    registerFinalVerb(
       "complete_integration_review",
       {
-        description: withDefinitions(
-          "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
-            "is always required. If you filed findings within the review's scope as one repair task with decompose, call this once " +
-            "it has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
-            "The judgment lists every repair task and its status. If you filed no repair task, pass " +
-            "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
-            "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +
-            BOARD_WRITE_LANGUAGE_RULE,
-          "settled",
-        ),
+        description: "Complete this integration review of the parent task's deliverable, in one call. findings is your assessment and " +
+          "is always required. If you filed findings within the review's scope as one repair task with decompose, call this once " +
+          "it has settled. The board records repaired if your last repair task completed and repair_not_completed if it settled without completing. " +
+          "The judgment lists every repair task and its status. If you filed no repair task, pass " +
+          "nothing_to_repair: true to say nothing within the review's scope needs repair; a review whose findings all fall outside " +
+          "that scope writes them in findings and passes it too. Without it the call is refused and nothing is recorded. " +
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["settled"],
         inputSchema: { findings: requiredTextSchema, nothing_to_repair: z.literal(true).optional() },
       },
       completing("complete_integration_review", completeIntegrationReview),
@@ -1317,10 +1325,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("complete_memory_review")) {
-    server.registerTool(
+    registerFinalVerb(
       "complete_memory_review",
       {
-        description: withDefinitions("Complete this memory meta-review, in one call. The Items to judge part of your material section lists what this cycle needs a " +
+        description: "Complete this memory meta-review, in one call. The Items to judge part of your material section lists what this cycle needs a " +
           "judgment on. Entries ({memory_entry: id}) are the candidates drafted in this window, the candidates and entries named by the settled " +
           "proposals and by the objected decisions with cause memory, and the store changes; every entry is listed only while its latest " +
           "copy is still live. Branches ({branch: path, scope: workspace " +
@@ -1334,7 +1342,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "it is accepted and records nothing. " +
           "A missing item is refused as unjudged, and an entry or branch not on the injected list — even one you wrote in this session — " +
           "is refused; each is named by id, or by path and scope, and nothing is recorded. You may also write an overall completion_report. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled", "definition", "metaReview"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["settled", "definition", "metaReview"],
         inputSchema: {
           judgments: z.array(
             z.union([
@@ -1350,10 +1359,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("complete_routing_review")) {
-    server.registerTool(
+    registerFinalVerb(
       "complete_routing_review",
       {
-        description: withDefinitions("Complete this routing meta-review, in one call. The Items to judge part of your material section lists the objects this cycle " +
+        description: "Complete this routing meta-review, in one call. The Items to judge part of your material section lists the objects this cycle " +
           "needs a judgment on: rows ({row: {provider, model, effort}}; the tier beside a row is for reading and may be left out) — the rows " +
           "that ran in the diverged shadow rows, the rows humans changed and the rows of the new cells — agents ({agent: name}) and tiers " +
           "({tier: name}) of the allocation reviews, and the learner ({learner: true}) — plus the rows, agents and tiers named by the " +
@@ -1364,7 +1373,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "reason; the board records one decision line per item. Listing an item already judged is harmless: it is accepted and records " +
           "nothing. A missing item is refused as unjudged, and an object not on the injected list is refused; each is named, and nothing is " +
           "recorded. You may also write an overall completion_report. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "learner", "metaReview", "interview"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["tier", "learner", "metaReview", "interview"],
         inputSchema: {
           judgments: z.array(
             z.union([
@@ -1392,10 +1402,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("complete_rca")) {
-    server.registerTool(
+    registerFinalVerb(
       "complete_rca",
       {
-        description: withDefinitions("Complete this RCA, in one call. " +
+        description: "Complete this RCA, in one call. " +
           (stopRca
             ? "Your review was opened on a human stop (its id is material in get_current_task; get_current_task's actions is " +
               "that session's action sequence — calls are its tool calls in order with a failed mark, decisions place each logged decision among " +
@@ -1413,7 +1423,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "Only a finding " +
           "without an act needs no_act: true, and without it the call is refused; on a finding with an act it is harmless and records " +
           "nothing. You may also write an overall completion_report. " +
-          BOARD_WRITE_LANGUAGE_RULE, ...(withheld.includes("decompose") ? [] : (["settled"] as const))),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: withheld.includes("decompose") ? [] : ["settled"],
         inputSchema: {
           findings: z.array(z.strictObject({ material: z.array(z.number().int()), root_cause: requiredTextSchema, no_act: z.literal(true).optional() })),
           completion_report: z.string().optional(),
@@ -1424,10 +1435,10 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("complete_interview")) {
-    server.registerTool(
+    registerFinalVerb(
       "complete_interview",
       {
-        description: withDefinitions("Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
+        description: "Complete this Interview once every child has settled, in one call: score each done child against the rubric you " +
           "posed with its probe, as written — not against the best answer you saw, and not against each other — from its " +
           "completion_report and tree_context alone. The board withholds which agent and model ran it; do not guess one. Write your findings in " +
           "completion_report, naming for each answer what decided its score: the deliverable and its evidence, not the " +
@@ -1436,7 +1447,8 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
           "not. A child still unsettled, a missing, repeated, unknown or not-done child, or a missing verdict is refused " +
           "and nothing is recorded. Do not bend the rubric after reading the answers: if they show the probe or rubric " +
           "itself was broken, report it with report_broken_probe instead of scoring them. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled", "interview"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["settled", "interview"],
         inputSchema: {
           scores: z.array(z.object({ child_id: requiredTextSchema, verdict: z.enum(INTERVIEW_VERDICTS) })),
           completion_report: z.string().optional(),
@@ -1447,38 +1459,38 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (added.includes("report_broken_probe")) {
-    server.registerTool(
+    registerFinalVerb(
       "report_broken_probe",
       {
-        description:
-          withDefinitions("Report that this Interview's probe was broken, instead of scoring the answers: give the reason and recommend " +
+        description: "Report that this Interview's probe was broken, instead of scoring the answers: give the reason and recommend " +
           "abandon (end this Interview) or retry (end it and register a new Interview with the same targets and purpose, " +
           "whose root reads your reason). The board registers a continue / abandon / retry question for the human with your " +
-          "reason, the posed probe and rubric and the done children's ids, blocks this task until the human answers, and " +
-          "frees the slot. On continue you resume and score with complete_interview. You report once per Interview. " +
-          BOARD_WRITE_LANGUAGE_RULE, "interview", "slot"),
+          "reason, the posed probe and rubric and the done children's ids, and blocks this task until the human answers. " +
+          "On continue you resume and score with complete_interview. You report once per Interview. " +
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["interview"],
         inputSchema: { reason: requiredTextSchema, recommendation: z.enum(["abandon", "retry"]) },
       },
-      async (input) =>
-        runReleasingVerb(deps, attributedTaskId, null, (task) => (actorId, now) => {
+      (input) =>
+        [null, (task) => (actorId, now) => {
           const question = reportBrokenProbe(deps.db, task, input, actorId, now, "worker");
           return { question_id: question.id, parent_status: "blocked" };
-        }),
+        }],
     );
   }
 
   if (added.includes("hand_conflict_to_human")) {
-    server.registerTool(
+    registerFinalVerb(
       "hand_conflict_to_human",
       {
         description: "Hand this conflict to a human. State which hunk needs human judgment and why, the options, and your recommendation in analysis. " +
           `Close the partial merge as a merge commit ${ON_TASK_BRANCH}, even if conflict markers remain. ` +
-          "The board opens a workbench at your commit, asks the human to finish the merge, and ends this session. " + BOARD_WRITE_LANGUAGE_RULE,
+          "The board opens a workbench at your commit and asks the human to finish the merge. " + BOARD_WRITE_LANGUAGE_RULE,
         inputSchema: { analysis: requiredTextSchema },
       },
-      async ({ analysis }) => {
+      ({ analysis }) => {
         let record: ReturnType<typeof prepareConflictHandoff>;
-        return runReleasingVerb(deps, attributedTaskId, "hand_conflict_to_human", (task) => (actorId, now) => {
+        return ["hand_conflict_to_human", (task) => (actorId, now) => {
           const question = record(actorId, now);
           return { id: task.id, status: "cancelled", question_id: question.id };
         }, (task) => {
@@ -1496,20 +1508,21 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
             }
             reclaimUnfixable(deps, task, "hand_conflict_to_human", err, place);
           }
-        }, "hand_conflict_to_human");
+        }, "hand_conflict_to_human"];
       },
     );
   }
 
-  if (!withheld.includes("escalate")) server.registerTool(
+  if (!withheld.includes("escalate")) registerFinalVerb(
     "escalate",
     {
-      description: withDefinitions("Escalate a decision outside your authority (or an execution dead end): " +
+      description: "Escalate a decision outside your authority (or an execution dead end): " +
         "registers a question task carrying 1-4 question items (each 2-4 options plus " +
-        "a recommendation) sharing one context, blocks the current task on it, and " +
-        "frees the slot. A human answers every item in one atomic submission. " +
+        "a recommendation) sharing one context and blocks the current task on it. " +
+        "A human answers every item in one atomic submission. " +
         `Commit your work first, ${ON_TASK_BRANCH}. ` +
-        BOARD_WRITE_LANGUAGE_RULE, "authority", "slot"),
+        BOARD_WRITE_LANGUAGE_RULE,
+      terms: ["authority"],
       // the schema stays permissive: item-count, option-count, and
       // recommendation invariants are enforced inside the verb so callers get
       // a domain error
@@ -1525,11 +1538,11 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
         ),
       },
     },
-    async (input) =>
-      runReleasingVerb(deps, attributedTaskId, null, (task) => (actorId, now) => {
+    (input) =>
+      [null, (task) => (actorId, now) => {
         const question = escalateTask(deps.db, task, input, actorId, now, "worker");
         return { question_id: question.id, parent_status: "blocked" };
-      }),
+      }],
   );
 
   // ADR 0450 決定1・2: 要求 ∩ 外向きの上限 ∩ 役の上限の GitHub の verb。伏せた場面では `tools/list` に並べず、説明も出さない
@@ -1612,68 +1625,71 @@ function buildMcpServer(deps: McpDeps, attributedTaskId: string | null, body?: u
   }
 
   if (!withheld.includes("declare_premise_breach")) {
-    server.registerTool(
+    registerFinalVerb(
       "declare_premise_breach",
       {
-        description: withDefinitions("Declare that the premise of the decomposition decision your task rests on is false " +
+        description: "Declare that the premise of the decomposition decision your task rests on is false " +
           "(for example, a sibling's result contradicts it). Not a failure. Every unsettled child " +
           "of that decision, this task included, is held until the decision's author judges: an " +
           "agent-authored decision returns your parent early to continue or redecompose; a " +
           "human-authored decision, or a repeat breach of the same decision, becomes a " +
-          "continue / abandon question for the human. This task stays unsettled and the slot is " +
-          `freed — commit your work first, ${ON_TASK_BRANCH}. A root task or a child outside a decomposition ` +
+          "continue / abandon question for the human. " +
+          `This task stays unsettled — commit your work first, ${ON_TASK_BRANCH}. A root task or a child outside a decomposition ` +
           "decision escalates instead. " +
-          BOARD_WRITE_LANGUAGE_RULE, "settled", "slot"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["settled"],
         inputSchema: { reason: requiredTextSchema },
       },
-      async ({ reason }) =>
-        runReleasingVerb(deps, attributedTaskId, null, (task) => (actorId, now) => {
+      ({ reason }) =>
+        [null, (task) => (actorId, now) => {
           const question = declarePremiseBreach(deps.db, task, reason, actorId, now, "worker");
           return { question_id: question?.id ?? null, status: "held" };
-        }),
+        }],
     );
   }
 
   if (!withheld.includes("continue_decomposition")) {
-    server.registerTool(
+    registerFinalVerb(
       "continue_decomposition",
       {
-        description: withDefinitions("Answer a child's premise breach by keeping your decomposition decision: records your " +
+        description: "Answer a child's premise breach by keeping your decomposition decision: records your " +
           "judgment as one decision-log line (the child resumes with it in its history), releases " +
-          "the held children, blocks this task again, and frees the slot. Your continue is final " +
+          "the held children and blocks this task again. Your continue is final " +
           "for this premise — a repeat breach goes to the human. Only while a child of this task " +
           "has an open premise breach; then plain decompose and complete_task are refused. " +
-          BOARD_WRITE_LANGUAGE_RULE, "premiseBreach", "slot"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["premiseBreach"],
         inputSchema: { line: requiredTextSchema },
       },
-      async ({ line }) =>
-        runReleasingVerb(deps, attributedTaskId, null, (task) => (actorId, now) => {
+      ({ line }) =>
+        [null, (task) => (actorId, now) => {
           continueDecomposition(deps.db, task, line, actorId, now, "worker");
           return { parent_status: "blocked" };
-        }),
+        }],
     );
   }
 
   if (!withheld.includes("redecompose")) {
-    server.registerTool(
+    registerFinalVerb(
       "redecompose",
       {
-        description: withDefinitions("Answer a child's premise breach by replacing your decomposition decision in one call: " +
+        description: "Answer a child's premise breach by replacing your decomposition decision in one call: " +
           "cancels every unsettled child of the breached decision (done children stay), then " +
-          "decomposes the remaining work exactly as decompose does, and frees the slot. Only " +
+          "decomposes the remaining work exactly as decompose does. Only " +
           "while a child of this task has an open premise breach. " +
-          BOARD_WRITE_LANGUAGE_RULE, "tier", "settled", "premiseBreach", ...rosterTerm, "slot", "reviewFlag", "riskFlag"),
+          BOARD_WRITE_LANGUAGE_RULE,
+        terms: ["tier", "settled", "premiseBreach", ...rosterTerm, "reviewFlag", "riskFlag"],
         inputSchema: z.strictObject({ reason: requiredTextSchema, children: decomposeChildrenSchema(deps.db, hasRoster) }),
       },
-      async (input) =>
-        runReleasingVerb(deps, attributedTaskId, null, (task) => {
+      (input) =>
+        [null, (task) => {
           assertChildrenKnown(deps, input.children);
           const authority = attributedAuthorityOrQuarantine(deps, task);
           return (actorId, now) => {
             const children = redecomposeStoppingResolver(deps.db, deps.stopSession, task, input, actorId, now, authority, deps.isProtectedWorkspace, "worker", deps);
             return { child_ids: children.map((c) => c.id), parent_status: "blocked" };
           };
-        }),
+        }],
     );
   }
 
