@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
@@ -137,17 +137,112 @@ it("detached HEAD に commit を積み worktree も汚れた complete_task は�
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 });
 
-it.each<[string, (checkout: string) => void]>([
-  ["tip と同じ commit の別のブランチ名に居る", (checkout) => git(checkout, "checkout", "--quiet", "-b", "foo")],
-  // ADR 0481 決定3: linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
-  ["checkout の外に linked worktree を持つ", (checkout) => git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "..", "linked"))],
-])("%s complete_task は、ブランチ外の作業として拒まれず完了する(ADR 0481 決定1・3)", async (_, wander) => {
+it("tip と同じ commit の別のブランチ名に居る complete_task は、ブランチ外の作業として拒まれず完了する(ADR 0481 決定1・3)", async () => {
   const { board, task, checkout } = await committedWork("complete-beyond-branch-passes");
-  wander(checkout);
+  git(checkout, "checkout", "--quiet", "-b", "foo");
 
   const res = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
 
   expect(res.isError ?? false).toBe(false);
+  expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+});
+
+it("complete_task names an open linked worktree and accepts the work after repair in the same session", async () => {
+  const { ws, board, task, checkout } = await committedWork("complete-linked-worktree");
+  const session = String(sessionId(board.db, task.id));
+  board.containers.hold(task.id);
+  const linked = join(checkout, "wt");
+  git(checkout, "worktree", "add", "--quiet", "-b", "side", linked);
+  commitWork(linked, "side.txt", "work on a side branch\n");
+  writeFileSync(join(linked, "precious.txt"), "uncommitted work\n");
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("the linked worktree wt is open");
+  expect(refused.content[0].text).toContain("refs/heads/side points at");
+  expect(refused.content[0].text).toContain(`bring its commits and uncommitted work onto task/${task.id}`);
+  expect(refused.content[0].text).toContain("git worktree remove --force -- './wt'");
+  expect(board.containers.forceReclaims).toEqual([]);
+  expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
+
+  commitWork(linked, "precious.txt", "uncommitted work\n");
+  git(checkout, "merge", "--ff-only", "side");
+  git(checkout, "worktree", "remove", "--force", "--", "./wt");
+
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(completed.isError).not.toBe(true);
+  expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
+  expect(git(ws.path, "show", `task/${task.id}:precious.txt`)).toBe("uncommitted work");
+  board.containers.fireEmpty(session);
+  await vi.waitFor(() => expect(existsSync(checkout)).toBe(false));
+  const { json } = await api(board.baseUrl, "GET", `/api/tasks/${task.id}/events`);
+  expect(json).not.toContainEqual(expect.objectContaining({ kind: "task_checkout_written_after_completion" }));
+});
+
+it.each(["outside", "missing", "invalid"])("complete_task names each linked worktree registration and gives a repair for the %s target", async (form) => {
+  const { board, task, checkout } = await committedWork(`complete-linked-${form}`);
+  const outside = join(checkout, "..", "wt");
+  git(checkout, "worktree", "add", "--quiet", "--detach", outside);
+  if (form === "missing") rmSync(outside, { recursive: true });
+  if (form === "invalid") writeFileSync(join(outside, ".git"), "this file is not a gitfile\n");
+  mkdirSync(join(checkout, "dir"));
+  git(checkout, "worktree", "add", "--quiet", "--detach", join(checkout, "dir", "wt"));
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("the linked worktree wt is open");
+  expect(refused.content[0].text).toContain("the linked worktree wt1 is open at './dir/wt'");
+  expect(refused.content[0].text).toContain("git worktree remove --force -- './dir/wt'");
+  git(checkout, "worktree", "remove", "--force", "--", "./dir/wt");
+  if (form === "outside") {
+    expect(refused.content[0].text).toContain("git worktree remove --force -- <path>");
+    git(checkout, "worktree", "remove", "--force", "--", "../wt");
+  } else {
+    expect(refused.content[0].text).toContain("git worktree prune --expire now");
+    git(checkout, "worktree", "prune", "--expire", "now");
+    if (form === "invalid") {
+      expect(refused.content[0].text).toContain("rm -r -- './.git/worktrees/wt'");
+      expect(existsSync(join(checkout, ".git", "worktrees", "wt"))).toBe(true);
+      rmSync(join(checkout, ".git", "worktrees", "wt"), { recursive: true });
+    }
+  }
+
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(completed.isError).not.toBe(true);
+});
+
+it("complete_task names a repository within an open linked worktree separately and uses that worktree's HEAD", async () => {
+  const { board, task, checkout } = await committedWork("complete-linked-nested-repo");
+  const linked = join(checkout, "wt");
+  git(checkout, "worktree", "add", "--quiet", "-b", "side", linked);
+  commitWork(linked, ".gitignore", "ignored/\n");
+  git(linked, "update-index", "--add", "--cacheinfo", `160000,${git(linked, "rev-parse", "HEAD")},vendor`);
+  git(linked, "commit", "--quiet", "-m", "record the vendor gitlink");
+  for (const nested of ["lib", "ignored", "vendor"]) {
+    const dir = join(linked, nested);
+    mkdirSync(dir, { recursive: true });
+    git(dir, "init", "--quiet");
+    writeFileSync(join(dir, "precious.txt"), "nested work\n");
+  }
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  const diagnostic: string = refused.content[0].text;
+  expect(diagnostic).toContain("the linked worktree wt is open at './wt'");
+  expect(diagnostic).toContain("these directories in your checkout are git repositories of their own");
+  expect(diagnostic.split("\n").filter((line) => line.startsWith("- wt"))).toEqual(["- wt/lib"]);
+});
+
+it("complete_task accepts an empty linked worktree registry", async () => {
+  const { board, task, checkout } = await committedWork("complete-empty-worktree-registry");
+  mkdirSync(join(checkout, ".git", "worktrees"));
+
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(completed.isError).not.toBe(true);
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("done");
 });
 

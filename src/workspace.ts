@@ -1479,7 +1479,7 @@ function readCheckoutOrigins(read: UntrustedRead, boardRefs: readonly BoardRef[]
 /** ADR 0481 決定1・2・9: checkout の作業が tip で表せるかを判じる。object が在るかは名前の場所の objects を借りていない自前の写し `own` で
  *  確かめ(借りた写しでは「無い」と「辿れない」が分からない)、無い object を指す起点は読めない(#3826)。到達は tip の閉包だけを持つ検証済みの
  *  写し `verified` が答える —— どちらも refs/replace も grafts も持たないので、replace と grafts は効かない。`verified` が名前の場所を借りる前に撃つ。 */
-function judgeBeyondBranch(read: UntrustedRead, { tip, own, verified }: VerifiedTip, boardRefs: readonly BoardRef[], origins?: CheckoutOrigins): BeyondBranchItem[] {
+function judgeBeyondBranch(read: UntrustedRead, { tip, own, verified }: VerifiedTip, boardRefs: readonly BoardRef[], origins?: CheckoutOrigins): { origins: CheckoutOrigins; beyondBranch: BeyondBranchItem[] } {
   try {
     origins ??= readCheckoutOrigins(read, boardRefs);
     const dirShas = ({ head, refs, operations }: GitDirOrigins) => [...(head.sha ? [head.sha] : []), ...refs.values(), ...operations.flatMap(({ shas }) => shas)];
@@ -1488,7 +1488,7 @@ function judgeBeyondBranch(read: UntrustedRead, { tip, own, verified }: Verified
     if (absent !== undefined) throw unreadable(read, `it names the object ${absent}, which its object store does not have`);
     const unreached = missingIn(verified, shas, read.deadline);
     // task の checkout の HEAD の条件: HEAD の commit が tip そのもの —— 同じ commit の別のブランチ名も、tip ちょうどの detached も通る
-    return beyondBranch(origins, (sha) => !unreached.has(sha), { boardRefs, headOn: (head) => head.sha === tip });
+    return { origins, beyondBranch: beyondBranch(origins, (sha) => !unreached.has(sha), { boardRefs, headOn: (head) => head.sha === tip }) };
   } catch (cause) {
     throw asUntrustedFailure(read, cause);
   }
@@ -1647,7 +1647,7 @@ function withVerifiedUntrustedTip<T>(place: UntrustedCheckout, source: string | 
       }
     }
     const verifiedTip: VerifiedTip = { tip: sha, verified, tipRef: ref, own: raw, origins };
-    return use(boardRefs ? { ...verifiedTip, beyondBranch: judgeBeyondBranch(read, verifiedTip, boardRefs, origins) } : verifiedTip);
+    return use(boardRefs ? { ...verifiedTip, ...judgeBeyondBranch(read, verifiedTip, boardRefs, origins) } : verifiedTip);
   } finally {
     removeTree(dir);
   }
@@ -2063,7 +2063,13 @@ export function recordTaskCheckoutTip(db: Db, place: RunPlace, taskId: string, n
     return judgeAndWriteWorkerTip(db, namedPlace, ref, old, { reason, taskId, at: now }, "during the session", () => ({
       tip,
       // ADR 0494 決定1: 入れ子の repo は門の status の読みより先に拒む —— 数えた path を status は読まない
-      result: check ? check(tip, () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path), read.beyondBranch!, () => unrecordableNestedRepos(place, read)) : tip,
+      result: check ? check(
+        tip,
+        () => taskCheckoutChanges(db, place, taskId, read).map(({ path }) => path),
+        read.beyondBranch!,
+        () => unrecordableNestedRepos(place, read),
+        () => completionLinkedWorktrees(place, read),
+      ) : tip,
     })).result;
   }, check && latestPickupBoardRefs(db, taskId));
 }
@@ -2082,7 +2088,44 @@ function judgeAndWriteWorkerTip<T extends { tip: string }>(db: Db, named: Worksp
 
 /** 完了の門の検査: 受け取った tip、同じ写しの view(`changedPaths`)、同じ読みで判じたブランチ外の作業(ADR 0481 決定2・3)、同じ写しの view で
  *  数えた記録が持てない入れ子の repo(`unrecordableNested`、ADR 0494 決定1)。 */
-type TipCheck<T> = (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]) => T;
+export type TipCheck<T> = (
+  tip: string,
+  changedPaths: () => string[],
+  beyondBranch: BeyondBranchItem[],
+  unrecordableNested: () => string[],
+  linkedWorktrees: () => CompletionLinkedWorktrees,
+) => T;
+
+type CompletionLinkedWorktrees = { paths: Map<string, string>; nestedRepos: string[] };
+
+/** ADR 0481 決定3: Git removes a worktree by path. ADR 0494 決定1: only the linked checkout itself is exempt from the nested-repo check. */
+function completionLinkedWorktrees(place: TaskCheckoutPlace, { origins, own }: VerifiedTip): CompletionLinkedWorktrees {
+  const read = untrustedRead(untrustedTaskCheckout(place));
+  try {
+    const { inside } = linkedWorktrees(place, origins!);
+    const paths = new Map<string, string>();
+    const checkout = realOrSelf(place.path);
+    const worktrees = inside.flatMap(({ name, dir, gitdir, head }) => {
+      const cwd = realOrSelf(dir);
+      const path = relative(checkout, cwd);
+      if (!cwd.startsWith(`${checkout}${sep}`) || basename(gitdir) !== ".git" || gitfileTarget(place, read, path) !== linkedWorktreeGitDir(place, name)) return [];
+      paths.set(name, path);
+      return [{ cwd, path, head }];
+    });
+    const linkedPaths = new Set(paths.values());
+    const nestedRepos = new Set<string>();
+    for (const { cwd, path, head } of worktrees) {
+      // ADR 0494 決定1: the linked HEAD can be outside the task tip's verified closure.
+      for (const repo of boardViewNestedRepos(cwd, head, own, read.deadline)) {
+        const full = `${path}/${repo}`;
+        if (!linkedPaths.has(full)) nestedRepos.add(full);
+      }
+    }
+    return { paths, nestedRepos: [...nestedRepos].sort() };
+  } catch (cause) {
+    throw asUntrustedFailure(read, cause);
+  }
+}
 
 /** ADR 0494 決定1: 記録が持てない入れ子の repo —— checkout 自身の repo の linked worktree で実体が checkout の中にあるものは数えない(ADR 0481 の
  *  ブランチ外の作業が扱う)。登録は dir より長く残るので、`.git` が gitfile でその worktree の git dir を指すときだけ外す。linked worktree の
@@ -6337,7 +6380,7 @@ function writeKeptRefs(db: Db, named: WorkspaceConfig, writes: (readonly [string
 }
 
 /** checkout の中にあって取り置きが読む linked worktree: 名前、実体の dir、その HEAD。 */
-type LinkedWorktree = { name: string; dir: string; head: string | undefined };
+type LinkedWorktree = { name: string; dir: string; gitdir: string; head: string | undefined };
 
 /** ADR 0481 決定4 / ADR 0335 決定1 の線: linked worktree の指し先(`.git/worktrees/<name>/gitdir`)は worker が書ける —— 実体が checkout の中に
  *  あるときだけ読む(外のファイルを名前の場所に入れない)。相対の指し先(git 2.48 以降の `worktree.useRelativePaths`)は `.git/worktrees/<name>/`
@@ -6356,7 +6399,7 @@ function linkedWorktrees(place: TaskCheckoutPlace, origins: CheckoutOrigins): { 
     } catch (cause) {
       throw asUntrustedFailure(read, cause);
     }
-    if (gitdir !== null && isInside(dirname(gitdir), place.path)) inside.push({ name, dir: dirname(gitdir), head: head.sha });
+    if (gitdir !== null && isInside(dirname(gitdir), place.path)) inside.push({ name, gitdir, dir: dirname(gitdir), head: head.sha });
     else outside.push({ name, gitdir });
   }
   return { inside, outside };

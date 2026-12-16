@@ -335,7 +335,6 @@ it.each<[BeyondBranchItem, string]>([
     "stash@{1} holds work that task/t does not have — apply it on task/t and commit (`git stash pop stash@{1}`) or drop it (`git stash drop stash@{1}`)",
   ],
   [{ kind: "operation", operation: "rebase" }, "a `git rebase` is in progress — finish it (`git rebase --continue`) or abort it (`git rebase --abort`)"],
-  [{ kind: "linked_worktree", name: "wt" }, "the linked worktree wt is open — commit what it holds on task/t, then remove it (`git worktree remove wt`)"],
 ])("項目 %o は直し方とともに名指される", (item, sentence) => {
   expect(describeBeyondBranch(item, "task/t")).toBe(sentence);
 });

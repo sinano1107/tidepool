@@ -4,7 +4,7 @@ import type { Router } from "express";
 import { z } from "zod";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
-import { type BeyondBranchItem, describeBeyondBranch } from "./beyond-branch.js";
+import { describeBeyondBranch } from "./beyond-branch.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
@@ -149,6 +149,7 @@ import {
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
   type TaskCheckoutPlace,
+  type TipCheck,
   taskBranch,
   taskCheckoutCommit,
   taskRunPlaceForBoard,
@@ -508,14 +509,15 @@ interface GatedCompletion {
 }
 
 /** 受け取った tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
-  // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す。linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
-  const beyond = beyondBranch.filter((item) => item.kind !== "linked_worktree");
-  if (beyond.length > 0) {
+const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace): TipCheck<{ changed: string[]; judged: JudgedTip; forkSource: string }> => (tip, changedPaths, beyondBranch, unrecordableNested, linkedWorktrees) => {
+  // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す
+  if (beyondBranch.length > 0) {
     const branch = taskBranch(task.id);
+    const linked = beyondBranch.some(({ kind }) => kind === "linked_worktree") ? linkedWorktrees() : undefined;
+    const nested = linked?.nestedRepos.length ? `\n\n${describeRefusal({ axis: "nested_repo", paths: linked.nestedRepos })}` : "";
     throw new DomainError(
       `your work is not all on your task branch ${branch}, and the board records only that branch — fix each of these, then call complete_task again\n` +
-        beyond.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n"),
+        beyondBranch.map((item) => `- ${describeBeyondBranch(item, branch, item.kind === "linked_worktree" ? linked?.paths.get(item.name) : undefined)}`).join("\n") + nested,
     );
   }
   // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
