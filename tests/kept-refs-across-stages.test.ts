@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -17,7 +18,7 @@ vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
 }));
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 const NOW = new Date("2026-12-16T00:00:00.000Z");
-const WORKTREE_HOLDS = "the last state of the task checkout's worktree, regular files only, with no history";
+const WORKTREE_HOLDS = "the last state of the task checkout's worktree, with no history";
 const SCAFFOLD_HOLDS = "the last state of the nested repository scaffold, with no history";
 let db: Db;
 afterEach(() => db?.close());
@@ -58,6 +59,7 @@ const valueOf = (named: WorkspaceConfig, ref: string) => git(named.path, "rev-pa
 
 it("2段目が ref を書いて止まった解放のやり直しが1段目に落ちれば、1段目は自分の起点を取り置き、2段目の ref を本文の名札と除いた path で名指す(ADR 0506 決定1〜3)", async () => {
   const { named, task, place, pickup, side, prefix } = await session("stopped-second-stage-then-first");
+  execFileSync("mkfifo", [join(place.path, "pipe")]);
   setGitAside(place);
   releaseStoppedBeforeTheKeptEvent(place, task);
   expect(keptRefs(named, prefix).map(([ref]) => ref).sort()).toEqual([keptWorktreeRef(task.id, pickup), keptWorktreeNestedRef(task.id, pickup)].sort());
@@ -72,12 +74,12 @@ it("2段目が ref を書いて止まった解放のやり直しが1段目に落
   expect(event!.refs).toContainEqual({ ref: keptWorktreeRef(task.id, pickup), sha: valueOf(named, keptWorktreeRef(task.id, pickup)), holds: WORKTREE_HOLDS });
   expect(event!.refs).toContainEqual({ ref: keptWorktreeNestedRef(task.id, pickup), sha: valueOf(named, keptWorktreeNestedRef(task.id, pickup)), holds: SCAFFOLD_HOLDS });
   expect(event!.refs).toContainEqual({ ref: keptNestedWorktreeRef(task.id, pickup), sha: valueOf(named, keptNestedWorktreeRef(task.id, pickup)), holds: SCAFFOLD_HOLDS });
-  expect(event!.excluded).toEqual(["link"]);
+  expect(event!.excluded).toEqual(["pipe"]);
   expect(event!.nested_repos).toEqual(["scaffold"]);
   expect(JSON.stringify(event)).not.toContain("uncommitted changes");
   const [question] = keptQuestions(db, task.id);
   for (const [ref, sha] of kept) expect(question!.purpose).toContain(`- ${ref} at ${sha}`);
-  expect(question!.purpose).toContain(`These paths are not in ${keptWorktreeRef(task.id, pickup)} (a populated submodule, or not a regular file):\n- link`);
+  expect(question!.purpose).toContain(`These paths are not in ${keptWorktreeRef(task.id, pickup)} (a populated submodule or a file of a type the board could not keep):\n- pipe`);
   expect(existsSync(place.path)).toBe(false);
 });
 

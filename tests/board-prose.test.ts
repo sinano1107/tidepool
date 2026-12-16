@@ -1265,7 +1265,7 @@ it("spawn は worktree だけの取り置きを、履歴の無い最後の状態
     path: "/checkouts/first",
     pickup: 5,
     items: [],
-    excluded: ["link", "mod"],
+    excluded: ["pipe", "mod"],
     nested_repos: ["vendor/lib"],
     refs: [{ ref, sha: "a".repeat(40), holds }, { ref: nestedRef, sha: "b".repeat(40), holds: nestedHolds }],
     outside_worktrees: [],
@@ -1276,9 +1276,9 @@ it("spawn は worktree だけの取り置きを、履歴の無い最後の状態
 
   expect(text).toContain(`${ref} at ${"a".repeat(40)}: ${holds}`);
   expect(text).toContain(`${nestedRef} at ${"b".repeat(40)}: ${nestedHolds}`);
-  expect(text).toContain("- not in the worktree's last state (a populated submodule, or not a regular file): link\n");
-  expect(text).toContain("- not in the worktree's last state (a populated submodule, or not a regular file): mod");
-  expect(text).not.toContain("not in the worktree's last state (a populated submodule, or not a regular file): vendor/lib");
+  expect(text).toContain("- not in the worktree's last state (a populated submodule or a file of a type the board could not keep): pipe\n");
+  expect(text).toContain("- not in the worktree's last state (a populated submodule or a file of a type the board could not keep): mod");
+  expect(text).not.toContain("not in the worktree's last state (a populated submodule or a file of a type the board could not keep): vendor/lib");
   db.close();
 });
 
