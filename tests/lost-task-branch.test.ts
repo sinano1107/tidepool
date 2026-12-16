@@ -1739,7 +1739,7 @@ const loseTransparentByAncestor: LoseOnRemote = async (c) => {
   const parent = landingWork(c.db, c.clock);
   const child = await completeThroughTaskCheckout(c.db, c.clock, c.workspace, attachUnsettledChild(c.db, c.clock, parent.id), "child.txt", "child\n");
   await completeThroughTaskCheckout(c.db, c.clock, c.workspace, getTask(c.db, parent.id)!, "parent.txt", "parent\n");
-  // fixture の dial は `external` で外の merge を観測しないので、親の内容が届いた記録は手で書く(#3582 の実測)
+  // 親が内容で着地を終えた記録を置く(ADR 0265 決定3、#3582 の実測)
   appendEvent(c.db, { taskId: parent.id, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "landing_finished", pr_number: 1, basis: "content", landed_tip: "0".repeat(40) }, at: c.clock.now() });
   loseThroughBoard(c, child);
   loseThroughBoard(c, getTask(c.db, parent.id)!);

@@ -9,7 +9,7 @@ import { openQuarantineQuestion } from "../src/quarantine.js";
 import type { MergeDial } from "../src/registry.js";
 import { loadRegistry } from "../src/registry.js";
 import { getTask, listBoard, nextSlotTask, recordPrOpened } from "../src/tasks.js";
-import { resolveExecutionWorkspace, withDeclaredRepoCheck } from "../src/workspace.js";
+import { declaredRepoDisagreement, resolveExecutionWorkspace, withDeclaredRepoCheck } from "../src/workspace.js";
 import { createWorkspace, deleteWorkspace, HeadRepoTaskBranchesNotSentError, publishWorkspace, updateWorkspace } from "../src/workspace-create.js";
 import { issuedToken, startFakeBroker } from "./fake-broker.js";
 import { awaitWindow, FakeGitHubClient } from "./fakes.js";
@@ -392,12 +392,14 @@ function holdFind(github: FakeGitHubClient) {
 
 // #3643: 収束が PR 番号の記録が無い根の PR を探す await の間、名前を別の repo へ移す扉は削除の扉だけで、その扉はこの根を
 // 着地待ちに数えて拒む(ADR 0241 決定6)。足し替えられる出元 repo は、記録の前に今の宣言と比べて刻まない(ADR 0399 決定3)
-// ADR 0482 決定9: fixture の dial は external —— 見つけた PR の番号は刻むが、外の決着は着地の記録に書かない
-it("PR 番号の記録が無い根は、作る前の探索を待つ間に削除の扉で名前を移せず、見つけた決着した PR の番号を刻む", async () => {
+// ADR 0502 決定2 / ADR 0405 決定1・2: 盤面が external の PR を見つけたら、その番号・出元 repo・観測を一緒に刻む
+it.each(["MERGED", "CLOSED"] as const)("PR 番号の記録が無い external の根は、探索中に削除の扉で名前を移せず、見つけた PR の番号と %s の観測を刻む", async (state) => {
   const { addFork, db, doors, github, landing, registerAgain, root } = await lagoonWithPurelyLocalDoneRoot();
   await publishWorkspace({ name: "lagoon", repo: REPO }, doors);
   await addFork();
-  github.scriptMergedOutside(github.scriptPullRequestOnBranch(`task/${root.id}`, 7, "acme/fork"));
+  github.scriptPullRequestOnBranch(`task/${root.id}`, 7, "acme/fork");
+  if (state === "MERGED") github.scriptMergedOutside(7);
+  else github.scriptClosedOutside(7);
   const window = holdFind(github);
   const { workspace: replacement } = await makeRemoteBackedWorkspace("lagoon-replacement");
 
@@ -408,6 +410,23 @@ it("PR 番号の記録が無い根は、作る前の探索を待つ間に削除�
   await converging;
 
   expect(getTask(db, root.id)?.pr_number).toBe(7);
+  expect(rootPrOutcome(db, root.id)).toMatchObject({ state, observed: true, prNumber: 7 });
+  expect(boardEvents(db, root.id, state === "MERGED" ? "pr_merge_observed" : "pr_close_observed")).toHaveLength(1);
+  expect(github.stateChecks).toEqual([]);
+});
+
+// ADR 0405 決定6: 観測の書き込みを失敗させ、見つけた PR の番号と出元 repo も巻き戻ることを確かめる
+it("見つけた external の PR の観測を書けないと、PR 番号と出元 repo も残らない", async () => {
+  const { addFork, db, doors, github, landing, resolve, root } = await lagoonWithPurelyLocalDoneRoot();
+  await publishWorkspace({ name: "lagoon", repo: REPO }, doors);
+  await addFork();
+  github.scriptClosedOutside(github.scriptPullRequestOnBranch(`task/${root.id}`, 7, "acme/fork"));
+  db.exec("CREATE TRIGGER fail_observed BEFORE INSERT ON events WHEN NEW.kind = 'pr_close_observed' BEGIN SELECT RAISE(ABORT, 'observed write failed'); END");
+
+  await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "failed", error: expect.stringContaining("observed write failed") });
+
+  expect(getTask(db, root.id)?.pr_number).toBeNull();
+  expect(declaredRepoDisagreement(db, root.id, { ...resolve(), head_repo: undefined })).toBeUndefined();
   expect(rootPrOutcome(db, root.id)).toBeNull();
 });
 

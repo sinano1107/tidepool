@@ -56,6 +56,7 @@ import {
   logDecision,
   lostWorkIsDead,
   MERGE_QUESTION_OPTIONS,
+  mergeBackWorkbenchSql,
   mergeQuestionWasReplaced,
   namedMergeReferenceDigest,
   nextCatchUpReceiver,
@@ -71,6 +72,7 @@ import {
   registerTask,
   resolverMarkOf,
   resolverRaisedInPeriod,
+  resolverSql,
   rootResolversAhead,
   settleQuestionAsObserved,
   subtreeSql,
@@ -1277,11 +1279,8 @@ function listPendingAutoMerges(db: Db): PendingAutoMerge[] {
     .all() as PendingAutoMerge[];
 }
 
-/** The merge decisions the board still holds (ADR 0079 決定3) — the slow
- *  outside-merge scan's reading list for settling. `external` never registers one,
- *  so a dial that declared the merge outside the board is out of scope by
- *  construction, not by a filter that could drift. The scan also reads open
- *  `external` PRs, for conflicts only (ADR 0482 決定9). */
+/** ADR 0079 決定3: the slow scan settles the merge questions the board holds.
+ *  The conflict scan records outcomes for `external` PRs (ADR 0482 決定9 / ADR 0502 決定2). */
 interface OpenMergeQuestion {
   id: string;
   pr_number: number;
@@ -1833,7 +1832,7 @@ export function createLanding(deps: LandingDeps): Landing {
     now: Date,
     { question, inPass = false, alongside }: { question?: Pick<OpenMergeQuestion, "id" | "root">; inPass?: boolean; alongside?: () => void } = {},
   ) => {
-    // `alongside` は同じ決着の読みが刻む記録(見つけた PR の番号など)—— 決着の記録と同じ transaction で
+    // ADR 0405 決定1・2: `alongside` も同じ決着の読みが刻む記録(見つけた PR の番号など)なので、同じ transaction で書く。
     const recorded = deps.db.transaction(() => {
       alongside?.();
       if (!question) {
@@ -1913,15 +1912,15 @@ export function createLanding(deps: LandingDeps): Landing {
   };
   /** ADR 0500 決定4・5: merge された PR の根は、内容を比べずに着地を終える —— 保護ブランチの写しを読み直し、GitHub が merge した head `head` の commit を
    *  手元に取り込めてから、それを着地した tip として刻む。以後の読み手は写しの鮮度を気にしない。読み直しか取り込みが落ちれば刻まずに投げ、根の失敗の
-   *  出口(ADR 0403 決定2)が受け、次の回が書き直す。`external` の根は決着を記録しない(ADR 0482 決定9)ので、根拠は `content`。 */
-  const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, basis: "merge" | "content", ctx: RootContext) => {
+   *  出口(ADR 0403 決定2)が受け、次の回が書き直す。 */
+  const finishMerged = async (task: Task, workspace: WorkspaceConfig, { prNumber, head }: Pick<RecordedMerge, "prNumber" | "head">, ctx: RootContext) => {
     await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
     const fetching = prepareFetchCommitIfMissing(deps.db, workspace, head, deps.githubAuth, now);
     const fetch = fetching && (await fetching);
     // token の await の後、fetch が交渉用の ref を読む前(ADR 0370 決定1)
     stopRootIfRefsMoved(workspace);
     fetch?.();
-    return finishLanding(task, workspace, prNumber, basis, head, ctx);
+    return finishLanding(task, workspace, prNumber, "merge", head, ctx);
   };
   // ADR 0236: 処理中の印。決着を書く経路はすべてこのプロセスの中にあるので、DB には持たない
   const inFlight = new Map<string, "write" | "auto_merge_read">();
@@ -1956,7 +1955,7 @@ export function createLanding(deps: LandingDeps): Landing {
     return read.head === lastPushedHead(deps.db, root) ? undefined : "pr_head_moved";
   };
   /** ADR 0482 決定4: 外の変化を観測した解き手を盤面の名義で cancel する。走っている解き手は watchdog がその session を止める手の中で cancel する ——
-   *  止められなければ(止める口が無い・走っていない・終わりかけ)cancel せず、次の観測が読み直す。 */
+   *  止められなければ次の走査が止め直す。 */
   const cancelObservedResolver = (resolverId: string, observed: PrOutsideChange): void => {
     const reason = { resolver_observed: observed };
     if (getTask(deps.db, resolverId)?.status !== "in_progress") {
@@ -1966,17 +1965,20 @@ export function createLanding(deps: LandingDeps): Landing {
     stopResolverByBoard(deps.db, deps.stopSession, resolverId, deps.clock.now(), () => cancelResolverByBoard(deps.db, resolverId, reason, deps.clock.now(), resolverId));
   };
   /** ADR 0482 決定4・5: 根の PR の読みが外の変化なら、根の解き手を盤面の名義で cancel し、「解けなかった」の印を外す —— 印は外の merge・close か、
-   *  head が外で動いて conflict が無くなった(MERGEABLE)ときだけ外れ、開いている作業台の question は観測で閉じる。着地の記録には何も書かない
-   *  (決定9: `external` の決着は記録しない)。 */
-  const settleOnOutsideChange = (root: string, protectedRef: string, read: PrStateRead, pushedBefore: string | undefined): void => {
-    const observed = outsideChangeOf(root, read, pushedBefore);
-    if (observed === undefined) return;
-    if (liveCatchUpWorkbench(deps.db, root, protectedRef) !== undefined && (observed !== "pr_head_moved" || read.mergeable === "MERGEABLE")) {
+   *  head が外で動いて conflict が無くなった(MERGEABLE)ときだけ外れ、開いている作業台の question は観測で閉じる。 */
+  const settleOnOutsideChange = (root: string, protectedRef: string, observed: PrOutsideChange, mergeable?: PrStateRead["mergeable"]): void => {
+    if (liveCatchUpWorkbench(deps.db, root, protectedRef) !== undefined && (observed !== "pr_head_moved" || mergeable === "MERGEABLE")) {
       // 食い違いの question(ADR 0399 決定5)は作業台の question でなく、外の観測では解けない —— 閉じない
       for (const id of openWorkbenchQuestionIds(deps.db, root)) settleQuestionAsObserved(deps.db, id, { kind: "conflict_settled_outside_observed", observed }, deps.clock.now());
     }
     const resolver = liveRootResolver(deps.db, root, protectedRef);
     if (resolver !== undefined) cancelObservedResolver(resolver, observed);
+  };
+  // ADR 0502 決定2 / ADR 0482 決定4・5: 決着を刻んだ PR は、その記録で解き手と作業台を片づける。
+  const settleConflictFromRecordedOutcome = (root: string, protectedRef: string): boolean => {
+    const outcome = rootPrOutcome(deps.db, root);
+    if (outcome?.observed) settleOnOutsideChange(root, protectedRef, OBSERVED[outcome.state]);
+    return outcome !== null;
   };
   /** ADR 0387 決定4 と Status 追記(2): 読みの前に最後に push した値を読み、PR を読んで、await の後の同期区間で外の変化を判じる(`settleOnOutsideChange`)。
    *  読みの失敗は `readFailed` が受け(投げれば呼び手へ届く)、判じない。判じた後の失敗は投げる。 */
@@ -1988,6 +1990,7 @@ export function createLanding(deps: LandingDeps): Landing {
     protectedRef: string,
     readFailed: (error: unknown) => void,
   ): Promise<void> => {
+    if (settleConflictFromRecordedOutcome(root, protectedRef)) return;
     const pushedBefore = lastPushedHead(deps.db, root);
     let read: PrStateRead;
     try {
@@ -1995,13 +1998,21 @@ export function createLanding(deps: LandingDeps): Landing {
     } catch (error) {
       return readFailed(error);
     }
-    settleOnOutsideChange(root, protectedRef, read, pushedBefore);
+    if (settleConflictFromRecordedOutcome(root, protectedRef)) return;
+    const observed = outsideChangeOf(root, read, pushedBefore);
+    if (observed !== undefined) settleOnOutsideChange(root, protectedRef, observed, read.mergeable);
   };
-  /** ADR 0482 決定4・5: 保護ブランチとの conflict の解き手か「解けなかった」の印を持つ PR の根の PR を読み、外の変化を観測する。読めない PR は
-   *  次の tick が読み直す。 */
+  /** ADR 0482 決定4・5: 生きている解き手と作業台は外の変化を観測して片づける。着地後も受け手が残れば決着の記録から止め直す(ADR 0502 決定2)。 */
   const observeOutsideChanges = async (resolve: WorkspaceResolver, github: GitHubClient) => {
-    for (const { id, pr_number } of unendedPrRoots(deps.db)) {
+    const roots = deps.db.prepare(`SELECT t.id, t.pr_number FROM tasks t WHERE t.pr_number IS NOT NULL AND (
+      ${landingUnendedSql("t")} OR t.id IN (
+        SELECT child.parent_id FROM tasks child WHERE ${unsettledSql("child.status")} AND (${resolverSql("child")} OR ${mergeBackWorkbenchSql("child")})
+        UNION ALL
+        SELECT question_pending_pr_promotion_task_id FROM tasks WHERE status = 'todo' AND question_pending_pr_promotion_task_id IS NOT NULL
+          AND question_pr_promotion_repo_mismatch IS NOT 1)) ORDER BY t.rowid`).all() as Array<{ id: string; pr_number: number }>;
+    for (const { id, pr_number } of roots) {
       try {
+        if (landingEnded(deps.db, id) && rootPrOutcome(deps.db, id) === null) continue;
         const workspace = resolveOrQuarantine(deps.db, resolve, getTask(deps.db, id)!.workspace, deps.clock.now());
         if (!workspace) continue;
         const protectedRef = exactProtectedBranchRef(workspace);
@@ -2173,7 +2184,7 @@ export function createLanding(deps: LandingDeps): Landing {
       }
       stopRootIfRefsMoved(workspace);
       // ADR 0500 決定4: merge を記録した根は、書く先の pass も内容の比較もせずに着地を終える。落ちた回の失敗は根の失敗の出口へ(`failed`)
-      if (merged) return await finishMerged(task, workspace, merged, "merge", ctx);
+      if (merged) return await finishMerged(task, workspace, merged, ctx);
       /** この根の分解ツリーの書く先の pass(比較は呼び手が済ませた)。運べなければ(内容を比べられない、資源の故障)workspace の Quarantine の verdict。 */
       const deliverTree = (): LandingVerdict | undefined => {
         try {
@@ -2311,6 +2322,8 @@ export function createLanding(deps: LandingDeps): Landing {
           ? await Promise.all([fetchingHead?.catch((error) => { throw unread(error); }), fetchingBase]) : [];
         const closed = closedMergeAnswer();
         if (closed) return closed;
+        const settled = recordedPrVerdict();
+        if (settled) return settled;
         // head の読みと token の await の後、fetch が交渉用の ref を読む前・取り込み・追いつき・tip の読みの前(ADR 0370 決定1)
         stopRootIfRefsMoved(workspace);
         try {
@@ -2336,10 +2349,6 @@ export function createLanding(deps: LandingDeps): Landing {
           ));
         }
         if (prNumber !== null && outside && !answeringMerge) {
-          // ADR 0265 決定1: head を待つ間に決着した PR には、古い観測から merge question を立てない。
-          const settled = rootPrOutcome(deps.db, task.id);
-          if (settled?.state === "MERGED") return finishMerged(task, workspace, settled, "merge", ctx);
-          if (settled?.state === "CLOSED") return closedPr(settled.prNumber);
           const current = latestMergeQuestion(deps.db, task.id);
           if (current?.id !== questionBeforeRead?.id || current?.status !== questionBeforeRead?.status) {
             if (current?.status !== "todo") return failedAnswer(`PR #${prNumber}'s merge question closed while the board was reading its head`);
@@ -2390,6 +2399,13 @@ export function createLanding(deps: LandingDeps): Landing {
         reason: "pull_request_closed",
         error: `PR #${prNumber} was closed outside the board, so ${taskBranch(task.id)} is not pushed to it`,
       });
+      // ADR 0265 決定1 / ADR 0500 決定4: await の間に決着を刻んだ PR には、古い head から問いも push も撃たない。
+      const recordedPrVerdict = () => {
+        if (task.pr_number === null) return undefined;
+        const settled = rootPrOutcome(deps.db, task.id);
+        if (settled?.state === "MERGED") return finishMerged(task, workspace, settled, ctx);
+        if (settled?.state === "CLOSED") return closedPr(settled.prNumber);
+      };
       // 盤面の push は写しを動かすので、口を通す(ADR 0243)
       const { github } = deps;
       let authority: AuthorityProfile | undefined;
@@ -2430,35 +2446,26 @@ export function createLanding(deps: LandingDeps): Landing {
         const pr = await deps.github.getPullRequestState({ workspace, number: prNumber });
         // ADR 0399 決定3: merge 回答の寄り道でも、読みを待つ間に登録し直せば、その読みで決着させない。
         workspaceNetworkDestination(workspace);
-        const { state, mergedBy } = pr;
+        const { state } = pr;
         // 決着した PR は1回だけ刻み、キューからも外す —— tick が同じ観測を重ねない。盤面の外の決着は観測、落ちた盤面
         // 自身の merge は執行(ADR 0265 決定5)。
         // 印の付いた PR の決着は執行側が書く。印と根の決着は await の後に見る —— 読んでいる間に遅い走査が
         // 根へ刻んだ観測を重ねない(ADR 0236 決定3)
-        // 追いつきだけの回は、tick の読みの後に PR が決着した・head が外で動いたなら退く —— 決着を書くのは観測の読み手で(ADR 0482 決定9: `external`
-        // の決着は着地の記録に書かない)、外の head は今の道が受ける(決定4)
-        if (catchUpOnly && (state !== "OPEN" || pr.head !== lastPushedHead(deps.db, task.id))) return undefined;
-        // ADR 0482 決定9: `external` の merge・close は着地の記録に書かない —— 内容で終わる(ADR 0265 決定3)。dial は決着を記録するかを決めるときだけ
-        // 読み(開いている PR への push は読まない、ADR 0217 決定3)、読めなければ記録せずに agent の Quarantine で止まる
-        let external = false;
-        if (state !== "OPEN") {
-          const resolved = readAuthority(task, deps.clock.now());
-          if (!("profile" in resolved)) return quarantined("agent", resolved.quarantinedAgent);
-          external = resolved.profile?.merge === "external";
+        // ADR 0502 決定2: 決着は dial に依らない事実なので、profile は読まない
+        if (state !== "OPEN" && !isMarked(task.id) && rootPrOutcome(deps.db, task.id) === null) {
+          recordPrOutcome(task.id, prOutcome(pr, prNumber), deps.clock.now(), { inPass: true });
+          settleConflictFromRecordedOutcome(task.id, exactProtectedBranchRef(workspace));
         }
-        if (state !== "OPEN" && !external && !isMarked(task.id) && rootPrOutcome(deps.db, task.id) === null) {
-          recordPrOutcome(task.id, prOutcome({ state, mergedBy, head: pr.head }, task.pr_number), deps.clock.now(), { inPass: true });
-        }
+        const settled = recordedPrVerdict();
+        if (settled) return await settled;
         if (state === "MERGED") {
-          // ADR 0500 決定4: merge された根はここで着地を終える —— `external` の根は決着を記録せず、読んだ head で(ADR 0482 決定9、story 28)
-          if (external) return await finishMerged(task, workspace, { prNumber, head: pr.head }, "content", ctx);
           // ADR 0500 決定5: 着地を終える記録は決着の記録の後 —— 印の付いた PR は執行側が決着を書いて収束を突くので、この回は退く
-          const recorded = rootPrOutcome(deps.db, task.id);
-          if (recorded?.state === "MERGED") return await finishMerged(task, workspace, recorded, "merge", ctx);
           return ctx.intake ? failedAnswer(prInFlightRefusal(prNumber)) : undefined;
         }
         // ADR 0241 決定3: 盤面の外で閉じられた PR には push しない。人間の close を question で問い返さない
         if (state === "CLOSED") return closedPr(task.pr_number);
+        // ADR 0482 決定4・9: 追いつきだけの回は、tick の読みの後に head が外で動いたなら退く
+        if (catchUpOnly && pr.head !== lastPushedHead(deps.db, task.id)) return undefined;
         // 追いつきは保護ブランチの写しを merge する —— GitHub の保護ブランチは写しより進んでいうるので、先に読み直す
         if (catchUpDue) {
           await refreshProtectedBranch(deps.db, workspace, deps.githubAuth, now, task.id);
@@ -2468,12 +2475,16 @@ export function createLanding(deps: LandingDeps): Landing {
         // record already stops the root (ADR 0399 決定3); this stays as the second line, from the PR's own head.
         const branch = taskBranch(task.id);
         const matching = await github.findPullRequestByHead({ workspace, branch, number: prNumber });
+        const settledWhileFinding = recordedPrVerdict();
+        if (settledWhileFinding) return await settledWhileFinding;
         if (matching?.state !== "OPEN") throw new Error(`PR #${prNumber} does not have an open head at head repo ${headRepoLabel}'s ${branch}, so the board did not push.`);
         // ADR 0376 決定1: the fork identity, head and base must come from the same observation.
         const expected = await judgeHeadBeforePush(matching, undefined, before);
         if (typeof expected !== "string") return expected;
         const closed = closedMergeAnswer();
         if (closed) return closed;
+        const settledBeforePush = recordedPrVerdict();
+        if (settledBeforePush) return await settledBeforePush;
         const resolverWait = catchUp();
         if (resolverWait) return resolverWait;
         const sha = taskBranchTip(workspace, task.id);
@@ -2515,20 +2526,14 @@ export function createLanding(deps: LandingDeps): Landing {
         if (found && found.state !== "OPEN") {
           // 名義を見ない —— 盤面は記録した PR 番号にしか merge を撃たないので、番号の記録が無い PR は盤面の merge ではない
           const observed = prOutcome({ state: found.state, mergedBy: null, head: found.head }, found.number);
-          // ADR 0482 決定9: `external` の merge・close は着地の記録に書かない —— dial が読めなければ記録せずに agent の Quarantine で止まる
-          const resolvedDial = readAuthority(task, deps.clock.now());
-          if (!("profile" in resolvedDial)) return quarantined("agent", resolvedDial.quarantinedAgent);
-          const external = resolvedDial.profile?.merge === "external";
           // ADR 0399 決定1(Status 追記): 見つけた PR の出元 repo を記録する。読みは Quarantine を立てて投げうるので transaction の外で
           const headRepo = landingHeadRepo(workspace);
           const recordFound = () => {
             recordHeadRepo(deps.db, task.id, headRepo);
             recordPrNumber(deps.db, task.id, found.number);
           };
-          if (external) deps.db.transaction(recordFound)();
-          else recordPrOutcome(task.id, observed, deps.clock.now(), { inPass: true, alongside: recordFound });
-          // 見つけた PR は盤面が記録していない —— merge の名義を読まないので、外の merge と読む
-          if (found.state === "MERGED") return await finishMerged(task, workspace, { prNumber: found.number, head: found.head }, external ? "content" : "merge", ctx);
+          recordPrOutcome(task.id, observed, deps.clock.now(), { inPass: true, alongside: recordFound });
+          if (found.state === "MERGED") return await finishMerged(task, workspace, { prNumber: found.number, head: found.head }, ctx);
           return {
             kind: "failed",
             reason: "pull_request_closed",
@@ -2752,8 +2757,6 @@ export function createLanding(deps: LandingDeps): Landing {
       },
     };
   };
-  // ADR 0482 決定9: 外で merge・close された `external` の PR —— 決着は記録しないので、この process の間は読み直さない
-  const settledExternal = new Set<string>();
   const landing: Landing = {
     reviewMergePaths,
     converge(options) {
@@ -2885,10 +2888,8 @@ export function createLanding(deps: LandingDeps): Landing {
             console.error(`[landing] outside-merge scan of PR #${pr_number} (question ${id}) failed; it stays open:`, error);
           }
         }
-        // ADR 0482 決定9(ADR 0079 決定2・ADR 0265 の上書きはこの読みだけ): `external` の開いている PR も conflict を読む。決着は着地の記録に
-        // 書かず、読めなくても question を立てない
+        // ADR 0482 決定9: `external` の開いている PR も conflict を読む。ADR 0502 決定2: この読みで見た決着も根へ刻む
         for (const { id, pr_number } of openPrRootsOffTheBoardSurfaces(deps.db)) {
-          if (settledExternal.has(id)) continue;
           const task = getTask(deps.db, id)!;
           if (mergeDialOf(task) !== "external") continue;
           try {
@@ -2899,7 +2900,12 @@ export function createLanding(deps: LandingDeps): Landing {
               if (error instanceof DeclaredRepoMismatchError) throw error;
               return null;
             });
-            if (read && read.state !== "OPEN") settledExternal.add(id);
+            // ADR 0502 決定3: 読みを待つ間に内容で終えた根に、後から閉じた観測を刻んで塞がない。
+            if (landingEnded(deps.db, id)) continue;
+            if (read && read.state !== "OPEN" && !isMarked(id) && rootPrOutcome(deps.db, id) === null) {
+              recordPrOutcome(id, prOutcome(read, pr_number), deps.clock.now());
+              settleConflictFromRecordedOutcome(id, exactProtectedBranchRef(workspace));
+            }
             markIfConflicting(id, workspace, read);
           } catch (error) {
             if (error instanceof DeclaredRepoMismatchError) {

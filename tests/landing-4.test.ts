@@ -2192,15 +2192,19 @@ it("escalate の根は merge question が開いている間 merge_question で�
   expect(stateOf(pr.db, pr.work.id)).toBe("merged");
 });
 
-it("external の根は内容で終わった後 landed になる", async () => {
-  const { workspace, db, clock, landing, work } = await openPushedPr("landing-state-landed", "external");
+it("external の根は PR の観測より先に内容が届いていれば、PR を読まずに landed になる", async () => {
+  const { workspace, db, clock, github, landing, work } = await openPushedPr("landing-state-landed", "external");
   finish(db, clock, work);
   await squashTaskIntoOrigin(workspace, work.id);
+  github.scriptMergedOutside(1);
   git(workspace.path, "fetch", "origin", "main");
 
   await landing.converge();
+  await landing.tick("outside_merge");
 
   expect(stateOf(db, work.id)).toBe("landed");
+  expect(boardEvents(db, work.id, "landing_finished").map(({ payload }) => payload)).toMatchObject([{ basis: "content" }]);
+  expect(github.stateChecks).toEqual([]);
 });
 
 type StopBeforePr = (db: Db, clock: FakeClock, workspace: WorkspaceConfig, task: Task) => void;
