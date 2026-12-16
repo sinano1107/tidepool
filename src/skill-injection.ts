@@ -103,13 +103,15 @@ export type SkillNameOverlap = { name: string; paths: string[] };
 /** ADR 0497 決定5: `.tidepool/skills/` の entry の名前(dir 名)と同じ名前の、checkout の置き場(どちらの Harness でも)の entry。
  *  Claude は entry 名で、Codex は frontmatter の `name`(無ければ dir 名)で呼ぶ —— Codex の置き場は両方を数える(fail-closed)。
  *  同梱の skill は tree に無く数えない(写しを届けた spawn が同梱の側を閉じる、ADR 0501 決定1)。
- *  shortcut: 置き場の直下の entry だけを読む(`codexSkillFiles` と同じ)—— Codex が入れ子の SKILL.md も読む名前で重なりが観測されたら辿る。 */
+ *  shortcut: 置き場の直下の entry だけを読み、link は辿らない(`codexSkillFiles` と同じ深さ)—— link の先の frontmatter の名前と入れ子の SKILL.md
+ *  の名前は数えない(entry 名は数える)。Codex に写しが届く(#4710)前に、その名前で重なりが観測されたら辿る。 */
 export function skillNameOverlaps(read: CheckoutRead): SkillNameOverlap[] {
   const entries = (dir: string) => {
     const entry = read(dir);
     return entry?.kind === "dir" ? [...entry.entries].sort() : [];
   };
-  const tidepool = entries(TIDEPOOL_SKILLS_DIR);
+  // 直下の regular file は skill ではない(写しと注入は `<名前>/SKILL.md` だけを読む)。link は dir を指しうるので数える
+  const tidepool = entries(TIDEPOOL_SKILLS_DIR).filter((name) => read(`${TIDEPOOL_SKILLS_DIR}/${name}`)?.kind !== "file");
   if (tidepool.length === 0) return [];
   const named = new Map<string, string[]>();
   for (const place of CHECKOUT_SKILL_DIRS) {

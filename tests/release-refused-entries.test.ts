@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { openDb } from "../src/db.js";
 import { appendEvent, listEvents } from "../src/events.js";
+import { recordBoardMerge } from "../src/instruction-stop.js";
 import type { RefusedEntry } from "../src/refused-entries.js";
 import { finishTask, getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
 import { boardRefWriter, type RunPlace, releaseWorkspace, type WorkspaceConfig, workspaceNeedsHuman } from "../src/workspace.js";
@@ -295,4 +296,32 @@ it("未決着の解放は、worker の commit が作った skill の名前の重
   s.release();
 
   expectKeptFor(s, before, [{ axis: "skill_name_overlap", path: ".tidepool/skills/filing" }, { axis: "skill_name_overlap", path: ".claude/skills/filing" }]);
+});
+
+it("盤面が merge back した子の commit が組み合わせた重なりは、task 自身の commit でないので解放は当たらずに今どおり運ぶ(ADR 0498 決定2 —— 書き手は指示の線と同じ読み)", async () => {
+  const db = openDb(":memory:");
+  onTestFinished(() => {
+    db.close();
+  });
+  const ws = await makeWorkspace("refused-overlap-merged-back");
+  commitSkillAt(ws.path, ".tidepool/skills/filing/SKILL.md");
+  const parent = registerTask(db, { type: "work", title: "parent", purpose: "why", completion_criteria: "done" }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, parent.id, "main");
+  const child = registerTask(db, { type: "work", title: "child", purpose: "why", completion_criteria: "done", parent_id: parent.id }, NOW, ...HUMAN_WEBUI);
+  seedTaskBranch(db, ws, child.id, "main");
+  git(ws.path, "switch", "--quiet", `task/${child.id}`);
+  commitSkillAt(ws.path, ".claude/skills/filing/SKILL.md");
+  git(ws.path, "switch", "--quiet", `task/${parent.id}`);
+  git(ws.path, "merge", "--quiet", "--no-ff", "-m", "merge back the child", `task/${child.id}`);
+  recordBoardMerge(db, ws.name, git(ws.path, "rev-parse", "HEAD"));
+  git(ws.path, "switch", "--quiet", "main");
+  const task = pickupTask(db, getTask(db, parent.id)!, "deckhand", NOW)!;
+  const s = observed(db, ws, task, await prepareAtPickup(db, ws, task));
+  commitWork(s.place.path, "work.txt", "work\n");
+  const head = s.head();
+
+  s.release();
+
+  expect(s.kept()).toEqual([]);
+  expect(s.namedTip()).toBe(head);
 });

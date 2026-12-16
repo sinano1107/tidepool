@@ -235,3 +235,11 @@ it.each([
 
   expect(skillNameOverlaps(checkoutFileReader(checkout))).toEqual([{ name: "filing", paths: [".tidepool/skills/filing", place] }]);
 });
+
+it(".tidepool/skills/ の直下の file(README など)は skill でなく、置き場の同じ名前の file と重ならない", async () => {
+  const checkout = await tempDir("tidepool-overlap-");
+  writeSkill(checkout, ".tidepool/skills/README.md", "the board's skills\n");
+  writeSkill(checkout, ".claude/skills/README.md", "the checkout's skills\n");
+
+  expect(skillNameOverlaps(checkoutFileReader(checkout))).toEqual([]);
+});
