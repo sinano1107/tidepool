@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { BOARD_ACTOR_ID } from "../src/actor-id.js";
@@ -161,8 +161,9 @@ it("complete_task names an open linked worktree and accepts the work after repai
   expect(refused.isError).toBe(true);
   expect(refused.content[0].text).toContain("the linked worktree wt is open");
   expect(refused.content[0].text).toContain("refs/heads/side points at");
-  expect(refused.content[0].text).toContain(`bring its commits and uncommitted work onto task/${task.id}`);
+  expect(refused.content[0].text).toContain(`bring the commits and uncommitted work from all the linked worktrees onto task/${task.id}`);
   expect(refused.content[0].text).toContain("git worktree remove --force -- './wt'");
+  expect(refused.content[0].text).toContain("rm -r -- './.git/worktrees/wt'");
   expect(board.containers.forceReclaims).toEqual([]);
   expect((await api(board.baseUrl, "GET", `/api/tasks/${task.id}`)).json.status).toBe("in_progress");
 
@@ -213,6 +214,26 @@ it.each(["outside", "missing", "invalid"])("complete_task names each linked work
   expect(completed.isError).not.toBe(true);
 });
 
+it("complete_task gives a registration fallback when Git cannot remove a named worktree with matching pointers", async () => {
+  const { board, task, checkout } = await committedWork("complete-linked-broken-commondir");
+  const linked = join(checkout, "wt");
+  const registration = join(checkout, ".git", "worktrees", "wt");
+  git(checkout, "worktree", "add", "--quiet", "--detach", linked);
+  writeFileSync(join(registration, "commondir"), "../absent\n");
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("git worktree remove --force -- './wt'");
+  expect(refused.content[0].text).toContain("rm -r -- './.git/worktrees/wt'");
+  expect(() => git(checkout, "worktree", "remove", "--force", "--", "./wt")).toThrow();
+  rmSync(registration, { recursive: true });
+  rmSync(linked, { recursive: true });
+
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(completed.isError).not.toBe(true);
+});
+
 it("complete_task names a repository within an open linked worktree separately and uses that worktree's HEAD", async () => {
   const { board, task, checkout } = await committedWork("complete-linked-nested-repo");
   const linked = join(checkout, "wt");
@@ -234,6 +255,62 @@ it("complete_task names a repository within an open linked worktree separately a
   expect(diagnostic).toContain("the linked worktree wt is open at './wt'");
   expect(diagnostic).toContain("these directories in your checkout are git repositories of their own");
   expect(diagnostic.split("\n").filter((line) => line.startsWith("- wt"))).toEqual(["- wt/lib"]);
+});
+
+it("complete_task gives preservation advice before removing linked worktrees from child to parent", async () => {
+  const { ws, board, task, checkout } = await committedWork("complete-stacked-worktrees");
+  const parent = join(checkout, "a");
+  const child = join(parent, "z");
+  git(checkout, "worktree", "add", "--quiet", "--detach", parent);
+  git(checkout, "worktree", "add", "--quiet", "--detach", child);
+  const ordinaryFile = join(parent, "parent.txt");
+  writeFileSync(ordinaryFile, "parent work\n");
+  const repo = join(child, "lib");
+  mkdirSync(repo);
+  git(repo, "init", "--quiet");
+  const nestedFile = join(repo, "nested.txt");
+  writeFileSync(nestedFile, "nested work\n");
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  const diagnostic: string = refused.content[0].text;
+  const firstRemoval = diagnostic.indexOf("git worktree remove");
+  expect(diagnostic.slice(0, firstRemoval)).toContain("Before removing");
+  expect(diagnostic.slice(0, firstRemoval)).toContain("\n- a/z/lib\n");
+  const removePaths = [...diagnostic.matchAll(/git worktree remove --force -- '([^']+)'/g)].map((match) => match[1]!);
+  expect(removePaths).toEqual(["./a/z", "./a"]);
+
+  commitWork(checkout, "parent.txt", readFileSync(ordinaryFile, "utf8"));
+  commitWork(checkout, "nested.txt", readFileSync(nestedFile, "utf8"));
+  for (const path of removePaths) git(checkout, "worktree", "remove", "--force", "--", path);
+
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(completed.isError).not.toBe(true);
+  expect(git(ws.path, "show", `task/${task.id}:parent.txt`)).toBe("parent work");
+  expect(git(ws.path, "show", `task/${task.id}:nested.txt`)).toBe("nested work");
+});
+
+it("complete_task names the exact newline-containing worktree path with CRLF registration and backlink files", async () => {
+  const { board, task, checkout } = await committedWork("complete-multiline-worktree-path");
+  const path = "wt\nname";
+  const linked = join(checkout, path);
+  git(checkout, "worktree", "add", "--quiet", "--detach", linked);
+  for (const file of [join(checkout, ".git", "worktrees", "wt-name", "gitdir"), join(linked, ".git")]) {
+    writeFileSync(file, readFileSync(file, "utf8").replace(/\n$/, "\r\n"));
+  }
+  const repo = join(linked, "lib");
+  mkdirSync(repo);
+  git(repo, "init", "--quiet");
+
+  const refused = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+
+  expect(refused.isError).toBe(true);
+  expect(refused.content[0].text).toContain("git worktree remove --force -- $'./wt\\nname'");
+  expect(refused.content[0].text).toContain('- "wt\\nname/lib"');
+  git(checkout, "worktree", "remove", "--force", "--", `./${path}`);
+  const completed = await callAsTask(board, task.id, "complete_task", WORK_COMPLETION);
+  expect(completed.isError).not.toBe(true);
 });
 
 it("complete_task accepts an empty linked worktree registry", async () => {

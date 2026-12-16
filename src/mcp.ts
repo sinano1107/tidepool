@@ -4,7 +4,7 @@ import type { Router } from "express";
 import { z } from "zod";
 import type { AgentAdmin, AgentView } from "./agent-create.js";
 import { assertAssigneeCanTake } from "./assignee.js";
-import { describeBeyondBranch } from "./beyond-branch.js";
+import { type BeyondBranchItem, describeBeyondBranch } from "./beyond-branch.js";
 import { ON_TASK_BRANCH, rosterOf } from "./board-prose.js";
 import { authorityScope, BOARD_TERMS, withDefinitions } from "./board-terms.js";
 import type { Clock } from "./clock.js";
@@ -514,10 +514,14 @@ const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlac
   if (beyondBranch.length > 0) {
     const branch = taskBranch(task.id);
     const linked = beyondBranch.some(({ kind }) => kind === "linked_worktree") ? linkedWorktrees() : undefined;
-    const nested = linked?.nestedRepos.length ? `\n\n${describeRefusal({ axis: "nested_repo", paths: linked.nestedRepos })}` : "";
+    const nested = linked?.nestedRepos.length ? `${describeRefusal({ axis: "nested_repo", paths: linked.nestedRepos }, undefined, { retry: false })}\n\n` : "";
+    // Removing a parent with --force also deletes any child worktree in its directory.
+    const depth = (item: BeyondBranchItem) => item.kind === "linked_worktree" ? linked?.paths.get(item.name)?.split("/").length ?? 0 : Number.MAX_SAFE_INTEGER;
+    const items = linked ? [...beyondBranch].sort((a, b) => depth(b) - depth(a)) : beyondBranch;
+    const preserve = linked ? `Before removing any worktree or pruning any registration, bring the commits and uncommitted work from all the linked worktrees onto ${branch}. Then run the removal steps from the task checkout in the order shown.\n\n` : "";
     throw new DomainError(
       `your work is not all on your task branch ${branch}, and the board records only that branch — fix each of these, then call complete_task again\n` +
-        beyondBranch.map((item) => `- ${describeBeyondBranch(item, branch, item.kind === "linked_worktree" ? linked?.paths.get(item.name) : undefined)}`).join("\n") + nested,
+        preserve + nested + items.map((item) => `- ${describeBeyondBranch(item, branch, item.kind === "linked_worktree" ? linked?.paths.get(item.name) ?? null : undefined)}`).join("\n"),
     );
   }
   // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。
