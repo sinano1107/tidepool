@@ -15,7 +15,8 @@
    盤面が書いたままの節を落とした file は、記録の親の entry のまま入れ、worker の変更として数えない。
 2. **代用できない材料は、取る側に倒して埋める。** linked worktree の一覧は、入れ子の dir の `.git` が regular file で、その `gitdir:` を dir
    から解いた path が checkout の `.git/worktrees/<name>` に当たることで判じる。指す先は開かず、symlink も辿らない。偽った文面は、本物の
-   入れ子の repo に checkout の根の規則を当てなくするだけである。判じた linked worktree は入れ子の repo に数えず(ADR 0494 決定1)、名指しも
+   入れ子の repo に checkout の根の規則を当てなくするだけである。その分は、根の規則が当たる file が取り置きに入る代償(下の退けた形と
+   同じ種類)を、worker が文面を偽った dir の中に限って負う。判じた linked worktree は入れ子の repo に数えず(ADR 0494 決定1)、名指しも
    入れ子の repo と分ける。中身は入れ子の worktree の項目の tree に置いたままにする。
 3. **1段目との違いとして残すのは、`.git` が読めないことから強いられるものだけである。** 履歴が無いこと、linked worktree の一覧の代わりに
    gitfile の文面を読むこと、1段目では落ちる entry(FIFO など)を除いてその path を記録すること(ADR 0485 決定1 の「取れる中で最も多く」)。
