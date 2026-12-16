@@ -8,6 +8,8 @@
 
 **Status 追記: 決定4 の「名前の場所へ入れる前に厳しい index の検査に掛ける」は取り置きに限らない —— 盤面が worktree から組んで名前の場所へ運ぶ commit(運ぶ枝の WIP、出題の写し)はすべて、名前の場所へ入れる前に worker の commit と同じ厳しさの検査に掛ける。落ちれば運べない作業(task の失敗)で、門の無い完了でも「読めない」観測に落とさず checkout を残す。名前の場所の側の故障にはしない(2026-12-11、issue #4497)。**
 
+**Status 追記: 決定4 の「ref があって event が無いやり直しは event と question だけを補う」の補う中身は、ref の名前と盤面が書いた commit の本文から言えることだけで、言えない ref は名札を持たず ref と値だけで名指す。各段は自分の段の ref が無ければ自分の起点を取り置き、その pickup の取り置きの question と event は prefix の下の ref を全部名指す([ADR 0506](0506-a-kept-work-question-names-every-ref-under-its-pickup-and-a-stopped-release-retry-says-only-what-names-and-board-written-bodies-show.md)、2026-12-16、issue #4728)。**
+
 2026-12-10 の triage と grilling(issue #3259)で決定。#3252 の実測で、worker が task の checkout の detached HEAD に merge commit を含む
 8 commit を積んだまま escalate し、解放はその HEAD の上の tree だけを、タスクブランチの tip を親にした WIP 1つに畳んだ。commit message と
 merge の親は名前の場所に届かず、checkout は消え、畳んだことを示す記録は残らなかった。完了の門は同じ状態を「未 commit」と名指して拒んだ。

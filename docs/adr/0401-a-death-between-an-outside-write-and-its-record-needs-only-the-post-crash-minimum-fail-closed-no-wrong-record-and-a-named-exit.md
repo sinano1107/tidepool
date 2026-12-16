@@ -4,6 +4,8 @@
 
 **Status 追記: 決定6 と追記(2026-11-24、issue #3635)は段について対象を失う —— agent の既定ティアは盤面が持ち、段を下げる承認と段の改名は registry に書かない([ADR 0410](0410-an-agents-default-tier-is-held-by-the-board-and-lowering-or-renaming-a-tier-writes-nothing-to-the-registry.md)、2026-11-24、issue #3758)。**
 
+**Status 追記: 族の件に、取り置きの ref と event の間の死が加わる —— やり直しが別の段に落ちると誤った名札と作業の喪失(最低線の (1)(2))、名指されない ref(同 (3))。直しは最低線で、補う材料を予告と一緒に持つ形は退けた([ADR 0506](0506-a-kept-work-question-names-every-ref-under-its-pickup-and-a-stopped-release-retry-says-only-what-names-and-board-written-bodies-show.md)、2026-12-16、issue #4728)。**
+
 2026-11-22 の grilling(族の根 issue #3515)で決定。盤面は、外への書き込み(checkout の git、出元 repo への push、registry の commit)と盤面
 DB の記録を1つの同期区間で書く。await を挟まない区間が防ぐのは交差であって、process の死ではない。この grilling は、死の後で盤面が
 自動で収束させる形を2つ設計し、反証で2つとも捨てた。族の件ごとの今の挙動、外への書き込み51件の表、反証の記録は #3515 のコメントに置く。
