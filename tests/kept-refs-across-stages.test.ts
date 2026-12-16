@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask } from "../src/events.js";
 import { getTask, pickupTask, registerTask, type Task } from "../src/tasks.js";
-import { redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig } from "../src/workspace.js";
+import { redoSetAside, releaseWorkspace, type TaskCheckoutPlace, type WorkspaceConfig, writeBoardRefs } from "../src/workspace.js";
 import { commitWork, GIT_FIXTURE_TEST_TIMEOUT, git, HUMAN_WEBUI, makeWorkspace, prepareAtPickup } from "./harness.js";
 import { keptEvents, keptQuestions, leaveUntreeablePath, nestedRepo, releaseStoppedBefore } from "./kept-work-fixture.js";
 
@@ -19,6 +19,8 @@ vi.mock("../src/worker-tree-git-timeout.js", async (importOriginal) => ({
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
 const NOW = new Date("2026-12-16T00:00:00.000Z");
 const WORKTREE_HOLDS = "the last state of the task checkout's worktree, with no history";
+const LEGACY_WORKTREE_HOLDS = "the last state of the task checkout's worktree, regular files only, with no history";
+const IGNORE_RULE = "The kept worktree applies its ignore rules only to files that the recorded parent does not track.";
 const SCAFFOLD_HOLDS = "the last state of the nested repository scaffold, with no history";
 let db: Db;
 afterEach(() => db?.close());
@@ -79,8 +81,23 @@ it("2段目が ref を書いて止まった解放のやり直しが1段目に落
   expect(JSON.stringify(event)).not.toContain("uncommitted changes");
   const [question] = keptQuestions(db, task.id);
   for (const [ref, sha] of kept) expect(question!.purpose).toContain(`- ${ref} at ${sha}`);
+  expect(question!.purpose).toContain(IGNORE_RULE);
   expect(question!.purpose).toContain(`These paths are not in ${keptWorktreeRef(task.id, pickup)} (a populated submodule or a file of a type the board could not keep):\n- pipe`);
   expect(existsSync(place.path)).toBe(false);
+});
+
+it.each([false, true])("release recovery retains the historical label for fallback refs written before ADR 0509 (readable: %s)", async (readable) => {
+  const { named, task, place, pickup } = await session("stopped-legacy-fallback");
+  const ref = keptWorktreeRef(task.id, pickup);
+  const parent = git(named.path, "rev-parse", `task/${task.id}`);
+  const sha = git(named.path, "commit-tree", `${parent}^{tree}`, "-p", parent, "-m", `${LEGACY_WORKTREE_HOLDS} — task ${task.id}`, "-m", "[]");
+  writeBoardRefs(db, named, [[ref, sha]], () => git(named.path, "update-ref", ref, sha), { reason: "release", taskId: task.id, at: NOW });
+  if (!readable) setGitAside(place);
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(keptEvents(db, task.id)[0]!.refs).toContainEqual(expect.objectContaining({ ref, sha, holds: LEGACY_WORKTREE_HOLDS }));
+  expect(keptQuestions(db, task.id)[0]!.purpose).not.toContain(IGNORE_RULE);
 });
 
 it("2段目が ref を書いて止まった解放のやり直しが1段目に落ちれば、1段目に取り置く作業が無くても event と question は2段目の ref を名指す(ADR 0506 決定1)", async () => {
@@ -103,17 +120,23 @@ it("2段目が ref を書いて止まった解放のやり直しが1段目に落
   expect(existsSync(place.path)).toBe(false);
 });
 
-it("2段目が ref を書いて止まった解放のやり直しが1段目に落ちれば、checkout の中に linked worktree があるとき2段目の ref の位置は分からないと記録し、解放は済む(ADR 0506 決定5)", async () => {
+it.each([false, true])("a first-stage retry names linked worktrees from the fallback commit without guessing scopes (still registered: %s)", async (registered) => {
   const { named, task, place, pickup, prefix } = await session("stopped-second-stage-with-linked-worktree");
   git(place.path, "worktree", "add", "--quiet", "-b", "inside", join(place.path, "wt"));
   commitWork(join(place.path, "wt"), "inside.txt", "inside\n");
   setGitAside(place);
   releaseStoppedBeforeTheKeptEvent(place, task);
   restoreGit(place);
+  if (!registered) {
+    rmSync(join(place.path, ".git", "worktrees", "wt"), { recursive: true });
+    rmSync(join(place.path, "wt"), { recursive: true });
+  }
 
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
-  const refs = keptEvents(db, task.id)[0]!.refs;
+  const [event] = keptEvents(db, task.id);
+  const refs = event!.refs;
+  expect(event!.items.filter(({ kind }) => kind === "linked_worktree")).toEqual([{ kind: "linked_worktree", name: "wt" }]);
   for (const ref of [keptWorktreeRef(task.id, pickup), keptWorktreeNestedRef(task.id, pickup)]) {
     expect(refs.find((kept) => kept.ref === ref)).toHaveProperty("worktree_paths", null);
   }

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { keptNestedWorktreeRef, keptWorktreeNestedRef, keptWorktreeRef, latestEventOfTask, listEvents, listEventsForHumans } from "../src/events.js";
@@ -177,22 +177,48 @@ it("the worktree-only kept-work question explains the ignore rule and recorded-p
   expect(question!.purpose).not.toContain("generated.tmp");
 });
 
-it.each(["*.log", "wt/"])("an unreadable .git release applies the linked worktree's own ignore rules even under root rule %s", async (rootRule) => {
+it.each([["*.log", "wt"], ["wt/", "wt"], ["ignored/", "ignored/wt"]])("an unreadable .git release applies the linked worktree's own ignore rules even under root rule %s", async (rootRule, path) => {
   const { named, task, place, pickup } = await pickedUp("set-aside-linked-ignore");
-  const wt = join(place.path, "wt");
+  const wt = join(place.path, path);
   git(place.path, "worktree", "add", "--quiet", "-b", "side", wt);
-  writeFileSync(join(wt, ".git"), "gitdir: ../.git/worktrees/wt\n");
+  writeFileSync(join(wt, ".git"), `gitdir: ${relative(wt, join(place.path, ".git", "worktrees", "wt"))}\n`);
   writeFileSync(join(place.path, ".gitignore"), `${rootRule}\n`);
   writeFileSync(join(wt, ".gitignore"), "discard.log\n");
   writeFileSync(join(wt, "keep.log"), "linked work in progress\n");
   writeFileSync(join(wt, "discard.log"), "generated\n");
+  if (rootRule === "ignored/") {
+    writeFileSync(join(place.path, "ignored", "generated.txt"), "generated\n");
+    symlinkSync("wt", join(place.path, "ignored", "alias"));
+  }
   rmSync(join(place.path, ".git"), { recursive: true });
 
   releaseWorkspace(db, place, task, NOW);
 
   const nestedRef = keptWorktreeNestedRef(task.id, pickup);
-  expect(git(named.path, "show", `${nestedRef}:wt/keep.log`)).toBe("linked work in progress");
-  expect(treePaths(named, nestedRef)).not.toContain("wt/discard.log");
+  expect(git(named.path, "show", `${nestedRef}:${path}/keep.log`)).toBe("linked work in progress");
+  expect(treePaths(named, nestedRef)).not.toContain(`${path}/discard.log`);
+  if (rootRule === "ignored/") {
+    expect(treePaths(named, keptWorktreeRef(task.id, pickup))).not.toContain("ignored/generated.txt");
+    expect(treePaths(named, nestedRef).some((entry) => entry.startsWith("ignored/alias/"))).toBe(false);
+  }
+});
+
+it("an unreadable .git release keeps visible work when an ignored directory cannot be searched", async () => {
+  const { named, task, place, pickup } = await pickedUp("set-aside-inaccessible-ignored-dir");
+  const ignored = join(place.path, "build");
+  mkdirSync(ignored);
+  writeFileSync(join(ignored, "generated.txt"), "generated\n");
+  writeFileSync(join(place.path, ".gitignore"), "build/\n");
+  writeFileSync(join(place.path, "visible.txt"), "visible work\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+  chmodSync(ignored, 0);
+  onTestFinished(() => { if (existsSync(ignored)) chmodSync(ignored, 0o755); });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  const ref = keptWorktreeRef(task.id, pickup);
+  expect(git(named.path, "show", `${ref}:visible.txt`)).toBe("visible work");
+  expect(treePaths(named, ref)).not.toContain("build/generated.txt");
 });
 
 it("an unreadable .git release uses the recorded parent's tracked paths relative to each linked worktree", async () => {
@@ -211,6 +237,26 @@ it("an unreadable .git release uses the recorded parent's tracked paths relative
   const nestedRef = keptWorktreeNestedRef(task.id, pickup);
   expect(git(named.path, "show", `${nestedRef}:wt/kept.log`)).toBe("linked edit");
   expect(treePaths(named, nestedRef)).not.toContain("wt/ignored.log");
+});
+
+it("an unreadable .git release reports populated gitlinks relative to the linked worktree", async () => {
+  const source = await submoduleSource("set-aside-linked-submodule-source");
+  const { named, task, place, pickup } = await pickedUp("set-aside-linked-submodule", { seed: (ws) => {
+    addSubmodule(ws.path, source);
+    git(ws.path, "commit", "--quiet", "-m", "add the library as a submodule");
+  } });
+  const wt = join(place.path, "wt");
+  git(place.path, "worktree", "add", "--quiet", "-b", "side", wt);
+  git(wt, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "mod");
+  writeFileSync(join(wt, "other.txt"), "visible work\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  const nestedRef = keptWorktreeNestedRef(task.id, pickup);
+  expect(treePaths(named, nestedRef)).toContain("wt/other.txt");
+  expect(treePaths(named, nestedRef)).not.toContain("wt/mod/lib.txt");
+  expect(keptEvents(db, task.id)[0]!.excluded).toEqual(["wt/mod"]);
 });
 
 it.each([false, true])("an unreadable .git release keeps the recorded settings and distinguishes worker instruction edits (edited: %s)", async (edited) => {
@@ -290,7 +336,7 @@ it.each([false, true])("an unreadable .git release names linked worktrees separa
   mkdirSync(join(place.path, "side", "hidden"));
   writeFileSync(join(place.path, "side", "hidden", ".gitignore"), "*\n");
   mkdirSync(join(place.path, "broken"));
-  writeFileSync(join(place.path, "broken", ".git"), "gitdir: nowhere\n");
+  writeFileSync(join(place.path, "broken", ".git"), `gitdir: ${"x".repeat(1 << 16)}\n`);
   writeFileSync(join(place.path, "broken", "inside.txt"), "inside\n");
   rmSync(join(place.path, ".git"), { recursive: true });
   const nestedRef = keptWorktreeNestedRef(task.id, pickup);
@@ -349,6 +395,23 @@ it("読めない .git の解放で入れ子の worktree の stage が2段目の�
   expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
   expect(latestEventOfTask(db, task.id, "task_checkout_held")!.payload).toMatchObject({ pickup, stage: "worktree", cause: "time_limit" });
   expect(keptQuestions(db, task.id)[0]!.purpose).toContain("did not finish within 3 s");
+});
+
+it("a recorded-parent read timeout stops the named workspace during an unreadable .git release", async () => {
+  const { named, task, place } = await pickedUp("set-aside-recorded-parent-time-limit");
+  writeFileSync(join(place.path, "wip.txt"), "in progress\n");
+  rmSync(join(place.path, ".git"), { recursive: true });
+  const bin = await tempDir("tidepool-git-slow-recorded-parent-");
+  const realGit = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ "$1 $2 $3 $4" = '--no-replace-objects ls-tree -r -z' ]; then exec sleep 4; fi\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+
+  releaseWorkspace(db, place, task, NOW);
+
+  expect(quarantineQuestion(db, "workspace", named.name)?.purpose).toContain("the recorded parent");
+  expect(latestEventOfTask(db, task.id, "task_checkout_held")).toBeUndefined();
+  expect(existsSync(join(place.path, "wip.txt"))).toBe(true);
 });
 
 it("読めない .git の解放で、入れ子の repo の中に git が tree に持てない path があれば、黙って欠いた項目にせず ref を書かずに盤面が checkout を持つ(untreeable)", async () => {
