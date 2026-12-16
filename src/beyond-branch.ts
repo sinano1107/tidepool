@@ -71,7 +71,7 @@ export function unreachedOrigins(origins: CheckoutOrigins, reached: (sha: string
 
 /** ADR 0481 決定3: 当たった項目を名指す事実(`fact`)と直し方(`fix`)—— 同じ項目は門でも作業台の入口でも取り置きの question でも同じ言い方をし、
  *  人間に向ける question は直し方を見せない。`branch` は書く先。 */
-export function beyondBranchWording(item: BeyondBranchItem, branch: string): { fact: string; fix: string } {
+export function beyondBranchWording(item: BeyondBranchItem, branch: string, linkedPath?: string | null): { fact: string; fix: string } {
   switch (item.kind) {
     case "head":
       return item.sha === undefined
@@ -92,13 +92,38 @@ export function beyondBranchWording(item: BeyondBranchItem, branch: string): { f
       };
     case "operation":
       return { fact: `a \`git ${item.operation}\` is in progress`, fix: `finish it (\`git ${item.operation} --continue\`) or abort it (\`git ${item.operation} --abort\`)` };
-    case "linked_worktree":
-      return { fact: `the linked worktree ${item.name} is open`, fix: `commit what it holds on ${branch}, then remove it (\`git worktree remove ${item.name}\`)` };
+    case "linked_worktree": {
+      const fact = `the linked worktree ${item.name} is open`;
+      // Only the completion gate supplies a path or reports that no path could be confirmed.
+      if (linkedPath === undefined) return { fact, fix: `commit what it holds on ${branch}, then remove it (\`git worktree remove ${item.name}\`)` };
+      const preserve = `bring its commits and uncommitted work onto ${branch}`;
+      const registration = markdownCommand(`rm -r -- ${shellWord(`./.git/worktrees/${item.name}`)}`);
+      if (linkedPath !== null) {
+        const path = shellWord(`./${linkedPath}`);
+        return {
+          fact: `${fact} at ${path}`,
+          fix: `unlock it if locked and remove it (${markdownCommand(`git worktree remove --force -- ${path}`)}). If Git cannot remove it, remove just its registration (${registration}). Clear the remaining directory only after removing any linked worktrees underneath it`,
+        };
+      }
+      return {
+        fact,
+        fix: `${preserve} if it still has work. From the task checkout, unlock and remove an accessible worktree by path (\`git worktree remove --force -- <path>\`), or prune a missing worktree (\`git worktree prune --expire now\`). If the registration remains, remove just that registration (${registration})`,
+      };
+    }
   }
 }
 
+const shellWord = (word: string) => /[\r\n\t]/.test(word)
+  ? `$'${word.replaceAll("\\", "\\\\").replaceAll("'", "\\'").replaceAll("\r", "\\r").replaceAll("\n", "\\n").replaceAll("\t", "\\t")}'`
+  : `'${word.replaceAll("'", "'\\''")}'`;
+
+function markdownCommand(command: string): string {
+  const fence = "`".repeat(1 + Math.max(0, ...(command.match(/`+/g) ?? []).map((run) => run.length)));
+  return `${fence}${command}${fence}`;
+}
+
 /** ADR 0481 決定3: 当たった項目を直し方とともに名指す1行(門と作業台の入口)。 */
-export function describeBeyondBranch(item: BeyondBranchItem, branch: string): string {
-  const { fact, fix } = beyondBranchWording(item, branch);
+export function describeBeyondBranch(item: BeyondBranchItem, branch: string, linkedPath?: string | null): string {
+  const { fact, fix } = beyondBranchWording(item, branch, linkedPath);
   return `${fact} — ${fix}`;
 }

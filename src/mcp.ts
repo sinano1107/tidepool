@@ -149,6 +149,7 @@ import {
   resolveUnlessDrifted,
   resolveWorkspacesBaseDir,
   type TaskCheckoutPlace,
+  type TipCheck,
   taskBranch,
   taskCheckoutCommit,
   taskRunPlaceForBoard,
@@ -508,14 +509,19 @@ interface GatedCompletion {
 }
 
 /** 受け取った tip の検査と、同じ写しの view(ADR 0412 決定4)。名前の場所の検査が view より先 */
-const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace) => (tip: string, changedPaths: () => string[], beyondBranch: BeyondBranchItem[], unrecordableNested: () => string[]): { changed: string[]; judged: JudgedTip; forkSource: string } => {
-  // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す。linked worktree を門で当てるかは #4496 の実測の後に #4507 が決める
-  const beyond = beyondBranch.filter((item) => item.kind !== "linked_worktree");
-  if (beyond.length > 0) {
+const incomingTipCheck = (deps: McpDeps, task: Task, workspace: TaskCheckoutPlace): TipCheck<{ changed: string[]; judged: JudgedTip; forkSource: string }> => (tip, changedPaths, beyondBranch, unrecordableNested, linkedWorktrees) => {
+  // ADR 0481 決定3: ブランチ外の作業は未 commit より先に判じて名指す
+  if (beyondBranch.length > 0) {
     const branch = taskBranch(task.id);
+    const linked = beyondBranch.some(({ kind }) => kind === "linked_worktree") ? linkedWorktrees() : undefined;
+    const nested = linked?.nestedRepos.length ? `${describeRefusal({ axis: "nested_repo", paths: linked.nestedRepos }, undefined, { retry: false })}\n\n` : "";
+    // Removing a parent with --force also deletes any child worktree in its directory.
+    const depth = (item: BeyondBranchItem) => item.kind === "linked_worktree" ? linked?.paths.get(item.name)?.split("/").length ?? 0 : Number.MAX_SAFE_INTEGER;
+    const items = linked ? [...beyondBranch].sort((a, b) => depth(b) - depth(a)) : beyondBranch;
+    const preserve = linked ? `Before removing any worktree or pruning any registration, bring the commits and uncommitted work from all the linked worktrees onto ${branch}. Then run the removal steps from the task checkout in the order shown.\n\n` : "";
     throw new DomainError(
       `your work is not all on your task branch ${branch}, and the board records only that branch — fix each of these, then call complete_task again\n` +
-        beyond.map((item) => `- ${describeBeyondBranch(item, branch)}`).join("\n"),
+        preserve + nested + items.map((item) => `- ${describeBeyondBranch(item, branch, item.kind === "linked_worktree" ? linked?.paths.get(item.name) ?? null : undefined)}`).join("\n"),
     );
   }
   // ADR 0491 決定3: 記録に入れない entry の判定は門の無い解放と同じ1つ —— 門は門の順の最初の当たりを、事実の文に直し方を足して拒む。

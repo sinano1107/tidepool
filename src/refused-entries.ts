@@ -49,7 +49,7 @@ export function refusals(work: RefusedWork): Refusal[] {
 /** ADR 0491 決定5: 当たりを名指す事実(`fact`)と直し方(`fix`)—— 事実は完了の門の拒否と取り置きの読み手(question・次の pickup の注入)が
  *  同じ文で言い、直し方は拒む口(完了の門、入れ子の repo では出題の写しも —— ADR 0494 決定2)だけが言う。`verb` は呼び直す verb。始点を解けない
  *  のは解放だけが取る形で、門には来ない。 */
-export function refusalWording(refusal: Refusal, verb = "complete_task"): { fact: string; fix: string } {
+export function refusalWording(refusal: Refusal, verb = "complete_task", { retry = true } = {}): { fact: string; fix: string } {
   switch (refusal.axis) {
     case "unhideable_claude":
       return {
@@ -87,14 +87,15 @@ export function refusalWording(refusal: Refusal, verb = "complete_task"): { fact
         fact: "these directories in your checkout are git repositories of their own, and the board carries none of their contents",
         fix:
           "to keep one, delete its `.git` and commit its contents as ordinary files; if you do not need it, delete it " +
-          `(put throwaway repositories in your task temp, $TMPDIR, which is removed when the session ends and is never recorded), then call ${verb} again`,
+          "(put throwaway repositories in your task temp, $TMPDIR, which is removed when the session ends and is never recorded)" +
+          (retry ? `, then call ${verb} again` : ""),
       };
   }
 }
 
 /** 拒む口(完了の門と出題の写し)の拒否文: 事実と直し方、path の束は1行ずつ。 */
-export function describeRefusal(refusal: Refusal, verb?: string): string {
-  const { fact, fix } = refusalWording(refusal, verb);
+export function describeRefusal(refusal: Refusal, verb?: string, options?: { retry?: boolean }): string {
+  const { fact, fix } = refusalWording(refusal, verb, options);
   const lines = "paths" in refusal ? `\n${refusal.paths.map((path) => `- ${displayWorktreePath(path)}`).join("\n")}` : "";
   return `${fact}${refusal.axis === "human_only" ? ";" : " —"} ${fix}${lines}`;
 }

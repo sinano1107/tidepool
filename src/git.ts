@@ -194,8 +194,8 @@ export function withBoardGit<T>(cwd: string, use: (view: View, gitDir: string) =
 }
 
 /** ADR 0357 決定1: the board's view over a worker's tree runs every call through the bounded runner. */
-function withWorkerTreeGit<T>(cwd: string, use: (view: View, gitDir: string) => T, objectsFrom = cwd): T {
-  return viewWith(runOnWorkerTree, cwd, use, objectsFrom);
+function withWorkerTreeGit<T>(cwd: string, use: (view: View, gitDir: string) => T, objectsFrom = cwd, deadline?: number): T {
+  return viewWith((dir, args, env, input) => runOnWorkerTree(dir, args, env, input, deadline), cwd, use, objectsFrom);
 }
 
 function viewWith<T>(runner: Runner, cwd: string, use: (view: View, gitDir: string) => T, objectsFrom: string, mode: "view" | "stage" = "view"): T {
@@ -405,10 +405,10 @@ const untrackedNestedRepos = (view: View) =>
 
 /** ADR 0494 決定1: 記録が持てない入れ子の repo の候補 —— 盤面の view で読む `head` の上の、untracked の列挙が返す入れ子の repo と、`head` の
  *  tree の path を入れ子の repo にした形。base の gitlink は数えない。盤面は入れ子の repo の git を開かない。 */
-export function boardViewNestedRepos(cwd: string, head: string, objectsFrom: string): string[] {
+export function boardViewNestedRepos(cwd: string, head: string | undefined, objectsFrom: string, deadline?: number): string[] {
   return withWorkerTreeGit(cwd, (view) => {
-    seedViewIndex(view, head);
-    const tracked = trackedNestedRepos(cwd, view(["ls-tree", "-r", "-z", head]).split("\0"));
+    if (head !== undefined) seedViewIndex(view, head);
+    const tracked = head === undefined ? [] : trackedNestedRepos(cwd, view(["ls-tree", "-r", "-z", head]).split("\0"));
     try {
       return [...untrackedNestedRepos(view), ...tracked].sort();
     } catch (cause) {
@@ -416,7 +416,7 @@ export function boardViewNestedRepos(cwd: string, head: string, objectsFrom: str
       // ADR 0356 決定2: boardWriteTree の同じ列挙の失敗と同じく、盤面が信じない checkout が読めない(worker が直せる)
       throw new CheckoutUnreadableError(`the task checkout at ${cwd} cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     }
-  }, objectsFrom);
+  }, objectsFrom, deadline);
 }
 
 /** ADR 0494 決定1: `ls-tree -r -z` の行の path とその祖先の dir(gitlink は祖先の dir だけ —— gitlink の path は base の submodule)を入れ子の

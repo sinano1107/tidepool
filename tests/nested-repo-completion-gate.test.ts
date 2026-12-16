@@ -102,14 +102,15 @@ it("ignore された入れ子の repo と、base の gitlink を populate した
   expect(s.judge()).toBeUndefined();
 });
 
-it("checkout の中に実体がある linked worktree は入れ子の repo に数えず、ブランチ外の作業が名指す(ADR 0481)", async () => {
+it.each(["side", "README.md"])("checkout の中の linked worktree %s は入れ子の repo に数えず、ブランチ外の作業が名指す(ADR 0481)", async (path) => {
   const s = await session();
-  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", join(s.place.path, "side"));
+  if (path === "README.md") rmSync(join(s.place.path, path));
+  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", join(s.place.path, path));
 
   const { nested, beyond } = s.read();
 
   expect(nested).toEqual([]);
-  expect(beyond).toContainEqual({ kind: "linked_worktree", name: "side" });
+  expect(beyond).toEqual([{ kind: "linked_worktree", name: path }]);
 });
 
 it("linked worktree の登録が残る path に作り直した入れ子の repo は、linked worktree とせず名指す", async () => {
@@ -141,14 +142,4 @@ it.each(["scaffold", "src", "README.md"])("入れ子の repo %s の .git/config 
 
   expect(s.judge()).toEqual({ axis: "nested_repo", paths: [path] });
   expect(existsSync(marker)).toBe(false);
-});
-
-it("tracked な path に置いた linked worktree は入れ子の repo に数えず、門の status の読みが変更として名指す", async () => {
-  const s = await session();
-  rmSync(join(s.place.path, "README.md"));
-  git(s.place.path, "worktree", "add", "--quiet", "-b", "side", join(s.place.path, "README.md"));
-
-  const read = recordTaskCheckoutTip(s.db, s.place, s.task.id, NOW, (_tip, changed, _beyond, nestedRepos) => ({ nested: nestedRepos(), changed: changed() }));
-
-  expect(read).toEqual({ nested: [], changed: ["README.md"] });
 });
