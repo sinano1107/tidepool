@@ -109,7 +109,7 @@ it("1段目が ref を書いて止まった解放のやり直しが2段目に落
   const [event] = keptEvents(db, task.id);
   expect(event!.refs[0]!.ref).toBe(keptWorktreeRef(task.id, pickup));
   expect(event!.refs.map(({ ref }) => ref).sort()).toEqual(keptRefs(named, prefix).map(([ref]) => ref).sort());
-  // 2段目は .git を読めない —— 入れ子の worktree の項目があれば linked worktree がありえ、番号付きの ref の位置は分からない
+  // 2段目は .git を読めない —— linked worktree の有無を知らず、番号付きの ref の位置は分からない
   expect(event!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered), worktree_paths: null });
   expect(event!.refs).toContainEqual({ ref: keptNestedWorktreeRef(task.id, pickup), sha: valueOf(named, keptNestedWorktreeRef(task.id, pickup)), holds: SCAFFOLD_HOLDS });
   const purpose = keptQuestions(db, task.id)[0]!.purpose;
@@ -118,7 +118,7 @@ it("1段目が ref を書いて止まった解放のやり直しが2段目に落
   expect(existsSync(place.path)).toBe(false);
 });
 
-it("1段目に落ちて止まった解放のやり直しで2段目に入れ子の worktree の項目が無ければ、1段目の番号付きの ref の位置は checkout の根と読み、自分を隠す .gitignore の観測は続く", async () => {
+it("1段目に落ちて止まった解放のやり直しでは、入れ子の repo が無くても1段目の番号付きの ref の位置は分からないと記録し、自分を隠す .gitignore の観測は理由を残して解放は済む(ADR 0506 決定5)", async () => {
   const { named, task, place, prefix } = await session("stopped-first-stage-then-second-without-nested");
   releaseStoppedBeforeTheKeptEvent(place, task);
   rmSync(join(place.path, "scaffold"), { recursive: true });
@@ -127,8 +127,9 @@ it("1段目に落ちて止まった解放のやり直しで2段目に入れ子�
   releaseWorkspace(db, place, getTask(db, task.id)!, NOW);
 
   const numbered = `${prefix}0`;
-  expect(keptEvents(db, task.id)[0]!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered) });
-  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: [] });
+  expect(keptEvents(db, task.id)[0]!.refs).toContainEqual({ ref: numbered, sha: valueOf(named, numbered), worktree_paths: null });
+  expect(latestEventOfTask(db, task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ reason: "the release record does not identify the checkout paths of all kept linked worktrees" });
+  expect(existsSync(place.path)).toBe(false);
 });
 
 it("1段目に落ちて止まった解放のやり直しで2段目も取り置けず盤面が checkout を持てば、持つ question は1段目の ref を名指し、作業が名前の場所に無いとは言わない(ADR 0506 決定1)", async () => {

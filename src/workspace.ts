@@ -6227,8 +6227,9 @@ function recordWorktreeOutcome(
 ): void {
   if ("kept" in outcome) {
     const { ref, sha, excluded, nested } = outcome.kept;
-    // ADR 0506 決定5: 入れ子の worktree の項目があれば checkout の中に linked worktree がありえ、1段目の番号付きの ref の位置は分からない
-    const other = outcome.other.map((kept) => (nested && kept.ref !== keptNestedWorktreeRef(task.id, pickup) ? { ...kept, worktree_paths: null } : kept));
+    // ADR 0506 決定5: .git を読めない段は linked worktree の有無を知らない(ignore された dir の中の linked worktree は入れ子の項目にも出ない)——
+    // 1段目の番号付きの ref の位置は分からない。入れ子の worktree の項目は checkout の根からの path
+    const other = outcome.other.map((kept) => (kept.ref === keptNestedWorktreeRef(task.id, pickup) ? kept : { ...kept, worktree_paths: null }));
     const refs = [{ ref, sha, holds: WORKTREE_HOLDS }, ...(nested ? [{ ref: nested.ref, sha: nested.sha, holds: nestedWorktreeHolds(nested.repos) }] : []), ...other];
     const payload = { kind: "task_checkout_beyond_branch_kept" as const, path: place.path, pickup, items: [], excluded, ...(nested && { nested_repos: nested.repos }), refs, outside_worktrees: [] };
     appendEvent(db, { taskId: task.id, actorId: BOARD_ACTOR_ID, origin: "board", payload, at: now });
