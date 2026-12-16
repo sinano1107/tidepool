@@ -403,14 +403,19 @@ function nestedRepos(view: View, cwd: string, gitlinks: string[]): string[] {
 const untrackedNestedRepos = (view: View) =>
   view(["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path.endsWith("/")).map((path) => path.slice(0, -1));
 
-/** ADR 0494 決定1: 記録が持てない入れ子の repo の候補 —— 盤面の view で読む `head` の上の、untracked の列挙が返す入れ子の repo と、`head` の
- *  tree の path を入れ子の repo にした形。base の gitlink は数えない。盤面は入れ子の repo の git を開かない。 */
+/** ADR 0494 決定1: 記録が持てない入れ子の repo の候補 —— `head` を種にした view の、untracked の列挙が返す入れ子の repo と、`head` の tree
+ *  (`headLines` はその `ls-tree -r -z` の行)の path を入れ子の repo にした形。base の gitlink は数えない。盤面は入れ子の repo の git を開かない。
+ *  門の検出(`boardViewNestedRepos`)と stage が外すもの(`boardWriteTree`)はこの1つを呼ぶ —— 両者がずれると外した入れ子が呼び手に渡らない(#4693)。 */
+const nestedRepoCandidates = (view: View, cwd: string, headLines: string[]): string[] =>
+  [...untrackedNestedRepos(view), ...trackedNestedRepos(cwd, headLines)].sort();
+
+/** ADR 0494 決定1: 盤面の view で読む `head` の上の、記録が持てない入れ子の repo の候補(`nestedRepoCandidates`)。 */
 export function boardViewNestedRepos(cwd: string, head: string | undefined, objectsFrom: string, deadline?: number): string[] {
   return withWorkerTreeGit(cwd, (view) => {
     if (head !== undefined) seedViewIndex(view, head);
-    const tracked = head === undefined ? [] : trackedNestedRepos(cwd, view(["ls-tree", "-r", "-z", head]).split("\0"));
+    const lines = head === undefined ? [] : view(["ls-tree", "-r", "-z", head]).split("\0");
     try {
-      return [...untrackedNestedRepos(view), ...tracked].sort();
+      return nestedRepoCandidates(view, cwd, lines);
     } catch (cause) {
       if (cause instanceof WorkerTreeGitTimeoutError) throw cause;
       // ADR 0356 決定2: boardWriteTree の同じ列挙の失敗と同じく、盤面が信じない checkout が読めない(worker が直せる)
@@ -514,8 +519,8 @@ export function boardWriteTree<T>(cwd: string, head: string | undefined, objects
       // ADR 0481 決定9: commit の無い HEAD(orphan)は空の index から読む
       if (head !== undefined) seedViewIndex(view, head);
       const lines = head === undefined ? [] : view(["ls-tree", "-r", "-z", head]).split("\0");
-      // ADR 0494 決定1・3: 外した入れ子の repo(boardViewNestedRepos と同じ候補)は呼び手が取るか拒む —— base の gitlink は数えない
-      nested = [...untrackedNestedRepos(view), ...trackedNestedRepos(cwd, lines)].sort();
+      // ADR 0494 決定1・3: 外した入れ子の repo は呼び手が取るか拒む —— base の gitlink は外すが数えない
+      nested = nestedRepoCandidates(view, cwd, lines);
       const excluded = [...exclude, ...gitlinkPaths(lines).filter((path) => isDirectoryBeneath(cwd, path)), ...nested];
       const paths = viewPathspecs(excluded);
       // 入れ子の repo は worker が幾つでも作れる —— argv でなく file で渡す(E2BIG)

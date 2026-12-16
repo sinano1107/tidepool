@@ -2164,14 +2164,14 @@ function completionPathIdentity(checkout: string, path: string): string | undefi
   return entries.join("/");
 }
 
-/** ADR 0494 決定1: 記録が持てない入れ子の repo —— checkout 自身の repo の linked worktree で実体が checkout の中にあるものは数えない(ADR 0481 の
- *  ブランチ外の作業が扱う)。登録は dir より長く残るので、`.git` が gitfile でその worktree の git dir を指すときだけ外す。linked worktree の
- *  指し先は候補があるときだけ、盤面の git を使わず有界に読む。 */
+/** ADR 0494 決定1: 記録が持てない入れ子の repo —— checkout の根の見え方の候補から linked worktree を除いたもの(`withoutLinkedWorktrees`)。 */
 function unrecordableNestedRepos(place: TaskCheckoutPlace, { tip, verified }: VerifiedTip): string[] {
   return withoutLinkedWorktrees(place, boardViewNestedRepos(place.path, tip, verified));
 }
 
-/** 入れ子の repo の候補 `candidates`(checkout からの相対)から、checkout 自身の repo の linked worktree を除く(`unrecordableNestedRepos` の判定)。 */
+/** ADR 0494 決定1: 入れ子の repo の候補 `candidates`(checkout からの相対)のうち、checkout 自身の repo の linked worktree で実体が checkout の中に
+ *  あるものは数えない(ADR 0481 のブランチ外の作業が扱う)。登録は dir より長く残るので、`.git` が gitfile でその worktree の git dir を指すときだけ
+ *  外す。linked worktree の指し先は候補があるときだけ、盤面の git を使わず有界に読む。 */
 function withoutLinkedWorktrees(place: TaskCheckoutPlace, candidates: string[]): string[] {
   if (candidates.length === 0) return [];
   const read = untrustedRead(untrustedTaskCheckout(place));
@@ -5928,10 +5928,10 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
       items = items.filter((item) => !otherOrigin(item) || !reached(item.sha));
     }
     if (items.length > 0) return keep();
-    // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— 下で作業を丸ごと取り置く。stage の前にも読むのは、読めない・上限超過を stage の失敗
-    // (2段目)でなく運べない作業にするため(ADR 0481 決定4 の Status 追記: 門の無い完了でも「読めない」観測にせず checkout を残す)。取るのは stage が外したもの
-    const nestedRead = "the board could not read the nested repositories in the task checkout";
-    uncarryable(nestedRead, () => unrecordableNestedRepos(place, read));
+    // ADR 0494 決定1・3: 記録が持てない入れ子の repo —— stage が外したものを取り、下で作業を丸ごと取り置く
+    const nestedUnreadable = "the board could not read the nested repositories in the task checkout";
+    // 結果は捨てる: stage の前の読みは、読めない・上限超過を stage の失敗(2段目)でなく運べない作業にするためだけ(ADR 0481 決定4 の Status 追記)
+    uncarryable(nestedUnreadable, () => unrecordableNestedRepos(place, read));
     let nested: string[] = [];
     if (canAdvance) {
       // ADR 0417 決定4: 運ぶ HEAD の閉包に他の task の commit があれば `task/<id>` を書かない。
@@ -5946,7 +5946,7 @@ function releaseTip(db: Db, place: TaskCheckoutPlace, task: Task, namedTip: stri
     const exclude = boardViewExcludes(db, place, task.id, head, verified);
     const headTree = workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`);
     const candidate = boardWriteTree(place.path, head, verified, (tree, repo, repos): string | undefined => {
-      nested = uncarryable(nestedRead, () => withoutLinkedWorktrees(place, repos));
+      nested = uncarryable(nestedUnreadable, () => withoutLinkedWorktrees(place, repos));
       if (!canAdvance) {
         // ADR 0481 決定4: ref を書いた後に止まった解放は、同じ HEAD と tree の WIP をもう積まない。
         if (tree !== headTree) {
@@ -6391,11 +6391,11 @@ function stageKept(
   // ADR 0360 決定1 / ADR 0069: 本体の worktree と同じく、盤面が隠した設定と残骸は運ばない
   const exclude = boardViewExcludes(db, place, task.id, origins.head.sha ?? tip, verified);
   const wips: Omit<KeptRef, "ref">[] = [];
-  const nested: string[] = [];
+  const candidates: string[] = [];
   const stage = (cwd: string, head: string | undefined, holds: string, path: string) => {
     const wip = boardWriteTree(cwd, head, verified, (tree, repo, repos) => {
       // ADR 0494 決定1・3: 各段の stage が外した入れ子の repo を、checkout からの相対で1つの入れ子の worktree の項目に集める
-      nested.push(...withoutLinkedWorktrees(place, repos.map((repo) => (path ? `${path}/${repo}` : repo))));
+      candidates.push(...repos.map((nested) => (path ? `${path}/${nested}` : nested)));
       if (tree === (head === undefined ? emptyTree(repo) : workerRepoGit(verified, "rev-parse", "--verify", `${head}^{tree}`))) return undefined;
       const commit = commitStagedTree(repo, tree, head, wipSubject(task));
       indexStrictly(read, repo, verified, [commit], head === undefined ? [] : [head]);
@@ -6405,6 +6405,7 @@ function stageKept(
   };
   stage(place.path, origins.head.sha, "the worktree's uncommitted changes", "");
   for (const { name, dir, head, path } of inside) stage(dir, head, `the linked worktree ${name}'s uncommitted changes`, path);
+  const nested = withoutLinkedWorktrees(place, candidates);
   const refs = [...roots, ...wips].map((kept, n) => ({ ...kept, ref: `${prefix}${n}` }));
   let nestedRepos: string[] = [];
   if (nested.length > 0) {

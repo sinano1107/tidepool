@@ -985,34 +985,25 @@ export function commitOnRefByHand(path: string, ref: string): string {
   return byHand;
 }
 
+/** stage が落ちる worktree の形 —— 入れ子の repo は stage が外して呼び手に渡すので含まない(ADR 0494 決定1・3)。 */
 export const STAGING_FAILURES = [
-  { shape: "unborn nested repo", reason: "does not have a commit checked out", symlink: undefined },
   { shape: "symlink over hidden settings", reason: "beyond a symbolic link", symlink: "missing" },
   { shape: "symlink loop", reason: "ELOOP", symlink: ".claude" },
 ] as const;
 
-/** ADR 0494 決定1: 入れ子の repo でない stage の失敗 —— 入れ子の repo は門と出題の写しが拒み、門の無い解放は取り置く。 */
-export const NON_NESTED_STAGING_FAILURES = STAGING_FAILURES.filter(({ shape }) => shape !== "unborn nested repo");
-
 export const gitObjectFileCount = (repo: string) =>
   readdirSync(join(repo, ".git", "objects"), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).length;
 
-/** Leave a working tree Git cannot stage. The returned repair restores the tracked path. */
+/** Leave a working tree Git cannot stage: the tracked `.claude/settings.json` turns into a `.claude` symlink. The returned repair restores the tracked path. */
 export function breakCheckoutStaging(checkout: string, { symlink }: (typeof STAGING_FAILURES)[number]): () => void {
-  const entry = symlink === undefined ? "mod" : ".claude";
-  const path = join(checkout, entry);
-  if (symlink !== undefined) mkdirSync(path, { recursive: true });
-  commitWork(checkout, symlink === undefined ? entry : `${entry}/settings.json`, "tracked\n");
+  const path = join(checkout, ".claude");
+  mkdirSync(path, { recursive: true });
+  commitWork(checkout, ".claude/settings.json", "tracked\n");
   rmSync(path, { recursive: true });
-  if (symlink === undefined) {
-    mkdirSync(path);
-    git(path, "init", "--quiet");
-  } else {
-    symlinkSync(symlink, path);
-  }
+  symlinkSync(symlink, path);
   return () => {
     rmSync(path, { recursive: true });
-    git(checkout, "restore", "--", entry);
+    git(checkout, "restore", "--", ".claude");
   };
 }
 

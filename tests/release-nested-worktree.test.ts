@@ -509,3 +509,34 @@ it("wt の中の入れ子の worktree の項目は checkout からの相対の p
   expect(s.nestedItem()).toEqual(["wt/lib/.gitignore"]);
   expect(latestEventOfTask(s.db, s.task.id, "task_checkout_released")?.payload.hidden_gitignores).toEqual({ paths: [] });
 });
+
+it("wt の中の linked worktree wt2 の中の入れ子は wt2 の規則で取り、その worktree_paths は wt/wt2 を名指す", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  const wt2 = join(linkedWorktree(s), "wt2");
+  git(s.place.path, "worktree", "add", "--quiet", "-b", "inner-side", wt2);
+  writeFileSync(join(wt2, ".gitignore"), "wt2-only.txt\n");
+  nestedRepo(join(wt2, "lib"));
+  writeFileSync(join(wt2, "lib", "wt2-only.txt"), "ignored by wt2\n");
+
+  s.release();
+
+  expectNestedKept(s, before, ["wt/wt2/lib/a.txt", "wt/wt2/lib/untracked.txt"]);
+  expect(s.kept()[0]!.nested_repos).toEqual(["wt/wt2/lib"]);
+  expect(s.kept()[0]!.refs.find(({ ref }) => ref === s.nestedRef)!.worktree_paths).toEqual(["wt/wt2"]);
+});
+
+it("HEAD に commit の無い linked worktree の中の入れ子は、追う file が無いので wt の規則がそのまま効く", async () => {
+  const s = await session();
+  const before = s.namedTip();
+  const wt = join(s.place.path, "wt");
+  git(s.place.path, "worktree", "add", "--quiet", "--orphan", "-b", "fresh", wt);
+  writeFileSync(join(wt, ".gitignore"), "*.log\n");
+  nestedRepo(join(wt, "lib"));
+  writeFileSync(join(wt, "lib", "build.log"), "ignored by wt\n");
+
+  s.release();
+
+  expectNestedKept(s, before, ["wt/lib/a.txt", "wt/lib/untracked.txt"]);
+  expect(s.kept()[0]!.refs.find(({ ref }) => ref === s.nestedRef)!.worktree_paths).toEqual(["wt"]);
+});

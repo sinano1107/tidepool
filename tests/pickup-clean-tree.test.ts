@@ -8,7 +8,7 @@ import { checkoutPickupPredicates, discardUncommitted } from "../src/pickup-pred
 import { registerTask } from "../src/tasks.js";
 import { WorkerTreeGitTimeoutError } from "../src/worker-tree-git-timeout.js";
 import { commitRoomCopy, NamedPlaceFetchError, NamedPlaceSideError, PickupGateError, RoomCopyGitlinkError, RoomCopyStrictError, recordedInterviewRoom, releaseWorkspace, verifyWorkspaceClean, type WorkspaceConfig } from "../src/workspace.js";
-import { addSubmodule, breakCheckoutStaging, commitWork, fixGitDates, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, NON_NESTED_STAGING_FAILURES, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, STAGING_FAILURES, submoduleSource } from "./harness.js";
+import { addSubmodule, breakCheckoutStaging, commitWork, fixGitDates, GIT_FIXTURE_TEST_TIMEOUT, git, gitObjectFileCount, HUMAN_WEBUI, makeRemoteBackedWorkspace, makeWorkspace, openTestInterviewRoom, pickUpInterviewRoot, poseAccepted, prepareAtPickup, STAGING_FAILURES, submoduleSource } from "./harness.js";
 import { tempDir } from "./temp-dir.js";
 
 vi.setConfig({ testTimeout: GIT_FIXTURE_TEST_TIMEOUT });
@@ -92,8 +92,8 @@ const commitSubmodule = (checkout: string, source: string) => {
   git(checkout, "commit", "-m", "add the library as a submodule");
 };
 
-// 旧: tracked な path の unborn nested repo も stage の失敗で拒んだ。ADR 0494 決定2 の後は stage の前に入れ子の repo として拒む(下の ADR 0494 の釘)
-it.each(NON_NESTED_STAGING_FAILURES)("出題の写しで $shape を拒んだら面接室に object は増えない(ADR 0367 決定1)", async (failure) => {
+// 旧: tracked な path の unborn nested repo も stage の失敗で拒んだ。ADR 0494 決定2 の後は stage が外した入れ子の repo として拒む(下の ADR 0494 の釘)
+it.each(STAGING_FAILURES)("出題の写しで $shape を拒んだら面接室に object は増えない(ADR 0367 決定1)", async (failure) => {
   const { root, room, place } = await pickedRoot(await makeWorkspace("room-copy-stage-failure"));
   breakCheckoutStaging(place.path, failure);
   writeFileSync(join(place.path, "notes.txt"), "only in the working tree\n");
@@ -332,13 +332,14 @@ it("worktree が面接室にしか無い壊れた blob と同じ中身を持て�
 it("objects を借りる repo を渡した stage は、worktree を読む前に型の無い失敗で止まる(#3814)", async () => {
   const workspace = await makeWorkspace("stage-borrowed-objects");
   breakCheckoutStaging(workspace.path, STAGING_FAILURES[0]);
+  const exclude = [".claude/settings.json"];
   const borrowing = join(workspace.path, ".git", "borrowing");
   git(workspace.path, "clone", "--quiet", "--bare", "--shared", workspace.path, borrowing);
   const use = vi.fn();
 
   const failure = (() => {
     try {
-      boardWriteTree(workspace.path, git(workspace.path, "rev-parse", "HEAD"), borrowing, use);
+      boardWriteTree(workspace.path, git(workspace.path, "rev-parse", "HEAD"), borrowing, use, exclude);
     } catch (err) {
       return err;
     }
