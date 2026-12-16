@@ -1663,9 +1663,9 @@ it("後始末が未了の行を木に持つ根は、収束が撃たない", asyn
   expect(github.requests).toEqual([]);
 });
 
-/** 盤面が PR を merge した記録 —— merge した head は盤面が最後に push した head。 */
-function boardMerged(db: Db, clock: FakeClock, taskId: string, prNumber: number) {
-  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: prNumber, head: lastPushedHead(db, taskId)! }, at: clock.now() });
+/** 盤面が PR を merge した記録 —— 既定では盤面が最後に push した head を使う。 */
+function boardMerged(db: Db, clock: FakeClock, taskId: string, prNumber: number, head = lastPushedHead(db, taskId)!) {
+  appendEvent(db, { taskId, actorId: BOARD_ACTOR_ID, origin: "board", payload: { kind: "pr_merged", pr_number: prNumber, head }, at: clock.now() });
 }
 
 it("merge を記録した PR の根は、merge した head を着地した tip として着地が終わった事実を1回刻み、次の回からは git も読まない", async () => {
@@ -1847,13 +1847,13 @@ it("PR の状態を読んだ後に merge され、その後に盤面が push し
     const state = await readState(ref);
     // 収束が OPEN を読んだ直後に、無人 merge が PR の head(修理の前)を merge する
     await mergeOnGitHub(workspace, root.id);
-    boardMerged(db, clock, root.id, 1);
     return state;
   };
   await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "landed", form: "open_pull_request_updated" });
   github.getPullRequestState = readState;
 
   expect(lastPushedHead(db, root.id)).not.toBe(merged);
+  boardMerged(db, clock, root.id, 1, merged);
 
   await expect(convergeOn(landing, root.id)).resolves.toMatchObject({ kind: "nothing_to_land" });
   await landing.converge();
