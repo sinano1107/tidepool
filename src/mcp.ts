@@ -184,7 +184,7 @@ const SESSION_OVER_NOTICE =
 const FINAL_VERB_SENTENCE = "Unless the board refuses this call, it ends this session.";
 
 /** 後始末に入った session からの以降の呼び出しに返すもの(ADR 0109 決定6)。失敗として
- *  読ませると別の手を試されるので、上の一文と同じことを言わせる。 */
+ *  読ませると別の手を試されるので、`SESSION_OVER_NOTICE` と同じことを言わせる。 */
 const SESSION_OVER_TOOL_ERROR =
   "this session is over; stop and end your turn — no further tool calls, no file edits, " +
   "no closing summary. Nothing reads anything you produce after this point.";
@@ -810,9 +810,9 @@ function finalVerbRegistrar(server: McpServer, deps: McpDeps, attributedTaskId: 
   return <Input extends z.ZodRawShape | z.ZodObject>(
     name: string,
     { description, inputSchema, terms = [] }: { description: string; inputSchema: Input; terms?: BoardTerm[] },
-    call: (input: Parameters<ToolCallback<NoInfer<Input>>>[0]) => ReleasingVerbCall,
+    prepareRelease: (input: Parameters<ToolCallback<NoInfer<Input>>>[0]) => ReleasingVerbCall,
   ) => {
-    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(...call(input));
+    const handler = (...[input]: Parameters<ToolCallback<Input>>) => runReleasingVerb(...prepareRelease(input));
     server.registerTool(name, { description: withDefinitions(`${description} ${FINAL_VERB_SENTENCE}`, ...terms), inputSchema }, handler as ToolCallback<Input>);
   };
 }

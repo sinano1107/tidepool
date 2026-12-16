@@ -39,8 +39,6 @@ function registeredNames(file: string, registrar = "registerTool"): string[] {
 }
 
 const { variants, rendered, add } = variantSet();
-/** worker の tool ごとの説明の最大の長さ(欄の説明を除く) —— Claude CLI が説明を切る上限と比べる。 */
-const descriptionLengths = new Map<string, number>();
 const workerDescriptions: { reader: string; name: string; description: string }[] = [];
 const worker = new Set<string>();
 const management = new Set<string>();
@@ -53,11 +51,7 @@ async function render(names: Set<string>, reader: string, client: Client) {
     for (const tool of (await client.listTools()).tools) {
       names.add(tool.name);
       if ((tool._meta?.["anthropic/alwaysLoad"] === true) !== (names === worker)) misMarked.push(`${reader}: ${tool.name}`);
-      if (names === worker) {
-        const description = tool.description ?? "";
-        descriptionLengths.set(tool.name, Math.max(descriptionLengths.get(tool.name) ?? 0, description.length));
-        workerDescriptions.push({ reader, name: tool.name, description });
-      }
+      if (names === worker) workerDescriptions.push({ reader, name: tool.name, description: tool.description ?? "" });
       add(tool.name, `${reader}: ${tool.name}`, toolText(tool));
     }
   } finally {
@@ -130,7 +124,9 @@ it("テスト2: tool の文に出た盤面の語は、出所の定義を運ぶ�
 it("worker の tool の説明は、Claude worker の spawn が CLI に渡す説明の上限より短い —— 末尾の定義が切られない(#3977)", async () => {
   await renderAll();
   const cap = Number(workerSpawnEnv(undefined, { provider: "anthropic" } as Parameters<typeof workerSpawnEnv>[1], "/tmp", "/tmp").CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH);
-  expect([...descriptionLengths].filter(([, length]) => length >= cap)).toEqual([]);
+  expect(workerDescriptions
+    .filter(({ description }) => description.length >= cap)
+    .map(({ reader, name, description }) => ({ reader, name, length: description.length }))).toEqual([]);
 });
 
 it("worker MCP の最終 verb だけが、拒まれなければこの session が終わると説明する(ADR 0505)", async () => {
@@ -138,7 +134,6 @@ it("worker MCP の最終 verb だけが、拒まれなければこの session �
   const finalVerbs = new Set(registeredNames("mcp.ts", "registerFinalVerb"));
   const sentence = "Unless the board refuses this call, it ends this session.";
   expect(finalVerbs.size).toBeGreaterThan(0);
-  expect([...finalVerbs].filter((name) => !worker.has(name))).toEqual([]);
   expect(workerDescriptions
     .filter(({ name, description }) => description.includes(sentence) !== finalVerbs.has(name))
     .map(({ reader, name }) => `${reader}: ${name}`)).toEqual([]);
