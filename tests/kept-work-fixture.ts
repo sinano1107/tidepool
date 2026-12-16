@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Db } from "../src/db.js";
-import { type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
+import { type EventKind, type EventPayload, keptWorktreeRef, listEvents } from "../src/events.js";
 import { questionKindOf } from "../src/question-kind.js";
 import { listChildren } from "../src/tasks.js";
 import { commitWork, git } from "./harness.js";
@@ -39,4 +39,11 @@ export function nestedRepo(dir: string): void {
   commitWork(dir, "a.txt", "committed\n");
   writeFileSync(join(dir, "a.txt"), "edited\n");
   writeFileSync(join(dir, "untracked.txt"), "untracked\n");
+}
+
+/** `kind` の event を書く前に止まる解放(`release`)を1回撃つ —— ref を書いた後に止まった解放のやり直しを作る。 */
+export function releaseStoppedBefore(db: Db, kind: EventKind, release: () => void): void {
+  db.exec(`CREATE TEMP TRIGGER stop_release BEFORE INSERT ON events WHEN NEW.kind = '${kind}' BEGIN SELECT RAISE(ABORT, 'stop the release'); END`);
+  release();
+  db.exec("DROP TRIGGER stop_release");
 }

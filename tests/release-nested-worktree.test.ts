@@ -469,7 +469,7 @@ it("checkout の中の linked worktree そのもの(wt と、wt の中の linked
 
   expect(s.nestedSha()).toBeUndefined();
   expect(s.kept()[0]!.nested_repos).toBeUndefined();
-  const wips = s.kept()[0]!.refs.filter(({ holds }) => holds.endsWith("uncommitted changes"));
+  const wips = s.kept()[0]!.refs.filter(({ holds }) => holds?.endsWith("uncommitted changes"));
   expect(wips.map(({ worktree_paths }) => worktree_paths)).toEqual([["wt"], ["wt/wt2"]]);
   expect(s.keptQuestions()).toHaveLength(1);
 });

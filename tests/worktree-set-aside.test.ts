@@ -222,7 +222,8 @@ it("1段目が取り置きの ref を書いて event の前に止まった後で
 
   const nestedRef = keptWorktreeNestedRef(task.id, pickup);
   expect(treePaths(named, nestedRef)).toEqual(["scaffold/a.txt", "scaffold/untracked.txt"]);
-  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ nested_repos: ["scaffold"], refs: [expect.objectContaining({ ref: keptWorktreeRef(task.id, pickup) }), expect.objectContaining({ ref: nestedRef })] })]);
+  // ADR 0506 決定1: 1段目が書いた入れ子の worktree の項目も名指す
+  expect(keptEvents(db, task.id)).toEqual([expect.objectContaining({ nested_repos: ["scaffold"], refs: [expect.objectContaining({ ref: keptWorktreeRef(task.id, pickup) }), expect.objectContaining({ ref: nestedRef }), expect.objectContaining({ ref: keptNestedWorktreeRef(task.id, pickup) })] })]);
   expect(keptQuestions(db, task.id)).toHaveLength(1);
   expect(existsSync(place.path)).toBe(false);
 });
